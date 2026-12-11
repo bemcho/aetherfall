@@ -2,6 +2,27 @@
   "phases": {
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --no-run"]},
     "test": {"run": ["cargo test --workspace \"$@\""]},
-    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]}
+    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]},
+    "build": {
+      "run": ["cargo build --profile playtest -p aetherfall", "cargo build --profile playtest -p af_headless"],
+      "keep": ["target/playtest/aetherfall", "target/playtest/af-headless"]
+    },
+    "verify": {
+      "needs": "build",
+      "mem_gb": 12,
+      "run": [
+        "rm -f \"$PWQ_TREE/target/playtest/walk-skeleton/data/aetherfall/settings.txt\" \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\" \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t skeleton -c \"$PWQ_TREE\" -b target/playtest/aetherfall -r 'Game ready' -f -i 'sleep:2 shot:start at:640:360 click:1 sleep:0.5 shot:selected at:840:340 click:3 sleep:6 shot:walking sleep:14 shot:arrived at:440:400 click:3 sleep:3 key:s:0.1 sleep:1 shot:stopped down:Right sleep:1 up:Right sleep:0.5 shot:panned scroll:3 sleep:1 shot:wheel key:Escape:0.1 sleep:0.5 shot:settings key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.3 shot:settings-apply-focus key:Escape:0.1' \"$@\" -- --skip-menu --scenario data/scenarios/skeleton.ron --record \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\"",
+        "grep -q 'Selected 1 squads' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
+        "test \"$(grep -Ec 'Ordered 1 squads to Stillhold [0-9]+,[0-9]+' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\")\" = 2",
+        "grep -q 'Stopped 1 squads' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
+        "grep -q 'ui_feedback: reduce motion forced on' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
+        "! grep -Eq 'Sim [0-9]+: Refused' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
+        "\"$PWQ_TREE/target/playtest/af-headless\" replay \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\" --hashes \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\"",
+        "LC_ALL=C awk -F, 'FNR==NR{if($0 !~ /^layout /){split($0,p,\" \");h[p[1]]=p[2]};next} FNR==1{for(i=1;i<=NF;i++)c[$i]=i;next} ($c[\"tick\"] in h){n++; if(\"x\" $c[\"state_hash\"]!=\"x\" h[$c[\"tick\"]])bad++} END{print \"hash rows\", n, \"bad\", bad+0; exit !(n>=5 && bad==0)}' \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\" \"$PWQ_TREE/target/playtest/walk-skeleton/frames.csv\"",
+        "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} {s+=$c[\"sim_ms\"];n++} END{print \"mean sim_ms (information only)\", (n ? s/n : 0)}' \"$PWQ_TREE/target/playtest/walk-skeleton/frames.csv\""
+      ],
+      "keep": ["target/playtest/walk-*/**"]
+    }
   }
 }

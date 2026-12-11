@@ -1,0 +1,796 @@
+use std::time::Duration;
+
+use bevy::curve::CubicSegment;
+use bevy::prelude::*;
+use gt_hud::NoticeStyle;
+use gt_settings::{DialogDefaults, DialogStyle, ScreenStyle};
+
+// BRIEF.md L37–38
+const HEADING_FONT: &str = "fonts/SpaceGrotesk-SemiBold.ttf";
+const BODY_FONT: &str = "fonts/Inter-Regular.ttf";
+const BODY_MEDIUM_FONT: &str = "fonts/Inter-Medium.ttf";
+const MONO_FONT: &str = "fonts/IBMPlexMono-Medium.ttf";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiFont {
+    Heading,
+    Body,
+    BodyMedium,
+    Mono,
+}
+
+#[derive(Resource)]
+pub struct UiTheme {
+    heading: Handle<Font>,
+    body: Handle<Font>,
+    body_medium: Handle<Font>,
+    mono: Handle<Font>,
+}
+
+impl UiTheme {
+    pub const PANEL_BG: Color = rgb(0x1e252e); // BRIEF L27, L63–64, Task 11 palette
+    pub const PANEL_BORDER: Color = rgb(0x46515d); // BRIEF L27, derived slate metal
+    pub const PRIMARY_TEXT: Color = rgb(0xe8e4da); // BRIEF L28
+    pub const SECONDARY_TEXT: Color = rgb(0xa9b0b8); // BRIEF L28
+    pub const ACCENT: Color = rgb(0xc89b3c); // BRIEF L29
+    pub const ON_ACCENT: Color = rgb(0x1b2128); // BRIEF L29
+    pub const LINK_HOVER: Color = rgb(0xe0b95a); // BRIEF L29, L60, Task 11 palette
+    pub const WAR: Color = rgb(0xd2564b); // BRIEF L30
+    pub const SCIENCE: Color = rgb(0xededed); // BRIEF L30
+    pub const PLANET: Color = rgb(0x5fb36a); // BRIEF L30
+    pub const PEOPLE: Color = rgb(0xe3a23b); // BRIEF L31
+    pub const HORIZON: Color = rgb(0x9b7bd4); // BRIEF L31
+    pub const REAL_PILL_BG: Color = rgb(0x1f6e91); // BRIEF L32
+    pub const REAL_PILL_TEXT: Color = rgb(0xffffff); // BRIEF L32
+    pub const FICTION_PILL_BG: Color = rgb(0x8a5a1e); // BRIEF L33–34
+    pub const FICTION_PILL_TEXT: Color = rgb(0xf5e6c8); // BRIEF L34
+    pub const STRIP_SECTION: Color = rgb(0xa88b67); // BRIEF L27, L30–31, V1 L1140
+    pub const STRIP_LIGHTNING: Color = rgb(0xe8f4ff); // BRIEF L30–31, V1 L1147
+    pub const STRIP_TIDE: Color = rgb(0x5b3f8c); // BRIEF L30–31, V1 L1146
+    pub const SUCCESS: Color = Self::PLANET; // BRIEF L30, derived status roles
+    pub const OWN_HEALTH: Color = Self::PLANET; // BRIEF L30, derived status roles
+    pub const DANGER: Color = Self::WAR; // BRIEF L30, derived status roles
+    pub const ENEMY_HEALTH: Color = Self::WAR; // BRIEF L30, derived status roles
+    pub const PINNED: Color = Self::WAR; // BRIEF L30, derived status roles
+    pub const WARNING: Color = Self::PEOPLE; // BRIEF L31, derived status roles
+    pub const NEUTRAL: Color = Self::SECONDARY_TEXT; // BRIEF L28, derived status roles
+    pub const HUD_TEXT_PX: f32 = 14.0; // BRIEF L40–41
+    pub const HUD_SMALL_PX: f32 = 13.0; // BRIEF L40–41
+
+    pub fn font(&self, role: UiFont, px: f32) -> TextFont {
+        let handle = match role {
+            UiFont::Heading => &self.heading,
+            UiFont::Body => &self.body,
+            UiFont::BodyMedium => &self.body_medium,
+            UiFont::Mono => &self.mono,
+        };
+        TextFont::from_font_size(px).with_font(handle.clone())
+    }
+
+    pub fn dialog_style(&self) -> DialogStyle {
+        let mut style = DialogStyle {
+            panel_background: Self::PANEL_BG,
+            panel_border: Self::PANEL_BORDER,
+            button_border: Self::PANEL_BORDER,
+            row_background: Color::NONE,
+            button_background: Color::NONE,
+            lit_background: Self::ACCENT,
+            lit_text: Some(Self::ON_ACCENT),
+            dim: Self::SECONDARY_TEXT,
+            font: Some(self.body.clone()),
+            heading_font: Some(self.heading.clone()),
+            button_font: Some(self.body_medium.clone()),
+            mono_font: Some(self.mono.clone()),
+            ..default()
+        };
+        style.title.color = Self::PRIMARY_TEXT;
+        style.row_text.color = Self::PRIMARY_TEXT;
+        style.button_text.color = Self::PRIMARY_TEXT;
+        style.hint.color = Self::SECONDARY_TEXT;
+        style
+    }
+}
+
+pub fn add_ui_theme(app: &mut App) {
+    app.add_systems(PreStartup, install_ui_theme);
+}
+
+fn install_ui_theme(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    mut screen: ResMut<ScreenStyle>,
+) {
+    let theme = UiTheme {
+        heading: assets.load(HEADING_FONT),
+        body: assets.load(BODY_FONT),
+        body_medium: assets.load(BODY_MEDIUM_FONT),
+        mono: assets.load(MONO_FONT),
+    };
+    screen.panel = UiTheme::PANEL_BG;
+    screen.panel_border = UiTheme::PANEL_BORDER;
+    screen.panel_border_width = 1.0;
+    screen.text = UiTheme::PRIMARY_TEXT;
+    screen.selected = UiTheme::ACCENT;
+    screen.dim = UiTheme::SECONDARY_TEXT;
+    screen.button_background = Some(UiTheme::ACCENT);
+    screen.on_accent = UiTheme::ON_ACCENT;
+    screen.font = Some(theme.body.clone());
+    screen.heading_font = Some(theme.heading.clone());
+    screen.button_font = Some(theme.body_medium.clone());
+    screen.mono_font = Some(theme.mono.clone());
+
+    commands.insert_resource(DialogDefaults(theme.dialog_style()));
+    commands.insert_resource(NoticeStyle {
+        font: Some(theme.body.clone()),
+        text: Some(UiTheme::PRIMARY_TEXT),
+        ..default()
+    });
+    commands.insert_resource(theme);
+}
+
+const fn rgb(hex: u32) -> Color {
+    Color::srgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+// Elevation.dc.html L22, L26, L34–38, L43, L51 and L57–64
+pub const RADIUS_PANEL_PX: f32 = 8.0; // L26
+pub const RADIUS_BUTTON_PX: f32 = 7.0; // L34
+pub const PILL_RADIUS: BorderRadius = BorderRadius::MAX; // BRIEF L48 and AC49
+pub const SURFACE_BORDER_PX: f32 = 1.0; // L26, L34
+pub const MOTION_QUICK: Duration = Duration::from_millis(120); // L22
+pub const MOTION_STANDARD: Duration = Duration::from_millis(180); // L57
+pub const MOTION_GENTLE: Duration = Duration::from_millis(240); // L63
+pub const EASE_OUT: [Vec2; 2] = [Vec2::new(0.2, 0.7), Vec2::new(0.3, 1.0)]; // L22
+pub const LIFT_PX: f32 = 2.0; // L37
+pub const CARD_LIFT_PX: f32 = 3.0; // L51
+pub const PRESS_SINK_PX: f32 = 1.0; // L38
+pub const DIALOG_RISE_PX: f32 = 12.0; // L61
+pub const DIALOG_SCALE_FROM: f32 = 0.96; // L61
+pub const SCRIM: Color = rgb(0x080c12); // L57
+pub const SCRIM_ALPHA: f32 = 0.55; // L60
+pub const NOTICE_SLIDE_PX: f32 = 48.0; // L64
+pub const FOCUS_RING: Color = rgb(0xead094); // L35
+pub const FOCUS_RING_PX: f32 = 2.0; // L35
+pub const FOCUS_RING_OFFSET_PX: f32 = 3.0; // L35
+pub const DISABLED_TEXT: Color = rgb(0x7d8792); // L43
+
+pub fn ease_out() -> CubicSegment<Vec2> {
+    CubicSegment::new_bezier_easing(EASE_OUT[0], EASE_OUT[1])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowSpec {
+    pub y_px: f32,
+    pub blur_px: f32,
+    pub spread_px: f32,
+    /// Packed sRGBA, 0xRRGGBBAA.
+    pub rgba: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientSpec {
+    pub angle_deg: f32,
+    /// Packed sRGB and normalized position.
+    pub stops: &'static [(u32, f32)],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceSpec {
+    pub fill: GradientSpec,
+    pub border: GradientSpec,
+    /// CSS layer order, with the topmost shadow first.
+    pub shadows: &'static [ShadowSpec],
+    pub radius_px: f32,
+}
+
+#[derive(Bundle)]
+pub struct Surface {
+    pub shadow: BoxShadow,
+    pub fill: BackgroundGradient,
+    pub border: BorderGradient,
+}
+
+pub fn surface(spec: &SurfaceSpec, node: &mut Node) -> Surface {
+    node.border = UiRect::all(Val::Px(SURFACE_BORDER_PX));
+    node.border_radius = BorderRadius::all(Val::Px(spec.radius_px));
+    // Bevy draws the shadow list back to front.
+    let shadows = spec.shadows.iter().rev().map(|layer| {
+        let [red, green, blue, alpha] = layer.rgba.to_be_bytes();
+        ShadowStyle {
+            color: Color::srgba_u8(red, green, blue, alpha),
+            x_offset: Val::Px(0.0),
+            y_offset: Val::Px(layer.y_px),
+            spread_radius: Val::Px(layer.spread_px),
+            blur_radius: Val::Px(layer.blur_px),
+        }
+    });
+    Surface {
+        shadow: BoxShadow(shadows.collect()),
+        fill: linear(spec.fill).into(),
+        border: linear(spec.border).into(),
+    }
+}
+
+fn linear(spec: GradientSpec) -> LinearGradient {
+    LinearGradient::new(
+        spec.angle_deg.to_radians(),
+        spec.stops
+            .iter()
+            .map(|&(hex, position)| ColorStop::percent(rgb(hex), position * 100.0))
+            .collect(),
+    )
+    .in_color_space(InterpolationColorSpace::Srgba)
+}
+
+const fn gradient(angle_deg: f32, stops: &'static [(u32, f32)]) -> GradientSpec {
+    GradientSpec { angle_deg, stops }
+}
+
+const fn shadow(y_px: f32, blur_px: f32, spread_px: f32, rgba: u32) -> ShadowSpec {
+    ShadowSpec {
+        y_px,
+        blur_px,
+        spread_px,
+        rgba,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Elevation {
+    Flush,
+    Chip,
+    Panel,
+    Dialog,
+}
+
+const PANEL_SHADOWS: [ShadowSpec; 2] = [shadow(2.0, 4.0, 0.0, 0x94), shadow(12.0, 28.0, 0.0, 0xa3)];
+
+impl Elevation {
+    // Elevation.dc.html L27–30
+    pub const fn spec(self) -> SurfaceSpec {
+        let (fill, border, shadows): (_, _, &[ShadowSpec]) = match self {
+            Self::Flush => (
+                gradient(180.0, &[(0x161c23, 0.0), (0x1a2129, 1.0)]),
+                gradient(180.0, &[(0x0e1318, 0.0), (0x3a4450, 1.0)]),
+                &[],
+            ),
+            Self::Chip => (
+                gradient(180.0, &[(0x26303b, 0.0), (0x1d252e, 1.0)]),
+                gradient(180.0, &[(0x6b7886, 0.0), (0x2a323c, 1.0)]),
+                const { &[shadow(1.0, 2.0, 0.0, 0x80), shadow(3.0, 8.0, 0.0, 0x59)] },
+            ),
+            Self::Panel => (
+                gradient(165.0, &[(0x2b3642, 0.0), (0x1b232c, 0.7)]),
+                gradient(180.0, &[(0x7d8b9a, 0.0), (0x2a323c, 0.6), (0x1a2028, 1.0)]),
+                &PANEL_SHADOWS,
+            ),
+            Self::Dialog => (
+                gradient(165.0, &[(0x303c49, 0.0), (0x1d252e, 0.7)]),
+                gradient(180.0, &[(0xa3b0be, 0.0), (0x3a4450, 0.55), (0x1a2028, 1.0)]),
+                const { &[shadow(4.0, 10.0, 0.0, 0xa6), shadow(28.0, 56.0, 0.0, 0xc2)] },
+            ),
+        };
+        SurfaceSpec {
+            fill,
+            border,
+            shadows,
+            radius_px: RADIUS_PANEL_PX,
+        }
+    }
+
+    pub fn components(self, node: &mut Node) -> Surface {
+        surface(&self.spec(), node)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonLook {
+    Brass,
+    Slate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonState {
+    Rest,
+    Hover,
+    Pressed,
+    Disabled,
+}
+
+const BUTTON_REST_SHADOWS: [ShadowSpec; 2] =
+    [shadow(1.0, 2.0, 0.0, 0x80), shadow(4.0, 10.0, 0.0, 0x6b)];
+const BUTTON_HOVER_SHADOWS: [ShadowSpec; 2] =
+    [shadow(2.0, 4.0, 0.0, 0x80), shadow(10.0, 22.0, 0.0, 0xa0)];
+
+impl ButtonLook {
+    // Elevation.dc.html L36–43
+    pub const fn spec(self, state: ButtonState) -> SurfaceSpec {
+        use ButtonState::{Disabled, Hover, Pressed, Rest};
+
+        let (fill, border, mut shadows): (_, _, &[ShadowSpec]) = match (self, state) {
+            (Self::Brass, Rest) => (
+                gradient(180.0, &[(0xe6c266, 0.0), (0xc89b3c, 0.55), (0xa97f2b, 1.0)]),
+                gradient(180.0, &[(0xf6dd98, 0.0), (0x7a5a1c, 1.0)]),
+                &BUTTON_REST_SHADOWS,
+            ),
+            (Self::Brass, Hover | Pressed) => (
+                gradient(180.0, &[(0xf0cf78, 0.0), (0xd6a947, 0.55), (0xb48a33, 1.0)]),
+                gradient(180.0, &[(0xfbe6ae, 0.0), (0x8a6824, 1.0)]),
+                const {
+                    &[
+                        BUTTON_HOVER_SHADOWS[0],
+                        BUTTON_HOVER_SHADOWS[1],
+                        shadow(0.0, 0.0, 1.0, 0xc89b3c33),
+                    ]
+                },
+            ),
+            (Self::Slate, Rest) => (
+                gradient(180.0, &[(0x34404d, 0.0), (0x252e38, 1.0)]),
+                gradient(180.0, &[(0x8896a5, 0.0), (0x2a323c, 1.0)]),
+                &BUTTON_REST_SHADOWS,
+            ),
+            (Self::Slate, Hover | Pressed) => (
+                gradient(180.0, &[(0x3d4a58, 0.0), (0x2b3540, 1.0)]),
+                gradient(180.0, &[(0xa3b0be, 0.0), (0x323b46, 1.0)]),
+                &BUTTON_HOVER_SHADOWS,
+            ),
+            (_, Disabled) => (
+                gradient(180.0, &[(0x232a32, 0.0), (0x1f262d, 1.0)]),
+                gradient(180.0, &[(0x3a4450, 0.0), (0x2a323c, 1.0)]),
+                &[],
+            ),
+        };
+        if matches!(state, Pressed) {
+            shadows = const { &[shadow(1.0, 1.0, 0.0, 0x99)] };
+        }
+        SurfaceSpec {
+            fill,
+            border,
+            shadows,
+            radius_px: RADIUS_BUTTON_PX,
+        }
+    }
+
+    pub fn components(self, state: ButtonState, node: &mut Node) -> Surface {
+        surface(&self.spec(state), node)
+    }
+}
+
+// Elevation.dc.html L51–52
+pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
+    let panel = Elevation::Panel.spec();
+    if chosen {
+        SurfaceSpec {
+            fill: gradient(165.0, &[(0x323a3a, 0.0), (0x1d2329, 0.7)]),
+            border: gradient(180.0, &[(0xf0cf78, 0.0), (0x8a6824, 0.7), (0x5a4416, 1.0)]),
+            shadows: const {
+                &[
+                    PANEL_SHADOWS[0],
+                    PANEL_SHADOWS[1],
+                    shadow(0.0, 24.0, 0.0, 0xc89b3c40),
+                ]
+            },
+            ..panel
+        }
+    } else if hover {
+        SurfaceSpec {
+            shadows: const { &[shadow(4.0, 10.0, 0.0, 0xa6), shadow(22.0, 44.0, 0.0, 0xb8)] },
+            ..panel
+        }
+    } else {
+        panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
+    use bevy::ui::Gradient;
+
+    use super::*;
+    use crate::tests::{Scratch, app, tap};
+
+    #[test]
+    fn settings_spawned_panel_and_text_use_ui_theme() {
+        let scratch = Scratch::new("settings_theme");
+        let mut app = app(&scratch, &[]);
+        tap(&mut app, KeyCode::Escape);
+
+        let width = app.world().resource::<ScreenStyle>().panel_width;
+        let world = app.world_mut();
+        let (panel, fill, border) = world
+            .query::<(&Node, &BackgroundColor, &BorderColor)>()
+            .iter(world)
+            .find(|(node, _, _)| node.width == Val::Px(width))
+            .expect("the Settings panel");
+        assert_eq!(fill.0, UiTheme::PANEL_BG);
+        assert_eq!(*border, BorderColor::all(UiTheme::PANEL_BORDER));
+        assert_eq!(panel.border, UiRect::all(Val::Px(1.0)));
+
+        for (text, ink, role) in [
+            ("Display", UiTheme::ACCENT, UiFont::Heading),
+            ("Audio", UiTheme::SECONDARY_TEXT, UiFont::Heading),
+            ("Mode", UiTheme::ACCENT, UiFont::Body),
+            ("VSync", UiTheme::PRIMARY_TEXT, UiFont::Body),
+            ("1280x720", UiTheme::PRIMARY_TEXT, UiFont::Mono),
+        ] {
+            assert_text(&mut app, text, ink, role);
+        }
+
+        assert_apply(&mut app, false);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        assert_apply(&mut app, true);
+    }
+
+    fn assert_text(app: &mut App, label: &str, ink: Color, role: UiFont) -> Entity {
+        let world = app.world_mut();
+        let (entity, _, color, font) = world
+            .query::<(Entity, &Text, &TextColor, &TextFont)>()
+            .iter(world)
+            .find(|(_, text, _, _)| text.0 == label)
+            .unwrap_or_else(|| panic!("missing Settings label {label}"));
+        let theme = world.resource::<UiTheme>();
+        let size = world.resource::<ScreenStyle>().font_size;
+        let expected = theme.font(role, size);
+        assert_eq!(color.0, ink, "{label}");
+        assert_eq!(font.font, expected.font, "{label}");
+        assert_eq!(font.font_size, expected.font_size, "{label}");
+        entity
+    }
+
+    fn assert_apply(app: &mut App, selected: bool) {
+        let label = assert_text(app, "Apply", UiTheme::ON_ACCENT, UiFont::BodyMedium);
+        let world = app.world();
+        let action = world.get::<ChildOf>(label).unwrap().parent();
+        assert_eq!(
+            world.get::<BackgroundColor>(action).unwrap().0,
+            UiTheme::ACCENT
+        );
+        let outline = world.get::<Outline>(action);
+        assert_eq!(outline.is_some(), selected);
+        if let Some(outline) = outline {
+            assert_eq!(outline.color, UiTheme::ACCENT);
+            assert_eq!(outline.width, Val::Px(1.0));
+            assert_eq!(outline.offset, Val::Px(1.0));
+        }
+    }
+
+    #[test]
+    fn startup_sets_all_template_style_hooks() {
+        let scratch = Scratch::new("startup_theme");
+        let app = app(&scratch, &[]);
+        let world = app.world();
+        let theme = world.resource::<UiTheme>();
+        let screen = world.resource::<ScreenStyle>();
+        let dialog = &world.resource::<DialogDefaults>().0;
+        let notice = world.resource::<NoticeStyle>();
+
+        assert_eq!(screen.panel, UiTheme::PANEL_BG);
+        assert_eq!(screen.text, UiTheme::PRIMARY_TEXT);
+        assert_eq!(screen.selected, UiTheme::ACCENT);
+        assert_eq!(screen.dim, UiTheme::SECONDARY_TEXT);
+        assert_eq!(screen.panel_border, UiTheme::PANEL_BORDER);
+        assert_eq!(screen.panel_border_width, 1.0);
+        assert_eq!(screen.button_background, Some(UiTheme::ACCENT));
+        assert_eq!(screen.on_accent, UiTheme::ON_ACCENT);
+
+        assert_eq!(dialog.panel_background, UiTheme::PANEL_BG);
+        assert_eq!(dialog.panel_border, UiTheme::PANEL_BORDER);
+        assert_eq!(dialog.button_border, UiTheme::PANEL_BORDER);
+        assert_eq!(dialog.title.color, UiTheme::PRIMARY_TEXT);
+        assert_eq!(dialog.row_text.color, UiTheme::PRIMARY_TEXT);
+        assert_eq!(dialog.button_text.color, UiTheme::PRIMARY_TEXT);
+        assert_eq!(dialog.hint.color, UiTheme::SECONDARY_TEXT);
+        assert_eq!(dialog.dim, UiTheme::SECONDARY_TEXT);
+        assert_eq!(dialog.lit_background, UiTheme::ACCENT);
+        assert_eq!(dialog.lit_text, Some(UiTheme::ON_ACCENT));
+        assert_eq!(dialog.row_background, Color::NONE);
+        assert_eq!(dialog.button_background, Color::NONE);
+        assert_eq!(notice.text, Some(UiTheme::PRIMARY_TEXT));
+        assert_eq!(notice.font, screen.font);
+
+        let reader = FileAssetReader::new(AssetPlugin::default().file_path);
+        let root = reader.root_path();
+        for (role, path, screen_font, dialog_font) in [
+            (
+                UiFont::Heading,
+                "fonts/SpaceGrotesk-SemiBold.ttf",
+                &screen.heading_font,
+                &dialog.heading_font,
+            ),
+            (
+                UiFont::Body,
+                "fonts/Inter-Regular.ttf",
+                &screen.font,
+                &dialog.font,
+            ),
+            (
+                UiFont::BodyMedium,
+                "fonts/Inter-Medium.ttf",
+                &screen.button_font,
+                &dialog.button_font,
+            ),
+            (
+                UiFont::Mono,
+                "fonts/IBMPlexMono-Medium.ttf",
+                &screen.mono_font,
+                &dialog.mono_font,
+            ),
+        ] {
+            let FontSource::Handle(handle) = theme.font(role, 14.0).font else {
+                panic!("{path} should use an asset handle");
+            };
+            assert_eq!(handle.path().unwrap().path(), std::path::Path::new(path));
+            assert_eq!(screen_font.as_ref(), Some(&handle));
+            assert_eq!(dialog_font.as_ref(), Some(&handle));
+            let bytes =
+                std::fs::read(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+            assert!(
+                bytes.starts_with(&[0, 1, 0, 0]),
+                "{path} should be TrueType"
+            );
+        }
+        for path in [
+            "fonts/OFL-SpaceGrotesk.txt",
+            "fonts/OFL-Inter.txt",
+            "fonts/OFL-IBMPlexMono.txt",
+        ] {
+            let license = std::fs::read_to_string(root.join(path))
+                .unwrap_or_else(|error| panic!("{path}: {error}"));
+            assert!(license.contains("SIL OPEN FONT LICENSE"), "{path}");
+        }
+    }
+
+    fn assert_looks(
+        spec: SurfaceSpec,
+        [fill_angle, border_angle]: [f32; 2],
+        fill: &[(u32, f32)],
+        border: &[(u32, f32)],
+        shadows: &[(f32, f32, f32, u32)],
+        radius: f32,
+    ) {
+        assert_eq!(spec.fill.angle_deg, fill_angle);
+        assert_eq!(spec.border.angle_deg, border_angle);
+        assert_eq!(spec.fill.stops, fill);
+        assert_eq!(spec.border.stops, border);
+        assert_eq!(spec.radius_px, radius);
+        assert_eq!(spec.shadows.len(), shadows.len());
+        for (layer, &expected) in spec.shadows.iter().zip(shadows) {
+            assert_eq!(
+                (layer.y_px, layer.blur_px, layer.spread_px, layer.rgba),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn elevation_specs_match_the_approved_screen() {
+        assert_looks(
+            Elevation::Flush.spec(),
+            [180.0, 180.0],
+            &[(0x161c23, 0.0), (0x1a2129, 1.0)],
+            &[(0x0e1318, 0.0), (0x3a4450, 1.0)],
+            &[],
+            8.0,
+        );
+        assert_looks(
+            Elevation::Chip.spec(),
+            [180.0, 180.0],
+            &[(0x26303b, 0.0), (0x1d252e, 1.0)],
+            &[(0x6b7886, 0.0), (0x2a323c, 1.0)],
+            &[(1.0, 2.0, 0.0, 0x80), (3.0, 8.0, 0.0, 0x59)],
+            8.0,
+        );
+        assert_looks(
+            Elevation::Panel.spec(),
+            [165.0, 180.0],
+            &[(0x2b3642, 0.0), (0x1b232c, 0.7)],
+            &[(0x7d8b9a, 0.0), (0x2a323c, 0.6), (0x1a2028, 1.0)],
+            &[(2.0, 4.0, 0.0, 0x94), (12.0, 28.0, 0.0, 0xa3)],
+            8.0,
+        );
+        assert_looks(
+            Elevation::Dialog.spec(),
+            [165.0, 180.0],
+            &[(0x303c49, 0.0), (0x1d252e, 0.7)],
+            &[(0xa3b0be, 0.0), (0x3a4450, 0.55), (0x1a2028, 1.0)],
+            &[(4.0, 10.0, 0.0, 0xa6), (28.0, 56.0, 0.0, 0xc2)],
+            8.0,
+        );
+    }
+
+    #[test]
+    fn elevation_components_carry_shadow_gradients_and_radius() {
+        let mut node = Node::default();
+        let surface = Elevation::Dialog.components(&mut node);
+        assert_eq!(SURFACE_BORDER_PX, 1.0);
+        let border = UiRect::all(Val::Px(1.0));
+        let radius = BorderRadius::all(Val::Px(8.0));
+        assert_eq!(node.border, border);
+        assert_eq!(node.border_radius, radius);
+        assert_eq!(surface.shadow.len(), 2);
+        for (layer, (y, blur, alpha)) in surface
+            .shadow
+            .iter()
+            .zip([(28.0, 56.0, 0xc2), (4.0, 10.0, 0xa6)])
+        {
+            assert_eq!(layer.x_offset, Val::Px(0.0));
+            assert_eq!(layer.y_offset, Val::Px(y));
+            assert_eq!(layer.blur_radius, Val::Px(blur));
+            assert_eq!(layer.spread_radius, Val::Px(0.0));
+            assert_eq!(layer.color, Color::srgba_u8(0, 0, 0, alpha));
+        }
+        let mut world = World::new();
+        let entity = world.spawn((node, surface));
+        let node = entity.get::<Node>().unwrap();
+        assert_eq!(node.border, border);
+        assert_eq!(node.border_radius, radius);
+        assert!(entity.contains::<BoxShadow>());
+        assert_gradient(
+            &entity.get::<BackgroundGradient>().unwrap().0,
+            165.0,
+            &[
+                (Color::srgb_u8(0x30, 0x3c, 0x49), 0.0),
+                (Color::srgb_u8(0x1d, 0x25, 0x2e), 70.0),
+            ],
+        );
+        assert_gradient(
+            &entity.get::<BorderGradient>().unwrap().0,
+            180.0,
+            &[
+                (Color::srgb_u8(0xa3, 0xb0, 0xbe), 0.0),
+                (Color::srgb_u8(0x3a, 0x44, 0x50), 55.0),
+                (Color::srgb_u8(0x1a, 0x20, 0x28), 100.0),
+            ],
+        );
+
+        let mut flush_node = Node::default();
+        assert!(
+            Elevation::Flush
+                .components(&mut flush_node)
+                .shadow
+                .is_empty()
+        );
+        assert_eq!(flush_node.border_radius, radius);
+    }
+
+    fn assert_gradient(gradients: &[Gradient], angle: f32, stops: &[(Color, f32)]) {
+        let [Gradient::Linear(gradient)] = gradients else {
+            panic!("expected exactly one linear gradient");
+        };
+        assert_eq!(gradient.color_space, InterpolationColorSpace::Srgba);
+        assert_eq!(gradient.angle, angle.to_radians());
+        assert_eq!(gradient.stops.len(), stops.len());
+        for (stop, &(color, percent)) in gradient.stops.iter().zip(stops) {
+            assert_eq!(stop.color, color);
+            assert_eq!(stop.point, Val::Percent(percent));
+        }
+    }
+
+    #[test]
+    fn button_looks_match_the_approved_screen() {
+        use ButtonLook::{Brass, Slate};
+        use ButtonState::{Disabled, Hover, Pressed, Rest};
+
+        let rest = [(1.0, 2.0, 0.0, 0x80), (4.0, 10.0, 0.0, 0x6b)];
+        let hover = [(2.0, 4.0, 0.0, 0x80), (10.0, 22.0, 0.0, 0xa0)];
+        let brass_hover = [hover[0], hover[1], (0.0, 0.0, 1.0, 0xc89b3c33)];
+        assert_looks(
+            Brass.spec(Rest),
+            [180.0, 180.0],
+            &[(0xe6c266, 0.0), (0xc89b3c, 0.55), (0xa97f2b, 1.0)],
+            &[(0xf6dd98, 0.0), (0x7a5a1c, 1.0)],
+            &rest,
+            7.0,
+        );
+        assert_looks(
+            Brass.spec(Hover),
+            [180.0, 180.0],
+            &[(0xf0cf78, 0.0), (0xd6a947, 0.55), (0xb48a33, 1.0)],
+            &[(0xfbe6ae, 0.0), (0x8a6824, 1.0)],
+            &brass_hover,
+            7.0,
+        );
+        assert_looks(
+            Slate.spec(Rest),
+            [180.0, 180.0],
+            &[(0x34404d, 0.0), (0x252e38, 1.0)],
+            &[(0x8896a5, 0.0), (0x2a323c, 1.0)],
+            &rest,
+            7.0,
+        );
+        assert_looks(
+            Slate.spec(Hover),
+            [180.0, 180.0],
+            &[(0x3d4a58, 0.0), (0x2b3540, 1.0)],
+            &[(0xa3b0be, 0.0), (0x323b46, 1.0)],
+            &hover,
+            7.0,
+        );
+        for look in [Brass, Slate] {
+            let hover = look.spec(Hover);
+            assert_looks(
+                look.spec(Pressed),
+                [180.0, 180.0],
+                hover.fill.stops,
+                hover.border.stops,
+                &[(1.0, 1.0, 0.0, 0x99)],
+                7.0,
+            );
+            assert_looks(
+                look.spec(Disabled),
+                [180.0, 180.0],
+                &[(0x232a32, 0.0), (0x1f262d, 1.0)],
+                &[(0x3a4450, 0.0), (0x2a323c, 1.0)],
+                &[],
+                7.0,
+            );
+            for state in [Rest, Hover, Pressed, Disabled] {
+                let mut node = Node::default();
+                let surface = look.components(state, &mut node);
+                assert_eq!(node.border_radius, BorderRadius::all(Val::Px(7.0)));
+                if look == Brass && state == Hover {
+                    let glow = surface.shadow[0];
+                    assert_eq!(glow.color, Color::srgba_u8(0xc8, 0x9b, 0x3c, 0x33));
+                    assert_eq!(glow.spread_radius, Val::Px(1.0));
+                }
+            }
+        }
+        assert_eq!(DISABLED_TEXT, Color::srgb_u8(0x7d, 0x87, 0x92));
+    }
+
+    #[test]
+    fn card_looks_match_the_approved_screen() {
+        let panel = Elevation::Panel.spec();
+        assert_eq!(card_spec(false, false), panel);
+        assert_looks(
+            card_spec(true, false),
+            [165.0, 180.0],
+            panel.fill.stops,
+            panel.border.stops,
+            &[(4.0, 10.0, 0.0, 0xa6), (22.0, 44.0, 0.0, 0xb8)],
+            8.0,
+        );
+        let chosen = card_spec(false, true);
+        assert_looks(
+            chosen,
+            [165.0, 180.0],
+            &[(0x323a3a, 0.0), (0x1d2329, 0.7)],
+            &[(0xf0cf78, 0.0), (0x8a6824, 0.7), (0x5a4416, 1.0)],
+            &[
+                (2.0, 4.0, 0.0, 0x94),
+                (12.0, 28.0, 0.0, 0xa3),
+                (0.0, 24.0, 0.0, 0xc89b3c40),
+            ],
+            8.0,
+        );
+        assert_eq!(card_spec(true, true), chosen);
+    }
+
+    #[test]
+    fn motion_tokens_match_the_approved_screen() {
+        assert_eq!(MOTION_QUICK, Duration::from_millis(120));
+        assert_eq!(MOTION_STANDARD, Duration::from_millis(180));
+        assert_eq!(MOTION_GENTLE, Duration::from_millis(240));
+        assert_eq!(EASE_OUT, [Vec2::new(0.2, 0.7), Vec2::new(0.3, 1.0)]);
+        let easing = ease_out();
+        assert_eq!(easing.ease(0.0), 0.0);
+        assert_eq!(easing.ease(1.0), 1.0);
+        assert!((easing.ease(0.25) - 0.676).abs() < 0.005);
+        assert!((easing.ease(0.5) - 0.910).abs() < 0.005);
+        assert_eq!(LIFT_PX, 2.0);
+        assert_eq!(CARD_LIFT_PX, 3.0);
+        assert_eq!(PRESS_SINK_PX, 1.0);
+        assert_eq!(DIALOG_RISE_PX, 12.0);
+        assert_eq!(DIALOG_SCALE_FROM, 0.96);
+        assert_eq!(NOTICE_SLIDE_PX, 48.0);
+        assert_eq!(SCRIM, Color::srgb_u8(8, 12, 18));
+        assert_eq!(SCRIM_ALPHA, 0.55);
+        assert_eq!(FOCUS_RING, Color::srgb_u8(0xea, 0xd0, 0x94));
+        assert_eq!(FOCUS_RING_PX, 2.0);
+        assert_eq!(FOCUS_RING_OFFSET_PX, 3.0);
+        assert_eq!(PILL_RADIUS, BorderRadius::MAX);
+    }
+}
