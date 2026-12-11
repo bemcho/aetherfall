@@ -1,0 +1,17 @@
+[package]
+name = "aetherfall"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav"] }
+af_sim = { workspace = true }
+ron = { workspace = true }
+gt_playtest = { workspace = true }
+gt_settings = { workspace = true }
+gt_camera = { workspace = true }
+gt_gpu = { workspace = true }
+
+[features]
+dev = ["bevy/dynamic_linking", "bevy/file_watcher"]
