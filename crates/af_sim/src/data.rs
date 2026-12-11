@@ -4,10 +4,14 @@ use std::{collections::BTreeSet, fmt, fs, path::Path};
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::{CELL_LEN, Faction, IslandKind, LEN_PER_M, Lp, Seat, UnitTypeId, hash::fnv1a};
+use crate::{
+    CELL_LEN, Faction, IslandKind, LEN_PER_M, Lp, MilliHp, Seat, Tick, UnitTypeId, hash::fnv1a,
+    hp_per_tick, seconds,
+};
 
+const BALANCE_FILE: &str = "balance.ron";
 const FILES: [&str; 4] = [
-    "balance.ron",
+    BALANCE_FILE,
     "units.ron",
     "buildings.ron",
     "maps/cinder_strait.ron",
@@ -61,16 +65,15 @@ impl GameData {
     }
 
     fn parse(texts: [&str; 4]) -> Result<Self, DataError> {
-        let [balance_file, units_file, buildings_file, map_file] = FILES;
+        let [_, units_file, buildings_file, map_file] = FILES;
         let [balance, units, buildings, map] = texts;
         let data = Self {
-            balance: parse_ron(balance_file, balance)?,
+            balance: parse_balance(balance)?,
             units: parse_ron(units_file, units)?,
             buildings: parse_ron(buildings_file, buildings)?,
             map: parse_ron(map_file, map)?,
             source_hash: fnv1a(texts.concat().as_bytes()),
         };
-        validate_balance(balance_file, &data.balance)?;
         validate_units(units_file, &data.units)?;
         validate_map(map_file, &data.map)?;
         Ok(data)
@@ -104,6 +107,10 @@ impl std::error::Error for DataError {}
 pub struct Balance {
     #[serde(rename = "match")]
     pub match_rules: MatchRules,
+    pub tide: TideRules,
+    pub caps: CapRules,
+    pub fall: FallRules,
+    pub bridge: BridgeRules,
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,6 +120,71 @@ pub struct MatchRules {
     pub standing_per_anchor: i32,
     pub input_delay_ticks: u32,
     pub hash_every_ticks: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TideRules {
+    pub trough_hold_s: u32,
+    pub rise_s: u32,
+    pub peak_hold_s: u32,
+    pub fall_s: u32,
+    pub trough_m: i32,
+    pub peak_m: i32,
+    pub rate_dm_per_s: i32,
+    pub flood_hp_per_s: i32,
+    pub swallow_ticks: u32,
+    pub seal_before_s: u32,
+    pub seal_after_s: u32,
+    pub peak_notice_s: u32,
+    pub deck_band_from_m: i32,
+}
+
+impl TideRules {
+    pub fn cycle_ticks(&self) -> Tick {
+        seconds(self.trough_hold_s + self.rise_s + self.peak_hold_s + self.fall_s)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CapRules {
+    pub hp_per_s: i32,
+    pub pool_s: u32,
+}
+
+impl CapRules {
+    pub fn per_tick(&self) -> MilliHp {
+        hp_per_tick(i64::from(self.hp_per_s))
+    }
+
+    pub fn pool(&self) -> MilliHp {
+        self.per_tick() * i64::from(seconds(self.pool_s))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FallRules {
+    pub countdown_s: u32,
+    pub gravity_per_tick: i32,
+    pub terminal_per_tick: i32,
+    pub pay_share_pm: i32,
+    pub pay_cap: i32,
+    pub lean_mdeg: i32,
+    pub underside_drop_m: i32,
+    pub share_lp_per_anchor: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BridgeRules {
+    pub cost: i32,
+    pub hp: i32,
+    pub build_s: u32,
+    pub head_lp: Lp,
+    pub max_span_m: i32,
+    pub max_rise_m: i32,
+    pub placer_reach_m: i32,
+    pub cut_reach_m: i32,
+    pub cut_block_m: i32,
+    pub head_size_m: i32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -215,6 +287,13 @@ fn parse_ron<T: DeserializeOwned>(file: &str, text: &str) -> Result<T, DataError
     ron::from_str(text).map_err(|error| DataError::new(file, error.to_string()))
 }
 
+/// Parses and validates `balance.ron`.
+pub fn parse_balance(text: &str) -> Result<Balance, DataError> {
+    let balance: Balance = parse_ron(BALANCE_FILE, text)?;
+    validate_balance(BALANCE_FILE, &balance)?;
+    Ok(balance)
+}
+
 fn validate_balance(file: &str, balance: &Balance) -> Result<(), DataError> {
     let rules = &balance.match_rules;
     for (key, value) in [
@@ -223,6 +302,21 @@ fn validate_balance(file: &str, balance: &Balance) -> Result<(), DataError> {
     ] {
         if value == 0 {
             return Err(DataError::new(file, format!("{key} must be positive")));
+        }
+    }
+    validate_tide(file, &balance.tide)
+}
+
+/// The surface must reach `peak_m` from `trough_m` over the rise, and return over the fall.
+fn validate_tide(file: &str, tide: &TideRules) -> Result<(), DataError> {
+    let rate = i64::from(tide.rate_dm_per_s);
+    let span_dm = i64::from(tide.peak_m - tide.trough_m) * 10;
+    for (key, duration_s) in [("rise_s", tide.rise_s), ("fall_s", tide.fall_s)] {
+        if rate * i64::from(duration_s) != span_dm {
+            return Err(DataError::new(
+                file,
+                format!("tide: trough_m + rate_dm_per_s * {key} must equal peak_m"),
+            ));
         }
     }
     Ok(())
@@ -378,6 +472,67 @@ mod tests {
         );
         assert_eq!(data.balance.match_rules.input_delay_ticks, 1);
         assert_eq!(data.balance.match_rules.hash_every_ticks, 40);
+    }
+
+    #[test]
+    fn the_rule_blocks_hold_the_specs_values() {
+        let b = GameData::builtin().balance;
+        // Tide: canon 4 L408-415, 12.1 L3924, L3932
+        assert_eq!(
+            (
+                b.tide.trough_hold_s,
+                b.tide.rise_s,
+                b.tide.peak_hold_s,
+                b.tide.fall_s
+            ),
+            (30, 150, 30, 150)
+        );
+        assert_eq!(
+            (b.tide.trough_m, b.tide.peak_m, b.tide.rate_dm_per_s),
+            (120, 360, 16)
+        );
+        assert_eq!((b.tide.flood_hp_per_s, b.tide.swallow_ticks), (10, 1200));
+        assert_eq!(
+            (
+                b.tide.seal_before_s,
+                b.tide.seal_after_s,
+                b.tide.peak_notice_s,
+                b.tide.deck_band_from_m
+            ),
+            (60, 45, 60, 300)
+        );
+        assert_eq!(b.tide.cycle_ticks(), 7_200);
+        // Caps: canon 6 L531, E69
+        assert_eq!((b.caps.per_tick(), b.caps.pool()), (2_000, 160_000));
+        // Fall: 12.1 L3938, part 04 2.4 L2483, E5
+        assert_eq!(
+            (
+                b.fall.countdown_s,
+                b.fall.gravity_per_tick,
+                b.fall.terminal_per_tick
+            ),
+            (15, 245, 10_000)
+        );
+        assert_eq!(
+            (
+                b.fall.pay_share_pm,
+                b.fall.pay_cap,
+                b.fall.share_lp_per_anchor
+            ),
+            (250, 40, 150)
+        );
+        assert_eq!((b.fall.lean_mdeg, b.fall.underside_drop_m), (3_000, 40));
+        // Bridge limits: 12.1 L3940
+        assert_eq!((b.bridge.max_span_m, b.bridge.max_rise_m), (120, 40));
+    }
+
+    #[test]
+    fn a_tide_block_that_does_not_reach_its_peak_is_refused() {
+        // trough_m + rate * rise_s must equal peak_m (architecture 4.1)
+        let text = include_str!("../../../data/balance.ron").replace("rise_s: 150", "rise_s: 140");
+        let error = parse_balance(&text).unwrap_err();
+        assert_eq!(error.file, "balance.ron");
+        assert!(error.message.contains("tide"), "{}", error.message);
     }
 
     #[test]
