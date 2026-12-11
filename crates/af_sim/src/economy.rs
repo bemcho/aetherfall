@@ -2,7 +2,7 @@
 
 use crate::{Aether60, Faction, Seat};
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Player {
     pub seat: Seat,
     pub faction: Faction,

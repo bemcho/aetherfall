@@ -2,8 +2,7 @@
 
 use crate::{MilliHp, Seat, data::CapRules};
 
-/// Not `Copy`: a body is mutable match state, so a copy would be a stale snapshot.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Body {
     pub hp: MilliHp,
     pub max_hp: MilliHp,
@@ -109,7 +108,7 @@ mod tests {
     fn a_hit_on_a_dead_body_changes_nothing() {
         let mut b = Body::new(hp(10), false);
         b.hit(hp(10), Seat::West, &caps());
-        let before = b.clone();
+        let before = b;
         b.hit(hp(50), Seat::East, &caps());
         assert_eq!(b, before);
         assert_eq!(b.last_hit_by, Some(Seat::West));

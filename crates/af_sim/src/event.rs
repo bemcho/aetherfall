@@ -2,7 +2,7 @@
 
 use crate::{AnchorId, IslandId, Seat, SectionId, SquadId, command::Refusal};
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SimEvent {
     Refused {
         seat: Seat,

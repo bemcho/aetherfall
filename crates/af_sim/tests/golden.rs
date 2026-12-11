@@ -123,7 +123,7 @@ fn events_until(sim: &mut Sim, until: Tick) -> Vec<(Tick, SimEvent)> {
     while sim.tick() < until {
         let tick = sim.tick();
         sim.step(&[]);
-        all.extend(sim.events().iter().cloned().map(|e| (tick, e)));
+        all.extend(sim.events().iter().copied().map(|e| (tick, e)));
     }
     all
 }

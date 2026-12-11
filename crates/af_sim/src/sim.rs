@@ -385,7 +385,7 @@ fn phase_hits(state: &mut MatchState, data: &GameData, events: &mut Vec<SimEvent
         .hits
         .iter()
         .filter(|hit| hit.tick == state.tick)
-        .cloned()
+        .copied()
         .collect();
     for hit in due {
         hit_target(state, data, events, hit.target, hp(hit.hp.into()), hit.by);
@@ -580,6 +580,20 @@ mod tests {
 
     const STILLHOLD: IslandId = IslandId(0);
     const START: Cell = Cell { col: 64, row: 64 };
+
+    #[test]
+    fn task_1b_types_with_copy_fields_are_copy() {
+        fn require_copy<T: Copy>() {}
+
+        require_copy::<Body>();
+        require_copy::<Anchor>();
+        require_copy::<Pillar>();
+        require_copy::<Player>();
+        require_copy::<SimEvent>();
+        require_copy::<Destruction>();
+        require_copy::<Destroyed>();
+        require_copy::<ScriptedHit>();
+    }
 
     fn setup_from(text: &str) -> MatchSetup {
         MatchSetup {

@@ -64,7 +64,7 @@ impl Section {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Anchor {
     pub id: AnchorId,
     pub island: IslandId,
@@ -87,7 +87,7 @@ impl Anchor {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Pillar {
     pub id: PillarId,
     pub island: IslandId,

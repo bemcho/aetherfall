@@ -377,7 +377,7 @@ pub(crate) fn hit_target(
 ///
 /// The derived order (section, then the variant order of `Destroyed`) is the tie-break
 /// table of architecture 3.1.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) struct Destruction {
     pub section: SectionId,
     pub what: Destroyed,

@@ -30,7 +30,7 @@ pub struct Scenario {
 }
 
 /// A hit applied on `tick` as if `by` had fired it (architecture 3.12).
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct ScriptedHit {
     pub tick: Tick,
     pub target: Target,
