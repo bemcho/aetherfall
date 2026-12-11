@@ -16,7 +16,10 @@ use crate::{
     grid::Grid,
     hash::Fnv64,
     hp,
-    map::{Anchor, Island, Lip, Outcrop, Pillar, Section, Socket, SocketPair, Vein, build},
+    map::{
+        Anchor, Island, Lip, Outcrop, Pillar, Section, Socket, SocketPair, Vein, bridge_pairs,
+        build,
+    },
     movement::{self, Route},
     squad::{Dest, Order, Place, Squad},
     trace::{MatchSetup, ScriptedHit, SquadSpawn},
@@ -69,6 +72,7 @@ impl Sim {
         let map = build(&data).map_err(|error| SetupError {
             message: error.to_string(),
         })?;
+        let pairs = bridge_pairs(&map.islands, &map.sockets, &data.balance.bridge);
         let mut state = MatchState {
             tick: setup.scenario.start_tick,
             seed: setup.seed,
@@ -84,7 +88,7 @@ impl Sim {
             sockets: map.sockets,
             lips: map.lips,
             outcrops: map.outcrops,
-            pairs: Vec::new(),
+            pairs,
             destruction: Vec::new(),
             players: Seat::BOTH.map(|seat| start_player(&data, seat, setup.scenario.aether)),
             hits: Vec::new(),
@@ -164,6 +168,11 @@ impl Sim {
 
     pub fn outcrops(&self) -> &[Outcrop] {
         &self.state.outcrops
+    }
+
+    /// The bridge placements the socket table allows, computed once at the start.
+    pub fn bridge_pairs(&self) -> &[SocketPair] {
+        &self.state.pairs
     }
 
     pub fn player(&self, seat: Seat) -> &Player {

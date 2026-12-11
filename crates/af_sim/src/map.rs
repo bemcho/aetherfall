@@ -5,10 +5,10 @@ use crate::{
     LEN_PER_M, Layer, Len, LipId, Lp, MilliHp, OutcropId, PillarId, Pos2, Seat, SectionId,
     SectionRole, SocketId, Speed, VeinId,
     body::Body,
-    data::{BuildingKind, DataError, GameData, IslandData, MAP_FILE, MapData},
+    data::{BridgeRules, BuildingKind, DataError, GameData, IslandData, MAP_FILE, MapData},
     decimetres,
     grid::{Grid, snap_inside, snap_rect},
-    hp, metres,
+    hp, isqrt, metres,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -174,6 +174,54 @@ pub(crate) fn build_islands(map: &MapData) -> Vec<Island> {
             }
         })
         .collect()
+}
+
+/// Every pair of sockets on two different islands that is inside the bridge limits (L3994),
+/// sorted by `(a, b)` with `a < b`. The list is computed from the socket table, not authored.
+pub fn bridge_pairs(
+    islands: &[Island],
+    sockets: &[Socket],
+    bridge: &BridgeRules,
+) -> Vec<SocketPair> {
+    let max_span = metres(bridge.max_span_m.into());
+    let max_rise = metres(bridge.max_rise_m.into());
+    let map_pos = |socket: &Socket| {
+        let island = &islands[usize::from(socket.island.0)];
+        (
+            Pos2 {
+                x: island.centre.x + socket.pos.x,
+                y: island.centre.y + socket.pos.y,
+            },
+            island.deck_alt,
+        )
+    };
+    let mut pairs = Vec::new();
+    for (index, a) in sockets.iter().enumerate() {
+        for b in &sockets[index + 1..] {
+            let ((pos_a, alt_a), (pos_b, alt_b)) = (map_pos(a), map_pos(b));
+            let dist2 = pos_a.dist2(pos_b);
+            if a.island != b.island
+                && dist2 <= max_span * max_span
+                && (alt_a - alt_b).abs() <= max_rise
+            {
+                let length = Len::try_from(isqrt(dist2.unsigned_abs())).expect("a short span");
+                pairs.push(SocketPair {
+                    a: a.id,
+                    b: b.id,
+                    length,
+                });
+            }
+        }
+    }
+    pairs
+}
+
+/// A pair is usable while the sections under both sockets stand, whether or not a bridge is on it.
+pub fn pair_usable(pair: &SocketPair, sockets: &[Socket], sections: &[Section]) -> bool {
+    [pair.a, pair.b].into_iter().all(|id| {
+        let socket = &sockets[usize::from(id.0)];
+        sections[usize::from(socket.section.0)].attached()
+    })
 }
 
 const DECK: usize = Layer::Deck as usize;
@@ -401,7 +449,7 @@ impl StaticMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Layer, data::GameData, hp, testkit::sim, trace::Scenario};
+    use crate::{LEN_PER_DM, Layer, data::GameData, hp, testkit::sim, trace::Scenario};
 
     const fn cell(col: u16, row: u16) -> Cell {
         Cell { col, row }
@@ -596,6 +644,86 @@ mod tests {
         assert!(!deck.walkable(cell(5, 28)) && under.walkable(cell(5, 28))); // an outcrop is deck only
         assert!(!s.grid(IslandId(0), Layer::Underside).walkable(cell(14, 32))); // a flagship pillar still blocks
         assert!(deck.walkable(s.sockets()[2].cell) && deck.walkable(s.lips()[8].cell));
+    }
+
+    #[test] // Req 36, L3994
+    fn cinder_strait_has_exactly_26_pairs() {
+        let s = sim(Scenario::default());
+        let ids: Vec<(u8, u8)> = s.bridge_pairs().iter().map(|p| (p.a.0, p.b.0)).collect();
+        assert_eq!(
+            ids,
+            [
+                (0, 2),
+                (0, 3),
+                (1, 2),
+                (1, 3), // Stillhold - Bellwether
+                (4, 6),
+                (4, 7),
+                (5, 6),
+                (5, 7), // Bellwether - Vigil
+                (8, 11),
+                (8, 12),
+                (9, 11),
+                (9, 12),
+                (9, 15), // Vigil - Torch, and Vigil's south-east to Torch's south edge
+                (9, 22),
+                (10, 12),
+                (10, 22), // Vigil - The Sink; Vigil's south edge to Torch's south-west
+                (12, 23),
+                (13, 16),
+                (13, 17),
+                (14, 16),
+                (14, 17), // Torch - The Sink; Torch - Gallow
+                (15, 23),
+                (18, 20),
+                (18, 21),
+                (19, 20),
+                (19, 21), // Torch - The Sink; Gallow - Lowbell
+            ]
+        );
+    }
+
+    #[test] // L3994: 104, 108.2, 100, 116.0 and 119.9 m
+    fn pair_lengths_are_the_specs() {
+        let s = sim(Scenario::default());
+        let length = |a, b| {
+            s.bridge_pairs()
+                .iter()
+                .find(|p| (p.a.0, p.b.0) == (a, b))
+                .unwrap()
+                .length
+        };
+        assert_eq!(length(0, 2), metres(104));
+        assert_eq!(length(0, 3) / LEN_PER_DM, 1_082);
+        assert_eq!(length(10, 22), metres(100));
+        assert_eq!(length(9, 22) / LEN_PER_DM, 1_159); // 115.97 m, the spec's 116.0
+        assert_eq!(length(9, 15) / LEN_PER_DM, 1_199);
+    }
+
+    #[test] // the limits bind: The Sink is 80 m below Bellwether, Stillhold 80 m above Vigil
+    fn no_pair_is_longer_than_120_m_or_steeper_than_40_m() {
+        let s = sim(Scenario::default());
+        assert!(s.bridge_pairs().iter().all(|p| p.length <= metres(120)));
+        let alt = |id: SocketId| {
+            s.islands()[usize::from(s.sockets()[usize::from(id.0)].island.0)].deck_alt
+        };
+        assert!(
+            s.bridge_pairs()
+                .iter()
+                .all(|p| (alt(p.a) - alt(p.b)).abs() <= metres(40))
+        );
+    }
+
+    #[test] // Req 36
+    fn a_pair_is_usable_while_both_sections_stand() {
+        let s = sim(Scenario::default());
+        let mut sections = s.sections().to_vec();
+        let pair = s.bridge_pairs()[0]; // sockets 0 and 2: sections 0 and 2
+        assert!(pair_usable(&pair, s.sockets(), &sections));
+        sections[2].state = SectionState::Countdown { ticks_left: 10 };
+        assert!(pair_usable(&pair, s.sockets(), &sections)); // attached while it counts down
+        sections[2].state = SectionState::Falling { alt: 0, speed: 0 };
+        assert!(!pair_usable(&pair, s.sockets(), &sections));
     }
 
     #[test] // a vein blocks nothing until a Refinery stands on it (AC14); its cells are the Refinery's
