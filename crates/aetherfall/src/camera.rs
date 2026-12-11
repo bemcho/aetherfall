@@ -15,6 +15,7 @@ pub(crate) const PITCH_DEG: f32 = 60.0; // L3942
 pub(crate) const MIN_ZOOM_M: f32 = 200.0; // L3942
 pub(crate) const MAX_ZOOM_M: f32 = 1_500.0; // L3942
 pub(crate) const FOCUS_BOUNDS: [[f32; 2]; 2] = [[-760.0, -160.0], [760.0, 310.0]]; // AC15
+const SKY: Color = Color::srgb(0.05, 0.05, 0.07);
 
 #[derive(Resource, Clone, Debug)]
 pub(crate) struct DeckRects {
@@ -69,6 +70,10 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
                 .expect("a home deck");
             commands.spawn((
                 Camera3d::default(),
+                Camera {
+                    clear_color: ClearColorConfig::Custom(SKY),
+                    ..default()
+                },
                 DespawnOnExit(AppState::Match),
                 Projection::Perspective(PerspectiveProjection {
                     far: 8_000.0,

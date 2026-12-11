@@ -1,6 +1,6 @@
 //! Projects the last two simulation positions into the squad views.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use af_sim::{Pos3, SquadId};
 use bevy::prelude::*;
@@ -28,11 +28,11 @@ struct SquadAssets {
 }
 
 pub(crate) fn add_sync(app: &mut App) {
-    app.init_resource::<TickPositions>()
-        .add_systems(
-            OnEnter(AppState::Match),
-            (prepare_squad_assets, capture_positions),
-        )
+    app.add_systems(OnEnter(AppState::Match), prepare_squad_views)
+        .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
+            commands.remove_resource::<TickPositions>();
+            commands.remove_resource::<SquadAssets>();
+        })
         .add_systems(
             FixedUpdate,
             capture_positions
@@ -47,11 +47,21 @@ pub(crate) fn add_sync(app: &mut App) {
         );
 }
 
-fn prepare_squad_assets(
+fn prepare_squad_views(
+    game: Res<Match>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let now: BTreeMap<_, _> = game
+        .sim
+        .squads()
+        .map(|squad| (squad.id, game.sim.world_pos(squad)))
+        .collect();
+    commands.insert_resource(TickPositions {
+        prev: now.clone(),
+        now,
+    });
     commands.insert_resource(SquadAssets {
         mesh: meshes.add(Capsule3d::new(CAPSULE_RADIUS_M, CAPSULE_LENGTH_M)),
         material: materials.add(CAPSULE_COLOR),
@@ -75,22 +85,25 @@ fn sync_squad_views(
     time: Res<Time<Fixed>>,
     assets: Res<SquadAssets>,
     mut views: Query<(Entity, &SquadView, &mut Transform)>,
+    mut existing: Local<Vec<SquadId>>,
 ) {
     let t = time.overstep_fraction();
     let translation = |id, now| lerp_world(positions.prev[&id], now, t) + Vec3::Y * CAPSULE_LIFT_M;
-    let mut existing = BTreeSet::new();
+    existing.clear();
 
     for (entity, view, mut transform) in &mut views {
         if let Some(&now) = positions.now.get(&view.0) {
-            existing.insert(view.0);
+            existing.push(view.0);
             transform.translation = translation(view.0, now);
         } else {
             commands.entity(entity).despawn();
         }
     }
+    existing.sort_unstable();
     for (&id, &now) in &positions.now {
-        if !existing.contains(&id) {
+        if existing.binary_search(&id).is_err() {
             commands.spawn((
+                DespawnOnExit(AppState::Match),
                 SquadView(id),
                 Mesh3d(assets.mesh.clone()),
                 MeshMaterial3d(assets.material.clone()),
@@ -104,11 +117,15 @@ fn sync_squad_views(
 mod tests {
     use std::time::Duration;
 
-    use af_sim::{Action, Cell, Dest, IslandId, Layer};
+    use af_sim::{Action, Cell, Dest, IslandId, Layer, Sim, data::GameData};
     use bevy::{camera::primitives::MeshAabb, time::TimeUpdateStrategy};
 
     use super::*;
-    use crate::tests::{SKELETON_SCENARIO, Scratch, app, game_app};
+    use crate::{
+        convert::to_world,
+        scene::DeckSlab,
+        tests::{SKELETON_SCENARIO, Scratch, app, game_app},
+    };
 
     fn view(app: &mut App) -> (Entity, Vec3) {
         let world = app.world_mut();
@@ -130,6 +147,80 @@ mod tests {
         let bounds = meshes.get(&mesh.0).unwrap().get_aabb().unwrap();
         assert_eq!([at.x, at.z], [-601.0, -1.0]);
         assert!((at.y + bounds.min().y - 460.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn reentering_match_recreates_the_scene_and_seeds_both_positions() {
+        let scratch = Scratch::new("match-scene-reentry");
+        let mut app = game_app(&scratch, &["--scenario", SKELETON_SCENARIO]);
+        let default_clear = Color::srgb(0.1, 0.2, 0.3);
+        app.insert_resource(ClearColor(default_clear));
+        app.update();
+        let (old_view, old_at) = view(&mut app);
+
+        let mut lights = app.world_mut().query::<&DirectionalLight>();
+        let mut slabs = app.world_mut().query::<&DeckSlab>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Results);
+        app.update();
+        assert_eq!(lights.iter(app.world()).count(), 0);
+        assert_eq!(slabs.iter(app.world()).count(), 0);
+        assert!(app.world().get::<SquadView>(old_view).is_none());
+        assert!(!app.world().contains_resource::<TickPositions>());
+        assert_eq!(app.world().resource::<ClearColor>().0, default_clear);
+
+        let old_match = app.world().resource::<Match>();
+        let mut log = old_match.log.clone();
+        log.setup.scenario.squads[0].at.cell.col += 1;
+        let sim = Sim::new(GameData::builtin(), &log.setup).unwrap();
+        let at = sim.world_pos(sim.squad(SquadId(1)).unwrap());
+        let expected = to_world(at) + Vec3::Y * CAPSULE_LIFT_M;
+        assert_ne!(expected, old_at);
+        app.insert_resource(Match {
+            sim,
+            human: old_match.human,
+            log,
+            outbox: Vec::new(),
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            25,
+        )));
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Match);
+        app.update();
+
+        let (new_view, new_at) = view(&mut app);
+        assert_ne!(new_view, old_view);
+        assert_eq!(lights.iter(app.world()).count(), 1);
+        assert_eq!(slabs.iter(app.world()).count(), 7);
+        let mut cameras = app.world_mut().query_filtered::<&Camera, With<Camera3d>>();
+        let camera = cameras.single(app.world()).unwrap();
+        assert!(matches!(camera.clear_color, ClearColorConfig::Custom(_)));
+        assert_eq!(
+            app.world().resource::<Time<Fixed>>().overstep(),
+            Duration::from_millis(25)
+        );
+        let positions = app.world().resource::<TickPositions>();
+        assert_eq!(positions.prev[&SquadId(1)], at);
+        assert_eq!(positions.now[&SquadId(1)], at);
+        assert_eq!(new_at, expected);
+    }
+
+    #[test]
+    fn a_removed_view_is_recreated_on_the_next_frame() {
+        let scratch = Scratch::new("squad-view-recreate");
+        let mut app = app(&scratch, &["--scenario", SKELETON_SCENARIO]);
+        let (old_view, expected) = view(&mut app);
+        assert!(app.world_mut().despawn(old_view));
+
+        app.update();
+
+        let (new_view, at) = view(&mut app);
+        assert_ne!(new_view, old_view);
+        assert_eq!(at, expected);
     }
 
     #[test]

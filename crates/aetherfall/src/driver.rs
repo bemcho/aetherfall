@@ -250,6 +250,14 @@ impl Drop for StagedFile {
 }
 
 pub(crate) fn build_match(flags: &Flags) -> Result<Match, String> {
+    let (game, warning) = build_match_with_warning(flags)?;
+    if let Some(warning) = warning {
+        warn!("{warning}");
+    }
+    Ok(game)
+}
+
+fn build_match_with_warning(flags: &Flags) -> Result<(Match, Option<&'static str>), String> {
     if let Some(path) = &flags.record
         && path == &path.with_extension("hashes")
     {
@@ -264,12 +272,10 @@ pub(crate) fn build_match(flags: &Flags) -> Result<Match, String> {
         }
         None => GameData::builtin(),
     };
+    let data_hash = data.hash();
     let (source, log) = if let Some(path) = &flags.replay {
         let log = CommandLog::from_text(&read_file(path)?)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        if log.data_hash != data.hash() {
-            warn!("the log was recorded with other data");
-        }
         (path.display().to_string(), log)
     } else {
         let (source, scenario) = match &flags.scenario {
@@ -284,15 +290,17 @@ pub(crate) fn build_match(flags: &Flags) -> Result<Match, String> {
             seed: flags.seed,
             scenario,
         };
-        (source, CommandLog::new(data.hash(), setup))
+        (source, CommandLog::new(data_hash, setup))
     };
+    let warning = (log.data_hash != data_hash).then_some("the log was recorded with other data");
     let sim = Sim::new(data, &log.setup).map_err(|error| format!("{source}: {error}"))?;
-    Ok(Match {
+    let game = Match {
         sim,
         human: flags.seat,
         log,
         outbox: Vec::new(),
-    })
+    };
+    Ok((game, warning))
 }
 
 fn read_file(path: &Path) -> Result<String, String> {
@@ -308,7 +316,6 @@ mod tests {
         hash::LAYOUT_VERSION,
         trace::{assert_lines_match, read_fixture, run_log},
     };
-    use bevy::log::{Level, tracing, tracing_subscriber};
     use bevy::time::TimeUpdateStrategy;
     use gt_settings::{OpenSettings, SettingsOpen};
 
@@ -402,9 +409,10 @@ mod tests {
     fn a_replay_with_other_data_warns_and_still_builds_the_match() {
         let scratch = Scratch::new("replay-data-warning");
         let replay = scratch.0.join("replay.log");
-        let warnings = scratch.0.join("warnings.log");
-        let log = CommandLog::new(
-            GameData::builtin().hash() ^ 1,
+        let replay_flags = flags(&["--replay", replay.to_str().unwrap()]);
+        let data_hash = GameData::builtin().hash();
+        let mut log = CommandLog::new(
+            data_hash ^ 1,
             MatchSetup {
                 seed: 1,
                 scenario: Scenario {
@@ -415,21 +423,15 @@ mod tests {
         );
         fs::write(&replay, log.to_text()).unwrap();
 
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(Level::WARN)
-            .with_writer(fs::File::create(&warnings).unwrap())
-            .finish();
-        let game = tracing::subscriber::with_default(subscriber, || {
-            build_match(&flags(&["--replay", replay.to_str().unwrap()])).unwrap()
-        });
+        let (game, warning) = build_match_with_warning(&replay_flags).unwrap();
         assert_eq!(game.sim.tick(), 10);
         assert_eq!(game.log, log);
-        let warning = fs::read_to_string(warnings).unwrap();
-        assert!(
-            warning.contains("the log was recorded with other data"),
-            "{warning}"
-        );
+        assert_eq!(warning, Some("the log was recorded with other data"));
+
+        log.data_hash = data_hash;
+        fs::write(&replay, log.to_text()).unwrap();
+        let (_, warning) = build_match_with_warning(&replay_flags).unwrap();
+        assert_eq!(warning, None);
     }
 
     #[test]

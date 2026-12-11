@@ -6,7 +6,6 @@ use bevy::{light::CascadeShadowConfigBuilder, prelude::*};
 use crate::{AppState, convert, driver::Match};
 
 const SLAB_M: f32 = 8.0;
-const SKY: Color = Color::srgb(0.05, 0.05, 0.07);
 const WEST_FLAGSHIP: Color = Color::srgb(0.56, 0.37, 0.19);
 const EAST_FLAGSHIP: Color = Color::srgb(0.21, 0.46, 0.49);
 const PLATEAU: Color = Color::srgb(0.42, 0.43, 0.39);
@@ -31,8 +30,8 @@ fn spawn_scene(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    commands.insert_resource(ClearColor(SKY));
     commands.spawn((
+        DespawnOnExit(AppState::Match),
         DirectionalLight {
             shadow_maps_enabled: true,
             ..default()
@@ -53,6 +52,7 @@ fn spawn_scene(
             alt: island.deck_alt,
         });
         commands.spawn((
+            DespawnOnExit(AppState::Match),
             DeckSlab(island.id),
             Mesh3d(meshes.add(Cuboid::new(
                 convert::metres(island.size.x),
