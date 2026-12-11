@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    AnchorPart, IslandId, Layer, Len, Pos3, Seat, SquadId, Tick, aether,
+    AnchorId, AnchorPart, IslandId, IslandKind, Layer, Len, Pos3, Seat, SquadId, Tick, aether,
     body::Body,
     command::{Action, Command, Refusal},
     data::{CapRules, GameData, TideRules},
@@ -15,7 +15,7 @@ use crate::{
     event::{LossCause, SimEvent},
     fall::{
         Destroyed, Destruction, damageable, hit_target, phase_destruction, phase_falls,
-        place_island, place_section, remove_section,
+        place_island, remove_section, squad_section,
     },
     grid::Grid,
     hash::Fnv64,
@@ -109,6 +109,11 @@ impl Sim {
             })?;
         }
         state.hits.clone_from(&setup.scenario.hits);
+        for (index, &(anchor, seat)) in setup.scenario.holders.iter().enumerate() {
+            set_holder(&mut state, anchor, seat).map_err(|why| SetupError {
+                message: format!("holders[{index}]: {why}"),
+            })?;
+        }
         Ok(Self {
             data,
             state,
@@ -291,6 +296,19 @@ fn spawn_squad(state: &mut MatchState, data: &GameData, spawn: &SquadSpawn) -> R
             step_carry: 0,
         },
     );
+    Ok(())
+}
+
+/// A scenario can hand an anchor to a seat, except a flagship's, which is always its home's.
+fn set_holder(state: &mut MatchState, anchor: AnchorId, seat: Seat) -> Result<(), String> {
+    let anchor = state
+        .anchors
+        .get_mut(usize::from(anchor.0))
+        .ok_or_else(|| format!("{anchor:?} does not exist"))?;
+    if state.islands[usize::from(anchor.island.0)].kind == IslandKind::Flagship {
+        return Err(format!("{:?} is on a flagship island", anchor.id));
+    }
+    anchor.holder = Some(seat);
     Ok(())
 }
 
@@ -545,12 +563,7 @@ fn flood_damage(state: &mut MatchState, data: &GameData, island: IslandId) {
         }
         squad.hp = (squad.hp - damage).max(0);
         if squad.hp == 0 {
-            let layer = match squad.place {
-                Place::Ground { layer, .. } => layer,
-                _ => Layer::Deck,
-            };
-            let grid = &grids[usize::from(island.0)][layer as usize];
-            let section = place_section(&squad.place, islands, lips, grid)
+            let section = squad_section(grids, islands, lips, &squad.place)
                 .expect("a squad on an island is on one of its sections");
             destruction.push(Destruction {
                 section,

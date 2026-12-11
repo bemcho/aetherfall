@@ -3,14 +3,14 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    AnchorId, IslandId, Len, MilliHp, PillarId, Seat, SectionId, SectionRole, SocketId, Speed,
-    SquadId,
+    AnchorId, IslandId, Layer, Len, MilliHp, PillarId, Seat, SectionId, SectionRole, SocketId,
+    Speed, SquadId, aether,
     body::Body,
     data::{FallRules, GameData},
     event::{AnchorPart, LossCause, SimEvent},
     grid::Grid,
     map::{Anchor, Island, Lip, Pillar, Section, SectionState, Socket, SocketPair, section_of},
-    seconds,
+    mul_pm, seconds,
     sim::MatchState,
     squad::{Place, Target, remove_squad},
     tide,
@@ -133,12 +133,23 @@ fn start_countdowns(
         let section = &mut state.sections[usize::from(id.0)];
         if allowed {
             section.state = SectionState::Countdown { ticks_left };
+            section.countdown_by = payee(&state.anchors, section.island, by);
             events.push(SimEvent::CountdownStarted { section: id, by });
         } else {
             section.fall_refused = true;
             events.push(SimEvent::FallRefused { section: id });
         }
     }
+}
+
+/// The starter is paid for the fall only if the other seat held an anchor on that island, online
+/// or not, when the countdown started (Req 49).
+fn payee(anchors: &[Anchor], island: IslandId, starter: Option<Seat>) -> Option<Seat> {
+    starter.filter(|seat| {
+        anchors
+            .iter()
+            .any(|a| a.island == island && a.holder == Some(seat.other()))
+    })
 }
 
 /// The route guard (Req 46, Req 117; L3938, L4004). The fallen set is `section` and every
@@ -192,7 +203,11 @@ pub(crate) fn phase_falls(state: &mut MatchState, data: &GameData, events: &mut 
                     ticks_left: ticks_left - 1,
                 };
             }
-            SectionState::Countdown { .. } => detach_section(state, events, id),
+            SectionState::Countdown { .. } => {
+                detach_section(state, events, id);
+                queue_squads_on(state, id);
+                pay_destroyer(state, events, id, &data.balance.fall);
+            }
             SectionState::Falling { alt, speed } => {
                 let (alt, speed) = fall_step(alt, speed, &data.balance.fall);
                 state.sections[index].state = SectionState::Falling { alt, speed };
@@ -203,6 +218,15 @@ pub(crate) fn phase_falls(state: &mut MatchState, data: &GameData, events: &mut 
             SectionState::Stable | SectionState::Gone => {}
         }
     }
+}
+
+/// What the destroyer of a section on `island` is paid, in whole Aether (Req 49, E4, E5): a
+/// share of the lift of one section, which is half the island's anchors, capped.
+pub fn fall_payment(island: &Island, anchors: &[Anchor], fall: &FallRules) -> i32 {
+    let on_island = anchors.iter().filter(|anchor| anchor.island == island.id);
+    let share = i64::from(fall.share_lp_per_anchor) * on_island.count() as i64 / 2;
+    let payment = mul_pm(share, fall.pay_share_pm).min(i64::from(fall.pay_cap));
+    i32::try_from(payment).expect("a payment is capped")
 }
 
 /// The section leaves the map: it starts to fall from its deck's altitude and its cells are
@@ -216,6 +240,62 @@ fn detach_section(state: &mut MatchState, events: &mut Vec<SimEvent>, id: Sectio
     };
     remove_cells(state, id);
     events.push(SimEvent::SectionDetached { section: id });
+}
+
+/// The section a squad stands on, read from the grids of the match.
+pub(crate) fn squad_section(
+    grids: &[[Grid; 2]],
+    islands: &[Island],
+    lips: &[Lip],
+    place: &Place,
+) -> Option<SectionId> {
+    let layer = match place {
+        Place::Ground { layer, .. } => *layer,
+        _ => Layer::Deck,
+    };
+    let grid = &grids[usize::from(place_island(place)?.0)][layer as usize];
+    place_section(place, islands, lips, grid)
+}
+
+/// Every squad on the section is lost with it (Req 48): queued now, removed in phase 1 of the
+/// next tick.
+fn queue_squads_on(state: &mut MatchState, section: SectionId) {
+    let MatchState {
+        squads,
+        grids,
+        islands,
+        lips,
+        destruction,
+        ..
+    } = state;
+    for squad in squads.values() {
+        if squad_section(grids, islands, lips, &squad.place) == Some(section) {
+            destruction.push(Destruction {
+                section,
+                what: Destroyed::Squad(squad.id, LossCause::Fall),
+            });
+        }
+    }
+}
+
+/// The seat that started the countdown is paid on the detach tick (Req 49).
+fn pay_destroyer(
+    state: &mut MatchState,
+    events: &mut Vec<SimEvent>,
+    section: SectionId,
+    fall: &FallRules,
+) {
+    let section = &state.sections[usize::from(section.0)];
+    let Some(seat) = section.countdown_by else {
+        return;
+    };
+    let island = &state.islands[usize::from(section.island.0)];
+    let payment = fall_payment(island, &state.anchors, fall);
+    state.players[seat.index()].aether += aether(payment.into());
+    events.push(SimEvent::FallPaid {
+        seat,
+        aether: payment,
+    });
 }
 
 /// Whether a hit on `target` would change anything now. `false` for the kinds a later
@@ -316,11 +396,11 @@ pub(crate) enum Destroyed {
 mod tests {
     use super::*;
     use crate::{
-        Cell, IslandId, Layer, LipId, Place, Sim,
+        Action, Cell, Command, Dest, IslandId, Layer, LipId, Order, Place, Sim, aether,
         body::Body,
         metres,
-        testkit::{hits, kill, run_to, sim, step_on},
-        trace::Scenario,
+        testkit::{hits, kill, run_to, sim, spawn, step_on},
+        trace::{MatchSetup, Scenario},
     };
 
     #[test] // Req 15, architecture 3.1
@@ -729,5 +809,175 @@ mod tests {
         assert_eq!((s.pillars()[24].body.hp, s.pillars()[25].body.hp), (0, 0));
         assert_eq!(s.sections()[12].state, SectionState::Stable);
         assert!(s.islands()[6].owner.is_none() && s.sections()[13].attached()); // unowned ground that stays (Req 50)
+    }
+
+    #[test] // Req 48
+    fn what_stands_on_a_section_goes_with_it() {
+        let mut scenario = hits(&[kill(Target::Core(AnchorId(15)), 1600, 100, Seat::West)]);
+        scenario.squads = vec![
+            spawn(Seat::West, "Bulwark Squad", 6, 20, 60),
+            spawn(Seat::East, "Tideline Skirmishers", 6, 20, 10),
+        ];
+        let mut s = sim(scenario);
+        let (south, north) = (SquadId(1), SquadId(2));
+        run_to(&mut s, 1_200);
+        assert!(!s.anchors()[15].online(s.sections()) && s.anchors()[14].online(s.sections()));
+        assert_eq!(
+            step_on(&mut s, 1_200),
+            [SimEvent::SquadLost {
+                squad: south,
+                seat: Seat::West,
+                cause: LossCause::Fall
+            }]
+        );
+        assert!(s.squad(north).is_some());
+        assert!(!s.sections()[s.veins()[18].section.0 as usize].attached());
+    }
+
+    #[test] // Req 49, E4: 37, 18 and 40
+    fn the_fall_pays_a_quarter_of_the_lift_share_capped_at_40() {
+        let s = sim(Scenario::default());
+        let fall = &s.data().balance.fall;
+        let pay = |island: usize| fall_payment(&s.islands()[island], s.anchors(), fall);
+        assert_eq!(
+            (pay(6), pay(1), pay(2), pay(0), pay(5)),
+            (37, 37, 18, 40, 40)
+        );
+    }
+
+    #[test] // Req 49
+    fn the_starter_is_paid_on_the_detach_tick_when_the_other_seat_holds_an_anchor_there() {
+        let mut scenario = hits(&[kill(Target::Core(AnchorId(15)), 1600, 100, Seat::West)]);
+        scenario.holders = vec![(AnchorId(14), Seat::East)];
+        let mut s = sim(scenario);
+        run_to(&mut s, 1_199);
+        assert_eq!(s.sections()[13].countdown_by, Some(Seat::West));
+        assert_eq!(s.player(Seat::West).aether, aether(300));
+        assert_eq!(
+            step_on(&mut s, 1_199),
+            [
+                SimEvent::SectionDetached {
+                    section: SectionId(13)
+                },
+                SimEvent::FallPaid {
+                    seat: Seat::West,
+                    aether: 37
+                }
+            ]
+        );
+        assert_eq!(
+            (s.player(Seat::West).aether, s.player(Seat::East).aether),
+            (aether(337), aether(300))
+        );
+    }
+
+    #[test] // Req 49: demolition of unheld or own ground does not pay
+    fn nobody_is_paid_when_no_other_player_held_an_anchor_on_the_island() {
+        for holders in [
+            vec![],
+            vec![(AnchorId(14), Seat::West), (AnchorId(15), Seat::West)],
+        ] {
+            let mut scenario = hits(&[kill(Target::Core(AnchorId(15)), 1600, 100, Seat::West)]);
+            scenario.holders = holders;
+            let mut s = sim(scenario);
+            run_to(&mut s, 1_500);
+            assert_eq!(s.sections()[13].countdown_by, None);
+            assert_eq!(s.player(Seat::West).aether, aether(300));
+        }
+    }
+
+    #[test] // Req 49: an offline anchor still counts as held; a flagship section pays 40
+    fn a_flagship_outer_section_pays_its_destroyer_40() {
+        let mut s = sim(hits(&[
+            kill(Target::Core(AnchorId(12)), 1600, 100, Seat::West),
+            kill(Target::Core(AnchorId(13)), 1600, 100, Seat::West),
+        ]));
+        assert!(step_on(&mut s, 1_199).contains(&SimEvent::FallPaid {
+            seat: Seat::West,
+            aether: 40
+        }));
+    }
+
+    #[test] // Review Focus 3
+    fn a_squad_walking_toward_a_section_that_detaches_ends_at_rest_on_ground_that_exists() {
+        let mut scenario = hits(&[kill(Target::Core(AnchorId(15)), 1600, 100, Seat::West)]);
+        scenario.squads = vec![spawn(Seat::East, "Tideline Skirmishers", 6, 20, 2)];
+        let mut s = sim(scenario);
+        let id = SquadId(1);
+        let to = Dest {
+            island: IslandId(6),
+            layer: Layer::Deck,
+            cell: Cell { col: 20, row: 70 },
+        };
+        run_to(&mut s, 1_180); // 19 ticks at 6 m/s: still on the north half at 1,199
+        s.step(&[Command {
+            tick: 1_180,
+            seat: Seat::East,
+            action: Action::Move {
+                squads: vec![id],
+                to,
+                attack: false,
+            },
+        }]);
+        run_to(&mut s, 2_000);
+        let squad = s
+            .squad(id)
+            .expect("it was on the north half when the south half went");
+        let Place::Ground { pos, .. } = squad.place else {
+            panic!("not on the ground")
+        };
+        let cell = s.grid(IslandId(6), Layer::Deck).cell_at(pos).unwrap();
+        assert!(cell.row <= 37 && s.grid(IslandId(6), Layer::Deck).walkable(cell));
+        assert_eq!(squad.order, Order::Idle);
+        assert_eq!(s.grid(IslandId(6), Layer::Deck).resting(cell), Some(id));
+    }
+
+    #[test] // Review Focus 3
+    fn an_order_to_a_removed_cell_is_served_at_the_nearest_cell_that_exists() {
+        let mut scenario = hits(&[kill(Target::Core(AnchorId(15)), 1600, 100, Seat::West)]);
+        scenario.squads = vec![spawn(Seat::East, "Tideline Skirmishers", 6, 20, 30)];
+        let mut s = sim(scenario);
+        let id = SquadId(1);
+        run_to(&mut s, 1_500);
+        let to = Dest {
+            island: IslandId(6),
+            layer: Layer::Deck,
+            cell: Cell { col: 20, row: 45 },
+        };
+        s.step(&[Command {
+            tick: 1_500,
+            seat: Seat::East,
+            action: Action::Move {
+                squads: vec![id],
+                to,
+                attack: false,
+            },
+        }]);
+        assert!(
+            !s.events()
+                .iter()
+                .any(|e| matches!(e, SimEvent::Refused { .. }))
+        );
+        run_to(&mut s, 1_800);
+        let Place::Ground { pos, .. } = s.squad(id).unwrap().place else {
+            panic!()
+        };
+        assert_eq!(
+            s.grid(IslandId(6), Layer::Deck).cell_at(pos),
+            Some(Cell { col: 20, row: 37 })
+        );
+        assert_eq!(s.squad(id).unwrap().order, Order::Idle);
+    }
+
+    #[test]
+    fn a_holder_entry_for_a_flagship_anchor_is_refused_at_setup() {
+        let scenario = Scenario {
+            holders: vec![(AnchorId(0), Seat::East)],
+            ..Default::default()
+        };
+        let error = Sim::new(GameData::builtin(), &MatchSetup { seed: 1, scenario })
+            .err()
+            .unwrap();
+        assert!(error.message.starts_with("holders[0]"), "{error}");
     }
 }
