@@ -196,7 +196,9 @@ pub fn guard_allows(
 /// One tick of a falling section: gravity adds to the speed up to the terminal speed, then the
 /// section drops by the speed (L2483).
 pub fn fall_step(alt: Len, speed: Speed, fall: &FallRules) -> (Len, Speed) {
-    let speed = (speed + fall.gravity_per_tick).min(fall.terminal_per_tick);
+    let faster = i64::from(speed) + i64::from(fall.gravity_per_tick);
+    let speed = Speed::try_from(faster.min(i64::from(fall.terminal_per_tick)))
+        .expect("the terminal speed is a Speed");
     (alt - Len::from(speed), speed)
 }
 
@@ -704,6 +706,16 @@ mod tests {
                 (SectionState::Stable, SectionState::Stable)
             );
         }
+    }
+
+    #[test]
+    fn the_fall_step_caps_the_speed_before_it_can_overflow() {
+        let fall = FallRules {
+            gravity_per_tick: i32::MAX,
+            ..GameData::builtin().balance.fall
+        };
+        let (alt, speed) = fall_step(metres(650), i32::MAX - 1, &fall);
+        assert_eq!((alt, speed), (metres(650) - 10_000, 10_000));
     }
 
     #[test] // part 04 2.4 L2483, worked example: 650 m, 629.91 m after 40 ticks at 19.6 m/s

@@ -352,7 +352,45 @@ fn validate_balance(file: &str, balance: &Balance) -> Result<(), DataError> {
             return Err(DataError::new(file, format!("{key} must be positive")));
         }
     }
-    validate_tide(file, &balance.tide)
+    validate_tide(file, &balance.tide)?;
+    validate_caps(file, &balance.caps)?;
+    validate_fall(file, &balance.fall)
+}
+
+/// The cap drains at a positive rate, and a full pool is a whole number of milli-HP in `i64`.
+fn validate_caps(file: &str, caps: &CapRules) -> Result<(), DataError> {
+    let error = |message: &str| DataError::new(file, format!("caps: {message}"));
+    if caps.hp_per_s <= 0 {
+        return Err(error("hp_per_s must be positive"));
+    }
+    let pool_ticks = caps.pool_s.checked_mul(TICK_HZ);
+    if caps.pool_s == 0
+        || pool_ticks.is_none_or(|ticks| caps.per_tick().checked_mul(i64::from(ticks)).is_none())
+    {
+        return Err(error(
+            "pool_s must be positive and give a pool that fits in i64",
+        ));
+    }
+    Ok(())
+}
+
+/// A countdown is at least one tick and fits a section's `u16` tick counter; a fall has positive
+/// gravity and terminal speed.
+fn validate_fall(file: &str, fall: &FallRules) -> Result<(), DataError> {
+    let error = |message: &str| DataError::new(file, format!("fall: {message}"));
+    let countdown_ticks = u64::from(fall.countdown_s) * u64::from(TICK_HZ);
+    if countdown_ticks == 0 || u16::try_from(countdown_ticks).is_err() {
+        return Err(error("countdown_s must be positive and at most 3276"));
+    }
+    for (key, value) in [
+        ("gravity_per_tick", fall.gravity_per_tick),
+        ("terminal_per_tick", fall.terminal_per_tick),
+    ] {
+        if value <= 0 {
+            return Err(error(&format!("{key} must be positive")));
+        }
+    }
+    Ok(())
 }
 
 /// The surface must reach `peak_m` from `trough_m` over the rise, and return over the fall.
@@ -365,6 +403,12 @@ fn validate_tide(file: &str, tide: &TideRules) -> Result<(), DataError> {
     let rate = i64::from(tide.rate_dm_per_s);
     if rate <= 0 {
         return Err(error("rate_dm_per_s must be positive"));
+    }
+    if tide.flood_hp_per_s < 0 {
+        return Err(error("flood_hp_per_s must not be negative"));
+    }
+    if tide.swallow_ticks == 0 {
+        return Err(error("swallow_ticks must be positive"));
     }
     let cycle_s: u64 = [
         tide.trough_hold_s,
@@ -860,6 +904,89 @@ mod tests {
             let error = copy.error(BALANCE_FILE, "tide");
             assert!(error.message.contains("rate_dm_per_s"), "{error}");
         }
+    }
+
+    /// Loads a copy of the data with one `balance.ron` text replaced and names the field.
+    fn refused_balance(from: &str, to: &str, block: &str, field: &str) {
+        let copy = DataCopy::new();
+        copy.change(BALANCE_FILE, |text| text.replace(from, to));
+        let error = copy.error(BALANCE_FILE, block);
+        assert!(error.message.contains(field), "{error}");
+    }
+
+    #[test]
+    fn a_countdown_that_is_zero_or_too_long_for_a_section_state_names_its_field() {
+        // 15 s is 300 ticks; a section holds at most u16::MAX = 3,276 s
+        for countdown in ["0", "3277", "4294967295"] {
+            refused_balance(
+                "countdown_s: 15",
+                &format!("countdown_s: {countdown}"),
+                "fall",
+                "countdown_s",
+            );
+        }
+        let text = include_str!("../../../data/balance.ron")
+            .replace("countdown_s: 15", "countdown_s: 3276");
+        assert_eq!(parse_balance(&text).unwrap().fall.countdown_s, 3276);
+    }
+
+    #[test]
+    fn fall_speeds_that_are_not_positive_name_their_field() {
+        for value in ["0", "-245"] {
+            refused_balance(
+                "gravity_per_tick: 245",
+                &format!("gravity_per_tick: {value}"),
+                "fall",
+                "gravity_per_tick",
+            );
+            refused_balance(
+                "terminal_per_tick: 10000",
+                &format!("terminal_per_tick: {value}"),
+                "fall",
+                "terminal_per_tick",
+            );
+        }
+    }
+
+    #[test]
+    fn a_nonpositive_damage_cap_or_pool_names_its_field() {
+        for value in ["0", "-40"] {
+            refused_balance(
+                "hp_per_s: 40",
+                &format!("hp_per_s: {value}"),
+                "caps",
+                "hp_per_s",
+            );
+        }
+        refused_balance("pool_s: 4", "pool_s: 0", "caps", "pool_s");
+    }
+
+    #[test]
+    fn a_damage_pool_that_overflows_milli_hp_names_its_field() {
+        let text = include_str!("../../../data/balance.ron")
+            .replace("hp_per_s: 40", "hp_per_s: 2000000000")
+            .replace("pool_s: 4", "pool_s: 4000000000");
+        let error = parse_balance(&text).unwrap_err();
+        assert!(
+            error.message.contains("caps") && error.message.contains("pool_s"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn negative_flood_damage_and_a_zero_swallow_threshold_name_their_field() {
+        refused_balance(
+            "flood_hp_per_s: 10",
+            "flood_hp_per_s: -10",
+            "tide",
+            "flood_hp_per_s",
+        );
+        refused_balance(
+            "swallow_ticks: 1200",
+            "swallow_ticks: 0",
+            "tide",
+            "swallow_ticks",
+        );
     }
 
     #[test]
