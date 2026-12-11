@@ -20,7 +20,24 @@ pub(crate) struct Route {
     pub(crate) cells: VecDeque<Cell>,
     pub(crate) revision: u32,
     pub(crate) needs_plan: bool,
-    pub(crate) wait_until: Option<Tick>,
+    wait_until: WaitUntil,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(isize)] // Hash None and Replan like the original Option<Tick>.
+enum WaitUntil {
+    None = 0,
+    Replan(Tick) = 1,
+    Displace(Tick) = 2,
+}
+
+impl WaitUntil {
+    fn pending_deadline(self, tick: Tick) -> Option<Tick> {
+        match self {
+            Self::Replan(until) | Self::Displace(until) if tick < until => Some(until),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn resolve_dest(grid: &Grid, squad: SquadId, wanted: Cell) -> Option<Cell> {
@@ -68,7 +85,7 @@ fn plan_from(
             cells,
             revision: grid.revision(),
             needs_plan: false,
-            wait_until: None,
+            wait_until: WaitUntil::None,
         },
     ))
 }
@@ -118,12 +135,19 @@ pub(crate) fn displace(state: &mut MatchState, squad: SquadId) {
     };
     let grid = &state.grids[usize::from(island.0)][layer as usize];
     let route = state.routes.get_mut(&squad).expect("route to displace");
+    if matches!(route.wait_until, WaitUntil::Displace(until) if state.tick < until) {
+        return;
+    }
     route.needs_plan = true;
     if let Some(free) = grid.cell_at(*pos).and_then(|here| nearest_free(grid, here)) {
         *pos = grid.centre(free);
-        route.wait_until = None;
+        route.wait_until = WaitUntil::None;
     } else {
-        wait_to_replan(route, state.tick);
+        let retry_at = route
+            .wait_until
+            .pending_deadline(state.tick)
+            .unwrap_or_else(|| state.tick.saturating_add(WAIT_RETRY_TICKS));
+        wait_for_retry(route, WaitUntil::Displace(retry_at));
     }
 }
 
@@ -155,7 +179,7 @@ fn move_squad(state: &mut MatchState, data: &GameData, squad: SquadId, replans: 
         return;
     }
     if route.needs_plan {
-        if *replans >= PLANS_PER_TICK || route.wait_until.is_some_and(|until| state.tick < until) {
+        if *replans >= PLANS_PER_TICK || route.wait_until.pending_deadline(state.tick).is_some() {
             return;
         }
         *replans += 1;
@@ -213,9 +237,10 @@ fn replan(state: &mut MatchState, squad: SquadId, island: IslandId, layer: Layer
             route.cells.push_back(here);
         }
         route.needs_plan = false;
-        route.wait_until = None;
+        route.wait_until = WaitUntil::None;
     } else {
-        wait_to_replan(route, state.tick);
+        let retry_at = state.tick.saturating_add(WAIT_RETRY_TICKS);
+        wait_for_retry(route, WaitUntil::Replan(retry_at));
     }
 }
 
@@ -286,10 +311,10 @@ fn free_for(grid: &Grid, squad: SquadId, cell: Cell) -> bool {
     grid.resting(cell).is_none_or(|owner| owner == squad)
 }
 
-fn wait_to_replan(route: &mut Route, tick: Tick) {
+fn wait_for_retry(route: &mut Route, wait_until: WaitUntil) {
     route.cells.clear();
     route.needs_plan = true;
-    route.wait_until = Some(tick.saturating_add(WAIT_RETRY_TICKS));
+    route.wait_until = wait_until;
 }
 
 #[cfg(test)]
@@ -773,7 +798,10 @@ mod tests {
     fn displacement_ignores_the_replan_wait_timer() {
         let mut sim = stage_waiting_squads();
         run(&mut sim, &[], 13);
-        assert!(sim.state.routes[&SECOND].wait_until.unwrap() > sim.tick());
+        assert!(matches!(
+            sim.state.routes[&SECOND].wait_until,
+            WaitUntil::Replan(until) if until > sim.tick()
+        ));
         // Clear the resting squad before blocking the cell it shared with the waiter.
         let from = dest(VIGIL, 11, 10);
         let freed = dest(VIGIL, 12, 10);
@@ -783,7 +811,55 @@ mod tests {
         block(&mut sim, freed, 1, 1, false);
         run(&mut sim, &[], 14);
         assert_eq!(pos(&sim, SECOND), centre(&sim, freed));
-        assert_eq!(sim.state.routes[&SECOND].wait_until, None);
+        assert_eq!(sim.state.routes[&SECOND].wait_until, WaitUntil::None);
+    }
+
+    fn stage_blocked_squad() -> (Sim, Dest) {
+        let here = dest(VIGIL, 10, 10);
+        let mut sim = staged(VIGIL, Seat::West, BULWARK, &[(10, 10)]);
+        let to = dest(VIGIL, 12, 10);
+        run(&mut sim, &[command(1, Seat::West, &[FIRST], to)], 2);
+        let grid = sim.grid(VIGIL, Layer::Deck);
+        let (cols, rows) = (grid.cols(), grid.rows());
+        block(&mut sim, dest(VIGIL, 0, 0), cols, rows, true);
+        (sim, here)
+    }
+
+    #[test]
+    fn a_blocked_squad_replans_at_the_original_deadline_when_its_cell_reopens() {
+        let (mut sim, here) = stage_blocked_squad();
+        let deadline = sim.tick() + WAIT_RETRY_TICKS;
+        sim.step(&[]);
+        assert_eq!(
+            sim.state.routes[&FIRST].wait_until,
+            WaitUntil::Displace(deadline)
+        );
+
+        run(&mut sim, &[], deadline);
+        block(&mut sim, here, 1, 1, false);
+        sim.step(&[]);
+        assert_at_rest(&sim, FIRST, here);
+    }
+
+    #[test]
+    fn a_failed_displacement_retries_only_when_its_deadline_is_reached() {
+        let (mut sim, _) = stage_blocked_squad();
+        let deadline = sim.tick() + WAIT_RETRY_TICKS;
+        let before = pos(&sim, FIRST);
+        let freed = dest(VIGIL, 11, 10);
+
+        run(&mut sim, &[], deadline - 1);
+        block(&mut sim, freed, 1, 1, false);
+        run(&mut sim, &[], deadline);
+        assert_eq!(pos(&sim, FIRST), before);
+        assert_eq!(
+            sim.state.routes[&FIRST].wait_until,
+            WaitUntil::Displace(deadline)
+        );
+
+        sim.step(&[]);
+        assert_eq!(pos(&sim, FIRST), centre(&sim, freed));
+        assert_eq!(sim.state.routes[&FIRST].wait_until, WaitUntil::None);
     }
 
     #[test]
@@ -795,11 +871,20 @@ mod tests {
         assert_eq!(pos(&sim, SECOND), centre(&sim, to));
         assert_eq!(order(&sim, SECOND), Order::Move { to });
         assert!(sim.events().is_empty());
-        let next_retry = sim.state.routes[&SECOND].wait_until.unwrap();
+        let next_retry = sim.state.routes[&SECOND]
+            .wait_until
+            .pending_deadline(sim.tick())
+            .unwrap();
         run(&mut sim, &[], next_retry);
-        assert_eq!(sim.state.routes[&SECOND].wait_until, Some(next_retry));
+        assert_eq!(
+            sim.state.routes[&SECOND].wait_until,
+            WaitUntil::Replan(next_retry)
+        );
         run(&mut sim, &[], next_retry + 1);
-        assert_eq!(sim.state.routes[&SECOND].wait_until, Some(next_retry + 20));
+        assert_eq!(
+            sim.state.routes[&SECOND].wait_until,
+            WaitUntil::Replan(next_retry + 20)
+        );
         assert_eq!(pos(&sim, SECOND), centre(&sim, to));
         let freed = dest(VIGIL, 12, 10);
         block(&mut sim, freed, 1, 1, false);
