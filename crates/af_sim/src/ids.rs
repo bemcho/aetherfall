@@ -69,6 +69,7 @@ pub enum SectionRole {
     Plain,
 }
 
+/// Ordered by column, then row. Use `Grid::index` for cell-index tie-breaks.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub struct Cell {
     pub col: u16,

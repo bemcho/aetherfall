@@ -4,47 +4,47 @@
         soldiers: 5, soldier_hp: 140, armour: 1, speed_mps: 4, sight_m: 40, build_s: 18,
         weapon: (name: "Heavy rifle", damage: 10, kind: Kinetic, fire_rate_pm: 900, range_m: 45, min_range_m: 0, suppression: 8, set_s: 1),
         flood_immune: false, capture_s: 20, cut_s: 4, bridge_terms: None,
-    ),
+    ), // L3952; roster L3018
     (
         name: "Breacher Squad", faction: Ironcrown, tier: 1, role: Raider, cost: 125,
         soldiers: 5, soldier_hp: 130, armour: 0, speed_mps: 4, sight_m: 35, build_s: 18,
         weapon: (name: "Breach shotgun", damage: 16, kind: Explosive, fire_rate_pm: 500, range_m: 25, min_range_m: 0, suppression: 9, set_s: 1),
         flood_immune: false, capture_s: 20, cut_s: 4, bridge_terms: None,
-    ),
+    ), // L3953; roster L3019
     (
         name: "Shieldline Engineers", faction: Ironcrown, tier: 1, role: Support, cost: 110,
         soldiers: 5, soldier_hp: 100, armour: 0, speed_mps: 4, sight_m: 40, build_s: 20,
         weapon: (name: "Carbine", damage: 8, kind: Kinetic, fire_rate_pm: 1000, range_m: 40, min_range_m: 0, suppression: 5, set_s: 1),
         flood_immune: false, capture_s: 20, cut_s: 4, bridge_terms: Some((cost: 20, build_s: 5)),
-    ),
+    ), // L3954; roster L3020
     (
         name: "Siege Mortar Team", faction: Ironcrown, tier: 2, role: Ranged, cost: 135,
         soldiers: 5, soldier_hp: 120, armour: 0, speed_mps: 3, sight_m: 90, build_s: 25,
         weapon: (name: "Siege mortar", damage: 30, kind: Explosive, fire_rate_pm: 200, range_m: 90, min_range_m: 40, suppression: 5, set_s: 2),
         flood_immune: false, capture_s: 20, cut_s: 4, bridge_terms: None,
-    ),
+    ), // L3955; roster L3021
     (
         name: "Tideline Skirmishers", faction: Tidewardens, tier: 1, role: Line, cost: 110,
         soldiers: 5, soldier_hp: 110, armour: 0, speed_mps: 6, sight_m: 45, build_s: 12,
         weapon: (name: "Carbine", damage: 8, kind: Kinetic, fire_rate_pm: 1000, range_m: 45, min_range_m: 0, suppression: 5, set_s: 1),
         flood_immune: true, capture_s: 20, cut_s: 4, bridge_terms: None,
-    ),
+    ), // L3956; roster L3132
     (
         name: "Salvage Crew", faction: Tidewardens, tier: 1, role: Support, cost: 100,
         soldiers: 5, soldier_hp: 100, armour: 0, speed_mps: 5, sight_m: 40, build_s: 14,
         weapon: (name: "Salvage carbine", damage: 6, kind: Kinetic, fire_rate_pm: 1000, range_m: 35, min_range_m: 0, suppression: 4, set_s: 1),
         flood_immune: true, capture_s: 10, cut_s: 4, bridge_terms: None,
-    ),
+    ), // L3957; roster L3133
     (
         name: "Undertow Divers", faction: Tidewardens, tier: 1, role: Raider, cost: 115,
         soldiers: 5, soldier_hp: 90, armour: 0, speed_mps: 4, sight_m: 35, build_s: 16,
         weapon: (name: "Breaker hammer", damage: 14, kind: Explosive, fire_rate_pm: 600, range_m: 10, min_range_m: 0, suppression: 5, set_s: 1),
         flood_immune: true, capture_s: 20, cut_s: 2, bridge_terms: None,
-    ),
+    ), // L3958; roster L3134
     (
         name: "Stormlance Team", faction: Tidewardens, tier: 2, role: Ranged, cost: 105,
         soldiers: 5, soldier_hp: 100, armour: 0, speed_mps: 4, sight_m: 60, build_s: 22,
         weapon: (name: "Stormlance", damage: 20, kind: Energy, fire_rate_pm: 300, range_m: 60, min_range_m: 0, suppression: 3, set_s: 2),
         flood_immune: true, capture_s: 20, cut_s: 4, bridge_terms: None,
-    ),
+    ), // L3959; roster L3135
 ]

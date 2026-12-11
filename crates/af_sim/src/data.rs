@@ -70,6 +70,7 @@ impl GameData {
             map: parse_ron(map_file, map)?,
             source_hash: fnv1a(texts.concat().as_bytes()),
         };
+        validate_balance(balance_file, &data.balance)?;
         validate_units(units_file, &data.units)?;
         validate_map(map_file, &data.map)?;
         Ok(data)
@@ -212,6 +213,19 @@ pub struct BuildingDef {
 
 fn parse_ron<T: DeserializeOwned>(file: &str, text: &str) -> Result<T, DataError> {
     ron::from_str(text).map_err(|error| DataError::new(file, error.to_string()))
+}
+
+fn validate_balance(file: &str, balance: &Balance) -> Result<(), DataError> {
+    let rules = &balance.match_rules;
+    for (key, value) in [
+        ("hash_every_ticks", rules.hash_every_ticks),
+        ("hard_stop_s", rules.hard_stop_s),
+    ] {
+        if value == 0 {
+            return Err(DataError::new(file, format!("{key} must be positive")));
+        }
+    }
+    Ok(())
 }
 
 fn validate_units(file: &str, units: &[UnitDef]) -> Result<(), DataError> {
@@ -401,6 +415,44 @@ mod tests {
     }
 
     #[test]
+    fn the_unit_weapon_and_special_action_values_match_the_roster() {
+        // Damage, fire rate, suppression, setup, capture, cut, bridge terms.
+        let expected = [
+            (10, 900, 8, 1, 20, 4, None),
+            (16, 500, 9, 1, 20, 4, None),
+            (8, 1_000, 5, 1, 20, 4, Some((20, 5))),
+            (30, 200, 5, 2, 20, 4, None),
+            (8, 1_000, 5, 1, 20, 4, None),
+            (6, 1_000, 4, 1, 10, 4, None),
+            (14, 600, 5, 1, 20, 2, None),
+            (20, 300, 3, 2, 20, 4, None),
+        ];
+        let data = GameData::builtin();
+        assert_eq!(data.units.len(), expected.len());
+        for (unit, expected) in data.units.iter().zip(expected) {
+            let weapon = &unit.weapon;
+            let bridge_terms = unit
+                .bridge_terms
+                .as_ref()
+                .map(|terms| (terms.cost, terms.build_s));
+            assert_eq!(
+                (
+                    weapon.damage,
+                    weapon.fire_rate_pm,
+                    weapon.suppression,
+                    weapon.set_s,
+                    unit.capture_s,
+                    unit.cut_s,
+                    bridge_terms
+                ),
+                expected,
+                "{}",
+                unit.name,
+            );
+        }
+    }
+
+    #[test]
     fn the_lane_is_laid_out_as_12_3_says() {
         let data = GameData::builtin();
         let islands = &data.map.islands;
@@ -475,6 +527,18 @@ mod tests {
         assert!(error.message.contains("Unexpected end of RON"), "{error}");
 
         for (file, before, after, expected) in [
+            (
+                "balance.ron",
+                "hash_every_ticks: 40",
+                "hash_every_ticks: 0",
+                "hash_every_ticks must be positive",
+            ),
+            (
+                "balance.ron",
+                "hard_stop_s: 2100",
+                "hard_stop_s: 0",
+                "hard_stop_s must be positive",
+            ),
             (
                 "units.ron",
                 "faction: Ironcrown",

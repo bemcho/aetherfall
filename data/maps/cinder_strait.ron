@@ -1,33 +1,34 @@
 (
     name: "Cinder Strait",
+    // Lane footprint edges and gaps: L3979. Altitude steps: L4002.
     islands: [
         (
             name: "Stillhold", kind: Flagship, home_of: Some(West), faction: Some(Ironcrown),
             centre_m: (-600, 0), size_m: (260, 260), deck_m: 460,
-        ),
+        ), // L3971
         (
             name: "Bellwether", kind: Plateau, home_of: None, faction: None,
             centre_m: (-291, 0), size_m: (150, 150), deck_m: 420,
-        ),
+        ), // L3972
         (
             name: "Vigil", kind: Spire, home_of: None, faction: None,
             centre_m: (-82, 0), size_m: (60, 60), deck_m: 380,
-        ),
+        ), // L3973
         (
             name: "Torch", kind: Spire, home_of: None, faction: None,
             centre_m: (82, 0), size_m: (60, 60), deck_m: 380,
-        ),
+        ), // L3974
         (
             name: "Gallow", kind: Plateau, home_of: None, faction: None,
             centre_m: (291, 0), size_m: (150, 150), deck_m: 420,
-        ),
+        ), // L3975
         (
             name: "Lowbell", kind: Flagship, home_of: Some(East), faction: Some(Tidewardens),
             centre_m: (600, 0), size_m: (260, 260), deck_m: 400,
-        ),
+        ), // L3976
         (
             name: "The Sink", kind: Plateau, home_of: None, faction: None,
             centre_m: (0, 205), size_m: (150, 150), deck_m: 340,
-        ),
+        ), // L3977
     ],
 )

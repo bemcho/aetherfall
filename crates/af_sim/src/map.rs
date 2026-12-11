@@ -21,13 +21,13 @@ pub(crate) fn build_islands(map: &MapData) -> Vec<Island> {
         .iter()
         .enumerate()
         .map(|(index, row)| {
-            let north = u8::try_from(index * 2).expect("validated section count");
+            let id = u8::try_from(index).expect("validated island count");
             let size = Pos2 {
                 x: metres(i64::from(row.size_m.0)),
                 y: metres(i64::from(row.size_m.1)),
             };
             Island {
-                id: IslandId(north / 2),
+                id: IslandId(id),
                 name: row.name.clone(),
                 kind: row.kind,
                 centre: Pos2 {
@@ -39,7 +39,7 @@ pub(crate) fn build_islands(map: &MapData) -> Vec<Island> {
                 cols: u16::try_from(size.x / CELL_LEN).expect("validated grid width"),
                 rows: u16::try_from(size.y / CELL_LEN).expect("validated grid height"),
                 home_of: row.home_of,
-                sections: [SectionId(north), SectionId(north + 1)],
+                sections: [SectionId(id * 2), SectionId(id * 2 + 1)],
             }
         })
         .collect()

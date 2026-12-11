@@ -6,7 +6,7 @@ use crate::{CELL_LEN, Cell, CellRect, Dir8, Len, Pos2, SquadId};
 
 const BLOCKED: u8 = 1 << 0;
 const SLOW: u8 = 1 << 1;
-const REMOVED: u8 = 1 << 2;
+const REMOVED: u8 = 1 << 2; // set by M2's set_removed
 
 pub(crate) const STRAIGHT_COST: i64 = 1_000; // L2835
 pub(crate) const DIAGONAL_COST: i64 = 1_414; // L2835
