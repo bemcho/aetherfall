@@ -1,11 +1,15 @@
 //! The destruction queue and the rules that make a section fall (M2).
 
+use std::collections::BTreeMap;
+
 use crate::{
     AnchorId, IslandId, MilliHp, PillarId, Seat, SectionId, SectionRole, SquadId,
+    body::Body,
     data::GameData,
     event::{AnchorPart, LossCause, SimEvent},
     grid::Grid,
-    map::{Anchor, Island, Lip, Section, SectionState, section_of},
+    map::{Anchor, Island, Lip, Pillar, Section, SectionState, section_of},
+    seconds,
     sim::MatchState,
     squad::{Place, Target, remove_squad},
 };
@@ -56,20 +60,78 @@ pub(crate) fn remove_section(
 /// Phase 1: applies what the last tick queued, in the tie-break order of architecture 3.1.
 pub(crate) fn phase_destruction(
     state: &mut MatchState,
-    _data: &GameData,
+    data: &GameData,
     events: &mut Vec<SimEvent>,
 ) {
     let mut queue = std::mem::take(&mut state.destruction);
     queue.sort();
     queue.dedup();
-    for Destruction { what, .. } in queue {
-        match what {
+    for Destruction { what, .. } in &queue {
+        match *what {
             Destroyed::Squad(id, cause) => remove_squad(state, events, id, cause),
             Destroyed::AnchorPart(anchor, part) => {
                 events.push(SimEvent::AnchorOffline { anchor, part });
             }
             // The view reads the pillar's body; nothing is raised.
             Destroyed::Pillar(_) => {}
+        }
+    }
+    start_countdowns(state, data, events, &queue);
+}
+
+/// Both pillars of the section are at 0 HP, or it has a Gravity Core and every one on it is at
+/// 0 HP (Req 44, Req 45). Pylons are not looked at.
+pub fn triggered(section: &Section, anchors: &[Anchor], pillars: &[Pillar]) -> bool {
+    let pillars = pillars.iter().filter(|p| p.section == section.id);
+    let cores = anchors.iter().filter(|a| a.section == section.id);
+    all_down(pillars.map(|p| &p.body)) || all_down(cores.map(|a| &a.core))
+}
+
+/// At least one body, and every one at 0 HP.
+fn all_down<'a>(mut bodies: impl Iterator<Item = &'a Body>) -> bool {
+    bodies.next().is_some_and(|first| !first.alive()) && bodies.all(|body| !body.alive())
+}
+
+/// The trigger pass, at the end of phase 1: each section that lost a Core or a pillar this
+/// tick, lowest `SectionId` first, starts its countdown if it is `Stable`, not refused, not a
+/// Keel and `triggered` (Req 47). `by` is the last hit on the entry that sorts last.
+fn start_countdowns(
+    state: &mut MatchState,
+    data: &GameData,
+    events: &mut Vec<SimEvent>,
+    queue: &[Destruction],
+) {
+    let mut candidates: BTreeMap<SectionId, Option<Seat>> = BTreeMap::new();
+    for entry in queue {
+        let by = match entry.what {
+            Destroyed::AnchorPart(id, AnchorPart::Core) => {
+                state.anchors[usize::from(id.0)].core.last_hit_by
+            }
+            Destroyed::Pillar(id) => state.pillars[usize::from(id.0)].body.last_hit_by,
+            _ => continue,
+        };
+        candidates.insert(entry.section, by);
+    }
+    let ticks_left = u16::try_from(seconds(data.balance.fall.countdown_s))
+        .expect("the countdown fits a section state");
+    for (id, by) in candidates {
+        let section = &state.sections[usize::from(id.0)];
+        let judged = section.state == SectionState::Stable
+            && !section.fall_refused
+            && section.role != SectionRole::Keel
+            && triggered(section, &state.anchors, &state.pillars);
+        if judged {
+            state.sections[usize::from(id.0)].state = SectionState::Countdown { ticks_left };
+            events.push(SimEvent::CountdownStarted { section: id, by });
+        }
+    }
+}
+
+/// Phase 13: each countdown loses one tick per tick, from the tick it started.
+pub(crate) fn phase_falls(state: &mut MatchState, _data: &GameData, _events: &mut Vec<SimEvent>) {
+    for section in &mut state.sections {
+        if let SectionState::Countdown { ticks_left } = &mut section.state {
+            *ticks_left = ticks_left.saturating_sub(1);
         }
     }
 }
@@ -171,7 +233,12 @@ pub(crate) enum Destroyed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{IslandId, Layer, LipId, Place, testkit::sim, trace::Scenario};
+    use crate::{
+        IslandId, Layer, LipId, Place,
+        body::Body,
+        testkit::{hits, kill, run_to, sim, step_on},
+        trace::Scenario,
+    };
 
     #[test] // Req 15, architecture 3.1
     fn the_destruction_queue_sorts_by_section_then_kind_then_id() {
@@ -229,6 +296,107 @@ mod tests {
                 s.grid(IslandId(6), Layer::Deck)
             ),
             Some(SectionId(13))
+        );
+    }
+
+    #[test] // Req 44
+    fn a_section_is_triggered_by_both_pillars_or_by_every_core_on_it() {
+        let s = sim(Scenario::default());
+        let (mut anchors, mut pillars) = (s.anchors().to_vec(), s.pillars().to_vec());
+        let dead = |b: &mut Body| b.hp = 0;
+        assert!(!triggered(&s.sections()[2], &anchors, &pillars));
+        dead(&mut pillars[4].body);
+        assert!(!triggered(&s.sections()[2], &anchors, &pillars)); // one pillar never starts a fall
+        dead(&mut pillars[5].body);
+        assert!(triggered(&s.sections()[2], &anchors, &pillars));
+        dead(&mut anchors[2].core);
+        assert!(!triggered(&s.sections()[1], &anchors, &pillars)); // a flagship Outer section needs both Cores
+        dead(&mut anchors[3].core);
+        assert!(triggered(&s.sections()[1], &anchors, &pillars));
+        dead(&mut anchors[5].pylon);
+        assert!(!triggered(&s.sections()[3], &anchors, &pillars)); // a Pylon kill never starts a fall
+        assert!(!triggered(&s.sections()[5], &anchors, &pillars)); // Vigil south has no Core: pillars only
+    }
+
+    #[test] // Req 47, L3938: 15 s
+    fn the_last_core_of_a_section_starts_a_15_second_countdown_on_the_next_tick() {
+        let mut s = sim(hits(&[kill(
+            Target::Core(AnchorId(15)),
+            1600,
+            100,
+            Seat::West,
+        )]));
+        assert_eq!(
+            step_on(&mut s, 900),
+            [
+                SimEvent::AnchorOffline {
+                    anchor: AnchorId(15),
+                    part: AnchorPart::Core
+                },
+                SimEvent::CountdownStarted {
+                    section: SectionId(13),
+                    by: Some(Seat::West)
+                }
+            ]
+        );
+        assert_eq!(
+            s.sections()[13].state,
+            SectionState::Countdown { ticks_left: 299 }
+        );
+        run_to(&mut s, 1_199);
+        assert_eq!(
+            s.sections()[13].state,
+            SectionState::Countdown { ticks_left: 1 }
+        ); // 0 is reached on tick 1,199 = 900 + 299
+    }
+
+    #[test] // Req 45
+    fn a_flagship_outer_section_counts_down_when_its_two_cores_are_destroyed_and_the_keel_never_does()
+     {
+        let mut s = sim(hits(&[
+            kill(Target::Core(AnchorId(12)), 1600, 100, Seat::West),
+            kill(Target::Core(AnchorId(13)), 1600, 300, Seat::West),
+            kill(Target::Core(AnchorId(10)), 2400, 1_200, Seat::West),
+            kill(Target::Core(AnchorId(11)), 2400, 1_200, Seat::West),
+        ]));
+        let started = |events: &[SimEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e, SimEvent::CountdownStarted { .. }))
+        };
+        assert!(!started(&step_on(&mut s, 900))); // one Core is not enough
+        assert!(
+            step_on(&mut s, 1_100).contains(&SimEvent::CountdownStarted {
+                section: SectionId(11),
+                by: Some(Seat::West)
+            })
+        );
+        let events = step_on(&mut s, 2_400); // both Keel Cores at 0
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            SimEvent::CountdownStarted { .. } | SimEvent::FallRefused { .. }
+        )));
+        assert_eq!(s.sections()[10].state, SectionState::Stable);
+    }
+
+    #[test] // Req 47; Review Focus 5
+    fn a_started_countdown_runs_on_through_a_seal_and_further_kills() {
+        // The Sink's south Core dies on 2,099, so its countdown starts on 2,100 and the seal starts on 2,150
+        let mut s = sim(hits(&[
+            kill(Target::Core(AnchorId(15)), 1600, 1_300, Seat::West),
+            kill(Target::Pillar(PillarId(26)), 1600, 1_000, Seat::West),
+        ]));
+        assert!(
+            step_on(&mut s, 2_100).contains(&SimEvent::CountdownStarted {
+                section: SectionId(13),
+                by: Some(Seat::West)
+            })
+        );
+        run_to(&mut s, 2_300);
+        assert!(s.islands()[6].sealed);
+        assert_eq!(
+            s.sections()[13].state,
+            SectionState::Countdown { ticks_left: 100 }
         );
     }
 }

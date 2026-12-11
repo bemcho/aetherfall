@@ -14,8 +14,8 @@ use crate::{
     economy::Player,
     event::{LossCause, SimEvent},
     fall::{
-        Destroyed, Destruction, damageable, hit_target, phase_destruction, place_island,
-        place_section, remove_section,
+        Destroyed, Destruction, damageable, hit_target, phase_destruction, phase_falls,
+        place_island, place_section, remove_section,
     },
     grid::Grid,
     hash::Fnv64,
@@ -124,6 +124,7 @@ impl Sim {
         phase_tide(&mut self.state, &self.data, &mut self.events);
         movement::move_squads(&mut self.state, &self.data);
         phase_bodies(&mut self.state, &self.data);
+        phase_falls(&mut self.state, &self.data, &mut self.events);
         self.state.tick = self.state.tick.saturating_add(1);
     }
 
