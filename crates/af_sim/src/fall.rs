@@ -99,24 +99,34 @@ fn all_down<'a>(mut bodies: impl Iterator<Item = &'a Body>) -> bool {
 
 /// The trigger pass, at the end of phase 1: each section that lost a Core or a pillar this
 /// tick, lowest `SectionId` first, starts its countdown if it is `Stable`, not refused, not a
-/// Keel and `triggered` (Req 47). `by` is the last hit on the entry that sorts last.
+/// Keel and `triggered` (Req 47). `by` is the last hit on the section's body entry (Pylon,
+/// Core or pillar) that sorts last this tick, whichever kind it is.
 fn start_countdowns(
     state: &mut MatchState,
     data: &GameData,
     events: &mut Vec<SimEvent>,
     queue: &[Destruction],
 ) {
-    let mut candidates: BTreeMap<SectionId, Option<Seat>> = BTreeMap::new();
+    // Per section: did a Core or pillar die, and who hit the last body entry.
+    let mut seen: BTreeMap<SectionId, (bool, Option<Seat>)> = BTreeMap::new();
     for entry in queue {
-        let by = match entry.what {
+        let (is_trigger, by) = match entry.what {
             Destroyed::AnchorPart(id, AnchorPart::Core) => {
-                state.anchors[usize::from(id.0)].core.last_hit_by
+                (true, state.anchors[usize::from(id.0)].core.last_hit_by)
             }
-            Destroyed::Pillar(id) => state.pillars[usize::from(id.0)].body.last_hit_by,
-            _ => continue,
+            Destroyed::AnchorPart(id, AnchorPart::Pylon) => {
+                (false, state.anchors[usize::from(id.0)].pylon.last_hit_by)
+            }
+            Destroyed::Pillar(id) => (true, state.pillars[usize::from(id.0)].body.last_hit_by),
+            Destroyed::Squad(..) => continue,
         };
-        candidates.insert(entry.section, by);
+        let section = seen.entry(entry.section).or_default();
+        *section = (section.0 || is_trigger, by);
     }
+    let candidates = seen
+        .into_iter()
+        .filter(|(_, (is_trigger, _))| *is_trigger)
+        .map(|(id, (_, by))| (id, by));
     let ticks_left = u16::try_from(seconds(data.balance.fall.countdown_s))
         .expect("the countdown fits a section state");
     for (id, by) in candidates {
@@ -898,6 +908,47 @@ mod tests {
             seat: Seat::West,
             aether: 40
         }));
+    }
+
+    #[test] // Req 47, Req 49: the entry that sorts last decides, a Pylon among them
+    fn the_countdown_is_credited_to_the_last_hit_of_the_entry_that_sorts_last_pylons_included() {
+        // Lowbell is East's flagship. West kills the second Outer Core on 1,199, the tick East's
+        // own hits kill Pylon 13: (13, Pylon) sorts after (12, Core), so East starts it.
+        let mut s = sim(hits(&[
+            kill(Target::Core(AnchorId(13)), 1600, 100, Seat::West),
+            kill(Target::Core(AnchorId(12)), 1600, 400, Seat::West),
+            kill(Target::Pylon(AnchorId(13)), 1200, 600, Seat::East),
+        ]));
+        let events = step_on(&mut s, 1_200);
+        assert_eq!(
+            events,
+            [
+                SimEvent::AnchorOffline {
+                    anchor: AnchorId(12),
+                    part: AnchorPart::Core
+                },
+                SimEvent::AnchorOffline {
+                    anchor: AnchorId(13),
+                    part: AnchorPart::Pylon
+                },
+                SimEvent::CountdownStarted {
+                    section: SectionId(11),
+                    by: Some(Seat::East)
+                }
+            ]
+        );
+        // Nobody on the other side holds an anchor there, so nobody is paid.
+        assert_eq!(s.sections()[11].countdown_by, None);
+        let events = step_on(&mut s, 1_499);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, SimEvent::FallPaid { .. }))
+        );
+        assert_eq!(
+            (s.player(Seat::West).aether, s.player(Seat::East).aether),
+            (aether(300), aether(300))
+        );
     }
 
     #[test] // Review Focus 3
