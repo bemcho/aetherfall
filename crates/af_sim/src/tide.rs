@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Len, Tick, data::TideRules, metres, seconds, speed_from_dm_per_s};
+use crate::{Len, TICK_HZ, Tick, data::TideRules, decimetres, metres, seconds};
 
 /// The four parts of the cycle, for the tide clock.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
@@ -41,7 +41,7 @@ fn bounds(tide: &TideRules) -> Bounds {
 
 /// How far the surface moves per tick while it rises or falls.
 fn rate(tide: &TideRules) -> Len {
-    Len::from(speed_from_dm_per_s(tide.rate_dm_per_s))
+    decimetres(i64::from(tide.rate_dm_per_s)) / i64::from(TICK_HZ)
 }
 
 fn in_cycle(tide: &TideRules, tick: Tick) -> i64 {
@@ -98,7 +98,7 @@ pub fn sealed(tide: &TideRules, deck_alt: Len, tick: Tick) -> bool {
     length >= cycle || (in_cycle(tide, tick) - start).rem_euclid(cycle) < length
 }
 
-/// The first tick of the next peak hold; a tick inside or at the start of one gives its own.
+/// The first peak-start tick at or after `tick`.
 pub fn next_peak(tide: &TideRules, tick: Tick) -> Tick {
     let at = tick % tide.cycle_ticks();
     let cycle_start = tick - at;

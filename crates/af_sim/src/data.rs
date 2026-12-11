@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, fmt, fs, path::Path};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
-    CELL_LEN, Cell, CellRect, Faction, IslandKind, LEN_PER_M, Layer, Lp, MilliHp, Pos2, Seat, Tick,
-    UnitTypeId, decimetres,
+    CELL_LEN, Cell, CellRect, Faction, IslandKind, LEN_PER_M, Layer, Lp, MilliHp, Pos2, Seat,
+    TICK_HZ, Tick, UnitTypeId, decimetres,
     grid::{Grid, snap_inside},
     hash::fnv1a,
     hp_per_tick, seconds,
@@ -15,6 +15,7 @@ use crate::{
 const BALANCE_FILE: &str = "balance.ron";
 pub(crate) const MAP_FILE: &str = "maps/cinder_strait.ron";
 const FILES: [&str; 4] = [BALANCE_FILE, "units.ron", "buildings.ron", MAP_FILE];
+const CELL_M: i64 = CELL_LEN / LEN_PER_M;
 
 #[derive(Debug)]
 pub struct GameData {
@@ -356,8 +357,30 @@ fn validate_balance(file: &str, balance: &Balance) -> Result<(), DataError> {
 
 /// The surface must reach `peak_m` from `trough_m` over the rise, and return over the fall.
 fn validate_tide(file: &str, tide: &TideRules) -> Result<(), DataError> {
+    let error = |message| DataError::new(file, format!("tide: {message}"));
+    let span_dm = (i64::from(tide.peak_m) - i64::from(tide.trough_m)) * 10;
+    if span_dm < 0 {
+        return Err(error("peak_m must be at least trough_m"));
+    }
     let rate = i64::from(tide.rate_dm_per_s);
-    let span_dm = i64::from(tide.peak_m - tide.trough_m) * 10;
+    if rate <= 0 {
+        return Err(error("rate_dm_per_s must be positive"));
+    }
+    let cycle_s: u64 = [
+        tide.trough_hold_s,
+        tide.rise_s,
+        tide.peak_hold_s,
+        tide.fall_s,
+    ]
+    .into_iter()
+    .map(u64::from)
+    .sum();
+    let cycle_ticks = cycle_s * u64::from(TICK_HZ);
+    if cycle_ticks == 0 || Tick::try_from(cycle_ticks).is_err() {
+        return Err(error(
+            "trough_hold_s + rise_s + peak_hold_s + fall_s must give a nonzero cycle that fits in Tick",
+        ));
+    }
     for (key, duration_s) in [("rise_s", tide.rise_s), ("fall_s", tide.fall_s)] {
         if rate * i64::from(duration_s) != span_dm {
             return Err(DataError::new(
@@ -399,10 +422,17 @@ fn validate_buildings(file: &str, buildings: &[BuildingDef]) -> Result<(), DataE
     for (index, kind) in BUILDING_KINDS.iter().enumerate() {
         let error =
             |message: String| DataError::new(file, format!("buildings[{index}]: {message}"));
-        match buildings.get(index) {
-            Some(row) if row.kind == *kind => {}
+        let row = match buildings.get(index) {
+            Some(row) if row.kind == *kind => row,
             Some(row) => return Err(error(format!("expected {kind:?}, found {:?}", row.kind))),
             None => return Err(error(format!("missing the {kind:?} row"))),
+        };
+        for dim in [row.size_m.0, row.size_m.1].map(i64::from) {
+            if dim <= 0 || dim % CELL_M != 0 || u16::try_from(dim / CELL_M).is_err() {
+                return Err(error(format!(
+                    "{kind:?} size_m entries must be positive multiples of {CELL_M} m that fit in a u16 cell count"
+                )));
+            }
         }
     }
     if buildings.len() > BUILDING_KINDS.len() {
@@ -420,9 +450,10 @@ pub fn parse_map(text: &str) -> Result<MapData, DataError> {
 }
 
 fn validate_map(file: &str, map: &MapData) -> Result<(), DataError> {
-    const CELL_M: i64 = CELL_LEN / LEN_PER_M;
+    const ITEM_CAPACITY: usize = u8::MAX as usize + 1;
     let mut names = BTreeSet::new();
     let mut flagships = [false; 2];
+    let mut item_counts = [0; 6];
     for (index, island) in map.islands.iter().enumerate() {
         let error = |message| DataError::new(file, format!("{:?}: {message}", island.name));
         if index > usize::from(u8::MAX) / 2 {
@@ -463,6 +494,27 @@ fn validate_map(file: &str, map: &MapData) -> Result<(), DataError> {
             if island.command_core_dm.is_some() {
                 return Err(error("command_core_dm is reserved for flagships"));
             }
+        }
+        let lists = [
+            ("anchors", island.anchors.len()),
+            ("pillars", island.pillars.len()),
+            ("veins", island.veins.len()),
+            ("sockets", island.sockets.len()),
+            ("lips", island.lips.len()),
+            ("outcrops", island.outcrops.len()),
+        ];
+        for ((list, count), total) in lists.into_iter().zip(&mut item_counts) {
+            let remaining = ITEM_CAPACITY - *total;
+            if count > remaining {
+                return Err(DataError::new(
+                    file,
+                    format!(
+                        "{:?}: {list}[{remaining}] exceeds the map-wide limit of {ITEM_CAPACITY} {list}",
+                        island.name
+                    ),
+                ));
+            }
+            *total += count;
         }
         ItemCheck::new(file, island).run()?;
     }
@@ -566,7 +618,7 @@ impl<'a> ItemCheck<'a> {
     /// The island-local position of `at_dm`, which must be on the deck but off the break line.
     fn position(&self, what: &str, at_dm: (i32, i32)) -> Result<Pos2, DataError> {
         let (half_x, half_y) = self.half_dm();
-        if at_dm.0.abs() > half_x || at_dm.1.abs() > half_y {
+        if !(-half_x..=half_x).contains(&at_dm.0) || !(-half_y..=half_y).contains(&at_dm.1) {
             return Err(self.error(what, "at_dm is outside the deck"));
         }
         if at_dm.1 == 0 {
@@ -580,7 +632,7 @@ impl<'a> ItemCheck<'a> {
 
     fn on_edge(&self, what: &str, at_dm: (i32, i32)) -> Result<(), DataError> {
         let (half_x, half_y) = self.half_dm();
-        if at_dm.0.abs() == half_x || at_dm.1.abs() == half_y {
+        if at_dm.0 == -half_x || at_dm.0 == half_x || at_dm.1 == -half_y || at_dm.1 == half_y {
             Ok(())
         } else {
             Err(self.error(what, "at_dm must be on a deck edge"))
@@ -754,6 +806,78 @@ mod tests {
         assert!(error.message.contains("tide"), "{}", error.message);
     }
 
+    #[test]
+    fn a_zero_length_tide_cycle_names_the_file_and_the_phase_fields() {
+        let copy = DataCopy::new();
+        copy.change(BALANCE_FILE, |text| {
+            text.replace("hold_s: 30", "hold_s: 0")
+                .replace("rise_s: 150", "rise_s: 0")
+                .replace("fall_s: 150", "fall_s: 0")
+                .replace("peak_m: 360", "peak_m: 120")
+        });
+        let error = copy.error(BALANCE_FILE, "tide");
+        for field in ["trough_hold_s", "rise_s", "peak_hold_s", "fall_s"] {
+            assert!(error.message.contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_tide_cycle_that_exceeds_tick_names_the_file_and_the_phase_fields() {
+        for hold in [Tick::MAX / crate::TICK_HZ, u32::MAX] {
+            let copy = DataCopy::new();
+            copy.change(BALANCE_FILE, |text| {
+                text.replace("trough_hold_s: 30", &format!("trough_hold_s: {hold}"))
+            });
+            let error = copy.error(BALANCE_FILE, "tide");
+            for field in ["trough_hold_s", "rise_s", "peak_hold_s", "fall_s"] {
+                assert!(error.message.contains(field), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn inverted_tide_endpoints_name_the_file_and_peak_field() {
+        let copy = DataCopy::new();
+        copy.change(BALANCE_FILE, |text| {
+            text.replace("trough_m: 120", "trough_m: 360")
+                .replace("peak_m: 360", "peak_m: 120")
+                .replace("rate_dm_per_s: 16", "rate_dm_per_s: -16")
+        });
+        let error = copy.error(BALANCE_FILE, "tide");
+        assert!(error.message.contains("peak_m"), "{error}");
+    }
+
+    #[test]
+    fn a_nonpositive_tide_rate_names_the_file_and_rate_field() {
+        for rate in [0, -16] {
+            let copy = DataCopy::new();
+            copy.change(BALANCE_FILE, |text| {
+                text.replace("rise_s: 150", "rise_s: 0")
+                    .replace("fall_s: 150", "fall_s: 0")
+                    .replace("peak_m: 360", "peak_m: 120")
+                    .replace("rate_dm_per_s: 16", &format!("rate_dm_per_s: {rate}"))
+            });
+            let error = copy.error(BALANCE_FILE, "tide");
+            assert!(error.message.contains("rate_dm_per_s"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_tide_with_widely_separated_endpoints_validates_without_overflow() {
+        let text = include_str!("../../../data/balance.ron")
+            .replace("trough_m: 120", "trough_m: -1500000000")
+            .replace("peak_m: 360", "peak_m: 1500000000")
+            .replace("rate_dm_per_s: 16", "rate_dm_per_s: 300000000")
+            .replace("rise_s: 150", "rise_s: 100")
+            .replace("fall_s: 150", "fall_s: 100");
+        let tide = parse_balance(&text).unwrap().tide;
+        assert_eq!(tide.cycle_ticks(), 5_200);
+        assert_eq!(
+            crate::tide::surface(&tide, seconds(tide.trough_hold_s) + 1),
+            crate::metres(-1_500_000_000) + 15_000_000_000
+        );
+    }
+
     #[test] // Req 58; canon building table L323-336
     fn the_five_first_build_buildings_have_the_canon_values() {
         let d = GameData::builtin();
@@ -774,6 +898,33 @@ mod tests {
             text.replacen("kind: Refinery", "kind: Armory", 1)
         });
         copy.error("buildings.ron", "buildings[1]");
+    }
+
+    fn bad_refinery_size_names_the_file_row_and_field(size: (i32, i32)) {
+        let file = "buildings.ron";
+        let copy = DataCopy::new();
+        copy.change(file, |text| {
+            text.replacen("size_m: (10, 10)", &format!("size_m: {size:?}"), 1)
+        });
+        let error = copy.error(file, "buildings[1]");
+        assert!(error.message.contains("Refinery"), "{error}");
+        assert!(error.message.contains("size_m"), "{error}");
+    }
+
+    #[test]
+    fn nonpositive_building_dimensions_are_refused() {
+        bad_refinery_size_names_the_file_row_and_field((-2, 10));
+        bad_refinery_size_names_the_file_row_and_field((10, 0));
+    }
+
+    #[test]
+    fn a_building_dimension_that_splits_a_cell_is_refused() {
+        bad_refinery_size_names_the_file_row_and_field((11, 10));
+    }
+
+    #[test]
+    fn a_building_dimension_that_exceeds_the_cell_count_is_refused() {
+        bad_refinery_size_names_the_file_row_and_field((10, 131_072));
     }
 
     const MAP: &str = include_str!("../../../data/maps/cinder_strait.ron");
@@ -815,6 +966,42 @@ mod tests {
             1,
         );
         assert!(parse_map(&text).unwrap_err().message.contains("sockets[0]"));
+    }
+
+    #[test]
+    fn a_socket_at_the_i32_minimum_names_the_file_and_the_field() {
+        let text = MAP.replacen(
+            "sockets: [(at_dm: (1300, -150))",
+            "sockets: [(at_dm: (-2147483648, -1300))",
+            1,
+        );
+        let error = parse_map(&text).unwrap_err();
+        assert_eq!(error.file, MAP_FILE);
+        assert!(error.message.contains("Stillhold"), "{error}");
+        assert!(error.message.contains("sockets[0]"), "{error}");
+        assert!(error.message.contains("at_dm"), "{error}");
+    }
+
+    #[test]
+    fn the_257th_socket_across_islands_names_the_file_and_the_field() {
+        let socket_count: usize = parse_map(MAP)
+            .unwrap()
+            .islands
+            .iter()
+            .map(|island| island.sockets.len())
+            .sum();
+        let to_capacity = usize::from(u8::MAX) + 1 - socket_count;
+        let add_sockets = |count| {
+            let points: String = (0..count)
+                .map(|x| format!("(at_dm: ({x}, -1300)), "))
+                .collect();
+            MAP.replacen("sockets: [", &format!("sockets: [{points}"), 1)
+        };
+        assert!(parse_map(&add_sockets(to_capacity)).is_ok());
+        let error = parse_map(&add_sockets(to_capacity + 1)).unwrap_err();
+        assert_eq!(error.file, MAP_FILE);
+        assert!(error.message.contains("The Sink"), "{error}");
+        assert!(error.message.contains("sockets[1]"), "{error}");
     }
 
     #[test]
