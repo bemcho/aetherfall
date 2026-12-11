@@ -643,9 +643,9 @@ impl<'a> ItemCheck<'a> {
             self.claim(Layer::Underside, what, cells)?;
         }
         for (count, half) in per_section.into_iter().zip(["north", "south"]) {
-            if count < PILLARS_PER_SECTION {
+            if count != PILLARS_PER_SECTION {
                 let message = format!(
-                    "the {half} section has {count} pillars, the fall rule needs {PILLARS_PER_SECTION}"
+                    "the {half} section has {count} pillars, the fall rule needs exactly {PILLARS_PER_SECTION}"
                 );
                 return Err(self.error("pillars", &message));
             }
@@ -1092,6 +1092,20 @@ mod tests {
             error.message.contains("Bellwether")
                 && error.message.contains("pillars")
                 && error.message.contains("north section"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test] // Req 44: the layout gives every section exactly two pillars
+    fn a_section_with_three_pillars_is_refused() {
+        let pillar = "(at_dm: (375, -375), hp: 1600, targetable: true), ";
+        let extra = "(at_dm: (-600, -375), hp: 1600, targetable: true), ";
+        let text = MAP.replacen(pillar, &format!("{pillar}{extra}"), 1);
+        let error = parse_map(&text).unwrap_err();
+        assert!(
+            error.message.contains("Bellwether")
+                && error.message.contains("north section has 3 pillars"),
             "{}",
             error.message
         );
