@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    AnchorId, IslandId, MilliHp, PillarId, Seat, SectionId, SectionRole, SquadId,
+    AnchorId, IslandId, MilliHp, PillarId, Seat, SectionId, SectionRole, SocketId, SquadId,
     body::Body,
     data::GameData,
     event::{AnchorPart, LossCause, SimEvent},
     grid::Grid,
-    map::{Anchor, Island, Lip, Pillar, Section, SectionState, section_of},
+    map::{Anchor, Island, Lip, Pillar, Section, SectionState, Socket, SocketPair, section_of},
     seconds,
     sim::MatchState,
     squad::{Place, Target, remove_squad},
@@ -116,15 +116,55 @@ fn start_countdowns(
         .expect("the countdown fits a section state");
     for (id, by) in candidates {
         let section = &state.sections[usize::from(id.0)];
-        let judged = section.state == SectionState::Stable
+        let to_judge = section.state == SectionState::Stable
             && !section.fall_refused
             && section.role != SectionRole::Keel
             && triggered(section, &state.anchors, &state.pillars);
-        if judged {
-            state.sections[usize::from(id.0)].state = SectionState::Countdown { ticks_left };
+        if !to_judge {
+            continue;
+        }
+        // A countdown started above counts as fallen for the sections judged after it.
+        let allowed = guard_allows(id, &state.sections, &state.sockets, &state.pairs);
+        let section = &mut state.sections[usize::from(id.0)];
+        if allowed {
+            section.state = SectionState::Countdown { ticks_left };
             events.push(SimEvent::CountdownStarted { section: id, by });
+        } else {
+            section.fall_refused = true;
+            events.push(SimEvent::FallRefused { section: id });
         }
     }
+}
+
+/// The route guard (Req 46, Req 117; L3938, L4004). The fallen set is `section` and every
+/// section that is not `Stable`. It refuses a fall that would take both halves of an island,
+/// or that would leave two islands a bridge could join with no placement whose two sockets
+/// are both on standing sections.
+pub fn guard_allows(
+    section: SectionId,
+    sections: &[Section],
+    sockets: &[Socket],
+    pairs: &[SocketPair],
+) -> bool {
+    let this = &sections[usize::from(section.0)];
+    let fallen = |s: &Section| s.id == section || s.state != SectionState::Stable;
+    let other_half_fallen = sections
+        .iter()
+        .any(|other| other.island == this.island && other.id != this.id && fallen(other));
+    if other_half_fallen {
+        return false;
+    }
+    let standing =
+        |id: SocketId| !fallen(&sections[usize::from(sockets[usize::from(id.0)].section.0)]);
+    let mut joined: BTreeMap<(IslandId, IslandId), bool> = BTreeMap::new();
+    for pair in pairs {
+        let islands = (
+            sockets[usize::from(pair.a.0)].island,
+            sockets[usize::from(pair.b.0)].island,
+        );
+        *joined.entry(islands).or_default() |= standing(pair.a) && standing(pair.b);
+    }
+    joined.values().all(|&still_joined| still_joined)
 }
 
 /// Phase 13: each countdown loses one tick per tick, from the tick it started.
@@ -234,7 +274,7 @@ pub(crate) enum Destroyed {
 mod tests {
     use super::*;
     use crate::{
-        IslandId, Layer, LipId, Place,
+        IslandId, Layer, LipId, Place, Sim,
         body::Body,
         testkit::{hits, kill, run_to, sim, step_on},
         trace::Scenario,
@@ -398,5 +438,164 @@ mod tests {
             s.sections()[13].state,
             SectionState::Countdown { ticks_left: 100 }
         );
+    }
+
+    fn with_fallen(sim: &Sim, ids: &[u8]) -> Vec<Section> {
+        let mut sections = sim.sections().to_vec();
+        for id in ids {
+            sections[usize::from(*id)].state = SectionState::Gone;
+        }
+        sections
+    }
+
+    fn guard(sim: &Sim, sections: &[Section], id: SectionId) -> bool {
+        guard_allows(id, sections, sim.sockets(), sim.bridge_pairs())
+    }
+
+    #[test] // Req 46, Req 117, L4004
+    fn from_the_start_the_guard_refuses_exactly_the_three_door_sections() {
+        let s = sim(Scenario::default());
+        let refused: Vec<u8> = (0..14)
+            .filter(|id| !guard(&s, s.sections(), SectionId(*id)))
+            .collect();
+        assert_eq!(refused, [5, 7, 12]); // Vigil south, Torch south, The Sink north
+    }
+
+    #[test] // Req 46: the last standing section of an island
+    fn the_guard_refuses_an_islands_last_standing_section() {
+        let s = sim(Scenario::default());
+        assert!(!guard(&s, &with_fallen(&s, &[2]), SectionId(3)));
+        assert!(!guard(&s, &with_fallen(&s, &[13]), SectionId(12)));
+        let mut counting = s.sections().to_vec();
+        counting[2].state = SectionState::Countdown { ticks_left: 200 }; // in a countdown counts as fallen
+        assert!(!guard(&s, &counting, SectionId(3)));
+    }
+
+    #[test] // L4004: the route survives the loss of one half of every lane island, in any combination
+    fn one_half_of_every_lane_island_may_fall_and_then_nothing_but_the_sinks_south() {
+        let s = sim(Scenario::default());
+        let mut fallen = vec![];
+        for id in [1, 2, 4, 6, 9, 11] {
+            // Stillhold Outer, Bellwether N, Vigil N, Torch N, Gallow S, Lowbell Outer
+            assert!(
+                guard(&s, &with_fallen(&s, &fallen), SectionId(id)),
+                "section {id}"
+            );
+            fallen.push(id);
+        }
+        let left: Vec<u8> = (0..14)
+            .filter(|id| {
+                !fallen.contains(id) && guard(&s, &with_fallen(&s, &fallen), SectionId(*id))
+            })
+            .collect();
+        assert_eq!(left, [13]);
+    }
+
+    #[test] // Req 117: both Cores of one Plateau in the same tick
+    fn both_cores_of_a_plateau_killed_in_one_tick_drop_only_the_north_half() {
+        let mut s = sim(hits(&[
+            kill(Target::Core(AnchorId(4)), 1600, 100, Seat::West),
+            kill(Target::Core(AnchorId(5)), 1600, 100, Seat::West),
+        ]));
+        assert_eq!(
+            step_on(&mut s, 900),
+            [
+                SimEvent::AnchorOffline {
+                    anchor: AnchorId(4),
+                    part: AnchorPart::Core
+                },
+                SimEvent::AnchorOffline {
+                    anchor: AnchorId(5),
+                    part: AnchorPart::Core
+                },
+                SimEvent::CountdownStarted {
+                    section: SectionId(2),
+                    by: Some(Seat::West)
+                },
+                SimEvent::FallRefused {
+                    section: SectionId(3)
+                },
+            ]
+        );
+        assert_eq!(
+            s.sections()[2].state,
+            SectionState::Countdown { ticks_left: 299 }
+        );
+        assert!(s.sections()[3].fall_refused && s.sections()[3].state == SectionState::Stable);
+    }
+
+    #[test] // Req 117: and again 10 s apart
+    fn the_second_core_10_seconds_later_is_refused_while_the_first_half_counts_down() {
+        let mut s = sim(hits(&[
+            kill(Target::Core(AnchorId(4)), 1600, 100, Seat::West),
+            kill(Target::Core(AnchorId(5)), 1600, 300, Seat::West),
+        ]));
+        assert!(step_on(&mut s, 900).contains(&SimEvent::CountdownStarted {
+            section: SectionId(2),
+            by: Some(Seat::West)
+        }));
+        assert!(step_on(&mut s, 1_100).contains(&SimEvent::FallRefused {
+            section: SectionId(3)
+        }));
+        assert_eq!(
+            s.sections()[2].state,
+            SectionState::Countdown { ticks_left: 99 }
+        );
+    }
+
+    #[test] // Req 117, Req 46
+    fn vigils_south_and_the_sinks_north_never_start_a_countdown_and_the_sinks_south_does() {
+        let mut s = sim(hits(&[
+            kill(Target::Pillar(PillarId(10)), 1600, 100, Seat::West),
+            kill(Target::Pillar(PillarId(11)), 1600, 100, Seat::West),
+            kill(Target::Core(AnchorId(14)), 1600, 100, Seat::West),
+            kill(Target::Core(AnchorId(15)), 1600, 100, Seat::West),
+        ]));
+        let events = step_on(&mut s, 900);
+        assert!(events.contains(&SimEvent::FallRefused {
+            section: SectionId(5)
+        }));
+        assert!(events.contains(&SimEvent::FallRefused {
+            section: SectionId(12)
+        }));
+        assert!(events.contains(&SimEvent::CountdownStarted {
+            section: SectionId(13),
+            by: Some(Seat::West)
+        }));
+        for _ in 0..1_500 {
+            s.step(&[]);
+            assert_eq!(
+                (s.sections()[5].state, s.sections()[12].state),
+                (SectionState::Stable, SectionState::Stable)
+            );
+        }
+    }
+
+    #[test] // Req 46, Req 50; Review Focus 5
+    fn a_refused_section_is_refused_for_good_and_its_parts_can_still_be_destroyed() {
+        let mut s = sim(hits(&[
+            kill(Target::Core(AnchorId(14)), 1600, 100, Seat::West), // refused on 900
+            kill(Target::Pillar(PillarId(24)), 1600, 1_000, Seat::West),
+            kill(Target::Pillar(PillarId(25)), 1600, 1_000, Seat::West), // both pillars: a second trigger on 1,800
+            kill(Target::Pylon(AnchorId(14)), 1200, 1_000, Seat::West),
+        ]));
+        let refusals = |events: &[SimEvent]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, SimEvent::FallRefused { .. }))
+                .count()
+        };
+        assert_eq!(refusals(&step_on(&mut s, 900)), 1);
+        assert_eq!(
+            step_on(&mut s, 1_600),
+            [SimEvent::AnchorOffline {
+                anchor: AnchorId(14),
+                part: AnchorPart::Pylon
+            }]
+        );
+        assert_eq!(step_on(&mut s, 1_800), []); // no second FallRefused
+        assert_eq!((s.pillars()[24].body.hp, s.pillars()[25].body.hp), (0, 0));
+        assert_eq!(s.sections()[12].state, SectionState::Stable);
+        assert!(s.islands()[6].owner.is_none() && s.sections()[13].attached()); // unowned ground that stays (Req 50)
     }
 }
