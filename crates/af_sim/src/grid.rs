@@ -21,7 +21,6 @@ pub struct Grid {
 }
 
 impl Grid {
-    #[cfg_attr(not(test), expect(dead_code, reason = "first used by Task 7"))]
     pub(crate) fn new(cols: u16, rows: u16) -> Grid {
         Grid {
             cols,
@@ -97,7 +96,6 @@ impl Grid {
         self.set_flag(rect, SLOW, slow);
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "first used by Task 7"))]
     pub(crate) fn set_resting(&mut self, cell: Cell, squad: Option<SquadId>) {
         if !self.contains(cell) {
             return;

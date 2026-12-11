@@ -14,8 +14,16 @@
 - `crates/af_sim/src/data.rs` loads and validates the RON data and hashes its source texts.
 - `crates/af_sim/src/map.rs` derives island geometry and section IDs from the map data.
 - `crates/af_sim/src/grid.rs` tracks cell geometry, walkability, resting squads and grid revisions.
+- `crates/af_sim/src/squad.rs` defines squad places, orders and living-soldier counts.
+- `crates/af_sim/src/command.rs` defines tick-stamped commands, actions and refusal reasons.
+- `crates/af_sim/src/event.rs` defines the events a step emits.
+- `crates/af_sim/src/movement.rs` stores each squad’s remaining cell route.
+- `crates/af_sim/src/sim.rs` builds the starting state and runs the tick phases.
+- `crates/af_sim/src/trace.rs` defines the serializable match setup.
 
 ## The tick
+
+A step clears prior events, applies commands stamped for the current tick, runs movement and advances the clock.
 
 ## Data files
 

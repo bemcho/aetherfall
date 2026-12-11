@@ -1,0 +1,530 @@
+//! Match construction, command application and the deterministic tick.
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    hash::{Hash, Hasher},
+};
+
+use crate::{
+    IslandId, Layer, Pos3, Seat, SquadId, Tick,
+    command::{Action, Command, Refusal},
+    data::GameData,
+    event::SimEvent,
+    grid::Grid,
+    hash::Fnv64,
+    hp,
+    map::{Island, build_islands},
+    movement::{self, Route},
+    squad::{Dest, Order, Place, Squad},
+    trace::{MatchSetup, SquadSpawn},
+};
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SetupError {
+    pub message: String,
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SetupError {}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct MatchState {
+    pub(crate) tick: Tick,
+    seed: u64,
+    next_id: u32,
+    islands: Vec<Island>,
+    pub(crate) grids: Vec<[Grid; 2]>,
+    pub(crate) squads: BTreeMap<SquadId, Squad>,
+    pub(crate) routes: BTreeMap<SquadId, Route>,
+}
+
+pub struct Sim {
+    data: GameData,
+    pub(crate) state: MatchState,
+    events: Vec<SimEvent>,
+}
+
+impl Sim {
+    pub fn new(data: GameData, setup: &MatchSetup) -> Result<Sim, SetupError> {
+        let islands = build_islands(&data.map);
+        let grids = islands
+            .iter()
+            .map(|island| {
+                [
+                    Grid::new(island.cols, island.rows),
+                    Grid::new(island.cols, island.rows),
+                ]
+            })
+            .collect();
+        let mut state = MatchState {
+            tick: setup.scenario.start_tick,
+            seed: setup.seed,
+            next_id: 1,
+            islands,
+            grids,
+            squads: BTreeMap::new(),
+            routes: BTreeMap::new(),
+        };
+        for (index, spawn) in setup.scenario.squads.iter().enumerate() {
+            spawn_squad(&mut state, &data, spawn).map_err(|why| SetupError {
+                message: format!("squads[{index}]: {why}"),
+            })?;
+        }
+        Ok(Self {
+            data,
+            state,
+            events: Vec::new(),
+        })
+    }
+
+    pub fn step(&mut self, commands: &[Command]) {
+        self.events.clear();
+        apply_commands(&mut self.state, &mut self.events, commands);
+        movement::move_squads(&mut self.state, &self.data);
+        self.state.tick = self.state.tick.saturating_add(1);
+    }
+
+    pub fn tick(&self) -> Tick {
+        self.state.tick
+    }
+
+    pub fn data(&self) -> &GameData {
+        &self.data
+    }
+
+    pub fn events(&self) -> &[SimEvent] {
+        &self.events
+    }
+
+    pub fn state_hash(&self) -> u64 {
+        let mut hasher = Fnv64::default();
+        self.state.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub fn check(&self, seat: Seat, action: &Action) -> Result<(), Refusal> {
+        check_action(&self.state, seat, action)
+    }
+
+    pub fn islands(&self) -> &[Island] {
+        &self.state.islands
+    }
+
+    pub fn grid(&self, island: IslandId, layer: Layer) -> &Grid {
+        &self.state.grids[usize::from(island.0)][layer as usize]
+    }
+
+    pub fn squads(&self) -> impl Iterator<Item = &Squad> {
+        self.state.squads.values()
+    }
+
+    pub fn squad(&self, id: SquadId) -> Option<&Squad> {
+        self.state.squads.get(&id)
+    }
+
+    pub fn world_pos(&self, squad: &Squad) -> Pos3 {
+        let Place::Ground { island, pos, .. } = squad.place else {
+            unreachable!("M1 squads stay on the ground");
+        };
+        let deck = &self.state.islands[usize::from(island.0)];
+        Pos3 {
+            x: deck.centre.x + pos.x,
+            y: deck.centre.y + pos.y,
+            alt: deck.deck_alt,
+        }
+    }
+}
+
+fn spawn_squad(state: &mut MatchState, data: &GameData, spawn: &SquadSpawn) -> Result<(), String> {
+    let unit = data
+        .unit_named(&spawn.unit)
+        .ok_or_else(|| format!("unknown unit {:?}", spawn.unit))?;
+    let Dest {
+        island,
+        layer,
+        cell,
+    } = spawn.at;
+    let grids = state
+        .grids
+        .get_mut(usize::from(island.0))
+        .ok_or_else(|| format!("island {} is out of range", island.0))?;
+    if layer != Layer::Deck {
+        return Err(format!("layer {layer:?} is unavailable for spawns"));
+    }
+    let grid = &mut grids[layer as usize];
+    if !grid.walkable(cell) {
+        return Err(format!("cell {cell:?} is outside the grid or unwalkable"));
+    }
+    if grid.resting(cell).is_some() {
+        return Err(format!("cell {cell:?} is already occupied"));
+    }
+
+    let id = SquadId(state.next_id);
+    state.next_id += 1;
+    let def = data.unit(unit);
+    let pos = grid.centre(cell);
+    grid.set_resting(cell, Some(id));
+    state.squads.insert(
+        id,
+        Squad {
+            id,
+            seat: spawn.seat,
+            unit,
+            hp: hp(i64::from(def.soldiers) * i64::from(def.soldier_hp)),
+            place: Place::Ground { island, layer, pos },
+            order: Order::Idle,
+            step_carry: 0,
+        },
+    );
+    Ok(())
+}
+
+fn check_action(state: &MatchState, seat: Seat, action: &Action) -> Result<(), Refusal> {
+    let squads = match action {
+        Action::Move { squads, .. } | Action::Stop { squads } => squads,
+    };
+    if squads.is_empty() {
+        return Err(Refusal::UnknownId);
+    }
+    for id in squads {
+        let squad = state.squads.get(id).ok_or(Refusal::UnknownId)?;
+        if squad.seat != seat {
+            return Err(Refusal::NotYours);
+        }
+        if !matches!(squad.place, Place::Ground { .. }) {
+            return Err(Refusal::InTransfer);
+        }
+    }
+    if let Action::Move { to, .. } = action {
+        for id in squads {
+            let Place::Ground { island, layer, .. } = state.squads[id].place else {
+                return Err(Refusal::InTransfer);
+            };
+            let grid = &state.grids[usize::from(island.0)][layer as usize];
+            if to.island != island
+                || to.layer != layer
+                || to.cell.col >= grid.cols()
+                || to.cell.row >= grid.rows()
+            {
+                return Err(Refusal::Unreachable);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_commands(state: &mut MatchState, events: &mut Vec<SimEvent>, commands: &[Command]) {
+    let tick = state.tick;
+    for command in commands.iter().filter(|command| command.tick == tick) {
+        if let Err(reason) = check_action(state, command.seat, &command.action) {
+            events.push(SimEvent::Refused {
+                seat: command.seat,
+                reason,
+            });
+            continue;
+        }
+        match &command.action {
+            Action::Move { squads, to, attack } => {
+                for &id in squads {
+                    movement::order_move(state, id, *to, *attack);
+                }
+            }
+            Action::Stop { squads } => {
+                for &id in squads {
+                    movement::order_stop(state, id);
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BridgeId, Cell, UnitTypeId, metres, trace::Scenario};
+
+    const STILLHOLD: IslandId = IslandId(0);
+    const START: Cell = Cell { col: 64, row: 64 };
+
+    fn setup_from(text: &str) -> MatchSetup {
+        MatchSetup {
+            seed: 1,
+            scenario: ron::from_str(text).unwrap(),
+        }
+    }
+
+    fn skeleton_setup() -> MatchSetup {
+        setup_from(include_str!("../../../data/scenarios/skeleton.ron"))
+    }
+
+    fn skeleton() -> Sim {
+        Sim::new(GameData::builtin(), &skeleton_setup()).unwrap()
+    }
+
+    fn dest(cell: Cell) -> Dest {
+        Dest {
+            island: STILLHOLD,
+            layer: Layer::Deck,
+            cell,
+        }
+    }
+
+    fn move_to(squads: Vec<SquadId>, to: Dest) -> Action {
+        Action::Move {
+            squads,
+            to,
+            attack: false,
+        }
+    }
+
+    #[test]
+    fn the_skeleton_scenario_puts_one_bulwark_squad_on_stillhold() {
+        let sim = skeleton();
+        let squad = sim.squad(SquadId(1)).unwrap();
+        assert_eq!(
+            (squad.seat, squad.unit, squad.hp, squad.order),
+            (Seat::West, UnitTypeId(0), hp(700), Order::Idle)
+        ); // L3018
+        assert_eq!(squad.living(sim.data().unit(squad.unit)), 5);
+        assert_eq!(
+            sim.world_pos(squad),
+            Pos3 {
+                x: metres(-601),
+                y: metres(-1),
+                alt: metres(460)
+            }
+        );
+        let deck = sim.grid(STILLHOLD, Layer::Deck);
+        let underside = sim.grid(STILLHOLD, Layer::Underside);
+        assert_eq!(
+            (deck.cols(), deck.rows()),
+            (underside.cols(), underside.rows())
+        );
+        assert_eq!(deck.resting(START), Some(SquadId(1)));
+        assert_eq!(underside.resting(START), None);
+        assert_eq!(
+            (sim.tick(), sim.islands().len(), sim.squads().count()),
+            (0, 7, 1)
+        );
+    }
+
+    #[test]
+    fn living_soldiers_round_up() {
+        let sim = skeleton();
+        let mut squad = sim.squad(SquadId(1)).unwrap().clone();
+        let unit = sim.data().unit(squad.unit);
+        for (pool, living) in [(700_000, 5), (560_001, 5), (560_000, 4), (1, 1), (0, 0)] {
+            squad.hp = pool;
+            assert_eq!(squad.living(unit), living);
+        }
+    }
+
+    #[test]
+    fn a_step_advances_the_clock_by_one_tick() {
+        let mut sim = skeleton();
+        sim.step(&[]);
+        sim.step(&[]);
+        assert_eq!(sim.tick(), 2);
+    }
+
+    #[test]
+    fn a_scenario_can_start_late() {
+        let scenario: Scenario = ron::from_str("(start_tick: 600)").unwrap();
+        let sim = Sim::new(GameData::builtin(), &MatchSetup { seed: 1, scenario }).unwrap();
+        assert_eq!(sim.tick(), 600);
+    }
+
+    fn setup_error(setup: &MatchSetup) -> String {
+        Sim::new(GameData::builtin(), setup).err().unwrap().message
+    }
+
+    #[test]
+    fn a_scenario_with_an_unknown_unit_names_it() {
+        let mut setup = skeleton_setup();
+        let spawn = setup.scenario.squads[0].clone();
+        setup.scenario.squads[0].unit = "Line Rifle Squad".to_owned();
+        let message = setup_error(&setup);
+        assert!(
+            message.contains("squads[0]") && message.contains("Line Rifle Squad"),
+            "{message}"
+        );
+
+        for (at, field) in [
+            (dest(Cell { col: 130, row: 0 }), "cell"),
+            (
+                Dest {
+                    island: IslandId(7),
+                    ..spawn.at
+                },
+                "island",
+            ),
+            (
+                Dest {
+                    layer: Layer::Underside,
+                    ..spawn.at
+                },
+                "layer",
+            ),
+        ] {
+            setup.scenario.squads[0] = SquadSpawn {
+                at,
+                ..spawn.clone()
+            };
+            let message = setup_error(&setup);
+            assert!(
+                message.contains("squads[0]") && message.contains(field),
+                "{message}"
+            );
+        }
+
+        setup.scenario.squads = vec![spawn.clone(), spawn];
+        assert!(setup_error(&setup).contains("squads[1]"));
+    }
+
+    #[test]
+    fn a_bad_command_is_refused_and_changes_nothing() {
+        let mut setup = skeleton_setup();
+        let goal = dest(Cell { col: 70, row: 70 });
+        setup.scenario.squads.push(SquadSpawn {
+            seat: Seat::East,
+            unit: "Tideline Skirmishers".to_owned(),
+            at: goal,
+        });
+        let west = vec![SquadId(1)];
+        for (action, reason) in [
+            (move_to(vec![], goal), Refusal::UnknownId),
+            (move_to(vec![SquadId(99)], goal), Refusal::UnknownId),
+            (
+                move_to(vec![SquadId(1), SquadId(2)], goal),
+                Refusal::NotYours,
+            ),
+            (
+                move_to(vec![SquadId(2), SquadId(99)], goal),
+                Refusal::NotYours,
+            ),
+            (
+                Action::Stop {
+                    squads: vec![SquadId(2)],
+                },
+                Refusal::NotYours,
+            ),
+            (
+                move_to(
+                    west.clone(),
+                    Dest {
+                        island: IslandId(1),
+                        ..goal
+                    },
+                ),
+                Refusal::Unreachable,
+            ),
+            (
+                move_to(
+                    west.clone(),
+                    Dest {
+                        layer: Layer::Underside,
+                        ..goal
+                    },
+                ),
+                Refusal::Unreachable,
+            ),
+            (
+                move_to(west, dest(Cell { col: 500, row: 0 })),
+                Refusal::Unreachable,
+            ),
+        ] {
+            let mut sim = Sim::new(GameData::builtin(), &setup).unwrap();
+            let mut twin = Sim::new(GameData::builtin(), &setup).unwrap();
+            sim.step(&[]);
+            twin.step(&[]);
+            assert_eq!(sim.check(Seat::West, &action), Err(reason));
+            sim.step(&[Command {
+                tick: 1,
+                seat: Seat::West,
+                action,
+            }]);
+            twin.step(&[]);
+            assert_eq!(
+                sim.events(),
+                &[SimEvent::Refused {
+                    seat: Seat::West,
+                    reason
+                }]
+            );
+            assert_eq!(sim.state_hash(), twin.state_hash());
+        }
+    }
+
+    #[test]
+    fn a_squad_off_the_ground_cannot_be_ordered() {
+        let mut sim = skeleton();
+        sim.state.squads.get_mut(&SquadId(1)).unwrap().place = Place::Span {
+            bridge: BridgeId(1),
+            along: 0,
+        };
+        assert_eq!(
+            sim.check(
+                Seat::West,
+                &Action::Stop {
+                    squads: vec![SquadId(1)]
+                }
+            ),
+            Err(Refusal::InTransfer)
+        );
+    }
+
+    #[test]
+    fn a_command_for_another_tick_is_skipped() {
+        let mut sim = skeleton();
+        let mut twin = skeleton();
+        sim.step(&[]);
+        twin.step(&[]);
+        sim.step(&[Command {
+            tick: 5,
+            seat: Seat::West,
+            action: move_to(vec![SquadId(1)], dest(Cell { col: 74, row: 64 })),
+        }]);
+        twin.step(&[]);
+        assert!(sim.events().is_empty());
+        assert_eq!(sim.state_hash(), twin.state_hash());
+    }
+
+    #[test]
+    fn events_last_one_step() {
+        let mut sim = skeleton();
+        sim.step(&[Command {
+            tick: 0,
+            seat: Seat::West,
+            action: Action::Stop { squads: vec![] },
+        }]);
+        assert_eq!(sim.events().len(), 1);
+        sim.step(&[]);
+        assert!(sim.events().is_empty());
+    }
+
+    #[test]
+    fn the_same_commands_give_the_same_hash() {
+        let mut sim = skeleton();
+        let mut twin = skeleton();
+        let mut setup = skeleton_setup();
+        setup.seed += 1;
+        let mut different_seed = Sim::new(GameData::builtin(), &setup).unwrap();
+        let commands = [Command {
+            tick: 1,
+            seat: Seat::West,
+            action: move_to(vec![SquadId(1)], dest(Cell { col: 74, row: 64 })),
+        }];
+        for current in [&mut sim, &mut twin, &mut different_seed] {
+            for _ in 0..3 {
+                current.step(&commands);
+            }
+        }
+        assert_eq!(sim.state_hash(), twin.state_hash());
+        assert_ne!(sim.state_hash(), different_seed.state_hash());
+    }
+}
