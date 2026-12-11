@@ -151,6 +151,38 @@ fn rerecord_rewrites_the_hashes_from_the_log() {
 }
 
 #[test]
+fn rerecord_accepts_the_fixtures_flag_first() {
+    let scratch = Scratch::new();
+    scratch.write("log", &fs::read_to_string(fixture("log")).unwrap());
+    let hashes = fs::read_to_string(fixture("hashes")).unwrap();
+    let path = scratch.write("hashes", &change_tick_120(&hashes));
+    let output = headless()
+        .args(["rerecord", "--fixtures"])
+        .arg(&scratch.0)
+        .arg("--all")
+        .output()
+        .unwrap();
+    check_exit(&output, 0);
+    assert_eq!(fs::read_to_string(path).unwrap(), hashes);
+}
+
+#[test]
+fn rerecord_refuses_a_fixture_without_hash_lines() {
+    let scratch = Scratch::new();
+    let log = scratch.write("log", &fs::read_to_string(fixture("log")).unwrap());
+    let hashes = scratch.write("hashes", "layout 1\n");
+    let output = headless().arg("rerecord").arg(log).output().unwrap();
+    check_exit(&output, 2);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains(hashes.to_str().unwrap()), "{error}");
+    assert!(
+        error.contains("no hash lines to determine the replay end"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(hashes).unwrap(), "layout 1\n");
+}
+
+#[test]
 fn replay_warns_about_a_different_data_hash() {
     let scratch = Scratch::new();
     let text = fs::read_to_string(fixture("log")).unwrap();

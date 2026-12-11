@@ -182,21 +182,46 @@ pub fn read_fixture(text: &str) -> Result<(u32, Vec<String>), String> {
     Ok((layout, lines))
 }
 
+/// Compares validated hash lines and returns the first differing tick and its hashes.
+pub fn first_difference<'a>(
+    expected: &'a [String],
+    actual: &'a [String],
+) -> Option<(Tick, Option<&'a str>, Option<&'a str>)> {
+    let index = expected
+        .iter()
+        .zip(actual)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let recorded = expected.get(index).map(|line| hash_line_parts(line));
+    let replayed = actual.get(index).map(|line| hash_line_parts(line));
+    let tick = recorded
+        .into_iter()
+        .chain(replayed)
+        .map(|(tick, _)| tick)
+        .min()?;
+    let hash_at_tick = |(line_tick, hash)| (line_tick == tick).then_some(hash);
+    Some((
+        tick,
+        recorded.and_then(hash_at_tick),
+        replayed.and_then(hash_at_tick),
+    ))
+}
+
+fn hash_line_parts(line: &str) -> (Tick, &str) {
+    let (tick, hash) = line.split_once(' ').expect("validated hash line");
+    (tick.parse().expect("validated hash tick"), hash)
+}
+
 pub fn assert_lines_match(expected: &[String], actual: &[String]) {
-    let tick = |line: &String| line.split_whitespace().next().unwrap_or("?").to_owned();
-    for (recorded, replayed) in expected.iter().zip(actual) {
-        assert_eq!(
-            recorded,
-            replayed,
-            "hash mismatch at tick {}",
-            tick(recorded)
-        );
-    }
-    if let Some(line) = expected.get(actual.len()) {
-        panic!("missing hash line at tick {}: {line}", tick(line));
-    }
-    if let Some(line) = actual.get(expected.len()) {
-        panic!("extra hash line at tick {}: {line}", tick(line));
+    if let Some((tick, recorded, replayed)) = first_difference(expected, actual) {
+        match (recorded, replayed) {
+            (Some(recorded), None) => panic!("missing hash line at tick {tick}: {recorded}"),
+            (None, Some(replayed)) => panic!("extra hash line at tick {tick}: {replayed}"),
+            (Some(recorded), Some(replayed)) => {
+                panic!("hash mismatch at tick {tick}: recorded {recorded} replayed {replayed}")
+            }
+            (None, None) => unreachable!("a differing tick has at least one hash"),
+        }
     }
 }
 
@@ -306,5 +331,17 @@ mod tests {
     #[should_panic(expected = "tick 120")]
     fn a_differing_line_is_named_by_its_tick() {
         assert_lines_match(&[hash_line(120, 0xab)], &[hash_line(120, 0xac)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "missing hash line at tick 80")]
+    fn an_omitted_line_is_reported_at_the_first_missing_tick() {
+        let expected = [
+            hash_line(40, 0xab),
+            hash_line(80, 0xbc),
+            hash_line(120, 0xcd),
+        ];
+        let actual = [expected[0].clone(), expected[2].clone()];
+        assert_lines_match(&expected, &actual);
     }
 }

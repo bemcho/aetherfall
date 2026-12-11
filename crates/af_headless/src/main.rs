@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
 
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -10,11 +13,23 @@ use af_sim::{
     Tick,
     data::GameData,
     hash::LAYOUT_VERSION,
-    trace::{CommandLog, hashes_text, read_fixture, try_run_log},
+    trace::{CommandLog, first_difference, hashes_text, read_fixture, try_run_log},
 };
 
 const FIXTURES: &str = "crates/af_sim/tests/fixtures";
 const USAGE: &str = "usage: af-headless replay <LOG> [--hashes FILE] [--until TICK] [--data DIR]\n       af-headless rerecord <LOG> | --all [--fixtures DIR]";
+
+#[derive(Debug)]
+enum RunError {
+    Input(String),
+    Verification { stdout: String, message: String },
+}
+
+impl From<String> for RunError {
+    fn from(message: String) -> Self {
+        Self::Input(message)
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -23,128 +38,122 @@ fn main() -> ExitCode {
             print!("{stdout}");
             ExitCode::SUCCESS
         }
-        Err((code, message)) => {
+        Err(RunError::Verification { stdout, message }) => {
+            print!("{stdout}");
             eprintln!("{message}");
-            ExitCode::from(code as u8)
+            ExitCode::from(1)
+        }
+        Err(RunError::Input(message)) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
         }
     }
 }
 
-fn run(args: &[String]) -> Result<String, (i32, String)> {
+fn run(args: &[String]) -> Result<String, RunError> {
     match args
         .split_first()
         .map(|(command, rest)| (command.as_str(), rest))
     {
         Some(("replay", args)) => replay(args),
-        Some(("rerecord", args)) => rerecord(args).map_err(|error| (2, error)),
-        _ => Err((2, USAGE.to_owned())),
+        Some(("rerecord", args)) => rerecord(args).map_err(RunError::Input),
+        _ => Err(RunError::Input(USAGE.to_owned())),
     }
 }
 
-fn replay(args: &[String]) -> Result<String, (i32, String)> {
+struct ReplayOptions<'a> {
+    path: &'a Path,
+    hashes: Option<&'a Path>,
+    until: Option<Tick>,
+    data_dir: Option<&'a Path>,
+}
+
+fn replay_options(args: &[String]) -> Result<ReplayOptions<'_>, String> {
     let (path, args) = args
         .split_first()
         .filter(|(path, _)| !path.starts_with("--"))
-        .ok_or_else(|| (2, USAGE.to_owned()))?;
-    let (mut hashes, mut until, mut data_dir) = (None, None, None);
+        .ok_or_else(|| USAGE.to_owned())?;
+    let mut options = ReplayOptions {
+        path: Path::new(path),
+        hashes: None,
+        until: None,
+        data_dir: None,
+    };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         let value = args
             .next()
             .filter(|arg| !arg.starts_with("--"))
-            .ok_or_else(|| (2, format!("missing value for {flag}")))?;
+            .ok_or_else(|| format!("missing value for {flag}"))?;
         match flag.as_str() {
-            "--hashes" if hashes.is_none() => hashes = Some(Path::new(value)),
-            "--until" if until.is_none() => {
-                until = Some(
+            "--hashes" if options.hashes.is_none() => options.hashes = Some(Path::new(value)),
+            "--until" if options.until.is_none() => {
+                options.until = Some(
                     value
-                        .parse::<Tick>()
-                        .map_err(|_| (2, format!("invalid tick: {value}")))?,
+                        .parse()
+                        .map_err(|_| format!("invalid tick: {value}"))?,
                 );
             }
-            "--data" if data_dir.is_none() => data_dir = Some(Path::new(value)),
-            _ => return Err((2, format!("unknown or repeated replay option: {flag}"))),
+            "--data" if options.data_dir.is_none() => options.data_dir = Some(Path::new(value)),
+            _ => return Err(format!("unknown or repeated replay option: {flag}")),
         }
     }
+    Ok(options)
+}
 
-    let path = Path::new(path);
-    let log = load_log(path).map_err(|error| (2, error))?;
-    let recorded = hashes
-        .map(load_hashes)
-        .transpose()
-        .map_err(|error| (2, error))?;
+fn replay(args: &[String]) -> Result<String, RunError> {
+    let ReplayOptions {
+        path,
+        hashes,
+        until,
+        data_dir,
+    } = replay_options(args)?;
+    let log = load_log(path)?;
+    let recorded = hashes.map(load_hashes).transpose()?;
     let until = match (until, &recorded, log.commands.last()) {
         (Some(tick), _, _) => tick,
-        (None, Some((_, lines)), _) => recorded_end(lines, &log),
+        (None, Some((_, lines)), _) => recorded_end(lines).unwrap_or(log.setup.scenario.start_tick),
         (None, None, Some(last)) => last.tick.checked_add(1).ok_or_else(|| {
-            (
-                2,
-                format!(
-                    "{}: last command tick has no following tick",
-                    path.display()
-                ),
+            format!(
+                "{}: last command tick has no following tick",
+                path.display()
             )
         })?,
         (None, None, None) => log.setup.scenario.start_tick,
     };
     let data = if let Some(dir) = data_dir {
-        GameData::from_dir(dir).map_err(|error| (2, format!("{}: {error}", dir.display())))?
+        GameData::from_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?
     } else {
         GameData::builtin()
     };
-    let lines = replay_lines(path, data, &log, until).map_err(|error| (2, error))?;
+    let lines = replay_lines(path, data, &log, until)?;
+    let mut stdout = String::new();
     for line in &lines {
-        println!("{line}");
+        writeln!(stdout, "{line}").unwrap();
     }
 
     if let Some((layout, recorded)) = recorded {
-        if layout != LAYOUT_VERSION {
-            return Err((
-                1,
+        let failure = if layout != LAYOUT_VERSION {
+            Some(
                 "state layout changed: run af-headless rerecord --all in its own commit".to_owned(),
-            ));
-        }
-        for index in 0..recorded.len().max(lines.len()) {
-            let expected = recorded.get(index);
-            let actual = lines.get(index);
-            if expected != actual {
-                return Err((1, mismatch(expected, actual)));
-            }
+            )
+        } else {
+            first_difference(&recorded, &lines).map(|(tick, recorded, replayed)| {
+                let recorded = recorded.unwrap_or("missing");
+                let replayed = replayed.unwrap_or("missing");
+                format!("replay mismatch at tick {tick}: recorded {recorded} replayed {replayed}")
+            })
+        };
+        if let Some(message) = failure {
+            return Err(RunError::Verification { stdout, message });
         }
         if let Some(last) = lines.last() {
-            return Ok(format!("replay ok: {} lines, last {last}\n", lines.len()));
+            writeln!(stdout, "replay ok: {} lines, last {last}", lines.len()).unwrap();
+        } else {
+            stdout.push_str("replay ok: 0 lines\n");
         }
-        return Ok("replay ok: 0 lines\n".to_owned());
     }
-    Ok(String::new())
-}
-
-fn mismatch(recorded: Option<&String>, replayed: Option<&String>) -> String {
-    // When one list omits a tick, report the first tick with a missing line.
-    let (tick, recorded, replayed) = match (
-        recorded.map(|line| hash_parts(line)),
-        replayed.map(|line| hash_parts(line)),
-    ) {
-        (Some((tick, hash)), Some((other, _))) if tick_num(tick) < tick_num(other) => {
-            (tick, hash, "missing")
-        }
-        (Some((tick, _)), Some((other, hash))) if tick_num(tick) > tick_num(other) => {
-            (other, "missing", hash)
-        }
-        (Some((tick, hash)), Some((_, other))) => (tick, hash, other),
-        (Some((tick, hash)), None) => (tick, hash, "missing"),
-        (None, Some((tick, hash))) => (tick, "missing", hash),
-        (None, None) => unreachable!("equal lines"),
-    };
-    format!("replay mismatch at tick {tick}: recorded {recorded} replayed {replayed}")
-}
-
-fn hash_parts(line: &str) -> (&str, &str) {
-    line.split_once(' ').expect("validated hash line")
-}
-
-fn tick_num(tick: &str) -> Tick {
-    tick.parse().expect("validated hash tick")
+    Ok(stdout)
 }
 
 fn load_log(path: &Path) -> Result<CommandLog, String> {
@@ -157,10 +166,9 @@ fn load_hashes(path: &Path) -> Result<(u32, Vec<String>), String> {
     read_fixture(&text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn recorded_end(lines: &[String], log: &CommandLog) -> Tick {
-    lines.last().map_or(log.setup.scenario.start_tick, |line| {
-        tick_num(hash_parts(line).0)
-    })
+fn recorded_end(lines: &[String]) -> Option<Tick> {
+    let (tick, _) = lines.last()?.split_once(' ')?;
+    tick.parse().ok()
 }
 
 fn replay_lines(
@@ -178,7 +186,9 @@ fn replay_lines(
 fn rerecord(args: &[String]) -> Result<String, String> {
     let paths = match args {
         [all] if all == "--all" => fixture_logs(Path::new(FIXTURES))?,
-        [all, fixtures, dir] if all == "--all" && fixtures == "--fixtures" => {
+        [all, fixtures, dir] | [fixtures, dir, all]
+            if all == "--all" && fixtures == "--fixtures" =>
+        {
             fixture_logs(Path::new(dir))?
         }
         [log] if !log.starts_with("--") => vec![PathBuf::from(log)],
@@ -200,12 +210,13 @@ fn rerecord(args: &[String]) -> Result<String, String> {
             continue;
         }
         let (_, recorded) = load_hashes(&hashes)?;
-        let lines = replay_lines(
-            &path,
-            GameData::builtin(),
-            &log,
-            recorded_end(&recorded, &log),
-        )?;
+        let until = recorded_end(&recorded).ok_or_else(|| {
+            format!(
+                "{}: no hash lines to determine the replay end",
+                hashes.display()
+            )
+        })?;
+        let lines = replay_lines(&path, GameData::builtin(), &log, until)?;
         fs::write(&hashes, hashes_text(&lines))
             .map_err(|error| format!("{}: {error}", hashes.display()))?;
         let name = path
@@ -232,4 +243,24 @@ fn fixture_logs(dir: &Path) -> Result<Vec<PathBuf>, String> {
     }
     paths.sort_unstable();
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_returns_replayed_hash_lines() {
+        let log = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../af_sim/tests/fixtures/skeleton_walk.log");
+        let stdout = run(&[
+            "replay".to_owned(),
+            log.to_str().unwrap().to_owned(),
+            "--until".to_owned(),
+            "40".to_owned(),
+        ])
+        .unwrap();
+        let hashes = include_str!("../../af_sim/tests/fixtures/skeleton_walk.hashes");
+        assert_eq!(stdout, format!("{}\n", hashes.lines().nth(1).unwrap()));
+    }
 }
