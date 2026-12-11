@@ -26,7 +26,10 @@ pub struct Scenario {
     pub start_tick: Tick,
     pub aether: Option<[i32; 2]>,
     pub squads: Vec<SquadSpawn>,
+    // Left out when empty, so a log recorded before these fields existed records the same bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hits: Vec<ScriptedHit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub holders: Vec<(AnchorId, Seat)>,
 }
 
