@@ -1,4 +1,8 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use af_sim::{
     Action, Cell, Command, Dest, IslandId, Layer, Order, Place, Seat, Sim, SquadId, Tick,
@@ -77,6 +81,30 @@ fn the_skeleton_walk_replays_to_its_recorded_hashes() {
     );
     assert_eq!(recorded.len(), 10);
     assert_lines_match(&recorded, &run_log(GameData::builtin(), &log, UNTIL));
+}
+
+#[test]
+#[ignore = "times the step (AC31)"]
+fn the_mean_step_is_under_1_ms() {
+    let log = CommandLog::from_text(&fixture("skeleton_walk.log")).unwrap();
+    let mut sim = Sim::new(GameData::builtin(), &log.setup).unwrap();
+    let first_tick = sim.tick();
+    let mut total = Duration::ZERO;
+    while sim.tick() < UNTIL {
+        let commands = log.for_tick(sim.tick());
+        let start = Instant::now();
+        sim.step(commands);
+        total += start.elapsed();
+    }
+
+    let steps = sim.tick() - first_tick;
+    let mean = total / steps;
+    println!(
+        "mean step {}.{:03} us over {steps} steps",
+        mean.as_micros(),
+        mean.as_nanos() % 1_000
+    );
+    assert!(mean < Duration::from_millis(1), "mean step was {mean:?}");
 }
 
 #[test]

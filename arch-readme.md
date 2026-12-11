@@ -33,7 +33,29 @@
 
 ## The tick
 
-A step clears prior events, applies commands stamped for the current tick, runs movement and advances the clock.
+The simulation runs at 20 Hz. Each step runs three phases in order.
+
+1. Clear the previous step's events and apply commands stamped for the current tick.
+2. Move squads in squad ID order.
+3. Advance the clock.
+
+Squads spend one tick of speed plus any carry toward the next cell centre.
+The diagonal step vector uses 707 per mille on each axis. A squad snaps to the
+centre if its step reaches it and carries the unused fraction of its budget
+to the next tick. Arrival on a free cell marks the squad as resting, clears the
+carry and sets its order to Idle. A new Move routes from the cell the squad is
+entering. Stop lets it reach that cell's centre before it rests.
+
+When the grid revision changes, movement rechecks the remaining route. Before
+each step it checks the next cell and the adjacent cells needed for a diagonal.
+An invalid route waits for a replan. Up to eight squads replan per tick in squad
+ID order, from their current cell, returning to its centre before continuing
+along the new route. A blocked or occupied goal resolves to the nearest free
+cell. If no path exists, a squad rests on its current cell when free, or waits
+unrested and retries every 20 ticks. A squad that arrives on an occupied cell
+also requests a replan. If a squad's current cell becomes unwalkable, movement
+displaces it to the nearest free cell and marks it for replanning, or retries
+when no cell is free.
 
 ## Data files
 
@@ -45,9 +67,18 @@ A step clears prior events, applies commands stamped for the current tick, runs 
 
 ## Determinism
 
-A command log starts with `aetherfall-log 1 data=<16 hex digits>`, followed by the match setup and one RON command per line in applied order. Replays record a state hash every 40 ticks with the built-in rules and at the final tick of a run that advances the simulation.
+A command log starts with `aetherfall-log 1 data=<16 hex digits>`. The second line
+is the RON match setup, followed by one RON command per line in applied order.
+Human input is stamped for the current tick plus one.
 
-Each hashes file starts with `layout 1` and records decimal ticks and their 16-digit hexadecimal hashes. A replay checks the layout first and reports the first differing tick. Use `af-headless rerecord --all` after a layout change to regenerate the hashes from the same logs.
+Each hashes file starts with `layout 1` and records decimal ticks and their
+16-digit hexadecimal state hashes. The state hash uses FNV-1a. With the built-in
+rules, replay emits a line every 40 ticks and at the final tick if the run
+advanced the simulation. The initial state has no hash line. The windowed app
+rewrites the log and companion hashes file at each hash tick. Headless replay
+checks the layout and reports the first differing tick. When the hashed layout
+changes, bump the layout version and use `af-headless rerecord --all` to
+regenerate the hashes from the existing logs in the layout commit.
 
 ## The app
 
@@ -70,7 +101,8 @@ Each hashes file starts with `layout 1` and records decimal ticks and their 16-d
 ## Tests and walks
 
 - `crates/af_sim/tests/guards.rs` checks the three pure crates' source and dependency boundaries.
-- `crates/af_sim/tests/golden.rs` checks the `skeleton_walk` fixture through tick 400 and provides its recorder.
+- `crates/af_sim/tests/golden.rs` checks the `skeleton_walk` fixture through tick 400 and provides its recorder. Its ignored timing test `the_mean_step_is_under_1_ms` times only `Sim::step` across those 400 steps and checks the AC31 mean against 1 ms.
 - `crates/af_headless/tests/replay.rs` runs the CLI against the fixture and checks its output and exit codes.
+- The queue's `verify` phase builds both binaries and runs the `skeleton` walk. It checks selection, two Move orders, Stop, reduced motion and zero refusals. It replays the recorded commands headlessly and checks the frame trace's hashes against the recording. The job retains logs, hashes, frame CSV and screenshots under `out/target/playtest/walk-skeleton/`.
 
 AC49 admits hover entries and visible keyboard focus moves once per 45 ms across all controls. An accepted press always cues and restarts the gap. Disabled controls and controls behind the top dialog or Settings are silent. Press eligibility uses the frame's starting modal state. The UI and master gains control playback, and a confirm cuts a playing tick. Walks force reduced motion and skip audio playback while still publishing admitted cues.

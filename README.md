@@ -6,9 +6,73 @@ Build dependency on Debian and Ubuntu: `libasound2-dev`.
 
 ## Run
 
+From the repository root, build through the queue and wait for the job. Set
+`JOB` to the ID returned by `build`.
+
+```sh
+PWQ=/home/bemcho/Projects/agentic/XPerimental/dark-factory/integrations/roadside/pwq
+"$PWQ" build
+```
+
+```sh
+"$PWQ" wait "$JOB"
+"$PWQ" status "$JOB"
+```
+
+Set `OUT` to the job's `out` path from `status`. While no scripted walk is
+running, launch the retained binary from the repository root with fresh settings.
+
+```sh
+XDG_DATA_HOME=$(mktemp -d) "$OUT/target/playtest/aetherfall" --scenario data/scenarios/skeleton.ron
+```
+
+For headless replay, set `LOG` to the path of a recorded `.log` file.
+
+```sh
+cargo run -p af_headless -- replay "$LOG" --hashes "${LOG%.log}.hashes"
+```
+
+Regenerate the golden fixtures after an intended rule or hash layout change.
+
+```sh
+cargo run -p af_headless -- rerecord --all
+```
+
 ## Flags
 
+| Flag | Effect |
+|---|---|
+| `--seat west\|east` | Choose the human seat. Defaults to `west`. |
+| `--seed N` | Set the match seed. Defaults to 1. |
+| `--scenario FILE` | Load a RON scenario. |
+| `--data DIR` | Load data files from a directory in place of the embedded data. |
+| `--script EVENTS` | Run semicolon-separated events of the form `<tick> cmd <seat> <Action RON>` or `<tick> look <x_m> <y_m> <distance_m>`. |
+| `--record FILE` | Write a command log and a companion file with the same basename and a `.hashes` extension. |
+| `--replay FILE` | Play a command log with live match input disabled. Incompatible with `--scenario`, `--seed` and script commands. |
+| `--speed N` | Set the simulation speed multiplier from 1 to 64. Defaults to 1. |
+| `--skip-menu` | Accepted for later milestones. M1 starts in the match. |
+| `--continue`, `--new` | Accepted for compatibility and ignored in M1. |
+
+| Template flag | Effect |
+|---|---|
+| `--agent-playtest` | Enable F12 to quit and force reduced motion. |
+| `--trace-frames FILE` | Write one CSV row per match frame. |
+| `--settings FILE` | Override the settings file path. |
+| `--allow-slow-gpu` | Bypass the slow-GPU startup check. |
+| `--target-fps N` | Set the GPU quality governor's frame-rate target. |
+| `--gpu-quality N` | Pin a GPU quality level. |
+
 ## Keys
+
+| Input | Action |
+|---|---|
+| Left click | Select a squad. |
+| Right click | Move the selected squad. |
+| S | Stop the selected squad. |
+| Arrow keys, screen edge, or middle-mouse drag | Pan the camera. Agent playtests disable edge pan. |
+| Mouse wheel | Zoom. |
+| Escape | Open or close Settings. |
+| F12 | Quit under `--agent-playtest`. |
 
 ## Contributing
 
