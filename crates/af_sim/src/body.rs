@@ -24,15 +24,15 @@ impl Body {
     }
 
     /// A capped body takes the damage into `pending`, where what the pool cannot hold is lost.
-    /// An uncapped one loses it from `hp` at once. A dead body, or damage of nothing, changes
-    /// nothing, `last_hit_by` included.
+    /// An uncapped one loses it from `hp` at once. A living body records the attacker even when
+    /// the damage is zero or the pool is full. Dead bodies and negative damage are ignored.
     pub fn hit(&mut self, damage: MilliHp, by: Seat, caps: &CapRules) {
-        if !self.alive() || damage <= 0 {
+        if !self.alive() || damage < 0 {
             return;
         }
         self.last_hit_by = Some(by);
         if self.capped {
-            self.pending = (self.pending + damage).min(caps.pool());
+            self.pending = self.pending.saturating_add(damage).min(caps.pool());
         } else {
             self.hp = (self.hp - damage).max(0);
         }
@@ -115,11 +115,30 @@ mod tests {
         assert_eq!(b.last_hit_by, Some(Seat::West));
     }
 
-    #[test] // a scenario file can name any number; a hit never heals
-    fn a_hit_of_no_damage_or_less_changes_nothing() {
+    #[test]
+    fn a_negative_hit_changes_nothing() {
         let mut b = Body::new(hp(100), true);
-        b.hit(0, Seat::West, &caps());
         b.hit(-5_000, Seat::West, &caps());
         assert_eq!(b, Body::new(hp(100), true));
+    }
+
+    #[test]
+    fn a_zero_damage_hit_updates_attribution_without_changing_the_pending_damage() {
+        let caps = caps();
+        let mut b = Body::new(hp(100), true);
+        b.hit(hp(10), Seat::West, &caps);
+        b.hit(0, Seat::East, &caps);
+        assert_eq!((b.hp, b.pending), (hp(100), hp(10)));
+        assert_eq!(b.last_hit_by, Some(Seat::East));
+    }
+
+    #[test]
+    fn a_maximum_hit_on_a_nonempty_pool_caps_without_overflow() {
+        let caps = caps();
+        let mut b = Body::new(hp(100), true);
+        b.hit(hp(10), Seat::West, &caps);
+        b.hit(i64::MAX, Seat::East, &caps);
+        assert_eq!((b.hp, b.pending), (hp(100), caps.pool()));
+        assert_eq!(b.last_hit_by, Some(Seat::East));
     }
 }
