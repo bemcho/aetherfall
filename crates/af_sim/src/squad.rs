@@ -4,7 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnchorId, BridgeId, BuildingId, Cell, IslandId, Layer, Len, LipId, MilliHp, PillarId, Pos2,
-    Seat, SquadId, UnitTypeId, data::UnitDef, hp,
+    Seat, SquadId, UnitTypeId,
+    data::UnitDef,
+    event::{LossCause, SimEvent},
+    hp,
+    sim::MatchState,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -66,6 +70,33 @@ pub enum Target {
 pub enum BridgeEnd {
     A,
     B,
+}
+
+/// The one way a squad leaves the match: it frees its resting cell and its route, and raises
+/// `SquadLost`. A squad that is already gone is skipped.
+pub(crate) fn remove_squad(
+    state: &mut MatchState,
+    events: &mut Vec<SimEvent>,
+    id: SquadId,
+    cause: LossCause,
+) {
+    let Some(squad) = state.squads.remove(&id) else {
+        return;
+    };
+    state.routes.remove(&id);
+    if let Place::Ground { island, layer, pos } = squad.place {
+        let grid = &mut state.grids[usize::from(island.0)][layer as usize];
+        if let Some(cell) = grid.cell_at(pos)
+            && grid.resting(cell) == Some(id)
+        {
+            grid.set_resting(cell, None);
+        }
+    }
+    events.push(SimEvent::SquadLost {
+        squad: id,
+        seat: squad.seat,
+        cause,
+    });
 }
 
 impl Squad {

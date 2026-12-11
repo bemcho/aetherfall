@@ -12,7 +12,9 @@ use crate::{
     data::{GameData, TideRules},
     economy::Player,
     event::{LossCause, SimEvent},
-    fall::{Destroyed, Destruction, place_island, place_section},
+    fall::{
+        Destroyed, Destruction, phase_destruction, place_island, place_section, remove_section,
+    },
     grid::Grid,
     hash::Fnv64,
     hp, hp_per_tick,
@@ -21,7 +23,7 @@ use crate::{
         build,
     },
     movement::{self, Route},
-    squad::{Dest, Order, Place, Squad},
+    squad::{Dest, Order, Place, Squad, remove_squad},
     tide,
     trace::{MatchSetup, ScriptedHit, SquadSpawn},
 };
@@ -108,6 +110,7 @@ impl Sim {
 
     pub fn step(&mut self, commands: &[Command]) {
         self.events.clear();
+        phase_destruction(&mut self.state, &self.data, &mut self.events);
         apply_commands(&mut self.state, &mut self.events, commands);
         phase_tide(&mut self.state, &self.data, &mut self.events);
         movement::move_squads(&mut self.state, &self.data);
@@ -341,10 +344,38 @@ fn phase_tide(state: &mut MatchState, data: &GameData, events: &mut Vec<SimEvent
         if island.seal_started {
             empty_pending_pools(state, island.id);
         }
-        if island.flooded {
+        if !island.flooded {
+            continue;
+        }
+        if state.islands[index].flooded_ticks == data.balance.tide.swallow_ticks {
+            swallow_island(state, events, island.id);
+        } else {
             flood_damage(state, data, island.id);
         }
     }
+}
+
+/// Req 19: the island, both its sections and every squad on it go, flood immune or not
+/// (L2777). The squads go at once, not through the queue: every cell is removed, and a squad
+/// left on a removed cell would have no free cell to be put on.
+fn swallow_island(state: &mut MatchState, events: &mut Vec<SimEvent>, id: IslandId) {
+    let island = &mut state.islands[usize::from(id.0)];
+    island.swallowed = true;
+    island.flooded = false;
+    island.sealed = false;
+    for section in island.sections {
+        remove_section(state, events, section);
+    }
+    let lost: Vec<SquadId> = state
+        .squads
+        .values()
+        .filter(|squad| place_island(&squad.place) == Some(id))
+        .map(|squad| squad.id)
+        .collect();
+    for squad in lost {
+        remove_squad(state, events, squad, LossCause::Swallow);
+    }
+    events.push(SimEvent::IslandSwallowed { island: id });
 }
 
 struct TideStep {
@@ -778,8 +809,10 @@ mod tests {
 #[cfg(test)]
 mod tide_tests {
     use crate::{
-        IslandId, Seat, SimEvent, hp,
-        testkit::{run_to, sim, spawn, step_on},
+        Cell, IslandId, Layer, LossCause, Seat, SectionId, SimEvent, SquadId,
+        data::GameData,
+        hp,
+        testkit::{run_to, sim, sim_with, spawn, step_on},
         trace::Scenario,
     };
 
@@ -847,5 +880,96 @@ mod tide_tests {
             }]
         );
         assert_eq!(s.islands()[6].flooded_ticks, 0);
+    }
+
+    #[test] // L3939: the flood kills Shieldline Engineers (500 HP)
+    fn a_squad_that_reaches_zero_is_lost_to_the_flood_on_the_next_tick() {
+        let mut s = sim(Scenario {
+            squads: vec![spawn(Seat::West, "Shieldline Engineers", 6, 20, 10)],
+            ..Default::default()
+        });
+        let id = s.squads().next().unwrap().id;
+        // 1,000 flooded ticks: the last is 4,350; the queue is drained on 4,351
+        run_to(&mut s, 4_351);
+        assert_eq!(s.squad(id).unwrap().hp, 0);
+        assert_eq!(
+            step_on(&mut s, 4_351),
+            [SimEvent::SquadLost {
+                squad: id,
+                seat: Seat::West,
+                cause: LossCause::Flood
+            }]
+        );
+        assert!(s.squad(id).is_none());
+        assert!(
+            s.grid(IslandId(6), Layer::Deck)
+                .resting(Cell { col: 20, row: 10 })
+                .is_none()
+        );
+    }
+
+    #[test] // Req 19, Req 115, E68
+    fn a_335_m_deck_is_swallowed_on_its_1200th_flooded_tick_with_everything_on_it() {
+        let mut data = GameData::builtin();
+        data.map.islands[6].deck_m = 335;
+        let mut s = sim_with(
+            data,
+            Scenario {
+                squads: vec![
+                    spawn(Seat::West, "Bulwark Squad", 6, 20, 10),
+                    spawn(Seat::East, "Tideline Skirmishers", 6, 20, 60),
+                ],
+                ..Default::default()
+            },
+        );
+        let (bulwark, skirmishers) = (SquadId(1), SquadId(2));
+        let events = step_on(&mut s, 4_487); // flooded from 3,288
+        assert_eq!(
+            events,
+            [
+                SimEvent::SectionGone {
+                    section: SectionId(12)
+                },
+                SimEvent::SectionGone {
+                    section: SectionId(13)
+                },
+                SimEvent::SquadLost {
+                    squad: bulwark,
+                    seat: Seat::West,
+                    cause: LossCause::Swallow
+                },
+                SimEvent::SquadLost {
+                    squad: skirmishers,
+                    seat: Seat::East,
+                    cause: LossCause::Swallow
+                },
+                SimEvent::IslandSwallowed {
+                    island: IslandId(6)
+                }
+            ]
+        );
+        assert!(s.islands()[6].swallowed && !s.islands()[6].flooded);
+        assert!(
+            !s.grid(IslandId(6), Layer::Deck)
+                .walkable(Cell { col: 20, row: 10 })
+        );
+        assert_eq!(s.squads().count(), 0);
+        assert_eq!(step_on(&mut s, 10_488), []); // nothing floods or seals there again
+    }
+
+    #[test] // Req 19, Req 115
+    fn a_336_m_deck_and_the_sink_are_never_swallowed() {
+        for deck_m in [336, 340] {
+            let mut data = GameData::builtin();
+            data.map.islands[6].deck_m = deck_m;
+            let mut s = sim_with(data, Scenario::default());
+            let mut longest = 0;
+            for _ in 0..42_000 {
+                s.step(&[]);
+                longest = longest.max(s.islands()[6].flooded_ticks);
+            }
+            assert!(!s.islands()[6].swallowed);
+            assert_eq!(longest, if deck_m == 336 { 1_199 } else { 1_099 });
+        }
     }
 }

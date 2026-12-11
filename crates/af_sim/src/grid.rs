@@ -100,6 +100,11 @@ impl Grid {
         self.set_flag(rect, BLOCKED, blocked);
     }
 
+    /// Removed cells are not walkable and never come back (a section has fallen).
+    pub(crate) fn set_removed(&mut self, rect: CellRect) {
+        self.set_flag(rect, REMOVED, true);
+    }
+
     #[cfg_attr(not(test), expect(dead_code, reason = "first used by M4"))]
     pub(crate) fn set_slow(&mut self, rect: CellRect, slow: bool) {
         self.set_flag(rect, SLOW, slow);
@@ -474,6 +479,20 @@ mod tests {
         assert!(grid.walkable(c(1, 1)));
         assert!(grid.slow(c(1, 1)));
         assert!(!grid.slow(c(4, 0)));
+    }
+
+    #[test] // arch 3.11: removed cells never come back
+    fn removed_cells_are_not_walkable_and_stay_removed() {
+        let mut grid = Grid::new(4, 4);
+        let area = rect(1, 1, 2, 2);
+        grid.set_removed(area);
+        assert_eq!(grid.revision(), 1);
+        assert!(!grid.walkable(c(1, 1)) && !grid.walkable(c(2, 2)));
+        assert!(grid.walkable(c(0, 0)));
+        grid.set_blocked(area, false);
+        assert!(!grid.walkable(c(1, 1)));
+        grid.set_removed(area);
+        assert_eq!(grid.revision(), 1);
     }
 
     #[test]
