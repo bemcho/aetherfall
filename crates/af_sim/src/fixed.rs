@@ -112,7 +112,6 @@ pub enum Dir8 {
 }
 
 impl Dir8 {
-    #[expect(dead_code, reason = "first used by Task 6")]
     pub(crate) const ALL: [Dir8; 8] = [
         Self::N,
         Self::NE,
@@ -229,19 +228,7 @@ mod tests {
             (-2_000, 0),
             (-1_414, -1_414),
         ];
-        for (dir, (x, y)) in [
-            Dir8::N,
-            Dir8::NE,
-            Dir8::E,
-            Dir8::SE,
-            Dir8::S,
-            Dir8::SW,
-            Dir8::W,
-            Dir8::NW,
-        ]
-        .into_iter()
-        .zip(expected)
-        {
+        for (dir, (x, y)) in Dir8::ALL.into_iter().zip(expected) {
             assert_eq!(step_vector(dir, 2_000), Pos2 { x, y });
         }
         assert_eq!(

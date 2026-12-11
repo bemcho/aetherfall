@@ -1,12 +1,15 @@
 //! Island-local cell geometry, walkability and resting squads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{CELL_LEN, Cell, CellRect, Len, Pos2, SquadId};
+use crate::{CELL_LEN, Cell, CellRect, Dir8, Len, Pos2, SquadId};
 
 const BLOCKED: u8 = 1 << 0;
 const SLOW: u8 = 1 << 1;
 const REMOVED: u8 = 1 << 2;
+
+pub(crate) const STRAIGHT_COST: i64 = 1_000; // L2835
+pub(crate) const DIAGONAL_COST: i64 = 1_414; // L2835
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Grid {
@@ -74,6 +77,14 @@ impl Grid {
 
     pub(crate) fn index(&self, cell: Cell) -> u32 {
         u32::from(cell.row) * u32::from(self.cols) + u32::from(cell.col)
+    }
+
+    fn cell_from_index(&self, index: u32) -> Cell {
+        let cols = u32::from(self.cols);
+        Cell {
+            col: (index % cols) as u16,
+            row: (index / cols) as u16,
+        }
     }
 
     #[cfg_attr(not(test), expect(dead_code, reason = "first used by M2"))]
@@ -168,6 +179,91 @@ pub fn nearest_free(grid: &Grid, around: Cell) -> Option<Cell> {
         }
     }
     best.map(|(_, cell)| cell)
+}
+
+/// Returns the cells to enter through the goal, starting after the origin.
+pub fn astar(grid: &Grid, from: Cell, to: Cell) -> Option<Vec<Cell>> {
+    if !grid.contains(from) || !grid.walkable(to) {
+        return None;
+    }
+    if from == to {
+        return Some(Vec::new());
+    }
+
+    let start = grid.index(from);
+    let goal = grid.index(to);
+    let mut open = BTreeSet::from([(octile(from, to), start)]);
+    let mut costs = vec![i64::MAX; grid.flags.len()];
+    let mut parents = vec![0_u32; grid.flags.len()];
+    costs[start as usize] = 0;
+
+    while let Some((_, index)) = open.pop_first() {
+        if index == goal {
+            let mut path = Vec::new();
+            let mut current = goal;
+            while current != start {
+                path.push(grid.cell_from_index(current));
+                current = parents[current as usize];
+            }
+            path.reverse();
+            return Some(path);
+        }
+
+        let cell = grid.cell_from_index(index);
+        for dir in Dir8::ALL {
+            let Some((next, step)) = path_step(grid, cell, dir) else {
+                continue;
+            };
+            let next_index = grid.index(next);
+            let old = costs[next_index as usize];
+            let cost = costs[index as usize] + step;
+            if cost >= old {
+                continue;
+            }
+
+            let estimate = octile(next, to);
+            if old != i64::MAX {
+                open.remove(&(old + estimate, next_index));
+            }
+            costs[next_index as usize] = cost;
+            parents[next_index as usize] = index;
+            open.insert((cost + estimate, next_index));
+        }
+    }
+    None
+}
+
+fn octile(from: Cell, to: Cell) -> i64 {
+    let dc = i64::from(from.col.abs_diff(to.col));
+    let dr = i64::from(from.row.abs_diff(to.row));
+    STRAIGHT_COST * dc.max(dr) + (DIAGONAL_COST - STRAIGHT_COST) * dc.min(dr)
+}
+
+fn path_step(grid: &Grid, cell: Cell, dir: Dir8) -> Option<(Cell, i64)> {
+    let (dc, dr) = dir.offset();
+    let next = Cell {
+        col: u16::try_from(i32::from(cell.col) + dc).ok()?,
+        row: u16::try_from(i32::from(cell.row) + dr).ok()?,
+    };
+    if !grid.walkable(next) {
+        return None;
+    }
+
+    let step = if dc != 0 && dr != 0 {
+        if !grid.walkable(Cell {
+            col: next.col,
+            row: cell.row,
+        }) || !grid.walkable(Cell {
+            col: cell.col,
+            row: next.row,
+        }) {
+            return None;
+        }
+        DIAGONAL_COST
+    } else {
+        STRAIGHT_COST
+    };
+    Some((next, if grid.slow(next) { step * 2 } else { step }))
 }
 
 #[cfg(test)]
@@ -319,5 +415,81 @@ mod tests {
         assert_eq!(hash(&first), hash(&second));
         second.set_resting(c(0, 2), Some(SquadId(2)));
         assert_ne!(hash(&first), hash(&second));
+    }
+
+    mod astar_tests {
+        use super::*;
+
+        #[test]
+        fn a_straight_path_is_straight() {
+            let grid = Grid::new(10, 10);
+            assert_eq!(
+                astar(&grid, c(0, 0), c(3, 0)),
+                Some(vec![c(1, 0), c(2, 0), c(3, 0)])
+            );
+        }
+
+        #[test]
+        fn a_diagonal_path_is_diagonal() {
+            let grid = Grid::new(10, 10);
+            assert_eq!(astar(&grid, c(0, 0), c(2, 2)), Some(vec![c(1, 1), c(2, 2)]));
+        }
+
+        #[test]
+        fn equal_paths_are_decided_by_cell_index() {
+            let grid = Grid::new(10, 10);
+            assert_eq!(
+                astar(&grid, c(0, 0), c(3, 1)),
+                Some(vec![c(1, 0), c(2, 0), c(3, 1)])
+            );
+        }
+
+        #[test]
+        fn no_diagonal_passes_a_blocked_corner() {
+            let mut grid = Grid::new(3, 3);
+            grid.set_blocked(rect(1, 0, 1, 1), true);
+            assert_eq!(astar(&grid, c(0, 0), c(1, 1)), Some(vec![c(0, 1), c(1, 1)]));
+            grid.set_blocked(rect(0, 1, 1, 1), true);
+            assert_eq!(astar(&grid, c(0, 0), c(1, 1)), None);
+        }
+
+        #[test]
+        fn a_step_into_a_slow_cell_costs_double() {
+            let mut grid = Grid::new(3, 2);
+            grid.set_slow(rect(1, 0, 1, 1), true);
+            assert_eq!(astar(&grid, c(0, 0), c(2, 0)), Some(vec![c(1, 1), c(2, 0)]));
+        }
+
+        #[test]
+        fn a_slow_cell_is_crossed_when_there_is_no_other_way() {
+            let mut grid = Grid::new(3, 1);
+            grid.set_slow(rect(1, 0, 1, 1), true);
+            assert_eq!(astar(&grid, c(0, 0), c(2, 0)), Some(vec![c(1, 0), c(2, 0)]));
+        }
+
+        #[test]
+        fn a_walled_off_goal_has_no_path() {
+            let mut grid = Grid::new(10, 10);
+            grid.set_blocked(rect(5, 0, 1, 10), true);
+            assert_eq!(astar(&grid, c(0, 0), c(9, 9)), None);
+        }
+
+        #[test]
+        fn a_blocked_goal_has_no_path_and_the_start_is_its_own_goal() {
+            let mut grid = Grid::new(3, 3);
+            grid.set_blocked(rect(1, 1, 1, 1), true);
+            assert_eq!(astar(&grid, c(0, 0), c(1, 1)), None);
+            assert_eq!(astar(&grid, c(0, 0), c(0, 0)), Some(vec![]));
+            assert_eq!(astar(&grid, c(1, 1), c(1, 1)), None);
+            assert_eq!(astar(&grid, c(3, 0), c(2, 1)), None);
+            assert_eq!(astar(&grid, c(2, 1), c(3, 0)), None);
+        }
+
+        #[test]
+        fn a_flagship_deck_is_crossed_corner_to_corner() {
+            let grid = Grid::new(130, 130);
+            let expected: Vec<_> = (1..130).map(|i| c(i, i)).collect();
+            assert_eq!(astar(&grid, c(0, 0), c(129, 129)), Some(expected));
+        }
     }
 }
