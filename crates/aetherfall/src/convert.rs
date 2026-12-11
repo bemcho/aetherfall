@@ -1,7 +1,18 @@
 //! Conversions from simulation units to Bevy's world axes.
 
-use af_sim::{LEN_PER_M, Len, Pos3};
+use af_sim::{
+    CELL_LEN, CellRect, LEN_PER_M, Len, Pos2, Pos3,
+    map::{Island, Section},
+};
 use bevy::math::Vec3;
+
+// Deck plates are 4 m thick below the playable surface.
+const DECK_THICKNESS_M: f32 = 4.0;
+
+pub struct Slab {
+    pub centre: [f32; 3],
+    pub size: [f32; 3],
+}
 
 pub fn to_world(pos: Pos3) -> Vec3 {
     Vec3::new(metres(pos.x), metres(pos.alt), metres(pos.y))
@@ -15,9 +26,90 @@ pub fn metres(len: Len) -> f32 {
     len as f32 / LEN_PER_M as f32
 }
 
+/// Island-local centre and size of a rectangle of cells, in simulation lengths.
+pub fn cell_footprint(island: &Island, cells: CellRect) -> (Pos2, Pos2) {
+    let size = Pos2 {
+        x: Len::from(cells.cols) * CELL_LEN,
+        y: Len::from(cells.rows) * CELL_LEN,
+    };
+    let centre = Pos2 {
+        x: Len::from(cells.min.col) * CELL_LEN + (size.x - island.size.x) / 2,
+        y: Len::from(cells.min.row) * CELL_LEN + (size.y - island.size.y) / 2,
+    };
+    (centre, size)
+}
+
+pub fn section_slab(island: &Island, section: &Section) -> Slab {
+    let (centre, size) = cell_footprint(island, section.cells);
+    Slab {
+        centre: [
+            metres(island.centre.x + centre.x),
+            metres(island.deck_alt) - DECK_THICKNESS_M / 2.0,
+            metres(island.centre.y + centre.y),
+        ],
+        size: [metres(size.x), DECK_THICKNESS_M, metres(size.y)],
+    }
+}
+
+pub fn part_offset(island: &Island, section: &Section, pos: Pos2) -> [f32; 2] {
+    let (centre, _) = cell_footprint(island, section.cells);
+    [metres(pos.x - centre.x), metres(pos.y - centre.y)]
+}
+
+pub fn drop_line(deck_m: f32, surface_m: f32) -> Option<(f32, f32)> {
+    let length = deck_m - surface_m;
+    (length > 0.0).then_some((surface_m + length / 2.0, length))
+}
+
 #[cfg(test)]
 mod tests {
+    use af_sim::{
+        Sim,
+        data::GameData,
+        trace::{MatchSetup, Scenario},
+    };
+
     use super::*;
+
+    fn sim() -> Sim {
+        Sim::new(
+            GameData::builtin(),
+            &MatchSetup {
+                seed: 1,
+                scenario: Scenario::default(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_plateaus_north_slab_is_150_by_76_m_and_its_south_slab_150_by_74() {
+        let s = sim();
+        let island = &s.islands()[6]; // The Sink
+        let north = section_slab(island, &s.sections()[12]);
+        assert_eq!(north.size, [150.0, 4.0, 76.0]);
+        assert_eq!(north.centre, [0.0, 338.0, 205.0 - 75.0 + 38.0]);
+        let south = section_slab(island, &s.sections()[13]);
+        assert_eq!(south.size, [150.0, 4.0, 74.0]);
+        assert_eq!(south.centre, [0.0, 338.0, 205.0 + 1.0 + 37.0]);
+    }
+
+    #[test]
+    fn a_part_is_placed_from_its_sections_centre() {
+        let s = sim();
+        let pylon = s.anchors()[15].pos;
+        assert_eq!(
+            part_offset(&s.islands()[6], &s.sections()[13], pylon),
+            [0.0, 37.5 - 38.0]
+        );
+    }
+
+    #[test] // Req 104
+    fn the_drop_line_runs_from_the_deck_to_the_surface_and_vanishes_when_the_deck_is_under() {
+        assert_eq!(drop_line(340.0, 120.0), Some((230.0, 220.0)));
+        assert_eq!(drop_line(340.0, 340.0), None);
+        assert_eq!(drop_line(340.0, 360.0), None);
+    }
 
     #[test]
     fn south_is_plus_z_and_altitude_is_up() {

@@ -18,6 +18,7 @@ pub struct Flags {
     pub speed: u32,
     pub skip_menu: bool,
     pub agent_playtest: bool,
+    pub fade_rock: bool,
 }
 
 pub fn parse(args: &[String]) -> Result<Flags, String> {
@@ -32,6 +33,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         speed: 1,
         skip_menu: false,
         agent_playtest: false,
+        fade_rock: false,
     };
     let mut seed_given = false;
     let mut script_has_commands = false;
@@ -78,6 +80,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             "--skip-menu" => flags.skip_menu = true,
             "--agent-playtest" => flags.agent_playtest = true,
+            "--fade-rock" => flags.fade_rock = true,
             _ => {}
         }
     }
@@ -109,6 +112,7 @@ mod tests {
         assert!(flags.script.is_empty());
         assert!(!flags.skip_menu);
         assert!(!flags.agent_playtest);
+        assert!(!flags.fade_rock);
     }
 
     #[test]
@@ -129,6 +133,7 @@ mod tests {
             "8",
             "--skip-menu",
             "--agent-playtest",
+            "--fade-rock",
             "--script",
             "0 look 0 0 300",
         ]))
@@ -141,6 +146,7 @@ mod tests {
         assert_eq!(flags.speed, 8);
         assert!(flags.skip_menu);
         assert!(flags.agent_playtest);
+        assert!(flags.fade_rock);
         assert_eq!(
             flags.script,
             vec![ScriptEvent {

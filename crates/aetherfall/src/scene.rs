@@ -1,21 +1,94 @@
-//! The static decks and lighting for the match.
+//! The initial section, part, tide and lighting views for the match.
 
-use af_sim::{IslandId, IslandKind, Pos3, Seat, map::Island};
-use bevy::{light::CascadeShadowConfigBuilder, prelude::*};
+use af_sim::{
+    AnchorId, Faction, IslandId, IslandKind, OutcropId, PillarId, Seat, SectionId, Sim,
+    map::{Island, section_of},
+};
+use bevy::{
+    light::{CascadeShadowConfigBuilder, NotShadowCaster},
+    prelude::*,
+};
 
-use crate::{AppState, convert, driver::Match};
+use crate::{AppState, GameFlags, convert, driver::Match};
 
-const SLAB_M: f32 = 8.0;
+// Keep M1's deck palette for the flagships, plateaus and spires.
 const WEST_FLAGSHIP: Color = Color::srgb(0.56, 0.37, 0.19);
 const EAST_FLAGSHIP: Color = Color::srgb(0.21, 0.46, 0.49);
 const PLATEAU: Color = Color::srgb(0.42, 0.43, 0.39);
 const SPIRE: Color = Color::srgb(0.36, 0.38, 0.47);
 
+// Recess the darker rock below the plate and around its footprint.
+const ROCK_BOTTOM_M: f32 = 64.0;
+const ROCK_INSET_M: f32 = 2.0;
+const ROCK_COLOR: Color = Color::srgb(0.22, 0.23, 0.24);
+
+// Pylons stand on the deck in their holder's faction colour.
+const PYLON_RADIUS_M: f32 = 2.0;
+const PYLON_HEIGHT_M: f32 = 14.0;
+const IRONCROWN_PYLON: Color = Color::srgb(0.88, 0.56, 0.25);
+const TIDEWARDEN_PYLON: Color = Color::srgb(0.24, 0.75, 0.77);
+const NEUTRAL_PYLON: Color = Color::srgb(0.55, 0.55, 0.55);
+
+// Warm Cores rest on the Underside floor between pale pillars.
+const CORE_SIZE_M: f32 = 4.0;
+const CORE_COLOR: Color = Color::srgb(1.0, 0.69, 0.30);
+const PILLAR_RADIUS_M: f32 = 2.0;
+const PILLAR_COLOR: Color = Color::srgb(0.76, 0.76, 0.70);
+
+// Low outcrops follow their simulation cell rectangles.
+const OUTCROP_HEIGHT_M: f32 = 2.5;
+const OUTCROP_COLOR: Color = Color::srgb(0.32, 0.34, 0.34);
+
+// The translucent plane spans Cinder Strait at the simulated tide altitude.
+const TIDE_SIZE_M: Vec3 = Vec3::new(1_700.0, 0.2, 800.0);
+const TIDE_Z_M: f32 = 60.0;
+const TIDE_COLOR: Color = Color::srgba(0.14, 0.41, 0.68, 0.45);
+
+// A bright one-metre-wide line shows the gap below each deck's south edge.
+const DROP_LINE_WIDTH_M: f32 = 1.0;
+const DROP_LINE_COLOR: Color = Color::srgb(0.93, 0.90, 0.64);
+
+// The underside view reveals Cores and pillars through the deck and rock.
+pub const UNDERSIDE_VIEW_ALPHA: f32 = 0.25;
+
 #[derive(Component)]
-pub(crate) struct DeckSlab(
+pub struct SectionView(
+    #[cfg_attr(not(test), expect(dead_code, reason = "identifies the section root"))] pub SectionId,
+);
+
+#[derive(Component)]
+pub struct RockView(
+    #[cfg_attr(not(test), expect(dead_code, reason = "identifies the rock section"))] pub SectionId,
+);
+
+#[derive(Component)]
+pub struct PylonView(
+    #[cfg_attr(not(test), expect(dead_code, reason = "identifies the Pylon's anchor"))] pub AnchorId,
+);
+
+#[derive(Component)]
+pub struct CoreView(
+    #[cfg_attr(not(test), expect(dead_code, reason = "identifies the Core's anchor"))] pub AnchorId,
+);
+
+#[derive(Component)]
+pub struct PillarView(
+    #[cfg_attr(not(test), expect(dead_code, reason = "identifies the pillar"))] pub PillarId,
+);
+
+#[derive(Component)]
+pub struct OutcropView(
+    #[cfg_attr(not(test), expect(dead_code, reason = "identifies the outcrop"))] pub OutcropId,
+);
+
+#[derive(Component)]
+pub struct TidePlaneView;
+
+#[derive(Component)]
+pub struct DropLineView(
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "identifies each slab in the scene test")
+        expect(dead_code, reason = "identifies the drop line's island")
     )]
     pub IslandId,
 );
@@ -26,6 +99,7 @@ pub(crate) fn add_scene(app: &mut App) {
 
 fn spawn_scene(
     game: Res<Match>,
+    flags: Res<GameFlags>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -45,23 +119,202 @@ fn spawn_scene(
         .build(),
     ));
 
-    for island in game.sim.islands() {
-        let deck = convert::to_world(Pos3 {
-            x: island.centre.x,
-            y: island.centre.y,
-            alt: island.deck_alt,
-        });
+    let sim = &game.sim;
+    let roots = spawn_sections(
+        &mut commands,
+        sim,
+        &mut meshes,
+        &mut materials,
+        flags.0.fade_rock,
+    );
+    spawn_parts(&mut commands, sim, &mut meshes, &mut materials, &roots);
+    spawn_tide(&mut commands, sim, &mut meshes, &mut materials);
+}
+
+fn spawn_sections(
+    commands: &mut Commands,
+    sim: &Sim,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    fade_rock: bool,
+) -> Vec<Entity> {
+    let rock_material = materials.add(terrain_material(ROCK_COLOR, fade_rock));
+    sim.sections()
+        .iter()
+        .map(|section| {
+            let island = &sim.islands()[usize::from(section.island.0)];
+            let slab = convert::section_slab(island, section);
+            let [x, y, z] = slab.centre;
+            let [width, thickness, depth] = slab.size;
+            let deck_material = materials.add(terrain_material(deck_color(island), fade_rock));
+            // A custom map can have a section only two cells deep.
+            let rock_width = (width - 2.0 * ROCK_INSET_M).max(ROCK_INSET_M);
+            let rock_depth = (depth - 2.0 * ROCK_INSET_M).max(ROCK_INSET_M);
+            commands
+                .spawn((
+                    DespawnOnExit(AppState::Match),
+                    SectionView(section.id),
+                    Transform::from_xyz(x, y + thickness / 2.0, z),
+                    Visibility::Inherited,
+                ))
+                .with_children(|parts| {
+                    parts.spawn((
+                        Mesh3d(meshes.add(Cuboid::new(width, thickness, depth))),
+                        MeshMaterial3d(deck_material),
+                        Transform::from_xyz(0.0, -thickness / 2.0, 0.0),
+                    ));
+                    parts.spawn((
+                        RockView(section.id),
+                        Mesh3d(meshes.add(Cuboid::new(
+                            rock_width,
+                            ROCK_BOTTOM_M - thickness,
+                            rock_depth,
+                        ))),
+                        MeshMaterial3d(rock_material.clone()),
+                        Transform::from_xyz(0.0, -(ROCK_BOTTOM_M + thickness) / 2.0, 0.0),
+                    ));
+                })
+                .id()
+        })
+        .collect()
+}
+
+fn spawn_parts(
+    commands: &mut Commands,
+    sim: &Sim,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    roots: &[Entity],
+) {
+    let underside_drop = sim.data().balance.fall.underside_drop_m as f32;
+    let pylon_mesh = meshes.add(Cylinder::new(PYLON_RADIUS_M, PYLON_HEIGHT_M));
+    let core_mesh = meshes.add(Cuboid::from_length(CORE_SIZE_M));
+    let pillar_mesh = meshes.add(Cylinder::new(PILLAR_RADIUS_M, underside_drop));
+    let ironcrown = materials.add(IRONCROWN_PYLON);
+    let tidewardens = materials.add(TIDEWARDEN_PYLON);
+    let neutral = materials.add(NEUTRAL_PYLON);
+    let core_material = materials.add(CORE_COLOR);
+    let pillar_material = materials.add(PILLAR_COLOR);
+    let outcrop_material = materials.add(OUTCROP_COLOR);
+
+    let placement = |section_id: SectionId, pos| {
+        let index = usize::from(section_id.0);
+        let section = &sim.sections()[index];
+        let island = &sim.islands()[usize::from(section.island.0)];
+        (roots[index], convert::part_offset(island, section, pos))
+    };
+
+    for anchor in sim.anchors() {
+        let (root, [x, z]) = placement(anchor.section, anchor.pos);
+        let pylon_material = match anchor.holder.map(|seat| sim.player(seat).faction) {
+            Some(Faction::Ironcrown) => &ironcrown,
+            Some(Faction::Tidewardens) => &tidewardens,
+            None => &neutral,
+        };
+        commands.spawn((
+            ChildOf(root),
+            PylonView(anchor.id),
+            Mesh3d(pylon_mesh.clone()),
+            MeshMaterial3d(pylon_material.clone()),
+            Transform::from_xyz(x, PYLON_HEIGHT_M / 2.0, z),
+        ));
+        commands.spawn((
+            ChildOf(root),
+            CoreView(anchor.id),
+            Mesh3d(core_mesh.clone()),
+            MeshMaterial3d(core_material.clone()),
+            Transform::from_xyz(x, -underside_drop + CORE_SIZE_M / 2.0, z),
+        ));
+    }
+
+    for pillar in sim.pillars() {
+        let (root, [x, z]) = placement(pillar.section, pillar.pos);
+        commands.spawn((
+            ChildOf(root),
+            PillarView(pillar.id),
+            Mesh3d(pillar_mesh.clone()),
+            MeshMaterial3d(pillar_material.clone()),
+            Transform::from_xyz(x, -underside_drop / 2.0, z),
+        ));
+    }
+
+    for outcrop in sim.outcrops() {
+        let island = &sim.islands()[usize::from(outcrop.island.0)];
+        let (centre, size) = convert::cell_footprint(island, outcrop.cells);
+        let (root, [x, z]) = placement(section_of(island, outcrop.cells.min), centre);
+        commands.spawn((
+            ChildOf(root),
+            OutcropView(outcrop.id),
+            Mesh3d(meshes.add(Cuboid::new(
+                convert::metres(size.x),
+                OUTCROP_HEIGHT_M,
+                convert::metres(size.y),
+            ))),
+            MeshMaterial3d(outcrop_material.clone()),
+            Transform::from_xyz(x, OUTCROP_HEIGHT_M / 2.0, z),
+        ));
+    }
+}
+
+fn spawn_tide(
+    commands: &mut Commands,
+    sim: &Sim,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let surface = convert::metres(sim.tide_surface());
+    commands.spawn((
+        DespawnOnExit(AppState::Match),
+        TidePlaneView,
+        Mesh3d(meshes.add(Cuboid::from_size(TIDE_SIZE_M))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: TIDE_COLOR,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        })),
+        Transform::from_xyz(0.0, surface, TIDE_Z_M),
+        NotShadowCaster,
+    ));
+
+    let line_mesh = meshes.add(Cuboid::new(DROP_LINE_WIDTH_M, 1.0, DROP_LINE_WIDTH_M));
+    let line_material = materials.add(StandardMaterial {
+        base_color: DROP_LINE_COLOR,
+        unlit: true,
+        ..default()
+    });
+    for island in sim.islands() {
+        let deck = convert::metres(island.deck_alt);
+        let (y, length, visibility) = match convert::drop_line(deck, surface) {
+            Some((y, length)) => (y, length, Visibility::Inherited),
+            None => (deck, 1.0, Visibility::Hidden),
+        };
+        let at = Transform::from_xyz(
+            convert::metres(island.centre.x),
+            y,
+            convert::metres(island.centre.y + island.size.y / 2),
+        )
+        .with_scale(Vec3::new(1.0, length, 1.0));
         commands.spawn((
             DespawnOnExit(AppState::Match),
-            DeckSlab(island.id),
-            Mesh3d(meshes.add(Cuboid::new(
-                convert::metres(island.size.x),
-                SLAB_M,
-                convert::metres(island.size.y),
-            ))),
-            MeshMaterial3d(materials.add(deck_color(island))),
-            Transform::from_translation(deck - Vec3::Y * (SLAB_M / 2.0)),
+            DropLineView(island.id),
+            Mesh3d(line_mesh.clone()),
+            MeshMaterial3d(line_material.clone()),
+            at,
+            visibility,
+            NotShadowCaster,
         ));
+    }
+}
+
+fn terrain_material(color: Color, fade_rock: bool) -> StandardMaterial {
+    if fade_rock {
+        StandardMaterial {
+            base_color: color.with_alpha(UNDERSIDE_VIEW_ALPHA),
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        }
+    } else {
+        color.into()
     }
 }
 
@@ -79,37 +332,197 @@ mod tests {
     use bevy::camera::primitives::MeshAabb;
 
     use super::*;
-    use crate::tests::{Scratch, app};
+    use crate::tests::{Scratch, game_app};
+
+    fn scene_app(scratch: &Scratch, flags: &[&str]) -> App {
+        let mut app = game_app(scratch, flags);
+        app.update();
+        app
+    }
+
+    fn count<T: Component>(world: &mut World) -> usize {
+        world.query::<&T>().iter(world).count()
+    }
+
+    fn deck_child(world: &World, root: Entity) -> Entity {
+        world
+            .get::<Children>(root)
+            .unwrap()
+            .iter()
+            .find(|&child| {
+                world.get::<Transform>(child).unwrap().translation == Vec3::new(0.0, -2.0, 0.0)
+            })
+            .expect("deck plate centred 2 m below the root")
+    }
 
     #[test]
-    fn the_seven_decks_are_slabs_at_their_altitudes() {
-        let scratch = Scratch::new("deck-slabs");
-        let mut app = app(&scratch, &[]);
+    fn the_section_plates_cover_the_seven_decks_at_their_altitudes() {
+        let scratch = Scratch::new("section-plates");
+        let mut app = scene_app(&scratch, &[]);
         let world = app.world_mut();
-        let mut query = world.query::<(&DeckSlab, &Transform, &Mesh3d)>();
+        let mut query = world.query::<(Entity, &SectionView, &Transform)>();
         let mut slabs = query.iter(world).collect::<Vec<_>>();
-        slabs.sort_by_key(|(slab, _, _)| slab.0);
+        slabs.sort_by_key(|(_, view, _)| view.0);
         let meshes = world.resource::<Assets<Mesh>>();
 
         // Cinder Strait, spec L3969 to L3977, in island ID order.
         let expected = [
-            (-600.0, 0.0, 460.0, 260.0),
-            (-291.0, 0.0, 420.0, 150.0),
-            (-82.0, 0.0, 380.0, 60.0),
-            (82.0, 0.0, 380.0, 60.0),
-            (291.0, 0.0, 420.0, 150.0),
-            (600.0, 0.0, 400.0, 260.0),
-            (0.0, 205.0, 340.0, 150.0),
+            (-600.0, 460.0, 260.0, [-130.0, 0.0, 130.0]),
+            (-291.0, 420.0, 150.0, [-75.0, 1.0, 75.0]),
+            (-82.0, 380.0, 60.0, [-30.0, 0.0, 30.0]),
+            (82.0, 380.0, 60.0, [-30.0, 0.0, 30.0]),
+            (291.0, 420.0, 150.0, [-75.0, 1.0, 75.0]),
+            (600.0, 400.0, 260.0, [-130.0, 0.0, 130.0]),
+            (0.0, 340.0, 150.0, [130.0, 206.0, 280.0]),
         ];
-        assert_eq!(slabs.len(), expected.len());
-        for (index, ((slab, transform, mesh), (x, z, top, size))) in
-            slabs.into_iter().zip(expected).enumerate()
-        {
-            assert_eq!(slab.0, IslandId(u8::try_from(index).unwrap()));
+        assert_eq!(slabs.len(), 2 * expected.len());
+        for (index, (entity, view, root)) in slabs.into_iter().enumerate() {
+            assert_eq!(view.0, SectionId(u8::try_from(index).unwrap()));
+            let (x, top, width, edges) = expected[index / 2];
+            let half = index % 2;
+            let child = deck_child(world, entity);
+            let mesh = world.get::<Mesh3d>(child).unwrap();
             let bounds = meshes.get(&mesh.0).unwrap().get_aabb().unwrap();
-            let at = transform.translation;
-            assert_eq!([at.x, at.y + bounds.max().y, at.z], [x, top, z]);
-            assert_eq!((2.0 * bounds.half_extents).to_array(), [size, SLAB_M, size]);
+            let at = world.get::<GlobalTransform>(child).unwrap().translation();
+            assert_eq!(root.translation.y, top);
+            assert_eq!([at.x, at.y + bounds.max().y], [x, top]);
+            assert_eq!(
+                [at.z + bounds.min().z, at.z + bounds.max().z],
+                [edges[half], edges[half + 1]]
+            );
+            assert_eq!(
+                [2.0 * bounds.half_extents.x, 2.0 * bounds.half_extents.y],
+                [width, 4.0]
+            );
+        }
+    }
+
+    #[test] // Req 107
+    fn the_scene_has_one_view_per_section_and_per_part() {
+        let scratch = Scratch::new("strait-counts");
+        let mut app = scene_app(&scratch, &[]);
+        let world = app.world_mut();
+        assert_eq!(count::<SectionView>(world), 14);
+        assert_eq!(count::<RockView>(world), 14);
+        assert_eq!(count::<PylonView>(world), 16);
+        assert_eq!(count::<CoreView>(world), 16);
+        assert_eq!(count::<PillarView>(world), 28);
+        assert_eq!(count::<OutcropView>(world), 18);
+        assert_eq!(count::<DropLineView>(world), 7);
+        assert_eq!(count::<TidePlaneView>(world), 1);
+    }
+
+    fn assert_parents<T: Component>(
+        world: &mut World,
+        section_for: impl Fn(&T, &Sim) -> SectionId,
+    ) {
+        let mut query = world.query::<(&T, Option<&ChildOf>)>();
+        let sim = &world.resource::<Match>().sim;
+        for (view, parent) in query.iter(world) {
+            let parent = parent.expect("the part has a parent").parent();
+            assert_eq!(
+                world.get::<SectionView>(parent).unwrap().0,
+                section_for(view, sim)
+            );
+        }
+    }
+
+    #[test]
+    fn every_part_is_a_child_of_its_sections_view() {
+        let scratch = Scratch::new("strait-part-parents");
+        let mut app = scene_app(&scratch, &[]);
+        let world = app.world_mut();
+        assert_parents::<PylonView>(world, |PylonView(id), sim| {
+            sim.anchors()[usize::from(id.0)].section
+        });
+        assert_parents::<CoreView>(world, |CoreView(id), sim| {
+            sim.anchors()[usize::from(id.0)].section
+        });
+        assert_parents::<PillarView>(world, |PillarView(id), sim| {
+            sim.pillars()[usize::from(id.0)].section
+        });
+        assert_parents::<RockView>(world, |view, _| view.0);
+        assert_parents::<OutcropView>(world, |OutcropView(id), sim| {
+            let outcrop = &sim.outcrops()[usize::from(id.0)];
+            section_of(
+                &sim.islands()[usize::from(outcrop.island.0)],
+                outcrop.cells.min,
+            )
+        });
+    }
+
+    #[test]
+    fn the_tide_and_drop_lines_spawn_at_the_starting_surface() {
+        let scratch = Scratch::new("strait-tide-start");
+        let peak = scratch.0.join("peak.ron");
+        std::fs::write(&peak, "(start_tick: 3600)").unwrap();
+        for (flags, surface) in [
+            (&[][..], 120.0),
+            (&["--scenario", peak.to_str().unwrap()][..], 360.0),
+        ] {
+            let mut app = scene_app(&scratch, flags);
+            let world = app.world_mut();
+            let mut plane = world.query_filtered::<&Transform, With<TidePlaneView>>();
+            assert_eq!(
+                plane.single(world).unwrap().translation,
+                Vec3::new(0.0, surface, 60.0)
+            );
+
+            let mut lines = world.query::<(&DropLineView, &Transform, &Visibility)>();
+            let sim = &world.resource::<Match>().sim;
+            for (DropLineView(id), at, visibility) in lines.iter(world) {
+                let island = &sim.islands()[usize::from(id.0)];
+                let deck = convert::metres(island.deck_alt);
+                if deck <= surface {
+                    assert_eq!(*visibility, Visibility::Hidden);
+                } else {
+                    assert_eq!(*visibility, Visibility::Inherited);
+                    assert_eq!(at.translation.y + at.scale.y / 2.0, deck);
+                    assert_eq!(at.translation.y - at.scale.y / 2.0, surface);
+                }
+                assert_eq!(at.translation.x, convert::metres(island.centre.x));
+                assert_eq!(
+                    at.translation.z,
+                    convert::metres(island.centre.y + island.size.y / 2)
+                );
+                assert_eq!([at.scale.x, at.scale.z], [1.0, 1.0]);
+            }
+        }
+    }
+
+    fn material(world: &World, entity: Entity) -> &StandardMaterial {
+        let handle = world
+            .get::<MeshMaterial3d<StandardMaterial>>(entity)
+            .unwrap();
+        world
+            .resource::<Assets<StandardMaterial>>()
+            .get(&handle.0)
+            .unwrap()
+    }
+
+    #[test]
+    fn fade_rock_makes_decks_and_rock_translucent_and_leaves_pillars_opaque() {
+        for (flags, mode, alpha) in [
+            (&[][..], AlphaMode::Opaque, 1.0),
+            (&["--fade-rock"][..], AlphaMode::Blend, UNDERSIDE_VIEW_ALPHA),
+        ] {
+            let scratch = Scratch::new(&format!("strait-materials-{alpha}"));
+            let mut app = scene_app(&scratch, flags);
+            let world = app.world_mut();
+            let mut sections = world.query_filtered::<Entity, With<SectionView>>();
+            let mut rocks = world.query_filtered::<Entity, With<RockView>>();
+            let mut pillars = world.query_filtered::<Entity, With<PillarView>>();
+            let decks = sections.iter(world).map(|root| deck_child(world, root));
+            for entity in decks.chain(rocks.iter(world)) {
+                let material = material(world, entity);
+                assert_eq!(material.alpha_mode, mode);
+                assert_eq!(material.base_color.alpha(), alpha);
+            }
+            for entity in pillars.iter(world) {
+                let material = material(world, entity);
+                assert_eq!(material.alpha_mode, AlphaMode::Opaque);
+                assert_eq!(material.base_color.alpha(), 1.0);
+            }
         }
     }
 }

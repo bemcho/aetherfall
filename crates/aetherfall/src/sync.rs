@@ -147,7 +147,7 @@ mod tests {
     use super::*;
     use crate::{
         convert::to_world,
-        scene::DeckSlab,
+        scene::{RockView, SectionView},
         tests::{SKELETON_SCENARIO, Scratch, app, game_app},
     };
 
@@ -183,14 +183,16 @@ mod tests {
         let (old_view, old_at) = view(&mut app);
 
         let mut lights = app.world_mut().query::<&DirectionalLight>();
-        let mut slabs = app.world_mut().query::<&DeckSlab>();
+        let mut sections = app.world_mut().query::<&SectionView>();
+        let mut rocks = app.world_mut().query::<&RockView>();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.world_mut()
             .resource_mut::<NextState<AppState>>()
             .set(AppState::Results);
         app.update();
         assert_eq!(lights.iter(app.world()).count(), 0);
-        assert_eq!(slabs.iter(app.world()).count(), 0);
+        assert_eq!(sections.iter(app.world()).count(), 0);
+        assert_eq!(rocks.iter(app.world()).count(), 0);
         assert!(app.world().get::<SquadView>(old_view).is_none());
         assert!(!app.world().contains_resource::<TickPositions>());
         assert_eq!(app.world().resource::<ClearColor>().0, default_clear);
@@ -219,7 +221,8 @@ mod tests {
         let (new_view, new_at) = view(&mut app);
         assert_ne!(new_view, old_view);
         assert_eq!(lights.iter(app.world()).count(), 1);
-        assert_eq!(slabs.iter(app.world()).count(), 7);
+        assert_eq!(sections.iter(app.world()).count(), 14);
+        assert_eq!(rocks.iter(app.world()).count(), 14);
         let mut cameras = app.world_mut().query_filtered::<&Camera, With<Camera3d>>();
         let camera = cameras.single(app.world()).unwrap();
         assert!(matches!(camera.clear_color, ClearColorConfig::Custom(_)));
