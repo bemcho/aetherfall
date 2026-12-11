@@ -1,0 +1,26 @@
+# Aetherfall development
+
+The owner's global rules apply. Superpowers documents live in `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/`.
+
+- Design spec: `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/specs/2026-12-09-aetherfall-design.md`
+- Binding architecture: `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-00-architecture.md`
+- Milestone plans: `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/`
+
+## Simulation and app
+
+- Pin Rust 1.100.0 and use edition 2024. Declare Bevy 0.20.1 once and use one revision for every `gt_*` dependency. Exclude Avian.
+- Keep `af_sim`, `af_bot` and `af_headless` free of Bevy, floating-point types, hash collections and unsafe code.
+- Tick at 20 Hz. Use 0.1 mm positions (`i64`), 0.1 mm/tick speeds (`i32`), thousandths for HP and suppression (`i64`), sixtieths for Aether (`i64`), whole LP (`i32`) and per-mille multipliers (`i32`). Divide toward zero and compare squared distances for range checks. Keep spec values in data files.
+- Stamp human and bot commands at tick + 1. Only `Sim::step` changes the simulation. The app reads simulation state and writes transforms.
+- Use the names, fields, signatures, pipeline order and tie-breaks in architecture section 3. Phase functions and crate-private helpers take the arguments they need in `(state, data, events, ...)` order. Rule tests use the shared testkit names in section 3.17 when that kit is available.
+- Restrict Bevy usage to the app wiring. Build headless app tests with the same `add_*` functions as the plugin.
+- Log `Game ready` on entry to `AppState::Match`. With `--agent-playtest`, log `Agent playtest quit shortcut: F12` and quit on F12. `--trace-frames <FILE>` writes one row per frame. Store settings under `$XDG_DATA_HOME`.
+- Pan with arrows, the screen edge and middle drag. Leave W, A, S and D free of camera pan.
+- Use supported APIs and give lint expectations a reason. Keep the implementation readable and scoped to the first build in chapter 12.
+
+## Verification
+
+- Work in a linked worktree on a task branch. Keep main local. Run `cargo test -p af_sim -p af_bot -p af_headless` in the task worktree. Pass test filters after `--`.
+- Submit every Bevy or `aetherfall` check, lint, test, gate, build, hand run and walk through the queue workflow (architecture AC32). Keep at most one heavy build and one walk active. Submit from a clean, committed checkout and wait for each result.
+- Queue phases are `check` (format, Clippy and test compilation), `test` (test execution) and `gate` (format, Clippy and full tests). Read walk evidence in `verify` or in its kept job output.
+- Keep every golden fixture green. A fixture is a `<name>.log` and `<name>.hashes` pair. Re-record through `af-headless rerecord --all` in a dedicated `fixtures: layout vN` commit when the hashed layout changes, or in a commit naming an intended rule change (architecture section 5.2). `--record FILE` writes the log to `FILE` and the hashes to the same path with its extension replaced by `hashes`.
