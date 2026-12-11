@@ -203,15 +203,7 @@ fn check_action(state: &MatchState, seat: Seat, action: &Action) -> Result<(), R
     }
     if let Action::Move { to, .. } = action {
         for id in squads {
-            let Place::Ground { island, layer, .. } = state.squads[id].place else {
-                return Err(Refusal::InTransfer);
-            };
-            let grid = &state.grids[usize::from(island.0)][layer as usize];
-            if to.island != island
-                || to.layer != layer
-                || to.cell.col >= grid.cols()
-                || to.cell.row >= grid.rows()
-            {
+            if movement::plan(state, *id, *to).is_none() {
                 return Err(Refusal::Unreachable);
             }
         }
