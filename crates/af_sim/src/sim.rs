@@ -16,7 +16,7 @@ use crate::{
     grid::Grid,
     hash::Fnv64,
     hp,
-    map::{Anchor, Island, Lip, Outcrop, Pillar, Section, Socket, SocketPair, Vein, build_islands},
+    map::{Anchor, Island, Lip, Outcrop, Pillar, Section, Socket, SocketPair, Vein, build},
     movement::{self, Route},
     squad::{Dest, Order, Place, Squad},
     trace::{MatchSetup, ScriptedHit, SquadSpawn},
@@ -66,31 +66,24 @@ pub struct Sim {
 
 impl Sim {
     pub fn new(data: GameData, setup: &MatchSetup) -> Result<Sim, SetupError> {
-        let islands = build_islands(&data.map);
-        let grids = islands
-            .iter()
-            .map(|island| {
-                [
-                    Grid::new(island.cols, island.rows),
-                    Grid::new(island.cols, island.rows),
-                ]
-            })
-            .collect();
+        let map = build(&data).map_err(|error| SetupError {
+            message: error.to_string(),
+        })?;
         let mut state = MatchState {
             tick: setup.scenario.start_tick,
             seed: setup.seed,
             next_id: 1,
-            islands,
-            grids,
+            islands: map.islands,
+            grids: map.grids,
             squads: BTreeMap::new(),
             routes: BTreeMap::new(),
-            sections: Vec::new(),
-            anchors: Vec::new(),
-            pillars: Vec::new(),
-            veins: Vec::new(),
-            sockets: Vec::new(),
-            lips: Vec::new(),
-            outcrops: Vec::new(),
+            sections: map.sections,
+            anchors: map.anchors,
+            pillars: map.pillars,
+            veins: map.veins,
+            sockets: map.sockets,
+            lips: map.lips,
+            outcrops: map.outcrops,
             pairs: Vec::new(),
             destruction: Vec::new(),
             players: Seat::BOTH.map(|seat| start_player(&data, seat, setup.scenario.aether)),
@@ -143,6 +136,34 @@ impl Sim {
 
     pub fn grid(&self, island: IslandId, layer: Layer) -> &Grid {
         &self.state.grids[usize::from(island.0)][layer as usize]
+    }
+
+    pub fn sections(&self) -> &[Section] {
+        &self.state.sections
+    }
+
+    pub fn anchors(&self) -> &[Anchor] {
+        &self.state.anchors
+    }
+
+    pub fn pillars(&self) -> &[Pillar] {
+        &self.state.pillars
+    }
+
+    pub fn veins(&self) -> &[Vein] {
+        &self.state.veins
+    }
+
+    pub fn sockets(&self) -> &[Socket] {
+        &self.state.sockets
+    }
+
+    pub fn lips(&self) -> &[Lip] {
+        &self.state.lips
+    }
+
+    pub fn outcrops(&self) -> &[Outcrop] {
+        &self.state.outcrops
     }
 
     pub fn player(&self, seat: Seat) -> &Player {

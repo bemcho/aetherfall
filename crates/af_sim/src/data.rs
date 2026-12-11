@@ -13,7 +13,7 @@ use crate::{
 };
 
 const BALANCE_FILE: &str = "balance.ron";
-const MAP_FILE: &str = "maps/cinder_strait.ron";
+pub(crate) const MAP_FILE: &str = "maps/cinder_strait.ron";
 const FILES: [&str; 4] = [BALANCE_FILE, "units.ron", "buildings.ron", MAP_FILE];
 
 #[derive(Debug)]
@@ -58,6 +58,11 @@ impl GameData {
         &self.units[usize::from(id.0)]
     }
 
+    /// The loader guarantees one row per kind, in `BuildingKind` order.
+    pub fn building(&self, kind: BuildingKind) -> &BuildingDef {
+        &self.buildings[kind as usize]
+    }
+
     pub fn unit_named(&self, name: &str) -> Option<UnitTypeId> {
         let index = self.units.iter().position(|unit| unit.name == name)?;
         u8::try_from(index).ok().map(UnitTypeId)
@@ -74,6 +79,7 @@ impl GameData {
             source_hash: fnv1a(texts.concat().as_bytes()),
         };
         validate_units(units_file, &data.units)?;
+        validate_buildings(buildings_file, &data.buildings)?;
         Ok(data)
     }
 }
@@ -85,7 +91,7 @@ pub struct DataError {
 }
 
 impl DataError {
-    fn new(file: &str, message: String) -> Self {
+    pub(crate) fn new(file: &str, message: String) -> Self {
         Self {
             file: file.to_owned(),
             message,
@@ -257,6 +263,7 @@ pub enum ArmourType {
     Structure,
 }
 
+/// The declaration order is the row order of `buildings.ron`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum BuildingKind {
     CommandCore,
@@ -265,6 +272,14 @@ pub enum BuildingKind {
     Armory,
     Wall,
 }
+
+const BUILDING_KINDS: [BuildingKind; 5] = [
+    BuildingKind::CommandCore,
+    BuildingKind::Refinery,
+    BuildingKind::Barracks,
+    BuildingKind::Armory,
+    BuildingKind::Wall,
+];
 
 #[derive(Debug, Deserialize)]
 pub struct UnitDef {
@@ -376,6 +391,23 @@ fn validate_units(file: &str, units: &[UnitDef]) -> Result<(), DataError> {
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_buildings(file: &str, buildings: &[BuildingDef]) -> Result<(), DataError> {
+    for (index, kind) in BUILDING_KINDS.iter().enumerate() {
+        let error =
+            |message: String| DataError::new(file, format!("buildings[{index}]: {message}"));
+        match buildings.get(index) {
+            Some(row) if row.kind == *kind => {}
+            Some(row) => return Err(error(format!("expected {kind:?}, found {:?}", row.kind))),
+            None => return Err(error(format!("missing the {kind:?} row"))),
+        }
+    }
+    if buildings.len() > BUILDING_KINDS.len() {
+        let message = format!("buildings[{}]: unexpected extra row", BUILDING_KINDS.len());
+        return Err(DataError::new(file, message));
     }
     Ok(())
 }
@@ -655,7 +687,7 @@ mod tests {
                 data.buildings.len(),
                 data.map.islands.len()
             ),
-            (8, 0, 7)
+            (8, 5, 7)
         );
         assert_eq!(data.balance.match_rules.input_delay_ticks, 1);
         assert_eq!(data.balance.match_rules.hash_every_ticks, 40);
@@ -720,6 +752,28 @@ mod tests {
         let error = parse_balance(&text).unwrap_err();
         assert_eq!(error.file, "balance.ron");
         assert!(error.message.contains("tide"), "{}", error.message);
+    }
+
+    #[test] // Req 58; canon building table L323-336
+    fn the_five_first_build_buildings_have_the_canon_values() {
+        let d = GameData::builtin();
+        let r = d.building(BuildingKind::Refinery);
+        assert_eq!(
+            (r.cost, r.lp, r.hp, r.size_m, r.build_s),
+            (50, 25, 400, (10, 10), 20)
+        );
+        let c = d.building(BuildingKind::CommandCore);
+        assert_eq!((c.lp, c.hp, c.size_m), (120, 3_000, (30, 30)));
+        assert_eq!(d.building(BuildingKind::Wall).size_m, (10, 2));
+    }
+
+    #[test]
+    fn a_buildings_file_with_a_row_out_of_order_names_the_row() {
+        let copy = DataCopy::new();
+        copy.change("buildings.ron", |text| {
+            text.replacen("kind: Refinery", "kind: Armory", 1)
+        });
+        copy.error("buildings.ron", "buildings[1]");
     }
 
     const MAP: &str = include_str!("../../../data/maps/cinder_strait.ron");

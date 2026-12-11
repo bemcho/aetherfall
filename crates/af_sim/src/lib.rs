@@ -17,6 +17,8 @@ pub mod map;
 mod movement;
 pub mod sim;
 pub mod squad;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 pub mod tide;
 pub mod trace;
 

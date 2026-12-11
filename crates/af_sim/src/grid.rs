@@ -96,7 +96,6 @@ impl Grid {
             .map(|(&index, &id)| (self.cell_from_index(index), id))
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "first used by M2"))]
     pub(crate) fn set_blocked(&mut self, rect: CellRect, blocked: bool) {
         self.set_flag(rect, BLOCKED, blocked);
     }
@@ -126,7 +125,6 @@ impl Grid {
             .then(|| self.flags[self.index(cell) as usize])
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "first used by M2"))]
     fn set_flag(&mut self, rect: CellRect, mask: u8, enabled: bool) {
         let end_col = rect.min.col.saturating_add(rect.cols).min(self.cols);
         let end_row = rect.min.row.saturating_add(rect.rows).min(self.rows);
@@ -204,7 +202,11 @@ pub(crate) fn snap_inside(grid: &Grid, at: Pos2, cols: u16, rows: u16) -> Option
 fn snap_start(count: u16, pos: Len, size: u16) -> i64 {
     let offset = pos + half_span(count);
     // Candidate centres sit on cell corners for an even size and on cell centres for an odd one.
-    let shift = if size.is_multiple_of(2) { 0 } else { CELL_LEN / 2 };
+    let shift = if size.is_multiple_of(2) {
+        0
+    } else {
+        CELL_LEN / 2
+    };
     let below = (offset - shift).div_euclid(CELL_LEN);
     let (low, high) = (below * CELL_LEN + shift, (below + 1) * CELL_LEN + shift);
     let nearest = match (offset - low).cmp(&(high - offset)) {

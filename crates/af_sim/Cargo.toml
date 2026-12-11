@@ -5,6 +5,10 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The shared rule-test kit of architecture 3.17, for the other pure crates' tests.
+testkit = []
+
 [dependencies]
 serde.workspace = true
 ron.workspace = true

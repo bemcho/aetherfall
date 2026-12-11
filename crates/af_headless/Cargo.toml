@@ -11,3 +11,6 @@ path = "src/main.rs"
 
 [dependencies]
 af_sim.workspace = true
+
+[dev-dependencies]
+af_sim = { workspace = true, features = ["testkit"] }
