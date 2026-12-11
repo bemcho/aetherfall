@@ -184,6 +184,7 @@ pub fn bridge_pairs(
     bridge: &BridgeRules,
 ) -> Vec<SocketPair> {
     let max_span = metres(bridge.max_span_m.into());
+    let max_span2 = i128::from(max_span).pow(2);
     let max_rise = metres(bridge.max_rise_m.into());
     let map_pos = |socket: &Socket| {
         let island = &islands[usize::from(socket.island.0)];
@@ -198,19 +199,25 @@ pub fn bridge_pairs(
     let mut pairs = Vec::new();
     for (index, a) in sockets.iter().enumerate() {
         for b in &sockets[index + 1..] {
-            let ((pos_a, alt_a), (pos_b, alt_b)) = (map_pos(a), map_pos(b));
-            let dist2 = pos_a.dist2(pos_b);
-            if a.island != b.island
-                && dist2 <= max_span * max_span
-                && (alt_a - alt_b).abs() <= max_rise
-            {
-                let length = Len::try_from(isqrt(dist2.unsigned_abs())).expect("a short span");
-                pairs.push(SocketPair {
-                    a: a.id,
-                    b: b.id,
-                    length,
-                });
+            if a.island == b.island {
+                continue;
             }
+            let ((pos_a, alt_a), (pos_b, alt_b)) = (map_pos(a), map_pos(b));
+            let dx = i128::from(pos_a.x) - i128::from(pos_b.x);
+            let dy = i128::from(pos_a.y) - i128::from(pos_b.y);
+            let dist2 = dx * dx + dy * dy;
+            if dist2 > max_span2 || (alt_a - alt_b).abs() > max_rise {
+                continue;
+            }
+            let Ok(dist2) = u64::try_from(dist2) else {
+                continue;
+            };
+            let length = Len::try_from(isqrt(dist2)).expect("the root of a u64 fits in Len");
+            pairs.push(SocketPair {
+                a: a.id,
+                b: b.id,
+                length,
+            });
         }
     }
     pairs
@@ -284,7 +291,7 @@ fn cells_across(size_m: i32) -> u16 {
 }
 
 fn next_id(len: usize) -> u8 {
-    u8::try_from(len).expect("fewer than 256 map items of one kind")
+    u8::try_from(len).expect("validated map item count")
 }
 
 /// The island-local position, deck cell and section of a map point already checked by `parse_map`.
@@ -382,16 +389,25 @@ impl StaticMap {
     ) -> Result<(), DataError> {
         for (index, vein) in row.veins.iter().enumerate() {
             let (pos, _, section) = locate(island, &grids[DECK], vein.at_dm);
-            let cells =
-                snap_inside(&grids[DECK], pos, refinery.0, refinery.1).ok_or_else(|| {
-                    DataError::new(
-                        MAP_FILE,
-                        format!(
-                            "{:?}: veins[{index}]: the Refinery footprint is not inside the deck",
-                            island.name
-                        ),
-                    )
-                })?;
+            let error = |reason| {
+                DataError::new(
+                    MAP_FILE,
+                    format!(
+                        "{:?}: veins[{index}]: Refinery footprint {reason}",
+                        island.name
+                    ),
+                )
+            };
+            let cells = snap_inside(&grids[DECK], pos, refinery.0, refinery.1)
+                .ok_or_else(|| error("is not inside the deck"))?;
+            let last_cell = Cell {
+                row: cells.min.row + cells.rows - 1,
+                ..cells.min
+            };
+            if section_of(island, cells.min) != section || section_of(island, last_cell) != section
+            {
+                return Err(error("straddles the break line"));
+            }
             self.veins.push(Vein {
                 id: VeinId(next_id(self.veins.len())),
                 island: island.id,
@@ -714,6 +730,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_bridge_distance_beyond_i64_squared_is_out_of_range() {
+        let mut data = GameData::builtin();
+        data.map.islands[0].centre_m.0 = -400_000;
+        let map = build(&data).unwrap();
+        let pairs = bridge_pairs(&map.islands, &map.sockets, &data.balance.bridge);
+        assert_eq!(pairs.len(), 22);
+        assert!(pairs.iter().all(|pair| pair.a.0 >= 2 && pair.b.0 >= 2));
+    }
+
     #[test] // Req 36
     fn a_pair_is_usable_while_both_sections_stand() {
         let s = sim(Scenario::default());
@@ -733,5 +759,18 @@ mod tests {
         assert_eq!(s.veins()[0].cells, rect(13, 13, 5, 5));
         assert!(s.veins().iter().all(|v| v.refinery.is_none()));
         assert!(s.grid(IslandId(0), Layer::Deck).walkable(cell(14, 14)));
+    }
+
+    #[test]
+    fn a_vein_whose_refinery_straddles_the_break_line_names_the_file_and_field() {
+        let mut data = GameData::builtin();
+        data.map.islands[2].veins[0].at_dm = (0, 30);
+        let error = build(&data)
+            .err()
+            .expect("a straddling footprint was accepted");
+        assert_eq!(error.file, MAP_FILE);
+        assert!(error.message.contains("Vigil"), "{error}");
+        assert!(error.message.contains("veins[0]"), "{error}");
+        assert!(error.message.contains("break line"), "{error}");
     }
 }
