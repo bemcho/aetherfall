@@ -18,6 +18,7 @@ gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "ddd
 gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "dddb004022f2519dfed2d9ef189d86287a6073c1" }
 gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "dddb004022f2519dfed2d9ef189d86287a6073c1" }
 gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "dddb004022f2519dfed2d9ef189d86287a6073c1" }
+gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "dddb004022f2519dfed2d9ef189d86287a6073c1" }
 
 [profile.release]
 lto = "thin"

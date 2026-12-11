@@ -26,6 +26,11 @@
 - `crates/af_sim/src/trace.rs` defines match setup, command logs and replay hashes.
 - `crates/af_headless/src/main.rs` provides the `replay` and `rerecord` commands.
 
+## Dependencies and assets
+
+- The `gt_*` crates share the published template cue-hook revision `dddb004022f2519dfed2d9ef189d86287a6073c1`. Its Settings, dialog and notice hooks let the app install its theme. The app uses `gt_hud` for `NoticeStyle` now and registers `HudPlugin` in M4.
+- The theme loads `SpaceGrotesk-SemiBold.ttf`, `Inter-Regular.ttf`, `Inter-Medium.ttf` and `IBMPlexMono-Medium.ttf` from `assets/fonts/`. Their accompanying licenses are `OFL-SpaceGrotesk.txt`, `OFL-Inter.txt` and `OFL-IBMPlexMono.txt`.
+
 ## The tick
 
 A step clears prior events, applies commands stamped for the current tick, runs movement and advances the clock.
@@ -59,6 +64,7 @@ Each hashes file starts with `layout 1` and records decimal ticks and their 16-d
 - `crates/aetherfall/src/show.rs` fills the match's frame trace columns and logs simulation events.
 - `crates/aetherfall/src/camera.rs` configures the fixed match view, pan and zoom.
 - `crates/aetherfall/src/pick.rs` projects island footprints in metres, finds deck hits and measures distances to the footprints.
+- `crates/aetherfall/src/ui_theme.rs` — one AC48 Brass and slate UiTheme, font roles, template style-resource startup, AC49 elevation, button, card and motion tokens; all game UI consumes it.
 
 ## Tests and walks
 

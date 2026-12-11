@@ -11,6 +11,7 @@ pub mod script;
 mod select;
 mod show;
 mod sync;
+pub mod ui_theme;
 
 use bevy::prelude::*;
 use gt_camera::OrbitCameraPlugin;
@@ -101,6 +102,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
     app.insert_resource(GameFlags(flags));
+    ui_theme::add_ui_theme(app);
     camera::add_camera(app, agent_playtest);
     scene::add_scene(app);
     input::add_input(app);
@@ -156,10 +158,12 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
 pub(crate) mod tests {
     use std::{path::PathBuf, time::Duration};
 
+    use bevy::asset::AssetPlugin;
     use bevy::input::keyboard::{Key, KeyboardInput};
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input::{ButtonState, InputPlugin};
     use bevy::state::app::StatesPlugin;
+    use bevy::text::FontLoader;
     use bevy::time::TimeUpdateStrategy;
     use bevy::transform::TransformPlugin;
     use gt_camera::OrbitCamera;
@@ -204,6 +208,12 @@ pub(crate) mod tests {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, TransformPlugin))
+            .add_plugins(AssetPlugin {
+                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
+                ..default()
+            })
+            .init_asset::<Font>()
+            .init_asset_loader::<FontLoader>()
             .add_plugins((OrbitCameraPlugin::default(), settings_plugin(argv)))
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
