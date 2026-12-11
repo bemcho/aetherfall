@@ -166,10 +166,10 @@ impl Entered {
     }
 }
 
-fn hover_source(
-    buttons: Query<(Entity, &Hovered), (With<Interactive>, Changed<Hovered>)>,
-    mut cues: Cues,
-) {
+type ChangedHover<'w, 's> =
+    Query<'w, 's, (Entity, &'static Hovered), (With<Interactive>, Changed<Hovered>)>;
+
+fn hover_source(buttons: ChangedHover, mut cues: Cues) {
     for (entity, hovered) in &buttons {
         if hovered.get() {
             cues.hover(entity);
@@ -783,15 +783,14 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use crate::tests::{Scratch, key};
-    use bevy::{
-        input,
-        input_focus::InputFocus,
-        ui_widgets::{Activate, Button},
+    use crate::{
+        Action,
+        tests::{Scratch, key},
     };
+    use bevy::{input, input_focus::InputFocus, ui_widgets::Activate};
     use gt_settings::{
-        DialogAnswer, DialogRow, DialogRowNode, MenuMoved, MenuSoundPlugin, MenuSounds,
-        OpenSettings, Question, SetVolume,
+        Binding, DialogAnswer, DialogRow, DialogRowNode, MenuMoved, MenuSoundPlugin, MenuSounds,
+        OpenSettings, Question, Rebind, SetVolume,
     };
 
     fn expect(app: &mut App, expected: &[(UiCue, Entity)]) {
@@ -1350,13 +1349,21 @@ mod tests {
         let mut app = ui_app_with(&scratch, &[], false, dialogs);
         let root = open_settings(&mut app);
         key_cue(&mut app, KeyCode::Escape, &[(UiCue::Focus, root)]);
+        assert!(!app.world().contains_resource::<SettingsOpen>());
         step(&mut app, 45);
         open_settings(&mut app);
         let row = settings_row(&mut app);
         move_onto(&mut app, row);
         expect(&mut app, &[(UiCue::Hover, row)]);
         key_cue(&mut app, KeyCode::Escape, &[]);
+        assert!(!app.world().contains_resource::<SettingsOpen>());
 
+        // M1 binds Escape to open Settings in the match. Give the fixture's
+        // dialog sole use of Escape until M6 wires dialog input into the game.
+        app.world_mut().write_message(Rebind {
+            action: Action::Settings,
+            binding: Binding::Key(KeyCode::F10),
+        });
         let root = dialog_with_rows(
             &mut app,
             Some(Question {
@@ -1369,6 +1376,7 @@ mod tests {
         key_cue(&mut app, KeyCode::Enter, &[(UiCue::Press, root)]);
         step(&mut app, 45);
         key_cue(&mut app, KeyCode::Escape, &[(UiCue::Focus, root)]);
+        assert!(!app.world().contains_resource::<SettingsOpen>());
         key_cue(&mut app, KeyCode::Enter, &[(UiCue::Press, root)]);
         step(&mut app, 45);
         answer(&mut app, root, false);
