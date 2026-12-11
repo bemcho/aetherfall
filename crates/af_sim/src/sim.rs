@@ -7,21 +7,22 @@ use std::{
 };
 
 use crate::{
-    IslandId, Layer, Pos3, Seat, SquadId, Tick, aether,
+    IslandId, Layer, Len, Pos3, Seat, SquadId, Tick, aether,
     command::{Action, Command, Refusal},
-    data::GameData,
+    data::{GameData, TideRules},
     economy::Player,
-    event::SimEvent,
-    fall::Destruction,
+    event::{LossCause, SimEvent},
+    fall::{Destroyed, Destruction, place_island, place_section},
     grid::Grid,
     hash::Fnv64,
-    hp,
+    hp, hp_per_tick,
     map::{
         Anchor, Island, Lip, Outcrop, Pillar, Section, Socket, SocketPair, Vein, bridge_pairs,
         build,
     },
     movement::{self, Route},
     squad::{Dest, Order, Place, Squad},
+    tide,
     trace::{MatchSetup, ScriptedHit, SquadSpawn},
 };
 
@@ -108,6 +109,7 @@ impl Sim {
     pub fn step(&mut self, commands: &[Command]) {
         self.events.clear();
         apply_commands(&mut self.state, &mut self.events, commands);
+        phase_tide(&mut self.state, &self.data, &mut self.events);
         movement::move_squads(&mut self.state, &self.data);
         self.state.tick = self.state.tick.saturating_add(1);
     }
@@ -173,6 +175,11 @@ impl Sim {
     /// The bridge placements the socket table allows, computed once at the start.
     pub fn bridge_pairs(&self) -> &[SocketPair] {
         &self.state.pairs
+    }
+
+    /// The tide's altitude on the current tick.
+    pub fn tide_surface(&self) -> Len {
+        tide::surface(&self.data.balance.tide, self.tick())
     }
 
     pub fn player(&self, seat: Seat) -> &Player {
@@ -317,6 +324,125 @@ fn apply_commands(state: &mut MatchState, events: &mut Vec<SimEvent>, commands: 
         }
     }
 }
+
+/// Phase 4: each island's flood and seal flags follow the tide, and a flooded island hurts the
+/// squads on it. Islands go in ID order.
+fn phase_tide(state: &mut MatchState, data: &GameData, events: &mut Vec<SimEvent>) {
+    for index in 0..state.islands.len() {
+        if state.islands[index].swallowed {
+            continue;
+        }
+        let island = update_tide_flags(
+            &mut state.islands[index],
+            &data.balance.tide,
+            state.tick,
+            events,
+        );
+        if island.seal_started {
+            empty_pending_pools(state, island.id);
+        }
+        if island.flooded {
+            flood_damage(state, data, island.id);
+        }
+    }
+}
+
+struct TideStep {
+    id: IslandId,
+    flooded: bool,
+    seal_started: bool,
+}
+
+/// Sets `sealed`, `flooded` and `flooded_ticks` and raises the changes in the order
+/// `SealStarted`, `FloodStarted`, `FloodEnded`, `SealEnded`.
+fn update_tide_flags(
+    island: &mut Island,
+    tide: &TideRules,
+    tick: Tick,
+    events: &mut Vec<SimEvent>,
+) -> TideStep {
+    let id = island.id;
+    let sealed = tide::sealed(tide, island.deck_alt, tick);
+    let flooded = tide::flooded(tide, island.deck_alt, tick);
+    let changes = [
+        (
+            sealed && !island.sealed,
+            SimEvent::SealStarted { island: id },
+        ),
+        (
+            flooded && !island.flooded,
+            SimEvent::FloodStarted { island: id },
+        ),
+        (
+            !flooded && island.flooded,
+            SimEvent::FloodEnded { island: id },
+        ),
+        (!sealed && island.sealed, SimEvent::SealEnded { island: id }),
+    ];
+    events.extend(
+        changes
+            .into_iter()
+            .filter(|(changed, _)| *changed)
+            .map(|(_, event)| event),
+    );
+    let seal_started = sealed && !island.sealed;
+    island.sealed = sealed;
+    island.flooded = flooded;
+    island.flooded_ticks = if flooded { island.flooded_ticks + 1 } else { 0 };
+    TideStep {
+        id,
+        flooded,
+        seal_started,
+    }
+}
+
+/// A seal drops what the Pylons, Cores and pillars of the island had still to lose (AC26).
+fn empty_pending_pools(state: &mut MatchState, island: IslandId) {
+    let anchors = state.anchors.iter_mut().filter(|a| a.island == island);
+    for anchor in anchors {
+        anchor.pylon.pending = 0;
+        anchor.core.pending = 0;
+    }
+    for pillar in state.pillars.iter_mut().filter(|p| p.island == island) {
+        pillar.body.pending = 0;
+    }
+}
+
+/// Flat, untyped and never capped (Req 18). A squad that reaches 0 is queued once.
+fn flood_damage(state: &mut MatchState, data: &GameData, island: IslandId) {
+    let damage = hp_per_tick(data.balance.tide.flood_hp_per_s.into());
+    let MatchState {
+        squads,
+        grids,
+        islands,
+        lips,
+        destruction,
+        ..
+    } = state;
+    for squad in squads.values_mut() {
+        let hurt = place_island(&squad.place) == Some(island)
+            && squad.hp > 0
+            && !data.unit(squad.unit).flood_immune;
+        if !hurt {
+            continue;
+        }
+        squad.hp = (squad.hp - damage).max(0);
+        if squad.hp == 0 {
+            let layer = match squad.place {
+                Place::Ground { layer, .. } => layer,
+                _ => Layer::Deck,
+            };
+            let grid = &grids[usize::from(island.0)][layer as usize];
+            let section = place_section(&squad.place, islands, lips, grid)
+                .expect("a squad on an island is on one of its sections");
+            destruction.push(Destruction {
+                section,
+                what: Destroyed::Squad(squad.id, LossCause::Flood),
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,5 +772,80 @@ mod tests {
         }
         assert_eq!(sim.state_hash(), twin.state_hash());
         assert_ne!(sim.state_hash(), different_seed.state_hash());
+    }
+}
+
+#[cfg(test)]
+mod tide_tests {
+    use crate::{
+        IslandId, Seat, SimEvent, hp,
+        testkit::{run_to, sim, spawn, step_on},
+        trace::Scenario,
+    };
+
+    #[test] // Req 18, Req 20: 1,099 ticks x 500 = 549.5 HP
+    fn a_bulwark_squad_left_on_the_sink_loses_549_5_hp_in_one_flood() {
+        let mut s = sim(Scenario {
+            squads: vec![spawn(Seat::West, "Bulwark Squad", 6, 20, 10)],
+            ..Default::default()
+        });
+        let id = s.squads().next().unwrap().id;
+        assert_eq!(
+            step_on(&mut s, 3_351),
+            [SimEvent::FloodStarted {
+                island: IslandId(6)
+            }]
+        );
+        assert_eq!(s.squad(id).unwrap().hp, hp(700) - 500);
+        assert_eq!(
+            step_on(&mut s, 4_450),
+            [SimEvent::FloodEnded {
+                island: IslandId(6)
+            }]
+        );
+        assert_eq!(s.squad(id).unwrap().hp, 150_500);
+        run_to(&mut s, 7_200);
+        assert_eq!(s.squad(id).unwrap().hp, 150_500);
+    }
+
+    #[test] // Req 18, D5
+    fn tidewarden_infantry_take_no_flood_damage() {
+        let mut s = sim(Scenario {
+            squads: vec![spawn(Seat::East, "Tideline Skirmishers", 6, 20, 10)],
+            ..Default::default()
+        });
+        let id = s.squads().next().unwrap().id;
+        run_to(&mut s, 5_000);
+        assert_eq!(s.squad(id).unwrap().hp, hp(550));
+    }
+
+    #[test] // Req 20: only The Sink floods
+    fn no_other_deck_is_ever_flooded_or_sealed() {
+        let mut s = sim(Scenario::default());
+        for _ in 0..7_200 {
+            s.step(&[]);
+            assert!(s.islands()[..6].iter().all(|i| !i.flooded && !i.sealed));
+        }
+    }
+
+    #[test] // Req 21
+    fn the_seal_events_come_on_ticks_2150_and_5350_and_the_flags_follow() {
+        let mut s = sim(Scenario::default());
+        assert_eq!(
+            step_on(&mut s, 2_150),
+            [SimEvent::SealStarted {
+                island: IslandId(6)
+            }]
+        );
+        assert!(s.islands()[6].sealed && !s.islands()[6].flooded);
+        run_to(&mut s, 3_400);
+        assert_eq!(s.islands()[6].flooded_ticks, 49); // ticks 3,351 to 3,399
+        assert_eq!(
+            step_on(&mut s, 5_350),
+            [SimEvent::SealEnded {
+                island: IslandId(6)
+            }]
+        );
+        assert_eq!(s.islands()[6].flooded_ticks, 0);
     }
 }
