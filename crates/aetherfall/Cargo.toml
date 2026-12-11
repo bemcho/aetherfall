@@ -13,6 +13,7 @@ gt_settings = { workspace = true }
 gt_camera = { workspace = true }
 gt_gpu = { workspace = true }
 gt_hud = { workspace = true }
+gt_synth = { workspace = true }
 
 [features]
 dev = ["bevy/dynamic_linking", "bevy/file_watcher"]

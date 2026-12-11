@@ -11,6 +11,7 @@ pub mod script;
 mod select;
 mod show;
 mod sync;
+pub mod ui_feedback;
 pub mod ui_theme;
 
 use bevy::prelude::*;
@@ -101,6 +102,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     let agent_playtest = flags.agent_playtest;
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
+    ui_feedback::add_ui_feedback(app, &flags);
     app.insert_resource(GameFlags(flags));
     ui_theme::add_ui_theme(app);
     camera::add_camera(app, agent_playtest);
@@ -141,6 +143,7 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .action("stop", Action::Stop, Binding::Key(KeyCode::KeyS))
         .label("stop", "Stop the selection")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
+        .volume_channel(ui_feedback::UI, "UI")
         .defaults(Defaults {
             display: DisplaySettings {
                 mode: DisplayMode::Windowed,
@@ -225,6 +228,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn game_app(scratch: &Scratch, flags: &[&str]) -> App {
+        game_app_with(scratch, flags, |_| {})
+    }
+
+    pub(crate) fn game_app_with(
+        scratch: &Scratch,
+        flags: &[&str],
+        prepare: impl FnOnce(&mut App),
+    ) -> App {
         let argv = std::iter::once(GAME_ID)
             .chain(flags.iter().copied())
             .map(str::to_owned)
@@ -237,6 +248,7 @@ pub(crate) mod tests {
         ))
         .insert_resource(GpuFrameTime::default())
         .init_state::<AppState>();
+        prepare(&mut app);
         let flags = args::parse(&argv).unwrap();
         let game = build_match(&flags).unwrap();
         add_game(&mut app, flags, game);

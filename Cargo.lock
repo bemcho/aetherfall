@@ -110,6 +110,7 @@ dependencies = [
  "gt_hud",
  "gt_playtest",
  "gt_settings",
+ "gt_synth",
  "ron",
 ]
 
@@ -3054,6 +3055,11 @@ source = "git+https://github.com/bemcho/rust-game-template?rev=dddb004022f2519df
 dependencies = [
  "bevy",
 ]
+
+[[package]]
+name = "gt_synth"
+version = "0.1.0"
+source = "git+https://github.com/bemcho/rust-game-template?rev=dddb004022f2519dfed2d9ef189d86287a6073c1#dddb004022f2519dfed2d9ef189d86287a6073c1"
 
 [[package]]
 name = "guillotiere"

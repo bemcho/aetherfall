@@ -65,9 +65,12 @@ Each hashes file starts with `layout 1` and records decimal ticks and their 16-d
 - `crates/aetherfall/src/camera.rs` configures the fixed match view, pan and zoom.
 - `crates/aetherfall/src/pick.rs` projects island footprints in metres, finds deck hits and measures distances to the footprints.
 - `crates/aetherfall/src/ui_theme.rs` — one AC48 Brass and slate UiTheme, font roles, template style-resource startup, AC49 elevation, button, card and motion tokens; all game UI consumes it.
+- `crates/aetherfall/src/ui_feedback.rs` provides AC49 feedback for `Interactive` controls. `Tween` and `ReduceMotion` drive hover lift and press sink on `UiTransform`. It applies button and card skins and visible focus. Requests from `Cues` and the template's `WidgetMoved` share a 45 ms limiter and the `ui` volume channel.
 
 ## Tests and walks
 
 - `crates/af_sim/tests/guards.rs` checks the three pure crates' source and dependency boundaries.
 - `crates/af_sim/tests/golden.rs` checks the `skeleton_walk` fixture through tick 400 and provides its recorder.
 - `crates/af_headless/tests/replay.rs` runs the CLI against the fixture and checks its output and exit codes.
+
+AC49 admits hover entries and visible keyboard focus moves once per 45 ms across all controls. An accepted press always cues and restarts the gap. Disabled controls and controls behind the top dialog or Settings are silent. Press eligibility uses the frame's starting modal state. The UI and master gains control playback, and a confirm cuts a playing tick. Walks force reduced motion and skip audio playback while still publishing admitted cues.
