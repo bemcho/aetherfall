@@ -8,7 +8,7 @@ pub mod command;
 pub mod data;
 pub mod economy;
 pub mod event;
-mod fall;
+pub mod fall;
 pub mod fixed;
 pub mod grid;
 pub mod hash;
