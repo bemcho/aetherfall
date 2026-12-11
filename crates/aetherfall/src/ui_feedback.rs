@@ -1,18 +1,22 @@
-use std::{collections::HashSet, mem, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+    time::Duration,
+};
 
 use bevy::{
     audio::{AudioPlayer, AudioSource, PlaybackSettings},
     curve::CubicSegment,
     ecs::system::SystemParam,
     input_focus::{InputFocus, InputFocusVisible},
-    picking::hover::Hovered,
+    picking::{Pickable, hover::Hovered},
     prelude::*,
     ui::{InteractionDisabled, Pressed},
     ui_widgets::Activate,
 };
 use gt_settings::{
-    BaseVolume, Dialog, DialogStyle, MenuMove, Settings, SettingsOpen, VolumeChannel, WidgetMoved,
-    WidgetSystems,
+    BaseVolume, Dialog, DialogStyle, Hoverable, MenuMove, Settings, SettingsOpen, VolumeChannel,
+    WidgetMoved, WidgetSystems,
 };
 
 use crate::{
@@ -56,10 +60,42 @@ pub(crate) struct FrameModal {
     top: Option<Entity>,
     scope: HashSet<Entity>,
     settings_open: bool,
+    template_controls: HashMap<Entity, ControlEligibility>,
 }
 
 type Dialogs<'w, 's> = Query<'w, 's, (Entity, &'static DialogStyle), With<Dialog>>;
-type Enabled<'w, 's> = Query<'w, 's, (), (With<Interactive>, Without<InteractionDisabled>)>;
+type InteractiveControls<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Has<InteractionDisabled>,
+        Option<&'static Hoverable>,
+        Has<Dialog>,
+    ),
+    With<Interactive>,
+>;
+
+#[derive(Clone, Copy)]
+struct ControlEligibility {
+    enabled: bool,
+    dialog: bool,
+}
+
+impl ControlEligibility {
+    fn read((_, disabled, hoverable, dialog): (Entity, bool, Option<&Hoverable>, bool)) -> Self {
+        Self {
+            enabled: !disabled && hoverable.is_none_or(|hoverable| hoverable.live),
+            dialog,
+        }
+    }
+}
+
+impl FrameModal {
+    fn allows_game_input(&self, element: Entity) -> bool {
+        !self.settings_open && (self.top.is_none() || self.scope.contains(&element))
+    }
+}
 
 fn top_dialog(dialogs: &Dialogs) -> Option<Entity> {
     dialogs
@@ -83,11 +119,21 @@ fn snapshot_modal(
     frame.settings_open = settings.is_some();
 }
 
+fn snapshot_template_controls(mut frame: ResMut<FrameModal>, controls: InteractiveControls) {
+    // Applying a template action can disable or despawn the widget that accepted it.
+    frame.template_controls.clear();
+    frame.template_controls.extend(
+        controls
+            .iter()
+            .map(|control| (control.0, ControlEligibility::read(control))),
+    );
+}
+
 /// Request feedback when an input is accepted. Put input systems in `Detect`.
 #[derive(SystemParam)]
 pub struct Cues<'w, 's> {
     requests: MessageWriter<'w, UiCueRequest>,
-    enabled: Enabled<'w, 's>,
+    controls: InteractiveControls<'w, 's>,
     parents: Query<'w, 's, &'static ChildOf>,
     dialogs: Dialogs<'w, 's>,
     settings: Option<Res<'w, SettingsOpen>>,
@@ -100,14 +146,18 @@ impl Cues<'_, '_> {
     }
 
     pub fn focus(&mut self, element: Entity) {
-        self.live(UiCue::Focus, element);
+        if !self.dialogs.contains(element) {
+            self.live(UiCue::Focus, element);
+        }
     }
 
     pub fn press(&mut self, element: Entity) {
         // The accepted action may change which dialog is open or detach its own button.
-        if !self.frame.settings_open
-            && (self.frame.top.is_none() || self.frame.scope.contains(&element))
-            && self.enabled.contains(element)
+        if self.frame.allows_game_input(element)
+            && self.controls.get(element).is_ok_and(|control| {
+                let eligibility = ControlEligibility::read(control);
+                eligibility.enabled && !eligibility.dialog
+            })
         {
             self.requests.write(UiCueRequest {
                 cue: UiCue::Press,
@@ -118,7 +168,10 @@ impl Cues<'_, '_> {
 
     fn live(&mut self, cue: UiCue, element: Entity) {
         if self.settings.is_none()
-            && self.enabled.contains(element)
+            && self
+                .controls
+                .get(element)
+                .is_ok_and(|control| ControlEligibility::read(control).enabled)
             && top_dialog(&self.dialogs).is_none_or(|top| {
                 element == top
                     || self
@@ -180,12 +233,13 @@ fn hover_source(buttons: ChangedHover, mut cues: Cues) {
 fn focus_source(
     focus: Option<Res<InputFocus>>,
     visible: Option<Res<InputFocusVisible>>,
+    mut previous: Local<Option<Entity>>,
     mut cues: Cues,
 ) {
-    if let Some(focus) = focus
-        && focus.is_changed()
+    let target = focus.and_then(|focus| focus.get());
+    if mem::replace(&mut *previous, target) != target
         && visible.is_some_and(|visible| visible.0)
-        && let Some(element) = focus.get()
+        && let Some(element) = target
     {
         cues.focus(element);
     }
@@ -198,17 +252,30 @@ fn press_source(activate: On<Activate>, mut cues: Cues) {
 fn template_source(
     mut moves: MessageReader<WidgetMoved>,
     mut requests: MessageWriter<UiCueRequest>,
+    frame: Res<FrameModal>,
 ) {
-    // WidgetMoved already describes actions the template accepted.
-    for event in moves.read() {
-        let cue = match event.kind {
+    for &WidgetMoved { widget, kind } in moves.read() {
+        // Interactive owns pointer entry. A dialog root still delegates its menu
+        // actions to the template, including a confirm that despawns that root.
+        if let Some(control) = frame.template_controls.get(&widget) {
+            let allowed = control.enabled
+                && match (kind, control.dialog) {
+                    (MenuMove::Hover, _) => false,
+                    (_, true) => frame.allows_game_input(widget),
+                    (_, false) => frame.settings_open,
+                };
+            if !allowed {
+                continue;
+            }
+        }
+        let cue = match kind {
             MenuMove::Hover => UiCue::Hover,
             MenuMove::Step | MenuMove::Tab | MenuMove::Back => UiCue::Focus,
             MenuMove::Confirm => UiCue::Press,
         };
         requests.write(UiCueRequest {
             cue,
-            element: event.widget,
+            element: widget,
         });
     }
 }
@@ -303,6 +370,12 @@ pub struct Lift {
     pub rest_px: f32,
 }
 
+/// Direct child that carries the skin and moves with `Lift`. Size it to the
+/// hit target and give any decorative descendants `Pickable::IGNORE` too.
+#[derive(Component)]
+#[require(Node, Pickable = Pickable::IGNORE)]
+pub struct LiftVisual;
+
 impl Default for Lift {
     fn default() -> Self {
         Self { rest_px: LIFT_PX }
@@ -325,7 +398,7 @@ pub enum Skin {
 }
 
 #[derive(Component, Default)]
-struct AppliedSkin(Option<(Skin, ButtonState)>);
+struct AppliedSkin(Option<(Entity, Skin, ButtonState)>);
 
 #[derive(Component)]
 struct EnabledTextColor(Color);
@@ -377,6 +450,19 @@ type InteractionState = (
     Has<Pressed>,
     Option<&'static Hovered>,
 );
+type Lifts<'w, 's> =
+    Query<'w, 's, (&'static Lift, &'static mut Tween, InteractionState), With<Interactive>>;
+type Skins<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Skin,
+        &'static mut AppliedSkin,
+        InteractionState,
+    ),
+    With<Interactive>,
+>;
 
 fn button_state((disabled, pressed, hovered): (bool, bool, Option<&Hovered>)) -> ButtonState {
     if disabled {
@@ -391,12 +477,16 @@ fn button_state((disabled, pressed, hovered): (bool, bool, Option<&Hovered>)) ->
 }
 
 fn animate_lift(
-    mut lifts: Query<(&Lift, &mut Tween, &mut UiTransform, InteractionState)>,
+    mut lifts: Lifts,
+    mut visuals: Query<(&ChildOf, &mut UiTransform), With<LiftVisual>>,
     time: Res<Time<Real>>,
     reduced: Res<ReduceMotion>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (lift, mut tween, mut transform, interaction) in &mut lifts {
+    for (parent, mut transform) in &mut visuals {
+        let Ok((lift, mut tween, interaction)) = lifts.get_mut(parent.parent()) else {
+            continue;
+        };
         let target = match button_state(interaction) {
             ButtonState::Disabled | ButtonState::Rest => 0.0,
             ButtonState::Pressed => PRESS_SINK_PX,
@@ -415,20 +505,35 @@ fn animate_lift(
 }
 
 fn apply_skin(
-    mut skins: Query<(Entity, &Skin, &mut AppliedSkin, &mut Node, InteractionState)>,
+    mut skins: Skins,
     children: Query<&Children>,
+    visuals: Query<(), With<LiftVisual>>,
+    mut nodes: Query<&mut Node>,
     mut labels: Query<(&mut TextColor, Option<&EnabledTextColor>)>,
     mut commands: Commands,
 ) {
-    for (entity, &skin, mut applied, mut node, interaction) in &mut skins {
+    for (entity, &skin, mut applied, interaction) in &mut skins {
+        let target = children
+            .get(entity)
+            .ok()
+            .and_then(|children| {
+                children
+                    .iter()
+                    .copied()
+                    .find(|&child| visuals.contains(child))
+            })
+            .unwrap_or(entity);
         let state = button_state(interaction);
-        if applied.0 == Some((skin, state)) {
+        if applied.0 == Some((target, skin, state)) {
             continue;
         }
+        let Ok(mut node) = nodes.get_mut(target) else {
+            continue;
+        };
         let was_disabled = applied
             .0
-            .is_some_and(|(_, state)| state == ButtonState::Disabled);
-        applied.0 = Some((skin, state));
+            .is_some_and(|(_, _, state)| state == ButtonState::Disabled);
+        applied.0 = Some((target, skin, state));
         let bundle = match skin {
             Skin::Button(look) => look.components(state, &mut node),
             Skin::Card { chosen } => {
@@ -436,7 +541,7 @@ fn apply_skin(
                 surface(&card_spec(hover, chosen), &mut node)
             }
         };
-        commands.entity(entity).insert(bundle);
+        commands.entity(target).insert(bundle);
 
         let disabled = state == ButtonState::Disabled;
         if disabled != was_disabled {
@@ -461,14 +566,16 @@ fn apply_skin(
 fn focus_ring(
     focus: Option<Res<InputFocus>>,
     visible: Option<Res<InputFocusVisible>>,
-    enabled: Enabled,
+    controls: InteractiveControls,
     nodes: Query<(), With<Node>>,
     mut ring: Local<Option<Entity>>,
     mut commands: Commands,
 ) {
     let target = focus.and_then(|focus| focus.get()).filter(|&entity| {
         visible.is_some_and(|visible| visible.0)
-            && enabled.contains(entity)
+            && controls
+                .get(entity)
+                .is_ok_and(|control| ControlEligibility::read(control).enabled)
             && nodes.contains(entity)
     });
     if *ring == target {
@@ -514,6 +621,7 @@ pub fn add_ui_feedback(app: &mut App, flags: &Flags) {
         Update,
         (
             (hover_source, focus_source).chain().in_set(Detect),
+            snapshot_template_controls.before(WidgetSystems::Moved),
             template_source.in_set(Detect).after(WidgetSystems::Moved),
             arbitrate_cues.in_set(Arbitrate),
             (animate_lift, apply_skin, focus_ring).in_set(Animate),
@@ -551,7 +659,7 @@ pub(crate) mod fixtures {
     };
     use gt_settings::{Dialog, DialogPlugin, DialogStyle, VolumeChannel};
 
-    use super::{Interactive, Lift, UiCueEvent};
+    use super::{Interactive, Lift, LiftVisual, UiCueEvent};
     use crate::tests::{Scratch, game_app_with, key};
 
     #[derive(Resource, Default)]
@@ -656,20 +764,32 @@ pub(crate) mod fixtures {
     }
 
     pub(crate) fn button(app: &mut App, x: f32) -> Entity {
-        app.world_mut()
+        let entity = app
+            .world_mut()
             .spawn((
                 Button,
                 Interactive,
                 Lift::default(),
                 Node {
                     width: Val::Px(80.0),
+                    height: Val::Px(24.0),
                     column_gap: Val::Px(8.0),
                     left: Val::Px(x),
                     ..default()
                 },
                 UiTransform::IDENTITY,
             ))
-            .id()
+            .id();
+        app.world_mut().spawn((
+            LiftVisual,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            ChildOf(entity),
+        ));
+        entity
     }
 
     pub(crate) fn disabled(app: &mut App, entity: Entity) {
@@ -803,9 +923,18 @@ mod tests {
         );
     }
 
+    fn visual(app: &App, entity: Entity) -> Entity {
+        let children = app.world().get::<Children>(entity).unwrap();
+        children
+            .iter()
+            .copied()
+            .find(|&child| app.world().get::<LiftVisual>(child).is_some())
+            .unwrap()
+    }
+
     fn y(app: &App, entity: Entity) -> Val {
         app.world()
-            .get::<UiTransform>(entity)
+            .get::<UiTransform>(visual(app, entity))
             .unwrap()
             .translation
             .y
@@ -946,6 +1075,7 @@ mod tests {
         release(&mut app, b);
         step(&mut app, 300);
         expect(&mut app, &[]);
+        assert_eq!(y(&app, b), Val::Px(0.0));
         assert_eq!(
             *app.world().get::<UiTransform>(b).unwrap(),
             UiTransform::IDENTITY
@@ -969,6 +1099,23 @@ mod tests {
     }
 
     #[test]
+    fn reasserting_the_same_keyboard_focus_does_not_play_another_cue() {
+        let scratch = Scratch::new("same-key-focus");
+        let mut app = ui_app(&scratch, &[], false);
+        let b = button(&mut app, 0.0);
+        focus(&mut app, b, true);
+        expect(&mut app, &[(UiCue::Focus, b)]);
+        step(&mut app, 45);
+        focus(&mut app, b, true);
+        expect(&mut app, &[]);
+
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        step(&mut app, 6);
+        focus(&mut app, b, true);
+        expect(&mut app, &[(UiCue::Focus, b)]);
+    }
+
+    #[test]
     fn a_click_focus_plays_no_focus_cue() {
         let scratch = Scratch::new("click-focus");
         let mut app = ui_app(&scratch, &[], false);
@@ -988,7 +1135,11 @@ mod tests {
                 let scratch = Scratch::new(name);
                 let mut app = ui_app(&scratch, &[], false);
                 let b = button(&mut app, 0.0);
-                let other = button(&mut app, 100.0);
+                let other = if template {
+                    app.world_mut().spawn_empty().id()
+                } else {
+                    button(&mut app, 100.0)
+                };
                 rest_on(&mut app, Some(b));
                 expect(&mut app, &[(UiCue::Hover, b)]);
                 step(&mut app, extra);
@@ -1333,6 +1484,77 @@ mod tests {
         key_cue(&mut app, KeyCode::Enter, &[(UiCue::Press, root)]);
     }
 
+    #[test]
+    fn a_mixed_hoverable_obeys_game_control_eligibility() {
+        let scratch = Scratch::new("mixed-hoverable");
+        let mut app = ui_app_with(&scratch, &[], false, dialogs);
+        let root = dialog(&mut app, 10);
+        let b = in_dialog(&mut app, root);
+        let hoverable = gt_settings::Hoverable::new(root, 0);
+        app.world_mut().entity_mut(b).insert(hoverable);
+        move_onto(&mut app, b);
+        expect(&mut app, &[(UiCue::Hover, b)]);
+
+        rest_on(&mut app, None);
+        step(&mut app, 45);
+        disabled(&mut app, b);
+        move_onto(&mut app, b);
+        expect(&mut app, &[]);
+
+        rest_on(&mut app, None);
+        app.world_mut()
+            .entity_mut(b)
+            .remove::<InteractionDisabled>()
+            .insert(gt_settings::Hoverable {
+                live: false,
+                ..hoverable
+            });
+        move_onto(&mut app, b);
+        try_control(&mut app, b);
+        expect(&mut app, &[]);
+
+        rest_on(&mut app, None);
+        app.world_mut().entity_mut(b).insert(hoverable);
+        dialog(&mut app, 20);
+        move_onto(&mut app, b);
+        expect(&mut app, &[]);
+    }
+
+    #[test]
+    fn a_mixed_dialog_button_uses_the_dialogs_accepted_confirm() {
+        let scratch = Scratch::new("mixed-dialog");
+        let mut app = ui_app_with(&scratch, &[], false, dialogs);
+        let root = dialog_with_rows(&mut app, None);
+        app.world_mut()
+            .entity_mut(root)
+            .insert((bevy::ui_widgets::Button, Interactive));
+        focus(&mut app, root, false);
+        key_cue(&mut app, KeyCode::Enter, &[(UiCue::Press, root)]);
+        step(&mut app, 45);
+        key_cue(&mut app, KeyCode::ArrowDown, &[(UiCue::Focus, root)]);
+
+        disabled(&mut app, root);
+        key_cue(&mut app, KeyCode::Enter, &[]);
+        app.world_mut()
+            .entity_mut(root)
+            .remove::<InteractionDisabled>();
+
+        // The template accepts the confirm before the game's choice handler closes it.
+        app.add_systems(
+            Update,
+            (|mut chosen: MessageReader<gt_settings::DialogChosen>, mut commands: Commands| {
+                for event in chosen.read() {
+                    commands.entity(event.dialog).despawn();
+                }
+            })
+            .after(gt_settings::DialogSystems::Input)
+            .before(gt_settings::DialogSystems::Draw)
+            .before(template_source),
+        );
+        key_cue(&mut app, KeyCode::Enter, &[(UiCue::Press, root)]);
+        assert!(app.world().get_entity(root).is_err());
+    }
+
     fn answer(app: &mut App, root: Entity, yes: bool) {
         let world = app.world_mut();
         let e = world
@@ -1405,6 +1627,39 @@ mod tests {
     }
 
     #[test]
+    fn a_hover_lift_keeps_the_bottom_edge_in_the_hit_target() {
+        let scratch = Scratch::new("lift-hit-target");
+        let mut app = ui_app(&scratch, &[], false);
+        let b = button(&mut app, 0.0);
+        let visual = visual(&app, b);
+        let rect = ComputedNode {
+            size: Vec2::new(80.0, 24.0),
+            ..default()
+        };
+        let edge = Vec2::new(0.0, 11.5);
+        let contains_edge = |app: &App, entity| {
+            let transform = app.world().get::<UiTransform>(entity).unwrap();
+            let global = transform.compute_affine(1.0, rect.size, rect.size, default(), default());
+            rect.contains_point(global.into(), edge)
+        };
+        assert!(contains_edge(&app, b));
+        assert!(contains_edge(&app, visual));
+        rest_on(&mut app, Some(b));
+        for ms in [60, 60, 120] {
+            step(&mut app, ms);
+            assert!(contains_edge(&app, b));
+            assert!(!contains_edge(&app, visual));
+            assert_eq!(
+                app.world().get::<UiTransform>(b),
+                Some(&UiTransform::IDENTITY)
+            );
+        }
+        let pickable = app.world().get::<Pickable>(visual).unwrap();
+        assert!(!pickable.is_hoverable && !pickable.should_block_lower);
+        expect(&mut app, &[(UiCue::Hover, b)]);
+    }
+
+    #[test]
     fn reduce_motion_makes_the_lift_instant() {
         for forced in [false, true] {
             let flags: &[&str] = if forced { &["--agent-playtest"] } else { &[] };
@@ -1469,22 +1724,56 @@ mod tests {
     }
 
     #[test]
+    fn decorative_lift_and_skin_leave_the_node_untouched() {
+        let scratch = Scratch::new("decorative-feedback");
+        let mut app = ui_app(&scratch, &[], false);
+        let node = app
+            .world_mut()
+            .spawn((
+                Node::default(),
+                Hovered::default(),
+                Lift::default(),
+                Skin::Button(ButtonLook::Brass),
+            ))
+            .id();
+        let visual = app.world_mut().spawn((LiftVisual, ChildOf(node))).id();
+        rest_on(&mut app, Some(node));
+        step(&mut app, 120);
+        for entity in [node, visual] {
+            assert_eq!(
+                app.world().get::<UiTransform>(entity),
+                Some(&UiTransform::IDENTITY)
+            );
+            assert!(app.world().get::<BackgroundGradient>(entity).is_none());
+            assert!(app.world().get::<BorderGradient>(entity).is_none());
+            assert!(app.world().get::<BoxShadow>(entity).is_none());
+        }
+        expect(&mut app, &[]);
+    }
+
+    #[test]
     fn a_skin_follows_hover_press_and_disabled() {
         let scratch = Scratch::new("skin");
         let mut app = ui_app(&scratch, &[], false);
         let b = button(&mut app, 0.0);
+        let visual = visual(&app, b);
         let look = ButtonLook::Brass;
         app.world_mut().entity_mut(b).insert(Skin::Button(look));
         let label = app
             .world_mut()
-            .spawn((Text::new("Brass"), TextColor(Color::WHITE), ChildOf(b)))
+            .spawn((
+                Text::new("Brass"),
+                TextColor(Color::WHITE),
+                Pickable::IGNORE,
+                ChildOf(visual),
+            ))
             .id();
         let expect_skin = |app: &App, state| {
-            matches_surface(app, b, look.components(state, &mut Node::default()))
+            matches_surface(app, visual, look.components(state, &mut Node::default()))
         };
         step(&mut app, 6);
         expect_skin(&app, ButtonState::Rest);
-        rest_on(&mut app, Some(label));
+        rest_on(&mut app, Some(b));
         expect_skin(&app, ButtonState::Hover);
         press(&mut app, b);
         expect_skin(&app, ButtonState::Pressed);
@@ -1493,7 +1782,7 @@ mod tests {
         rest_on(&mut app, None);
         expect_skin(&app, ButtonState::Rest);
         disabled(&mut app, b);
-        rest_on(&mut app, Some(label));
+        rest_on(&mut app, Some(b));
         step(&mut app, 120);
         expect_skin(&app, ButtonState::Disabled);
         assert_eq!(y(&app, b), Val::Px(0.0));
@@ -1502,7 +1791,7 @@ mod tests {
             DISABLED_TEXT
         );
         assert_eq!(
-            app.world().get::<Node>(b).unwrap().border_radius,
+            app.world().get::<Node>(visual).unwrap().border_radius,
             BorderRadius::all(Val::Px(7.0))
         );
         app.world_mut()
@@ -1518,6 +1807,7 @@ mod tests {
         let scratch = Scratch::new("card");
         let mut app = ui_app(&scratch, &[], false);
         let b = button(&mut app, 0.0);
+        let visual = visual(&app, b);
         app.world_mut()
             .entity_mut(b)
             .insert((Lift::card(), Skin::Card { chosen: true }));
@@ -1525,13 +1815,13 @@ mod tests {
         step(&mut app, 6);
         matches_surface(
             &app,
-            b,
+            visual,
             surface(&card_spec(false, true), &mut Node::default()),
         );
         rest_on(&mut app, Some(b));
         matches_surface(
             &app,
-            b,
+            visual,
             surface(&card_spec(false, true), &mut Node::default()),
         );
         assert_eq!(y(&app, b), Val::Px(-3.0));
@@ -1541,7 +1831,7 @@ mod tests {
         step(&mut app, 6);
         matches_surface(
             &app,
-            b,
+            visual,
             surface(&card_spec(true, false), &mut Node::default()),
         );
     }
@@ -1672,8 +1962,8 @@ mod tests {
     fn a_tick_and_a_press_in_one_frame_play_only_the_confirm() {
         let scratch = Scratch::new("clip-priority");
         let mut app = ui_app(&scratch, &[], true);
-        let b = button(&mut app, 0.0);
-        let c = button(&mut app, 100.0);
+        let b = app.world_mut().spawn_empty().id();
+        let c = app.world_mut().spawn_empty().id();
         widget_move(&mut app, b, MenuMove::Hover);
         widget_move(&mut app, c, MenuMove::Confirm);
         step(&mut app, 6);

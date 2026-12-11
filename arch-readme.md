@@ -65,7 +65,7 @@ Each hashes file starts with `layout 1` and records decimal ticks and their 16-d
 - `crates/aetherfall/src/camera.rs` configures the fixed match view, pan and zoom.
 - `crates/aetherfall/src/pick.rs` projects island footprints in metres, finds deck hits and measures distances to the footprints.
 - `crates/aetherfall/src/ui_theme.rs` — one AC48 Brass and slate UiTheme, font roles, template style-resource startup, AC49 elevation, button, card and motion tokens; all game UI consumes it.
-- `crates/aetherfall/src/ui_feedback.rs` provides AC49 feedback for `Interactive` controls. `Tween` and `ReduceMotion` drive hover lift and press sink on `UiTransform`. It applies button and card skins and visible focus. Requests from `Cues` and the template's `WidgetMoved` share a 45 ms limiter and the `ui` volume channel.
+- `crates/aetherfall/src/ui_feedback.rs` provides AC49 feedback for `Interactive` controls. For a lifting control, put `Lift` and `Skin` on the fixed hit target and size a direct `LiftVisual` child to match it. Put the artwork and labels below that child and give those descendants `Pickable::IGNORE`. The child carries the skin and moves with `Tween` and `ReduceMotion`. The target carries the visible focus ring. Requests from `Cues` and the template's `WidgetMoved` share a 45 ms limiter and the `ui` volume channel.
 
 ## Tests and walks
 
