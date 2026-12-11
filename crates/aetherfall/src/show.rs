@@ -1,5 +1,6 @@
 //! Frame trace columns and simulation event logging for the match.
 
+use af_sim::LEN_PER_DM;
 use bevy::prelude::*;
 use gt_gpu::GpuFrameTime;
 use gt_playtest::{FrameTraceSystems, TraceColumns};
@@ -41,6 +42,7 @@ fn fill_trace(
         columns.set("gpu_ms", format_args!("{ms:.2}"));
     }
     columns.set("squads", game.sim.squads().count());
+    columns.set("tide_dm", game.sim.tide_surface() / LEN_PER_DM);
 }
 
 fn log_events(mut events: MessageReader<SimEventMsg>) {
@@ -90,7 +92,7 @@ mod tests {
         assert_eq!(row[2], tick.to_string());
         assert_eq!(row[3], format!("{hash:016x}"));
         assert_eq!(row[4].split_once('.').unwrap().1.len(), 2);
-        assert_eq!(&row[5..], ["", "1", ""]);
+        assert_eq!(&row[5..], ["", "1", "1200"]);
         assert_eq!(previous[5], "12.35");
     }
 }

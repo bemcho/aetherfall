@@ -1,7 +1,7 @@
 //! Conversions from simulation units to Bevy's world axes.
 
 use af_sim::{
-    CELL_LEN, CellRect, LEN_PER_M, Len, Pos2, Pos3,
+    CELL_LEN, CellRect, Half, LEN_PER_M, Len, Pos2, Pos3,
     map::{Island, Section},
 };
 use bevy::math::Vec3;
@@ -24,6 +24,21 @@ pub fn lerp_world(prev: Pos3, now: Pos3, t: f32) -> Vec3 {
 
 pub fn metres(len: Len) -> f32 {
     len as f32 / LEN_PER_M as f32
+}
+
+pub fn lean_rad(half: Half, lost_pillars: usize, lean_mdeg: i32) -> f32 {
+    if lost_pillars == 0 {
+        return 0.0;
+    }
+    let angle = (lean_mdeg as f32 / 1_000.0).to_radians();
+    match half {
+        Half::North => -angle,
+        Half::South => angle,
+    }
+}
+
+pub fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
 /// Island-local centre and size of a rectangle of cells, in simulation lengths.
@@ -109,6 +124,24 @@ mod tests {
         assert_eq!(drop_line(340.0, 120.0), Some((230.0, 220.0)));
         assert_eq!(drop_line(340.0, 340.0), None);
         assert_eq!(drop_line(340.0, 360.0), None);
+    }
+
+    #[test] // Req 47
+    fn a_lost_pillar_leans_its_section_3_degrees_outward() {
+        let outward = 3.0_f32.to_radians();
+        assert_eq!(lean_rad(Half::South, 0, 3_000), 0.0);
+        assert_eq!(lean_rad(Half::South, 1, 3_000), outward);
+        assert_eq!(lean_rad(Half::South, 2, 3_000), outward);
+        assert_eq!(lean_rad(Half::North, 1, 3_000), -outward);
+        assert_eq!(lean_rad(Half::North, 2, 3_000), -outward);
+    }
+
+    #[test]
+    fn mix_is_linear() {
+        assert_eq!(
+            (mix(2.0, 4.0, 0.0), mix(2.0, 4.0, 0.5), mix(2.0, 4.0, 1.0)),
+            (2.0, 3.0, 4.0),
+        );
     }
 
     #[test]

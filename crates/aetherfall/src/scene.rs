@@ -52,9 +52,7 @@ const DROP_LINE_COLOR: Color = Color::srgb(0.93, 0.90, 0.64);
 pub const UNDERSIDE_VIEW_ALPHA: f32 = 0.25;
 
 #[derive(Component)]
-pub struct SectionView(
-    #[cfg_attr(not(test), expect(dead_code, reason = "identifies the section root"))] pub SectionId,
-);
+pub struct SectionView(pub SectionId);
 
 #[derive(Component)]
 pub struct RockView(
@@ -85,13 +83,7 @@ pub struct OutcropView(
 pub struct TidePlaneView;
 
 #[derive(Component)]
-pub struct DropLineView(
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "identifies the drop line's island")
-    )]
-    pub IslandId,
-);
+pub struct DropLineView(pub IslandId);
 
 pub(crate) fn add_scene(app: &mut App) {
     app.add_systems(OnEnter(AppState::Match), spawn_scene);
