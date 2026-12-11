@@ -8,11 +8,12 @@ use bevy::{
     audio::{AudioPlayer, AudioSource, PlaybackSettings},
     curve::CubicSegment,
     ecs::system::SystemParam,
-    input_focus::{InputFocus, InputFocusVisible},
+    input::{ButtonState as KeyState, keyboard::KeyboardInput},
+    input_focus::{FocusedInput, InputFocus, InputFocusVisible},
     picking::{Pickable, hover::Hovered},
     prelude::*,
     ui::{InteractionDisabled, Pressed},
-    ui_widgets::Activate,
+    ui_widgets::{Activate, Button},
 };
 use gt_settings::{
     BaseVolume, Dialog, DialogStyle, Hoverable, MenuMove, Settings, SettingsOpen, VolumeChannel,
@@ -63,6 +64,9 @@ pub(crate) struct FrameModal {
     template_controls: HashMap<Entity, ControlEligibility>,
 }
 
+#[derive(Resource, Default)]
+struct DialogSpaceActivation(Option<Entity>);
+
 type Dialogs<'w, 's> = Query<'w, 's, (Entity, &'static DialogStyle), With<Dialog>>;
 type InteractiveControls<'w, 's> = Query<
     'w,
@@ -106,10 +110,12 @@ fn top_dialog(dialogs: &Dialogs) -> Option<Entity> {
 
 fn snapshot_modal(
     mut frame: ResMut<FrameModal>,
+    mut space: ResMut<DialogSpaceActivation>,
     dialogs: Dialogs,
     children: Query<&Children>,
     settings: Option<Res<SettingsOpen>>,
 ) {
+    space.0 = None;
     frame.top = top_dialog(&dialogs);
     frame.scope.clear();
     if let Some(top) = frame.top {
@@ -152,11 +158,15 @@ impl Cues<'_, '_> {
     }
 
     pub fn press(&mut self, element: Entity) {
+        self.press_with_dialog_space(element, false);
+    }
+
+    fn press_with_dialog_space(&mut self, element: Entity, dialog_space: bool) {
         // The accepted action may change which dialog is open or detach its own button.
         if self.frame.allows_game_input(element)
             && self.controls.get(element).is_ok_and(|control| {
                 let eligibility = ControlEligibility::read(control);
-                eligibility.enabled && !eligibility.dialog
+                eligibility.enabled && (!eligibility.dialog || dialog_space)
             })
         {
             self.requests.write(UiCueRequest {
@@ -245,8 +255,30 @@ fn focus_source(
     }
 }
 
-fn press_source(activate: On<Activate>, mut cues: Cues) {
-    cues.press(activate.entity);
+fn track_dialog_space(
+    key: On<FocusedInput<KeyboardInput>>,
+    buttons: Query<Has<InteractionDisabled>, (With<Button>, With<Dialog>)>,
+    mut space: ResMut<DialogSpaceActivation>,
+) {
+    // The template handles Enter and NumpadEnter. Bevy queues Activate during
+    // focused input dispatch, so record Space before its source is lost.
+    if key.input.key_code == KeyCode::Space
+        && key.input.state == KeyState::Pressed
+        && !key.input.repeat
+        && buttons
+            .get(key.focused_entity)
+            .is_ok_and(|disabled| !disabled)
+    {
+        space.0 = Some(key.focused_entity);
+    }
+}
+
+fn press_source(activate: On<Activate>, mut cues: Cues, mut space: ResMut<DialogSpaceActivation>) {
+    let dialog_space = space.0 == Some(activate.entity);
+    if dialog_space {
+        space.0 = None;
+    }
+    cues.press_with_dialog_space(activate.entity, dialog_space);
 }
 
 fn template_source(
@@ -536,6 +568,13 @@ fn apply_skin(
                 surface(&card_spec(hover, chosen), &mut node)
             }
         };
+        let radius = node.border_radius;
+        if target != entity
+            && let Ok(mut parent_node) = nodes.get_mut(entity)
+            && parent_node.border_radius != radius
+        {
+            parent_node.border_radius = radius;
+        }
         commands.entity(target).insert(bundle);
 
         let disabled = state == ButtonState::Disabled;
@@ -608,6 +647,7 @@ pub fn add_ui_feedback(app: &mut App, flags: &Flags) {
         forced,
     })
     .init_resource::<FrameModal>()
+    .init_resource::<DialogSpaceActivation>()
     .add_message::<UiCueRequest>()
     .add_message::<UiCueEvent>()
     .configure_sets(Update, (Detect, Arbitrate, Play, Animate).chain())
@@ -622,6 +662,7 @@ pub fn add_ui_feedback(app: &mut App, flags: &Flags) {
             (animate_lift, apply_skin, focus_ring).in_set(Animate),
         ),
     )
+    .add_observer(track_dialog_space)
     .add_observer(press_source);
     if !forced && app.world().contains_resource::<Assets<AudioSource>>() {
         app.add_systems(Startup, prepare_clips)
@@ -1486,7 +1527,25 @@ mod tests {
         let b = in_dialog(&mut app, root);
         let hoverable = gt_settings::Hoverable::new(root, 0);
         app.world_mut().entity_mut(b).insert(hoverable);
+        let mut template_moves = app
+            .world()
+            .resource::<Messages<WidgetMoved>>()
+            .get_cursor_current();
+        let mut requests = app
+            .world()
+            .resource::<Messages<UiCueRequest>>()
+            .get_cursor_current();
         move_onto(&mut app, b);
+        assert!(
+            template_moves
+                .read(app.world().resource::<Messages<WidgetMoved>>())
+                .any(|event| event.kind == MenuMove::Hover && event.widget == b)
+        );
+        let requests: Vec<_> = requests
+            .read(app.world().resource::<Messages<UiCueRequest>>())
+            .map(|request| (request.cue, request.element))
+            .collect();
+        assert_eq!(requests, [(UiCue::Hover, b)]);
         expect(&mut app, &[(UiCue::Hover, b)]);
 
         rest_on(&mut app, None);
@@ -1524,11 +1583,14 @@ mod tests {
             .insert((bevy::ui_widgets::Button, Interactive));
         focus(&mut app, root, false);
         key_cue(&mut app, KeyCode::Enter, &[(UiCue::Press, root)]);
+        key_cue(&mut app, KeyCode::NumpadEnter, &[(UiCue::Press, root)]);
+        key_cue(&mut app, KeyCode::Space, &[(UiCue::Press, root)]);
         step(&mut app, 45);
         key_cue(&mut app, KeyCode::ArrowDown, &[(UiCue::Focus, root)]);
 
         disabled(&mut app, root);
         key_cue(&mut app, KeyCode::Enter, &[]);
+        key_cue(&mut app, KeyCode::Space, &[]);
         app.world_mut()
             .entity_mut(root)
             .remove::<InteractionDisabled>();
@@ -1547,6 +1609,23 @@ mod tests {
         );
         key_cue(&mut app, KeyCode::Enter, &[(UiCue::Press, root)]);
         assert!(app.world().get_entity(root).is_err());
+    }
+
+    #[test]
+    fn a_mixed_dialog_button_cues_for_enter_and_space_in_one_frame() {
+        let scratch = Scratch::new("mixed-dialog-same-frame");
+        let mut app = ui_app_with(&scratch, &[], false, dialogs);
+        let root = dialog_with_rows(&mut app, None);
+        app.world_mut()
+            .entity_mut(root)
+            .insert((bevy::ui_widgets::Button, Interactive));
+        focus(&mut app, root, false);
+
+        for code in [KeyCode::Enter, KeyCode::Space] {
+            key(&mut app, code, input::ButtonState::Pressed);
+        }
+        step(&mut app, 6);
+        expect(&mut app, &[(UiCue::Press, root), (UiCue::Press, root)]);
     }
 
     fn answer(app: &mut App, root: Entity, yes: bool) {
@@ -1763,7 +1842,14 @@ mod tests {
             ))
             .id();
         let expect_skin = |app: &App, state| {
-            matches_surface(app, visual, look.components(state, &mut Node::default()))
+            let mut styled = Node::default();
+            matches_surface(app, visual, look.components(state, &mut styled));
+            for entity in [b, visual] {
+                assert_eq!(
+                    app.world().get::<Node>(entity).unwrap().border_radius,
+                    styled.border_radius
+                );
+            }
         };
         step(&mut app, 6);
         expect_skin(&app, ButtonState::Rest);
@@ -1783,10 +1869,6 @@ mod tests {
         assert_eq!(
             app.world().get::<TextColor>(label).unwrap().0,
             DISABLED_TEXT
-        );
-        assert_eq!(
-            app.world().get::<Node>(visual).unwrap().border_radius,
-            BorderRadius::all(Val::Px(7.0))
         );
         app.world_mut()
             .entity_mut(b)
