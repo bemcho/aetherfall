@@ -12,6 +12,8 @@
 - `crates/af_sim/src/ids.rs` defines simulation IDs, map coordinates and shared enums.
 - `crates/af_sim/src/hash.rs` provides FNV-1a hashing and the trace layout version.
 - `crates/af_sim/src/data.rs` loads and validates the RON data and hashes its source texts.
+- `crates/af_sim/src/map.rs` derives island geometry and section IDs from the map data.
+- `crates/af_sim/src/grid.rs` tracks cell geometry, walkability, resting squads and grid revisions.
 
 ## The tick
 

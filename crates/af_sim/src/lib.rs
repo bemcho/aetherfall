@@ -5,8 +5,10 @@
 
 pub mod data;
 pub mod fixed;
+pub mod grid;
 pub mod hash;
 pub mod ids;
+pub mod map;
 
 pub use fixed::*;
 pub use ids::*;
