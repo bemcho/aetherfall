@@ -189,7 +189,13 @@ fn spawn_parts(
     let underside_drop = sim.data().balance.fall.underside_drop_m as f32;
     let pylon_mesh = meshes.add(Cylinder::new(PYLON_RADIUS_M, PYLON_HEIGHT_M));
     let core_mesh = meshes.add(Cuboid::from_length(CORE_SIZE_M));
-    let pillar_mesh = meshes.add(Cylinder::new(PILLAR_RADIUS_M, underside_drop));
+    // The top rim meets the deck, where a cap would overlap the deck surface.
+    let pillar_mesh = meshes.add(
+        Cylinder::new(PILLAR_RADIUS_M, underside_drop)
+            .mesh()
+            .without_caps()
+            .build(),
+    );
     let ironcrown = materials.add(IRONCROWN_PYLON);
     let tidewardens = materials.add(TIDEWARDEN_PYLON);
     let neutral = materials.add(NEUTRAL_PYLON);
@@ -452,6 +458,34 @@ mod tests {
     }
 
     #[test]
+    fn pillars_reach_the_deck_from_the_underside_floor_without_caps() {
+        let scratch = Scratch::new("strait-pillar-mesh");
+        let mut app = scene_app(&scratch, &[]);
+        let world = app.world_mut();
+        let mut pillars = world.query_filtered::<(&Mesh3d, &Transform), With<PillarView>>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let sim = &world.resource::<Match>().sim;
+        let floor_y = -(sim.data().balance.fall.underside_drop_m as f32);
+        assert!(pillars.iter(world).next().is_some());
+        for (handle, at) in pillars.iter(world) {
+            let mesh = meshes.get(&handle.0).unwrap();
+            let bounds = mesh.get_aabb().unwrap();
+            assert_eq!(at.translation.y + bounds.min().y, floor_y);
+            assert_eq!(at.translation.y + bounds.max().y, 0.0);
+
+            let normals = mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap();
+            assert!(
+                normals
+                    .as_float3()
+                    .unwrap()
+                    .iter()
+                    .all(|normal| normal[1].abs() < f32::EPSILON),
+                "pillars should have only side vertices"
+            );
+        }
+    }
+
+    #[test]
     fn the_tide_and_drop_lines_spawn_at_the_starting_surface() {
         let scratch = Scratch::new("strait-tide-start");
         let peak = scratch.0.join("peak.ron");
@@ -501,10 +535,29 @@ mod tests {
     }
 
     #[test]
+    fn pylons_use_their_holders_faction_colours_or_neutral_grey() {
+        let scratch = Scratch::new("strait-pylon-colours");
+        let scenario = scratch.0.join("holders.ron");
+        // Bellwether's Pylons are held by opposing factions, while Vigil's is unheld.
+        std::fs::write(&scenario, "(holders: [(4, West), (5, East)])").unwrap();
+        let mut app = scene_app(&scratch, &["--scenario", scenario.to_str().unwrap()]);
+        let world = app.world_mut();
+        let mut pylons = world.query::<(Entity, &PylonView)>();
+        for (id, expected) in [
+            (AnchorId(4), IRONCROWN_PYLON),
+            (AnchorId(5), TIDEWARDEN_PYLON),
+            (AnchorId(6), NEUTRAL_PYLON),
+        ] {
+            let (entity, _) = pylons.iter(world).find(|(_, view)| view.0 == id).unwrap();
+            assert_eq!(material(world, entity).base_color, expected, "Pylon {id:?}");
+        }
+    }
+
+    #[test]
     fn fade_rock_makes_decks_and_rock_translucent_and_leaves_pillars_opaque() {
         for (flags, mode, alpha) in [
             (&[][..], AlphaMode::Opaque, 1.0),
-            (&["--fade-rock"][..], AlphaMode::Blend, UNDERSIDE_VIEW_ALPHA),
+            (&["--fade-rock"][..], AlphaMode::Blend, 0.25),
         ] {
             let scratch = Scratch::new(&format!("strait-materials-{alpha}"));
             let mut app = scene_app(&scratch, flags);
