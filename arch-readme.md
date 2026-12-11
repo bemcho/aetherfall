@@ -46,6 +46,10 @@ Each hashes file starts with `layout 1` and records decimal ticks and their 16-d
 
 ## The app
 
+- `crates/aetherfall/src/lib.rs` defines app states, input actions and settings defaults.
+- `crates/aetherfall/src/camera.rs` configures the fixed match view, pan and zoom.
+- `crates/aetherfall/src/pick.rs` finds deck hits and measures distance to deck rectangles.
+
 ## Tests and walks
 
 - `crates/af_sim/tests/guards.rs` checks the three pure crates' source and dependency boundaries.
