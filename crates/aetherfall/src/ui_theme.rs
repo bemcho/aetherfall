@@ -219,6 +219,7 @@ fn linear(spec: GradientSpec) -> LinearGradient {
             .map(|&(hex, position)| ColorStop::percent(rgb(hex), position * 100.0))
             .collect(),
     )
+    .in_color_space(InterpolationColorSpace::Srgba)
 }
 
 const fn gradient(angle_deg: f32, stops: &'static [(u32, f32)]) -> GradientSpec {
@@ -383,6 +384,7 @@ pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
 
 #[cfg(test)]
 mod tests {
+    use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
     use bevy::ui::Gradient;
 
     use super::*;
@@ -489,7 +491,8 @@ mod tests {
         assert_eq!(notice.text, Some(UiTheme::PRIMARY_TEXT));
         assert_eq!(notice.font, screen.font);
 
-        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
+        let reader = FileAssetReader::new(AssetPlugin::default().file_path);
+        let root = reader.root_path();
         for (role, path, screen_font, dialog_font) in [
             (
                 UiFont::Heading,
@@ -657,6 +660,7 @@ mod tests {
         let [Gradient::Linear(gradient)] = gradients else {
             panic!("expected exactly one linear gradient");
         };
+        assert_eq!(gradient.color_space, InterpolationColorSpace::Srgba);
         assert_eq!(gradient.angle, angle.to_radians());
         assert_eq!(gradient.stops.len(), stops.len());
         for (stop, &(color, percent)) in gradient.stops.iter().zip(stops) {

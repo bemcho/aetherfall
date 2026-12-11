@@ -156,9 +156,15 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{path::PathBuf, time::Duration};
+    use std::{
+        path::{Path, PathBuf},
+        time::Duration,
+    };
 
-    use bevy::asset::AssetPlugin;
+    use bevy::asset::{
+        AssetPlugin,
+        io::{AssetReaderError, AssetSourceId, file::FileAssetReader},
+    };
     use bevy::input::keyboard::{Key, KeyboardInput};
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input::{ButtonState, InputPlugin};
@@ -208,10 +214,7 @@ pub(crate) mod tests {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, TransformPlugin))
-            .add_plugins(AssetPlugin {
-                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
-                ..default()
-            })
+            .add_plugins(AssetPlugin::default())
             .init_asset::<Font>()
             .init_asset_loader::<FontLoader>()
             .add_plugins((OrbitCameraPlugin::default(), settings_plugin(argv)))
@@ -271,6 +274,23 @@ pub(crate) mod tests {
             state,
             window: Entity::PLACEHOLDER,
         });
+    }
+
+    #[test]
+    fn headless_assets_use_the_runtime_asset_folder() {
+        let scratch = Scratch::new("asset-folder");
+        let app = base_app(&scratch, &[]);
+        let assets = app.world().resource::<AssetServer>();
+        let source = assets.get_source(AssetSourceId::Default).unwrap();
+        let runtime_reader = FileAssetReader::new(AssetPlugin::default().file_path);
+        let probe = Path::new("aetherfall-asset-root-probe-missing");
+
+        // Bevy reports the resolved file path when the default reader cannot find an asset.
+        let result = bevy::tasks::block_on(source.reader().read(probe));
+        let Err(AssetReaderError::NotFound(path)) = result else {
+            panic!("expected a missing asset path");
+        };
+        assert_eq!(path, runtime_reader.root_path().join(probe));
     }
 
     #[test]
