@@ -100,9 +100,11 @@ impl Grid {
         self.set_flag(rect, BLOCKED, blocked);
     }
 
-    /// Removed cells are not walkable and never come back (a section has fallen).
+    /// Removed cells are not walkable and never come back (a section has fallen). Every call
+    /// adds 1 to the revision, also when the cells were already removed (M2 Task 7b).
     pub(crate) fn set_removed(&mut self, rect: CellRect) {
-        self.set_flag(rect, REMOVED, true);
+        self.write_flag(rect, REMOVED, true);
+        self.revision += 1;
     }
 
     #[cfg_attr(not(test), expect(dead_code, reason = "first used by M4"))]
@@ -130,7 +132,15 @@ impl Grid {
             .then(|| self.flags[self.index(cell) as usize])
     }
 
+    /// Sets or clears the flag and adds 1 to the revision if any cell changed.
     fn set_flag(&mut self, rect: CellRect, mask: u8, enabled: bool) {
+        if self.write_flag(rect, mask, enabled) {
+            self.revision += 1;
+        }
+    }
+
+    /// Writes the flag on the cells of `rect` that are on the grid. Tells whether any changed.
+    fn write_flag(&mut self, rect: CellRect, mask: u8, enabled: bool) -> bool {
         let end_col = rect.min.col.saturating_add(rect.cols).min(self.cols);
         let end_row = rect.min.row.saturating_add(rect.rows).min(self.rows);
         let mut changed = false;
@@ -147,9 +157,7 @@ impl Grid {
                 *flags = next;
             }
         }
-        if changed {
-            self.revision += 1;
-        }
+        changed
     }
 }
 
@@ -491,8 +499,10 @@ mod tests {
         assert!(grid.walkable(c(0, 0)));
         grid.set_blocked(area, false);
         assert!(!grid.walkable(c(1, 1)));
-        grid.set_removed(area);
         assert_eq!(grid.revision(), 1);
+        grid.set_removed(area); // changes nothing, but every call adds 1 (M2 Task 7b)
+        assert!(!grid.walkable(c(1, 1)));
+        assert_eq!(grid.revision(), 2);
     }
 
     #[test]

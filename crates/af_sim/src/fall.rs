@@ -789,6 +789,28 @@ mod tests {
         assert_eq!(s.sections()[13].state, SectionState::Gone);
     }
 
+    #[test] // Task 10a: both removals of a section's cells advance both grids' revisions
+    fn a_section_that_detaches_and_then_goes_advances_both_grid_revisions_at_each_step() {
+        let mut s = sim(hits(&[kill(
+            Target::Core(AnchorId(15)),
+            1600,
+            100,
+            Seat::West,
+        )]));
+        let revisions = |s: &Sim| {
+            [Layer::Deck, Layer::Underside].map(|layer| s.grid(IslandId(6), layer).revision())
+        };
+        run_to(&mut s, 1_199);
+        let before = revisions(&s);
+        s.step(&[]); // detach on tick 1,199
+        let detached = revisions(&s);
+        assert_eq!(detached, before.map(|r| r + 1));
+        run_to(&mut s, 1_377);
+        assert_eq!(revisions(&s), detached);
+        s.step(&[]); // gone on tick 1,377: the second set_removed
+        assert_eq!(revisions(&s), detached.map(|r| r + 1));
+    }
+
     #[test] // Req 45, Req 48: a 400 m deck falls for 234 steps
     fn a_flagship_outer_section_falls_to_the_tide_and_the_keel_stays() {
         let mut s = sim(hits(&[
