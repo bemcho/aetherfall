@@ -7,13 +7,15 @@ use std::{
 };
 
 use crate::{
-    IslandId, Layer, Len, Pos3, Seat, SquadId, Tick, aether,
+    AnchorPart, IslandId, Layer, Len, Pos3, Seat, SquadId, Tick, aether,
+    body::Body,
     command::{Action, Command, Refusal},
-    data::{GameData, TideRules},
+    data::{CapRules, GameData, TideRules},
     economy::Player,
     event::{LossCause, SimEvent},
     fall::{
-        Destroyed, Destruction, phase_destruction, place_island, place_section, remove_section,
+        Destroyed, Destruction, damageable, hit_target, phase_destruction, place_island,
+        place_section, remove_section,
     },
     grid::Grid,
     hash::Fnv64,
@@ -23,7 +25,7 @@ use crate::{
         build,
     },
     movement::{self, Route},
-    squad::{Dest, Order, Place, Squad, remove_squad},
+    squad::{Dest, Order, Place, Squad, Target, remove_squad},
     tide,
     trace::{MatchSetup, ScriptedHit, SquadSpawn},
 };
@@ -46,7 +48,7 @@ pub(crate) struct MatchState {
     pub(crate) tick: Tick,
     seed: u64,
     next_id: u32,
-    islands: Vec<Island>,
+    pub(crate) islands: Vec<Island>,
     pub(crate) grids: Vec<[Grid; 2]>,
     pub(crate) squads: BTreeMap<SquadId, Squad>,
     pub(crate) routes: BTreeMap<SquadId, Route>,
@@ -101,6 +103,12 @@ impl Sim {
                 message: format!("squads[{index}]: {why}"),
             })?;
         }
+        for (index, hit) in setup.scenario.hits.iter().enumerate() {
+            check_hit(&state, hit).map_err(|why| SetupError {
+                message: format!("hits[{index}]: {why}"),
+            })?;
+        }
+        state.hits.clone_from(&setup.scenario.hits);
         Ok(Self {
             data,
             state,
@@ -112,8 +120,10 @@ impl Sim {
         self.events.clear();
         phase_destruction(&mut self.state, &self.data, &mut self.events);
         apply_commands(&mut self.state, &mut self.events, commands);
+        phase_hits(&mut self.state, &self.data, &mut self.events);
         phase_tide(&mut self.state, &self.data, &mut self.events);
         movement::move_squads(&mut self.state, &self.data);
+        phase_bodies(&mut self.state, &self.data);
         self.state.tick = self.state.tick.saturating_add(1);
     }
 
@@ -178,6 +188,12 @@ impl Sim {
     /// The bridge placements the socket table allows, computed once at the start.
     pub fn bridge_pairs(&self) -> &[SocketPair] {
         &self.state.pairs
+    }
+
+    /// Whether a hit on `target` would change anything now (the seal and Keel gates, a part
+    /// already at 0 HP). M3 and M5 read it.
+    pub fn damageable(&self, target: &Target) -> bool {
+        damageable(&self.state, target)
     }
 
     /// The tide's altitude on the current tick.
@@ -277,6 +293,22 @@ fn spawn_squad(state: &mut MatchState, data: &GameData, spawn: &SquadSpawn) -> R
     Ok(())
 }
 
+/// A scripted hit must name a Pylon, Core or pillar that exists, for damage above 0.
+fn check_hit(state: &MatchState, hit: &ScriptedHit) -> Result<(), String> {
+    let exists = match hit.target {
+        Target::Pylon(id) | Target::Core(id) => usize::from(id.0) < state.anchors.len(),
+        Target::Pillar(id) => usize::from(id.0) < state.pillars.len(),
+        other => return Err(format!("{other:?} cannot be hit by a script")),
+    };
+    if !exists {
+        return Err(format!("{:?} does not exist", hit.target));
+    }
+    if hit.hp <= 0 {
+        return Err(format!("hp {} is not positive", hit.hp));
+    }
+    Ok(())
+}
+
 fn check_action(state: &MatchState, seat: Seat, action: &Action) -> Result<(), Refusal> {
     let squads = match action {
         Action::Move { squads, .. } | Action::Stop { squads } => squads,
@@ -326,6 +358,59 @@ fn apply_commands(state: &mut MatchState, events: &mut Vec<SimEvent>, commands: 
             }
         }
     }
+}
+
+/// Phase 3: the scenario's hits for this tick, in file order, through the one damage path.
+fn phase_hits(state: &mut MatchState, data: &GameData, events: &mut Vec<SimEvent>) {
+    let due: Vec<ScriptedHit> = state
+        .hits
+        .iter()
+        .filter(|hit| hit.tick == state.tick)
+        .cloned()
+        .collect();
+    for hit in due {
+        hit_target(state, data, events, hit.target, hp(hit.hp.into()), hit.by);
+    }
+}
+
+/// Phase 12: pending pools drain, and a Pylon, Core or pillar that reaches 0 HP is queued.
+fn phase_bodies(state: &mut MatchState, data: &GameData) {
+    let caps = &data.balance.caps;
+    let MatchState {
+        anchors,
+        pillars,
+        destruction,
+        ..
+    } = state;
+    for anchor in anchors {
+        let (id, section) = (anchor.id, anchor.section);
+        for (part, body) in [
+            (AnchorPart::Pylon, &mut anchor.pylon),
+            (AnchorPart::Core, &mut anchor.core),
+        ] {
+            if drain_until_dead(body, caps) {
+                destruction.push(Destruction {
+                    section,
+                    what: Destroyed::AnchorPart(id, part),
+                });
+            }
+        }
+    }
+    for pillar in pillars {
+        if drain_until_dead(&mut pillar.body, caps) {
+            destruction.push(Destruction {
+                section: pillar.section,
+                what: Destroyed::Pillar(pillar.id),
+            });
+        }
+    }
+}
+
+/// Drains the body and tells whether it reached 0 HP just now.
+fn drain_until_dead(body: &mut Body, caps: &CapRules) -> bool {
+    let was_alive = body.alive();
+    body.drain(caps);
+    was_alive && !body.alive()
 }
 
 /// Phase 4: each island's flood and seal flags follow the tide, and a flooded island hurts the
@@ -971,5 +1056,172 @@ mod tide_tests {
             assert!(!s.islands()[6].swallowed);
             assert_eq!(longest, if deck_m == 336 { 1_199 } else { 1_099 });
         }
+    }
+}
+
+#[cfg(test)]
+mod hit_tests {
+    use crate::{
+        AnchorId, AnchorPart, PillarId, Seat, SimEvent, SquadId, Target,
+        data::GameData,
+        fall::keel_open,
+        hp,
+        map::SectionState,
+        sim::Sim,
+        testkit::{hits, kill, run_to, sim, step_on},
+        trace::{MatchSetup, ScriptedHit},
+    };
+
+    #[test] // Req 11, Req 41, Req 43
+    fn a_plateau_core_under_scripted_fire_goes_offline_after_40_seconds() {
+        let mut s = sim(hits(&[kill(
+            Target::Core(AnchorId(4)),
+            1600,
+            100,
+            Seat::West,
+        )]));
+        run_to(&mut s, 899);
+        assert_eq!(s.anchors()[4].core.hp, 2_000);
+        assert!(s.anchors()[4].online(s.sections()));
+        let events = step_on(&mut s, 900);
+        assert!(events.contains(&SimEvent::AnchorOffline {
+            anchor: AnchorId(4),
+            part: AnchorPart::Core
+        }));
+        assert!(!s.anchors()[4].online(s.sections()));
+        assert_eq!(s.anchors()[4].pylon.hp, hp(1200));
+        assert_eq!(s.anchors()[4].holder, None);
+    }
+
+    #[test] // Req 41, Req 44: a Pylon kill takes 30 s and only takes its anchor offline
+    fn a_pylon_kill_takes_600_ticks_and_starts_no_fall() {
+        let mut s = sim(hits(&[kill(
+            Target::Pylon(AnchorId(4)),
+            1200,
+            100,
+            Seat::West,
+        )]));
+        assert_eq!(
+            step_on(&mut s, 700),
+            [SimEvent::AnchorOffline {
+                anchor: AnchorId(4),
+                part: AnchorPart::Pylon
+            }]
+        );
+        run_to(&mut s, 2_000);
+        assert_eq!(s.sections()[2].state, SectionState::Stable);
+        assert_eq!(s.anchors()[4].core.hp, hp(1600));
+    }
+
+    #[test] // Req 21, AC26; Review Focus 2
+    fn hits_on_a_sealed_deck_are_discarded_and_its_pools_are_emptied_when_the_seal_starts() {
+        let late = ScriptedHit {
+            tick: 2_149,
+            target: Target::Core(AnchorId(14)),
+            hp: 160,
+            by: Seat::West,
+        };
+        let sealed = [
+            Target::Pylon(AnchorId(14)),
+            Target::Core(AnchorId(15)),
+            Target::Pillar(PillarId(24)),
+        ]
+        .map(|target| ScriptedHit {
+            tick: 3_000,
+            target,
+            hp: 100,
+            by: Seat::West,
+        });
+        let mut s = sim(hits(&[vec![late], sealed.to_vec()]));
+        run_to(&mut s, 2_151);
+        assert_eq!(
+            (s.anchors()[14].core.hp, s.anchors()[14].core.pending),
+            (hp(1600) - 2_000, 0)
+        ); // one drain, then emptied
+        assert!(!s.damageable(&Target::Pylon(AnchorId(14))));
+        run_to(&mut s, 5_400);
+        assert_eq!(s.anchors()[14].pylon.hp, hp(1200));
+        assert_eq!(s.anchors()[15].core.hp, hp(1600));
+        assert_eq!(s.pillars()[24].body.hp, hp(1600));
+        assert!(s.damageable(&Target::Pylon(AnchorId(14)))); // the seal has lifted
+    }
+
+    #[test] // Req 45; Review Focus 2
+    fn a_flagship_pillar_cannot_be_damaged() {
+        let mut s = sim(hits(&[kill(
+            Target::Pillar(PillarId(2)),
+            1600,
+            100,
+            Seat::East,
+        )]));
+        assert!(!s.damageable(&Target::Pillar(PillarId(2))));
+        run_to(&mut s, 1_000);
+        assert_eq!(s.pillars()[2].body.hp, hp(1600));
+    }
+
+    #[test] // Req 45, E40
+    fn keel_cores_and_pylons_are_protected_until_both_outer_cores_are_destroyed() {
+        let early =
+            [Target::Core(AnchorId(10)), Target::Pylon(AnchorId(11))].map(|target| ScriptedHit {
+                tick: 100,
+                target,
+                hp: 160,
+                by: Seat::West,
+            });
+        let mut s = sim(hits(&[
+            early.to_vec(),
+            kill(Target::Pylon(AnchorId(12)), 1200, 100, Seat::West), // a Pylon kill alone does not open the Keel
+            kill(Target::Core(AnchorId(12)), 1600, 1_000, Seat::West),
+            kill(Target::Core(AnchorId(13)), 1600, 1_000, Seat::West),
+            kill(Target::Core(AnchorId(10)), 2400, 2_000, Seat::West),
+        ]));
+        run_to(&mut s, 900);
+        assert_eq!(
+            (s.anchors()[10].core.hp, s.anchors()[11].pylon.hp),
+            (hp(2400), hp(1200))
+        );
+        assert!(!keel_open(&s.islands()[5], s.sections(), s.anchors()));
+        run_to(&mut s, 1_801); // both Outer Cores reached 0 on tick 1,799
+        assert!(keel_open(&s.islands()[5], s.sections(), s.anchors()));
+        let events = step_on(&mut s, 3_200); // 2,000 + 2,400 / 2
+        assert!(events.contains(&SimEvent::AnchorOffline {
+            anchor: AnchorId(10),
+            part: AnchorPart::Core
+        }));
+        assert_eq!(s.sections()[10].state, SectionState::Stable); // the Keel never starts a countdown
+    }
+
+    #[test] // Review Focus 2
+    fn a_scenario_hit_that_names_no_existing_part_is_refused_at_setup() {
+        for target in [
+            Target::Core(AnchorId(16)),
+            Target::Pillar(PillarId(28)),
+            Target::Squad(SquadId(1)),
+        ] {
+            let scenario = hits(&[vec![ScriptedHit {
+                tick: 5,
+                target,
+                hp: 10,
+                by: Seat::West,
+            }]]);
+            let error = Sim::new(GameData::builtin(), &MatchSetup { seed: 1, scenario })
+                .err()
+                .unwrap();
+            assert!(error.message.starts_with("hits[0]"), "{}", error.message);
+        }
+    }
+
+    #[test] // Review Focus 2
+    fn hits_on_a_dead_part_change_nothing_and_raise_nothing() {
+        let mut s = sim(hits(&[
+            kill(Target::Pillar(PillarId(4)), 1600, 100, Seat::West),
+            kill(Target::Pillar(PillarId(4)), 1600, 1_000, Seat::East),
+        ]));
+        run_to(&mut s, 1_000);
+        assert!(!s.damageable(&Target::Pillar(PillarId(4))));
+        for tick in 1_000..2_000 {
+            assert_eq!(step_on(&mut s, tick), []);
+        }
+        assert_eq!(s.pillars()[4].body.last_hit_by, Some(Seat::West));
     }
 }

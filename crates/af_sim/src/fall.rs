@@ -1,14 +1,13 @@
 //! The destruction queue and the rules that make a section fall (M2).
 
 use crate::{
-    AnchorId, IslandId, PillarId, SectionId, SquadId,
+    AnchorId, IslandId, MilliHp, PillarId, Seat, SectionId, SectionRole, SquadId,
     data::GameData,
-    event::SimEvent,
-    event::{AnchorPart, LossCause},
+    event::{AnchorPart, LossCause, SimEvent},
     grid::Grid,
-    map::{Island, Lip, SectionState, section_of},
+    map::{Anchor, Island, Lip, Section, SectionState, section_of},
     sim::MatchState,
-    squad::{Place, remove_squad},
+    squad::{Place, Target, remove_squad},
 };
 
 /// The island a squad stands on. A squad on a span belongs to none: M5 reads its island from
@@ -66,10 +65,88 @@ pub(crate) fn phase_destruction(
     for Destruction { what, .. } in queue {
         match what {
             Destroyed::Squad(id, cause) => remove_squad(state, events, id, cause),
-            // Nothing queues these yet.
-            Destroyed::AnchorPart(..) | Destroyed::Pillar(_) => {}
+            Destroyed::AnchorPart(anchor, part) => {
+                events.push(SimEvent::AnchorOffline { anchor, part });
+            }
+            // The view reads the pillar's body; nothing is raised.
+            Destroyed::Pillar(_) => {}
         }
     }
+}
+
+/// Whether a hit on `target` would change anything now. `false` for the kinds a later
+/// milestone adds.
+pub(crate) fn damageable(state: &MatchState, target: &Target) -> bool {
+    match *target {
+        Target::Pylon(id) => state
+            .anchors
+            .get(usize::from(id.0))
+            .is_some_and(|anchor| anchor.pylon.alive() && anchor_exposed(state, anchor)),
+        Target::Core(id) => state
+            .anchors
+            .get(usize::from(id.0))
+            .is_some_and(|anchor| anchor.core.alive() && anchor_exposed(state, anchor)),
+        Target::Pillar(id) => state.pillars.get(usize::from(id.0)).is_some_and(|pillar| {
+            pillar.targetable
+                && pillar.body.alive()
+                && open_to_fire(state, pillar.island, pillar.section)
+        }),
+        _ => false,
+    }
+}
+
+/// The part's section is attached and its island is not sealed (Req 21).
+fn open_to_fire(state: &MatchState, island: IslandId, section: SectionId) -> bool {
+    state.sections[usize::from(section.0)].attached()
+        && !state.islands[usize::from(island.0)].sealed
+}
+
+/// A Keel part is also protected until the Keel is open (Req 45).
+fn anchor_exposed(state: &MatchState, anchor: &Anchor) -> bool {
+    let island = &state.islands[usize::from(anchor.island.0)];
+    let on_keel = state.sections[usize::from(anchor.section.0)].role == SectionRole::Keel;
+    open_to_fire(state, anchor.island, anchor.section)
+        && (!on_keel || keel_open(island, &state.sections, &state.anchors))
+}
+
+/// A flagship's Keel opens when its Outer section has gone or every Gravity Core on it is at
+/// 0 HP. A Pylon kill alone does not open it (L3938). Any other island is always open.
+pub fn keel_open(island: &Island, sections: &[Section], anchors: &[Anchor]) -> bool {
+    let outer = island
+        .sections
+        .iter()
+        .map(|id| &sections[usize::from(id.0)])
+        .find(|section| section.role == SectionRole::Outer);
+    outer.is_none_or(|outer| {
+        !outer.attached()
+            || anchors
+                .iter()
+                .filter(|anchor| anchor.section == outer.id)
+                .all(|anchor| !anchor.core.alive())
+    })
+}
+
+/// The one damage path of every hit, scripted or weapon. `false`: the hit was discarded and
+/// nothing changed. M3, M4 and M5 add the arms for squads, buildings and bridge heads.
+pub(crate) fn hit_target(
+    state: &mut MatchState,
+    data: &GameData,
+    _events: &mut Vec<SimEvent>,
+    target: Target,
+    damage: MilliHp,
+    by: Seat,
+) -> bool {
+    if !damageable(state, &target) {
+        return false;
+    }
+    let body = match target {
+        Target::Pylon(id) => &mut state.anchors[usize::from(id.0)].pylon,
+        Target::Core(id) => &mut state.anchors[usize::from(id.0)].core,
+        Target::Pillar(id) => &mut state.pillars[usize::from(id.0)].body,
+        _ => return false,
+    };
+    body.hit(damage, by, &data.balance.caps);
+    true
 }
 
 /// A part or squad to remove in phase 1 of the next tick.
@@ -84,13 +161,6 @@ pub(crate) struct Destruction {
 
 // M4 inserts Building(BuildingId, RemovalCause) after Squad; M5 inserts
 // Bridge(BridgeId, RemovalCause) after it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the variants are queued by the destruction rules of Tasks 8 and 9b; remove this then"
-    )
-)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Destroyed {
     Squad(SquadId, LossCause),
