@@ -199,7 +199,7 @@ impl Sim {
     /// Whether a hit on `target` would change anything now (the seal and Keel gates, a part
     /// already at 0 HP). M3 and M5 read it.
     pub fn damageable(&self, target: &Target) -> bool {
-        damageable(&self.state, target)
+        damageable(&self.state, &self.data, target)
     }
 
     /// The tide's altitude on the current tick.
@@ -1139,6 +1139,36 @@ mod hit_tests {
         run_to(&mut s, 2_000);
         assert_eq!(s.sections()[2].state, SectionState::Stable);
         assert_eq!(s.anchors()[4].core.hp, hp(1600));
+    }
+
+    #[test] // Req 21, AC26: the seal is judged at the hit's own tick, not the previous one
+    fn a_hit_is_gated_by_the_seal_of_its_own_tick_at_both_edges() {
+        let hit = |tick, by| ScriptedHit {
+            tick,
+            target: Target::Pylon(AnchorId(14)),
+            hp: 100,
+            by,
+        };
+        // The Sink's seal is in-cycle ticks 2,150 to 5,349.
+        let mut s = sim(hits(&[vec![
+            hit(2_149, Seat::East),
+            hit(2_150, Seat::West),
+            hit(5_349, Seat::West),
+            hit(5_350, Seat::West),
+        ]]));
+        let pylon = |s: &Sim| s.anchors()[14].pylon;
+        run_to(&mut s, 2_150);
+        let (hp_2149, by_2149) = (pylon(&s).hp, pylon(&s).last_hit_by);
+        assert_eq!((hp_2149, by_2149), (hp(1200) - 2_000, Some(Seat::East)));
+        run_to(&mut s, 2_151); // sealed from 2,150: the hit is discarded, not even attributed
+        assert_eq!((pylon(&s).hp, pylon(&s).last_hit_by), (hp_2149, by_2149));
+        run_to(&mut s, 5_350);
+        assert_eq!((pylon(&s).hp, pylon(&s).last_hit_by), (hp_2149, by_2149));
+        run_to(&mut s, 5_351); // dry from 5,350: the hit lands
+        assert_eq!(
+            (pylon(&s).hp, pylon(&s).last_hit_by),
+            (hp_2149 - 2_000, Some(Seat::West))
+        );
     }
 
     #[test] // Req 21, AC26; Review Focus 2

@@ -298,38 +298,40 @@ fn pay_destroyer(
     });
 }
 
-/// Whether a hit on `target` would change anything now. `false` for the kinds a later
-/// milestone adds.
-pub(crate) fn damageable(state: &MatchState, target: &Target) -> bool {
+/// Whether a hit on `target` would change anything on the current tick. `false` for the kinds
+/// a later milestone adds.
+pub(crate) fn damageable(state: &MatchState, data: &GameData, target: &Target) -> bool {
     match *target {
         Target::Pylon(id) => state
             .anchors
             .get(usize::from(id.0))
-            .is_some_and(|anchor| anchor.pylon.alive() && anchor_exposed(state, anchor)),
+            .is_some_and(|anchor| anchor.pylon.alive() && anchor_exposed(state, data, anchor)),
         Target::Core(id) => state
             .anchors
             .get(usize::from(id.0))
-            .is_some_and(|anchor| anchor.core.alive() && anchor_exposed(state, anchor)),
+            .is_some_and(|anchor| anchor.core.alive() && anchor_exposed(state, data, anchor)),
         Target::Pillar(id) => state.pillars.get(usize::from(id.0)).is_some_and(|pillar| {
             pillar.targetable
                 && pillar.body.alive()
-                && open_to_fire(state, pillar.island, pillar.section)
+                && open_to_fire(state, data, pillar.island, pillar.section)
         }),
         _ => false,
     }
 }
 
-/// The part's section is attached and its island is not sealed (Req 21).
-fn open_to_fire(state: &MatchState, island: IslandId, section: SectionId) -> bool {
+/// The part's section is attached and its island is not sealed (Req 21). Phase 3 runs before the
+/// tide phase updates `Island::sealed`, so the seal is read from the tide at this tick.
+fn open_to_fire(state: &MatchState, data: &GameData, island: IslandId, section: SectionId) -> bool {
+    let deck_alt = state.islands[usize::from(island.0)].deck_alt;
     state.sections[usize::from(section.0)].attached()
-        && !state.islands[usize::from(island.0)].sealed
+        && !tide::sealed(&data.balance.tide, deck_alt, state.tick)
 }
 
 /// A Keel part is also protected until the Keel is open (Req 45).
-fn anchor_exposed(state: &MatchState, anchor: &Anchor) -> bool {
+fn anchor_exposed(state: &MatchState, data: &GameData, anchor: &Anchor) -> bool {
     let island = &state.islands[usize::from(anchor.island.0)];
     let on_keel = state.sections[usize::from(anchor.section.0)].role == SectionRole::Keel;
-    open_to_fire(state, anchor.island, anchor.section)
+    open_to_fire(state, data, anchor.island, anchor.section)
         && (!on_keel || keel_open(island, &state.sections, &state.anchors))
 }
 
@@ -360,7 +362,7 @@ pub(crate) fn hit_target(
     damage: MilliHp,
     by: Seat,
 ) -> bool {
-    if !damageable(state, &target) {
+    if !damageable(state, data, &target) {
         return false;
     }
     let body = match target {
