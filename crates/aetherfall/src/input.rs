@@ -3,7 +3,7 @@
 use af_sim::{Action as SimAction, Dest, Layer, Place, SquadId};
 use bevy::{prelude::*, window::PrimaryWindow};
 use gt_camera::OrbitCamera;
-use gt_settings::{Actions, settings_closed};
+use gt_settings::{Actions, SettingsOpen, settings_closed};
 
 use crate::{
     Action, AppState, MatchSystems,
@@ -34,9 +34,14 @@ pub(crate) struct Pointer {
     pub deck: Option<DeckHit>,
 }
 
+#[derive(Resource, Default)]
+struct SettingsOpenAtFrameStart(bool);
+
 pub(crate) fn add_input(app: &mut App) {
     app.init_resource::<Selection>()
         .init_resource::<Pointer>()
+        .init_resource::<SettingsOpenAtFrameStart>()
+        .add_systems(First, remember_settings_at_frame_start)
         .configure_sets(Update, MatchSystems::Input.before(MatchSystems::Sync))
         .add_systems(
             OnExit(AppState::Match),
@@ -52,7 +57,8 @@ pub(crate) fn add_input(app: &mut App) {
                 prune_selection,
                 (select_on_click, order_on_right_click, stop_on_key)
                     .chain()
-                    .run_if(|driver: Res<Driver>| !driver.replaying),
+                    .run_if(|driver: Res<Driver>| !driver.replaying)
+                    .run_if(|settings: Res<SettingsOpenAtFrameStart>| !settings.0),
                 show_selection,
             )
                 .chain()
@@ -60,6 +66,14 @@ pub(crate) fn add_input(app: &mut App) {
                 .run_if(in_state(AppState::Match))
                 .run_if(settings_closed()),
         );
+}
+
+fn remember_settings_at_frame_start(
+    settings: Option<Res<SettingsOpen>>,
+    mut was_open: ResMut<SettingsOpenAtFrameStart>,
+) {
+    // Settings can close in Update while this frame's mouse presses are still active.
+    was_open.0 = settings.is_some();
 }
 
 fn aim_pointer(
@@ -184,7 +198,7 @@ mod tests {
         trace::{Scenario, SquadSpawn},
     };
     use bevy::{input::ButtonState, time::TimeUpdateStrategy};
-    use gt_settings::{OpenSettings, SettingsOpen};
+    use gt_settings::OpenSettings;
 
     use super::*;
     use crate::tests::{SKELETON_SCENARIO, Scratch, app, mouse, tap};
@@ -342,7 +356,13 @@ mod tests {
         freeze_clock(&mut app);
         select_first(&mut app);
         point(&mut app, STILLHOLD, [69.0, -0.5]);
-        click(&mut app, MouseButton::Right);
+
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        assert_eq!(game(&app).outbox, [move_to(99, 64)]);
+
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
         assert_eq!(game(&app).outbox, [move_to(99, 64)]);
     }
 
@@ -419,6 +439,32 @@ mod tests {
             point(&mut app, STILLHOLD, [69.0, -0.5]);
             click(&mut app, MouseButton::Right);
             tap(&mut app, KeyCode::KeyS);
+            assert!(game(&app).outbox.is_empty());
+        }
+    }
+
+    #[test]
+    fn mouse_presses_are_ignored_on_the_frame_settings_closes() {
+        let scratch = Scratch::new("input-settings-close");
+        for button in [MouseButton::Right, MouseButton::Left] {
+            let mut app = skeleton(&scratch);
+            freeze_clock(&mut app);
+            select_first(&mut app);
+            point(&mut app, STILLHOLD, [69.0, -0.5]);
+
+            // Reproduce a Settings dismissal whose marker removal is visible to match input.
+            app.insert_resource(SettingsOpen).add_systems(
+                Update,
+                (|world: &mut World| {
+                    world.remove_resource::<SettingsOpen>();
+                })
+                .before(MatchSystems::Input),
+            );
+            mouse(&mut app, button, ButtonState::Pressed);
+            app.update();
+
+            assert!(!app.world().contains_resource::<SettingsOpen>());
+            assert_eq!(selection(&app), &[FIRST]);
             assert!(game(&app).outbox.is_empty());
         }
     }
