@@ -1,6 +1,9 @@
 //! Island-local cell geometry, walkability and resting squads.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{CELL_LEN, Cell, CellRect, Dir8, Len, Pos2, SquadId};
 
@@ -166,6 +169,54 @@ fn cell_on_axis(pos: Len, count: u16) -> Option<u16> {
     Some(index as u16)
 }
 
+/// The cells of a `cols` x `rows` footprint placed at `at` (AC10, L3991). Per axis, an even
+/// count is centred on the nearest cell corner and an odd count on the nearest cell centre;
+/// ties go toward the island centre, then to the lower coordinate.
+///
+/// A footprint that hangs off the grid is clamped to its north-west edge. Use `snap_inside`
+/// to tell whether one does.
+pub fn snap_rect(grid: &Grid, at: Pos2, cols: u16, rows: u16) -> CellRect {
+    let clamp = |start: i64| u16::try_from(start.max(0)).unwrap_or(u16::MAX);
+    CellRect {
+        min: Cell {
+            col: clamp(snap_start(grid.cols, at.x, cols)),
+            row: clamp(snap_start(grid.rows, at.y, rows)),
+        },
+        cols,
+        rows,
+    }
+}
+
+/// `snap_rect`, or `None` when part of the footprint falls outside the grid.
+pub(crate) fn snap_inside(grid: &Grid, at: Pos2, cols: u16, rows: u16) -> Option<CellRect> {
+    let fits =
+        |start: i64, size: u16, count: u16| start >= 0 && start + i64::from(size) <= count.into();
+    let (col, row) = (
+        snap_start(grid.cols, at.x, cols),
+        snap_start(grid.rows, at.y, rows),
+    );
+    (fits(col, cols, grid.cols) && fits(row, rows, grid.rows))
+        .then(|| snap_rect(grid, at, cols, rows))
+}
+
+/// The first cell index of a `size`-cell footprint centred near `pos` on an axis of `count`
+/// cells. It is negative or too large when the footprint hangs off the axis.
+fn snap_start(count: u16, pos: Len, size: u16) -> i64 {
+    let offset = pos + half_span(count);
+    // Candidate centres sit on cell corners for an even size and on cell centres for an odd one.
+    let shift = if size.is_multiple_of(2) { 0 } else { CELL_LEN / 2 };
+    let below = (offset - shift).div_euclid(CELL_LEN);
+    let (low, high) = (below * CELL_LEN + shift, (below + 1) * CELL_LEN + shift);
+    let nearest = match (offset - low).cmp(&(high - offset)) {
+        Ordering::Less => below,
+        Ordering::Greater => below + 1,
+        // Equidistant: take the candidate nearer the island centre, the lower one at the centre.
+        Ordering::Equal if offset < half_span(count) => below + 1,
+        Ordering::Equal => below,
+    };
+    nearest - i64::from(size / 2)
+}
+
 pub fn nearest_free(grid: &Grid, around: Cell) -> Option<Cell> {
     let mut best = None;
     for row in 0..grid.rows {
@@ -274,7 +325,7 @@ fn path_step(grid: &Grid, cell: Cell, dir: Dir8) -> Option<(Cell, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{hash::Fnv64, metres};
+    use crate::{decimetres, hash::Fnv64, metres};
     use std::hash::{Hash, Hasher};
 
     const fn c(col: u16, row: u16) -> Cell {
@@ -328,6 +379,48 @@ mod tests {
         let plateau = Grid::new(75, 75);
         assert_eq!(plateau.cell_at(Pos2::default()), Some(c(37, 37)));
         assert_eq!(Grid::new(0, 0).cell_at(Pos2::default()), None);
+    }
+
+    #[test] // Req 33, L3991: +-65 on a flagship snaps to +-64, +-37.5 on a Plateau to +-37
+    fn a_2_by_2_blocker_snaps_to_the_nearest_cell_corner_with_ties_toward_the_centre() {
+        let flagship = Grid::new(130, 130);
+        let at = |x_m, y_m| Pos2 {
+            x: metres(x_m),
+            y: metres(y_m),
+        };
+        assert_eq!(snap_rect(&flagship, at(65, -65), 2, 2), rect(96, 32, 2, 2));
+        assert_eq!(snap_rect(&flagship, at(-65, 65), 2, 2), rect(32, 96, 2, 2));
+        let plateau = Grid::new(75, 75);
+        let pylon = Pos2 {
+            x: 0,
+            y: -decimetres(375),
+        };
+        assert_eq!(snap_rect(&plateau, pylon, 2, 2), rect(36, 18, 2, 2));
+    }
+
+    #[test] // AC10: an odd count centres on the nearest cell centre
+    fn an_odd_footprint_snaps_to_a_cell_centre() {
+        let flagship = Grid::new(130, 130);
+        // (118, -15) m: x is a corner (even count), y is a cell centre (odd count)
+        let outcrop = Pos2 {
+            x: metres(118),
+            y: metres(-15),
+        };
+        assert_eq!(snap_rect(&flagship, outcrop, 2, 5), rect(123, 55, 2, 5));
+    }
+
+    #[test]
+    fn a_footprint_that_hangs_off_the_grid_is_not_inside() {
+        let plateau = Grid::new(75, 75);
+        let at = |x_m| Pos2 {
+            x: metres(x_m),
+            y: 0,
+        };
+        assert!(snap_inside(&plateau, at(0), 2, 2).is_some());
+        assert!(snap_inside(&plateau, at(74), 2, 2).is_some());
+        assert!(snap_inside(&plateau, at(75), 2, 2).is_none());
+        assert!(snap_inside(&plateau, at(-75), 2, 2).is_none());
+        assert!(snap_inside(&plateau, at(-74), 2, 2).is_some());
     }
 
     #[test]

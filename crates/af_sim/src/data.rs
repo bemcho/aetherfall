@@ -5,17 +5,16 @@ use std::{collections::BTreeSet, fmt, fs, path::Path};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
-    CELL_LEN, Faction, IslandKind, LEN_PER_M, Lp, MilliHp, Seat, Tick, UnitTypeId, hash::fnv1a,
+    CELL_LEN, Cell, CellRect, Faction, IslandKind, LEN_PER_M, Layer, Lp, MilliHp, Pos2, Seat, Tick,
+    UnitTypeId, decimetres,
+    grid::{Grid, snap_inside},
+    hash::fnv1a,
     hp_per_tick, seconds,
 };
 
 const BALANCE_FILE: &str = "balance.ron";
-const FILES: [&str; 4] = [
-    BALANCE_FILE,
-    "units.ron",
-    "buildings.ron",
-    "maps/cinder_strait.ron",
-];
+const MAP_FILE: &str = "maps/cinder_strait.ron";
+const FILES: [&str; 4] = [BALANCE_FILE, "units.ron", "buildings.ron", MAP_FILE];
 
 #[derive(Debug)]
 pub struct GameData {
@@ -65,17 +64,16 @@ impl GameData {
     }
 
     fn parse(texts: [&str; 4]) -> Result<Self, DataError> {
-        let [_, units_file, buildings_file, map_file] = FILES;
+        let [_, units_file, buildings_file, _] = FILES;
         let [balance, units, buildings, map] = texts;
         let data = Self {
             balance: parse_balance(balance)?,
             units: parse_ron(units_file, units)?,
             buildings: parse_ron(buildings_file, buildings)?,
-            map: parse_ron(map_file, map)?,
+            map: parse_map(map)?,
             source_hash: fnv1a(texts.concat().as_bytes()),
         };
         validate_units(units_file, &data.units)?;
-        validate_map(map_file, &data.map)?;
         Ok(data)
     }
 }
@@ -202,6 +200,40 @@ pub struct IslandData {
     pub centre_m: (i32, i32),
     pub size_m: (i32, i32),
     pub deck_m: i32,
+    pub command_core_dm: Option<(i32, i32)>,
+    pub anchors: Vec<AnchorData>,
+    pub pillars: Vec<PillarData>,
+    pub veins: Vec<PointData>,
+    pub sockets: Vec<PointData>,
+    pub lips: Vec<PointData>,
+    pub outcrops: Vec<OutcropData>,
+}
+
+/// A Pylon on the deck with its Gravity Core directly below it.
+#[derive(Debug, Deserialize)]
+pub struct AnchorData {
+    pub at_dm: (i32, i32),
+    pub lp: Lp,
+    pub pylon_hp: i32,
+    pub core_hp: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PillarData {
+    pub at_dm: (i32, i32),
+    pub hp: i32,
+    pub targetable: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PointData {
+    pub at_dm: (i32, i32),
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OutcropData {
+    pub centre_dm: (i32, i32),
+    pub size_cells: (u16, u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -348,6 +380,13 @@ fn validate_units(file: &str, units: &[UnitDef]) -> Result<(), DataError> {
     Ok(())
 }
 
+/// Parses and validates `maps/cinder_strait.ron`.
+pub fn parse_map(text: &str) -> Result<MapData, DataError> {
+    let map: MapData = parse_ron(MAP_FILE, text)?;
+    validate_map(MAP_FILE, &map)?;
+    Ok(map)
+}
+
 fn validate_map(file: &str, map: &MapData) -> Result<(), DataError> {
     const CELL_M: i64 = CELL_LEN / LEN_PER_M;
     let mut names = BTreeSet::new();
@@ -375,6 +414,9 @@ fn validate_map(file: &str, map: &MapData) -> Result<(), DataError> {
             if island.faction.is_none() {
                 return Err(error("flagship faction must be set"));
             }
+            if island.command_core_dm.is_none() {
+                return Err(error("flagship command_core_dm must be set"));
+            }
             if flagships[seat.index()] {
                 return Err(error("home_of must name a seat with no other flagship"));
             }
@@ -386,7 +428,11 @@ fn validate_map(file: &str, map: &MapData) -> Result<(), DataError> {
             if island.faction.is_some() {
                 return Err(error("faction is reserved for flagships"));
             }
+            if island.command_core_dm.is_some() {
+                return Err(error("command_core_dm is reserved for flagships"));
+            }
         }
+        ItemCheck::new(file, island).run()?;
     }
     for seat in [Seat::West, Seat::East] {
         if !flagships[seat.index()] {
@@ -397,6 +443,147 @@ fn validate_map(file: &str, map: &MapData) -> Result<(), DataError> {
         }
     }
     Ok(())
+}
+
+/// Checks one island's item lists against its deck (design volume 1, 12.3). Every position is
+/// on the deck and off the break line, every footprint fits whole inside one section, sockets and
+/// Lip points are on a deck edge, and no two targets share a cell on one layer (L3991).
+struct ItemCheck<'a> {
+    file: &'a str,
+    island: &'a IslandData,
+    grid: Grid,
+    /// Cells taken so far, by `Layer`.
+    taken: [BTreeSet<Cell>; 2],
+}
+
+impl<'a> ItemCheck<'a> {
+    fn new(file: &'a str, island: &'a IslandData) -> Self {
+        let cells = |size_m: i32| u16::try_from(i64::from(size_m) / (CELL_LEN / LEN_PER_M));
+        let grid = Grid::new(
+            cells(island.size_m.0).expect("validated width"),
+            cells(island.size_m.1).expect("validated height"),
+        );
+        Self {
+            file,
+            island,
+            grid,
+            taken: [BTreeSet::new(), BTreeSet::new()],
+        }
+    }
+
+    fn run(mut self) -> Result<(), DataError> {
+        let island = self.island;
+        if let Some(at_dm) = island.command_core_dm {
+            self.position("command_core_dm", at_dm)?;
+        }
+        for (index, anchor) in island.anchors.iter().enumerate() {
+            // The Pylon stands on the deck and its Gravity Core directly below it.
+            let cells = self.footprint(format!("anchors[{index}]"), anchor.at_dm, (2, 2))?;
+            self.claim(Layer::Deck, format!("anchors[{index}]"), cells)?;
+            self.claim(Layer::Underside, format!("anchors[{index}]"), cells)?;
+        }
+        for (index, outcrop) in island.outcrops.iter().enumerate() {
+            let what = format!("outcrops[{index}]");
+            let cells = self.footprint(what.clone(), outcrop.centre_dm, outcrop.size_cells)?;
+            self.claim(Layer::Deck, what, cells)?;
+        }
+        for (index, lip) in island.lips.iter().enumerate() {
+            let what = format!("lips[{index}]");
+            let pos = self.position(&what, lip.at_dm)?;
+            self.on_edge(&what, lip.at_dm)?;
+            let cell = self.grid.cell_at(pos).expect("a position on the deck");
+            self.claim(
+                Layer::Deck,
+                what,
+                CellRect {
+                    min: cell,
+                    cols: 1,
+                    rows: 1,
+                },
+            )?;
+        }
+        for (index, pillar) in island.pillars.iter().enumerate() {
+            let what = format!("pillars[{index}]");
+            let cells = self.footprint(what.clone(), pillar.at_dm, (2, 2))?;
+            self.claim(Layer::Underside, what, cells)?;
+        }
+        for (index, vein) in island.veins.iter().enumerate() {
+            self.position(&format!("veins[{index}]"), vein.at_dm)?;
+        }
+        for (index, socket) in island.sockets.iter().enumerate() {
+            let what = format!("sockets[{index}]");
+            self.position(&what, socket.at_dm)?;
+            self.on_edge(&what, socket.at_dm)?;
+        }
+        Ok(())
+    }
+
+    fn error(&self, what: &str, message: &str) -> DataError {
+        DataError::new(
+            self.file,
+            format!("{:?}: {what}: {message}", self.island.name),
+        )
+    }
+
+    /// Half the deck's width and height in decimetres.
+    fn half_dm(&self) -> (i32, i32) {
+        let size = self.island.size_m;
+        (size.0 * 5, size.1 * 5)
+    }
+
+    /// The island-local position of `at_dm`, which must be on the deck but off the break line.
+    fn position(&self, what: &str, at_dm: (i32, i32)) -> Result<Pos2, DataError> {
+        let (half_x, half_y) = self.half_dm();
+        if at_dm.0.abs() > half_x || at_dm.1.abs() > half_y {
+            return Err(self.error(what, "at_dm is outside the deck"));
+        }
+        if at_dm.1 == 0 {
+            return Err(self.error(what, "at_dm is on the break line (y = 0)"));
+        }
+        Ok(Pos2 {
+            x: decimetres(at_dm.0.into()),
+            y: decimetres(at_dm.1.into()),
+        })
+    }
+
+    fn on_edge(&self, what: &str, at_dm: (i32, i32)) -> Result<(), DataError> {
+        let (half_x, half_y) = self.half_dm();
+        if at_dm.0.abs() == half_x || at_dm.1.abs() == half_y {
+            Ok(())
+        } else {
+            Err(self.error(what, "at_dm must be on a deck edge"))
+        }
+    }
+
+    /// The snapped cells of a footprint, whole inside the deck and inside one section.
+    fn footprint(
+        &self,
+        what: String,
+        at_dm: (i32, i32),
+        (cols, rows): (u16, u16),
+    ) -> Result<CellRect, DataError> {
+        let pos = self.position(&what, at_dm)?;
+        let cells = snap_inside(&self.grid, pos, cols, rows)
+            .ok_or_else(|| self.error(&what, "footprint is not inside the deck"))?;
+        let north_rows = self.grid.rows().div_ceil(2);
+        if cells.min.row < north_rows && cells.min.row + cells.rows > north_rows {
+            return Err(self.error(&what, "footprint straddles the break line"));
+        }
+        Ok(cells)
+    }
+
+    fn claim(&mut self, layer: Layer, what: String, cells: CellRect) -> Result<(), DataError> {
+        for row in cells.min.row..cells.min.row + cells.rows {
+            for col in cells.min.col..cells.min.col + cells.cols {
+                let cell = Cell { col, row };
+                if !self.taken[layer as usize].insert(cell) {
+                    let message = format!("cell {cell:?} on the {layer:?} is already taken");
+                    return Err(self.error(&what, &message));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -533,6 +720,62 @@ mod tests {
         let error = parse_balance(&text).unwrap_err();
         assert_eq!(error.file, "balance.ron");
         assert!(error.message.contains("tide"), "{}", error.message);
+    }
+
+    const MAP: &str = include_str!("../../../data/maps/cinder_strait.ron");
+
+    #[test] // Review Focus 4
+    fn an_outcrop_off_its_deck_names_the_file_and_the_field() {
+        let text = MAP.replacen("centre_dm: (1180, -150)", "centre_dm: (1300, -150)", 1);
+        let error = parse_map(&text).unwrap_err();
+        assert_eq!(error.file, "maps/cinder_strait.ron");
+        assert!(
+            error.message.contains("Stillhold") && error.message.contains("outcrops[0]"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test] // L3991: no two targets share a cell
+    fn a_pillar_under_a_gravity_core_is_refused() {
+        let text = MAP.replacen(
+            "(at_dm: (-375, -375), hp: 1600",
+            "(at_dm: (0, -375), hp: 1600",
+            1,
+        );
+        let error = parse_map(&text).unwrap_err();
+        assert!(
+            error.message.contains("Bellwether")
+                && error.message.contains("pillars[0]")
+                && error.message.contains("cell"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_socket_that_is_not_on_a_deck_edge_is_refused() {
+        let text = MAP.replacen(
+            "sockets: [(at_dm: (1300, -150))",
+            "sockets: [(at_dm: (1200, -150))",
+            1,
+        );
+        assert!(parse_map(&text).unwrap_err().message.contains("sockets[0]"));
+    }
+
+    #[test]
+    fn a_flagship_without_a_command_core_position_is_refused() {
+        let text = MAP.replacen(
+            "command_core_dm: Some((0, -650))",
+            "command_core_dm: None",
+            1,
+        );
+        assert!(
+            parse_map(&text)
+                .unwrap_err()
+                .message
+                .contains("command_core_dm")
+        );
     }
 
     #[test]
