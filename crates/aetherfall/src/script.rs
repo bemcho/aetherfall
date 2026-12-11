@@ -2,13 +2,13 @@
 
 use af_sim::{Action, Seat, Tick};
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScriptEvent {
     pub tick: Tick,
     pub act: ScriptAct,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ScriptAct {
     Cmd { seat: Seat, action: Action },
     Look { x_m: f32, y_m: f32, distance_m: f32 },

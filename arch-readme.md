@@ -50,7 +50,7 @@ Each hashes file starts with `layout 1` and records decimal ticks and their 16-d
 - `crates/aetherfall/src/lib.rs` wires the app states, settings actions, playtest plugins and match startup.
 - `crates/aetherfall/src/args.rs` reads the game flags and checks replay compatibility.
 - `crates/aetherfall/src/script.rs` parses tick-stamped commands and camera looks.
-- `crates/aetherfall/src/driver.rs` constructs the match resource and its command log.
+- `crates/aetherfall/src/driver.rs` constructs and steps the match at 20 Hz. It stamps script and human commands, replays logs, emits simulation events and writes recordings with their hash lines.
 - `crates/aetherfall/src/show.rs` defines the match's frame trace columns.
 - `crates/aetherfall/src/camera.rs` configures the fixed match view, pan and zoom.
 - `crates/aetherfall/src/pick.rs` projects island footprints in metres, finds deck hits and measures distances to the footprints.

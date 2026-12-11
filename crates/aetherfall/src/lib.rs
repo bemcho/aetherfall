@@ -18,7 +18,7 @@ use gt_settings::{
 
 use args::Flags;
 use camera::DeckRects;
-use driver::{Match, build_match};
+use driver::{Match, add_driver, build_match};
 use show::COLUMNS;
 
 pub const GAME_ID: &str = "aetherfall";
@@ -93,9 +93,9 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         home,
     };
     let agent_playtest = flags.agent_playtest;
-    app.insert_resource(game)
-        .insert_resource(GameFlags(flags))
-        .insert_resource(decks);
+    app.insert_resource(game).insert_resource(decks);
+    add_driver(app, &flags);
+    app.insert_resource(GameFlags(flags));
     camera::add_camera(app, agent_playtest);
     app.add_systems(PreUpdate, enter_match.run_if(in_state(AppState::Loading)))
         .add_systems(

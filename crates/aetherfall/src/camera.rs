@@ -8,6 +8,7 @@ use gt_camera::{
 use gt_settings::settings_closed;
 
 use crate::AppState;
+use crate::driver::LookAt;
 use crate::pick::{DeckRect, nearest_deck};
 
 pub(crate) const PITCH_DEG: f32 = 60.0; // L3942
@@ -83,10 +84,21 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     );
 }
 
-fn lock_view(decks: Res<DeckRects>, mut cameras: Query<&mut OrbitCamera>) {
+fn lock_view(
+    decks: Res<DeckRects>,
+    mut cameras: Query<&mut OrbitCamera>,
+    mut looks: MessageReader<LookAt>,
+) {
     let [low, high] = FOCUS_BOUNDS;
+    // Several fixed steps can send looks before the camera is placed this frame.
+    let look = looks.read().last().copied();
     for mut camera in &mut cameras {
         let mut orbit = camera.0;
+        if let Some(look) = look {
+            orbit.focus[0] = look.x_m;
+            orbit.focus[2] = look.y_m;
+            orbit.distance = look.distance_m;
+        }
         orbit.yaw = 0.0;
         orbit.pitch = PITCH_DEG.to_radians();
         orbit.pending_turn = 0.0;
@@ -113,7 +125,8 @@ mod tests {
 
     fn setup_app(scratch: &Scratch, home: IslandId) -> App {
         let mut app = base_app(scratch, &[]);
-        app.insert_state(AppState::Match)
+        app.add_message::<LookAt>()
+            .insert_state(AppState::Match)
             .insert_resource(DeckRects {
                 all: DECKS.to_vec(),
                 home,
@@ -304,6 +317,31 @@ mod tests {
         let mut camera = cameras.single_mut(app.world_mut()).unwrap();
         camera.0.focus = [5_000.0, 0.0, 5_000.0];
         camera.0.distance = 50.0;
+        app.update();
+        let view = orbit(&mut app);
+        assert_eq!(view.focus, [760.0, 400.0, 310.0]);
+        assert_eq!(view.distance, 200.0);
+    }
+
+    #[test]
+    fn a_look_event_moves_the_view_and_is_clamped() {
+        let scratch = Scratch::new("camera-look");
+        let mut app = app(&scratch, IslandId(0));
+        app.world_mut().write_message(LookAt {
+            x_m: 0.0,
+            y_m: 205.0,
+            distance_m: 300.0,
+        });
+        app.update();
+        let view = orbit(&mut app);
+        assert_eq!(view.focus, [0.0, 340.0, 205.0]);
+        assert_eq!(view.distance, 300.0);
+
+        app.world_mut().write_message(LookAt {
+            x_m: 5_000.0,
+            y_m: 5_000.0,
+            distance_m: 50.0,
+        });
         app.update();
         let view = orbit(&mut app);
         assert_eq!(view.focus, [760.0, 400.0, 310.0]);
