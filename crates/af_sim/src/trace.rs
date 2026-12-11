@@ -14,13 +14,14 @@ use crate::{
 const LOG_PREFIX: &str = "aetherfall-log 1 data=";
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MatchSetup {
     pub seed: u64,
     pub scenario: Scenario,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Scenario {
     pub start_tick: Tick,
     pub aether: Option<[i32; 2]>,
@@ -31,6 +32,7 @@ pub struct Scenario {
 
 /// A hit applied on `tick` as if `by` had fired it (architecture 3.12).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScriptedHit {
     pub tick: Tick,
     pub target: Target,
@@ -39,6 +41,7 @@ pub struct ScriptedHit {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SquadSpawn {
     pub seat: Seat,
     pub unit: String,
@@ -303,6 +306,39 @@ mod tests {
             CommandLog::from_text(&lines.join("\n"))
                 .unwrap_err()
                 .contains("line 5")
+        );
+    }
+
+    #[test]
+    fn a_scenario_may_omit_fields_but_not_misspell_them() {
+        assert_eq!(ron::from_str::<Scenario>("()"), Ok(Scenario::default()));
+        for (text, name) in [
+            ("(holder: [])", "holder"),
+            ("(hit: [])", "hit"),
+            (
+                "(squads: [(seat: West, unit: \"x\", at: (island: 0, layer: Deck, cell: (col: 0, row: 0)), extra: 1)])",
+                "extra",
+            ),
+            (
+                "(hits: [(tick: 1, target: Core(0), hp: 1, by: West, hp_extra: 2)])",
+                "hp_extra",
+            ),
+        ] {
+            let error = ron::from_str::<Scenario>(text).unwrap_err().to_string();
+            assert!(error.contains(name), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_log_whose_setup_misspells_a_scenario_field_names_line_2() {
+        let text = log(&[1]).to_text();
+        let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+        lines[1] = lines[1].replace("squads:", "squad:");
+        assert_ne!(lines[1], text.lines().nth(1).unwrap());
+        let error = CommandLog::from_text(&lines.join("\n")).unwrap_err();
+        assert!(
+            error.contains("line 2") && error.contains("squad"),
+            "{error}"
         );
     }
 
