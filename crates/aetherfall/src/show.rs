@@ -53,8 +53,15 @@ fn log_events(mut events: MessageReader<SimEventMsg>) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use bevy::time::TimeUpdateStrategy;
+
     use super::*;
-    use crate::tests::{SKELETON_SCENARIO, Scratch, app};
+    use crate::{
+        scene::TidePlaneView,
+        tests::{FRAME, SKELETON_SCENARIO, Scratch, app, game_app},
+    };
 
     #[test]
     fn the_trace_has_the_columns_and_the_hash_of_the_last_step() {
@@ -94,5 +101,38 @@ mod tests {
         assert_eq!(row[4].split_once('.').unwrap().1.len(), 2);
         assert_eq!(&row[5..], ["", "1", "1200"]);
         assert_eq!(previous[5], "12.35");
+    }
+
+    #[test]
+    fn the_tide_trace_records_the_tick_surface_between_fixed_updates() {
+        let scratch = Scratch::new("rising-tide-trace");
+        let scenario = scratch.0.join("rising-tide.ron");
+        std::fs::write(&scenario, "(start_tick: 3599)").unwrap();
+        let path = scratch.0.join("frames.csv");
+        let mut app = game_app(
+            &scratch,
+            &[
+                "--scenario",
+                scenario.to_str().unwrap(),
+                "--trace-frames",
+                path.to_str().unwrap(),
+            ],
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        // A quarter tick puts the plane below 3599.5 dm, while the sim is at 3600 dm.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME + FRAME / 4));
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.resource::<Time<Fixed>>().overstep(), FRAME / 4);
+        let mut planes = world.query_filtered::<&Transform, With<TidePlaneView>>();
+        let plane_y = planes.single(world).unwrap().translation.y;
+        assert!((plane_y - 359.94).abs() < 1e-3, "{plane_y}");
+        drop(app);
+
+        let csv = std::fs::read_to_string(path).unwrap();
+        let row: Vec<_> = csv.lines().next_back().unwrap().split(',').collect();
+        assert_eq!(row[2], "3600");
+        assert_eq!(row[7], "3600");
     }
 }

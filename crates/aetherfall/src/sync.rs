@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
 
 use af_sim::{
-    Len, Pos3, Sim, Speed, SquadId,
+    Len, Pos3, Sim, Speed, SquadId, Tick,
     map::{Section, SectionState},
     tide,
 };
@@ -34,29 +34,23 @@ pub(crate) struct SelectionRing;
 pub struct FallTrack {
     pub prev_m: f32,
     pub last_m: f32,
+    prev_lean: f32,
+    last_lean: f32,
 }
 
 impl FallTrack {
-    fn from_step(alt: Len, speed: Speed) -> Self {
-        // The fall step subtracts its final speed from the previous altitude.
-        // On detachment the speed is zero, so both samples are at deck level.
+    fn new(alt: Len, descent: Speed, prev_lean: f32, last_lean: f32) -> Self {
         Self {
-            prev_m: metres(alt + Len::from(speed)),
+            prev_m: metres(alt + Len::from(descent)),
             last_m: metres(alt),
+            prev_lean,
+            last_lean,
         }
     }
 }
 
-type FallViews<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static SectionView,
-        &'static mut Transform,
-        Option<&'static mut FallTrack>,
-    ),
->;
+type FallViews<'w, 's> =
+    Query<'w, 's, (Entity, &'static SectionView, Option<&'static mut FallTrack>)>;
 type SectionViews<'w, 's> = Query<
     'w,
     's,
@@ -77,6 +71,12 @@ pub(crate) struct TickPositions {
 }
 
 #[derive(Resource)]
+struct BeforeStep {
+    tick: Tick,
+    section_leans: Vec<f32>,
+}
+
+#[derive(Resource)]
 struct SquadAssets {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
@@ -85,11 +85,18 @@ struct SquadAssets {
 }
 
 pub(crate) fn add_sync(app: &mut App) {
-    app.add_systems(OnEnter(AppState::Match), prepare_squad_views)
+    app.add_systems(OnEnter(AppState::Match), prepare_views)
         .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
             commands.remove_resource::<TickPositions>();
+            commands.remove_resource::<BeforeStep>();
             commands.remove_resource::<SquadAssets>();
         })
+        .add_systems(
+            FixedUpdate,
+            capture_before_step
+                .before(MatchSystems::Step)
+                .run_if(in_state(AppState::Match)),
+        )
         .add_systems(
             FixedUpdate,
             (capture_positions, capture_falls)
@@ -104,7 +111,7 @@ pub(crate) fn add_sync(app: &mut App) {
         );
 }
 
-fn prepare_squad_views(
+fn prepare_views(
     game: Res<Match>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -118,6 +125,10 @@ fn prepare_squad_views(
     commands.insert_resource(TickPositions {
         prev: now.clone(),
         now,
+    });
+    commands.insert_resource(BeforeStep {
+        tick: game.sim.tick(),
+        section_leans: Vec::new(),
     });
     commands.insert_resource(SquadAssets {
         mesh: meshes.add(Capsule3d::new(CAPSULE_RADIUS_M, CAPSULE_LENGTH_M)),
@@ -187,33 +198,54 @@ fn sync_squad_views(
     }
 }
 
-fn section_lean(sim: &Sim, section: &Section) -> Quat {
+fn section_lean(sim: &Sim, section: &Section) -> f32 {
     let lost = sim
         .pillars()
         .iter()
         .filter(|pillar| pillar.section == section.id && !pillar.body.alive())
         .count();
-    Quat::from_rotation_x(lean_rad(
-        section.half,
-        lost,
-        sim.data().balance.fall.lean_mdeg,
-    ))
+    lean_rad(section.half, lost, sim.data().balance.fall.lean_mdeg)
 }
 
-fn capture_falls(game: Res<Match>, mut commands: Commands, mut views: FallViews) {
+fn capture_before_step(game: Res<Match>, mut before: ResMut<BeforeStep>) {
     let sim = &game.sim;
-    for (entity, view, mut transform, track) in &mut views {
-        let section = &sim.sections()[usize::from(view.0.0)];
+    before.tick = sim.tick();
+    before.section_leans.clear();
+    before.section_leans.extend(
+        sim.sections()
+            .iter()
+            .map(|section| section_lean(sim, section)),
+    );
+}
+
+fn capture_falls(
+    game: Res<Match>,
+    before: Res<BeforeStep>,
+    mut commands: Commands,
+    mut views: FallViews,
+) {
+    let sim = &game.sim;
+    let stepped = sim.tick() != before.tick;
+    for (entity, view, track) in &mut views {
+        let index = usize::from(view.0.0);
+        let section = &sim.sections()[index];
         let SectionState::Falling { alt, speed } = section.state else {
             continue;
         };
-        let sample = FallTrack::from_step(alt, speed);
+        // A step subtracts its final speed from altitude. A skipped step holds both samples.
+        let descent = if stepped { speed } else { 0 };
         if let Some(mut track) = track {
-            *track = sample;
+            let lean = track.last_lean;
+            *track = FallTrack::new(alt, descent, lean, lean);
         } else {
             // Pending damage can still drain after detachment. Keep the lean from this tick.
-            transform.rotation = section_lean(sim, section);
-            commands.entity(entity).insert(sample);
+            let lean = section_lean(sim, section);
+            commands.entity(entity).insert(FallTrack::new(
+                alt,
+                descent,
+                before.section_leans[index],
+                lean,
+            ));
         }
     }
 }
@@ -230,13 +262,16 @@ fn sync_section_views(
         let section = &sim.sections()[usize::from(view.0.0)];
         match section.state {
             SectionState::Stable | SectionState::Countdown { .. } => {
-                transform.rotation = section_lean(sim, section);
+                transform.rotation = Quat::from_rotation_x(section_lean(sim, section));
             }
             SectionState::Falling { alt, speed } => {
-                let track = track
-                    .copied()
-                    .unwrap_or_else(|| FallTrack::from_step(alt, speed));
+                let track = track.copied().unwrap_or_else(|| {
+                    let lean = section_lean(sim, section);
+                    FallTrack::new(alt, speed, lean, lean)
+                });
                 transform.translation.y = mix(track.prev_m, track.last_m, t);
+                transform.rotation =
+                    Quat::from_rotation_x(mix(track.prev_lean, track.last_lean, t));
             }
             SectionState::Gone => commands.entity(entity).despawn(),
         }
@@ -245,18 +280,14 @@ fn sync_section_views(
 
 fn sync_tide(
     game: Res<Match>,
+    before: Res<BeforeStep>,
     time: Res<Time<Fixed>>,
     mut commands: Commands,
     mut planes: TidePlanes,
     mut lines: Query<(Entity, &DropLineView, &mut Transform, &mut Visibility)>,
 ) {
     let sim = &game.sim;
-    // At scenario start both samples are the starting surface, as with squad positions.
-    let prev_tick = sim
-        .tick()
-        .saturating_sub(1)
-        .max(game.log.setup.scenario.start_tick);
-    let prev = tide::surface(&sim.data().balance.tide, prev_tick);
+    let prev = tide::surface(&sim.data().balance.tide, before.tick);
     let surface = mix(
         metres(prev),
         metres(sim.tide_surface()),
@@ -285,10 +316,11 @@ mod tests {
     use std::time::Duration;
 
     use af_sim::{
-        Action, Cell, Dest, IslandId, Layer, PillarId, Seat, SectionId, Target, Tick,
-        data::GameData, trace::ScriptedHit,
+        Action, Cell, Dest, IslandId, Layer, PillarId, Seat, SectionId, Target, data::GameData,
+        trace::ScriptedHit,
     };
     use bevy::{camera::primitives::MeshAabb, time::TimeUpdateStrategy};
+    use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
     use crate::{
@@ -333,6 +365,12 @@ mod tests {
             .find_map(|(view, at, visibility)| (view.0 == id).then_some((*at, *visibility)))
     }
 
+    fn tide_plane_y(app: &mut App) -> f32 {
+        let world = app.world_mut();
+        let mut planes = world.query_filtered::<&Transform, With<TidePlaneView>>();
+        planes.single(world).unwrap().translation.y
+    }
+
     #[test] // Req 47
     fn vigils_south_section_leans_once_a_pillar_is_lost_and_the_sinks_north_does_not() {
         let scratch = Scratch::new("section-lean");
@@ -355,8 +393,11 @@ mod tests {
 
     #[test]
     fn a_falling_section_keeps_its_lean_from_the_detach_tick() {
-        // The pillar reaches zero on the detach tick in the first case, two ticks later in the second.
-        for (start, lean) in [(400, 3.0_f32.to_radians()), (402, 0.0)] {
+        let lean = 3.0_f32.to_radians();
+        // The pillar reaches zero one tick before detachment, at detachment, or two ticks later.
+        for (start, previous_lean, detach_lean) in
+            [(399, lean, lean), (400, 0.0, lean), (402, 0.0, 0.0)]
+        {
             let scratch = Scratch::new("falling-section-lean");
             let mut app = game_app(&scratch, &["--scenario", FALL_SCENARIO]);
             {
@@ -375,13 +416,38 @@ mod tests {
             }
             app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
             app.update();
-            advance(&mut app, 1_199);
+            advance(&mut app, 1_198);
             assert_eq!(
                 root(&mut app, SectionId(13)).unwrap().1.rotation,
                 Quat::IDENTITY
             );
 
-            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME * 4));
+            // Both fixed steps run in one frame, so the previous angle must come from the sim.
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME * 2));
+            app.update();
+            let sim = &app.world().resource::<Match>().sim;
+            assert_eq!(sim.tick(), 1_200);
+            assert!(matches!(
+                sim.sections()[13].state,
+                SectionState::Falling { .. }
+            ));
+            assert_eq!(
+                root(&mut app, SectionId(13)).unwrap().1.rotation,
+                Quat::from_rotation_x(previous_lean),
+            );
+
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 2));
+            app.update();
+            let halfway = Quat::from_rotation_x((previous_lean + detach_lean) / 2.0);
+            assert!(
+                root(&mut app, SectionId(13))
+                    .unwrap()
+                    .1
+                    .rotation
+                    .abs_diff_eq(halfway, 1e-6)
+            );
+
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME * 3));
             app.update();
             let sim = &app.world().resource::<Match>().sim;
             assert_eq!(sim.tick(), 1_203);
@@ -392,8 +458,43 @@ mod tests {
             ));
             assert_eq!(
                 root(&mut app, SectionId(13)).unwrap().1.rotation,
-                Quat::from_rotation_x(lean),
+                Quat::from_rotation_x(detach_lean),
             );
+        }
+    }
+
+    #[test]
+    fn settings_holds_the_falling_section_and_the_rising_tide_at_the_current_tick() {
+        let scratch = Scratch::new("paused-fall-and-tide");
+        let mut app = fall_app(&scratch);
+        advance(&mut app, 1_299);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME + FRAME / 2));
+        app.update();
+        let sim = &app.world().resource::<Match>().sim;
+        assert_eq!(sim.tick(), 1_300);
+        let SectionState::Falling { alt, .. } = sim.sections()[13].state else {
+            panic!("the Sink's south section should be falling");
+        };
+        let fall_y = metres(alt);
+        let tide_y = metres(sim.tide_surface());
+        assert!(root(&mut app, SectionId(13)).unwrap().1.translation.y > fall_y);
+        assert!(tide_plane_y(&mut app) < tide_y);
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        assert!(app.world().contains_resource::<SettingsOpen>());
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 2));
+        for overstep in [Duration::ZERO, FRAME / 2, Duration::ZERO, FRAME / 2] {
+            app.update();
+            assert_eq!(app.world().resource::<Match>().sim.tick(), 1_300);
+            assert_eq!(app.world().resource::<Time<Fixed>>().overstep(), overstep);
+            assert_eq!(
+                root(&mut app, SectionId(13)).unwrap().1.translation.y,
+                fall_y
+            );
+            assert_eq!(tide_plane_y(&mut app), tide_y);
         }
     }
 
@@ -453,12 +554,10 @@ mod tests {
     fn the_tide_plane_and_the_sinks_drop_line_follow_the_surface() {
         let scratch = Scratch::new("tide-views");
         let mut app = fall_app(&scratch);
-        advance(&mut app, 3_600);
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 2));
+        advance(&mut app, 3_599);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME + FRAME / 2));
         app.update();
-        let world = app.world_mut();
-        let mut planes = world.query_filtered::<&Transform, With<TidePlaneView>>();
-        let plane_y = planes.single(world).unwrap().translation.y;
+        let plane_y = tide_plane_y(&mut app);
         assert!((plane_y - 359.96).abs() < 1e-3, "{plane_y}");
         assert_eq!(line(&mut app, IslandId(6)).unwrap().1, Visibility::Hidden);
         let (vigil, visibility) = line(&mut app, IslandId(2)).unwrap();
@@ -467,7 +566,9 @@ mod tests {
         assert!((vigil.translation.y - vigil.scale.y / 2.0 - plane_y).abs() < 1e-3);
 
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        advance(&mut app, 4_451);
+        advance(&mut app, 4_450);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
         assert_eq!(
             line(&mut app, IslandId(6)).unwrap().1,
             Visibility::Inherited
