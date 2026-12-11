@@ -7,6 +7,11 @@
 - `af_headless` will replay and re-record logs and run headless matches and duels.
 - `aetherfall` will wire the simulation to the Bevy app, presentation and controls.
 
+- `crates/af_sim/src/lib.rs` declares the simulation modules and re-exports shared types.
+- `crates/af_sim/src/fixed.rs` defines fixed-point units, distances and grid step vectors.
+- `crates/af_sim/src/ids.rs` defines simulation IDs, map coordinates and shared enums.
+- `crates/af_sim/src/hash.rs` provides FNV-1a hashing and the trace layout version.
+
 ## The tick
 
 ## Data files
