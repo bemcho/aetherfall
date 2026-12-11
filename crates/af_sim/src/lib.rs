@@ -17,6 +17,7 @@ pub mod map;
 mod movement;
 pub mod sim;
 pub mod squad;
+pub mod tide;
 pub mod trace;
 
 pub use command::{Action, Command, Refusal};
