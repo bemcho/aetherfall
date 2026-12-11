@@ -1,19 +1,24 @@
 //! Projects the last two simulation positions into the squad views.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
 
 use af_sim::{Pos3, SquadId};
-use bevy::prelude::*;
+use bevy::{light::NotShadowCaster, prelude::*};
 
-use crate::{AppState, MatchSystems, convert::lerp_world, driver::Match};
+use crate::{AppState, MatchSystems, convert::lerp_world, driver::Match, input::Selection};
 
 const CAPSULE_RADIUS_M: f32 = 1.5;
 const CAPSULE_LENGTH_M: f32 = 3.0;
 const CAPSULE_LIFT_M: f32 = CAPSULE_RADIUS_M + CAPSULE_LENGTH_M / 2.0;
 const CAPSULE_COLOR: Color = Color::srgb(0.91, 0.86, 0.68);
+const RING_LIFT_M: f32 = 0.05;
+const RING_COLOR: Color = Color::srgb(0.54, 0.96, 0.76);
 
 #[derive(Component)]
 pub struct SquadView(pub SquadId);
+
+#[derive(Component)]
+pub(crate) struct SelectionRing;
 
 #[derive(Resource, Default)]
 pub(crate) struct TickPositions {
@@ -25,6 +30,8 @@ pub(crate) struct TickPositions {
 struct SquadAssets {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
+    ring: Handle<Mesh>,
+    ring_material: Handle<StandardMaterial>,
 }
 
 pub(crate) fn add_sync(app: &mut App) {
@@ -65,6 +72,12 @@ fn prepare_squad_views(
     commands.insert_resource(SquadAssets {
         mesh: meshes.add(Capsule3d::new(CAPSULE_RADIUS_M, CAPSULE_LENGTH_M)),
         material: materials.add(CAPSULE_COLOR),
+        ring: meshes.add(Annulus::new(2.4, 3.3)),
+        ring_material: materials.add(StandardMaterial {
+            base_color: RING_COLOR,
+            unlit: true,
+            ..default()
+        }),
     });
 }
 
@@ -84,6 +97,7 @@ fn sync_squad_views(
     positions: Res<TickPositions>,
     time: Res<Time<Fixed>>,
     assets: Res<SquadAssets>,
+    selection: Res<Selection>,
     mut views: Query<(Entity, &SquadView, &mut Transform)>,
     mut existing: Local<Vec<SquadId>>,
 ) {
@@ -102,13 +116,23 @@ fn sync_squad_views(
     existing.sort_unstable();
     for (&id, &now) in &positions.now {
         if existing.binary_search(&id).is_err() {
-            commands.spawn((
-                DespawnOnExit(AppState::Match),
-                SquadView(id),
-                Mesh3d(assets.mesh.clone()),
-                MeshMaterial3d(assets.material.clone()),
-                Transform::from_translation(translation(id, now)),
-            ));
+            commands
+                .spawn((
+                    DespawnOnExit(AppState::Match),
+                    SquadView(id),
+                    Mesh3d(assets.mesh.clone()),
+                    MeshMaterial3d(assets.material.clone()),
+                    Transform::from_translation(translation(id, now)),
+                ))
+                .with_child((
+                    SelectionRing,
+                    Mesh3d(assets.ring.clone()),
+                    MeshMaterial3d(assets.ring_material.clone()),
+                    NotShadowCaster,
+                    Transform::from_xyz(0.0, RING_LIFT_M - CAPSULE_LIFT_M, 0.0)
+                        .with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
+                    selection.ring_visibility(id),
+                ));
         }
     }
 }

@@ -4,9 +4,11 @@ pub mod args;
 mod camera;
 mod convert;
 pub mod driver;
+mod input;
 mod pick;
 mod scene;
 pub mod script;
+mod select;
 mod show;
 mod sync;
 
@@ -101,6 +103,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     app.insert_resource(GameFlags(flags));
     camera::add_camera(app, agent_playtest);
     scene::add_scene(app);
+    input::add_input(app);
     sync::add_sync(app);
     show::add_show(app);
     app.add_systems(PreUpdate, enter_match.run_if(in_state(AppState::Loading)))

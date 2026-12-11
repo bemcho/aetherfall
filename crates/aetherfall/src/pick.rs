@@ -22,15 +22,12 @@ pub fn deck_rect(island: &Island) -> DeckRect {
 
 #[derive(Clone, Copy, Debug)]
 pub struct DeckHit {
-    #[cfg_attr(not(test), expect(dead_code, reason = "first used by Task 14"))]
     pub island: IslandId,
-    #[cfg_attr(not(test), expect(dead_code, reason = "first used by Task 14"))]
     pub local: [f32; 2],
     pub distance: f32,
 }
 
 /// Finds the first deck hit from above by a unit ray in Bevy axes.
-#[cfg_attr(not(test), expect(dead_code, reason = "first used by Task 14"))]
 pub fn ray_to_deck(origin: [f32; 3], dir: [f32; 3], decks: &[DeckRect]) -> Option<DeckHit> {
     if dir[1] >= 0.0 {
         return None;
@@ -73,7 +70,6 @@ pub fn nearest_deck(x: f32, y: f32, decks: &[DeckRect]) -> &DeckRect {
         .expect("at least one deck")
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "first used by Task 14"))]
 pub fn to_pos2(local: [f32; 2]) -> Pos2 {
     let [x, y] = local.map(|metres| (metres * LEN_PER_M as f32).round() as Len);
     Pos2 { x, y }
