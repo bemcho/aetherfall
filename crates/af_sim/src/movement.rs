@@ -814,6 +814,35 @@ mod tests {
         assert_eq!(sim.state.routes[&SECOND].wait_until, WaitUntil::None);
     }
 
+    #[test]
+    fn a_failed_displacement_keeps_the_pending_replan_deadline() {
+        let mut sim = stage_waiting_squads();
+        run(&mut sim, &[], 13);
+        let WaitUntil::Replan(deadline) = sim.state.routes[&SECOND].wait_until else {
+            panic!("expected a pending replan");
+        };
+        assert!(deadline > sim.tick() + 1);
+
+        let from = dest(VIGIL, 11, 10);
+        let freed = dest(VIGIL, 12, 10);
+        sim.state.squads.remove(&FIRST).unwrap();
+        sim.state.grids[usize::from(VIGIL.0)][Layer::Deck as usize].set_resting(from.cell, None);
+        block(&mut sim, from, 1, 1, true);
+        sim.step(&[]);
+        assert_eq!(pos(&sim, SECOND), centre(&sim, from));
+        assert_eq!(
+            sim.state.routes[&SECOND].wait_until,
+            WaitUntil::Displace(deadline)
+        );
+
+        block(&mut sim, freed, 1, 1, false);
+        run(&mut sim, &[], deadline);
+        assert_eq!(pos(&sim, SECOND), centre(&sim, from));
+        sim.step(&[]);
+        assert_eq!(pos(&sim, SECOND), centre(&sim, freed));
+        assert_eq!(sim.state.routes[&SECOND].wait_until, WaitUntil::None);
+    }
+
     fn stage_blocked_squad() -> (Sim, Dest) {
         let here = dest(VIGIL, 10, 10);
         let mut sim = staged(VIGIL, Seat::West, BULWARK, &[(10, 10)]);
@@ -855,6 +884,39 @@ mod tests {
         assert_eq!(
             sim.state.routes[&FIRST].wait_until,
             WaitUntil::Displace(deadline)
+        );
+
+        sim.step(&[]);
+        assert_eq!(pos(&sim, FIRST), centre(&sim, freed));
+        assert_eq!(sim.state.routes[&FIRST].wait_until, WaitUntil::None);
+    }
+
+    #[test]
+    fn a_second_failed_displacement_waits_until_its_new_deadline() {
+        let (mut sim, _) = stage_blocked_squad();
+        let first_retry = sim.tick() + WAIT_RETRY_TICKS;
+        let next_retry = first_retry + WAIT_RETRY_TICKS;
+        let before = pos(&sim, FIRST);
+        let freed = dest(VIGIL, 11, 10);
+
+        run(&mut sim, &[], first_retry);
+        assert_eq!(
+            sim.state.routes[&FIRST].wait_until,
+            WaitUntil::Displace(first_retry)
+        );
+        sim.step(&[]);
+        assert_eq!(pos(&sim, FIRST), before);
+        assert_eq!(
+            sim.state.routes[&FIRST].wait_until,
+            WaitUntil::Displace(next_retry)
+        );
+
+        block(&mut sim, freed, 1, 1, false);
+        run(&mut sim, &[], next_retry);
+        assert_eq!(pos(&sim, FIRST), before);
+        assert_eq!(
+            sim.state.routes[&FIRST].wait_until,
+            WaitUntil::Displace(next_retry)
         );
 
         sim.step(&[]);
