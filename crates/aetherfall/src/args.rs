@@ -34,6 +34,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         agent_playtest: false,
     };
     let mut seed_given = false;
+    let mut script_has_commands = false;
     let mut args = args.iter().map(String::as_str);
     while let Some(flag) = args.next() {
         let mut value = || match args.next() {
@@ -58,6 +59,10 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             "--script" => {
                 flags.script =
                     script::parse(value()?).map_err(|error| format!("{flag}: {error}"))?;
+                script_has_commands |= flags
+                    .script
+                    .iter()
+                    .any(|event| matches!(event.act, ScriptAct::Cmd { .. }));
             }
             "--record" => flags.record = Some(value()?.into()),
             "--replay" => flags.replay = Some(value()?.into()),
@@ -76,14 +81,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             _ => {}
         }
     }
-    if flags.replay.is_some()
-        && (seed_given
-            || flags.scenario.is_some()
-            || flags
-                .script
-                .iter()
-                .any(|event| matches!(event.act, ScriptAct::Cmd { .. })))
-    {
+    if flags.replay.is_some() && (seed_given || flags.scenario.is_some() || script_has_commands) {
         return Err("--replay: a replay carries its own setup and commands".into());
     }
     Ok(flags)
@@ -217,6 +215,24 @@ mod tests {
         assert!(
             error.contains("event 1") && error.contains("5 jump 1 2"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn a_later_camera_script_does_not_hide_replay_commands() {
+        let error = parse(&argv([
+            "aetherfall",
+            "--replay",
+            "a.log",
+            "--script",
+            "5 cmd west Stop(squads: [1])",
+            "--script",
+            "0 look 0 0 300",
+        ]))
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "--replay: a replay carries its own setup and commands"
         );
     }
 }

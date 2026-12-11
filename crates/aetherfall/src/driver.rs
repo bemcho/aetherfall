@@ -7,7 +7,7 @@ use af_sim::{
     data::GameData,
     trace::{CommandLog, MatchSetup, Scenario},
 };
-use bevy::prelude::Resource;
+use bevy::{log::warn, prelude::Resource};
 
 use crate::args::Flags;
 
@@ -29,6 +29,9 @@ pub(crate) fn build_match(flags: &Flags) -> Result<Match, String> {
     let (source, log) = if let Some(path) = &flags.replay {
         let log = CommandLog::from_text(&read_file(path)?)
             .map_err(|error| format!("{}: {error}", path.display()))?;
+        if log.data_hash != data.hash() {
+            warn!("the log was recorded with other data");
+        }
         (path.display().to_string(), log)
     } else {
         let (source, scenario) = match &flags.scenario {
@@ -60,6 +63,8 @@ fn read_file(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use bevy::log::{Level, tracing, tracing_subscriber};
+
     use super::*;
     use crate::{args, tests::Scratch};
 
@@ -101,6 +106,40 @@ mod tests {
         let game = build_match(&flags(&["--replay", fixture])).unwrap();
         assert_eq!(game.sim.squads().count(), 1);
         assert_eq!(game.log.commands.len(), 3);
+    }
+
+    #[test]
+    fn a_replay_with_other_data_warns_and_still_builds_the_match() {
+        let scratch = Scratch::new("replay-data-warning");
+        let replay = scratch.0.join("replay.log");
+        let warnings = scratch.0.join("warnings.log");
+        let log = CommandLog::new(
+            GameData::builtin().hash() ^ 1,
+            MatchSetup {
+                seed: 1,
+                scenario: Scenario {
+                    start_tick: 10,
+                    ..Scenario::default()
+                },
+            },
+        );
+        fs::write(&replay, log.to_text()).unwrap();
+
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(Level::WARN)
+            .with_writer(fs::File::create(&warnings).unwrap())
+            .finish();
+        let game = tracing::subscriber::with_default(subscriber, || {
+            build_match(&flags(&["--replay", replay.to_str().unwrap()])).unwrap()
+        });
+        assert_eq!(game.sim.tick(), 10);
+        assert_eq!(game.log, log);
+        let warning = fs::read_to_string(warnings).unwrap();
+        assert!(
+            warning.contains("the log was recorded with other data"),
+            "{warning}"
+        );
     }
 
     #[test]

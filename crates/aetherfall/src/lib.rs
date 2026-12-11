@@ -198,7 +198,7 @@ pub(crate) mod tests {
         app
     }
 
-    pub(crate) fn app(scratch: &Scratch, flags: &[&str]) -> App {
+    fn game_app(scratch: &Scratch, flags: &[&str]) -> App {
         let argv = std::iter::once(GAME_ID)
             .chain(flags.iter().copied())
             .map(str::to_owned)
@@ -214,6 +214,11 @@ pub(crate) mod tests {
         let flags = args::parse(&argv).unwrap();
         let game = build_match(&flags).unwrap();
         add_game(&mut app, flags, game);
+        app
+    }
+
+    pub(crate) fn app(scratch: &Scratch, flags: &[&str]) -> App {
+        let mut app = game_app(scratch, flags);
         app.update();
         app.update();
         app
@@ -248,7 +253,17 @@ pub(crate) mod tests {
     #[test]
     fn the_app_goes_from_loading_to_the_match() {
         let scratch = Scratch::new("loading-to-match");
-        let app = app(&scratch, &[]);
+        let mut app = game_app(&scratch, &[]);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Loading
+        );
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Match
+        );
+        app.update();
         assert_eq!(
             *app.world().resource::<State<AppState>>().get(),
             AppState::Match
