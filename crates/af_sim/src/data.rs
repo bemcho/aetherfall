@@ -17,6 +17,10 @@ pub(crate) const MAP_FILE: &str = "maps/cinder_strait.ron";
 const FILES: [&str; 4] = [BALANCE_FILE, "units.ron", "buildings.ron", MAP_FILE];
 const CELL_M: i64 = CELL_LEN / LEN_PER_M;
 
+/// The fall rule starts a countdown when both pillars of a section are down (Req 44), so the
+/// map must give every section that many.
+pub const PILLARS_PER_SECTION: usize = 2;
+
 #[derive(Debug)]
 pub struct GameData {
     pub balance: Balance,
@@ -630,10 +634,21 @@ impl<'a> ItemCheck<'a> {
                 },
             )?;
         }
+        let north_rows = self.grid.rows().div_ceil(2);
+        let mut per_section = [0; 2]; // north, south
         for (index, pillar) in island.pillars.iter().enumerate() {
             let what = format!("pillars[{index}]");
             let cells = self.footprint(what.clone(), pillar.at_dm, (2, 2))?;
+            per_section[usize::from(cells.min.row >= north_rows)] += 1;
             self.claim(Layer::Underside, what, cells)?;
+        }
+        for (count, half) in per_section.into_iter().zip(["north", "south"]) {
+            if count < PILLARS_PER_SECTION {
+                let message = format!(
+                    "the {half} section has {count} pillars, the fall rule needs {PILLARS_PER_SECTION}"
+                );
+                return Err(self.error("pillars", &message));
+            }
         }
         for (index, vein) in island.veins.iter().enumerate() {
             self.position(&format!("veins[{index}]"), vein.at_dm)?;
@@ -1063,6 +1078,20 @@ mod tests {
         assert_eq!(error.file, "maps/cinder_strait.ron");
         assert!(
             error.message.contains("Stillhold") && error.message.contains("outcrops[0]"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test] // Req 44: the fall rule needs two pillars on every section
+    fn a_section_with_one_pillar_names_the_island_and_the_section() {
+        let text = MAP.replacen("(at_dm: (375, -375), hp: 1600, targetable: true), ", "", 1);
+        let error = parse_map(&text).unwrap_err();
+        assert_eq!(error.file, "maps/cinder_strait.ron");
+        assert!(
+            error.message.contains("Bellwether")
+                && error.message.contains("pillars")
+                && error.message.contains("north section"),
             "{}",
             error.message
         );

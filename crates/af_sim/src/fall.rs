@@ -6,7 +6,7 @@ use crate::{
     AnchorId, IslandId, Layer, Len, MilliHp, PillarId, Seat, SectionId, SectionRole, SocketId,
     Speed, SquadId, aether,
     body::Body,
-    data::{FallRules, GameData},
+    data::{FallRules, GameData, PILLARS_PER_SECTION},
     event::{AnchorPart, LossCause, SimEvent},
     grid::Grid,
     map::{Anchor, Island, Lip, Pillar, Section, SectionState, Socket, SocketPair, section_of},
@@ -89,12 +89,15 @@ pub(crate) fn phase_destruction(
 pub fn triggered(section: &Section, anchors: &[Anchor], pillars: &[Pillar]) -> bool {
     let pillars = pillars.iter().filter(|p| p.section == section.id);
     let cores = anchors.iter().filter(|a| a.section == section.id);
-    all_down(pillars.map(|p| &p.body)) || all_down(cores.map(|a| &a.core))
+    all_down(pillars.map(|p| &p.body), PILLARS_PER_SECTION) || all_down(cores.map(|a| &a.core), 1)
 }
 
-/// At least one body, and every one at 0 HP.
-fn all_down<'a>(mut bodies: impl Iterator<Item = &'a Body>) -> bool {
-    bodies.next().is_some_and(|first| !first.alive()) && bodies.all(|body| !body.alive())
+/// At least `needed` bodies, and every one at 0 HP.
+fn all_down<'a>(bodies: impl Iterator<Item = &'a Body>, needed: usize) -> bool {
+    let (count, any_alive) = bodies.fold((0, false), |(count, any_alive), body| {
+        (count + 1, any_alive || body.alive())
+    });
+    count >= needed && !any_alive
 }
 
 /// The trigger pass, at the end of phase 1: each section that lost a Core or a pillar this
@@ -493,6 +496,14 @@ mod tests {
         dead(&mut anchors[5].pylon);
         assert!(!triggered(&s.sections()[3], &anchors, &pillars)); // a Pylon kill never starts a fall
         assert!(!triggered(&s.sections()[5], &anchors, &pillars)); // Vigil south has no Core: pillars only
+    }
+
+    #[test] // Req 44: one surviving pillar entry is not "both pillars"
+    fn a_section_with_a_single_pillar_is_not_triggered_by_that_pillar_alone() {
+        let s = sim(Scenario::default());
+        let mut pillars = vec![s.pillars()[4]]; // the other pillar of section 2 is missing
+        pillars[0].body.hp = 0;
+        assert!(!triggered(&s.sections()[2], s.anchors(), &pillars));
     }
 
     #[test] // Req 47, L3938: 15 s
