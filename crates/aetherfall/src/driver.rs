@@ -148,7 +148,7 @@ fn step_match(
     for event in sim.events() {
         events.write(SimEventMsg {
             tick,
-            event: event.clone(),
+            event: *event,
         });
     }
 
