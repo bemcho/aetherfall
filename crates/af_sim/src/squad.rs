@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BridgeId, Cell, IslandId, Layer, Len, LipId, MilliHp, Pos2, Seat, SquadId, UnitTypeId,
-    data::UnitDef, hp,
+    AnchorId, BridgeId, BuildingId, Cell, IslandId, Layer, Len, LipId, MilliHp, PillarId, Pos2,
+    Seat, SquadId, UnitTypeId, data::UnitDef, hp,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -49,6 +49,23 @@ pub struct Dest {
     pub island: IslandId,
     pub layer: Layer,
     pub cell: Cell,
+}
+
+/// What a hit lands on (architecture 3.8).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum Target {
+    Squad(SquadId),
+    Building(BuildingId),
+    Pylon(AnchorId),
+    Core(AnchorId),
+    Pillar(PillarId),
+    BridgeHead(BridgeId, BridgeEnd),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum BridgeEnd {
+    A,
+    B,
 }
 
 impl Squad {

@@ -22,6 +22,9 @@ pub enum Seat {
 }
 
 impl Seat {
+    /// West, then East: the order of every per-seat array.
+    pub const BOTH: [Seat; 2] = [Seat::West, Seat::East];
+
     pub fn other(self) -> Seat {
         match self {
             Self::West => Self::East,

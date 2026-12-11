@@ -7,17 +7,19 @@ use std::{
 };
 
 use crate::{
-    IslandId, Layer, Pos3, Seat, SquadId, Tick,
+    IslandId, Layer, Pos3, Seat, SquadId, Tick, aether,
     command::{Action, Command, Refusal},
     data::GameData,
+    economy::Player,
     event::SimEvent,
+    fall::Destruction,
     grid::Grid,
     hash::Fnv64,
     hp,
-    map::{Island, build_islands},
+    map::{Anchor, Island, Lip, Outcrop, Pillar, Section, Socket, SocketPair, Vein, build_islands},
     movement::{self, Route},
     squad::{Dest, Order, Place, Squad},
-    trace::{MatchSetup, SquadSpawn},
+    trace::{MatchSetup, ScriptedHit, SquadSpawn},
 };
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -42,6 +44,18 @@ pub(crate) struct MatchState {
     pub(crate) grids: Vec<[Grid; 2]>,
     pub(crate) squads: BTreeMap<SquadId, Squad>,
     pub(crate) routes: BTreeMap<SquadId, Route>,
+    pub(crate) sections: Vec<Section>,
+    pub(crate) anchors: Vec<Anchor>,
+    pub(crate) pillars: Vec<Pillar>,
+    pub(crate) veins: Vec<Vein>,
+    pub(crate) sockets: Vec<Socket>,
+    pub(crate) lips: Vec<Lip>,
+    pub(crate) outcrops: Vec<Outcrop>,
+    pub(crate) pairs: Vec<SocketPair>,
+    pub(crate) destruction: Vec<Destruction>,
+    pub(crate) players: [Player; 2],
+    /// The scenario's scripted hits, read by phase 3.
+    pub(crate) hits: Vec<ScriptedHit>,
 }
 
 pub struct Sim {
@@ -70,6 +84,17 @@ impl Sim {
             grids,
             squads: BTreeMap::new(),
             routes: BTreeMap::new(),
+            sections: Vec::new(),
+            anchors: Vec::new(),
+            pillars: Vec::new(),
+            veins: Vec::new(),
+            sockets: Vec::new(),
+            lips: Vec::new(),
+            outcrops: Vec::new(),
+            pairs: Vec::new(),
+            destruction: Vec::new(),
+            players: Seat::BOTH.map(|seat| start_player(&data, seat, setup.scenario.aether)),
+            hits: Vec::new(),
         };
         for (index, spawn) in setup.scenario.squads.iter().enumerate() {
             spawn_squad(&mut state, &data, spawn).map_err(|why| SetupError {
@@ -120,6 +145,10 @@ impl Sim {
         &self.state.grids[usize::from(island.0)][layer as usize]
     }
 
+    pub fn player(&self, seat: Seat) -> &Player {
+        &self.state.players[seat.index()]
+    }
+
     pub fn squads(&self) -> impl Iterator<Item = &Squad> {
         self.state.squads.values()
     }
@@ -139,6 +168,28 @@ impl Sim {
             y: deck.centre.y + pos.y,
             alt: deck.deck_alt,
         }
+    }
+}
+
+/// A seat starts with its flagship's faction and the scenario's Aether, or the balance value.
+fn start_player(data: &GameData, seat: Seat, scenario_aether: Option<[i32; 2]>) -> Player {
+    let faction = data
+        .map
+        .islands
+        .iter()
+        .find(|island| island.home_of == Some(seat))
+        .and_then(|island| island.faction)
+        .expect("validated flagship");
+    let whole = scenario_aether.map_or(data.balance.match_rules.start_aether, |pair| {
+        pair[seat.index()]
+    });
+    Player {
+        seat,
+        faction,
+        aether: aether(i64::from(whole)),
+        tier2: false,
+        reinforced_pylon: false,
+        surrendered: false,
     }
 }
 
@@ -239,7 +290,7 @@ fn apply_commands(state: &mut MatchState, events: &mut Vec<SimEvent>, commands: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BridgeId, Cell, UnitTypeId, metres, trace::Scenario};
+    use crate::{BridgeId, Cell, Faction, UnitTypeId, aether, metres, trace::Scenario};
 
     const STILLHOLD: IslandId = IslandId(0);
     const START: Cell = Cell { col: 64, row: 64 };
@@ -303,6 +354,40 @@ mod tests {
         assert_eq!(
             (sim.tick(), sim.islands().len(), sim.squads().count()),
             (0, 7, 1)
+        );
+    }
+
+    #[test] // L3927; architecture 3.12: Scenario::aether is applied from M2
+    fn players_start_with_the_balance_aether_or_the_scenarios() {
+        let setup = |scenario| MatchSetup { seed: 1, scenario };
+        let s = Sim::new(GameData::builtin(), &setup(Scenario::default())).unwrap();
+        assert_eq!(
+            (s.player(Seat::West).aether, s.player(Seat::East).aether),
+            (aether(300), aether(300))
+        );
+        assert_eq!(
+            (s.player(Seat::West).faction, s.player(Seat::East).faction),
+            (Faction::Ironcrown, Faction::Tidewardens)
+        );
+        assert_eq!(
+            (
+                s.islands()[0].owner,
+                s.islands()[5].owner,
+                s.islands()[6].owner
+            ),
+            (Some(Seat::West), Some(Seat::East), None)
+        );
+        let s = Sim::new(
+            GameData::builtin(),
+            &setup(Scenario {
+                aether: Some([500, 40]),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            (s.player(Seat::West).aether, s.player(Seat::East).aether),
+            (aether(500), aether(40))
         );
     }
 

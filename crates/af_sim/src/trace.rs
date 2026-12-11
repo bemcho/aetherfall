@@ -5,7 +5,10 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    Command, Seat, SetupError, Sim, Tick, data::GameData, hash::LAYOUT_VERSION, squad::Dest,
+    AnchorId, Command, Seat, SetupError, Sim, Tick,
+    data::GameData,
+    hash::LAYOUT_VERSION,
+    squad::{Dest, Target},
 };
 
 const LOG_PREFIX: &str = "aetherfall-log 1 data=";
@@ -22,6 +25,17 @@ pub struct Scenario {
     pub start_tick: Tick,
     pub aether: Option<[i32; 2]>,
     pub squads: Vec<SquadSpawn>,
+    pub hits: Vec<ScriptedHit>,
+    pub holders: Vec<(AnchorId, Seat)>,
+}
+
+/// A hit applied on `tick` as if `by` had fired it (architecture 3.12).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct ScriptedHit {
+    pub tick: Tick,
+    pub target: Target,
+    pub hp: i32,
+    pub by: Seat,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
