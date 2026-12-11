@@ -2,10 +2,13 @@
 
 pub mod args;
 mod camera;
+mod convert;
 pub mod driver;
 mod pick;
+mod scene;
 pub mod script;
 mod show;
+mod sync;
 
 use bevy::prelude::*;
 use gt_camera::OrbitCameraPlugin;
@@ -97,6 +100,9 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     add_driver(app, &flags);
     app.insert_resource(GameFlags(flags));
     camera::add_camera(app, agent_playtest);
+    scene::add_scene(app);
+    sync::add_sync(app);
+    show::add_show(app);
     app.add_systems(PreUpdate, enter_match.run_if(in_state(AppState::Loading)))
         .add_systems(
             Update,
@@ -179,6 +185,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) const FRAME: Duration = Duration::from_millis(50);
+    pub(crate) const SKELETON_SCENARIO: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/scenarios/skeleton.ron"
+    );
 
     pub(crate) fn base_app(scratch: &Scratch, args: &[&str]) -> App {
         let settings = scratch.0.join("settings.txt");
@@ -198,7 +208,7 @@ pub(crate) mod tests {
         app
     }
 
-    fn game_app(scratch: &Scratch, flags: &[&str]) -> App {
+    pub(crate) fn game_app(scratch: &Scratch, flags: &[&str]) -> App {
         let argv = std::iter::once(GAME_ID)
             .chain(flags.iter().copied())
             .map(str::to_owned)
