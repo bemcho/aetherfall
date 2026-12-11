@@ -3,15 +3,17 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    AnchorId, IslandId, MilliHp, PillarId, Seat, SectionId, SectionRole, SocketId, SquadId,
+    AnchorId, IslandId, Len, MilliHp, PillarId, Seat, SectionId, SectionRole, SocketId, Speed,
+    SquadId,
     body::Body,
-    data::GameData,
+    data::{FallRules, GameData},
     event::{AnchorPart, LossCause, SimEvent},
     grid::Grid,
     map::{Anchor, Island, Lip, Pillar, Section, SectionState, Socket, SocketPair, section_of},
     seconds,
     sim::MatchState,
     squad::{Place, Target, remove_squad},
+    tide,
 };
 
 /// The island a squad stands on. A squad on a span belongs to none: M5 reads its island from
@@ -47,14 +49,17 @@ pub(crate) fn remove_section(
     events: &mut Vec<SimEvent>,
     section: SectionId,
 ) {
-    let section = &mut state.sections[usize::from(section.0)];
-    section.state = SectionState::Gone;
+    state.sections[usize::from(section.0)].state = SectionState::Gone;
+    remove_cells(state, section);
+    events.push(SimEvent::SectionGone { section });
+}
+
+/// The section's cells leave both grids of its island. Removing them again changes nothing.
+fn remove_cells(state: &mut MatchState, section: SectionId) {
+    let section = &state.sections[usize::from(section.0)];
     for grid in &mut state.grids[usize::from(section.island.0)] {
         grid.set_removed(section.cells);
     }
-    events.push(SimEvent::SectionGone {
-        section: section.id,
-    });
 }
 
 /// Phase 1: applies what the last tick queued, in the tie-break order of architecture 3.1.
@@ -167,13 +172,50 @@ pub fn guard_allows(
     joined.values().all(|&still_joined| still_joined)
 }
 
-/// Phase 13: each countdown loses one tick per tick, from the tick it started.
-pub(crate) fn phase_falls(state: &mut MatchState, _data: &GameData, _events: &mut Vec<SimEvent>) {
-    for section in &mut state.sections {
-        if let SectionState::Countdown { ticks_left } = &mut section.state {
-            *ticks_left = ticks_left.saturating_sub(1);
+/// One tick of a falling section: gravity adds to the speed up to the terminal speed, then the
+/// section drops by the speed (L2483).
+pub fn fall_step(alt: Len, speed: Speed, fall: &FallRules) -> (Len, Speed) {
+    let speed = (speed + fall.gravity_per_tick).min(fall.terminal_per_tick);
+    (alt - Len::from(speed), speed)
+}
+
+/// Phase 13, sections in ID order. A countdown loses one tick per tick, from the tick it
+/// started, and at 0 the section detaches. A falling section steps, and once it is at or below
+/// the tide it is gone.
+pub(crate) fn phase_falls(state: &mut MatchState, data: &GameData, events: &mut Vec<SimEvent>) {
+    let surface = tide::surface(&data.balance.tide, state.tick);
+    for index in 0..state.sections.len() {
+        let id = state.sections[index].id;
+        match state.sections[index].state {
+            SectionState::Countdown { ticks_left } if ticks_left > 1 => {
+                state.sections[index].state = SectionState::Countdown {
+                    ticks_left: ticks_left - 1,
+                };
+            }
+            SectionState::Countdown { .. } => detach_section(state, events, id),
+            SectionState::Falling { alt, speed } => {
+                let (alt, speed) = fall_step(alt, speed, &data.balance.fall);
+                state.sections[index].state = SectionState::Falling { alt, speed };
+                if alt <= surface {
+                    remove_section(state, events, id);
+                }
+            }
+            SectionState::Stable | SectionState::Gone => {}
         }
     }
+}
+
+/// The section leaves the map: it starts to fall from its deck's altitude and its cells are
+/// removed from both grids. Raises `SectionDetached`.
+fn detach_section(state: &mut MatchState, events: &mut Vec<SimEvent>, id: SectionId) {
+    let section = &mut state.sections[usize::from(id.0)];
+    let deck_alt = state.islands[usize::from(section.island.0)].deck_alt;
+    section.state = SectionState::Falling {
+        alt: deck_alt,
+        speed: 0,
+    };
+    remove_cells(state, id);
+    events.push(SimEvent::SectionDetached { section: id });
 }
 
 /// Whether a hit on `target` would change anything now. `false` for the kinds a later
@@ -274,8 +316,9 @@ pub(crate) enum Destroyed {
 mod tests {
     use super::*;
     use crate::{
-        IslandId, Layer, LipId, Place, Sim,
+        Cell, IslandId, Layer, LipId, Place, Sim,
         body::Body,
+        metres,
         testkit::{hits, kill, run_to, sim, step_on},
         trace::Scenario,
     };
@@ -569,6 +612,95 @@ mod tests {
                 (SectionState::Stable, SectionState::Stable)
             );
         }
+    }
+
+    #[test] // part 04 2.4 L2483, worked example: 650 m, 629.91 m after 40 ticks at 19.6 m/s
+    fn the_fall_step_matches_the_specs_worked_example() {
+        let fall = GameData::builtin().balance.fall;
+        let (mut alt, mut speed) = (metres(650), 0);
+        for _ in 0..40 {
+            (alt, speed) = fall_step(alt, speed, &fall);
+        }
+        assert_eq!((alt, speed), (6_299_100, 9_800));
+        (alt, speed) = fall_step(alt, speed, &fall);
+        assert_eq!((alt, speed), (6_289_100, 10_000)); // terminal: 20 m/s
+    }
+
+    #[test] // Req 48, Req 117: the tick the step rule predicts
+    fn the_sinks_south_section_reaches_the_tide_178_steps_after_it_detaches() {
+        let mut s = sim(hits(&[kill(
+            Target::Core(AnchorId(15)),
+            1600,
+            100,
+            Seat::West,
+        )]));
+        assert!(step_on(&mut s, 900).contains(&SimEvent::CountdownStarted {
+            section: SectionId(13),
+            by: Some(Seat::West)
+        }));
+        assert_eq!(
+            step_on(&mut s, 1_199),
+            [SimEvent::SectionDetached {
+                section: SectionId(13)
+            }]
+        );
+        assert_eq!(
+            s.sections()[13].state,
+            SectionState::Falling {
+                alt: metres(340),
+                speed: 0
+            }
+        );
+        let (deck, under) = (
+            s.grid(IslandId(6), Layer::Deck),
+            s.grid(IslandId(6), Layer::Underside),
+        );
+        assert!(
+            !deck.walkable(Cell { col: 20, row: 38 }) && !under.walkable(Cell { col: 20, row: 74 })
+        );
+        assert!(deck.walkable(Cell { col: 20, row: 37 })); // the middle row is north and stays
+        s.step(&[]);
+        assert_eq!(
+            s.sections()[13].state,
+            SectionState::Falling {
+                alt: metres(340) - 245,
+                speed: 245
+            }
+        );
+        run_to(&mut s, 1_377);
+        // 177 steps: 40 to terminal (20.09 m) and 137 at 1 m: 1,829,100 above a surface of 1,820,800
+        assert_eq!(
+            s.sections()[13].state,
+            SectionState::Falling {
+                alt: 1_829_100,
+                speed: 10_000
+            }
+        );
+        assert_eq!(
+            step_on(&mut s, 1_377),
+            [SimEvent::SectionGone {
+                section: SectionId(13)
+            }]
+        ); // 1,819,100 <= 1,821,600
+        assert_eq!(s.sections()[13].state, SectionState::Gone);
+    }
+
+    #[test] // Req 45, Req 48: a 400 m deck falls for 234 steps
+    fn a_flagship_outer_section_falls_to_the_tide_and_the_keel_stays() {
+        let mut s = sim(hits(&[
+            kill(Target::Core(AnchorId(12)), 1600, 100, Seat::West),
+            kill(Target::Core(AnchorId(13)), 1600, 100, Seat::West),
+        ]));
+        assert!(step_on(&mut s, 1_199).contains(&SimEvent::SectionDetached {
+            section: SectionId(11)
+        }));
+        assert_eq!(
+            step_on(&mut s, 1_433),
+            [SimEvent::SectionGone {
+                section: SectionId(11)
+            }]
+        );
+        assert_eq!(s.sections()[10].state, SectionState::Stable);
     }
 
     #[test] // Req 46, Req 50; Review Focus 5
