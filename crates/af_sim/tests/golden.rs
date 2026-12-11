@@ -1,12 +1,13 @@
 use std::{fs, path::Path};
 
 use af_sim::{
-    Action, Cell, Command, Dest, IslandId, Layer, Order, Place, Seat, Sim, SquadId, Tick,
+    Action, AnchorId, AnchorPart, Cell, Command, Dest, IslandId, Layer, Order, Place, Seat,
+    SectionId, Sim, SimEvent, SquadId, Tick, aether,
     data::GameData,
     hash::LAYOUT_VERSION,
     trace::{
-        CommandLog, MatchSetup, assert_lines_match, hashes_text, print_recording, read_fixture,
-        run_log,
+        CommandLog, MatchSetup, Scenario, assert_lines_match, hashes_text, print_recording,
+        read_fixture, run_log,
     },
 };
 
@@ -112,4 +113,142 @@ fn the_skeleton_walk_ends_at_rest() {
 
 fn text_lines(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
+}
+
+const SINK: &str = include_str!("../../../data/scenarios/sink_flood_and_fall.ron");
+const SINK_UNTIL: Tick = 5_400;
+
+fn events_until(sim: &mut Sim, until: Tick) -> Vec<(Tick, SimEvent)> {
+    let mut all = vec![];
+    while sim.tick() < until {
+        let tick = sim.tick();
+        sim.step(&[]);
+        all.extend(sim.events().iter().cloned().map(|e| (tick, e)));
+    }
+    all
+}
+
+fn sink_log() -> CommandLog {
+    let scenario: Scenario = ron::from_str(SINK).unwrap();
+    CommandLog::new(GameData::builtin().hash(), MatchSetup { seed: 1, scenario })
+}
+
+#[test] // the milestone's deliverable, headless; independent of the hash layout
+fn the_sink_floods_at_2_47_its_south_section_falls_and_two_falls_are_refused() {
+    let scenario: Scenario = ron::from_str(SINK).unwrap();
+    let mut sim = Sim::new(GameData::builtin(), &MatchSetup { seed: 1, scenario }).unwrap();
+    let events = events_until(&mut sim, SINK_UNTIL);
+    use SimEvent::*;
+    assert_eq!(
+        events,
+        [
+            (
+                900,
+                AnchorOffline {
+                    anchor: AnchorId(14),
+                    part: AnchorPart::Core
+                }
+            ),
+            (
+                900,
+                AnchorOffline {
+                    anchor: AnchorId(15),
+                    part: AnchorPart::Core
+                }
+            ),
+            (
+                900,
+                FallRefused {
+                    section: SectionId(12)
+                }
+            ),
+            (
+                900,
+                CountdownStarted {
+                    section: SectionId(13),
+                    by: Some(Seat::West)
+                }
+            ),
+            (
+                1_199,
+                SectionDetached {
+                    section: SectionId(13)
+                }
+            ),
+            (
+                1_199,
+                FallPaid {
+                    seat: Seat::West,
+                    aether: 37
+                }
+            ),
+            (
+                1_300,
+                FallRefused {
+                    section: SectionId(5)
+                }
+            ),
+            (
+                1_377,
+                SectionGone {
+                    section: SectionId(13)
+                }
+            ),
+            (
+                2_150,
+                SealStarted {
+                    island: IslandId(6)
+                }
+            ),
+            (
+                3_351,
+                FloodStarted {
+                    island: IslandId(6)
+                }
+            ),
+            (
+                4_450,
+                FloodEnded {
+                    island: IslandId(6)
+                }
+            ),
+            (
+                5_350,
+                SealEnded {
+                    island: IslandId(6)
+                }
+            ),
+        ]
+    );
+    let hp: Vec<_> = sim.squads().map(|s| s.hp).collect();
+    assert_eq!(hp, [150_500, 550_000]); // 549.5 HP lost; the Tidewardens none
+    assert_eq!(sim.player(Seat::West).aether, aether(337));
+    assert_eq!(sim.anchors()[14].pylon.hp, af_sim::fixed::hp(1200)); // the hit at 3,000 fell on a sealed deck
+    assert_eq!(3_351 / 20 / 60 * 100 + 3_351 / 20 % 60, 247); // tick 3,351 is 2:47
+}
+
+#[test]
+fn sink_flood_and_fall_replays_to_its_recorded_hashes() {
+    let log = CommandLog::from_text(&fixture("sink_flood_and_fall.log")).unwrap();
+    assert_eq!(log.setup, sink_log().setup);
+    let (layout, recorded) = read_fixture(&fixture("sink_flood_and_fall.hashes")).unwrap();
+    assert_eq!(
+        layout, LAYOUT_VERSION,
+        "state layout changed: run `af-headless rerecord --all` in its own commit"
+    );
+    let replayed = run_log(GameData::builtin(), &log, SINK_UNTIL);
+    assert_eq!(replayed.len(), 135); // ticks 40, 80, ... 5,400; none for tick 0 (arch 3.12)
+    assert_lines_match(&recorded, &replayed);
+}
+
+#[test]
+#[ignore = "recorder: prints the sink_flood_and_fall fixture (arch 5.2)"]
+fn record_sink_flood_and_fall() {
+    let log = sink_log();
+    print_recording("sink_flood_and_fall.log", &text_lines(&log.to_text()));
+    let hashes = run_log(GameData::builtin(), &log, SINK_UNTIL);
+    print_recording(
+        "sink_flood_and_fall.hashes",
+        &text_lines(&hashes_text(&hashes)),
+    );
 }

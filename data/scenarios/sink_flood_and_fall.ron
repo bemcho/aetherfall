@@ -1,0 +1,58 @@
+// The M2 staged deliverable: The Sink floods and seals, its south section falls, and two
+// falls are refused. Every hit is 160 HP (one full pool), so a 1,600 HP part reaches 0 on the
+// 800th tick after its first hit. West's Bulwark Squad and East's Skirmishers stand 130 m apart
+// on The Sink's north section, out of reach of each other and of every Pylon.
+(
+    squads: [
+        (seat: West, unit: "Bulwark Squad", at: (island: 6, layer: Deck, cell: (col: 5, row: 12))),
+        (seat: East, unit: "Tideline Skirmishers", at: (island: 6, layer: Deck, cell: (col: 70, row: 12))),
+    ],
+    holders: [(14, East)],
+    hits: [
+        // The Sink's south Core: offline on 900, its section counts down.
+        (tick: 100, target: Core(15), hp: 160, by: West),
+        (tick: 180, target: Core(15), hp: 160, by: West),
+        (tick: 260, target: Core(15), hp: 160, by: West),
+        (tick: 340, target: Core(15), hp: 160, by: West),
+        (tick: 420, target: Core(15), hp: 160, by: West),
+        (tick: 500, target: Core(15), hp: 160, by: West),
+        (tick: 580, target: Core(15), hp: 160, by: West),
+        (tick: 660, target: Core(15), hp: 160, by: West),
+        (tick: 740, target: Core(15), hp: 160, by: West),
+        (tick: 820, target: Core(15), hp: 160, by: West),
+        // The Sink's north Core: its fall is refused by the route guard.
+        (tick: 100, target: Core(14), hp: 160, by: West),
+        (tick: 180, target: Core(14), hp: 160, by: West),
+        (tick: 260, target: Core(14), hp: 160, by: West),
+        (tick: 340, target: Core(14), hp: 160, by: West),
+        (tick: 420, target: Core(14), hp: 160, by: West),
+        (tick: 500, target: Core(14), hp: 160, by: West),
+        (tick: 580, target: Core(14), hp: 160, by: West),
+        (tick: 660, target: Core(14), hp: 160, by: West),
+        (tick: 740, target: Core(14), hp: 160, by: West),
+        (tick: 820, target: Core(14), hp: 160, by: West),
+        // Vigil's south pillars: the second one dies on 1,299 and the fall is refused on 1,300.
+        (tick: 100, target: Pillar(10), hp: 160, by: West),
+        (tick: 180, target: Pillar(10), hp: 160, by: West),
+        (tick: 260, target: Pillar(10), hp: 160, by: West),
+        (tick: 340, target: Pillar(10), hp: 160, by: West),
+        (tick: 420, target: Pillar(10), hp: 160, by: West),
+        (tick: 500, target: Pillar(10), hp: 160, by: West),
+        (tick: 580, target: Pillar(10), hp: 160, by: West),
+        (tick: 660, target: Pillar(10), hp: 160, by: West),
+        (tick: 740, target: Pillar(10), hp: 160, by: West),
+        (tick: 820, target: Pillar(10), hp: 160, by: West),
+        (tick: 500, target: Pillar(11), hp: 160, by: West),
+        (tick: 580, target: Pillar(11), hp: 160, by: West),
+        (tick: 660, target: Pillar(11), hp: 160, by: West),
+        (tick: 740, target: Pillar(11), hp: 160, by: West),
+        (tick: 820, target: Pillar(11), hp: 160, by: West),
+        (tick: 900, target: Pillar(11), hp: 160, by: West),
+        (tick: 980, target: Pillar(11), hp: 160, by: West),
+        (tick: 1060, target: Pillar(11), hp: 160, by: West),
+        (tick: 1140, target: Pillar(11), hp: 160, by: West),
+        (tick: 1220, target: Pillar(11), hp: 160, by: West),
+        // A Pylon hit on The Sink's north anchor while its deck is sealed: discarded.
+        (tick: 3000, target: Pylon(14), hp: 160, by: West),
+    ],
+)
