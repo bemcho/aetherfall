@@ -293,7 +293,13 @@ fn build_match_with_warning(flags: &Flags) -> Result<(Match, Option<&'static str
         (source, CommandLog::new(data_hash, setup))
     };
     let warning = (log.data_hash != data_hash).then_some("the log was recorded with other data");
-    let sim = Sim::new(data, &log.setup).map_err(|error| format!("{source}: {error}"))?;
+    let sim = Sim::new(data, &log.setup).map_err(|error| {
+        // The caller never sees the warning when the setup fails, and it often explains the failure.
+        if let Some(warning) = warning {
+            warn!("{warning}");
+        }
+        format!("{source}: {error}")
+    })?;
     let game = Match {
         sim,
         human: flags.seat,
