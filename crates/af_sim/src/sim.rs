@@ -130,6 +130,7 @@ impl Sim {
 
     pub fn world_pos(&self, squad: &Squad) -> Pos3 {
         let Place::Ground { island, pos, .. } = squad.place else {
+            // M5 fills Span and Transfer
             unreachable!("M1 squads stay on the ground");
         };
         let deck = &self.state.islands[usize::from(island.0)];
@@ -468,6 +469,18 @@ mod tests {
             ),
             Err(Refusal::InTransfer)
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "M1 squads stay on the ground")]
+    fn world_pos_requires_a_ground_squad_in_m1() {
+        let sim = skeleton();
+        let mut squad = sim.squad(SquadId(1)).unwrap().clone();
+        squad.place = Place::Span {
+            bridge: BridgeId(1),
+            along: 0,
+        };
+        sim.world_pos(&squad);
     }
 
     #[test]

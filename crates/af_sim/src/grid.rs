@@ -86,6 +86,13 @@ impl Grid {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn resting_cells(&self) -> impl Iterator<Item = (Cell, SquadId)> + '_ {
+        self.resting
+            .iter()
+            .map(|(&index, &id)| (self.cell_from_index(index), id))
+    }
+
     #[cfg_attr(not(test), expect(dead_code, reason = "first used by M2"))]
     pub(crate) fn set_blocked(&mut self, rect: CellRect, blocked: bool) {
         self.set_flag(rect, BLOCKED, blocked);

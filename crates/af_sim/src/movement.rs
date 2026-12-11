@@ -12,8 +12,8 @@ use crate::{
     step_vector,
 };
 
-pub(crate) const PLANS_PER_TICK: usize = 8;
-pub(crate) const WAIT_RETRY_TICKS: Tick = 20;
+pub(crate) const PLANS_PER_TICK: usize = 8; // Engineering bound.
+pub(crate) const WAIT_RETRY_TICKS: Tick = 20; // Engineering bound (M1 plan A13).
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Route {
@@ -149,21 +149,16 @@ fn move_squad(state: &mut MatchState, data: &GameData, squad: SquadId, replans: 
         route.revision = grid.revision();
     }
 
-    let blocked = !grid.walkable(here);
-    route.needs_plan |= blocked;
+    if !grid.walkable(here) {
+        displace(state, squad);
+        // Displacement is this tick's position update.
+        return;
+    }
     if route.needs_plan {
         if *replans >= PLANS_PER_TICK || route.wait_until.is_some_and(|until| state.tick < until) {
             return;
         }
         *replans += 1;
-        if blocked {
-            displace(state, squad);
-            if state.routes[&squad].wait_until.is_none() {
-                replan(state, squad, island, layer);
-            }
-            // Displacement is this tick's position update.
-            return;
-        }
         replan(state, squad, island, layer);
     }
 
@@ -252,7 +247,10 @@ fn advance(squad: &mut Squad, centre: Pos2, speed: Speed) -> bool {
         return true;
     };
     let budget = Len::from(speed) + squad.step_carry;
-    let v = step_vector(dir, budget as Speed);
+    let v = step_vector(
+        dir,
+        Speed::try_from(budget).expect("a step budget fits a Speed"),
+    );
     let step = v.x.abs().max(v.y.abs());
     let remaining = delta.x.abs().max(delta.y.abs());
     if remaining <= step {
@@ -296,7 +294,7 @@ fn wait_to_replan(route: &mut Route, tick: Tick) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
 
     use super::*;
     use crate::{
@@ -404,7 +402,7 @@ mod tests {
     }
 
     fn check_resting_cells(sim: &Sim) {
-        let mut occupied = BTreeSet::new();
+        let mut occupied = BTreeMap::new();
         for squad in sim
             .squads()
             .filter(|squad| !sim.state.routes.contains_key(&squad.id))
@@ -414,9 +412,21 @@ mod tests {
             };
             let grid = sim.grid(island, layer);
             let cell = grid.cell_at(pos).unwrap();
-            assert!(occupied.insert((island, layer, cell)));
+            assert_eq!(occupied.insert((island, layer, cell), squad.id), None);
             assert_eq!(grid.centre(cell), pos);
             assert_eq!(grid.resting(cell), Some(squad.id));
+        }
+        for island in sim.islands() {
+            for layer in [Layer::Deck, Layer::Underside] {
+                for (cell, id) in sim.grid(island.id, layer).resting_cells() {
+                    assert_eq!(
+                        occupied.get(&(island.id, layer, cell)),
+                        Some(&id),
+                        "{id:?} has a stale resting entry at {:?} {layer:?} {cell:?}",
+                        island.id
+                    );
+                }
+            }
         }
     }
 
@@ -741,6 +751,42 @@ mod tests {
     }
 
     #[test]
+    fn displacement_runs_after_the_replan_budget_is_spent() {
+        let (mut sim, commands) = mass_replan();
+        run(&mut sim, &commands, 5);
+        let tenth = SquadId(10);
+        block(&mut sim, dest(STILLHOLD, 70, 55), 1, 20, true);
+        block(&mut sim, dest(STILLHOLD, 60, 60), 1, 1, true);
+        block(&mut sim, dest(STILLHOLD, 60, 69), 1, 1, true);
+        run(&mut sim, &[], 6);
+        assert_eq!(pos(&sim, tenth), centre(&sim, dest(STILLHOLD, 60, 68)));
+        assert!(sim.state.routes[&tenth].needs_plan);
+        assert!(sim.state.routes[&FIRST].needs_plan);
+        for id in (2..=9).map(SquadId) {
+            assert!(!sim.state.routes[&id].needs_plan, "{id:?}");
+        }
+        run(&mut sim, &[], 7);
+        assert!(!sim.state.routes[&tenth].needs_plan);
+    }
+
+    #[test]
+    fn displacement_ignores_the_replan_wait_timer() {
+        let mut sim = stage_waiting_squads();
+        run(&mut sim, &[], 13);
+        assert!(sim.state.routes[&SECOND].wait_until.unwrap() > sim.tick());
+        // Clear the resting squad before blocking the cell it shared with the waiter.
+        let from = dest(VIGIL, 11, 10);
+        let freed = dest(VIGIL, 12, 10);
+        sim.state.squads.remove(&FIRST).unwrap();
+        sim.state.grids[usize::from(VIGIL.0)][Layer::Deck as usize].set_resting(from.cell, None);
+        block(&mut sim, from, 1, 1, true);
+        block(&mut sim, freed, 1, 1, false);
+        run(&mut sim, &[], 14);
+        assert_eq!(pos(&sim, SECOND), centre(&sim, freed));
+        assert_eq!(sim.state.routes[&SECOND].wait_until, None);
+    }
+
+    #[test]
     fn a_squad_with_no_free_cell_waits_and_takes_the_first_cell_freed() {
         let mut sim = stage_waiting_squads();
         let to = dest(VIGIL, 11, 10);
@@ -763,17 +809,18 @@ mod tests {
 
     #[test]
     fn a_squad_never_rests_on_a_taken_cell() {
-        let mut sim = stage_waiting_squads();
-        run(&mut sim, &[], 31);
-        assert_eq!(
-            sim.grid(VIGIL, Layer::Deck)
-                .resting(Cell { col: 11, row: 10 }),
-            Some(FIRST)
+        let mut sim = staged(STILLHOLD, Seat::West, BULWARK, &[(60, 64), (59, 64)]);
+        let vacated = dest(STILLHOLD, 60, 64);
+        let ahead = dest(STILLHOLD, 64, 64);
+        run(
+            &mut sim,
+            &[
+                command(1, Seat::West, &[FIRST], ahead),
+                command(2, Seat::West, &[SECOND], vacated),
+            ],
+            50,
         );
-        assert!(sim.state.routes.contains_key(&SECOND));
-        block(&mut sim, dest(VIGIL, 12, 10), 1, 1, false);
-        run(&mut sim, &[], 61);
-        assert_at_rest(&sim, FIRST, dest(VIGIL, 11, 10));
-        assert_at_rest(&sim, SECOND, dest(VIGIL, 12, 10));
+        assert_at_rest(&sim, FIRST, ahead);
+        assert_at_rest(&sim, SECOND, vacated);
     }
 }
