@@ -42,8 +42,10 @@ pub fn step_on(sim: &mut Sim, tick: Tick) -> Vec<SimEvent> {
 const POOL_HP: i32 = 160;
 const POOL_TICKS: Tick = 80;
 
-/// Hits of 160 HP at `from`, `from + 80`, ... until their sum reaches `hp`.
-/// The body reaches 0 on tick `from + hp / 2 - 1`; phase 1 of tick `from + hp / 2` sees it.
+/// Hits of 160 HP at `from`, `from + 80`, ... until their sum reaches `hp`; the last one is the
+/// remainder. The cap drains 2 HP a tick, so a full pool lasts 80 ticks and the drain time is
+/// `hp / 2` rounded up. The body reaches 0 on tick `from + ceil(hp / 2) - 1` (for 1 HP, on
+/// `from` itself); phase 1 of tick `from + ceil(hp / 2)` sees it.
 pub fn kill(target: Target, hp: i32, from: Tick, by: Seat) -> Vec<ScriptedHit> {
     (0..(hp + POOL_HP - 1) / POOL_HP)
         .map(|n| ScriptedHit {

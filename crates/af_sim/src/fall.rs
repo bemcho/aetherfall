@@ -569,10 +569,13 @@ mod tests {
 
     #[test] // Req 47; Review Focus 5
     fn a_started_countdown_runs_on_through_a_seal_and_further_kills() {
-        // The Sink's south Core dies on 2,099, so its countdown starts on 2,100 and the seal starts on 2,150
+        // The Sink's south Core dies on 2,099, so its countdown starts on 2,100 and the seal
+        // starts on 2,150. Both south pillars die on 2,119, in between: a second trigger that
+        // must neither restart the countdown nor refuse the fall.
         let mut s = sim(hits(&[
             kill(Target::Core(AnchorId(15)), 1600, 1_300, Seat::West),
-            kill(Target::Pillar(PillarId(26)), 1600, 1_000, Seat::West),
+            kill(Target::Pillar(PillarId(26)), 1600, 1_320, Seat::West),
+            kill(Target::Pillar(PillarId(27)), 1600, 1_320, Seat::West),
         ]));
         assert!(
             step_on(&mut s, 2_100).contains(&SimEvent::CountdownStarted {
@@ -580,6 +583,17 @@ mod tests {
                 by: Some(Seat::West)
             })
         );
+        run_to(&mut s, 2_119);
+        assert_eq!(
+            (s.pillars()[26].body.hp, s.pillars()[27].body.hp),
+            (2_000, 2_000)
+        );
+        let events = step_on(&mut s, 2_120); // phase 1 sees both pillars at 0
+        assert_eq!((s.pillars()[26].body.hp, s.pillars()[27].body.hp), (0, 0));
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            SimEvent::CountdownStarted { .. } | SimEvent::FallRefused { .. }
+        )));
         run_to(&mut s, 2_300);
         assert!(s.islands()[6].sealed);
         assert_eq!(
@@ -820,6 +834,21 @@ mod tests {
         assert_eq!(revisions(&s), detached);
         s.step(&[]); // gone on tick 1,377: the second set_removed
         assert_eq!(revisions(&s), detached.map(|r| r + 1));
+    }
+
+    #[test] // Task 8: a live part of a section that has gone cannot be hit
+    fn a_live_pylon_on_a_section_that_has_gone_takes_no_hit_and_keeps_its_attribution() {
+        let mut s = sim(hits(&[
+            kill(Target::Core(AnchorId(15)), 1600, 100, Seat::West),
+            kill(Target::Pylon(AnchorId(15)), 1200, 1_500, Seat::East),
+        ]));
+        run_to(&mut s, 1_378);
+        assert_eq!(s.sections()[13].state, SectionState::Gone);
+        let pylon = s.anchors()[15].pylon;
+        assert!(pylon.alive() && !s.damageable(&Target::Pylon(AnchorId(15))));
+        run_to(&mut s, 2_200); // the hits at 1,500, 1,580, ... land on the gone section
+        assert_eq!(s.anchors()[15].pylon, pylon);
+        assert_eq!(pylon.last_hit_by, None);
     }
 
     #[test] // Req 45, Req 48: a 400 m deck falls for 234 steps
