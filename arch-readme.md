@@ -4,7 +4,7 @@
 
 - `af_sim` owns the deterministic match state and its rules.
 - `af_bot` will issue commands for the scripted opponent.
-- `af_headless` will replay and re-record logs and run headless matches and duels.
+- `af_headless` replays command logs and re-records fixture hashes.
 - `aetherfall` will wire the simulation to the Bevy app, presentation and controls.
 
 - `crates/af_sim/src/lib.rs` declares the simulation modules and re-exports shared types.
@@ -19,7 +19,8 @@
 - `crates/af_sim/src/event.rs` defines the events a step emits.
 - `crates/af_sim/src/movement.rs` steps squads along cell routes, handles arrival and replans after grid changes.
 - `crates/af_sim/src/sim.rs` builds the starting state and runs the tick phases.
-- `crates/af_sim/src/trace.rs` defines the serializable match setup.
+- `crates/af_sim/src/trace.rs` defines match setup, command logs and replay hashes.
+- `crates/af_headless/src/main.rs` provides the `replay` and `rerecord` commands.
 
 ## The tick
 
@@ -35,8 +36,14 @@ A step clears prior events, applies commands stamped for the current tick, runs 
 
 ## Determinism
 
+A command log starts with `aetherfall-log 1 data=<16 hex digits>`, followed by the match setup and one RON command per line in applied order. Replays record a state hash every 40 ticks with the built-in rules and at the final tick of a run that advances the simulation.
+
+Each hashes file starts with `layout 1` and records decimal ticks and their 16-digit hexadecimal hashes. A replay checks the layout first and reports the first differing tick. Use `af-headless rerecord --all` after a layout change to regenerate the hashes from the same logs.
+
 ## The app
 
 ## Tests and walks
 
 - `crates/af_sim/tests/guards.rs` checks the three pure crates' source and dependency boundaries.
+- `crates/af_sim/tests/golden.rs` checks the `skeleton_walk` fixture through tick 400 and provides its recorder.
+- `crates/af_headless/tests/replay.rs` runs the CLI against the fixture and checks its output and exit codes.

@@ -1,8 +1,14 @@
-//! Serializable match setup.
+//! Serializable match setup, command logs and replay hashes.
 
-use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 
-use crate::{Seat, Tick, squad::Dest};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    Command, Seat, SetupError, Sim, Tick, data::GameData, hash::LAYOUT_VERSION, squad::Dest,
+};
+
+const LOG_PREFIX: &str = "aetherfall-log 1 data=";
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct MatchSetup {
@@ -23,4 +29,282 @@ pub struct SquadSpawn {
     pub seat: Seat,
     pub unit: String,
     pub at: Dest,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CommandLog {
+    pub data_hash: u64,
+    pub setup: MatchSetup,
+    pub commands: Vec<Command>,
+}
+
+impl CommandLog {
+    pub fn new(data_hash: u64, setup: MatchSetup) -> CommandLog {
+        Self {
+            data_hash,
+            setup,
+            commands: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, command: Command) {
+        assert!(
+            self.commands
+                .last()
+                .is_none_or(|last| last.tick <= command.tick),
+            "commands must be stamped in non-decreasing tick order"
+        );
+        self.commands.push(command);
+    }
+
+    pub fn for_tick(&self, tick: Tick) -> &[Command] {
+        let start = self.commands.partition_point(|command| command.tick < tick);
+        let rest = &self.commands[start..];
+        let len = rest.partition_point(|command| command.tick == tick);
+        &rest[..len]
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut text = format!("{LOG_PREFIX}{:016x}\n", self.data_hash);
+        writeln!(
+            text,
+            "{}",
+            ron::to_string(&self.setup).expect("serializable match setup")
+        )
+        .unwrap();
+        for command in &self.commands {
+            writeln!(
+                text,
+                "{}",
+                ron::to_string(command).expect("serializable command")
+            )
+            .unwrap();
+        }
+        text
+    }
+
+    pub fn from_text(text: &str) -> Result<CommandLog, String> {
+        let mut lines = text.lines();
+        let data_hash = lines
+            .next()
+            .and_then(|line| line.strip_prefix(LOG_PREFIX))
+            .and_then(parse_hash)
+            .ok_or("line 1: expected aetherfall-log 1 data=<16 hex digits>")?;
+        let setup = parse_ron(2, lines.next().ok_or("line 2: missing match setup")?)?;
+        let mut log = CommandLog::new(data_hash, setup);
+        for (index, line) in lines.enumerate() {
+            let number = index + 3;
+            let command: Command = parse_ron(number, line)?;
+            if log
+                .commands
+                .last()
+                .is_some_and(|last| last.tick > command.tick)
+            {
+                return Err(format!(
+                    "line {number}: command tick precedes the previous command"
+                ));
+            }
+            log.push(command);
+        }
+        Ok(log)
+    }
+}
+
+fn parse_ron<T: DeserializeOwned>(line: usize, text: &str) -> Result<T, String> {
+    ron::from_str(text).map_err(|error| format!("line {line}: {error}"))
+}
+
+fn parse_hash(text: &str) -> Option<u64> {
+    if text.len() != 16 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(text, 16).ok()
+}
+
+pub fn hash_line(tick: Tick, hash: u64) -> String {
+    format!("{tick} {hash:016x}")
+}
+
+pub fn run_log(data: GameData, log: &CommandLog, until: Tick) -> Vec<String> {
+    try_run_log(data, log, until).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Replays a log and returns an invalid match setup to the caller.
+pub fn try_run_log(
+    data: GameData,
+    log: &CommandLog,
+    until: Tick,
+) -> Result<Vec<String>, SetupError> {
+    let cadence = data.balance.match_rules.hash_every_ticks;
+    let mut sim = Sim::new(data, &log.setup)?;
+    let mut lines = Vec::new();
+    while sim.tick() < until {
+        sim.step(log.for_tick(sim.tick()));
+        let tick = sim.tick();
+        if tick == until || tick.is_multiple_of(cadence) {
+            lines.push(hash_line(tick, sim.state_hash()));
+        }
+    }
+    Ok(lines)
+}
+
+pub fn hashes_text(lines: &[String]) -> String {
+    let mut text = format!("layout {LAYOUT_VERSION}\n");
+    for line in lines {
+        writeln!(text, "{line}").unwrap();
+    }
+    text
+}
+
+pub fn read_fixture(text: &str) -> Result<(u32, Vec<String>), String> {
+    let mut lines = text.lines();
+    let layout = lines
+        .next()
+        .and_then(|line| line.strip_prefix("layout "))
+        .and_then(|layout| layout.parse().ok())
+        .ok_or("line 1: expected layout <version>")?;
+    let lines = lines
+        .enumerate()
+        .map(|(index, line)| {
+            if let Some((tick, hash)) = line.split_once(' ')
+                && tick.parse::<Tick>().is_ok()
+                && parse_hash(hash).is_some()
+            {
+                Ok(line.to_owned())
+            } else {
+                Err(format!(
+                    "line {}: expected <tick> <16 hex digits>",
+                    index + 2
+                ))
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((layout, lines))
+}
+
+pub fn assert_lines_match(expected: &[String], actual: &[String]) {
+    let tick = |line: &String| line.split_whitespace().next().unwrap_or("?").to_owned();
+    for (recorded, replayed) in expected.iter().zip(actual) {
+        assert_eq!(
+            recorded,
+            replayed,
+            "hash mismatch at tick {}",
+            tick(recorded)
+        );
+    }
+    if let Some(line) = expected.get(actual.len()) {
+        panic!("missing hash line at tick {}: {line}", tick(line));
+    }
+    if let Some(line) = actual.get(expected.len()) {
+        panic!("extra hash line at tick {}: {line}", tick(line));
+    }
+}
+
+pub fn print_recording(tag: &str, lines: &[String]) {
+    println!();
+    for line in lines {
+        println!("TRACE {tag} {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Action, SquadId};
+
+    fn log(ticks: &[Tick]) -> CommandLog {
+        let scenario = ron::from_str(include_str!("../../../data/scenarios/skeleton.ron")).unwrap();
+        let data = GameData::builtin();
+        let mut log = CommandLog::new(data.hash(), MatchSetup { seed: 1, scenario });
+        for &tick in ticks {
+            log.push(Command {
+                tick,
+                seat: Seat::West,
+                action: Action::Stop {
+                    squads: vec![SquadId(1)],
+                },
+            });
+        }
+        log
+    }
+
+    #[test]
+    fn a_log_survives_its_text() {
+        let log = log(&[1, 60, 200]);
+        let text = log.to_text();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            format!("aetherfall-log 1 data={:016x}", log.data_hash)
+        );
+        assert_eq!(lines.len(), 5);
+        assert_eq!(CommandLog::from_text(&text), Ok(log));
+    }
+
+    #[test]
+    fn a_log_with_a_bad_line_names_it() {
+        assert!(
+            CommandLog::from_text("bad header")
+                .unwrap_err()
+                .contains("line 1")
+        );
+
+        let text = log(&[1, 60, 200]).to_text();
+        let mut lines: Vec<_> = text.lines().collect();
+        lines[3] = "broken command";
+        assert!(
+            CommandLog::from_text(&lines.join("\n"))
+                .unwrap_err()
+                .contains("line 4")
+        );
+
+        let mut lines: Vec<_> = text.lines().collect();
+        lines.swap(3, 4);
+        assert!(
+            CommandLog::from_text(&lines.join("\n"))
+                .unwrap_err()
+                .contains("line 5")
+        );
+    }
+
+    #[test]
+    fn commands_are_found_by_their_tick() {
+        let log = log(&[1, 60, 60, 200]);
+        assert_eq!(log.for_tick(60), &log.commands[1..3]);
+        assert!(log.for_tick(2).is_empty());
+    }
+
+    #[test]
+    fn a_hash_line_is_the_tick_and_16_hex_digits() {
+        assert_eq!(hash_line(40, 0xab), "40 00000000000000ab");
+    }
+
+    #[test]
+    fn the_hash_lines_come_every_40_ticks_and_at_the_end() {
+        let log = log(&[]);
+        for (until, expected) in [(100, &["40", "80", "100"][..]), (80, &["40", "80"][..])] {
+            let lines = run_log(GameData::builtin(), &log, until);
+            let ticks: Vec<_> = lines
+                .iter()
+                .map(|line| line.split_once(' ').unwrap().0)
+                .collect();
+            assert_eq!(ticks, expected);
+        }
+    }
+
+    #[test]
+    fn a_hashes_text_starts_with_its_layout() {
+        let lines = vec![hash_line(40, 0xab)];
+        assert_eq!(
+            read_fixture(&hashes_text(&lines)),
+            Ok((LAYOUT_VERSION, lines.clone()))
+        );
+        assert!(read_fixture(&lines[0]).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "tick 120")]
+    fn a_differing_line_is_named_by_its_tick() {
+        assert_lines_match(&[hash_line(120, 0xab)], &[hash_line(120, 0xac)]);
+    }
 }

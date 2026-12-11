@@ -1,0 +1,5 @@
+aetherfall-log 1 data=0c338daea664f31b
+(seed:1,scenario:(start_tick:0,aether:None,squads:[(seat:West,unit:"Bulwark Squad",at:(island:0,layer:Deck,cell:(col:64,row:64)))]))
+(tick:1,seat:West,action:Move(squads:[1],to:(island:0,layer:Deck,cell:(col:90,row:40)),attack:false))
+(tick:60,seat:West,action:Move(squads:[1],to:(island:0,layer:Deck,cell:(col:20,row:100)),attack:false))
+(tick:200,seat:West,action:Stop(squads:[1]))
