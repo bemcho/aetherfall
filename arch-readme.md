@@ -1,5 +1,9 @@
 # Aetherfall architecture
 
+## Repository files
+
+- `AGENTS.md` holds the canonical repository rules and points to the Aetherfall development skill.
+
 ## Crates
 
 - `af_sim` owns the deterministic match state and its rules.

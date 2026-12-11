@@ -9,3 +9,11 @@ Build dependency on Debian and Ubuntu: `libasound2-dev`.
 ## Flags
 
 ## Keys
+
+## Contributing
+
+Follow [AGENTS.md](AGENTS.md) and load the `aetherfall-game-dev` skill at
+`/home/bemcho/Projects/agentic/agentic-tooling/skills/aetherfall-game-dev/SKILL.md`.
+The milestone plans are in `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/`.
+
+MIT licence, see [LICENSE](LICENSE).
