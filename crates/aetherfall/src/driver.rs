@@ -2,8 +2,10 @@
 
 use std::{
     collections::VecDeque,
-    fs,
+    fs::{self, File},
+    io::{self, Read},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
 
@@ -160,14 +162,89 @@ fn step_match(
 }
 
 fn write_recording(path: &Path, log: &CommandLog, hashes: &[String]) {
+    if let Err(error) = publish_recording(path, log, hashes, |from, to| fs::rename(from, to)) {
+        warn!("could not write recording {}: {error}", path.display());
+    }
+}
+
+fn publish_recording(
+    path: &Path,
+    log: &CommandLog,
+    hashes: &[String],
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let companion = path.with_extension("hashes");
-    for (path, contents) in [
-        (path, log.to_text()),
-        (companion.as_path(), hashes_text(hashes)),
-    ] {
-        if let Err(error) = fs::write(path, contents) {
-            warn!("could not write recording {}: {error}", path.display());
-            break;
+    let next_log = StagedFile::write_next_to(path, log.to_text().as_bytes())?;
+    let next_hashes = StagedFile::write_next_to(path, hashes_text(hashes).as_bytes())?;
+    // Until the hash rename succeeds, the previous hashes are still in place.
+    let previous_log = match File::open(path) {
+        Ok(file) => Some(StagedFile::write_next_to(path, file)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+
+    rename(&next_log.path, path)?;
+    if let Err(error) = rename(&next_hashes.path, &companion) {
+        if let Some(mut previous_log) = previous_log {
+            if let Err(restore_error) = fs::rename(&previous_log.path, path) {
+                previous_log.remove_on_drop = false;
+                warn!(
+                    "could not restore recording {}: {restore_error}; previous log kept at {}",
+                    path.display(),
+                    previous_log.path.display(),
+                );
+            }
+        } else if let Err(remove_error) = fs::remove_file(path) {
+            warn!(
+                "could not remove recording {}: {remove_error}",
+                path.display()
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+struct StagedFile {
+    path: PathBuf,
+    remove_on_drop: bool,
+}
+
+impl StagedFile {
+    fn write_next_to(destination: &Path, mut contents: impl Read) -> io::Result<Self> {
+        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+
+        loop {
+            let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+            let path = destination.with_file_name(format!(
+                ".aetherfall-recording-{}-{id}.tmp",
+                std::process::id()
+            ));
+            if path == destination {
+                continue;
+            }
+            match File::create_new(&path) {
+                Ok(mut file) => {
+                    let staged = Self {
+                        path,
+                        remove_on_drop: true,
+                    };
+                    let result = io::copy(&mut contents, &mut file);
+                    drop(file);
+                    result?;
+                    return Ok(staged);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if self.remove_on_drop {
+            let _ = fs::remove_file(&self.path);
         }
     }
 }
@@ -527,7 +604,11 @@ mod tests {
     #[test]
     fn a_replay_gives_the_recorded_hash_lines() {
         let scratch = Scratch::new("driver-replay");
-        let mut app = app(&scratch, &["--replay", REPLAY]);
+        let record = scratch.0.join("replay.log");
+        let mut app = app(
+            &scratch,
+            &["--replay", REPLAY, "--record", record.to_str().unwrap()],
+        );
         let start = tick(&app);
         issue(&mut app, move_east(1));
         frames(&mut app, (400 - start) as usize);
@@ -545,6 +626,7 @@ mod tests {
         assert!(driver.replaying);
         assert_lines_match(&expected, &driver.hashes);
         assert_eq!(driver.last_hash, game(&app).sim.state_hash());
+        assert_eq!(fs::read(record).unwrap(), fs::read(REPLAY).unwrap());
     }
 
     #[test]
@@ -619,6 +701,54 @@ mod tests {
         );
         assert_lines_match(&lines, &app.world().resource::<Driver>().hashes);
         assert_lines_match(&lines, &run_log(GameData::builtin(), &log, 80));
+    }
+
+    #[test]
+    fn a_failed_hash_publication_keeps_the_last_good_recording_pair() {
+        let scratch = Scratch::new("driver-record-publish-failure");
+        let record = scratch.0.join("walk.log");
+        let companion = record.with_extension("hashes");
+        let mut log = build_match(&flags(&["--scenario", SCENARIO])).unwrap().log;
+        let old_hashes = run_log(GameData::builtin(), &log, 40);
+        write_recording(&record, &log, &old_hashes);
+        let old_log = fs::read(&record).unwrap();
+        let old_hashes = fs::read(&companion).unwrap();
+
+        log.push(Command {
+            tick: 41,
+            seat: Seat::West,
+            action: move_east(1),
+        });
+        let new_log = log.to_text();
+        let new_hashes = run_log(GameData::builtin(), &log, 80);
+        let result = publish_recording(&record, &log, &new_hashes, |source, target| {
+            assert_ne!(source, target);
+            assert_eq!(source.parent(), target.parent());
+            if target == companion.as_path() {
+                assert_eq!(fs::read(&record).unwrap(), new_log.as_bytes());
+                assert_eq!(fs::read(&companion).unwrap(), old_hashes);
+                assert_eq!(
+                    fs::read_to_string(source).unwrap(),
+                    hashes_text(&new_hashes)
+                );
+                return Err(std::io::Error::other("injected hash publication failure"));
+            }
+            fs::rename(source, target)
+        });
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "injected hash publication failure"
+        );
+        assert_eq!(fs::read(&record).unwrap(), old_log);
+        assert_eq!(fs::read(&companion).unwrap(), old_hashes);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+
+        write_recording(&record, &log, &new_hashes);
+        assert_eq!(fs::read_to_string(record).unwrap(), new_log);
+        assert_eq!(
+            fs::read_to_string(companion).unwrap(),
+            hashes_text(&new_hashes)
+        );
     }
 
     #[test]

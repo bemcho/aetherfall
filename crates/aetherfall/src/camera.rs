@@ -22,6 +22,9 @@ pub(crate) struct DeckRects {
     pub home: IslandId,
 }
 
+#[derive(Resource, Default)]
+struct PendingLook(Option<LookAt>);
+
 pub(crate) fn controls(agent_playtest: bool) -> OrbitControls {
     OrbitControls {
         rotate_button: MouseButton::Other(255),
@@ -58,6 +61,7 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     app.add_systems(
         OnEnter(AppState::Match),
         move |mut commands: Commands, decks: Res<DeckRects>| {
+            commands.init_resource::<PendingLook>();
             let home = decks
                 .all
                 .iter()
@@ -75,6 +79,15 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
             ));
         },
     )
+    .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
+        commands.remove_resource::<PendingLook>();
+    })
+    .add_systems(
+        PostUpdate,
+        capture_look
+            .before(OrbitCameraSystems)
+            .run_if(in_state(AppState::Match)),
+    )
     .configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()))
     .add_systems(
         PostUpdate,
@@ -84,14 +97,23 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     );
 }
 
+fn capture_look(mut looks: MessageReader<LookAt>, mut pending: ResMut<PendingLook>) {
+    // Several fixed steps can send looks in one frame, including the frame that opens Settings.
+    if let Some(look) = looks.read().last() {
+        pending.0 = Some(*look);
+    }
+}
+
 fn lock_view(
     decks: Res<DeckRects>,
     mut cameras: Query<&mut OrbitCamera>,
-    mut looks: MessageReader<LookAt>,
+    mut pending: ResMut<PendingLook>,
 ) {
+    if cameras.is_empty() {
+        return;
+    }
     let [low, high] = FOCUS_BOUNDS;
-    // Several fixed steps can send looks before the camera is placed this frame.
-    let look = looks.read().last().copied();
+    let look = pending.0.take();
     for mut camera in &mut cameras {
         let mut orbit = camera.0;
         if let Some(look) = look {
@@ -364,5 +386,40 @@ mod tests {
         assert!(app.world().contains_resource::<SettingsOpen>());
         hold_key(&mut app, KeyCode::ArrowRight);
         assert_eq!(orbit(&mut app), start);
+    }
+
+    #[test]
+    fn a_scripted_look_survives_settings_opening_on_its_tick() {
+        use crate::driver::Match;
+
+        let scratch = Scratch::new("camera-settings-look");
+        let mut app = crate::tests::app(
+            &scratch,
+            &["--script", "4 look -600 0 500; 4 look 0 205 400"],
+        );
+        let tick = app.world().resource::<Match>().sim.tick();
+        for _ in tick..4 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Match>().sim.tick(), 4);
+        let start = orbit(&mut app);
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        assert_eq!(app.world().resource::<Match>().sim.tick(), 5);
+        assert!(app.world().contains_resource::<SettingsOpen>());
+        assert_eq!(app.world().resource::<Messages<LookAt>>().len(), 2);
+        assert_eq!(orbit(&mut app), start);
+
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(app.world().resource::<Messages<LookAt>>().is_empty());
+        assert_eq!(orbit(&mut app), start);
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(!app.world().contains_resource::<SettingsOpen>());
+        let view = orbit(&mut app);
+        assert_eq!(view.focus, [0.0, 340.0, 205.0]);
+        assert_eq!(view.distance, 400.0);
     }
 }
