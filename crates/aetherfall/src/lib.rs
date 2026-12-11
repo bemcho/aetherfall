@@ -1,11 +1,25 @@
 //! Aetherfall's Bevy app.
 
+pub mod args;
 mod camera;
+pub mod driver;
 mod pick;
+pub mod script;
+mod show;
 
 use bevy::prelude::*;
-use gt_gpu::DEFAULT_LADDER;
-use gt_settings::{Binding, Defaults, DisplayMode, DisplaySettings, PixelSize, SettingsPlugin};
+use gt_camera::OrbitCameraPlugin;
+use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
+use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
+use gt_settings::{
+    Actions, Binding, Defaults, DisplayMode, DisplaySettings, OpenSettings, PixelSize,
+    PresetChanged, SettingsPlugin, settings_closed,
+};
+
+use args::Flags;
+use camera::DeckRects;
+use driver::{Match, build_match};
+use show::COLUMNS;
 
 pub const GAME_ID: &str = "aetherfall";
 
@@ -31,7 +45,84 @@ pub enum MatchSystems {
     Sync,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "first used by Task 10"))]
+#[derive(Resource)]
+pub struct GameFlags(pub Flags);
+
+pub struct AetherfallPlugin {
+    pub args: Vec<String>,
+}
+
+impl AetherfallPlugin {
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            args: args.into_iter().collect(),
+        }
+    }
+}
+
+impl Plugin for AetherfallPlugin {
+    fn build(&self, app: &mut App) {
+        let args = &self.args;
+        let flags =
+            args::parse(args).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        let game =
+            build_match(&flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        app.init_state::<AppState>()
+            .add_plugins((
+                AgentPlaytestPlugin::from_args(args.clone(), AppState::Match),
+                FrameTracePlugin::from_args(args.clone(), AppState::Match, COLUMNS.to_vec()),
+                GpuCheckPlugin::from_args(args.clone()),
+                GpuGovernorPlugin::from_args(args.clone(), AppState::Match),
+                OrbitCameraPlugin::default(),
+                settings_plugin(args.clone()),
+            ))
+            .add_systems(Update, apply_preset.before(GovernorSystems));
+        add_game(app, flags, game);
+    }
+}
+
+pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
+    let islands = game.sim.islands();
+    let home = islands
+        .iter()
+        .find(|island| island.home_of == Some(game.human))
+        .expect("the map has a flagship for each seat")
+        .id;
+    let decks = DeckRects {
+        all: islands.iter().map(pick::deck_rect).collect(),
+        home,
+    };
+    let agent_playtest = flags.agent_playtest;
+    app.insert_resource(game)
+        .insert_resource(GameFlags(flags))
+        .insert_resource(decks);
+    camera::add_camera(app, agent_playtest);
+    app.add_systems(PreUpdate, enter_match.run_if(in_state(AppState::Loading)))
+        .add_systems(
+            Update,
+            open_settings
+                .run_if(in_state(AppState::Match))
+                .run_if(settings_closed()),
+        );
+}
+
+fn enter_match(mut next: ResMut<NextState<AppState>>) {
+    next.set(AppState::Match);
+}
+
+fn open_settings(actions: Res<Actions<Action>>, mut open: MessageWriter<OpenSettings>) {
+    if actions.just_pressed(Action::Settings) {
+        open.write(OpenSettings);
+    }
+}
+
+fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<QualityCeiling>) {
+    for &PresetChanged(preset) in changed.read() {
+        let rung = preset.checked_sub(1).unwrap_or(DEFAULT_LADDER.len() - 1);
+        *ceiling = QualityCeiling(rung);
+    }
+}
+
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
     SettingsPlugin::from_args(args, GAME_ID)
         .action("settings", Action::Settings, Binding::Key(KeyCode::Escape))
@@ -62,7 +153,9 @@ pub(crate) mod tests {
     use bevy::state::app::StatesPlugin;
     use bevy::time::TimeUpdateStrategy;
     use bevy::transform::TransformPlugin;
-    use gt_camera::OrbitCameraPlugin;
+    use gt_camera::OrbitCamera;
+    use gt_gpu::GpuFrameTime;
+    use gt_settings::SettingsOpen;
 
     use super::*;
 
@@ -105,6 +198,27 @@ pub(crate) mod tests {
         app
     }
 
+    pub(crate) fn app(scratch: &Scratch, flags: &[&str]) -> App {
+        let argv = std::iter::once(GAME_ID)
+            .chain(flags.iter().copied())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let mut app = base_app(scratch, flags);
+        app.add_plugins(FrameTracePlugin::from_args(
+            argv.clone(),
+            AppState::Match,
+            COLUMNS.to_vec(),
+        ))
+        .insert_resource(GpuFrameTime::default())
+        .init_state::<AppState>();
+        let flags = args::parse(&argv).unwrap();
+        let game = build_match(&flags).unwrap();
+        add_game(&mut app, flags, game);
+        app.update();
+        app.update();
+        app
+    }
+
     pub(crate) fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
         app.world_mut().write_message(KeyboardInput {
             key_code,
@@ -129,5 +243,39 @@ pub(crate) mod tests {
             state,
             window: Entity::PLACEHOLDER,
         });
+    }
+
+    #[test]
+    fn the_app_goes_from_loading_to_the_match() {
+        let scratch = Scratch::new("loading-to-match");
+        let app = app(&scratch, &[]);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Match
+        );
+        assert!(app.world().contains_resource::<GameFlags>());
+    }
+
+    #[test]
+    fn the_view_starts_over_the_humans_flagship() {
+        for (seat, focus) in [
+            ("west", [-600.0, 460.0, 0.0]),
+            ("east", [600.0, 400.0, 0.0]),
+        ] {
+            let scratch = Scratch::new(seat);
+            let mut app = app(&scratch, &["--seat", seat]);
+            let world = app.world_mut();
+            let camera = world.query::<&OrbitCamera>().single(world).unwrap();
+            assert_eq!(camera.0.focus, focus);
+        }
+    }
+
+    #[test]
+    fn escape_opens_the_settings_screen() {
+        let scratch = Scratch::new("escape-settings");
+        let mut app = app(&scratch, &[]);
+        assert!(!app.world().contains_resource::<SettingsOpen>());
+        tap(&mut app, KeyCode::Escape);
+        assert!(app.world().contains_resource::<SettingsOpen>());
     }
 }

@@ -9,7 +9,7 @@
 - `af_sim` owns the deterministic match state and its rules.
 - `af_bot` will issue commands for the scripted opponent.
 - `af_headless` replays command logs and re-records fixture hashes.
-- `aetherfall` will wire the simulation to the Bevy app, presentation and controls.
+- `aetherfall` wires the simulation to the Bevy app, presentation and controls.
 
 - `crates/af_sim/src/lib.rs` declares the simulation modules and re-exports shared types.
 - `crates/af_sim/src/fixed.rs` defines fixed-point units, distances and grid step vectors.
@@ -46,9 +46,14 @@ Each hashes file starts with `layout 1` and records decimal ticks and their 16-d
 
 ## The app
 
-- `crates/aetherfall/src/lib.rs` defines app states, input actions and settings defaults.
+- `crates/aetherfall/src/main.rs` launches the windowed app with the template's render and window startup settings.
+- `crates/aetherfall/src/lib.rs` wires the app states, settings actions, playtest plugins and match startup.
+- `crates/aetherfall/src/args.rs` reads the game flags and checks replay compatibility.
+- `crates/aetherfall/src/script.rs` parses tick-stamped commands and camera looks.
+- `crates/aetherfall/src/driver.rs` constructs the match resource and its command log.
+- `crates/aetherfall/src/show.rs` defines the match's frame trace columns.
 - `crates/aetherfall/src/camera.rs` configures the fixed match view, pan and zoom.
-- `crates/aetherfall/src/pick.rs` finds deck hits and measures distance to deck rectangles.
+- `crates/aetherfall/src/pick.rs` projects island footprints in metres, finds deck hits and measures distances to the footprints.
 
 ## Tests and walks
 

@@ -1,0 +1,222 @@
+//! Game flags. Template plugins receive the original arguments separately.
+
+use std::path::PathBuf;
+
+use af_sim::Seat;
+
+use crate::script::{self, ScriptAct, ScriptEvent};
+
+#[derive(Debug, PartialEq)]
+pub struct Flags {
+    pub seat: Seat,
+    pub seed: u64,
+    pub scenario: Option<PathBuf>,
+    pub data: Option<PathBuf>,
+    pub script: Vec<ScriptEvent>,
+    pub record: Option<PathBuf>,
+    pub replay: Option<PathBuf>,
+    pub speed: u32,
+    pub skip_menu: bool,
+    pub agent_playtest: bool,
+}
+
+pub fn parse(args: &[String]) -> Result<Flags, String> {
+    let mut flags = Flags {
+        seat: Seat::West,
+        seed: 1,
+        scenario: None,
+        data: None,
+        script: Vec::new(),
+        record: None,
+        replay: None,
+        speed: 1,
+        skip_menu: false,
+        agent_playtest: false,
+    };
+    let mut seed_given = false;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(flag) = args.next() {
+        let mut value = || match args.next() {
+            Some(value) if !value.starts_with("--") => Ok(value),
+            Some(value) => Err(format!("{flag}: expected a value, got {value:?}")),
+            None => Err(format!("{flag}: missing value")),
+        };
+        match flag {
+            "--seat" => {
+                flags.seat =
+                    script::parse_seat(value()?).map_err(|error| format!("{flag}: {error}"))?;
+            }
+            "--seed" => {
+                let seed = value()?;
+                flags.seed = seed
+                    .parse()
+                    .map_err(|error| format!("{flag}: {seed:?}: {error}"))?;
+                seed_given = true;
+            }
+            "--scenario" => flags.scenario = Some(value()?.into()),
+            "--data" => flags.data = Some(value()?.into()),
+            "--script" => {
+                flags.script =
+                    script::parse(value()?).map_err(|error| format!("{flag}: {error}"))?;
+            }
+            "--record" => flags.record = Some(value()?.into()),
+            "--replay" => flags.replay = Some(value()?.into()),
+            "--speed" => {
+                let speed = value()?;
+                flags.speed = speed
+                    .parse()
+                    .ok()
+                    .filter(|speed| (1..=64).contains(speed))
+                    .ok_or_else(|| {
+                        format!("{flag}: expected an integer from 1 to 64, got {speed:?}")
+                    })?;
+            }
+            "--skip-menu" => flags.skip_menu = true,
+            "--agent-playtest" => flags.agent_playtest = true,
+            _ => {}
+        }
+    }
+    if flags.replay.is_some()
+        && (seed_given
+            || flags.scenario.is_some()
+            || flags
+                .script
+                .iter()
+                .any(|event| matches!(event.act, ScriptAct::Cmd { .. })))
+    {
+        return Err("--replay: a replay carries its own setup and commands".into());
+    }
+    Ok(flags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::ScriptAct;
+
+    fn argv<const N: usize>(args: [&str; N]) -> [String; N] {
+        args.map(str::to_owned)
+    }
+
+    #[test]
+    fn the_defaults_are_west_seed_1_speed_1() {
+        let flags = parse(&argv(["aetherfall"])).unwrap();
+        assert_eq!(flags.seat, Seat::West);
+        assert_eq!(flags.seed, 1);
+        assert_eq!(flags.speed, 1);
+        assert_eq!(flags.scenario, None);
+        assert_eq!(flags.data, None);
+        assert_eq!(flags.record, None);
+        assert_eq!(flags.replay, None);
+        assert!(flags.script.is_empty());
+        assert!(!flags.skip_menu);
+        assert!(!flags.agent_playtest);
+    }
+
+    #[test]
+    fn every_flag_is_read() {
+        let flags = parse(&argv([
+            "aetherfall",
+            "--seat",
+            "east",
+            "--seed",
+            "7",
+            "--scenario",
+            "a.ron",
+            "--data",
+            "d",
+            "--record",
+            "r.log",
+            "--speed",
+            "8",
+            "--skip-menu",
+            "--agent-playtest",
+            "--script",
+            "0 look 0 0 300",
+        ]))
+        .unwrap();
+        assert_eq!(flags.seat, Seat::East);
+        assert_eq!(flags.seed, 7);
+        assert_eq!(flags.scenario, Some(PathBuf::from("a.ron")));
+        assert_eq!(flags.data, Some(PathBuf::from("d")));
+        assert_eq!(flags.record, Some(PathBuf::from("r.log")));
+        assert_eq!(flags.speed, 8);
+        assert!(flags.skip_menu);
+        assert!(flags.agent_playtest);
+        assert_eq!(
+            flags.script,
+            vec![ScriptEvent {
+                tick: 0,
+                act: ScriptAct::Look {
+                    x_m: 0.0,
+                    y_m: 0.0,
+                    distance_m: 300.0
+                },
+            }]
+        );
+
+        let replay = parse(&argv([
+            "aetherfall",
+            "--replay",
+            "r.log",
+            "--script",
+            "0 look 0 0 300",
+        ]))
+        .unwrap();
+        assert_eq!(replay.replay, Some(PathBuf::from("r.log")));
+        assert_eq!(replay.script, flags.script);
+    }
+
+    #[test]
+    fn the_walker_flags_and_the_stock_flags_are_left_alone() {
+        let args = argv([
+            "aetherfall",
+            "--continue",
+            "--new",
+            "--trace-frames",
+            "f.csv",
+            "--settings",
+            "s.txt",
+            "--gpu-quality",
+            "2",
+        ]);
+        assert_eq!(parse(&args).unwrap(), parse(&args[..1]).unwrap());
+    }
+
+    #[test]
+    fn a_bad_flag_or_script_is_reported_with_its_text() {
+        for (flag, value) in [
+            ("--seat", "north"),
+            ("--speed", "0"),
+            ("--speed", "65"),
+            ("--speed", "fast"),
+            ("--seed", "seven"),
+        ] {
+            let error = parse(&argv(["aetherfall", flag, value])).unwrap_err();
+            assert!(error.contains(flag) && error.contains(value), "{error}");
+        }
+        let error = parse(&argv(["aetherfall", "--seed"])).unwrap_err();
+        assert!(error.contains("--seed"), "{error}");
+        let error = parse(&argv(["aetherfall", "--scenario", "--skip-menu"])).unwrap_err();
+        assert!(
+            error.contains("--scenario") && error.contains("--skip-menu"),
+            "{error}"
+        );
+        for (flag, value) in [
+            ("--seed", "2"),
+            ("--scenario", "a.ron"),
+            ("--script", "5 cmd west Stop(squads: [1])"),
+        ] {
+            let error = parse(&argv(["aetherfall", "--replay", "a.log", flag, value])).unwrap_err();
+            assert!(
+                error.contains("replay carries its own setup and commands"),
+                "{error}"
+            );
+        }
+        let error = parse(&argv(["aetherfall", "--script", "5 jump 1 2"])).unwrap_err();
+        assert!(
+            error.contains("event 1") && error.contains("5 jump 1 2"),
+            "{error}"
+        );
+    }
+}

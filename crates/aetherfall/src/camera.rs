@@ -53,7 +53,6 @@ pub(crate) fn start_orbit(home: &DeckRect) -> Orbit {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "first used by Task 10"))]
 pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     app.add_systems(
         OnEnter(AppState::Match),

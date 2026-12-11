@@ -1,6 +1,6 @@
 //! Deck intersections and distances in metres.
 
-use af_sim::{IslandId, LEN_PER_M, Len, Pos2};
+use af_sim::{IslandId, LEN_PER_M, Len, Pos2, map::Island};
 
 #[derive(Clone, Copy, Debug)]
 pub struct DeckRect {
@@ -8,6 +8,16 @@ pub struct DeckRect {
     pub centre: [f32; 2],
     pub half: [f32; 2],
     pub alt: f32,
+}
+
+pub fn deck_rect(island: &Island) -> DeckRect {
+    let metres = |length: Len| length as f32 / LEN_PER_M as f32;
+    DeckRect {
+        island: island.id,
+        centre: [metres(island.centre.x), metres(island.centre.y)],
+        half: [metres(island.size.x) / 2.0, metres(island.size.y) / 2.0],
+        alt: metres(island.deck_alt),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,7 +81,27 @@ pub fn to_pos2(local: [f32; 2]) -> Pos2 {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use af_sim::{
+        Sim,
+        data::GameData,
+        trace::{MatchSetup, Scenario},
+    };
+
     use super::*;
+
+    #[test]
+    fn a_deck_rect_is_the_island_in_metres() {
+        let setup = MatchSetup {
+            seed: 1,
+            scenario: Scenario::default(),
+        };
+        let sim = Sim::new(GameData::builtin(), &setup).unwrap();
+        let deck = deck_rect(&sim.islands()[0]);
+        assert_eq!(deck.island, IslandId(0));
+        assert_eq!(deck.centre, [-600.0, 0.0]);
+        assert_eq!(deck.half, [130.0, 130.0]);
+        assert_eq!(deck.alt, 460.0);
+    }
 
     /// The seven decks of Cinder Strait, in table order (L3969–L3977).
     pub(crate) const DECKS: [DeckRect; 7] = [
