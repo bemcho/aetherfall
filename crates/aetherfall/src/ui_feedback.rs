@@ -516,12 +516,7 @@ fn apply_skin(
         let target = children
             .get(entity)
             .ok()
-            .and_then(|children| {
-                children
-                    .iter()
-                    .copied()
-                    .find(|&child| visuals.contains(child))
-            })
+            .and_then(|children| children.iter().find(|&child| visuals.contains(child)))
             .unwrap_or(entity);
         let state = button_state(interaction);
         if applied.0 == Some((target, skin, state)) {
@@ -927,7 +922,6 @@ mod tests {
         let children = app.world().get::<Children>(entity).unwrap();
         children
             .iter()
-            .copied()
             .find(|&child| app.world().get::<LiftVisual>(child).is_some())
             .unwrap()
     }
