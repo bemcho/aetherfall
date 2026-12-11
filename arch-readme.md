@@ -11,10 +11,17 @@
 - `crates/af_sim/src/fixed.rs` defines fixed-point units, distances and grid step vectors.
 - `crates/af_sim/src/ids.rs` defines simulation IDs, map coordinates and shared enums.
 - `crates/af_sim/src/hash.rs` provides FNV-1a hashing and the trace layout version.
+- `crates/af_sim/src/data.rs` loads and validates the RON data and hashes its source texts.
 
 ## The tick
 
 ## Data files
+
+- `data/balance.ron` defines match timing and starting resources.
+- `data/units.ron` defines the eight unit types in unit ID order.
+- `data/buildings.ron` holds the building definitions, currently an empty list.
+- `data/maps/cinder_strait.ron` defines the seven islands in island ID order.
+- `data/scenarios/skeleton.ron` places the starting Bulwark Squad on Stillhold.
 
 ## Determinism
 

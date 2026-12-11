@@ -1,0 +1,33 @@
+(
+    name: "Cinder Strait",
+    islands: [
+        (
+            name: "Stillhold", kind: Flagship, home_of: Some(West), faction: Some(Ironcrown),
+            centre_m: (-600, 0), size_m: (260, 260), deck_m: 460,
+        ),
+        (
+            name: "Bellwether", kind: Plateau, home_of: None, faction: None,
+            centre_m: (-291, 0), size_m: (150, 150), deck_m: 420,
+        ),
+        (
+            name: "Vigil", kind: Spire, home_of: None, faction: None,
+            centre_m: (-82, 0), size_m: (60, 60), deck_m: 380,
+        ),
+        (
+            name: "Torch", kind: Spire, home_of: None, faction: None,
+            centre_m: (82, 0), size_m: (60, 60), deck_m: 380,
+        ),
+        (
+            name: "Gallow", kind: Plateau, home_of: None, faction: None,
+            centre_m: (291, 0), size_m: (150, 150), deck_m: 420,
+        ),
+        (
+            name: "Lowbell", kind: Flagship, home_of: Some(East), faction: Some(Tidewardens),
+            centre_m: (600, 0), size_m: (260, 260), deck_m: 400,
+        ),
+        (
+            name: "The Sink", kind: Plateau, home_of: None, faction: None,
+            centre_m: (0, 205), size_m: (150, 150), deck_m: 340,
+        ),
+    ],
+)

@@ -1,0 +1,9 @@
+(
+    match: (
+        hard_stop_s: 2100,          // 35:00, L3921
+        start_aether: 300,          // L3927
+        standing_per_anchor: 150,   // L3921
+        input_delay_ticks: 1,       // offline input delay, L2847
+        hash_every_ticks: 40,       // L2846
+    ),
+)
