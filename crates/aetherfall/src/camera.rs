@@ -65,6 +65,7 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
                 .expect("a home deck");
             commands.spawn((
                 Camera3d::default(),
+                DespawnOnExit(AppState::Match),
                 Projection::Perspective(PerspectiveProjection {
                     far: 8_000.0,
                     ..default()
@@ -86,7 +87,7 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
 fn lock_view(decks: Res<DeckRects>, mut cameras: Query<&mut OrbitCamera>) {
     let [low, high] = FOCUS_BOUNDS;
     for mut camera in &mut cameras {
-        let orbit = &mut camera.0;
+        let mut orbit = camera.0;
         orbit.yaw = 0.0;
         orbit.pitch = PITCH_DEG.to_radians();
         orbit.pending_turn = 0.0;
@@ -94,6 +95,9 @@ fn lock_view(decks: Res<DeckRects>, mut cameras: Query<&mut OrbitCamera>) {
         let z = orbit.focus[2].clamp(low[1], high[1]);
         orbit.focus = [x, nearest_deck(x, z, &decks.all).alt, z];
         orbit.distance = orbit.distance.clamp(MIN_ZOOM_M, MAX_ZOOM_M);
+        if orbit != camera.0 {
+            camera.0 = orbit;
+        }
     }
 }
 
@@ -108,7 +112,7 @@ mod tests {
     use crate::pick::tests::DECKS;
     use crate::tests::{Scratch, base_app, key, mouse, tap};
 
-    fn app(scratch: &Scratch, home: IslandId) -> App {
+    fn setup_app(scratch: &Scratch, home: IslandId) -> App {
         let mut app = base_app(scratch, &[]);
         app.insert_state(AppState::Match)
             .insert_resource(DeckRects {
@@ -116,6 +120,11 @@ mod tests {
                 home,
             });
         add_camera(&mut app, false);
+        app
+    }
+
+    fn app(scratch: &Scratch, home: IslandId) -> App {
+        let mut app = setup_app(scratch, home);
         app.update();
         app.update();
         app
@@ -150,6 +159,41 @@ mod tests {
         app.update();
         key(app, code, ButtonState::Released);
         app.update();
+    }
+
+    #[test]
+    fn reentering_match_leaves_one_camera() {
+        let scratch = Scratch::new("camera-reenter-match");
+        let mut app = app(&scratch, IslandId(0));
+        let mut cameras = app.world_mut().query::<&OrbitCamera>();
+        assert_eq!(cameras.iter(app.world()).count(), 1);
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Results);
+        app.update();
+        assert_eq!(cameras.iter(app.world()).count(), 0);
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Match);
+        app.update();
+        assert_eq!(cameras.iter(app.world()).count(), 1);
+    }
+
+    #[test]
+    fn the_second_update_without_input_does_not_mark_the_camera_changed() {
+        let scratch = Scratch::new("camera-idle");
+        let mut app = setup_app(&scratch, IslandId(0));
+        let mut cameras = app.world_mut().query::<Ref<OrbitCamera>>();
+        app.update();
+        let last_changed = cameras.single(app.world()).unwrap().last_changed();
+
+        app.update();
+        assert_eq!(
+            cameras.single(app.world()).unwrap().last_changed(),
+            last_changed
+        );
     }
 
     #[test]
