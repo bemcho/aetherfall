@@ -18,11 +18,13 @@ pub const PANEL_PAD_PX: f32 = 12.0;
 pub const PANEL_MARGIN_PX: f32 = 16.0;
 pub const TEXT_PX: f32 = UiTheme::HUD_TEXT_PX;
 pub const SMALL_TEXT_PX: f32 = UiTheme::HUD_SMALL_PX;
+pub(crate) const CHIP_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(4.0));
 
 const DOCKET_TOP_PX: f32 = 92.0;
 const ALERT_BOTTOM_PX: f32 = 50.0;
 const BUTTON_PX: f32 = 44.0;
 const GAP_PX: f32 = 8.0;
+const ANCHOR_GAP_PX: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Corner {
@@ -78,6 +80,13 @@ pub fn panel_at(mut node: Node) -> impl Bundle {
         BorderColor::all(UiTheme::PANEL_BORDER),
         Pickable::IGNORE,
     )
+}
+
+/// A padded, click-through HUD surface at chip elevation.
+pub(crate) fn chip_at(mut node: Node, contents: impl Bundle) -> impl Bundle {
+    node.padding = CHIP_PADDING;
+    let surface = Elevation::Chip.components(&mut node);
+    (node, surface, Pickable::IGNORE, children![contents])
 }
 
 pub fn label(
@@ -178,7 +187,7 @@ pub fn column() -> impl Bundle {
     )
 }
 
-/// A point in world space. Use the node's margin for a screen-space offset.
+/// A point in world space. Use a UI translation to align the node to the point.
 #[derive(Component)]
 #[require(
     Node = Node { position_type: PositionType::Absolute, ..default() },
@@ -186,6 +195,23 @@ pub fn column() -> impl Bundle {
     Visibility = Visibility::Hidden
 )]
 pub struct WorldAnchor(pub Vec3);
+
+/// Fixed UI that takes precedence over world labels.
+#[derive(Component)]
+pub(crate) struct WorldAnchorExclusion;
+
+type WorldAnchorQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static WorldAnchor,
+        &'static ComputedNode,
+        &'static UiTransform,
+        &'static mut Node,
+        &'static mut Visibility,
+    ),
+>;
 
 pub fn add_widgets(app: &mut App) {
     app.add_systems(
@@ -201,33 +227,80 @@ pub fn add_widgets(app: &mut App) {
 fn project_anchors(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
-    mut anchors: Query<(&WorldAnchor, &mut Node, &mut Visibility)>,
+    exclusions: Query<(&ComputedNode, &UiGlobalTransform), With<WorldAnchorExclusion>>,
+    mut anchors: WorldAnchorQuery,
 ) {
-    let camera = cameras
+    let Some((camera, eye, viewport)) = cameras
         .single()
         .ok()
-        .and_then(|(camera, transform)| Some((camera, transform, camera.logical_viewport_rect()?)));
-    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
-    for (anchor, mut node, mut visibility) in &mut anchors {
-        let position = camera.and_then(|(camera, transform, viewport)| {
-            let point = camera.world_to_viewport(transform, anchor.0).ok()?;
-            viewport
-                .contains(point)
-                .then_some((point - viewport.min) / scale)
-        });
-        if let Some(position) = position {
-            let left = Val::Px(position.x);
-            let top = Val::Px(position.y);
-            if node.position_type != PositionType::Absolute || node.left != left || node.top != top
-            {
-                node.position_type = PositionType::Absolute;
-                node.left = left;
-                node.top = top;
-            }
-            visibility.set_if_neq(Visibility::Inherited);
-        } else {
+        .and_then(|(camera, eye)| Some((camera, eye, camera.logical_viewport_rect()?)))
+    else {
+        for (_, _, _, _, _, mut visibility) in &mut anchors {
             visibility.set_if_neq(Visibility::Hidden);
         }
+        return;
+    };
+    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let view_size = viewport.size() / scale;
+    let mut occupied: Vec<_> = exclusions
+        .iter()
+        .filter(|(measured, _)| measured.size().cmpgt(Vec2::ZERO).all())
+        .map(|(measured, transform)| {
+            let inverse_scale = measured.inverse_scale_factor();
+            Rect::from_center_size(
+                transform.translation * inverse_scale,
+                measured.size() * inverse_scale,
+            )
+            .inflate(ANCHOR_GAP_PX)
+        })
+        .collect();
+    let mut projected = Vec::new();
+    for (entity, anchor, measured, transform, node, mut visibility) in &mut anchors {
+        let size = measured.unrounded_size() * measured.inverse_scale_factor();
+        let Ok(point) = camera.world_to_viewport(eye, anchor.0) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        // Wait for the first layout so a new label can't flash over the fixed HUD.
+        if !viewport.contains(point) || size.min_element() <= 0.0 || size.cmpgt(view_size).any() {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        let position = (point - viewport.min) / scale;
+        let offset = transform.translation.resolve(
+            1.0,
+            size,
+            view_size,
+            measured.em_size,
+            measured.rem_size,
+        );
+        projected.push((entity, position, size, offset, node, visibility));
+    }
+
+    // Keep the labels lower on screen when the camera brings several anchors together.
+    projected.sort_unstable_by(|(a, a_pos, ..), (b, b_pos, ..)| {
+        b_pos.y.total_cmp(&a_pos.y).then(a.cmp(b))
+    });
+    for (_, position, size, offset, mut node, mut visibility) in projected {
+        let min = (position + offset).clamp(Vec2::ZERO, view_size - size);
+        let bounds = Rect::from_corners(min, min + size);
+        if occupied
+            .iter()
+            .any(|other| !bounds.intersect(*other).is_empty())
+        {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        occupied.push(bounds.inflate(ANCHOR_GAP_PX));
+        let position = min - offset;
+        let left = Val::Px(position.x);
+        let top = Val::Px(position.y);
+        if node.position_type != PositionType::Absolute || node.left != left || node.top != top {
+            node.position_type = PositionType::Absolute;
+            node.left = left;
+            node.top = top;
+        }
+        visibility.set_if_neq(Visibility::Inherited);
     }
 }
 
@@ -303,6 +376,40 @@ mod tests {
             (node.left, node.bottom, node.width),
             (Val::Px(16.0), Val::Px(16.0), Val::Px(320.0))
         );
+    }
+
+    #[test]
+    fn a_chip_places_its_text_inside_one_padded_slate_surface() {
+        let mut world = World::new();
+        let theme = theme("widget-chip");
+        let node = Node {
+            right: Val::Px(16.0),
+            position_type: PositionType::Absolute,
+            ..default()
+        };
+        let chip = world.spawn(chip_at(
+            node,
+            label(
+                &theme,
+                "F9 for Rock City",
+                TEXT_PX,
+                UiFont::BodyMedium,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ));
+        let spec = Elevation::Chip.components(&mut Node::default());
+        let node = chip.get::<Node>().unwrap();
+        assert_eq!(node.position_type, PositionType::Absolute);
+        assert_eq!(node.right, Val::Px(16.0));
+        assert_eq!(node.padding, UiRect::axes(Val::Px(10.0), Val::Px(4.0)));
+        assert_eq!(chip.get::<BoxShadow>(), Some(&spec.shadow));
+        assert_eq!(chip.get::<BackgroundGradient>(), Some(&spec.fill));
+        assert_eq!(chip.get::<BorderGradient>(), Some(&spec.border));
+        assert_eq!(chip.get::<Pickable>(), Some(&Pickable::IGNORE));
+        let child = chip.get::<Children>().unwrap()[0];
+        assert_eq!(world.get::<Text>(child).unwrap().0, "F9 for Rock City");
+        assert_eq!(world.get::<Pickable>(child), Some(&Pickable::IGNORE));
+        assert!(world.get::<BoxShadow>(child).is_none());
     }
 
     #[test]
@@ -405,8 +512,7 @@ mod tests {
         assert_eq!(app.world().get::<Visibility>(id), Some(&Visibility::Hidden));
     }
 
-    #[test]
-    fn offscreen_anchors_reappear_at_scaled_viewport_coordinates() {
+    fn projecting_app() -> App {
         let mut app = App::new();
         add_widgets(&mut app);
         app.insert_resource(UiScale(2.0));
@@ -424,7 +530,20 @@ mod tests {
         });
         camera.computed.clip_from_view = PerspectiveProjection::default().get_clip_from_view();
         app.world_mut().spawn((Camera3d::default(), camera));
+        app
+    }
+
+    #[test]
+    fn offscreen_anchors_reappear_at_scaled_viewport_coordinates() {
+        let mut app = projecting_app();
         let id = app.world_mut().spawn(WorldAnchor(Vec3::NEG_Z)).id();
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(id), Some(&Visibility::Hidden));
+        app.world_mut().entity_mut(id).insert(ComputedNode {
+            unrounded_size: Vec2::new(160.0, 48.0),
+            inverse_scale_factor: 0.5,
+            ..default()
+        });
         for position in [
             Vec3::NEG_Z,
             Vec3::Z,
@@ -447,5 +566,61 @@ mod tests {
                 assert_eq!(*visibility, Visibility::Hidden);
             }
         }
+    }
+
+    #[test]
+    fn projected_labels_clear_fixed_ui_each_other_and_the_viewport_edge() {
+        let mut app = projecting_app();
+        let world = app.world_mut();
+        let measured = ComputedNode {
+            size: Vec2::new(160.0, 48.0),
+            unrounded_size: Vec2::new(160.0, 48.0),
+            inverse_scale_factor: 0.5,
+            ..default()
+        };
+        let alignment = UiTransform::from_translation(Val2::percent(-50.0, -100.0));
+        let foreground = world
+            .spawn((WorldAnchor(Vec3::NEG_Z), measured, alignment))
+            .id();
+        let background = world
+            .spawn((WorldAnchor(Vec3::new(0.0, 0.02, -1.0)), measured, alignment))
+            .id();
+        let hint = world
+            .spawn((
+                WorldAnchorExclusion,
+                measured,
+                UiGlobalTransform::from_xy(640.0, 330.0),
+            ))
+            .id();
+
+        app.update();
+        for id in [foreground, background] {
+            assert_eq!(app.world().get::<Visibility>(id), Some(&Visibility::Hidden));
+        }
+
+        app.world_mut().despawn(hint);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(foreground),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(background),
+            Some(&Visibility::Hidden)
+        );
+
+        app.world_mut()
+            .entity_mut(background)
+            .insert(WorldAnchor(Vec3::new(-0.4, 0.02, -1.0)));
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(background),
+            Some(&Visibility::Inherited)
+        );
+        // The 80 px chip is centred on its node position, so x=40 keeps the left edge visible.
+        assert_eq!(
+            app.world().get::<Node>(background).unwrap().left,
+            Val::Px(40.0)
+        );
     }
 }

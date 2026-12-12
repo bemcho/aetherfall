@@ -13,13 +13,15 @@ use crate::{
     pause::pause_closed,
     scene::{IRONCROWN_PYLON, TIDEWARDEN_PYLON},
     ui_theme::{UiFont, UiTheme},
-    widgets::{self, Corner},
+    widgets::{self, PANEL_MARGIN_PX, WorldAnchorExclusion},
 };
 
 use self::{layout::TableLayout, scene::FactionMarks, text::HomeText};
 
 const TO_BATTLE: &str = "Rock City · F9 for battle";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
+// Leave the top row to the battle clock and tide status.
+const BATTLE_HINT_TOP_PX: f32 = 52.0;
 
 #[derive(Resource)]
 struct PreviewTable {
@@ -90,22 +92,34 @@ fn spawn_home(
 
 fn spawn_hint(mut commands: Commands, state: Res<State<AppState>>, theme: Res<UiTheme>) {
     let state = *state.get();
-    let (corner, hint) = if state == AppState::Home {
-        (Corner::TopLeft, TO_BATTLE)
+    let margin = Val::Px(PANEL_MARGIN_PX);
+    let mut node = Node {
+        position_type: PositionType::Absolute,
+        ..default()
+    };
+    let hint = if state == AppState::Home {
+        node.left = margin;
+        node.top = margin;
+        TO_BATTLE
     } else {
-        (Corner::TopRight, TO_ROCK_CITY)
+        node.right = margin;
+        node.top = Val::Px(BATTLE_HINT_TOP_PX);
+        TO_ROCK_CITY
     };
     commands.spawn((
-        widgets::panel(corner),
+        widgets::chip_at(
+            node,
+            widgets::label(
+                &theme,
+                hint,
+                widgets::TEXT_PX,
+                UiFont::BodyMedium,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ),
+        WorldAnchorExclusion,
         GlobalZIndex(1),
         DespawnOnExit(state),
-        children![widgets::label(
-            &theme,
-            hint,
-            widgets::TEXT_PX,
-            UiFont::BodyMedium,
-            UiTheme::PRIMARY_TEXT,
-        )],
     ));
 }
 
