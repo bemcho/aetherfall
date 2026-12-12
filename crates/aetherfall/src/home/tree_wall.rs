@@ -20,6 +20,21 @@ impl TreeDrag {
         self.0 = None;
     }
 
+    /// Cancel any drag and assign a pickable card to the sole selected Bench.
+    /// Pickability comes from offers across all Benches. The sim checks the chosen Bench.
+    pub fn click_secondary(
+        &mut self,
+        discovery: &str,
+        can_pick_up: bool,
+        selected_benches: &[BenchId],
+    ) -> Option<HomeAction> {
+        self.cancel();
+        let [bench] = selected_benches else {
+            return None;
+        };
+        can_pick_up.then(|| assign_research(*bench, discovery.to_owned()))
+    }
+
     /// Resolve a primary drop on a panel target using the dragged card's discovery.
     /// Picking dispatches this before drag end, which finds the drag already consumed.
     pub fn drop_on_panel(
@@ -53,11 +68,15 @@ impl TreeDrag {
         }
         let discovery = self.0.take()?;
         let bench = target.filter(|id| benches.iter().any(|bench| bench.id == *id))?;
-        // The driver stamps the action. The sim handles refusals such as WrongBench.
-        Some(HomeAction::Assign {
-            bench,
-            job: JobChoice::Research { discovery },
-        })
+        Some(assign_research(bench, discovery))
+    }
+}
+
+fn assign_research(bench: BenchId, discovery: String) -> HomeAction {
+    // The driver stamps the action. The sim handles refusals such as WrongBench.
+    HomeAction::Assign {
+        bench,
+        job: JobChoice::Research { discovery },
     }
 }
 
@@ -132,6 +151,45 @@ mod tests {
         drag.cancel();
         assert_eq!(drag.drop_on_panel(LONG_COUNT, BENCH_1, &BENCHES), None);
         assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES), None);
+        assert!(drag.begin_primary(LONG_COUNT, true));
+    }
+
+    #[test]
+    fn secondary_click_assigns_to_the_sole_selected_bench_including_bench_2() {
+        let mut drag = TreeDrag::default();
+        for bench in [BENCH_1, BENCH_2] {
+            assert_eq!(
+                drag.click_secondary(LONG_COUNT, true, &[bench]),
+                Some(assign(bench))
+            );
+        }
+    }
+
+    #[test]
+    fn secondary_click_with_zero_or_multiple_selected_benches_only_cancels() {
+        for selected in [&[][..], &[BENCH_1, BENCH_2][..]] {
+            let mut drag = dragging_long_count();
+            assert_eq!(drag.click_secondary(LONG_COUNT, true, selected), None);
+            assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES), None);
+        }
+    }
+
+    #[test]
+    fn secondary_click_on_a_locked_card_only_cancels() {
+        let mut drag = dragging_long_count();
+        assert_eq!(drag.click_secondary("PLA-2d", false, &[BENCH_1]), None);
+        assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES), None);
+    }
+
+    #[test]
+    fn secondary_assignment_cancels_the_drag_and_ignores_its_release() {
+        let mut drag = dragging_long_count();
+        assert_eq!(
+            drag.click_secondary(LONG_COUNT, true, &[BENCH_1]),
+            Some(assign(BENCH_1))
+        );
+        assert_eq!(drag.drop_on_panel(LONG_COUNT, BENCH_1, &BENCHES), None);
+        assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_2), &BENCHES), None);
         assert!(drag.begin_primary(LONG_COUNT, true));
     }
 
