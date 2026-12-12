@@ -120,7 +120,7 @@ fn select_on_click(
         else {
             return None;
         };
-        if squad.seat != game.human {
+        if squad.seat != game.human || pointer.deck.is_some_and(|hit| hit.island != island) {
             return None;
         }
         let screen = projection.and_then(|(cursor, (camera, eye))| {
@@ -131,7 +131,7 @@ fn select_on_click(
                 eye.translation().distance_squared(transform.translation()),
             ))
         });
-        let ground_squared = pointer.deck.filter(|hit| hit.island == island).map(|hit| {
+        let ground_squared = pointer.deck.map(|hit| {
             Vec2::from_array(hit.local).distance_squared(Vec2::new(metres(pos.x), metres(pos.y)))
         });
         Some(Candidate {
@@ -435,6 +435,57 @@ mod tests {
     }
 
     #[test]
+    fn a_deck_click_picks_the_nearer_friendly_despite_a_silhouette_behind_it() {
+        let scratch = Scratch::new("input-overlapping-decks");
+        let mut scenario: Scenario =
+            ron::from_str(&fs::read_to_string(SKELETON_SCENARIO).unwrap()).unwrap();
+        scenario.squads[0].at.cell.col = 60; // Nine metres west.
+        let mut second = scenario.squads[0].clone();
+        second.at.cell.col = 67; // Five metres east.
+        let mut behind = second.clone();
+        behind.at.island = IslandId(1);
+        behind.at.cell = Cell { col: 37, row: 37 };
+        scenario.squads.extend([second, behind]);
+        let path = scratch.0.join("overlap.ron");
+        fs::write(&path, ron::to_string(&scenario).unwrap()).unwrap();
+        let (mut app, window) = projected_match(
+            &scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1280, 720),
+            2.0,
+            false,
+        );
+        zoom_out(&mut app);
+
+        // Stage Bellwether below Stillhold with its capsule centred on the ray.
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let ray = camera
+            .viewport_to_world(eye, Vec2::new(320.0, 180.0))
+            .unwrap();
+        let deck = world.resource::<DeckRects>().all[1];
+        let centre =
+            ray.origin + *ray.direction * ((deck.alt + 3.0 - ray.origin.y) / ray.direction.y);
+        world.resource_mut::<DeckRects>().all[1].centre = [centre.x, centre.z];
+        let mut views = world.query::<(&SquadView, &mut GlobalTransform)>();
+        let (_, mut transform) = views
+            .iter_mut(world)
+            .find(|(view, _)| view.0 == SquadId(3))
+            .unwrap();
+        *transform = GlobalTransform::from_translation(centre);
+
+        click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+        assert_eq!(
+            app.world().resource::<Pointer>().deck.unwrap().island,
+            STILLHOLD
+        );
+        assert_eq!(selection(&app), &[SquadId(2)]);
+    }
+
+    #[test]
     fn a_distant_squad_keeps_its_logical_pixel_click_allowance() {
         let scratch = Scratch::new("input-projected-squad-far");
         let (mut app, window) = projected_skeleton(&scratch, 2.0, false);
@@ -532,7 +583,16 @@ mod tests {
 
     #[test]
     fn a_zoomed_out_ring_is_clipped_to_vigil_without_shrinking_its_stroke() {
-        let scratch = Scratch::new("input-ring-on-vigil");
+        check_vigil_ring(UVec2::new(1280, 720), true);
+    }
+
+    #[test]
+    fn a_small_viewport_keeps_a_visible_marker_inside_vigil() {
+        check_vigil_ring(UVec2::new(720, 400), false);
+    }
+
+    fn check_vigil_ring(size: UVec2, full_stroke: bool) {
+        let scratch = Scratch::new(&format!("input-ring-on-vigil-{}", size.x));
         let vigil = IslandId(2);
         let path = scratch.0.join("vigil.ron");
         let mut scenario: Scenario =
@@ -543,15 +603,9 @@ mod tests {
             cell: Cell { col: 14, row: 14 },
         };
         fs::write(&path, ron::to_string(&scenario).unwrap()).unwrap();
-        let (mut app, window) = projected_match(
-            &scratch,
-            path.to_str().unwrap(),
-            UVec2::new(1_280, 720),
-            2.0,
-            false,
-        );
+        let (mut app, window) = projected_match(&scratch, path.to_str().unwrap(), size, 2.0, false);
         look_at(&mut app, -82.0, MAX_ZOOM_M);
-        click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+        click_pixel(&mut app, window, size.as_dvec2() * 0.5);
         assert_eq!(selection(&app), &[FIRST]);
 
         let world = app.world_mut();
@@ -579,6 +633,23 @@ mod tests {
             if vertex[0] > 0.0 && (vertex[0] - vertex[1]).abs() < 1e-4 {
                 diagonal.push(camera.world_to_viewport(eye, point).unwrap());
             }
+        }
+        let area: f32 = vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|triangle| {
+                let [a, b, c] = triangle.map(|v| {
+                    camera
+                        .world_to_viewport(eye, ring.transform_point(Vec3::from_array(v)))
+                        .unwrap()
+                });
+                (b - a).perp_dot(c - a).abs() * 0.5
+            })
+            .sum();
+        assert!(area > 4.0, "projected marker area {area}");
+        if !full_stroke {
+            return;
         }
         assert!(on_edge);
         assert!(

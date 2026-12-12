@@ -10,21 +10,21 @@ pub(crate) struct Candidate {
     pub id: SquadId,
     /// Squared logical pixel gap and squared camera distance in metres.
     pub screen: Option<(f32, f32)>,
-    /// Only available on the island intersected by the pointer ray.
+    /// None only when the ray misses every deck. Other islands are filtered before picking.
     pub ground_squared: Option<f32>,
 }
 
 pub(crate) fn pick(squads: impl Iterator<Item = Candidate>) -> Option<SquadId> {
     squads
         .filter_map(|squad| {
-            if let Some((gap, camera)) = squad.screen
-                && gap <= PICK_SLACK_PX.powi(2)
-            {
-                return Some((gap, camera, squad.id));
+            let outline = squad
+                .screen
+                .filter(|&(gap, _)| gap <= PICK_SLACK_PX.powi(2));
+            if let Some(ground) = squad.ground_squared {
+                return (ground <= PICK_REACH_M.powi(2) || outline.is_some())
+                    .then_some((ground, 0.0, squad.id));
             }
-            // Ground hits rank after all outlines, then by deck distance and ID.
-            let ground = squad.ground_squared?;
-            (ground <= PICK_REACH_M.powi(2)).then_some((f32::INFINITY, ground, squad.id))
+            outline.map(|(gap, camera)| (camera, gap, squad.id))
         })
         .min_by(|a, b| {
             a.0.total_cmp(&b.0)
@@ -81,7 +81,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ground_fallback_uses_reach_then_distance_and_id() {
+    fn ground_pick_uses_reach_then_distance_and_id() {
         let pick_at = |x: f32| {
             pick([(2, 2.0), (1, 0.0)].into_iter().map(|(id, at)| Candidate {
                 id: SquadId(id),
@@ -96,22 +96,32 @@ mod tests {
     }
 
     #[test]
-    fn outlines_rank_by_gap_then_camera_distance_then_id_even_off_deck() {
-        let candidates = [
-            (1, 0.0, 900.0, Some(0.0)),
-            (2, 1.0, 100.0, None),
-            (4, 0.0, 400.0, None),
-            (3, 0.0, 400.0, None),
+    fn deck_hits_rank_by_ground_even_when_an_outline_is_closer() {
+        let candidate = |id, ground, gap| Candidate {
+            id: SquadId(id),
+            ground_squared: Some(ground),
+            screen: Some((gap, 100.0)),
+        };
+        let squads = [candidate(1, 25.0, 0.0), candidate(2, 16.0, 100.0)];
+        assert_eq!(pick(squads.into_iter()), Some(SquadId(2)));
+        let squads = [candidate(2, 9.0, 0.0), candidate(1, 9.0, 121.0)];
+        assert_eq!(pick(squads.into_iter()), Some(SquadId(1)));
+    }
+
+    #[test]
+    fn over_sky_rank_by_camera_then_gap_then_id_within_allowance() {
+        let squads = [
+            (1, 0.0, 900.0),
+            (2, 100.0, 400.0),
+            (4, 1.0, 400.0),
+            (3, 1.0, 400.0),
+            (5, 101.0, 100.0),
         ];
-        let picked = pick(
-            candidates
-                .into_iter()
-                .map(|(id, gap, camera, ground_squared)| Candidate {
-                    id: SquadId(id),
-                    screen: Some((gap, camera)),
-                    ground_squared,
-                }),
-        );
+        let picked = pick(squads.into_iter().map(|(id, gap, camera)| Candidate {
+            id: SquadId(id),
+            screen: Some((gap, camera)),
+            ground_squared: None,
+        }));
         assert_eq!(picked, Some(SquadId(3)));
     }
 }

@@ -279,6 +279,14 @@ fn clip_ring(source: &Mesh, bounds: Rect) -> Mesh {
         unreachable!("the annulus mesh uses u32 indices");
     };
     let mut positions = Vec::new();
+    // If even the farthest corner cannot accommodate the full stroke,
+    // fit a smaller annulus to the short side before clipping at the edges.
+    let farthest = bounds.min.abs().max(bounds.max.abs());
+    let marker_scale = if farthest.length_squared() < RING_OUTER_RADIUS_M.powi(2) {
+        bounds.half_size().min_element() / RING_OUTER_RADIUS_M
+    } else {
+        1.0
+    };
     let mut polygon = Vec::with_capacity(7);
     let mut clipped = Vec::with_capacity(7);
     // Clip each triangle against the deck's four edges, retaining its winding and stroke.
@@ -286,7 +294,7 @@ fn clip_ring(source: &Mesh, bounds: Rect) -> Mesh {
         polygon.clear();
         polygon.extend(triangle.map(|index| {
             let [x, y, _] = vertices[index as usize];
-            Vec2::new(x, y)
+            Vec2::new(x, y) * marker_scale
         }));
         for (axis, limit, sign) in [
             (0, bounds.min.x, 1.0),
