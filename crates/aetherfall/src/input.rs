@@ -200,6 +200,8 @@ fn classify_mouse_gestures(
     mut mouse: ResMut<MouseGestures>,
 ) {
     *mouse = MouseGestures::default();
+    let in_match = *state.get() == AppState::Match;
+    let mut focused = true;
     for event in events.read() {
         match event {
             WindowEvent::KeyboardInput(key) => match key.key_code {
@@ -208,15 +210,36 @@ fn classify_mouse_gestures(
                 _ => {}
             },
             WindowEvent::KeyboardFocusLost(_) => *shifts = [false; 2],
-            WindowEvent::WindowFocused(focus)
-                if !focus.focused && windows.contains(focus.window) =>
-            {
-                *shifts = [false; 2];
-                mouse.focus_lost = true;
+            WindowEvent::WindowFocused(focus) if windows.contains(focus.window) => {
+                focused = focus.focused;
+                if !focused {
+                    *shifts = [false; 2];
+                    if in_match {
+                        *mouse = MouseGestures::default();
+                        gesture.0 = None;
+                        // Either release may go to another window.
+                        buttons.reset(MouseButton::Left);
+                        buttons.reset(MouseButton::Right);
+                    }
+                    mouse.focus_lost = true;
+                }
             }
-            WindowEvent::MouseButtonInput(button) => {
-                let shifted = shifts.contains(&true);
+            WindowEvent::MouseButtonInput(button)
+                if matches!(button.button, MouseButton::Left | MouseButton::Right) =>
+            {
                 let pressed = button.state.is_pressed();
+                if in_match && mouse.focus_lost {
+                    // The reset discarded Bevy's frame summary. Replay the remaining edges.
+                    if pressed {
+                        if !focused {
+                            continue;
+                        }
+                        buttons.press(button.button);
+                    } else {
+                        buttons.release(button.button);
+                    }
+                }
+                let shifted = shifts.contains(&true);
                 match button.button {
                     MouseButton::Left if !pressed => mouse.left_release_shifted = shifted,
                     MouseButton::Right => {
@@ -228,16 +251,6 @@ fn classify_mouse_gestures(
             }
             _ => {}
         }
-    }
-    if mouse.focus_lost && *state.get() == AppState::Match {
-        *mouse = MouseGestures {
-            focus_lost: true,
-            ..default()
-        };
-        gesture.0 = None;
-        // Either release may go to another window.
-        buttons.reset(MouseButton::Left);
-        buttons.reset(MouseButton::Right);
     }
 }
 
@@ -503,7 +516,7 @@ mod tests {
         input::{ButtonState, mouse::MouseButtonInput},
         math::DVec2,
         time::TimeUpdateStrategy,
-        window::{WindowFocused, WindowResolution},
+        window::{CursorGrabMode, CursorOptions, WindowFocused, WindowResolution},
     };
     use gt_settings::{OpenSettings, SettingsOpen};
 
@@ -1563,6 +1576,50 @@ mod tests {
         mouse(&mut app, MouseButton::Right, ButtonState::Released);
         app.update();
         assert_eq!(game(&app).outbox, [move_to(99, 64)]);
+    }
+
+    #[test]
+    fn a_right_click_after_same_frame_focus_regain_orders_a_move() {
+        let scratch = Scratch::new("input-focus-regain");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        app.world_mut().resource_mut::<Selection>().0.push(FIRST);
+        cursor(&mut app, window, Some(Vec2::new(720.0, 380.0)));
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        assert!(game(&app).outbox.is_empty());
+        let options = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(options.grab_mode, CursorGrabMode::Locked);
+        let hit = app.world().resource::<Pointer>().deck.unwrap();
+        assert_eq!(hit.island, STILLHOLD);
+        let cell = game(&app)
+            .sim
+            .grid(STILLHOLD, Layer::Deck)
+            .cell_at(to_pos2(hit.local))
+            .unwrap();
+
+        app.world_mut()
+            .write_message(WindowEvent::WindowFocused(WindowFocused {
+                window,
+                focused: false,
+            }));
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.world_mut()
+            .write_message(WindowEvent::WindowFocused(WindowFocused {
+                window,
+                focused: true,
+            }));
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
+
+        assert_eq!(game(&app).outbox, [move_to(cell.col, cell.row)]);
+        let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+        assert!(!buttons.pressed(MouseButton::Right));
+        assert!(buttons.just_released(MouseButton::Right));
+        let options = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(options.grab_mode, CursorGrabMode::None);
+        assert!(options.visible);
     }
 
     #[test]
