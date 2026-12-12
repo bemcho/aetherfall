@@ -215,13 +215,6 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 
 ### [M10](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m10-ledger-benches-shelf.md) · 1 Home HUD
 
-- [ ] **[agent-2]** **R015 Seed af_cards tree and ledger layout.** `af_cards/`, `data/home/tree_pla.ron`. `pwq test` → tree load and goldens. M10 T1 · 1 Home HUD. L. Serial, layout.
-- [ ] **[agent-6]** **R016 Add Salt-packed Seals.** `af_cards/pattern.rs`, `data/home/pattern_book.ron`. `pwq test` → T12 Kit VP. M10 T2 · 1 Home HUD. S.
-- [ ] **[agent-2]** **R017 Credit dusk income.** `af_home/purse.rs`. `pwq test` → purse balances. M10 T3 · 1 Home HUD. M.
-- [ ] **[agent-2]** **R018 Run both Bench jobs.** `af_home/jobs.rs`. `pwq test` → Long Count proof and nets credit. M10 T4 · 1 Home HUD. M.
-- [ ] **[agent-2]** **R019 Stop and resume kite Trial.** `af_home/jobs.rs`. `pwq test` → Ready a use after proof. M10 T5 · 4 Trial. M.
-- [ ] **[agent-2]** **R020 Grow Garden shelves.** `af_home/shelf.rs`. `pwq test` → two Plot limits. M10 T6 · 1 Home HUD. M.
-- [ ] **[agent-6]** **R021 Record both Bench fixtures.** `af_home/tests/golden.rs`. `pwq test` → long_count_day10 and shelves_and_nets. M10 T7 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R022 Replay held Home actions.** `home/driver.rs`. `pwq test` → paused command hashes. M10 T8 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R023 Select places and stop with S.** `home/pick.rs`, `home/input.rs`. `pwq test` → hit and stop actions. M10 T9 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R024 Expose hall progress, kite and case.** `home/views.rs`. `pwq test` → Bench state transitions. M10 T10 · 1 Home HUD. M.

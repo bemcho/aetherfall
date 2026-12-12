@@ -1,0 +1,6 @@
+[
+    (id: "P-PLA-2d", name: "Salt-packed Seals", discovery: "PLA-2d", kind: Kit, target: "Engineer", // V2 L5408
+     changes: [(SoldierHp, 10), (Damage, -1)], vp_before_100: (9175, 10000), vp_after_change_pm: (0, 0), // V2 L5408
+     cost_aether: 40, weight_lp: None, tier_gate: 2, exclusive_days: (15, 30), stage: 1, // V2 L5408
+     notes: "First-playable data row. No Storm immunity"), // V2 L5408
+]

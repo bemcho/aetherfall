@@ -1,7 +1,9 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
     data::HomeData,
-    ledger::{HomeState, Ledger},
+    ids::BenchId,
+    jobs::{self, JobChoice},
+    ledger::{Bench, DiscoveryState, HomeState, Ledger},
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
 };
 use af_sim::hash::Fnv64;
@@ -36,6 +38,29 @@ impl HomeSim {
             day: 1,
             fast_unlocked: setup.fast_from_start,
             prompts: vec![],
+            aether: af_sim::fixed::aether(data.start.aether.into()),
+            discoveries: data
+                .tree
+                .iter()
+                .map(|entry| {
+                    let state = if entry.kind == af_cards::tree::DiscoveryKind::Held {
+                        DiscoveryState::Free
+                    } else {
+                        DiscoveryState::Open
+                    };
+                    (entry.id.clone(), state)
+                })
+                .collect(),
+            benches: [0, 1].map(|id| Bench {
+                id: BenchId(id),
+                project: None,
+                away: None,
+            }),
+            projects: Default::default(),
+            next_project: 1,
+            shelves: vec![],
+            readied: Default::default(),
+            nets_rounds: 0,
         };
         Ok(Self {
             data,
@@ -48,8 +73,10 @@ impl HomeSim {
     pub fn step(&mut self, commands: &[HomeCommand]) {
         self.events.clear();
         for command in commands {
-            if command.tick == self.tick() {
-                self.apply(&command.action);
+            if command.tick == self.tick()
+                && let Err(reason) = self.apply(&command.action)
+            {
+                self.events.push(HomeEvent::Refused { reason });
             }
         }
         if self.blocked() {
@@ -58,19 +85,32 @@ impl HomeSim {
         if tick_of_day(self.tick()) == 0 {
             self.begin_day();
         }
+        if tick_of_day(self.tick()) == crate::time::DUSK_TICK {
+            crate::purse::bank_at_dusk(&mut self.state, &self.data, &mut self.events);
+            jobs::credit_at_dusk(&mut self.state, &self.data, &mut self.events);
+            jobs::complete_at_dusk(&mut self.state, &self.data, &mut self.events);
+        }
         self.state.tick += 1;
     }
 
-    fn apply(&mut self, action: &HomeAction) {
-        if let Err(reason) = self.check(action) {
-            self.events.push(HomeEvent::Refused { reason });
-            return;
-        }
+    fn apply(&mut self, action: &HomeAction) -> Result<(), HomeRefusal> {
+        self.check(action)?;
         match action {
+            HomeAction::PlaceShelf { plot } => {
+                crate::shelf::place(&mut self.state, &self.data, &mut self.events, *plot)?
+            }
+            HomeAction::Stop { bench } => jobs::stop(&mut self.state, &mut self.events, *bench),
             HomeAction::Dismiss(prompt) => self.state.ledger.prompts.retain(|p| p != prompt),
+            HomeAction::Assign { bench, job } => jobs::assign(
+                &mut self.state,
+                &self.data,
+                &mut self.events,
+                *bench,
+                job.clone(),
+            )?,
         }
+        Ok(())
     }
-
     fn begin_day(&mut self) {
         let day = self.day();
         self.state.ledger.day = day;
@@ -79,18 +119,39 @@ impl HomeSim {
             self.state.ledger.prompts.push(Prompt::StartCard);
             self.events.push(HomeEvent::PromptOpened(Prompt::StartCard));
         }
+        jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
+        jobs::trial_check_at_dawn(&mut self.state, &self.data, &mut self.events);
+        crate::shelf::appear_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
-
+    pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
+        jobs::offers(&self.state, &self.data, bench)
+    }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
         if self.ledger().prompts.iter().any(|p| answers(action, p)) {
             Ok(())
         } else if self.blocked() {
             Err(HomeRefusal::Blocked)
         } else {
-            Err(HomeRefusal::NotOffered)
+            match action {
+                HomeAction::PlaceShelf { plot } => {
+                    crate::shelf::check_place(&self.state, &self.data, *plot)
+                }
+                HomeAction::Stop { bench } => jobs::check_stop(&self.state, &self.data, *bench),
+                HomeAction::Dismiss(_) => Err(HomeRefusal::NotOffered),
+                HomeAction::Assign { bench, job } => {
+                    jobs::check_assign(&self.state, &self.data, *bench, job)
+                }
+            }
         }
     }
 
+    pub fn income_per_day(&self) -> af_sim::fixed::Aether60 {
+        crate::purse::income_per_day(&self.state, &self.data)
+    }
+    #[cfg(test)]
+    pub(crate) fn state_mut(&mut self) -> &mut HomeState {
+        &mut self.state
+    }
     pub fn tick(&self) -> HomeTick {
         self.state.tick
     }
@@ -242,8 +303,47 @@ mod tests {
             [
                 (0, DayBegan { day: 1 }),
                 (0, PromptOpened(StartCard)),
+                (
+                    180,
+                    HomeEvent::Dusk {
+                        banked: af_sim::fixed::aether(15)
+                    }
+                ),
+                (
+                    180,
+                    HomeEvent::BenchDay {
+                        bench: BenchId(1),
+                        project: ProjectId(1)
+                    }
+                ),
                 (240, DayBegan { day: 2 }),
-                (480, DayBegan { day: 3 })
+                (
+                    420,
+                    HomeEvent::Dusk {
+                        banked: af_sim::fixed::aether(15)
+                    }
+                ),
+                (
+                    420,
+                    HomeEvent::BenchDay {
+                        bench: BenchId(1),
+                        project: ProjectId(1)
+                    }
+                ),
+                (480, DayBegan { day: 3 }),
+                (
+                    660,
+                    HomeEvent::Dusk {
+                        banked: af_sim::fixed::aether(15)
+                    }
+                ),
+                (
+                    660,
+                    HomeEvent::BenchDay {
+                        bench: BenchId(1),
+                        project: ProjectId(1)
+                    }
+                )
             ]
         );
     }

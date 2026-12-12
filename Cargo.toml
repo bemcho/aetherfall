@@ -13,6 +13,7 @@ bevy = { version = "0.20.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
 af_sim = { path = "crates/af_sim" }
+af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
 af_bot = { path = "crates/af_bot" }
 gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }

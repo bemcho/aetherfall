@@ -286,7 +286,7 @@ const BUILDING_KINDS: [BuildingKind; 5] = [
     BuildingKind::Wall,
 ];
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct UnitDef {
     pub name: String,
     pub faction: Faction,
@@ -306,7 +306,7 @@ pub struct UnitDef {
     pub bridge_terms: Option<BridgeTerms>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct WeaponDef {
     pub name: String,
     pub damage: i32,
@@ -318,7 +318,7 @@ pub struct WeaponDef {
     pub set_s: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct BridgeTerms {
     pub cost: i32,
     pub build_s: u32,

@@ -9,6 +9,7 @@ publish.workspace = true
 testkit = []
 
 [dependencies]
+af_cards.workspace = true
 af_sim.workspace = true
 serde.workspace = true
 ron.workspace = true
