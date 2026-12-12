@@ -81,7 +81,7 @@ cargo run -p af_headless -- rerecord --all
 | S | Stop the selected squad. |
 | Arrow keys, screen edge, or middle-mouse drag | Pan the camera. Agent playtests disable edge pan. |
 | Mouse wheel | Zoom. |
-| Escape | Open or close Settings. |
+| Escape | Pause or resume the match. The pause menu offers Resume, Settings and Quit. Escape returns from Settings or the quit question to the pause menu. |
 | F12 | Quit under `--agent-playtest`. |
 
 ## Contributing
