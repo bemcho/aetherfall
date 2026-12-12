@@ -1,0 +1,6 @@
+aetherfall-home-log 1 data=57a287910b080192 pack=none
+(age_seed:1,fast_from_start:false)
+(tick:1,action:Dismiss(StartCard))
+(tick:1,action:PlaceShelf(plot:0))
+(tick:1300,action:PlaceShelf(plot:1))
+(tick:1300,action:PlaceShelf(plot:1))
