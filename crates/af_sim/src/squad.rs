@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnchorId, BridgeId, BuildingId, Cell, IslandId, Layer, Len, LipId, MilliHp, PillarId, Pos2,
-    Seat, SquadId, UnitTypeId,
-    data::UnitDef,
+    Seat, SquadId, Tick, UnitTypeId,
+    data::{SuppressionRules, UnitDef},
     event::{LossCause, SimEvent},
     hp,
     sim::MatchState,
@@ -20,6 +20,11 @@ pub struct Squad {
     pub place: Place,
     pub order: Order,
     pub step_carry: Len,
+    pub still_ticks: u16,
+    pub accumulator: i32,
+    pub suppression: MilliHp,
+    pub last_fired_on: Tick,
+    pub target: Option<Target>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -46,6 +51,8 @@ pub enum Order {
     Idle,
     Move { to: Dest },
     AttackMove { to: Dest },
+    Attack { target: Target },
+    Hold,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -100,6 +107,10 @@ pub(crate) fn remove_squad(
 }
 
 impl Squad {
+    pub fn pinned(&self, rules: &SuppressionRules) -> bool {
+        self.suppression >= hp(i64::from(rules.pinned_at))
+    }
+
     pub fn living(&self, unit: &UnitDef) -> u8 {
         let soldier_hp = hp(i64::from(unit.soldier_hp));
         let pool = self.hp.max(0);
@@ -110,6 +121,16 @@ impl Squad {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_squad_is_pinned_from_fifty() {
+        let (sim, ids) = staged(&[(Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37)]);
+        let mut squad = sim.squad(ids[0]).unwrap().clone();
+        let rules = &sim.data().balance.suppression;
+        squad.suppression = 49_999;
+        assert!(!squad.pinned(rules));
+        squad.suppression = 50_000;
+        assert!(squad.pinned(rules));
+    }
     use crate::{
         Layer, Seat,
         testkit::{BELLWETHER, staged},

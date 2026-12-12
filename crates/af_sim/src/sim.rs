@@ -1,7 +1,7 @@
 //! Match construction, command application and the deterministic tick.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     hash::{Hash, Hasher},
 };
@@ -64,6 +64,7 @@ pub(crate) struct MatchState {
     pub(crate) players: [Player; 2],
     /// The scenario's scripted hits, read by phase 3.
     pub(crate) hits: Vec<ScriptedHit>,
+    pub(crate) visible: [BTreeSet<SquadId>; 2],
 }
 
 pub struct Sim {
@@ -97,6 +98,7 @@ impl Sim {
             destruction: Vec::new(),
             players: Seat::BOTH.map(|seat| start_player(&data, seat, setup.scenario.aether)),
             hits: Vec::new(),
+            visible: Default::default(),
         };
         for (index, spawn) in setup.scenario.squads.iter().enumerate() {
             spawn_squad(&mut state, &data, spawn).map_err(|why| SetupError {
@@ -128,6 +130,13 @@ impl Sim {
         phase_hits(&mut self.state, &self.data, &mut self.events);
         phase_tide(&mut self.state, &self.data, &mut self.events);
         movement::move_squads(&mut self.state, &self.data);
+        for squad in self.state.squads.values_mut() {
+            let rate = self.data.unit(squad.unit).weapon.fire_rate_pm;
+            squad.accumulator = squad
+                .accumulator
+                .saturating_add(rate)
+                .min(self.data.balance.combat.accumulator_full);
+        }
         phase_bodies(&mut self.state, &self.data);
         phase_falls(&mut self.state, &self.data, &mut self.events);
         self.state.tick = self.state.tick.saturating_add(1);
@@ -291,6 +300,11 @@ fn spawn_squad(state: &mut MatchState, data: &GameData, spawn: &SquadSpawn) -> R
             place: Place::Ground { island, layer, pos },
             order: Order::Idle,
             step_carry: 0,
+            still_ticks: 0,
+            accumulator: 0,
+            suppression: 0,
+            last_fired_on: 0,
+            target: None,
         },
     );
     Ok(())
@@ -327,7 +341,10 @@ fn check_hit(state: &MatchState, hit: &ScriptedHit) -> Result<(), String> {
 
 fn check_action(state: &MatchState, seat: Seat, action: &Action) -> Result<(), Refusal> {
     let squads = match action {
-        Action::Move { squads, .. } | Action::Stop { squads } => squads,
+        Action::Move { squads, .. }
+        | Action::Attack { squads, .. }
+        | Action::Hold { squads }
+        | Action::Stop { squads } => squads,
     };
     if squads.is_empty() {
         return Err(Refusal::UnknownId);
@@ -367,9 +384,19 @@ fn apply_commands(state: &mut MatchState, events: &mut Vec<SimEvent>, commands: 
                     movement::order_move(state, id, *to, *attack);
                 }
             }
+            Action::Attack { squads, target } => {
+                for &id in squads {
+                    movement::order_stop(state, id, Order::Attack { target: *target });
+                }
+            }
+            Action::Hold { squads } => {
+                for &id in squads {
+                    movement::order_stop(state, id, Order::Hold);
+                }
+            }
             Action::Stop { squads } => {
                 for &id in squads {
-                    movement::order_stop(state, id);
+                    movement::order_stop(state, id, Order::Idle);
                 }
             }
         }
@@ -572,6 +599,17 @@ fn flood_damage(state: &mut MatchState, data: &GameData, island: IslandId) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_accumulator_fills_at_the_fire_rate_and_holds_at_full() {
+        use crate::testkit::{BELLWETHER, run, staged};
+        let (mut sim, ids) =
+            staged(&[(Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37)]); // fire_rate_pm 900
+        run(&mut sim, &[], 21); // 22 steps
+        assert_eq!(sim.squad(ids[0]).unwrap().accumulator, 19_800);
+        run(&mut sim, &[], 22);
+        assert_eq!(sim.squad(ids[0]).unwrap().accumulator, 20_000); // 20,700 held at full
+    }
+
     #[test]
     fn a_scenario_squad_may_start_on_the_underside() {
         use crate::testkit::{BELLWETHER, staged};
