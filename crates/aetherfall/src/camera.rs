@@ -1,8 +1,10 @@
 //! Match camera orbit, pan and zoom.
 
 use af_sim::{IslandId, SquadId};
+use bevy::camera::RenderTarget;
 use bevy::input::common_conditions::input_just_released;
 use bevy::prelude::*;
+use bevy::window::{PrimaryWindow, WindowRef};
 use gt_camera::{
     DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraFloor, OrbitCameraMouse,
     OrbitCameraPan, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys,
@@ -174,7 +176,35 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
                 .in_set(OrbitCameraSystems),
         )
             .run_if(in_state(AppState::Match)),
+    )
+    .add_systems(
+        PostUpdate,
+        refresh_match_camera_for_window_size
+            .before(bevy::camera::CameraUpdateSystems)
+            .run_if(in_state(AppState::Match)),
     );
+}
+
+fn refresh_match_camera_for_window_size(
+    primary_windows: Query<&Window, (With<PrimaryWindow>, Changed<Window>)>,
+    mut cameras: Query<(&Camera, &RenderTarget, &mut Projection), With<OrbitCamera>>,
+) {
+    let Ok(window) = primary_windows.single() else {
+        return;
+    };
+    let physical_size = window.resolution.physical_size();
+    for (camera, target, mut projection) in &mut cameras {
+        if camera.viewport.is_none()
+            && matches!(target, RenderTarget::Window(WindowRef::Primary))
+            && camera.computed.target_info.as_ref().is_some_and(|info| {
+                info.physical_size != physical_size
+                    || info.scale_factor != window.resolution.scale_factor()
+            })
+        {
+            // Bevy's camera_system refreshes target info when Projection changes.
+            projection.set_changed();
+        }
+    }
 }
 
 fn begin_rotation(
@@ -314,10 +344,15 @@ fn surface_height(surfaces: &Query<(&DeckSurface, &Transform)>, x: f32, z: f32) 
 
 #[cfg(test)]
 mod tests {
+    use bevy::asset::AssetApp;
     use bevy::input::ButtonState;
     use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
     use bevy::input::touch::TouchPhase;
-    use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent, WindowFocused};
+    use bevy::render::{camera::camera_system, texture::ManualTextureViews};
+    use bevy::window::{
+        CursorGrabMode, CursorOptions, PrimaryWindow, WindowCreated, WindowEvent, WindowFocused,
+        WindowResized, WindowScaleFactorChanged,
+    };
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
@@ -344,6 +379,19 @@ mod tests {
         app.update();
         app.update();
         app
+    }
+
+    fn camera_target_size(app: &mut App) -> UVec2 {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&Camera, With<OrbitCamera>>()
+            .single(world)
+            .unwrap()
+            .computed
+            .target_info
+            .as_ref()
+            .unwrap()
+            .physical_size
     }
 
     fn orbit(app: &mut App) -> Orbit {
@@ -395,6 +443,52 @@ mod tests {
             .set(AppState::Match);
         app.update();
         assert_eq!(cameras.iter(app.world()).count(), 1);
+    }
+
+    #[test]
+    fn primary_window_resize_refreshes_the_match_camera_without_a_resize_message() {
+        let scratch = Scratch::new("camera-window-resize");
+        let mut app = setup_app(&scratch, IslandId(0));
+        app.init_asset::<Image>()
+            .init_resource::<ManualTextureViews>()
+            .add_message::<WindowCreated>()
+            .add_message::<WindowResized>()
+            .add_message::<WindowScaleFactorChanged>()
+            .add_systems(
+                PostUpdate,
+                camera_system.in_set(bevy::camera::CameraUpdateSystems),
+            );
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    resolution: bevy::window::WindowResolution::new(1280, 720),
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        app.update();
+        app.update();
+        assert_eq!(camera_target_size(&mut app), UVec2::new(1280, 720));
+
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(1920, 1080);
+        app.update();
+        assert_eq!(camera_target_size(&mut app), UVec2::new(1920, 1080));
+
+        let world = app.world_mut();
+        let mut cameras = world.query_filtered::<Ref<Projection>, With<OrbitCamera>>();
+        let last_changed = cameras.single(world).unwrap().last_changed();
+        app.update();
+        assert_eq!(
+            cameras.single(app.world()).unwrap().last_changed(),
+            last_changed,
+            "an unchanged window must not force another camera refresh"
+        );
     }
 
     #[test]
