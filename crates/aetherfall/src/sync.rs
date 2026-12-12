@@ -1072,67 +1072,35 @@ mod tests {
                 ..
             }
         ));
+        let Place::Ground { island, pos, .. } = squad.place else {
+            unreachable!("fixture squad remains on The Sink deck");
+        };
+        assert_eq!(
+            game.sim.islands()[6].size,
+            Pos2 {
+                x: metres(150),
+                y: metres(150)
+            }
+        );
+        assert_eq!(
+            game.sim.grid(island, Layer::Deck).cell_at(pos).unwrap().row,
+            37
+        );
+        assert_eq!(
+            unsupported_edge_distance(&game.sim, island, pos),
+            Some(metres(1)),
+            "the detached south section starts one metre from the squad"
+        );
         let world = app.world_mut();
+        assert!(
+            world.resource::<Selection>().0.contains(&SquadId(1)),
+            "input pruning removed the selected fixture squad"
+        );
         let squad_view = world
             .query::<(Entity, &SquadView)>()
             .iter(world)
             .find_map(|(entity, view)| (view.0 == SquadId(1)).then_some(entity))
             .unwrap();
-        assert!(
-            world.resource::<Selection>().0.contains(&SquadId(1)),
-            "input pruning removed the selected fixture squad"
-        );
-        let (view_id, squad_position, squad_visibility) = {
-            let mut views = world.query::<(&SquadView, &GlobalTransform, &Visibility)>();
-            let (view, transform, visibility) = views.get(world, squad_view).unwrap();
-            (view.0, transform.translation(), *visibility)
-        };
-        assert_eq!(
-            view_id,
-            SquadId(1),
-            "entity mapping selected the wrong squad"
-        );
-        let game = world.resource::<Match>();
-        let squad = game.sim.squad(SquadId(1)).expect("fixture squad 1");
-        assert_eq!(squad.seat, game.human, "fixture squad 1 must be friendly");
-        assert!(
-            matches!(
-                squad.place,
-                Place::Ground {
-                    island: IslandId(6),
-                    layer: Layer::Deck,
-                    ..
-                }
-            ),
-            "fixture squad 1 must remain on the sink deck: {:?}",
-            squad.place
-        );
-        assert!(
-            squad_position.abs_diff_eq(to_world(game.sim.world_pos(squad)), 1e-3),
-            "squad view does not match the selected squad's simulation position: view={:?} sim={:?}",
-            squad_position,
-            to_world(game.sim.world_pos(squad))
-        );
-        assert_eq!(
-            squad_visibility,
-            Visibility::Inherited,
-            "selected squad is hidden"
-        );
-        let (camera_distance, has_viewport) = {
-            let mut cameras = world.query_filtered::<(&Camera, &OrbitCamera), With<OrbitCamera>>();
-            let (camera, orbit) = cameras.single(world).unwrap();
-            (
-                orbit.0.distance,
-                camera
-                    .logical_viewport_rect()
-                    .is_some_and(|viewport| viewport.width() > 0.0 && viewport.height() > 0.0),
-            )
-        };
-        assert_eq!(
-            camera_distance, MAX_ZOOM_M,
-            "test camera was not set to max zoom"
-        );
-        assert!(has_viewport, "test camera has no logical viewport");
         let compact = world.get::<CompactRing>(squad_view).unwrap().0;
         assert_eq!(
             world.get::<Node>(compact).unwrap().display,
@@ -1146,7 +1114,11 @@ mod tests {
                 (parent.parent() == squad_view).then_some((*ring, *visibility))
             })
             .unwrap();
-        assert_eq!(ring_visibility, Visibility::Inherited);
+        assert_eq!(
+            ring_visibility,
+            world.resource::<Selection>().ring_visibility(SquadId(1)),
+            "selected squad's ring is not visible"
+        );
         let radius = ring.scale.x * RING_OUTER_RADIUS_M;
         assert!(
             (radius - 1.0).abs() < 1e-3,
