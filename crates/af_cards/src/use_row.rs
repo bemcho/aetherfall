@@ -130,3 +130,26 @@ pub struct Use {
     pub sounding: bool,
     pub keel_part: Option<Field>,
 }
+
+impl Effect {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::GleanPerDay { .. } => "GleanPerDay",
+            Self::BenchDayDiscount { .. } => "BenchDayDiscount",
+            Self::AetherDiscount { .. } => "AetherDiscount",
+            Self::HoldDiscount { .. } => "HoldDiscount",
+            Self::CityLoad(..) => "CityLoad",
+            Self::CityLift(..) => "CityLift",
+            Self::LiftLossPerMonth(..) => "LiftLossPerMonth",
+            Self::RemainingOnce(..) => "RemainingOnce",
+            Self::RemainingPerMending(..) => "RemainingPerMending",
+            Self::RelightRatio(..) => "RelightRatio",
+            Self::AnchorsPerGround(..) => "AnchorsPerGround",
+            Self::Headroom(..) => "Headroom",
+            Self::Bench(..) => "Bench",
+            Self::BenchesPerJob(..) => "BenchesPerJob",
+            Self::Pattern(..) => "Pattern",
+            Self::Text => "Text",
+        }
+    }
+}

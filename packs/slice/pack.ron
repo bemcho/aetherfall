@@ -1,0 +1,2 @@
+Pack(id: "slice", title: "Aetherfall slice (empty placeholder)", version: (0, 0, 0), format: 1, card_count: 0,
+    content_hash: "sha256:2f554eda7b99c60fe75f3689c13d1085b4dfdf906ba4b1f5960dfba0698270ac", build_date: "2026-12-11", sources: [])   // HARCH 4.11, H-empty; replaced by `packsmith build` in M15 Task 15

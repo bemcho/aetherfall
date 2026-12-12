@@ -1,0 +1,9 @@
+// The slice's tag rows (HARCH 4.8). Cut 1 adds ENG (V3 L441-L446). A second tag from another field needs its row from V3 L441-L476 added here in the same commit.
+[
+    TagRow(id: "weather", field: PLA, covers: "Storms, atmospheric dynamics, forecasting", areas: (Science, People, Planet), relic: false), // V3 L471
+    TagRow(id: "climate", field: PLA, covers: "Atmospheric chemistry, long-term change, intervention", areas: (Science, Planet, People), relic: false), // V3 L472
+    TagRow(id: "giant-planets", field: PLA, covers: "Gas giants, planetary atmospheres, exoplanets", areas: (Science, Planet, Horizon), relic: false), // V3 L473
+    TagRow(id: "deep-survey", field: PLA, covers: "Soundings, remote sensing, geophysics", areas: (War, Science, Horizon), relic: false), // V3 L474
+    TagRow(id: "recovery", field: PLA, covers: "Salvage, resources, hazards", areas: (War, Planet, Horizon), relic: false), // V3 L475
+    TagRow(id: "the-tide", field: PLA, covers: "The Race, Aether chemistry, the storm passage", areas: (War, Planet, People), relic: true), // V3 L476
+]

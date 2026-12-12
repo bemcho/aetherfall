@@ -1,0 +1,37 @@
+// V3 frame 4 (L510-L545) with fiction 7.4's Planet caps (L541), pack 3.5's movable measures (L4009),
+// and the text limits of checks 12 and 13 (L2029-L2030). Points are in halves (H45).
+Band(
+    tiers: [ // V3 L515-L546
+        TierBand(tier: 2, min_half: 4, max_half: 6, largest_rise: 2,                                 // V3 L515-L516
+            limits: Limits(remaining_once: 8, remaining_per_mending: 4, city_load_lp: -300, headroom_lp: 20, // V3 L515-L546
+                glean_per_day: 2, bench_day_percent: 15, aether_discount_percent: 10, hold_discount_lp: 5),  // V3 L524-L531
+            planet_caps: (once: 4, per_mending: 2),                                                    // V3 L542
+            common_effect_max_half: None),                                                            // V3 L546
+        TierBand(tier: 3, min_half: 6, max_half: 8, largest_rise: 3, // V3 L515-L546
+            limits: Limits(remaining_once: 12, remaining_per_mending: 4, city_load_lp: -600, headroom_lp: 40, // V3 L515-L546
+                glean_per_day: 3, bench_day_percent: 15, aether_discount_percent: 15, hold_discount_lp: 5), // V3 L515-L546
+            planet_caps: (once: 4, per_mending: 2), common_effect_max_half: Some(2)), // V3 L515-L546
+        TierBand(tier: 4, min_half: 8, max_half: 10, largest_rise: 3, // V3 L515-L546
+            limits: Limits(remaining_once: 16, remaining_per_mending: 6, city_load_lp: -900, headroom_lp: 60, // V3 L515-L546
+                glean_per_day: 4, bench_day_percent: 15, aether_discount_percent: 20, hold_discount_lp: 10), // V3 L515-L546
+            planet_caps: (once: 8, per_mending: 4), common_effect_max_half: Some(2)), // V3 L515-L546
+    ],
+    prices: Prices(perm_half: 2, days_half: 1, half_price_days: [30, 60],                             // V3 L523
+        remaining_once_cores: 4, remaining_per_mending_cores: 2, city_load_lp: 300, headroom_lp: 20,  // V3 L524-L527
+        glean_aether: 1,                                                                               // V3 L528
+        bench_day: [(percent: 10, fields: 1, points: 2), (percent: 15, fields: 1, points: 3), (percent: 15, fields: 2, points: 4)], // V3 L529
+        aether_discount: (percent: 10, points: 2), hold_discount: (lp: 5, points: 2)),                 // V3 L530-L531
+    forbidden_kinds: ["Bench", "BenchesPerJob", "CityLift", "LiftLossPerMonth", "RelightRatio", "AnchorsPerGround"], // V3 L534
+    shapes: Shapes(movable: [Hearth, Guard, Share, Ground],                                            // V3 L4053
+        war_guard: 2,                                                                                  // V3 L540
+        method: Wide, method_cost_days: 30,                                                            // V3 L541; owner call V3 13.1 #19
+        method_small: (glean_per_day: 1, hold_buildings_lp: 5),                                        // V3 L541
+        planet_rise: Ground,                                                                           // V3 L542
+        people_rises: [Hearth, Share, Guard], people_optional: ["Headroom", "CityLoad", "HoldDiscount"], // V3 L543
+        venture_cost: (Hearth, -1, 60), venture_max_effects: 2, venture_sounding_tiers: [2, 3]),       // V3 L544
+    author_cap: 3,                                                                                     // V3 L365; owner call V3 13.1 #20
+    text: TextLimits(max_words: 120, known_sentences: (1, 2), found_sentences: (2, 3), matters_sentences: (1, 2), // V3 L2032-L2033
+        max_terms: 4, found_first_max_words: 22, known_max_words: 38,                                  // V3 L2032-L2033
+        lead_max_words: 60,                                                                            // V3 L2839: the Trial's lead, never over 60
+        abbreviations: ["e.g.", "i.e.", "et al.", "etc.", "approx.", "vs.", "Fig.", "Dr.", "St.", "Mt.", "No."]), // H46, HARCH 4.8; dated corrections go here, in the game branch
+)
