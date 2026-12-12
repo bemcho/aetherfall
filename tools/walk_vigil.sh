@@ -57,7 +57,7 @@ def mint_columns(base, shot):
     columns = []
     for i in range(0, len(shot), 3):
         r, g, b = shot[i:i + 3]
-        if g - r >= 32 and b - r >= 15 and g - b >= 10 and g - base[i + 1] >= 8:
+        if g - r >= 32 and b - r >= 15 and g - b >= 5 and g - base[i + 1] >= 8:
             columns.append(i // 3 % crop)
     return columns
 
@@ -75,7 +75,7 @@ evidence = (
     f"12 m cap {cap_px:.2f} px), compact marker {compact_width} px "
     f"(expected {'present' if compact_expected else 'hidden'})"
 )
-if len(deck_pixels) < min(8, int(expected_px)) or abs(deck_width - expected_px) > 2:
+if len(deck_pixels) < 8 or abs(deck_width - expected_px) > 2:
     sys.exit(f"{evidence} (deck ring must match its independent projection)")
 if compact_expected and (
     len(compact_pixels) < 8 or abs(compact_width - scale * 16) > 4
