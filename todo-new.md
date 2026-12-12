@@ -432,7 +432,6 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 - [ ] **[agent-4]** **M005 Match heading, body, medium and mono roles using installed fonts.** `assets/fonts/`, `ui_theme.rs`. `pwq verify` → skeleton glyphs and weights, no fallback. Elevation T2 fonts · 11 Elevation. M.
 - [ ] **[agent-4]** **M006 Complete stroke icons and real/fiction pills.** `assets/`, `ui_theme.rs`. `pwq test` → word labels stay visible. Elevation T2 icons · 11 Elevation. M.
-- [ ] **[agent-3]** **M007 Compare raised, pressed and reduced states with Elevation.dc.html.** `ui_feedback.rs`. `pwq verify` → skeleton Settings screenshot pairs, B keeps navigation. Elevation T3 board · 11 Elevation. M.
 
 ### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md) · 1 Home HUD · audio decision · reuse for M18 T8
 

@@ -637,7 +637,9 @@ pub fn add_ui_feedback(app: &mut App, flags: &Flags) {
     if forced {
         info!("ui_feedback: reduce motion forced on");
     }
-    app.world_mut().resource_mut::<ReduceMotion>().forced = forced;
+    if app.world().resource::<ReduceMotion>().forced != forced {
+        app.world_mut().resource_mut::<ReduceMotion>().forced = forced;
+    }
     app.init_resource::<FrameModal>()
         .init_resource::<DialogSpaceActivation>()
         .add_message::<UiCueRequest>()
@@ -1411,12 +1413,12 @@ mod tests {
         app.world().resource::<InputFocus>().get().unwrap()
     }
 
-    fn settings_row(app: &mut App) -> Entity {
+    fn settings_label_parent(app: &mut App, name: &str) -> Entity {
         let world = app.world_mut();
         let label = world
             .query::<(Entity, &Text)>()
             .iter(world)
-            .find_map(|(e, text)| (text.0 == "Mode").then_some(e))
+            .find_map(|(e, text)| (text.0 == name).then_some(e))
             .unwrap();
         world.get::<ChildOf>(label).unwrap().parent()
     }
@@ -1472,6 +1474,48 @@ mod tests {
     }
 
     #[test]
+    fn settings_apply_matches_raised_pressed_and_reduced_states() {
+        for reduced in [false, true] {
+            let scratch = Scratch::new("apply-elevation");
+            let mut app = ui_app(&scratch, &[], false);
+            app.world_mut().resource_mut::<ReduceMotion>().setting = reduced;
+            open_settings(&mut app);
+            let face = settings_label_parent(&mut app, "Apply");
+            let hit = app.world().get::<ChildOf>(face).unwrap().parent();
+            let check = |app: &App, state, offset| {
+                matches_surface(
+                    app,
+                    face,
+                    ButtonLook::Brass.components(state, &mut Node::default()),
+                );
+                let transform = |entity| *app.world().get::<UiTransform>(entity).unwrap();
+                assert_eq!(transform(hit), UiTransform::IDENTITY);
+                assert_eq!(transform(face).translation.y, offset);
+            };
+            check(&app, ButtonState::Rest, px(0));
+            move_onto(&mut app, hit);
+            if !reduced {
+                assert_eq!(
+                    app.world().get::<UiTransform>(face).unwrap().translation.y,
+                    px(0)
+                );
+                step(&mut app, 120);
+            }
+            check(&app, ButtonState::Hover, px(-2));
+            press(&mut app, hit);
+            if !reduced {
+                step(&mut app, 120);
+            }
+            check(&app, ButtonState::Pressed, px(1));
+            release_elsewhere(&mut app, hit);
+            if !reduced {
+                step(&mut app, 120);
+            }
+            check(&app, ButtonState::Hover, px(-2));
+        }
+    }
+
+    #[test]
     fn reduce_motion_and_apply_share_the_ui_cue_limiter() {
         let scratch = Scratch::new("reduce-cues");
         let mut app = ui_app(&scratch, &[], true);
@@ -1494,7 +1538,7 @@ mod tests {
         let mut app = ui_app(&scratch, &[], true);
         no_template_sounds(&mut app);
         let root = open_settings(&mut app);
-        let row = settings_row(&mut app);
+        let row = settings_label_parent(&mut app, "Mode");
         move_onto(&mut app, row);
         expect(&mut app, &[(UiCue::Hover, row)]);
         key_cue(&mut app, KeyCode::ArrowDown, &[]);
@@ -1647,7 +1691,7 @@ mod tests {
         assert!(!app.world().contains_resource::<SettingsOpen>());
         step(&mut app, 45);
         open_settings(&mut app);
-        let row = settings_row(&mut app);
+        let row = settings_label_parent(&mut app, "Mode");
         move_onto(&mut app, row);
         expect(&mut app, &[(UiCue::Hover, row)]);
         key_cue(&mut app, KeyCode::Escape, &[]);
