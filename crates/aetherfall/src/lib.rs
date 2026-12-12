@@ -24,7 +24,8 @@ use gt_camera::OrbitCameraPlugin;
 use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
 use gt_settings::{
-    Binding, Defaults, DisplayMode, DisplaySettings, PixelSize, PresetChanged, SettingsPlugin,
+    Binding, Defaults, DisplayMode, DisplaySettings, PixelSize, PresetChanged, Settings,
+    SettingsPlugin,
 };
 
 use args::Flags;
@@ -80,6 +81,7 @@ impl Plugin for AetherfallPlugin {
         let game =
             build_match(&flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
         app.init_state::<AppState>()
+            .insert_resource(DisplayTrace::from_args(args))
             .add_plugins((
                 AgentPlaytestPlugin::from_args(args.clone(), AppState::Match),
                 FrameTracePlugin::from_args(args.clone(), AppState::Match, COLUMNS.to_vec()),
@@ -88,9 +90,63 @@ impl Plugin for AetherfallPlugin {
                 OrbitCameraPlugin::default(),
                 settings_plugin(args.clone()),
             ))
-            .add_systems(Update, apply_preset.before(GovernorSystems));
+            .add_systems(Update, apply_preset.before(GovernorSystems))
+            .add_systems(Update, log_display_settings);
         add_game(app, flags, game);
     }
+}
+
+#[derive(Resource)]
+struct DisplayTrace {
+    settings_path: String,
+    last_sizes: Option<(PixelSize, PixelSize)>,
+}
+
+impl DisplayTrace {
+    fn from_args(args: &[String]) -> Self {
+        let settings_path = args
+            .iter()
+            .position(|arg| arg == "--settings")
+            .and_then(|index| args.get(index + 1))
+            .filter(|value| !value.starts_with("--"))
+            .map_or_else(
+                || {
+                    gt_settings::data_folder(GAME_ID)
+                        .map(|folder| folder.join("settings.txt"))
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|error| format!("unavailable ({error})"))
+                },
+                |path| path.clone(),
+            );
+        Self {
+            settings_path,
+            last_sizes: None,
+        }
+    }
+}
+
+fn log_display_settings(
+    settings: Res<Settings>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut trace: ResMut<DisplayTrace>,
+) {
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let configured = settings.display();
+    let window_size = PixelSize {
+        width: window.resolution.physical_width(),
+        height: window.resolution.physical_height(),
+    };
+    let sizes = (configured.size, window_size);
+    if trace.last_sizes == Some(sizes) {
+        return;
+    }
+    info!(
+        "Display settings: file={} mode={} size={} window={}",
+        trace.settings_path, configured.mode, configured.size, window_size
+    );
+    trace.last_sizes = Some(sizes);
 }
 
 pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
