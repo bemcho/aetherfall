@@ -30,6 +30,7 @@ const MONTHS_PER_YEAR: u16 = 12; // V2 L470
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HomeData {
+    pub jobs: JobRules,
     pub clock: ClockRules,
     pub calendar: CalendarRules,
     pub start: StartRules,
@@ -178,6 +179,7 @@ impl HomeData {
         data.calendar.validate(data.clock.month_days)?;
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
         data.validate_tree()?;
+        data.validate_jobs()?;
         data.patterns =
             parse_patterns(patterns).map_err(|e| HomeDataError::at(PATTERNS_FILE, "(parse)", e))?;
         data.validate_patterns()?;
@@ -420,5 +422,83 @@ mod tests {
                 .hash(),
             hash
         );
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobRules {
+    pub long_count: LongCountRules,
+    pub mending_nets: NetsRules,
+    pub ready_use: ReadyRules,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LongCountRules {
+    pub discovery: String,
+    pub bench: u8,
+    pub trial_bench_day: u16,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetsRules {
+    pub bench_days: u16,
+    pub tables_bench_days: u16,
+    pub pays_aether: i32,
+    pub fixed_bench: u8,
+    pub fixed_to_day: Day,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadyRules {
+    pub bench_days: u16,
+    pub tables_bench_days: u16,
+    pub from_day: Day,
+}
+impl HomeData {
+    fn validate_jobs(&self) -> Result<(), HomeDataError> {
+        let long = &self.jobs.long_count;
+        let nets = &self.jobs.mending_nets;
+        let ready = &self.jobs.ready_use;
+        let cost = self
+            .entry(&long.discovery)
+            .filter(|e| e.first_playable == af_cards::tree::Playable::Researchable)
+            .and_then(|e| e.cost)
+            .filter(|c| c.aether >= 0 && c.bench_days > 0)
+            .ok_or_else(|| {
+                HomeDataError::new(
+                    "jobs.long_count.discovery",
+                    "expected a researchable entry with a valid cost",
+                )
+            })?;
+        if !(1..=cost.bench_days).contains(&long.trial_bench_day) {
+            return Err(HomeDataError::new(
+                "jobs.long_count.trial_bench_day",
+                "outside the project",
+            ));
+        }
+        if long.bench > 1 {
+            return Err(HomeDataError::new(
+                "jobs.long_count.bench",
+                "expected Bench 0 or 1",
+            ));
+        }
+        if nets.fixed_bench > 1 || nets.fixed_bench == long.bench {
+            return Err(HomeDataError::new(
+                "jobs.mending_nets.fixed_bench",
+                "expected the other Bench",
+            ));
+        }
+        for (name, base, tables) in [
+            ("mending_nets", nets.bench_days, nets.tables_bench_days),
+            ("ready_use", ready.bench_days, ready.tables_bench_days),
+        ] {
+            if !(1..=base).contains(&tables) {
+                return Err(HomeDataError::new(
+                    &format!("jobs.{name}.tables_bench_days"),
+                    "expected positive days within the base length",
+                ));
+            }
+        }
+        Ok(())
     }
 }

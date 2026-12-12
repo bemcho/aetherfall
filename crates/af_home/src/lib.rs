@@ -4,6 +4,7 @@
 pub mod command;
 pub mod data;
 pub mod ids;
+pub mod jobs;
 pub mod ledger;
 pub mod pattern_book;
 pub mod purse;

@@ -53,3 +53,23 @@ pub fn refusal(events: &[HomeEvent]) -> Option<HomeRefusal> {
         _ => None,
     })
 }
+pub fn start_day1(sim: &mut HomeSim) {
+    sim.step(&[]);
+    sim.step(&[
+        HomeCommand {
+            tick: 1,
+            action: HomeAction::Dismiss(Prompt::StartCard),
+        },
+        HomeCommand {
+            tick: 1,
+            action: HomeAction::Assign {
+                bench: crate::ids::BenchId(0),
+                job: crate::jobs::JobChoice::Research {
+                    discovery: "PLA-2c".into(),
+                },
+            },
+        },
+    ]);
+    assert_eq!(sim.tick(), 2);
+    assert_eq!(refusal(sim.events()), None);
+}

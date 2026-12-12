@@ -1,5 +1,7 @@
 use crate::{
-    ids::ProjectId,
+    ids::{BenchId, ProjectId},
+    jobs::JobChoice,
+    ledger::Job,
     time::{Day, HomeTick},
 };
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,7 @@ pub struct HomeCommand {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeAction {
     Dismiss(Prompt),
+    Assign { bench: BenchId, job: JobChoice },
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -41,6 +44,7 @@ impl Prompt {
 }
 pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
     match action {
+        HomeAction::Assign { .. } => false,
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
@@ -78,6 +82,9 @@ pub enum HomeRefusal {
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeEvent {
+    BenchDay { bench: BenchId, project: ProjectId },
+    ProjectDone { project: ProjectId, job: Job },
+    BenchFree { bench: BenchId },
     Refused { reason: HomeRefusal },
     DayBegan { day: Day },
     PromptOpened(Prompt),

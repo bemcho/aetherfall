@@ -1,0 +1,477 @@
+use crate::{
+    command::{HomeEvent, HomeRefusal},
+    data::HomeData,
+    ids::{BenchId, ProjectId},
+    ledger::{DiscoveryState, HomeState, Job, Project},
+    purse,
+    time::BenchDays,
+};
+use af_sim::fixed::{Aether60, aether};
+use serde::{Deserialize, Serialize};
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum JobChoice {
+    Research { discovery: String },
+    MendingNets,
+    ReadyUse { use_id: String },
+    AskQuestion { tag: String },
+}
+
+fn paused(state: &HomeState, job: &Job) -> Option<ProjectId> {
+    state
+        .ledger
+        .projects
+        .values()
+        .find(|p| p.bench.is_none() && &p.job == job)
+        .map(|p| p.id)
+}
+pub fn offers(state: &HomeState, data: &HomeData, bench: BenchId) -> Vec<JobChoice> {
+    let l = &state.ledger;
+    let Some(b) = l.benches.get(usize::from(bench.0)) else {
+        return vec![];
+    };
+    if b.away.is_some() || b.project.is_some() {
+        return vec![];
+    }
+    let long = &data.jobs.long_count;
+    let mut choices = vec![];
+    if bench.0 == long.bench {
+        let discovery = long.discovery.clone();
+        let status = l.discoveries[&discovery];
+        if status == DiscoveryState::Open
+            || (status == DiscoveryState::Running
+                && paused(
+                    state,
+                    &Job::Research {
+                        discovery: discovery.clone(),
+                    },
+                )
+                .is_some())
+        {
+            choices.push(JobChoice::Research { discovery });
+        }
+    }
+    if l.day > data.jobs.mending_nets.fixed_to_day {
+        choices.push(JobChoice::MendingNets);
+    }
+    choices
+}
+fn research_cost(data: &HomeData, id: &str) -> af_cards::tree::Cost {
+    data.entry(id)
+        .and_then(|e| e.cost)
+        .expect("validated research cost")
+}
+pub fn needed(data: &HomeData, job: &Job, tables: bool) -> BenchDays {
+    let nets = &data.jobs.mending_nets;
+    let ready = &data.jobs.ready_use;
+    match job {
+        Job::Research { discovery } => research_cost(data, discovery).bench_days,
+        Job::MendingNets => {
+            if tables {
+                nets.tables_bench_days
+            } else {
+                nets.bench_days
+            }
+        }
+        Job::ReadyUse { .. } => {
+            if tables {
+                ready.tables_bench_days
+            } else {
+                ready.bench_days
+            }
+        }
+        Job::AskQuestion => unreachable!("Ask a question is M16's; nothing offers it before"),
+    }
+}
+fn price(state: &HomeState, data: &HomeData, choice: &JobChoice) -> Aether60 {
+    match choice {
+        JobChoice::Research { discovery }
+            if state.ledger.discoveries[discovery] == DiscoveryState::Open =>
+        {
+            aether(research_cost(data, discovery).aether.into())
+        }
+        _ => 0,
+    }
+}
+pub(crate) fn check_assign(
+    state: &HomeState,
+    data: &HomeData,
+    bench: BenchId,
+    job: &JobChoice,
+) -> Result<(), HomeRefusal> {
+    if matches!(job, JobChoice::Research { .. }) && bench.0 != data.jobs.long_count.bench {
+        return Err(HomeRefusal::WrongBench);
+    }
+    let b = state
+        .ledger
+        .benches
+        .get(usize::from(bench.0))
+        .ok_or(HomeRefusal::WrongBench)?;
+    if b.away.is_some() {
+        return Err(HomeRefusal::BenchAway);
+    }
+    if b.project.is_some() {
+        return Err(HomeRefusal::BenchBusy);
+    }
+    if !offers(state, data, bench).contains(job) {
+        return Err(HomeRefusal::NotOffered);
+    }
+    if price(state, data, job) > state.ledger.aether {
+        return Err(HomeRefusal::NotEnoughAether);
+    }
+    Ok(())
+}
+pub(crate) fn assign(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+    bench: BenchId,
+    choice: JobChoice,
+) -> Result<(), HomeRefusal> {
+    let cost = price(state, data, &choice);
+    let job = match choice {
+        JobChoice::Research { discovery } => Job::Research { discovery },
+        JobChoice::MendingNets => Job::MendingNets,
+        JobChoice::ReadyUse { use_id } => Job::ReadyUse { use_id },
+        JobChoice::AskQuestion { .. } => return Err(HomeRefusal::NotOffered),
+    };
+    if let Some(id) = paused(state, &job) {
+        state.ledger.projects.get_mut(&id).unwrap().bench = Some(bench);
+        state.ledger.benches[usize::from(bench.0)].project = Some(id);
+    } else {
+        purse::pay(state, cost)?;
+        let id = start(state, data, events, bench, job);
+        state.ledger.projects.get_mut(&id).unwrap().aether_paid = cost;
+    }
+    Ok(())
+}
+pub(crate) fn start(
+    state: &mut HomeState,
+    data: &HomeData,
+    _events: &mut Vec<HomeEvent>,
+    bench: BenchId,
+    job: Job,
+) -> ProjectId {
+    let l = &mut state.ledger;
+    let id = ProjectId(l.next_project);
+    l.next_project += 1;
+    let trial_after = if let Job::Research { discovery } = &job {
+        l.discoveries
+            .insert(discovery.clone(), DiscoveryState::Running);
+        Some(data.jobs.long_count.trial_bench_day - 1)
+    } else {
+        None
+    };
+    l.projects.insert(
+        id,
+        Project {
+            id,
+            needed: needed(data, &job, false),
+            job,
+            bench: Some(bench),
+            done: 0,
+            trial_after,
+            trial_fired: false,
+            aether_paid: 0,
+            started_day: l.day,
+        },
+    );
+    l.benches[usize::from(bench.0)].project = Some(id);
+    id
+}
+pub(crate) fn fixed_jobs_at_dawn(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+) {
+    let nets = &data.jobs.mending_nets;
+    let bench = state.ledger.benches[usize::from(nets.fixed_bench)];
+    if state.ledger.day <= nets.fixed_to_day && bench.project.is_none() {
+        start(state, data, events, bench.id, Job::MendingNets);
+    }
+}
+pub(crate) fn credit_at_dusk(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+    for b in state.ledger.benches {
+        if let Some(project) = b.project
+            && b.away.is_none()
+        {
+            state.ledger.projects.get_mut(&project).unwrap().done += 1;
+            events.push(HomeEvent::BenchDay {
+                bench: b.id,
+                project,
+            });
+        }
+    }
+}
+pub(crate) fn complete_at_dusk(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+) {
+    let finished: Vec<_> = state
+        .ledger
+        .projects
+        .extract_if(.., |_, p| p.done >= p.needed)
+        .collect();
+    for (project, p) in finished {
+        let bench = p.bench.expect("completed work has a Bench");
+        state.ledger.benches[usize::from(bench.0)].project = None;
+        events.push(HomeEvent::ProjectDone {
+            project,
+            job: p.job.clone(),
+        });
+        match p.job {
+            Job::Research { discovery } => {
+                state
+                    .ledger
+                    .discoveries
+                    .insert(discovery, DiscoveryState::Proved);
+            }
+            Job::MendingNets => {
+                let nets = &data.jobs.mending_nets;
+                state.ledger.aether += aether(nets.pays_aether.into());
+                state.ledger.nets_rounds += 1;
+                if bench.0 == nets.fixed_bench && state.ledger.day <= nets.fixed_to_day {
+                    start(state, data, events, bench, Job::MendingNets);
+                    continue;
+                }
+            }
+            Job::ReadyUse { use_id } => {
+                state.ledger.readied.insert(use_id);
+            }
+            Job::AskQuestion => unreachable!("Ask a question is M16's"),
+        }
+        events.push(HomeEvent::BenchFree { bench });
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        command::{HomeAction, HomeCommand},
+        sim::HomeSim,
+        testkit::{self, *},
+        time::{dawn_of, dusk_of},
+    };
+    fn research(id: u8) -> HomeAction {
+        HomeAction::Assign {
+            bench: BenchId(id),
+            job: JobChoice::Research {
+                discovery: "PLA-2c".into(),
+            },
+        }
+    }
+    fn idle() -> HomeSim {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        sim
+    }
+    fn proved() -> HomeSim {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, 2341);
+        sim
+    }
+    #[test]
+    fn bench_2_takes_mending_nets_at_the_dawn_of_day_one() {
+        // V2 L1539, L1563
+        let mut sim = testkit::home();
+        testkit::run_to_tick(&mut sim, 1);
+        let p = &sim.ledger().projects[&ProjectId(1)];
+        assert_eq!(
+            (sim.ledger().benches[1].project, &p.job, p.needed, p.done),
+            (Some(ProjectId(1)), &Job::MendingNets, 10, 0)
+        );
+    }
+    #[test]
+    fn long_count_started_on_day_one_is_proved_at_the_dusk_of_day_ten() {
+        // V2 L1565, L1602; T3, R54
+        let mut sim = testkit::home();
+        testkit::start_day1(&mut sim);
+        assert_eq!(sim.ledger().aether, aether(200)); // V2 L1538
+        assert_eq!(sim.ledger().discoveries["PLA-2c"], DiscoveryState::Running);
+        testkit::run_to_tick(&mut sim, 2_340);
+        assert_eq!(sim.ledger().projects[&ProjectId(2)].done, 9);
+        let events = testkit::act_nothing(&mut sim); // the step for tick 2,340 (dusk of day 10)
+        assert!(events.contains(&HomeEvent::ProjectDone {
+            project: ProjectId(2),
+            job: Job::Research {
+                discovery: "PLA-2c".into()
+            }
+        }));
+        assert!(events.contains(&HomeEvent::ProjectDone {
+            project: ProjectId(1),
+            job: Job::MendingNets
+        }));
+        assert_eq!(sim.ledger().discoveries["PLA-2c"], DiscoveryState::Proved);
+        assert_eq!(sim.ledger().aether, aether(410)); // 400 - 200 + 10 x 15 + 60
+        assert_eq!(sim.ledger().nets_rounds, 1);
+        assert_eq!(sim.ledger().benches[1].project, Some(ProjectId(3))); // the second round, day 10 <= 15
+        assert_eq!(sim.ledger().benches[0].project, None);
+        assert_eq!(sim.tick(), 2_341);
+    }
+    #[test]
+    fn the_lengths_follow_season_tables() {
+        // V2 L1546; R59
+        let d = HomeData::builtin().unwrap();
+        assert_eq!(
+            (
+                needed(&d, &Job::MendingNets, false),
+                needed(&d, &Job::MendingNets, true)
+            ),
+            (10, 8)
+        );
+        assert_eq!(
+            (
+                needed(
+                    &d,
+                    &Job::ReadyUse {
+                        use_id: "PLA-2c.Planet".into()
+                    },
+                    false
+                ),
+                needed(
+                    &d,
+                    &Job::ReadyUse {
+                        use_id: "PLA-2c.Planet".into()
+                    },
+                    true
+                )
+            ),
+            (5, 4)
+        );
+        assert_eq!(
+            needed(
+                &d,
+                &Job::Research {
+                    discovery: "PLA-2c".into()
+                },
+                true
+            ),
+            10
+        );
+    }
+
+    #[test]
+    fn nothing_finishes_one_tick_early() {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, 2339);
+        assert!(act_nothing(&mut sim).is_empty());
+        assert_eq!(sim.ledger().projects[&ProjectId(2)].done, 9);
+    }
+    #[test]
+    fn long_count_goes_only_to_bench_1() {
+        let mut sim = idle();
+        assert_eq!(
+            refusal(&act(&mut sim, research(1))),
+            Some(HomeRefusal::WrongBench)
+        );
+        assert_eq!(sim.ledger().aether, aether(400));
+    }
+    #[test]
+    fn long_count_is_researched_once() {
+        assert_eq!(
+            refusal(&act(&mut proved(), research(0))),
+            Some(HomeRefusal::NotOffered)
+        );
+    }
+    #[test]
+    fn bench_1_has_no_offer_from_its_proof_to_day_15() {
+        let mut sim = proved();
+        assert!(sim.offers(BenchId(0)).is_empty());
+        run_to_dawn(&mut sim, 16);
+        assert!(sim.offers(BenchId(0)).is_empty());
+        act_nothing(&mut sim);
+        assert_eq!(sim.offers(BenchId(0)), [JobChoice::MendingNets]);
+    }
+    #[test]
+    fn long_count_needs_200_aether() {
+        let mut sim = idle();
+        sim.state_mut().ledger.aether = aether(200) - 1;
+        assert_eq!(
+            refusal(&act(&mut sim, research(0))),
+            Some(HomeRefusal::NotEnoughAether)
+        );
+        assert_eq!(sim.ledger().discoveries["PLA-2c"], DiscoveryState::Open);
+        assert_eq!(sim.ledger().aether, aether(200) - 1);
+    }
+    #[test]
+    fn two_assigns_of_long_count_in_one_tick_pay_once() {
+        let mut sim = idle();
+        let command = HomeCommand {
+            tick: sim.tick(),
+            action: research(0),
+        };
+        sim.step(&[command.clone(), command]);
+        assert_eq!(
+            sim.events(),
+            [HomeEvent::Refused {
+                reason: HomeRefusal::BenchBusy
+            }]
+        );
+        assert_eq!(sim.ledger().aether, aether(200));
+        assert_eq!(
+            sim.ledger().projects[&ProjectId(2)].aether_paid,
+            aether(200)
+        );
+    }
+    #[test]
+    fn an_assign_while_the_start_card_is_open_is_refused_and_costs_nothing() {
+        let mut sim = home();
+        run_to_tick(&mut sim, 1);
+        assert_eq!(
+            refusal(&act(&mut sim, research(0))),
+            Some(HomeRefusal::Blocked)
+        );
+        assert_eq!(sim.ledger().aether, aether(400));
+        assert_eq!(sim.ledger().discoveries["PLA-2c"], DiscoveryState::Open);
+        assert_eq!(sim.tick(), 1);
+    }
+    #[test]
+    fn a_job_started_on_day_36_finishes_at_the_dusk_of_day_45() {
+        let mut sim = home();
+        sim.state_mut().tick = dawn_of(36);
+        act_nothing(&mut sim);
+        act(
+            &mut sim,
+            HomeAction::Assign {
+                bench: BenchId(0),
+                job: JobChoice::MendingNets,
+            },
+        );
+        let done = HomeEvent::ProjectDone {
+            project: ProjectId(1),
+            job: Job::MendingNets,
+        };
+        run_to_tick(&mut sim, dusk_of(44));
+        assert!(!act_nothing(&mut sim).contains(&done));
+        run_to_tick(&mut sim, dusk_of(45));
+        assert!(act_nothing(&mut sim).contains(&done));
+    }
+    #[test]
+    fn invalid_job_rules_name_the_offending_field() {
+        let text = include_str!("../../../data/home/home.ron");
+        for (old, new, field) in [
+            ("PLA-2c", "PLA-2d", "long_count.discovery"),
+            ("bench: 0", "bench: 2", "long_count.bench"),
+            (
+                "fixed_bench: 1",
+                "fixed_bench: 0",
+                "mending_nets.fixed_bench",
+            ),
+            (
+                "tables_bench_days: 8",
+                "tables_bench_days: 11",
+                "mending_nets.tables_bench_days",
+            ),
+            (
+                "tables_bench_days: 4",
+                "tables_bench_days: 6",
+                "ready_use.tables_bench_days",
+            ),
+        ] {
+            let err = HomeData::parse(&text.replace(old, new)).unwrap_err();
+            assert_eq!(err.field, format!("jobs.{field}"));
+        }
+    }
+}

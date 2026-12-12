@@ -1,6 +1,7 @@
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
+    ids::{BenchId, ProjectId},
     sim::{HomeSetup, HomeSim},
     time::{DayPhase, HomeTick},
     trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, run_log},
@@ -83,6 +84,13 @@ fn home_clock_days_begins_three_days_at_ticks_0_240_480() {
                     banked: af_sim::fixed::aether(15)
                 }
             ),
+            (
+                180,
+                HomeEvent::BenchDay {
+                    bench: BenchId(1),
+                    project: ProjectId(1)
+                }
+            ),
             (240, DayBegan { day: 2 }),
             (
                 420,
@@ -90,11 +98,25 @@ fn home_clock_days_begins_three_days_at_ticks_0_240_480() {
                     banked: af_sim::fixed::aether(15)
                 }
             ),
+            (
+                420,
+                HomeEvent::BenchDay {
+                    bench: BenchId(1),
+                    project: ProjectId(1)
+                }
+            ),
             (480, DayBegan { day: 3 }),
             (
                 660,
                 HomeEvent::Dusk {
                     banked: af_sim::fixed::aether(15)
+                }
+            ),
+            (
+                660,
+                HomeEvent::BenchDay {
+                    bench: BenchId(1),
+                    project: ProjectId(1)
                 }
             )
         ]
