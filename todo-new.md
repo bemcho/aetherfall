@@ -430,7 +430,6 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ### [Elevation](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-template-ui-elevation.md) · 11 Elevation · apply hooks in Aetherfall · M8 global constraints
 
-- [ ] **[agent-3]** **M001 Verify published elevation PIN at or after template main 112e8e2 and adopt one full SHA.** `Cargo.toml`, `Cargo.lock`. Compare remote main and PIN ancestry, then `pwq gate` with game rows intact. Elevation T4 · 11 Elevation. M. Serial, coordinate Shared T5 without downgrading.
 - [ ] **[agent-3]** **M002 Apply Brass-and-slate UiTheme to Raised controls and focus outlines.** `ui_theme.rs`. `pwq verify` → skeleton Settings and dialog focus. Elevation T2 · 11 Elevation. M.
 - [ ] **[agent-3]** **M003 Bind Motion and reduce-motion across dialogs and notices.** `ui_feedback.rs`, `ui_theme.rs`. `pwq test` → persisted switch removes travel. Elevation T3 · 11 Elevation. M.
 - [ ] **[agent-3]** **M004 Route UI sounds through the existing cue limiter.** `ui_feedback.rs`. `pwq test` → one cue per move or activation. Elevation T1 · 11 Elevation. M.
