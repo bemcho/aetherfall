@@ -643,10 +643,22 @@ mod tests {
                 continue;
             };
             let grid = sim.grid(island, layer);
-            let cell = grid.cell_at(pos).unwrap();
-            assert_eq!(occupied.insert((island, layer, cell), squad.id), None);
+            let cell = grid
+                .cell_at(pos)
+                .expect("resting squad must have a valid cell");
+            assert_eq!(
+                occupied.insert((island, layer, cell), squad.id),
+                None,
+                "two resting squads share {:?} {layer:?} {cell:?}",
+                island
+            );
             assert_eq!(grid.centre(cell), pos);
-            assert_eq!(grid.resting(cell), Some(squad.id));
+            assert_eq!(
+                grid.resting(cell),
+                Some(squad.id),
+                "resting marker mismatch for {:?}",
+                squad.id
+            );
         }
         for island in sim.islands() {
             for layer in [Layer::Deck, Layer::Underside] {
@@ -660,6 +672,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "resting marker mismatch")]
+    fn resting_cell_invariant_rejects_an_overwritten_marker() {
+        let at = dest(STILLHOLD, 20, 20);
+        let mut sim = staged(STILLHOLD, Seat::West, BULWARK, &[(20, 20)]);
+        sim.state.grids[usize::from(at.island.0)][at.layer as usize]
+            .set_resting(at.cell, Some(SECOND));
+
+        check_resting_cells(&sim);
     }
 
     fn block(sim: &mut Sim, at: Dest, cols: u16, rows: u16, blocked: bool) {

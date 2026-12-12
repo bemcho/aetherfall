@@ -225,6 +225,11 @@ impl Sim {
         self.state.squads.get(&id)
     }
 
+    /// Whether `squad` currently has a cell movement route.
+    pub fn has_movement_route(&self, squad: SquadId) -> bool {
+        self.state.routes.contains_key(&squad)
+    }
+
     pub fn cover(&self, squad: SquadId) -> Cover {
         self.squad(squad)
             .map_or(Cover::None, |s| cover_of(&self.state, &self.data, s))
