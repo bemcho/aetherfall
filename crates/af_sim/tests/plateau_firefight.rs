@@ -220,6 +220,9 @@ fn the_firefight_exercises_the_rules() {
         _ => None,
     });
     let survivors: Vec<_> = sim.squads().map(|squad| squad.id.0).collect();
+    assert_eq!(first_combat_loss, Some((272, SquadId(7))));
+    assert_eq!(sim.tick(), UNTIL);
+    assert_eq!(survivors, [4]);
     println!(
         "OUTCOME plateau_firefight first_combat_loss={first_combat_loss:?} survivors_at_{}={survivors:?}",
         sim.tick()
