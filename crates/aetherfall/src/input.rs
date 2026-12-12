@@ -422,10 +422,14 @@ fn control_groups_on_key(
     mut selection: ResMut<Selection>,
     mut gesture: ResMut<LeftGesture>,
 ) {
-    let default_modifier =
-        bindings.binding(Action::GroupModifier) == Binding::Key(KeyCode::ControlLeft);
-    let storing = actions.pressed(Action::GroupModifier)
-        || (default_modifier && keys.pressed(KeyCode::ControlRight));
+    let modifier = bindings.binding(Action::GroupModifier);
+    let storing = match modifier {
+        Binding::Key(key) => keys.pressed(key) || keys.just_pressed(key),
+        Binding::Mouse(_) => {
+            actions.pressed(Action::GroupModifier) || actions.just_pressed(Action::GroupModifier)
+        }
+    } || (modifier == Binding::Key(KeyCode::ControlLeft)
+        && (keys.pressed(KeyCode::ControlRight) || keys.just_pressed(KeyCode::ControlRight)));
     for (slot, &action) in GROUP_ACTIONS.iter().enumerate() {
         if !actions.just_pressed(action) {
             continue;
