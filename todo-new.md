@@ -63,7 +63,7 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
 
 ### [M3R](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-12-unit-ragdoll-soldiers.md) · scaled Roadside port · after M3 combat, fog, goldens and walk
 
-- [ ] **[agent-1]** **B031 Measure simultaneous falls before choosing capacity.** `soldiers/probe.rs`, `pwq.json`. `pwq verify` → --soldier-probe frame and solver percentiles. M3R T1. L. Serial, performance decides tier.
+- [ ] **[agent-1]** **B031 Measure simultaneous falls before choosing capacity.** `soldiers/probe.rs`, `pwq.json`. `pwq verify` → --soldier-probe frame and solver percentiles. M3R T1. L. Serial, performance decides tier. Partial claim by [agent-1] on `task/b031-protocol` for probe documentation.
 - [ ] **[agent-1]** **B032 Port scaled Roadside soldier assets and fallback.** `assets/models/shells/`, `soldiers/assets.rs`. `pwq test` → missing asset fallback and dimensions. M3R T2. L. The Tripo models are the owner's (2026-12-12): record provenance only.
 - [ ] **[agent-1]** **B033 Transfer each loss once.** `soldiers/events.rs`, `sync.rs`. `pwq test` → multiple steps per frame. M3R T3. M.
 - [ ] **[agent-1]** **B034 Keep one selectable Hand.** `pick.rs`, `readout.rs`. `pwq test` → follow and select five bodies as one. M3R T4. M.
@@ -202,7 +202,7 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 - [ ] **[agent-2]** **R024 Expose hall progress, kite and case.** `home/views.rs`. `pwq test` → Bench state transitions. M10 T10 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R025 Assign from tree wall.** `home/tree_wall.rs`. `pwq test` → hall and panel drops. M10 T11 · 2 Tree wall. L.
 - [ ] **[agent-2]** **R026 Build shelves via B.** `home/input.rs`, `home/views.rs`. `pwq test` → invalid plot notice. M10 T12 · 1 Home HUD. M.
-- [ ] **[agent-2]** **R027 Accept Long Count.** `pwq.json`. `pwq verify` → home-long-count, one TrialHeld at tick 960, both ProjectDone events at 2340 and replay parity through 2400. Retain the day-ten HUD and sealed-case shots, both 40-line headless fixture replays and the interactive assignment, stop/resume and two Garden plot checks. M10 T13 · 1 Home HUD. M. Serial, milestone proof. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md)
+- [ ] **[agent-2]** **R027 Accept Long Count.** `pwq.json`. `pwq verify` → home-long-count, one TrialHeld at tick 960, both ProjectDone events at 2340 and replay parity through 2400. Retain the day-ten HUD and sealed-case shots, both 40-line headless fixture replays and the interactive assignment, stop/resume and two Garden plot checks. M10 T13 · 1 Home HUD. M. Serial, milestone proof. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md) Partial claim by [agent-2] on `task/r027-proof` for the offline replay evidence checker.
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · T1–3 landed · T10–14 in Packsmith
 
@@ -225,7 +225,7 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 - [ ] **[agent-2]** **R042 Apply clamped measures.** `af_home/measures.rs`. `pwq test` → cause lines, Trust, Accord and Hearth. M11 T3 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R043 Project 45 Docket days.** `af_home/docket.rs`. `pwq test` → both seams. M11 T4 · 1 Home HUD. M.
 - [ ] **[agent-6]** **R044 Stage four board states.** `af_home/testkit.rs`, `data/home/saves/`. `pwq test` → walk log replay. M11 T5 · 1 Home HUD. M.
-- [ ] **[agent-6]** **R045 Load HUD words and anchors.** `home/text.rs`, `data/home/text.ron`. `pwq test` → missing keys rejected. M11 T6 · 1 Home HUD. S.
+- [ ] **[agent-6]** **R045 Load HUD words and anchors.** `home/text.rs`, `data/home/text.ron`. `pwq test` → missing keys rejected. M11 T6 · 1 Home HUD. S. Partial claims by [agent-6] on `task/r045-words` for the HUD text catalog and [agent-2] on `task/r045-anchors` for the Table layout.
 - [ ] **[agent-2]** **R046 Provide one HUD model.** `home/hud_model.rs`. `pwq test` → staged snapshots. M11 T7 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R047 Bind purse and board.** `home/hud.rs`. `pwq test` → balances match model. M11 T8 · 1 Home HUD. M. needs: M011.
 - [ ] **[agent-2]** **R048 Bind Docket and Covenant stack.** `home/hud.rs`. `pwq test` → projected days. M11 T9 · 1 Home HUD. M.
