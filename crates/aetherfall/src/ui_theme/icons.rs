@@ -174,9 +174,11 @@ mod tests {
             .unwrap();
             assert_eq!(image.size(), UVec2::splat(48));
             let data = image.data.unwrap();
-            assert!(data.chunks_exact(4).all(|pixel| pixel[..3] == [255; 3]));
-            assert!(data.chunks_exact(4).any(|pixel| pixel[3] == 0));
-            assert!(data.chunks_exact(4).any(|pixel| pixel[3] == 255));
+            let (pixels, remainder) = data.as_chunks::<4>();
+            assert!(remainder.is_empty());
+            assert!(pixels.iter().all(|pixel| pixel[..3] == [255; 3]));
+            assert!(pixels.iter().any(|pixel| pixel[3] == 0));
+            assert!(pixels.iter().any(|pixel| pixel[3] == 255));
             data
         });
         assert_ne!(book, spark);
