@@ -189,7 +189,8 @@ fn prepare_views(
     });
     commands.insert_resource(SquadAssets {
         // The two annuli can overlap at high DPI. Capture the deck alone too.
-        compact_color: if flags.0.agent_playtest && std::env::var_os("AF_DECK_RING_ONLY").is_some() {
+        compact_color: if flags.0.agent_playtest && std::env::var_os("AF_DECK_RING_ONLY").is_some()
+        {
             Color::NONE
         } else {
             RING_COLOR
