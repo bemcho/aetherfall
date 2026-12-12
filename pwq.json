@@ -13,7 +13,7 @@
       "needs": "build",
       "mem_gb": 12,
       "gpu_target": 90,
-      "walk_groups": [[0, 0], [1, 1], [2, 13], [14, 28], [29, 31], [32, 32]],
+      "walk_groups": [[0, 0], [1, 1], [2, 13], [14, 28], [29, 31], [32, 32], [33, 33]],
       "run": [
         "sh tools/walk_vigil.sh \"$@\"",
         "bash tools/verify_resize.sh",
@@ -47,7 +47,8 @@
         "rm -f \"$PWQ_TREE/target/playtest/walk-tide-fall-under/data/aetherfall/settings.txt\"",
         "export WALK_CAPTURE_TIMEOUT=1.5; \"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t tide-fall-under -c \"$PWQ_TREE\" -b target/playtest/aetherfall -r 'Game ready' -i 'sleep:2 shot:pillars waitlog:Sim\\s+900:\\s+CountdownStarted:45 sleep:2 shot:lean waitlog:Sim\\s+1199:\\s+SectionDetached:15 sleep:2 shot:falling waitlog:Sim\\s+1377:\\s+SectionGone:15 sleep:1 shot:gone sleep:1' \"$@\" -- --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 2 --fade-rock --script '0 look -40 130 450' && python3 tools/check_tide_fall_shot.py \"$PWQ_TREE/target/playtest/walk-tide-fall-under\"",
         "grep -Fq 'Sim 900: CountdownStarted { section: SectionId(13), by: Some(West) }' \"$PWQ_TREE/target/playtest/walk-tide-fall-under/game.log\"",
-        "sh \"$PWQ_TREE/tools/walk_firefight.sh\" \"$@\""
+        "sh \"$PWQ_TREE/tools/walk_firefight.sh\" \"$@\"",
+        "sh \"$PWQ_TREE/tools/walk_rock_preview.sh\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     }
