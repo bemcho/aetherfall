@@ -1,7 +1,7 @@
 //! The one kit for rule tests (architecture 3.17). Plans add to it only under the names there.
 
 use crate::{
-    Cell, Dest, IslandId, Layer, Seat, Sim, SimEvent, Target, Tick,
+    Cell, Command, Dest, IslandId, Layer, Seat, Sim, SimEvent, SquadId, Target, Tick,
     data::GameData,
     trace::{MatchSetup, Scenario, ScriptedHit, SquadSpawn},
 };
@@ -76,4 +76,59 @@ pub fn spawn(seat: Seat, unit: &str, island: u8, col: u16, row: u16) -> SquadSpa
             cell: Cell { col, row },
         },
     }
+}
+
+pub type Staged<'a> = (Seat, &'a str, IslandId, Layer, u16, u16); // seat, unit name, island, layer, col, row
+
+pub fn staged(squads: &[Staged<'_>]) -> (Sim, Vec<SquadId>) {
+    staged_with(GameData::builtin(), squads)
+}
+
+pub fn staged_with(data: GameData, squads: &[Staged<'_>]) -> (Sim, Vec<SquadId>) {
+    let squads = squads
+        .iter()
+        .map(|&(seat, unit, island, layer, col, row)| SquadSpawn {
+            seat,
+            unit: unit.to_owned(),
+            at: Dest {
+                island,
+                layer,
+                cell: Cell { col, row },
+            },
+        })
+        .collect();
+    let sim = sim_with(
+        data,
+        Scenario {
+            squads,
+            ..Default::default()
+        },
+    );
+    let ids = sim.squads().map(|s| s.id).collect();
+    (sim, ids)
+}
+
+/// Step through the inclusive end tick and stamp events with the tick that raised them.
+pub fn run(sim: &mut Sim, commands: &[Command], through: Tick) -> Vec<(Tick, SimEvent)> {
+    let mut events = Vec::new();
+    for tick in sim.tick()..=through {
+        let due: Vec<_> = commands
+            .iter()
+            .filter(|c| c.tick == tick)
+            .cloned()
+            .collect();
+        sim.step(&due);
+        events.extend(sim.events().iter().map(|&event| (tick, event)));
+    }
+    events
+}
+
+pub fn volleys(events: &[(Tick, SimEvent)], by: SquadId) -> Vec<Tick> {
+    events
+        .iter()
+        .filter_map(|&(tick, event)| match event {
+            SimEvent::VolleyFired { squad, .. } if squad == by => Some(tick),
+            _ => None,
+        })
+        .collect()
 }
