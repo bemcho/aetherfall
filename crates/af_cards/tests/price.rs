@@ -198,13 +198,42 @@ mod cards_price {
         );
         assert!(price_use(&row(Area::People, vec![], vec![(Hearth, 1, Days(45))]), &b).is_err());
     }
+    #[test]
+    fn bench_day_discounts_price_by_distinct_fields() {
+        let b = builtin_band();
+        let mut u = row(
+            Area::Science,
+            vec![Effect::BenchDayDiscount {
+                fields: vec![Field::PLA, Field::PLA],
+                tiers: vec![2, 3],
+                percent: 15,
+            }],
+            vec![(Hearth, -1, Days(30))],
+        );
+        assert_eq!(price_use(&u, &b).unwrap(), 5);
+        assert!(
+            band_findings(&u, 3, &b)
+                .iter()
+                .any(|f| f.contains("outside tier 3"))
+        );
+
+        u.effects[0] = Effect::BenchDayDiscount {
+            fields: vec![Field::PLA, Field::PHY, Field::PLA],
+            tiers: vec![2, 3],
+            percent: 15,
+        };
+        assert_eq!(price_use(&u, &b).unwrap(), 7);
+        assert!(band_findings(&u, 3, &b).is_empty());
+    }
     fn refused(u: Use, reason: &str) {
         let findings = band_findings(&u, 2, &builtin_band());
-        assert!(findings.iter().any(|f| f.contains(reason)), "{findings:?}");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].contains(reason), "{findings:?}");
     }
     #[test]
     fn a_tier_two_use_above_three_points_is_refused() {
-        refused(
+        let b = builtin_band();
+        let people = |cost_duration| {
             row(
                 Area::People,
                 vec![],
@@ -212,11 +241,18 @@ mod cards_price {
                     (Hearth, 2, Perm),
                     (Share, 1, Perm),
                     (Guard, 1, Perm),
-                    (Ground, -1, Perm),
+                    (Ground, -1, cost_duration),
                 ],
-            ),
-            "points",
-        );
+            )
+        };
+        let at_limit = people(Perm);
+        assert_eq!(price_use(&at_limit, &b).unwrap(), 6);
+        assert!(band_findings(&at_limit, 2, &b).is_empty());
+
+        // V3 frame 4 refunds only half a point for a 30-day cost.
+        let above_limit = people(Days(30));
+        assert_eq!(price_use(&above_limit, &b).unwrap(), 7);
+        refused(above_limit, "7 half-points outside tier 2");
     }
     #[test]
     fn a_rise_of_three_at_tier_two_is_refused() {
@@ -230,12 +266,28 @@ mod cards_price {
         );
     }
     #[test]
+    fn repeated_rises_in_one_measure_share_the_tier_cap() {
+        refused(
+            row(
+                Area::People,
+                vec![],
+                vec![(Hearth, 2, Perm), (Hearth, 2, Perm), (Guard, -1, Perm)],
+            ),
+            "rise",
+        );
+    }
+    #[test]
     fn two_cost_lines_are_refused() {
         refused(
             row(
                 Area::People,
                 vec![Effect::Headroom(20)],
-                vec![(Hearth, 2, Perm), (Share, -1, Perm), (Guard, -1, Perm)],
+                vec![
+                    (Hearth, 2, Perm),
+                    (Share, 1, Perm),
+                    (Ground, -1, Perm),
+                    (Guard, -1, Perm),
+                ],
             ),
             "cost",
         );
@@ -245,8 +297,8 @@ mod cards_price {
         refused(
             row(
                 Area::People,
-                vec![],
-                vec![(Hearth, 2, Perm), (Guard, -2, Perm)],
+                vec![Effect::Headroom(20)],
+                vec![(Hearth, 2, Perm), (Share, 1, Perm), (Guard, -2, Perm)],
             ),
             "cost",
         );
@@ -389,6 +441,15 @@ mod cards_price {
                 .any(|f| f.contains("another measure"))
         );
         u.measures[1].0 = Guard;
+        assert!(band_findings(&u, 3, &b).is_empty());
+
+        u.measures = vec![(Hearth, 2, Perm), (Hearth, 1, Perm), (Hearth, -1, Perm)];
+        assert!(
+            band_findings(&u, 3, &b)
+                .iter()
+                .any(|f| f.contains("another measure"))
+        );
+        u.measures[2].0 = Guard;
         assert!(band_findings(&u, 3, &b).is_empty());
     }
 

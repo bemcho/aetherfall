@@ -8,7 +8,7 @@ pub enum Area {
     Horizon,
     Common,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub enum Measure {
     Hearth,
     Guard,
@@ -22,7 +22,7 @@ pub enum Duration {
     Perm,
     Days(u16),
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 #[allow(
     clippy::upper_case_acronyms,
     reason = "field ids as V2 and the data files write them"
@@ -63,6 +63,7 @@ pub enum Prop {
     KeelPart,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Effect {
     CityLoad(i32),
     CityLift(i32),
@@ -96,6 +97,7 @@ pub enum Effect {
     Text,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum DiscountTarget {
     Research { fields: Vec<Field>, tiers: Vec<u8> },
     Studies,
