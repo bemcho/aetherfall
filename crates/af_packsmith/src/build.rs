@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use af_cards::{
@@ -46,6 +46,14 @@ pub fn build(
         .unwrap_or_default();
     if id.is_empty() {
         errors.push("--out must have a UTF-8 final path component".into());
+    }
+    match paths_overlap(cards_src, out) {
+        Ok(true) => errors.push("--out must not overlap the --cards-src tree".into()),
+        Ok(false) => {}
+        Err(error) => errors.push(error),
+    }
+    if !errors.is_empty() {
+        return Err(errors);
     }
 
     let cards = match read_cards(cards_src) {
@@ -637,13 +645,126 @@ fn replace_pack(out: &Path, pack: &str, cards: &str, credits: &str) -> Result<()
         return Err(format!("{}: {error}", out.display()));
     }
     if old.exists() {
-        fs::remove_dir_all(&old).map_err(|error| format!("{}: {error}", old.display()))?;
+        cleanup_backup(out, &old, fs::remove_dir_all)?;
     }
     Ok(())
+}
+
+fn cleanup_backup(
+    out: &Path,
+    old: &Path,
+    remove_dir: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    remove_dir(old).map_err(|error| {
+        format!(
+            "pack at {} was replaced, but backup {} could not be removed: {error}",
+            out.display(),
+            old.display()
+        )
+    })
+}
+
+fn paths_overlap(cards_src: &Path, out: &Path) -> Result<bool, String> {
+    let cards_src = resolve_path(cards_src)?;
+    [
+        out.to_owned(),
+        suffixed_path(out, ".tmp"),
+        suffixed_path(out, ".old"),
+    ]
+    .into_iter()
+    .map(|path| resolve_path(&path))
+    .collect::<Result<Vec<_>, _>>()
+    .map(|paths| {
+        paths
+            .iter()
+            .any(|path| cards_src.starts_with(path) || path.starts_with(&cards_src))
+    })
+}
+
+fn resolve_path(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("could not resolve {}: {error}", path.display()))?
+            .join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+
+    let mut ancestor = normalized.as_path();
+    let mut missing = Vec::new();
+    while !ancestor.exists() {
+        let Some(name) = ancestor.file_name() else {
+            return Err(format!("could not resolve {}", path.display()));
+        };
+        missing.push(name.to_owned());
+        ancestor = ancestor
+            .parent()
+            .ok_or_else(|| format!("could not resolve {}", path.display()))?;
+    }
+    let mut resolved = fs::canonicalize(ancestor)
+        .map_err(|error| format!("could not resolve {}: {error}", path.display()))?;
+    for component in missing.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 fn suffixed_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cleanup_backup, paths_overlap};
+    use std::fs;
+
+    #[test]
+    fn rejects_output_inside_or_around_cards_source() {
+        let root = std::env::temp_dir().join(format!("packsmith-paths-{}", std::process::id()));
+        let cards = root.join("cards-src");
+        fs::create_dir_all(&cards).unwrap();
+
+        assert!(paths_overlap(&cards, &cards).unwrap());
+        assert!(paths_overlap(&cards, &cards.join("pack")).unwrap());
+        assert!(paths_overlap(&cards, &root).unwrap());
+        assert!(!paths_overlap(&cards, &root.join("packs/slice")).unwrap());
+
+        let temp_path = root.join("slice.tmp");
+        fs::create_dir_all(&temp_path).unwrap();
+        assert!(paths_overlap(&temp_path, &root.join("slice")).unwrap());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cleanup_failure_reports_that_pack_was_replaced() {
+        let root = std::env::temp_dir().join(format!("packsmith-cleanup-{}", std::process::id()));
+        let out = root.join("slice");
+        let old = root.join("slice.old");
+        fs::create_dir_all(&out).unwrap();
+        fs::create_dir_all(&old).unwrap();
+        fs::write(out.join("pack.ron"), "new pack").unwrap();
+        fs::write(old.join("pack.ron"), "previous pack").unwrap();
+
+        let result = cleanup_backup(&out, &old, |_| Err(std::io::Error::other("simulated")));
+
+        let message = result.unwrap_err();
+        assert!(message.contains("was replaced"));
+        assert!(message.contains("slice.old"));
+        assert_eq!(fs::read(out.join("pack.ron")).unwrap(), b"new pack");
+        assert!(old.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 }
