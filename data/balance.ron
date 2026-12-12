@@ -6,6 +6,20 @@
         input_delay_ticks: 1,       // offline input delay, L2847
         hash_every_ticks: 40,       // L2846
     ),
+    combat: (
+        accumulator_full: 20000,          // L590
+        retarget_every_ticks: 5,          // 4 Hz, L588
+        cover_reach_m: 3,                 // L637
+        min_damage_hp: 1,                 // L626
+        type_pm: (kinetic: (infantry: 1000, structure: 250), energy: (infantry: 1000, structure: 500), explosive: (infantry: 1250, structure: 1000)),   // L620 to L624
+        low_cover_pm: (kinetic: 600, energy: 800, explosive: 600),    // L632
+        high_cover_pm: (kinetic: 350, energy: 600, explosive: 350),   // L633
+    ),
+    suppression: (
+        pinned_at: 50, max: 100, decay_per_s: 5, decay_after_s: 3,    // L669 to L671
+        pinned_fire_pm: 500, pinned_speed_pm: 500,                    // L680, L3937: half rate, half speed
+    ),
+    vision: ( every_ticks: 5, structure_sight_m: 40 ),                // L3935
     // canon 4 L408-415; 12.1 L3924
     tide: (
         trough_hold_s: 30,

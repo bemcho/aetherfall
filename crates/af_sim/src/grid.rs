@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use crate::{CELL_LEN, Cell, CellRect, Dir8, Len, Pos2, SquadId};
+use crate::{CELL_LEN, Cell, CellRect, Dir8, Len, Pos2, Pos3, SquadId, map::Island};
 
 const BLOCKED: u8 = 1 << 0;
 const SLOW: u8 = 1 << 1;
@@ -64,6 +64,20 @@ impl Grid {
             x: centre(cell.col, self.cols),
             y: centre(cell.row, self.rows),
         }
+    }
+
+    /// North-west and south-east edges in island-local coordinates.
+    pub fn rect_bounds(&self, rect: CellRect) -> (Pos2, Pos2) {
+        let centre = self.centre(rect.min);
+        let min = Pos2 {
+            x: centre.x - CELL_LEN / 2,
+            y: centre.y - CELL_LEN / 2,
+        };
+        let max = Pos2 {
+            x: min.x + Len::from(rect.cols) * CELL_LEN,
+            y: min.y + Len::from(rect.rows) * CELL_LEN,
+        };
+        (min, max)
     }
 
     pub fn cell_at(&self, pos: Pos2) -> Option<Cell> {
@@ -159,6 +173,23 @@ impl Grid {
         }
         changed
     }
+}
+
+pub fn dist2_to_rect(p: Pos2, min: Pos2, max: Pos2) -> i64 {
+    p.dist2(Pos2 {
+        x: p.x.clamp(min.x, max.x),
+        y: p.y.clamp(min.y, max.y),
+    })
+}
+
+/// Distance squared from a world point to the nearest point of a flat footprint.
+pub fn footprint_dist2(from: Pos3, island: &Island, grid: &Grid, rect: CellRect, alt: Len) -> i64 {
+    let (min, max) = grid.rect_bounds(rect);
+    let local = Pos2 {
+        x: from.x - island.centre.x,
+        y: from.y - island.centre.y,
+    };
+    dist2_to_rect(local, min, max) + (from.alt - alt).pow(2)
 }
 
 fn half_span(count: u16) -> Len {
@@ -339,6 +370,87 @@ fn path_step(grid: &Grid, cell: Cell, dir: Dir8) -> Option<(Cell, i64)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn distance_to_a_rectangle_is_to_its_nearest_point() {
+        let (min, max) = (
+            Pos2 {
+                x: metres(0),
+                y: metres(0),
+            },
+            Pos2 {
+                x: metres(4),
+                y: metres(10),
+            },
+        );
+        assert_eq!(
+            dist2_to_rect(
+                Pos2 {
+                    x: metres(2),
+                    y: metres(5)
+                },
+                min,
+                max
+            ),
+            0
+        );
+        assert_eq!(
+            dist2_to_rect(
+                Pos2 {
+                    x: metres(7),
+                    y: metres(5)
+                },
+                min,
+                max
+            ),
+            metres(3) * metres(3)
+        );
+        assert_eq!(
+            dist2_to_rect(
+                Pos2 {
+                    x: metres(7),
+                    y: metres(14)
+                },
+                min,
+                max
+            ),
+            metres(3) * metres(3) + metres(4) * metres(4)
+        );
+    }
+    #[test]
+    fn a_footprint_on_a_lower_deck_is_measured_in_three_dimensions() {
+        use crate::{
+            Layer,
+            testkit::{BELLWETHER, staged},
+        };
+        let sim = staged(&[]).0;
+        let island = &sim.islands()[usize::from(BELLWETHER.0)];
+        let grid = sim.grid(BELLWETHER, Layer::Deck);
+        let cells = rect(0, 0, 2, 5);
+        let (min, max) = grid.rect_bounds(cells);
+        assert_eq!(
+            min,
+            Pos2 {
+                x: metres(-75),
+                y: metres(-75)
+            }
+        );
+        assert_eq!(
+            max,
+            Pos2 {
+                x: metres(-71),
+                y: metres(-65)
+            }
+        );
+        let from = Pos3 {
+            x: island.centre.x + max.x + metres(30),
+            y: island.centre.y + min.y,
+            alt: island.deck_alt + metres(40),
+        };
+        assert_eq!(
+            footprint_dist2(from, island, grid, cells, island.deck_alt),
+            metres(50).pow(2)
+        );
+    }
     use super::*;
     use crate::{decimetres, hash::Fnv64, metres};
     use std::hash::{Hash, Hasher};
