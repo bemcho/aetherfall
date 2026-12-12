@@ -12,7 +12,7 @@ restart_settings="$restart_out/data/aetherfall/settings.txt"
 rm -f "$resize_settings"
 "$walk" -t resize -c "$tree" -b target/playtest/aetherfall -S 2560x1440 \
   -r 'Game ready' \
-  -i 'sleep:2 key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:0.5 shot:before key:Down:0.1 key:Right:0.1 key:Right:0.1 key:Right:0.1 sleep:0.4 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:1 shot:after-apply key:Return:0.1 sleep:0.5 shot:kept key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 shot:resumed' \
+  -i 'sleep:2 key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:0.5 shot:before key:Down:0.1 key:Right:0.1 key:Right:0.1 key:Right:0.1 sleep:0.4 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:1 shot:after-apply key:Up:0.1 key:Return:0.1 sleep:0.5 shot:kept key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 shot:resumed' \
   "$@" -- --skip-menu --scenario data/scenarios/skeleton.ron
 
 grep -Fxq 'display.mode = windowed' "$resize_settings"
