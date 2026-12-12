@@ -1,3 +1,10 @@
+use af_cards::{
+    tree::{TreeEntry, parse_tree},
+    use_row::{Area, Use},
+};
+use std::collections::BTreeSet;
+const TREE_RON: &str = include_str!("../../../data/home/tree_pla.ron");
+const TREE_FILE: &str = "tree_pla.ron";
 use crate::time::Day;
 use serde::{Deserialize, Serialize};
 use std::{fmt, fs, path::Path};
@@ -9,6 +16,9 @@ const MONTHS_PER_YEAR: u16 = 12; // V2 L470
 pub struct HomeData {
     pub clock: ClockRules,
     pub calendar: CalendarRules,
+    pub start: StartRules,
+    #[serde(default)]
+    pub tree: Vec<TreeEntry>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +41,11 @@ pub struct CalendarDate {
     pub year: u16,
     pub month: u16,
     pub day: Day,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartRules {
+    pub aether: i32,
 }
 impl CalendarRules {
     pub fn date_of(&self, day: Day) -> CalendarDate {
@@ -96,6 +111,12 @@ pub struct HomeDataError {
     pub message: String,
 }
 impl HomeDataError {
+    fn at(file: &str, field: &str, message: impl ToString) -> Self {
+        Self {
+            file: file.into(),
+            ..Self::new(field, message)
+        }
+    }
     fn new(field: &str, message: impl ToString) -> Self {
         Self {
             file: "home.ron".into(),
@@ -115,16 +136,65 @@ impl HomeData {
         Self::parse(HOME_RON)
     }
     pub fn from_dir(dir: &Path) -> Result<Self, HomeDataError> {
-        let path = dir.join("home/home.ron");
-        let text = fs::read_to_string(&path)
-            .map_err(|e| HomeDataError::new("(read)", format!("{}: {e}", path.display())))?;
-        Self::parse(&text)
+        let read = |file: &str| {
+            let path = dir.join("home").join(file);
+            fs::read_to_string(&path)
+                .map_err(|e| HomeDataError::at(file, "(read)", format!("{}: {e}", path.display())))
+        };
+        Self::load(&read("home.ron")?, &read(TREE_FILE)?)
     }
     pub fn parse(home_ron: &str) -> Result<Self, HomeDataError> {
-        let data: Self = ron::from_str(home_ron).map_err(|e| HomeDataError::new("(parse)", e))?;
+        Self::load(home_ron, TREE_RON)
+    }
+    fn load(home_ron: &str, tree: &str) -> Result<Self, HomeDataError> {
+        let mut data: Self =
+            ron::from_str(home_ron).map_err(|e| HomeDataError::new("(parse)", e))?;
         data.clock.validate()?;
         data.calendar.validate(data.clock.month_days)?;
+        data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
+        data.validate_tree()?;
         Ok(data)
+    }
+    fn validate_tree(&self) -> Result<(), HomeDataError> {
+        let mut ids = BTreeSet::new();
+        let mut uses = BTreeSet::new();
+        for entry in &self.tree {
+            if !ids.insert(&entry.id) {
+                return Err(HomeDataError::at(
+                    TREE_FILE,
+                    &format!("{}.id", entry.id),
+                    "duplicate discovery",
+                ));
+            }
+            for row in entry.rows() {
+                let error = |field: &str, message: &str| {
+                    HomeDataError::at(TREE_FILE, &format!("{}.{field}", row.id), message)
+                };
+                if row.discovery != entry.id {
+                    return Err(error("discovery", "must name its entry"));
+                }
+                if row.id != format!("{}.{:?}", entry.id, row.area) || !uses.insert(&row.id) {
+                    return Err(error("id", "expected a unique discovery.area"));
+                }
+            }
+            if entry.common_use.area != Area::Common {
+                return Err(HomeDataError::at(
+                    TREE_FILE,
+                    &format!("{}.area", entry.common_use.id),
+                    "expected Common",
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub fn entry(&self, id: &str) -> Option<&TreeEntry> {
+        self.tree.iter().find(|e| e.id == id)
+    }
+    pub fn use_row(&self, use_id: &str) -> Option<&Use> {
+        self.tree
+            .iter()
+            .flat_map(TreeEntry::rows)
+            .find(|u| u.id == use_id)
     }
     pub fn hash(&self) -> u64 {
         let text = ron::to_string(self).expect("serializable home rules");
@@ -135,6 +205,63 @@ impl HomeData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn builtin_data_holds_the_seven_rows_and_the_start_purse() {
+        let d = HomeData::builtin().unwrap();
+        assert_eq!(d.tree.len(), 7);
+        assert_eq!(d.start.aether, 400); // V2 L1536
+        assert_eq!(
+            d.use_row("PLA-2c.People").unwrap().mark.as_deref(),
+            Some("Open Almanac")
+        );
+        assert_eq!(d.entry("PLA-2c").unwrap().name, "Long Count");
+    }
+    fn load_tree(text: &str) -> Result<HomeData, HomeDataError> {
+        let dir = std::env::temp_dir().join(format!(
+            "af-tree-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(dir.join("home")).unwrap();
+        fs::write(dir.join("home/home.ron"), HOME_RON).unwrap();
+        fs::write(dir.join("home/tree_pla.ron"), text).unwrap();
+        let result = HomeData::from_dir(&dir);
+        fs::remove_dir_all(dir).unwrap();
+        result
+    }
+    #[test]
+    fn a_use_whose_discovery_differs_from_its_row_is_refused_naming_file_and_field() {
+        let err = load_tree(&TREE_RON.replace(
+            r#""PLA-2c.People", discovery: "PLA-2c""#,
+            r#""PLA-2c.People", discovery: "PLA-2d""#,
+        ))
+        .unwrap_err();
+        assert_eq!(err.file, "tree_pla.ron");
+        assert_eq!(err.field, "PLA-2c.People.discovery");
+    }
+    #[test]
+    fn a_use_id_that_is_not_discovery_dot_area_is_refused() {
+        let err = load_tree(&TREE_RON.replace("PLA-2c.People", "PLA-2c.Peeple")).unwrap_err();
+        assert_eq!(err.file, "tree_pla.ron");
+        assert_eq!(err.field, "PLA-2c.Peeple.id");
+    }
+    #[test]
+    fn the_data_hash_ignores_comments_and_follows_values() {
+        let hash = HomeData::builtin().unwrap().hash();
+        assert_eq!(
+            load_tree(&TREE_RON.replace("// V2", "// citation"))
+                .unwrap()
+                .hash(),
+            hash
+        );
+        assert_ne!(
+            load_tree(&TREE_RON.replacen("aether: 200", "aether: 201", 1))
+                .unwrap()
+                .hash(),
+            hash
+        );
+    }
+
     #[test]
     fn the_builtin_home_data_loads_with_the_spec_values() {
         let data = HomeData::builtin().unwrap();
@@ -215,12 +342,7 @@ mod tests {
     }
     #[test]
     fn from_dir_reads_home_ron_under_home() {
-        let dir = std::env::temp_dir().join(format!("af-home-data-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("home")).unwrap();
-        std::fs::write(dir.join("home/home.ron"), HOME_RON).unwrap();
-        let loaded = HomeData::from_dir(&dir);
-        std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(loaded.unwrap(), HomeData::builtin().unwrap());
+        assert_eq!(load_tree(TREE_RON).unwrap(), HomeData::builtin().unwrap());
     }
     #[test]
     fn the_data_hash_follows_the_values_not_the_text() {

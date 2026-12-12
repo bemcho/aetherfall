@@ -11,7 +11,7 @@ The owner's global rules apply. Superpowers documents live in `/home/bemcho/Proj
 ## Simulation and app
 
 - Pin Rust 1.100.0 and use edition 2024. Declare Bevy 0.20.1 once and use one revision for every `gt_*` dependency. Exclude Avian.
-- Keep `af_sim`, `af_bot`, `af_headless` and `af_home` free of Bevy, floating-point types, hash collections and unsafe code.
+- Keep `af_sim`, `af_bot`, `af_headless`, `af_cards` and `af_home` free of Bevy, floating-point types, hash collections and unsafe code.
 - Tick at 20 Hz. Use 0.1 mm positions (`i64`), 0.1 mm/tick speeds (`i32`), thousandths for HP and suppression (`i64`), sixtieths for Aether (`i64`), whole LP (`i32`) and per-mille multipliers (`i32`). Divide toward zero and compare squared distances for range checks. Keep spec values in data files.
 - Stamp human and bot commands at tick + 1. Only `Sim::step` changes the simulation. The app reads simulation state and writes transforms.
 - Use the names, fields, signatures, pipeline order and tie-breaks in architecture section 3. Phase functions and crate-private helpers take the arguments they need in `(state, data, events, ...)` order. Rule tests use the shared testkit names in section 3.17 when that kit is available.
@@ -22,7 +22,7 @@ The owner's global rules apply. Superpowers documents live in `/home/bemcho/Proj
 
 ## Verification
 
-- Work in a linked worktree on a task branch. Keep main local. Run `cargo test -p af_sim -p af_bot -p af_headless -p af_home` in the task worktree. Pass test filters after `--`.
+- Work in a linked worktree on a task branch. Keep main local. Run `cargo test -p af_sim -p af_bot -p af_headless -p af_home -p af_cards` in the task worktree. Pass test filters after `--`.
 - Submit every Bevy or `aetherfall` check, lint, test, gate, build, hand run and walk through the queue workflow (architecture AC32). Keep at most one heavy build and one walk active. Submit from a clean, committed checkout and wait for each result.
 - Queue phases are `check` (format, Clippy and test compilation), `test` (test execution) and `gate` (format, Clippy and full tests). Read walk evidence in `verify` or in its kept job output.
 - Keep every golden fixture green. A fixture is a `<name>.log` and `<name>.hashes` pair. Re-record through `af-headless rerecord --all` in a dedicated `fixtures: layout vN` commit when the hashed layout changes, or in a commit naming an intended rule change (architecture section 5.2). `--record FILE` writes the log to `FILE` and the hashes to the same path with its extension replaced by `hashes`.

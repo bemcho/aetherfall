@@ -187,6 +187,11 @@ fn home_run_rejects_bad_options() {
 fn home_replay_without_hashes_uses_the_supplied_data() {
     let dir = Scratch::new();
     fs::create_dir(dir.0.join("home")).unwrap();
+    fs::write(
+        dir.0.join("home/tree_pla.ron"),
+        include_str!("../../../data/home/tree_pla.ron"),
+    )
+    .unwrap();
     let data =
         include_str!("../../../data/home/home.ron").replace("month_days: 45", "month_days: 15");
     fs::write(dir.0.join("home/home.ron"), data).unwrap();
