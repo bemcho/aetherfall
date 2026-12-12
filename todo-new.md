@@ -4,19 +4,23 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 **Who takes what (2026-12-12).** Take up to five ready items in your line. The bold tags reserve lanes. Mark each claim `[agent-N]` here with its branch and in the Dark Factory journal with `df-note`. Check live runs and task worktrees before another batch. Give each subagent a brief, linked worktree and branch for one item. Hand it back to the lead for merge. Delete the item in its own finishing commit. Keep IDs stable and clear satisfied `needs:` references when deleting.
 
+As a lane nears completion, slice the next planned research in `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/` into concrete queue tasks. Preserve source IDs and order, link sources, check dependencies, state acceptance proof, and avoid duplicates or speculative scope.
+
 **Lanes.** [agent-1] B Battles · [agent-2] R R&D workbench · [agent-3] M Theme and assets · [agent-4] [U Elevated UI 1:1 with the mocks](#line-u-elevated-ui-11-with-the-mocks). Spare helpers [agent-5] and [agent-6] take tagged batches by agreement with the lead.
 
 ## Open now
 
-- U can start U001 and U002 independently (finish U001 with M005 fonts) and request missing screen designs (U018). Reserve U003 with M001, M002 and M010.
-
-- Get a fresh review and gate the combined camera and box-selection candidate. Earlier green walks predate the camera fixes and the box-selection check.
-- Land pause-menu → select-fix → playtest-integration → corrected camera, preserving the existing merges. Then start M3. R can repair packsmith and verify the pure Home branch now. M can check the elevation PIN, fonts and audio now.
+- Wave 1 reached local main at `50eae74` with the same tree as integration `aadd28a`. Gate `91f09ee473b94d4e9cf149d2cc84d70e`, test `103b4b5800274e6687d0283821b3da84` and verify `76ebda425b84435eae254a989de368e6` passed. Verify covered skeleton, tide-fall and the underside walk. Skeleton compared 62 frame rows against replay hashes and tide-fall compared 38, with zero mismatches in both. [/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/reviews/2026-12-12-integration-wave1-factory/handoffs/76-candidate.json](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/reviews/2026-12-12-integration-wave1-factory/handoffs/76-candidate.json)
+- This candidate includes M033–M035 and B013. The shared Pause fix is on template main and its 11 focused tests passed. Integration tests, gate, build and real walks are scheduled after this commit; runtime acceptance is still pending.
+- B can start B008's exact Vigil walk, B010, B011, B014, M3 volleys (B022) and B027. B015's starter walk and B017's Aetherfall consumer verification remain outstanding. B012 follows B011. Claims: B008 `task/b008-vigil`, B010 `task/b010-examples`, B011 `task/b011-ring`, B012 `task/b012-overhang`, B014 `task/b014-select`, B015 `task/b015-starter`, B022 `task/b022-volley`, B023 `task/b023-suppression`, B027 `task/b027-groups`.
+- R can start the M15 checker and table sync (R031). Packsmith publication (R005) still needs a remote SHA receipt. Home app work (R007) waits for B116. Claims: R031 `task/r031-checker`, R032 `task/r032-schema`.
+- M005 awaits font proof. M006 icon assets and the handmade part of M014 can proceed. Coordinate M006 changes to `ui_theme.rs` with M005. U can start U001 reference setup and U002 independently, and follow up on the five missing layouts (U018). The final U001 render needs M005. Claims: M006 `task/m006-icons`, M014 `task/m014-kit`, U001 `task/u001-render`, U002 `task/u002-compare`, U018 `task/u018-layouts`.
+- **Owner style decision.** Use board 11 Elevation for the main game’s style and the research mockups for the research screens. The five main game layouts in U018 still need designs. [/home/bemcho/Downloads/aetherfall-mocks/11. Elevation and motion (proposal).png](</home/bemcho/Downloads/aetherfall-mocks/11. Elevation and motion (proposal).png>) · [/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/mockups/2026-12-11-research-screens/project/canvas.json](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/mockups/2026-12-11-research-screens/project/canvas.json)
 - **Owner only.** Hand-run merged local main (select, orbit, pause, Settings, resume and tide fall), then push Aetherfall main when satisfied. The Tripo models are the owner's (2026-12-12), so there is no rights-clearance step; approve any Table art credit spend before generation. Handmade kit work can proceed at zero credits.
 
 ## Working in parallel
 
-**One machine.** Run `pwq` from the clean committed checkout using the executable in README. Batch at least five changes per gate where possible, otherwise append `--single REASON` with a concrete reason. Share one heavy build and one walk across all lines. Wait with `pwq wait "$JOB"` and record SHA, job and retained evidence. Add the indicated regression or walk when missing. Each test arrow names the assertion to inspect in the full test job. Walks run through `pwq verify`. For all lines, task branches run only `pwq check`. Batch finished branches on `integration` for `pwq build`, `pwq test`, `pwq gate`, `pwq verify` and a real playtest before local `--no-ff` delivery to main. Retain earlier walks and golden hashes. Use each external repo’s own checks.
+**One machine.** With owner authorization, run parallel Dark Factory `pwq` lanes from clean committed checkouts. Keep each lane's queue home, snapshot, mutable Cargo target/build directories and retained job outputs isolated; shared registry downloads and configured sccache are safe. A build in one lane may overlap a playtest in another. The bundled walker takes a shared per-user GPU lock, so bundled walks serialize across lanes. Batch at least five changes per gate where possible, otherwise append `--single REASON` with a concrete reason. Wait with `pwq wait "$JOB"` and record SHA, job and retained evidence. Add the indicated regression or walk when missing. Each test arrow names the assertion to inspect in the full test job. Walks run through `pwq verify`. For all lines, task branches run only `pwq check`. Batch finished branches on `integration` for `pwq build`, `pwq test`, `pwq gate`, `pwq verify` and a real playtest before local `--no-ff` delivery to main. Retain earlier walks and golden hashes. Use each external repo’s own checks.
 
 **One writer per file.** The line lead reserves a shared file in the journal for a small integration commit, rebases on main before merging and edits only that line’s section. If two edits overlap, the second lead waits, rebases, reconciles both contracts with the first and reruns the gate. This covers `Cargo.toml`, `Cargo.lock`, crate manifests, `crates/aetherfall/src/{main,lib,app,args}.rs` (current wiring in lib), `arch-readme.md`, `pwq.json`, `README.md`, `AGENTS.md`, its import pointer `CLAUDE.md` and this queue. Keep the pointer intact. B integrates battle adapters and shared camera hooks, R integrates Home calls and home-only headless handlers, M integrates theme and asset hooks. U reserves mock startup and verify wiring, assembles `mock_ui/{mod,views}.rs` and agrees field and control IDs with R before a board lands. Hand the owning lead a patch for foreign call sites. Helpers own disjoint rows, assets or tests on their branches, with the lead assembling shared modules.
 
@@ -30,37 +34,34 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 ### Playtest branches · [reports](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/)
 
-- [ ] **[agent-1]** **B007 Integrate pause-menu 0d150c9 with the Settings limit tracked in Shared T1.** `pause.rs`. `pwq verify` → skeleton pause, focus and resume. Reports pause-menu-rereview2.md. S. Serial, first merge in the playtest stack.
-- [ ] **[agent-1]** **B008 Integrate select-fix 256c1da and check ring limits.** `sync.rs`, `select.rs`. `pwq verify` → skeleton at 300 and 1,500 m plus 720×400 at 2×, check the 12 m Vigil cap. Reports select-fix5.md and select-fix-rereview3.md. M. Serial, shares input with pause.
-- [ ] **[agent-1]** **B009 Land the reviewed stack through d46a0dd and fixed camera.** `input.rs`, `camera.rs`, `pwq.json`. `pwq verify` → skeleton feet and cap, Shift orbit, F follow and tide-fall replay. Reports camera-shift-rotate.md. M. Serial, preserve both merges and re-review the camera fixes.
-- [ ] **[agent-1]** **B010 Set BEVY_ASSET_ROOT="$PWD" in both retained binary examples.** `README.md`. `pwq build` then run both examples with fonts loaded. M2 T15 · [hand run](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/briefs/m2-select-bug.md). S.
+- [ ] **[task/b008-vigil]** **B008 Verify the 12 m Vigil ring cap at the specified zooms and viewport.** `sync.rs`, `select.rs`. Select-fix `256c1da` is on main and the small-viewport cap test passed in Wave 1. `pwq verify` → retain skeleton evidence at 300 and 1,500 m and at 720×400 with 2× scale. Reports select-fix5.md and select-fix-rereview3.md. M.
+- [ ] **[task/b010-examples]** **B010 Set BEVY_ASSET_ROOT="$PWD" in both retained binary examples.** `README.md`. `pwq build` then run both examples with fonts loaded. M2 T15 · [hand run](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/briefs/m2-select-bug.md). S.
 
 ### Selection follow-up · [known limits](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/select-fix-rereview3.md)
 
-- [ ] **[agent-1]** **B011 Keep capped rings readable on small islands.** `sync.rs`. `pwq verify` → compare Vigil at 1,500 m at both scale factors with a compact fallback. Selection review Important 1. M.
-- [ ] **[agent-1]** **B012 Bound overhang beside detached sections.** `sync.rs`. `pwq test` → The Sink's surviving edge supports the ring and retains the fallback. Selection review Important 2. M. Serial, shares B011 geometry.
+- [ ] **[task/b011-ring]** **B011 Keep capped rings readable on small islands.** `sync.rs`. `pwq verify` → compare Vigil at 1,500 m at 1× and 2× with a compact fallback for the 14 px short diameter and 2 px stroke floors. Selection review Important 1. M.
+- [ ] **[agent-1]** **B012 Bound overhang beside detached sections.** `sync.rs`. `pwq test` → The Sink's surviving edge supports the ring and retains the fallback. Selection review Important 2. M. Serial, shares geometry. needs: B011. Claimed on `task/b012-overhang`.
 
 ### [Shared](/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/plans/2026-12-12-shared-pause-and-selection.md) · template first, then Aetherfall
 
-- [ ] **[agent-1]** **B013 Fix opening-frame Down or Enter before next hover in shared Pause.** `gt_settings/src/plugin/pause.rs`. `pwq test` → mixed keyboard and mouse keep chronological focus. Shared T1. M. See pause-menu-rereview2.md.
-- [ ] **[agent-1]** **B014 Extract unit click geometry and selection helpers.** `gt_select/src/`. `pwq test` → hit order and selection parity. Shared T2. M.
-- [ ] **[agent-1]** **B015 Use both helpers in the RTS starter.** `starters/rts/src/`. `pwq verify` → starter Pause and selection. Shared T3. M.
-- [ ] **[agent-1]** **B016 Publish the verified template revision and tag.** `rust-game-template/Cargo.lock`. `pwq gate` and `pwq verify` then compare remote tag and main SHA. Shared T4. S. Serial, consumers need one published PIN.
-- [ ] **[agent-1]** **B017 Adopt one PIN, shared Pause and click selection.** `Cargo.toml`, `Cargo.lock`, `pause.rs`, `input.rs`, `select.rs`. `pwq verify` → skeleton Settings, orders and replay hashes. Shared T5. L. Serial, one PIN needs: B009, B016, M001.
+- [ ] **[task/b014-select]** **B014 Extract unit click geometry and selection helpers.** `gt_select/src/`. `pwq test` → hit order and selection parity. Shared T2. M.
+- [ ] **[agent-1]** **B015 Use both helpers in the RTS starter.** `starters/rts/src/`. `pwq verify` → starter Pause and selection. Shared T3. M. needs: B014. Claimed on `task/b015-starter`.
+- [ ] **[agent-1]** **B016 Publish the verified template revision and tag.** `rust-game-template/Cargo.lock`. `pwq gate` and `pwq verify` then compare remote tag and main SHA for the shared Pause and selection release. Shared T4. S. Serial, consumers need one published PIN. needs: B015.
+- [ ] **[agent-1]** **B017 Pin template main for shared Pause and click selection.** `Cargo.toml`, `Cargo.lock`, `pause.rs`, `input.rs`, `select.rs`. `pwq verify` → skeleton Settings, orders and replay hashes. Shared T5. L. Serial, preserve elevation support. needs: B016.
 
 ### [M3](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m3-squads-fire-sight.md)
 
-- [ ] **[agent-1]** **B022 Resolve timed volleys.** `af_sim/combat.rs`. `pwq test` → set time, accumulator and losses. M3 T5. L.
-- [ ] **[agent-1]** **B023 Apply suppression.** `af_sim/combat.rs`. `pwq test` → Pinned movement and recovery. M3 T6. M.
+- [ ] **[task/b022-volley]** **B022 Resolve timed volleys.** `af_sim/combat.rs`. `pwq test` → set time, accumulator and losses. M3 T5. L.
+- [ ] **[agent-1]** **B023 Apply suppression.** `af_sim/combat.rs`. `pwq test` → Pinned movement and recovery. M3 T6. M. Claimed on `task/b023-suppression`.
 - [ ] **[agent-1]** **B024 Issue combat orders.** `af_sim/command.rs`. `pwq test` → attack-move halt and Hold. M3 T7. M.
 - [ ] **[agent-5]** **B025 Record plateau_firefight.** `data/scenarios/plateau_firefight.ron`. `pwq test` → goldens and 20-a-side timings. M3 T8. M.
 - [ ] **[agent-1]** **B026 Hide unseen squads and cells.** `fog.rs`, `sync.rs`. `pwq test` → seat switches reveal only visible units. M3 T9. M.
-- [ ] **[agent-1]** **B027 Group box and double-click selections.** `select.rs`, `input.rs`. `pwq test` → control group recall. M3 T10. M.
+- [ ] **[task/b027-groups]** **B027 Group box and double-click selections.** `select.rs`, `input.rs`. Wave 1 covered basic box selection. Finish the M3 selection gestures and `pwq test` → control group recall. M3 T10. M.
 - [ ] **[agent-1]** **B028 Route A, H and smart clicks.** `pick.rs`, `input.rs`. `pwq test` → tick + 1 orders. M3 T11. M.
 - [ ] **[agent-1]** **B029 Show losses and incoming fire.** `readout.rs`, `hud.rs`. `pwq test` → bars, tracers and ping expiry. M3 T12. M.
 - [ ] **[agent-1]** **B030 Accept deck combat.** `pwq.json`. `pwq verify` → firefight hashes. M3 T13. M. Serial, combined walk.
 
-### [M3R](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-12-unit-ragdoll-soldiers.md) · revision in flight · reconcile task anchors before claiming, use the scaled Roadside port
+### [M3R](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-12-unit-ragdoll-soldiers.md) · scaled Roadside port · after M3 combat, fog, goldens and walk
 
 - [ ] **[agent-1]** **B031 Measure simultaneous falls before choosing capacity.** `soldiers/probe.rs`, `pwq.json`. `pwq verify` → --soldier-probe frame and solver percentiles. M3R T1. L. Serial, performance decides tier.
 - [ ] **[agent-1]** **B032 Port scaled Roadside soldier assets and fallback.** `assets/models/shells/`, `soldiers/assets.rs`. `pwq test` → missing asset fallback and dimensions. M3R T2. L. The Tripo models are the owner's (2026-12-12): record provenance only.
@@ -150,7 +151,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 - [ ] **[agent-1]** **B100 Exercise soldiers in bot replay.** `soldiers/formation.rs`. `pwq test` → recorded bot loss parity. M3R T8. M.
 - [ ] **[agent-1]** **B101 Measure balance and timing.** `pwq.json`. `pwq verify` → bot-match plus batch and duel report. M7 T18. L. Serial, final measurements.
 
-### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md) · needs: M001 for first commit
+### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md)
 
 - [ ] **[agent-1]** **B102 Guard faction wording and colours.** `text.rs`, `convert.rs`. `pwq test` → wording tests. M8 T1. S.
 - [ ] **[agent-1]** **B103 Summarize measured runs.** `af_headless/main.rs`, `af_headless/tests/summary.rs`. `pwq test` → summary totals. M8 T2. M.
@@ -162,7 +163,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 - [ ] **[agent-1]** **B109 Show Codex.** `screens.rs`, `menu.rs`. `pwq test` → return navigation. M8 T8. M.
 - [ ] **[agent-1]** **B110 Save results measures.** `screens.rs`, `menu.rs`. `pwq test` → --measures rows. M8 T9. M.
 - [ ] **[agent-1]** **B111 Mix battle cues.** `cues.rs`. `pwq test` → three alerts and band levels. M8 T10. M.
-- [ ] **[agent-1]** **B112 Switch audio at battle boundaries.** `audio.rs`. `pwq test` → four battle loops, no bed in combat, one bed elsewhere including Pause and Results. M8 T11. M. needs: M009.
+- [ ] **[agent-1]** **B112 Switch audio at battle boundaries.** `audio.rs`. `pwq test` → music-only 300 s Undertow for battle, sourced from `music-swell`; game wiring is pending. No bed in combat, one bed elsewhere including Pause and Results. Reuse the landed ambience and retain the listening checks in the M merge train. M8 T11. M.
 - [ ] **[agent-1]** **B113 Audit HUD requirement 104.** `hud.rs`, `data/scenarios/hud_audit.ron`. `pwq test` → all HUD states. M8 T12. M.
 - [ ] **[agent-5]** **B114 Measure late match.** `show.rs`, `pwq.json`. `pwq verify` → perf frame and step thresholds. M8 T13. M.
 - [ ] **[agent-5]** **B115 Package playtest instructions.** `playtest/`, `README.md`. `pwq verify` → full steps reproduce sheet. M8 T14. M.
@@ -170,7 +171,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 ## Merge train
 
-Reconcile the playtest stack with main once, preserving d46a0dd ancestry. Gate and verify skeleton and tide-fall before and after the local merge. Ring follow-ups can land with M3. Shared T1–4 can run in the template in parallel. Take T5 after the stack and published elevation support. Then M3 → M3R → M4 → M5 → M6 → M7 → M8, one gate and verify per milestone using the final walk above. Include M3R T8 in the M5, M6 and M7 gates. Do not downgrade a newer shared PIN.
+Wave 1 delivered Pause (`0d150c9`), click and box selection, the playtest stack through `d46a0dd`, the corrected camera and gesture ordering. The skeleton walk exercised Pause, Settings focus and resume, deck feet and cap, Shift orbit and F follow. M3 T1–4 landed with battle fixture layout 3. Continue at B022. Ring follow-ups can land with M3. The shared Pause fix is covered by 11 focused tests; finish the selection helper and starter walk (B014–B015), then publish and verify the template revision (B016). Aetherfall will pin template main in B017. Complete its consumer verification before calling the runtime result accepted. Then M3 → M3R → M4 → M5 → M6 → M7 → M8, one gate and verify per milestone using its closing walk. Include M3R T8 in the M5, M6 and M7 gates.
 
 # Line R: R&D workbench
 
@@ -180,18 +181,13 @@ Reconcile the playtest stack with main once, preserving d46a0dd ancestry. Gate a
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · [packsmith review](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/launch-m15-workshop-attempt1-111430-79dgf4bd/result.md) · [workshop status](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m15-workshop-a.md)
 
-Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are release prerequisites in that repo. R001–R004 are serial because they share the refusal path. Keep scanner defects and workshop follow-ups in its own issue queue.
+Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the same tree as the reviewed `8d1be15` and its 80 passing offline tests. Embedded-key ambiguities, decoding-order gaps, split answer fields and workshop follow-ups remain in Packsmith's issue queue. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/packsmith-fixes2.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/packsmith-fixes2.md) · [/home/bemcho/Projects/RustWorld/packsmith/todo-issues.md](/home/bemcho/Projects/RustWorld/packsmith/todo-issues.md)
 
-- [ ] **[agent-2]** **R001 Scan maximal runs once with a named predicate.** `draft.py`. `python3 -m unittest discover -s tests -v` → repeated prefixes, 19/20 boundary and year controls. M15 T9 B1/N2 · 5 Library. M.
-- [ ] **[agent-2]** **R002 Check known values and shapes at every distinct URL decoding.** `draft.py`. `python3 -m unittest discover -s tests -v` → encoded refusals. M15 T9 I1 · 5 Library. M.
-- [ ] **[agent-2]** **R003 Decode JSON surrogate pairs before persistence.** `draft.py`. `python3 -m unittest discover -s tests -v` → paired escape refusal leaves no secret. M15 T9 I2 · 5 Library. M.
-- [ ] **[agent-2]** **R004 Document embedded-key exception and reconcile issue queue.** `README.md`, `todo-issues.md`. `python3 -m unittest discover -s tests -v` → prose and embedded controls. M15 T9 N1 · 5 Library. S.
-- [ ] **[agent-2]** **R005 Deliver reviewed packsmith branch, merge and push its main.** `packsmith/`. `python3 -m unittest discover -s tests -v` → green suite and remote SHA matches local main. M15 T8–9 · 5 Library. S. Serial, re-review R001–R004 first.
+- [ ] **[agent-2]** **R005 Publish reviewed Packsmith main and verify the remote SHA.** `packsmith/`. Retain the green `python3 -m unittest discover -s tests -v` receipt for the published tree and confirm the remote SHA matches local main. Live `ListSets` remains in R035. M15 T8–9 · 5 Library. S.
 
 ### [M9](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m9-home-skeleton.md) · 1 Home HUD
 
-- [ ] **[agent-2]** **R006 Verify existing T1–5 at f26e162 without rebuilding the features.** `af_home/`, `af_headless/homes.rs`. `pwq test` → home_clock_days and CLI replay. M9 branch verification · 1 Home HUD. S. m9-tasks-1-5.md, retain m9-home-skeleton.
-- [ ] **[agent-2]** **R007 Enter Home from menu with flags, Escape and F12.** `home/mod.rs`, `args.rs`. `pwq test` → Home ready and exit. M9 T6 · 1 Home HUD. M. needs: B116, R006.
+- [ ] **[agent-2]** **R007 Enter Home from menu with flags, Escape and F12.** `home/mod.rs`, `args.rs`. `pwq test` → Home ready and exit. M9 T6 · 1 Home HUD. M. needs: B116.
 - [ ] **[agent-2]** **R008 Load Table layout and words.** `home/layout.rs`, `data/home/{table,text}.ron`. `pwq test` → invalid anchors refused. M9 T7 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R009 Drive Home at 4 Hz.** `home/driver.rs`, `home/input.rs`. `pwq test` → speed keys and save path. M9 T8 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R010 Supply Home CameraBounds to B.** `home/layout.rs`, `camera.rs`. `pwq test` → Table and battle clamps independent. M9 T9 · 1 Home HUD. M.
@@ -207,12 +203,12 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 - [ ] **[agent-2]** **R024 Expose hall progress, kite and case.** `home/views.rs`. `pwq test` → Bench state transitions. M10 T10 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R025 Assign from tree wall.** `home/tree_wall.rs`. `pwq test` → hall and panel drops. M10 T11 · 2 Tree wall. L.
 - [ ] **[agent-2]** **R026 Build shelves via B.** `home/input.rs`, `home/views.rs`. `pwq test` → invalid plot notice. M10 T12 · 1 Home HUD. M.
-- [ ] **[agent-2]** **R027 Accept Long Count.** `pwq.json`. `pwq verify` → home-long-count. M10 T13 · 1 Home HUD. M. Serial, milestone proof.
+- [ ] **[agent-2]** **R027 Accept Long Count.** `pwq.json`. `pwq verify` → home-long-count, one TrialHeld at tick 960, both ProjectDone events at 2340 and replay parity through 2400. Retain the day-ten HUD and sealed-case shots, both 40-line headless fixture replays and the interactive assignment, stop/resume and two Garden plot checks. M10 T13 · 1 Home HUD. M. Serial, milestone proof. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md)
 
-### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · parallel after M10 T1 · T10–14 in packsmith
+### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · T1–3 landed · T10–14 in Packsmith
 
-- [ ] **[agent-2]** **R031 Build checker and sync workshop tables.** `af_packsmith/main.rs`, `af_packsmith/tests/fixtures/tables/`. `pwq test` → check 1 and quoted TSV, then T8 table diff. M15 T4 · 5 Library. M.
-- [ ] **[agent-6]** **R032 Enforce schema and fact checks.** `af_packsmith/checks.rs`. `pwq test` → 4–6 and 12–14 refusal rows. M15 T5 · 5 Library. M.
+- [ ] **[task/r031-checker]** **R031 Build checker and sync workshop tables.** `af_packsmith/main.rs`, `af_packsmith/tests/fixtures/tables/`. `pwq test` → check 1 and a quoted TSV field with doubled quotes, then T8 table diff excluding workshop-only `keywords.tsv`. M15 T4 · 5 Library. M.
+- [ ] **[agent-6]** **R032 Enforce schema and fact checks.** `af_packsmith/checks.rs`. `pwq test` → 4–6 and 12–14 refusal rows. M15 T5 · 5 Library. M. Claimed on `task/r032-schema`.
 - [ ] **[agent-6]** **R033 Enforce licence and game checks.** `af_packsmith/checks.rs`. `pwq test` → one refusal per remaining check. M15 T6 · 5 Library. M.
 - [ ] **[agent-2]** **R034 Build pack and credits.** `af_packsmith/build.rs`. `pwq test` → repeatable outputs. M15 T7 · 5 Library. M.
 - [ ] **[agent-2]** **R035 Verify live sets and harvest shortlist.** `config.toml`, `shortlist.py`. `python3 -m unittest discover -s tests -v` plus T8 Step 5 live ListSets and `python3 measures.py shortlist candidates/pla.tsv` → twelve candidates. M15 T10 · 5 Library. M. needs: R005.
@@ -314,7 +310,7 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 - [ ] **[agent-2]** **R108 Choose credited headlines.** `af_news/select.rs`. `pwq test` → field diversity and limit. M22 T4 · 2 Tree wall. M.
 - [ ] **[agent-2]** **R109 Merge and stage offline cache.** `af_news/cache.rs`. `pwq test` → offline fallback. M22 T5 · 2 Tree wall. M.
 - [ ] **[agent-2]** **R110 Schedule fetch and view.** `home/news.rs`. `pwq test` → cache and retry timing. M22 T6 · 2 Tree wall. M.
-- [ ] **[agent-2]** **R111 Persist World, Europe or Both.** `home/news.rs`. `pwq test` → Settings round trip preserves elevation and game rows. M22 T7 · 2 Tree wall. M. needs: M001.
+- [ ] **[agent-2]** **R111 Persist World, Europe or Both.** `home/news.rs`. `pwq test` → Settings round trip preserves elevation and game rows. M22 T7 · 2 Tree wall. M.
 - [ ] **[agent-2]** **R112 Wire news panel and background fetch.** `home/news_panel.rs`, `home/tree_wall.rs`. `pwq test` → first visit and toggle. M22 T8 · 2 Tree wall. M.
 - [ ] **[agent-2]** **R113 Accept digest.** `pwq.json`. `pwq verify` → home-news and home-news-europe with credits. M22 T9 · 2 Tree wall. M. Serial, after M16 before M17.
 
@@ -341,7 +337,7 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 - [ ] **[agent-6]** **R129 Author speaker and summary rows.** `data/home/text.ron`. `pwq test` → Tallis and speaker keys. M18 T5 · 7 Summary. M.
 - [ ] **[agent-2]** **R130 Bind start and speaker cards.** `home/cards.rs`. `pwq test` → start dismissal. M18 T6 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R131 Wire summary actions and measures.** `home/cards.rs`, `home/driver.rs`. `pwq test` → both buttons and output. M18 T7 · 7 Summary. M.
-- [ ] **[agent-2]** **R132 Trigger pulse and dawn bell on existing bed.** `home/sounds.rs`, `home/audio.rs`. `pwq test` → one bell per dawn, no duplicate loop. M18 T8 · 1 Home HUD. M. needs: M009.
+- [ ] **[agent-2]** **R132 Trigger pulse and dawn bell on existing bed.** `home/sounds.rs`, `home/audio.rs`. `pwq test` → one bell per dawn, no duplicate loop. Listen for bed continuity through Home and research when both are available. M18 T8 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R133 Prove start and both endings.** `pwq.json`. `pwq verify` → home-start, home-close-win and home-close-loss. M18 T9 · 7 Summary. M.
 - [ ] **[agent-6]** **R134 Ship Month playtest pack.** `playtest/home-README.md`, `playtest/home-sheet.md`. `pwq test` → home_pack. M18 T10 · 7 Summary. M.
 - [ ] **[agent-2]** **R135 Record human acceptance.** `playtest/home-sheet.md`. `pwq verify` → home-close-win and loss against signed checklist. M18 T11 · 7 Summary. M. Serial, person checks.
@@ -350,7 +346,7 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 
 ### [M19](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m19-cut0-contact-sheet.md) · 9 Token sheet · independent after hash
 
-- [ ] **[agent-2]** **R136 Create guarded tally crate and tables.** `af_tally/`, `data/tally/`. `pwq test` → float guards and data load. M19 T1 · 9 Token sheet. M. needs: R015, R092.
+- [ ] **[agent-2]** **R136 Create guarded tally crate and tables.** `af_tally/`, `data/tally/`. `pwq test` → float guards and data load. M19 T1 · 9 Token sheet. M. needs: R092.
 - [ ] **[agent-2]** **R137 Derive species and serial.** `af_tally/seed.rs`. `pwq test` → repeatable marks. M19 T2 · 9 Token sheet. M.
 - [ ] **[agent-2]** **R138 Rasterize octagon relief.** `af_tally/raster.rs`. `pwq test` → opening, closing and hash. M19 T3 · 9 Token sheet. M.
 - [ ] **[agent-2]** **R139 Construct six outlines.** `af_tally/outline.rs`. `pwq test` → edge and blend cases. M19 T4 · 9 Token sheet. M.
@@ -399,7 +395,7 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 
 ## Merge train
 
-Packsmith ships independently after R005. Keep M9 T1–5 on its branch until M8 adapters land. Gate and verify each Home milestone with its closing walks in order M9 → M10 → M11 → M12 → M13 → M14 → M16 → M22 → M17 → M18 → M20 → M21. M15 T1–15 can land alongside M11–14, then T16 after M16. M19 can land after M10 and the standalone hash. Gate those branches too, retain prior walks and attach the pack or sheet proof. Pause M21 if the 64 px test fails.
+Publish Packsmith independently in R005. Wave 1 delivered pure M9 T1–5 and M10 T1–7, with passing `home_clock_days`, CLI replay, `long_count_day10` and `shelves_and_nets` tests on home fixture layout 2. Retain the `m9-home-skeleton` branch and the R014 Home app walk. Resume M9 app work at R007 after B116, and M10 app work after R014. Gate and verify each Home milestone with its closing walks in order M9 → M10 → M11 → M12 → M13 → M14 → M16 → M22 → M17 → M18 → M20 → M21. M15 T1–3 landed with the placeholder card pack. Start T4 at R031 and land T4–15 alongside M11–14, then T16 after M16. M19 can land after M10 and the standalone hash. Gate those branches too, retain prior walks and attach the pack or sheet proof. Pause M21 if the 64 px test fails.
 
 # Line M: Mock implementation
 
@@ -411,15 +407,11 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ### [Elevation](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-template-ui-elevation.md) · 11 Elevation · apply hooks in Aetherfall · M8 global constraints
 
-- [ ] **[agent-5]** **M005 Match heading, body, medium and mono roles using installed fonts.** `assets/fonts/`, `ui_theme.rs`. `pwq verify` → skeleton glyphs and weights, no fallback. Elevation T2 fonts · 11 Elevation. M.
-- [ ] **[agent-5]** **M006 Complete stroke icons and real/fiction pills.** `assets/`, `ui_theme.rs`. `pwq test` → word labels stay visible. Elevation T2 icons · 11 Elevation. M.
-
-### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md) · 1 Home HUD · audio decision · reuse for M18 T8
-
-
+- [ ] **[agent-5]** **M005 Match heading, body, medium and mono roles using installed fonts.** `assets/fonts/`, `ui_theme.rs`. `pwq verify` → skeleton glyphs and weights, no fallback. Elevation T2 fonts · 11 Elevation. M. Claimed on `task/m005-fonts`, pending proof.
+- [ ] **[task/m006-icons]** **M006 Complete stroke icons and real/fiction pills.** `assets/`, `ui_theme.rs`. `pwq test` → word labels stay visible. Elevation T2 icons · 11 Elevation. M.
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD
 
-- [ ] **[agent-3]** **M011 Move battle HUD call sites to widgets via B.** `hud.rs`, `panels.rs`, `strip_ui.rs`. `pwq verify` → full HUD before/after screenshots and baseline parity. M11 T1 HUD · 1 Home HUD. M. needs: B116, M010.
+- [ ] **[agent-3]** **M011 Move battle HUD call sites to widgets via B.** `hud.rs`, `panels.rs`, `strip_ui.rs`. `pwq verify` → full HUD before/after screenshots and baseline parity. M11 T1 HUD · 1 Home HUD. M. needs: B116.
 
 ## Medium priority
 
@@ -427,7 +419,7 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 - [ ] **[agent-3]** **M012 Frame the opening against the painting.** `home/art/`, `pwq.json`. `pwq verify` → home-skeleton and home-table-art projection baseline. M9A T1 · 1 Home HUD. M. needs: R014.
 - [ ] **[agent-3]** **M013 Resolve app-only placements.** `home/art/layout.rs`, `data/home/table_art.ron`. `pwq test` → invalid roots rejected and hashes unchanged. M9A T2 · 1 Home HUD. M. needs: M012.
-- [ ] **[agent-5]** **M014 Build stone and brass kit with medium and low LODs.** `assets/models/table/`. `pwq verify` → home-table-art asset and texture audit. M9A T3 kit · 1 Home HUD. L. Private kit first, no unapproved credits.
+- [ ] **[task/m014-kit]** **M014 Build stone and brass kit with medium and low LODs.** `assets/models/table/`. `pwq verify` → home-table-art asset and texture audit. M9A T3 kit · 1 Home HUD. L. Private kit first, no unapproved credits.
 - [ ] **[agent-3]** **M015 Load hydrated kit safely.** `home/art/assets.rs`. `pwq test` → missing assets and LFS pointers fall back. M9A T3 loader · 1 Home HUD. M. needs: M013, M014.
 - [ ] **[agent-3]** **M016 Assemble cliff, plaza, armillary and machinery.** `home/art/city.rs`, `data/home/table_art.ron`. `pwq verify` → home-table-art plus both Bench drops. M9A T4 · 1 Home HUD. L. needs: R027, M015.
 - [ ] **[agent-5]** **M017 Paint distant islands and layer the cloud sea.** `home/art/sky.rs`, `assets/shaders/table_clouds.wgsl`. `pwq verify` → home-table-art parallax at both zooms. M9A T5 · 1 Home HUD. L.
@@ -484,7 +476,11 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ## Merge train
 
-Gate and verify each ready batch independently. Land elevation → theme and feedback → ambience before B’s M8 audio acceptance. Land widgets before R’s M11 bindings, then battle migration once M8 exists. Capture a home-table-art walk before and after each visible increment. Table work starts after M9, integrates after M14 before M17 and takes its population receipt with M17. Land board comparisons as R stages each screen. Each batch needs retained screenshot pairs and the named walks, with the CPU sheet comparison for board 9.
+Wave 1 adopted the published elevation PIN `112e8e25204a1786341deaf32278cd8e63552b0f` and landed theme hooks, feedback, ambience and widgets. Gate and verify each remaining ready batch independently. Use the existing widgets in R’s M11 bindings, then migrate the battle HUD after B116. Capture a home-table-art walk before and after each visible increment. Table scene work starts after R014, integrates after M14 before M17 and takes its population receipt with M17. Land board comparisons as R stages each screen. Each batch needs retained screenshot pairs and the named walks, with the CPU sheet comparison for board 9. [/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/reviews/2026-12-12-template-ui-elevation-factory/PUBLISHED.md](/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/reviews/2026-12-12-template-ui-elevation-factory/PUBLISHED.md)
+
+In the normal hand run, compare Apply and Back at rest, hover and hold against boards 11 and 1. Check 120 ms control motion, 180 ms dialog rise and 240 ms notice slide. Apply Reduce Motion, reopen Settings and restart to check persistence and instant end states. Listen for one entry tick, suppressed rapid repeats and one confirm. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/elevation.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/elevation.md)
+
+Retain listening evidence for the 384 s ambience wrap, independent Ambience and master gain, Settings continuity, rapid resume, Results and Menu, and `--no-sound`. Check the B112 combat loops after they land and repeat continuity through Home and research with R132. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md)
 
 # Line U: Elevated UI 1:1 with the mocks
 
@@ -496,9 +492,9 @@ Each board check below runs in `pwq verify` on integration. Require `UI PASS boa
 
 ## High priority
 
-- [ ] **[agent-4]** **U001 Render the eleven references.** Mock root `tools/render_boards.py`. `python3 tools/render_boards.py --all --check` → two identical sets, real paintings, fonts and tally PNGs. UI T1. L. needs: M005 for final render.
-- [ ] **[agent-4]** **U002 Publish the reusable region comparator.** Agentic tooling `testing/ui-compare/`. `python3 -m unittest discover -s testing/ui-compare -v` → identity passes, shifted control fails with diff. UI T2. M.
-- [ ] **[agent-4]** **U003 Add --mock-board N and the capture walk.** `args.rs`, `lib.rs`, `main.rs`, `mock_ui/{mod,views}.rs`, `tools/walk_mock_ui.py`, `pwq.json`. `pwq test` → mock_boot_without_match, `pwq verify` → mock-1 ready and F12 with U004. UI T3. L. needs: U001, U002, M001, M002, M010.
+- [ ] **[task/u001-render]** **U001 Render the eleven references.** Mock root `tools/render_boards.py`. `python3 tools/render_boards.py --all --check` → two identical sets, real paintings, fonts and tally PNGs. UI T1. L. needs: M005 for final render.
+- [ ] **[task/u002-compare]** **U002 Publish the reusable region comparator.** Agentic tooling `testing/ui-compare/`. `python3 -m unittest discover -s testing/ui-compare -v` → identity passes, shifted control fails with diff. UI T2. M.
+- [ ] **[agent-4]** **U003 Add --mock-board N and the capture walk.** `args.rs`, `lib.rs`, `main.rs`, `mock_ui/{mod,views}.rs`, `tools/walk_mock_ui.py`, `pwq.json`. `pwq test` → mock_boot_without_match, `pwq verify` → mock-1 ready and F12 with U004. UI T3. L. needs: U001, U002.
 - [ ] **[agent-4]** **U004 Board 1 · Home HUD.** `mock_ui/main.rs`, `mock_ui/views.rs`. `pwq verify` → mock-1 vs Main.dc.html, day 22, Aether 483, +18 a day, both 6/10 rings (±1 px, ≤1% above 12/255 per region). UI T4 · see R046–R051, M022. L. needs: U003, M005, M006.
 - [ ] **[agent-4]** **U005 Board 2 · Tree wall.** `mock_ui/tree_wall.rs`, `mock_ui/views.rs`. `pwq verify` → mock-2 vs TreeWall.dc.html, day 1, Aether 400, The Count held (±1 px, ≤1% above 12/255 per region). UI T5 · see R025, R112, M023, M028. L. needs: U003, M005, M006.
 - [ ] **[agent-4]** **U006 Board 3 · Tender at the Vault.** `mock_ui/tender_card.rs`, `mock_ui/views.rs`. `pwq verify` → mock-3 vs TenderCard.dc.html, day 10 dusk, Aether 410, PLA-2c Long Count (±1 px, ≤1% above 12/255 per region). UI T6 · see R060, M024. M. needs: U003, M005, M006.
@@ -517,10 +513,10 @@ Each board check below runs in `pwq verify` on integration. Require `UI PASS boa
 - [ ] **[agent-4]** **U011 Board 8 · Braid bench.** `mock_ui/braid_bench.rs`, `mock_ui/views.rs`. `pwq verify` → mock-8 vs BraidBench.dc.html, A Shrinking Storm and Twist Before Breaking in the sockets (±1 px, ≤1% above 12/255 per region). UI T11 · see R158–R159, M031. L. needs: U003, M005, M006.
 - [ ] **[agent-4]** **U012 Board 9 · Token contact sheet.** `mock_ui/token_sheet.rs`, `mock_ui/views.rs`. `pwq verify` → mock-9 vs TokenSheet.dc.html, 6 fields × 3 tiers, Tier 3 at 128 px (±1 px, ≤1% above 12/255 per region). UI T12 · see R144–R146, M030. L. needs: U003, M005, M006.
 - [ ] **[agent-4]** **U013 Board 10 · Tally inspect.** `mock_ui/tally_inspect.rs`, `mock_ui/views.rs`. `pwq verify` → mock-10 vs TallyInspect.dc.html, Forecast-Lightning, kind glyphs at 160° and 20° (±1 px, ≤1% above 12/255 per region). UI T13 · see R172–R174, M032. L. needs: U003, M005, M006.
-- [ ] **[agent-4]** **U014 Board 11 · Elevation and motion.** `mock_ui/elevation.rs`, `mock_ui/views.rs`. `pwq verify` → mock-11 vs Elevation.dc.html, levels 0–3, selected card b, Not enough Aether disabled (±1 px, ≤1% above 12/255 per region). UI T14 · see B007, B017, B079, M003, M007. L. needs: U003, M005, M006, M003.
+- [ ] **[agent-4]** **U014 Board 11 · Elevation and motion.** `mock_ui/elevation.rs`, `mock_ui/views.rs`. `pwq verify` → mock-11 vs Elevation.dc.html, levels 0–3, selected card b, Not enough Aether disabled (±1 px, ≤1% above 12/255 per region). UI T14 · see the shared Pause tests (11 pass), B017, B079 and the M hand-run checks. L. needs: U003, M005, M006.
 - [ ] **[agent-4]** **U017 Accept batch C · boards 8–11.** `tools/walk_mock_ui.py`, `target/playtest/walk-mock-*/`. `pwq verify` → boards 1–11 and variants all PASS, inspect diffs and playtest. UI T17. M. needs: U016, U011, U012, U013, U014.
-- [ ] **[agent-4]** **U018 Request main menu, Settings, Pause, battle HUD and results mocks from the owner.** Record the request and response in the UI plan T18. Check `project/canvas.json` for five named designs or an explicit pending list. Use Elevation for style meanwhile. See B080, B107–B113, M007, M011. S.
+- [ ] **[task/u018-layouts]** **U018 Request main menu, Settings, Pause, battle HUD and results mocks from the owner.** Board 11 Elevation is the approved style reference. All five layouts remain pending. Record the request and response in the UI plan T18 and check `project/canvas.json` for five named designs or an explicit pending list. See B080, B107–B113 and M011. S.
 
 ## Merge train
 
-U001 and U002 → U003 with M’s foundation → U004–U006 and U015 → U007–U010 and U016 → U011–U014 and U017. Submit each batch on integration with cumulative walks. U018 can run immediately and does not block the eleven boards. Hand accepted modules to R and state evidence to M and B. Keep their live walks separate.
+U001 reference setup and U002 can start with the landed theme and widgets. Finish U001 with M005, then U003 → U004–U006 and U015 → U007–U010 and U016 → U011–U014 and U017. Submit each batch on integration with cumulative walks. Continue the owner layout request in U018 alongside the eleven boards. Hand accepted modules to R and state evidence to M and B. Keep their live walks separate.
