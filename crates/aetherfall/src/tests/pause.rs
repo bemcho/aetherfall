@@ -1,6 +1,6 @@
 use bevy::{input::ButtonState, prelude::*};
 use gt_camera::OrbitCamera;
-use gt_settings::{Dialog, DialogCursor, DialogRowNode, SettingsOpen};
+use gt_settings::{Dialog, DialogCursor, DialogRowNode, MenuMove, SettingsOpen, WidgetMoved};
 
 use super::{Scratch, app, key, mouse, tap};
 use crate::{
@@ -47,6 +47,15 @@ fn confirm_quit(app: &mut App, lit: usize) {
     assert_page(app, "Quit to the desktop?", &["Cancel", "Quit"], lit);
 }
 
+fn row_entity(app: &mut App, root: Entity, index: usize) -> Entity {
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &DialogRowNode)>()
+        .iter(world)
+        .find_map(|(entity, row)| (row.dialog == root && row.row == index).then_some(entity))
+        .expect("a drawn dialog row")
+}
+
 fn assert_resumed(app: &mut App, paused_at: af_sim::Tick) {
     let world = app.world_mut();
     assert_eq!(world.query::<&Dialog>().iter(world).count(), 0);
@@ -75,6 +84,20 @@ fn escape_holds_the_sim_and_either_resume_key_restarts_it() {
 }
 
 #[test]
+fn opening_pause_consumes_only_its_shortcut() {
+    let scratch = Scratch::new("pause-opening-down");
+    let mut app = app(&scratch, &[]);
+    let paused_at = tick(&app);
+
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+    app.update();
+
+    menu(&mut app, 1);
+    assert_eq!(tick(&app), paused_at);
+}
+
+#[test]
 fn settings_returns_to_the_menu_without_resuming_the_match() {
     let scratch = Scratch::new("pause-settings");
     let mut app = app(&scratch, &[]);
@@ -95,6 +118,83 @@ fn settings_returns_to_the_menu_without_resuming_the_match() {
     tap(&mut app, KeyCode::ArrowUp);
     tap(&mut app, KeyCode::Enter);
     assert_resumed(&mut app, paused_at);
+}
+
+#[test]
+fn down_on_the_settings_opening_frame_belongs_to_settings() {
+    let scratch = Scratch::new("pause-settings-opening-down");
+    let mut app = app(&scratch, &[]);
+    tap(&mut app, KeyCode::Escape);
+    tap(&mut app, KeyCode::ArrowDown);
+    let root = menu(&mut app, 1);
+    let mut moves = app
+        .world()
+        .resource::<Messages<WidgetMoved>>()
+        .get_cursor_current();
+
+    key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+    app.update();
+    assert!(!app.world().contains_resource::<SettingsOpen>());
+    key(&mut app, KeyCode::Enter, ButtonState::Released);
+    key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+    app.update();
+    assert!(app.world().contains_resource::<SettingsOpen>());
+    assert_eq!(menu(&mut app, 1), root);
+
+    key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
+    app.update();
+    let steps: Vec<_> = moves
+        .read(app.world().resource::<Messages<WidgetMoved>>())
+        .filter(|movement| movement.kind == MenuMove::Step)
+        .copied()
+        .collect();
+    assert_eq!(steps.len(), 1);
+    assert_ne!(steps[0].widget, root);
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(menu(&mut app, 1), root);
+}
+
+#[test]
+fn escape_on_the_settings_opening_frame_returns_to_pause() {
+    let scratch = Scratch::new("pause-settings-opening-escape");
+    let mut app = app(&scratch, &[]);
+    tap(&mut app, KeyCode::Escape);
+    tap(&mut app, KeyCode::ArrowDown);
+    let root = menu(&mut app, 1);
+    let paused_at = tick(&app);
+
+    key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+    app.update();
+    key(&mut app, KeyCode::Enter, ButtonState::Released);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    app.update();
+
+    assert!(!app.world().contains_resource::<SettingsOpen>());
+    assert_eq!(menu(&mut app, 1), root);
+    key(&mut app, KeyCode::Escape, ButtonState::Released);
+    app.update();
+    assert_eq!(menu(&mut app, 1), root);
+    assert_eq!(tick(&app), paused_at);
+}
+
+#[test]
+fn clicking_a_pause_row_on_the_settings_opening_frame_keeps_pause_focus() {
+    let scratch = Scratch::new("pause-settings-opening-click");
+    let mut app = ui_app(&scratch, &[], false);
+    tap(&mut app, KeyCode::Escape);
+    tap(&mut app, KeyCode::ArrowDown);
+    let root = menu(&mut app, 1);
+    let quit = row_entity(&mut app, root, 2);
+
+    key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+    app.update();
+    key(&mut app, KeyCode::Enter, ButtonState::Released);
+    release(&mut app, quit);
+
+    assert!(app.world().contains_resource::<SettingsOpen>());
+    assert_eq!(menu(&mut app, 1), root);
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(menu(&mut app, 1), root);
 }
 
 #[test]
@@ -121,6 +221,28 @@ fn quit_asks_with_cancel_focused_and_only_quits_when_confirmed() {
     tap(&mut app, KeyCode::Enter);
     assert_eq!(app.should_exit(), Some(AppExit::Success));
     assert_eq!(tick(&app), paused_at);
+}
+
+#[test]
+fn escape_on_the_quit_opening_frame_cancels_the_question() {
+    let scratch = Scratch::new("pause-quit-opening-escape");
+    let mut app = app(&scratch, &[]);
+    tap(&mut app, KeyCode::Escape);
+    tap(&mut app, KeyCode::ArrowUp);
+    let paused_at = tick(&app);
+
+    key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+    app.update();
+    menu(&mut app, 2);
+    key(&mut app, KeyCode::Enter, ButtonState::Released);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    app.update();
+    key(&mut app, KeyCode::Escape, ButtonState::Released);
+    app.update();
+
+    menu(&mut app, 2);
+    assert_eq!(tick(&app), paused_at);
+    assert!(app.should_exit().is_none());
 }
 
 #[test]
@@ -157,12 +279,7 @@ fn a_mouse_click_can_resume_the_match() {
     tap(&mut app, KeyCode::Escape);
     let root = menu(&mut app, 0);
     let paused_at = tick(&app);
-    let world = app.world_mut();
-    let resume = world
-        .query::<(Entity, &DialogRowNode)>()
-        .iter(world)
-        .find_map(|(entity, row)| (row.dialog == root && row.row == 0).then_some(entity))
-        .expect("the Resume row");
+    let resume = row_entity(&mut app, root, 0);
 
     release(&mut app, resume);
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(super::FRAME));
