@@ -1,0 +1,781 @@
+//! Shared soldier scenes and their animation and skin contract.
+//!
+//! Clip resolution adapted from Roadside Picnic Overwatch, copyright (c) 2026
+//! Emil Tomov, under the MIT license. See the repository LICENSE.
+
+use bevy::{
+    animation::{AnimatedBy, graph::AnimationNodeIndex},
+    asset::{LoadState, RecursiveDependencyLoadState},
+    gltf::Gltf,
+    mesh::skinning::SkinnedMesh,
+    prelude::*,
+    world_serialization::{
+        WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceReady, WorldInstanceSpawner,
+    },
+};
+
+/// Sole-to-crown height of the pinned Roadside rig at unit scale.
+pub const BIND_HEIGHT_M: f32 = 0.977_325;
+pub const SHELL_HEIGHT_M: f32 = 1.65;
+pub const SHELL_SCALE: f32 = SHELL_HEIGHT_M / BIND_HEIGHT_M;
+
+pub const CLIPS: [&str; 14] = [
+    "Crawl",
+    "Idle",
+    "Jump",
+    "Run",
+    "Walk",
+    "CrouchIdle",
+    "CrouchWalk",
+    "JumpFall",
+    "JumpLand",
+    "Roll",
+    "RollBack",
+    "RollLeft",
+    "RollRight",
+    "Pickup",
+];
+
+pub const JOINTS: [&str; 19] = [
+    "hips",
+    "spine",
+    "chest",
+    "neck",
+    "head",
+    "shoulder.L",
+    "upper_arm.L",
+    "forearm.L",
+    "hand.L",
+    "shoulder.R",
+    "upper_arm.R",
+    "forearm.R",
+    "hand.R",
+    "thigh.L",
+    "shin.L",
+    "foot.L",
+    "thigh.R",
+    "shin.R",
+    "foot.R",
+];
+
+const JOINT_PARENTS: [Option<usize>; JOINTS.len()] = [
+    None, // hips hangs from Stalker
+    Some(0),
+    Some(1),
+    Some(2),
+    Some(3), // spine to head
+    Some(2),
+    Some(5),
+    Some(6),
+    Some(7), // left arm
+    Some(2),
+    Some(9),
+    Some(10),
+    Some(11), // right arm
+    Some(0),
+    Some(13),
+    Some(14), // left leg
+    Some(0),
+    Some(16),
+    Some(17), // right leg
+];
+
+#[derive(Clone, Copy)]
+pub enum ShellTier {
+    High,
+    Medium,
+}
+
+/// The scene retains shared mesh, material and texture handles.
+pub struct ReadyShell {
+    pub scene: Handle<WorldAsset>,
+    pub graph: Handle<AnimationGraph>,
+    clips: Vec<AnimationNodeIndex>,
+}
+
+impl ReadyShell {
+    pub fn clip(&self, name: &str) -> Option<AnimationNodeIndex> {
+        CLIPS
+            .iter()
+            .position(|&clip| clip == name)
+            .map(|i| self.clips[i])
+    }
+
+    /// Bind the rig on its scene child before the caller reveals it.
+    pub fn bind_instance(
+        &self,
+        world: &mut World,
+        root: Entity,
+        ready: &WorldInstanceReady,
+    ) -> Result<ShellRig, ShellRigError> {
+        if world
+            .get::<WorldAssetRoot>(root)
+            .is_none_or(|scene| scene.0 != self.scene)
+        {
+            return Err(ShellRigError::StaleInstance);
+        }
+        let rig = ShellRig::bind(world, root, ready)?;
+        world.entity_mut(rig.player).insert((
+            AnimationGraphHandle(self.graph.clone()),
+            AnimationTransitions::new(),
+        ));
+        Ok(rig)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShellAssetError {
+    File(String),
+    Dependency(String),
+    Scene,
+    Clip(&'static str),
+    Joint(&'static str),
+}
+
+pub enum ShellAssetState {
+    Loading,
+    Ready(ReadyShell),
+    Failed(ShellAssetError),
+}
+
+struct TierAsset {
+    path: String,
+    file: Handle<Gltf>,
+    state: ShellAssetState,
+}
+
+impl TierAsset {
+    fn request(server: &AssetServer, path: String) -> Self {
+        let file = server.load(path.clone());
+        Self {
+            path,
+            file,
+            state: ShellAssetState::Loading,
+        }
+    }
+
+    fn poll(
+        &mut self,
+        server: &AssetServer,
+        files: &Assets<Gltf>,
+        graphs: &mut Assets<AnimationGraph>,
+    ) -> Option<(&str, &ShellAssetError)> {
+        if !matches!(self.state, ShellAssetState::Loading) {
+            return None;
+        }
+        self.state = match self.resolve(server, files, graphs)? {
+            Ok(asset) => ShellAssetState::Ready(asset),
+            Err(error) => ShellAssetState::Failed(error),
+        };
+        match &self.state {
+            ShellAssetState::Failed(error) => Some((&self.path, error)),
+            _ => None,
+        }
+    }
+
+    fn resolve(
+        &self,
+        server: &AssetServer,
+        files: &Assets<Gltf>,
+        graphs: &mut Assets<AnimationGraph>,
+    ) -> Option<Result<ReadyShell, ShellAssetError>> {
+        if let Err(error) = load_result(server, &self.file, ShellAssetError::File)? {
+            return Some(Err(error));
+        }
+        let file = files.get(&self.file)?;
+        let Some(scene) = file.default_scene.as_ref().or_else(|| file.scenes.first()) else {
+            return Some(Err(ShellAssetError::Scene));
+        };
+        if let Err(error) = load_result(server, scene, ShellAssetError::Dependency)? {
+            return Some(Err(error));
+        }
+        Some(prepare_shell(file, scene.clone(), graphs))
+    }
+}
+
+fn load_result<A: Asset>(
+    server: &AssetServer,
+    asset: &Handle<A>,
+    direct_error: fn(String) -> ShellAssetError,
+) -> Option<Result<(), ShellAssetError>> {
+    match server.get_load_states(asset.id())? {
+        (LoadState::Failed(error), _, _) => Some(Err(direct_error(error.to_string()))),
+        (_, _, RecursiveDependencyLoadState::Failed(error)) => {
+            Some(Err(ShellAssetError::Dependency(error.to_string())))
+        }
+        (LoadState::Loaded, _, RecursiveDependencyLoadState::Loaded) => Some(Ok(())),
+        _ => None,
+    }
+}
+
+fn prepare_shell(
+    file: &Gltf,
+    scene: Handle<WorldAsset>,
+    graphs: &mut Assets<AnimationGraph>,
+) -> Result<ReadyShell, ShellAssetError> {
+    let clips = CLIPS
+        .into_iter()
+        .map(|name| {
+            file.named_animations
+                .get(name)
+                .cloned()
+                .ok_or(ShellAssetError::Clip(name))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for joint in JOINTS {
+        if !file.named_nodes.contains_key(joint) {
+            return Err(ShellAssetError::Joint(joint));
+        }
+    }
+    let (graph, clips) = AnimationGraph::from_clips(clips);
+    Ok(ReadyShell {
+        scene,
+        graph: graphs.add(graph),
+        clips,
+    })
+}
+
+/// Opt-in shared loading for a probe or the production pair.
+#[derive(Resource)]
+pub struct ShellAssets {
+    high: TierAsset,
+    medium: TierAsset,
+}
+
+impl ShellAssets {
+    pub fn request(server: &AssetServer) -> Self {
+        Self::request_paths(server, "models/shells/high.glb", "models/shells/medium.glb")
+    }
+
+    pub fn request_paths(
+        server: &AssetServer,
+        high: impl Into<String>,
+        medium: impl Into<String>,
+    ) -> Self {
+        Self {
+            high: TierAsset::request(server, high.into()),
+            medium: TierAsset::request(server, medium.into()),
+        }
+    }
+
+    pub fn state(&self, tier: ShellTier) -> &ShellAssetState {
+        match tier {
+            ShellTier::High => &self.high.state,
+            ShellTier::Medium => &self.medium.state,
+        }
+    }
+
+    /// An absent ready asset leaves the caller's selectable capsule visible.
+    pub fn ready(&self, requested: ShellTier) -> Option<&ReadyShell> {
+        match (requested, self.state(requested)) {
+            (_, ShellAssetState::Ready(asset)) => Some(asset),
+            (ShellTier::High, ShellAssetState::Failed(_)) => self.ready(ShellTier::Medium),
+            _ => None,
+        }
+    }
+
+    fn poll(
+        &mut self,
+        server: &AssetServer,
+        files: &Assets<Gltf>,
+        graphs: &mut Assets<AnimationGraph>,
+        mut report: impl FnMut(&str, &ShellAssetError),
+    ) {
+        for tier in [&mut self.high, &mut self.medium] {
+            if let Some((path, error)) = tier.poll(server, files, graphs) {
+                report(path, error);
+            }
+        }
+    }
+}
+
+pub(super) fn poll_shell_assets(
+    assets: Option<ResMut<ShellAssets>>,
+    server: Option<Res<AssetServer>>,
+    files: Option<Res<Assets<Gltf>>>,
+    graphs: Option<ResMut<Assets<AnimationGraph>>>,
+) {
+    let (Some(mut assets), Some(server), Some(files), Some(mut graphs)) =
+        (assets, server, files, graphs)
+    else {
+        return;
+    };
+    assets.poll(&server, &files, &mut graphs, |path, error| {
+        warn!("Shell asset {path} failed: {error:?}");
+    });
+}
+
+pub struct ShellRig {
+    pub player: Entity,
+    pub joints: [Entity; JOINTS.len()],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShellRigError {
+    StaleInstance,
+    Player,
+    Skin,
+    Joint(&'static str),
+}
+
+impl ShellRig {
+    /// Resolve only the current scene instance before attaching a graph or showing it.
+    pub fn bind(
+        world: &World,
+        root: Entity,
+        ready: &WorldInstanceReady,
+    ) -> Result<Self, ShellRigError> {
+        if root != ready.entity
+            || world
+                .get::<WorldInstance>(root)
+                .is_none_or(|instance| **instance != ready.instance_id)
+        {
+            return Err(ShellRigError::StaleInstance);
+        }
+        let spawner = world
+            .get_resource::<WorldInstanceSpawner>()
+            .filter(|spawner| spawner.instance_is_ready(ready.instance_id))
+            .ok_or(ShellRigError::StaleInstance)?;
+        Self::resolve(world, spawner.iter_instance_entities(ready.instance_id))
+    }
+
+    fn resolve(
+        world: &World,
+        entities: impl Iterator<Item = Entity>,
+    ) -> Result<Self, ShellRigError> {
+        let mut player = None;
+        let mut skin: Option<&SkinnedMesh> = None;
+        for entity in entities {
+            if world.get::<AnimationPlayer>(entity).is_some() && player.replace(entity).is_some() {
+                return Err(ShellRigError::Player);
+            }
+            // Bevy spawns one mesh entity per glTF primitive, even when they share a skin.
+            if let Some(mesh) = world.get::<SkinnedMesh>(entity)
+                && let Some(first) = skin.replace(mesh)
+                && (first.joints != mesh.joints
+                    || first.inverse_bindposes != mesh.inverse_bindposes)
+            {
+                return Err(ShellRigError::Skin);
+            }
+        }
+        let player = player.ok_or(ShellRigError::Player)?;
+        let skin = skin.ok_or(ShellRigError::Skin)?;
+        let joints: [Entity; JOINTS.len()] = skin
+            .joints
+            .as_slice()
+            .try_into()
+            .map_err(|_| ShellRigError::Skin)?;
+        for ((joint, name), parent) in joints.into_iter().zip(JOINTS).zip(JOINT_PARENTS) {
+            let expected_parent = parent.map_or(player, |index| joints[index]);
+            if world.get::<Name>(joint).map(Name::as_str) != Some(name)
+                || world.get::<ChildOf>(joint).map(ChildOf::parent) != Some(expected_parent)
+                || world.get::<AnimatedBy>(joint).map(|owner| owner.0) != Some(player)
+            {
+                return Err(ShellRigError::Joint(name));
+            }
+        }
+        Ok(Self { player, joints })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        path::Path,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use bevy::{
+        asset::{
+            AssetApp, AssetPlugin,
+            io::{
+                AssetSourceBuilder, AssetSourceId,
+                memory::{Dir, MemoryAssetReader},
+            },
+        },
+        gltf::GltfPlugin,
+        image::{CompressedImageFormats, ImageLoader},
+        mesh::MeshPlugin,
+        world_serialization::WorldSerializationPlugin,
+    };
+
+    use super::*;
+
+    #[derive(Resource, Default)]
+    struct Observed {
+        failures: Vec<String>,
+        ready: Vec<WorldInstanceReady>,
+    }
+
+    fn shell_app(dir: &Dir, high: &str, medium: &str) -> App {
+        let reader = MemoryAssetReader { root: dir.clone() };
+        let mut app = App::new();
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(move || Box::new(reader.clone())),
+        )
+        .add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            MeshPlugin,
+            GltfPlugin::default(),
+        ))
+        .init_asset::<Image>()
+        .init_asset::<AnimationClip>()
+        .init_asset::<AnimationGraph>()
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE))
+        .init_resource::<Observed>()
+        .add_systems(
+            Update,
+            |mut assets: ResMut<ShellAssets>,
+             server: Res<AssetServer>,
+             files: Res<Assets<Gltf>>,
+             mut graphs: ResMut<Assets<AnimationGraph>>,
+             mut observed: ResMut<Observed>| {
+                assets.poll(&server, &files, &mut graphs, |path, _| {
+                    observed.failures.push(path.to_owned());
+                });
+            },
+        )
+        .add_observer(
+            |event: On<WorldInstanceReady>, mut observed: ResMut<Observed>| {
+                observed.ready.push(*event.event());
+            },
+        );
+        app.finish();
+        app.cleanup();
+        let assets =
+            ShellAssets::request_paths(app.world().resource::<AssetServer>(), high, medium);
+        app.insert_resource(assets);
+        app
+    }
+
+    fn update_until(app: &mut App, condition: impl Fn(&World) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !condition(app.world()) {
+            assert!(Instant::now() < deadline, "timed out waiting for Bevy");
+            app.update();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn wait_for_tiers(app: &mut App) {
+        update_until(app, |world| {
+            let assets = world.resource::<ShellAssets>();
+            [ShellTier::High, ShellTier::Medium]
+                .into_iter()
+                .all(|tier| !matches!(assets.state(tier), ShellAssetState::Loading))
+        });
+    }
+
+    fn join_indices(indices: impl Iterator<Item = usize>) -> String {
+        indices
+            .map(|index| index.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn insert_rig(dir: &Dir, path: &str, clips: &[&str], joint_names: &[&str; JOINTS.len()]) {
+        // A two-primitive triangle mesh weighted to hips, and one translation curve
+        // shared by all named clips. All fixture bytes go through the glTF loader.
+        let mut buffer = Vec::new();
+        for position in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            buffer.extend(position.to_le_bytes());
+        }
+        buffer.extend([0_u8; 12]); // JOINTS_0
+        buffer.extend([255_u8, 0, 0, 0].repeat(3)); // WEIGHTS_0
+        for sample in [0.0_f32, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            buffer.extend(sample.to_le_bytes());
+        }
+        dir.insert_asset(Path::new("shell.bin"), buffer);
+
+        let mesh_node = JOINTS.len() + 1;
+        let mut nodes = vec![format!(
+            r#"{{"name":"Stalker","children":[1,{mesh_node}]}}"#
+        )];
+        for (index, name) in joint_names.iter().enumerate() {
+            let children = join_indices(
+                JOINT_PARENTS
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(child, parent)| (parent == Some(index)).then_some(child + 1)),
+            );
+            nodes.push(if children.is_empty() {
+                format!(r#"{{"name":"{name}"}}"#)
+            } else {
+                format!(r#"{{"name":"{name}","children":[{children}]}}"#)
+            });
+        }
+        nodes.push(r#"{"name":"Shell","mesh":0,"skin":0}"#.to_owned());
+        let nodes = nodes.join(",");
+        let joints = join_indices(1..=JOINTS.len());
+        let animations = clips
+            .iter()
+            .map(|name| {
+                format!(
+                    r#"{{"name":"{name}","samplers":[{{"input":3,"output":4}}],
+                         "channels":[{{"sampler":0,"target":{{"node":1,"path":"translation"}}}}]}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let primitive = r#"{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}"#;
+        let gltf = format!(
+            r#"{{
+                "asset":{{"version":"2.0"}},
+                "scene":0, "scenes":[{{"nodes":[0]}}],
+                "nodes":[{nodes}], "animations":[{animations}],
+                "skins":[{{"joints":[{joints}],"skeleton":1}}],
+                "meshes":[{{"primitives":[{primitive},{primitive}]}}],
+                "buffers":[{{"uri":"shell.bin","byteLength":92}}],
+                "bufferViews":[
+                    {{"buffer":0,"byteOffset":0,"byteLength":36}},
+                    {{"buffer":0,"byteOffset":36,"byteLength":12}},
+                    {{"buffer":0,"byteOffset":48,"byteLength":12}},
+                    {{"buffer":0,"byteOffset":60,"byteLength":8}},
+                    {{"buffer":0,"byteOffset":68,"byteLength":24}}
+                ],
+                "accessors":[
+                    {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+                      "min":[0,0,0],"max":[1,1,0]}},
+                    {{"bufferView":1,"componentType":5121,"count":3,"type":"VEC4"}},
+                    {{"bufferView":2,"componentType":5121,"count":3,"type":"VEC4","normalized":true}},
+                    {{"bufferView":3,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}},
+                    {{"bufferView":4,"componentType":5126,"count":2,"type":"VEC3"}}
+                ]
+            }}"#
+        );
+        dir.insert_asset_text(Path::new(path), &gltf);
+    }
+
+    #[test]
+    fn soldiers_assets_dimensions_use_one_child_scale() {
+        assert!((BIND_HEIGHT_M * SHELL_SCALE - 1.65).abs() < 0.000_001);
+        assert!((SHELL_SCALE / 1.84 - 0.917_544).abs() < 0.000_001);
+    }
+
+    #[test]
+    fn soldiers_assets_rejects_malformed_and_lfs_pointer_files_and_uses_ready_medium() {
+        const LFS_POINTER: &str = concat!(
+            "version https://git-lfs.github.com/spec/v1\n",
+            "oid sha256:0000000000000000000000000000000000000000000000000000000000000000\n",
+            "size 1024\n"
+        );
+        let dir = Dir::default();
+        insert_rig(&dir, "medium.gltf", &CLIPS, &JOINTS);
+        for (path, contents) in [("malformed.glb", "glTF"), ("pointer.glb", LFS_POINTER)] {
+            dir.insert_asset_text(Path::new(path), contents);
+            let mut app = shell_app(&dir, path, "medium.gltf");
+            let assets = app.world().resource::<ShellAssets>();
+            assert!(matches!(
+                assets.state(ShellTier::High),
+                ShellAssetState::Loading
+            ));
+            assert!(assets.ready(ShellTier::High).is_none());
+            wait_for_tiers(&mut app);
+            for _ in 0..3 {
+                app.update();
+            }
+            let world = app.world();
+            let assets = world.resource::<ShellAssets>();
+            assert!(matches!(
+                assets.state(ShellTier::High),
+                ShellAssetState::Failed(ShellAssetError::File(message)) if message.contains(path)
+            ));
+            let medium = assets.ready(ShellTier::Medium).expect("medium rig loaded");
+            assert!(std::ptr::eq(
+                assets.ready(ShellTier::High).expect("medium fallback"),
+                medium
+            ));
+            for name in CLIPS {
+                assert!(medium.clip(name).is_some(), "missing graph node for {name}");
+            }
+            assert_eq!(world.resource::<Assets<AnimationGraph>>().len(), 1);
+            assert_eq!(world.resource::<Observed>().failures, [path]);
+        }
+    }
+
+    #[test]
+    fn soldiers_assets_dependency_failure_and_missing_file_leave_the_capsule() {
+        const TEXTURED: &str = r#"{
+            "asset":{"version":"2.0"},
+            "scene":0, "scenes":[{"nodes":[0]}],
+            "nodes":[{"name":"Textured"}],
+            "images":[{"uri":"texture.ktx2"}],
+            "textures":[{"source":0}],
+            "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]
+        }"#;
+        for texture in [None, Some("bad KTX2")] {
+            let dir = Dir::default();
+            dir.insert_asset_text(Path::new("textured.gltf"), TEXTURED);
+            if let Some(texture) = texture {
+                dir.insert_asset_text(Path::new("texture.ktx2"), texture);
+            }
+            let mut app = shell_app(&dir, "textured.gltf", "missing.glb");
+            wait_for_tiers(&mut app);
+            for _ in 0..3 {
+                app.update();
+            }
+            let world = app.world();
+            let assets = world.resource::<ShellAssets>();
+            let server = world.resource::<AssetServer>();
+            assert!(matches!(
+                server.get_load_states(assets.high.file.id()),
+                Some((
+                    LoadState::Loaded,
+                    _,
+                    RecursiveDependencyLoadState::Failed(_)
+                ))
+            ));
+            assert!(matches!(
+                assets.state(ShellTier::High),
+                ShellAssetState::Failed(ShellAssetError::Dependency(message))
+                    if message.contains("texture.ktx2")
+            ));
+            assert!(matches!(
+                assets.state(ShellTier::Medium),
+                ShellAssetState::Failed(ShellAssetError::File(message))
+                    if message.contains("missing.glb")
+            ));
+            assert!(assets.ready(ShellTier::High).is_none());
+            assert!(assets.ready(ShellTier::Medium).is_none());
+            assert!(world.resource::<Assets<AnimationGraph>>().is_empty());
+            let mut failures = world.resource::<Observed>().failures.clone();
+            failures.sort_unstable();
+            assert_eq!(failures, ["missing.glb", "textured.gltf"]);
+        }
+    }
+
+    #[test]
+    fn soldiers_assets_names_missing_clip_and_joint() {
+        let dir = Dir::default();
+        let clips = CLIPS
+            .into_iter()
+            .filter(|name| *name != "Walk")
+            .collect::<Vec<_>>();
+        let mut joint_names = JOINTS;
+        joint_names[4] = "unexpected_head";
+        insert_rig(&dir, "missing-walk.gltf", &clips, &JOINTS);
+        insert_rig(&dir, "missing-head.gltf", &CLIPS, &joint_names);
+        let mut app = shell_app(&dir, "missing-walk.gltf", "missing-head.gltf");
+        wait_for_tiers(&mut app);
+        let world = app.world();
+        let assets = world.resource::<ShellAssets>();
+        assert!(matches!(
+            assets.state(ShellTier::High),
+            ShellAssetState::Failed(ShellAssetError::Clip("Walk"))
+        ));
+        assert!(matches!(
+            assets.state(ShellTier::Medium),
+            ShellAssetState::Failed(ShellAssetError::Joint("head"))
+        ));
+        assert!(assets.ready(ShellTier::High).is_none());
+        assert!(world.resource::<Assets<AnimationGraph>>().is_empty());
+        let mut failures = world.resource::<Observed>().failures.clone();
+        failures.sort_unstable();
+        assert_eq!(failures, ["missing-head.gltf", "missing-walk.gltf"]);
+    }
+
+    fn bind(
+        app: &mut App,
+        tier: ShellTier,
+        root: Entity,
+        event: &WorldInstanceReady,
+    ) -> Result<ShellRig, ShellRigError> {
+        app.world_mut()
+            .resource_scope(|world, assets: Mut<ShellAssets>| {
+                assets
+                    .ready(tier)
+                    .unwrap()
+                    .bind_instance(world, root, event)
+            })
+    }
+
+    #[test]
+    fn soldiers_assets_binds_only_the_current_bevy_scene_instance() {
+        let dir = Dir::default();
+        insert_rig(&dir, "high.gltf", &CLIPS, &JOINTS);
+        insert_rig(&dir, "medium.gltf", &CLIPS, &JOINTS);
+        let mut app = shell_app(&dir, "high.gltf", "medium.gltf");
+        wait_for_tiers(&mut app);
+        let assets = app.world().resource::<ShellAssets>();
+        let high = assets.ready(ShellTier::High).unwrap().scene.clone();
+        let medium = assets.ready(ShellTier::Medium).unwrap().scene.clone();
+        let graph = assets.ready(ShellTier::Medium).unwrap().graph.clone();
+
+        let root = app.world_mut().spawn(WorldAssetRoot(high)).id();
+        update_until(&mut app, |world| {
+            world.resource::<Observed>().ready.len() == 1
+        });
+        let old = app.world().resource::<Observed>().ready[0];
+        let first = bind(&mut app, ShellTier::High, root, &old).unwrap();
+        app.world_mut()
+            .entity_mut(root)
+            .insert(WorldAssetRoot(medium.clone()));
+        assert!(matches!(
+            bind(&mut app, ShellTier::High, root, &old),
+            Err(ShellRigError::StaleInstance)
+        ));
+        update_until(&mut app, |world| {
+            world.resource::<Observed>().ready.len() == 2
+        });
+        let current = app.world().resource::<Observed>().ready[1];
+        assert_eq!(old.entity, current.entity);
+        assert_ne!(old.instance_id, current.instance_id);
+        assert!(matches!(
+            bind(&mut app, ShellTier::Medium, root, &old),
+            Err(ShellRigError::StaleInstance)
+        ));
+        let rig = ShellRig::bind(app.world(), root, &current).unwrap();
+        assert_ne!(rig.player, first.player);
+        assert!(
+            app.world()
+                .get::<AnimationGraphHandle>(rig.player)
+                .is_none()
+        );
+
+        // Rig validation precedes graph attachment, so a failed bind has no side effects.
+        let hips = rig.joints[0];
+        app.world_mut().entity_mut(hips).insert(AnimatedBy(root));
+        assert!(matches!(
+            bind(&mut app, ShellTier::Medium, root, &current),
+            Err(ShellRigError::Joint("hips"))
+        ));
+        assert!(
+            app.world()
+                .get::<AnimationGraphHandle>(rig.player)
+                .is_none()
+        );
+        assert!(
+            app.world()
+                .get::<AnimationTransitions>(rig.player)
+                .is_none()
+        );
+        app.world_mut()
+            .entity_mut(hips)
+            .insert(AnimatedBy(rig.player));
+        let bound = bind(&mut app, ShellTier::Medium, root, &current).unwrap();
+        assert_eq!(bound.joints, rig.joints);
+        assert_eq!(
+            app.world()
+                .get::<AnimationGraphHandle>(rig.player)
+                .unwrap()
+                .0,
+            graph
+        );
+        assert!(
+            app.world()
+                .get::<AnimationTransitions>(rig.player)
+                .is_some()
+        );
+
+        app.world_mut().despawn(root);
+        let replacement = app.world_mut().spawn(WorldAssetRoot(medium)).id();
+        assert!(matches!(
+            bind(&mut app, ShellTier::Medium, replacement, &current),
+            Err(ShellRigError::StaleInstance)
+        ));
+    }
+}
