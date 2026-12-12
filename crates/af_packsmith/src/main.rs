@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod build;
 mod checks;
 mod tables;
 mod words;
@@ -15,8 +16,9 @@ use std::{
 
 use checks::{CheckContext, check_card, parse_card, read_cards};
 
-const USAGE: &str =
+const CHECK_USAGE: &str =
     "usage: packsmith check <cards-src> [--candidates PATH] [--tables DIR] [--data DIR]";
+const BUILD_USAGE: &str = "usage: packsmith build <cards-src> --out DIR --version X.Y.Z --title TEXT --date YYYY-MM-DD [--candidates PATH] [--tables DIR] [--data DIR]";
 
 fn main() -> ExitCode {
     match run() {
@@ -31,19 +33,38 @@ fn main() -> ExitCode {
 
 fn run() -> Result<usize, String> {
     let mut args = env::args_os().skip(1);
-    if args.next().as_deref() != Some(OsStr::new("check")) {
-        return Err(USAGE.into());
-    }
+    let command = args.next().ok_or(CHECK_USAGE)?;
     let cards_src = args
         .next()
         .filter(|value| !is_flag(value))
         .map(PathBuf::from)
-        .ok_or(USAGE)?;
+        .ok_or_else(|| {
+            if command == OsStr::new("build") {
+                BUILD_USAGE
+            } else {
+                CHECK_USAGE
+            }
+        })?;
+    let is_build = command == OsStr::new("build");
+    if !is_build && command != OsStr::new("check") {
+        return Err(format!(
+            "unknown command {}\n{CHECK_USAGE}\n{BUILD_USAGE}",
+            command.to_string_lossy()
+        ));
+    }
+    let mut out = None;
+    let mut version = None;
+    let mut title = None;
+    let mut date = None;
     let mut candidates = None;
     let mut tables = None;
     let mut data = None;
     while let Some(flag) = args.next() {
         let option = match flag.to_str() {
+            Some("--out") if is_build => &mut out,
+            Some("--version") if is_build => &mut version,
+            Some("--title") if is_build => &mut title,
+            Some("--date") if is_build => &mut date,
             Some("--candidates") => &mut candidates,
             Some("--tables") => &mut tables,
             Some("--data") => &mut data,
@@ -60,12 +81,45 @@ fn run() -> Result<usize, String> {
         );
     }
 
-    let cards = read_cards(&cards_src)?;
     let workshop = cards_src.parent().unwrap_or_else(|| Path::new("."));
     let candidates = candidates.unwrap_or_else(|| workshop.join("candidates"));
     let tables = tables.unwrap_or_else(|| workshop.join("tables"));
     let data = data.unwrap_or_else(|| PathBuf::from("data"));
     let ctx = CheckContext::load(&cards_src, &data, &tables, &candidates)?;
+
+    if is_build {
+        let out = out.ok_or(BUILD_USAGE)?;
+        let version = version
+            .as_deref()
+            .and_then(|value| parse_version(value.as_os_str()))
+            .ok_or_else(|| "--version must be X.Y.Z with each component fitting u16".to_owned())?;
+        let title = title
+            .as_deref()
+            .and_then(|value| value.to_str())
+            .ok_or(BUILD_USAGE)?;
+        let date = date
+            .as_deref()
+            .and_then(|value| value.to_str())
+            .ok_or(BUILD_USAGE)?;
+        let report = match build::build(&cards_src, &out, version, title, date, &ctx) {
+            Ok(report) => report,
+            Err(reasons) => {
+                for reason in reasons {
+                    println!("{reason}");
+                }
+                return Ok(1);
+            }
+        };
+        println!(
+            "built {}: {} cards, {}",
+            out.display(),
+            report.cards,
+            report.content_hash
+        );
+        return Ok(0);
+    }
+
+    let cards = read_cards(&cards_src)?;
 
     let total = cards.len();
     let mut failed = 0;
@@ -88,6 +142,24 @@ fn run() -> Result<usize, String> {
     let passed = total - failed;
     println!("checked {total} cards: {passed} pass, {failed} fail");
     Ok(failed)
+}
+
+fn parse_version(value: &OsStr) -> Option<(u16, u16, u16)> {
+    let text = value.to_str()?;
+    let mut parts = text.split('.');
+    let version = (
+        parse_version_part(parts.next()?)?,
+        parse_version_part(parts.next()?)?,
+        parse_version_part(parts.next()?)?,
+    );
+    parts.next().is_none().then_some(version)
+}
+
+fn parse_version_part(part: &str) -> Option<u16> {
+    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
 }
 
 fn is_flag(arg: &OsStr) -> bool {

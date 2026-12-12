@@ -20,6 +20,39 @@ fn check_workshop(workshop: &Path) -> Output {
 }
 
 #[test]
+fn build_refuses_output_that_overlaps_card_sources_without_replacing_them() {
+    let workshop = common::temp_workshop();
+    let cards_src = workshop.join("cards-src");
+    let original_card = cards_src.join("PLA/arxiv_fixture.1.ron");
+    let original = fs::read(&original_card).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_packsmith"))
+        .current_dir(&workshop)
+        .args([
+            "build",
+            "cards-src",
+            "--out",
+            "cards-src",
+            "--version",
+            "0.1.0",
+            "--title",
+            "Fixture pack",
+            "--date",
+            "2026-12-12",
+            "--data",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("--out must not overlap"));
+    assert_eq!(fs::read(original_card).unwrap(), original);
+    assert!(!workshop.join("cards-src.tmp").exists());
+    assert!(!workshop.join("cards-src.old").exists());
+    fs::remove_dir_all(workshop).unwrap();
+}
+
+#[test]
 fn check_on_the_fixture_workshop_passes() {
     let workshop = common::temp_workshop();
     let output = check_workshop(&workshop);

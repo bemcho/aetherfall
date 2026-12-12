@@ -5,7 +5,6 @@ use serde::Deserialize;
 
 use crate::{read_text, sorted_entries};
 
-#[expect(dead_code, reason = "M15 Tasks 5 to 7 consume the workshop tables")]
 pub struct Tables {
     pub relic_nouns: Vec<String>,
     pub fictional_names: Vec<String>,
@@ -15,7 +14,6 @@ pub struct Tables {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(dead_code, reason = "M15 Tasks 6 and 7 consume the licence table")]
 pub struct Licences {
     pub shown: Vec<String>,
     pub link_only_suffix: String,
