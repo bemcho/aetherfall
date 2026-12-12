@@ -8,7 +8,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 - Fix B001–B006 on `camera-shift-rotate` (reviewed changes through b819a8c, current tip c99f451). Get a fresh review and gate the combined candidate today. The previous green walks predate the findings.
 - Land pause-menu → select-fix → playtest-integration → corrected camera, preserving the existing merges. Then start M3. R can repair packsmith and verify the pure Home branch now. M can check the elevation PIN, fonts and audio now.
-- **Owner only.** Hand-run merged local main (select, orbit, pause, Settings, resume and tide fall), then push Aetherfall main when satisfied. Clear Tripo model rights before distribution and approve any Table art credit spend before generation. Handmade kit work can proceed at zero credits.
+- **Owner only.** Hand-run merged local main (select, orbit, pause, Settings, resume and tide fall), then push Aetherfall main when satisfied. The Tripo models are the owner's (2026-12-12), so there is no rights-clearance step; approve any Table art credit spend before generation. Handmade kit work can proceed at zero credits.
 
 ## Working in parallel
 
@@ -72,7 +72,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 ### [M3R](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-12-unit-ragdoll-soldiers.md) · revision in flight · reconcile task anchors before claiming, use the scaled Roadside port
 
 - [ ] **[agent-1]** **B031 Measure simultaneous falls before choosing capacity.** `soldiers/probe.rs`, `pwq.json`. `pwq verify` → --soldier-probe frame and solver percentiles. M3R T1. L. Serial, performance decides tier.
-- [ ] **[agent-1]** **B032 Port scaled Roadside soldier assets and fallback.** `assets/models/shells/`, `soldiers/assets.rs`. `pwq test` → missing asset fallback and dimensions. M3R T2. L. Needs rights clearance for any Tripo asset.
+- [ ] **[agent-1]** **B032 Port scaled Roadside soldier assets and fallback.** `assets/models/shells/`, `soldiers/assets.rs`. `pwq test` → missing asset fallback and dimensions. M3R T2. L. The Tripo models are the owner's (2026-12-12): record provenance only.
 - [ ] **[agent-1]** **B033 Transfer each loss once.** `soldiers/events.rs`, `sync.rs`. `pwq test` → multiple steps per frame. M3R T3. M.
 - [ ] **[agent-1]** **B034 Keep one selectable Hand.** `pick.rs`, `readout.rs`. `pwq test` → follow and select five bodies as one. M3R T4. M.
 - [ ] **[agent-1]** **B035 Animate five stable slots.** `soldiers/formation.rs`, `soldiers/lod.rs`. `pwq test` → budget and foot placement. M3R T5. L.
