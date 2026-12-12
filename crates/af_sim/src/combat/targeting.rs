@@ -2,6 +2,7 @@ use super::can_engage;
 use crate::{
     Order, Squad, Target,
     data::GameData,
+    movement,
     sim::{MatchState, world_pos},
     vision,
 };
@@ -55,18 +56,20 @@ pub(crate) fn retarget(state: &mut MatchState, data: &GameData) {
     let ids: Vec<_> = state.squads.keys().copied().collect();
     for id in ids {
         let shooter = &state.squads[&id];
-        let (order, target) = match shooter.order {
+        let target = match shooter.order {
             Order::Attack { target } if keep_order(state, shooter, target) => {
-                (shooter.order, Some(target))
+                movement::mark_chase_for_replan(state, data, id, target);
+                Some(target)
             }
-            Order::Attack { .. } => (Order::Idle, automatic_target(state, data, shooter)),
-            Order::Move { .. } => (shooter.order, None),
+            Order::Attack { .. } => {
+                movement::order_stop(state, id, Order::Idle);
+                automatic_target(state, data, &state.squads[&id])
+            }
+            Order::Move { .. } => None,
             Order::Idle | Order::Hold | Order::AttackMove { .. } => {
-                (shooter.order, automatic_target(state, data, shooter))
+                automatic_target(state, data, shooter)
             }
         };
-        let squad = state.squads.get_mut(&id).expect("existing shooter");
-        squad.order = order;
-        squad.target = target;
+        state.squads.get_mut(&id).expect("existing shooter").target = target;
     }
 }

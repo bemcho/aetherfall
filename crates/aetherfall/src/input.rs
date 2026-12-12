@@ -1921,6 +1921,10 @@ mod tests {
         release_left(&mut app);
         assert_eq!(selection(&app), &[FIRST, SECOND]);
 
+        key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Digit1);
+        key(&mut app, KeyCode::ControlLeft, ButtonState::Released);
+
         app.world_mut().write_message(Rebind {
             action: Action::GroupModifier,
             binding: Binding::Key(KeyCode::AltLeft),
@@ -1930,6 +1934,15 @@ mod tests {
             binding: Binding::Key(KeyCode::KeyN),
         });
         app.update();
+        let bindings = app.world().resource::<Bindings<Action>>();
+        assert_eq!(
+            bindings.binding(Action::GroupModifier),
+            Binding::Key(KeyCode::AltLeft)
+        );
+        assert_eq!(
+            bindings.binding(Action::Group9),
+            Binding::Key(KeyCode::KeyN)
+        );
 
         // The old defaults stop working after the settings remap.
         key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
@@ -1943,6 +1956,9 @@ mod tests {
         assert!(selection(&app).is_empty());
         tap(&mut app, KeyCode::Digit9);
         assert!(selection(&app).is_empty());
+
+        tap(&mut app, KeyCode::Digit1);
+        assert_eq!(selection(&app), &[FIRST, SECOND]);
 
         key(&mut app, KeyCode::AltLeft, ButtonState::Pressed);
         tap(&mut app, KeyCode::KeyN);

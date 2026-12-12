@@ -3,9 +3,11 @@
 use std::collections::VecDeque;
 
 use crate::{
-    Cell, Dir8, IslandId, Layer, Len, Pos2, Speed, SquadId, Tick,
+    Cell, Dir8, IslandId, Layer, Len, Pos2, Speed, SquadId, Target, Tick,
+    combat::can_engage,
     data::GameData,
     grid::{Grid, astar, nearest_free},
+    mul_pm,
     sim::MatchState,
     speed_from_mps,
     squad::{Dest, Order, Place, Squad},
@@ -59,11 +61,16 @@ pub(crate) fn plan(state: &MatchState, squad: SquadId, to: Dest) -> Option<(Cell
     if to.cell.col >= grid.cols() || to.cell.row >= grid.rows() {
         return None;
     }
-    let start = state
-        .routes
-        .get(&squad)
-        .and_then(|route| route.cells.front().copied())
-        .or_else(|| grid.cell_at(pos))?;
+    let here = grid.cell_at(pos)?;
+    let start = if grid.resting(here) == Some(squad) {
+        here
+    } else {
+        state
+            .routes
+            .get(&squad)
+            .and_then(|route| route.cells.front().copied())
+            .unwrap_or(here)
+    };
     plan_from(grid, squad, start, pos, to.cell)
 }
 
@@ -95,25 +102,77 @@ pub(crate) fn order_move(state: &mut MatchState, squad: SquadId, mut to: Dest, a
         return;
     };
     if route.cells.is_empty() {
+        if attack {
+            order_stop(state, squad, Order::Idle);
+        }
         return;
-    }
-    let unit = state.squads.get_mut(&squad).expect("planned squad");
-    let Place::Ground { pos, .. } = unit.place else {
-        return;
-    };
-    let grid = &mut state.grids[usize::from(to.island.0)][to.layer as usize];
-    if let Some(here) = grid.cell_at(pos)
-        && grid.resting(here) == Some(squad)
-    {
-        grid.set_resting(here, None);
     }
     to.cell = cell;
-    unit.target = None;
-    unit.order = if attack {
+    let order = if attack {
         Order::AttackMove { to }
     } else {
         Order::Move { to }
     };
+    start_route(state, squad, order, route);
+}
+
+fn attack_goal(state: &MatchState, target: Target) -> Option<Dest> {
+    match target {
+        Target::Squad(id) => {
+            let Place::Ground { island, layer, pos } = state.squads.get(&id)?.place else {
+                return None;
+            };
+            let cell = state.grids[usize::from(island.0)][layer as usize].cell_at(pos)?;
+            Some(Dest {
+                island,
+                layer,
+                cell,
+            })
+        }
+        Target::Pylon(id) => {
+            let anchor = state.anchors.get(usize::from(id.0))?;
+            Some(Dest {
+                island: anchor.island,
+                layer: Layer::Deck,
+                cell: anchor.pylon_cells.min,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn order_attack(state: &mut MatchState, squad: SquadId, target: Target) {
+    let Some(goal) = attack_goal(state, target) else {
+        return;
+    };
+    let Place::Ground { island, layer, .. } = state.squads[&squad].place else {
+        return;
+    };
+    let order = Order::Attack { target };
+    if (island, layer) != (goal.island, goal.layer) {
+        // The command check allows this only for targets already within reach.
+        order_stop(state, squad, order);
+    } else if let Some((_, route)) = plan(state, squad, goal) {
+        start_route(state, squad, order, route);
+    } else {
+        order_stop(state, squad, Order::Idle);
+    }
+}
+
+fn start_route(state: &mut MatchState, squad: SquadId, order: Order, route: Route) {
+    let unit = state.squads.get_mut(&squad).expect("planned squad");
+    let Place::Ground { island, layer, pos } = unit.place else {
+        unreachable!("route planned for a ground squad");
+    };
+    let grid = &mut state.grids[usize::from(island.0)][layer as usize];
+    if matches!(order, Order::Move { .. })
+        && let Some(here) = grid.cell_at(pos)
+        && grid.resting(here) == Some(squad)
+    {
+        grid.set_resting(here, None);
+    }
+    unit.target = None;
+    unit.order = order;
     state.routes.insert(squad, route);
 }
 
@@ -121,8 +180,65 @@ pub(crate) fn order_stop(state: &mut MatchState, squad: SquadId, order: Order) {
     let unit = state.squads.get_mut(&squad).expect("checked squad");
     unit.order = order;
     unit.target = None;
-    if let Some(route) = state.routes.get_mut(&squad) {
+    let Place::Ground { island, layer, pos } = unit.place else {
+        return;
+    };
+    let grid = &state.grids[usize::from(island.0)][layer as usize];
+    if grid
+        .cell_at(pos)
+        .is_some_and(|cell| grid.resting(cell) == Some(squad))
+    {
+        state.routes.remove(&squad);
+    } else if let Some(route) = state.routes.get_mut(&squad) {
         route.cells.truncate(1);
+    }
+}
+
+/// Phase 8 marks a stale chase for the shared phase 9 replan budget.
+pub(crate) fn mark_chase_for_replan(
+    state: &mut MatchState,
+    data: &GameData,
+    squad: SquadId,
+    target: Target,
+) {
+    let Target::Squad(enemy) = target else {
+        return;
+    };
+    // Phase 9 resets still_ticks on movement, after phase 8 samples targeting.
+    let interval = u16::try_from(data.balance.combat.retarget_every_ticks).unwrap_or(u16::MAX);
+    if state.squads[&enemy].still_ticks >= interval {
+        return;
+    }
+    let unit = &state.squads[&squad];
+    let Place::Ground { island, layer, pos } = unit.place else {
+        return;
+    };
+    let Some(goal) = attack_goal(state, target) else {
+        return;
+    };
+    if (island, layer) != (goal.island, goal.layer) || can_engage(state, data, unit, target) {
+        return;
+    }
+    let grid = &state.grids[usize::from(island.0)][layer as usize];
+    let Some(old_goal) = state
+        .routes
+        .get(&squad)
+        .and_then(|route| route.cells.back().copied())
+        .or_else(|| grid.cell_at(pos))
+    else {
+        return;
+    };
+    if old_goal.col.abs_diff(goal.cell.col) > 1 || old_goal.row.abs_diff(goal.cell.row) > 1 {
+        state
+            .routes
+            .entry(squad)
+            .or_insert_with(|| Route {
+                cells: VecDeque::new(),
+                revision: grid.revision(),
+                needs_plan: false,
+                wait_until: WaitUntil::None,
+            })
+            .needs_plan = true;
     }
 }
 
@@ -136,13 +252,18 @@ pub(crate) fn displace(state: &mut MatchState, squad: SquadId) {
     else {
         return;
     };
-    let grid = &state.grids[usize::from(island.0)][layer as usize];
+    let grid = &mut state.grids[usize::from(island.0)][layer as usize];
     let route = state.routes.get_mut(&squad).expect("route to displace");
     if matches!(route.wait_until, WaitUntil::Displace(until) if state.tick < until) {
         return;
     }
     route.needs_plan = true;
-    if let Some(free) = grid.cell_at(*pos).and_then(|here| nearest_free(grid, here)) {
+    if let Some(here) = grid.cell_at(*pos)
+        && let Some(free) = nearest_free(grid, here)
+    {
+        if grid.resting(here) == Some(squad) {
+            grid.set_resting(here, None);
+        }
         *pos = grid.centre(free);
         route.wait_until = WaitUntil::None;
     } else {
@@ -189,6 +310,11 @@ fn move_squad(state: &mut MatchState, data: &GameData, squad: SquadId, replans: 
         // Displacement is this tick's position update.
         return;
     }
+    if !route.cells.is_empty() && pos == grid.centre(here) && halt_at(state, data, squad, here) {
+        return;
+    }
+
+    let route = &state.routes[&squad];
     if route.needs_plan {
         if *replans >= PLANS_PER_TICK || route.wait_until.pending_deadline(state.tick).is_some() {
             return;
@@ -205,7 +331,7 @@ fn move_squad(state: &mut MatchState, data: &GameData, squad: SquadId, replans: 
         arrive(state, squad, island, layer, here);
         return;
     };
-    let grid = &state.grids[usize::from(island.0)][layer as usize];
+    let grid = &mut state.grids[usize::from(island.0)][layer as usize];
     if !can_enter(grid, here, next) {
         route.needs_plan = true;
         return;
@@ -213,16 +339,52 @@ fn move_squad(state: &mut MatchState, data: &GameData, squad: SquadId, replans: 
 
     let unit = state.squads.get_mut(&squad).expect("walking squad");
     let speed = speed_from_mps(data.unit(unit.unit).speed_mps);
+    let speed = if unit.pinned(&data.balance.suppression) {
+        mul_pm(i64::from(speed), data.balance.suppression.pinned_speed_pm) as Speed
+    } else {
+        speed
+    };
+    if grid.resting(here) == Some(squad) {
+        grid.set_resting(here, None);
+    }
     if advance(unit, grid.centre(next), speed) {
         route.cells.pop_front();
         if route.cells.is_empty() {
             arrive(state, squad, island, layer, next);
+        } else {
+            halt_at(state, data, squad, next);
         }
     }
 }
 
+fn halt_at(state: &mut MatchState, data: &GameData, squad: SquadId, cell: Cell) -> bool {
+    let unit = &state.squads[&squad];
+    let Place::Ground { island, layer, .. } = unit.place else {
+        return false;
+    };
+    let index = usize::from(island.0);
+    let grid = &state.grids[index][layer as usize];
+    if !free_for(grid, squad, cell) {
+        return false;
+    }
+    let halt = match unit.order {
+        Order::Attack { target } => can_engage(state, data, unit, target),
+        Order::AttackMove { .. } => unit.target.is_some(),
+        _ => false,
+    };
+    if halt && grid.resting(cell).is_none() {
+        state.grids[index][layer as usize].set_resting(cell, Some(squad));
+        state
+            .squads
+            .get_mut(&squad)
+            .expect("halting squad")
+            .step_carry = 0;
+    }
+    halt
+}
+
 fn replan(state: &mut MatchState, squad: SquadId, island: IslandId, layer: Layer) {
-    let unit = state.squads.get_mut(&squad).expect("replanning squad");
+    let unit = &state.squads[&squad];
     let Place::Ground { pos, .. } = unit.place else {
         return;
     };
@@ -231,9 +393,13 @@ fn replan(state: &mut MatchState, squad: SquadId, island: IslandId, layer: Layer
         .cell_at(pos)
         .expect("ground position is inside the grid");
     let goal = match unit.order {
-        Order::Idle | Order::Hold | Order::Attack { .. } => here,
+        Order::Attack { target } => attack_goal(state, target)
+            .filter(|to| (to.island, to.layer) == (island, layer))
+            .map_or(here, |to| to.cell),
+        Order::Idle | Order::Hold => here,
         Order::Move { to } | Order::AttackMove { to } => to.cell,
     };
+    let unit = state.squads.get_mut(&squad).expect("replanning squad");
     let route = state.routes.get_mut(&squad).expect("route to replan");
     if let Some((cell, planned)) = plan_from(grid, squad, here, pos, goal) {
         *route = planned;
@@ -241,17 +407,23 @@ fn replan(state: &mut MatchState, squad: SquadId, island: IslandId, layer: Layer
             Order::Idle | Order::Hold | Order::Attack { .. } => {}
             Order::Move { to } | Order::AttackMove { to } => to.cell = cell,
         }
-    } else if free_for(grid, squad, here) {
-        unit.order = Order::Idle;
-        route.cells.clear();
-        if pos != grid.centre(here) {
-            route.cells.push_back(here);
-        }
-        route.needs_plan = false;
-        route.wait_until = WaitUntil::None;
     } else {
-        let retry_at = state.tick.saturating_add(WAIT_RETRY_TICKS);
-        wait_for_retry(route, WaitUntil::Replan(retry_at));
+        if matches!(unit.order, Order::Attack { .. }) {
+            unit.order = Order::Idle;
+            unit.target = None;
+        }
+        if free_for(grid, squad, here) {
+            unit.order = Order::Idle;
+            route.cells.clear();
+            if pos != grid.centre(here) {
+                route.cells.push_back(here);
+            }
+            route.needs_plan = false;
+            route.wait_until = WaitUntil::None;
+        } else {
+            let retry_at = state.tick.saturating_add(WAIT_RETRY_TICKS);
+            wait_for_retry(route, WaitUntil::Replan(retry_at));
+        }
     }
 }
 
@@ -357,8 +529,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        Action, CellRect, Command, IslandId, Layer, Order, Place, Pos2, Refusal, Seat, Sim,
-        SimEvent, metres,
+        Action, CellRect, Command, IslandId, Layer, Order, Place, Pos2, Refusal, Seat, SectionRole,
+        Sim, SimEvent, metres,
+        testkit::{self, BELLWETHER},
         trace::{MatchSetup, Scenario, SquadSpawn},
     };
 
@@ -500,6 +673,348 @@ mod tests {
         );
     }
 
+    fn attack(tick: Tick, squad: SquadId, target: Target) -> Command {
+        Command {
+            tick,
+            seat: Seat::West,
+            action: Action::Attack {
+                squads: vec![squad],
+                target,
+            },
+        }
+    }
+
+    fn attack_move(squads: &[SquadId], to: Dest) -> Command {
+        Command {
+            tick: 1,
+            seat: Seat::West,
+            action: Action::Move {
+                squads: squads.to_vec(),
+                to,
+                attack: true,
+            },
+        }
+    }
+
+    fn assert_resting_marker(sim: &Sim, id: SquadId, at: Dest) {
+        assert_eq!(pos(sim, id), centre(sim, at));
+        assert_eq!(sim.grid(at.island, at.layer).resting(at.cell), Some(id));
+        assert_eq!(sim.squad(id).unwrap().step_carry, 0);
+    }
+
+    #[test]
+    fn an_attacking_squad_walks_into_range_and_stops_there() {
+        let (mut sim, ids) = testkit::staged(&[
+            (Seat::West, "Breacher Squad", BELLWETHER, Layer::Deck, 5, 37),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 20, 37),
+        ]);
+        let (hunter, target) = (ids[0], Target::Squad(ids[1]));
+        let command = attack(6, hunter, target);
+        // The occupied target cell resolves one row north by the grid's index tie-break.
+        let first_in_range = dest(BELLWETHER, 8, 36);
+        let mut fired = false;
+        for _ in 0..100 {
+            sim.step(std::slice::from_ref(&command));
+            if sim.events().contains(&SimEvent::VolleyFired {
+                squad: hunter,
+                target,
+            }) {
+                fired = true;
+                break;
+            }
+        }
+        assert!(fired);
+        assert_resting_marker(&sim, hunter, first_in_range);
+        assert_eq!(order(&sim, hunter), Order::Attack { target });
+        assert_eq!(sim.squad(hunter).unwrap().still_ticks, 20);
+    }
+
+    #[test]
+    fn an_attack_order_ends_when_its_target_is_lost_or_unseen() {
+        let squads = [
+            (Seat::West, "Breacher Squad", BELLWETHER, Layer::Deck, 5, 37),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 20, 37),
+        ];
+        let (mut sim, ids) = testkit::staged(&squads);
+        let (hunter, enemy) = (ids[0], ids[1]);
+        let attack = attack(6, hunter, Target::Squad(enemy));
+        sim.state.squads.get_mut(&enemy).unwrap().hp = crate::hp(100);
+        let lost: Tick = (0..100)
+            .find(|_| {
+                sim.step(std::slice::from_ref(&attack));
+                sim.events().iter().any(|event| {
+                    matches!(event,
+                        SimEvent::SquadLost { squad, .. } if *squad == enemy
+                    )
+                })
+            })
+            .expect("the crew was killed");
+        testkit::run(&mut sim, &[], lost.next_multiple_of(5));
+        assert_eq!(order(&sim, hunter), Order::Idle);
+        assert!(!sim.state.routes.contains_key(&hunter));
+
+        let (mut sim, _) = testkit::staged(&squads);
+        let retreat = command(40, Seat::East, &[enemy], dest(BELLWETHER, 70, 37));
+        let orders = [attack, retreat];
+        testkit::run(&mut sim, &orders, 40);
+        while sim.tick() < 500 && sim.sees(Seat::West, enemy) {
+            sim.step(&[]);
+        }
+        assert!(!sim.sees(Seat::West, enemy));
+        assert!(sim.squad(enemy).is_some());
+        let deadline = sim.tick() + 9;
+        testkit::run(&mut sim, &[], deadline);
+        assert_eq!(order(&sim, hunter), Order::Idle);
+        assert!(!sim.state.routes.contains_key(&hunter));
+    }
+
+    #[test]
+    fn an_attack_moving_squad_halts_for_a_unit_and_moves_on_when_it_is_gone() {
+        let (mut sim, ids) = testkit::staged(&[
+            (Seat::West, BULWARK, BELLWETHER, Layer::Deck, 5, 37),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 60, 37),
+        ]);
+        let (hunter, enemy) = (ids[0], ids[1]);
+        let to = dest(BELLWETHER, 70, 37);
+        let orders = [attack_move(&[hunter], to)];
+        let events = testkit::run(&mut sim, &orders, 390);
+        assert!(!testkit::volleys(&events, hunter).is_empty());
+        let grid = sim.grid(to.island, to.layer);
+        let cell = grid.cell_at(pos(&sim, hunter)).unwrap();
+        assert!(matches!(cell.col, 40 | 41));
+        assert_eq!(cell.row, 37);
+        let halt = Dest { cell, ..to };
+        let saved_route = sim.state.routes[&hunter].clone();
+        assert_eq!(order(&sim, hunter), Order::AttackMove { to });
+        while sim.tick() < 1_000 && sim.squad(enemy).is_some() {
+            assert_resting_marker(&sim, hunter, halt);
+            assert_eq!(sim.state.routes[&hunter], saved_route);
+            sim.step(&[]);
+        }
+        assert!(sim.events().iter().any(|event| matches!(event,
+            SimEvent::SquadLost { squad, .. } if *squad == enemy
+        )));
+        testkit::run(&mut sim, &[], 1_200);
+        assert_at_rest(&sim, hunter, to);
+    }
+
+    #[test]
+    fn an_attack_moving_squad_halts_for_a_pylon_it_fires_at() {
+        let (blank, _) = testkit::staged(&[]);
+        let anchor = *blank
+            .anchors()
+            .iter()
+            .find(|anchor| {
+                anchor.island == LOWBELL
+                    && blank.state.sections[usize::from(anchor.section.0)].role
+                        == SectionRole::Outer
+            })
+            .unwrap();
+        let cell = anchor.pylon_cells.min;
+        let squads = [(
+            Seat::West,
+            BULWARK,
+            LOWBELL,
+            Layer::Deck,
+            cell.col - 8,
+            cell.row - 5,
+        )];
+        let (mut sim, ids) = testkit::staged(&squads);
+        let id = ids[0];
+        let to = dest(LOWBELL, cell.col + 30, cell.row - 5);
+        let events = testkit::run(&mut sim, &[attack_move(&ids, to)], 80);
+        assert!(events.iter().any(|&(_, event)| event
+            == SimEvent::VolleyFired {
+                squad: id,
+                target: Target::Pylon(anchor.id),
+            }));
+        let cell = sim
+            .grid(to.island, to.layer)
+            .cell_at(pos(&sim, id))
+            .unwrap();
+        let halt = Dest { cell, ..to };
+        assert_resting_marker(&sim, id, halt);
+        testkit::run(&mut sim, &[], 150);
+        assert!(sim.anchors()[usize::from(anchor.id.0)].pylon.alive());
+        assert_resting_marker(&sim, id, halt);
+        assert_eq!(order(&sim, id), Order::AttackMove { to });
+
+        let (mut idle, _) = testkit::staged(&squads);
+        let events = testkit::run(&mut idle, &[], 150);
+        assert!(testkit::volleys(&events, id).is_empty());
+    }
+
+    #[test]
+    fn hold_stops_a_squad_and_it_still_fires() {
+        let (mut sim, ids) = testkit::staged(&[
+            (Seat::West, BULWARK, BELLWETHER, Layer::Deck, 10, 37),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 40, 37),
+        ]);
+        let (guard, enemy) = (ids[0], ids[1]);
+        let orders = [
+            command(1, Seat::West, &[guard], dest(BELLWETHER, 50, 37)),
+            Command {
+                tick: 5,
+                seat: Seat::West,
+                action: Action::Hold {
+                    squads: vec![guard],
+                },
+            },
+            command(50, Seat::East, &[enemy], dest(BELLWETHER, 25, 37)),
+        ];
+        let halt = dest(BELLWETHER, 11, 37);
+        testkit::run(&mut sim, &orders, 10);
+        assert_resting_marker(&sim, guard, halt);
+        let events = testkit::run(&mut sim, &orders, 200);
+        assert!(!testkit::volleys(&events, guard).is_empty());
+        assert_resting_marker(&sim, guard, halt);
+        assert_eq!(order(&sim, guard), Order::Hold);
+    }
+
+    #[test]
+    fn twenty_squads_sent_to_one_cell_rest_on_twenty_cells() {
+        let squads = (10..=11)
+            .flat_map(|col| {
+                (30..40).map(move |row| (Seat::West, BULWARK, BELLWETHER, Layer::Deck, col, row))
+            })
+            .collect::<Vec<_>>();
+        let (mut sim, ids) = testkit::staged(&squads);
+        let to = dest(BELLWETHER, 40, 37);
+        testkit::run(&mut sim, &[attack_move(&ids, to)], 1_200);
+        check_resting_cells(&sim);
+        assert_eq!(sim.grid(to.island, to.layer).resting_cells().count(), 20);
+        for id in ids {
+            assert_eq!(order(&sim, id), Order::Idle);
+            assert!(sim.squad(id).unwrap().still_ticks > 0);
+        }
+    }
+
+    #[test]
+    fn a_halting_squad_does_not_rest_on_an_occupied_cell() {
+        let (mut sim, ids) = testkit::staged(&[
+            (Seat::West, BULWARK, BELLWETHER, Layer::Deck, 10, 37),
+            (Seat::West, BULWARK, BELLWETHER, Layer::Deck, 11, 37),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 30, 37),
+        ]);
+        let (moving, waiting) = (ids[0], ids[1]);
+        let occupied = dest(BELLWETHER, 11, 37);
+        let to = dest(BELLWETHER, 20, 37);
+        let orders = [attack_move(&[moving], to)];
+        testkit::run(&mut sim, &orders, 10);
+        assert_eq!(pos(&sim, moving), centre(&sim, occupied));
+        assert_resting_marker(&sim, waiting, occupied);
+        testkit::run(&mut sim, &[], 20);
+        assert_resting_marker(&sim, moving, dest(BELLWETHER, 12, 37));
+        assert_resting_marker(&sim, waiting, occupied);
+        assert_eq!(order(&sim, moving), Order::AttackMove { to });
+    }
+
+    #[test]
+    fn a_chaser_is_replanned_only_when_its_target_moves() {
+        let (mut sim, ids) = testkit::staged(&[
+            (Seat::West, "Breacher Squad", BELLWETHER, Layer::Deck, 5, 37),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 40, 37),
+            (
+                Seat::West,
+                "Siege Mortar Team",
+                BELLWETHER,
+                Layer::Deck,
+                7,
+                42,
+            ),
+        ]);
+        let (hunter, enemy) = (ids[0], ids[1]);
+        let orders = [
+            attack(6, hunter, Target::Squad(enemy)),
+            command(40, Seat::East, &[enemy], dest(BELLWETHER, 40, 32)),
+        ];
+        testkit::run(&mut sim, &orders, 6);
+        let mut previous = sim.state.routes[&hunter].cells.clone();
+        let mut replans = Vec::new();
+        for tick in 7..=100 {
+            sim.step(&orders);
+            let current = &sim.state.routes[&hunter].cells;
+            if !previous
+                .iter()
+                .skip(previous.len().saturating_sub(current.len()))
+                .eq(current)
+            {
+                replans.push(tick);
+            }
+            previous.clone_from(current);
+        }
+        assert!(!replans.is_empty());
+        assert!(
+            replans
+                .into_iter()
+                .all(|tick| (40..=80).contains(&tick) && tick % 5 == 0)
+        );
+    }
+
+    #[test]
+    fn a_chaser_replans_for_a_target_that_stopped_after_moving() {
+        let (mut sim, ids) = testkit::staged(&[
+            (
+                Seat::West,
+                "Siege Mortar Team",
+                BELLWETHER,
+                Layer::Deck,
+                18,
+                37,
+            ),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 34, 37),
+        ]);
+        let (hunter, enemy) = (ids[0], ids[1]);
+        let moved_to = dest(BELLWETHER, 32, 37);
+        let orders = [
+            attack(1, hunter, Target::Squad(enemy)),
+            command(8, Seat::East, &[enemy], moved_to),
+        ];
+        // The crew enters column 32 after targeting on tick 20 and arrives on tick 23.
+        testkit::run(&mut sim, &orders, 24);
+        assert_resting_marker(&sim, enemy, moved_to);
+        assert_eq!(sim.squad(enemy).unwrap().still_ticks, 1);
+        assert_eq!(
+            sim.state.routes[&hunter].cells.back().copied(),
+            Some(dest(BELLWETHER, 34, 36).cell)
+        );
+
+        sim.step(&[]);
+        assert_eq!(
+            sim.state.routes[&hunter].cells.back().copied(),
+            Some(dest(BELLWETHER, 32, 36).cell)
+        );
+    }
+
+    #[test]
+    fn a_stationary_target_with_a_distant_route_end_does_not_trigger_a_replan() {
+        let (mut sim, ids) = testkit::staged(&[
+            (
+                Seat::West,
+                "Siege Mortar Team",
+                BELLWETHER,
+                Layer::Deck,
+                18,
+                37,
+            ),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 32, 37),
+        ]);
+        let (hunter, enemy) = (ids[0], ids[1]);
+        // Surround the crew with blocked cells. The mortar is inside its minimum range.
+        block(&mut sim, dest(BELLWETHER, 31, 36), 3, 3, true);
+        block(&mut sim, dest(BELLWETHER, 32, 37), 1, 1, false);
+        let orders = [attack(1, hunter, Target::Squad(enemy))];
+        testkit::run(&mut sim, &orders, 4);
+        let route = sim.state.routes[&hunter].clone();
+        assert_eq!(
+            route.cells.back().copied(),
+            Some(dest(BELLWETHER, 32, 35).cell)
+        );
+
+        sim.step(&[]);
+        assert_eq!(sim.state.routes[&hunter], route);
+    }
+
     #[test]
     fn a_bulwark_squad_walks_ten_cells_east_in_100_ticks() {
         let mut sim = skeleton();
@@ -565,6 +1080,24 @@ mod tests {
         assert_eq!(order(&sim, FIRST), Order::Move { to });
         run(&mut sim, &[], 21);
         assert_at_rest(&sim, FIRST, to);
+    }
+
+    #[test]
+    fn a_pinned_squad_moves_at_half_speed() {
+        let mut sim = staged(LOWBELL, Seat::East, "Tideline Skirmishers", &[(64, 64)]);
+        let id = FIRST;
+        let tick = sim.tick();
+        let unit = sim.state.squads.get_mut(&id).unwrap();
+        unit.suppression = 60_000;
+        unit.last_fired_on = tick;
+        let from = dest(LOWBELL, 64, 64);
+        let to = dest(LOWBELL, 67, 64);
+        let start = centre(&sim, from);
+        order_move(&mut sim.state, id, to, false);
+
+        let data = GameData::builtin();
+        move_squads(&mut sim.state, &data);
+        assert_eq!(pos(&sim, id).x - start.x, 1_500);
     }
 
     #[test]
