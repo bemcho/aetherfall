@@ -751,7 +751,31 @@ mod tests {
             .expect("the crew was killed");
         testkit::run(&mut sim, &[], lost.next_multiple_of(5));
         assert_eq!(order(&sim, hunter), Order::Idle);
+        // Ending the order truncates an in-flight route to its next cell centre.
+        assert!(
+            sim.state
+                .routes
+                .get(&hunter)
+                .is_none_or(|route| route.cells.len() <= 1)
+        );
+        let settle_by = sim.tick() + 10;
+        while sim.tick() < settle_by && sim.state.routes.contains_key(&hunter) {
+            sim.step(&[]);
+        }
         assert!(!sim.state.routes.contains_key(&hunter));
+        let settled = sim
+            .grid(BELLWETHER, Layer::Deck)
+            .cell_at(pos(&sim, hunter))
+            .expect("the hunter rests on the deck");
+        assert_resting_marker(
+            &sim,
+            hunter,
+            Dest {
+                island: BELLWETHER,
+                layer: Layer::Deck,
+                cell: settled,
+            },
+        );
 
         let (mut sim, _) = testkit::staged(&squads);
         let retreat = command(40, Seat::East, &[enemy], dest(BELLWETHER, 70, 37));
