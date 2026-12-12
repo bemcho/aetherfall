@@ -440,7 +440,6 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md) · 1 Home HUD · audio decision · reuse for M18 T8
 
-- [ ] **[agent-4]** **M008 Package the [Ogg q9 loop](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience/home-ambience-q9.ogg) with Bevy vorbis beside wav.** `assets/audio/`, `Cargo.toml`. `pwq test` → 48 kHz stereo decodes to exactly 18,432,000 frames. M8 T11 asset · 1 Home HUD. M. Owner audio decision 2026-12-12.
 - [ ] **[agent-3]** **M009 Loop Piano Rain → Futurescapes on ambience outside battles.** `ambience.rs`. `pwq test` → one bed in menu, Settings, Pause, Home, research and Results, fade on battle transitions. M8 T11 bed · 1 Home HUD. M. B owns combat loops, needs: M008.
 
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD
