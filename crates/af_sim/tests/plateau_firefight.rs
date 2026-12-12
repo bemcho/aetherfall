@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, path::Path, time::Instant};
+use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 use af_sim::{
     Action, Cell, Command, Cover, Dest, IslandId, Layer, LossCause, Place, Refusal, Seat, Sim,
@@ -108,15 +108,24 @@ fn text_lines(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-fn cells_are_unique(sim: &Sim) -> bool {
-    let mut resting = BTreeSet::new();
-    sim.squads().all(|squad| {
+fn resting_cell_collision(sim: &Sim) -> Option<(IslandId, Layer, Cell, SquadId, SquadId)> {
+    let mut resting = BTreeMap::new();
+    sim.squads().find_map(|squad| {
         let Place::Ground { island, layer, pos } = squad.place else {
-            return true;
+            return None;
         };
-        sim.grid(island, layer)
-            .cell_at(pos)
-            .is_some_and(|cell| resting.insert((island, layer, cell)))
+        let grid = sim.grid(island, layer);
+        let cell = grid.cell_at(pos)?;
+
+        // A moving squad's interpolated position can share a cell with another squad.
+        // Only the grid's resting owner represents resting occupancy.
+        if grid.resting(cell) != Some(squad.id) {
+            return None;
+        }
+
+        resting
+            .insert((island, layer, cell), squad.id)
+            .map(|first| (island, layer, cell, first, squad.id))
     })
 }
 
@@ -181,7 +190,7 @@ fn the_firefight_exercises_the_rules() {
     let mut sim = Sim::new(GameData::builtin(), &log.setup).unwrap();
     let mut events = Vec::new();
     let mut saw_pinned_squad = false;
-    let mut unique_resting_cells = true;
+    let mut resting_collision = None;
     while sim.tick() < UNTIL {
         let tick = sim.tick();
         sim.step(log.for_tick(tick));
@@ -189,7 +198,12 @@ fn the_firefight_exercises_the_rules() {
         saw_pinned_squad |= sim
             .squads()
             .any(|squad| squad.pinned(&sim.data().balance.suppression));
-        unique_resting_cells &= cells_are_unique(&sim);
+        if resting_collision.is_none() {
+            resting_collision =
+                resting_cell_collision(&sim).map(|(island, layer, cell, first, second)| {
+                    (tick, island, layer, cell, first, second)
+                });
+        }
     }
 
     let first_combat_loss = events.iter().find_map(|&(tick, event)| match event {
@@ -252,7 +266,12 @@ fn the_firefight_exercises_the_rules() {
         "no combat loss by tick {UNTIL}"
     );
     assert!(saw_pinned_squad);
-    assert!(unique_resting_cells, "two squads rested on the same cell");
+    if let Some((tick, island, layer, cell, first, second)) = resting_collision {
+        panic!(
+            "two squads rested on the same cell: tick={tick}, squads={}, {}, island={}, layer={layer:?}, cell=({}, {})",
+            first.0, second.0, island.0, cell.col, cell.row
+        );
+    }
 }
 
 #[test]
