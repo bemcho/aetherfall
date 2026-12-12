@@ -7,6 +7,7 @@
 ## Crates
 
 - `af_sim` owns the deterministic match state and its rules.
+- `af_home` owns the integer home simulation.
 - `af_bot` will issue commands for the scripted opponent.
 - `af_headless` replays command logs and re-records fixture hashes.
 - `aetherfall` wires the simulation to the Bevy app, presentation and controls.
@@ -128,3 +129,10 @@ regenerate the hashes from the existing logs in the layout commit.
 - The verification job retains evidence under `out/target/playtest/walk-*/`. Use the job's `out` path from `pwq status <ID>` to open its logs, frame traces and screenshots.
 
 AC49 admits hover entries and visible keyboard focus moves once per 45 ms across all controls. An accepted press always cues and restarts the gap. Disabled controls and controls behind the top dialog or Settings are silent. Press eligibility uses the frame's starting modal state. The UI and master gains control playback, and a confirm cuts a playing tick. Walks force reduced motion and skip audio playback while still publishing admitted cues.
+
+## Home
+
+- `crates/af_home/src/lib.rs` declares the home modules.
+- `crates/af_home/src/time.rs` maps home ticks to days and phases.
+- `crates/af_home/src/ids.rs` defines home identifiers and faction pairs.
+- `crates/af_home/src/rate.rs` converts fixed steps into home ticks.
