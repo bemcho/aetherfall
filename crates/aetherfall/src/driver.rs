@@ -20,6 +20,7 @@ use gt_settings::settings_closed;
 use crate::{
     AppState, MatchSystems,
     args::Flags,
+    pause::pause_closed,
     script::{ScriptAct, ScriptEvent},
 };
 
@@ -77,6 +78,7 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
             step_match
                 .in_set(MatchSystems::Step)
                 .run_if(in_state(AppState::Match))
+                .run_if(pause_closed)
                 .run_if(settings_closed()),
         );
 }

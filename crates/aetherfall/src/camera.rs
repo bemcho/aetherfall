@@ -9,6 +9,7 @@ use gt_settings::settings_closed;
 
 use crate::AppState;
 use crate::driver::LookAt;
+use crate::pause::pause_closed;
 use crate::pick::{DeckRect, nearest_deck};
 
 pub(crate) const PITCH_DEG: f32 = 60.0; // L3942
@@ -93,7 +94,12 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
             .before(OrbitCameraSystems)
             .run_if(in_state(AppState::Match)),
     )
-    .configure_sets(PostUpdate, OrbitCameraSystems.run_if(settings_closed()))
+    .configure_sets(
+        PostUpdate,
+        OrbitCameraSystems
+            .run_if(pause_closed)
+            .run_if(settings_closed()),
+    )
     .add_systems(
         PostUpdate,
         lock_view
