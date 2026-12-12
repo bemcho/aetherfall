@@ -136,3 +136,4 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_home/src/time.rs` maps home ticks to days and phases.
 - `crates/af_home/src/ids.rs` defines home identifiers and faction pairs.
 - `crates/af_home/src/rate.rs` converts fixed steps into home ticks.
+- `crates/af_home/src/data.rs` validates and hashes `data/home/home.ron` and computes calendar dates.

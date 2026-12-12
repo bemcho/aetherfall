@@ -1,0 +1,13 @@
+(
+    clock: (
+        month_days: 45,        // V2 L823 (one loop of 45 days), L1578 (the close at the dawn of day 46)
+        fast_from_day: 16,     // V2 L1509, L1554; owner call F12
+        fast_multiplier: 3,    // V2 L473, L1509 (pause, 1x, 3x)
+        hash_every_ticks: 60,  // HA 3.17: one hash line per 15 s of home time
+    ),
+    calendar: (
+        year: 340,             // V2 L471 (the Age starts on day 1 of Year 340); H14
+        month: 1,              // V2 L471; H14
+        days_per_month: 30,    // V2 L469 (a Month is 30 days)
+    ),
+)
