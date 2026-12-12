@@ -434,13 +434,8 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ### [Elevation](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-template-ui-elevation.md) · 11 Elevation · apply hooks in Aetherfall · M8 global constraints
 
-- [ ] **[agent-3]** **M001 Verify published elevation PIN at or after template main 112e8e2 and adopt one full SHA.** `Cargo.toml`, `Cargo.lock`. Compare remote main and PIN ancestry, then `pwq gate` with game rows intact. Elevation T4 · 11 Elevation. M. Serial, coordinate Shared T5 without downgrading.
-- [ ] **[agent-3]** **M002 Apply Brass-and-slate UiTheme to Raised controls and focus outlines.** `ui_theme.rs`. `pwq verify` → skeleton Settings and dialog focus. Elevation T2 · 11 Elevation. M.
-- [ ] **[agent-3]** **M003 Bind Motion and reduce-motion across dialogs and notices.** `ui_feedback.rs`, `ui_theme.rs`. `pwq test` → persisted switch removes travel. Elevation T3 · 11 Elevation. M.
-- [ ] **[agent-3]** **M004 Route UI sounds through the existing cue limiter.** `ui_feedback.rs`. `pwq test` → one cue per move or activation. Elevation T1 · 11 Elevation. M.
 - [ ] **[agent-5]** **M005 Match heading, body, medium and mono roles using installed fonts.** `assets/fonts/`, `ui_theme.rs`. `pwq verify` → skeleton glyphs and weights, no fallback. Elevation T2 fonts · 11 Elevation. M.
 - [ ] **[agent-5]** **M006 Complete stroke icons and real/fiction pills.** `assets/`, `ui_theme.rs`. `pwq test` → word labels stay visible. Elevation T2 icons · 11 Elevation. M.
-- [ ] **[agent-3]** **M007 Compare raised, pressed and reduced states with Elevation.dc.html.** `ui_feedback.rs`. `pwq verify` → skeleton Settings screenshot pairs, B keeps navigation. Elevation T3 board · 11 Elevation. M.
 
 ### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md) · 1 Home HUD · audio decision · reuse for M18 T8
 
