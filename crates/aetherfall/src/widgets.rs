@@ -11,7 +11,7 @@ use bevy::{
 
 use crate::{
     ui_feedback::{Interactive, Lift, LiftVisual, Skin},
-    ui_theme::{ButtonLook, ButtonState, Elevation, UiFont, UiTheme},
+    ui_theme::{ButtonLook, ButtonState, CONTROL_LABEL_PADDING, Elevation, UiFont, UiTheme},
 };
 
 pub const PANEL_PAD_PX: f32 = 12.0;
@@ -121,7 +121,7 @@ pub fn button<M: Component>(theme: &UiTheme, text: impl Into<String>, marker: M)
     let mut face = Node {
         min_width: Val::Px(BUTTON_PX),
         height: Val::Px(BUTTON_PX),
-        padding: UiRect::horizontal(Val::Px(14.0)),
+        padding: CONTROL_LABEL_PADDING,
         justify_content: JustifyContent::Center,
         align_items: AlignItems::Center,
         flex_grow: 1.0,
@@ -367,8 +367,15 @@ mod tests {
         assert!(target.contains::<Fly>() && target.contains::<Button>());
         assert!(target.contains::<Interactive>() && target.contains::<Lift>());
         assert!(!target.contains::<TabIndex>());
+        let hit_node = target.get::<Node>().unwrap();
+        assert_eq!(hit_node.min_width, Val::Px(44.0));
+        assert_eq!(hit_node.height, Val::Px(44.0));
         let face = target.get::<Children>().unwrap()[0];
         assert!(world.get::<LiftVisual>(face).is_some());
+        assert_eq!(
+            world.get::<Node>(face).unwrap().padding,
+            UiRect::axes(Val::Px(14.0), Val::Px(6.0))
+        );
         assert_eq!(
             world.get::<BackgroundColor>(face).unwrap().0,
             UiTheme::ACCENT
