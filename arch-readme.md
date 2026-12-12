@@ -137,3 +137,6 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_home/src/ids.rs` defines home identifiers and faction pairs.
 - `crates/af_home/src/rate.rs` converts fixed steps into home ticks.
 - `crates/af_home/src/data.rs` validates and hashes `data/home/home.ron` and computes calendar dates.
+- `crates/af_home/src/ledger.rs` holds the hashed home state.
+- `crates/af_home/src/command.rs` defines home actions, prompts, refusals and events.
+- `crates/af_home/src/sim.rs` applies commands and advances the home clock.
