@@ -37,9 +37,8 @@
         "LC_ALL=C awk -F, 'FNR==NR{if($0 !~ /^layout /){split($0,p,\" \");h[p[1]]=p[2]};next} FNR==1{for(i=1;i<=NF;i++)c[$i]=i;next} ($c[\"tick\"] in h){n++; if(\"x\" $c[\"state_hash\"]!=\"x\" h[$c[\"tick\"]])bad++} END{print \"hash rows\", n, \"bad\", bad+0; exit !(n>=10 && bad==0)}' \"$PWQ_TREE/crates/af_sim/tests/fixtures/sink_flood_and_fall.hashes\" \"$PWQ_TREE/target/playtest/walk-tide-fall/frames.csv\"",
         "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} $c[\"tide_dm\"]>m{m=$c[\"tide_dm\"]} END{print \"peak tide_dm\", m+0; exit !(m==3600)}' \"$PWQ_TREE/target/playtest/walk-tide-fall/frames.csv\"",
         "rm -f \"$PWQ_TREE/target/playtest/walk-tide-fall-under/data/aetherfall/settings.txt\"",
-        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t tide-fall-under -c \"$PWQ_TREE\" -b target/playtest/aetherfall -r 'Game ready' -i 'sleep:2 shot:pillars sleep:23 shot:lean sleep:5.25 shot:falling sleep:5 shot:gone sleep:1' \"$@\" -- --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 2 --fade-rock --script '0 look -40 130 450'",
-        "grep -Fq 'Sim 900: CountdownStarted { section: SectionId(13), by: Some(West) }' \"$PWQ_TREE/target/playtest/walk-tide-fall-under/game.log\"",
-        "grep -Fq 'Sim 1377: SectionGone { section: SectionId(13) }' \"$PWQ_TREE/target/playtest/walk-tide-fall-under/game.log\""
+        "export WALK_CAPTURE_TIMEOUT=1.5; \"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t tide-fall-under -c \"$PWQ_TREE\" -b target/playtest/aetherfall -r 'Game ready' -i 'sleep:2 shot:pillars sleep:23 shot:lean sleep:3 shot:falling sleep:5 shot:gone sleep:1' \"$@\" -- --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 2 --fade-rock --script '0 look -40 130 450' && python3 tools/check_tide_fall_shot.py \"$PWQ_TREE/target/playtest/walk-tide-fall-under\"",
+        "grep -Fq 'Sim 900: CountdownStarted { section: SectionId(13), by: Some(West) }' \"$PWQ_TREE/target/playtest/walk-tide-fall-under/game.log\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     }
