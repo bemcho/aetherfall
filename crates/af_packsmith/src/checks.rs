@@ -994,7 +994,9 @@ mod tests {
     #[test]
     fn check_13_refuses_a_39_word_known() {
         let mut card = fixture_cards()[0].clone();
-        card.real.as_mut().unwrap().known = format!("{}.", vec!["wind"; 39].join(" "));
+        let mut known = vec!["wind"; 39];
+        known[0] = "altitude";
+        card.real.as_mut().unwrap().known = format!("{}.", known.join(" "));
         has_check(&check_card(&card, &context(&card)), 13);
     }
 
@@ -1002,7 +1004,9 @@ mod tests {
     fn check_13_refuses_a_lead_over_lead_max_words() {
         let mut card = fixture_cards()[0].clone();
         let real = card.real.as_mut().unwrap();
-        real.known = format!("{}.", vec!["wind"; 30].join(" "));
+        let mut known = vec!["wind"; 30];
+        known[0] = "altitude";
+        real.known = format!("{}.", known.join(" "));
         real.found = format!(
             "{}. The change persisted through winter.",
             vec!["wind"; 21].join(" ")
