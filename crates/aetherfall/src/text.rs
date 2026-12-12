@@ -9,6 +9,9 @@ pub const PAUSE_SETTINGS: &str = "Settings";
 pub const PAUSE_QUIT: &str = "Quit";
 pub const PAUSE_CONFIRM: &str = "Quit to the desktop?";
 pub const PAUSE_CANCEL: &str = "Cancel";
+pub const PINNED: &str = "PINNED";
+pub const COVER_HIGH: &str = "H";
+pub const COVER_LOW: &str = "L";
 
 pub fn clock(tick: Tick) -> String {
     let seconds = tick / TICK_HZ;

@@ -10,6 +10,7 @@ mod hud;
 mod input;
 mod pause;
 mod pick;
+mod readout;
 mod scene;
 pub mod script;
 mod select;
