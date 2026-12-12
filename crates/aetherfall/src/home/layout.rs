@@ -1,10 +1,10 @@
-//! App data for the Table's grey-box scene.
+//! App data for the Table's grey-box scene and HUD.
 
 use af_home::ids::BenchId;
 use af_sim::ids::{Faction, IslandId};
 use gt_camera::Orbit;
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{camera, pick::DeckRect};
 
@@ -24,6 +24,14 @@ pub struct TableLayout {
     pub stair_width_m: i32,
     pub silhouettes: Vec<Silhouette>,
     pub camera: TableCamera,
+    pub hud: HudLayout,
+    pub lamp: LampLayout,
+    pub tally_wall: TallyWallLayout,
+    pub vault: VaultLayout,
+    pub watch_stair: WatchStairLayout,
+    pub fallow: FallowLayout,
+    pub use_props: BTreeMap<String, Place>,
+    pub event_places: BTreeMap<String, Place>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +106,54 @@ pub struct TableCamera {
     pub start_focus_m: [i32; 2],
     pub start_distance_m: i32,
     pub bounds_m: [[i32; 2]; 2],
+    pub watch_bounds_m: [[i32; 2]; 2],
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HudLayout {
+    pub stack_flash_days: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LampLayout {
+    pub segments: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TallyWallLayout {
+    /// Points in map x, map y, absolute altitude order, in metres.
+    pub name_points: Vec<[i32; 3]>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultLayout {
+    pub light: VaultLightLayout,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultLightLayout {
+    pub colour: String,
+    pub range_m: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatchStairLayout {
+    pub steps: u8,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FallowLayout {
+    pub spot_m: [i32; 2],
+    pub island_offsets_m: Vec<[i32; 2]>,
+    pub island_size_m: [i32; 3],
+    pub view_distance_m: i32,
 }
 
 // Doubled metres keep half-metre edges exact for odd box sizes.
@@ -167,7 +223,8 @@ impl TableLayout {
                 ));
             }
         }
-        self.camera.validate(&deck)
+        self.camera.validate(&deck, self.fallow.spot_m)?;
+        self.validate_hud_layout()
     }
 
     fn validate_places(&self) -> Result<(), String> {
@@ -237,6 +294,149 @@ impl TableLayout {
         }
         Ok(())
     }
+
+    fn validate_hud_layout(&self) -> Result<(), String> {
+        for (field, value) in [
+            ("hud.stack_flash_days", i32::from(self.hud.stack_flash_days)),
+            ("lamp.segments", i32::from(self.lamp.segments)),
+            ("vault.light.range_m", self.vault.light.range_m),
+            ("watch_stair.steps", i32::from(self.watch_stair.steps)),
+        ] {
+            if value <= 0 {
+                return Err(table_error(field, "must be positive"));
+            }
+        }
+        let colour = &self.vault.light.colour;
+        if !colour
+            .strip_prefix('#')
+            .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Err(table_error("vault.light.colour", "expected #RRGGBB"));
+        }
+        self.tally_wall
+            .validate(self.place_box(Place::TallyWall), self.deck.top_alt_m)?;
+        self.fallow.validate(self.place_box(Place::WatchStair))?;
+        self.validate_place_map(
+            "use_props",
+            &self.use_props,
+            &["PLA-2c.People", "PLA-2c.Planet", "PLA-2c.Science"],
+        )?;
+        self.validate_place_map(
+            "event_places",
+            &self.event_places,
+            &[
+                "proof-hall-failure",
+                "fever-on-a-terrace",
+                "mist-net-tear",
+                "lantern-bloom",
+                "old-script-found",
+            ],
+        )
+    }
+
+    fn validate_place_map(
+        &self,
+        field: &str,
+        anchors: &BTreeMap<String, Place>,
+        required: &[&str],
+    ) -> Result<(), String> {
+        for &id in required {
+            if !anchors.contains_key(id) {
+                return Err(table_error(field, format!("missing {id}")));
+            }
+        }
+        for (id, place) in anchors {
+            if !required.contains(&id.as_str()) {
+                return Err(table_error(field, format!("unexpected {id}")));
+            }
+            if !self.places.iter().any(|box_| box_.place == *place) {
+                return Err(table_error(
+                    &format!("{field}[{id}]"),
+                    format!("unknown place {}", place.key()),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TallyWallLayout {
+    fn validate(&self, slab: &PlaceBox, deck_alt_m: i32) -> Result<(), String> {
+        let field = "tally_wall.name_points";
+        if self.name_points.len() != 9 {
+            return Err(table_error(field, "expected nine name points"));
+        }
+        let [width, depth, height] = slab.size_m;
+        let face = Footprint::centred(slab.centre_m, [width, depth]);
+        let bottom = i64::from(deck_alt_m);
+        let top = bottom + i64::from(height);
+        for (index, &[x, y, alt]) in self.name_points.iter().enumerate() {
+            let x = i64::from(x) * 2;
+            if !(face.min[0]..=face.max[0]).contains(&x)
+                || i64::from(y) * 2 != face.max[1]
+                || !(bottom..=top).contains(&i64::from(alt))
+            {
+                return Err(table_error(
+                    &format!("{field}[{index}]"),
+                    "point must lie on the slab's south face",
+                ));
+            }
+        }
+        let span = top - bottom - 6;
+        if i64::from(self.name_points[0][2]) != top - 3
+            || i64::from(self.name_points[8][2]) != bottom + 3
+            || span <= 0
+            || self.name_points.windows(2).any(|pair| {
+                let step = i64::from(pair[0][2]) - i64::from(pair[1][2]);
+                step * 8 != span
+            })
+        {
+            return Err(table_error(
+                field,
+                "altitudes must descend evenly from 3 m below the top to 3 m above the deck",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl FallowLayout {
+    fn validate(&self, watch_stair: &PlaceBox) -> Result<(), String> {
+        if self.spot_m[0] <= watch_stair.centre_m[0] {
+            return Err(table_error(
+                "fallow.spot_m",
+                "must lie east of the Watch Stair",
+            ));
+        }
+        if self.island_offsets_m.len() != 7 {
+            return Err(table_error(
+                "fallow.island_offsets_m",
+                "expected seven island offsets",
+            ));
+        }
+        let mut offsets = BTreeSet::new();
+        for (index, &offset) in self.island_offsets_m.iter().enumerate() {
+            if !offsets.insert(offset) {
+                return Err(table_error(
+                    &format!("fallow.island_offsets_m[{index}]"),
+                    "duplicate island offset",
+                ));
+            }
+            if (0..2).any(|axis| self.spot_m[axis].checked_add(offset[axis]).is_none()) {
+                return Err(table_error(
+                    &format!("fallow.island_offsets_m[{index}]"),
+                    "island centre exceeds the coordinate range",
+                ));
+            }
+        }
+        if self.island_size_m.iter().any(|&size| size <= 0) {
+            return Err(table_error(
+                "fallow.island_size_m",
+                "dimensions must be positive",
+            ));
+        }
+        validate_zoom("fallow.view_distance_m", self.view_distance_m)
+    }
 }
 
 impl TableCamera {
@@ -246,7 +446,7 @@ impl TableCamera {
             .map(|corner| corner.map(|metres| metres as f32))
     }
 
-    fn validate(&self, deck: &Footprint) -> Result<(), String> {
+    fn validate(&self, deck: &Footprint, fallow_spot_m: [i32; 2]) -> Result<(), String> {
         let [min_m, max_m] = self.bounds_m;
         if (0..2).any(|axis| min_m[axis] > max_m[axis])
             || !deck.contains_point(min_m)
@@ -263,14 +463,30 @@ impl TableCamera {
                 "must lie within camera.bounds_m",
             ));
         }
-        if !(MIN_TABLE_ZOOM_M..=MAX_TABLE_ZOOM_M).contains(&self.start_distance_m) {
+        validate_zoom("camera.start_distance_m", self.start_distance_m)?;
+        let [watch_min, watch_max] = self.watch_bounds_m;
+        if (0..2).any(|axis| {
+            watch_min[axis] > min_m[axis]
+                || watch_max[axis] < max_m[axis]
+                || !(watch_min[axis]..=watch_max[axis]).contains(&fallow_spot_m[axis])
+        }) {
             return Err(table_error(
-                "camera.start_distance_m",
-                format!("must be between {MIN_TABLE_ZOOM_M} and {MAX_TABLE_ZOOM_M} metres"),
+                "camera.watch_bounds_m",
+                "must enclose camera.bounds_m and fallow.spot_m",
             ));
         }
         Ok(())
     }
+}
+
+fn validate_zoom(field: &str, distance_m: i32) -> Result<(), String> {
+    if !(MIN_TABLE_ZOOM_M..=MAX_TABLE_ZOOM_M).contains(&distance_m) {
+        return Err(table_error(
+            field,
+            format!("must be between {MIN_TABLE_ZOOM_M} and {MAX_TABLE_ZOOM_M} metres"),
+        ));
+    }
+    Ok(())
 }
 
 fn table_error(field: &str, message: impl std::fmt::Display) -> String {
@@ -452,6 +668,158 @@ mod tests {
                 error.starts_with(&format!("table.ron: {field}:")),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn the_builtin_table_has_the_m11_anchors_and_numbers() {
+        let table = builtin_table();
+        assert_eq!(table.hud.stack_flash_days, 3);
+        assert_eq!(table.lamp.segments, 30);
+        assert_eq!(table.watch_stair.steps, 4);
+        assert_eq!(table.vault.light.colour, "#FFD9A0");
+        assert_eq!(table.vault.light.range_m, 60);
+        assert_eq!(
+            table.tally_wall.name_points,
+            [1627, 1624, 1621, 1618, 1615, 1612, 1609, 1606, 1603].map(|alt| [-180, 46, alt])
+        );
+        assert_eq!(table.fallow.island_offsets_m.len(), 7);
+        assert_eq!(
+            table.use_props,
+            BTreeMap::from([
+                ("PLA-2c.People".to_owned(), Place::WeighHouse),
+                ("PLA-2c.Planet".to_owned(), Place::WatchStair),
+                ("PLA-2c.Science".to_owned(), Place::BenchHall(BenchId(0))),
+            ])
+        );
+        assert_eq!(
+            table.event_places,
+            BTreeMap::from([
+                (
+                    "proof-hall-failure".to_owned(),
+                    Place::BenchHall(BenchId(0))
+                ),
+                ("fever-on-a-terrace".to_owned(), Place::WeighHouse),
+                ("mist-net-tear".to_owned(), Place::WatchStair),
+                ("lantern-bloom".to_owned(), Place::WatchStair),
+                ("old-script-found".to_owned(), Place::Vault),
+            ])
+        );
+        let [min, max] = table.camera.watch_bounds_m;
+        for point in table
+            .camera
+            .bounds_m
+            .into_iter()
+            .chain([table.fallow.spot_m])
+        {
+            assert!((0..2).all(|axis| (min[axis]..=max[axis]).contains(&point[axis])));
+        }
+    }
+
+    #[test]
+    fn m11_layout_fields_are_required_and_deny_unknown_fields() {
+        for (original, replacement, field) in [
+            ("hud: (stack_flash_days: 3),", "", "hud"),
+            ("light: (colour:", "glow: (colour:", "glow"),
+            ("view_distance_m: 360,", "", "view_distance_m"),
+            (
+                "watch_bounds_m: ((-600, -400), (1500, 400)),",
+                "",
+                "watch_bounds_m",
+            ),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            assert!(error.starts_with("table.ron: (parse):"), "{error}");
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn malformed_m11_values_name_their_field() {
+        for (original, replacement, field) in [
+            (
+                "stack_flash_days: 3",
+                "stack_flash_days: 0",
+                "hud.stack_flash_days",
+            ),
+            ("segments: 30", "segments: 0", "lamp.segments"),
+            ("steps: 4", "steps: 0", "watch_stair.steps"),
+            ("#FFD9A0", "#FFD9AZ", "vault.light.colour"),
+            ("range_m: 60", "range_m: 0", "vault.light.range_m"),
+            ("(-180, 46, 1627),", "", "tally_wall.name_points"),
+            (
+                "(-180, 46, 1627)",
+                "(-180, 34, 1627)",
+                "tally_wall.name_points[0]",
+            ),
+            (
+                "(-180, 46, 1624)",
+                "(-180, 46, 1625)",
+                "tally_wall.name_points",
+            ),
+            (
+                "spot_m: (1500, -250)",
+                "spot_m: (500, -250)",
+                "fallow.spot_m",
+            ),
+            (", (0, 41)", "", "fallow.island_offsets_m"),
+            ("(0, 41)", "(-120, 0)", "fallow.island_offsets_m[6]"),
+            (
+                "island_size_m: (24, 24, 8)",
+                "island_size_m: (24, 24, 0)",
+                "fallow.island_size_m",
+            ),
+            (
+                "view_distance_m: 360",
+                "view_distance_m: 1501",
+                "fallow.view_distance_m",
+            ),
+            ("(1500, 400)", "(1499, 400)", "camera.watch_bounds_m"),
+            (
+                "watch_bounds_m: ((-600, -400)",
+                "watch_bounds_m: ((-599, -400)",
+                "camera.watch_bounds_m",
+            ),
+            ("(1500, 400)", "(1500, -401)", "camera.watch_bounds_m"),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            assert!(
+                error.starts_with(&format!("table.ron: {field}:")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn m11_place_maps_require_ids_and_existing_destinations() {
+        for (original, replacement, field, reason) in [
+            (
+                "\"PLA-2c.People\": WeighHouse,",
+                "",
+                "use_props",
+                "missing PLA-2c.People",
+            ),
+            (
+                "\"old-script-found\": Vault,",
+                "",
+                "event_places",
+                "missing old-script-found",
+            ),
+            (
+                "\"PLA-2c.Science\": BenchHall(0)",
+                "\"PLA-2c.Science\": BenchHall(2)",
+                "use_props[PLA-2c.Science]",
+                "unknown place bench_hall_3",
+            ),
+            (
+                "\"old-script-found\": Vault,",
+                "\"old-script-found\": Vault, \"unknown-event\": Vault,",
+                "event_places",
+                "unexpected unknown-event",
+            ),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            assert_eq!(error, format!("table.ron: {field}: {reason}"));
         }
     }
 
