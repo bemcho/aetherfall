@@ -1,5 +1,6 @@
 //! Aetherfall's Bevy app.
 
+mod ambience;
 pub mod args;
 mod camera;
 mod convert;
@@ -105,6 +106,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
     ui_feedback::add_ui_feedback(app, &flags);
+    ambience::add_ambience(app, &flags);
     app.insert_resource(GameFlags(flags));
     ui_theme::add_ui_theme(app);
     pause::add_pause(app);
@@ -138,6 +140,7 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .label("stop", "Stop the selection")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
+        .volume_channel(ambience::AMBIENCE, "Ambience")
         .defaults(Defaults {
             display: DisplaySettings {
                 mode: DisplayMode::Windowed,

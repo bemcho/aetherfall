@@ -658,7 +658,7 @@ pub fn add_ui_feedback(app: &mut App, flags: &Flags) {
         )
         .add_observer(track_dialog_space)
         .add_observer(press_source);
-    if !forced && app.world().contains_resource::<Assets<AudioSource>>() {
+    if !forced && !flags.no_sound && app.world().contains_resource::<Assets<AudioSource>>() {
         app.add_systems(Startup, prepare_clips)
             .add_systems(Update, play_cues.in_set(Play));
     }
