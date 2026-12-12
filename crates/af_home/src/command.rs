@@ -1,5 +1,5 @@
 use crate::{
-    ids::{BenchId, ProjectId},
+    ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
     ledger::Job,
     time::{Day, HomeTick},
@@ -14,6 +14,7 @@ pub struct HomeCommand {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeAction {
     Dismiss(Prompt),
+    PlaceShelf { plot: PlotId },
     Stop { bench: BenchId },
     Assign { bench: BenchId, job: JobChoice },
 }
@@ -45,7 +46,9 @@ impl Prompt {
 }
 pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
     match action {
-        HomeAction::Stop { .. } | HomeAction::Assign { .. } => false,
+        HomeAction::PlaceShelf { .. } | HomeAction::Stop { .. } | HomeAction::Assign { .. } => {
+            false
+        }
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
@@ -83,6 +86,8 @@ pub enum HomeRefusal {
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeEvent {
+    ShelfPlaced { plot: PlotId },
+    ShelfBuilt { plot: PlotId },
     TrialHeld { project: ProjectId },
     BenchDay { bench: BenchId, project: ProjectId },
     ProjectDone { project: ProjectId, job: Job },

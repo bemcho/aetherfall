@@ -31,6 +31,7 @@ const MONTHS_PER_YEAR: u16 = 12; // V2 L470
 #[serde(deny_unknown_fields)]
 pub struct HomeData {
     pub jobs: JobRules,
+    pub shelf: ShelfRules,
     pub clock: ClockRules,
     pub calendar: CalendarRules,
     pub start: StartRules,
@@ -180,6 +181,18 @@ impl HomeData {
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
         data.validate_tree()?;
         data.validate_jobs()?;
+        if data.shelf.aether < 0 {
+            return Err(HomeDataError::new(
+                "shelf.aether",
+                "expected a nonnegative price",
+            ));
+        }
+        if !(1..=data.clock.month_days).contains(&data.shelf.appears_after_days) {
+            return Err(HomeDataError::new(
+                "shelf.appears_after_days",
+                "expected a delay within the month",
+            ));
+        }
         data.patterns =
             parse_patterns(patterns).map_err(|e| HomeDataError::at(PATTERNS_FILE, "(parse)", e))?;
         data.validate_patterns()?;
@@ -501,4 +514,12 @@ impl HomeData {
         }
         Ok(())
     }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShelfRules {
+    pub aether: i32,
+    pub appears_after_days: u16,
+    pub hearth: i32,
+    pub plots: u8,
 }

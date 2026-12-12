@@ -9,6 +9,7 @@ pub mod ledger;
 pub mod pattern_book;
 pub mod purse;
 pub mod rate;
+pub mod shelf;
 pub mod sim;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
