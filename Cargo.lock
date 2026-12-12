@@ -125,7 +125,17 @@ dependencies = [
 name = "af_headless"
 version = "0.1.0"
 dependencies = [
+ "af_home",
  "af_sim",
+]
+
+[[package]]
+name = "af_home"
+version = "0.1.0"
+dependencies = [
+ "af_sim",
+ "ron",
+ "serde",
 ]
 
 [[package]]
