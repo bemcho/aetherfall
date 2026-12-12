@@ -1,0 +1,8 @@
+// canon section 3, building table L323-336; 12.1 Buildings row
+[
+    (kind: CommandCore, cost: 0,   lp: 120, hp: 3000, size_m: (30, 30), build_s: 0,  armour: Structure),   // pre-built
+    (kind: Refinery,    cost: 50,  lp: 25,  hp: 400,  size_m: (10, 10), build_s: 20, armour: Structure),
+    (kind: Barracks,    cost: 100, lp: 60,  hp: 800,  size_m: (20, 20), build_s: 30, armour: Structure),
+    (kind: Armory,      cost: 150, lp: 50,  hp: 600,  size_m: (20, 20), build_s: 40, armour: Structure),
+    (kind: Wall,        cost: 10,  lp: 5,   hp: 500,  size_m: (10, 2),  build_s: 5,  armour: Structure),   // one 10 m piece
+]

@@ -1,0 +1,12 @@
+[package]
+name = "af_bot"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+af_sim.workspace = true
+
+[dev-dependencies]
+af_sim = { workspace = true, features = ["testkit"] }

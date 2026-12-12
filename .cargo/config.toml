@@ -1,0 +1,6 @@
+[alias]
+dev = "run -p aetherfall --features dev"
+
+[env]
+# Cargo's manifest directory is the member crate, while assets live at the workspace root.
+BEVY_ASSET_ROOT = { value = ".", relative = true }

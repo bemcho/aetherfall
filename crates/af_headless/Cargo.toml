@@ -1,0 +1,16 @@
+[package]
+name = "af_headless"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "af-headless"
+path = "src/main.rs"
+
+[dependencies]
+af_sim.workspace = true
+
+[dev-dependencies]
+af_sim = { workspace = true, features = ["testkit"] }

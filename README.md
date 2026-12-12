@@ -1,0 +1,93 @@
+# Aetherfall
+
+Aetherfall is a real-time strategy game fought across floating islands. Its first playable build pits the Ironcrown against the Tidewardens on Cinder Strait.
+
+Build dependency on Debian and Ubuntu: `libasound2-dev`.
+
+## Run
+
+From the repository root, build through the queue and wait for the job. Set
+`JOB` to the ID returned by `build`.
+
+```sh
+PWQ=/home/bemcho/Projects/agentic/XPerimental/dark-factory/integrations/roadside/pwq
+"$PWQ" build
+```
+
+```sh
+"$PWQ" wait "$JOB"
+"$PWQ" status "$JOB"
+```
+
+Set `OUT` to the job's `out` path from `status`. While no scripted walk is
+running, launch the retained binary from the repository root with fresh settings.
+
+```sh
+XDG_DATA_HOME=$(mktemp -d) "$OUT/target/playtest/aetherfall" --scenario data/scenarios/skeleton.ron
+```
+
+Run the staged tide and fall scenario with the same retained binary.
+
+```sh
+XDG_DATA_HOME=$(mktemp -d) "$OUT/target/playtest/aetherfall" --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 8
+```
+
+Omit `--speed 8` to watch at normal speed. Add `--fade-rock` to see the
+supports through the island deck and rock.
+
+For headless replay, set `LOG` to the path of a recorded `.log` file.
+
+```sh
+cargo run -p af_headless -- replay "$LOG" --hashes "${LOG%.log}.hashes"
+```
+
+Regenerate the golden fixtures after an intended rule or hash layout change.
+
+```sh
+cargo run -p af_headless -- rerecord --all
+```
+
+## Flags
+
+| Flag | Effect |
+|---|---|
+| `--seat west\|east` | Choose the human seat. Defaults to `west`. |
+| `--seed N` | Set the match seed. Defaults to 1. |
+| `--scenario FILE` | Load a RON scenario. |
+| `--data DIR` | Load data files from a directory in place of the embedded data. |
+| `--script EVENTS` | Run semicolon-separated events of the form `<tick> cmd <seat> <Action RON>` or `<tick> look <x_m> <y_m> <distance_m>`. |
+| `--record FILE` | Write a command log and a companion file with the same basename and a `.hashes` extension. |
+| `--replay FILE` | Play a command log with live match input disabled. Incompatible with `--scenario`, `--seed` and script commands. |
+| `--speed N` | Set the simulation speed multiplier from 1 to 64. Defaults to 1. |
+| `--fade-rock` | Fade island decks and rock so their supports are visible. |
+| `--skip-menu` | Accepted for later milestones. The current build starts in the match. |
+| `--continue`, `--new` | Accepted for compatibility. |
+
+| Template flag | Effect |
+|---|---|
+| `--agent-playtest` | Enable F12 to quit and force reduced motion. |
+| `--trace-frames FILE` | Write one CSV row per match frame. |
+| `--settings FILE` | Override the settings file path. |
+| `--allow-slow-gpu` | Bypass the slow-GPU startup check. |
+| `--target-fps N` | Set the GPU quality governor's frame-rate target. |
+| `--gpu-quality N` | Pin a GPU quality level. |
+
+## Keys
+
+| Input | Action |
+|---|---|
+| Left click | Select a squad. |
+| Right click | Move the selected squad. |
+| S | Stop the selected squad. |
+| Arrow keys, screen edge, or middle-mouse drag | Pan the camera. Agent playtests disable edge pan. |
+| Mouse wheel | Zoom. |
+| Escape | Open or close Settings. |
+| F12 | Quit under `--agent-playtest`. |
+
+## Contributing
+
+Follow [AGENTS.md](AGENTS.md) and load the `aetherfall-game-dev` skill at
+`/home/bemcho/Projects/agentic/agentic-tooling/skills/aetherfall-game-dev/SKILL.md`.
+The milestone plans are in `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/`.
+
+MIT licence, see [LICENSE](LICENSE).

@@ -1,0 +1,84 @@
+// Cinder Strait, first build. Positions island-local in decimetres, x east, y south. Source: design volume 1, 12.3 (L3965-3997).
+// Lane footprint edges and gaps: L3979. Altitude steps: L4002.
+(
+    name: "Cinder Strait",
+    islands: [
+        (
+            name: "Stillhold", kind: Flagship, home_of: Some(West), faction: Some(Ironcrown),
+            centre_m: (-600, 0), size_m: (260, 260), deck_m: 460,
+            command_core_dm: Some((0, -650)),
+            anchors: [(at_dm: (-650, -650), lp: 180, pylon_hp: 1500, core_hp: 2400), (at_dm: (650, -650), lp: 180, pylon_hp: 1500, core_hp: 2400), (at_dm: (-650, 650), lp: 180, pylon_hp: 1500, core_hp: 1600), (at_dm: (650, 650), lp: 180, pylon_hp: 1500, core_hp: 1600)],
+            pillars: [(at_dm: (-1000, -650), hp: 1600, targetable: false), (at_dm: (1000, -650), hp: 1600, targetable: false), (at_dm: (-1000, 650), hp: 1600, targetable: false), (at_dm: (1000, 650), hp: 1600, targetable: false)],
+            veins: [(at_dm: (-1000, -1000)), (at_dm: (1000, -1000)), (at_dm: (-1000, 1000)), (at_dm: (1000, 1000))],
+            sockets: [(at_dm: (1300, -150)), (at_dm: (1300, 150))],
+            lips: [(at_dm: (-1200, -1300)), (at_dm: (1200, -1300)), (at_dm: (-1300, -650)), (at_dm: (1300, -650)), (at_dm: (-1200, 1300)), (at_dm: (1200, 1300)), (at_dm: (-1300, 650)), (at_dm: (1300, 650))],
+            outcrops: [(centre_dm: (1180, -150), size_cells: (2, 5)), (centre_dm: (1180, 150), size_cells: (2, 5))],
+        ), // L3971
+        (
+            name: "Bellwether", kind: Plateau, home_of: None, faction: None,
+            centre_m: (-291, 0), size_m: (150, 150), deck_m: 420,
+            command_core_dm: None,
+            anchors: [(at_dm: (0, -375), lp: 150, pylon_hp: 1200, core_hp: 1600), (at_dm: (0, 375), lp: 150, pylon_hp: 1200, core_hp: 1600)],
+            pillars: [(at_dm: (-375, -375), hp: 1600, targetable: true), (at_dm: (375, -375), hp: 1600, targetable: true), (at_dm: (-375, 375), hp: 1600, targetable: true), (at_dm: (375, 375), hp: 1600, targetable: true)],
+            veins: [(at_dm: (-500, -550)), (at_dm: (500, -550)), (at_dm: (0, 550))],
+            sockets: [(at_dm: (-750, -150)), (at_dm: (-750, 150)), (at_dm: (750, -150)), (at_dm: (750, 150))],
+            lips: [(at_dm: (-650, -750)), (at_dm: (650, -750)), (at_dm: (-650, 750)), (at_dm: (650, 750))],
+            outcrops: [(centre_dm: (-630, -150), size_cells: (2, 5)), (centre_dm: (-630, 150), size_cells: (2, 5)), (centre_dm: (630, -150), size_cells: (2, 5)), (centre_dm: (630, 150), size_cells: (2, 5))],
+        ), // L3972
+        (
+            name: "Vigil", kind: Spire, home_of: None, faction: None,
+            centre_m: (-82, 0), size_m: (60, 60), deck_m: 380,
+            command_core_dm: None,
+            anchors: [(at_dm: (0, -150), lp: 150, pylon_hp: 1200, core_hp: 1600)],
+            pillars: [(at_dm: (-150, -150), hp: 1600, targetable: true), (at_dm: (150, -150), hp: 1600, targetable: true), (at_dm: (-150, 150), hp: 1600, targetable: true), (at_dm: (150, 150), hp: 1600, targetable: true)],
+            veins: [(at_dm: (0, 200))],
+            sockets: [(at_dm: (-300, -150)), (at_dm: (-300, 150)), (at_dm: (300, -150)), (at_dm: (300, 150)), (at_dm: (150, 300))],
+            lips: [(at_dm: (-200, -300)), (at_dm: (200, -300)), (at_dm: (-200, 300)), (at_dm: (200, 300))],
+            outcrops: [(centre_dm: (-180, -150), size_cells: (2, 5)), (centre_dm: (180, 150), size_cells: (2, 5))],
+        ), // L3973
+        (
+            name: "Torch", kind: Spire, home_of: None, faction: None,
+            centre_m: (82, 0), size_m: (60, 60), deck_m: 380,
+            command_core_dm: None,
+            anchors: [(at_dm: (0, -150), lp: 150, pylon_hp: 1200, core_hp: 1600)],
+            pillars: [(at_dm: (-150, -150), hp: 1600, targetable: true), (at_dm: (150, -150), hp: 1600, targetable: true), (at_dm: (-150, 150), hp: 1600, targetable: true), (at_dm: (150, 150), hp: 1600, targetable: true)],
+            veins: [(at_dm: (0, 200))],
+            sockets: [(at_dm: (-300, -150)), (at_dm: (-300, 150)), (at_dm: (300, -150)), (at_dm: (300, 150)), (at_dm: (-150, 300))],
+            lips: [(at_dm: (-200, -300)), (at_dm: (200, -300)), (at_dm: (-200, 300)), (at_dm: (200, 300))],
+            outcrops: [(centre_dm: (180, -150), size_cells: (2, 5)), (centre_dm: (-180, 150), size_cells: (2, 5))],
+        ), // L3974
+        (
+            name: "Gallow", kind: Plateau, home_of: None, faction: None,
+            centre_m: (291, 0), size_m: (150, 150), deck_m: 420,
+            command_core_dm: None,
+            anchors: [(at_dm: (0, -375), lp: 150, pylon_hp: 1200, core_hp: 1600), (at_dm: (0, 375), lp: 150, pylon_hp: 1200, core_hp: 1600)],
+            pillars: [(at_dm: (-375, -375), hp: 1600, targetable: true), (at_dm: (375, -375), hp: 1600, targetable: true), (at_dm: (-375, 375), hp: 1600, targetable: true), (at_dm: (375, 375), hp: 1600, targetable: true)],
+            veins: [(at_dm: (-500, -550)), (at_dm: (500, -550)), (at_dm: (0, 550))],
+            sockets: [(at_dm: (-750, -150)), (at_dm: (-750, 150)), (at_dm: (750, -150)), (at_dm: (750, 150))],
+            lips: [(at_dm: (-650, -750)), (at_dm: (650, -750)), (at_dm: (-650, 750)), (at_dm: (650, 750))],
+            outcrops: [(centre_dm: (-630, -150), size_cells: (2, 5)), (centre_dm: (-630, 150), size_cells: (2, 5)), (centre_dm: (630, -150), size_cells: (2, 5)), (centre_dm: (630, 150), size_cells: (2, 5))],
+        ), // L3975
+        (
+            name: "Lowbell", kind: Flagship, home_of: Some(East), faction: Some(Tidewardens),
+            centre_m: (600, 0), size_m: (260, 260), deck_m: 400,
+            command_core_dm: Some((0, -650)),
+            anchors: [(at_dm: (-650, -650), lp: 150, pylon_hp: 1200, core_hp: 2400), (at_dm: (650, -650), lp: 150, pylon_hp: 1200, core_hp: 2400), (at_dm: (-650, 650), lp: 150, pylon_hp: 1200, core_hp: 1600), (at_dm: (650, 650), lp: 150, pylon_hp: 1200, core_hp: 1600)],
+            pillars: [(at_dm: (-1000, -650), hp: 1600, targetable: false), (at_dm: (1000, -650), hp: 1600, targetable: false), (at_dm: (-1000, 650), hp: 1600, targetable: false), (at_dm: (1000, 650), hp: 1600, targetable: false)],
+            veins: [(at_dm: (-1000, -1000)), (at_dm: (1000, -1000)), (at_dm: (-1000, 1000)), (at_dm: (1000, 1000))],
+            sockets: [(at_dm: (-1300, -150)), (at_dm: (-1300, 150))],
+            lips: [(at_dm: (-1200, -1300)), (at_dm: (1200, -1300)), (at_dm: (-1300, -650)), (at_dm: (1300, -650)), (at_dm: (-1200, 1300)), (at_dm: (1200, 1300)), (at_dm: (-1300, 650)), (at_dm: (1300, 650))],
+            outcrops: [(centre_dm: (-1180, -150), size_cells: (2, 5)), (centre_dm: (-1180, 150), size_cells: (2, 5))],
+        ), // L3976
+        (
+            name: "The Sink", kind: Plateau, home_of: None, faction: None,
+            centre_m: (0, 205), size_m: (150, 150), deck_m: 340,
+            command_core_dm: None,
+            anchors: [(at_dm: (0, -375), lp: 150, pylon_hp: 1200, core_hp: 1600), (at_dm: (0, 375), lp: 150, pylon_hp: 1200, core_hp: 1600)],
+            pillars: [(at_dm: (-375, -375), hp: 1600, targetable: true), (at_dm: (375, -375), hp: 1600, targetable: true), (at_dm: (-375, 375), hp: 1600, targetable: true), (at_dm: (375, 375), hp: 1600, targetable: true)],
+            veins: [(at_dm: (-500, -550)), (at_dm: (500, -550)), (at_dm: (0, 550))],
+            sockets: [(at_dm: (-670, -750)), (at_dm: (670, -750))],
+            lips: [(at_dm: (-450, -750)), (at_dm: (450, -750)), (at_dm: (-650, 750)), (at_dm: (650, 750))],
+            outcrops: [(centre_dm: (-670, -630), size_cells: (5, 2)), (centre_dm: (670, -630), size_cells: (5, 2))],
+        ), // L3977
+    ],
+)

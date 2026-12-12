@@ -1,0 +1,54 @@
+(
+    match: (
+        hard_stop_s: 2100,          // 35:00, L3921
+        start_aether: 300,          // L3927
+        standing_per_anchor: 150,   // L3921
+        input_delay_ticks: 1,       // offline input delay, L2847
+        hash_every_ticks: 40,       // L2846
+    ),
+    // canon 4 L408-415; 12.1 L3924
+    tide: (
+        trough_hold_s: 30,
+        rise_s: 150,
+        peak_hold_s: 30,
+        fall_s: 150,
+        trough_m: 120,
+        peak_m: 360,
+        rate_dm_per_s: 16,
+        flood_hp_per_s: 10,
+        swallow_ticks: 1200,
+        seal_before_s: 60,
+        seal_after_s: 45,
+        peak_notice_s: 60,
+        deck_band_from_m: 300,
+    ),
+    // canon 6 L531; E69
+    caps: (
+        hp_per_s: 40,
+        pool_s: 4,
+    ),
+    // 12.1 L3938; part 04 2.4 L2483; E4, E5
+    fall: (
+        countdown_s: 15,
+        gravity_per_tick: 245,
+        terminal_per_tick: 10000,
+        pay_share_pm: 250,
+        pay_cap: 40,
+        lean_mdeg: 3000,
+        underside_drop_m: 40,
+        share_lp_per_anchor: 150,
+    ),
+    // 12.1 L3940; canon building table
+    bridge: (
+        cost: 40,
+        hp: 1500,
+        build_s: 10,
+        head_lp: 10,
+        max_span_m: 120,
+        max_rise_m: 40,
+        placer_reach_m: 20,
+        cut_reach_m: 3,
+        cut_block_m: 15,
+        head_size_m: 6,
+    ),
+)

@@ -1,0 +1,46 @@
+{
+  "phases": {
+    "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --no-run"]},
+    "test": {"run": ["cargo test --workspace \"$@\""]},
+    "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]},
+    "build": {
+      "run": ["cargo build --profile playtest -p aetherfall", "cargo build --profile playtest -p af_headless"],
+      "keep": ["target/playtest/aetherfall", "target/playtest/af-headless"]
+    },
+    "verify": {
+      "needs": "build",
+      "mem_gb": 12,
+      "run": [
+        "rm -f \"$PWQ_TREE/target/playtest/walk-skeleton/data/aetherfall/settings.txt\" \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\" \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t skeleton -c \"$PWQ_TREE\" -b target/playtest/aetherfall -r 'Game ready' -f -i 'sleep:2 shot:start at:640:360 click:1 sleep:0.5 shot:selected at:840:340 click:3 sleep:6 shot:walking sleep:14 shot:arrived at:440:400 click:3 sleep:3 key:s:0.1 sleep:1 shot:stopped down:Right sleep:1 up:Right sleep:0.5 shot:panned scroll:3 sleep:1 shot:wheel key:Escape:0.1 sleep:0.5 shot:settings key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.3 shot:settings-apply-focus key:Escape:0.1' \"$@\" -- --skip-menu --scenario data/scenarios/skeleton.ron --record \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\"",
+        "grep -q 'Selected 1 squads' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
+        "test \"$(grep -Ec 'Ordered 1 squads to Stillhold [0-9]+,[0-9]+' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\")\" = 2",
+        "grep -q 'Stopped 1 squads' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
+        "grep -q 'ui_feedback: reduce motion forced on' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
+        "! grep -Eq 'Sim [0-9]+: Refused' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
+        "\"$PWQ_TREE/target/playtest/af-headless\" replay \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\" --hashes \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\"",
+        "LC_ALL=C awk -F, 'FNR==NR{if($0 !~ /^layout /){split($0,p,\" \");h[p[1]]=p[2]};next} FNR==1{for(i=1;i<=NF;i++)c[$i]=i;next} ($c[\"tick\"] in h){n++; if(\"x\" $c[\"state_hash\"]!=\"x\" h[$c[\"tick\"]])bad++} END{print \"hash rows\", n, \"bad\", bad+0; exit !(n>=5 && bad==0)}' \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\" \"$PWQ_TREE/target/playtest/walk-skeleton/frames.csv\"",
+        "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} {s+=$c[\"sim_ms\"];n++} END{print \"mean sim_ms (information only)\", (n ? s/n : 0)}' \"$PWQ_TREE/target/playtest/walk-skeleton/frames.csv\"",
+        "rm -f \"$PWQ_TREE/target/playtest/walk-tide-fall/data/aetherfall/settings.txt\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t tide-fall -c \"$PWQ_TREE\" -b target/playtest/aetherfall -r 'Game ready' -f -i 'sleep:2 shot:start sleep:7.5 shot:gone sleep:6.5 shot:sealed sleep:6 shot:flooded sleep:6.5 shot:drained sleep:5.5 shot:clear sleep:2' \"$@\" -- --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 8 --script '0 look 0 110 1200; 900 look 0 110 700'",
+        "grep -Fq 'Sim 900: FallRefused { section: SectionId(12) }' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "grep -Fq 'Sim 900: CountdownStarted { section: SectionId(13), by: Some(West) }' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "grep -Fq 'Sim 1199: SectionDetached { section: SectionId(13) }' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "grep -Fq 'Sim 1199: FallPaid { seat: West, aether: 37 }' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "grep -Fq 'Sim 1300: FallRefused { section: SectionId(5) }' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "grep -Fq 'Sim 1377: SectionGone { section: SectionId(13) }' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "grep -Fq 'Sim 3351: FloodStarted { island: IslandId(6) }' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "grep -Fq 'Sim 4450: FloodEnded { island: IslandId(6) }' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "grep -Fq 'Sim 5350: SealEnded { island: IslandId(6) }' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "test \"$(grep -Ec 'Sim [0-9]+: FallRefused' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\")\" = 2",
+        "! grep -Eq 'Sim [0-9]+: SquadLost' \"$PWQ_TREE/target/playtest/walk-tide-fall/game.log\"",
+        "LC_ALL=C awk -F, 'FNR==NR{if($0 !~ /^layout /){split($0,p,\" \");h[p[1]]=p[2]};next} FNR==1{for(i=1;i<=NF;i++)c[$i]=i;next} ($c[\"tick\"] in h){n++; if(\"x\" $c[\"state_hash\"]!=\"x\" h[$c[\"tick\"]])bad++} END{print \"hash rows\", n, \"bad\", bad+0; exit !(n>=10 && bad==0)}' \"$PWQ_TREE/crates/af_sim/tests/fixtures/sink_flood_and_fall.hashes\" \"$PWQ_TREE/target/playtest/walk-tide-fall/frames.csv\"",
+        "LC_ALL=C awk -F, 'NR==1{for(i=1;i<=NF;i++)c[$i]=i;next} $c[\"tide_dm\"]>m{m=$c[\"tide_dm\"]} END{print \"peak tide_dm\", m+0; exit !(m==3600)}' \"$PWQ_TREE/target/playtest/walk-tide-fall/frames.csv\"",
+        "rm -f \"$PWQ_TREE/target/playtest/walk-tide-fall-under/data/aetherfall/settings.txt\"",
+        "export WALK_CAPTURE_TIMEOUT=1.5; \"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t tide-fall-under -c \"$PWQ_TREE\" -b target/playtest/aetherfall -r 'Game ready' -i 'sleep:2 shot:pillars sleep:23 shot:lean sleep:3 shot:falling sleep:5 shot:gone sleep:1' \"$@\" -- --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 2 --fade-rock --script '0 look -40 130 450' && python3 tools/check_tide_fall_shot.py \"$PWQ_TREE/target/playtest/walk-tide-fall-under\"",
+        "grep -Fq 'Sim 900: CountdownStarted { section: SectionId(13), by: Some(West) }' \"$PWQ_TREE/target/playtest/walk-tide-fall-under/game.log\""
+      ],
+      "keep": ["target/playtest/walk-*/**"]
+    }
+  }
+}
