@@ -5,6 +5,7 @@ pub mod args;
 mod camera;
 mod convert;
 pub mod driver;
+mod fog;
 mod hud;
 mod input;
 mod pause;
@@ -243,6 +244,24 @@ pub(crate) mod tests {
         "/../../data/scenarios/skeleton.ron"
     );
 
+    pub(crate) fn sight_scenario(scratch: &Scratch) -> PathBuf {
+        let path = scratch.0.join("sight.ron");
+        std::fs::write(
+            &path,
+            r#"(
+                squads: [
+                    (seat: West, unit: "Bulwark Squad", at: (island: 1, layer: Deck, cell: (col: 10, row: 37))),
+                    (seat: East, unit: "Tideline Skirmishers", at: (island: 1, layer: Deck, cell: (col: 30, row: 37))),
+                    (seat: East, unit: "Tideline Skirmishers", at: (island: 1, layer: Deck, cell: (col: 28, row: 37))),
+                    (seat: East, unit: "Tideline Skirmishers", at: (island: 1, layer: Deck, cell: (col: 31, row: 43))),
+                    (seat: West, unit: "Bulwark Squad", at: (island: 1, layer: Underside, cell: (col: 31, row: 43))),
+                ],
+            )"#,
+        )
+        .unwrap();
+        path
+    }
+
     pub(crate) fn base_app(scratch: &Scratch, args: &[&str]) -> App {
         let settings = scratch.0.join("settings.txt");
         let mut argv = vec![
@@ -261,6 +280,7 @@ pub(crate) mod tests {
             .add_plugins((OrbitCameraPlugin::default(), settings_plugin(argv)))
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         app
     }

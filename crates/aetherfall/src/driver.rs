@@ -36,6 +36,21 @@ pub struct Match {
 pub struct SimEventMsg {
     pub tick: Tick,
     pub event: SimEvent,
+    pub known_to_human: bool,
+}
+
+fn event_known_to_human(
+    event: &SimEvent,
+    human: Seat,
+    visible_before_step: &std::collections::BTreeSet<af_sim::SquadId>,
+) -> bool {
+    match event {
+        SimEvent::VolleyFired { squad, .. } | SimEvent::SquadLost { squad, .. } => {
+            visible_before_step.contains(squad)
+        }
+        SimEvent::UnderAttack { seat, .. } => *seat == human,
+        _ => true,
+    }
 }
 
 #[derive(Message, Clone, Copy, Debug)]
@@ -141,6 +156,11 @@ fn step_match(
     }
 
     let commands = log.for_tick(tick);
+    let visible_before_step: std::collections::BTreeSet<_> = sim
+        .squads()
+        .filter(|squad| sim.sees(*human, squad.id))
+        .map(|squad| squad.id)
+        .collect();
     let start = Instant::now();
     sim.step(commands);
     let hash = sim.state_hash();
@@ -151,6 +171,7 @@ fn step_match(
         events.write(SimEventMsg {
             tick,
             event: *event,
+            known_to_human: event_known_to_human(event, *human, &visible_before_step),
         });
     }
 
@@ -320,7 +341,7 @@ mod tests {
     use std::time::Duration;
 
     use af_sim::{
-        Cell, Dest, IslandId, Layer, Pos3, Refusal, SquadId,
+        Cell, Dest, IslandId, Layer, LossCause, Pos3, Refusal, SquadId,
         hash::LAYOUT_VERSION,
         trace::{assert_lines_match, read_fixture, run_log},
     };
@@ -348,6 +369,81 @@ mod tests {
 
     fn tick(app: &App) -> Tick {
         game(app).sim.tick()
+    }
+
+    #[test]
+    fn volley_logging_requires_pre_step_visibility() {
+        let visible = std::collections::BTreeSet::from([SquadId(1)]);
+        let volley = |squad| SimEvent::VolleyFired {
+            squad,
+            target: af_sim::Target::Squad(SquadId(2)),
+        };
+        assert!(event_known_to_human(
+            &volley(SquadId(1)),
+            Seat::West,
+            &visible
+        ));
+        assert!(!event_known_to_human(
+            &volley(SquadId(2)),
+            Seat::West,
+            &visible
+        ));
+    }
+
+    #[test]
+    fn squad_loss_logging_requires_pre_step_visibility_for_every_cause() {
+        let visible = std::collections::BTreeSet::from([SquadId(1)]);
+        for cause in [
+            LossCause::Combat,
+            LossCause::Flood,
+            LossCause::Fall,
+            LossCause::Swallow,
+            LossCause::SpanLost,
+        ] {
+            let loss = |squad| SimEvent::SquadLost {
+                squad,
+                seat: Seat::East,
+                cause,
+            };
+            assert!(
+                event_known_to_human(&loss(SquadId(1)), Seat::West, &visible),
+                "visible {cause:?} loss must be logged"
+            );
+            assert!(
+                !event_known_to_human(&loss(SquadId(2)), Seat::West, &visible),
+                "hidden {cause:?} loss must be suppressed"
+            );
+        }
+    }
+
+    #[test]
+    fn event_logging_keeps_public_state_and_human_attack_diagnostics() {
+        let visible = std::collections::BTreeSet::new();
+        let human_attack = SimEvent::UnderAttack {
+            seat: Seat::West,
+            what: af_sim::Target::Squad(SquadId(1)),
+        };
+        let enemy_attack = SimEvent::UnderAttack {
+            seat: Seat::East,
+            what: af_sim::Target::Squad(SquadId(1)),
+        };
+
+        assert!(event_known_to_human(&human_attack, Seat::West, &visible));
+        assert!(!event_known_to_human(&enemy_attack, Seat::West, &visible));
+        assert!(event_known_to_human(
+            &SimEvent::FloodStarted {
+                island: IslandId(1),
+            },
+            Seat::West,
+            &visible,
+        ));
+        assert!(event_known_to_human(
+            &SimEvent::SectionGone {
+                section: af_sim::SectionId(3),
+            },
+            Seat::West,
+            &visible,
+        ));
     }
 
     fn frames(app: &mut App, count: usize) {
