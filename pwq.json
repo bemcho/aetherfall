@@ -7,21 +7,11 @@
       "run": ["cargo build --profile playtest -p aetherfall", "cargo build --profile playtest -p af_headless"],
       "keep": ["target/playtest/aetherfall", "target/playtest/af-headless"]
     },
-    "resize": {
-      "needs": "build",
-      "run": [
-        "rm -f \"$PWQ_TREE/target/playtest/walk-resize/data/aetherfall/settings.txt\"",
-        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t resize -c \"$PWQ_TREE\" -b target/playtest/aetherfall -S 1920x1080 -r 'Game ready' -i 'sleep:2 key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:0.5 shot:before key:Down:0.1 key:Right:0.1 key:Right:0.1 sleep:0.4 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:1 shot:after-apply key:Return:0.1 sleep:0.5 shot:kept key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 shot:resumed' \"$@\" -- --skip-menu --scenario data/scenarios/skeleton.ron",
-        "python3 -c 'import struct,sys; expected=[(1280,720),(1600,900),(1600,900),(1600,900)]; paths=sys.argv[1:]; got=[struct.unpack(\">II\",open(path,\"rb\").read(24)[16:24]) for path in paths]; [print(f\"{path}: {size[0]}x{size[1]}\") for path,size in zip(paths,got)]; sys.exit(got != expected)' \"$PWQ_TREE/target/playtest/walk-resize/resize-before.png\" \"$PWQ_TREE/target/playtest/walk-resize/resize-after-apply.png\" \"$PWQ_TREE/target/playtest/walk-resize/resize-kept.png\" \"$PWQ_TREE/target/playtest/walk-resize/resize-resumed.png\""
-      ],
-      "keep": [
-        "target/playtest/walk-resize/**"
-      ]
-    },
     "verify": {
       "needs": "build",
       "mem_gb": 12,
       "run": [
+        "bash tools/verify_resize.sh",
         "rm -f \"$PWQ_TREE/target/playtest/walk-skeleton/data/aetherfall/settings.txt\" \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\" \"$PWQ_TREE/target/playtest/walk-skeleton/walk.hashes\"",
         "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t skeleton -c \"$PWQ_TREE\" -b target/playtest/aetherfall -S 1280x720 -r 'Game ready' -f -i 'sleep:2 shot:start at:580:310 drag:1:120:100:0.8 sleep:0.5 shot:box-selected at:900:520 click:1 sleep:0.4 at:637:349 click:1 sleep:0.5 shot:selected-cap at:900:520 click:1 sleep:0.4 at:640:360 click:1 sleep:0.5 shot:selected down:Shift_L sleep:0.2 drag:3:120:0:0.8 up:Shift_L sleep:0.5 shot:rotated at:900:520 click:1 sleep:0.4 at:640:360 click:1 sleep:0.5 at:840:340 click:3 sleep:6 shot:walking sleep:14 shot:arrived at:440:400 click:3 sleep:3 key:s:0.1 sleep:1 shot:stopped down:Right sleep:1 up:Right sleep:0.5 shot:panned scroll:3 sleep:1 shot:wheel key:f:0.1 sleep:0.3 scroll:48 sleep:0.5 shot:zoom-close down:Right sleep:0.4 up:Right sleep:0.3 shot:close-panned key:f:0.1 sleep:0.5 shot:follow at:640:360 click:1 sleep:0.5 scroll:-56 sleep:0.5 shot:zoom-out key:Escape:0.1 sleep:0.5 shot:pause key:Down:0.1 key:Return:0.1 sleep:0.5 shot:settings key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.3 shot:settings-reduce-motion key:Right:0.1 sleep:0.3 shot:settings-reduce-motion-toggled key:Tab:0.1 key:Tab:0.1 key:Tab:0.1 sleep:0.5 shot:controls-first key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.5 shot:controls-last key:Tab:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 sleep:0.3 shot:settings-apply-focus key:Escape:0.1 sleep:0.3 key:Down:0.1 sleep:0.3 key:Return:0.1 sleep:0.5 shot:quit-confirm-cancel key:Right:0.1 sleep:0.5 shot:quit-confirm-quit key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 shot:resumed' \"$@\" -- --skip-menu --scenario data/scenarios/skeleton.ron --record \"$PWQ_TREE/target/playtest/walk-skeleton/walk.log\"",
         "grep -q 'Box selected 1 squads' \"$PWQ_TREE/target/playtest/walk-skeleton/game.log\"",
