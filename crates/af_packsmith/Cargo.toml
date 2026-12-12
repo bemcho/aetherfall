@@ -1,0 +1,20 @@
+[package]
+name = "af_packsmith"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "packsmith"
+path = "src/main.rs"
+
+[dependencies]
+af_cards.workspace = true
+ron.workspace = true
+serde.workspace = true
+serde_json = "1"
+sha2.workspace = true
+
+[dev-dependencies]
+af_cards = { workspace = true, features = ["testkit"] }

@@ -1,7 +1,84 @@
-//! Deck intersections and distances in metres.
+//! Deck intersections and click-to-order rules.
 
-use af_sim::{IslandId, LEN_PER_M, Len, Pos2, map::Island};
+use af_sim::{
+    Action, AnchorId, Dest, IslandId, LEN_PER_M, Layer, Len, Pos2, Seat, SquadId, Target,
+    map::{Anchor, Island},
+};
 use bevy::prelude::*;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Clicked {
+    Ground(Dest),
+    EnemySquad(SquadId),
+    Pylon {
+        anchor: AnchorId,
+        at: Dest,
+        holder: Option<Seat>,
+    },
+}
+
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum OrderMode {
+    #[default]
+    Normal,
+    AttackMove,
+}
+
+pub enum Button {
+    Left,
+    Right,
+}
+
+pub fn pylon_on(anchors: &[Anchor], at: Dest) -> Option<AnchorId> {
+    if at.layer != Layer::Deck {
+        return None;
+    }
+    anchors.iter().find_map(|anchor| {
+        let cells = anchor.pylon_cells;
+        (anchor.island == at.island
+            && (cells.min.col..cells.min.col + cells.cols).contains(&at.cell.col)
+            && (cells.min.row..cells.min.row + cells.rows).contains(&at.cell.row))
+        .then_some(anchor.id)
+    })
+}
+
+pub fn order_for(
+    selection: &[SquadId],
+    clicked: Clicked,
+    mode: OrderMode,
+    button: Button,
+    human: Seat,
+) -> Option<Action> {
+    if selection.is_empty() {
+        return None;
+    }
+    let attack = match (mode, button) {
+        (OrderMode::Normal, Button::Right) => false,
+        (OrderMode::AttackMove, Button::Left) => true,
+        _ => return None,
+    };
+    let squads = || selection.to_vec();
+    Some(match clicked {
+        Clicked::EnemySquad(id) => Action::Attack {
+            squads: squads(),
+            target: Target::Squad(id),
+        },
+        Clicked::Pylon { anchor, holder, .. }
+            if holder == Some(human.other()) || (attack && holder.is_none()) =>
+        {
+            Action::Attack {
+                squads: squads(),
+                target: Target::Pylon(anchor),
+            }
+        }
+        Clicked::Pylon { .. } if attack => return None,
+        Clicked::Ground(to) | Clicked::Pylon { at: to, .. } => Action::Move {
+            squads: squads(),
+            to,
+            attack,
+        },
+    })
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct DeckRect {
@@ -101,12 +178,117 @@ pub fn to_pos2(local: [f32; 2]) -> Pos2 {
 #[cfg(test)]
 pub(crate) mod tests {
     use af_sim::{
-        Sim,
+        Cell, Sim,
         data::GameData,
         trace::{MatchSetup, Scenario},
     };
 
     use super::*;
+
+    #[test]
+    fn the_click_table() {
+        use Button::{Left, Right};
+        use OrderMode::{AttackMove, Normal};
+
+        let selection = [SquadId(1)];
+        let at = Dest {
+            island: IslandId(1),
+            layer: Layer::Deck,
+            cell: Cell { col: 37, row: 37 },
+        };
+        let enemy = SquadId(7);
+        let anchor = AnchorId(4);
+        let ground = Clicked::Ground(at);
+        let squad = Clicked::EnemySquad(enemy);
+        let pylon = |holder| Clicked::Pylon { anchor, at, holder };
+        let attack = |target| Action::Attack {
+            squads: selection.to_vec(),
+            target,
+        };
+        let move_order = |attack| Action::Move {
+            squads: selection.to_vec(),
+            to: at,
+            attack,
+        };
+
+        for (mode, button, clicked, expected) in [
+            (Normal, Right, ground, Some(move_order(false))),
+            (Normal, Right, squad, Some(attack(Target::Squad(enemy)))),
+            (
+                Normal,
+                Right,
+                pylon(Some(Seat::East)),
+                Some(attack(Target::Pylon(anchor))),
+            ),
+            (Normal, Right, pylon(None), Some(move_order(false))),
+            (
+                Normal,
+                Right,
+                pylon(Some(Seat::West)),
+                Some(move_order(false)),
+            ),
+            (AttackMove, Left, ground, Some(move_order(true))),
+            (AttackMove, Left, squad, Some(attack(Target::Squad(enemy)))),
+            (
+                AttackMove,
+                Left,
+                pylon(Some(Seat::East)),
+                Some(attack(Target::Pylon(anchor))),
+            ),
+            (
+                AttackMove,
+                Left,
+                pylon(None),
+                Some(attack(Target::Pylon(anchor))),
+            ),
+            (AttackMove, Left, pylon(Some(Seat::West)), None),
+            (AttackMove, Right, squad, None),
+            (Normal, Left, ground, None),
+        ] {
+            assert_eq!(
+                order_for(&selection, clicked, mode, button, Seat::West),
+                expected
+            );
+        }
+        assert_eq!(order_for(&[], squad, Normal, Right, Seat::West), None);
+    }
+
+    #[test]
+    fn a_pylon_is_found_by_its_deck_cells() {
+        let setup = MatchSetup {
+            seed: 1,
+            scenario: Scenario::default(),
+        };
+        let sim = Sim::new(GameData::builtin(), &setup).unwrap();
+        let anchors = sim.anchors();
+        let island = IslandId(1);
+        let north = anchors
+            .iter()
+            .find(|anchor| anchor.island == island)
+            .unwrap();
+        let min = north.pylon_cells.min;
+        let deck = |col, row| Dest {
+            island,
+            layer: Layer::Deck,
+            cell: Cell { col, row },
+        };
+        for col in min.col..min.col + 2 {
+            for row in min.row..min.row + 2 {
+                assert_eq!(pylon_on(anchors, deck(col, row)), Some(north.id));
+            }
+        }
+        assert_eq!(pylon_on(anchors, deck(min.col - 1, min.row)), None);
+        assert_eq!(
+            pylon_on(
+                anchors,
+                Dest {
+                    layer: Layer::Underside,
+                    ..deck(min.col, min.row)
+                },
+            ),
+            None
+        );
+    }
 
     #[test]
     fn a_deck_rect_is_the_island_in_metres() {

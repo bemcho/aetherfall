@@ -1,0 +1,9 @@
+aetherfall-log 1 data=11a801ff39a763ee
+(seed:1,scenario:(start_tick:0,aether:None,squads:[(seat:West,unit:"Bulwark Squad",at:(island:1,layer:Deck,cell:(col:7,row:30))),(seat:West,unit:"Bulwark Squad",at:(island:1,layer:Deck,cell:(col:20,row:34))),(seat:West,unit:"Breacher Squad",at:(island:1,layer:Deck,cell:(col:20,row:40))),(seat:West,unit:"Siege Mortar Team",at:(island:1,layer:Deck,cell:(col:12,row:44))),(seat:East,unit:"Tideline Skirmishers",at:(island:1,layer:Deck,cell:(col:67,row:30))),(seat:East,unit:"Tideline Skirmishers",at:(island:1,layer:Deck,cell:(col:54,row:34))),(seat:East,unit:"Salvage Crew",at:(island:1,layer:Deck,cell:(col:54,row:40))),(seat:East,unit:"Stormlance Team",at:(island:1,layer:Deck,cell:(col:62,row:44)))]))
+(tick:20,seat:West,action:Move(squads:[2,3],to:(island:1,layer:Deck,cell:(col:30,row:37)),attack:true))
+(tick:20,seat:East,action:Hold(squads:[5]))
+(tick:60,seat:East,action:Move(squads:[6,7],to:(island:1,layer:Deck,cell:(col:44,row:37)),attack:true))
+(tick:400,seat:West,action:Move(squads:[1],to:(island:1,layer:Deck,cell:(col:36,row:30)),attack:true))
+(tick:600,seat:East,action:Attack(squads:[8],target:Squad(999)))
+(tick:800,seat:East,action:Move(squads:[5,8],to:(island:1,layer:Deck,cell:(col:40,row:37)),attack:true))
+(tick:1200,seat:West,action:Hold(squads:[4]))

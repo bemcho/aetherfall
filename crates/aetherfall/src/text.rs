@@ -1,4 +1,4 @@
-//! Player-facing pause, tide, altitude and fall text.
+//! Player-facing pause, order, tide, altitude and fall text.
 
 use af_sim::{LEN_PER_M, Len, TICK_HZ, Tick, tide::TidePhase};
 
@@ -9,6 +9,11 @@ pub const PAUSE_SETTINGS: &str = "Settings";
 pub const PAUSE_QUIT: &str = "Quit";
 pub const PAUSE_CONFIRM: &str = "Quit to the desktop?";
 pub const PAUSE_CANCEL: &str = "Cancel";
+pub const PINNED: &str = "PINNED";
+pub const COVER_HIGH: &str = "H";
+pub const COVER_LOW: &str = "L";
+pub const ATTACK_MOVE_HINT: &str =
+    "Attack-move: left-click a place or a target. Right-click cancels.";
 
 pub fn clock(tick: Tick) -> String {
     let seconds = tick / TICK_HZ;

@@ -317,6 +317,7 @@ fn pay_destroyer(
 /// a later milestone adds.
 pub(crate) fn damageable(state: &MatchState, data: &GameData, target: &Target) -> bool {
     match *target {
+        Target::Squad(id) => state.squads.get(&id).is_some_and(|squad| squad.hp > 0),
         Target::Pylon(id) => state
             .anchors
             .get(usize::from(id.0))
@@ -368,7 +369,7 @@ pub fn keel_open(island: &Island, sections: &[Section], anchors: &[Anchor]) -> b
 }
 
 /// The one damage path of every hit, scripted or weapon. `false`: the hit was discarded and
-/// nothing changed. M3, M4 and M5 add the arms for squads, buildings and bridge heads.
+/// nothing changed. M4 and M5 add the arms for buildings and bridge heads.
 pub(crate) fn hit_target(
     state: &mut MatchState,
     data: &GameData,
@@ -381,6 +382,11 @@ pub(crate) fn hit_target(
         return false;
     }
     let body = match target {
+        Target::Squad(id) => {
+            let squad = state.squads.get_mut(&id).expect("damageable squad");
+            squad.hp = (squad.hp - damage.max(0)).max(0);
+            return true;
+        }
         Target::Pylon(id) => &mut state.anchors[usize::from(id.0)].pylon,
         Target::Core(id) => &mut state.anchors[usize::from(id.0)].core,
         Target::Pillar(id) => &mut state.pillars[usize::from(id.0)].body,

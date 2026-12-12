@@ -147,6 +147,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "af_packsmith"
+version = "0.1.0"
+dependencies = [
+ "af_cards",
+ "ron",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "af_sim"
 version = "0.1.0"
 dependencies = [

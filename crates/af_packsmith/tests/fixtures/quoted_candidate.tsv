@@ -1,0 +1,3 @@
+source	id	title	authors	author_count	byline	abstract	fields	licence
+arXiv	arxiv:1	"A title about the ""Great Red Spot"""	A One; B Two	2		"An abstract with a	tab and a
+line break."	PLA	https://creativecommons.org/licenses/by/4.0/
