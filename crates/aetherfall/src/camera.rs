@@ -232,6 +232,10 @@ fn capture_look(mut looks: MessageReader<LookAt>, mut pending: ResMut<PendingLoo
     }
 }
 
+/// Layout altitude in metres, captured from the starting Table orbit.
+#[derive(Component)]
+pub(crate) struct FixedFocusAltitude(pub(crate) f32);
+
 #[derive(Component)]
 struct ViewState {
     distance: f32,
@@ -295,9 +299,14 @@ pub(crate) fn strategy_weight(distance: f32) -> f32 {
 fn constrain_view(
     decks: Option<Res<DeckRects>>,
     surfaces: Query<(&DeckSurface, &Transform)>,
-    mut cameras: Query<(&mut OrbitCamera, Option<&mut ViewState>, &mut Projection)>,
+    mut cameras: Query<(
+        &mut OrbitCamera,
+        Option<&FixedFocusAltitude>,
+        Option<&mut ViewState>,
+        &mut Projection,
+    )>,
 ) {
-    for (mut camera, state, mut projection) in &mut cameras {
+    for (mut camera, fixed_altitude, state, mut projection) in &mut cameras {
         let mut orbit = camera.0;
         let [low, high] = *orbit.focus_bounds.get_or_insert(FOCUS_BOUNDS);
         let x = orbit.focus[0].clamp(low[0], high[0]);
@@ -306,9 +315,9 @@ fn constrain_view(
         orbit.focus[2] = z;
         orbit.distance = orbit.distance.clamp(orbit.min_distance, orbit.max_distance);
 
-        // The match camera opts into terrain tracking and close-view pitch.
-        // A Table orbit keeps its layout altitude with level pan controls.
-        if let Some(mut state) = state {
+        if let Some(altitude) = fixed_altitude {
+            orbit.focus[1] = altitude.0;
+        } else if let Some(mut state) = state {
             let weight = strategy_weight(orbit.distance);
             if state.distance != orbit.distance {
                 let angle = |close: f32, far: f32| (close + (far - close) * weight).to_radians();
@@ -465,33 +474,46 @@ mod tests {
             .query_filtered::<Entity, With<OrbitCamera>>()
             .single(world)
             .unwrap();
-        world.entity_mut(camera).remove::<ViewState>();
         let battle_decks = world.resource::<DeckRects>().clone();
-        // Match the Table layout's orbit settings without registering Home.
+        // Use the starting values supplied by the built-in Table layout.
         let bounds = [[-600.0, -400.0], [600.0, 400.0]];
         let table = Orbit {
-            focus: [900.0, 1_600.0, -900.0],
-            distance: 0.5,
+            focus: [0.0, 1_600.0, 0.0],
+            distance: 900.0,
             min_distance: 200.0,
+            max_distance: 1_500.0,
             focus_bounds: Some(bounds),
             ..start_orbit(&DECKS[0])
         };
+        world
+            .entity_mut(camera)
+            .remove::<ViewState>()
+            .insert((OrbitCamera(table), FixedFocusAltitude(table.focus[1])));
+        app.update();
+        assert_eq!(orbit(&mut app), table);
+
         let empty_decks = DeckRects {
             all: Vec::new(),
             home: battle_decks.home,
         };
-        for decks in [Some(battle_decks.clone()), Some(empty_decks), None] {
+        for (decks, distance, clamped_distance) in [
+            (Some(battle_decks.clone()), 0.5, 200.0),
+            (Some(empty_decks), 2_000.0, 1_500.0),
+            (None, 0.5, 200.0),
+        ] {
             if let Some(decks) = decks {
                 app.insert_resource(decks);
             } else {
                 app.world_mut().remove_resource::<DeckRects>();
             }
-            app.world_mut().get_mut::<OrbitCamera>(camera).unwrap().0 = table;
+            let mut camera = app.world_mut().get_mut::<OrbitCamera>(camera).unwrap();
+            camera.0.focus = [900.0, 0.0, -900.0];
+            camera.0.distance = distance;
             app.update();
             let view = orbit(&mut app);
             assert_eq!(view.focus, [600.0, 1_600.0, -400.0]);
             assert_eq!(view.focus_bounds, Some(bounds));
-            assert_eq!(view.distance, 200.0);
+            assert_eq!(view.distance, clamped_distance);
             assert_eq!(view.pitch, PITCH_DEG.to_radians());
         }
 
