@@ -83,7 +83,7 @@ impl GameData {
             map: parse_map(map)?,
             source_hash: fnv1a(texts.concat().as_bytes()),
         };
-        validate_units(units_file, &data.units)?;
+        validate_units(units_file, &data.units, &data.balance)?;
         validate_buildings(buildings_file, &data.buildings)?;
         Ok(data)
     }
@@ -517,7 +517,7 @@ fn validate_tide(file: &str, tide: &TideRules) -> Result<(), DataError> {
     Ok(())
 }
 
-fn validate_units(file: &str, units: &[UnitDef]) -> Result<(), DataError> {
+fn validate_units(file: &str, units: &[UnitDef], balance: &Balance) -> Result<(), DataError> {
     let mut names = BTreeSet::new();
     for (index, unit) in units.iter().enumerate() {
         let error = |message| DataError::new(file, format!("{:?}: {message}", unit.name));
@@ -551,6 +551,20 @@ fn validate_units(file: &str, units: &[UnitDef]) -> Result<(), DataError> {
                     format!("{:?}: {key} must be positive", unit.name),
                 ));
             }
+        }
+        let full = i64::from(balance.combat.accumulator_full);
+        if i64::from(unit.weapon.fire_rate_pm) > full {
+            return Err(error(
+                "fire_rate_pm must not exceed combat.accumulator_full",
+            ));
+        }
+        let pinned_rate = i64::from(unit.weapon.fire_rate_pm)
+            * i64::from(balance.suppression.pinned_fire_pm)
+            / 1_000;
+        if !(0..=full).contains(&pinned_rate) {
+            return Err(error(
+                "pinned fire rate must be between zero and combat.accumulator_full",
+            ));
         }
     }
     Ok(())
@@ -879,6 +893,31 @@ mod tests {
             assert!(error.message.contains("combat.accumulator_full"), "{error}");
         }
     }
+
+    #[test]
+    fn fire_rates_above_the_single_volley_threshold_are_refused_at_load() {
+        let copy = DataCopy::new();
+        copy.change("units.ron", |s| {
+            s.replacen("fire_rate_pm: 900", "fire_rate_pm: 20001", 1)
+        });
+        copy.error(
+            "units.ron",
+            "fire_rate_pm must not exceed combat.accumulator_full",
+        );
+    }
+
+    #[test]
+    fn pinned_fire_rates_above_the_single_volley_threshold_are_refused_at_load() {
+        let copy = DataCopy::new();
+        copy.change("balance.ron", |s| {
+            s.replace("pinned_fire_pm: 500", "pinned_fire_pm: 30000")
+        });
+        copy.error(
+            "units.ron",
+            "pinned fire rate must be between zero and combat.accumulator_full",
+        );
+    }
+
     #[test]
     fn the_eight_units_have_the_first_build_combat_values() {
         // (name, soldier_hp, armour, speed, sight, damage, kind, fire_rate_pm, range, min_range, suppression, set_s): L3950 to L3959 with the roster rows L3018 to L3021 and L3132 to L3135
