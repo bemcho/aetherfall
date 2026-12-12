@@ -1,4 +1,4 @@
-//! Tide clock and screen-space text anchored over islands and sections.
+//! Tide clock, order hint and screen-space text anchored over islands and sections.
 
 use af_sim::{
     IslandId, SectionId, SimEvent, SquadId, TICK_HZ, Target, Tick, map::SectionState, tide,
@@ -16,6 +16,7 @@ use crate::{
     AppState, MatchSystems,
     convert::{badge_point, label_point, to_world},
     driver::{Match, SimEventMsg},
+    pick::OrderMode,
     readout::{self, PingLog},
     sync::ViewSync,
     text,
@@ -80,6 +81,9 @@ struct WorldText {
     point: Vec3,
     offset_y: f32,
 }
+
+#[derive(Component)]
+struct AttackMoveHint;
 
 impl WorldText {
     fn new(point: [f32; 3], offset_y: f32) -> Self {
@@ -236,7 +240,12 @@ pub fn add_hud(app: &mut App) {
         .add_systems(OnEnter(AppState::Match), spawn_hud)
         .add_systems(
             Update,
-            (sync_hud, sync_readouts, read_combat_events)
+            (
+                sync_hud,
+                sync_readouts,
+                read_combat_events,
+                sync_attack_move_hint,
+            )
                 .chain()
                 .in_set(MatchSystems::Sync)
                 .after(ViewSync)
@@ -676,6 +685,25 @@ fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
         ],
     ));
 
+    commands.spawn((
+        AttackMoveHint,
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: Val::Px(16.0),
+            width: Val::Percent(100.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        Visibility::Hidden,
+        Pickable::IGNORE,
+        DespawnOnExit(AppState::Match),
+        children![hud_text(
+            text::ATTACK_MOVE_HINT.to_owned(),
+            theme.font(UiFont::Body, size),
+            UiTheme::PRIMARY_TEXT,
+        )],
+    ));
+
     for island in game.sim.islands().iter().filter(|island| !island.swallowed) {
         let label = text::altitude_label(&island.name, island.deck_alt);
         let (name, altitude) = label.split_at(island.name.len());
@@ -695,6 +723,17 @@ fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
             )],
         ));
     }
+}
+
+fn sync_attack_move_hint(
+    mode: Res<OrderMode>,
+    mut hint: Single<&mut Visibility, With<AttackMoveHint>>,
+) {
+    hint.set_if_neq(if *mode == OrderMode::AttackMove {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
 }
 
 fn hud_text(content: String, font: TextFont, ink: Color) -> impl Bundle {
