@@ -1,9 +1,9 @@
-//! Read-only projection of Bench jobs onto the hall labels and rings.
+//! Read-only projections for the Home Table.
 
 use super::text::HomeText;
 use af_home::{
     data::HomeData,
-    ids::BenchId,
+    ids::{BenchId, PlotId},
     ledger::{DiscoveryState, Job},
     sim::HomeSim,
     time::BenchDays,
@@ -76,12 +76,45 @@ fn job_label<'a>(job: &Job, data: &'a HomeData, text: &'a HomeText) -> &'a str {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct ShelfView {
+    pub plot: PlotId,
+    pub built: bool,
+    pub line: String,
+}
+
+pub fn shelf_views(sim: &HomeSim, _text: &HomeText) -> Vec<ShelfView> {
+    let delay = sim.data().shelf.appears_after_days;
+    let mut views: Vec<_> = sim
+        .ledger()
+        .shelves
+        .iter()
+        .map(|shelf| {
+            // The shelf text keys arrive with the rest of the Table wiring.
+            let line = if shelf.built {
+                "Garden shelf".into()
+            } else {
+                let ready_day = shelf.placed_day + delay;
+                format!("Garden shelf: ready on day {ready_day}")
+            };
+            ShelfView {
+                plot: shelf.plot,
+                built: shelf.built,
+                line,
+            }
+        })
+        .collect();
+    views.sort_unstable_by_key(|view| view.plot);
+    views
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use af_home::{
         command::HomeAction,
-        testkit::{act, act_nothing, home, run_to_tick, start_day1},
+        sim::HomeSetup,
+        testkit::{act, act_nothing, dismiss_start_card, home, home_with, run_to_tick, start_day1},
         time::{dawn_of, dusk_of},
     };
 
@@ -192,5 +225,69 @@ mod tests {
         assert_eq!(nets.line, "Bench 2: Mending nets 0 / 10");
         assert_eq!(nets.ring_lit, 0);
         assert!(!nets.case);
+    }
+
+    #[test]
+    fn shelf_views_are_empty_before_placement() {
+        let sim = home();
+        let text = HomeText::builtin().unwrap();
+
+        assert!(shelf_views(&sim, &text).is_empty());
+    }
+
+    #[test]
+    fn shelf_views_show_the_ready_day_then_the_built_shelf() {
+        let mut sim = home();
+        let text = HomeText::builtin().unwrap();
+        dismiss_start_card(&mut sim);
+        let plot = PlotId(0);
+        act(&mut sim, HomeAction::PlaceShelf { plot });
+
+        let pending = [ShelfView {
+            plot,
+            built: false,
+            line: "Garden shelf: ready on day 5".into(),
+        }];
+        assert_eq!(shelf_views(&sim, &text), pending);
+
+        run_to_tick(&mut sim, dawn_of(5));
+        assert_eq!(shelf_views(&sim, &text), pending);
+
+        act_nothing(&mut sim);
+        assert_eq!(
+            shelf_views(&sim, &text),
+            [ShelfView {
+                plot,
+                built: true,
+                line: "Garden shelf".into(),
+            }],
+        );
+    }
+
+    #[test]
+    fn shelf_views_use_plot_order_and_the_configured_delay() {
+        let mut data = HomeData::builtin().unwrap();
+        data.shelf.appears_after_days = 2;
+        let mut sim = home_with(
+            data,
+            HomeSetup {
+                age_seed: 1,
+                fast_from_start: false,
+            },
+        );
+        let text = HomeText::builtin().unwrap();
+        dismiss_start_card(&mut sim);
+        for plot in [PlotId(1), PlotId(0)] {
+            act(&mut sim, HomeAction::PlaceShelf { plot });
+        }
+
+        assert_eq!(
+            shelf_views(&sim, &text),
+            [PlotId(0), PlotId(1)].map(|plot| ShelfView {
+                plot,
+                built: false,
+                line: "Garden shelf: ready on day 3".into(),
+            }),
+        );
     }
 }
