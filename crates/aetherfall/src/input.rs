@@ -443,7 +443,7 @@ mod tests {
                 let (mut min, mut max) =
                     (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
                 // Bevy's annulus stores alternating inner and outer vertices.
-                for pair in vertices.chunks_exact(2) {
+                for pair in vertices.as_chunks::<2>().0 {
                     let inner = project(pair[0]);
                     let outer = project(pair[1]);
                     let stroke = inner.distance(outer);

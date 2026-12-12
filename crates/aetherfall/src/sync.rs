@@ -162,8 +162,15 @@ fn prepare_views(
     });
 }
 
+type RingCameras<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Camera, &'static Transform),
+    (With<OrbitCamera>, Without<SelectionRing>),
+>;
+
 fn scale_selection_rings(
-    cameras: Query<(&Camera, &Transform), (With<OrbitCamera>, Without<SelectionRing>)>,
+    cameras: RingCameras,
     squads: Query<&Transform, (With<SquadView>, Without<SelectionRing>)>,
     mut rings: Query<(&ChildOf, &Visibility, &mut Transform), With<SelectionRing>>,
 ) {
