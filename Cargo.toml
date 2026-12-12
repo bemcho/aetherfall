@@ -16,7 +16,6 @@ sha2 = "0.10"
 af_sim = { path = "crates/af_sim" }
 af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
-af_bot = { path = "crates/af_bot" }
 gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }
 gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }
 gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }
