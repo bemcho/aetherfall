@@ -31,6 +31,23 @@ mod cards_text {
         );
     }
     #[test]
+    fn a_sentence_may_end_inside_guillemets() {
+        let abbreviations = abbr();
+        let text = "They called it «the spot.» Then it shrank.";
+        assert_eq!(
+            first_sentence(text, &abbreviations),
+            "They called it «the spot.»"
+        );
+        assert_eq!(
+            sentences(text, &abbreviations),
+            ["They called it «the spot.»", "Then it shrank."]
+        );
+        assert_eq!(
+            sentences("They called it ‹the spot.› Then it shrank.", &abbreviations),
+            ["They called it ‹the spot.›", "Then it shrank."]
+        );
+    }
+    #[test]
     fn the_first_sentence_is_a_slice_of_the_text_up_to_its_stop() {
         assert_eq!(
             first_sentence("Storms grew, e.g. on Jupiter. Then they shrank.", &abbr()),

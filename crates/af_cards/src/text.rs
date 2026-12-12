@@ -15,7 +15,7 @@ pub fn first_sentence<'a>(text: &'a str, abbreviations: &[String]) -> &'a str {
     let text = text.trim();
     for (i, stop) in text.match_indices(['.', '?', '!']) {
         let end = i + stop.len();
-        let rest = text[end..].trim_start_matches(['"', '\'', '”', '’', ')', ']', '}']);
+        let rest = text[end..].trim_start_matches(['"', '\'', '”', '’', '»', '›', ')', ']', '}']);
         if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
             continue;
         }
