@@ -86,15 +86,58 @@ fn escape_holds_the_sim_and_either_resume_key_restarts_it() {
 #[test]
 fn opening_pause_consumes_only_its_shortcut() {
     let scratch = Scratch::new("pause-opening-down");
-    let mut app = app(&scratch, &[]);
+    let mut app = ui_app(&scratch, &[], false);
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(super::FRAME));
     let paused_at = tick(&app);
 
     key(&mut app, KeyCode::Escape, ButtonState::Pressed);
     key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
     app.update();
 
-    menu(&mut app, 1);
+    let root = menu(&mut app, 1);
     assert_eq!(tick(&app), paused_at);
+    app.update();
+    assert_eq!(
+        cues(&mut app),
+        [UiCueEvent {
+            cue: UiCue::Focus,
+            element: root
+        }]
+    );
+}
+
+#[test]
+fn settings_keeps_opening_tab_before_the_next_frames_down() {
+    let scratch = Scratch::new("pause-settings-tab-down");
+    let mut app = app(&scratch, &[]);
+    tap(&mut app, KeyCode::Escape);
+    tap(&mut app, KeyCode::ArrowDown);
+    let root = menu(&mut app, 1);
+    key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+    app.update();
+    key(&mut app, KeyCode::Enter, ButtonState::Released);
+
+    let mut moves = app
+        .world()
+        .resource::<Messages<WidgetMoved>>()
+        .get_cursor_current();
+    let mut order = Vec::new();
+    for press in [Some(KeyCode::Tab), Some(KeyCode::ArrowDown), None] {
+        if let Some(code) = press {
+            key(&mut app, code, ButtonState::Pressed);
+        }
+        app.update();
+        assert!(app.world().contains_resource::<SettingsOpen>());
+        assert_eq!(menu(&mut app, 1), root);
+        for movement in moves.read(app.world().resource::<Messages<WidgetMoved>>()) {
+            assert_ne!(movement.widget, root);
+            order.push(movement.kind);
+        }
+        if let Some(code) = press {
+            key(&mut app, code, ButtonState::Released);
+        }
+    }
+    assert_eq!(order, [MenuMove::Tab, MenuMove::Step]);
 }
 
 #[test]
@@ -307,4 +350,29 @@ fn each_cursor_move_uses_the_cue_path_once() {
             }]
         );
     }
+}
+
+#[test]
+fn fresh_escape_after_resume_reopens_pause_before_the_fixed_loop() {
+    let scratch = Scratch::new("pause-resume-escape");
+    let mut app = app(&scratch, &[]);
+    tap(&mut app, KeyCode::Escape);
+    let paused_at = tick(&app);
+    let old = menu(&mut app, 0);
+
+    key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+    app.update();
+    assert_eq!(menu(&mut app, 0), old);
+    assert_eq!(tick(&app), paused_at);
+    key(&mut app, KeyCode::Enter, ButtonState::Released);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    app.update();
+    let reopened = menu(&mut app, 0);
+    assert_ne!(reopened, old);
+    key(&mut app, KeyCode::Escape, ButtonState::Released);
+    app.update();
+    assert_eq!(menu(&mut app, 0), reopened);
+    assert_eq!(tick(&app), paused_at);
+    tap(&mut app, KeyCode::Enter);
+    assert_resumed(&mut app, paused_at);
 }

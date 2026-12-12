@@ -5,8 +5,8 @@ use std::mem;
 use bevy::{ecs::entity_disabling::Disabled, ecs::system::SystemParam, prelude::*};
 use gt_settings::{
     Actions, Binding, Bindings, Dialog, DialogChoice, DialogChosen, DialogCursor, DialogDirection,
-    DialogPlugin, DialogRow, DialogSystems, MenuKey, OpenSettings, PendingDisplay, SettingsOpen,
-    SettingsSystems, WidgetSystems, menu_keys, settings_closed,
+    DialogPlugin, DialogRow, DialogSystems, MenuKey, MenuMove, OpenSettings, PendingDisplay,
+    SettingsOpen, SettingsSystems, WidgetMoved, WidgetSystems, menu_keys, settings_closed,
 };
 
 use crate::{
@@ -24,7 +24,9 @@ pub(crate) enum MatchPhase {
 }
 
 #[derive(Component)]
-struct PauseDialog;
+struct PauseDialog {
+    initial_row: usize,
+}
 
 #[derive(Resource, Default)]
 struct MenuRow(usize);
@@ -33,7 +35,7 @@ struct MenuRow(usize);
 struct SettingsHandoff {
     requested: bool,
     opening: bool,
-    opening_keys: Option<ButtonInput<KeyCode>>,
+    deferred_keys: Option<ButtonInput<KeyCode>>,
     live_keys: Option<ButtonInput<KeyCode>>,
 }
 
@@ -69,7 +71,7 @@ pub(crate) fn add_pause(app: &mut App) {
             PreUpdate,
             (
                 open_pause
-                    .run_if(in_state(MatchPhase::Running))
+                    .run_if(in_state(AppState::Match))
                     .run_if(settings_closed()),
                 open_requested_settings,
             )
@@ -81,8 +83,11 @@ pub(crate) fn add_pause(app: &mut App) {
         .add_systems(
             Update,
             (
+                cue_opening_move
+                    .after(DialogSystems::Input)
+                    .in_set(WidgetSystems::Moved),
                 suspend_pause_dialogs.before(DialogSystems::Keys),
-                replay_settings_opening_keys
+                feed_settings_keys
                     .after(DialogSystems::Keys)
                     .before(WidgetSystems::Moved),
                 (
@@ -101,15 +106,26 @@ pub(crate) fn pause_closed(phase: Option<Res<State<MatchPhase>>>) -> bool {
     phase.is_none_or(|phase| *phase.get() == MatchPhase::Running)
 }
 
+type OtherDialogs<'w, 's> = Query<'w, 's, (), (With<Dialog>, Without<PauseDialog>)>;
+
 fn open_pause(
     actions: Res<Actions<Action>>,
     bindings: Res<Bindings<Action>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    dialogs: Query<(), With<Dialog>>,
+    phase: Res<State<MatchPhase>>,
+    other_dialogs: OtherDialogs,
     mut next: ResMut<NextState<MatchPhase>>,
     mut menu_row: ResMut<MenuRow>,
 ) {
-    if actions.just_pressed(Action::Pause) && dialogs.is_empty() {
+    // Route the press to the page that will own this frame, before FixedUpdate.
+    let destination = match *next {
+        NextState::Pending(page) | NextState::PendingIfDifferent(page) => page,
+        NextState::Unchanged => *phase.get(),
+    };
+    if destination == MatchPhase::Running
+        && actions.just_pressed(Action::Pause)
+        && other_dialogs.is_empty()
+    {
         // The menu appears in this frame, before the dialog reads raw keys.
         if let Binding::Key(key) = bindings.binding(Action::Pause) {
             keys.clear_just_pressed(key);
@@ -136,10 +152,10 @@ fn open_requested_settings(
         return;
     }
     open.write(OpenSettings);
-    handoff.opening_keys = (!fresh.is_empty()).then(|| keys.clone());
+    handoff.deferred_keys = (!fresh.is_empty()).then(|| keys.clone());
 }
 
-fn replay_settings_opening_keys(
+fn feed_settings_keys(
     mut handoff: ResMut<SettingsHandoff>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     settings: Option<Res<SettingsOpen>>,
@@ -147,29 +163,17 @@ fn replay_settings_opening_keys(
     if handoff.opening {
         return;
     }
-    let Some(opening_keys) = handoff.opening_keys.take().filter(|_| settings.is_some()) else {
+    let Some(deferred_keys) = handoff.deferred_keys.take().filter(|_| settings.is_some()) else {
         return;
     };
 
-    // The pinned template skips input on its first pass. Feed it the fresh
-    // presses from that pass once, with the live presses, on its next pass.
-    let mut combined = keys.clone();
-    for &key in opening_keys.get_just_pressed() {
-        if !combined.just_pressed(key) {
-            combined.release(key);
-            combined.press(key);
-        }
+    // Settings skips its opening pass. Give each subsequent pass one frame
+    // of input, preserving modifiers and repeated presses until an idle frame.
+    let live = mem::replace(&mut *keys, deferred_keys);
+    if live.get_just_pressed().next().is_some() {
+        handoff.deferred_keys = Some(live.clone());
     }
-    if opening_keys.just_pressed(KeyCode::Tab) && !keys.just_pressed(KeyCode::Tab) {
-        for shift in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
-            if opening_keys.pressed(shift) {
-                combined.press(shift);
-            } else {
-                combined.release(shift);
-            }
-        }
-    }
-    handoff.live_keys = Some(mem::replace(&mut *keys, combined));
+    handoff.live_keys = Some(live);
 }
 
 fn restore_live_keys(mut handoff: ResMut<SettingsHandoff>, mut keys: ResMut<ButtonInput<KeyCode>>) {
@@ -205,6 +209,21 @@ fn restore_pause_dialogs(
     }
 }
 
+type OpeningDialogs<'w, 's> =
+    Query<'w, 's, (Entity, &'static PauseDialog, &'static DialogCursor), Added<PauseDialog>>;
+
+// The template only emits WidgetMoved for dialogs it has already drawn.
+fn cue_opening_move(opened: OpeningDialogs, mut moves: MessageWriter<WidgetMoved>) {
+    for (widget, page, cursor) in &opened {
+        if cursor.lit() != page.initial_row {
+            moves.write(WidgetMoved {
+                widget,
+                kind: MenuMove::Step,
+            });
+        }
+    }
+}
+
 fn spawn_menu(mut commands: Commands, row: Res<MenuRow>) {
     commands.spawn((
         Dialog {
@@ -213,7 +232,7 @@ fn spawn_menu(mut commands: Commands, row: Res<MenuRow>) {
             ..default()
         },
         DialogCursor::at(row.0),
-        PauseDialog,
+        PauseDialog { initial_row: row.0 },
         DespawnOnExit(MatchPhase::PauseMenu),
     ));
 }
@@ -227,7 +246,7 @@ fn spawn_confirmation(mut commands: Commands) {
             ..default()
         },
         DialogCursor::at(0),
-        PauseDialog,
+        PauseDialog { initial_row: 0 },
         DespawnOnExit(MatchPhase::ConfirmQuit),
     ));
 }
