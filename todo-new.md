@@ -163,7 +163,6 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
 - [ ] **[agent-1]** **B109 Show Codex.** `screens.rs`, `menu.rs`. `pwq test` → return navigation. M8 T8. M.
 - [ ] **[agent-1]** **B110 Save results measures.** `screens.rs`, `menu.rs`. `pwq test` → --measures rows. M8 T9. M.
 - [ ] **[agent-1]** **B111 Mix battle cues.** `cues.rs`. `pwq test` → three alerts and band levels. M8 T10. M.
-- [ ] **[task/b112-undertow]** **B112 Switch audio at battle boundaries.** `audio.rs`. `pwq test` → music-only 300 s Undertow for battle, sourced from `music-swell`; game wiring is pending. Owner selected `undertow-bass.ogg` (no piano version) on the Ambience slider. No bed in combat, one bed elsewhere including Pause and Results. Reuse the landed ambience and retain the listening checks in the M merge train. M8 T11. M.
 - [ ] **[agent-1]** **B113 Audit HUD requirement 104.** `hud.rs`, `data/scenarios/hud_audit.ron`. `pwq test` → all HUD states. M8 T12. M.
 - [ ] **[agent-5]** **B114 Measure late match.** `show.rs`, `pwq.json`. `pwq verify` → perf frame and step thresholds. M8 T13. M.
 - [ ] **[agent-5]** **B115 Package playtest instructions.** `playtest/`, `README.md`. `pwq verify` → full steps reproduce sheet. M8 T14. M.
@@ -480,7 +479,7 @@ Wave 1 adopted the published elevation PIN `112e8e25204a1786341deaf32278cd8e6355
 
 In the normal hand run, compare Apply and Back at rest, hover and hold against boards 11 and 1. Check 120 ms control motion, 180 ms dialog rise and 240 ms notice slide. Apply Reduce Motion, reopen Settings and restart to check persistence and instant end states. Listen for one entry tick, suppressed rapid repeats and one confirm. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/elevation.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/elevation.md)
 
-Retain listening evidence for the 384 s ambience wrap, independent Ambience and master gain, Settings continuity, rapid resume, Results and Menu, and `--no-sound`. Check the B112 combat loops after they land and repeat continuity through Home and research with R132. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md)
+Retain listening evidence for the 300 s `undertow-bass.ogg` battle loop and 384 s home ambience wrap, independent Ambience and master gain, Settings continuity, rapid resume, Results and Menu, and `--no-sound`. Repeat continuity through Home and research with R132. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md)
 
 # Line U: Elevated UI 1:1 with the mocks
 
