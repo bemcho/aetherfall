@@ -240,6 +240,12 @@ impl TableLayout {
 }
 
 impl TableCamera {
+    /// Low and high focus corners in world metres, ordered by `validate`.
+    pub fn focus_corners(&self) -> [[f32; 2]; 2] {
+        self.bounds_m
+            .map(|corner| corner.map(|metres| metres as f32))
+    }
+
     fn validate(&self, deck: &Footprint) -> Result<(), String> {
         let [min_m, max_m] = self.bounds_m;
         if (0..2).any(|axis| min_m[axis] > max_m[axis])
@@ -293,7 +299,7 @@ pub fn table_orbit(layout: &TableLayout) -> Orbit {
     orbit.distance = camera_layout.start_distance_m as f32;
     orbit.min_distance = MIN_TABLE_ZOOM_M as f32;
     orbit.max_distance = MAX_TABLE_ZOOM_M as f32;
-    orbit.focus_bounds = Some(camera::CameraBounds::table(layout).corners());
+    orbit.focus_bounds = Some(camera_layout.focus_corners());
     orbit
 }
 
