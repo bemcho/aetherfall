@@ -40,7 +40,7 @@ pub(crate) struct ShellFall {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Casualty {
     ShellFall(ShellFall),
-    /// Cancel detached effects and pending transfers for this Hand, including earlier batches.
+    /// Cancel detached effects and callbacks that the view has already taken from the kernel.
     Concealed {
         squad: SquadId,
     },
@@ -78,6 +78,7 @@ impl CasualtyEvents {
 
         let mut changes = Vec::new();
         let mut removed = BTreeSet::new();
+        let mut concealed = BTreeSet::new();
         let mut volleys: BTreeMap<SquadId, Option<Pos3>> = BTreeMap::new();
         for &event in events {
             match event {
@@ -129,6 +130,7 @@ impl CasualtyEvents {
                 continue;
             }
             if !new.visible {
+                concealed.insert(squad);
                 changes.push(Casualty::Concealed { squad });
                 continue;
             }
@@ -155,6 +157,14 @@ impl CasualtyEvents {
             );
         }
 
+        if !concealed.is_empty() {
+            self.pending.retain_mut(|batch| {
+                batch.changes.retain(|change| {
+                    !matches!(change, Casualty::ShellFall(fall) if concealed.contains(&fall.squad))
+                });
+                !batch.changes.is_empty()
+            });
+        }
         if !changes.is_empty() {
             self.pending.push(StepLosses {
                 tick: before.tick,
@@ -163,6 +173,7 @@ impl CasualtyEvents {
         }
     }
 
+    /// Drain in step order. Concealment has already withdrawn earlier undrained falls.
     pub(crate) fn drain(&mut self) -> impl Iterator<Item = StepLosses> + '_ {
         self.pending.drain(..)
     }
@@ -598,11 +609,48 @@ mod soldiers_events {
             accounting.capture(&hurt, &concealed, &[volley(FRIEND, ENEMY)]);
             accounting.capture(&concealed, &reveal, &[]);
             let batches: Vec<_> = accounting.drain().collect();
-            assert_eq!(batches.len(), 2);
-            assert_eq!(slots(&batches[0]), [(ENEMY, 4)]);
-            assert_eq!(batches[1].tick, 11);
-            assert_eq!(batches[1].changes, [Casualty::Concealed { squad: ENEMY }]);
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].tick, 11);
+            assert_eq!(batches[0].changes, [Casualty::Concealed { squad: ENEMY }]);
         }
+    }
+
+    #[test]
+    fn concealment_cancels_only_earlier_undrawn_falls_for_that_hand() {
+        let friend = hand(Seat::West, 5, true);
+        let enemy = hand(Seat::East, 5, true);
+        let friend_hit = HandSample {
+            living: 4,
+            ..friend
+        };
+        let enemy_hit = HandSample { living: 4, ..enemy };
+        let enemy_hit_again = HandSample { living: 3, ..enemy };
+        let hidden = HandSample {
+            visible: false,
+            ..enemy_hit_again
+        };
+        let enemy_hit_after_reveal = HandSample { living: 2, ..enemy };
+        let samples = [
+            sample(20, &[(FRIEND, friend), (ENEMY, enemy)]),
+            sample(21, &[(FRIEND, friend_hit), (ENEMY, enemy_hit)]),
+            sample(22, &[(FRIEND, friend_hit), (ENEMY, enemy_hit_again)]),
+            sample(23, &[(FRIEND, friend_hit), (ENEMY, hidden)]),
+            sample(24, &[(FRIEND, friend_hit), (ENEMY, enemy_hit_again)]),
+            sample(25, &[(FRIEND, friend_hit), (ENEMY, enemy_hit_after_reveal)]),
+        ];
+        let mut accounting = CasualtyEvents::default();
+        for pair in samples.windows(2) {
+            accounting.capture(&pair[0], &pair[1], &[]);
+        }
+
+        let batches: Vec<_> = accounting.drain().collect();
+        assert_eq!(
+            batches.iter().map(|batch| batch.tick).collect::<Vec<_>>(),
+            [20, 22, 24]
+        );
+        assert_eq!(slots(&batches[0]), [(FRIEND, 4)]);
+        assert_eq!(batches[1].changes, [Casualty::Concealed { squad: ENEMY }]);
+        assert_eq!(slots(&batches[2]), [(ENEMY, 2)]);
     }
 
     #[test]
