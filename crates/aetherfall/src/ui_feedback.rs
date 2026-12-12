@@ -1488,7 +1488,14 @@ mod tests {
                 matches_surface(
                     app,
                     face,
-                    ButtonLook::Brass.components(ButtonState::Hover, &mut Node::default()),
+                    ButtonLook::Brass.components(
+                        if state == ButtonState::Pressed {
+                            ButtonState::Hover
+                        } else {
+                            state
+                        },
+                        &mut Node::default(),
+                    ),
                 );
                 assert_eq!(
                     app.world().get::<Pressed>(hit).is_some(),
