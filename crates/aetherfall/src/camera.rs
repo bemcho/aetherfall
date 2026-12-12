@@ -113,9 +113,13 @@ fn match_camera(decks: &DeckRects, controls: OrbitControls) -> impl Bundle {
     )
 }
 
-fn configure_edge_pan(mut cameras: Query<(&OrbitCamera, &mut OrbitControls)>) {
+fn configure_edge_pan(
+    buttons: Res<ButtonInput<MouseButton>>,
+    mut cameras: Query<(&OrbitCamera, &mut OrbitControls)>,
+) {
+    let selecting = buttons.pressed(MouseButton::Left) || buttons.just_released(MouseButton::Left);
     for (camera, mut controls) in &mut cameras {
-        controls.edge_pan = (camera.0.distance > CLOSE_VIEW_M).then_some(EDGE_PX);
+        controls.edge_pan = (!selecting && camera.0.distance > CLOSE_VIEW_M).then_some(EDGE_PX);
     }
 }
 

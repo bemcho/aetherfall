@@ -1,7 +1,26 @@
 //! Squad picking in deck metres and logical screen pixels.
 
 use af_sim::SquadId;
-use bevy::math::Vec2;
+use bevy::math::{Rect, Vec2};
+
+pub(crate) const DRAG_PIXELS: f32 = 4.0;
+
+pub(crate) struct OnScreen {
+    pub squad: SquadId,
+    pub at: Vec2,
+}
+
+pub(crate) fn is_drag(from: Vec2, to: Vec2) -> bool {
+    from.distance_squared(to) >= DRAG_PIXELS.powi(2)
+}
+
+pub(crate) fn box_select(bounds: Rect, squads: &[OnScreen]) -> Vec<SquadId> {
+    squads
+        .iter()
+        .filter(|s| bounds.contains(s.at))
+        .map(|s| s.squad)
+        .collect()
+}
 
 const PICK_REACH_M: f32 = 3.0;
 const PICK_SLACK_PX: f32 = 10.0;
@@ -84,6 +103,29 @@ fn extend_outline(outline: &mut Vec<Vec2>, points: impl Iterator<Item = Vec2>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn box_select_includes_centres_on_the_border_in_either_direction() {
+        let a = Vec2::new(50.0, 60.0);
+        let b = Vec2::new(150.0, 120.0);
+        let squads = [
+            OnScreen {
+                squad: SquadId(1),
+                at: a,
+            },
+            OnScreen {
+                squad: SquadId(2),
+                at: b,
+            },
+            OnScreen {
+                squad: SquadId(3),
+                at: b + Vec2::X,
+            },
+        ];
+        for bounds in [Rect::from_corners(a, b), Rect::from_corners(b, a)] {
+            assert_eq!(box_select(bounds, &squads), [SquadId(1), SquadId(2)]);
+        }
+    }
 
     #[test]
     fn ground_pick_uses_reach_then_distance_and_id() {
