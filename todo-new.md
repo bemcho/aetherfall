@@ -11,7 +11,8 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
 ## Open now
 
 - Local main is `2f67ddd`, identical in tree to integration `329da41`. Gate `cec623b1af7a40d89f3bc85a467f58f8` and verify `b752b2b6737f41ffa767cc5cf8fd0ad7` passed. Verify covered all three walks; the replay comparisons were clean across 62 and 37 hash rows. M006 is complete. U002 is complete; its comparator suite passed all 16 tests.
-- B can start B008's exact Vigil walk, B010, B011, B014, M3 volleys (B022) and B027. B015's starter walk and B017's Aetherfall consumer verification remain outstanding. B012 follows B011. Claims: B008 `task/b008-vigil`, B010 `task/b010-examples`, B011 `task/b011-ring`, B012 `task/b012-overhang`, B014 `task/b014-select`, B015 `task/b015-starter`, B022 `task/b022-volley`, B023 `task/b023-suppression`, B024 `task/b024-orders`, B026 `task/b026-fog`, B027 `task/b027-groups`.
+- All six Vigil captures at `a337db72` verify B008's 12 m deck-ring cap. B011's compact fallback appears at 1,500 m at both scales. B011 remains open because island names obscure the marker at 720×400 and 2× (B117). [Queued Vigil log](/home/bemcho/.local/state/roadside-queue/d3b07ad5ad8044b3930dd8383ef4dc7f/run.log)
+- B can start B010, B014, M3 volleys (B022) and B027. B015's starter walk and B017's Aetherfall consumer verification remain outstanding. B012 follows B011. Claims: B010 `task/b010-examples`, B011 `task/b011-ring`, B012 `task/b012-overhang`, B014 `task/b014-select`, B015 `task/b015-starter`, B022 `task/b022-volley`, B023 `task/b023-suppression`, B024 `task/b024-orders`, B026 `task/b026-fog`, B027 `task/b027-groups`.
 - R can start the M15 checker and table sync (R031). Packsmith publication (R005) still needs a remote SHA receipt. Home app work (R007) waits for B116. Claims: R031 `task/r031-checker`, R032 `task/r032-schema`, R033 `task/r033-checks`.
 - M005 awaits font proof. The handmade part of M014 can proceed. U can start U001 reference setup and follow up on the five missing layouts (U018). The final U001 render needs M005. Claims: M014 `task/m014-kit`, U001 `task/u001-render`, U018 `task/u018-layouts`.
 - **Owner style decision.** Use board 11 Elevation for the main game’s style and the research mockups for the research screens. The five main game layouts in U018 still need designs. [/home/bemcho/Downloads/aetherfall-mocks/11. Elevation and motion (proposal).png](</home/bemcho/Downloads/aetherfall-mocks/11. Elevation and motion (proposal).png>) · [/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/mockups/2026-12-11-research-screens/project/canvas.json](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/mockups/2026-12-11-research-screens/project/canvas.json)
@@ -33,13 +34,13 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
 
 ### Playtest branches · [reports](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/)
 
-- [ ] **[task/b008-vigil]** **B008 Verify the 12 m Vigil ring cap at the specified zooms and viewport.** `sync.rs`, `select.rs`. Select-fix `256c1da` is on main and the small-viewport cap test passed in Wave 1. `pwq verify` → retain skeleton evidence at 300 and 1,500 m and at 720×400 with 2× scale. Reports select-fix5.md and select-fix-rereview3.md. M.
 - [ ] **[task/b010-examples]** **B010 Set BEVY_ASSET_ROOT="$PWD" in both retained binary examples.** `README.md`. `pwq build` then run both examples with fonts loaded. M2 T15 · [hand run](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/briefs/m2-select-bug.md). S.
 
 ### Selection follow-up · [known limits](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/select-fix-rereview3.md)
 
 - [ ] **[task/b011-ring]** **B011 Keep capped rings readable on small islands.** `sync.rs`. `pwq verify` → compare Vigil at 1,500 m at 1× and 2× with a compact fallback for the 14 px short diameter and 2 px stroke floors. Selection review Important 1. M.
 - [ ] **[agent-1]** **B012 Bound overhang beside detached sections.** `sync.rs`. `pwq test` → The Sink's surviving edge supports the ring and retains the fallback. Selection review Important 2. M. Serial, shares geometry. needs: B011. Claimed on `task/b012-overhang`.
+- [ ] **[agent-1]** **B117 Keep island names separate and clear of the squad marker.** `hud.rs`. `pwq verify` → queued Vigil screenshots at 1,500 m, 720×400 and 2× show no label overlap and an unobstructed selected squad marker. M. Source job `d3b07ad5ad8044b3930dd8383ef4dc7f` at `a337db72`. [Selected Vigil screenshot](/home/bemcho/.local/state/roadside-queue/d3b07ad5ad8044b3930dd8383ef4dc7f/out/target/playtest/walk-vigil-1500-720x400-2x/vigil-1500-720x400-2x-selected.png)
 
 ### [Shared](/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/plans/2026-12-12-shared-pause-and-selection.md) · template first, then Aetherfall
 
