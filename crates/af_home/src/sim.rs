@@ -71,14 +71,8 @@ impl HomeSim {
     }
 
     pub fn step(&mut self, commands: &[HomeCommand]) {
-        self.events.clear();
-        for command in commands {
-            if command.tick == self.tick()
-                && let Err(reason) = self.apply(&command.action)
-            {
-                self.events.push(HomeEvent::Refused { reason });
-            }
-        }
+        self.begin_step();
+        self.apply_commands(commands);
         if self.blocked() {
             return;
         }
@@ -91,6 +85,26 @@ impl HomeSim {
             jobs::complete_at_dusk(&mut self.state, &self.data, &mut self.events);
         }
         self.state.tick += 1;
+    }
+
+    /// Applies commands at the current tick without advancing the clock.
+    pub fn apply_held(&mut self, commands: &[HomeCommand]) {
+        self.begin_step();
+        self.apply_commands(commands);
+    }
+
+    fn begin_step(&mut self) {
+        self.events.clear();
+    }
+
+    fn apply_commands(&mut self, commands: &[HomeCommand]) {
+        for command in commands {
+            if command.tick == self.tick()
+                && let Err(reason) = self.apply(&command.action)
+            {
+                self.events.push(HomeEvent::Refused { reason });
+            }
+        }
     }
 
     fn apply(&mut self, action: &HomeAction) -> Result<(), HomeRefusal> {
@@ -189,9 +203,14 @@ impl HomeSim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::ProjectId;
+    use crate::{
+        ids::{PlotId, ProjectId},
+        testkit::{dismiss_start_card, run_to_tick},
+        time::DUSK_TICK,
+    };
     use HomeEvent::*;
     use Prompt::*;
+    use af_sim::fixed::aether;
     fn home(fast_from_start: bool) -> HomeSim {
         HomeSim::new(
             HomeData::builtin().unwrap(),
@@ -296,6 +315,123 @@ mod tests {
         );
         assert_eq!(sim.tick(), 2);
     }
+
+    #[test]
+    fn apply_held_then_an_empty_step_equals_one_step_with_the_commands() {
+        let mut held = home(false);
+        let mut direct = home(false);
+        dismiss_start_card(&mut held);
+        dismiss_start_card(&mut direct);
+        let plot = PlotId(0);
+        let commands = [HomeCommand {
+            tick: 2,
+            action: HomeAction::PlaceShelf { plot },
+        }];
+
+        held.apply_held(&commands);
+        assert_eq!(held.tick(), 2);
+        assert_eq!(held.events(), [ShelfPlaced { plot }]);
+        assert_eq!(held.ledger().aether, aether(310));
+
+        held.step(&[]);
+        direct.step(&commands);
+        assert!(held.events().is_empty());
+        assert_eq!(held.tick(), 3);
+        assert_eq!(held.state_hash(), direct.state_hash());
+        run_to_tick(&mut held, 603);
+        run_to_tick(&mut direct, 603);
+        assert_eq!(held.state_hash(), direct.state_hash());
+    }
+
+    #[test]
+    fn apply_held_answers_a_blocking_prompt_without_moving_the_clock() {
+        let mut sim = home(false);
+        let initial_hash = sim.state_hash();
+        sim.apply_held(&[]);
+        assert_eq!(sim.tick(), 0);
+        assert_eq!(sim.state_hash(), initial_hash);
+        assert!(sim.events().is_empty());
+
+        sim.step(&[]);
+        assert!(sim.blocked());
+        sim.apply_held(&[dismiss(1, StartCard)]);
+        assert_eq!(sim.tick(), 1);
+        assert!(sim.ledger().prompts.is_empty());
+        assert!(!sim.blocked());
+        assert!(sim.events().is_empty());
+    }
+
+    #[test]
+    fn apply_held_batches_at_dusk_clear_events_and_replay_in_order() {
+        let mut held = home(false);
+        let mut direct = home(false);
+        for sim in [&mut held, &mut direct] {
+            dismiss_start_card(sim);
+            run_to_tick(sim, DUSK_TICK);
+        }
+        let [first, second] = [PlotId(0), PlotId(1)];
+        let place = |tick, plot| HomeCommand {
+            tick,
+            action: HomeAction::PlaceShelf { plot },
+        };
+        let commands = [
+            place(DUSK_TICK - 1, second),
+            place(DUSK_TICK, first),
+            place(DUSK_TICK, first),
+            place(DUSK_TICK + 1, second),
+            place(DUSK_TICK, second),
+        ];
+
+        held.apply_held(&commands[..2]);
+        assert_eq!(held.tick(), DUSK_TICK);
+        assert_eq!(held.events(), [ShelfPlaced { plot: first }]);
+        held.apply_held(&commands[2..]);
+        assert_eq!(held.tick(), DUSK_TICK);
+        assert_eq!(
+            held.events(),
+            [
+                Refused {
+                    reason: HomeRefusal::PlotTaken,
+                },
+                ShelfPlaced { plot: second },
+            ]
+        );
+        assert_eq!(held.ledger().aether, aether(220));
+
+        let held_hash = held.state_hash();
+        held.apply_held(&[]);
+        assert!(held.events().is_empty());
+        assert_eq!(held.state_hash(), held_hash);
+
+        held.step(&[]);
+        direct.step(&commands);
+        assert_eq!(held.tick(), DUSK_TICK + 1);
+        assert_eq!(held.ledger().aether, aether(235));
+        assert_eq!(held.state_hash(), direct.state_hash());
+    }
+
+    #[test]
+    fn apply_held_refuses_actions_while_the_close_prompt_blocks() {
+        let mut sim = home(false);
+        dismiss_start_card(&mut sim);
+        sim.state_mut().ledger.prompts.push(Close);
+        let hash = sim.state_hash();
+        let commands = [HomeCommand {
+            tick: sim.tick(),
+            action: HomeAction::PlaceShelf { plot: PlotId(0) },
+        }];
+
+        sim.apply_held(&commands);
+        assert_eq!(sim.tick(), 2);
+        assert_eq!(sim.state_hash(), hash);
+        assert_eq!(
+            sim.events(),
+            [Refused {
+                reason: HomeRefusal::Blocked,
+            }]
+        );
+    }
+
     #[test]
     fn the_clock_raises_day_began_at_each_dawn() {
         assert_eq!(
