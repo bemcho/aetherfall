@@ -102,10 +102,13 @@ solver steps in the controls. Any dropped solver step invalidates the run.
 
 ## Evidence per trial and repeat
 
-Keep each `walk-soldier-*` directory, including failed or partial runs. The walk
-writes `trial-status.txt` with the walker and summary exit codes and its own
-verdict. Keep the batch's `soldier-probe-aggregate-*.txt` or its copy in the queue
-log along with the individual directories.
+Keep each trial directory under `target/playtest/`, including failed or partial
+runs. Each directory is named `walk-soldier-<trial>-r<repeat>-o<order>-<batch>`,
+with hyphens in place of the trial's commas. The walk writes `trial-status.txt`
+with the walker and summary exit codes and its own verdict. Keep
+`target/playtest/walk-soldier-batch-<batch>/aggregate.txt` or its copy in the
+queue log. The walk prints the aggregate path and lists each trial directory
+in the report.
 
 | Evidence | What to check |
 | --- | --- |

@@ -6,6 +6,7 @@ mod camera;
 mod convert;
 pub mod driver;
 mod fog;
+pub mod home;
 mod hud;
 mod input;
 mod pause;
@@ -42,6 +43,7 @@ pub enum AppState {
     #[default]
     Loading,
     Menu,
+    Home,
     Match,
     Results,
 }
@@ -175,6 +177,12 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         home,
     };
     let agent_playtest = flags.agent_playtest;
+    let first_scene = if flags.battle_requested {
+        AppState::Match
+    } else {
+        home::add_preview(app);
+        AppState::Home
+    };
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
     ui_feedback::add_ui_feedback(app, &flags);
@@ -189,11 +197,11 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     sync::add_sync(app);
     hud::add_hud(app);
     show::add_show(app);
-    app.add_systems(PreUpdate, enter_match.run_if(in_state(AppState::Loading)));
-}
-
-fn enter_match(mut next: ResMut<NextState<AppState>>) {
-    next.set(AppState::Match);
+    app.add_systems(
+        PreUpdate,
+        (move |mut next: ResMut<NextState<AppState>>| next.set(first_scene))
+            .run_if(in_state(AppState::Loading)),
+    );
 }
 
 fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<QualityCeiling>) {
@@ -361,15 +369,25 @@ pub(crate) mod tests {
         flags: &[&str],
         prepare: impl FnOnce(&mut App),
     ) -> App {
+        let battle: Vec<_> = std::iter::once("--skip-menu")
+            .chain(flags.iter().copied())
+            .collect();
+        launch_app_with(scratch, &battle, prepare)
+    }
+
+    pub(crate) fn launch_app_with(
+        scratch: &Scratch,
+        flags: &[&str],
+        prepare: impl FnOnce(&mut App),
+    ) -> App {
         let argv = std::iter::once(GAME_ID)
             .chain(flags.iter().copied())
             .map(str::to_owned)
             .collect::<Vec<_>>();
         let mut app = base_app(scratch, flags);
-        app.add_plugins(FrameTracePlugin::from_args(
-            argv.clone(),
-            AppState::Match,
-            COLUMNS.to_vec(),
+        app.add_plugins((
+            AgentPlaytestPlugin::from_args(argv.clone(), AppState::Match),
+            FrameTracePlugin::from_args(argv.clone(), AppState::Match, COLUMNS.to_vec()),
         ))
         .insert_resource(GpuFrameTime::default())
         .init_state::<AppState>();

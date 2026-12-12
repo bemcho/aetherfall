@@ -1,7 +1,8 @@
-//! Match pause and quit confirmation, drawn by the template dialogs.
+//! Pause and quit confirmation, drawn by the template dialogs.
 
 use std::mem;
 
+use bevy::state::condition::state_exists;
 use bevy::{ecs::entity_disabling::Disabled, ecs::system::SystemParam, prelude::*};
 use gt_settings::{
     Actions, Binding, Bindings, Dialog, DialogChoice, DialogChosen, DialogCursor, DialogDirection,
@@ -15,7 +16,7 @@ use crate::{
 };
 
 #[derive(SubStates, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[source(AppState = AppState::Match)]
+#[source(AppState = AppState::Home | AppState::Match)]
 pub(crate) enum MatchPhase {
     #[default]
     Running,
@@ -71,7 +72,7 @@ pub(crate) fn add_pause(app: &mut App) {
             PreUpdate,
             (
                 open_pause
-                    .run_if(in_state(AppState::Match))
+                    .run_if(state_exists::<MatchPhase>)
                     .run_if(settings_closed()),
                 open_requested_settings,
             )
@@ -92,7 +93,7 @@ pub(crate) fn add_pause(app: &mut App) {
                     .before(WidgetSystems::Moved),
                 (
                     restore_pause_dialogs,
-                    act_on_pause.run_if(in_state(AppState::Match)),
+                    act_on_pause.run_if(state_exists::<MatchPhase>),
                 )
                     .chain()
                     .after(DialogSystems::Input)
