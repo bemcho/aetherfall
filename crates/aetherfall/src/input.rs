@@ -422,14 +422,10 @@ fn control_groups_on_key(
     mut selection: ResMut<Selection>,
     mut gesture: ResMut<LeftGesture>,
 ) {
-    let modifier = bindings.binding(Action::GroupModifier);
-    let storing = match modifier {
-        Binding::Key(key) => keys.pressed(key) || keys.just_pressed(key),
-        Binding::Mouse(_) => {
-            actions.pressed(Action::GroupModifier) || actions.just_pressed(Action::GroupModifier)
-        }
-    } || (modifier == Binding::Key(KeyCode::ControlLeft)
-        && (keys.pressed(KeyCode::ControlRight) || keys.just_pressed(KeyCode::ControlRight)));
+    let default_modifier =
+        bindings.binding(Action::GroupModifier) == Binding::Key(KeyCode::ControlLeft);
+    let storing = actions.pressed(Action::GroupModifier)
+        || (default_modifier && keys.pressed(KeyCode::ControlRight));
     for (slot, &action) in GROUP_ACTIONS.iter().enumerate() {
         if !actions.just_pressed(action) {
             continue;
@@ -1925,6 +1921,10 @@ mod tests {
         release_left(&mut app);
         assert_eq!(selection(&app), &[FIRST, SECOND]);
 
+        key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Digit1);
+        key(&mut app, KeyCode::ControlLeft, ButtonState::Released);
+
         app.world_mut().write_message(Rebind {
             action: Action::GroupModifier,
             binding: Binding::Key(KeyCode::AltLeft),
@@ -1934,6 +1934,15 @@ mod tests {
             binding: Binding::Key(KeyCode::KeyN),
         });
         app.update();
+        let bindings = app.world().resource::<Bindings<Action>>();
+        assert_eq!(
+            bindings.binding(Action::GroupModifier),
+            Binding::Key(KeyCode::AltLeft)
+        );
+        assert_eq!(
+            bindings.binding(Action::Group9),
+            Binding::Key(KeyCode::KeyN)
+        );
 
         // The old defaults stop working after the settings remap.
         key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
@@ -1947,6 +1956,9 @@ mod tests {
         assert!(selection(&app).is_empty());
         tap(&mut app, KeyCode::Digit9);
         assert!(selection(&app).is_empty());
+
+        tap(&mut app, KeyCode::Digit1);
+        assert_eq!(selection(&app), &[FIRST, SECOND]);
 
         key(&mut app, KeyCode::AltLeft, ButtonState::Pressed);
         tap(&mut app, KeyCode::KeyN);
