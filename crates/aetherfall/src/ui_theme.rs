@@ -3,7 +3,7 @@ use std::time::Duration;
 use bevy::curve::CubicSegment;
 use bevy::prelude::*;
 use gt_hud::NoticeStyle;
-use gt_settings::{DialogDefaults, DialogStyle, ScreenStyle};
+use gt_settings::{DialogDefaults, DialogStyle, Raised, ScreenStyle};
 
 // BRIEF.md L37–38
 const HEADING_FONT: &str = "fonts/SpaceGrotesk-SemiBold.ttf";
@@ -69,6 +69,11 @@ impl UiTheme {
 
     pub fn dialog_style(&self) -> DialogStyle {
         let mut style = DialogStyle {
+            raised: raised(Elevation::Dialog.spec()),
+            button_raised: raised(ButtonLook::Slate.spec(ButtonState::Rest)),
+            button_lit: raised(ButtonLook::Slate.spec(ButtonState::Hover)),
+            button_pressed: raised(ButtonLook::Slate.spec(ButtonState::Pressed)),
+            focus_outline: Some(focus_outline()),
             panel_background: Self::PANEL_BG,
             panel_border: Self::PANEL_BORDER,
             button_border: Self::PANEL_BORDER,
@@ -108,7 +113,16 @@ fn install_ui_theme(
     };
     screen.panel = UiTheme::PANEL_BG;
     screen.panel_border = UiTheme::PANEL_BORDER;
-    screen.panel_border_width = 1.0;
+    screen.panel_border_width = SURFACE_BORDER_PX;
+    screen.raised = raised(Elevation::Panel.spec());
+    screen.button_node.border = UiRect::all(px(SURFACE_BORDER_PX));
+    screen.button = raised(ButtonLook::Slate.spec(ButtonState::Rest));
+    screen.button_hover = Some(raised(ButtonLook::Slate.spec(ButtonState::Hover)));
+    screen.button_pressed = raised(ButtonLook::Slate.spec(ButtonState::Pressed));
+    screen.button_primary = raised(ButtonLook::Brass.spec(ButtonState::Rest));
+    screen.button_primary_hover = Some(raised(ButtonLook::Brass.spec(ButtonState::Hover)));
+    screen.button_primary_pressed = Some(raised(ButtonLook::Brass.spec(ButtonState::Pressed)));
+    screen.focus_outline = Some(focus_outline());
     screen.text = UiTheme::PRIMARY_TEXT;
     screen.selected = UiTheme::ACCENT;
     screen.dim = UiTheme::SECONDARY_TEXT;
@@ -120,7 +134,13 @@ fn install_ui_theme(
     screen.mono_font = Some(theme.mono.clone());
 
     commands.insert_resource(DialogDefaults(theme.dialog_style()));
+    let panel = raised(Elevation::Panel.spec());
     commands.insert_resource(NoticeStyle {
+        shadows: panel.shadows,
+        fill: panel.fill,
+        border: panel.border,
+        radius: panel.radius,
+        border_px: SURFACE_BORDER_PX,
         font: Some(theme.body.clone()),
         text: Some(UiTheme::PRIMARY_TEXT),
         ..default()
@@ -193,6 +213,27 @@ pub struct Surface {
 pub fn surface(spec: &SurfaceSpec, node: &mut Node) -> Surface {
     node.border = UiRect::all(Val::Px(SURFACE_BORDER_PX));
     node.border_radius = BorderRadius::all(Val::Px(spec.radius_px));
+    Surface {
+        shadow: BoxShadow(shadows(spec)),
+        fill: linear(spec.fill).into(),
+        border: linear(spec.border).into(),
+    }
+}
+
+fn focus_outline() -> Outline {
+    Outline::new(px(FOCUS_RING_PX), px(FOCUS_RING_OFFSET_PX), FOCUS_RING)
+}
+
+fn raised(spec: SurfaceSpec) -> Raised {
+    Raised {
+        shadows: shadows(&spec),
+        fill: Some(Gradient::Linear(linear(spec.fill))),
+        border: Some(Gradient::Linear(linear(spec.border))),
+        radius: Some(px(spec.radius_px)),
+    }
+}
+
+fn shadows(spec: &SurfaceSpec) -> Vec<ShadowStyle> {
     // Bevy draws the shadow list back to front.
     let shadows = spec.shadows.iter().rev().map(|layer| {
         let [red, green, blue, alpha] = layer.rgba.to_be_bytes();
@@ -204,11 +245,7 @@ pub fn surface(spec: &SurfaceSpec, node: &mut Node) -> Surface {
             blur_radius: Val::Px(layer.blur_px),
         }
     });
-    Surface {
-        shadow: BoxShadow(shadows.collect()),
-        fill: linear(spec.fill).into(),
-        border: linear(spec.border).into(),
-    }
+    shadows.collect()
 }
 
 fn linear(spec: GradientSpec) -> LinearGradient {
@@ -389,6 +426,78 @@ mod tests {
 
     use super::*;
     use crate::tests::{Scratch, app, tap};
+    use crate::ui_feedback::fixtures::{press, release_elsewhere, step, ui_app, ui_tap};
+
+    fn assert_surface(app: &App, entity: Entity, spec: SurfaceSpec) {
+        let mut node = Node::default();
+        let expected = surface(&spec, &mut node);
+        let face = app.world().entity(entity);
+        let actual = face.get::<Node>().unwrap();
+        assert_eq!(actual.border_radius, node.border_radius);
+        assert_eq!(actual.border, node.border);
+        assert_eq!(face.get::<BoxShadow>().unwrap().0, expected.shadow.0);
+        assert_eq!(face.get::<BackgroundGradient>().unwrap().0, expected.fill.0);
+        assert_eq!(face.get::<BorderGradient>().unwrap().0, expected.border.0);
+    }
+
+    #[test]
+    fn settings_panel_wears_the_panel_elevation() {
+        let scratch = Scratch::new("raised-settings");
+        let mut app = ui_app(&scratch, &[], false);
+        app.world_mut().write_message(gt_settings::OpenSettings);
+        step(&mut app, 0);
+        let world = app.world_mut();
+        let width = world.resource::<ScreenStyle>().panel_width;
+        let panel = world
+            .query::<(Entity, &Node)>()
+            .iter(world)
+            .find_map(|(e, n)| (n.width == px(width)).then_some(e))
+            .unwrap();
+        assert_surface(&app, panel, Elevation::Panel.spec());
+    }
+
+    #[test]
+    fn template_buttons_wear_the_pressed_look() {
+        use gt_settings::{Dialog, DialogAnswer, DialogRow, Question};
+
+        let scratch = Scratch::new("raised-press");
+        let mut app = ui_app(&scratch, &[], false);
+        app.world_mut().write_message(gt_settings::OpenSettings);
+        step(&mut app, 0);
+        let label = assert_text(&mut app, "Apply", UiTheme::ON_ACCENT, UiFont::BodyMedium);
+        let face = app.world().get::<ChildOf>(label).unwrap().parent();
+        press(&mut app, face);
+        assert_surface(&app, face, ButtonLook::Brass.spec(ButtonState::Pressed));
+        release_elsewhere(&mut app, face);
+        assert_surface(&app, face, ButtonLook::Brass.spec(ButtonState::Rest));
+        ui_tap(&mut app, KeyCode::Escape);
+
+        app.world_mut().spawn(Dialog {
+            rows: vec![DialogRow {
+                confirm: Some(Question {
+                    text: "Continue?".into(),
+                    hint: "Choose".into(),
+                    yes: "Yes".into(),
+                    no: "No".into(),
+                }),
+                ..DialogRow::new("Continue")
+            }],
+            ..default()
+        });
+        step(&mut app, 0);
+        ui_tap(&mut app, KeyCode::Enter);
+        let world = app.world_mut();
+        let hit = world
+            .query::<(Entity, &DialogAnswer)>()
+            .iter(world)
+            .find_map(|(e, answer)| answer.yes.then_some(e))
+            .unwrap();
+        let before = world.get::<BoxShadow>(hit).unwrap().0.clone();
+        press(&mut app, hit);
+        assert_surface(&app, hit, ButtonLook::Slate.spec(ButtonState::Pressed));
+        release_elsewhere(&mut app, hit);
+        assert_eq!(app.world().get::<BoxShadow>(hit).unwrap().0, before);
+    }
 
     #[test]
     fn settings_spawned_panel_and_text_use_ui_theme() {
@@ -412,7 +521,7 @@ mod tests {
         for (text, ink, role) in [
             ("Display", UiTheme::ACCENT, UiFont::Heading),
             ("Audio", UiTheme::SECONDARY_TEXT, UiFont::Heading),
-            ("Mode", UiTheme::ACCENT, UiFont::Body),
+            ("Mode", UiTheme::PRIMARY_TEXT, UiFont::Body),
             ("VSync", UiTheme::PRIMARY_TEXT, UiFont::Body),
             ("1280x720", UiTheme::PRIMARY_TEXT, UiFont::Mono),
         ] {
@@ -453,9 +562,9 @@ mod tests {
         let outline = world.get::<Outline>(action);
         assert_eq!(outline.is_some(), selected);
         if let Some(outline) = outline {
-            assert_eq!(outline.color, UiTheme::ACCENT);
-            assert_eq!(outline.width, Val::Px(1.0));
-            assert_eq!(outline.offset, Val::Px(1.0));
+            assert_eq!(outline.color, FOCUS_RING);
+            assert_eq!(outline.width, px(FOCUS_RING_PX));
+            assert_eq!(outline.offset, px(FOCUS_RING_OFFSET_PX));
         }
     }
 
