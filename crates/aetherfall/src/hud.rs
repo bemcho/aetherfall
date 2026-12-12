@@ -333,9 +333,13 @@ mod tests {
     use std::time::Duration;
 
     use af_sim::{Sim, data::GameData};
-    use bevy::time::TimeUpdateStrategy;
+    use bevy::{
+        camera::{CameraProjection, RenderTargetInfo},
+        time::TimeUpdateStrategy,
+    };
 
     use super::*;
+    use crate::driver::LookAt;
     use crate::tests::{Scratch, game_app};
 
     const FALL_SCENARIO: &str = concat!(
@@ -437,6 +441,76 @@ mod tests {
     }
 
     #[test]
+    fn an_island_label_tracks_the_camera_in_the_same_frame_and_hides_outside_the_view() {
+        let scratch = Scratch::new("tide-hud-projection");
+        let mut app = hud_app(&scratch);
+        let world = app.world_mut();
+        let (camera_entity, mut camera) = world
+            .query_filtered::<(Entity, &mut Camera), With<Camera3d>>()
+            .single_mut(world)
+            .unwrap();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1_280, 720),
+            scale_factor: 1.0,
+        });
+        camera.computed.clip_from_view = PerspectiveProjection {
+            aspect_ratio: 1_280.0 / 720.0,
+            ..default()
+        }
+        .get_clip_from_view();
+
+        let label = world
+            .query::<(Entity, &IslandLabel)>()
+            .iter(world)
+            .find_map(|(entity, id)| (id.0 == IslandId(0)).then_some(entity))
+            .unwrap();
+        let look = |app: &mut App, x_m| {
+            app.world_mut().write_message(LookAt {
+                x_m,
+                y_m: 0.0,
+                distance_m: 300.0,
+            });
+            app.update();
+        };
+        let visible_left = |app: &App| {
+            assert_eq!(
+                app.world().get::<Visibility>(label),
+                Some(&Visibility::Inherited)
+            );
+            let Val::Px(left) = app.world().get::<Node>(label).unwrap().left else {
+                panic!("expected a projected pixel position");
+            };
+            left
+        };
+
+        look(&mut app, -600.0);
+        let start = visible_left(&app);
+        look(&mut app, -570.0);
+        let panned = visible_left(&app);
+        assert!(panned > 0.0 && panned < start, "{start} -> {panned}");
+
+        look(&mut app, 600.0);
+        assert_eq!(
+            app.world().get::<Visibility>(label),
+            Some(&Visibility::Hidden)
+        );
+
+        look(&mut app, -600.0);
+        visible_left(&app);
+        let behind = app
+            .world()
+            .get::<GlobalTransform>(camera_entity)
+            .unwrap()
+            .transform_point(Vec3::Z * 100.0);
+        app.world_mut().get_mut::<WorldText>(label).unwrap().point = behind;
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(label),
+            Some(&Visibility::Hidden)
+        );
+    }
+
+    #[test]
     fn the_badges_follow_the_scenario() {
         let scratch = Scratch::new("tide-hud-badges");
         let mut app = hud_app(&scratch);
@@ -458,6 +532,8 @@ mod tests {
             UiTheme::HUD_SMALL_PX,
             UiTheme::DANGER,
         );
+        advance(&mut app, 1_200);
+        assert!(text_of::<CountdownBadge>(&mut app).is_empty());
         advance(&mut app, 1_400);
         assert!(text_of::<CountdownBadge>(&mut app).is_empty());
         advance(&mut app, 2_151);
