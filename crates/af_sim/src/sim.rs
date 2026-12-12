@@ -9,6 +9,7 @@ use std::{
 use crate::{
     AnchorId, AnchorPart, IslandId, IslandKind, Layer, Len, Pos3, Seat, SquadId, Tick, aether,
     body::Body,
+    combat::{Cover, cover_of},
     command::{Action, Command, Refusal},
     data::{CapRules, GameData, TideRules},
     economy::Player,
@@ -226,6 +227,11 @@ impl Sim {
 
     pub fn squad(&self, id: SquadId) -> Option<&Squad> {
         self.state.squads.get(&id)
+    }
+
+    pub fn cover(&self, squad: SquadId) -> Cover {
+        self.squad(squad)
+            .map_or(Cover::None, |s| cover_of(&self.state, &self.data, s))
     }
 
     pub fn world_pos(&self, squad: &Squad) -> Pos3 {

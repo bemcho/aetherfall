@@ -4,6 +4,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod body;
+pub mod combat;
 pub mod command;
 pub mod data;
 pub mod economy;
@@ -22,6 +23,7 @@ pub mod testkit;
 pub mod tide;
 pub mod trace;
 
+pub use combat::Cover;
 pub use command::{Action, Command, Refusal};
 pub use event::{AnchorPart, LossCause, SimEvent};
 pub use fixed::*;
