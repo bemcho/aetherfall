@@ -10,7 +10,7 @@ use crate::{
     AnchorId, AnchorPart, IslandId, IslandKind, Layer, Len, Pos3, Seat, SquadId, Tick, aether,
     body::Body,
     combat::{Cover, cover_of},
-    command::{Action, Command, Refusal},
+    command::{Action, Command, Refusal, apply_commands, check_action},
     data::{CapRules, GameData, TideRules},
     economy::Player,
     event::{LossCause, SimEvent},
@@ -127,7 +127,7 @@ impl Sim {
     pub fn step(&mut self, commands: &[Command]) {
         self.events.clear();
         phase_destruction(&mut self.state, &self.data, &mut self.events);
-        apply_commands(&mut self.state, &mut self.events, commands);
+        apply_commands(&mut self.state, &self.data, &mut self.events, commands);
         phase_hits(&mut self.state, &self.data, &mut self.events);
         phase_tide(&mut self.state, &self.data, &mut self.events);
         crate::vision::update_visible(&mut self.state, &self.data);
@@ -158,7 +158,7 @@ impl Sim {
     }
 
     pub fn check(&self, seat: Seat, action: &Action) -> Result<(), Refusal> {
-        check_action(&self.state, seat, action)
+        check_action(&self.state, &self.data, seat, action)
     }
 
     pub fn islands(&self) -> &[Island] {
@@ -351,70 +351,6 @@ fn check_hit(state: &MatchState, hit: &ScriptedHit) -> Result<(), String> {
         return Err(format!("hp {} is not positive", hit.hp));
     }
     Ok(())
-}
-
-fn check_action(state: &MatchState, seat: Seat, action: &Action) -> Result<(), Refusal> {
-    let squads = match action {
-        Action::Move { squads, .. }
-        | Action::Attack { squads, .. }
-        | Action::Hold { squads }
-        | Action::Stop { squads } => squads,
-    };
-    if squads.is_empty() {
-        return Err(Refusal::UnknownId);
-    }
-    for id in squads {
-        let squad = state.squads.get(id).ok_or(Refusal::UnknownId)?;
-        if squad.seat != seat {
-            return Err(Refusal::NotYours);
-        }
-        if !matches!(squad.place, Place::Ground { .. }) {
-            return Err(Refusal::InTransfer);
-        }
-    }
-    if let Action::Move { to, .. } = action {
-        for id in squads {
-            if movement::plan(state, *id, *to).is_none() {
-                return Err(Refusal::Unreachable);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn apply_commands(state: &mut MatchState, events: &mut Vec<SimEvent>, commands: &[Command]) {
-    let tick = state.tick;
-    for command in commands.iter().filter(|command| command.tick == tick) {
-        if let Err(reason) = check_action(state, command.seat, &command.action) {
-            events.push(SimEvent::Refused {
-                seat: command.seat,
-                reason,
-            });
-            continue;
-        }
-        match &command.action {
-            Action::Move { squads, to, attack } => {
-                for &id in squads {
-                    movement::order_move(state, id, *to, *attack);
-                }
-            }
-            Action::Attack { squads, target } => {
-                for &id in squads {
-                    movement::order_stop(state, id, Order::Attack { target: *target });
-                }
-            }
-            Action::Hold { squads } => {
-                for &id in squads {
-                    movement::order_stop(state, id, Order::Hold);
-                }
-            }
-            Action::Stop { squads } => {
-                for &id in squads {
-                    movement::order_stop(state, id, Order::Idle);
-                }
-            }
-        }
-    }
 }
 
 /// Phase 3: the scenario's hits for this tick, in file order, through the one damage path.
