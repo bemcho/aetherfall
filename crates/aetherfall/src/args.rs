@@ -83,7 +83,10 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
                     })?;
             }
             "--skip-menu" => flags.skip_menu = true,
-            "--agent-playtest" => flags.agent_playtest = true,
+            "--agent-playtest" => {
+                flags.agent_playtest = true;
+                continue;
+            }
             "--fade-rock" => flags.fade_rock = true,
             "--trace-frames" => {} // The template reads the path and traces Match frames.
             "--no-sound" => {
@@ -193,6 +196,13 @@ mod tests {
             "2",
         ]);
         assert_eq!(parse(&args).unwrap(), parse(&args[..1]).unwrap());
+    }
+
+    #[test]
+    fn agent_playtest_does_not_request_battle() {
+        let flags = parse(&argv(["aetherfall", "--agent-playtest"])).unwrap();
+        assert!(flags.agent_playtest);
+        assert!(!flags.battle_requested);
     }
 
     #[test]
