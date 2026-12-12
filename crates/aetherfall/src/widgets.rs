@@ -1,0 +1,444 @@
+//! Shared battle and home HUD primitives.
+
+use af_sim::PerMille;
+use bevy::{
+    camera::{CameraUpdateSystems, visibility::VisibilitySystems},
+    prelude::*,
+    transform::TransformSystems,
+    ui::{UiScale, UiSystems},
+    ui_widgets::Button,
+};
+
+use crate::{
+    ui_feedback::{Interactive, Lift, LiftVisual, Skin},
+    ui_theme::{ButtonLook, ButtonState, Elevation, UiFont, UiTheme},
+};
+
+pub const PANEL_PAD_PX: f32 = 12.0;
+pub const PANEL_MARGIN_PX: f32 = 16.0;
+pub const TEXT_PX: f32 = UiTheme::HUD_TEXT_PX;
+pub const SMALL_TEXT_PX: f32 = UiTheme::HUD_SMALL_PX;
+
+const DOCKET_TOP_PX: f32 = 92.0;
+const ALERT_BOTTOM_PX: f32 = 50.0;
+const BUTTON_PX: f32 = 44.0;
+const GAP_PX: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+    TopLeft,
+    TopCentre,
+    TopRight,
+    Left,
+    BottomRight,
+    AboveStrip,
+}
+
+pub fn panel(corner: Corner) -> impl Bundle {
+    let margin = Val::Px(PANEL_MARGIN_PX);
+    let mut node = Node {
+        position_type: PositionType::Absolute,
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::all(Val::Px(PANEL_PAD_PX)),
+        ..default()
+    };
+    let mut transform = UiTransform::IDENTITY;
+    match corner {
+        Corner::TopLeft => {
+            node.left = margin;
+            node.top = margin;
+            node.padding = UiRect::axes(margin, Val::Px(10.0));
+        }
+        Corner::TopRight => (node.right, node.top) = (margin, margin),
+        Corner::BottomRight => (node.right, node.bottom) = (margin, margin),
+        Corner::Left => (node.left, node.top) = (margin, Val::Px(DOCKET_TOP_PX)),
+        Corner::TopCentre | Corner::AboveStrip => {
+            node.left = Val::Percent(50.0);
+            node.flex_direction = FlexDirection::Row;
+            node.column_gap = Val::Px(GAP_PX);
+            node.align_items = AlignItems::Center;
+            node.padding = UiRect::axes(Val::Px(10.0), Val::Px(8.0));
+            transform = UiTransform::from_translation(Val2::percent(-50.0, 0.0));
+            if corner == Corner::TopCentre {
+                node.top = margin;
+            } else {
+                node.bottom = Val::Px(ALERT_BOTTOM_PX);
+            }
+        }
+    }
+    (panel_at(node), transform)
+}
+
+pub fn panel_at(mut node: Node) -> impl Bundle {
+    let surface = Elevation::Panel.components(&mut node);
+    (
+        node,
+        surface,
+        BackgroundColor(UiTheme::PANEL_BG),
+        BorderColor::all(UiTheme::PANEL_BORDER),
+        Pickable::IGNORE,
+    )
+}
+
+pub fn label(
+    theme: &UiTheme,
+    text: impl Into<String>,
+    px: f32,
+    role: UiFont,
+    colour: Color,
+) -> impl Bundle {
+    (
+        Text::new(text),
+        theme.font(role, px),
+        TextColor(colour),
+        TextLayout::no_wrap(),
+        Pickable::IGNORE,
+    )
+}
+
+pub fn bar(fraction_pm: PerMille, width_px: f32, colour: Color) -> impl Bundle {
+    let filled = width_px * fraction_pm.clamp(0, 1000) as f32 / 1000.0;
+    let segment = |width, colour| {
+        (
+            Node {
+                width: Val::Px(width),
+                height: Val::Px(8.0),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BackgroundColor(colour),
+            Pickable::IGNORE,
+        )
+    };
+    (
+        segment(width_px, UiTheme::PANEL_BORDER),
+        children![segment(filled, colour)],
+    )
+}
+
+/// Attach the Activate observer to the stationary hit target.
+pub fn button<M: Component>(theme: &UiTheme, text: impl Into<String>, marker: M) -> impl Bundle {
+    let mut face = Node {
+        min_width: Val::Px(BUTTON_PX),
+        height: Val::Px(BUTTON_PX),
+        padding: UiRect::horizontal(Val::Px(14.0)),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        flex_grow: 1.0,
+        ..default()
+    };
+    let surface = ButtonLook::Brass.components(ButtonState::Rest, &mut face);
+    (
+        Button,
+        marker,
+        Interactive,
+        Lift::default(),
+        Skin::Button(ButtonLook::Brass),
+        Node {
+            min_width: face.min_width,
+            height: face.height,
+            border_radius: face.border_radius,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        children![(
+            LiftVisual,
+            face,
+            surface,
+            BackgroundColor(UiTheme::ACCENT),
+            children![label(
+                theme,
+                text,
+                SMALL_TEXT_PX,
+                UiFont::BodyMedium,
+                UiTheme::ON_ACCENT
+            )],
+        )],
+    )
+}
+
+pub fn row() -> impl Bundle {
+    (
+        Node {
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(GAP_PX),
+            ..default()
+        },
+        Pickable::IGNORE,
+    )
+}
+
+pub fn column() -> impl Bundle {
+    (
+        Node {
+            flex_direction: FlexDirection::Column,
+            ..default()
+        },
+        Pickable::IGNORE,
+    )
+}
+
+/// A point in world space. Use the node's margin for a screen-space offset.
+#[derive(Component)]
+#[require(
+    Node = Node { position_type: PositionType::Absolute, ..default() },
+    UiTransform = UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+    Visibility = Visibility::Hidden
+)]
+pub struct WorldAnchor(pub Vec3);
+
+pub fn add_widgets(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        project_anchors
+            .after(CameraUpdateSystems)
+            .after(TransformSystems::Propagate)
+            .before(VisibilitySystems::VisibilityPropagate)
+            .before(UiSystems::Layout),
+    );
+}
+
+fn project_anchors(
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    scale: Option<Res<UiScale>>,
+    mut anchors: Query<(&WorldAnchor, &mut Node, &mut Visibility)>,
+) {
+    let camera = cameras
+        .single()
+        .ok()
+        .and_then(|(camera, transform)| Some((camera, transform, camera.logical_viewport_rect()?)));
+    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    for (anchor, mut node, mut visibility) in &mut anchors {
+        let position = camera.and_then(|(camera, transform, viewport)| {
+            let point = camera.world_to_viewport(transform, anchor.0).ok()?;
+            viewport
+                .contains(point)
+                .then_some((point - viewport.min) / scale)
+        });
+        if let Some(position) = position {
+            let left = Val::Px(position.x);
+            let top = Val::Px(position.y);
+            if node.position_type != PositionType::Absolute || node.left != left || node.top != top
+            {
+                node.position_type = PositionType::Absolute;
+                node.left = left;
+                node.top = top;
+            }
+            visibility.set_if_neq(Visibility::Inherited);
+        } else {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::{
+        camera::{CameraProjection, RenderTargetInfo, Viewport},
+        input_focus::tab_navigation::TabIndex,
+        text::FontSize,
+    };
+
+    use super::*;
+    use crate::{
+        tests::{Scratch, base_app},
+        ui_theme::add_ui_theme,
+    };
+
+    fn theme(test: &str) -> UiTheme {
+        let scratch = Scratch::new(test);
+        let mut app = base_app(&scratch, &[]);
+        add_ui_theme(&mut app);
+        app.update();
+        app.world_mut().remove_resource::<UiTheme>().unwrap()
+    }
+
+    #[test]
+    fn a_panel_at_each_corner_has_the_battle_look() {
+        use Corner::*;
+        let mut world = World::new();
+        let margin = Val::Px(16.0);
+        for corner in [TopLeft, TopCentre, TopRight, Left, BottomRight, AboveStrip] {
+            let panel = world.spawn(panel(corner));
+            let node = panel.get::<Node>().unwrap();
+            assert_eq!(node.position_type, PositionType::Absolute);
+            assert_eq!(panel.get::<BackgroundColor>().unwrap().0, UiTheme::PANEL_BG);
+            assert_eq!(
+                *panel.get::<BorderColor>().unwrap(),
+                BorderColor::all(UiTheme::PANEL_BORDER)
+            );
+            assert!(panel.contains::<BoxShadow>());
+            match corner {
+                TopLeft => assert_eq!((node.left, node.top), (margin, margin)),
+                TopRight => assert_eq!((node.right, node.top), (margin, margin)),
+                BottomRight => assert_eq!((node.right, node.bottom), (margin, margin)),
+                Left => assert_eq!((node.left, node.top), (margin, Val::Px(92.0))),
+                TopCentre | AboveStrip => {
+                    assert_eq!(node.left, Val::Percent(50.0));
+                    assert_eq!(
+                        panel.get::<UiTransform>().unwrap().translation.x,
+                        Val::Percent(-50.0)
+                    );
+                    if matches!(corner, TopCentre) {
+                        assert_eq!(node.top, margin);
+                    } else {
+                        assert_eq!(node.bottom, Val::Px(50.0));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panel_at_preserves_the_callers_layout() {
+        let mut world = World::new();
+        let panel = world.spawn(panel_at(Node {
+            left: Val::Px(16.0),
+            bottom: Val::Px(16.0),
+            width: Val::Px(320.0),
+            ..default()
+        }));
+        let node = panel.get::<Node>().unwrap();
+        assert_eq!(
+            (node.left, node.bottom, node.width),
+            (Val::Px(16.0), Val::Px(16.0), Val::Px(320.0))
+        );
+    }
+
+    #[test]
+    fn labels_preserve_primary_secondary_and_warning_roles() {
+        let mut world = World::new();
+        let theme = theme("widget-labels");
+        for (role, colour) in [
+            (UiFont::Heading, UiTheme::PRIMARY_TEXT),
+            (UiFont::Body, UiTheme::SECONDARY_TEXT),
+            (UiFont::Mono, UiTheme::WARNING),
+        ] {
+            let text = world.spawn(label(&theme, "fixture", TEXT_PX, role, colour));
+            assert_eq!(text.get::<TextColor>().unwrap().0, colour);
+            let font = text.get::<TextFont>().unwrap();
+            assert_eq!(font.font, theme.font(role, TEXT_PX).font);
+            assert_eq!(font.font_size, FontSize::Px(TEXT_PX));
+            assert_eq!(text.get::<Pickable>(), Some(&Pickable::IGNORE));
+        }
+    }
+
+    #[test]
+    fn layout_nodes_never_take_the_pointer() {
+        let mut world = World::new();
+        for (id, direction) in [
+            (world.spawn(row()).id(), FlexDirection::Row),
+            (world.spawn(column()).id(), FlexDirection::Column),
+        ] {
+            assert_eq!(world.get::<Node>(id).unwrap().flex_direction, direction);
+            assert_eq!(world.get::<Pickable>(id), Some(&Pickable::IGNORE));
+        }
+    }
+
+    #[test]
+    fn a_bar_is_filled_by_per_mille() {
+        let mut world = World::new();
+        for (pm, width) in [
+            (-1, 0.0),
+            (0, 0.0),
+            (250, 30.0),
+            (1000, 120.0),
+            (1200, 120.0),
+        ] {
+            let track = world.spawn(bar(pm, 120.0, UiTheme::SUCCESS));
+            assert_eq!(track.get::<Node>().unwrap().width, Val::Px(120.0));
+            let fill = track.get::<Children>().unwrap()[0];
+            assert_eq!(world.get::<Node>(fill).unwrap().width, Val::Px(width));
+            assert_eq!(
+                world.get::<BackgroundColor>(fill).unwrap().0,
+                UiTheme::SUCCESS
+            );
+            assert_eq!(world.get::<Pickable>(fill), Some(&Pickable::IGNORE));
+        }
+    }
+
+    #[test]
+    fn brass_button_keeps_world_keys_and_lifts_only_its_visual() {
+        #[derive(Component)]
+        struct Fly;
+        let mut world = World::new();
+        let theme = theme("widget-button");
+        let target = world.spawn(button(&theme, "Fly to hall", Fly));
+        assert!(target.contains::<Fly>() && target.contains::<Button>());
+        assert!(target.contains::<Interactive>() && target.contains::<Lift>());
+        assert!(!target.contains::<TabIndex>());
+        let face = target.get::<Children>().unwrap()[0];
+        assert!(world.get::<LiftVisual>(face).is_some());
+        assert_eq!(
+            world.get::<BackgroundColor>(face).unwrap().0,
+            UiTheme::ACCENT
+        );
+        let text = world.get::<Children>(face).unwrap()[0];
+        assert_eq!(world.get::<Text>(text).unwrap().0, "Fly to hall");
+        assert_eq!(world.get::<TextColor>(text).unwrap().0, UiTheme::ON_ACCENT);
+        assert_eq!(
+            world.get::<TextFont>(text).unwrap().font,
+            theme.font(UiFont::BodyMedium, SMALL_TEXT_PX).font
+        );
+    }
+
+    #[test]
+    fn a_world_anchored_node_is_hidden_without_a_viewport() {
+        let mut app = App::new();
+        add_widgets(&mut app);
+        app.world_mut().spawn(Camera3d::default());
+        let id = app.world_mut().spawn(WorldAnchor(Vec3::NEG_Z)).id();
+        assert_eq!(app.world().get::<Visibility>(id), Some(&Visibility::Hidden));
+        assert_eq!(
+            app.world().get::<Node>(id).unwrap().position_type,
+            PositionType::Absolute
+        );
+        app.world_mut().entity_mut(id).insert(Visibility::Inherited);
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(id), Some(&Visibility::Hidden));
+    }
+
+    #[test]
+    fn offscreen_anchors_reappear_at_scaled_viewport_coordinates() {
+        let mut app = App::new();
+        add_widgets(&mut app);
+        app.insert_resource(UiScale(2.0));
+        let mut camera = Camera {
+            viewport: Some(Viewport {
+                physical_position: UVec2::new(40, 20),
+                physical_size: UVec2::new(1280, 720),
+                ..default()
+            }),
+            ..default()
+        };
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1600, 900),
+            scale_factor: 1.0,
+        });
+        camera.computed.clip_from_view = PerspectiveProjection::default().get_clip_from_view();
+        app.world_mut().spawn((Camera3d::default(), camera));
+        let id = app.world_mut().spawn(WorldAnchor(Vec3::NEG_Z)).id();
+        for position in [
+            Vec3::NEG_Z,
+            Vec3::Z,
+            Vec3::new(10.0, 0.0, -1.0),
+            Vec3::NEG_Z,
+        ] {
+            app.world_mut().entity_mut(id).insert(WorldAnchor(position));
+            app.update();
+            let visibility = app.world().get::<Visibility>(id).unwrap();
+            if position == Vec3::NEG_Z {
+                assert_eq!(*visibility, Visibility::Inherited);
+                let node = app.world().get::<Node>(id).unwrap();
+                assert_eq!(node.position_type, PositionType::Absolute);
+                assert_eq!((node.left, node.top), (Val::Px(320.0), Val::Px(180.0)));
+                assert_eq!(
+                    app.world().get::<UiTransform>(id).unwrap().translation.x,
+                    Val::Percent(-50.0)
+                );
+            } else {
+                assert_eq!(*visibility, Visibility::Hidden);
+            }
+        }
+    }
+}
