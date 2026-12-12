@@ -1280,14 +1280,14 @@ mod tests {
         );
     }
 
-    fn vigil_labels_app(scratch: &Scratch, measured_widths: [f32; 7]) -> App {
+    fn vigil_labels_app(scratch: &Scratch) -> App {
         let mut app = game_app(scratch, &["--scenario", SKELETON_SCENARIO]);
         {
             let mut game = app.world_mut().resource_mut::<Match>();
             game.log.setup.scenario.squads[0].at = Dest {
                 island: IslandId(2),
                 layer: Layer::Deck,
-                cell: Cell { col: 14, row: 14 },
+                cell: Cell { col: 18, row: 7 },
             };
             game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
         }
@@ -1310,17 +1310,16 @@ mod tests {
             scale_factor: 2.0,
         });
         // The headless app has no UI layout pass, so provide physical node measurements.
+        let measured_widths = [204.0, 224.0, 166.0, 174.0, 196.0, 202.0, 220.0];
         let mut labels = world.query::<(&IslandLabel, &mut ComputedNode)>();
         for (island, mut node) in labels.iter_mut(world) {
             let width = measured_widths[usize::from(island.0.0)];
-            if width > 0.0 {
-                node.unrounded_size = Vec2::new(width, 36.0);
-                node.inverse_scale_factor = 0.5;
-            }
+            node.unrounded_size = Vec2::new(width, 36.0);
+            node.inverse_scale_factor = 0.5;
         }
         world.write_message(LookAt {
-            x_m: -82.0,
-            y_m: 0.0,
+            x_m: -75.0,
+            y_m: -15.0,
             distance_m: crate::camera::MAX_ZOOM_M,
         });
         app.update();
@@ -1332,9 +1331,9 @@ mod tests {
         world
             .query::<(&IslandLabel, &Node, &ComputedNode, &Visibility)>()
             .iter(world)
-            .filter(|(_, _, measured, _)| measured.unrounded_size.x > 0.0)
             .map(|(island, node, measured, visibility)| {
                 assert_eq!(*visibility, Visibility::Inherited, "island {:?}", island.0);
+                assert!(measured.unrounded_size.x > 0.0, "island {:?}", island.0);
                 let (Val::Px(x), Val::Px(y)) = (node.left, node.top) else {
                     panic!("expected a projected pixel position");
                 };
@@ -1351,14 +1350,10 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn crowded_island_labels_fit_without_overlap_at_double_display_scale() {
-        let scratch = Scratch::new("crowded-island-labels");
-        let mut app = vigil_labels_app(&scratch, [204.0, 224.0, 166.0, 174.0, 196.0, 202.0, 220.0]);
-        let labels = measured_label_bounds(&mut app);
+    fn assert_labels_fit_without_overlap(labels: &BTreeMap<IslandId, Rect>) {
         assert_eq!(labels.len(), 7);
         let viewport = Rect::from_corners(Vec2::ZERO, Vec2::new(360.0, 200.0));
-        for (id, label) in &labels {
+        for (id, label) in labels {
             assert!(
                 viewport.contains(label.min) && viewport.contains(label.max),
                 "{id:?}: {label:?}"
@@ -1370,16 +1365,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn crowded_island_labels_fit_without_overlap_at_double_display_scale() {
+        let scratch = Scratch::new("crowded-island-labels");
+        let mut app = vigil_labels_app(&scratch);
+        let labels = measured_label_bounds(&mut app);
+        assert_labels_fit_without_overlap(&labels);
         app.update();
         assert_eq!(measured_label_bounds(&mut app), labels);
     }
 
     #[test]
-    fn selecting_at_vigil_moves_its_label_clear_of_the_marker_and_readout() {
+    fn selecting_at_vigil_keeps_all_labels_clear_of_the_marker_and_readout() {
         let scratch = Scratch::new("vigil-label-selection");
-        let mut app = vigil_labels_app(&scratch, [0.0, 0.0, 166.0, 0.0, 0.0, 0.0, 0.0]);
-        let vigil = IslandId(2);
-        let before = measured_label_bounds(&mut app)[&vigil];
+        let mut app = vigil_labels_app(&scratch);
+        let before = measured_label_bounds(&mut app);
         let world = app.world_mut();
         let mut camera = world.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
         let mut squad = world.query_filtered::<&GlobalTransform, With<SquadView>>();
@@ -1389,20 +1391,34 @@ mod tests {
             .unwrap();
         let marker = Rect::from_center_size(centre, Vec2::splat(16.0));
         let readout = Rect::from_corners(centre - Vec2::X * 26.0, centre + Vec2::new(26.0, 31.0));
-        assert!(!before.intersect(marker).is_empty());
+        assert!(
+            before
+                .values()
+                .any(|label| !label.intersect(marker).is_empty()),
+            "the unselected layout must cross the future marker"
+        );
 
         app.world_mut()
             .resource_mut::<Selection>()
             .0
             .push(SquadId(1));
         app.update();
-        let after = measured_label_bounds(&mut app)[&vigil];
-        assert!(after.intersect(marker).is_empty());
-        assert!(after.intersect(readout).is_empty());
+        let after = measured_label_bounds(&mut app);
+        assert_labels_fit_without_overlap(&after);
+        for (id, label) in after {
+            assert!(
+                label.intersect(marker).is_empty(),
+                "{id:?} covers the marker"
+            );
+            assert!(
+                label.intersect(readout).is_empty(),
+                "{id:?} covers the readout"
+            );
+        }
 
         app.world_mut().resource_mut::<Selection>().0.clear();
         app.update();
-        assert_eq!(measured_label_bounds(&mut app)[&vigil], before);
+        assert_eq!(measured_label_bounds(&mut app), before);
     }
 
     #[test]
