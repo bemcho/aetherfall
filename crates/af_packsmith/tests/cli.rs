@@ -23,7 +23,7 @@ fn check_workshop(workshop: &Path) -> Output {
 fn build_refuses_output_that_overlaps_card_sources_without_replacing_them() {
     let workshop = common::temp_workshop();
     let cards_src = workshop.join("cards-src");
-    let original_card = cards_src.join("PLA/arxiv_fixture.1.ron");
+    let original_card = cards_src.join("PLA/arxiv_fixture.01.ron");
     let original = fs::read(&original_card).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_packsmith"))
         .current_dir(&workshop)
