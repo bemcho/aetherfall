@@ -227,11 +227,13 @@ mod cards_price {
     }
     fn refused(u: Use, reason: &str) {
         let findings = band_findings(&u, 2, &builtin_band());
-        assert!(findings.iter().any(|f| f.contains(reason)), "{findings:?}");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].contains(reason), "{findings:?}");
     }
     #[test]
     fn a_tier_two_use_above_three_points_is_refused() {
-        refused(
+        let b = builtin_band();
+        let people = |cost_duration| {
             row(
                 Area::People,
                 vec![],
@@ -239,11 +241,18 @@ mod cards_price {
                     (Hearth, 2, Perm),
                     (Share, 1, Perm),
                     (Guard, 1, Perm),
-                    (Ground, -1, Perm),
+                    (Ground, -1, cost_duration),
                 ],
-            ),
-            "points",
-        );
+            )
+        };
+        let at_limit = people(Perm);
+        assert_eq!(price_use(&at_limit, &b).unwrap(), 6);
+        assert!(band_findings(&at_limit, 2, &b).is_empty());
+
+        // V3 frame 4 refunds only half a point for a 30-day cost.
+        let above_limit = people(Days(30));
+        assert_eq!(price_use(&above_limit, &b).unwrap(), 7);
+        refused(above_limit, "7 half-points outside tier 2");
     }
     #[test]
     fn a_rise_of_three_at_tier_two_is_refused() {
@@ -273,7 +282,12 @@ mod cards_price {
             row(
                 Area::People,
                 vec![Effect::Headroom(20)],
-                vec![(Hearth, 2, Perm), (Share, -1, Perm), (Guard, -1, Perm)],
+                vec![
+                    (Hearth, 2, Perm),
+                    (Share, 1, Perm),
+                    (Ground, -1, Perm),
+                    (Guard, -1, Perm),
+                ],
             ),
             "cost",
         );
@@ -283,8 +297,8 @@ mod cards_price {
         refused(
             row(
                 Area::People,
-                vec![],
-                vec![(Hearth, 2, Perm), (Guard, -2, Perm)],
+                vec![Effect::Headroom(20)],
+                vec![(Hearth, 2, Perm), (Share, 1, Perm), (Guard, -2, Perm)],
             ),
             "cost",
         );
