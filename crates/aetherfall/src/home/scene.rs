@@ -261,12 +261,20 @@ fn mesh_box(
 fn label_at(point: Vec3, theme: &UiTheme, text: &str, colour: Color) -> impl Bundle {
     (
         WorldAnchor(point),
-        Node {
-            position_type: PositionType::Absolute,
-            ..default()
-        },
         UiTransform::from_translation(Val2::percent(-50.0, -100.0)),
-        widgets::label(theme, text, UiTheme::HUD_TEXT_PX, UiFont::Body, colour),
+        widgets::chip_at(
+            Node {
+                position_type: PositionType::Absolute,
+                ..default()
+            },
+            widgets::label(
+                theme,
+                text,
+                widgets::SMALL_TEXT_PX,
+                UiFont::BodyMedium,
+                colour,
+            ),
+        ),
     )
 }
 
@@ -444,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn labels_use_home_text_and_mark_colours_at_the_top_centres() {
+    fn raised_labels_use_home_text_and_mark_colours_at_the_top_centres() {
         let scratch = Scratch::new("table-labels");
         let mut app = table_app(&scratch);
         let world = app.world_mut();
@@ -484,19 +492,24 @@ mod tests {
     fn assert_label(world: &World, entity: Entity, text: &str, colour: Color, point: Vec3) {
         let label = world.entity(entity);
         assert_eq!(label.get::<WorldAnchor>().unwrap().0, point);
-        assert_eq!(label.get::<Text>().unwrap().0.as_str(), text);
-        assert_eq!(label.get::<TextColor>().unwrap().0, colour);
-        let font = label.get::<TextFont>().unwrap();
+        assert_eq!(label.get::<Children>().unwrap().len(), 1);
+        let contents = world.entity(label.get::<Children>().unwrap()[0]);
+        assert_eq!(contents.get::<Text>().unwrap().0.as_str(), text);
+        assert_eq!(contents.get::<TextColor>().unwrap().0, colour);
+        assert!(!contents.contains::<BackgroundGradient>());
+        assert!(label.contains::<BackgroundGradient>() && label.contains::<BorderGradient>());
+        assert_eq!(label.get::<Pickable>(), Some(&Pickable::IGNORE));
+        assert_eq!(contents.get::<Pickable>(), Some(&Pickable::IGNORE));
+        let font = contents.get::<TextFont>().unwrap();
         let theme = world.resource::<UiTheme>();
         assert_eq!(
             font.font,
-            theme.font(UiFont::Body, UiTheme::HUD_TEXT_PX).font
+            theme.font(UiFont::BodyMedium, widgets::SMALL_TEXT_PX).font
         );
-        assert_eq!(font.font_size, FontSize::Px(UiTheme::HUD_TEXT_PX));
-        assert_eq!(
-            label.get::<Node>().unwrap().position_type,
-            PositionType::Absolute
-        );
+        assert_eq!(font.font_size, FontSize::Px(widgets::SMALL_TEXT_PX));
+        let node = label.get::<Node>().unwrap();
+        assert_eq!(node.position_type, PositionType::Absolute);
+        assert_eq!(node.padding, widgets::CHIP_PADDING);
         assert_eq!(
             label.get::<UiTransform>().unwrap().translation,
             Val2::percent(-50.0, -100.0)

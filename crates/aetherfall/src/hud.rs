@@ -1,4 +1,4 @@
-//! Tide clock, order hint and screen-space text anchored over islands and sections.
+//! Battle HUD, including the tide strip and readouts anchored to the map.
 
 use std::collections::BTreeMap;
 
@@ -23,17 +23,23 @@ use crate::{
     readout::{self, PingLog},
     sync::{SquadView, ViewSync},
     text,
-    ui_theme::{UiFont, UiTheme},
+    ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
 };
 
+const HUD_INSET_PX: f32 = 8.0;
+const HUD_STRIP_PADDING: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(5.0));
+const WORLD_BADGE_PADDING: UiRect = UiRect::axes(Val::Px(5.0), Val::Px(2.0));
 const READOUT_WIDTH: f32 = 40.0;
 const READOUT_ROOT_WIDTH: f32 = 52.0;
+// Reserve enough room for the chip with the Pinned line showing.
 const READOUT_ROOT_HEIGHT: f32 = 31.0;
 const READOUT_SEGMENT_GAP: f32 = 1.0;
 const READOUT_SEGMENT_WIDTH: f32 = 7.2;
 const WORLD_LABEL_GAP_PX: f32 = 3.0;
 // The compact selection ring in sync uses a 16 px logical viewport diameter.
 const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
+// Space below the squad centre for both selection rings at tactical zooms.
+const READOUT_RING_CLEARANCE_PX: f32 = 18.0;
 const PING_SIZE: f32 = 24.0;
 const TRACER_SHOWN_S: f32 = 0.15;
 
@@ -109,10 +115,6 @@ impl WorldText {
     fn components(self) -> impl Bundle {
         (
             self,
-            Node {
-                position_type: PositionType::Absolute,
-                ..default()
-            },
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
             Visibility::Hidden,
             DespawnOnExit(AppState::Match),
@@ -399,18 +401,30 @@ fn sync_readouts(
 fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
     let mut pinned_font = mono.clone();
     pinned_font.font_size = FontSize::Px(9.0);
+    let mut suppression_track = Node {
+        width: Val::Px(READOUT_WIDTH),
+        height: Val::Px(5.0),
+        ..default()
+    };
+    let track_surface = surface(
+        &SurfaceSpec {
+            radius_px: 2.0,
+            ..Elevation::Flush.spec()
+        },
+        &mut suppression_track,
+    );
     (
         ReadoutView(id),
         OverlayAnchor(Vec3::ZERO),
-        Node {
+        hud_chip(Node {
             position_type: PositionType::Absolute,
             width: Val::Px(READOUT_ROOT_WIDTH),
-            height: Val::Px(READOUT_ROOT_HEIGHT),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
+            padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
             row_gap: Val::Px(2.0),
             ..default()
-        },
+        }),
         UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
         Visibility::Hidden,
         Pickable::IGNORE,
@@ -445,12 +459,8 @@ fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
                 ]
             ),
             (
-                Node {
-                    width: Val::Px(READOUT_WIDTH),
-                    height: Val::Px(3.0),
-                    ..default()
-                },
-                BackgroundColor(UiTheme::PANEL_BORDER),
+                suppression_track,
+                track_surface,
                 Pickable::IGNORE,
                 children![(
                     SuppressionFill(id),
@@ -625,13 +635,14 @@ fn project_overlays(
         .ok()
         .and_then(|(camera, transform)| Some((camera, transform, camera.logical_viewport_rect()?)));
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let readout_offset = readout_top_offset(scale);
     for (anchor, mut node, mut visibility) in &mut readouts {
         if let Some((camera, transform, viewport)) = camera
             && let Ok(point) = camera.world_to_viewport(transform, anchor.0)
             && viewport.contains(point)
         {
             node.left = Val::Px((point.x - viewport.min.x) / scale);
-            node.top = Val::Px((point.y - viewport.min.y) / scale);
+            node.top = Val::Px((point.y - viewport.min.y) / scale + readout_offset);
             visibility.set_if_neq(Visibility::Inherited);
         } else {
             visibility.set_if_neq(Visibility::Hidden);
@@ -678,56 +689,72 @@ fn project_overlays(
     }
 }
 
+fn readout_top_offset(scale: f32) -> f32 {
+    let shadow_overhang = Elevation::Chip
+        .spec()
+        .shadows
+        .iter()
+        .map(|shadow| {
+            // Bevy extends each side by three blur radii and scales vertical spread by aspect.
+            let half_spread = shadow.spread_px * (READOUT_ROOT_HEIGHT / READOUT_ROOT_WIDTH) * 0.5;
+            3.0 * shadow.blur_px + half_spread - shadow.y_px
+        })
+        .fold(0.0, f32::max);
+    READOUT_RING_CLEARANCE_PX / scale + shadow_overhang
+}
+
 fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
     let size = UiTheme::HUD_TEXT_PX;
     commands.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(8.0),
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(16.0),
-            ..default()
-        },
-        Pickable::IGNORE,
-        DespawnOnExit(AppState::Match),
-        children![
-            (
-                TideClockText,
-                hud_text(
-                    String::new(),
-                    theme.font(UiFont::Mono, size),
-                    UiTheme::PRIMARY_TEXT,
+        edge_hud_row(Val::Px(HUD_INSET_PX), Val::Auto),
+        children![(
+            hud_chip(Node {
+                max_width: Val::Percent(100.0),
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                padding: HUD_STRIP_PADDING,
+                column_gap: Val::Px(16.0),
+                row_gap: Val::Px(2.0),
+                ..default()
+            }),
+            Pickable::IGNORE,
+            children![
+                (
+                    TideClockText,
+                    hud_text(
+                        String::new(),
+                        theme.font(UiFont::Mono, size),
+                        UiTheme::PRIMARY_TEXT,
+                    ),
                 ),
-            ),
-            (
-                NextPeakText,
-                hud_text(
-                    String::new(),
-                    theme.font(UiFont::Mono, size),
-                    UiTheme::SECONDARY_TEXT,
+                (
+                    NextPeakText,
+                    hud_text(
+                        String::new(),
+                        theme.font(UiFont::Mono, size),
+                        UiTheme::SECONDARY_TEXT,
+                    ),
                 ),
-            ),
-        ],
+            ],
+        )],
     ));
 
     commands.spawn((
         AttackMoveHint,
-        Node {
-            position_type: PositionType::Absolute,
-            bottom: Val::Px(16.0),
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
+        edge_hud_row(Val::Auto, Val::Px(16.0)),
         Visibility::Hidden,
-        Pickable::IGNORE,
-        DespawnOnExit(AppState::Match),
-        children![hud_text(
-            text::ATTACK_MOVE_HINT.to_owned(),
+        children![(
+            hud_chip(Node {
+                padding: HUD_STRIP_PADDING,
+                max_width: Val::Percent(100.0),
+                ..default()
+            }),
+            Text::new(text::ATTACK_MOVE_HINT),
             theme.font(UiFont::Body, size),
-            UiTheme::PRIMARY_TEXT,
+            TextColor(UiTheme::PRIMARY_TEXT),
+            TextLayout::justify(Justify::Center),
+            Pickable::IGNORE,
         )],
     ));
 
@@ -737,6 +764,10 @@ fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
         commands.spawn((
             IslandLabel(island.id),
             WorldText::new(label_point(island), 0.0).components(),
+            Node {
+                position_type: PositionType::Absolute,
+                ..default()
+            },
             hud_text(
                 name.to_owned(),
                 theme.font(UiFont::Body, size),
@@ -750,6 +781,27 @@ fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
             )],
         ));
     }
+}
+
+fn edge_hud_row(top: Val, bottom: Val) -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            top,
+            bottom,
+            left: Val::Px(HUD_INSET_PX),
+            right: Val::Px(HUD_INSET_PX),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        Pickable::IGNORE,
+        DespawnOnExit(AppState::Match),
+    )
+}
+
+fn hud_chip(mut node: Node) -> (Node, Surface) {
+    let surface = Elevation::Chip.components(&mut node);
+    (node, surface)
 }
 
 fn sync_attack_move_hint(
@@ -897,6 +949,11 @@ fn sync_badge(
             commands.spawn((
                 marker,
                 anchor.components(),
+                hud_chip(Node {
+                    position_type: PositionType::Absolute,
+                    padding: WORLD_BADGE_PADDING,
+                    ..default()
+                }),
                 hud_text(line, theme.font(UiFont::Body, size), ink),
             ));
         }
@@ -924,6 +981,7 @@ fn project_world_text(
         return;
     };
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let readout_bottom = readout_top_offset(scale) + READOUT_ROOT_HEIGHT;
     let project = |world_point| {
         let point = camera.world_to_viewport(eye, world_point).ok()?;
         viewport.contains(point).then_some(point)
@@ -951,7 +1009,7 @@ fn project_world_text(
         occupied.push(
             Rect {
                 min: centre - Vec2::new(half_width, radius),
-                max: centre + Vec2::new(half_width, radius.max(READOUT_ROOT_HEIGHT)),
+                max: centre + Vec2::new(half_width, radius.max(readout_bottom)),
             }
             .inflate(WORLD_LABEL_GAP_PX),
         );
@@ -1079,12 +1137,14 @@ mod tests {
     };
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo},
+        mesh::VertexAttributeValues,
         time::TimeUpdateStrategy,
     };
 
     use super::*;
     use crate::driver::LookAt;
-    use crate::tests::{SKELETON_SCENARIO, Scratch, game_app};
+    use crate::sync::SelectionRing;
+    use crate::tests::{SKELETON_SCENARIO, Scratch, game_app, tap};
 
     const FALL_SCENARIO: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1139,15 +1199,48 @@ mod tests {
 
     fn assert_ignores_pointer<C: Component>(app: &mut App) {
         let world = app.world_mut();
-        let mut nodes = world.query_filtered::<(Entity, Option<&Pickable>), With<C>>();
-        for (entity, pickable) in nodes.iter(world) {
-            assert_eq!(pickable, Some(&Pickable::IGNORE));
-            if let Some(children) = world.get::<Children>(entity) {
-                for child in children.iter() {
-                    assert_eq!(world.get::<Pickable>(child), Some(&Pickable::IGNORE));
-                }
+        let mut nodes = world.query_filtered::<Entity, With<C>>();
+        let mut children = world.query::<&Children>();
+        let children = children.query(world);
+        for root in nodes.iter(world) {
+            for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
+                assert_eq!(world.get::<Pickable>(entity), Some(&Pickable::IGNORE));
             }
         }
+    }
+
+    fn assert_surface(world: &World, entity: Entity, spec: SurfaceSpec) -> &Node {
+        let mut expected_node = Node::default();
+        let expected = surface(&spec, &mut expected_node);
+        let node = world.get::<Node>(entity).unwrap();
+        assert_eq!(node.border, expected_node.border);
+        assert_eq!(node.border_radius, expected_node.border_radius);
+        assert_eq!(
+            world.get::<BackgroundGradient>(entity).unwrap().0,
+            expected.fill.0
+        );
+        assert_eq!(
+            world.get::<BorderGradient>(entity).unwrap().0,
+            expected.border.0
+        );
+        assert_eq!(world.get::<BoxShadow>(entity).unwrap().0, expected.shadow.0);
+        node
+    }
+
+    fn assert_world_badge<C: Component>(app: &mut App) {
+        let world = app.world_mut();
+        let entity = world
+            .query_filtered::<Entity, With<C>>()
+            .single(world)
+            .unwrap();
+        let node = assert_surface(world, entity, Elevation::Chip.spec());
+        assert_eq!(node.position_type, PositionType::Absolute);
+        assert_eq!(node.padding, UiRect::axes(Val::Px(5.0), Val::Px(2.0)));
+        assert_eq!(
+            world.get::<UiTransform>(entity).unwrap().translation,
+            Val2::percent(-50.0, 0.0),
+        );
+        assert_ignores_pointer::<C>(app);
     }
 
     #[test]
@@ -1177,14 +1270,70 @@ mod tests {
         assert_ignores_pointer::<IslandLabel>(&mut app);
 
         let world = app.world_mut();
-        let mut clock = world.query_filtered::<&ChildOf, With<TideClockText>>();
-        let row = clock.single(world).unwrap().parent();
+        let strip = world
+            .query_filtered::<&ChildOf, With<TideClockText>>()
+            .single(world)
+            .unwrap()
+            .parent();
+        assert_eq!(
+            world
+                .query_filtered::<&ChildOf, With<NextPeakText>>()
+                .single(world)
+                .unwrap()
+                .parent(),
+            strip,
+        );
+        let node = assert_surface(world, strip, Elevation::Chip.spec());
+        assert_eq!(node.width, Val::Auto);
+        assert_eq!(node.max_width, Val::Percent(100.0));
+        assert_eq!(node.flex_wrap, FlexWrap::Wrap);
+        assert_eq!(node.padding, UiRect::axes(Val::Px(12.0), Val::Px(5.0)));
+        assert_eq!(world.get::<Pickable>(strip), Some(&Pickable::IGNORE));
+        let row = world.get::<ChildOf>(strip).unwrap().parent();
+        let node = world.get::<Node>(row).unwrap();
+        assert_eq!(node.top, Val::Px(8.0));
+        assert_eq!(node.left, Val::Px(8.0));
+        assert_eq!(node.right, Val::Px(8.0));
+        assert_eq!(node.justify_content, JustifyContent::Center);
         assert_eq!(world.get::<Pickable>(row), Some(&Pickable::IGNORE));
-        let mut labels = world.query_filtered::<&Visibility, With<IslandLabel>>();
-        assert!(
-            labels
-                .iter(world)
-                .all(|visibility| *visibility == Visibility::Hidden)
+        assert!(world.get::<BackgroundGradient>(row).is_none());
+        let mut labels =
+            world.query_filtered::<(&Visibility, Option<&BackgroundGradient>), With<IslandLabel>>();
+        for (visibility, fill) in labels.iter(world) {
+            assert_eq!(*visibility, Visibility::Hidden);
+            assert!(fill.is_none());
+        }
+    }
+
+    #[test]
+    fn attack_move_shows_a_padded_click_through_hint_at_the_bottom() {
+        let scratch = Scratch::new("attack-move-hint");
+        let mut app = game_app(&scratch, &["--scenario", SKELETON_SCENARIO]);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        let world = app.world_mut();
+        let root = world
+            .query_filtered::<Entity, With<AttackMoveHint>>()
+            .single(world)
+            .unwrap();
+        let chip = world.get::<Children>(root).unwrap()[0];
+        assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Hidden));
+
+        world.resource_mut::<Selection>().0.push(SquadId(1));
+        tap(&mut app, KeyCode::KeyA);
+        let world = app.world();
+        assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Inherited));
+        assert_eq!(world.get::<Node>(root).unwrap().bottom, Val::Px(16.0));
+        assert_eq!(world.get::<Text>(chip).unwrap().0, text::ATTACK_MOVE_HINT);
+        let node = assert_surface(world, chip, Elevation::Chip.spec());
+        assert_eq!(node.padding, UiRect::axes(Val::Px(12.0), Val::Px(5.0)));
+        assert_ignores_pointer::<AttackMoveHint>(&mut app);
+
+        app.world_mut().resource_mut::<Selection>().0.clear();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(root),
+            Some(&Visibility::Hidden)
         );
     }
 
@@ -1283,7 +1432,7 @@ mod tests {
     const VIGIL_PHYSICAL_SIZE: UVec2 = UVec2::new(720, 400);
     const VIGIL_DISPLAY_SCALE: f32 = 2.0;
 
-    fn vigil_labels_app(scratch: &Scratch) -> App {
+    fn vigil_app(scratch: &Scratch, physical_size: UVec2, scale_factor: f32) -> App {
         let mut app = game_app(scratch, &["--scenario", SKELETON_SCENARIO]);
         {
             let mut game = app.world_mut().resource_mut::<Match>();
@@ -1306,13 +1455,19 @@ mod tests {
             panic!("expected a perspective orbit camera");
         };
         let mut projection = projection.clone();
-        let size = VIGIL_PHYSICAL_SIZE.as_vec2();
+        let size = physical_size.as_vec2();
         projection.update(size.x, size.y);
         camera.computed.clip_from_view = projection.get_clip_from_view();
         camera.computed.target_info = Some(RenderTargetInfo {
-            physical_size: VIGIL_PHYSICAL_SIZE,
-            scale_factor: VIGIL_DISPLAY_SCALE,
+            physical_size,
+            scale_factor,
         });
+        app
+    }
+
+    fn vigil_labels_app(scratch: &Scratch) -> App {
+        let mut app = vigil_app(scratch, VIGIL_PHYSICAL_SIZE, VIGIL_DISPLAY_SCALE);
+        let world = app.world_mut();
         // The headless app has no UI layout pass, so provide physical node measurements.
         let measured_widths = [204.0, 224.0, 166.0, 174.0, 196.0, 202.0, 220.0];
         let mut labels = world.query::<(&IslandLabel, &mut ComputedNode)>();
@@ -1328,6 +1483,98 @@ mod tests {
         });
         app.update();
         app
+    }
+
+    #[test]
+    fn vigil_readout_paint_clears_the_deck_ring_and_compact_marker() {
+        let scratch = Scratch::new("vigil-readout-clearance");
+        for (physical_size, scale_factor) in [
+            (UVec2::new(1280, 720), 1.0),
+            (VIGIL_PHYSICAL_SIZE, 1.0),
+            (VIGIL_PHYSICAL_SIZE, VIGIL_DISPLAY_SCALE),
+        ] {
+            for distance_m in [300.0, crate::camera::MAX_ZOOM_M] {
+                let mut app = vigil_app(&scratch, physical_size, scale_factor);
+                app.world_mut().write_message(LookAt {
+                    x_m: -75.0,
+                    y_m: -15.0,
+                    distance_m,
+                });
+                app.update();
+                app.world_mut()
+                    .resource_mut::<Selection>()
+                    .0
+                    .push(SquadId(1));
+                tap(&mut app, KeyCode::KeyF);
+
+                let world = app.world_mut();
+                let mut cameras =
+                    world.query::<(&Camera, &GlobalTransform, &gt_camera::OrbitCamera)>();
+                let mut rings = world.query_filtered::<
+                    (&Mesh3d, &GlobalTransform, &Visibility),
+                    With<SelectionRing>,
+                >();
+                let mut overlays = world.query::<(&Node, &GlobalZIndex)>();
+                let mut readouts =
+                    world.query_filtered::<(&Node, &BoxShadow, &Visibility), With<ReadoutView>>();
+                let (camera, eye, orbit) = cameras.single(world).unwrap();
+                assert_eq!(orbit.0.distance, distance_m);
+                let (mesh, ring, visibility) = rings.single(world).unwrap();
+                assert_eq!(*visibility, Visibility::Inherited);
+                let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+                let Some(VertexAttributeValues::Float32x3(vertices)) =
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                else {
+                    panic!("expected positions on the selection mesh");
+                };
+                let deck_bottom = vertices
+                    .iter()
+                    .map(|&vertex| {
+                        let point = ring.transform_point(Vec3::from_array(vertex));
+                        camera.world_to_viewport(eye, point).unwrap().y * scale_factor
+                    })
+                    .fold(f32::NEG_INFINITY, f32::max);
+
+                let compact = overlays.iter(world).find_map(|(node, z_index)| {
+                    (z_index.0 == -1
+                        && node.display != Display::None
+                        && node.border_radius == BorderRadius::MAX)
+                        .then_some(node)
+                });
+                assert_eq!(
+                    compact.is_some(),
+                    distance_m == crate::camera::MAX_ZOOM_M || scale_factor == 2.0
+                );
+                let mut ring_bottom = deck_bottom;
+                if let Some(node) = compact {
+                    let (Val::Px(top), Val::Px(height)) = (node.top, node.height) else {
+                        panic!("expected compact marker pixel bounds");
+                    };
+                    ring_bottom = ring_bottom.max((top + height) * scale_factor);
+                }
+
+                let (node, shadows, visibility) = readouts.single(world).unwrap();
+                assert_eq!(*visibility, Visibility::Inherited);
+                let Val::Px(top) = node.top else {
+                    panic!("expected a projected readout");
+                };
+                let mut painted_top = top;
+                for shadow in &shadows.0 {
+                    let (Val::Px(offset), Val::Px(blur)) = (shadow.y_offset, shadow.blur_radius)
+                    else {
+                        panic!("expected pixel offsets and blur on the chip's shadows");
+                    };
+                    assert_eq!(shadow.spread_radius, Val::Px(0.0));
+                    // The renderer's shadow quad extends three blur radii past the face.
+                    painted_top = painted_top.min(top + offset - 3.0 * blur);
+                }
+                let painted_top = (painted_top * scale_factor).floor();
+                assert!(
+                    painted_top > ring_bottom.ceil(),
+                    "{physical_size} @ {scale_factor}x, {distance_m} m: readout paint at {painted_top}px, ring ends at {ring_bottom}px"
+                );
+            }
+        }
     }
 
     fn measured_label_bounds(app: &mut App) -> BTreeMap<IslandId, Rect> {
@@ -1398,7 +1645,7 @@ mod tests {
         let physical_centre =
             (Vec2::new(ndc.x, -ndc.y) + Vec2::ONE) * 0.5 * VIGIL_PHYSICAL_SIZE.as_vec2();
         let centre = physical_centre / VIGIL_DISPLAY_SCALE;
-        // The 2× render uses a 32 px marker and a 104 × 62 px readout.
+        // The 2× render uses a 32 px marker and reserves 104 × 62 px for a pinned readout.
         let marker = Rect::from_center_size(centre, Vec2::splat(32.0) / VIGIL_DISPLAY_SCALE);
         let readout = Rect::from_corners(
             centre - Vec2::X * (52.0 / VIGIL_DISPLAY_SCALE),
@@ -1443,7 +1690,7 @@ mod tests {
         advance(&mut app, 1_000);
         assert_eq!(text_of::<CountdownBadge>(&mut app), ["Falls in 10 s"]);
         assert!(text_of::<FloodBadge>(&mut app).is_empty());
-        assert_ignores_pointer::<CountdownBadge>(&mut app);
+        assert_world_badge::<CountdownBadge>(&mut app);
         assert_text_style::<CountdownBadge>(
             &mut app,
             UiFont::Body,
@@ -1464,7 +1711,7 @@ mod tests {
         assert!(text_of::<CountdownBadge>(&mut app).is_empty());
         advance(&mut app, 2_151);
         assert_eq!(text_of::<FloodBadge>(&mut app), ["Sealed"]);
-        assert_ignores_pointer::<FloodBadge>(&mut app);
+        assert_world_badge::<FloodBadge>(&mut app);
         assert_text_style::<FloodBadge>(
             &mut app,
             UiFont::Body,
@@ -1563,6 +1810,26 @@ mod tests {
             }));
         }
         assert_ignores_pointer::<ReadoutView>(&mut app);
+        let world = app.world_mut();
+        let mut readouts = world.query_filtered::<Entity, With<ReadoutView>>();
+        for entity in readouts.iter(world) {
+            let node = assert_surface(world, entity, Elevation::Chip.spec());
+            assert_eq!(node.width, Val::Px(52.0));
+            assert_eq!(node.height, Val::Auto);
+            assert_eq!(node.position_type, PositionType::Absolute);
+        }
+        let mut suppression = world.query_filtered::<&ChildOf, With<SuppressionFill>>();
+        for track in suppression.iter(world) {
+            let node = assert_surface(
+                world,
+                track.parent(),
+                SurfaceSpec {
+                    radius_px: 2.0,
+                    ..Elevation::Flush.spec()
+                },
+            );
+            assert_eq!(node.height, Val::Px(5.0));
+        }
     }
 
     // Lowbell's southwest Pylon, with a lone West Bulwark staged 20 m from its footprint.

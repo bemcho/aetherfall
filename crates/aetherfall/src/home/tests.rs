@@ -2,14 +2,14 @@ use bevy::audio::{AudioSource, PlaybackMode, PlaybackSettings};
 use bevy::prelude::*;
 use gt_settings::SettingsOpen;
 
-use super::{TO_BATTLE, TO_ROCK_CITY, scene::TableDeck};
+use super::{BATTLE_HINT_TOP_PX, TO_BATTLE, TO_ROCK_CITY, scene::TableDeck};
 use crate::{
     AppState,
     driver::Match,
     pause::MatchPhase,
     scene::TidePlaneView,
     tests::{SKELETON_SCENARIO, Scratch, launch_app_with, tap},
-    widgets::WorldAnchor,
+    widgets::{CHIP_PADDING, PANEL_MARGIN_PX, WorldAnchor, WorldAnchorExclusion},
 };
 
 fn scene(app: &App) -> AppState {
@@ -43,7 +43,37 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
         .map(|text| text.0.as_str())
         .filter(|text| [TO_BATTLE, TO_ROCK_CITY].contains(text));
     assert!(hints.eq(hint));
+    assert_preview_chip(world, state, hint);
     assert!(audio_loops(world) <= 1);
+}
+
+fn assert_preview_chip(world: &mut World, state: AppState, hint: Option<&str>) {
+    let mut surfaces = world.query_filtered::<Entity, With<WorldAnchorExclusion>>();
+    let Some(hint) = hint else {
+        assert_eq!(surfaces.iter(world).count(), 0);
+        return;
+    };
+    let surface = world.entity(surfaces.single(world).unwrap());
+    let node = surface.get::<Node>().unwrap();
+    let margin = Val::Px(PANEL_MARGIN_PX);
+    assert_eq!(node.position_type, PositionType::Absolute);
+    if state == AppState::Home {
+        assert_eq!((node.left, node.top), (margin, margin));
+    } else {
+        assert_eq!(
+            (node.right, node.top),
+            (margin, Val::Px(BATTLE_HINT_TOP_PX))
+        );
+    }
+    assert_eq!(node.padding, CHIP_PADDING);
+    assert_eq!(surface.get::<BoxShadow>().unwrap().len(), 2);
+    assert_eq!(surface.get::<Pickable>(), Some(&Pickable::IGNORE));
+    let children = surface.get::<Children>().unwrap();
+    assert_eq!(children.len(), 1);
+    let label = world.entity(children[0]);
+    assert_eq!(label.get::<Text>().unwrap().0, hint);
+    assert!(!label.contains::<BackgroundGradient>());
+    assert_eq!(label.get::<Pickable>(), Some(&Pickable::IGNORE));
 }
 
 fn audio_loops(world: &mut World) -> usize {

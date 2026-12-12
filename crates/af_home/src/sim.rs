@@ -1,6 +1,7 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
     data::HomeData,
+    docket::{self, DocketDay},
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
@@ -163,6 +164,10 @@ impl HomeSim {
 
     pub fn income_per_day(&self) -> af_sim::fixed::Aether60 {
         crate::purse::income_per_day(&self.state, &self.data)
+    }
+    /// Projects the month's Docket from the current simulation state.
+    pub fn docket(&self) -> Vec<DocketDay> {
+        docket::docket(&self.state, &self.data)
     }
     #[cfg(test)]
     pub(crate) fn state_mut(&mut self) -> &mut HomeState {
