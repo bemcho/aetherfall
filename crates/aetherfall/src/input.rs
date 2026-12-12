@@ -105,7 +105,12 @@ fn select_on_click(
     // lies behind the near capsule.
     let close = projection
         .is_some_and(|(_, (_, _, orbit))| orbit.0.distance <= crate::camera::CLOSE_VIEW_M);
-    let deck = pointer.deck.filter(|_| !close);
+    let ground = pointer.deck.filter(|_| !close);
+    let occlusion = projection.and_then(|(cursor, (camera, eye, _))| {
+        let hit = pointer.deck?;
+        let ray = camera.viewport_to_world(eye, cursor).ok()?;
+        Some((ray.get_point(hit.distance), ray.direction))
+    });
     let squads = views.iter().filter_map(|(view, mesh, transform)| {
         let squad = game.sim.squad(view.0)?;
         let Place::Ground {
@@ -116,18 +121,19 @@ fn select_on_click(
         else {
             return None;
         };
-        if squad.seat != game.human || deck.is_some_and(|hit| hit.island != island) {
+        if squad.seat != game.human || ground.is_some_and(|hit| hit.island != island) {
             return None;
         }
         let screen = projection.and_then(|(cursor, (camera, eye, _))| {
-            let mut vertices = projected_vertices(camera, eye, meshes.get(&mesh.0)?, transform)?;
+            let mut vertices =
+                projected_vertices(camera, eye, meshes.get(&mesh.0)?, transform, occlusion)?;
             let gap = outline_distance_squared(cursor, &mut vertices)?;
             Some((
                 gap,
                 eye.translation().distance_squared(transform.translation()),
             ))
         });
-        let ground_squared = deck.map(|hit| {
+        let ground_squared = ground.map(|hit| {
             Vec2::from_array(hit.local).distance_squared(Vec2::new(metres(pos.x), metres(pos.y)))
         });
         Some(Candidate {
@@ -149,6 +155,7 @@ fn projected_vertices(
     eye: &GlobalTransform,
     mesh: &Mesh,
     transform: &GlobalTransform,
+    occlusion: Option<(Vec3, Dir3)>,
 ) -> Option<Vec<Vec2>> {
     // Use the rendered capsule, including the radius and perspective at each cap.
     let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
@@ -156,9 +163,11 @@ fn projected_vertices(
         positions
             .iter()
             .filter_map(|&vertex| {
-                camera
-                    .world_to_viewport(eye, transform.transform_point(Vec3::from_array(vertex)))
-                    .ok()
+                let point = transform.transform_point(Vec3::from_array(vertex));
+                if occlusion.is_some_and(|(hit, direction)| (point - hit).dot(*direction) > 0.0) {
+                    return None;
+                }
+                camera.world_to_viewport(eye, point).ok()
             })
             .collect(),
     )
@@ -506,6 +515,30 @@ mod tests {
             STILLHOLD
         );
         assert_eq!(selection(&app), &[SquadId(2)]);
+    }
+
+    #[test]
+    fn at_five_metres_the_first_deck_hides_only_capsules_behind_it() {
+        let scratch = Scratch::new("input-close-depth");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        look_at(&mut app, -600.0, MIN_ZOOM_M);
+        let cursor = Vec2::new(640.0, 360.0);
+        for (depth, expected) in [(5.0, &[FIRST][..]), (45.0, &[][..])] {
+            let world = app.world_mut();
+            let (camera, eye) = world
+                .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+                .single(world)
+                .unwrap();
+            let ray = camera.viewport_to_world(eye, cursor).unwrap();
+            *world
+                .query_filtered::<&mut GlobalTransform, With<SquadView>>()
+                .single_mut(world)
+                .unwrap() = GlobalTransform::from_translation(ray.get_point(depth));
+            click_pixel(&mut app, window, cursor.as_dvec2());
+            let hit = app.world().resource::<Pointer>().deck.unwrap();
+            assert!((10.0..30.0).contains(&hit.distance));
+            assert_eq!(selection(&app), expected);
+        }
     }
 
     #[test]
