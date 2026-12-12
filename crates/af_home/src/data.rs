@@ -33,6 +33,7 @@ pub struct HomeData {
     pub clock: ClockRules,
     pub calendar: CalendarRules,
     pub start: StartRules,
+    pub income: IncomeRules,
     #[serde(default)]
     pub tree: Vec<TreeEntry>,
     pub pattern_check: PatternCheckRules,
@@ -65,6 +66,11 @@ pub struct CalendarDate {
 #[serde(deny_unknown_fields)]
 pub struct StartRules {
     pub aether: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IncomeRules {
+    pub glean_per_day_aether: i32,
 }
 impl CalendarRules {
     pub fn date_of(&self, day: Day) -> CalendarDate {

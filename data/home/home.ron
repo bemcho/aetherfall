@@ -4,6 +4,7 @@
         kit_vp_limit_pm: 50, // V2 L719
         targets: [(target: "Engineer", units: ["Shieldline Engineers", "Salvage Crew"])], // V2 L5137, L5472
     ),
+    income: (glean_per_day_aether: 15), // V2 L1536, L1455
     clock: (
         month_days: 45,        // V2 L823 (one loop of 45 days), L1578 (the close at the dawn of day 46)
         fast_from_day: 16,     // V2 L1509, L1554; owner call F12

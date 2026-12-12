@@ -123,8 +123,11 @@ fn home_run_prints_three_day_began_lines_for_three_days() {
         [
             "Home 0: DayBegan { day: 1 }",
             "Home 0: PromptOpened(StartCard)",
+            "Home 180: Dusk { banked: 900 }",
             "Home 240: DayBegan { day: 2 }",
-            "Home 480: DayBegan { day: 3 }"
+            "Home 420: Dusk { banked: 900 }",
+            "Home 480: DayBegan { day: 3 }",
+            "Home 660: Dusk { banked: 900 }"
         ]
     );
 }

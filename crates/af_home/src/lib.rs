@@ -6,7 +6,10 @@ pub mod data;
 pub mod ids;
 pub mod ledger;
 pub mod pattern_book;
+pub mod purse;
 pub mod rate;
 pub mod sim;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 pub mod time;
 pub mod trace;

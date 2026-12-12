@@ -77,8 +77,26 @@ fn home_clock_days_begins_three_days_at_ticks_0_240_480() {
         [
             (0, DayBegan { day: 1 }),
             (0, PromptOpened(Prompt::StartCard)),
+            (
+                180,
+                HomeEvent::Dusk {
+                    banked: af_sim::fixed::aether(15)
+                }
+            ),
             (240, DayBegan { day: 2 }),
-            (480, DayBegan { day: 3 })
+            (
+                420,
+                HomeEvent::Dusk {
+                    banked: af_sim::fixed::aether(15)
+                }
+            ),
+            (480, DayBegan { day: 3 }),
+            (
+                660,
+                HomeEvent::Dusk {
+                    banked: af_sim::fixed::aether(15)
+                }
+            )
         ]
     );
     assert_eq!(

@@ -82,6 +82,9 @@ impl HomeSim {
         if tick_of_day(self.tick()) == 0 {
             self.begin_day();
         }
+        if tick_of_day(self.tick()) == crate::time::DUSK_TICK {
+            crate::purse::bank_at_dusk(&mut self.state, &self.data, &mut self.events);
+        }
         self.state.tick += 1;
     }
 
@@ -115,6 +118,13 @@ impl HomeSim {
         }
     }
 
+    pub fn income_per_day(&self) -> af_sim::fixed::Aether60 {
+        crate::purse::income_per_day(&self.state, &self.data)
+    }
+    #[cfg(test)]
+    pub(crate) fn state_mut(&mut self) -> &mut HomeState {
+        &mut self.state
+    }
     pub fn tick(&self) -> HomeTick {
         self.state.tick
     }
@@ -266,8 +276,26 @@ mod tests {
             [
                 (0, DayBegan { day: 1 }),
                 (0, PromptOpened(StartCard)),
+                (
+                    180,
+                    HomeEvent::Dusk {
+                        banked: af_sim::fixed::aether(15)
+                    }
+                ),
                 (240, DayBegan { day: 2 }),
-                (480, DayBegan { day: 3 })
+                (
+                    420,
+                    HomeEvent::Dusk {
+                        banked: af_sim::fixed::aether(15)
+                    }
+                ),
+                (480, DayBegan { day: 3 }),
+                (
+                    660,
+                    HomeEvent::Dusk {
+                        banked: af_sim::fixed::aether(15)
+                    }
+                )
             ]
         );
     }

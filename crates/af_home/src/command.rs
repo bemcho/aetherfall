@@ -81,4 +81,5 @@ pub enum HomeEvent {
     Refused { reason: HomeRefusal },
     DayBegan { day: Day },
     PromptOpened(Prompt),
+    Dusk { banked: af_sim::fixed::Aether60 },
 }
