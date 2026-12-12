@@ -598,6 +598,7 @@ mod tests {
 
     use af_sim::{
         BridgeId, Cell, LipId, Order, Sim, Tick,
+        data::GameData,
         trace::{Scenario, SquadSpawn},
     };
     use bevy::{
@@ -1943,7 +1944,7 @@ mod tests {
             let mut active_match = app.world_mut().resource_mut::<Match>();
             let mut setup = active_match.log.setup.clone();
             setup.scenario.squads.truncate(1);
-            active_match.sim = Sim::new(active_match.sim.data().clone(), &setup).unwrap();
+            active_match.sim = Sim::new(GameData::builtin(), &setup).unwrap();
         }
         app.update();
         assert_eq!(selection(&app), &[FIRST]);
