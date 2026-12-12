@@ -1,4 +1,13 @@
 //! Retirement decisions and timing for one visual fall.
+//!
+//! DF can compile and run the colocated tests independently of the app module
+//! declaration. From the worktree root, with the pinned Rust toolchain:
+//!
+//! ```sh
+//! rustc --edition 2024 --test crates/aetherfall/src/soldiers/retirement.rs \
+//!     -o /tmp/aetherfall-b036-retirement-tests
+//! /tmp/aetherfall-b036-retirement-tests
+//! ```
 
 use std::time::Duration;
 
@@ -19,9 +28,9 @@ pub(crate) struct Signals {
     /// Match time since the previous update.
     pub(crate) elapsed: Duration,
     pub(crate) paused: bool,
-    /// Continuous rest at the end of this interval from the existing `RestWindow`.
+    /// Continuous rest at the end of this interval from `RestWindow::elapsed()`.
     /// The caller starts a fresh window when stable contact is interrupted or changes support.
-    /// Supply zero until the window admits a sample on the current stable support again.
+    /// Supply zero until `RestWindow::observe` admits a sample on the current stable support.
     pub(crate) supported_rest: Duration,
     /// For an active fall, the current contact. For frozen remains, the original anchor.
     pub(crate) support: Support,
