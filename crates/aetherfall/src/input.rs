@@ -13,7 +13,6 @@ use gt_settings::{Actions, settings_closed};
 
 use crate::{
     Action, AppState, MatchSystems,
-    camera::RightPress,
     convert::metres,
     driver::{Driver, Match},
     pause::pause_closed,
@@ -49,6 +48,14 @@ pub(crate) struct OnScreenSquads(pub Vec<OnScreen>);
 #[derive(Resource, Default)]
 struct LeftGesture(Option<LeftPress>);
 
+#[derive(Resource, Default)]
+pub(crate) struct MouseGestures {
+    left_release_shifted: bool,
+    right_order: bool,
+    pub(crate) start_rotation: bool,
+    pub(crate) focus_lost: bool,
+}
+
 struct LeftPress {
     start: Vec2,
     last: Vec2,
@@ -67,18 +74,18 @@ impl LeftPress {
 #[derive(Component)]
 struct SelectionBox;
 
+pub(crate) fn add_mouse_gestures(app: &mut App) {
+    app.init_resource::<LeftGesture>()
+        .init_resource::<MouseGestures>()
+        .add_systems(PreUpdate, classify_mouse_gestures.after(InputSystems));
+}
+
 pub(crate) fn add_input(app: &mut App) {
+    add_mouse_gestures(app);
     app.init_resource::<Selection>()
         .init_resource::<Pointer>()
         .init_resource::<OnScreenSquads>()
-        .init_resource::<LeftGesture>()
         .add_systems(OnEnter(AppState::Match), spawn_selection_box)
-        .add_systems(
-            PreUpdate,
-            cancel_on_focus_loss
-                .after(InputSystems)
-                .run_if(in_state(AppState::Match)),
-        )
         .add_systems(
             Update,
             cancel_gesture
@@ -182,27 +189,61 @@ fn cancel_gesture(mut gesture: ResMut<LeftGesture>) {
     gesture.0 = None;
 }
 
-fn cancel_on_focus_loss(
+// ButtonInput has already collapsed the frame to its final modifier state.
+fn classify_mouse_gestures(
     mut events: MessageReader<WindowEvent>,
     windows: Query<(), With<PrimaryWindow>>,
+    state: Res<State<AppState>>,
+    mut shifts: Local<[bool; 2]>,
     mut buttons: ResMut<ButtonInput<MouseButton>>,
     mut gesture: ResMut<LeftGesture>,
+    mut mouse: ResMut<MouseGestures>,
 ) {
+    *mouse = MouseGestures::default();
     for event in events.read() {
-        if let WindowEvent::WindowFocused(focus) = event
-            && !focus.focused
-            && windows.contains(focus.window)
-        {
-            gesture.0 = None;
-            // The release may go to another window, leaving edge pan suspended.
-            buttons.reset(MouseButton::Left);
+        match event {
+            WindowEvent::KeyboardInput(key) => match key.key_code {
+                KeyCode::ShiftLeft => shifts[0] = key.state.is_pressed(),
+                KeyCode::ShiftRight => shifts[1] = key.state.is_pressed(),
+                _ => {}
+            },
+            WindowEvent::KeyboardFocusLost(_) => *shifts = [false; 2],
+            WindowEvent::WindowFocused(focus)
+                if !focus.focused && windows.contains(focus.window) =>
+            {
+                *shifts = [false; 2];
+                mouse.focus_lost = true;
+            }
+            WindowEvent::MouseButtonInput(button) => {
+                let shifted = shifts.contains(&true);
+                let pressed = button.state.is_pressed();
+                match button.button {
+                    MouseButton::Left if !pressed => mouse.left_release_shifted = shifted,
+                    MouseButton::Right => {
+                        mouse.right_order |= pressed && !shifted;
+                        mouse.start_rotation = pressed && shifted;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         }
+    }
+    if mouse.focus_lost && *state.get() == AppState::Match {
+        *mouse = MouseGestures {
+            focus_lost: true,
+            ..default()
+        };
+        gesture.0 = None;
+        // Either release may go to another window.
+        buttons.reset(MouseButton::Left);
+        buttons.reset(MouseButton::Right);
     }
 }
 
 fn update_box(
     buttons: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<MouseGestures>,
     pointer: Res<Pointer>,
     projected: Res<OnScreenSquads>,
     mut gesture: ResMut<LeftGesture>,
@@ -225,7 +266,7 @@ fn update_box(
     }
     if let Some(bounds) = press.bounds() {
         let inside = box_select(bounds, &projected.0);
-        if !inside.is_empty() && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        if !inside.is_empty() && mouse.left_release_shifted {
             selection.0.extend(inside);
             selection.0.sort_unstable();
             selection.0.dedup();
@@ -391,12 +432,12 @@ fn projected_vertices(
 }
 
 fn order_on_right_click(
-    press: Res<RightPress>,
+    mouse: Res<MouseGestures>,
     pointer: Res<Pointer>,
     selection: Res<Selection>,
     mut game: ResMut<Match>,
 ) {
-    if !press.order || selection.0.is_empty() {
+    if !mouse.right_order || selection.0.is_empty() {
         return;
     }
     let Some(DeckHit { island, local, .. }) = pointer.deck else {
@@ -689,14 +730,23 @@ mod tests {
         release_left(&mut app);
         assert_eq!(selection(&app), &[FIRST, SquadId(2)]);
 
-        start_drag(&mut app, window, second - pad, third + pad);
         key(&mut app, KeyCode::ShiftRight, ButtonState::Pressed);
-        release_left(&mut app);
+        start_drag(&mut app, window, second - pad, third + pad);
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        key(&mut app, KeyCode::ShiftRight, ButtonState::Released);
+        app.update();
         assert_eq!(selection(&app), &[FIRST, SquadId(2), SquadId(3)]);
+
+        start_drag(&mut app, window, second - pad, third + pad);
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        app.update();
+        assert_eq!(selection(&app), &[SquadId(2), SquadId(3)]);
+
         start_drag(&mut app, window, Vec2::splat(30.0), Vec2::splat(60.0));
         release_left(&mut app);
         assert!(selection(&app).is_empty());
-        key(&mut app, KeyCode::ShiftRight, ButtonState::Released);
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
         start_drag(&mut app, window, second - pad, third + pad);
         release_left(&mut app);
         assert_eq!(selection(&app), &[SquadId(2), SquadId(3)]);

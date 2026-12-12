@@ -3,7 +3,6 @@
 use af_sim::{IslandId, SquadId};
 use bevy::input::common_conditions::input_just_released;
 use bevy::prelude::*;
-use bevy::window::WindowEvent;
 use gt_camera::{
     DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraFloor, OrbitCameraMouse,
     OrbitCameraPan, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys,
@@ -11,7 +10,7 @@ use gt_camera::{
 use gt_settings::{Actions, Dialog, settings_closed};
 
 use crate::driver::LookAt;
-use crate::input::Selection;
+use crate::input::{MouseGestures, Selection};
 use crate::pause::pause_closed;
 use crate::pick::{DeckRect, DeckSurface, nearest_deck};
 use crate::sync::SquadView;
@@ -124,102 +123,72 @@ fn configure_edge_pan(
 }
 
 pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
-    app.init_resource::<RightPress>()
-        .add_systems(PreUpdate, classify_right_press)
-        .add_systems(
-            OnEnter(AppState::Match),
-            move |mut commands: Commands, decks: Res<DeckRects>| {
-                commands.init_resource::<PendingLook>();
-                commands.spawn(match_camera(&decks, controls(agent_playtest)));
-            },
+    app.add_systems(
+        OnEnter(AppState::Match),
+        move |mut commands: Commands, decks: Res<DeckRects>| {
+            commands.init_resource::<PendingLook>();
+            commands.spawn(match_camera(&decks, controls(agent_playtest)));
+        },
+    )
+    .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
+        commands.remove_resource::<PendingLook>();
+    })
+    .add_systems(
+        PostUpdate,
+        (
+            capture_look,
+            end_rotation.run_if(
+                input_just_released(MouseButton::Right)
+                    .or_else(|mouse: Res<MouseGestures>| mouse.focus_lost),
+            ),
         )
-        .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
-            commands.remove_resource::<PendingLook>();
-        })
-        .add_systems(
-            PostUpdate,
-            (
-                capture_look,
-                end_rotation.run_if(input_just_released(MouseButton::Right)),
-            )
-                .before(OrbitCameraSystems)
-                .run_if(in_state(AppState::Match)),
+            .before(OrbitCameraSystems)
+            .run_if(in_state(AppState::Match)),
+    )
+    .configure_sets(
+        PostUpdate,
+        OrbitCameraSystems
+            .run_if(pause_closed)
+            .run_if(settings_closed())
+            .run_if(not(any_with_component::<Dialog>)),
+    )
+    .add_systems(
+        PostUpdate,
+        begin_rotation
+            .in_set(OrbitCameraSystems)
+            .before(OrbitCameraMouse)
+            .run_if(in_state(AppState::Match)),
+    )
+    .add_systems(
+        PostUpdate,
+        (
+            move_focus.in_set(OrbitCameraAdjust).before(constrain_view),
+            constrain_view
+                .in_set(OrbitCameraAdjust)
+                .before(bevy::camera::CameraUpdateSystems),
+            clear_deck.in_set(OrbitCameraFloor),
+            configure_edge_pan
+                .run_if(move || !agent_playtest)
+                .after(OrbitCameraMouse)
+                .before(OrbitCameraPan)
+                .in_set(OrbitCameraSystems),
         )
-        .configure_sets(
-            PostUpdate,
-            OrbitCameraSystems
-                .run_if(pause_closed)
-                .run_if(settings_closed())
-                .run_if(not(any_with_component::<Dialog>)),
-        )
-        .add_systems(
-            PostUpdate,
-            begin_rotation
-                .in_set(OrbitCameraSystems)
-                .before(OrbitCameraMouse)
-                .run_if(in_state(AppState::Match)),
-        )
-        .add_systems(
-            PostUpdate,
-            (
-                move_focus.in_set(OrbitCameraAdjust).before(constrain_view),
-                constrain_view
-                    .in_set(OrbitCameraAdjust)
-                    .before(bevy::camera::CameraUpdateSystems),
-                clear_deck.in_set(OrbitCameraFloor),
-                configure_edge_pan
-                    .run_if(move || !agent_playtest)
-                    .after(OrbitCameraMouse)
-                    .before(OrbitCameraPan)
-                    .in_set(OrbitCameraSystems),
-            )
-                .run_if(in_state(AppState::Match)),
-        );
-}
-
-#[derive(Resource, Default)]
-pub(crate) struct RightPress {
-    pub order: bool,
-    start_rotation: bool,
-}
-
-// ButtonInput has already collapsed the frame to its final modifier state.
-fn classify_right_press(
-    mut events: MessageReader<WindowEvent>,
-    mut shifts: Local<[bool; 2]>,
-    mut press: ResMut<RightPress>,
-) {
-    *press = RightPress::default();
-    for event in events.read() {
-        match event {
-            WindowEvent::KeyboardInput(key) => match key.key_code {
-                KeyCode::ShiftLeft => shifts[0] = key.state.is_pressed(),
-                KeyCode::ShiftRight => shifts[1] = key.state.is_pressed(),
-                _ => {}
-            },
-            WindowEvent::KeyboardFocusLost(_) => *shifts = [false; 2],
-            WindowEvent::MouseButtonInput(mouse) if mouse.button == MouseButton::Right => {
-                let shifted = shifts.contains(&true);
-                press.order |= mouse.state.is_pressed() && !shifted;
-                press.start_rotation = mouse.state.is_pressed() && shifted;
-            }
-            _ => {}
-        }
-    }
+            .run_if(in_state(AppState::Match)),
+    );
 }
 
 fn begin_rotation(
-    press: Res<RightPress>,
+    mouse: Res<MouseGestures>,
     mut cameras: Query<&mut OrbitControls, With<OrbitCamera>>,
 ) {
-    if press.start_rotation {
+    if mouse.start_rotation {
         for mut controls in &mut cameras {
             controls.rotate_button = MouseButton::Right;
         }
     }
 }
 
-// A release still ends the gesture while a dialog holds the orbit systems.
+// End the drag on release or focus loss even while a dialog holds the orbit systems.
 fn end_rotation(mut cameras: Query<&mut OrbitControls, With<OrbitCamera>>) {
     for mut controls in &mut cameras {
         controls.rotate_button = ROTATION_OFF;
@@ -348,9 +317,11 @@ mod tests {
     use bevy::input::ButtonState;
     use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
     use bevy::input::touch::TouchPhase;
+    use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent, WindowFocused};
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
+    use crate::input::add_mouse_gestures;
     use crate::pick::tests::DECKS;
     use crate::tests::{Scratch, base_app, key, mouse, shift_right_drag, tap};
 
@@ -364,6 +335,7 @@ mod tests {
                 home,
             });
         add_camera(&mut app, false);
+        add_mouse_gestures(&mut app);
         app
     }
 
@@ -493,8 +465,6 @@ mod tests {
 
     #[test]
     fn the_right_press_decides_whether_to_turn_until_release() {
-        use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-
         let scratch = Scratch::new("camera-turn");
         let mut app = app(&scratch, IslandId(0));
         let window = app
@@ -519,6 +489,56 @@ mod tests {
         let turned = orbit(&mut app);
         assert_ne!(turned.yaw, 0.0);
         mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app), turned);
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+        assert!(cursor.visible);
+    }
+
+    #[test]
+    fn focus_loss_ends_rotation_and_releases_the_cursor_without_mouse_up() {
+        let scratch = Scratch::new("camera-focus-loss");
+        let mut app = app(&scratch, IslandId(0));
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        drag_frame(&mut app);
+        let turned = orbit(&mut app);
+        assert_ne!(turned.yaw, 0.0);
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::Locked);
+        assert!(!cursor.visible);
+
+        let world = app.world_mut();
+        world.get_mut::<Window>(window).unwrap().focused = false;
+        world.write_message(WindowEvent::WindowFocused(WindowFocused {
+            window,
+            focused: false,
+        }));
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app), turned);
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+        assert!(cursor.visible);
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<MouseButton>>()
+                .pressed(MouseButton::Right)
+        );
+
+        let world = app.world_mut();
+        world.get_mut::<Window>(window).unwrap().focused = true;
+        world.write_message(WindowEvent::WindowFocused(WindowFocused {
+            window,
+            focused: true,
+        }));
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
         drag_frame(&mut app);
         assert_eq!(orbit(&mut app), turned);
         let cursor = app.world().get::<CursorOptions>(window).unwrap();
