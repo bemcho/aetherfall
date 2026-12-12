@@ -320,6 +320,7 @@ mod tests {
     fn speed_and_settings_changes_keep_replay_hashes() {
         let mut app = driver_app(AppState::Home);
         fixed_steps(&mut app, FIXED_STEPS_PER_HOME_TICK);
+        assert_eq!(game(&app).sim.tick(), 1);
         {
             let mut game = app.world_mut().resource_mut::<HomeGame>();
             game.outbox.push(HomeAction::Dismiss(Prompt::StartCard));
@@ -327,7 +328,8 @@ mod tests {
         }
 
         let mut hashes = Vec::new();
-        for (target, steps) in [(60, 100), (120, 300), (180, 300), (240, 300)] {
+        // From tick 1, 99 fixed steps at 3x add the 59 ticks to the first hash.
+        for (target, steps) in [(60, 99), (120, 300), (180, 300), (240, 300)] {
             fixed_steps(&mut app, steps);
             assert_eq!(game(&app).sim.tick(), target);
             hashes.push(hash_line(target, game(&app).sim.state_hash()));
