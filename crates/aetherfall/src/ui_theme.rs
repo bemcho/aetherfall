@@ -7,6 +7,7 @@ use gt_settings::{
     DialogDefaults, DialogStyle, Motion, Raised, ReduceMotion, ScreenStyle, SelectionLook,
 };
 
+mod font_audit;
 pub mod icons;
 
 // BRIEF.md L37–38
@@ -112,6 +113,16 @@ pub fn add_ui_theme(app: &mut App) {
     app.add_plugins(HudPlugin)
         .add_systems(PreStartup, install_ui_theme)
         .add_systems(Update, sync_notice_motion.before(NoticeSystems::Motion));
+
+    if app
+        .world()
+        .get_resource::<crate::GameFlags>()
+        .is_some_and(|flags| flags.0.agent_playtest)
+        && std::env::var_os("AF_FONT_AUDIT").is_some_and(|value| value == "1")
+    {
+        info!("Font audit enabled");
+        app.add_systems(Last, font_audit::audit_runs);
+    }
 }
 
 fn sync_notice_motion(preference: Res<ReduceMotion>, mut style: ResMut<NoticeStyle>) {
