@@ -53,8 +53,15 @@ fn fill_trace(
 }
 
 fn log_events(mut events: MessageReader<SimEventMsg>) {
-    for SimEventMsg { tick, event } in events.read() {
-        info!("Sim {tick}: {event:?}");
+    for SimEventMsg {
+        tick,
+        event,
+        known_to_human,
+    } in events.read()
+    {
+        if *known_to_human {
+            info!("Sim {tick}: {event:?}");
+        }
     }
 }
 
