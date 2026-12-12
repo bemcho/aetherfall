@@ -1,0 +1,12 @@
+(
+    squads: [
+        (seat: West, unit: "Bulwark Squad", at: (island: 1, layer: Deck, cell: (col: 7, row: 30))),
+        (seat: West, unit: "Bulwark Squad", at: (island: 1, layer: Deck, cell: (col: 20, row: 34))),
+        (seat: West, unit: "Breacher Squad", at: (island: 1, layer: Deck, cell: (col: 20, row: 40))),
+        (seat: West, unit: "Siege Mortar Team", at: (island: 1, layer: Deck, cell: (col: 12, row: 44))),
+        (seat: East, unit: "Tideline Skirmishers", at: (island: 1, layer: Deck, cell: (col: 67, row: 30))),
+        (seat: East, unit: "Tideline Skirmishers", at: (island: 1, layer: Deck, cell: (col: 54, row: 34))),
+        (seat: East, unit: "Salvage Crew", at: (island: 1, layer: Deck, cell: (col: 54, row: 40))),
+        (seat: East, unit: "Stormlance Team", at: (island: 1, layer: Deck, cell: (col: 62, row: 44))),
+    ],
+)
