@@ -57,15 +57,17 @@ fn audio_loops(world: &mut World) -> usize {
 #[test]
 fn ordinary_launch_goes_directly_to_rock_city() {
     let scratch = Scratch::new("ordinary-home-launch");
-    let mut app = launch_app_with(&scratch, &[], |_| {});
-    assert_eq!(scene(&app), AppState::Loading);
-    let initial_tick = tick(&app);
-    app.update();
-    assert_view(&mut app, AppState::Home, Some(TO_BATTLE));
-    for _ in 0..3 {
+    for flags in [&[][..], &["--agent-playtest"]] {
+        let mut app = launch_app_with(&scratch, flags, |_| {});
+        assert_eq!(scene(&app), AppState::Loading);
+        let initial_tick = tick(&app);
         app.update();
+        assert_view(&mut app, AppState::Home, Some(TO_BATTLE));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(tick(&app), initial_tick);
     }
-    assert_eq!(tick(&app), initial_tick);
 }
 
 #[test]
@@ -82,7 +84,7 @@ fn explicit_battle_launches_keep_their_path() {
         &["--script", "0 look 0 0 300"],
         &["--script", ""],
         &["--skip-menu"],
-        &["--agent-playtest"],
+        &["--skip-menu", "--agent-playtest"],
         &["--trace-frames", trace.to_str().unwrap()],
     ] {
         let mut app = launch_app_with(&scratch, flags, |_| {});
@@ -92,7 +94,7 @@ fn explicit_battle_launches_keep_their_path() {
         tap(&mut app, KeyCode::F9);
         assert_view(&mut app, AppState::Match, None);
         assert!(tick(&app) > initial_tick, "{flags:?}");
-        if flags == ["--agent-playtest"] {
+        if flags.contains(&"--agent-playtest") {
             tap(&mut app, KeyCode::F12);
             assert_eq!(app.should_exit(), Some(AppExit::Success));
         }
