@@ -586,7 +586,7 @@ mod tests {
         let start = centre(&sim, from);
         order_move(&mut sim.state, id, to, false);
 
-        let data = sim.data().clone();
+        let data = GameData::builtin();
         move_squads(&mut sim.state, &data);
         assert_eq!(pos(&sim, id).x - start.x, 1_500);
     }

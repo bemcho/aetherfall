@@ -355,7 +355,7 @@ mod tests {
             ("Stormlance Team", 150),
         ] {
             assert_eq!(
-                fire_rate_now(data.unit_named(name).unwrap(), true, rules),
+                fire_rate_now(data.unit(data.unit_named(name).unwrap()), true, rules),
                 expected
             );
         }
