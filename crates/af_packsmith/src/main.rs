@@ -91,13 +91,16 @@ fn run() -> Result<usize, String> {
         let out = out.map(PathBuf::from).ok_or(BUILD_USAGE)?;
         let version = version
             .as_deref()
-            .and_then(|value| parse_version(value))
+            .and_then(|value| parse_version(value.as_os_str()))
             .ok_or_else(|| "--version must be X.Y.Z with each component fitting u16".to_owned())?;
         let title = title
             .as_deref()
-            .and_then(OsStr::to_str)
+            .and_then(|value| value.to_str())
             .ok_or(BUILD_USAGE)?;
-        let date = date.as_deref().and_then(OsStr::to_str).ok_or(BUILD_USAGE)?;
+        let date = date
+            .as_deref()
+            .and_then(|value| value.to_str())
+            .ok_or(BUILD_USAGE)?;
         let report = match build::build(&cards_src, &out, version, title, date, &ctx) {
             Ok(report) => report,
             Err(reasons) => {

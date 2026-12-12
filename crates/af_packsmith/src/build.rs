@@ -108,7 +108,7 @@ pub fn build(
             errors.push(format!("{}: card must be UTF-8 LF text", path.display()));
             continue;
         }
-        match validate_approval(path, &card_bytes, &card) {
+        match validate_approval(path, &card_bytes, &card, &ctx.band.text.abbreviations) {
             Ok(()) => parsed.push(card),
             Err(error) => errors.push(format!("{}: {error}", path.display())),
         }
@@ -147,16 +147,8 @@ pub fn build(
             )]);
         };
         source_rows.sort_by(|left, right| {
-            let first = |card: &&af_cards::card::Card| {
-                card.real
-                    .as_ref()
-                    .and_then(|real| real.authors.first())
-                    .map(String::as_str)
-                    .or_else(|| card.real.as_ref().and_then(|real| real.byline.as_deref()))
-                    .unwrap_or("")
-            };
-            first(left)
-                .cmp(first(right))
+            credit_name(left)
+                .cmp(credit_name(right))
                 .then_with(|| left.id.cmp(&right.id))
         });
         sources.push(SourceUse {
@@ -207,7 +199,21 @@ pub fn build(
     })
 }
 
-fn validate_approval(path: &Path, bytes: &[u8], card: &af_cards::card::Card) -> Result<(), String> {
+fn credit_name(card: &af_cards::card::Card) -> &str {
+    card.real
+        .as_ref()
+        .and_then(|real| real.authors.first())
+        .map(String::as_str)
+        .or_else(|| card.real.as_ref().and_then(|real| real.byline.as_deref()))
+        .unwrap_or("")
+}
+
+fn validate_approval(
+    path: &Path,
+    bytes: &[u8],
+    card: &af_cards::card::Card,
+    abbreviations: &[String],
+) -> Result<(), String> {
     let card_digest = card_digest(bytes)?;
     let signature_values = signature_values(bytes)?;
     if signature_values.0 != card.prov.reviewed_by || signature_values.1 != card.prov.reviewed_on {
@@ -299,6 +305,7 @@ fn validate_approval(path: &Path, bytes: &[u8], card: &af_cards::card::Card) -> 
             .get("sentence_findings")
             .ok_or("missing sentence_findings")?,
         card,
+        abbreviations,
     )?;
 
     let retraction = value.get("retraction").ok_or("missing retraction")?;
@@ -409,7 +416,11 @@ fn validate_findings(
     Ok(())
 }
 
-fn validate_sentences(value: &Value, card: &af_cards::card::Card) -> Result<(), String> {
+fn validate_sentences(
+    value: &Value,
+    card: &af_cards::card::Card,
+    abbreviations: &[String],
+) -> Result<(), String> {
     let rows = value
         .as_array()
         .ok_or("sentence_findings must be an array")?;
@@ -420,7 +431,7 @@ fn validate_sentences(value: &Value, card: &af_cards::card::Card) -> Result<(), 
         ("found", &real.found),
         ("matters", &real.matters),
     ] {
-        for (index, _) in sentences(text).iter().enumerate() {
+        for (index, _) in sentences(text, abbreviations).iter().enumerate() {
             expected.insert((field, (index + 1) as u64));
         }
     }
@@ -645,7 +656,7 @@ fn replace_pack(out: &Path, pack: &str, cards: &str, credits: &str) -> Result<()
         return Err(format!("{}: {error}", out.display()));
     }
     if old.exists() {
-        cleanup_backup(out, &old, fs::remove_dir_all)?;
+        cleanup_backup(out, &old, |path| fs::remove_dir_all(path))?;
     }
     Ok(())
 }
