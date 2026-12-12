@@ -1,9 +1,10 @@
 //! Player-facing squad status and alert timing.
 
 use af_sim::{
-    Cover, Squad, SquadId, Target,
+    Cover, Squad, Target,
     data::{SuppressionRules, UnitDef},
 };
+use bevy::prelude::Resource;
 
 pub struct Readout {
     pub health: f32,
@@ -29,7 +30,7 @@ pub fn readout(squad: &Squad, unit: &UnitDef, cover: Cover, rules: &SuppressionR
 pub const PING_REPEAT_S: f32 = 5.0;
 pub const PING_SHOWN_S: f32 = 3.0;
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub struct PingLog(Vec<(Target, f32)>);
 
 impl PingLog {
