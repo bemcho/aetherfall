@@ -1,5 +1,6 @@
 [alias]
-dev = "run -p aetherfall --features dev"
+dev = "run -p aetherfall --features dev --quiet --message-format=short"
+playtest = "run -p aetherfall --profile playtest --quiet --message-format=short"
 
 [env]
 # Cargo's manifest directory is the member crate, while assets live at the workspace root.
