@@ -321,8 +321,16 @@ fn place_ring(
     max_radius: f32,
     ring: &mut Mut<Transform>,
 ) -> bool {
+    let mut marker = deck_ring();
+    let at = squad.transform_point(marker.translation);
+    let Some(target_scale) = ring_scale(camera, eye, at, squad.rotation) else {
+        return false;
+    };
+    let max_scale = max_radius / RING_OUTER_RADIUS_M;
+    let constrained = target_scale > max_scale;
     let centre = squad.translation;
-    if let Ok(screen) = camera.world_to_viewport(eye, centre)
+    if !constrained
+        && let Ok(screen) = camera.world_to_viewport(eye, centre)
         && let Ok(right) =
             camera.world_to_viewport(eye, centre + *eye.right() * RING_OUTER_RADIUS_M)
         && 2.0 * screen.distance(right) > MAX_DECK_RING_PX
@@ -331,16 +339,10 @@ fn place_ring(
         ring.set_if_neq(marker);
         return false;
     }
-    let mut marker = deck_ring();
-    let at = squad.transform_point(marker.translation);
-    let Some(target_scale) = ring_scale(camera, eye, at, squad.rotation) else {
-        return false;
-    };
-    let max_scale = max_radius / RING_OUTER_RADIUS_M;
     let scale = target_scale.min(max_scale);
     marker.scale = Vec3::new(scale, scale, 1.0);
     ring.set_if_neq(marker);
-    target_scale > max_scale
+    constrained
 }
 
 fn compact_ring_position<'a>(
@@ -1051,20 +1053,43 @@ mod tests {
             .iter(world)
             .find_map(|(entity, view)| (view.0 == SquadId(1)).then_some(entity))
             .unwrap();
-        let radius = world
-            .query_filtered::<(&ChildOf, &Transform), With<SelectionRing>>()
+        let (ring, ring_visibility) = world
+            .query_filtered::<(&ChildOf, &Transform, &Visibility), With<SelectionRing>>()
             .iter(world)
-            .find_map(|(parent, ring)| {
-                (parent.parent() == squad_view).then_some(ring.scale.x * RING_OUTER_RADIUS_M)
+            .find_map(|(parent, ring, visibility)| {
+                (parent.parent() == squad_view).then_some((*ring, *visibility))
             })
             .unwrap();
+        assert_eq!(ring_visibility, Visibility::Inherited);
+        let radius = ring.scale.x * RING_OUTER_RADIUS_M;
         assert!(
             (radius - 1.0).abs() < 1e-3,
             "ring radius should stop at the one-metre section edge: {}",
             radius
         );
+        assert_eq!(ring.translation, deck_ring().translation);
+        assert_eq!(ring.rotation, deck_ring().rotation);
+
         let compact = world.get::<CompactRing>(squad_view).unwrap().0;
-        assert_eq!(world.get::<Node>(compact).unwrap().display, Display::Flex);
+        let (display, left, top, width, height) = {
+            let node = world.get::<Node>(compact).unwrap();
+            (node.display, node.left, node.top, node.width, node.height)
+        };
+        assert_eq!(display, Display::Flex);
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let viewport = camera.logical_viewport_rect().unwrap();
+        let squad = world.get::<GlobalTransform>(squad_view).unwrap();
+        let expected = camera.world_to_viewport(eye, squad.translation()).unwrap() - viewport.min;
+        let (Val::Px(left), Val::Px(top), Val::Px(width), Val::Px(height)) =
+            (left, top, width, height)
+        else {
+            panic!("expected a projected compact ring marker");
+        };
+        let marker = Vec2::new(left + width * 0.5, top + height * 0.5);
+        assert!(marker.abs_diff_eq(expected, 0.01), "{marker} vs {expected}");
     }
 
     #[test]
