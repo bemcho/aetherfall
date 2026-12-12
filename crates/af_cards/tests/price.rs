@@ -198,6 +198,33 @@ mod cards_price {
         );
         assert!(price_use(&row(Area::People, vec![], vec![(Hearth, 1, Days(45))]), &b).is_err());
     }
+    #[test]
+    fn bench_day_discounts_price_by_distinct_fields() {
+        let b = builtin_band();
+        let mut u = row(
+            Area::Science,
+            vec![Effect::BenchDayDiscount {
+                fields: vec![Field::PLA, Field::PLA],
+                tiers: vec![2, 3],
+                percent: 15,
+            }],
+            vec![(Hearth, -1, Days(30))],
+        );
+        assert_eq!(price_use(&u, &b).unwrap(), 5);
+        assert!(
+            band_findings(&u, 3, &b)
+                .iter()
+                .any(|f| f.contains("outside tier 3"))
+        );
+
+        u.effects[0] = Effect::BenchDayDiscount {
+            fields: vec![Field::PLA, Field::PHY, Field::PLA],
+            tiers: vec![2, 3],
+            percent: 15,
+        };
+        assert_eq!(price_use(&u, &b).unwrap(), 7);
+        assert!(band_findings(&u, 3, &b).is_empty());
+    }
     fn refused(u: Use, reason: &str) {
         let findings = band_findings(&u, 2, &builtin_band());
         assert!(findings.iter().any(|f| f.contains(reason)), "{findings:?}");
@@ -225,6 +252,17 @@ mod cards_price {
                 Area::People,
                 vec![],
                 vec![(Hearth, 3, Perm), (Guard, -1, Perm)],
+            ),
+            "rise",
+        );
+    }
+    #[test]
+    fn repeated_rises_in_one_measure_share_the_tier_cap() {
+        refused(
+            row(
+                Area::People,
+                vec![],
+                vec![(Hearth, 2, Perm), (Hearth, 2, Perm), (Guard, -1, Perm)],
             ),
             "rise",
         );
@@ -389,6 +427,15 @@ mod cards_price {
                 .any(|f| f.contains("another measure"))
         );
         u.measures[1].0 = Guard;
+        assert!(band_findings(&u, 3, &b).is_empty());
+
+        u.measures = vec![(Hearth, 2, Perm), (Hearth, 1, Perm), (Hearth, -1, Perm)];
+        assert!(
+            band_findings(&u, 3, &b)
+                .iter()
+                .any(|f| f.contains("another measure"))
+        );
+        u.measures[2].0 = Guard;
         assert!(band_findings(&u, 3, &b).is_empty());
     }
 

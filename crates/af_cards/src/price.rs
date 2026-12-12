@@ -1,5 +1,6 @@
 use crate::{card::Card, use_row::*};
 use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type HalfPoints = i32;
 
@@ -215,11 +216,13 @@ fn effect_price(e: &Effect, p: &Prices) -> Result<HalfPoints, String> {
         GleanPerDay { aether, days: None } => steps(i64::from(*aether), p.glean_aether),
         BenchDayDiscount {
             fields, percent, ..
-        } => p
-            .bench_day
-            .iter()
-            .find(|b| b.percent == *percent && usize::from(b.fields) == fields.len())
-            .and_then(|b| b.points.checked_mul(2)),
+        } => {
+            let field_count = fields.iter().collect::<BTreeSet<_>>().len();
+            p.bench_day
+                .iter()
+                .find(|b| b.percent == *percent && usize::from(b.fields) == field_count)
+                .and_then(|b| b.points.checked_mul(2))
+        }
         AetherDiscount {
             amount: Discount::Percent(n),
             days: None,
@@ -284,7 +287,16 @@ pub fn band_findings(u: &Use, tier: u8, band: &Band) -> Vec<String> {
             findings.push(format!("{}: {e:?} exceeds tier {tier} limit", u.id))
         }
     }
-    if u.measures.iter().any(|m| m.1 > t.largest_rise) {
+    let mut rises = BTreeMap::<Measure, i128>::new();
+    for &(measure, value, _) in &u.measures {
+        if value > 0 {
+            *rises.entry(measure).or_default() += i128::from(value);
+        }
+    }
+    if rises
+        .values()
+        .any(|&rise| rise > i128::from(t.largest_rise))
+    {
         findings.push(format!("{}: rise exceeds {}", u.id, t.largest_rise))
     }
     let max_rise = band
@@ -295,7 +307,7 @@ pub fn band_findings(u: &Use, tier: u8, band: &Band) -> Vec<String> {
         .unwrap_or(t.largest_rise);
     match single_cost(u) {
         None => findings.push(format!("{}: expected one cost of -1", u.id)),
-        Some(cost) if u.measures.iter().any(|m| m.0 == cost && m.1 == max_rise) => {
+        Some(cost) if rises.get(&cost) == Some(&i128::from(max_rise)) => {
             findings.push(format!(
                 "{}: a rise of {max_rise} must lower another measure",
                 u.id

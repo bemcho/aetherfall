@@ -109,6 +109,26 @@ mod cards_pack {
         assert!(matches!(load(&p,&bad,&[]),Err(PackError::Parse{file,..}) if file=="cards.ron"));
     }
     #[test]
+    fn an_unknown_field_inside_an_effect_refuses_the_whole_pack() {
+        let (pack, cards) = fixture_files();
+        let hash = content_hash(cards.as_bytes());
+        for variant in ["BenchDayDiscount", "Research"] {
+            let bad = cards.replacen(
+                &format!("{variant}("),
+                &format!("{variant}(typo: true, "),
+                1,
+            );
+            assert_ne!(bad, cards, "missing {variant} in fixture");
+            let pack = pack.replace(&hash, &content_hash(bad.as_bytes()));
+            let error = load(&pack, &bad, &[]).unwrap_err();
+            assert!(
+                matches!(&error, PackError::Parse { file, message }
+                    if file == "cards.ron" && message.contains("typo")),
+                "{variant}: {error:?}"
+            );
+        }
+    }
+    #[test]
     fn a_non_primer_without_a_bridge_is_refused() {
         for missing in ["bridge", "common_use"] {
             let result = changed(|c| {
