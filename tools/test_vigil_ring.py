@@ -76,6 +76,29 @@ class VigilRingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deck ring must"):
             self.check_far(before=LABEL, deck=scant)
 
+    def test_green_gain_outside_annulus_cannot_replace_the_deck_ring(self):
+        unrelated = dict.fromkeys([(x, 18) for x in range(-4, 4)], MINT)
+        with self.assertRaisesRegex(ValueError, "deck ring must"):
+            self.check_far(deck=unrelated)
+
+    def test_green_gain_in_annulus_hole_cannot_supply_coverage(self):
+        scant = {pixel: rgb for pixel, rgb in DECK.items() if pixel not in ((1, -3), (2, -3))}
+        unrelated = dict.fromkeys([(-1, -1), (0, -1)], MINT)
+        with self.assertRaisesRegex(ValueError, "deck ring must"):
+            self.check_far(deck=scant | unrelated)
+
+    def test_green_gain_outside_annulus_cannot_supply_width(self):
+        narrow = {pixel: rgb for pixel, rgb in annulus(4, 3).items() if -2 <= pixel[0] <= 1}
+        unrelated = {(-4, 18): MINT, (3, 18): MINT}
+        with self.assertRaisesRegex(ValueError, "deck ring 4 px .*deck ring must"):
+            self.check_far(deck=narrow | unrelated)
+
+    def test_visible_deck_passes_without_counting_unrelated_mint(self):
+        unrelated = {(-1, -1): MINT, (0, 18): MINT}
+        result = self.check_far(before=LABEL, deck=DECK | unrelated)
+        self.assertIn("deck ring 8 px", result)
+        self.assertIn("9 mint samples, 4 recovered", result)
+
     def test_pale_to_mint_changes_outside_annulus_do_not_supply_coverage(self):
         scant = {pixel: rgb for pixel, rgb in DECK.items() if pixel not in ((1, -3), (2, -3))}
         for pixels in ([(-1, -1), (0, -1)], [(x, 18) for x in range(-4, 4)]):
