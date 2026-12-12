@@ -118,6 +118,7 @@ regenerate the hashes from the existing logs in the layout commit.
 - `crates/aetherfall/src/text.rs` formats the tide clock, altitude labels, and flood and countdown badges.
 - `crates/aetherfall/src/ui_theme.rs` — one AC48 Brass and slate UiTheme, font roles, template style-resource startup, AC49 elevation, button, card and motion tokens; all game UI consumes it.
 - `crates/aetherfall/src/ui_feedback.rs` provides AC49 feedback for `Interactive` controls. For a lifting control, put `Lift` and `Skin` on the fixed hit target and size a direct `LiftVisual` child to match it. Put the artwork and labels below that child and give those descendants `Pickable::IGNORE`. The child carries the skin and moves with `Tween` and `ReduceMotion`. The target carries the visible focus ring. Requests from `Cues` and the template's `WidgetMoved` share a 45 ms limiter and the `ui` volume channel.
+- `crates/aetherfall/src/ambience.rs` plays the non-battle bed on the `ambience` channel. Its Bevy audio source ends at the master's 18,432,000 stereo frames before repeating. The cap excludes 192 trailing Vorbis padding frames yielded by the decoder.
 
 ## Tests and walks
 

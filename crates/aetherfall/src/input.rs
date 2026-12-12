@@ -878,17 +878,23 @@ mod tests {
         let mut app = skeleton(&scratch);
         select_first(&mut app);
         let widget = app.world_mut().spawn(Node::default()).id();
-        let mut hover = HoverMap::default();
-        hover
+        app.world_mut()
+            .resource_mut::<HoverMap>()
             .entry(PointerId::Mouse)
             .or_default()
             .insert(widget, HitData::new(Entity::PLACEHOLDER, 0.0, None, None));
-        app.insert_resource(hover);
         point(&mut app, STILLHOLD, [50.0, 50.0]);
         mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
         app.update();
-        app.world_mut().remove_resource::<HoverMap>();
+        assert_eq!(selection(&app), &[FIRST]);
+        assert!(app.world().resource::<LeftGesture>().0.is_none());
+
+        app.world_mut()
+            .resource_mut::<HoverMap>()
+            .remove(&PointerId::Mouse);
         app.world_mut().resource_mut::<Pointer>().screen = Some(Vec2::splat(200.0));
+        app.update();
+        assert!(app.world().resource::<LeftGesture>().0.is_none());
         release_left(&mut app);
         assert_eq!(selection(&app), &[FIRST]);
     }
