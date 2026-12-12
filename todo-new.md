@@ -1,1 +1,0 @@
-- [ ] **[agent-1] B0xx Box selection.** Line B, battles. Drag left to select own squads, Shift to add. Check headless selection rules and the skeleton walk. Owner 2026-12-12, M3 T10.
