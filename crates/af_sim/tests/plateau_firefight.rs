@@ -108,25 +108,33 @@ fn text_lines(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-fn resting_cell_collision(sim: &Sim) -> Option<(IslandId, Layer, Cell, SquadId, SquadId)> {
+fn resting_cell_violation(sim: &Sim) -> Option<String> {
     let mut resting = BTreeMap::new();
-    sim.squads().find_map(|squad| {
+    for squad in sim
+        .squads()
+        .filter(|squad| !sim.has_movement_route(squad.id))
+    {
         let Place::Ground { island, layer, pos } = squad.place else {
-            return None;
+            continue;
         };
         let grid = sim.grid(island, layer);
-        let cell = grid.cell_at(pos)?;
-
-        // A moving squad's interpolated position can share a cell with another squad.
-        // Only the grid's resting owner represents resting occupancy.
+        let Some(cell) = grid.cell_at(pos) else {
+            return Some(format!("resting squad {} has no cell", squad.id.0));
+        };
         if grid.resting(cell) != Some(squad.id) {
-            return None;
+            return Some(format!(
+                "resting marker mismatch for squad {} at island {} {layer:?} ({}, {})",
+                squad.id.0, island.0, cell.col, cell.row
+            ));
         }
-
-        resting
-            .insert((island, layer, cell), squad.id)
-            .map(|first| (island, layer, cell, first, squad.id))
-    })
+        if let Some(first) = resting.insert((island, layer, cell), squad.id) {
+            return Some(format!(
+                "resting squads {} and {} share island {} {layer:?} ({}, {})",
+                first.0, squad.id.0, island.0, cell.col, cell.row
+            ));
+        }
+    }
+    None
 }
 
 #[test]
@@ -190,7 +198,7 @@ fn the_firefight_exercises_the_rules() {
     let mut sim = Sim::new(GameData::builtin(), &log.setup).unwrap();
     let mut events = Vec::new();
     let mut saw_pinned_squad = false;
-    let mut resting_collision = None;
+    let mut resting_violation = None;
     while sim.tick() < UNTIL {
         let tick = sim.tick();
         sim.step(log.for_tick(tick));
@@ -198,11 +206,8 @@ fn the_firefight_exercises_the_rules() {
         saw_pinned_squad |= sim
             .squads()
             .any(|squad| squad.pinned(&sim.data().balance.suppression));
-        if resting_collision.is_none() {
-            resting_collision =
-                resting_cell_collision(&sim).map(|(island, layer, cell, first, second)| {
-                    (tick, island, layer, cell, first, second)
-                });
+        if resting_violation.is_none() {
+            resting_violation = resting_cell_violation(&sim).map(|violation| (tick, violation));
         }
     }
 
@@ -266,11 +271,8 @@ fn the_firefight_exercises_the_rules() {
         "no combat loss by tick {UNTIL}"
     );
     assert!(saw_pinned_squad);
-    if let Some((tick, island, layer, cell, first, second)) = resting_collision {
-        panic!(
-            "two squads rested on the same cell: tick={tick}, squads={}, {}, island={}, layer={layer:?}, cell=({}, {})",
-            first.0, second.0, island.0, cell.col, cell.row
-        );
+    if let Some((tick, violation)) = resting_violation {
+        panic!("resting cell invariant failed at tick {tick}: {violation}");
     }
 }
 
