@@ -133,13 +133,7 @@ impl Sim {
         crate::vision::update_visible(&mut self.state, &self.data);
         crate::combat::retarget(&mut self.state, &self.data);
         movement::move_squads(&mut self.state, &self.data);
-        for squad in self.state.squads.values_mut() {
-            let rate = self.data.unit(squad.unit).weapon.fire_rate_pm;
-            squad.accumulator = squad
-                .accumulator
-                .saturating_add(rate)
-                .min(self.data.balance.combat.accumulator_full);
-        }
+        crate::combat::fire(&mut self.state, &self.data, &mut self.events);
         phase_bodies(&mut self.state, &self.data);
         phase_falls(&mut self.state, &self.data, &mut self.events);
         self.state.tick = self.state.tick.saturating_add(1);
@@ -436,12 +430,16 @@ fn phase_hits(state: &mut MatchState, data: &GameData, events: &mut Vec<SimEvent
     }
 }
 
-/// Phase 12: pending pools drain, and a Pylon, Core or pillar that reaches 0 HP is queued.
+/// Phase 12: pending pools drain, and losses from damage are queued for the next tick.
 fn phase_bodies(state: &mut MatchState, data: &GameData) {
     let caps = &data.balance.caps;
     let MatchState {
         anchors,
         pillars,
+        squads,
+        grids,
+        islands,
+        lips,
         destruction,
         ..
     } = state;
@@ -466,6 +464,20 @@ fn phase_bodies(state: &mut MatchState, data: &GameData) {
                 what: Destroyed::Pillar(pillar.id),
             });
         }
+    }
+    for squad in squads.values().filter(|squad| squad.hp == 0) {
+        if destruction
+            .iter()
+            .any(|entry| matches!(entry.what, Destroyed::Squad(id, _) if id == squad.id))
+        {
+            continue;
+        }
+        let section = squad_section(grids, islands, lips, &squad.place)
+            .expect("a squad on an island is on one of its sections");
+        destruction.push(Destruction {
+            section,
+            what: Destroyed::Squad(squad.id, LossCause::Combat),
+        });
     }
 }
 

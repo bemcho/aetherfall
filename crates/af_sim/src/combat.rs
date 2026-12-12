@@ -1,8 +1,8 @@
 //! Cover and squad combat rules.
 
 use crate::{
-    Layer, Len, MilliHp, Place, Squad, Target,
-    data::{ArmourType, CombatRules, GameData, UnitDef, WeaponDef},
+    Layer, Len, MilliHp, Place, SimEvent, Squad, TICK_HZ, Target,
+    data::{ArmourType, CombatRules, GameData, SuppressionRules, UnitDef, WeaponDef},
     fall,
     grid::{dist2_to_rect, footprint_dist2},
     hp, metres, mul_pm,
@@ -119,14 +119,91 @@ pub fn hit_damage(
     (damage - hp(i64::from(armour_value))).max(hp(i64::from(rules.min_damage_hp)))
 }
 
+pub(crate) fn fire_rate_now(unit: &UnitDef, pinned: bool, rules: &SuppressionRules) -> i32 {
+    let rate = unit.weapon.fire_rate_pm;
+    if pinned {
+        mul_pm(i64::from(rate), rules.pinned_fire_pm) as i32
+    } else {
+        rate
+    }
+}
+
+fn volley_damage(
+    state: &MatchState,
+    data: &GameData,
+    squad: &Squad,
+    unit: &UnitDef,
+    target: Target,
+) -> MilliHp {
+    let (armour, value, cover) = match target {
+        Target::Squad(id) => {
+            let defender = &state.squads[&id];
+            (
+                ArmourType::Infantry,
+                data.unit(defender.unit).armour,
+                cover_of(state, data, defender),
+            )
+        }
+        Target::Pylon(_) => (ArmourType::Structure, 0, Cover::None),
+        _ => unreachable!("can_engage only accepts squads and pylons"),
+    };
+    let hit = hit_damage(&data.balance.combat, &unit.weapon, armour, value, cover);
+    i64::from(squad.living(unit)) * hit
+}
+
+/// Phase 11: decide every volley in squad ID order before applying any hits.
+pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<SimEvent>) {
+    let full = i64::from(data.balance.combat.accumulator_full);
+    let suppression = &data.balance.suppression;
+    let ids: Vec<_> = state.squads.keys().copied().collect();
+    let mut volleys = Vec::new();
+    for id in ids {
+        let squad = &state.squads[&id];
+        let unit = data.unit(squad.unit);
+        let rate = fire_rate_now(unit, squad.pinned(suppression), suppression);
+        let filled = i64::from(squad.accumulator) + i64::from(rate);
+        let still_seconds = u32::from(squad.still_ticks) / TICK_HZ;
+        let accumulator = if filled >= full
+            && squad.hp > 0
+            && still_seconds >= unit.weapon.set_s
+            && let Some(target) = squad.target
+            && can_engage(state, data, squad, target)
+        {
+            let damage = volley_damage(state, data, squad, unit, target);
+            volleys.push((id, squad.seat, target, damage));
+            filled - full
+        } else {
+            filled.min(full)
+        };
+        state
+            .squads
+            .get_mut(&id)
+            .expect("existing shooter")
+            .accumulator = i32::try_from(accumulator).expect("combat accumulator fits in i32");
+    }
+
+    for (squad, seat, target, damage) in volleys {
+        fall::hit_target(state, data, events, target, damage, seat);
+        events.push(SimEvent::VolleyFired { squad, target });
+        let defender = match target {
+            Target::Squad(id) => Some(state.squads[&id].seat),
+            Target::Pylon(id) => state.anchors[usize::from(id.0)].holder,
+            _ => unreachable!("can_engage only accepts squads and pylons"),
+        };
+        if let Some(seat) = defender {
+            events.push(SimEvent::UnderAttack { seat, what: target });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        Action, Cell, Command, Dest, IslandId, Seat, SectionRole, Sim, SquadId, Target,
+        Action, Cell, Command, Dest, IslandId, LossCause, Seat, SectionRole, Sim, SquadId,
         data::DamageType,
         map::Anchor,
-        testkit::{BELLWETHER, LOWBELL, run, staged},
+        testkit::{BELLWETHER, LOWBELL, run, staged, staged_with, volleys},
     };
 
     fn weapon(damage: i32, kind: DamageType) -> WeaponDef {
@@ -362,6 +439,296 @@ mod tests {
                 Target::Pylon(anchor.id)
             ));
             sim.step(&[]);
+        }
+    }
+
+    fn duel(reverse_ids: bool) -> (Sim, [SquadId; 2]) {
+        let mut squads = [
+            (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37),
+            (
+                Seat::East,
+                "Tideline Skirmishers",
+                BELLWETHER,
+                Layer::Deck,
+                25,
+                37,
+            ),
+        ];
+        let mut data = GameData::builtin();
+        for unit in &mut data.units {
+            unit.weapon.suppression = 0; // Isolate volley timing and damage from suppression.
+        }
+        if reverse_ids {
+            squads.swap(0, 1);
+        }
+        let (sim, ids) = staged_with(data, &squads);
+        let mut ids = [ids[0], ids[1]];
+        if reverse_ids {
+            ids.swap(0, 1);
+        }
+        (sim, ids)
+    }
+
+    #[test]
+    fn the_first_volleys_follow_the_set_time_and_the_accumulator() {
+        let (mut sim, [west, east]) = duel(false);
+        let events = run(&mut sim, &[], 111);
+        assert_eq!(volleys(&events, east), [19, 39, 59, 79, 99]);
+        assert_eq!(volleys(&events, west), [22, 44, 66, 88, 111]);
+        assert_eq!(sim.squad(west).unwrap().accumulator, 800);
+    }
+
+    #[test]
+    fn a_large_fire_rate_keeps_charge_across_consecutive_volleys() {
+        let squads = [
+            (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37),
+            (
+                Seat::East,
+                "Tideline Skirmishers",
+                BELLWETHER,
+                Layer::Deck,
+                25,
+                37,
+            ),
+        ];
+        let mut data = GameData::builtin();
+        data.balance.combat.accumulator_full = 2_000_000_000;
+        for unit in &mut data.units {
+            unit.weapon.suppression = 0;
+        }
+        let bulwark = usize::from(data.unit_named("Bulwark Squad").unwrap().0);
+        data.units[bulwark].weapon.fire_rate_pm = 1_500_000_000;
+        let (mut sim, ids) = staged_with(data, &squads);
+        let events = run(&mut sim, &[], 21);
+
+        assert_eq!(volleys(&events, ids[0]), [19, 20, 21]);
+    }
+
+    #[test]
+    fn a_volley_is_one_hit_per_living_soldier() {
+        let (mut sim, [west, east]) = duel(false);
+        run(&mut sim, &[], 19);
+        assert_eq!(sim.squad(west).unwrap().hp, 665_000); // 700 - 5 × (8 - 1)
+        run(&mut sim, &[], 22);
+        assert_eq!(sim.squad(east).unwrap().hp, 500_000); // 550 - 5 × 10
+        run(&mut sim, &[], 78);
+        assert_eq!(sim.squad(east).unwrap().hp, 400_000); // four living
+        let before = sim.squad(west).unwrap().hp;
+        let events = run(&mut sim, &[], 79);
+        assert_eq!(volleys(&events, east), [79]);
+        assert_eq!(before - sim.squad(west).unwrap().hp, 28_000);
+    }
+
+    #[test]
+    fn the_accumulator_holds_at_full_with_no_target() {
+        let (mut sim, ids) =
+            staged(&[(Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37)]);
+        let events = run(&mut sim, &[], 100);
+        assert!(volleys(&events, ids[0]).is_empty());
+        assert_eq!(sim.squad(ids[0]).unwrap().accumulator, 20_000);
+    }
+
+    #[test]
+    fn a_rested_weapon_fires_when_its_set_time_is_up_after_a_move() {
+        let (mut sim, ids) = staged(&[
+            (
+                Seat::West,
+                "Siege Mortar Team",
+                BELLWETHER,
+                Layer::Deck,
+                10,
+                37,
+            ),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 62, 37),
+        ]);
+        let mortar = ids[0];
+        let events = run(&mut sim, &[], 199);
+        assert!(volleys(&events, mortar).is_empty());
+        assert_eq!(sim.squad(mortar).unwrap().accumulator, 20_000);
+        let order = Command {
+            tick: 200,
+            ..walk(mortar, BELLWETHER, 17, 37, false)
+        };
+        let events = run(&mut sim, &[order], 200);
+        assert!(volleys(&events, mortar).is_empty());
+        let volley = SimEvent::VolleyFired {
+            squad: mortar,
+            target: Target::Squad(ids[1]),
+        };
+        for _ in 201..400 {
+            sim.step(&[]);
+            if sim.events().contains(&volley) {
+                assert_eq!(sim.squad(mortar).unwrap().still_ticks, 40);
+                assert_eq!(sim.squad(ids[1]).unwrap().hp, 312_500); // 500 - 5 × 37.5
+                return;
+            }
+        }
+        panic!("the mortar never fired after arriving");
+    }
+
+    #[test]
+    fn a_walking_squad_does_not_fire() {
+        let (mut sim, ids) = staged(&[
+            (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 20, 37),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 31, 53),
+        ]);
+        let shooter = ids[0];
+        let order = walk(shooter, BELLWETHER, 42, 37, false);
+        let events = run(&mut sim, &[order], 100);
+        assert!(volleys(&events, shooter).is_empty());
+        let squad = sim.squad(shooter).unwrap();
+        assert_eq!(squad.still_ticks, 0);
+        assert_eq!(squad.accumulator, 20_000);
+        assert!(can_engage(
+            &sim.state,
+            sim.data(),
+            squad,
+            Target::Squad(ids[1])
+        ));
+        let volley = SimEvent::VolleyFired {
+            squad: shooter,
+            target: Target::Squad(ids[1]),
+        };
+        for _ in 101..350 {
+            sim.step(&[]);
+            if sim.events().contains(&volley) {
+                assert_eq!(sim.squad(shooter).unwrap().still_ticks, 20);
+                return;
+            }
+        }
+        panic!("the Bulwark never fired after arriving");
+    }
+
+    #[test]
+    fn fire_in_one_tick_is_simultaneous() {
+        for reverse_ids in [false, true] {
+            let (mut sim, ids) = duel(reverse_ids);
+            run(&mut sim, &[], 400);
+            assert_eq!(
+                ids.map(|id| sim.squad(id).map(|s| s.hp)),
+                [Some(406_000), None]
+            );
+        }
+
+        let (mut sim, ids) = staged(&[
+            (
+                Seat::West,
+                "Shieldline Engineers",
+                BELLWETHER,
+                Layer::Deck,
+                10,
+                37,
+            ),
+            (
+                Seat::West,
+                "Shieldline Engineers",
+                BELLWETHER,
+                Layer::Deck,
+                10,
+                38,
+            ),
+            (
+                Seat::East,
+                "Tideline Skirmishers",
+                BELLWETHER,
+                Layer::Deck,
+                25,
+                37,
+            ),
+        ]);
+        let (west, support, east) = (ids[0], ids[1], ids[2]);
+        for id in [west, east] {
+            sim.state.squads.get_mut(&id).unwrap().hp = 8_000;
+        }
+        let earlier = run(&mut sim, &[], 18);
+        for id in [west, support, east] {
+            assert!(volleys(&earlier, id).is_empty());
+        }
+        sim.step(&[]);
+        let expected = [
+            (west, east, Seat::East),
+            (support, east, Seat::East),
+            (east, west, Seat::West),
+        ]
+        .into_iter()
+        .flat_map(|(squad, defender, seat)| {
+            let target = Target::Squad(defender);
+            [
+                SimEvent::VolleyFired { squad, target },
+                SimEvent::UnderAttack { seat, what: target },
+            ]
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(sim.events(), expected.as_slice());
+        assert_eq!(sim.squad(west).unwrap().hp, 0);
+        assert_eq!(sim.squad(east).unwrap().hp, 0);
+        sim.step(&[]);
+        for (squad, seat) in [(west, Seat::West), (east, Seat::East)] {
+            assert!(sim.events().contains(&SimEvent::SquadLost {
+                squad,
+                seat,
+                cause: LossCause::Combat,
+            }));
+            assert!(sim.squad(squad).is_none());
+        }
+    }
+
+    #[test]
+    fn a_squad_at_zero_is_lost_on_the_next_tick_and_frees_its_cell() {
+        let (mut sim, [west, east]) = duel(false);
+        let cell = Cell { col: 25, row: 37 };
+        let loss = SimEvent::SquadLost {
+            squad: east,
+            seat: Seat::East,
+            cause: LossCause::Combat,
+        };
+        let events = run(&mut sim, &[], 311);
+        assert!(!events.iter().any(|&(_, event)| event == loss));
+        assert_eq!(sim.squad(east).unwrap().hp, 0);
+        assert!(!sim.damageable(&Target::Squad(east)));
+        assert_eq!(sim.grid(BELLWETHER, Layer::Deck).resting(cell), Some(east));
+        sim.step(&[]);
+        assert!(sim.events().contains(&loss));
+        assert!(sim.squad(east).is_none());
+        assert_eq!(sim.grid(BELLWETHER, Layer::Deck).resting(cell), None);
+        run(&mut sim, &[], 315);
+        assert_eq!(target(&sim, west), None);
+    }
+
+    #[test]
+    fn an_ordered_squad_fires_on_a_pylon_through_its_cap() {
+        let (_, _, anchor, _) = pylon_encounter(LOWBELL, SectionRole::Outer);
+        let Cell { col, row } = anchor.pylon_cells.min;
+        let target = Target::Pylon(anchor.id);
+        for (name, first_tick, damage) in [
+            ("Bulwark Squad", 22, 12_500),
+            ("Breacher Squad", 39, 80_000),
+        ] {
+            let (mut sim, ids) = staged(&[(Seat::West, name, LOWBELL, Layer::Deck, col - 10, row)]);
+            let order = Command {
+                tick: 1,
+                seat: Seat::West,
+                action: Action::Attack {
+                    squads: ids.clone(),
+                    target,
+                },
+            };
+            let events = run(&mut sim, &[order], first_tick);
+            assert_eq!(volleys(&events, ids[0]), [first_tick]);
+            assert!(sim.events().contains(&SimEvent::UnderAttack {
+                seat: Seat::East,
+                what: target,
+            }));
+            let pylon = |sim: &Sim| sim.anchors()[usize::from(anchor.id.0)].pylon;
+            assert_eq!(pylon(&sim).hp, 1_198_000);
+            assert_eq!(pylon(&sim).pending, damage - 2_000);
+            assert_eq!(pylon(&sim).last_hit_by, Some(Seat::West));
+            for _ in 0..7 {
+                let before = pylon(&sim).hp;
+                sim.step(&[]);
+                assert!(before - pylon(&sim).hp <= 2_000);
+            }
+            assert_eq!(pylon(&sim).hp, 1_200_000 - damage.min(16_000));
         }
     }
 
