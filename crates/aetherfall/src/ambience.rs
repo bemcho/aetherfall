@@ -20,7 +20,7 @@ const FADE_SECONDS: f32 = 1.5;
 const HOME_FRAMES: usize = 18_432_000;
 const BATTLE_FRAMES: usize = 14_400_000;
 
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum AmbienceKind {
     Home,
     Battle,
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn both_ambiences_decode_to_their_exact_stereo_master_lengths() {
-        let mut app = menu(&[]);
+        let app = menu(&[]);
         let world = app.world();
         let clips = world.resource::<AmbienceClips>();
         let assets = world.resource::<Assets<AmbienceSource>>();

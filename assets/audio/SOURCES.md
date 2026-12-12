@@ -1,8 +1,9 @@
 # Audio sources
 
-`undertow-bass.ogg` is the project-owner-supplied Undertow battle track, copied
-from `reports/music-swell/undertow-bass.ogg`. It is 300 seconds, 48 kHz stereo
-Vorbis. Its rendered instruments use FluidR3_GM through FluidSynth.
+`undertow-bass.ogg` is an original composition rendered for Aetherfall, with the
+owner selecting the bass version. It is copied from
+`reports/music-swell/undertow-bass.ogg`. It is 300 seconds, 48 kHz stereo Vorbis.
+Its rendered instruments use FluidR3_GM through FluidSynth.
 
 FluidR3 General MIDI SoundFont attribution: Frank Wen, copyright 2000–2002 and
 2008; Toby Smithe, copyright 2008. Contributors include Suren M. Seron, Scott
