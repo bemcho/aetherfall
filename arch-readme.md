@@ -111,7 +111,7 @@ regenerate the hashes from the existing logs in the layout commit.
 - `crates/aetherfall/src/input.rs` aims the pointer at the decks, projects drawn capsules for left-click selection, and queues Move and Stop orders for the fixed-step driver.
 - `crates/aetherfall/src/select.rs` restricts a deck hit to human squads on that deck and island. A click qualifies if it lands within 3 m of the squad on the ground or within 10 logical pixels of its filled capsule silhouette, including the interior. Squads rank by ground distance, then squad ID. Only when the ray misses every deck does the silhouette with the same allowance apply across all human deck squads, ordered by camera distance, screen gap, then squad ID.
 - `crates/aetherfall/src/show.rs` fills the match's frame trace columns, including `tide_dm` in decimetres, and logs simulation events.
-- `crates/aetherfall/src/camera.rs` configures the fixed match view, pan and zoom.
+- `crates/aetherfall/src/camera.rs` starts the orbit facing north at 60° pitch. Shift + right drag turns and tilts the view between 35° and 80°. Either Shift at right press reserves the drag for the rig, which locks and hides the cursor until release. This gesture is fixed and cannot yet be rebound. Plain right press still orders a move.
 - `crates/aetherfall/src/pick.rs` projects island footprints in metres, finds deck hits and measures distances to the footprints.
 - `crates/aetherfall/src/hud.rs` updates `TideClockText` and `NextPeakText` and projects `IslandLabel`, `FloodBadge` and `CountdownBadge` anchors after camera transforms propagate. Labels and badges hide outside the camera viewport.
 - `crates/aetherfall/src/text.rs` formats the tide clock, altitude labels, and flood and countdown badges.
@@ -123,7 +123,7 @@ regenerate the hashes from the existing logs in the layout commit.
 - `crates/af_sim/tests/guards.rs` checks the three pure crates' source and dependency boundaries.
 - `crates/af_sim/tests/golden.rs` checks the layout 2 fixtures `skeleton_walk` through tick 400 and `sink_flood_and_fall` through tick 5400. Its ignored timing test `the_mean_step_is_under_1_ms` times only `Sim::step` across the skeleton's 400 steps and checks the AC31 mean against 1 ms.
 - `crates/af_headless/tests/replay.rs` runs the CLI against the `skeleton_walk` fixture and checks its output and exit codes.
-- The queue's `verify` phase depends on a build of both binaries. The `skeleton` walk checks selection, two Move orders, Stop, reduced motion and zero refusals. It replays the recorded commands headlessly and checks the frame trace's hashes against the recording.
+- The queue's `verify` phase depends on a build of both binaries. The `skeleton` walk checks selection before and after a Shift + right drag, exactly two Move orders, Stop, reduced motion and zero refusals. Compare the `selected` and `rotated` shots to verify the turn. The walk replays the recorded commands headlessly and checks the frame trace's hashes against the recording.
 - The `tide-fall` walk checks the staged refusals, countdown, detach, payment, disappearance, flood and seal events. It checks for zero squad losses, joins at least ten frame hashes to the golden fixture and checks the 360 m tide peak. The slower `tide-fall-under` walk fades the rock to show the supports, lean and fall. It checks the countdown and disappearance events.
 - The verification job retains evidence under `out/target/playtest/walk-*/`. Use the job's `out` path from `pwq status <ID>` to open its logs, frame traces and screenshots.
 

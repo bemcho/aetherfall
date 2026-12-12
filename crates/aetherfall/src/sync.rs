@@ -218,13 +218,14 @@ fn update_selection_rings(
 
 fn ring_scale(camera: &Camera, eye: &GlobalTransform, at: Vec3, rotation: Quat) -> Option<f32> {
     let project = |point| camera.world_to_viewport(eye, point).ok();
-    let (centre, east, north) = (
-        project(at)?,
-        project(at + Vec3::X)?,
-        project(at - rotation * Vec3::Z)?,
-    );
-    // The fixed orbit faces north, so its vertical axis is foreshortened.
-    let pixels_per_m = (east.x - centre.x).abs().min((north.y - centre.y).abs());
+    let centre = project(at)?;
+    let east = project(at + rotation * Vec3::X)? - centre;
+    let north = project(at - rotation * Vec3::Z)? - centre;
+    // The minor radius of the projected unit circle is the smaller singular
+    // value of [east, north]. Its direction varies with yaw and deck lean.
+    let sum = (east + north.perp()).length();
+    let difference = (east - north.perp()).length();
+    let pixels_per_m = (sum - difference).abs() * 0.5;
     if pixels_per_m <= f32::EPSILON {
         return None;
     }

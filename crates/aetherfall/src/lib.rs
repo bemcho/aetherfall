@@ -274,6 +274,18 @@ pub(crate) mod tests {
         app.update();
     }
 
+    pub(crate) fn shift_right_drag(app: &mut App, delta: Vec2) {
+        key(app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        mouse(app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseMotion { delta });
+        app.update();
+        mouse(app, MouseButton::Right, ButtonState::Released);
+        key(app, KeyCode::ShiftLeft, ButtonState::Released);
+        app.update();
+    }
+
     pub(crate) fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
         app.world_mut().write_message(MouseButtonInput {
             button,

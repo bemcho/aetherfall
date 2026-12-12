@@ -7,7 +7,7 @@ use gt_settings::{Actions, settings_closed};
 
 use crate::{
     Action, AppState, MatchSystems,
-    camera::DeckRects,
+    camera::{DeckRects, shift_held},
     convert::metres,
     driver::{Driver, Match},
     pause::pause_closed,
@@ -158,11 +158,12 @@ fn projected_vertices(
 
 fn order_on_right_click(
     buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
     pointer: Res<Pointer>,
     selection: Res<Selection>,
     mut game: ResMut<Match>,
 ) {
-    if !buttons.just_pressed(MouseButton::Right) || selection.0.is_empty() {
+    if !buttons.just_pressed(MouseButton::Right) || shift_held(&keys) || selection.0.is_empty() {
         return;
     }
     let Some(DeckHit { island, local, .. }) = pointer.deck else {
@@ -236,7 +237,7 @@ mod tests {
     use crate::{
         camera::MAX_ZOOM_M,
         driver::LookAt,
-        tests::{SKELETON_SCENARIO, Scratch, app, game_app, mouse, tap},
+        tests::{SKELETON_SCENARIO, Scratch, app, game_app, key, mouse, shift_right_drag, tap},
     };
 
     const STILLHOLD: IslandId = IslandId(0);
@@ -422,6 +423,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn after_turning_a_click_on_the_drawn_squad_selects_and_bare_deck_clears() {
+        let scratch = Scratch::new("input-turned");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        look_at(&mut app, -560.0, 300.0);
+        shift_right_drag(&mut app, Vec2::new(390.0, -90.0));
+
+        let world = app.world_mut();
+        let mut cameras = world.query::<(&Camera, &GlobalTransform, &OrbitCamera)>();
+        let mut squads = world.query_filtered::<&GlobalTransform, With<SquadView>>();
+        let (camera, eye, orbit) = cameras.single(world).unwrap();
+        assert_ne!(orbit.0.yaw, 0.0);
+        let centre = squads.single(world).unwrap().translation();
+        let pixel = camera.world_to_viewport(eye, centre).unwrap();
+        click_pixel(&mut app, window, pixel.as_dvec2());
+        assert_eq!(selection(&app), &[FIRST]);
+        click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+        assert_eq!(
+            app.world().resource::<Pointer>().deck.unwrap().island,
+            STILLHOLD
+        );
+        assert!(selection(&app).is_empty());
     }
 
     #[test]
@@ -626,6 +651,21 @@ mod tests {
     }
 
     #[test]
+    fn a_quarter_turn_keeps_the_ring_at_the_same_scale() {
+        let scratch = Scratch::new("input-ring-yaw");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, false);
+        zoom_out(&mut app);
+        click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+        let mut rings = app
+            .world_mut()
+            .query_filtered::<&Transform, With<SelectionRing>>();
+        let before = rings.single(app.world()).unwrap().scale;
+        shift_right_drag(&mut app, Vec2::new(393.0, 0.0));
+        let after = rings.single(app.world()).unwrap().scale;
+        assert!(after.abs_diff_eq(before, 0.1), "{before} vs {after}");
+    }
+
+    #[test]
     fn the_ring_keeps_its_logical_pixel_size_on_the_deck_at_both_zooms() {
         let scratch = Scratch::new("input-projected-ring");
         for scale in [1.0, 2.0] {
@@ -772,6 +812,24 @@ mod tests {
 
         mouse(&mut app, MouseButton::Right, ButtonState::Released);
         app.update();
+        assert_eq!(game(&app).outbox, [move_to(99, 64)]);
+    }
+
+    #[test]
+    fn neither_shift_key_allows_a_right_click_move_order() {
+        let scratch = Scratch::new("input-shift-right");
+        let mut app = skeleton(&scratch);
+        freeze_clock(&mut app);
+        select_first(&mut app);
+        point(&mut app, STILLHOLD, [69.0, -0.5]);
+        for shift in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+            key(&mut app, shift, ButtonState::Pressed);
+            click(&mut app, MouseButton::Right);
+            key(&mut app, shift, ButtonState::Released);
+            app.update();
+            assert!(game(&app).outbox.is_empty());
+        }
+        click(&mut app, MouseButton::Right);
         assert_eq!(game(&app).outbox, [move_to(99, 64)]);
     }
 

@@ -78,6 +78,7 @@ cargo run -p af_headless -- rerecord --all
 |---|---|
 | Left click | Select a squad. |
 | Right click | Move the selected squad. |
+| Shift + right drag | Turn and tilt the camera (35°–80°). Hold either Shift when pressing the button. Release the button to free the cursor. This control cannot yet be rebound. |
 | S | Stop the selected squad. |
 | Arrow keys, screen edge, or middle-mouse drag | Pan the camera. Agent playtests disable edge pan. |
 | Mouse wheel | Zoom. |

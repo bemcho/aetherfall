@@ -1,11 +1,13 @@
-//! The fixed match view and its pan and zoom controls.
+//! Match camera orbit, pan and zoom.
 
 use af_sim::IslandId;
+use bevy::input::common_conditions::input_just_released;
 use bevy::prelude::*;
 use gt_camera::{
-    DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraSystems, OrbitControls, PanKeys,
+    DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraMouse, OrbitCameraSystems,
+    OrbitControls, PanKeys,
 };
-use gt_settings::settings_closed;
+use gt_settings::{Dialog, settings_closed};
 
 use crate::AppState;
 use crate::driver::LookAt;
@@ -13,6 +15,9 @@ use crate::pause::pause_closed;
 use crate::pick::{DeckRect, nearest_deck};
 
 pub(crate) const PITCH_DEG: f32 = 60.0; // L3942
+const MIN_PITCH_DEG: f32 = 35.0;
+const MAX_PITCH_DEG: f32 = 80.0;
+const ROTATION_OFF: MouseButton = MouseButton::Other(255);
 pub(crate) const MIN_ZOOM_M: f32 = 200.0; // L3942
 pub(crate) const MAX_ZOOM_M: f32 = 1_500.0; // L3942
 pub(crate) const FOCUS_BOUNDS: [[f32; 2]; 2] = [[-760.0, -160.0], [760.0, 310.0]]; // AC15
@@ -29,7 +34,8 @@ struct PendingLook(Option<LookAt>);
 
 pub(crate) fn controls(agent_playtest: bool) -> OrbitControls {
     OrbitControls {
-        rotate_button: MouseButton::Other(255),
+        rotate_button: ROTATION_OFF,
+        grab_cursor: true,
         pan_button: Some(MouseButton::Middle),
         pan_keys: Some(PanKeys {
             forward: KeyCode::ArrowUp,
@@ -44,13 +50,12 @@ pub(crate) fn controls(agent_playtest: bool) -> OrbitControls {
 }
 
 pub(crate) fn start_orbit(home: &DeckRect) -> Orbit {
-    let pitch = PITCH_DEG.to_radians();
     Orbit {
         focus: [home.centre[0], home.alt, home.centre[1]],
         yaw: 0.0,
-        pitch,
-        min_pitch: pitch,
-        max_pitch: pitch,
+        pitch: PITCH_DEG.to_radians(),
+        min_pitch: MIN_PITCH_DEG.to_radians(),
+        max_pitch: MAX_PITCH_DEG.to_radians(),
         distance: 300.0,
         min_distance: MIN_ZOOM_M,
         max_distance: MAX_ZOOM_M,
@@ -90,7 +95,10 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     })
     .add_systems(
         PostUpdate,
-        capture_look
+        (
+            capture_look,
+            end_rotation.run_if(input_just_released(MouseButton::Right)),
+        )
             .before(OrbitCameraSystems)
             .run_if(in_state(AppState::Match)),
     )
@@ -98,14 +106,46 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
         PostUpdate,
         OrbitCameraSystems
             .run_if(pause_closed)
-            .run_if(settings_closed()),
+            .run_if(settings_closed())
+            .run_if(not(any_with_component::<Dialog>)),
     )
     .add_systems(
         PostUpdate,
-        lock_view
+        begin_rotation
+            .in_set(OrbitCameraSystems)
+            .before(OrbitCameraMouse)
+            .run_if(in_state(AppState::Match)),
+    )
+    .add_systems(
+        PostUpdate,
+        constrain_view
             .in_set(OrbitCameraAdjust)
             .run_if(in_state(AppState::Match)),
     );
+}
+
+pub(crate) fn shift_held(keys: &ButtonInput<KeyCode>) -> bool {
+    keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+}
+
+fn begin_rotation(
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    mut cameras: Query<&mut OrbitControls, With<OrbitCamera>>,
+) {
+    let right = MouseButton::Right;
+    if buttons.just_pressed(right) && buttons.pressed(right) && shift_held(&keys) {
+        for mut controls in &mut cameras {
+            controls.rotate_button = right;
+        }
+    }
+}
+
+// A release still ends the gesture while a dialog holds the orbit systems.
+fn end_rotation(mut cameras: Query<&mut OrbitControls, With<OrbitCamera>>) {
+    for mut controls in &mut cameras {
+        controls.rotate_button = ROTATION_OFF;
+    }
 }
 
 fn capture_look(mut looks: MessageReader<LookAt>, mut pending: ResMut<PendingLook>) {
@@ -115,7 +155,7 @@ fn capture_look(mut looks: MessageReader<LookAt>, mut pending: ResMut<PendingLoo
     }
 }
 
-fn lock_view(
+fn constrain_view(
     decks: Res<DeckRects>,
     mut cameras: Query<&mut OrbitCamera>,
     mut pending: ResMut<PendingLook>,
@@ -132,9 +172,6 @@ fn lock_view(
             orbit.focus[2] = look.y_m;
             orbit.distance = look.distance_m;
         }
-        orbit.yaw = 0.0;
-        orbit.pitch = PITCH_DEG.to_radians();
-        orbit.pending_turn = 0.0;
         let x = orbit.focus[0].clamp(low[0], high[0]);
         let z = orbit.focus[2].clamp(low[1], high[1]);
         orbit.focus = [x, nearest_deck(x, z, &decks.all).alt, z];
@@ -154,7 +191,7 @@ mod tests {
 
     use super::*;
     use crate::pick::tests::DECKS;
-    use crate::tests::{Scratch, base_app, key, mouse, tap};
+    use crate::tests::{Scratch, base_app, key, mouse, shift_right_drag, tap};
 
     fn setup_app(scratch: &Scratch, home: IslandId) -> App {
         let mut app = base_app(scratch, &[]);
@@ -273,14 +310,10 @@ mod tests {
     }
 
     #[test]
-    fn a_left_drag_does_not_turn_the_view() {
+    fn plain_left_and_right_drags_do_not_turn_the_view() {
         let scratch = Scratch::new("camera-left-right");
         let mut app = app(&scratch, IslandId(0));
         let start = orbit(&mut app);
-        // The lock would hide a turn by the rig from the final orbit.
-        let world = app.world_mut();
-        let controls = world.query::<&OrbitControls>().single(world).unwrap();
-        assert_eq!(controls.rotate_button, MouseButton::Other(255));
 
         for button in [MouseButton::Left, MouseButton::Right] {
             mouse(&mut app, button, ButtonState::Pressed);
@@ -294,6 +327,72 @@ mod tests {
             mouse(&mut app, button, ButtonState::Released);
             app.update();
         }
+    }
+
+    #[test]
+    fn the_right_press_decides_whether_to_turn_until_release() {
+        use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+
+        let scratch = Scratch::new("camera-turn");
+        let mut app = app(&scratch, IslandId(0));
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        key(&mut app, KeyCode::ShiftRight, ButtonState::Pressed);
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app).yaw, 0.0);
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
+
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::Locked);
+        assert!(!cursor.visible);
+        key(&mut app, KeyCode::ShiftRight, ButtonState::Released);
+        drag_frame(&mut app);
+        let turned = orbit(&mut app);
+        assert_ne!(turned.yaw, 0.0);
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app), turned);
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+        assert!(cursor.visible);
+    }
+
+    #[test]
+    fn a_dialog_holds_the_view_and_a_release_behind_it_ends_the_drag() {
+        let scratch = Scratch::new("camera-dialog");
+        let mut app = app(&scratch, IslandId(0));
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        drag_frame(&mut app);
+        let turned = orbit(&mut app);
+        let dialog = app.world_mut().spawn(Dialog::default()).id();
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app), turned);
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        app.world_mut().despawn(dialog);
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app), turned);
+    }
+
+    #[test]
+    fn shift_right_drag_clamps_pitch_at_both_strategy_limits() {
+        let scratch = Scratch::new("camera-pitch");
+        let mut app = app(&scratch, IslandId(0));
+        shift_right_drag(&mut app, Vec2::new(0.0, 1000.0));
+        assert_eq!(orbit(&mut app).pitch, 80_f32.to_radians());
+        shift_right_drag(&mut app, Vec2::new(0.0, -1000.0));
+        assert_eq!(orbit(&mut app).pitch, 35_f32.to_radians());
     }
 
     #[test]
@@ -396,6 +495,7 @@ mod tests {
         app.update();
         assert!(app.world().contains_resource::<SettingsOpen>());
         hold_key(&mut app, KeyCode::ArrowRight);
+        shift_right_drag(&mut app, Vec2::splat(100.0));
         assert_eq!(orbit(&mut app), start);
     }
 
