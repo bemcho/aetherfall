@@ -13,8 +13,7 @@ use gt_settings::{Actions, Dialog, settings_closed};
 use crate::driver::LookAt;
 use crate::input::Selection;
 use crate::pause::pause_closed;
-use crate::pick::{DeckRect, nearest_deck};
-use crate::scene::DeckSurface;
+use crate::pick::{DeckRect, DeckSurface, nearest_deck};
 use crate::sync::SquadView;
 use crate::{Action, AppState};
 
@@ -330,14 +329,7 @@ fn clear_deck(surfaces: Query<(&DeckSurface, &Transform)>, mut cameras: Query<&m
 fn surface_height(surfaces: &Query<(&DeckSurface, &Transform)>, x: f32, z: f32) -> Option<f32> {
     surfaces
         .iter()
-        .filter_map(|(deck, transform)| {
-            let normal = transform.rotation * Vec3::Y;
-            let delta = Vec3::new(x, transform.translation.y, z) - transform.translation;
-            let rise = -delta.dot(normal) / normal.y;
-            let local = transform.rotation.inverse() * (delta + Vec3::Y * rise);
-            (local.x.abs() <= deck.0.x && local.z.abs() <= deck.0.y)
-                .then_some(transform.translation.y + rise)
-        })
+        .filter_map(|(deck, transform)| deck.height_at(transform, x, z))
         .max_by(f32::total_cmp)
 }
 
@@ -625,7 +617,11 @@ mod tests {
         let deck = app
             .world_mut()
             .spawn((
-                DeckSurface(Vec2::splat(50.0)),
+                DeckSurface {
+                    island: IslandId(0),
+                    centre: Vec2::ZERO,
+                    half: Vec2::splat(50.0),
+                },
                 Transform::from_xyz(-600.0, 460.0, 0.0)
                     .with_rotation(Quat::from_rotation_x(-3_f32.to_radians())),
             ))
@@ -652,7 +648,11 @@ mod tests {
         // A higher neighbouring deck under the eye must force a lift even
         // though the focus is on the lower section.
         app.world_mut().spawn((
-            DeckSurface(Vec2::splat(2.0)),
+            DeckSurface {
+                island: IslandId(0),
+                centre: Vec2::ZERO,
+                half: Vec2::splat(2.0),
+            },
             Transform::from_xyz(-600.0, 425.0, 5.0),
         ));
         app.update();

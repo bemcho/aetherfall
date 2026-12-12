@@ -7,11 +7,11 @@ use gt_settings::{Actions, settings_closed};
 
 use crate::{
     Action, AppState, MatchSystems,
-    camera::{DeckRects, RightPress},
+    camera::RightPress,
     convert::metres,
     driver::{Driver, Match},
     pause::pause_closed,
-    pick::{DeckHit, ray_to_deck, to_pos2},
+    pick::{DeckHit, DeckSurface, ray_to_deck, to_pos2},
     select::{Candidate, outline_distance_squared, pick},
     sync::{SelectionRing, SquadView},
     ui_feedback::settings_closed_at_frame_start,
@@ -69,7 +69,7 @@ pub(crate) fn add_input(app: &mut App) {
 fn aim_pointer(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
-    decks: Res<DeckRects>,
+    surfaces: Query<(&DeckSurface, &Transform)>,
     mut pointer: ResMut<Pointer>,
 ) {
     let Ok(window) = windows.single() else {
@@ -79,7 +79,7 @@ fn aim_pointer(
     pointer.deck = pointer.screen.and_then(|screen| {
         let (camera, transform) = cameras.single().ok()?;
         let ray = camera.viewport_to_world(transform, screen).ok()?;
-        ray_to_deck(ray.origin.to_array(), ray.direction.to_array(), &decks.all)
+        ray_to_deck(ray, surfaces.iter())
     });
 }
 
@@ -251,7 +251,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        camera::{MAX_ZOOM_M, MIN_ZOOM_M},
+        camera::{DeckRects, MAX_ZOOM_M, MIN_ZOOM_M},
         driver::LookAt,
         tests::{SKELETON_SCENARIO, Scratch, app, game_app, key, mouse, shift_right_drag, tap},
     };
@@ -500,7 +500,7 @@ mod tests {
         let deck = world.resource::<DeckRects>().all[1];
         let centre =
             ray.origin + *ray.direction * ((deck.alt + 3.0 - ray.origin.y) / ray.direction.y);
-        world.resource_mut::<DeckRects>().all[1].centre = [centre.x, centre.z];
+
         let mut views = world.query::<(&SquadView, &mut GlobalTransform)>();
         let (_, mut transform) = views
             .iter_mut(world)
@@ -638,7 +638,17 @@ mod tests {
         let scratch = Scratch::new("input-cap-over-sky");
         let (mut app, window) = projected_skeleton(&scratch, 1.0, false);
         // Keep the squad's feet on a narrow deck while the cap projects beyond it.
-        app.world_mut().resource_mut::<DeckRects>().all[0].half = [2.0, 2.0];
+        let world = app.world_mut();
+        for (mut face, mut at) in world
+            .query::<(&mut DeckSurface, &mut Transform)>()
+            .iter_mut(world)
+        {
+            if face.island == STILLHOLD {
+                face.half = Vec2::splat(2.0);
+                face.centre = Vec2::ZERO;
+                at.translation.z = 0.0;
+            }
+        }
         click_pixel(&mut app, window, DVec2::new(637.0, 349.0));
         assert!(app.world().resource::<Pointer>().deck.is_none());
         assert_eq!(selection(&app), &[FIRST]);
@@ -927,6 +937,59 @@ mod tests {
     }
 
     #[test]
+    fn a_shallow_right_click_orders_the_cell_on_the_leaning_face() {
+        let scratch = Scratch::new("input-lean");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        let world = app.world_mut();
+        world.resource_mut::<Selection>().0.push(FIRST);
+        let mut sections = world.query::<(&crate::scene::SectionView, &mut Transform)>();
+        let (_, mut south) = sections
+            .iter_mut(world)
+            .find(|(view, _)| view.0 == af_sim::SectionId(1))
+            .unwrap();
+        south.rotation = Quat::from_rotation_x(3_f32.to_radians());
+        // Stillhold's south half is centred at z = 65. Aim at island-local (1, 95).
+        let target = south.transform_point(Vec3::new(1.0, 0.0, 30.0));
+        let (sin, cos) = 5_f32.to_radians().sin_cos();
+        let eye = target + Vec3::new(0.0, sin, cos) * 25.0;
+        *world
+            .query_filtered::<&mut GlobalTransform, With<OrbitCamera>>()
+            .single_mut(world)
+            .unwrap() =
+            GlobalTransform::from(Transform::from_translation(eye).looking_at(target, Vec3::Y));
+        world
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_physical_cursor_position(Some(DVec2::new(640.0, 360.0)));
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        assert_eq!(game(&app).outbox, [move_to(65, 112)]);
+    }
+
+    #[test]
+    fn a_right_click_through_a_departed_section_has_no_phantom_destination() {
+        let scratch = Scratch::new("input-departed");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        let world = app.world_mut();
+        world.resource_mut::<Selection>().0.push(FIRST);
+        let south = world
+            .query::<(Entity, &crate::scene::SectionView)>()
+            .iter(world)
+            .find(|(_, view)| view.0 == af_sim::SectionId(1))
+            .unwrap()
+            .0;
+        world.despawn(south);
+        world
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_physical_cursor_position(Some(DVec2::new(640.0, 480.0)));
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        assert!(app.world().resource::<Pointer>().deck.is_none());
+        assert!(game(&app).outbox.is_empty());
+    }
+
+    #[test]
     fn a_right_click_orders_the_selection_to_the_cell_under_the_pointer() {
         let scratch = Scratch::new("input-move");
         let mut app = skeleton(&scratch);
@@ -1009,7 +1072,8 @@ mod tests {
         select_first(&mut app);
 
         let decks = &app.world().resource::<DeckRects>().all;
-        let hit = ray_to_deck([-470.0, 1_000.0, 130.0], [0.0, -1.0, 0.0], decks).unwrap();
+        let hit = crate::pick::tests::flat_hit([-470.0, 1_000.0, 130.0], [0.0, -1.0, 0.0], decks)
+            .unwrap();
         assert_eq!(hit.island, STILLHOLD);
         assert_eq!(hit.local, [130.0, 130.0]);
         app.world_mut().resource_mut::<Pointer>().deck = Some(hit);

@@ -9,7 +9,7 @@ use bevy::{
     prelude::*,
 };
 
-use crate::{AppState, GameFlags, convert, driver::Match};
+use crate::{AppState, GameFlags, convert, driver::Match, pick::DeckSurface};
 use gt_camera::{OrbitCamera, OrbitCameraSystems};
 
 // Keep M1's deck palette for the flagships, plateaus and spires.
@@ -54,10 +54,6 @@ pub const UNDERSIDE_VIEW_ALPHA: f32 = 0.25;
 
 #[derive(Component)]
 pub struct SectionView(pub SectionId);
-
-/// Half extents of the playable top face in the section's local XZ plane.
-#[derive(Component)]
-pub(crate) struct DeckSurface(pub Vec2);
 
 #[derive(Component)]
 pub struct RockView(
@@ -181,7 +177,14 @@ fn spawn_sections(
                 .spawn((
                     DespawnOnExit(AppState::Match),
                     SectionView(section.id),
-                    DeckSurface(Vec2::new(width, depth) * 0.5),
+                    DeckSurface {
+                        island: island.id,
+                        centre: Vec2::new(
+                            x - convert::metres(island.centre.x),
+                            z - convert::metres(island.centre.y),
+                        ),
+                        half: Vec2::new(width, depth) * 0.5,
+                    },
                     Transform::from_xyz(x, y + thickness / 2.0, z),
                     Visibility::Inherited,
                 ))
