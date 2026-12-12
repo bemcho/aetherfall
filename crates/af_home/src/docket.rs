@@ -1,0 +1,460 @@
+use crate::{
+    data::HomeData,
+    ids::{BenchId, PlotId, ProjectId},
+    ledger::{HomeState, Job, Project},
+    time::{DUSK_TICK, Day, day_of, tick_of_day},
+};
+use std::cmp::Ordering;
+
+/// One day of the Docket and the pegs standing on it (HOME 3.13).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct DocketDay {
+    pub day: Day,
+    pub marks: Vec<PegMark>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PegMark {
+    Today,
+    Past,
+    Weighing,
+    Covenant,
+    LampOut,
+    JobDone { bench: BenchId },
+    Trial { bench: BenchId },
+    NetsPay { bench: BenchId },
+    ShelfReady { plot: PlotId },
+}
+
+/// The day the clock reads. The Ledger day is stamped by the dawn step, so at a
+/// dawn tick it still holds yesterday while the clock already reads the new day.
+fn today_of(state: &HomeState) -> Day {
+    state.ledger.day.max(day_of(state.tick))
+}
+
+/// The day whose dusk next banks a Bench day. `state.tick` is the next tick to
+/// step, so the dusk step at `DUSK_TICK` has banked only once the tick is past it.
+fn next_dusk(state: &HomeState) -> u32 {
+    let banked = tick_of_day(state.tick) > DUSK_TICK;
+    u32::from(today_of(state)) + u32::from(banked)
+}
+
+fn at_work(state: &HomeState, id: ProjectId) -> Option<&Project> {
+    let project = state.ledger.projects.get(&id)?;
+    let bench_id = project.bench?;
+    let bench = state
+        .ledger
+        .benches
+        .iter()
+        .find(|bench| bench.id == bench_id)?;
+    (bench.project == Some(id) && bench.away.is_none()).then_some(project)
+}
+
+/// The day at whose dusk `project` completes, banking one Bench day a dusk and
+/// assuming no event (H10). `None` if it is unknown, paused, on an away Bench or
+/// has nothing left to do. A day past the month is returned as it is; the Docket
+/// gives it no peg.
+pub fn projected_end(state: &HomeState, _data: &HomeData, project: ProjectId) -> Option<Day> {
+    let project = at_work(state, project)?;
+    let remaining = project
+        .needed
+        .checked_sub(project.done)
+        .filter(|left| *left > 0)?;
+    let end = next_dusk(state) + u32::from(remaining) - 1;
+    Day::try_from(end).ok()
+}
+
+/// The dawn its Trial fires: the day after the dusk that brings `done` to
+/// `trial_after`. `None` if it is unknown, fired, has none, is paused or away.
+pub fn trial_day(state: &HomeState, _data: &HomeData, project: ProjectId) -> Option<Day> {
+    let project = at_work(state, project)?;
+    let after = project.trial_after?;
+    // A project that completes at the dusk it reaches `trial_after` is gone by
+    // the next dawn, and the dawn check never holds its Trial.
+    if project.trial_fired || after >= project.needed {
+        return None;
+    }
+    // At the dawn tick itself, an already-earned Trial can fire in that step.
+    let left = after.saturating_sub(project.done);
+    let dawn = next_dusk(state) + u32::from(left);
+    Day::try_from(dawn).ok()
+}
+
+/// Empty until M12 adds the Weighing and M13 the covenant and lamp fields.
+pub(crate) fn later_marks(_state: &HomeState, _data: &HomeData) -> Vec<(Day, PegMark)> {
+    vec![]
+}
+
+/// Days 1 through `month_days`. Within a day the marks run Past or
+/// Today, `JobDone`, `NetsPay`, `Trial`, `ShelfReady`, then the later marks, and
+/// Bench 1 comes before Bench 2 inside a kind.
+pub fn docket(state: &HomeState, data: &HomeData) -> Vec<DocketDay> {
+    let today = today_of(state);
+    let mut days: Vec<_> = (1..=data.clock.month_days)
+        .map(|day| {
+            let marks = match day.cmp(&today) {
+                Ordering::Less => vec![PegMark::Past],
+                Ordering::Equal => vec![PegMark::Today],
+                Ordering::Greater => vec![],
+            };
+            DocketDay { day, marks }
+        })
+        .collect();
+
+    let mut benches: Vec<_> = state.ledger.benches.iter().collect();
+    benches.sort_by_key(|bench| bench.id);
+    let mut nets_pay = Vec::new();
+    let mut trials = Vec::new();
+    for bench in benches {
+        let Some(id) = bench.project else {
+            continue;
+        };
+        let Some(project) = state.ledger.projects.get(&id) else {
+            continue;
+        };
+        let bench = bench.id;
+        if let Some(end) = projected_end(state, data, id) {
+            match &project.job {
+                Job::MendingNets => nets_pay.push((end, PegMark::NetsPay { bench })),
+                Job::Research { .. } | Job::ReadyUse { .. } | Job::AskQuestion => {
+                    put(&mut days, end, PegMark::JobDone { bench });
+                }
+            }
+        }
+        if let Some(day) = trial_day(state, data, id) {
+            trials.push((day, PegMark::Trial { bench }));
+        }
+    }
+    for (day, mark) in nets_pay.into_iter().chain(trials) {
+        put(&mut days, day, mark);
+    }
+    for shelf in &state.ledger.shelves {
+        if !shelf.built
+            && let Some(ready) = shelf.placed_day.checked_add(data.shelf.appears_after_days)
+        {
+            put(&mut days, ready, PegMark::ShelfReady { plot: shelf.plot });
+        }
+    }
+    for (day, mark) in later_marks(state, data) {
+        put(&mut days, day, mark);
+    }
+    days
+}
+
+/// Stands a peg on its day; a day outside the month gets no peg.
+fn put(days: &mut [DocketDay], day: Day, mark: PegMark) {
+    if let Some(index) = day.checked_sub(1)
+        && let Some(entry) = days.get_mut(usize::from(index))
+    {
+        entry.marks.push(mark);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        command::{HomeAction, HomeEvent},
+        jobs::{self, JobChoice},
+        ledger::{Away, AwayReason, Shelf},
+        sim::HomeSim,
+        testkit::*,
+        time::{BenchDays, dawn_of, dusk_of},
+    };
+    fn snapshot(sim: &HomeSim) -> HomeState {
+        HomeState {
+            tick: sim.tick(),
+            ledger: sim.ledger().clone(),
+        }
+    }
+    fn docket_of(sim: &HomeSim) -> Vec<DocketDay> {
+        docket(&snapshot(sim), sim.data())
+    }
+    fn started() -> HomeSim {
+        let mut sim = home();
+        start_day1(&mut sim);
+        sim
+    }
+    fn long_count(sim: &HomeSim) -> ProjectId {
+        sim.ledger().benches[0].project.unwrap()
+    }
+    fn research(bench: u8) -> HomeAction {
+        HomeAction::Assign {
+            bench: BenchId(bench),
+            job: JobChoice::Research {
+                discovery: "PLA-2c".into(),
+            },
+        }
+    }
+    fn job_done(b: u8) -> PegMark {
+        PegMark::JobDone { bench: BenchId(b) }
+    }
+    fn nets_pay(b: u8) -> PegMark {
+        PegMark::NetsPay { bench: BenchId(b) }
+    }
+    fn trial(b: u8) -> PegMark {
+        PegMark::Trial { bench: BenchId(b) }
+    }
+    fn shelf_ready(p: u8) -> PegMark {
+        PegMark::ShelfReady { plot: PlotId(p) }
+    }
+    /// Every peg but Today and Past, in Docket order.
+    fn pegs(d: &[DocketDay]) -> Vec<(Day, PegMark)> {
+        let mut found = vec![];
+        for day in d {
+            for mark in &day.marks {
+                if !matches!(mark, PegMark::Today | PegMark::Past) {
+                    found.push((day.day, *mark));
+                }
+            }
+        }
+        found
+    }
+    fn project(
+        id: u32,
+        bench: u8,
+        job: Job,
+        done: BenchDays,
+        needed: BenchDays,
+        trial_after: Option<BenchDays>,
+    ) -> Project {
+        Project {
+            id: ProjectId(id),
+            job,
+            bench: Some(BenchId(bench)),
+            done,
+            needed,
+            trial_after,
+            trial_fired: false,
+            aether_paid: 0,
+            started_day: 1,
+        }
+    }
+    fn working(state: &mut HomeState, project: Project) {
+        let bench = project.bench.expect("a project at work has a Bench");
+        state.ledger.benches[usize::from(bench.0)].project = Some(project.id);
+        state.ledger.projects.insert(project.id, project);
+    }
+    /// A Ready a use job on Bench 1, begun on `day` before its dusk.
+    fn ready_on(data: &HomeData, day: Day) -> (HomeState, ProjectId) {
+        let mut state = snapshot(&home());
+        state.tick = dawn_of(day) + 1;
+        state.ledger.day = day;
+        let job = Job::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
+        };
+        let id = jobs::start(&mut state, data, &mut vec![], BenchId(0), job);
+        (state, id)
+    }
+
+    #[test]
+    fn the_docket_has_45_days_with_today_and_the_past() {
+        let mut sim = started();
+        run_to_dawn(&mut sim, 8);
+        assert_eq!(sim.ledger().day, 7);
+        let d = docket_of(&sim);
+        assert_eq!(d.len(), 45);
+        assert!(d.iter().map(|x| x.day).eq(1..=45));
+        assert_eq!(d[7].marks.first(), Some(&PegMark::Today));
+        assert!(d[..7].iter().all(|x| x.marks == [PegMark::Past]));
+        for x in &d[8..] {
+            assert!(!x.marks.contains(&PegMark::Past));
+            assert!(!x.marks.contains(&PegMark::Today));
+        }
+        assert_eq!(d[9].marks, [job_done(0), nets_pay(1)]);
+        act_nothing(&mut sim);
+        assert_eq!(sim.ledger().day, 8);
+        assert_eq!(docket_of(&sim), d);
+    }
+    #[test]
+    fn long_count_and_the_nets_project_a_trial_on_day_5_and_end_on_day_10() {
+        // R54, R55, R56
+        let mut sim = started();
+        run_to_tick(&mut sim, dawn_of(1) + 60);
+        let d = docket_of(&sim);
+        assert_eq!(d[0].marks, [PegMark::Today]);
+        assert_eq!(d[4].marks, [trial(0)]);
+        assert_eq!(d[9].marks, [job_done(0), nets_pay(1)]);
+        assert_eq!(
+            pegs(&d),
+            [(5, trial(0)), (10, job_done(0)), (10, nets_pay(1))]
+        );
+    }
+    #[test]
+    fn the_projection_agrees_before_and_after_the_dusk_step() {
+        let mut sim = started();
+        let lc = long_count(&sim);
+        for (tick, done) in [
+            (dusk_of(3) - 1, 2),
+            (dusk_of(3), 2),
+            (dusk_of(3) + 1, 3),
+            (dawn_of(4), 3),
+        ] {
+            run_to_tick(&mut sim, tick);
+            assert_eq!(sim.ledger().projects[&lc].done, done, "tick {tick}");
+            let state = snapshot(&sim);
+            assert_eq!(projected_end(&state, sim.data(), lc), Some(10));
+        }
+    }
+    #[test]
+    fn the_trial_flies_at_the_dawn_after_the_dusk_that_reaches_it() {
+        let mut sim = started();
+        let lc = long_count(&sim);
+        let nets = sim.ledger().benches[1].project.unwrap();
+        assert_eq!(trial_day(&snapshot(&sim), sim.data(), nets), None);
+        for tick in [dusk_of(4), dusk_of(4) + 1, dawn_of(5)] {
+            run_to_tick(&mut sim, tick);
+            assert!(!sim.ledger().projects[&lc].trial_fired, "tick {tick}");
+            assert_eq!(
+                trial_day(&snapshot(&sim), sim.data(), lc),
+                Some(5),
+                "tick {tick}"
+            );
+        }
+        assert!(act_nothing(&mut sim).contains(&HomeEvent::TrialHeld { project: lc }));
+        assert_eq!(trial_day(&snapshot(&sim), sim.data(), lc), None);
+        assert_eq!(docket_of(&sim)[4].marks, [PegMark::Today]);
+    }
+    #[test]
+    fn a_paused_project_has_no_projected_day() {
+        // Review Focus 3
+        let mut sim = started();
+        let lc = long_count(&sim);
+        run_to_dawn(&mut sim, 2);
+        let events = act(&mut sim, HomeAction::Stop { bench: BenchId(0) });
+        assert_eq!(refusal(&events), None);
+        let state = snapshot(&sim);
+        let data = sim.data();
+        assert_eq!(projected_end(&state, data, lc), None);
+        assert_eq!(trial_day(&state, data, lc), None);
+        assert_eq!(projected_end(&state, data, ProjectId(99)), None);
+        assert_eq!(trial_day(&state, data, ProjectId(99)), None);
+        assert_eq!(pegs(&docket(&state, data)), [(10, nets_pay(1))]);
+    }
+    #[test]
+    fn a_resumed_project_is_projected_again() {
+        let mut sim = started();
+        run_to_dawn(&mut sim, 2);
+        act(&mut sim, HomeAction::Stop { bench: BenchId(0) });
+        let events = act(&mut sim, research(0));
+        assert_eq!(refusal(&events), None);
+        assert_eq!(
+            pegs(&docket_of(&sim)),
+            [(5, trial(0)), (10, job_done(0)), (10, nets_pay(1))]
+        );
+    }
+    #[test]
+    fn a_project_on_an_away_bench_has_no_projected_day() {
+        let sim = started();
+        let lc = long_count(&sim);
+        let mut state = snapshot(&sim);
+        state.ledger.benches[0].away = Some(Away {
+            back_on: 4,
+            reason: AwayReason::Nursing,
+            pay_on_return: 0,
+        });
+        let data = sim.data();
+        assert_eq!(projected_end(&state, data, lc), None);
+        assert_eq!(trial_day(&state, data, lc), None);
+        assert_eq!(pegs(&docket(&state, data)), [(10, nets_pay(1))]);
+    }
+    #[test]
+    fn a_placed_shelf_shows_its_ready_day_until_it_is_built() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        let events = act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
+        assert!(events.contains(&HomeEvent::ShelfPlaced { plot: PlotId(0) }));
+        assert_eq!(
+            pegs(&docket_of(&sim)),
+            [(5, shelf_ready(0)), (10, nets_pay(1))]
+        );
+        run_to_dawn(&mut sim, 5);
+        assert_eq!(docket_of(&sim)[4].marks, [PegMark::Today, shelf_ready(0)]);
+        run_to_tick(&mut sim, dawn_of(5) + 1);
+        assert!(sim.ledger().shelves[0].built);
+        assert_eq!(pegs(&docket_of(&sim)), [(10, nets_pay(1))]);
+    }
+    #[test]
+    fn a_day_lists_its_marks_by_kind_then_bench() {
+        // The dawn tick of day 5, before its step: everything lands on day 5.
+        let sim = home();
+        let mut state = snapshot(&sim);
+        state.tick = dawn_of(5);
+        state.ledger.day = 4;
+        let long_count_job = Job::Research {
+            discovery: "PLA-2c".into(),
+        };
+        working(&mut state, project(1, 0, Job::MendingNets, 1, 2, None));
+        working(&mut state, project(2, 1, long_count_job, 1, 2, Some(1)));
+        for plot in [0, 1] {
+            state.ledger.shelves.push(Shelf {
+                plot: PlotId(plot),
+                placed_day: 1,
+                built: false,
+            });
+        }
+        let expected = [
+            PegMark::Today,
+            job_done(1),
+            nets_pay(0),
+            trial(1),
+            shelf_ready(0),
+            shelf_ready(1),
+        ];
+        assert_eq!(docket(&state, sim.data())[4].marks, expected);
+    }
+    #[test]
+    fn bench_1_comes_before_bench_2_and_ask_a_question_is_a_job_done_peg() {
+        let sim = home();
+        let mut state = snapshot(&sim);
+        let long_count_job = Job::Research {
+            discovery: "PLA-2c".into(),
+        };
+        working(&mut state, project(1, 1, Job::AskQuestion, 0, 3, None));
+        working(&mut state, project(2, 0, long_count_job, 0, 3, None));
+        state.ledger.benches.swap(0, 1);
+        let d = docket(&state, sim.data());
+        assert_eq!(d[0].marks, [PegMark::Today]);
+        assert_eq!(d[2].marks, [job_done(0), job_done(1)]);
+    }
+    #[test]
+    fn the_docket_ends_at_day_45() {
+        let mut data = HomeData::builtin().unwrap();
+        let (state, ready) = ready_on(&data, 41);
+        assert_eq!(projected_end(&state, &data, ready), Some(45));
+        assert_eq!(pegs(&docket(&state, &data)), [(45, job_done(0))]);
+        let (mut late_state, ready) = ready_on(&data, 42);
+        late_state.ledger.shelves.push(Shelf {
+            plot: PlotId(0),
+            placed_day: 42,
+            built: false,
+        });
+        assert_eq!(projected_end(&late_state, &data, ready), Some(46));
+        let d = docket(&late_state, &data);
+        assert_eq!(d.len(), 45);
+        assert!(pegs(&d).is_empty());
+
+        data.clock.month_days = 44;
+        let d = docket(&state, &data);
+        assert_eq!(d.last().unwrap().day, 44);
+        assert!(pegs(&d).is_empty());
+    }
+    #[test]
+    fn the_close_has_no_today_peg() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        run_to_dawn(&mut sim, 46);
+        let mut state = snapshot(&sim);
+        assert_eq!(state.ledger.day, 45);
+        let at_dawn = docket(&state, sim.data());
+        assert_eq!(at_dawn.len(), 45);
+        assert!(at_dawn.iter().all(|x| x.marks == [PegMark::Past]));
+        state.ledger.day = 46;
+        assert_eq!(docket(&state, sim.data()), at_dawn);
+    }
+    #[test]
+    fn later_marks_are_empty_in_m11() {
+        let sim = home();
+        assert!(later_marks(&snapshot(&sim), sim.data()).is_empty());
+    }
+}
