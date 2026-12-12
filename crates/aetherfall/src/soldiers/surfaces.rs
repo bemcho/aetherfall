@@ -89,7 +89,17 @@ impl DeckSlab {
         let distance = -start.y / down.y;
         let local = (start + down * distance).xz();
         let height = self.origin.y - distance;
-        (height.is_finite() && local.abs().cmple(self.half.xz()).all()).then_some(height)
+        let half = self.half.xz() + self.projection_roundoff();
+        (height.is_finite() && local.abs().cmple(half).all()).then_some(height)
+    }
+
+    fn projection_roundoff(&self) -> f32 {
+        if self.rotation == Quat::IDENTITY {
+            return 0.0;
+        }
+        // A rendered rim point can round outward when projected back into slab space.
+        let scale = self.origin.abs().max(self.half).max_element();
+        2.0 * f32::EPSILON * scale
     }
 }
 
@@ -99,7 +109,7 @@ impl SweptReach {
         // endpoints can lie outside when a fast sweep crosses the plate.
         let inverse = slab.rotation.inverse();
         let local = |point: Vec3| inverse * (point - slab.origin);
-        let margin = Vec3::splat(self.margin);
+        let margin = Vec3::splat(self.margin + slab.projection_roundoff());
         let min = Vec3::new(-slab.half.x, -2.0 * slab.half.y, -slab.half.z) - margin;
         let max = Vec3::new(slab.half.x, 0.0, slab.half.z) + margin;
         segment_meets_box(local(self.from), local(self.to), min, max)
@@ -284,10 +294,12 @@ mod tests {
             half: Vec2::new(75.0, 37.0),
         };
 
-        let expected = [(-75.0, -37.0), (75.0, -37.0), (75.0, 37.0), (-75.0, 37.0)]
-            .map(|(x, z)| root.transform_point(Vec3::new(x, 0.0, z)));
+        let local_corners = [(-75.0, -37.0), (75.0, -37.0), (75.0, 37.0), (-75.0, 37.0)];
+        let expected = local_corners.map(|(x, z)| root.transform_point(Vec3::new(x, 0.0, z)));
         for (corner, expected) in proxy_top_corners(&deck).into_iter().zip(expected) {
             assert!(corner.abs_diff_eq(expected, 1e-3), "{expected}");
+            let height = deck.top_height(expected.x, expected.z).unwrap();
+            assert!((height - expected.y).abs() < 1e-3, "{expected}");
         }
 
         // Heights agree with the picking code that reads the same rendered root.
@@ -307,6 +319,13 @@ mod tests {
         // An oriented edge still clips the footprint inside its world-axis bounds.
         root.rotation = Quat::from_rotation_y(0.5) * root.rotation;
         let turned = DeckSlab::for_section(island, section, &root).unwrap();
+        for (x, z) in local_corners {
+            let corner = root.transform_point(Vec3::new(x, 0.0, z));
+            let height = turned.top_height(corner.x, corner.z).unwrap();
+            assert!((height - corner.y).abs() < 1e-3, "{corner}");
+            let point = sweep(corner.to_array(), corner.to_array(), 0.0);
+            assert_eq!(slabs_in_reach([turned], &point), [turned]);
+        }
         let inside = root.transform_point(Vec3::new(74.9, 0.0, 0.0));
         let outside = root.transform_point(Vec3::new(75.1, 0.0, 0.0));
         assert!(turned.top_height(inside.x, inside.z).is_some());
