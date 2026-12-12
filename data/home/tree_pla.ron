@@ -1,0 +1,95 @@
+#![enable(implicit_some)]
+[
+    (id: "PLA-1a", name: "The Count", field: PLA, tier: 1, kind: Held, // V2 L3370
+     known_at_start_by: ["Ironcrown", "Slatehand", "Skyreach", "Vesper", "Rootbound", "Tidewardens"], requires: [], cost: None, // V2 L3370
+     what: "Reading the tide one peak ahead.", // V2 L3370
+     common_use: (id: "PLA-1a.Common", discovery: "PLA-1a", area: Common, object: Common, // V2 L3370
+         first_use: "The tide timer in every match; the Count House bell.", effects: [Text], measures: [], gains: "", // V2 L3370
+         prop: None, mark: None, sounding: false, keel_part: None), // V2 L3370
+     uses: [ // V2 L3370
+     ], first_playable: Data), // V2 L3370
+    (id: "PLA-1b", name: "Salvage Raising", field: PLA, tier: 1, kind: Held, // V2 L3371
+     known_at_start_by: ["Tidewardens", "Rootbound", "Ironcrown"], requires: [], cost: None, // V2 L3371
+     what: "Raising and re-casting what falls.", // V2 L3371
+     common_use: (id: "PLA-1b.Common", discovery: "PLA-1b", area: Common, object: Common, // V2 L3371
+         first_use: "Recovered wreck is re-cast at home; the trace to V1's salvage rules is in the faction section.", effects: [Text], measures: [], gains: "", // V2 L3371
+         prop: None, mark: None, sounding: false, keel_part: None), // V2 L3371
+     uses: [ // V2 L3371
+     ], first_playable: Data), // V2 L3371
+    (id: "PLA-1c", name: "Storm Sealing", field: PLA, tier: 1, kind: Held, // V2 L3372
+     known_at_start_by: ["Tidewardens"], requires: [], cost: None, // V2 L3372
+     what: "Sealing a shell against aether dust.", // V2 L3372
+     common_use: (id: "PLA-1c.Common", discovery: "PLA-1c", area: Common, object: Common, // V2 L3372
+         first_use: "Tidewarden infantry take no Storm damage (V1).", effects: [Text], measures: [], gains: "", // V2 L3372
+         prop: None, mark: None, sounding: false, keel_part: None), // V2 L3372
+     uses: [ // V2 L3372
+     ], first_playable: Data), // V2 L3372
+    (id: "PLA-2a", name: "Tide Harvest", field: PLA, tier: 2, kind: Held, // V2 L3373
+     known_at_start_by: ["Tidewardens"], requires: [], cost: None, // V2 L3373
+     what: "Refining in the wet band.", // V2 L3373
+     common_use: (id: "PLA-2a.Common", discovery: "PLA-2a", area: Common, object: Common, // V2 L3373
+         first_use: "The Tidewarden signature (V1).", effects: [Text], measures: [], gains: "", // V2 L3373
+         prop: None, mark: None, sounding: false, keel_part: None), // V2 L3373
+     uses: [ // V2 L3373
+     ], first_playable: Data), // V2 L3373
+    (id: "PLA-2b", name: "Storm Hold", field: PLA, tier: 2, kind: Held, // V2 L3374
+     known_at_start_by: ["Tidewardens"], requires: [], cost: None, // V2 L3374
+     what: "Hiding an airship from lightning for a short time.", // V2 L3374
+     common_use: (id: "PLA-2b.Common", discovery: "PLA-2b", area: Common, object: Common, // V2 L3374
+         first_use: "The Tidewarden power (V1).", effects: [Text], measures: [], gains: "", // V2 L3374
+         prop: None, mark: None, sounding: false, keel_part: None), // V2 L3374
+     uses: [ // V2 L3374
+     ], first_playable: Data), // V2 L3374
+    (id: "PLA-2c", name: "Long Count", field: PLA, tier: 2, kind: Open, // V2 L3380
+     known_at_start_by: [], requires: [], cost: (aether: 200, headroom_lp: 20, bench_days: 10), // V2 L3380
+     what: "A tide table that reaches a full season ahead instead of one peak.", // V2 L3380
+     common_use: (id: "PLA-2c.Common", discovery: "PLA-2c", area: Common, object: Common, // V2 L3380
+         first_use: "The Count House posts 90 days of tides.", effects: [Text], measures: [], gains: "", // V2 L3380
+         prop: None, mark: None, sounding: false, keel_part: None), // V2 L3380
+     uses: [ // V2 L3380
+         (id: "PLA-2c.People", discovery: "PLA-2c", area: People, object: Service("Season Board"), // V2 L3393
+          first_use: "Tide tables are posted on every terrace and the Count House bell rings forecasts.", // V2 L3393
+          effects: [GleanPerDay(aether: 3, days: None)], // V2 L3393
+          measures: [(Hearth, 3, Perm), (Guard, -1, Perm)], // V2 L3393
+          gains: "Work and market days are planned a season ahead; people trust the board and stop drilling the flood watch.", // V2 L3393
+          prop: Works, mark: "Open Almanac", sounding: false, keel_part: None), // V2 L3393
+         (id: "PLA-2c.Planet", discovery: "PLA-2c", area: Planet, object: Work("Fallow Trim"), // V2 L3394
+          first_use: "Count posts are moored along the Fallow's edge. Before each predicted high tide, crews trim the lowest relic islands up: the Mending relights 6 more cores each Year. Each faction served gleans 2 Aether per day less. PLA-3b costs 4 fewer bench-days.", // V2 L3394
+          effects: [RemainingPerMending(6), GleanPerDay(aether: -2, days: None), Text], // V2 L3394 O-flat
+          measures: [(Ground, 2, Perm), (Guard, 2, Perm), (Hearth, -1, Perm)], // V2 L3394
+          gains: "Fewer relics are swallowed; the crews doing it are not bringing Aether home, and the Tidewardens have intervened once.", // V2 L3394
+          prop: Scaffold, mark: "Storm Watch", sounding: false, keel_part: None), // V2 L3394
+         (id: "PLA-2c.Science", discovery: "PLA-2c", area: Science, object: Method("Season Tables"), // V2 L3395
+          first_use: "PLA bench-days −20%.", // V2 L3395
+          effects: [BenchDayDiscount(fields: [PLA], tiers: [1, 2, 3, 4, 5], percent: 20)], // V2 L3395
+          measures: [(Guard, 1, Perm), (Share, -1, Perm)], // V2 L3395
+          gains: "Planetary research speeds up; the tables stay in the Count House and the Count stays a guild craft.", // V2 L3395
+          prop: Hall, mark: None, sounding: false, keel_part: None), // V2 L3395
+     ], first_playable: Researchable), // V2 L3380
+    (id: "PLA-2d", name: "Storm Salt", field: PLA, tier: 2, kind: Open, // V2 L3381
+     known_at_start_by: [], requires: [], cost: (aether: 200, headroom_lp: 20, bench_days: 10), // V2 L3381
+     what: "Aether dust settled out of storm mist as a dry, stable salt that can be stored and carried.", // V2 L3381
+     common_use: (id: "PLA-2d.Common", discovery: "PLA-2d", area: Common, object: Common, // V2 L3381
+         first_use: "Aether can be lent or given between factions.", effects: [Text], measures: [], gains: "", // V2 L3381
+         prop: None, mark: None, sounding: false, keel_part: None), // V2 L3381
+     uses: [ // V2 L3381
+         (id: "PLA-2d.War", discovery: "PLA-2d", area: War, object: Pattern(Named("P-PLA-2d")), // V2 L3396
+          first_use: "Engineer Hands get packed seals: tougher shells, softer carbines.", // V2 L3396
+          effects: [Pattern(Named("P-PLA-2d"))], // V2 L3396
+          measures: [(Guard, 2, Perm), (Share, -1, Perm)], // V2 L3396
+          gains: "A salting rig goes up on the Roads; the Tidewardens' oldest secret is shared in armour before it reaches any cellar.", // V2 L3396
+          prop: Shell, mark: None, sounding: false, keel_part: None), // V2 L3396
+         (id: "PLA-2d.Science", discovery: "PLA-2d", area: Science, object: Method("Weighed Salt"), // V2 L3397
+          first_use: "Aether is weighed out to the Benches as dry salt, so none is lost in the carrying: tier 2 and 3 projects in every field cost 10% less Aether.", // V2 L3397
+          effects: [AetherDiscount(target: Research(fields: [ENG, MAT, PHY, COM, BIO, PLA], tiers: [2, 3]), amount: Percent(10), days: None)], // V2 L3397
+          measures: [(Share, -1, Perm)], // V2 L3397
+          gains: "Every Bench's Aether goes further; the first salt is measured out to workrooms while the cellars stay empty through the wet Months.", // V2 L3397
+          prop: Hall, mark: None, sounding: false, keel_part: None), // V2 L3397
+         (id: "PLA-2d.Planet", discovery: "PLA-2d", area: Planet, object: Work("Salt the Race"), // V2 L3398
+          first_use: "Salt barges work the Race under the Fallow, which turns visibly paler: 3 fewer cores are lost each Year. Gleaning −1 Aether per day for all (a calmer storm leaches less).", // V2 L3398
+          effects: [Text, GleanPerDay(aether: -1, days: None)], // V2 L3398 O-flat
+          measures: [(Ground, 3, Perm), (Hearth, -1, Perm)], // V2 L3398
+          gains: "The relics are battered less; this Year's salt is not burned at home, and the storm has been pushed for the first time.", // V2 L3398
+          prop: Scaffold, mark: None, sounding: false, keel_part: None), // V2 L3398
+     ], first_playable: DataOnly), // V2 L3381
+]

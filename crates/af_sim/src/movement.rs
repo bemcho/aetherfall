@@ -108,6 +108,7 @@ pub(crate) fn order_move(state: &mut MatchState, squad: SquadId, mut to: Dest, a
         grid.set_resting(here, None);
     }
     to.cell = cell;
+    unit.target = None;
     unit.order = if attack {
         Order::AttackMove { to }
     } else {
@@ -116,8 +117,10 @@ pub(crate) fn order_move(state: &mut MatchState, squad: SquadId, mut to: Dest, a
     state.routes.insert(squad, route);
 }
 
-pub(crate) fn order_stop(state: &mut MatchState, squad: SquadId) {
-    state.squads.get_mut(&squad).expect("checked squad").order = Order::Idle;
+pub(crate) fn order_stop(state: &mut MatchState, squad: SquadId, order: Order) {
+    let unit = state.squads.get_mut(&squad).expect("checked squad");
+    unit.order = order;
+    unit.target = None;
     if let Some(route) = state.routes.get_mut(&squad) {
         route.cells.truncate(1);
     }
@@ -152,10 +155,18 @@ pub(crate) fn displace(state: &mut MatchState, squad: SquadId) {
 }
 
 pub(crate) fn move_squads(state: &mut MatchState, data: &GameData) {
+    for squad in state.squads.values_mut() {
+        squad.still_ticks = squad.still_ticks.saturating_add(1);
+    }
     let walking = state.routes.keys().copied().collect::<Vec<_>>();
     let mut replans = 0;
     for squad in walking {
+        let before = state.squads[&squad].place;
         move_squad(state, data, squad, &mut replans);
+        let unit = state.squads.get_mut(&squad).expect("walking squad");
+        if unit.place != before {
+            unit.still_ticks = 0;
+        }
     }
 }
 
@@ -220,14 +231,14 @@ fn replan(state: &mut MatchState, squad: SquadId, island: IslandId, layer: Layer
         .cell_at(pos)
         .expect("ground position is inside the grid");
     let goal = match unit.order {
-        Order::Idle => here,
+        Order::Idle | Order::Hold | Order::Attack { .. } => here,
         Order::Move { to } | Order::AttackMove { to } => to.cell,
     };
     let route = state.routes.get_mut(&squad).expect("route to replan");
     if let Some((cell, planned)) = plan_from(grid, squad, here, pos, goal) {
         *route = planned;
         match &mut unit.order {
-            Order::Idle => {}
+            Order::Idle | Order::Hold | Order::Attack { .. } => {}
             Order::Move { to } | Order::AttackMove { to } => to.cell = cell,
         }
     } else if free_for(grid, squad, here) {
@@ -295,7 +306,9 @@ fn arrive(state: &mut MatchState, squad: SquadId, island: IslandId, layer: Layer
     if free_for(grid, squad, cell) {
         grid.set_resting(cell, Some(squad));
         let unit = state.squads.get_mut(&squad).expect("arriving squad");
-        unit.order = Order::Idle;
+        if matches!(unit.order, Order::Move { .. } | Order::AttackMove { .. }) {
+            unit.order = Order::Idle;
+        }
         unit.step_carry = 0;
         state.routes.remove(&squad);
     } else {
@@ -319,6 +332,27 @@ fn wait_for_retry(route: &mut Route, wait_until: WaitUntil) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn still_ticks_count_the_ticks_since_the_position_last_changed() {
+        use crate::testkit::{self, BELLWETHER};
+        let (mut sim, ids) =
+            testkit::staged(&[(Seat::West, BULWARK, BELLWETHER, Layer::Deck, 10, 37)]);
+        let id = ids[0];
+        testkit::run(&mut sim, &[], 9);
+        assert_eq!(sim.squad(id).unwrap().still_ticks, 10);
+        let goal = dest(BELLWETHER, 13, 37);
+        let orders = [command(11, Seat::West, &ids, goal)];
+        for _ in 10..=40 {
+            let before = pos(&sim, id);
+            sim.step(&orders);
+            if pos(&sim, id) != before {
+                assert_eq!(sim.squad(id).unwrap().still_ticks, 0);
+            }
+        }
+        assert_eq!(pos(&sim, id), centre(&sim, goal));
+        testkit::run(&mut sim, &[], 47);
+        assert_eq!(sim.squad(id).unwrap().still_ticks, 7);
+    }
     use std::collections::BTreeMap;
 
     use super::*;

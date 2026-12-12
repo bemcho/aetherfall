@@ -1,0 +1,17 @@
+[package]
+name = "af_cards"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+ron.workspace = true
+sha2.workspace = true
+
+[features]
+testkit = []
+
+[dev-dependencies]
+af_cards = { path = ".", features = ["testkit"] }

@@ -1,0 +1,4 @@
+*.ron text eol=lf
+*.log text eol=lf
+*.hashes text eol=lf
+packs/** -text

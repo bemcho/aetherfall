@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Seat, SquadId, Tick, squad::Dest};
+use crate::{Seat, SquadId, Target, Tick, squad::Dest};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Command {
@@ -17,6 +17,13 @@ pub enum Action {
         squads: Vec<SquadId>,
         to: Dest,
         attack: bool,
+    },
+    Attack {
+        squads: Vec<SquadId>,
+        target: Target,
+    },
+    Hold {
+        squads: Vec<SquadId>,
     },
     Stop {
         squads: Vec<SquadId>,
@@ -52,4 +59,5 @@ pub enum Refusal {
     EnemyNear,
     Sealed,
     AlreadyResearched,
+    FriendlyTarget,
 }

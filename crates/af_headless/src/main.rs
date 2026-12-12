@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod homes;
 use std::{
     env,
     fmt::Write as _,
@@ -55,9 +56,12 @@ fn run(args: &[String]) -> Result<String, RunError> {
         .split_first()
         .map(|(command, rest)| (command.as_str(), rest))
     {
+        Some((sub @ ("home-run" | "home-replay" | "home-rerecord"), args)) => {
+            homes::run_home(sub, args)
+        }
         Some(("replay", args)) => replay(args),
         Some(("rerecord", args)) => rerecord(args).map_err(RunError::Input),
-        _ => Err(RunError::Input(USAGE.to_owned())),
+        _ => Err(RunError::Input(format!("{USAGE}\n       {}", homes::USAGE))),
     }
 }
 

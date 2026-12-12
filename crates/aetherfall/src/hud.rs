@@ -300,14 +300,17 @@ fn sync_badge(
 }
 
 fn project_world_text(
-    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    cameras: Query<(&Camera, &GlobalTransform, &gt_camera::OrbitCamera)>,
     scale: Option<Res<UiScale>>,
     mut labels: Query<(&WorldText, &mut Node, &mut Visibility)>,
 ) {
     let camera = cameras
         .single()
         .ok()
-        .and_then(|(camera, transform)| Some((camera, transform, camera.logical_viewport_rect()?)));
+        .filter(|(_, _, orbit)| orbit.0.distance > crate::camera::CLOSE_VIEW_M)
+        .and_then(|(camera, transform, _)| {
+            Some((camera, transform, camera.logical_viewport_rect()?))
+        });
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
     for (anchored, mut node, mut visibility) in &mut labels {
         let position = camera.and_then(|(camera, transform, viewport)| {
@@ -495,6 +498,19 @@ mod tests {
             Some(&Visibility::Hidden)
         );
 
+        look(&mut app, -600.0);
+        visible_left(&app);
+        app.world_mut().write_message(LookAt {
+            x_m: -600.0,
+            y_m: 0.0,
+            distance_m: crate::camera::MIN_ZOOM_M,
+        });
+        app.world_mut().get_mut::<WorldText>(label).unwrap().point = Vec3::new(-600.0, 463.0, 0.0);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(label),
+            Some(&Visibility::Hidden)
+        );
         look(&mut app, -600.0);
         visible_left(&app);
         let behind = app

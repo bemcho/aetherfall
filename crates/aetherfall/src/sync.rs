@@ -31,6 +31,8 @@ const RING_OUTER_RADIUS_M: f32 = 3.3;
 // Allow some headroom for perspective across the ring.
 const RING_STROKE_PX: f32 = 2.5;
 const RING_DIAMETER_PX: f32 = 16.0;
+const CLOSE_RING_DIAMETER_PX: f32 = 32.0;
+const MAX_DECK_RING_PX: f32 = 96.0;
 const MAX_RING_RADIUS_FRACTION: f32 = 0.2;
 
 #[derive(Component)]
@@ -119,6 +121,7 @@ pub(crate) fn add_sync(app: &mut App) {
             Update,
             (
                 sync_squad_views,
+                sync_visibility.after(sync_squad_views),
                 sync_section_views,
                 position_squads
                     .after(sync_squad_views)
@@ -208,23 +211,61 @@ fn update_selection_rings(
         };
         let size = game.sim.islands()[usize::from(island.0)].size;
         let max_radius = metres(size.x.min(size.y)) * MAX_RING_RADIUS_FRACTION;
-        let at = squad.transform_point(ring.translation);
-        if let Some(scale) = ring_scale(camera, &eye, at, squad.rotation) {
-            let scale = scale.min(max_radius / RING_OUTER_RADIUS_M);
-            ring.scale = Vec3::new(scale, scale, 1.0);
+        let centre = squad.translation;
+        if let Ok(screen) = camera.world_to_viewport(&eye, centre)
+            && let Ok(right) =
+                camera.world_to_viewport(&eye, centre + *eye.right() * RING_OUTER_RADIUS_M)
+            && 2.0 * screen.distance(right) > MAX_DECK_RING_PX
+            && let Some(marker) = close_ring(camera, &eye, squad)
+        {
+            ring.set_if_neq(marker);
+            continue;
         }
+        let mut marker = deck_ring();
+        let at = squad.transform_point(marker.translation);
+        let Some(scale) = ring_scale(camera, &eye, at, squad.rotation) else {
+            continue;
+        };
+        let scale = scale.min(max_radius / RING_OUTER_RADIUS_M);
+        marker.scale = Vec3::new(scale, scale, 1.0);
+        ring.set_if_neq(marker);
     }
+}
+
+fn deck_ring() -> Transform {
+    Transform::from_xyz(0.0, RING_LIFT_M - CAPSULE_LIFT_M, 0.0)
+        .with_rotation(Quat::from_rotation_x(-FRAC_PI_2))
+}
+
+// At eye level the feet leave the frame. Put a small facing annulus just
+// in front of the capsule, on the sight line to its centre.
+fn close_ring(camera: &Camera, eye: &GlobalTransform, squad: &Transform) -> Option<Transform> {
+    let towards_eye = eye.translation() - squad.translation;
+    let front = (CAPSULE_LIFT_M + RING_LIFT_M).min(towards_eye.length() * 0.9);
+    let offset = towards_eye.try_normalize()? * front;
+    let at = squad.translation + offset;
+    let centre = camera.world_to_viewport(eye, at).ok()?;
+    let right = camera.world_to_viewport(eye, at + *eye.right()).ok()?;
+    let diameter = centre.distance(right) * 2.0 * RING_OUTER_RADIUS_M;
+    let scale = CLOSE_RING_DIAMETER_PX / diameter;
+    let inverse = squad.rotation.inverse();
+    Some(Transform {
+        translation: inverse * offset,
+        rotation: inverse * eye.rotation(),
+        scale: Vec3::new(scale, scale, 1.0),
+    })
 }
 
 fn ring_scale(camera: &Camera, eye: &GlobalTransform, at: Vec3, rotation: Quat) -> Option<f32> {
     let project = |point| camera.world_to_viewport(eye, point).ok();
-    let (centre, east, north) = (
-        project(at)?,
-        project(at + Vec3::X)?,
-        project(at - rotation * Vec3::Z)?,
-    );
-    // The fixed orbit faces north, so its vertical axis is foreshortened.
-    let pixels_per_m = (east.x - centre.x).abs().min((north.y - centre.y).abs());
+    let centre = project(at)?;
+    let east = project(at + rotation * Vec3::X)? - centre;
+    let north = project(at - rotation * Vec3::Z)? - centre;
+    // The minor radius of the projected unit circle is the smaller singular
+    // value of [east, north]. Its direction varies with yaw and deck lean.
+    let sum = (east + north.perp()).length();
+    let difference = (east - north.perp()).length();
+    let pixels_per_m = (sum - difference).abs() * 0.5;
     if pixels_per_m <= f32::EPSILON {
         return None;
     }
@@ -268,6 +309,7 @@ fn sync_squad_views(
                 .spawn((
                     DespawnOnExit(AppState::Match),
                     SquadView(id),
+                    Visibility::Hidden,
                     Mesh3d(assets.mesh.clone()),
                     MeshMaterial3d(assets.material.clone()),
                 ))
@@ -276,10 +318,68 @@ fn sync_squad_views(
                     Mesh3d(assets.ring.clone()),
                     MeshMaterial3d(assets.ring_material.clone()),
                     NotShadowCaster,
-                    Transform::from_xyz(0.0, RING_LIFT_M - CAPSULE_LIFT_M, 0.0)
-                        .with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
+                    deck_ring(),
                     selection.ring_visibility(id),
                 ));
+        }
+    }
+}
+
+// The current simulation has ground squads and pylons, but no visibility
+// read yet. Use their simulation positions, independent of the camera.
+fn in_sight(game: &Match, target: &af_sim::Squad) -> bool {
+    if target.seat == game.human {
+        return true;
+    }
+    let Place::Ground { island, layer, pos } = target.place else {
+        return false;
+    };
+    let sim = &game.sim;
+    let at = sim.world_pos(target);
+    sim.squads().any(|observer| {
+        let Place::Ground {
+            island: from,
+            layer: level,
+            ..
+        } = observer.place
+        else {
+            return false;
+        };
+        if observer.seat != game.human || level != layer || (layer != Layer::Deck && from != island)
+        {
+            return false;
+        }
+        let sight = af_sim::metres(i64::from(sim.data().unit(observer.unit).sight_m));
+        sim.world_pos(observer).dist2(at) <= sight * sight
+    }) || (layer == Layer::Deck
+        && sim.anchors().iter().any(|anchor| {
+            const PYLON_SIGHT: Len = af_sim::metres(40); // First playable, Fog of war
+            anchor.holder == Some(game.human)
+                && anchor.island == island
+                && anchor.pylon.alive()
+                && anchor.pos.dist2(pos) <= PYLON_SIGHT * PYLON_SIGHT
+        }))
+}
+
+fn sync_visibility(
+    game: Res<Match>,
+    mut last_sample: Local<Option<Tick>>,
+    mut squads: Query<(&SquadView, &mut Visibility)>,
+) {
+    const SIGHT_HZ: Tick = 4;
+    let sample = game.sim.tick() / (af_sim::TICK_HZ / SIGHT_HZ);
+    let refresh = last_sample.replace(sample) != Some(sample);
+    for (view, mut visibility) in &mut squads {
+        if refresh || visibility.is_added() {
+            let visible = game
+                .sim
+                .squad(view.0)
+                .is_some_and(|squad| in_sight(&game, squad));
+            visibility.set_if_neq(if visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
         }
     }
 }
@@ -506,6 +606,131 @@ mod tests {
             root(&mut app, SectionId(12)).unwrap().1.rotation,
             Quat::IDENTITY
         );
+    }
+
+    fn sight_app(scratch: &Scratch, holder: Seat) -> App {
+        let mut app = game_app(scratch, &["--scenario", FALL_SCENARIO]);
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            let scenario = &mut game.log.setup.scenario;
+            // 42 m from the Bulwark and within 40 m of the north Pylon.
+            scenario.squads[1].at.cell.col = 26;
+            scenario.holders = vec![(af_sim::AnchorId(14), holder)];
+            game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        app.world_mut().write_message(crate::driver::LookAt {
+            x_m: -22.0,
+            y_m: 155.0,
+            distance_m: crate::camera::MIN_ZOOM_M,
+        });
+        app.update();
+        app
+    }
+
+    fn enemy_visibility(app: &mut App) -> Visibility {
+        let world = app.world_mut();
+        let orbit = world.query::<&OrbitCamera>().single(world).unwrap();
+        assert_eq!(orbit.0.distance, crate::camera::MIN_ZOOM_M);
+        let mut views = world.query::<(&SquadView, &Visibility)>();
+        *views
+            .iter(world)
+            .find(|(view, _)| view.0 == SquadId(2))
+            .unwrap()
+            .1
+    }
+
+    // Scenarios can only spawn on deck. Probe the same position one layer below.
+    fn assert_underside_hidden(game: &Match) {
+        let mut below = game.sim.squad(SquadId(2)).unwrap().clone();
+        let Place::Ground { ref mut layer, .. } = below.place else {
+            unreachable!()
+        };
+        *layer = Layer::Underside;
+        assert!(!in_sight(game, &below));
+    }
+
+    #[test]
+    fn sight_enters_and_leaves_on_five_tick_boundaries_at_minimum_zoom() {
+        let scratch = Scratch::new("sight-interval");
+        let mut app = sight_app(&scratch, Seat::East);
+        assert_eq!(enemy_visibility(&mut app), Visibility::Hidden);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        let walk_to = |col| Action::Move {
+            squads: vec![SquadId(1)],
+            to: Dest {
+                island: IslandId(6),
+                layer: Layer::Deck,
+                cell: Cell { col, row: 12 },
+            },
+            attack: false,
+        };
+        app.world_mut()
+            .resource_mut::<Match>()
+            .outbox
+            .push(walk_to(6));
+        for tick in 1..=20 {
+            app.update();
+            let game = app.world().resource::<Match>();
+            assert_eq!(game.sim.tick(), tick);
+            let enemy = game.sim.squad(SquadId(2)).unwrap();
+            // The one-cell move reaches exactly 40 m at tick 11, then turns back after tick 15.
+            assert_eq!(
+                in_sight(game, enemy),
+                (11..=16).contains(&tick),
+                "tick {tick}"
+            );
+            if tick == 15 {
+                assert_underside_hidden(game);
+                app.world_mut()
+                    .resource_mut::<Match>()
+                    .outbox
+                    .push(walk_to(5));
+            }
+            let expected = if (15..20).contains(&tick) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            assert_eq!(enemy_visibility(&mut app), expected, "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn only_a_friendly_pylon_reveals_the_enemy_and_only_on_deck() {
+        let scratch = Scratch::new("sight-pylon");
+        for (holder, expected) in [
+            (Seat::East, Visibility::Hidden),
+            (Seat::West, Visibility::Inherited),
+        ] {
+            let mut app = sight_app(&scratch, holder);
+            assert_eq!(enemy_visibility(&mut app), expected);
+            let game = app.world().resource::<Match>();
+            assert_underside_hidden(game);
+        }
+    }
+
+    #[test]
+    fn zooming_to_an_unseen_enemy_does_not_reveal_it() {
+        let scratch = Scratch::new("close-hidden");
+        let mut app = fall_app(&scratch);
+        let sim = &app.world().resource::<Match>().sim;
+        let enemy = SquadId(2);
+        let at = to_world(sim.world_pos(sim.squad(enemy).unwrap()));
+        for distance_m in [crate::camera::MAX_ZOOM_M, crate::camera::MIN_ZOOM_M] {
+            app.world_mut().write_message(crate::driver::LookAt {
+                x_m: at.x,
+                y_m: at.z,
+                distance_m,
+            });
+            app.update();
+            let world = app.world_mut();
+            let mut views = world.query::<(&SquadView, &Visibility)>();
+            let mut visibility = |id| views.iter(world).find(|(view, _)| view.0 == id).unwrap().1;
+            assert_eq!(*visibility(SquadId(1)), Visibility::Inherited);
+            assert_eq!(*visibility(enemy), Visibility::Hidden);
+        }
     }
 
     #[test]

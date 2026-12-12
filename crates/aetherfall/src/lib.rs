@@ -1,5 +1,6 @@
 //! Aetherfall's Bevy app.
 
+mod ambience;
 pub mod args;
 mod camera;
 mod convert;
@@ -16,6 +17,7 @@ mod sync;
 mod text;
 pub mod ui_feedback;
 pub mod ui_theme;
+pub mod widgets;
 
 use bevy::prelude::*;
 use gt_camera::OrbitCameraPlugin;
@@ -45,6 +47,7 @@ pub enum AppState {
 pub enum Action {
     Pause,
     Stop,
+    Follow,
 }
 
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -105,8 +108,10 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
     ui_feedback::add_ui_feedback(app, &flags);
+    ambience::add_ambience(app, &flags);
     app.insert_resource(GameFlags(flags));
     ui_theme::add_ui_theme(app);
+    widgets::add_widgets(app);
     pause::add_pause(app);
     camera::add_camera(app, agent_playtest);
     scene::add_scene(app);
@@ -130,13 +135,17 @@ fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<Q
 
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
     SettingsPlugin::from_args(args, GAME_ID)
+        .reduce_motion_row(true)
         // Keep the saved binding for the old direct Settings shortcut.
         .action("settings", Action::Pause, Binding::Key(KeyCode::Escape))
         .label("settings", text::PAUSE_CONTROL)
         .action("stop", Action::Stop, Binding::Key(KeyCode::KeyS))
         .label("stop", "Stop the selection")
+        .action("follow", Action::Follow, Binding::Key(KeyCode::KeyF))
+        .label("follow", "Focus and follow the selected squad")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
+        .volume_channel(ambience::AMBIENCE, "Ambience")
         .defaults(Defaults {
             display: DisplaySettings {
                 mode: DisplayMode::Windowed,
@@ -211,6 +220,7 @@ pub(crate) mod tests {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, TransformPlugin))
+            .add_message::<bevy::window::WindowEvent>()
             .add_plugins(AssetPlugin::default())
             .init_asset::<Font>()
             .init_asset_loader::<FontLoader>()
@@ -257,14 +267,17 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
-        app.world_mut().write_message(KeyboardInput {
+        let event = KeyboardInput {
             key_code,
             logical_key: Key::Dead(None),
             state,
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
-        });
+        };
+        app.world_mut()
+            .write_message(bevy::window::WindowEvent::KeyboardInput(event.clone()));
+        app.world_mut().write_message(event);
     }
 
     pub(crate) fn tap(app: &mut App, key_code: KeyCode) {
@@ -274,12 +287,27 @@ pub(crate) mod tests {
         app.update();
     }
 
+    pub(crate) fn shift_right_drag(app: &mut App, delta: Vec2) {
+        key(app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        mouse(app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseMotion { delta });
+        app.update();
+        mouse(app, MouseButton::Right, ButtonState::Released);
+        key(app, KeyCode::ShiftLeft, ButtonState::Released);
+        app.update();
+    }
+
     pub(crate) fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
-        app.world_mut().write_message(MouseButtonInput {
+        let event = MouseButtonInput {
             button,
             state,
             window: Entity::PLACEHOLDER,
-        });
+        };
+        app.world_mut()
+            .write_message(bevy::window::WindowEvent::MouseButtonInput(event));
+        app.world_mut().write_message(event);
     }
 
     #[test]

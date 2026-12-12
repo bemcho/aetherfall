@@ -78,9 +78,11 @@ cargo run -p af_headless -- rerecord --all
 |---|---|
 | Left click | Select a squad. |
 | Right click | Move the selected squad. |
+| Shift + right drag | Turn and tilt the camera. Tilt ranges from 5° above level to 35° down up close, and 35°–80° down at strategy distance. Hold either Shift when pressing the button. Release the button to free the cursor. This control cannot yet be rebound. |
+| F | Focus and follow the selected squad. Pan to release. Rebind in Settings → Controls. |
 | S | Stop the selected squad. |
-| Arrow keys, screen edge, or middle-mouse drag | Pan the camera. Agent playtests disable edge pan. |
-| Mouse wheel | Zoom. |
+| Arrow keys, screen edge, or middle-mouse drag | Pan the camera. Edge pan switches off within 25 m and throughout agent playtests. |
+| Mouse wheel | Zoom from 5 to 1,500 m. The view lowers to eye level as you zoom in. |
 | Escape | Pause or resume the match. The pause menu offers Resume, Settings and Quit. Escape returns from Settings or the quit question to the pause menu. |
 | F12 | Quit under `--agent-playtest`. |
 
