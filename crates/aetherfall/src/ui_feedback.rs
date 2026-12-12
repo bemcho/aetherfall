@@ -1472,6 +1472,23 @@ mod tests {
     }
 
     #[test]
+    fn reduce_motion_and_apply_share_the_ui_cue_limiter() {
+        let scratch = Scratch::new("reduce-cues");
+        let mut app = ui_app(&scratch, &[], true);
+        no_template_sounds(&mut app);
+        let root = open_settings(&mut app);
+        key_cue(&mut app, KeyCode::ArrowDown, &[(UiCue::Focus, root)]);
+        key_cue(&mut app, KeyCode::ArrowDown, &[]);
+        key_cue(&mut app, KeyCode::ArrowDown, &[]);
+        key_cue(&mut app, KeyCode::ArrowRight, &[]);
+        step(&mut app, 45);
+        key_cue(&mut app, KeyCode::ArrowDown, &[(UiCue::Focus, root)]);
+        key_cue(&mut app, KeyCode::Enter, &[(UiCue::Press, root)]);
+        assert!(app.world().resource::<ReduceMotion>().setting);
+        assert_eq!(players(&mut app).len(), 1);
+    }
+
+    #[test]
     fn live_settings_and_dialog_widgets_use_the_same_cue_path() {
         let scratch = Scratch::new("template-widgets");
         let mut app = ui_app(&scratch, &[], true);
