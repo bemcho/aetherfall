@@ -468,6 +468,9 @@ fn read_combat_events(
 ) {
     let now = clock.elapsed_secs();
     for message in events.read() {
+        if !message.known_to_human {
+            continue;
+        }
         match message.event {
             SimEvent::UnderAttack { seat, what } if seat == game.human => {
                 if roots.iter().any(|ping| ping.0 == what) || !target_visible(&game, what) {
@@ -1207,6 +1210,7 @@ mod tests {
                 seat: af_sim::Seat::West,
                 what: Target::Squad(SquadId(2)),
             },
+            known_to_human: true,
         };
         for _ in 0..3 {
             app.world_mut().write_message(event.clone());
@@ -1224,6 +1228,22 @@ mod tests {
                 seat: af_sim::Seat::East,
                 what: Target::Squad(SquadId(2)),
             },
+            known_to_human: true,
+        });
+        app.update();
+        {
+            let world = app.world_mut();
+            let mut pings = world.query::<&PingView>();
+            assert_eq!(pings.iter(world).count(), 1);
+        }
+
+        app.world_mut().write_message(SimEventMsg {
+            tick: 0,
+            event: SimEvent::UnderAttack {
+                seat: af_sim::Seat::West,
+                what: Target::Squad(SquadId(3)),
+            },
+            known_to_human: false,
         });
         app.update();
         {
