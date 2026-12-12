@@ -5,6 +5,7 @@ use std::{
 };
 
 use af_cards::{
+    card::Card,
     pack::{PACK_FORMAT, Pack, SourceUse, content_hash, load_pack, write_cards},
     text::sentences,
 };
@@ -12,6 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::checks::{CheckContext, check_card, parse_card, read_cards};
+use crate::tables::Tables;
 
 const INDEPENDENT: [u64; 18] = [
     1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 17, 18, 19, 20, 21, 22, 23,
@@ -117,52 +119,7 @@ pub fn build(
         return Err(errors);
     }
 
-    // The same loaded table from CheckContext supplies both credit text and source URLs.
-    let tables = &ctx.tables;
-    let mut source_cards: BTreeMap<String, Vec<_>> = BTreeMap::new();
-    for card in &parsed {
-        source_cards
-            .entry(card.prov.source.clone())
-            .or_default()
-            .push(card);
-    }
-    let mut sources = Vec::with_capacity(source_cards.len());
-    let mut credits = tables.credits_intro.clone();
-    if !credits.ends_with('\n') {
-        credits.push('\n');
-    }
-    for (source, mut source_rows) in source_cards {
-        let licences: BTreeSet<_> = source_rows
-            .iter()
-            .map(|card| card.prov.licence.as_str())
-            .collect();
-        if licences.len() != 1 {
-            return Err(vec![format!(
-                "source {source:?} uses more than one licence"
-            )]);
-        }
-        let Some(url) = tables.licences.source_urls.get(&source) else {
-            return Err(vec![format!(
-                "source {source:?} has no URL in licences.ron"
-            )]);
-        };
-        source_rows.sort_by(|left, right| {
-            credit_name(left)
-                .cmp(credit_name(right))
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        sources.push(SourceUse {
-            name: source.clone(),
-            cards: source_rows.len() as u32,
-            licence: licences.into_iter().next().unwrap_or_default().into(),
-            url: url.clone(),
-        });
-        credits.push_str(&format!("\n## {source}\n"));
-        for card in source_rows {
-            credits.push_str(&card.prov.attribution);
-            credits.push('\n');
-        }
-    }
+    let (sources, credits) = source_credits(&parsed, &ctx.tables).map_err(|error| vec![error])?;
 
     let cards_ron = write_cards(&parsed);
     let hash = content_hash(cards_ron.as_bytes());
@@ -199,7 +156,53 @@ pub fn build(
     })
 }
 
-fn credit_name(card: &af_cards::card::Card) -> &str {
+fn source_credits(cards: &[Card], tables: &Tables) -> Result<(Vec<SourceUse>, String), String> {
+    let mut source_cards: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for card in cards {
+        let source = card.prov.source.as_str();
+        // The exact name breaks lowercase ties and keeps case variants in separate groups.
+        source_cards
+            .entry((source.to_lowercase(), source))
+            .or_default()
+            .push(card);
+    }
+    let mut sources = Vec::with_capacity(source_cards.len());
+    let mut credits = tables.credits_intro.clone();
+    if !credits.ends_with('\n') {
+        credits.push('\n');
+    }
+    for ((_, source), mut source_rows) in source_cards {
+        let licences: BTreeSet<_> = source_rows
+            .iter()
+            .map(|card| card.prov.licence.as_str())
+            .collect();
+        if licences.len() != 1 {
+            return Err(format!("source {source:?} uses more than one licence"));
+        }
+        let Some(url) = tables.licences.source_urls.get(source) else {
+            return Err(format!("source {source:?} has no URL in licences.ron"));
+        };
+        source_rows.sort_by(|left, right| {
+            credit_name(left)
+                .cmp(credit_name(right))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        sources.push(SourceUse {
+            name: source.into(),
+            cards: source_rows.len() as u32,
+            licence: licences.into_iter().next().unwrap_or_default().into(),
+            url: url.clone(),
+        });
+        credits.push_str(&format!("\n## {source}\n"));
+        for card in source_rows {
+            credits.push_str(&card.prov.attribution);
+            credits.push('\n');
+        }
+    }
+    Ok((sources, credits))
+}
+
+fn credit_name(card: &Card) -> &str {
     card.real
         .as_ref()
         .and_then(|real| real.authors.first())
@@ -738,8 +741,69 @@ fn suffixed_path(path: &Path, suffix: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{cleanup_backup, paths_overlap};
-    use std::fs;
+    use super::{cleanup_backup, paths_overlap, source_credits};
+    use crate::tables::{Tables, read_tables};
+    use af_cards::testkit::fixture_cards;
+    use std::{fs, path::Path};
+
+    fn fixture_tables() -> Tables {
+        read_tables(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tables")).unwrap()
+    }
+
+    fn credit_headings(credits: &str) -> Vec<&str> {
+        credits
+            .lines()
+            .filter_map(|line| line.strip_prefix("## "))
+            .collect()
+    }
+
+    #[test]
+    fn source_entries_and_credit_headings_share_case_insensitive_order() {
+        let mut cards = fixture_cards();
+        let tables = fixture_tables();
+
+        let (sources, credits) = source_credits(&cards, &tables).unwrap();
+        let counts: Vec<_> = sources
+            .iter()
+            .map(|source| (source.name.as_str(), source.cards))
+            .collect();
+        assert_eq!(counts, [("arXiv", 6), ("Wikidata", 5)]);
+        assert_eq!(credit_headings(&credits), ["arXiv", "Wikidata"]);
+
+        cards.reverse();
+        assert_eq!(source_credits(&cards, &tables).unwrap(), (sources, credits));
+    }
+
+    #[test]
+    fn lowercase_ties_keep_distinct_source_names_and_exact_urls() {
+        let mut cards = fixture_cards();
+        cards.truncate(2);
+        cards[1].prov.source = "ARXIV".into();
+        let mut tables = fixture_tables();
+
+        assert_eq!(
+            source_credits(&cards, &tables).unwrap_err(),
+            "source \"ARXIV\" has no URL in licences.ron"
+        );
+        tables
+            .licences
+            .source_urls
+            .insert("ARXIV".into(), "https://example.test/uppercase".into());
+
+        let (sources, credits) = source_credits(&cards, &tables).unwrap();
+        let entries: Vec<_> = sources
+            .iter()
+            .map(|source| (source.name.as_str(), source.cards, source.url.as_str()))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("ARXIV", 1, "https://example.test/uppercase"),
+                ("arXiv", 1, "https://arxiv.org"),
+            ]
+        );
+        assert_eq!(credit_headings(&credits), ["ARXIV", "arXiv"]);
+    }
 
     #[test]
     fn rejects_output_inside_or_around_cards_source() {
