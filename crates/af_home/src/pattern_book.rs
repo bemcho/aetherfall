@@ -1,5 +1,8 @@
 use af_cards::pattern::UnitStat;
-use af_sim::{data::UnitDef, fixed::PerMille};
+use af_sim::{
+    data::{ArmourType, CombatRules, UnitDef},
+    fixed::PerMille,
+};
 pub type Vp100 = i64;
 const HP_DIVISOR: i64 = 10; // V1 L3344
 const DPS_DIVISOR: i64 = 10_000; // V1 L3345, two per-mille factors in hundredths
@@ -9,10 +12,11 @@ const RANGE_DIV_FAR: i64 = 4; // V1 L3346
 const SPEED_WEIGHT: i64 = 2; // V1 L3347
 const ARMOUR_WEIGHT: i64 = 3; // V1 L3348
 
-pub fn base_vp_100(unit: &UnitDef, infantry_pm: PerMille) -> Vp100 {
+pub fn base_vp_100(unit: &UnitDef, combat: &CombatRules) -> Vp100 {
     let soldiers = i64::from(unit.soldiers);
     let hp = soldiers * i64::from(unit.soldier_hp) * 100 / HP_DIVISOR;
     let w = &unit.weapon;
+    let infantry_pm = combat.type_pm.get(w.kind).get(ArmourType::Infantry);
     let dps = soldiers * i64::from(w.damage) * i64::from(w.fire_rate_pm) * i64::from(infantry_pm)
         / DPS_DIVISOR;
     let range = i64::from(w.range_m);
@@ -50,7 +54,7 @@ mod tests {
     use super::*;
     use crate::data::HomeData;
     use af_cards::pattern::PatternKind;
-    use af_sim::data::{DamageType, GameData};
+    use af_sim::data::GameData;
     fn unit(name: &str) -> UnitDef {
         GameData::builtin()
             .units
@@ -58,13 +62,8 @@ mod tests {
             .find(|u| u.name == name)
             .unwrap()
     }
-    // V1 L620–622. M3 supplies these through balance.combat.type_pm.
     fn vp(u: &UnitDef) -> Vp100 {
-        let infantry_pm = match u.weapon.kind {
-            DamageType::Kinetic | DamageType::Energy => 1000,
-            DamageType::Explosive => 1250,
-        };
-        base_vp_100(u, infantry_pm)
+        base_vp_100(u, &GameData::builtin().balance.combat)
     }
     #[test]
     fn base_vp_matches_v1s_worked_checks() {
