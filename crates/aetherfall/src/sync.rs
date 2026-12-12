@@ -608,6 +608,109 @@ mod tests {
         );
     }
 
+    fn sight_app(scratch: &Scratch, holder: Seat) -> App {
+        let mut app = game_app(scratch, &["--scenario", FALL_SCENARIO]);
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            let scenario = &mut game.log.setup.scenario;
+            // 42 m from the Bulwark and within 40 m of the north Pylon.
+            scenario.squads[1].at.cell.col = 26;
+            scenario.holders = vec![(af_sim::AnchorId(14), holder)];
+            game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        app.world_mut().write_message(crate::driver::LookAt {
+            x_m: -22.0,
+            y_m: 155.0,
+            distance_m: crate::camera::MIN_ZOOM_M,
+        });
+        app.update();
+        app
+    }
+
+    fn enemy_visibility(app: &mut App) -> Visibility {
+        let world = app.world_mut();
+        let orbit = world.query::<&OrbitCamera>().single(world).unwrap();
+        assert_eq!(orbit.0.distance, crate::camera::MIN_ZOOM_M);
+        let mut views = world.query::<(&SquadView, &Visibility)>();
+        *views
+            .iter(world)
+            .find(|(view, _)| view.0 == SquadId(2))
+            .unwrap()
+            .1
+    }
+
+    // Scenarios can only spawn on deck. Probe the same position one layer below.
+    fn assert_underside_hidden(game: &Match) {
+        let mut below = game.sim.squad(SquadId(2)).unwrap().clone();
+        let Place::Ground { ref mut layer, .. } = below.place else {
+            unreachable!()
+        };
+        *layer = Layer::Underside;
+        assert!(!in_sight(game, &below));
+    }
+
+    #[test]
+    fn sight_enters_and_leaves_on_five_tick_boundaries_at_minimum_zoom() {
+        let scratch = Scratch::new("sight-interval");
+        let mut app = sight_app(&scratch, Seat::East);
+        assert_eq!(enemy_visibility(&mut app), Visibility::Hidden);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        let walk_to = |col| Action::Move {
+            squads: vec![SquadId(1)],
+            to: Dest {
+                island: IslandId(6),
+                layer: Layer::Deck,
+                cell: Cell { col, row: 12 },
+            },
+            attack: false,
+        };
+        app.world_mut()
+            .resource_mut::<Match>()
+            .outbox
+            .push(walk_to(6));
+        for tick in 1..=20 {
+            app.update();
+            let game = app.world().resource::<Match>();
+            assert_eq!(game.sim.tick(), tick);
+            let enemy = game.sim.squad(SquadId(2)).unwrap();
+            // The one-cell move reaches exactly 40 m at tick 11, then turns back after tick 15.
+            assert_eq!(
+                in_sight(game, enemy),
+                (11..=16).contains(&tick),
+                "tick {tick}"
+            );
+            if tick == 15 {
+                assert_underside_hidden(game);
+                app.world_mut()
+                    .resource_mut::<Match>()
+                    .outbox
+                    .push(walk_to(5));
+            }
+            let expected = if (15..20).contains(&tick) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            assert_eq!(enemy_visibility(&mut app), expected, "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn only_a_friendly_pylon_reveals_the_enemy_and_only_on_deck() {
+        let scratch = Scratch::new("sight-pylon");
+        for (holder, expected) in [
+            (Seat::East, Visibility::Hidden),
+            (Seat::West, Visibility::Inherited),
+        ] {
+            let mut app = sight_app(&scratch, holder);
+            assert_eq!(enemy_visibility(&mut app), expected);
+            let game = app.world().resource::<Match>();
+            assert_underside_hidden(game);
+        }
+    }
+
     #[test]
     fn zooming_to_an_unseen_enemy_does_not_reveal_it() {
         let scratch = Scratch::new("close-hidden");
