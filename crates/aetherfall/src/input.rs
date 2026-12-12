@@ -62,20 +62,20 @@ struct LeftGesture {
     clicks: ClickMemory,
 }
 
-const GROUP_KEYS: [KeyCode; 9] = [
-    KeyCode::Digit1,
-    KeyCode::Digit2,
-    KeyCode::Digit3,
-    KeyCode::Digit4,
-    KeyCode::Digit5,
-    KeyCode::Digit6,
-    KeyCode::Digit7,
-    KeyCode::Digit8,
-    KeyCode::Digit9,
+const GROUP_ACTIONS: [Action; 9] = [
+    Action::Group1,
+    Action::Group2,
+    Action::Group3,
+    Action::Group4,
+    Action::Group5,
+    Action::Group6,
+    Action::Group7,
+    Action::Group8,
+    Action::Group9,
 ];
 
 #[derive(Resource, Default)]
-struct ControlGroups([Vec<SquadId>; GROUP_KEYS.len()]);
+struct ControlGroups([Vec<SquadId>; GROUP_ACTIONS.len()]);
 
 #[derive(Resource, Default)]
 pub(crate) struct MouseGestures {
@@ -414,15 +414,15 @@ fn is_friendly_squad(game: &Match, id: SquadId) -> bool {
 }
 
 fn control_groups_on_key(
-    keys: Res<ButtonInput<KeyCode>>,
+    actions: Res<Actions<Action>>,
     game: Res<Match>,
     mut groups: ResMut<ControlGroups>,
     mut selection: ResMut<Selection>,
     mut gesture: ResMut<LeftGesture>,
 ) {
-    let storing = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    for (slot, &key) in GROUP_KEYS.iter().enumerate() {
-        if !keys.just_pressed(key) {
+    let storing = actions.pressed(Action::GroupModifier);
+    for (slot, &action) in GROUP_ACTIONS.iter().enumerate() {
+        if !actions.just_pressed(action) {
             continue;
         }
         if storing {
@@ -608,7 +608,7 @@ mod tests {
         time::TimeUpdateStrategy,
         window::{CursorGrabMode, CursorOptions, WindowFocused, WindowResolution},
     };
-    use gt_settings::{OpenSettings, SettingsOpen};
+    use gt_settings::{Binding, OpenSettings, Rebind, SettingsOpen};
 
     use super::*;
     use crate::{
@@ -1916,14 +1916,33 @@ mod tests {
         release_left(&mut app);
         assert_eq!(selection(&app), &[FIRST, SECOND]);
 
+        app.world_mut().write_message(Rebind {
+            action: Action::GroupModifier,
+            binding: Binding::Key(KeyCode::AltLeft),
+        });
+        app.world_mut().write_message(Rebind {
+            action: Action::Group9,
+            binding: Binding::Key(KeyCode::KeyN),
+        });
+        app.update();
+
+        // The old defaults stop working after the settings remap.
         key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
         tap(&mut app, KeyCode::Digit9);
         key(&mut app, KeyCode::ControlLeft, ButtonState::Released);
         start_drag(&mut app, window, Vec2::splat(30.0), Vec2::splat(60.0));
         release_left(&mut app);
         assert!(selection(&app).is_empty());
-
         tap(&mut app, KeyCode::Digit9);
+        assert!(selection(&app).is_empty());
+
+        key(&mut app, KeyCode::AltLeft, ButtonState::Pressed);
+        tap(&mut app, KeyCode::KeyN);
+        key(&mut app, KeyCode::AltLeft, ButtonState::Released);
+        start_drag(&mut app, window, Vec2::splat(30.0), Vec2::splat(60.0));
+        release_left(&mut app);
+        assert!(selection(&app).is_empty());
+        tap(&mut app, KeyCode::KeyN);
         assert_eq!(selection(&app), &[FIRST, SECOND]);
         tap(&mut app, KeyCode::Digit1);
         assert_eq!(selection(&app), &[FIRST, SECOND]);
