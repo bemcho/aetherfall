@@ -268,9 +268,6 @@ fn spawn_squad(state: &mut MatchState, data: &GameData, spawn: &SquadSpawn) -> R
         .grids
         .get_mut(usize::from(island.0))
         .ok_or_else(|| format!("island {} is out of range", island.0))?;
-    if layer != Layer::Deck {
-        return Err(format!("layer {layer:?} is unavailable for spawns"));
-    }
     let grid = &mut grids[layer as usize];
     if !grid.walkable(cell) {
         return Err(format!("cell {cell:?} is outside the grid or unwalkable"));
@@ -575,6 +572,29 @@ fn flood_damage(state: &mut MatchState, data: &GameData, island: IslandId) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_scenario_squad_may_start_on_the_underside() {
+        use crate::testkit::{BELLWETHER, staged};
+        let (sim, ids) = staged(&[(
+            Seat::West,
+            "Salvage Crew",
+            BELLWETHER,
+            Layer::Underside,
+            20,
+            37,
+        )]);
+        let grid = sim.grid(BELLWETHER, Layer::Underside);
+        let cell = Cell { col: 20, row: 37 };
+        assert_eq!(
+            sim.squad(ids[0]).unwrap().place,
+            Place::Ground {
+                island: BELLWETHER,
+                layer: Layer::Underside,
+                pos: grid.centre(cell)
+            }
+        );
+        assert_eq!(grid.resting(cell), Some(ids[0]));
+    }
     use super::*;
     use crate::{BridgeId, Cell, Faction, UnitTypeId, aether, metres, trace::Scenario};
 
@@ -740,13 +760,6 @@ mod tests {
                     ..spawn.at
                 },
                 "island",
-            ),
-            (
-                Dest {
-                    layer: Layer::Underside,
-                    ..spawn.at
-                },
-                "layer",
             ),
         ] {
             setup.scenario.squads[0] = SquadSpawn {

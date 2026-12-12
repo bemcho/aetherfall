@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, fmt, fs, path::Path};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
-    CELL_LEN, Cell, CellRect, Faction, IslandKind, LEN_PER_M, Layer, Lp, MilliHp, Pos2, Seat,
-    TICK_HZ, Tick, UnitTypeId, decimetres,
+    CELL_LEN, Cell, CellRect, Faction, IslandKind, LEN_PER_M, Layer, Lp, MilliHp, PerMille, Pos2,
+    Seat, TICK_HZ, Tick, UnitTypeId, decimetres,
     grid::{Grid, snap_inside},
     hash::fnv1a,
     hp_per_tick, seconds,
@@ -120,6 +120,64 @@ pub struct Balance {
     pub caps: CapRules,
     pub fall: FallRules,
     pub bridge: BridgeRules,
+    pub combat: CombatRules,
+    pub suppression: SuppressionRules,
+    pub vision: VisionRules,
+}
+
+#[derive(Debug, Deserialize, Hash)]
+pub struct CombatRules {
+    pub accumulator_full: i32,
+    pub retarget_every_ticks: u32,
+    pub cover_reach_m: i32,
+    pub min_damage_hp: i32,
+    pub type_pm: ByDamage<ByArmour>,
+    pub low_cover_pm: ByDamage<PerMille>,
+    pub high_cover_pm: ByDamage<PerMille>,
+}
+#[derive(Debug, Deserialize, Hash)]
+pub struct ByDamage<T> {
+    pub kinetic: T,
+    pub energy: T,
+    pub explosive: T,
+}
+impl<T> ByDamage<T> {
+    pub fn get(&self, kind: DamageType) -> &T {
+        match kind {
+            DamageType::Kinetic => &self.kinetic,
+            DamageType::Energy => &self.energy,
+            DamageType::Explosive => &self.explosive,
+        }
+    }
+}
+#[derive(Debug, Deserialize, Hash)]
+pub struct ByArmour {
+    pub infantry: PerMille,
+    #[derive(Debug, Deserialize, Hash)]
+    pub structure: PerMille,
+}
+impl ByArmour {
+    pub fn get(&self, armour: ArmourType) -> PerMille {
+        match armour {
+            ArmourType::Infantry => self.infantry,
+            ArmourType::Structure => self.structure,
+        }
+    }
+}
+#[derive(Debug, Deserialize, Hash)]
+pub struct SuppressionRules {
+    pub pinned_at: i32,
+    pub max: i32,
+    pub decay_per_s: i32,
+    pub decay_after_s: u32,
+    pub pinned_fire_pm: PerMille,
+    pub pinned_speed_pm: PerMille,
+}
+#[derive(Debug, Deserialize, Hash)]
+pub struct VisionRules {
+    pub every_ticks: u32,
+    #[derive(Debug, Deserialize, Hash)]
+    pub structure_sight_m: i32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -351,6 +409,11 @@ fn validate_balance(file: &str, balance: &Balance) -> Result<(), DataError> {
     for (key, value) in [
         ("hash_every_ticks", rules.hash_every_ticks),
         ("hard_stop_s", rules.hard_stop_s),
+        (
+            "combat.retarget_every_ticks",
+            balance.combat.retarget_every_ticks,
+        ),
+        ("vision.every_ticks", balance.vision.every_ticks),
     ] {
         if value == 0 {
             return Err(DataError::new(file, format!("{key} must be positive")));
@@ -447,6 +510,12 @@ fn validate_units(file: &str, units: &[UnitDef]) -> Result<(), DataError> {
         if index > usize::from(u8::MAX) {
             return Err(error("units exceed the UnitTypeId range"));
         }
+        if unit.weapon.set_s == 0 {
+            return Err(error("set_s must be positive"));
+        }
+        if unit.weapon.min_range_m < 0 || unit.weapon.range_m < unit.weapon.min_range_m {
+            return Err(error("range_m must reach a nonnegative min_range_m"));
+        }
         if !names.insert(&unit.name) {
             return Err(error("name must be unique"));
         }
@@ -454,6 +523,7 @@ fn validate_units(file: &str, units: &[UnitDef]) -> Result<(), DataError> {
             ("soldiers", i32::from(unit.soldiers)),
             ("soldier_hp", unit.soldier_hp),
             ("speed_mps", unit.speed_mps),
+            ("fire_rate_pm", unit.weapon.fire_rate_pm),
         ] {
             if value <= 0 {
                 return Err(DataError::new(
@@ -731,6 +801,209 @@ impl<'a> ItemCheck<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_combat_blocks_hold_the_canon_values() {
+        let b = GameData::builtin().balance;
+        assert_eq!(b.combat.accumulator_full, 20_000);
+        assert_eq!(b.combat.retarget_every_ticks, 5);
+        assert_eq!(b.combat.cover_reach_m, 3);
+        assert_eq!(
+            b.combat
+                .type_pm
+                .get(DamageType::Kinetic)
+                .get(ArmourType::Structure),
+            250
+        );
+        assert_eq!(
+            b.combat
+                .type_pm
+                .get(DamageType::Energy)
+                .get(ArmourType::Structure),
+            500
+        );
+        assert_eq!(
+            b.combat
+                .type_pm
+                .get(DamageType::Explosive)
+                .get(ArmourType::Infantry),
+            1_250
+        );
+        assert_eq!(*b.combat.low_cover_pm.get(DamageType::Energy), 800);
+        assert_eq!(*b.combat.high_cover_pm.get(DamageType::Kinetic), 350);
+        assert_eq!(*b.combat.high_cover_pm.get(DamageType::Energy), 600);
+        assert_eq!(
+            (
+                b.suppression.pinned_at,
+                b.suppression.max,
+                b.suppression.decay_per_s,
+                b.suppression.decay_after_s
+            ),
+            (50, 100, 5, 3)
+        );
+        assert_eq!(
+            (b.suppression.pinned_fire_pm, b.suppression.pinned_speed_pm),
+            (500, 500)
+        );
+        assert_eq!((b.vision.every_ticks, b.vision.structure_sight_m), (5, 40));
+    }
+    #[test]
+    fn the_eight_units_have_the_first_build_combat_values() {
+        // (name, soldier_hp, armour, speed, sight, damage, kind, fire_rate_pm, range, min_range, suppression, set_s): L3950 to L3959 with the roster rows L3018 to L3021 and L3132 to L3135
+        let rows = [
+            (
+                "Bulwark Squad",
+                140,
+                1,
+                4,
+                40,
+                10,
+                DamageType::Kinetic,
+                900,
+                45,
+                0,
+                8,
+                1,
+            ),
+            (
+                "Breacher Squad",
+                130,
+                0,
+                4,
+                35,
+                16,
+                DamageType::Explosive,
+                500,
+                25,
+                0,
+                9,
+                1,
+            ),
+            (
+                "Shieldline Engineers",
+                100,
+                0,
+                4,
+                40,
+                8,
+                DamageType::Kinetic,
+                1_000,
+                40,
+                0,
+                5,
+                1,
+            ),
+            (
+                "Siege Mortar Team",
+                120,
+                0,
+                3,
+                90,
+                30,
+                DamageType::Explosive,
+                200,
+                90,
+                40,
+                5,
+                2,
+            ),
+            (
+                "Tideline Skirmishers",
+                110,
+                0,
+                6,
+                45,
+                8,
+                DamageType::Kinetic,
+                1_000,
+                45,
+                0,
+                5,
+                1,
+            ),
+            (
+                "Salvage Crew",
+                100,
+                0,
+                5,
+                40,
+                6,
+                DamageType::Kinetic,
+                1_000,
+                35,
+                0,
+                4,
+                1,
+            ),
+            (
+                "Undertow Divers",
+                90,
+                0,
+                4,
+                35,
+                14,
+                DamageType::Explosive,
+                600,
+                10,
+                0,
+                5,
+                1,
+            ),
+            (
+                "Stormlance Team",
+                100,
+                0,
+                4,
+                60,
+                20,
+                DamageType::Energy,
+                300,
+                60,
+                0,
+                3,
+                2,
+            ),
+        ];
+
+        let data = GameData::builtin();
+        assert_eq!(data.units.len(), rows.len());
+        for row in rows {
+            let u = data.unit(data.unit_named(row.0).unwrap());
+            let w = &u.weapon;
+            assert_eq!(u.soldiers, 5);
+            assert_eq!(
+                (
+                    u.name.as_str(),
+                    u.soldier_hp,
+                    u.armour,
+                    u.speed_mps,
+                    u.sight_m,
+                    w.damage,
+                    w.kind,
+                    w.fire_rate_pm,
+                    w.range_m,
+                    w.min_range_m,
+                    w.suppression,
+                    w.set_s
+                ),
+                row
+            );
+        }
+    }
+    #[test]
+    fn a_unit_with_no_soldier_hp_is_refused_at_load() {
+        for (from, to, field) in [
+            ("soldier_hp: 140", "soldier_hp: 0", "soldier_hp"),
+            ("soldiers: 5", "soldiers: 0", "soldiers"),
+            ("fire_rate_pm: 900", "fire_rate_pm: 0", "fire_rate_pm"),
+            ("min_range_m: 0", "min_range_m: 46", "range_m"),
+            ("set_s: 1", "set_s: 0", "set_s"),
+        ] {
+            let copy = DataCopy::new();
+            copy.change("units.ron", |s| s.replacen(from, to, 1));
+            copy.error("units.ron", field);
+        }
+    }
+
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};

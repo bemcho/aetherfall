@@ -107,3 +107,22 @@ impl Squad {
         (pool / soldier_hp + i64::from(pool % soldier_hp != 0)) as u8
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Layer, Seat,
+        testkit::{BELLWETHER, staged},
+    };
+
+    #[test]
+    fn living_soldiers_are_the_pool_over_soldier_hp_rounded_up() {
+        let (sim, ids) = staged(&[(Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37)]);
+        let mut squad = sim.squad(ids[0]).unwrap().clone();
+        let unit = sim.data().unit(squad.unit);
+        for (pool, living) in [(700_000, 5), (560_001, 5), (560_000, 4), (1, 1), (0, 0)] {
+            squad.hp = pool;
+            assert_eq!(squad.living(unit), living);
+        }
+    }
+}
