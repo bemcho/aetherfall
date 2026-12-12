@@ -1,5 +1,7 @@
 //! Aetherfall's Bevy app.
 
+#[cfg(test)]
+mod ambience;
 pub mod args;
 mod camera;
 mod convert;
