@@ -1024,6 +1024,24 @@ mod tests {
         let scratch = Scratch::new("sink-detached-ring");
         let mut app = fall_app(&scratch);
         {
+            let world = app.world_mut();
+            let physical_size = UVec2::new(1_280, 720);
+            let (mut camera, projection) = world
+                .query_filtered::<(&mut Camera, &Projection), With<OrbitCamera>>()
+                .single_mut(world)
+                .unwrap();
+            let Projection::Perspective(projection) = projection else {
+                panic!("expected a perspective orbit camera");
+            };
+            let mut projection = projection.clone();
+            projection.update(physical_size.x as f32, physical_size.y as f32);
+            camera.computed.clip_from_view = projection.get_clip_from_view();
+            camera.computed.target_info = Some(RenderTargetInfo {
+                physical_size,
+                scale_factor: 1.0,
+            });
+        }
+        {
             let mut game = app.world_mut().resource_mut::<Match>();
             game.log.setup.scenario.squads.truncate(1);
             game.log.setup.scenario.squads[0].at.cell.row = 37;
