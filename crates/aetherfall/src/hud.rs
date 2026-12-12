@@ -1280,6 +1280,9 @@ mod tests {
         );
     }
 
+    const VIGIL_PHYSICAL_SIZE: UVec2 = UVec2::new(720, 400);
+    const VIGIL_DISPLAY_SCALE: f32 = 2.0;
+
     fn vigil_labels_app(scratch: &Scratch) -> App {
         let mut app = game_app(scratch, &["--scenario", SKELETON_SCENARIO]);
         {
@@ -1303,11 +1306,12 @@ mod tests {
             panic!("expected a perspective orbit camera");
         };
         let mut projection = projection.clone();
-        projection.update(720.0, 400.0);
+        let size = VIGIL_PHYSICAL_SIZE.as_vec2();
+        projection.update(size.x, size.y);
         camera.computed.clip_from_view = projection.get_clip_from_view();
         camera.computed.target_info = Some(RenderTargetInfo {
-            physical_size: UVec2::new(720, 400),
-            scale_factor: 2.0,
+            physical_size: VIGIL_PHYSICAL_SIZE,
+            scale_factor: VIGIL_DISPLAY_SCALE,
         });
         // The headless app has no UI layout pass, so provide physical node measurements.
         let measured_widths = [204.0, 224.0, 166.0, 174.0, 196.0, 202.0, 220.0];
@@ -1315,7 +1319,7 @@ mod tests {
         for (island, mut node) in labels.iter_mut(world) {
             let width = measured_widths[usize::from(island.0.0)];
             node.unrounded_size = Vec2::new(width, 36.0);
-            node.inverse_scale_factor = 0.5;
+            node.inverse_scale_factor = VIGIL_DISPLAY_SCALE.recip();
         }
         world.write_message(LookAt {
             x_m: -75.0,
@@ -1337,7 +1341,7 @@ mod tests {
                 let (Val::Px(x), Val::Px(y)) = (node.left, node.top) else {
                     panic!("expected a projected pixel position");
                 };
-                let size = measured.unrounded_size / 2.0;
+                let size = measured.unrounded_size() * measured.inverse_scale_factor();
                 let min = Vec2::new(x - size.x * 0.5, y);
                 (
                     island.0,
@@ -1352,7 +1356,8 @@ mod tests {
 
     fn assert_labels_fit_without_overlap(labels: &BTreeMap<IslandId, Rect>) {
         assert_eq!(labels.len(), 7);
-        let viewport = Rect::from_corners(Vec2::ZERO, Vec2::new(360.0, 200.0));
+        let view_size = VIGIL_PHYSICAL_SIZE.as_vec2() / VIGIL_DISPLAY_SCALE;
+        let viewport = Rect::from_corners(Vec2::ZERO, view_size);
         for (id, label) in labels {
             assert!(
                 viewport.contains(label.min) && viewport.contains(label.max),
@@ -1386,17 +1391,27 @@ mod tests {
         let mut camera = world.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
         let mut squad = world.query_filtered::<&GlobalTransform, With<SquadView>>();
         let (camera, eye) = camera.single(world).unwrap();
-        let centre = camera
-            .world_to_viewport(eye, squad.single(world).unwrap().translation())
+        // Project independently of the HUD's logical viewport conversion.
+        let ndc = camera
+            .world_to_ndc(eye, squad.single(world).unwrap().translation())
             .unwrap();
-        let marker = Rect::from_center_size(centre, Vec2::splat(16.0));
-        let readout = Rect::from_corners(centre - Vec2::X * 26.0, centre + Vec2::new(26.0, 31.0));
-        assert!(
-            before
-                .values()
-                .any(|label| !label.intersect(marker).is_empty()),
-            "the unselected layout must cross the future marker"
+        let physical_centre =
+            (Vec2::new(ndc.x, -ndc.y) + Vec2::ONE) * 0.5 * VIGIL_PHYSICAL_SIZE.as_vec2();
+        let centre = physical_centre / VIGIL_DISPLAY_SCALE;
+        // The 2× render uses a 32 px marker and a 104 × 62 px readout.
+        let marker = Rect::from_center_size(centre, Vec2::splat(32.0) / VIGIL_DISPLAY_SCALE);
+        let readout = Rect::from_corners(
+            centre - Vec2::X * (52.0 / VIGIL_DISPLAY_SCALE),
+            centre + Vec2::new(52.0, 62.0) / VIGIL_DISPLAY_SCALE,
         );
+        for (name, bounds) in [("marker", marker), ("readout", readout)] {
+            assert!(
+                before
+                    .values()
+                    .any(|label| !label.intersect(bounds).is_empty()),
+                "the unselected layout must cross the future {name}"
+            );
+        }
 
         app.world_mut()
             .resource_mut::<Selection>()
