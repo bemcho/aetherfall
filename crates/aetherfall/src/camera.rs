@@ -34,11 +34,11 @@ const CLEARANCE_M: f32 = 0.6;
 const EDGE_PX: f32 = 8.0;
 const WHEEL_FACTOR: f32 = 0.9;
 pub(crate) const NEAR_M: f32 = 0.03;
-const STRATEGY_NEAR_M: f32 = 0.1;
-const FAR_M: f32 = 8_000.0;
+pub(crate) const STRATEGY_NEAR_M: f32 = 0.1;
+pub(crate) const FAR_M: f32 = 8_000.0;
 pub(crate) const MAX_ZOOM_M: f32 = 1_500.0; // L3942
 pub(crate) const FOCUS_BOUNDS: [[f32; 2]; 2] = [[-760.0, -160.0], [760.0, 310.0]]; // AC15
-const SKY: Color = Color::srgb(0.05, 0.05, 0.07);
+pub(crate) const SKY: Color = Color::srgb(0.05, 0.05, 0.07);
 
 #[derive(Resource, Clone, Debug)]
 pub(crate) struct DeckRects {
