@@ -7,6 +7,17 @@
       "run": ["cargo build --profile playtest -p aetherfall", "cargo build --profile playtest -p af_headless"],
       "keep": ["target/playtest/aetherfall", "target/playtest/af-headless"]
     },
+    "resize": {
+      "needs": "build",
+      "run": [
+        "rm -f \"$PWQ_TREE/target/playtest/walk-resize/data/aetherfall/settings.txt\"",
+        "\"${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh\" -t resize -c \"$PWQ_TREE\" -b target/playtest/aetherfall -S 1920x1080 -r 'Game ready' -i 'sleep:2 key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:0.5 shot:before key:Down:0.1 key:Right:0.1 key:Right:0.1 sleep:0.4 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:1 shot:after-apply key:Return:0.1 sleep:0.5 shot:kept key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 shot:resumed' \"$@\" -- --skip-menu --scenario data/scenarios/skeleton.ron",
+        "python3 -c 'import struct,sys; expected=[(1280,720),(1600,900),(1600,900),(1600,900)]; paths=sys.argv[1:]; got=[struct.unpack(\">II\",open(path,\"rb\").read(24)[16:24]) for path in paths]; [print(f\"{path}: {size[0]}x{size[1]}\") for path,size in zip(paths,got)]; sys.exit(got != expected)' \"$PWQ_TREE/target/playtest/walk-resize/resize-before.png\" \"$PWQ_TREE/target/playtest/walk-resize/resize-after-apply.png\" \"$PWQ_TREE/target/playtest/walk-resize/resize-kept.png\" \"$PWQ_TREE/target/playtest/walk-resize/resize-resumed.png\""
+      ],
+      "keep": [
+        "target/playtest/walk-resize/**"
+      ]
+    },
     "verify": {
       "needs": "build",
       "mem_gb": 12,

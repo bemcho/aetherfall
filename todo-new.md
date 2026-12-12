@@ -492,6 +492,7 @@ Each board check below runs in `pwq verify` on integration. Require `UI PASS boa
 
 ## High priority
 
+- [ ] **U019 Reproduce and inspect the Settings resolution resize.** `pwq.json`. The standalone `resize` phase needs `build`, enters Settings from Pause, changes Windowed 1280×720 to 1600×900 through keyboard controls, applies and keeps it, then resumes. `pwq resize` → retain before, applied, kept and resumed screenshots and assert their client-window PNG dimensions. Inspect for inset content. M8 Settings and navigation · [M8 plan](</home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md>). S.
 - [ ] **[task/u001-render]** **U001 Render the eleven references.** Mock root `tools/render_boards.py`. `python3 tools/render_boards.py --all --check` → two identical sets, real paintings, fonts and tally PNGs. UI T1. L. needs: M005 for final render.
 - [ ] **[task/u002-compare]** **U002 Publish the reusable region comparator.** Agentic tooling `testing/ui-compare/`. `python3 -m unittest discover -s testing/ui-compare -v` → identity passes, shifted control fails with diff. UI T2. M.
 - [ ] **[agent-4]** **U003 Add --mock-board N and the capture walk.** `args.rs`, `lib.rs`, `main.rs`, `mock_ui/{mod,views}.rs`, `tools/walk_mock_ui.py`, `pwq.json`. `pwq test` → mock_boot_without_match, `pwq verify` → mock-1 ready and F12 with U004. UI T3. L. needs: U001, U002.
