@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const PURE_CRATES: [&str; 4] = ["af_sim", "af_bot", "af_headless", "af_home"];
+const PURE_CRATES: [&str; 5] = ["af_cards", "af_sim", "af_bot", "af_headless", "af_home"];
 
 fn crates_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
