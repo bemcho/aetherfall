@@ -20,6 +20,7 @@ pub struct Flags {
     pub no_sound: bool,
     pub agent_playtest: bool,
     pub fade_rock: bool,
+    pub(crate) battle_requested: bool,
 }
 
 pub fn parse(args: &[String]) -> Result<Flags, String> {
@@ -36,6 +37,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         no_sound: false,
         agent_playtest: false,
         fade_rock: false,
+        battle_requested: false,
     };
     let mut seed_given = false;
     let mut script_has_commands = false;
@@ -81,11 +83,16 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
                     })?;
             }
             "--skip-menu" => flags.skip_menu = true,
-            "--no-sound" => flags.no_sound = true,
             "--agent-playtest" => flags.agent_playtest = true,
             "--fade-rock" => flags.fade_rock = true,
-            _ => {}
+            "--trace-frames" => {} // The template reads the path and traces Match frames.
+            "--no-sound" => {
+                flags.no_sound = true;
+                continue;
+            }
+            _ => continue,
         }
+        flags.battle_requested = true;
     }
     if flags.replay.is_some() && (seed_given || flags.scenario.is_some() || script_has_commands) {
         return Err("--replay: a replay carries its own setup and commands".into());
@@ -175,13 +182,11 @@ mod tests {
     }
 
     #[test]
-    fn the_walker_flags_and_the_stock_flags_are_left_alone() {
+    fn the_stock_flags_are_left_alone() {
         let args = argv([
             "aetherfall",
             "--continue",
             "--new",
-            "--trace-frames",
-            "f.csv",
             "--settings",
             "s.txt",
             "--gpu-quality",
