@@ -3,16 +3,18 @@
 use af_sim::{Action as SimAction, Dest, Layer, Place, SquadId};
 use bevy::{prelude::*, window::PrimaryWindow};
 use gt_camera::OrbitCamera;
-use gt_settings::{Actions, SettingsOpen, settings_closed};
+use gt_settings::{Actions, settings_closed};
 
 use crate::{
     Action, AppState, MatchSystems,
     camera::DeckRects,
     convert::metres,
     driver::{Driver, Match},
+    pause::pause_closed,
     pick::{DeckHit, ray_to_deck, to_pos2},
     select::{PICK_REACH_M, squad_at},
     sync::{SelectionRing, SquadView},
+    ui_feedback::settings_closed_at_frame_start,
 };
 
 #[derive(Resource, Default)]
@@ -34,14 +36,9 @@ pub(crate) struct Pointer {
     pub deck: Option<DeckHit>,
 }
 
-#[derive(Resource, Default)]
-struct SettingsOpenAtFrameStart(bool);
-
 pub(crate) fn add_input(app: &mut App) {
     app.init_resource::<Selection>()
         .init_resource::<Pointer>()
-        .init_resource::<SettingsOpenAtFrameStart>()
-        .add_systems(First, remember_settings_at_frame_start)
         .configure_sets(Update, MatchSystems::Input.before(MatchSystems::Sync))
         .add_systems(
             OnExit(AppState::Match),
@@ -58,22 +55,15 @@ pub(crate) fn add_input(app: &mut App) {
                 (select_on_click, order_on_right_click, stop_on_key)
                     .chain()
                     .run_if(|driver: Res<Driver>| !driver.replaying)
-                    .run_if(|settings: Res<SettingsOpenAtFrameStart>| !settings.0),
+                    .run_if(settings_closed_at_frame_start),
                 show_selection,
             )
                 .chain()
                 .in_set(MatchSystems::Input)
                 .run_if(in_state(AppState::Match))
+                .run_if(pause_closed)
                 .run_if(settings_closed()),
         );
-}
-
-fn remember_settings_at_frame_start(
-    settings: Option<Res<SettingsOpen>>,
-    mut was_open: ResMut<SettingsOpenAtFrameStart>,
-) {
-    // Settings can close in Update while this frame's mouse presses are still active.
-    was_open.0 = settings.is_some();
 }
 
 fn aim_pointer(
@@ -198,7 +188,7 @@ mod tests {
         trace::{Scenario, SquadSpawn},
     };
     use bevy::{input::ButtonState, time::TimeUpdateStrategy};
-    use gt_settings::OpenSettings;
+    use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
     use crate::tests::{SKELETON_SCENARIO, Scratch, app, mouse, tap};

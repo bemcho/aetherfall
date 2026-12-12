@@ -101,6 +101,11 @@ impl FrameModal {
     }
 }
 
+pub(crate) fn settings_closed_at_frame_start(frame: Res<FrameModal>) -> bool {
+    // Closing Settings in Update must keep that frame's inputs with the screen.
+    !frame.settings_open
+}
+
 fn top_dialog(dialogs: &Dialogs) -> Option<Entity> {
     dialogs
         .iter()
@@ -693,7 +698,7 @@ pub(crate) mod fixtures {
         ui_widgets::{Button, ButtonPlugin},
         window::PrimaryWindow,
     };
-    use gt_settings::{Dialog, DialogPlugin, DialogStyle, VolumeChannel};
+    use gt_settings::{Dialog, DialogStyle, VolumeChannel};
 
     use super::{Interactive, Lift, LiftVisual, UiCueEvent};
     use crate::tests::{Scratch, game_app_with, key};
@@ -834,10 +839,6 @@ pub(crate) mod fixtures {
             .insert(InteractionDisabled);
     }
 
-    pub(crate) fn dialogs(app: &mut App) {
-        app.add_plugins(DialogPlugin);
-    }
-
     pub(crate) fn dialog(app: &mut App, z: i32) -> Entity {
         let entity = app
             .world_mut()
@@ -939,14 +940,11 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use crate::{
-        Action,
-        tests::{Scratch, key},
-    };
+    use crate::tests::{Scratch, key};
     use bevy::{input, input_focus::InputFocus, ui_widgets::Activate};
     use gt_settings::{
-        Binding, DialogAnswer, DialogRow, DialogRowNode, MenuMoved, MenuSoundPlugin, MenuSounds,
-        OpenSettings, Question, Rebind, SetVolume,
+        DialogAnswer, DialogRow, DialogRowNode, MenuMoved, MenuSoundPlugin, MenuSounds,
+        OpenSettings, Question, SetVolume,
     };
 
     fn expect(app: &mut App, expected: &[(UiCue, Entity)]) {
@@ -1246,7 +1244,7 @@ mod tests {
     #[test]
     fn a_press_that_opens_or_closes_a_modal_still_plays_its_cue() {
         let opening_scratch = Scratch::new("open-action");
-        let mut opening = ui_app_with(&opening_scratch, &[], false, dialogs);
+        let mut opening = ui_app(&opening_scratch, &[], false);
         let b = button(&mut opening, 0.0);
         opening
             .world_mut()
@@ -1263,7 +1261,6 @@ mod tests {
         for early in [true, false] {
             let scratch = Scratch::new("close-action");
             let mut app = ui_app_with(&scratch, &[], false, |app| {
-                dialogs(app);
                 if early {
                     app.add_observer(close_dialog);
                 }
@@ -1286,7 +1283,7 @@ mod tests {
     #[test]
     fn a_press_uses_dialog_membership_from_the_start_of_the_frame() {
         let scratch = Scratch::new("press-snapshot");
-        let mut app = ui_app_with(&scratch, &[], false, dialogs);
+        let mut app = ui_app(&scratch, &[], false);
         let root = dialog(&mut app, 10);
         let b = in_dialog(&mut app, root);
         app.add_systems(
@@ -1315,7 +1312,7 @@ mod tests {
     #[test]
     fn only_the_open_dialog_makes_sound_behind_a_modal() {
         let scratch = Scratch::new("top-modal");
-        let mut app = ui_app_with(&scratch, &[], false, dialogs);
+        let mut app = ui_app(&scratch, &[], false);
         let high = dialog(&mut app, 20);
         let low = dialog(&mut app, 10);
         let behind = button(&mut app, 0.0);
@@ -1370,7 +1367,6 @@ mod tests {
 
     fn marker_app(scratch: &Scratch) -> App {
         ui_app_with(scratch, &[], false, |app| {
-            dialogs(app);
             app.init_resource::<MarkerPointer>()
                 .add_systems(Update, marker_source.in_set(UiFeedbackSystems::Detect));
         })
@@ -1491,7 +1487,7 @@ mod tests {
     #[test]
     fn live_settings_and_dialog_widgets_use_the_same_cue_path() {
         let scratch = Scratch::new("template-widgets");
-        let mut app = ui_app_with(&scratch, &[], true, dialogs);
+        let mut app = ui_app(&scratch, &[], true);
         no_template_sounds(&mut app);
         let root = open_settings(&mut app);
         let row = settings_row(&mut app);
@@ -1522,7 +1518,7 @@ mod tests {
     #[test]
     fn a_mixed_hoverable_obeys_game_control_eligibility() {
         let scratch = Scratch::new("mixed-hoverable");
-        let mut app = ui_app_with(&scratch, &[], false, dialogs);
+        let mut app = ui_app(&scratch, &[], false);
         let root = dialog(&mut app, 10);
         let b = in_dialog(&mut app, root);
         let hoverable = gt_settings::Hoverable::new(root, 0);
@@ -1576,7 +1572,7 @@ mod tests {
     #[test]
     fn a_mixed_dialog_button_uses_the_dialogs_accepted_confirm() {
         let scratch = Scratch::new("mixed-dialog");
-        let mut app = ui_app_with(&scratch, &[], false, dialogs);
+        let mut app = ui_app(&scratch, &[], false);
         let root = dialog_with_rows(&mut app, None);
         app.world_mut()
             .entity_mut(root)
@@ -1614,7 +1610,7 @@ mod tests {
     #[test]
     fn a_mixed_dialog_button_cues_for_enter_and_space_in_one_frame() {
         let scratch = Scratch::new("mixed-dialog-same-frame");
-        let mut app = ui_app_with(&scratch, &[], false, dialogs);
+        let mut app = ui_app(&scratch, &[], false);
         let root = dialog_with_rows(&mut app, None);
         app.world_mut()
             .entity_mut(root)
@@ -1641,7 +1637,7 @@ mod tests {
     #[test]
     fn escape_and_no_are_focus_cues_through_the_limiter() {
         let scratch = Scratch::new("template-back");
-        let mut app = ui_app_with(&scratch, &[], false, dialogs);
+        let mut app = ui_app(&scratch, &[], false);
         let root = open_settings(&mut app);
         key_cue(&mut app, KeyCode::Escape, &[(UiCue::Focus, root)]);
         assert!(!app.world().contains_resource::<SettingsOpen>());
@@ -1653,12 +1649,6 @@ mod tests {
         key_cue(&mut app, KeyCode::Escape, &[]);
         assert!(!app.world().contains_resource::<SettingsOpen>());
 
-        // M1 binds Escape to open Settings in the match. Give the fixture's
-        // dialog sole use of Escape until M6 wires dialog input into the game.
-        app.world_mut().write_message(Rebind {
-            action: Action::Settings,
-            binding: Binding::Key(KeyCode::F10),
-        });
         let root = dialog_with_rows(
             &mut app,
             Some(Question {
@@ -2055,7 +2045,7 @@ mod tests {
     #[test]
     fn opening_a_dialog_or_a_notice_makes_no_cue() {
         let scratch = Scratch::new("silent-dialog");
-        let mut app = ui_app_with(&scratch, &[], true, dialogs);
+        let mut app = ui_app(&scratch, &[], true);
         dialog(&mut app, 10);
         notice(&mut app);
         step(&mut app, 6);
