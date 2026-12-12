@@ -10,7 +10,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 - U can start U001 and U002 independently (finish U001 with M005 fonts) and request missing screen designs (U018). Reserve U003 with M001, M002 and M010.
 
-- Fix B001–B006 on `camera-shift-rotate` (reviewed changes through b819a8c, current tip c99f451). Get a fresh review and gate the combined candidate today. The previous green walks predate the findings.
+- Get a fresh review and gate the combined camera and box-selection candidate. Earlier green walks predate the camera fixes and the box-selection check.
 - Land pause-menu → select-fix → playtest-integration → corrected camera, preserving the existing merges. Then start M3. R can repair packsmith and verify the pure Home branch now. M can check the elevation PIN, fonts and audio now.
 - **Owner only.** Hand-run merged local main (select, orbit, pause, Settings, resume and tide fall), then push Aetherfall main when satisfied. The Tripo models are the owner's (2026-12-12), so there is no rights-clearance step; approve any Table art credit spend before generation. Handmade kit work can proceed at zero credits.
 
@@ -28,20 +28,11 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 ## High priority
 
-### Review · [camera findings](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/launch-m2-strait-tide-falls-attempt1-111430-xu7ymhw8/result.md)
-
-- [ ] **[agent-1]** **B001 Reject occluded picks at 5 m.** `input.rs`. `pwq test` → both capsule/deck depth orders. Camera review Important 1. M.
-- [ ] **[agent-1]** **B002 Assign Shift and right press once in event order.** `camera.rs`, `input.rs`. `pwq test` → both same-frame orders and quick clicks. Camera review Important 2. M.
-- [ ] **[agent-1]** **B003 Raycast live section faces for orders.** `camera.rs`, `input.rs`. `pwq test` → shallow lean hits and departed faces. Camera review Important 3. M.
-- [ ] **[agent-1]** **B004 Exercise fog transitions at minimum zoom.** `sync.rs`. `pwq test` → five-tick entry/exit, Pylon and layer isolation. Camera review Nit 1. S.
-- [ ] **[agent-1]** **B005 Extract camera setup and edge pan policy.** `camera.rs`. `pwq test` → orbit, pan and playtest gates unchanged. Camera review Nit 2. S.
-- [ ] **[agent-1]** **B006 Describe close-range depth eligibility.** `arch-readme.md`. `pwq test` → both depth cases match the text. Camera review Nit 3. S. needs: B001.
-
 ### Playtest branches · [reports](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/)
 
 - [ ] **[agent-1]** **B007 Integrate pause-menu 0d150c9 with the Settings limit tracked in Shared T1.** `pause.rs`. `pwq verify` → skeleton pause, focus and resume. Reports pause-menu-rereview2.md. S. Serial, first merge in the playtest stack.
 - [ ] **[agent-1]** **B008 Integrate select-fix 256c1da and check ring limits.** `sync.rs`, `select.rs`. `pwq verify` → skeleton at 300 and 1,500 m plus 720×400 at 2×, check the 12 m Vigil cap. Reports select-fix5.md and select-fix-rereview3.md. M. Serial, shares input with pause.
-- [ ] **[agent-1]** **B009 Land the reviewed stack through d46a0dd and fixed camera.** `input.rs`, `camera.rs`, `pwq.json`. `pwq verify` → skeleton feet and cap, Shift orbit, F follow and tide-fall replay. Reports camera-shift-rotate.md. M. Serial, preserve both merges and re-review B001–B006.
+- [ ] **[agent-1]** **B009 Land the reviewed stack through d46a0dd and fixed camera.** `input.rs`, `camera.rs`, `pwq.json`. `pwq verify` → skeleton feet and cap, Shift orbit, F follow and tide-fall replay. Reports camera-shift-rotate.md. M. Serial, preserve both merges and re-review the camera fixes.
 - [ ] **[agent-1]** **B010 Set BEVY_ASSET_ROOT="$PWD" in both retained binary examples.** `README.md`. `pwq build` then run both examples with fonts loaded. M2 T15 · [hand run](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/briefs/m2-select-bug.md). S.
 
 ### Selection follow-up · [known limits](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/select-fix-rereview3.md)

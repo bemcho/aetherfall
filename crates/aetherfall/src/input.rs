@@ -1,7 +1,13 @@
 //! Turns match input into selection changes and queued simulation orders.
 
-use af_sim::{Action as SimAction, Dest, Layer, Place, SquadId};
-use bevy::{prelude::*, window::PrimaryWindow};
+use af_sim::{Action as SimAction, Dest, IslandId, Layer, Place, Pos2, Seat, Squad, SquadId};
+use bevy::{
+    input::{InputSystems, common_conditions::input_just_pressed},
+    picking::{hover::HoverMap, pointer::PointerId},
+    prelude::*,
+    ui::UiScale,
+    window::{PrimaryWindow, WindowEvent},
+};
 use gt_camera::OrbitCamera;
 use gt_settings::{Actions, settings_closed};
 
@@ -12,9 +18,10 @@ use crate::{
     driver::{Driver, Match},
     pause::pause_closed,
     pick::{DeckHit, DeckSurface, ray_to_deck, to_pos2},
-    select::{Candidate, outline_distance_squared, pick},
+    select::{Candidate, OnScreen, box_select, is_drag, outline_distance_squared, pick},
     sync::{SelectionRing, SquadView},
     ui_feedback::settings_closed_at_frame_start,
+    ui_theme::UiTheme,
 };
 
 #[derive(Resource, Default)]
@@ -36,23 +43,84 @@ pub(crate) struct Pointer {
     pub deck: Option<DeckHit>,
 }
 
+#[derive(Resource, Default)]
+pub(crate) struct OnScreenSquads(pub Vec<OnScreen>);
+
+#[derive(Resource, Default)]
+struct LeftGesture(Option<LeftPress>);
+
+struct LeftPress {
+    start: Vec2,
+    last: Vec2,
+    // Clicks take effect immediately. Restore the old selection once a box starts.
+    before_click: Option<Vec<SquadId>>,
+}
+
+impl LeftPress {
+    fn bounds(&self) -> Option<Rect> {
+        self.before_click
+            .is_none()
+            .then(|| Rect::from_corners(self.start, self.last))
+    }
+}
+
+#[derive(Component)]
+struct SelectionBox;
+
 pub(crate) fn add_input(app: &mut App) {
     app.init_resource::<Selection>()
         .init_resource::<Pointer>()
+        .init_resource::<OnScreenSquads>()
+        .init_resource::<LeftGesture>()
+        .add_systems(OnEnter(AppState::Match), spawn_selection_box)
+        .add_systems(
+            PreUpdate,
+            cancel_on_focus_loss
+                .after(InputSystems)
+                .run_if(in_state(AppState::Match)),
+        )
+        .add_systems(
+            Update,
+            cancel_gesture
+                .run_if(not(pause_closed.and_then(settings_closed())))
+                .run_if(in_state(AppState::Match)),
+        )
+        .add_systems(
+            PostUpdate,
+            draw_selection_box
+                .before(bevy::ui::UiSystems::Layout)
+                .run_if(in_state(AppState::Match)),
+        )
         .configure_sets(Update, MatchSystems::Input.before(MatchSystems::Sync))
         .add_systems(
             OnExit(AppState::Match),
-            |mut selection: ResMut<Selection>, mut pointer: ResMut<Pointer>| {
-                selection.0.clear();
-                *pointer = Pointer::default();
-            },
+            (
+                cancel_gesture,
+                |mut selection: ResMut<Selection>,
+                 mut pointer: ResMut<Pointer>,
+                 mut projected: ResMut<OnScreenSquads>| {
+                    selection.0.clear();
+                    *pointer = Pointer::default();
+                    projected.0.clear();
+                },
+            ),
         )
         .add_systems(
             Update,
             (
+                project_squads,
                 aim_pointer,
+                (
+                    select_on_click
+                        .run_if(input_just_pressed(MouseButton::Left))
+                        .run_if(pointer_off_ui),
+                    update_box,
+                )
+                    .chain()
+                    .run_if(|driver: Res<Driver>| !driver.replaying)
+                    .run_if(settings_closed_at_frame_start),
                 prune_selection,
-                (select_on_click, order_on_right_click, stop_on_key)
+                (order_on_right_click, stop_on_key)
                     .chain()
                     .run_if(|driver: Res<Driver>| !driver.replaying)
                     .run_if(settings_closed_at_frame_start),
@@ -64,6 +132,147 @@ pub(crate) fn add_input(app: &mut App) {
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         );
+}
+
+fn project_squads(
+    cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    views: Query<(&SquadView, &GlobalTransform)>,
+    surfaces: Query<(&DeckSurface, &Transform)>,
+    game: Res<Match>,
+    mut projected: ResMut<OnScreenSquads>,
+) {
+    projected.0.clear();
+    let Ok((camera, eye)) = cameras.single() else {
+        return;
+    };
+    let Some(viewport) = camera.logical_viewport_rect() else {
+        return;
+    };
+    for (view, transform) in &views {
+        if game
+            .sim
+            .squad(view.0)
+            .and_then(|squad| friendly_deck_position(squad, game.human))
+            .is_none()
+        {
+            continue;
+        }
+        // The capsule mesh is centred on its interpolated view transform.
+        let centre = transform.translation();
+        if let Ok(at) = camera.world_to_viewport(eye, centre)
+            && viewport.contains(at)
+            && let Ok(ray) = camera.viewport_to_world(eye, at)
+            && ray_to_deck(ray, surfaces.iter())
+                .is_none_or(|hit| (centre - ray.origin).dot(*ray.direction) <= hit.distance)
+        {
+            projected.0.push(OnScreen { squad: view.0, at });
+        }
+    }
+    projected.0.sort_unstable_by_key(|s| s.squad);
+}
+
+fn pointer_off_ui(hover: Option<Res<HoverMap>>, nodes: Query<(), With<Node>>) -> bool {
+    hover
+        .as_deref()
+        .and_then(|map| map.get(&PointerId::Mouse))
+        .is_none_or(|hits| !hits.keys().any(|&entity| nodes.contains(entity)))
+}
+
+fn cancel_gesture(mut gesture: ResMut<LeftGesture>) {
+    gesture.0 = None;
+}
+
+fn cancel_on_focus_loss(
+    mut events: MessageReader<WindowEvent>,
+    windows: Query<(), With<PrimaryWindow>>,
+    mut buttons: ResMut<ButtonInput<MouseButton>>,
+    mut gesture: ResMut<LeftGesture>,
+) {
+    for event in events.read() {
+        if let WindowEvent::WindowFocused(focus) = event
+            && !focus.focused
+            && windows.contains(focus.window)
+        {
+            gesture.0 = None;
+            // The release may go to another window, leaving edge pan suspended.
+            buttons.reset(MouseButton::Left);
+        }
+    }
+}
+
+fn update_box(
+    buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    pointer: Res<Pointer>,
+    projected: Res<OnScreenSquads>,
+    mut gesture: ResMut<LeftGesture>,
+    mut selection: ResMut<Selection>,
+) {
+    let Some(press) = &mut gesture.0 else {
+        return;
+    };
+    // A release outside the window has no cursor position.
+    if let Some(cursor) = pointer.screen {
+        press.last = cursor;
+    }
+    if is_drag(press.start, press.last)
+        && let Some(previous) = press.before_click.take()
+    {
+        selection.0 = previous;
+    }
+    if buttons.pressed(MouseButton::Left) {
+        return;
+    }
+    if let Some(bounds) = press.bounds() {
+        let inside = box_select(bounds, &projected.0);
+        if !inside.is_empty() && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            selection.0.extend(inside);
+            selection.0.sort_unstable();
+            selection.0.dedup();
+        } else {
+            selection.0 = inside;
+        }
+        info!("Box selected {} squads", selection.0.len());
+    }
+    gesture.0 = None;
+}
+
+fn spawn_selection_box(mut commands: Commands) {
+    commands.spawn((
+        SelectionBox,
+        Node {
+            position_type: PositionType::Absolute,
+            display: Display::None,
+            ..default()
+        },
+        BorderColor::all(UiTheme::ACCENT),
+        BackgroundColor(UiTheme::ACCENT.with_alpha(0.12)),
+        GlobalZIndex(-1),
+        Pickable::IGNORE,
+        DespawnOnExit(AppState::Match),
+    ));
+}
+
+fn draw_selection_box(
+    gesture: Res<LeftGesture>,
+    scale: Option<Res<UiScale>>,
+    mut node: Single<&mut Node, With<SelectionBox>>,
+) {
+    let Some(bounds) = gesture.0.as_ref().and_then(LeftPress::bounds) else {
+        if node.display != Display::None {
+            node.display = Display::None;
+        }
+        return;
+    };
+    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let min = bounds.min / scale;
+    let size = bounds.size() / scale;
+    node.display = Display::Flex;
+    node.left = Val::Px(min.x);
+    node.top = Val::Px(min.y);
+    node.width = Val::Px(size.x);
+    node.height = Val::Px(size.y);
+    node.border = UiRect::all(Val::Px(1.0 / scale));
 }
 
 fn aim_pointer(
@@ -87,8 +296,19 @@ fn prune_selection(game: Res<Match>, mut selection: ResMut<Selection>) {
     selection.0.retain(|&id| game.sim.squad(id).is_some());
 }
 
+fn friendly_deck_position(squad: &Squad, human: Seat) -> Option<(IslandId, Pos2)> {
+    match squad.place {
+        Place::Ground {
+            island,
+            layer: Layer::Deck,
+            pos,
+        } if squad.seat == human => Some((island, pos)),
+        _ => None,
+    }
+}
+
 fn select_on_click(
-    buttons: Res<ButtonInput<MouseButton>>,
+    mut gesture: ResMut<LeftGesture>,
     pointer: Res<Pointer>,
     game: Res<Match>,
     cameras: Query<(&Camera, &GlobalTransform, &OrbitCamera)>,
@@ -96,9 +316,9 @@ fn select_on_click(
     meshes: Res<Assets<Mesh>>,
     mut selection: ResMut<Selection>,
 ) {
-    if !buttons.just_pressed(MouseButton::Left) {
+    let Some(start) = pointer.screen else {
         return;
-    }
+    };
     let projection = pointer.screen.zip(cameras.single().ok());
     // A three-metre ground allowance spans hundreds of pixels at eye level.
     // Use one ranking for the entire click, including when a distant deck
@@ -113,15 +333,8 @@ fn select_on_click(
     });
     let squads = views.iter().filter_map(|(view, mesh, transform)| {
         let squad = game.sim.squad(view.0)?;
-        let Place::Ground {
-            island,
-            layer: Layer::Deck,
-            pos,
-        } = squad.place
-        else {
-            return None;
-        };
-        if squad.seat != game.human || ground.is_some_and(|hit| hit.island != island) {
+        let (island, pos) = friendly_deck_position(squad, game.human)?;
+        if ground.is_some_and(|hit| hit.island != island) {
             return None;
         }
         let screen = projection.and_then(|(cursor, (camera, eye, _))| {
@@ -143,7 +356,11 @@ fn select_on_click(
         })
     });
     let picked = pick(squads);
-    selection.0.clear();
+    gesture.0 = Some(LeftPress {
+        start,
+        last: start,
+        before_click: Some(std::mem::take(&mut selection.0)),
+    });
     selection.0.extend(picked);
     if !selection.0.is_empty() {
         info!("Selected {} squads", selection.0.len());
@@ -237,7 +454,7 @@ mod tests {
     use std::{fs, time::Duration};
 
     use af_sim::{
-        Cell, IslandId, Order, Seat, Tick,
+        BridgeId, Cell, LipId, Order, Tick,
         trace::{Scenario, SquadSpawn},
     };
     use bevy::{
@@ -245,7 +462,7 @@ mod tests {
         input::{ButtonState, mouse::MouseButtonInput},
         math::DVec2,
         time::TimeUpdateStrategy,
-        window::WindowResolution,
+        window::{WindowFocused, WindowResolution},
     };
     use gt_settings::{OpenSettings, SettingsOpen};
 
@@ -415,6 +632,292 @@ mod tests {
             });
         }
         app.update();
+    }
+
+    fn cursor(app: &mut App, window: Entity, position: Option<Vec2>) {
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_cursor_position(position);
+    }
+
+    fn start_drag(app: &mut App, window: Entity, from: Vec2, to: Vec2) {
+        cursor(app, window, Some(from));
+        mouse(app, MouseButton::Left, ButtonState::Pressed);
+        app.update();
+        cursor(app, window, Some(to));
+        app.update();
+    }
+
+    fn release_left(app: &mut App) {
+        mouse(app, MouseButton::Left, ButtonState::Released);
+        app.update();
+    }
+
+    #[test]
+    fn box_select_replaces_adds_and_excludes_enemies_and_outside_squads() {
+        let scratch = Scratch::new("input-box");
+        let mut scenario: Scenario =
+            ron::from_str(&fs::read_to_string(SKELETON_SCENARIO).unwrap()).unwrap();
+        for col in [74, 104] {
+            let mut squad = scenario.squads[0].clone();
+            squad.at.cell.col = col;
+            scenario.squads.push(squad);
+        }
+        let mut enemy = scenario.squads[0].clone();
+        enemy.at.cell.col = 69;
+        enemy.seat = Seat::East;
+        enemy.unit = "Tideline Skirmishers".to_owned();
+        scenario.squads.push(enemy);
+        let path = scratch.0.join("box.ron");
+        fs::write(&path, ron::to_string(&scenario).unwrap()).unwrap();
+        let (mut app, window) = projected_match(
+            &scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1280, 720),
+            2.0,
+            false,
+        );
+        app.update();
+        let centres = &app.world().resource::<OnScreenSquads>().0;
+        assert_eq!(centres.len(), 3);
+        let [first, second, third] = [0, 1, 2].map(|i| centres[i].at);
+        let pad = Vec2::splat(8.0);
+        start_drag(&mut app, window, second + pad, first - pad);
+        assert!(selection(&app).is_empty());
+        cursor(&mut app, window, None);
+        release_left(&mut app);
+        assert_eq!(selection(&app), &[FIRST, SquadId(2)]);
+
+        start_drag(&mut app, window, second - pad, third + pad);
+        key(&mut app, KeyCode::ShiftRight, ButtonState::Pressed);
+        release_left(&mut app);
+        assert_eq!(selection(&app), &[FIRST, SquadId(2), SquadId(3)]);
+        start_drag(&mut app, window, Vec2::splat(30.0), Vec2::splat(60.0));
+        release_left(&mut app);
+        assert!(selection(&app).is_empty());
+        key(&mut app, KeyCode::ShiftRight, ButtonState::Released);
+        start_drag(&mut app, window, second - pad, third + pad);
+        release_left(&mut app);
+        assert_eq!(selection(&app), &[SquadId(2), SquadId(3)]);
+        start_drag(&mut app, window, third - pad, third + pad);
+        release_left(&mut app);
+        assert_eq!(selection(&app), &[SquadId(3)]);
+        start_drag(&mut app, window, Vec2::splat(30.0), Vec2::splat(60.0));
+        release_left(&mut app);
+        assert!(selection(&app).is_empty());
+    }
+
+    #[test]
+    fn click_and_box_eligibility_requires_a_friendly_ground_squad_on_the_deck() {
+        let scratch = Scratch::new("input-eligible");
+        let app = skeleton(&scratch);
+        let game = game(&app);
+        let mut squad = game.sim.squad(FIRST).unwrap().clone();
+        let (island, pos) = friendly_deck_position(&squad, game.human).unwrap();
+        assert_eq!(island, STILLHOLD);
+        assert_eq!(friendly_deck_position(&squad, Seat::East), None);
+
+        for place in [
+            Place::Ground {
+                island,
+                layer: Layer::Underside,
+                pos,
+            },
+            Place::Span {
+                bridge: BridgeId(0),
+                along: 0,
+            },
+            Place::Transfer {
+                island,
+                lip: LipId(0),
+                to: Layer::Underside,
+                ticks_left: 1,
+            },
+        ] {
+            squad.place = place;
+            assert_eq!(
+                friendly_deck_position(&squad, game.human),
+                None,
+                "{place:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn box_select_only_includes_centres_in_front_of_the_first_deck() {
+        let scratch = Scratch::new("input-box-depth");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        look_at(&mut app, -600.0, MIN_ZOOM_M);
+        let centre = Vec2::new(640.0, 360.0);
+        let pad = Vec2::splat(20.0);
+        for hidden in [false, true] {
+            start_drag(&mut app, window, centre - pad, centre + pad);
+            let world = app.world_mut();
+            let (camera, eye) = world
+                .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+                .single(world)
+                .unwrap();
+            let ray = camera.viewport_to_world(eye, centre).unwrap();
+            let hit =
+                ray_to_deck(ray, world.query::<(&DeckSurface, &Transform)>().iter(world)).unwrap();
+            let depth = hit.distance + if hidden { 1.0 } else { -1.0 };
+            *world
+                .query_filtered::<&mut GlobalTransform, With<SquadView>>()
+                .single_mut(world)
+                .unwrap() = GlobalTransform::from_translation(ray.get_point(depth));
+
+            release_left(&mut app);
+            let expected: &[SquadId] = if hidden { &[] } else { &[FIRST] };
+            assert_eq!(selection(&app), expected);
+        }
+    }
+
+    #[test]
+    fn box_projection_clears_when_the_viewport_or_camera_is_lost() {
+        let scratch = Scratch::new("input-box-stale");
+        let (mut app, _) = projected_skeleton(&scratch, 1.0, true);
+        app.update();
+        assert_eq!(app.world().resource::<OnScreenSquads>().0.len(), 1);
+
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let target = world
+            .get_mut::<Camera>(camera)
+            .unwrap()
+            .computed
+            .target_info
+            .take();
+        app.update();
+        assert!(app.world().resource::<OnScreenSquads>().0.is_empty());
+
+        app.world_mut()
+            .get_mut::<Camera>(camera)
+            .unwrap()
+            .computed
+            .target_info = target;
+        app.update();
+        assert_eq!(app.world().resource::<OnScreenSquads>().0.len(), 1);
+        app.world_mut().despawn(camera);
+        app.update();
+        assert!(app.world().resource::<OnScreenSquads>().0.is_empty());
+    }
+
+    #[test]
+    fn losing_window_focus_cancels_the_box_and_releases_edge_pan() {
+        let scratch = Scratch::new("input-box-focus");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, false);
+        let mut boxes = app
+            .world_mut()
+            .query_filtered::<&Node, With<SelectionBox>>();
+        start_drag(
+            &mut app,
+            window,
+            Vec2::new(580.0, 310.0),
+            Vec2::new(700.0, 410.0),
+        );
+        assert_eq!(boxes.single(app.world()).unwrap().display, Display::Flex);
+
+        let world = app.world_mut();
+        world.get_mut::<Window>(window).unwrap().focused = false;
+        world.write_message(WindowEvent::WindowFocused(WindowFocused {
+            window,
+            focused: false,
+        }));
+        app.update();
+        assert_eq!(boxes.single(app.world()).unwrap().display, Display::None);
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<MouseButton>>()
+                .pressed(MouseButton::Left)
+        );
+        let world = app.world_mut();
+        let mut controls = world.query_filtered::<&gt_camera::OrbitControls, With<OrbitCamera>>();
+        assert!(controls.single(world).unwrap().edge_pan.is_some());
+
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        release_left(&mut app);
+        assert!(selection(&app).is_empty());
+    }
+
+    #[test]
+    fn box_select_draws_in_logical_pixels_at_both_zoom_limits() {
+        let scratch = Scratch::new("input-box-zoom");
+        let (mut app, window) = projected_skeleton(&scratch, 2.0, false);
+        let mut boxes = app
+            .world_mut()
+            .query_filtered::<&Node, With<SelectionBox>>();
+        for distance in [MIN_ZOOM_M, MAX_ZOOM_M] {
+            look_at(&mut app, -600.0, distance);
+            start_drag(
+                &mut app,
+                window,
+                Vec2::new(600.0, 340.0),
+                Vec2::new(40.0, 20.0),
+            );
+            let node = boxes.single(app.world()).unwrap();
+            assert_eq!(node.display, Display::Flex);
+            assert_eq!(node.left, Val::Px(40.0));
+            assert_eq!(node.top, Val::Px(20.0));
+            assert_eq!(node.width, Val::Px(560.0));
+            assert_eq!(node.height, Val::Px(320.0));
+            release_left(&mut app);
+            assert_eq!(boxes.single(app.world()).unwrap().display, Display::None);
+            assert_eq!(selection(&app), &[FIRST]);
+        }
+    }
+
+    #[test]
+    fn box_select_ignores_a_press_on_a_hud_widget() {
+        use bevy::picking::backend::HitData;
+
+        let scratch = Scratch::new("input-box-hud");
+        let mut app = skeleton(&scratch);
+        select_first(&mut app);
+        let widget = app.world_mut().spawn(Node::default()).id();
+        let mut hover = HoverMap::default();
+        hover
+            .entry(PointerId::Mouse)
+            .or_default()
+            .insert(widget, HitData::new(Entity::PLACEHOLDER, 0.0, None, None));
+        app.insert_resource(hover);
+        point(&mut app, STILLHOLD, [50.0, 50.0]);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        app.update();
+        app.world_mut().remove_resource::<HoverMap>();
+        app.world_mut().resource_mut::<Pointer>().screen = Some(Vec2::splat(200.0));
+        release_left(&mut app);
+        assert_eq!(selection(&app), &[FIRST]);
+    }
+
+    #[test]
+    fn box_select_small_motion_keeps_the_press_pick() {
+        let scratch = Scratch::new("input-box-click");
+        let mut app = skeleton(&scratch);
+        point(&mut app, STILLHOLD, [0.0, 0.0]);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        app.update();
+        point(&mut app, STILLHOLD, [50.0, 50.0]);
+        app.world_mut().resource_mut::<Pointer>().screen = Some(Vec2::new(103.0, 100.0));
+        release_left(&mut app);
+        assert_eq!(selection(&app), &[FIRST]);
+    }
+
+    #[test]
+    fn box_select_cannot_start_in_pause_and_finish_after_resume() {
+        let scratch = Scratch::new("input-box-pause");
+        let mut app = skeleton(&scratch);
+        select_first(&mut app);
+        tap(&mut app, KeyCode::Escape);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        app.update();
+        tap(&mut app, KeyCode::Escape);
+        app.world_mut().resource_mut::<Pointer>().screen = Some(Vec2::splat(200.0));
+        release_left(&mut app);
+        assert_eq!(selection(&app), &[FIRST]);
     }
 
     #[test]
