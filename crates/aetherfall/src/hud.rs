@@ -38,6 +38,8 @@ const READOUT_SEGMENT_WIDTH: f32 = 7.2;
 const WORLD_LABEL_GAP_PX: f32 = 3.0;
 // The compact selection ring in sync uses a 16 px logical viewport diameter.
 const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
+// Space below the squad centre for both selection rings at tactical zooms.
+const READOUT_RING_CLEARANCE_PX: f32 = 18.0;
 const PING_SIZE: f32 = 24.0;
 const TRACER_SHOWN_S: f32 = 0.15;
 
@@ -633,13 +635,14 @@ fn project_overlays(
         .ok()
         .and_then(|(camera, transform)| Some((camera, transform, camera.logical_viewport_rect()?)));
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let readout_offset = readout_top_offset(scale);
     for (anchor, mut node, mut visibility) in &mut readouts {
         if let Some((camera, transform, viewport)) = camera
             && let Ok(point) = camera.world_to_viewport(transform, anchor.0)
             && viewport.contains(point)
         {
             node.left = Val::Px((point.x - viewport.min.x) / scale);
-            node.top = Val::Px((point.y - viewport.min.y) / scale);
+            node.top = Val::Px((point.y - viewport.min.y) / scale + readout_offset);
             visibility.set_if_neq(Visibility::Inherited);
         } else {
             visibility.set_if_neq(Visibility::Hidden);
@@ -684,6 +687,20 @@ fn project_overlays(
             visibility.set_if_neq(Visibility::Hidden);
         }
     }
+}
+
+fn readout_top_offset(scale: f32) -> f32 {
+    let shadow_overhang = Elevation::Chip
+        .spec()
+        .shadows
+        .iter()
+        .map(|shadow| {
+            // Bevy extends each side by three blur radii and scales vertical spread by aspect.
+            let half_spread = shadow.spread_px * (READOUT_ROOT_HEIGHT / READOUT_ROOT_WIDTH) * 0.5;
+            3.0 * shadow.blur_px + half_spread - shadow.y_px
+        })
+        .fold(0.0, f32::max);
+    READOUT_RING_CLEARANCE_PX / scale + shadow_overhang
 }
 
 fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
@@ -964,6 +981,7 @@ fn project_world_text(
         return;
     };
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let readout_bottom = readout_top_offset(scale) + READOUT_ROOT_HEIGHT;
     let project = |world_point| {
         let point = camera.world_to_viewport(eye, world_point).ok()?;
         viewport.contains(point).then_some(point)
@@ -991,7 +1009,7 @@ fn project_world_text(
         occupied.push(
             Rect {
                 min: centre - Vec2::new(half_width, radius),
-                max: centre + Vec2::new(half_width, radius.max(READOUT_ROOT_HEIGHT)),
+                max: centre + Vec2::new(half_width, radius.max(readout_bottom)),
             }
             .inflate(WORLD_LABEL_GAP_PX),
         );
@@ -1119,11 +1137,13 @@ mod tests {
     };
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo},
+        mesh::VertexAttributeValues,
         time::TimeUpdateStrategy,
     };
 
     use super::*;
     use crate::driver::LookAt;
+    use crate::sync::SelectionRing;
     use crate::tests::{SKELETON_SCENARIO, Scratch, game_app, tap};
 
     const FALL_SCENARIO: &str = concat!(
@@ -1412,7 +1432,7 @@ mod tests {
     const VIGIL_PHYSICAL_SIZE: UVec2 = UVec2::new(720, 400);
     const VIGIL_DISPLAY_SCALE: f32 = 2.0;
 
-    fn vigil_labels_app(scratch: &Scratch) -> App {
+    fn vigil_app(scratch: &Scratch, physical_size: UVec2, scale_factor: f32) -> App {
         let mut app = game_app(scratch, &["--scenario", SKELETON_SCENARIO]);
         {
             let mut game = app.world_mut().resource_mut::<Match>();
@@ -1435,13 +1455,19 @@ mod tests {
             panic!("expected a perspective orbit camera");
         };
         let mut projection = projection.clone();
-        let size = VIGIL_PHYSICAL_SIZE.as_vec2();
+        let size = physical_size.as_vec2();
         projection.update(size.x, size.y);
         camera.computed.clip_from_view = projection.get_clip_from_view();
         camera.computed.target_info = Some(RenderTargetInfo {
-            physical_size: VIGIL_PHYSICAL_SIZE,
-            scale_factor: VIGIL_DISPLAY_SCALE,
+            physical_size,
+            scale_factor,
         });
+        app
+    }
+
+    fn vigil_labels_app(scratch: &Scratch) -> App {
+        let mut app = vigil_app(scratch, VIGIL_PHYSICAL_SIZE, VIGIL_DISPLAY_SCALE);
+        let world = app.world_mut();
         // The headless app has no UI layout pass, so provide physical node measurements.
         let measured_widths = [204.0, 224.0, 166.0, 174.0, 196.0, 202.0, 220.0];
         let mut labels = world.query::<(&IslandLabel, &mut ComputedNode)>();
@@ -1457,6 +1483,98 @@ mod tests {
         });
         app.update();
         app
+    }
+
+    #[test]
+    fn vigil_readout_paint_clears_the_deck_ring_and_compact_marker() {
+        let scratch = Scratch::new("vigil-readout-clearance");
+        for (physical_size, scale_factor) in [
+            (UVec2::new(1280, 720), 1.0),
+            (VIGIL_PHYSICAL_SIZE, 1.0),
+            (VIGIL_PHYSICAL_SIZE, VIGIL_DISPLAY_SCALE),
+        ] {
+            for distance_m in [300.0, crate::camera::MAX_ZOOM_M] {
+                let mut app = vigil_app(&scratch, physical_size, scale_factor);
+                app.world_mut().write_message(LookAt {
+                    x_m: -75.0,
+                    y_m: -15.0,
+                    distance_m,
+                });
+                app.update();
+                app.world_mut()
+                    .resource_mut::<Selection>()
+                    .0
+                    .push(SquadId(1));
+                tap(&mut app, KeyCode::KeyF);
+
+                let world = app.world_mut();
+                let mut cameras =
+                    world.query::<(&Camera, &GlobalTransform, &gt_camera::OrbitCamera)>();
+                let mut rings = world.query_filtered::<
+                    (&Mesh3d, &GlobalTransform, &Visibility),
+                    With<SelectionRing>,
+                >();
+                let mut overlays = world.query::<(&Node, &GlobalZIndex)>();
+                let mut readouts =
+                    world.query_filtered::<(&Node, &BoxShadow, &Visibility), With<ReadoutView>>();
+                let (camera, eye, orbit) = cameras.single(world).unwrap();
+                assert_eq!(orbit.0.distance, distance_m);
+                let (mesh, ring, visibility) = rings.single(world).unwrap();
+                assert_eq!(*visibility, Visibility::Inherited);
+                let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+                let Some(VertexAttributeValues::Float32x3(vertices)) =
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                else {
+                    panic!("expected positions on the selection mesh");
+                };
+                let deck_bottom = vertices
+                    .iter()
+                    .map(|&vertex| {
+                        let point = ring.transform_point(Vec3::from_array(vertex));
+                        camera.world_to_viewport(eye, point).unwrap().y * scale_factor
+                    })
+                    .fold(f32::NEG_INFINITY, f32::max);
+
+                let compact = overlays.iter(world).find_map(|(node, z_index)| {
+                    (z_index.0 == -1
+                        && node.display != Display::None
+                        && node.border_radius == BorderRadius::MAX)
+                        .then_some(node)
+                });
+                assert_eq!(
+                    compact.is_some(),
+                    distance_m == crate::camera::MAX_ZOOM_M || scale_factor == 2.0
+                );
+                let mut ring_bottom = deck_bottom;
+                if let Some(node) = compact {
+                    let (Val::Px(top), Val::Px(height)) = (node.top, node.height) else {
+                        panic!("expected compact marker pixel bounds");
+                    };
+                    ring_bottom = ring_bottom.max((top + height) * scale_factor);
+                }
+
+                let (node, shadows, visibility) = readouts.single(world).unwrap();
+                assert_eq!(*visibility, Visibility::Inherited);
+                let Val::Px(top) = node.top else {
+                    panic!("expected a projected readout");
+                };
+                let mut painted_top = top;
+                for shadow in &shadows.0 {
+                    let (Val::Px(offset), Val::Px(blur)) = (shadow.y_offset, shadow.blur_radius)
+                    else {
+                        panic!("expected pixel offsets and blur on the chip's shadows");
+                    };
+                    assert_eq!(shadow.spread_radius, Val::Px(0.0));
+                    // The renderer's shadow quad extends three blur radii past the face.
+                    painted_top = painted_top.min(top + offset - 3.0 * blur);
+                }
+                let painted_top = (painted_top * scale_factor).floor();
+                assert!(
+                    painted_top > ring_bottom.ceil(),
+                    "{physical_size} @ {scale_factor}x, {distance_m} m: readout paint at {painted_top}px, ring ends at {ring_bottom}px"
+                );
+            }
+        }
     }
 
     fn measured_label_bounds(app: &mut App) -> BTreeMap<IslandId, Rect> {
