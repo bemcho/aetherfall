@@ -10,7 +10,7 @@ pub(crate) struct Candidate {
     pub id: SquadId,
     /// Squared logical pixel gap and squared camera distance in metres.
     pub screen: Option<(f32, f32)>,
-    /// None only when the ray misses every deck. Other islands are filtered before picking.
+    /// None for silhouette-only picks at close range or when the ray misses every deck.
     pub ground_squared: Option<f32>,
 }
 

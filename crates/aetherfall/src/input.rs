@@ -91,7 +91,7 @@ fn select_on_click(
     buttons: Res<ButtonInput<MouseButton>>,
     pointer: Res<Pointer>,
     game: Res<Match>,
-    cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    cameras: Query<(&Camera, &GlobalTransform, &OrbitCamera)>,
     views: Query<(&SquadView, &Mesh3d, &GlobalTransform)>,
     meshes: Res<Assets<Mesh>>,
     mut selection: ResMut<Selection>,
@@ -100,6 +100,12 @@ fn select_on_click(
         return;
     }
     let projection = pointer.screen.zip(cameras.single().ok());
+    // A three-metre ground allowance spans hundreds of pixels at eye level.
+    // Use one ranking for the entire click, including when a distant deck
+    // lies behind the near capsule.
+    let close = projection
+        .is_some_and(|(_, (_, _, orbit))| orbit.0.distance <= crate::camera::CLOSE_VIEW_M);
+    let deck = pointer.deck.filter(|_| !close);
     let squads = views.iter().filter_map(|(view, mesh, transform)| {
         let squad = game.sim.squad(view.0)?;
         let Place::Ground {
@@ -110,10 +116,10 @@ fn select_on_click(
         else {
             return None;
         };
-        if squad.seat != game.human || pointer.deck.is_some_and(|hit| hit.island != island) {
+        if squad.seat != game.human || deck.is_some_and(|hit| hit.island != island) {
             return None;
         }
-        let screen = projection.and_then(|(cursor, (camera, eye))| {
+        let screen = projection.and_then(|(cursor, (camera, eye, _))| {
             let mut vertices = projected_vertices(camera, eye, meshes.get(&mesh.0)?, transform)?;
             let gap = outline_distance_squared(cursor, &mut vertices)?;
             Some((
@@ -121,7 +127,7 @@ fn select_on_click(
                 eye.translation().distance_squared(transform.translation()),
             ))
         });
-        let ground_squared = pointer.deck.map(|hit| {
+        let ground_squared = deck.map(|hit| {
             Vec2::from_array(hit.local).distance_squared(Vec2::new(metres(pos.x), metres(pos.y)))
         });
         Some(Candidate {
@@ -145,15 +151,17 @@ fn projected_vertices(
     transform: &GlobalTransform,
 ) -> Option<Vec<Vec2>> {
     // Use the rendered capsule, including the radius and perspective at each cap.
-    mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
-        .as_float3()?
-        .iter()
-        .map(|&vertex| {
-            camera
-                .world_to_viewport(eye, transform.transform_point(Vec3::from_array(vertex)))
-                .ok()
-        })
-        .collect()
+    let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+    Some(
+        positions
+            .iter()
+            .filter_map(|&vertex| {
+                camera
+                    .world_to_viewport(eye, transform.transform_point(Vec3::from_array(vertex)))
+                    .ok()
+            })
+            .collect(),
+    )
 }
 
 fn order_on_right_click(
@@ -235,7 +243,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        camera::MAX_ZOOM_M,
+        camera::{MAX_ZOOM_M, MIN_ZOOM_M},
         driver::LookAt,
         tests::{SKELETON_SCENARIO, Scratch, app, game_app, key, mouse, shift_right_drag, tap},
     };
@@ -501,6 +509,26 @@ mod tests {
     }
 
     #[test]
+    fn click_the_capsule_at_either_zoom_limit() {
+        let scratch = Scratch::new("input-zoom-limits");
+        for scale in [1.0, 2.0] {
+            let (mut app, window) = projected_skeleton(&scratch, scale, true);
+            for distance in [MIN_ZOOM_M, MAX_ZOOM_M] {
+                look_at(&mut app, -600.0, distance);
+                click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+                assert_eq!(selection(&app), &[FIRST]);
+                tap(&mut app, KeyCode::KeyF);
+                if distance == MIN_ZOOM_M {
+                    click_pixel(&mut app, window, DVec2::new(800.0, 180.0));
+                    assert_eq!(selection(&app), &[FIRST]);
+                }
+                click_pixel(&mut app, window, DVec2::new(1200.0, 110.0));
+                assert!(selection(&app).is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn a_distant_squad_keeps_its_logical_pixel_click_allowance() {
         let scratch = Scratch::new("input-projected-squad-far");
         let (mut app, window) = projected_skeleton(&scratch, 2.0, false);
@@ -544,12 +572,17 @@ mod tests {
     #[test]
     fn click_allowance_starts_at_the_drawn_edge_at_each_zoom_and_scale() {
         let scratch = Scratch::new("input-projected-outline");
-        let outward = Vec2::new(1.0, -1.0).normalize();
         for size in [UVec2::new(1_280, 720), UVec2::new(3_840, 2_160)] {
             for scale in [1.0, 2.0] {
                 let (mut app, window) =
                     projected_match(&scratch, SKELETON_SCENARIO, size, scale, false);
-                for distance in [300.0, MAX_ZOOM_M] {
+                for distance in [MIN_ZOOM_M, 300.0, MAX_ZOOM_M] {
+                    // The upper cap can extend beyond the viewport at 5 m.
+                    let outward = if distance == MIN_ZOOM_M {
+                        Vec2::X
+                    } else {
+                        Vec2::new(1.0, -1.0).normalize()
+                    };
                     look_at(&mut app, -600.0, distance);
                     let world = app.world_mut();
                     let mut cameras =
@@ -579,7 +612,8 @@ mod tests {
                     {
                         let physical = (edge + outward * gap) * scale;
                         click_pixel(&mut app, window, physical.as_dvec2());
-                        if gap > 0.0
+                        if distance != MIN_ZOOM_M
+                            && gap > 0.0
                             && let Some(deck) = app.world().resource::<Pointer>().deck
                             && deck.island == STILLHOLD
                         {
@@ -671,10 +705,9 @@ mod tests {
         for scale in [1.0, 2.0] {
             let (mut app, window) = projected_skeleton(&scratch, scale, false);
             click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
-            for distance in [300.0, MAX_ZOOM_M] {
-                if distance == MAX_ZOOM_M {
-                    zoom_out(&mut app);
-                }
+            for distance in [MIN_ZOOM_M, 300.0, MAX_ZOOM_M] {
+                look_at(&mut app, -600.0, distance);
+                tap(&mut app, KeyCode::KeyF);
                 let world = app.world_mut();
                 let mut cameras = world.query::<(&Camera, &GlobalTransform, &OrbitCamera)>();
                 let mut rings = world.query_filtered::<
@@ -695,7 +728,9 @@ mod tests {
                     .unwrap();
                 let project = |vertex| {
                     let point = ring.transform_point(Vec3::from_array(vertex));
-                    assert!((point.y - 460.05).abs() < 1e-3);
+                    if distance != MIN_ZOOM_M {
+                        assert!((point.y - 460.05).abs() < 1e-3);
+                    }
                     camera.world_to_viewport(eye, point).unwrap()
                 };
                 let (mut min, mut max) =
@@ -709,6 +744,7 @@ mod tests {
                     min = min.min(outer);
                     max = max.max(outer);
                 }
+                assert!((max - min).max_element() <= 96.0);
                 let diameter = (max - min).min_element();
                 assert!(
                     diameter >= 14.0,

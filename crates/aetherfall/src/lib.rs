@@ -45,6 +45,7 @@ pub enum AppState {
 pub enum Action {
     Pause,
     Stop,
+    Follow,
 }
 
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -135,6 +136,8 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .label("settings", text::PAUSE_CONTROL)
         .action("stop", Action::Stop, Binding::Key(KeyCode::KeyS))
         .label("stop", "Stop the selection")
+        .action("follow", Action::Follow, Binding::Key(KeyCode::KeyF))
+        .label("follow", "Focus and follow the selected squad")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .defaults(Defaults {
