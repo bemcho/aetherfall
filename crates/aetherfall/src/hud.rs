@@ -1,7 +1,9 @@
 //! Tide clock, order hint and screen-space text anchored over islands and sections.
 
+use std::collections::BTreeMap;
+
 use af_sim::{
-    IslandId, SectionId, SimEvent, SquadId, TICK_HZ, Target, Tick, map::SectionState, tide,
+    IslandId, Pos3, SectionId, SimEvent, SquadId, TICK_HZ, Target, Tick, map::SectionState, tide,
 };
 use bevy::{
     camera::{CameraUpdateSystems, visibility::VisibilitySystems},
@@ -16,17 +18,22 @@ use crate::{
     AppState, MatchSystems,
     convert::{badge_point, label_point, to_world},
     driver::{Match, SimEventMsg},
-    pick::OrderMode,
+    input::Selection,
+    pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
-    sync::ViewSync,
+    sync::{SquadView, ViewSync},
     text,
     ui_theme::{UiFont, UiTheme},
 };
 
 const READOUT_WIDTH: f32 = 40.0;
 const READOUT_ROOT_WIDTH: f32 = 52.0;
+const READOUT_ROOT_HEIGHT: f32 = 31.0;
 const READOUT_SEGMENT_GAP: f32 = 1.0;
 const READOUT_SEGMENT_WIDTH: f32 = 7.2;
+const WORLD_LABEL_GAP_PX: f32 = 3.0;
+// The compact selection ring in sync uses a 16 px logical viewport diameter.
+const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
 const PING_SIZE: f32 = 24.0;
 const TRACER_SHOWN_S: f32 = 0.15;
 
@@ -82,6 +89,12 @@ struct WorldText {
     offset_y: f32,
 }
 
+struct ProjectedWorldText {
+    entity: Entity,
+    position: Vec2,
+    size: Vec2,
+}
+
 #[derive(Component)]
 struct AttackMoveHint;
 
@@ -114,6 +127,20 @@ type HudTextQuery<'w, 's> = Query<
         &'static mut Text,
         &'static mut TextFont,
         &'static mut TextColor,
+    ),
+>;
+
+type WorldTextQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static WorldText,
+        Option<&'static IslandLabel>,
+        Option<&'static FloodBadge>,
+        &'static ComputedNode,
+        &'static mut Node,
+        &'static mut Visibility,
     ),
 >;
 
@@ -378,7 +405,7 @@ fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
         Node {
             position_type: PositionType::Absolute,
             width: Val::Px(READOUT_ROOT_WIDTH),
-            height: Val::Px(31.0),
+            height: Val::Px(READOUT_ROOT_HEIGHT),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
             row_gap: Val::Px(2.0),
@@ -482,11 +509,11 @@ fn read_combat_events(
         }
         match message.event {
             SimEvent::UnderAttack { seat, what } if seat == game.human => {
-                if roots.iter().any(|ping| ping.0 == what) || !target_visible(&game, what) {
+                if roots.iter().any(|ping| ping.0 == what) {
                     continue;
                 }
-                if ping_log.should_ping(what, now)
-                    && let Some(point) = target_world_pos(&game, what)
+                if let Some(point) = visible_target_pos(&game, what)
+                    && ping_log.should_ping(what, now)
                 {
                     info!("Ping: under attack {what:?}");
                     commands.spawn((
@@ -511,21 +538,15 @@ fn read_combat_events(
                 let Some(shooter) = game.sim.squad(squad) else {
                     continue;
                 };
-                if shooter.seat != game.human && !game.sim.sees(game.human, squad) {
+                if !game.sim.sees(game.human, squad) {
                     continue;
                 }
-                if !target_visible(&game, target) {
-                    continue;
-                }
-                let (Some(from), Some(to)) = (
-                    target_world_pos(&game, Target::Squad(squad)),
-                    target_world_pos(&game, target),
-                ) else {
+                let Some(to) = visible_target_pos(&game, target) else {
                     continue;
                 };
                 commands.spawn((
                     TracerView {
-                        from: to_world(from),
+                        from: to_world(game.sim.world_pos(shooter)),
                         to: to_world(to),
                         expires_at: now + TRACER_SHOWN_S,
                     },
@@ -550,19 +571,25 @@ fn read_combat_events(
     }
 }
 
-fn target_visible(game: &Match, target: Target) -> bool {
+fn visible_target_pos(game: &Match, target: Target) -> Option<Pos3> {
+    let sim = &game.sim;
     match target {
-        Target::Squad(id) => game
-            .sim
-            .squad(id)
-            .is_some_and(|squad| squad.seat == game.human || game.sim.sees(game.human, id)),
-        _ => false,
-    }
-}
-
-fn target_world_pos(game: &Match, target: Target) -> Option<af_sim::Pos3> {
-    match target {
-        Target::Squad(id) => game.sim.squad(id).map(|squad| game.sim.world_pos(squad)),
+        Target::Squad(id) if sim.sees(game.human, id) => {
+            sim.squad(id).map(|squad| sim.world_pos(squad))
+        }
+        Target::Pylon(id) => {
+            // Pylons are public map features, even on a fog-shaded deck.
+            let anchor = sim.anchors().get(usize::from(id.0))?;
+            if !sim.sections()[usize::from(anchor.section.0)].attached() {
+                return None;
+            }
+            let island = &sim.islands()[usize::from(anchor.island.0)];
+            Some(Pos3 {
+                x: island.centre.x + anchor.pos.x,
+                y: island.centre.y + anchor.pos.y,
+                alt: island.deck_alt,
+            })
+        }
         _ => None,
     }
 }
@@ -880,32 +907,166 @@ fn sync_badge(
 fn project_world_text(
     cameras: Query<(&Camera, &GlobalTransform, &gt_camera::OrbitCamera)>,
     scale: Option<Res<UiScale>>,
-    mut labels: Query<(&WorldText, &mut Node, &mut Visibility)>,
+    selection: Res<Selection>,
+    squads: Query<(&SquadView, &GlobalTransform, &Visibility), Without<WorldText>>,
+    surfaces: Query<(&DeckSurface, &Transform)>,
+    mut texts: WorldTextQuery,
 ) {
-    let camera = cameras
+    let Some((camera, eye, viewport)) = cameras
         .single()
         .ok()
         .filter(|(_, _, orbit)| orbit.0.distance > crate::camera::CLOSE_VIEW_M)
-        .and_then(|(camera, transform, _)| {
-            Some((camera, transform, camera.logical_viewport_rect()?))
-        });
-    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
-    for (anchored, mut node, mut visibility) in &mut labels {
-        let position = camera.and_then(|(camera, transform, viewport)| {
-            let point = camera.world_to_viewport(transform, anchored.point).ok()?;
-            viewport.contains(point).then_some(point - viewport.min)
-        });
-        if let Some(position) = position {
-            let left = Val::Px(position.x / scale);
-            let top = Val::Px(position.y / scale + anchored.offset_y);
-            if node.left != left || node.top != top {
-                node.left = left;
-                node.top = top;
-            }
-            visibility.set_if_neq(Visibility::Inherited);
-        } else {
+        .and_then(|(camera, eye, _)| Some((camera, eye, camera.logical_viewport_rect()?)))
+    else {
+        for (_, _, _, _, _, _, mut visibility) in &mut texts {
             visibility.set_if_neq(Visibility::Hidden);
         }
+        return;
+    };
+    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let project = |world_point| {
+        let point = camera.world_to_viewport(eye, world_point).ok()?;
+        viewport.contains(point).then_some(point)
+    };
+    let mut occupied = Vec::new();
+    for (squad, transform, visibility) in &squads {
+        if *visibility == Visibility::Hidden || !selection.0.contains(&squad.0) {
+            continue;
+        }
+        let centre = transform.translation();
+        let Some(point) = project(centre) else {
+            continue;
+        };
+        let Ok(ray) = camera.viewport_to_world(eye, point) else {
+            continue;
+        };
+        if ray_to_deck(ray, surfaces.iter())
+            .is_some_and(|hit| (centre - ray.origin).dot(*ray.direction) > hit.distance)
+        {
+            continue;
+        }
+        let centre = (point - viewport.min) / scale;
+        let radius = SELECTION_MARKER_RADIUS_PX / scale;
+        let half_width = radius.max(READOUT_ROOT_WIDTH * 0.5);
+        occupied.push(
+            Rect {
+                min: centre - Vec2::new(half_width, radius),
+                max: centre + Vec2::new(half_width, radius.max(READOUT_ROOT_HEIGHT)),
+            }
+            .inflate(WORLD_LABEL_GAP_PX),
+        );
+    }
+
+    let mut labels = Vec::new();
+    let mut floods = BTreeMap::new();
+    for (entity, anchor, label, flood, measured, node, mut visibility) in &mut texts {
+        let Some(point) = project(anchor.point) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let position = (point - viewport.min) / scale + Vec2::Y * anchor.offset_y;
+        let projected = ProjectedWorldText {
+            entity,
+            position,
+            // Read the previous layout's physical size without pixel rounding from its position.
+            size: measured.unrounded_size() * measured.inverse_scale_factor(),
+        };
+        if let Some(label) = label {
+            labels.push((label.0, projected));
+        } else if let Some(flood) = flood {
+            floods.insert(flood.0, projected);
+        } else {
+            set_world_text_position(node, visibility, Some(position));
+        }
+    }
+
+    // Give islands a stable order and move each flood badge with its label.
+    labels.sort_unstable_by_key(|(id, _)| *id);
+    let view_size = viewport.size() / scale;
+    for (id, label) in labels {
+        let flood = floods.remove(&id);
+        let size = flood.as_ref().map_or(label.size, |flood| {
+            label
+                .size
+                .max(flood.size + (flood.position - label.position))
+        });
+        let bounds = place_island_label(label.position, size, view_size, &occupied);
+        let position = bounds.map(|bounds| Vec2::new(bounds.center().x, bounds.min.y));
+        let (_, _, _, _, _, node, visibility) = texts.get_mut(label.entity).unwrap();
+        set_world_text_position(node, visibility, position);
+        if let Some(flood) = flood {
+            let (_, _, _, _, _, node, visibility) = texts.get_mut(flood.entity).unwrap();
+            let position = position.map(|position| position + (flood.position - label.position));
+            set_world_text_position(node, visibility, position);
+        }
+        if let Some(bounds) = bounds
+            && !bounds.is_empty()
+        {
+            occupied.push(bounds.inflate(WORLD_LABEL_GAP_PX));
+        }
+    }
+}
+
+fn place_island_label(
+    anchor: Vec2,
+    size: Vec2,
+    view_size: Vec2,
+    occupied: &[Rect],
+) -> Option<Rect> {
+    let last_top = view_size.y - size.y;
+    if size.x > view_size.x || last_top < 0.0 {
+        return None;
+    }
+    let half_width = size.x * 0.5;
+    let centre_x = anchor.x.clamp(half_width, view_size.x - half_width);
+    let left = centre_x - half_width;
+    let right = centre_x + half_width;
+    let top = anchor.y.clamp(0.0, last_top);
+    let horizontal_overlap = |other: &Rect| left < other.max.x && right > other.min.x;
+    let fits = |y| {
+        (0.0..=last_top).contains(&y)
+            && !occupied
+                .iter()
+                .filter(|other| horizontal_overlap(other))
+                .any(|other| y > other.min.y - size.y && y < other.max.y)
+    };
+    // A nearest free slot starts at the anchor or at an edge of an exclusion rectangle.
+    let y = if fits(top) {
+        top
+    } else {
+        occupied
+            .iter()
+            .filter(|other| horizontal_overlap(other))
+            .flat_map(|other| [other.min.y - size.y, other.max.y])
+            .filter(|&y| fits(y))
+            .min_by(|&a, &b| {
+                (a - top)
+                    .abs()
+                    .total_cmp(&(b - top).abs())
+                    .then(a.total_cmp(&b))
+            })?
+    };
+    Some(Rect {
+        min: Vec2::new(left, y),
+        max: Vec2::new(right, y + size.y),
+    })
+}
+
+fn set_world_text_position(
+    mut node: Mut<Node>,
+    mut visibility: Mut<Visibility>,
+    position: Option<Vec2>,
+) {
+    if let Some(position) = position {
+        let left = Val::Px(position.x);
+        let top = Val::Px(position.y);
+        if node.left != left || node.top != top {
+            node.left = left;
+            node.top = top;
+        }
+        visibility.set_if_neq(Visibility::Inherited);
+    } else {
+        visibility.set_if_neq(Visibility::Hidden);
     }
 }
 
@@ -913,7 +1074,9 @@ fn project_world_text(
 mod tests {
     use std::time::Duration;
 
-    use af_sim::{Sim, data::GameData};
+    use af_sim::{
+        Action, AnchorId, Cell, Command, Dest, Layer, Seat, Sim, data::GameData, trace::SquadSpawn,
+    };
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo},
         time::TimeUpdateStrategy,
@@ -921,7 +1084,7 @@ mod tests {
 
     use super::*;
     use crate::driver::LookAt;
-    use crate::tests::{Scratch, game_app};
+    use crate::tests::{SKELETON_SCENARIO, Scratch, game_app};
 
     const FALL_SCENARIO: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1049,6 +1212,7 @@ mod tests {
             .iter(world)
             .find_map(|(entity, id)| (id.0 == IslandId(0)).then_some(entity))
             .unwrap();
+        world.get_mut::<ComputedNode>(label).unwrap().unrounded_size = Vec2::new(100.0, 18.0);
         let look = |app: &mut App, x_m| {
             app.world_mut().write_message(LookAt {
                 x_m,
@@ -1070,6 +1234,14 @@ mod tests {
 
         look(&mut app, -600.0);
         let start = visible_left(&app);
+        let world = app.world();
+        let camera = world.get::<Camera>(camera_entity).unwrap();
+        let eye = world.get::<GlobalTransform>(camera_entity).unwrap();
+        let anchor = world.get::<WorldText>(label).unwrap();
+        let projected = camera.world_to_viewport(eye, anchor.point).unwrap();
+        assert!((start - projected.x).abs() < 0.01);
+        assert_eq!(world.get::<Node>(label).unwrap().top, Val::Px(projected.y));
+
         look(&mut app, -570.0);
         let panned = visible_left(&app);
         assert!(panned > 0.0 && panned < start, "{start} -> {panned}");
@@ -1106,6 +1278,162 @@ mod tests {
             app.world().get::<Visibility>(label),
             Some(&Visibility::Hidden)
         );
+    }
+
+    const VIGIL_PHYSICAL_SIZE: UVec2 = UVec2::new(720, 400);
+    const VIGIL_DISPLAY_SCALE: f32 = 2.0;
+
+    fn vigil_labels_app(scratch: &Scratch) -> App {
+        let mut app = game_app(scratch, &["--scenario", SKELETON_SCENARIO]);
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            game.log.setup.scenario.squads[0].at = Dest {
+                island: IslandId(2),
+                layer: Layer::Deck,
+                cell: Cell { col: 18, row: 7 },
+            };
+            game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+
+        let world = app.world_mut();
+        let (mut camera, projection) = world
+            .query_filtered::<(&mut Camera, &Projection), With<Camera3d>>()
+            .single_mut(world)
+            .unwrap();
+        let Projection::Perspective(projection) = projection else {
+            panic!("expected a perspective orbit camera");
+        };
+        let mut projection = projection.clone();
+        let size = VIGIL_PHYSICAL_SIZE.as_vec2();
+        projection.update(size.x, size.y);
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: VIGIL_PHYSICAL_SIZE,
+            scale_factor: VIGIL_DISPLAY_SCALE,
+        });
+        // The headless app has no UI layout pass, so provide physical node measurements.
+        let measured_widths = [204.0, 224.0, 166.0, 174.0, 196.0, 202.0, 220.0];
+        let mut labels = world.query::<(&IslandLabel, &mut ComputedNode)>();
+        for (island, mut node) in labels.iter_mut(world) {
+            let width = measured_widths[usize::from(island.0.0)];
+            node.unrounded_size = Vec2::new(width, 36.0);
+            node.inverse_scale_factor = VIGIL_DISPLAY_SCALE.recip();
+        }
+        world.write_message(LookAt {
+            x_m: -75.0,
+            y_m: -15.0,
+            distance_m: crate::camera::MAX_ZOOM_M,
+        });
+        app.update();
+        app
+    }
+
+    fn measured_label_bounds(app: &mut App) -> BTreeMap<IslandId, Rect> {
+        let world = app.world_mut();
+        world
+            .query::<(&IslandLabel, &Node, &ComputedNode, &Visibility)>()
+            .iter(world)
+            .map(|(island, node, measured, visibility)| {
+                assert_eq!(*visibility, Visibility::Inherited, "island {:?}", island.0);
+                assert!(measured.unrounded_size.x > 0.0, "island {:?}", island.0);
+                let (Val::Px(x), Val::Px(y)) = (node.left, node.top) else {
+                    panic!("expected a projected pixel position");
+                };
+                let size = measured.unrounded_size() * measured.inverse_scale_factor();
+                let min = Vec2::new(x - size.x * 0.5, y);
+                (
+                    island.0,
+                    Rect {
+                        min,
+                        max: min + size,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn assert_labels_fit_without_overlap(labels: &BTreeMap<IslandId, Rect>) {
+        assert_eq!(labels.len(), 7);
+        let view_size = VIGIL_PHYSICAL_SIZE.as_vec2() / VIGIL_DISPLAY_SCALE;
+        let viewport = Rect::from_corners(Vec2::ZERO, view_size);
+        for (id, label) in labels {
+            assert!(
+                viewport.contains(label.min) && viewport.contains(label.max),
+                "{id:?}: {label:?}"
+            );
+            for (other_id, other) in labels.range(..*id) {
+                assert!(
+                    label.intersect(*other).is_empty(),
+                    "{id:?} overlaps {other_id:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crowded_island_labels_fit_without_overlap_at_double_display_scale() {
+        let scratch = Scratch::new("crowded-island-labels");
+        let mut app = vigil_labels_app(&scratch);
+        let labels = measured_label_bounds(&mut app);
+        assert_labels_fit_without_overlap(&labels);
+        app.update();
+        assert_eq!(measured_label_bounds(&mut app), labels);
+    }
+
+    #[test]
+    fn selecting_at_vigil_keeps_all_labels_clear_of_the_marker_and_readout() {
+        let scratch = Scratch::new("vigil-label-selection");
+        let mut app = vigil_labels_app(&scratch);
+        let before = measured_label_bounds(&mut app);
+        let world = app.world_mut();
+        let mut camera = world.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
+        let mut squad = world.query_filtered::<&GlobalTransform, With<SquadView>>();
+        let (camera, eye) = camera.single(world).unwrap();
+        // Project independently of the HUD's logical viewport conversion.
+        let ndc = camera
+            .world_to_ndc(eye, squad.single(world).unwrap().translation())
+            .unwrap();
+        let physical_centre =
+            (Vec2::new(ndc.x, -ndc.y) + Vec2::ONE) * 0.5 * VIGIL_PHYSICAL_SIZE.as_vec2();
+        let centre = physical_centre / VIGIL_DISPLAY_SCALE;
+        // The 2× render uses a 32 px marker and a 104 × 62 px readout.
+        let marker = Rect::from_center_size(centre, Vec2::splat(32.0) / VIGIL_DISPLAY_SCALE);
+        let readout = Rect::from_corners(
+            centre - Vec2::X * (52.0 / VIGIL_DISPLAY_SCALE),
+            centre + Vec2::new(52.0, 62.0) / VIGIL_DISPLAY_SCALE,
+        );
+        for (name, bounds) in [("marker", marker), ("readout", readout)] {
+            assert!(
+                before
+                    .values()
+                    .any(|label| !label.intersect(bounds).is_empty()),
+                "the unselected layout must cross the future {name}"
+            );
+        }
+
+        app.world_mut()
+            .resource_mut::<Selection>()
+            .0
+            .push(SquadId(1));
+        app.update();
+        let after = measured_label_bounds(&mut app);
+        assert_labels_fit_without_overlap(&after);
+        for (id, label) in after {
+            assert!(
+                label.intersect(marker).is_empty(),
+                "{id:?} covers the marker"
+            );
+            assert!(
+                label.intersect(readout).is_empty(),
+                "{id:?} covers the readout"
+            );
+        }
+
+        app.world_mut().resource_mut::<Selection>().0.clear();
+        app.update();
+        assert_eq!(measured_label_bounds(&mut app), before);
     }
 
     #[test]
@@ -1235,6 +1563,81 @@ mod tests {
             }));
         }
         assert_ignores_pointer::<ReadoutView>(&mut app);
+    }
+
+    // Lowbell's southwest Pylon, with a lone West Bulwark staged 20 m from its footprint.
+    const LOWBELL_PYLON: AnchorId = AnchorId(12);
+    const PYLON_POINT: Vec3 = Vec3::new(535.0, 400.0, 65.0);
+    const PYLON_ATTACKER: SquadId = SquadId(1);
+
+    fn pylon_volley_app(scratch: &Scratch, seat: &str) -> App {
+        let mut app = game_app(scratch, &["--seat", seat]);
+        let target = Target::Pylon(LOWBELL_PYLON);
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            let anchor = game.sim.anchors()[usize::from(LOWBELL_PYLON.0)];
+            assert_eq!(anchor.holder, Some(Seat::East));
+            let Cell { col, row } = anchor.pylon_cells.min;
+            game.log.setup.scenario.squads.push(SquadSpawn {
+                seat: Seat::West,
+                unit: "Bulwark Squad".to_owned(),
+                at: Dest {
+                    island: anchor.island,
+                    layer: Layer::Deck,
+                    cell: Cell { col: col - 10, row },
+                },
+            });
+            game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
+            game.log.push(Command {
+                tick: 1,
+                seat: Seat::West,
+                action: Action::Attack {
+                    squads: vec![PYLON_ATTACKER],
+                    target,
+                },
+            });
+        }
+        let volley = SimEvent::VolleyFired {
+            squad: PYLON_ATTACKER,
+            target,
+        };
+        for _ in 0..2 * TICK_HZ {
+            app.update();
+            let sim = &app.world().resource::<Match>().sim;
+            if sim.events().contains(&volley) {
+                return app;
+            }
+        }
+        panic!("the Bulwark did not fire on Lowbell's Pylon within two seconds");
+    }
+
+    #[test]
+    fn a_held_pylon_pings_without_revealing_an_unseen_shooter() {
+        let scratch = Scratch::new("pylon-ping");
+        let mut app = pylon_volley_app(&scratch, "east");
+        let world = app.world_mut();
+        let sim = &world.resource::<Match>().sim;
+        assert!(!sim.sees(Seat::East, PYLON_ATTACKER));
+        let (ping, anchor) = world
+            .query::<(&PingView, &OverlayAnchor)>()
+            .single(world)
+            .unwrap();
+        assert_eq!(ping.0, Target::Pylon(LOWBELL_PYLON));
+        assert_eq!(anchor.0, PYLON_POINT);
+        assert_eq!(world.query::<&TracerView>().iter(world).count(), 0);
+    }
+
+    #[test]
+    fn an_own_volley_traces_to_the_pylon_without_pinging_the_attacker() {
+        let scratch = Scratch::new("pylon-tracer");
+        let mut app = pylon_volley_app(&scratch, "west");
+        let world = app.world_mut();
+        let sim = &world.resource::<Match>().sim;
+        let shooter = to_world(sim.world_pos(sim.squad(PYLON_ATTACKER).unwrap()));
+        let tracer = world.query::<&TracerView>().single(world).unwrap();
+        assert_eq!(tracer.from, shooter);
+        assert_eq!(tracer.to, PYLON_POINT);
+        assert_eq!(world.query::<&PingView>().iter(world).count(), 0);
     }
 
     #[test]

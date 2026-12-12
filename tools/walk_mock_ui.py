@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Capture and compare one Aetherfall mock board/state from pwq verify.
+
+Use the reviewed U001 references/ directory and its manifest SHA-256, the
+matching private art/render root, and the reviewed U002 compare.py and its
+SHA-256. List each accepted board/state explicitly in integration's verify
+commands. The built binary comes from PWQ_TREE/target/playtest/aetherfall.
+
+Mock host contract:
+  --mock-board N selects the isolated host, with the walker's --continue
+  inert and its --agent-playtest enabling F12. Log "Mock ready board=N"
+  after assets and layout settle. Resolve private assets read-only from
+  AETHERFALL_MOCK_ASSET_DIR.
+  At the stable capture state, atomically write AETHERFALL_MOCK_OBSERVED
+  with board, state, viewport and independently observed regions keyed by
+  stable ID, each with bounds, clipped and semantics. For the default shot,
+  wait for the off-control pointer before publishing. Log
+  "Mock observed board=N state=S" after publishing and hold the layout
+  through capture. The walk supplies the PNG hash to U002.
+
+For a variant, pass --state and the walker --inputs that reach it from the
+default screen. The helper moves the pointer off controls before the inputs
+and owns the wait and final shot. Every invocation keeps a fresh set of
+artifacts under target/playtest/walk-mock-N/.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+VIEWPORT = [1600, 900]
+THRESHOLDS = {"bounds_px": 1, "channel_delta": 12, "changed_fraction": 0.01}
+BINARY = Path("target/playtest/aetherfall")
+ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def reject_constant(value):
+    raise ValueError(f"invalid JSON number {value}")
+
+
+def read_object(data, path):
+    try:
+        value = json.loads(
+            data, object_pairs_hook=unique_object, parse_constant=reject_constant,
+        )
+        require(isinstance(value, dict), "expected a JSON object")
+        return value
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
+
+
+def write_json(path, value):
+    path.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def pinned_bytes(path, expected):
+    data = path.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == expected, f"{path}: SHA-256 mismatch")
+    return data
+
+
+def file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def reference_regions(metadata):
+    """Translate U001's rectangles and keep all of its measured semantic fields."""
+    regions = {}
+    for entry in metadata["regions"]:
+        region_id = entry["id"]
+        require(isinstance(region_id, str) and region_id.strip(), "empty reference ID")
+        require(region_id not in regions, f"duplicate reference ID {region_id!r}")
+        regions[region_id] = {
+            "bounds": [entry["original_rect"][k] for k in ("x", "y", "width", "height")],
+            "clipped": [entry["rect"][k] for k in ("x", "y", "width", "height")],
+            "semantics": {
+                key: value for key, value in entry.items()
+                if key not in {"id", "original_rect", "rect"}
+            },
+        }
+    require(
+        "background" in regions
+        and regions.get("frame", {}).get("clipped") == [0, 0, *VIEWPORT],
+        "reference needs a full-frame and background region",
+    )
+    return regions
+
+
+def load_reference(args, stem):
+    manifest_path = args.references / "manifest.json"
+    manifest_bytes = pinned_bytes(manifest_path, args.manifest_sha256)
+    manifest = read_object(manifest_bytes, manifest_path)
+    require(
+        manifest.get("schema") == 1
+        and [manifest.get("width"), manifest.get("height")] == VIEWPORT
+        and manifest.get("device_scale_factor") == 1
+        and manifest.get("color_space") == "sRGB",
+        f"{manifest_path}: expected a U001 schema 1 manifest for unscaled 1600x900 sRGB",
+    )
+    captures = manifest.get("captures")
+    require(isinstance(captures, dict), f"{manifest_path}: expected a captures object")
+    capture = captures.get(stem)
+    require(isinstance(capture, dict), f"{manifest_path}: no capture for {stem}")
+    png = pinned_bytes(args.references / f"{stem}.png", capture["png_sha256"])
+    metadata_path = args.references / f"{stem}.json"
+    metadata_bytes = pinned_bytes(metadata_path, capture["json_sha256"])
+    metadata = read_object(metadata_bytes, metadata_path)
+    require(
+        metadata.get("board") == args.board and metadata.get("state") == args.state
+        and metadata.get("name") == manifest["board_order"][args.board - 1]
+        and [metadata.get("width"), metadata.get("height")] == VIEWPORT,
+        f"{metadata_path}: wrong board, state or viewport",
+    )
+    thresholds = {
+        "bounds_px": metadata.get("box_tolerance_px"),
+        "channel_delta": metadata.get("channel_delta"),
+        "changed_fraction": metadata.get("max_changed_fraction"),
+    }
+    require(thresholds == THRESHOLDS, f"{metadata_path}: threshold budget changed")
+    assets = manifest["assets"]
+    require(isinstance(assets, dict) and assets, f"{manifest_path}: empty asset list")
+    for name, expected in assets.items():
+        relative = Path(name)
+        require(
+            relative.parts and not relative.is_absolute() and ".." not in relative.parts,
+            f"{manifest_path}: invalid asset path {name!r}",
+        )
+        path = args.assets / relative
+        require(file_digest(path) == expected, f"{path}: SHA-256 mismatch")
+    comparison = {
+        "viewport": VIEWPORT, "png_sha256": capture["png_sha256"],
+        "thresholds": thresholds, "regions": reference_regions(metadata),
+    }
+    return png, metadata_bytes, manifest_bytes, comparison
+
+
+def check_game_log(path, ready, observed):
+    messages = [ANSI_COLOR.sub("", line) for line in path.read_text(
+        encoding="utf-8", errors="replace",
+    ).splitlines()]
+    for marker in (ready, observed, "Agent playtest quit shortcut: F12"):
+        require(any(line.endswith(marker) for line in messages), f"{path}: missing {marker}")
+    require(not any(line.endswith("Game ready") for line in messages), f"{path}: entered Match")
+
+
+def compare_capture(comparator, out, paths, label):
+    command = [sys.executable, "-B", str(comparator)]
+    for option, path in paths.items():
+        command.extend([f"--{option}", str(path)])
+    command.extend(["--label", label])
+    result = subprocess.run(command, cwd=out, stdout=subprocess.PIPE, text=True)
+    verdict = out / "verdict.txt"
+    verdict.write_text(result.stdout, encoding="utf-8")
+    if result.returncode == 1 and result.stdout.splitlines() == [f"UI FAIL {label}"]:
+        print(f"UI FAIL {label}", flush=True)
+    require(
+        result.returncode == 0 and result.stdout.splitlines() == [f"UI PASS {label}"],
+        f"comparison did not return one matching PASS (exit {result.returncode}); see {verdict}",
+    )
+    for key in ("diff", "report"):
+        require(paths[key].stat().st_size > 0, f"{paths[key]}: missing comparison evidence")
+    print(f"UI PASS {label}", flush=True)
+
+
+def walk(args):
+    require(os.environ.get("PWQ_TREE"), "run this helper through pwq verify (PWQ_TREE is unset)")
+    tree = Path(os.environ["PWQ_TREE"]).resolve()
+    for executable in (args.walker, tree / BINARY):
+        require(executable.is_file() and os.access(executable, os.X_OK),
+                f"{executable}: missing executable")
+    comparator = args.comparator.resolve()
+    require(file_digest(comparator) == args.comparator_sha256,
+            f"{comparator}: SHA-256 mismatch")
+    tag = f"mock-{args.board}"
+    stem = f"{args.board}-{args.state}"
+    label = f"board={args.board} state={args.state}"
+    png, original, manifest, regions = load_reference(args, stem)
+
+    board_dir = tree / BINARY.parent / f"walk-{tag}"
+    board_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix=f"{args.state}-", dir=board_dir))
+    out = run_dir / "capture"  # The walker creates this directory and its private XDG data.
+    observed_path = out / f"{stem}.observed.json"
+    env = dict(os.environ, ROADSIDE_WALK_OUT=str(out), WINIT_X11_SCALE_FACTOR="1",
+               XDG_DATA_HOME=str(run_dir / "xdg"),
+               AETHERFALL_MOCK_ASSET_DIR=str(args.assets.resolve()),
+               AETHERFALL_MOCK_OBSERVED=str(observed_path),
+               RUST_LOG="warn,aetherfall=info,gt_playtest=info")
+    ready = f"Mock ready board={args.board}"
+    observed_message = f"Mock observed {label}"
+    observed_pattern = observed_message.replace(" ", r"\s")
+    steps = " ".join(["at:1599:899", *args.inputs.split(),
+                      rf"waitlog:{observed_pattern}(?:\x1b\[[0-9;]*m)*$:30",
+                      f"shot:{args.state}"])
+    print(f"Mock walk {label} evidence: {out}", flush=True)
+    subprocess.run(
+        [str(args.walker.resolve()), "-t", tag, "-S", "1600x900", "-c", str(tree),
+         "-b", str(BINARY), "-r", ready, "-i", steps, "--", "--mock-board", str(args.board)],
+        cwd=tree, env=env, check=True,
+    )
+
+    paths = {
+        "reference": out / f"{stem}.reference.png",
+        "actual": out / f"{tag}-{args.state}.png",
+        "regions": out / f"{stem}.regions.json",
+        "observed": out / f"{stem}.actual.json",
+        "diff": out / "diff.png",
+        "report": out / "report.json",
+    }
+    paths["reference"].write_bytes(png)
+    (out / f"{stem}.reference.json").write_bytes(original)
+    (out / "manifest.json").write_bytes(manifest)
+    (out / "comparator.sha256").write_text(args.comparator_sha256 + "\n", encoding="utf-8")
+    write_json(paths["regions"], regions)
+    check_game_log(out / "game.log", ready, observed_message)
+
+    observed = read_object(observed_path.read_bytes(), observed_path)
+    require(
+        observed.get("board") == args.board and observed.get("state") == args.state
+        and observed.get("viewport") == VIEWPORT,
+        f"{observed_path}: wrong board, state or viewport",
+    )
+    actual_digest = file_digest(paths["actual"])
+    require(observed.get("png_sha256", actual_digest) == actual_digest,
+            f"{observed_path}: PNG SHA-256 mismatch")
+    write_json(paths["observed"], dict(observed, png_sha256=actual_digest))
+    compare_capture(comparator, out, paths, label)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--board", required=True, type=int, choices=range(1, 12))
+    parser.add_argument("--state", default="default")
+    parser.add_argument("--inputs", default="", help="walker actions for one variant")
+    parser.add_argument("--references", required=True, type=Path)
+    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--assets", required=True, type=Path)
+    parser.add_argument("--comparator", required=True, type=Path)
+    parser.add_argument("--comparator-sha256", required=True)
+    factory = Path(os.environ.get("DF_FACTORY")
+                   or Path.home() / "Projects/agentic/XPerimental/dark-factory")
+    parser.add_argument("--walker", type=Path,
+                        default=factory / "integrations/roadside/walk/walk.sh")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", args.state):
+        parser.error("--state must be a walker shot name (lowercase letters, digits, _ or -)")
+    if bool(args.inputs.split()) != (args.state != "default"):
+        parser.error("provide --inputs for a named variant only")
+    if any(step.startswith("shot:") for step in args.inputs.split()):
+        parser.error("the helper owns the shot; omit shot: steps from --inputs")
+    try:
+        walk(args)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
+        print(f"walk_mock_ui: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
