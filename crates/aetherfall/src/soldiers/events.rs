@@ -1,0 +1,876 @@
+//! Ordered Shell losses and Hand visibility changes from completed simulation steps.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use af_sim::{IslandId, LossCause, Place, Pos3, Seat, SectionId, SimEvent, SquadId, Target, Tick};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HandSample {
+    pub(crate) seat: Seat,
+    pub(crate) place: Place,
+    pub(crate) section: Option<SectionId>,
+    pub(crate) at: Pos3,
+    pub(crate) living: u8,
+    /// Authorized for the human's view at this sample, including the active layer.
+    pub(crate) visible: bool,
+    pub(crate) flood_immune: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct StepSample {
+    pub(crate) tick: Tick,
+    /// Include concealed Hands and Hands at zero HP. The key is stable across steps.
+    pub(crate) hands: BTreeMap<SquadId, HandSample>,
+    pub(crate) flooded_islands: BTreeSet<IslandId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShellFall {
+    pub(crate) squad: SquadId,
+    pub(crate) slot: u8,
+    pub(crate) before: HandSample,
+    /// Absent for direct removal. The pre-step sample then supplies place and support.
+    pub(crate) after: Option<HandSample>,
+    /// Pooled damage can have mixed or unknown causes.
+    pub(crate) cause: Option<LossCause>,
+    /// World position of the last authorized targeting volley, when attribution is safe.
+    pub(crate) impact_from: Option<Pos3>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Casualty {
+    ShellFall(ShellFall),
+    /// Cancel detached effects and callbacks that the view has already taken from the kernel.
+    Concealed {
+        squad: SquadId,
+    },
+    /// Internal view retirement. This also covers concealed removals.
+    SquadLost {
+        squad: SquadId,
+        seat: Seat,
+        cause: LossCause,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StepLosses {
+    /// Starting tick, as in SimEventMsg.
+    pub(crate) tick: Tick,
+    pub(crate) changes: Vec<Casualty>,
+}
+
+#[derive(Default)]
+pub(crate) struct CasualtyEvents {
+    last_completed: Option<Tick>,
+    pending: Vec<StepLosses>,
+}
+
+impl CasualtyEvents {
+    /// Capture immediately after the step, while its raw events and both samples are available.
+    /// Same-tick, repeated and nonadjacent pairs cannot produce losses.
+    pub(crate) fn capture(&mut self, before: &StepSample, after: &StepSample, events: &[SimEvent]) {
+        if before.tick.checked_add(1) != Some(after.tick)
+            || self.last_completed.is_some_and(|last| last >= after.tick)
+        {
+            return;
+        }
+        self.last_completed = Some(after.tick);
+
+        let mut changes = Vec::new();
+        let mut removed = BTreeSet::new();
+        let mut concealed = BTreeSet::new();
+        let mut volleys: BTreeMap<SquadId, Option<Pos3>> = BTreeMap::new();
+        for &event in events {
+            match event {
+                SimEvent::SquadLost { squad, seat, cause } => {
+                    let Some(&hand) = before.hands.get(&squad) else {
+                        continue;
+                    };
+                    if after.hands.contains_key(&squad) || !removed.insert(squad) {
+                        continue;
+                    }
+                    if hand.visible {
+                        spend_slots(
+                            &mut changes,
+                            ShellFall {
+                                squad,
+                                slot: 0,
+                                before: hand,
+                                after: None,
+                                cause: Some(cause),
+                                impact_from: None,
+                            },
+                        );
+                    }
+                    changes.push(Casualty::SquadLost { squad, seat, cause });
+                }
+                SimEvent::VolleyFired {
+                    squad,
+                    target: Target::Squad(target),
+                } => {
+                    let origin = visible_volley_origin(before, after, squad);
+                    // Any concealed or missing shooter vetoes direction, even if another volley
+                    // is visible. The pool gives us no way to assign slots to particular hits.
+                    volleys
+                        .entry(target)
+                        .and_modify(|previous| *previous = previous.and(origin))
+                        .or_insert(origin);
+                }
+                _ => {}
+            }
+        }
+
+        // Removals retain event order. Damage on surviving Hand records has no per-hit slot
+        // attribution, so order it by squad ID, then spend the highest remaining slot first.
+        for (&squad, &old) in &before.hands {
+            let Some(&new) = after.hands.get(&squad) else {
+                continue;
+            };
+            if !old.visible {
+                continue;
+            }
+            if !new.visible {
+                concealed.insert(squad);
+                changes.push(Casualty::Concealed { squad });
+                continue;
+            }
+            if new.living >= old.living {
+                continue;
+            }
+            let volley = volleys.get(&squad).copied();
+            let flooded = exposed_to_flood(old, after);
+            let cause = match (volley.is_some(), flooded) {
+                (true, false) => Some(LossCause::Combat),
+                (false, true) => Some(LossCause::Flood),
+                _ => None,
+            };
+            spend_slots(
+                &mut changes,
+                ShellFall {
+                    squad,
+                    slot: 0,
+                    before: old,
+                    after: Some(new),
+                    cause,
+                    impact_from: volley.flatten().filter(|_| !flooded),
+                },
+            );
+        }
+
+        if !concealed.is_empty() {
+            self.pending.retain_mut(|batch| {
+                batch.changes.retain(|change| {
+                    !matches!(change, Casualty::ShellFall(fall) if concealed.contains(&fall.squad))
+                });
+                !batch.changes.is_empty()
+            });
+        }
+        if !changes.is_empty() {
+            self.pending.push(StepLosses {
+                tick: before.tick,
+                changes,
+            });
+        }
+    }
+
+    /// Drain in step order. Concealment has already withdrawn earlier undrained falls.
+    pub(crate) fn drain(&mut self) -> impl Iterator<Item = StepLosses> + '_ {
+        self.pending.drain(..)
+    }
+}
+
+fn visible_volley_origin(before: &StepSample, after: &StepSample, squad: SquadId) -> Option<Pos3> {
+    before.hands.get(&squad).filter(|hand| hand.visible)?;
+    let hand = after.hands.get(&squad).filter(|hand| hand.visible)?;
+    Some(hand.at)
+}
+
+fn exposed_to_flood(hand: HandSample, after: &StepSample) -> bool {
+    // Flood damage is applied at the pre-movement place, using the new tide flags.
+    match hand.place {
+        Place::Ground { island, .. } | Place::Transfer { island, .. } => {
+            !hand.flood_immune && after.flooded_islands.contains(&island)
+        }
+        Place::Span { .. } => false,
+    }
+}
+
+fn spend_slots(changes: &mut Vec<Casualty>, fall: ShellFall) {
+    let remaining = fall.after.map_or(0, |hand| hand.living);
+    changes.extend(
+        (remaining..fall.before.living)
+            .rev()
+            .map(|slot| Casualty::ShellFall(ShellFall { slot, ..fall })),
+    );
+}
+
+#[cfg(test)]
+mod soldiers_events {
+    use super::*;
+    use af_sim::{Layer, Order, Pos2, Squad, data::GameData};
+
+    const FRIEND: SquadId = SquadId(1);
+    const ENEMY: SquadId = SquadId(2);
+    const OTHER: SquadId = SquadId(3);
+    const ISLAND: IslandId = IslandId(1);
+
+    fn hand(seat: Seat, living: u8, visible: bool) -> HandSample {
+        HandSample {
+            seat,
+            place: Place::Ground {
+                island: ISLAND,
+                layer: Layer::Deck,
+                pos: Pos2::default(),
+            },
+            section: Some(SectionId(2)),
+            at: Pos3::default(),
+            living,
+            visible,
+            flood_immune: false,
+        }
+    }
+
+    fn sample(tick: Tick, hands: &[(SquadId, HandSample)]) -> StepSample {
+        StepSample {
+            tick,
+            hands: hands.iter().copied().collect(),
+            flooded_islands: BTreeSet::new(),
+        }
+    }
+
+    fn volley(squad: SquadId, target: SquadId) -> SimEvent {
+        SimEvent::VolleyFired {
+            squad,
+            target: Target::Squad(target),
+        }
+    }
+
+    fn loss(squad: SquadId, seat: Seat, cause: LossCause) -> SimEvent {
+        SimEvent::SquadLost { squad, seat, cause }
+    }
+
+    fn falls(batch: &StepLosses) -> impl Iterator<Item = &ShellFall> {
+        batch.changes.iter().filter_map(|change| match change {
+            Casualty::ShellFall(fall) => Some(fall),
+            _ => None,
+        })
+    }
+
+    fn slots(batch: &StepLosses) -> Vec<(SquadId, u8)> {
+        falls(batch).map(|fall| (fall.squad, fall.slot)).collect()
+    }
+
+    #[test]
+    fn bulwark_loses_one_slot_at_the_exact_milli_hp_boundary() {
+        let data = GameData::builtin();
+        let unit = data.unit_named("Bulwark Squad").unwrap();
+        let mut sample_hand = hand(Seat::West, 5, true);
+        let mut squad = Squad {
+            id: FRIEND,
+            seat: sample_hand.seat,
+            unit,
+            hp: 700_000,
+            place: sample_hand.place,
+            order: Order::Idle,
+            step_carry: 0,
+            still_ticks: 0,
+            accumulator: 0,
+            suppression: 0,
+            last_fired_on: 0,
+            target: None,
+        };
+        let mut sample_hp = |tick, hp| {
+            squad.hp = hp;
+            sample_hand.living = squad.living(data.unit(unit));
+            sample(tick, &[(FRIEND, sample_hand)])
+        };
+        let full = sample_hp(19, 700_000);
+        let partial = sample_hp(20, 560_001);
+        let threshold = sample_hp(21, 560_000);
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(&full, &partial, &[volley(ENEMY, FRIEND)]);
+        assert_eq!(accounting.drain().count(), 0);
+        accounting.capture(&partial, &threshold, &[volley(ENEMY, FRIEND)]);
+        let batches: Vec<_> = accounting.drain().collect();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].tick, 20);
+        assert_eq!(slots(&batches[0]), [(FRIEND, 4)]);
+    }
+
+    #[test]
+    fn consecutive_steps_before_a_draw_keep_all_slots_and_retire_at_removal() {
+        let five = hand(Seat::West, 5, true);
+        let two = HandSample { living: 2, ..five };
+        let zero = HandSample { living: 0, ..five };
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(
+            &sample(40, &[(FRIEND, five)]),
+            &sample(41, &[(FRIEND, two)]),
+            &[],
+        );
+        accounting.capture(
+            &sample(41, &[(FRIEND, two)]),
+            &sample(42, &[(FRIEND, zero)]),
+            &[],
+        );
+        accounting.capture(
+            &sample(42, &[(FRIEND, zero)]),
+            &sample(43, &[]),
+            &[loss(FRIEND, Seat::West, LossCause::Combat)],
+        );
+        let batches: Vec<_> = accounting.drain().collect();
+        assert_eq!(
+            batches.iter().map(|batch| batch.tick).collect::<Vec<_>>(),
+            [40, 41, 42]
+        );
+        assert_eq!(slots(&batches[0]), [(FRIEND, 4), (FRIEND, 3), (FRIEND, 2)]);
+        assert_eq!(slots(&batches[1]), [(FRIEND, 1), (FRIEND, 0)]);
+        assert_eq!(
+            batches[2].changes,
+            [Casualty::SquadLost {
+                squad: FRIEND,
+                seat: Seat::West,
+                cause: LossCause::Combat,
+            }]
+        );
+        assert_eq!(accounting.drain().count(), 0);
+    }
+
+    #[test]
+    fn mutual_zero_uses_id_order_but_following_removals_keep_sim_order() {
+        let west = hand(Seat::West, 1, true);
+        let east = hand(Seat::East, 1, true);
+        let before = sample(10, &[(ENEMY, east), (FRIEND, west)]);
+        let zero = sample(
+            11,
+            &[
+                (ENEMY, HandSample { living: 0, ..east }),
+                (FRIEND, HandSample { living: 0, ..west }),
+            ],
+        );
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(
+            &before,
+            &zero,
+            &[volley(FRIEND, ENEMY), volley(ENEMY, FRIEND)],
+        );
+        accounting.capture(
+            &zero,
+            &sample(12, &[]),
+            &[
+                loss(ENEMY, Seat::East, LossCause::Combat),
+                loss(FRIEND, Seat::West, LossCause::Combat),
+            ],
+        );
+        let batches: Vec<_> = accounting.drain().collect();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(slots(&batches[0]), [(FRIEND, 0), (ENEMY, 0)]);
+        assert_eq!(
+            batches[1].changes,
+            [
+                Casualty::SquadLost {
+                    squad: ENEMY,
+                    seat: Seat::East,
+                    cause: LossCause::Combat
+                },
+                Casualty::SquadLost {
+                    squad: FRIEND,
+                    seat: Seat::West,
+                    cause: LossCause::Combat
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_five_to_zero_hit_then_removal_spends_five_even_before_the_first_draw() {
+        let target = hand(Seat::West, 5, true);
+        let shooter = hand(Seat::East, 5, true);
+        let before = sample(10, &[(FRIEND, target), (ENEMY, shooter)]);
+        let zero = sample(
+            11,
+            &[
+                (
+                    FRIEND,
+                    HandSample {
+                        living: 0,
+                        ..target
+                    },
+                ),
+                (ENEMY, shooter),
+            ],
+        );
+        let removed = sample(12, &[(ENEMY, shooter)]);
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(&before, &zero, &[volley(ENEMY, FRIEND)]);
+        accounting.capture(
+            &zero,
+            &removed,
+            &[loss(FRIEND, Seat::West, LossCause::Combat)],
+        );
+        let batches: Vec<_> = accounting.drain().collect();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(
+            slots(&batches[0]),
+            [
+                (FRIEND, 4),
+                (FRIEND, 3),
+                (FRIEND, 2),
+                (FRIEND, 1),
+                (FRIEND, 0)
+            ]
+        );
+        assert_eq!(
+            batches[1].changes,
+            [Casualty::SquadLost {
+                squad: FRIEND,
+                seat: Seat::West,
+                cause: LossCause::Combat,
+            }]
+        );
+    }
+
+    #[test]
+    fn last_authorized_volley_supplies_the_origin_for_each_spent_slot() {
+        let target = hand(Seat::West, 5, true);
+        let first = HandSample {
+            at: Pos3 {
+                x: 20,
+                ..Pos3::default()
+            },
+            ..hand(Seat::East, 5, true)
+        };
+        let last = HandSample {
+            at: Pos3 {
+                x: 40,
+                ..Pos3::default()
+            },
+            ..first
+        };
+        let moved = HandSample {
+            at: Pos3 {
+                x: 45,
+                ..Pos3::default()
+            },
+            ..last
+        };
+        let after = HandSample {
+            living: 2,
+            ..target
+        };
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(
+            &sample(0, &[(FRIEND, target), (ENEMY, last), (OTHER, first)]),
+            &sample(1, &[(FRIEND, after), (ENEMY, moved), (OTHER, first)]),
+            &[
+                volley(OTHER, FRIEND),
+                volley(ENEMY, FRIEND),
+                volley(SquadId(90), ENEMY),
+            ],
+        );
+        let batch = accounting.drain().next().unwrap();
+        assert_eq!(slots(&batch), [(FRIEND, 4), (FRIEND, 3), (FRIEND, 2)]);
+        for fall in falls(&batch) {
+            assert_eq!(fall.before, target);
+            assert_eq!(fall.after, Some(after));
+            assert_eq!(fall.cause, Some(LossCause::Combat));
+            assert_eq!(fall.impact_from, Some(moved.at));
+        }
+    }
+
+    #[test]
+    fn a_concealed_new_or_missing_shooter_vetoes_direction_in_either_volley_order() {
+        let target = hand(Seat::West, 5, true);
+        let visible = hand(Seat::East, 5, true);
+        let hidden = HandSample {
+            visible: false,
+            ..visible
+        };
+        for (old, new) in [
+            (Some(hidden), Some(hidden)),
+            (Some(hidden), Some(visible)),
+            (Some(visible), Some(hidden)),
+            (None, Some(visible)),
+            (Some(visible), None),
+            (None, None),
+        ] {
+            let mut before = sample(0, &[(FRIEND, target), (ENEMY, visible)]);
+            let mut after = sample(
+                1,
+                &[
+                    (
+                        FRIEND,
+                        HandSample {
+                            living: 4,
+                            ..target
+                        },
+                    ),
+                    (ENEMY, visible),
+                ],
+            );
+            before.hands.extend(old.map(|sample| (OTHER, sample)));
+            after.hands.extend(new.map(|sample| (OTHER, sample)));
+            for volleys in [
+                [volley(OTHER, FRIEND), volley(ENEMY, FRIEND)],
+                [volley(ENEMY, FRIEND), volley(OTHER, FRIEND)],
+            ] {
+                let mut accounting = CasualtyEvents::default();
+                accounting.capture(&before, &after, &volleys);
+                let batch = accounting.drain().next().unwrap();
+                assert_eq!(slots(&batch), [(FRIEND, 4)]);
+                assert_eq!(falls(&batch).next().unwrap().impact_from, None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_skipped_step_repeated_capture_or_tick_gap_spends_nothing() {
+        let five = hand(Seat::West, 5, true);
+        let before = sample(5, &[(FRIEND, five)]);
+        let after = sample(6, &[(FRIEND, HandSample { living: 4, ..five })]);
+        let later = sample(8, &[(FRIEND, HandSample { living: 2, ..five })]);
+        let stale = [
+            volley(ENEMY, FRIEND),
+            loss(FRIEND, Seat::West, LossCause::Combat),
+        ];
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(&before, &after, &[]);
+        let batch = accounting.drain().next().unwrap();
+        assert_eq!(slots(&batch), [(FRIEND, 4)]);
+        accounting.capture(&after, &after, &stale);
+        accounting.capture(&before, &after, &stale);
+        accounting.capture(&after, &later, &[]);
+        assert_eq!(accounting.drain().count(), 0);
+        accounting.capture(
+            &later,
+            &sample(9, &[(FRIEND, HandSample { living: 1, ..five })]),
+            &[],
+        );
+        let batch = accounting.drain().next().unwrap();
+        assert_eq!(batch.tick, 8);
+        assert_eq!(slots(&batch), [(FRIEND, 1)]);
+    }
+
+    #[test]
+    fn new_and_newly_seen_damaged_hands_begin_with_the_current_slots() {
+        let enemy = hand(Seat::East, 5, false);
+        let revealed = HandSample {
+            living: 3,
+            visible: true,
+            ..enemy
+        };
+        let new = hand(Seat::West, 2, true);
+        let before = sample(0, &[(ENEMY, enemy)]);
+        let after = sample(1, &[(ENEMY, revealed), (FRIEND, new)]);
+        let next = sample(
+            2,
+            &[
+                (
+                    ENEMY,
+                    HandSample {
+                        living: 2,
+                        ..revealed
+                    },
+                ),
+                (FRIEND, HandSample { living: 1, ..new }),
+            ],
+        );
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(&before, &after, &[volley(FRIEND, ENEMY)]);
+        assert_eq!(accounting.drain().count(), 0);
+        accounting.capture(&after, &next, &[]);
+        let batch = accounting.drain().next().unwrap();
+        assert_eq!(slots(&batch), [(FRIEND, 1), (ENEMY, 2)]);
+    }
+
+    #[test]
+    fn a_layer_or_sight_hide_cancels_the_effect_even_if_revealed_before_draw() {
+        for seat in Seat::BOTH {
+            let visible = hand(seat, 5, true);
+            let hit = HandSample {
+                living: 4,
+                ..visible
+            };
+            let hidden = HandSample {
+                living: 2,
+                visible: false,
+                ..hit
+            };
+            let shown_again = HandSample {
+                visible: true,
+                ..hidden
+            };
+            let before = sample(10, &[(ENEMY, visible)]);
+            let hurt = sample(11, &[(ENEMY, hit)]);
+            let concealed = sample(12, &[(ENEMY, hidden)]);
+            let reveal = sample(13, &[(ENEMY, shown_again)]);
+            let mut accounting = CasualtyEvents::default();
+            accounting.capture(&before, &hurt, &[]);
+            accounting.capture(&hurt, &concealed, &[volley(FRIEND, ENEMY)]);
+            accounting.capture(&concealed, &reveal, &[]);
+            let batches: Vec<_> = accounting.drain().collect();
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].tick, 11);
+            assert_eq!(batches[0].changes, [Casualty::Concealed { squad: ENEMY }]);
+        }
+    }
+
+    #[test]
+    fn concealment_cancels_only_earlier_undrawn_falls_for_that_hand() {
+        let friend = hand(Seat::West, 5, true);
+        let enemy = hand(Seat::East, 5, true);
+        let friend_hit = HandSample {
+            living: 4,
+            ..friend
+        };
+        let enemy_hit = HandSample { living: 4, ..enemy };
+        let enemy_hit_again = HandSample { living: 3, ..enemy };
+        let hidden = HandSample {
+            visible: false,
+            ..enemy_hit_again
+        };
+        let enemy_hit_after_reveal = HandSample { living: 2, ..enemy };
+        let samples = [
+            sample(20, &[(FRIEND, friend), (ENEMY, enemy)]),
+            sample(21, &[(FRIEND, friend_hit), (ENEMY, enemy_hit)]),
+            sample(22, &[(FRIEND, friend_hit), (ENEMY, enemy_hit_again)]),
+            sample(23, &[(FRIEND, friend_hit), (ENEMY, hidden)]),
+            sample(24, &[(FRIEND, friend_hit), (ENEMY, enemy_hit_again)]),
+            sample(25, &[(FRIEND, friend_hit), (ENEMY, enemy_hit_after_reveal)]),
+        ];
+        let mut accounting = CasualtyEvents::default();
+        for pair in samples.windows(2) {
+            accounting.capture(&pair[0], &pair[1], &[]);
+        }
+
+        let batches: Vec<_> = accounting.drain().collect();
+        assert_eq!(
+            batches.iter().map(|batch| batch.tick).collect::<Vec<_>>(),
+            [20, 22, 24]
+        );
+        assert_eq!(slots(&batches[0]), [(FRIEND, 4)]);
+        assert_eq!(batches[1].changes, [Casualty::Concealed { squad: ENEMY }]);
+        assert_eq!(slots(&batches[2]), [(ENEMY, 2)]);
+    }
+
+    #[test]
+    fn a_hidden_loss_spends_no_visible_slots_but_retires_the_hand_once() {
+        let hidden = hand(Seat::East, 5, false);
+        let before = sample(1, &[(ENEMY, hidden)]);
+        let damaged = sample(
+            2,
+            &[(
+                ENEMY,
+                HandSample {
+                    living: 2,
+                    ..hidden
+                },
+            )],
+        );
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(&before, &damaged, &[volley(FRIEND, ENEMY)]);
+        accounting.capture(
+            &damaged,
+            &sample(3, &[]),
+            &[loss(ENEMY, Seat::East, LossCause::Fall)],
+        );
+        let batches: Vec<_> = accounting.drain().collect();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].changes,
+            [Casualty::SquadLost {
+                squad: ENEMY,
+                seat: Seat::East,
+                cause: LossCause::Fall
+            }]
+        );
+    }
+
+    #[test]
+    fn losing_authorization_without_damage_still_cancels_detached_effects() {
+        let visible = hand(Seat::East, 4, true);
+        let hidden = HandSample {
+            visible: false,
+            ..visible
+        };
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(
+            &sample(60, &[(ENEMY, visible)]),
+            &sample(61, &[(ENEMY, hidden)]),
+            &[],
+        );
+        accounting.capture(
+            &sample(61, &[(ENEMY, hidden)]),
+            &sample(62, &[(ENEMY, hidden)]),
+            &[],
+        );
+        let batches: Vec<_> = accounting.drain().collect();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].changes, [Casualty::Concealed { squad: ENEMY }]);
+    }
+
+    #[test]
+    fn direct_removals_spend_only_remaining_slots_before_retiring_the_hand() {
+        for (cause, living) in [
+            (LossCause::Flood, 2),
+            (LossCause::Swallow, 5),
+            (LossCause::Fall, 3),
+            (LossCause::SpanLost, 4),
+        ] {
+            let before = hand(Seat::East, living, true);
+            let before = if cause == LossCause::SpanLost {
+                HandSample {
+                    place: Place::Span {
+                        bridge: af_sim::BridgeId(0),
+                        along: 10,
+                    },
+                    section: None,
+                    ..before
+                }
+            } else {
+                before
+            };
+            let event = loss(ENEMY, Seat::East, cause);
+            let mut accounting = CasualtyEvents::default();
+            accounting.capture(
+                &sample(9, &[(ENEMY, before)]),
+                &sample(10, &[]),
+                &[event, event],
+            );
+            let batch = accounting.drain().next().unwrap();
+            assert_eq!(
+                slots(&batch),
+                (0..living)
+                    .rev()
+                    .map(|slot| (ENEMY, slot))
+                    .collect::<Vec<_>>(),
+                "{cause:?}"
+            );
+            for fall in falls(&batch) {
+                assert_eq!(fall.before, before);
+                assert_eq!(fall.after, None);
+                assert_eq!(fall.cause, Some(cause));
+                assert_eq!(fall.impact_from, None);
+            }
+            assert_eq!(batch.changes.len(), usize::from(living) + 1);
+            assert_eq!(
+                batch.changes.last(),
+                Some(&Casualty::SquadLost {
+                    squad: ENEMY,
+                    seat: Seat::East,
+                    cause
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn section_detachment_alone_does_not_spend_slots() {
+        let hand = hand(Seat::West, 5, true);
+        let mut accounting = CasualtyEvents::default();
+        let before = sample(3, &[(FRIEND, hand)]);
+        let detached = sample(4, &[(FRIEND, hand)]);
+        accounting.capture(
+            &before,
+            &detached,
+            &[SimEvent::SectionDetached {
+                section: hand.section.unwrap(),
+            }],
+        );
+        assert_eq!(accounting.drain().count(), 0);
+        accounting.capture(
+            &detached,
+            &sample(5, &[]),
+            &[loss(FRIEND, Seat::West, LossCause::Fall)],
+        );
+        let batch = accounting.drain().next().unwrap();
+        assert_eq!(
+            slots(&batch),
+            [
+                (FRIEND, 4),
+                (FRIEND, 3),
+                (FRIEND, 2),
+                (FRIEND, 1),
+                (FRIEND, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn pooled_flood_damage_falls_at_zero_and_mixed_damage_has_no_kick() {
+        let target = hand(Seat::West, 1, true);
+        let shooter = hand(Seat::East, 5, true);
+        for (immune, fired, expected, directional) in [
+            (false, false, Some(LossCause::Flood), false),
+            (false, true, None, false),
+            (true, true, Some(LossCause::Combat), true),
+        ] {
+            let target = HandSample {
+                flood_immune: immune,
+                ..target
+            };
+            let before = sample(0, &[(FRIEND, target), (ENEMY, shooter)]);
+            let mut after = sample(
+                1,
+                &[
+                    (
+                        FRIEND,
+                        HandSample {
+                            living: 0,
+                            ..target
+                        },
+                    ),
+                    (ENEMY, shooter),
+                ],
+            );
+            after.flooded_islands.insert(ISLAND);
+            let volley = [volley(ENEMY, FRIEND)];
+            let mut accounting = CasualtyEvents::default();
+            accounting.capture(&before, &after, if fired { &volley } else { &[] });
+            let batch = accounting.drain().next().unwrap();
+            assert_eq!(slots(&batch), [(FRIEND, 0)]);
+            let fall = falls(&batch).next().unwrap();
+            assert_eq!(fall.cause, expected);
+            assert_eq!(fall.impact_from, directional.then_some(shooter.at));
+            if !fired {
+                accounting.capture(
+                    &after,
+                    &sample(2, &[(ENEMY, shooter)]),
+                    &[loss(FRIEND, Seat::West, LossCause::Flood)],
+                );
+                let batch = accounting.drain().next().unwrap();
+                assert_eq!(
+                    batch.changes,
+                    [Casualty::SquadLost {
+                        squad: FRIEND,
+                        seat: Seat::West,
+                        cause: LossCause::Flood
+                    }]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn match_teardown_discards_pending_losses_and_resets_the_tick_guard() {
+        let mut accounting = CasualtyEvents::default();
+        let five = hand(Seat::West, 5, true);
+        let four = HandSample { living: 4, ..five };
+        accounting.capture(
+            &sample(200, &[(FRIEND, five)]),
+            &sample(201, &[(FRIEND, four)]),
+            &[],
+        );
+        drop(accounting);
+        let mut next_match = CasualtyEvents::default();
+        assert_eq!(next_match.drain().count(), 0);
+        next_match.capture(
+            &sample(0, &[(FRIEND, five)]),
+            &sample(1, &[(FRIEND, four)]),
+            &[],
+        );
+        let batch = next_match.drain().next().unwrap();
+        assert_eq!(batch.tick, 0);
+        assert_eq!(slots(&batch), [(FRIEND, 4)]);
+    }
+}
