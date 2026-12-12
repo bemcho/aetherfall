@@ -17,6 +17,7 @@ mod sync;
 mod text;
 pub mod ui_feedback;
 pub mod ui_theme;
+pub mod widgets;
 
 use bevy::prelude::*;
 use gt_camera::OrbitCameraPlugin;
@@ -109,6 +110,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     ambience::add_ambience(app, &flags);
     app.insert_resource(GameFlags(flags));
     ui_theme::add_ui_theme(app);
+    widgets::add_widgets(app);
     pause::add_pause(app);
     camera::add_camera(app, agent_playtest);
     scene::add_scene(app);

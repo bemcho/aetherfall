@@ -442,7 +442,6 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD
 
-- [ ] **[agent-5]** **M010 Restyle nine shared widget primitives and anchors in one batch.** `widgets.rs`. `pwq test` → widget layout and offscreen anchor tests. M11 T1 · 1 Home HUD. L. Serial, one file.
 - [ ] **[agent-3]** **M011 Move battle HUD call sites to widgets via B.** `hud.rs`, `panels.rs`, `strip_ui.rs`. `pwq verify` → full HUD before/after screenshots and baseline parity. M11 T1 HUD · 1 Home HUD. M. needs: B116, M010.
 
 ## Medium priority
