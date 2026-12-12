@@ -1,0 +1,7 @@
+// Stillhold's centre lies between four cells. This Hand occupies the northwest one,
+// beside open deck for a move from the default West camera focus.
+(
+    squads: [
+        (seat: West, unit: "Bulwark Squad", at: (island: 0, layer: Deck, cell: (col: 64, row: 64))),
+    ],
+)
