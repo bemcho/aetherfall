@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
 
 use af_sim::{
-    Layer, Len, Place, Pos3, Sim, Speed, SquadId, Tick,
+    CELL_LEN, Layer, Len, Place, Pos2, Pos3, Sim, Speed, SquadId, Tick,
     map::{Section, SectionState, section_of},
     tide,
 };
@@ -236,13 +236,17 @@ fn update_selection_rings(
             let Place::Ground {
                 island,
                 layer: Layer::Deck,
-                ..
+                pos,
             } = game.sim.squad(view.0)?.place
             else {
                 return None;
             };
             let size = game.sim.islands()[usize::from(island.0)].size;
-            let max_radius = metres(size.x.min(size.y)) * MAX_RING_RADIUS_FRACTION;
+            let island_radius = metres(size.x.min(size.y)) * MAX_RING_RADIUS_FRACTION;
+            let max_radius = unsupported_edge_distance(&game.sim, island, pos)
+                .map_or(island_radius, |distance| {
+                    island_radius.min(metres(distance))
+                });
             if !place_ring(camera, eye, squad, max_radius, &mut ring) {
                 return None;
             }
@@ -265,6 +269,48 @@ fn update_selection_rings(
             node.display = Display::None;
         }
     }
+}
+
+fn unsupported_edge_distance(sim: &Sim, island_id: af_sim::IslandId, pos: Pos2) -> Option<Len> {
+    let island = &sim.islands()[usize::from(island_id.0)];
+    let cell = sim.grid(island_id, Layer::Deck).cell_at(pos)?;
+    let section_id = section_of(island, cell);
+    let section = &sim.sections()[usize::from(section_id.0)];
+    let cells = section.cells;
+    let x_min = Len::from(cells.min.col) * CELL_LEN - island.size.x / 2;
+    let x_max = x_min + Len::from(cells.cols) * CELL_LEN;
+    let y_min = Len::from(cells.min.row) * CELL_LEN - island.size.y / 2;
+    let y_max = y_min + Len::from(cells.rows) * CELL_LEN;
+    let mut distance = None;
+
+    for neighbour in sim
+        .sections()
+        .iter()
+        .filter(|other| other.island == island_id && !other.attached() && other.id != section_id)
+    {
+        let other = neighbour.cells;
+        let other_x_min = Len::from(other.min.col) * CELL_LEN - island.size.x / 2;
+        let other_x_max = other_x_min + Len::from(other.cols) * CELL_LEN;
+        let other_y_min = Len::from(other.min.row) * CELL_LEN - island.size.y / 2;
+        let other_y_max = other_y_min + Len::from(other.rows) * CELL_LEN;
+        let overlaps_x = other_x_min < x_max && other_x_max > x_min;
+        let overlaps_y = other_y_min < y_max && other_y_max > y_min;
+        let edge = if other_x_max == x_min && overlaps_y {
+            Some((pos.x - x_min).abs())
+        } else if other_x_min == x_max && overlaps_y {
+            Some((pos.x - x_max).abs())
+        } else if other_y_max == y_min && overlaps_x {
+            Some((pos.y - y_min).abs())
+        } else if other_y_min == y_max && overlaps_x {
+            Some((pos.y - y_max).abs())
+        } else {
+            None
+        };
+        if let Some(edge) = edge {
+            distance = Some(distance.map_or(edge, |current: Len| current.min(edge)));
+        }
+    }
+    distance
 }
 
 // Returns whether the deck ring hit its cap before reaching its target size.
@@ -969,6 +1015,51 @@ mod tests {
             let centre = (Vec2::new(left, top) + Vec2::splat(diameter * 0.5)) * ui_scale;
             assert!(centre.abs_diff_eq(expected, 0.01), "{centre} vs {expected}");
         }
+    }
+
+    #[test]
+    fn the_sink_ring_stops_at_its_detached_south_section() {
+        let scratch = Scratch::new("sink-detached-ring");
+        let mut app = fall_app(&scratch);
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            game.log.setup.scenario.squads.truncate(1);
+            game.log.setup.scenario.squads[0].at.cell.row = 37;
+            game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
+        }
+        app.update();
+        app.world_mut()
+            .resource_mut::<Selection>()
+            .0
+            .push(SquadId(1));
+        app.world_mut().write_message(LookAt {
+            x_m: 0.0,
+            y_m: 205.0,
+            distance_m: MAX_ZOOM_M,
+        });
+        app.update();
+        advance(&mut app, 1_300);
+
+        let game = app.world().resource::<Match>();
+        assert!(matches!(
+            game.sim.sections()[13].state,
+            SectionState::Falling { .. }
+        ));
+        let world = app.world_mut();
+        let radius = world
+            .query_filtered::<&Transform, With<SelectionRing>>()
+            .single(world)
+            .unwrap()
+            .scale
+            .x
+            * RING_OUTER_RADIUS_M;
+        assert!(
+            (radius - 1.0).abs() < 1e-3,
+            "ring radius should stop at the one-metre section edge: {}",
+            radius
+        );
+        let compact = world.query::<&CompactRing>().single(world).unwrap().0;
+        assert_eq!(world.get::<Node>(compact).unwrap().display, Display::Flex);
     }
 
     #[test]
