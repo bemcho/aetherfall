@@ -117,9 +117,6 @@ dependencies = [
 [[package]]
 name = "af_bot"
 version = "0.1.0"
-dependencies = [
- "af_sim",
-]
 
 [[package]]
 name = "af_cards"
