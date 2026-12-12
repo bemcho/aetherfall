@@ -211,12 +211,7 @@ pub(crate) fn mark_chase_for_replan(
     let Some(goal) = attack_goal(state, target) else {
         return;
     };
-    // A stationary target may have a route endpoint offset by other resting squads.
-    // Its position must have changed since the preceding targeting sample.
-    if (island, layer) != (goal.island, goal.layer)
-        || Tick::from(state.squads[&enemy].still_ticks) >= data.balance.combat.retarget_every_ticks
-        || can_engage(state, data, unit, target)
-    {
+    if (island, layer) != (goal.island, goal.layer) || can_engage(state, data, unit, target) {
         return;
     }
     let grid = &state.grids[usize::from(island.0)][layer as usize];
@@ -949,6 +944,31 @@ mod tests {
                 .into_iter()
                 .all(|tick| (40..=80).contains(&tick) && tick % 5 == 0)
         );
+    }
+
+    #[test]
+    fn a_chaser_replans_for_a_target_that_stopped_after_moving() {
+        let (mut sim, ids) = testkit::staged(&[
+            (Seat::West, "Breacher Squad", BELLWETHER, Layer::Deck, 5, 37),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 40, 37),
+        ]);
+        let (hunter, enemy) = (ids[0], ids[1]);
+        sim.step(&[attack(1, hunter, Target::Squad(enemy))]);
+
+        let moved_to = dest(BELLWETHER, 34, 37);
+        let moved_pos = centre(&sim, moved_to);
+        let retarget_every_ticks = sim.data().balance.combat.retarget_every_ticks;
+        let enemy_squad = sim.state.squads.get_mut(&enemy).unwrap();
+        enemy_squad.place = Place::Ground {
+            island: moved_to.island,
+            layer: moved_to.layer,
+            pos: moved_pos,
+        };
+        enemy_squad.still_ticks = retarget_every_ticks as u16;
+
+        mark_chase_for_replan(&mut sim.state, sim.data(), hunter, Target::Squad(enemy));
+
+        assert!(sim.state.routes[&hunter].needs_plan);
     }
 
     #[test]
