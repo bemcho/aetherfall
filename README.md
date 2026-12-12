@@ -6,6 +6,22 @@ Build dependency on Debian and Ubuntu: `libasound2-dev`.
 
 ## Run
 
+Run the app with Cargo's default dev profile:
+
+```sh
+cargo run -p aetherfall -- --scenario data/scenarios/skeleton.ron
+```
+
+`cargo dev` enables Bevy dynamic linking and file watching. It optimizes app and
+simulation code at level 3 with 16 codegen units while keeping dependency
+optimization and the other dev settings. `cargo playtest` uses the release-based
+playtest profile without LTO. Both aliases forward game arguments after `--`:
+
+```sh
+cargo dev -- --scenario data/scenarios/skeleton.ron
+cargo playtest -- --scenario data/scenarios/skeleton.ron
+```
+
 From the repository root, build through the queue and wait for the job. Set
 `JOB` to the ID returned by `build`.
 
@@ -20,20 +36,26 @@ PWQ=/home/bemcho/Projects/agentic/XPerimental/dark-factory/integrations/roadside
 ```
 
 Set `OUT` to the job's `out` path from `status`. While no scripted walk is
-running, launch the retained binary from the repository root with fresh settings.
+running, launch the retained binary from the repository root. Both examples use
+your normal settings file, so changes persist across launches.
 
 ```sh
-BEVY_ASSET_ROOT="$PWD" XDG_DATA_HOME=$(mktemp -d) "$OUT/target/playtest/aetherfall" --scenario data/scenarios/skeleton.ron
+BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall" --scenario data/scenarios/skeleton.ron
 ```
 
 Run the staged tide and fall scenario with the same retained binary.
 
 ```sh
-BEVY_ASSET_ROOT="$PWD" XDG_DATA_HOME=$(mktemp -d) "$OUT/target/playtest/aetherfall" --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 8
+BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall" --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 8
 ```
 
 Omit `--speed 8` to watch at normal speed. Add `--fade-rock` to see the
 supports through the island deck and rock.
+
+On Linux, settings default to `$XDG_DATA_HOME/aetherfall/settings.txt`, or
+`~/.local/share/aetherfall/settings.txt` when `XDG_DATA_HOME` is unset. To keep
+an isolated settings file across runs, pass the same stable path to either
+command, for example `--settings "$PWD/target/playtest/aetherfall-settings.txt"`.
 
 For headless replay, set `LOG` to the path of a recorded `.log` file.
 
