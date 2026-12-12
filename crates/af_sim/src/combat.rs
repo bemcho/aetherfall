@@ -153,7 +153,7 @@ fn volley_damage(
 
 /// Phase 11: decide every volley in squad ID order before applying any hits.
 pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<SimEvent>) {
-    let full = data.balance.combat.accumulator_full;
+    let full = i64::from(data.balance.combat.accumulator_full);
     let suppression = &data.balance.suppression;
     let ids: Vec<_> = state.squads.keys().copied().collect();
     let mut volleys = Vec::new();
@@ -161,7 +161,7 @@ pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<Sim
         let squad = &state.squads[&id];
         let unit = data.unit(squad.unit);
         let rate = fire_rate_now(unit, squad.pinned(suppression), suppression);
-        let filled = squad.accumulator.saturating_add(rate);
+        let filled = i64::from(squad.accumulator) + i64::from(rate);
         let still_seconds = u32::from(squad.still_ticks) / TICK_HZ;
         let accumulator = if filled >= full
             && squad.hp > 0
@@ -179,7 +179,7 @@ pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<Sim
             .squads
             .get_mut(&id)
             .expect("existing shooter")
-            .accumulator = accumulator;
+            .accumulator = i32::try_from(accumulator).expect("combat accumulator fits in i32");
     }
 
     for (squad, seat, target, damage) in volleys {
@@ -476,6 +476,32 @@ mod tests {
         assert_eq!(volleys(&events, east), [19, 39, 59, 79, 99]);
         assert_eq!(volleys(&events, west), [22, 44, 66, 88, 111]);
         assert_eq!(sim.squad(west).unwrap().accumulator, 800);
+    }
+
+    #[test]
+    fn a_large_fire_rate_keeps_charge_across_consecutive_volleys() {
+        let squads = [
+            (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37),
+            (
+                Seat::East,
+                "Tideline Skirmishers",
+                BELLWETHER,
+                Layer::Deck,
+                25,
+                37,
+            ),
+        ];
+        let mut data = GameData::builtin();
+        data.balance.combat.accumulator_full = 2_000_000_000;
+        for unit in &mut data.units {
+            unit.weapon.suppression = 0;
+        }
+        let bulwark = usize::from(data.unit_named("Bulwark Squad").unwrap().0);
+        data.units[bulwark].weapon.fire_rate_pm = 1_500_000_000;
+        let (mut sim, ids) = staged_with(data, &squads);
+        let events = run(&mut sim, &[], 21);
+
+        assert_eq!(volleys(&events, ids[0]), [19, 20, 21]);
     }
 
     #[test]

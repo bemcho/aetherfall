@@ -421,6 +421,12 @@ fn validate_balance(file: &str, balance: &Balance) -> Result<(), DataError> {
             return Err(DataError::new(file, format!("{key} must be positive")));
         }
     }
+    if balance.combat.accumulator_full <= 0 {
+        return Err(DataError::new(
+            file,
+            "combat.accumulator_full must be positive".to_owned(),
+        ));
+    }
     if !valid_radius(balance.combat.cover_reach_m) {
         return Err(DataError::new(
             file,
@@ -859,6 +865,19 @@ mod tests {
             (500, 500)
         );
         assert_eq!((b.vision.every_ticks, b.vision.structure_sight_m), (5, 40));
+    }
+
+    #[test]
+    fn a_nonpositive_combat_accumulator_threshold_is_refused_at_load() {
+        for value in ["0", "-2147483648"] {
+            let text = include_str!("../../../data/balance.ron").replace(
+                "accumulator_full: 20000",
+                &format!("accumulator_full: {value}"),
+            );
+            let error = parse_balance(&text).expect_err("invalid combat threshold loaded");
+            assert_eq!(error.file, BALANCE_FILE);
+            assert!(error.message.contains("combat.accumulator_full"), "{error}");
+        }
     }
     #[test]
     fn the_eight_units_have_the_first_build_combat_values() {
