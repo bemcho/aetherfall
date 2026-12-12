@@ -1252,7 +1252,19 @@ mod tests {
             assert_eq!(pings.iter(world).count(), 1);
         }
 
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(3)));
+        // Virtual time clamps each frame to 250 ms, so advance through the full
+        // three-second lifetime instead of supplying one oversized frame.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            250,
+        )));
+        for _ in 0..11 {
+            app.update();
+        }
+        {
+            let world = app.world_mut();
+            let mut pings = world.query::<&PingView>();
+            assert_eq!(pings.iter(world).count(), 1);
+        }
         app.update();
         {
             let world = app.world_mut();
