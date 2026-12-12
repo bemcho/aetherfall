@@ -131,6 +131,7 @@ impl Sim {
         phase_hits(&mut self.state, &self.data, &mut self.events);
         phase_tide(&mut self.state, &self.data, &mut self.events);
         crate::vision::update_visible(&mut self.state, &self.data);
+        crate::combat::retarget(&mut self.state, &self.data);
         movement::move_squads(&mut self.state, &self.data);
         for squad in self.state.squads.values_mut() {
             let rate = self.data.unit(squad.unit).weapon.fire_rate_pm;

@@ -404,6 +404,10 @@ pub fn parse_balance(text: &str) -> Result<Balance, DataError> {
     Ok(balance)
 }
 
+fn valid_radius(radius_m: i32) -> bool {
+    (0..=i64::MAX.isqrt() / LEN_PER_M).contains(&i64::from(radius_m))
+}
+
 fn validate_balance(file: &str, balance: &Balance) -> Result<(), DataError> {
     let rules = &balance.match_rules;
     for (key, value) in [
@@ -418,6 +422,12 @@ fn validate_balance(file: &str, balance: &Balance) -> Result<(), DataError> {
         if value == 0 {
             return Err(DataError::new(file, format!("{key} must be positive")));
         }
+    }
+    if !valid_radius(balance.combat.cover_reach_m) {
+        return Err(DataError::new(
+            file,
+            "combat.cover_reach_m must be a nonnegative, squareable distance".to_owned(),
+        ));
     }
     validate_tide(file, &balance.tide)?;
     validate_caps(file, &balance.caps)?;
@@ -512,6 +522,12 @@ fn validate_units(file: &str, units: &[UnitDef]) -> Result<(), DataError> {
         }
         if unit.weapon.set_s == 0 {
             return Err(error("set_s must be positive"));
+        }
+        if !valid_radius(unit.sight_m) {
+            return Err(error("sight_m must be a nonnegative, squareable distance"));
+        }
+        if !valid_radius(unit.weapon.range_m) {
+            return Err(error("range_m must be a nonnegative, squareable distance"));
         }
         if unit.weapon.min_range_m < 0 || unit.weapon.range_m < unit.weapon.min_range_m {
             return Err(error("range_m must reach a nonnegative min_range_m"));
@@ -995,6 +1011,9 @@ mod tests {
             ("soldier_hp: 140", "soldier_hp: 0", "soldier_hp"),
             ("soldiers: 5", "soldiers: 0", "soldiers"),
             ("fire_rate_pm: 900", "fire_rate_pm: 0", "fire_rate_pm"),
+            ("sight_m: 40", "sight_m: -1", "sight_m"),
+            ("sight_m: 40", "sight_m: 2147483647", "sight_m"),
+            ("range_m: 45", "range_m: 2147483647", "range_m"),
             ("min_range_m: 0", "min_range_m: 46", "range_m"),
             ("set_s: 1", "set_s: 0", "set_s"),
         ] {
@@ -1192,6 +1211,16 @@ mod tests {
             let error = copy.error(BALANCE_FILE, "tide");
             assert!(error.message.contains("rate_dm_per_s"), "{error}");
         }
+    }
+
+    #[test]
+    fn cover_reach_must_be_safe_to_square() {
+        refused_balance(
+            "cover_reach_m: 3",
+            "cover_reach_m: 2147483647",
+            "combat",
+            "cover_reach_m",
+        );
     }
 
     /// Loads a copy of the data with one `balance.ron` text replaced and names the field.
