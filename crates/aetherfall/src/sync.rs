@@ -111,6 +111,7 @@ struct BeforeStep {
 
 #[derive(Resource)]
 struct SquadAssets {
+    compact_color: Color,
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
     ring: Handle<Mesh>,
@@ -167,6 +168,7 @@ pub(crate) fn add_sync(app: &mut App) {
 }
 
 fn prepare_views(
+    flags: Res<crate::GameFlags>,
     game: Res<Match>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -186,6 +188,12 @@ fn prepare_views(
         section_leans: Vec::new(),
     });
     commands.insert_resource(SquadAssets {
+        // The two annuli can overlap at high DPI. Capture the deck alone too.
+        compact_color: if flags.0.agent_playtest && std::env::var_os("AF_DECK_RING_ONLY").is_some() {
+            Color::NONE
+        } else {
+            RING_COLOR
+        },
         mesh: meshes.add(Capsule3d::new(CAPSULE_RADIUS_M, CAPSULE_LENGTH_M)),
         material: materials.add(CAPSULE_COLOR),
         ring: meshes.add(Annulus::new(RING_INNER_RADIUS_M, RING_OUTER_RADIUS_M)),
@@ -466,7 +474,7 @@ fn sync_squad_views(
                         display: Display::None,
                         ..default()
                     },
-                    BorderColor::all(RING_COLOR),
+                    BorderColor::all(assets.compact_color),
                     GlobalZIndex(-1),
                     Pickable::IGNORE,
                 ));
