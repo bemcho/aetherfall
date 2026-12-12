@@ -66,6 +66,23 @@ pub fn section_slab(island: &Island, section: &Section) -> Slab {
     }
 }
 
+pub fn label_point(island: &Island) -> [f32; 3] {
+    [
+        metres(island.centre.x),
+        metres(island.deck_alt) + 16.0,
+        metres(island.centre.y),
+    ]
+}
+
+pub fn badge_point(island: &Island, section: &Section) -> [f32; 3] {
+    let (centre, _) = cell_footprint(island, section.cells);
+    [
+        metres(island.centre.x + centre.x),
+        metres(island.deck_alt) + 6.0,
+        metres(island.centre.y + centre.y),
+    ]
+}
+
 pub fn part_offset(island: &Island, section: &Section, pos: Pos2) -> [f32; 2] {
     let (centre, _) = cell_footprint(island, section.cells);
     [metres(pos.x - centre.x), metres(pos.y - centre.y)]
@@ -171,5 +188,13 @@ mod tests {
         assert_eq!(lerp_world(prev, now, 0.0), to_world(prev));
         assert_eq!(lerp_world(prev, now, 1.0), to_world(now));
         assert_eq!(lerp_world(prev, now, 0.5), Vec3::new(-600.0, 461.0, 0.0));
+    }
+
+    #[test]
+    fn hud_anchors_are_above_the_island_and_section_centres() {
+        let s = sim();
+        let island = &s.islands()[6];
+        assert_eq!(label_point(island), [0.0, 356.0, 205.0]);
+        assert_eq!(badge_point(island, &s.sections()[13]), [0.0, 346.0, 243.0]);
     }
 }

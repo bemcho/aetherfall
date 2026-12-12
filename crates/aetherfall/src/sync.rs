@@ -84,6 +84,9 @@ struct SquadAssets {
     ring_material: Handle<StandardMaterial>,
 }
 
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ViewSync;
+
 pub(crate) fn add_sync(app: &mut App) {
     app.add_systems(OnEnter(AppState::Match), prepare_views)
         .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
@@ -106,6 +109,7 @@ pub(crate) fn add_sync(app: &mut App) {
         .add_systems(
             Update,
             (sync_squad_views, sync_section_views, sync_tide)
+                .in_set(ViewSync)
                 .in_set(MatchSystems::Sync)
                 .run_if(in_state(AppState::Match)),
         );
