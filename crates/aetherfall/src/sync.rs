@@ -1046,19 +1046,24 @@ mod tests {
             SectionState::Falling { .. }
         ));
         let world = app.world_mut();
+        let squad_view = world
+            .query::<(Entity, &SquadView)>()
+            .iter(world)
+            .find_map(|(entity, view)| (view.0 == SquadId(1)).then_some(entity))
+            .unwrap();
         let radius = world
-            .query_filtered::<&Transform, With<SelectionRing>>()
-            .single(world)
-            .unwrap()
-            .scale
-            .x
-            * RING_OUTER_RADIUS_M;
+            .query_filtered::<(&ChildOf, &Transform), With<SelectionRing>>()
+            .iter(world)
+            .find_map(|(parent, ring)| {
+                (parent.parent() == squad_view).then_some(ring.scale.x * RING_OUTER_RADIUS_M)
+            })
+            .unwrap();
         assert!(
             (radius - 1.0).abs() < 1e-3,
             "ring radius should stop at the one-metre section edge: {}",
             radius
         );
-        let compact = world.query::<&CompactRing>().single(world).unwrap().0;
+        let compact = world.get::<CompactRing>(squad_view).unwrap().0;
         assert_eq!(world.get::<Node>(compact).unwrap().display, Display::Flex);
     }
 

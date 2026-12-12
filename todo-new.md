@@ -39,7 +39,6 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
 ### Selection follow-up · [known limits](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/select-fix-rereview3.md)
 
 - [ ] **[agent-1]** **B011 Keep capped rings readable on small islands.** `sync.rs`. `pwq verify` → compare Vigil at 1,500 m at 1× and 2× with a compact fallback for the 14 px short diameter and 2 px stroke floors. Selection review Important 1. M.
-- [ ] **[agent-1]** **B012 Bound overhang beside detached sections.** `sync.rs`. `pwq test` → The Sink's surviving edge supports the ring and retains the fallback. Selection review Important 2. M. Serial, shares geometry. needs: B011.
 
 ### [Shared](/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/plans/2026-12-12-shared-pause-and-selection.md) · template first, then Aetherfall
 
