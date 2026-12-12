@@ -167,9 +167,6 @@ mod tests {
             ledger: sim.ledger().clone(),
         }
     }
-    fn docket_of(sim: &HomeSim) -> Vec<DocketDay> {
-        docket(&snapshot(sim), sim.data())
-    }
     fn started() -> HomeSim {
         let mut sim = home();
         start_day1(&mut sim);
@@ -252,7 +249,7 @@ mod tests {
         let mut sim = started();
         run_to_dawn(&mut sim, 8);
         assert_eq!(sim.ledger().day, 7);
-        let d = docket_of(&sim);
+        let d = sim.docket();
         assert_eq!(d.len(), 45);
         assert!(d.iter().map(|x| x.day).eq(1..=45));
         assert_eq!(d[7].marks.first(), Some(&PegMark::Today));
@@ -264,14 +261,41 @@ mod tests {
         assert_eq!(d[9].marks, [job_done(0), nets_pay(1)]);
         act_nothing(&mut sim);
         assert_eq!(sim.ledger().day, 8);
-        assert_eq!(docket_of(&sim), d);
+        assert_eq!(sim.docket(), d);
+    }
+    #[test]
+    fn the_public_docket_is_an_owned_read_only_projection() {
+        let mut sim = started();
+        run_to_tick(&mut sim, dusk_of(4));
+        let events = act_nothing(&mut sim);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, HomeEvent::BenchDay { .. }))
+        );
+
+        let sim = &sim;
+        let state = snapshot(sim);
+        let hash = sim.state_hash();
+        let expected = sim.docket();
+        assert_eq!(expected.len(), 45);
+        assert_eq!(expected[4].marks, [trial(0)]);
+
+        let mut edited = sim.docket();
+        assert_eq!(edited, expected);
+        edited[4].marks.clear();
+
+        assert_eq!(sim.docket(), expected);
+        assert_eq!(snapshot(sim), state);
+        assert_eq!(sim.state_hash(), hash);
+        assert_eq!(sim.events(), events.as_slice());
     }
     #[test]
     fn long_count_and_the_nets_project_a_trial_on_day_5_and_end_on_day_10() {
         // R54, R55, R56
         let mut sim = started();
         run_to_tick(&mut sim, dawn_of(1) + 60);
-        let d = docket_of(&sim);
+        let d = sim.docket();
         assert_eq!(d[0].marks, [PegMark::Today]);
         assert_eq!(d[4].marks, [trial(0)]);
         assert_eq!(d[9].marks, [job_done(0), nets_pay(1)]);
@@ -313,7 +337,7 @@ mod tests {
         }
         assert!(act_nothing(&mut sim).contains(&HomeEvent::TrialHeld { project: lc }));
         assert_eq!(trial_day(&snapshot(&sim), sim.data(), lc), None);
-        assert_eq!(docket_of(&sim)[4].marks, [PegMark::Today]);
+        assert_eq!(sim.docket()[4].marks, [PegMark::Today]);
     }
     #[test]
     fn a_paused_project_has_no_projected_day() {
@@ -329,7 +353,7 @@ mod tests {
         assert_eq!(trial_day(&state, data, lc), None);
         assert_eq!(projected_end(&state, data, ProjectId(99)), None);
         assert_eq!(trial_day(&state, data, ProjectId(99)), None);
-        assert_eq!(pegs(&docket(&state, data)), [(10, nets_pay(1))]);
+        assert_eq!(pegs(&sim.docket()), [(10, nets_pay(1))]);
     }
     #[test]
     fn a_resumed_project_is_projected_again() {
@@ -339,7 +363,7 @@ mod tests {
         let events = act(&mut sim, research(0));
         assert_eq!(refusal(&events), None);
         assert_eq!(
-            pegs(&docket_of(&sim)),
+            pegs(&sim.docket()),
             [(5, trial(0)), (10, job_done(0)), (10, nets_pay(1))]
         );
     }
@@ -365,14 +389,14 @@ mod tests {
         let events = act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
         assert!(events.contains(&HomeEvent::ShelfPlaced { plot: PlotId(0) }));
         assert_eq!(
-            pegs(&docket_of(&sim)),
+            pegs(&sim.docket()),
             [(5, shelf_ready(0)), (10, nets_pay(1))]
         );
         run_to_dawn(&mut sim, 5);
-        assert_eq!(docket_of(&sim)[4].marks, [PegMark::Today, shelf_ready(0)]);
+        assert_eq!(sim.docket()[4].marks, [PegMark::Today, shelf_ready(0)]);
         run_to_tick(&mut sim, dawn_of(5) + 1);
         assert!(sim.ledger().shelves[0].built);
-        assert_eq!(pegs(&docket_of(&sim)), [(10, nets_pay(1))]);
+        assert_eq!(pegs(&sim.docket()), [(10, nets_pay(1))]);
     }
     #[test]
     fn a_day_lists_its_marks_by_kind_then_bench() {
@@ -444,13 +468,13 @@ mod tests {
         let mut sim = home();
         dismiss_start_card(&mut sim);
         run_to_dawn(&mut sim, 46);
-        let mut state = snapshot(&sim);
-        assert_eq!(state.ledger.day, 45);
-        let at_dawn = docket(&state, sim.data());
+        assert_eq!(sim.ledger().day, 45);
+        let at_dawn = sim.docket();
         assert_eq!(at_dawn.len(), 45);
         assert!(at_dawn.iter().all(|x| x.marks == [PegMark::Past]));
-        state.ledger.day = 46;
-        assert_eq!(docket(&state, sim.data()), at_dawn);
+        act_nothing(&mut sim);
+        assert_eq!(sim.ledger().day, 46);
+        assert_eq!(sim.docket(), at_dawn);
     }
     #[test]
     fn later_marks_are_empty_in_m11() {
