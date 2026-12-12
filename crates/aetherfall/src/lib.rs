@@ -133,18 +133,18 @@ fn log_display_settings(
     let Ok(window) = windows.single() else {
         return;
     };
-    let display = settings.display();
+    let configured = settings.display();
     let window_size = PixelSize {
         width: window.resolution.physical_width(),
         height: window.resolution.physical_height(),
     };
-    let sizes = (display.size, window_size);
+    let sizes = (configured.size, window_size);
     if trace.last_sizes == Some(sizes) {
         return;
     }
     info!(
         "Display settings: file={} mode={} size={} window={}",
-        trace.settings_path, display.mode, display.size, window_size
+        trace.settings_path, configured.mode, configured.size, window_size
     );
     trace.last_sizes = Some(sizes);
 }
