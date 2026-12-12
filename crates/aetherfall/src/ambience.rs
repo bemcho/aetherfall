@@ -270,7 +270,7 @@ mod tests {
 
         app.insert_resource(NextState::Pending(MatchPhase::Running));
         app.update();
-        assert_eq!(bed(&mut app, 0.5), paused_home);
+        assert_eq!(bed(&mut app, 0.25), paused_home);
         app.update();
         silent(&mut app);
         app.update();
