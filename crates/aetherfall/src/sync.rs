@@ -1091,6 +1091,8 @@ mod tests {
             Some(metres(1)),
             "the detached south section starts one metre from the squad"
         );
+        let expected_squad_position =
+            to_world(game.sim.world_pos(squad)) + Vec3::Y * CAPSULE_LIFT_M;
         let world = app.world_mut();
         assert!(
             world.resource::<Selection>().0.contains(&SquadId(1)),
@@ -1139,6 +1141,14 @@ mod tests {
             .unwrap();
         let viewport = camera.logical_viewport_rect().unwrap();
         let squad = world.get::<GlobalTransform>(squad_view).unwrap();
+        assert!(
+            squad
+                .translation()
+                .abs_diff_eq(expected_squad_position, 1e-3),
+            "squad view does not match simulation position: view={:?} sim={:?}",
+            squad.translation(),
+            expected_squad_position
+        );
         let expected = camera.world_to_viewport(eye, squad.translation()).unwrap() - viewport.min;
         let (Val::Px(left), Val::Px(top), Val::Px(width), Val::Px(height)) =
             (left, top, width, height)
