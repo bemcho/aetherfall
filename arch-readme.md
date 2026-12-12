@@ -107,9 +107,9 @@ regenerate the hashes from the existing logs in the layout commit.
 - `crates/aetherfall/src/driver.rs` constructs and steps the match at 20 Hz. It stamps script and human commands, replays logs, emits simulation events and writes recordings with their hash lines.
 - `crates/aetherfall/src/convert.rs` converts fixed-point lengths and positions to Bevy world coordinates and interpolates between tick positions.
 - `crates/aetherfall/src/scene.rs` spawns one root per section with deck, rock and structural parts as children. It spawns the tide plane, island drop lines and lighting separately.
-- `crates/aetherfall/src/sync.rs` captures fixed-step positions and interpolates squad views, section roots and tide height each frame. A section's children follow its lean and fall and disappear with its root. Drop lines track the gap from each deck to the tide.
-- `crates/aetherfall/src/input.rs` aims the pointer at the decks, tracks the human player's selection, and queues Move and Stop orders for the fixed-step driver.
-- `crates/aetherfall/src/select.rs` picks the closest squad within reach on the hit deck, breaking ties by squad ID.
+- `crates/aetherfall/src/sync.rs` captures fixed-step positions and interpolates squad views, section roots and tide height each frame. Selection rings scale with their projected size on the deck. A section's children follow its lean and fall and disappear with its root. Drop lines track the gap from each deck to the tide.
+- `crates/aetherfall/src/input.rs` aims the pointer at the decks, projects drawn capsules for left-click selection, and queues Move and Stop orders for the fixed-step driver.
+- `crates/aetherfall/src/select.rs` accepts a hit on the same deck within 3 m on the ground or within 10 logical pixels of the projected capsule axis. It ranks candidates by ground distance, then squad ID.
 - `crates/aetherfall/src/show.rs` fills the match's frame trace columns, including `tide_dm` in decimetres, and logs simulation events.
 - `crates/aetherfall/src/camera.rs` configures the fixed match view, pan and zoom.
 - `crates/aetherfall/src/pick.rs` projects island footprints in metres, finds deck hits and measures distances to the footprints.

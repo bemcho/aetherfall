@@ -12,8 +12,10 @@ use crate::{
     driver::{Driver, Match},
     pick::{DeckHit, ray_to_deck, to_pos2},
     select::{PICK_REACH_M, squad_at},
-    sync::{SelectionRing, SquadView},
+    sync::{CAPSULE_LENGTH_M, SelectionRing, SquadView},
 };
+
+const PICK_ALLOWANCE_PX: f32 = 10.0;
 
 #[derive(Resource, Default)]
 pub struct Selection(pub Vec<SquadId>);
@@ -101,33 +103,59 @@ fn select_on_click(
     buttons: Res<ButtonInput<MouseButton>>,
     pointer: Res<Pointer>,
     game: Res<Match>,
+    cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    views: Query<(&SquadView, &GlobalTransform)>,
     mut selection: ResMut<Selection>,
 ) {
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
     let picked = pointer.deck.and_then(|hit| {
-        let squads: Vec<_> = game
-            .sim
-            .squads()
-            .filter_map(|squad| match squad.place {
-                Place::Ground {
-                    island,
-                    layer: Layer::Deck,
-                    pos,
-                } if squad.seat == game.human && island == hit.island => {
-                    Some((squad.id, [metres(pos.x), metres(pos.y)]))
-                }
-                _ => None,
-            })
-            .collect();
-        squad_at(hit.local, &squads, PICK_REACH_M)
+        let projection = pointer.screen.zip(cameras.single().ok());
+        let squads = views.iter().filter_map(|(view, transform)| {
+            let squad = game.sim.squad(view.0)?;
+            let Place::Ground {
+                island,
+                layer: Layer::Deck,
+                pos,
+            } = squad.place
+            else {
+                return None;
+            };
+            if squad.seat != game.human || island != hit.island {
+                return None;
+            }
+            let screen_hit = projection.is_some_and(|(cursor, (camera, eye))| {
+                hits_capsule(cursor, camera, eye, transform.translation())
+            });
+            Some((squad.id, [metres(pos.x), metres(pos.y)], screen_hit))
+        });
+        squad_at(hit.local, squads, PICK_REACH_M)
     });
     selection.0.clear();
     selection.0.extend(picked);
     if !selection.0.is_empty() {
         info!("Selected {} squads", selection.0.len());
     }
+}
+
+fn hits_capsule(cursor: Vec2, camera: &Camera, eye: &GlobalTransform, centre: Vec3) -> bool {
+    // The capsule's hemispheres are centred at the two ends of its cylinder.
+    let half_axis = Vec3::Y * (CAPSULE_LENGTH_M / 2.0);
+    let (Ok(bottom), Ok(top)) = (
+        camera.world_to_viewport(eye, centre - half_axis),
+        camera.world_to_viewport(eye, centre + half_axis),
+    ) else {
+        return false;
+    };
+    let axis = top - bottom;
+    let length_squared = axis.length_squared();
+    let t = if length_squared > 0.0 {
+        ((cursor - bottom).dot(axis) / length_squared).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    cursor.distance_squared(bottom + axis * t) <= PICK_ALLOWANCE_PX.powi(2)
 }
 
 fn order_on_right_click(
@@ -197,11 +225,21 @@ mod tests {
         Cell, IslandId, Order, Seat, Tick,
         trace::{Scenario, SquadSpawn},
     };
-    use bevy::{input::ButtonState, time::TimeUpdateStrategy};
+    use bevy::{
+        camera::{CameraProjection, RenderTargetInfo},
+        input::{ButtonState, mouse::MouseButtonInput},
+        math::DVec2,
+        time::TimeUpdateStrategy,
+        window::WindowResolution,
+    };
     use gt_settings::OpenSettings;
 
     use super::*;
-    use crate::tests::{SKELETON_SCENARIO, Scratch, app, mouse, tap};
+    use crate::{
+        camera::MAX_ZOOM_M,
+        driver::LookAt,
+        tests::{SKELETON_SCENARIO, Scratch, app, game_app, mouse, tap},
+    };
 
     const STILLHOLD: IslandId = IslandId(0);
     const FIRST: SquadId = SquadId(1);
@@ -266,6 +304,159 @@ mod tests {
                 cell: Cell { col, row },
             },
             attack: false,
+        }
+    }
+
+    fn projected_skeleton(scratch: &Scratch, scale: f32, agent_playtest: bool) -> (App, Entity) {
+        let mut flags = vec!["--scenario", SKELETON_SCENARIO];
+        if agent_playtest {
+            flags.push("--agent-playtest");
+        }
+        let mut app = game_app(scratch, &flags);
+        freeze_clock(&mut app);
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    focused: true,
+                    resolution: WindowResolution::new(1_280, 720).with_scale_factor_override(scale),
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        frames(&mut app, 2);
+
+        let world = app.world_mut();
+        let (mut camera, projection) = world
+            .query_filtered::<(&mut Camera, &Projection), With<OrbitCamera>>()
+            .single_mut(world)
+            .unwrap();
+        let Projection::Perspective(projection) = projection else {
+            panic!("expected a perspective orbit camera");
+        };
+        let mut projection = projection.clone();
+        projection.update(1_280.0, 720.0);
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1_280, 720),
+            scale_factor: scale,
+        });
+        (app, window)
+    }
+
+    fn zoom_out(app: &mut App) {
+        app.world_mut().write_message(LookAt {
+            x_m: -600.0,
+            y_m: 0.0,
+            distance_m: MAX_ZOOM_M,
+        });
+        app.update();
+    }
+
+    fn click_pixel(app: &mut App, window: Entity, pixel: DVec2) {
+        let world = app.world_mut();
+        world
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_physical_cursor_position(Some(pixel));
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            world.write_message(MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window,
+            });
+        }
+        app.update();
+    }
+
+    #[test]
+    fn a_physical_click_on_the_drawn_squad_selects_it_at_both_window_scales() {
+        let scratch = Scratch::new("input-projected-squad");
+        for scale in [1.0, 2.0] {
+            for agent_playtest in [false, true] {
+                let (mut app, window) = projected_skeleton(&scratch, scale, agent_playtest);
+                let mut rings = app
+                    .world_mut()
+                    .query_filtered::<&Visibility, With<SelectionRing>>();
+                for pixel in [DVec2::new(637.0, 349.0), DVec2::new(640.0, 360.0)] {
+                    click_pixel(&mut app, window, pixel);
+                    assert_eq!(selection(&app), &[FIRST], "{pixel} at scale {scale}");
+                    assert_eq!(*rings.single(app.world()).unwrap(), Visibility::Inherited);
+
+                    click_pixel(&mut app, window, DVec2::new(665.0, 380.0));
+                    let deck = app.world().resource::<Pointer>().deck.unwrap();
+                    assert_eq!(deck.island, STILLHOLD);
+                    assert!(selection(&app).is_empty());
+                    assert_eq!(*rings.single(app.world()).unwrap(), Visibility::Hidden);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_distant_squad_keeps_its_logical_pixel_click_allowance() {
+        let scratch = Scratch::new("input-projected-squad-far");
+        let (mut app, window) = projected_skeleton(&scratch, 2.0, false);
+        zoom_out(&mut app);
+
+        // About eight logical pixels east of the capsule, well outside its deck disk.
+        click_pixel(&mut app, window, DVec2::new(655.0, 358.0));
+        assert_eq!(selection(&app), &[FIRST]);
+        click_pixel(&mut app, window, DVec2::new(665.0, 380.0));
+        assert!(selection(&app).is_empty());
+    }
+
+    #[test]
+    fn the_ring_keeps_its_logical_pixel_size_on_the_deck_at_both_zooms() {
+        let scratch = Scratch::new("input-projected-ring");
+        for scale in [1.0, 2.0] {
+            let (mut app, window) = projected_skeleton(&scratch, scale, false);
+            click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+            for distance in [300.0, MAX_ZOOM_M] {
+                if distance == MAX_ZOOM_M {
+                    zoom_out(&mut app);
+                }
+                let world = app.world_mut();
+                let mut cameras = world.query::<(&Camera, &GlobalTransform, &OrbitCamera)>();
+                let mut rings = world.query_filtered::<
+                    (&Mesh3d, &GlobalTransform, &Visibility),
+                    With<SelectionRing>,
+                >();
+                let (camera, eye, orbit) = cameras.single(world).unwrap();
+                assert_eq!(orbit.0.distance, distance);
+                let (mesh, ring, visibility) = rings.single(world).unwrap();
+                assert_eq!(*visibility, Visibility::Inherited);
+                let vertices = world
+                    .resource::<Assets<Mesh>>()
+                    .get(&mesh.0)
+                    .unwrap()
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap();
+                let project = |vertex| {
+                    let point = ring.transform_point(Vec3::from_array(vertex));
+                    assert!((point.y - 460.05).abs() < 1e-3);
+                    camera.world_to_viewport(eye, point).unwrap()
+                };
+                let (mut min, mut max) =
+                    (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+                // Bevy's annulus stores alternating inner and outer vertices.
+                for pair in vertices.chunks_exact(2) {
+                    let inner = project(pair[0]);
+                    let outer = project(pair[1]);
+                    let stroke = inner.distance(outer);
+                    assert!(stroke >= 2.0, "{stroke} px at {distance} m, scale {scale}");
+                    min = min.min(outer);
+                    max = max.max(outer);
+                }
+                let diameter = (max - min).min_element();
+                assert!(
+                    diameter >= 14.0,
+                    "{diameter} px at {distance} m, scale {scale}"
+                );
+            }
         }
     }
 

@@ -7,7 +7,10 @@ use af_sim::{
     map::{Section, SectionState},
     tide,
 };
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{
+    camera::CameraUpdateSystems, light::NotShadowCaster, prelude::*, transform::TransformSystems,
+};
+use gt_camera::{OrbitCamera, OrbitCameraSystems};
 
 use crate::{
     AppState, MatchSystems,
@@ -18,11 +21,16 @@ use crate::{
 };
 
 const CAPSULE_RADIUS_M: f32 = 1.5;
-const CAPSULE_LENGTH_M: f32 = 3.0;
+pub(crate) const CAPSULE_LENGTH_M: f32 = 3.0;
 const CAPSULE_LIFT_M: f32 = CAPSULE_RADIUS_M + CAPSULE_LENGTH_M / 2.0;
 const CAPSULE_COLOR: Color = Color::srgb(0.91, 0.86, 0.68);
 const RING_LIFT_M: f32 = 0.05;
 const RING_COLOR: Color = Color::srgb(0.54, 0.96, 0.76);
+const RING_INNER_RADIUS_M: f32 = 2.4;
+const RING_OUTER_RADIUS_M: f32 = 3.3;
+// Allow some headroom for perspective across the ring.
+const RING_STROKE_PX: f32 = 2.5;
+const RING_DIAMETER_PX: f32 = 16.0;
 
 #[derive(Component)]
 pub struct SquadView(pub SquadId);
@@ -112,6 +120,14 @@ pub(crate) fn add_sync(app: &mut App) {
                 .in_set(ViewSync)
                 .in_set(MatchSystems::Sync)
                 .run_if(in_state(AppState::Match)),
+        )
+        .add_systems(
+            PostUpdate,
+            scale_selection_rings
+                .after(OrbitCameraSystems)
+                .after(CameraUpdateSystems)
+                .before(TransformSystems::Propagate)
+                .run_if(in_state(AppState::Match)),
         );
 }
 
@@ -137,13 +153,55 @@ fn prepare_views(
     commands.insert_resource(SquadAssets {
         mesh: meshes.add(Capsule3d::new(CAPSULE_RADIUS_M, CAPSULE_LENGTH_M)),
         material: materials.add(CAPSULE_COLOR),
-        ring: meshes.add(Annulus::new(2.4, 3.3)),
+        ring: meshes.add(Annulus::new(RING_INNER_RADIUS_M, RING_OUTER_RADIUS_M)),
         ring_material: materials.add(StandardMaterial {
             base_color: RING_COLOR,
             unlit: true,
             ..default()
         }),
     });
+}
+
+fn scale_selection_rings(
+    cameras: Query<(&Camera, &Transform), (With<OrbitCamera>, Without<SelectionRing>)>,
+    squads: Query<&Transform, (With<SquadView>, Without<SelectionRing>)>,
+    mut rings: Query<(&ChildOf, &Visibility, &mut Transform), With<SelectionRing>>,
+) {
+    let Ok((camera, eye)) = cameras.single() else {
+        return;
+    };
+    // Both the orbit camera and squad views are roots. Use this frame's poses
+    // so the ring scale and the camera reach transform propagation together.
+    let eye = GlobalTransform::from(*eye);
+    for (parent, visibility, mut ring) in &mut rings {
+        if *visibility == Visibility::Hidden {
+            continue;
+        }
+        let Ok(squad) = squads.get(parent.parent()) else {
+            continue;
+        };
+        let at = squad.translation + ring.translation;
+        let project = |point| camera.world_to_viewport(&eye, point);
+        let (Ok(centre), Ok(east), Ok(north)) =
+            (project(at), project(at + Vec3::X), project(at - Vec3::Z))
+        else {
+            continue;
+        };
+        // The fixed orbit faces north, so the deck's north-south direction
+        // projects onto the foreshortened vertical axis.
+        let pixels_per_m = (east.x - centre.x).abs().min((north.y - centre.y).abs());
+        if pixels_per_m <= f32::EPSILON {
+            continue;
+        }
+        let stroke_scale = RING_STROKE_PX / (RING_OUTER_RADIUS_M - RING_INNER_RADIUS_M);
+        let diameter_scale = RING_DIAMETER_PX / (2.0 * RING_OUTER_RADIUS_M);
+        let scale = (stroke_scale.max(diameter_scale) / pixels_per_m).max(1.0);
+        // Scale the annulus in its mesh plane and leave its deck offset intact.
+        let scale = Vec3::new(scale, scale, 1.0);
+        if ring.scale != scale {
+            ring.scale = scale;
+        }
+    }
 }
 
 fn capture_positions(game: Res<Match>, mut positions: ResMut<TickPositions>) {
