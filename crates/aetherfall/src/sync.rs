@@ -3,11 +3,14 @@
 use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
 
 use af_sim::{
-    Len, Pos3, Sim, Speed, SquadId, Tick,
-    map::{Section, SectionState},
+    Layer, Len, Place, Pos3, Sim, Speed, SquadId, Tick,
+    map::{Section, SectionState, section_of},
     tide,
 };
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{
+    camera::CameraUpdateSystems, light::NotShadowCaster, prelude::*, transform::TransformSystems,
+};
+use gt_camera::{OrbitCamera, OrbitCameraSystems};
 
 use crate::{
     AppState, MatchSystems,
@@ -23,6 +26,12 @@ const CAPSULE_LIFT_M: f32 = CAPSULE_RADIUS_M + CAPSULE_LENGTH_M / 2.0;
 const CAPSULE_COLOR: Color = Color::srgb(0.91, 0.86, 0.68);
 const RING_LIFT_M: f32 = 0.05;
 const RING_COLOR: Color = Color::srgb(0.54, 0.96, 0.76);
+const RING_INNER_RADIUS_M: f32 = 2.4;
+const RING_OUTER_RADIUS_M: f32 = 3.3;
+// Allow some headroom for perspective across the ring.
+const RING_STROKE_PX: f32 = 2.5;
+const RING_DIAMETER_PX: f32 = 16.0;
+const MAX_RING_RADIUS_FRACTION: f32 = 0.2;
 
 #[derive(Component)]
 pub struct SquadView(pub SquadId);
@@ -108,9 +117,24 @@ pub(crate) fn add_sync(app: &mut App) {
         )
         .add_systems(
             Update,
-            (sync_squad_views, sync_section_views, sync_tide)
+            (
+                sync_squad_views,
+                sync_section_views,
+                position_squads
+                    .after(sync_squad_views)
+                    .after(sync_section_views),
+                sync_tide,
+            )
                 .in_set(ViewSync)
                 .in_set(MatchSystems::Sync)
+                .run_if(in_state(AppState::Match)),
+        )
+        .add_systems(
+            PostUpdate,
+            update_selection_rings
+                .after(OrbitCameraSystems)
+                .after(CameraUpdateSystems)
+                .before(TransformSystems::Propagate)
                 .run_if(in_state(AppState::Match)),
         );
 }
@@ -137,13 +161,76 @@ fn prepare_views(
     commands.insert_resource(SquadAssets {
         mesh: meshes.add(Capsule3d::new(CAPSULE_RADIUS_M, CAPSULE_LENGTH_M)),
         material: materials.add(CAPSULE_COLOR),
-        ring: meshes.add(Annulus::new(2.4, 3.3)),
+        ring: meshes.add(Annulus::new(RING_INNER_RADIUS_M, RING_OUTER_RADIUS_M)),
         ring_material: materials.add(StandardMaterial {
             base_color: RING_COLOR,
             unlit: true,
+            depth_bias: 1.0,
             ..default()
         }),
     });
+}
+
+type RingCameras<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Camera, &'static Transform),
+    (With<OrbitCamera>, Without<SelectionRing>),
+>;
+
+fn update_selection_rings(
+    cameras: RingCameras,
+    squads: Query<(&SquadView, &Transform), Without<SelectionRing>>,
+    mut rings: Query<(&ChildOf, &Visibility, &mut Transform), With<SelectionRing>>,
+    game: Res<Match>,
+) {
+    let Ok((camera, eye)) = cameras.single() else {
+        return;
+    };
+    let eye = GlobalTransform::from(*eye);
+    for (parent, visibility, mut ring) in &mut rings {
+        if *visibility == Visibility::Hidden {
+            continue;
+        }
+        let Ok((view, squad)) = squads.get(parent.parent()) else {
+            continue;
+        };
+        let Some(unit) = game.sim.squad(view.0) else {
+            continue;
+        };
+        let Place::Ground {
+            island,
+            layer: Layer::Deck,
+            ..
+        } = unit.place
+        else {
+            continue;
+        };
+        let size = game.sim.islands()[usize::from(island.0)].size;
+        let max_radius = metres(size.x.min(size.y)) * MAX_RING_RADIUS_FRACTION;
+        let at = squad.transform_point(ring.translation);
+        if let Some(scale) = ring_scale(camera, &eye, at, squad.rotation) {
+            let scale = scale.min(max_radius / RING_OUTER_RADIUS_M);
+            ring.scale = Vec3::new(scale, scale, 1.0);
+        }
+    }
+}
+
+fn ring_scale(camera: &Camera, eye: &GlobalTransform, at: Vec3, rotation: Quat) -> Option<f32> {
+    let project = |point| camera.world_to_viewport(eye, point).ok();
+    let (centre, east, north) = (
+        project(at)?,
+        project(at + Vec3::X)?,
+        project(at - rotation * Vec3::Z)?,
+    );
+    // The fixed orbit faces north, so its vertical axis is foreshortened.
+    let pixels_per_m = (east.x - centre.x).abs().min((north.y - centre.y).abs());
+    if pixels_per_m <= f32::EPSILON {
+        return None;
+    }
+    let stroke_scale = RING_STROKE_PX / (RING_OUTER_RADIUS_M - RING_INNER_RADIUS_M);
+    let diameter_scale = RING_DIAMETER_PX / (2.0 * RING_OUTER_RADIUS_M);
+    Some((stroke_scale.max(diameter_scale) / pixels_per_m).max(1.0))
 }
 
 fn capture_positions(game: Res<Match>, mut positions: ResMut<TickPositions>) {
@@ -160,26 +247,22 @@ fn capture_positions(game: Res<Match>, mut positions: ResMut<TickPositions>) {
 fn sync_squad_views(
     mut commands: Commands,
     positions: Res<TickPositions>,
-    time: Res<Time<Fixed>>,
     assets: Res<SquadAssets>,
     selection: Res<Selection>,
-    mut views: Query<(Entity, &SquadView, &mut Transform)>,
+    views: Query<(Entity, &SquadView)>,
     mut existing: Local<Vec<SquadId>>,
 ) {
-    let t = time.overstep_fraction();
-    let translation = |id, now| lerp_world(positions.prev[&id], now, t) + Vec3::Y * CAPSULE_LIFT_M;
     existing.clear();
 
-    for (entity, view, mut transform) in &mut views {
-        if let Some(&now) = positions.now.get(&view.0) {
+    for (entity, view) in &views {
+        if positions.now.contains_key(&view.0) {
             existing.push(view.0);
-            transform.translation = translation(view.0, now);
         } else {
             commands.entity(entity).despawn();
         }
     }
     existing.sort_unstable();
-    for (&id, &now) in &positions.now {
+    for &id in positions.now.keys() {
         if existing.binary_search(&id).is_err() {
             commands
                 .spawn((
@@ -187,7 +270,6 @@ fn sync_squad_views(
                     SquadView(id),
                     Mesh3d(assets.mesh.clone()),
                     MeshMaterial3d(assets.material.clone()),
-                    Transform::from_translation(translation(id, now)),
                 ))
                 .with_child((
                     SelectionRing,
@@ -199,6 +281,37 @@ fn sync_squad_views(
                     selection.ring_visibility(id),
                 ));
         }
+    }
+}
+
+fn position_squads(
+    game: Res<Match>,
+    positions: Res<TickPositions>,
+    time: Res<Time<Fixed>>,
+    sections: Query<(&SectionView, &Transform), Without<SquadView>>,
+    mut squads: Query<(&SquadView, &mut Transform)>,
+) {
+    let sim = &game.sim;
+    let t = time.overstep_fraction();
+    for (view, mut transform) in &mut squads {
+        let Some(squad) = sim.squad(view.0) else {
+            continue;
+        };
+        let Place::Ground { island, layer, pos } = squad.place else {
+            continue;
+        };
+        let cell = sim
+            .grid(island, layer)
+            .cell_at(pos)
+            .expect("ground squad on grid");
+        let id = section_of(&sim.islands()[usize::from(island.0)], cell);
+        let Some((_, section)) = sections.iter().find(|(view, _)| view.0 == id) else {
+            continue;
+        };
+        let at = lerp_world(positions.prev[&view.0], positions.now[&view.0], t);
+        let offset = at - section.translation;
+        let local = Vec3::new(offset.x, CAPSULE_LIFT_M, offset.z);
+        *transform = section.mul_transform(Transform::from_translation(local));
     }
 }
 
@@ -393,6 +506,57 @@ mod tests {
             root(&mut app, SectionId(12)).unwrap().1.rotation,
             Quat::IDENTITY
         );
+    }
+
+    #[test]
+    fn the_selected_ring_stays_above_vigils_leaning_south_section() {
+        let scratch = Scratch::new("ring-on-lean");
+        let mut app = game_app(&scratch, &["--scenario", FALL_SCENARIO]);
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            let squads = &mut game.log.setup.scenario.squads;
+            squads.truncate(1);
+            squads[0].at = Dest {
+                island: IslandId(2),
+                layer: Layer::Deck,
+                cell: Cell { col: 14, row: 17 },
+            };
+            game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Selection>()
+            .0
+            .push(SquadId(1));
+        advance(&mut app, 901);
+
+        let (_, section) = root(&mut app, SectionId(5)).unwrap();
+        assert_eq!(
+            section.rotation,
+            Quat::from_rotation_x(3.0_f32.to_radians())
+        );
+        let world = app.world_mut();
+        let (ring, visibility, material) = world
+            .query_filtered::<(
+                &GlobalTransform,
+                &Visibility,
+                &MeshMaterial3d<StandardMaterial>,
+            ), With<SelectionRing>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(*visibility, Visibility::Inherited);
+        let material = world
+            .resource::<Assets<StandardMaterial>>()
+            .get(&material.0)
+            .unwrap();
+        assert!(material.unlit && material.depth_bias > 0.0);
+        let normal = section.rotation * Vec3::Y;
+        for edge in [-RING_OUTER_RADIUS_M, RING_OUTER_RADIUS_M] {
+            let point = ring.transform_point(Vec3::Y * edge);
+            let height = (point - section.translation).dot(normal);
+            assert!((height - RING_LIFT_M).abs() < 1e-3, "{height}");
+        }
     }
 
     #[test]
