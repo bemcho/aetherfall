@@ -6,8 +6,10 @@ publish.workspace = true
 
 [dependencies]
 bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav", "vorbis"] }
+af_home = { workspace = true }
 af_sim = { workspace = true }
 ron = { workspace = true }
+serde = { workspace = true }
 gt_playtest = { workspace = true }
 gt_settings = { workspace = true }
 gt_camera = { workspace = true }

@@ -26,8 +26,8 @@ const ROCK_COLOR: Color = Color::srgb(0.22, 0.23, 0.24);
 // Pylons stand on the deck in their holder's faction colour.
 const PYLON_RADIUS_M: f32 = 2.0;
 const PYLON_HEIGHT_M: f32 = 14.0;
-const IRONCROWN_PYLON: Color = Color::srgb(0.88, 0.56, 0.25);
-const TIDEWARDEN_PYLON: Color = Color::srgb(0.24, 0.75, 0.77);
+pub(crate) const IRONCROWN_PYLON: Color = Color::srgb(0.88, 0.56, 0.25);
+pub(crate) const TIDEWARDEN_PYLON: Color = Color::srgb(0.24, 0.75, 0.77);
 const NEUTRAL_PYLON: Color = Color::srgb(0.55, 0.55, 0.55);
 
 // Warm Cores rest on the Underside floor between pale pillars.
