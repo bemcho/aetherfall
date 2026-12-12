@@ -133,7 +133,7 @@ fn select_on_click(
                         .is_some_and(|mut vertices| hits_outline(cursor, &mut vertices))
                 })
             })
-        });
+        })
     });
     selection.0.clear();
     selection.0.extend(picked);
