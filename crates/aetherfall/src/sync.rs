@@ -8,7 +8,11 @@ use af_sim::{
     tide,
 };
 use bevy::{
-    camera::CameraUpdateSystems, light::NotShadowCaster, prelude::*, transform::TransformSystems,
+    camera::CameraUpdateSystems,
+    light::NotShadowCaster,
+    prelude::*,
+    transform::TransformSystems,
+    ui::{UiScale, UiSystems},
 };
 use gt_camera::{OrbitCamera, OrbitCameraSystems};
 
@@ -17,6 +21,7 @@ use crate::{
     convert::{drop_line, lean_rad, lerp_world, metres, mix},
     driver::Match,
     input::Selection,
+    pick::{DeckSurface, ray_to_deck},
     scene::{DropLineView, SectionView, TidePlaneView},
 };
 
@@ -40,6 +45,15 @@ pub struct SquadView(pub SquadId);
 
 #[derive(Component)]
 pub(crate) struct SelectionRing;
+
+// The compact ring is a UI root with the same lifetime as the squad view.
+#[derive(Component)]
+#[relationship_target(relationship = CompactRingOf, linked_spawn)]
+struct CompactRing(Entity);
+
+#[derive(Component)]
+#[relationship(relationship_target = CompactRing)]
+struct CompactRingOf(Entity);
 
 #[derive(Component, Clone, Copy)]
 pub struct FallTrack {
@@ -138,6 +152,7 @@ pub(crate) fn add_sync(app: &mut App) {
                 .after(OrbitCameraSystems)
                 .after(CameraUpdateSystems)
                 .before(TransformSystems::Propagate)
+                .before(UiSystems::Layout)
                 .run_if(in_state(AppState::Match)),
         );
 }
@@ -180,56 +195,124 @@ type RingCameras<'w, 's> = Query<
     (&'static Camera, &'static Transform),
     (With<OrbitCamera>, Without<SelectionRing>),
 >;
+type RingSquads<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SquadView,
+        &'static CompactRing,
+        &'static Transform,
+        &'static Visibility,
+    ),
+    Without<SelectionRing>,
+>;
 
 fn update_selection_rings(
     cameras: RingCameras,
-    squads: Query<(&SquadView, &Transform), Without<SelectionRing>>,
+    squads: RingSquads,
+    surfaces: Query<(&DeckSurface, &Transform), Without<SelectionRing>>,
     mut rings: Query<(&ChildOf, &Visibility, &mut Transform), With<SelectionRing>>,
+    mut compact_rings: Query<&mut Node, With<CompactRingOf>>,
     game: Res<Match>,
+    ui_scale: Option<Res<UiScale>>,
 ) {
-    let Ok((camera, eye)) = cameras.single() else {
-        return;
-    };
-    let eye = GlobalTransform::from(*eye);
+    let camera = cameras
+        .single()
+        .ok()
+        .map(|(camera, eye)| (camera, GlobalTransform::from(*eye)));
+    let ui_scale = ui_scale.as_deref().map_or(1.0, |scale| scale.0);
     for (parent, visibility, mut ring) in &mut rings {
-        if *visibility == Visibility::Hidden {
+        let Ok((view, compact, squad, squad_visibility)) = squads.get(parent.parent()) else {
             continue;
+        };
+        let Ok(mut node) = compact_rings.get_mut(compact.0) else {
+            continue;
+        };
+        let position = (|| {
+            if *visibility == Visibility::Hidden || *squad_visibility == Visibility::Hidden {
+                return None;
+            }
+            let (camera, eye) = camera.as_ref()?;
+            let Place::Ground {
+                island,
+                layer: Layer::Deck,
+                ..
+            } = game.sim.squad(view.0)?.place
+            else {
+                return None;
+            };
+            let size = game.sim.islands()[usize::from(island.0)].size;
+            let max_radius = metres(size.x.min(size.y)) * MAX_RING_RADIUS_FRACTION;
+            if !place_ring(camera, eye, squad, max_radius, &mut ring) {
+                return None;
+            }
+            compact_ring_position(camera, eye, squad.translation, surfaces.iter())
+        })();
+        if let Some(position) = position {
+            let diameter = RING_DIAMETER_PX / ui_scale;
+            let min = position / ui_scale - Vec2::splat(diameter * 0.5);
+            node.set_if_neq(Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(min.x),
+                top: Val::Px(min.y),
+                width: Val::Px(diameter),
+                height: Val::Px(diameter),
+                border: UiRect::all(Val::Px(RING_STROKE_PX / ui_scale)),
+                border_radius: BorderRadius::MAX,
+                ..default()
+            });
+        } else if node.display != Display::None {
+            node.display = Display::None;
         }
-        let Ok((view, squad)) = squads.get(parent.parent()) else {
-            continue;
-        };
-        let Some(unit) = game.sim.squad(view.0) else {
-            continue;
-        };
-        let Place::Ground {
-            island,
-            layer: Layer::Deck,
-            ..
-        } = unit.place
-        else {
-            continue;
-        };
-        let size = game.sim.islands()[usize::from(island.0)].size;
-        let max_radius = metres(size.x.min(size.y)) * MAX_RING_RADIUS_FRACTION;
-        let centre = squad.translation;
-        if let Ok(screen) = camera.world_to_viewport(&eye, centre)
-            && let Ok(right) =
-                camera.world_to_viewport(&eye, centre + *eye.right() * RING_OUTER_RADIUS_M)
-            && 2.0 * screen.distance(right) > MAX_DECK_RING_PX
-            && let Some(marker) = close_ring(camera, &eye, squad)
-        {
-            ring.set_if_neq(marker);
-            continue;
-        }
-        let mut marker = deck_ring();
-        let at = squad.transform_point(marker.translation);
-        let Some(scale) = ring_scale(camera, &eye, at, squad.rotation) else {
-            continue;
-        };
-        let scale = scale.min(max_radius / RING_OUTER_RADIUS_M);
-        marker.scale = Vec3::new(scale, scale, 1.0);
-        ring.set_if_neq(marker);
     }
+}
+
+// Returns whether the deck ring hit its cap before reaching its target size.
+fn place_ring(
+    camera: &Camera,
+    eye: &GlobalTransform,
+    squad: &Transform,
+    max_radius: f32,
+    ring: &mut Mut<Transform>,
+) -> bool {
+    let centre = squad.translation;
+    if let Ok(screen) = camera.world_to_viewport(eye, centre)
+        && let Ok(right) =
+            camera.world_to_viewport(eye, centre + *eye.right() * RING_OUTER_RADIUS_M)
+        && 2.0 * screen.distance(right) > MAX_DECK_RING_PX
+        && let Some(marker) = close_ring(camera, eye, squad)
+    {
+        ring.set_if_neq(marker);
+        return false;
+    }
+    let mut marker = deck_ring();
+    let at = squad.transform_point(marker.translation);
+    let Some(target_scale) = ring_scale(camera, eye, at, squad.rotation) else {
+        return false;
+    };
+    let max_scale = max_radius / RING_OUTER_RADIUS_M;
+    let scale = target_scale.min(max_scale);
+    marker.scale = Vec3::new(scale, scale, 1.0);
+    ring.set_if_neq(marker);
+    target_scale > max_scale
+}
+
+fn compact_ring_position<'a>(
+    camera: &Camera,
+    eye: &GlobalTransform,
+    centre: Vec3,
+    surfaces: impl Iterator<Item = (&'a DeckSurface, &'a Transform)>,
+) -> Option<Vec2> {
+    let viewport = camera.logical_viewport_rect()?;
+    let position = camera.world_to_viewport(eye, centre).ok()?;
+    if !viewport.contains(position) {
+        return None;
+    }
+    // Keep the UI marker from showing through a deck that hides the squad.
+    let ray = camera.viewport_to_world(eye, position).ok()?;
+    let visible = ray_to_deck(ray, surfaces)
+        .is_none_or(|hit| (centre - ray.origin).dot(*ray.direction) <= hit.distance);
+    visible.then_some(position - viewport.min)
 }
 
 fn deck_ring() -> Transform {
@@ -320,6 +403,15 @@ fn sync_squad_views(
                     NotShadowCaster,
                     deck_ring(),
                     selection.ring_visibility(id),
+                ))
+                .with_related::<CompactRingOf>((
+                    Node {
+                        display: Display::None,
+                        ..default()
+                    },
+                    BorderColor::all(RING_COLOR),
+                    GlobalZIndex(-1),
+                    Pickable::IGNORE,
                 ));
         }
     }
@@ -536,12 +628,17 @@ mod tests {
         Action, Cell, Dest, IslandId, Layer, PillarId, Seat, SectionId, Target, data::GameData,
         trace::ScriptedHit,
     };
-    use bevy::{camera::primitives::MeshAabb, time::TimeUpdateStrategy};
+    use bevy::{
+        camera::{CameraProjection, RenderTargetInfo, primitives::MeshAabb},
+        time::TimeUpdateStrategy,
+    };
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
     use crate::{
+        camera::MAX_ZOOM_M,
         convert::to_world,
+        driver::LookAt,
         scene::{PillarView, PylonView, RockView},
         tests::{FRAME, SKELETON_SCENARIO, Scratch, app, game_app},
     };
@@ -782,6 +879,116 @@ mod tests {
             let height = (point - section.translation).dot(normal);
             assert!((height - RING_LIFT_M).abs() < 1e-3, "{height}");
         }
+    }
+
+    fn vigil_ring_app(scratch: &Scratch, physical_size: UVec2, scale_factor: f32) -> (App, Entity) {
+        let mut app = game_app(scratch, &["--scenario", SKELETON_SCENARIO]);
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            game.log.setup.scenario.squads[0].at = Dest {
+                island: IslandId(2),
+                layer: Layer::Deck,
+                cell: Cell { col: 14, row: 14 },
+            };
+            game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+
+        let world = app.world_mut();
+        let (mut camera, projection) = world
+            .query_filtered::<(&mut Camera, &Projection), With<OrbitCamera>>()
+            .single_mut(world)
+            .unwrap();
+        let Projection::Perspective(projection) = projection else {
+            panic!("expected a perspective orbit camera");
+        };
+        let mut projection = projection.clone();
+        projection.update(physical_size.x as f32, physical_size.y as f32);
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size,
+            scale_factor,
+        });
+        let compact = world.query::<&CompactRing>().single(world).unwrap().0;
+        world.resource_mut::<Selection>().0.push(SquadId(1));
+        (app, compact)
+    }
+
+    fn look_at_vigil(app: &mut App, distance_m: f32) {
+        app.world_mut().write_message(LookAt {
+            x_m: -82.0,
+            y_m: 0.0,
+            distance_m,
+        });
+        app.update();
+    }
+
+    #[test]
+    fn vigils_capped_ring_gets_a_readable_compact_annulus_at_both_display_scales() {
+        let scratch = Scratch::new("compact-ring-scale");
+        let ui_scale = 1.25;
+        for (physical_size, scale_factor) in [
+            (UVec2::new(1_280, 720), 1.0),
+            (UVec2::new(1_280, 720), 2.0),
+            (UVec2::new(720, 400), 2.0),
+        ] {
+            let (mut app, compact) = vigil_ring_app(&scratch, physical_size, scale_factor);
+            app.insert_resource(UiScale(ui_scale));
+            look_at_vigil(&mut app, MAX_ZOOM_M);
+
+            let world = app.world_mut();
+            let mut cameras = world.query::<(&Camera, &GlobalTransform, &OrbitCamera)>();
+            let mut squads = world.query_filtered::<&GlobalTransform, With<SquadView>>();
+            let mut rings =
+                world.query_filtered::<(&Transform, &Visibility), With<SelectionRing>>();
+            let (camera, eye, orbit) = cameras.single(world).unwrap();
+            assert_eq!(orbit.0.distance, MAX_ZOOM_M);
+            let logical_size = camera.logical_viewport_size().unwrap();
+            assert_eq!(logical_size, physical_size.as_vec2() / scale_factor);
+            let squad = squads.single(world).unwrap();
+            let expected = camera.world_to_viewport(eye, squad.translation()).unwrap();
+
+            let (ring, visibility) = rings.single(world).unwrap();
+            assert_eq!(*visibility, Visibility::Inherited);
+            assert!((ring.scale.x * RING_OUTER_RADIUS_M - 12.0).abs() < 1e-3);
+
+            let node = world.get::<Node>(compact).unwrap();
+            assert_eq!(node.display, Display::Flex);
+            let Val::Px(diameter) = node.width else {
+                panic!("expected a logical pixel diameter");
+            };
+            assert_eq!(node.height, node.width);
+            assert_eq!(diameter * ui_scale, 16.0);
+            assert_eq!(node.border, UiRect::all(Val::Px(2.5 / ui_scale)));
+            assert_eq!(node.border_radius, BorderRadius::MAX);
+            assert_eq!(world.get::<Pickable>(compact), Some(&Pickable::IGNORE));
+            let (Val::Px(left), Val::Px(top)) = (node.left, node.top) else {
+                panic!("expected a projected pixel position");
+            };
+            let centre = (Vec2::new(left, top) + Vec2::splat(diameter * 0.5)) * ui_scale;
+            assert!(centre.abs_diff_eq(expected, 0.01), "{centre} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn the_compact_ring_hides_when_the_deck_ring_is_readable_or_deselected() {
+        let scratch = Scratch::new("compact-ring-visibility");
+        let (mut app, compact) = vigil_ring_app(&scratch, UVec2::new(1_280, 720), 1.0);
+        for (distance, expected) in [
+            (MAX_ZOOM_M, Display::Flex),
+            (300.0, Display::None),
+            (MAX_ZOOM_M, Display::Flex),
+        ] {
+            look_at_vigil(&mut app, distance);
+            assert_eq!(app.world().get::<Node>(compact).unwrap().display, expected);
+        }
+        app.world_mut().resource_mut::<Selection>().0.clear();
+        app.update();
+        assert_eq!(
+            app.world().get::<Node>(compact).unwrap().display,
+            Display::None
+        );
     }
 
     #[test]
@@ -1082,6 +1289,7 @@ mod tests {
         let scratch = Scratch::new("squad-view-recreate");
         let mut app = app(&scratch, &["--scenario", SKELETON_SCENARIO]);
         let (old_view, expected) = view(&mut app);
+        let old_compact = app.world().get::<CompactRing>(old_view).unwrap().0;
         assert!(app.world_mut().despawn(old_view));
 
         app.update();
@@ -1089,6 +1297,9 @@ mod tests {
         let (new_view, at) = view(&mut app);
         assert_ne!(new_view, old_view);
         assert_eq!(at, expected);
+        assert!(app.world().get_entity(old_compact).is_err());
+        let new_compact = app.world().get::<CompactRing>(new_view).unwrap().0;
+        assert!(app.world().get::<Node>(new_compact).is_some());
     }
 
     #[test]
