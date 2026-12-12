@@ -142,3 +142,5 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_home/src/sim.rs` applies commands and advances the home clock.
 - `crates/af_home/src/trace.rs` serializes and replays home logs and emits versioned hashes.
 - `crates/af_home/tests/golden.rs` records and verifies the home clock fixture, events and final state.
+- `crates/af_headless/src/homes.rs` runs, verifies and re-records home logs.
+- `crates/af_headless/tests/home.rs` exercises the three home commands through the binary.
