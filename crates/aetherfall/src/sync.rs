@@ -1029,6 +1029,18 @@ mod tests {
             game.log.setup.scenario.squads[0].at.cell.row = 37;
             game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
         }
+        let now: BTreeMap<_, _> = {
+            let game = app.world().resource::<Match>();
+            game.sim
+                .squads()
+                .map(|squad| (squad.id, game.sim.world_pos(squad)))
+                .collect()
+        };
+        {
+            let mut positions = app.world_mut().resource_mut::<TickPositions>();
+            positions.prev.clone_from(&now);
+            positions.now = now;
+        }
         app.update();
         app.world_mut()
             .resource_mut::<Selection>()
@@ -1047,12 +1059,86 @@ mod tests {
             game.sim.sections()[13].state,
             SectionState::Falling { .. }
         ));
+        let squad = game.sim.squad(SquadId(1)).expect("fixture squad 1");
+        assert_eq!(
+            squad.seat, game.human,
+            "selected fixture squad must be friendly"
+        );
+        assert!(matches!(
+            squad.place,
+            Place::Ground {
+                island: IslandId(6),
+                layer: Layer::Deck,
+                ..
+            }
+        ));
         let world = app.world_mut();
         let squad_view = world
             .query::<(Entity, &SquadView)>()
             .iter(world)
             .find_map(|(entity, view)| (view.0 == SquadId(1)).then_some(entity))
             .unwrap();
+        assert!(
+            world.resource::<Selection>().0.contains(&SquadId(1)),
+            "input pruning removed the selected fixture squad"
+        );
+        let (view_id, squad_position, squad_visibility) = {
+            let mut views = world.query::<(&SquadView, &GlobalTransform, &Visibility)>();
+            let (view, transform, visibility) = views.get(world, squad_view).unwrap();
+            (view.0, transform.translation(), *visibility)
+        };
+        assert_eq!(
+            view_id,
+            SquadId(1),
+            "entity mapping selected the wrong squad"
+        );
+        let game = world.resource::<Match>();
+        let squad = game.sim.squad(SquadId(1)).expect("fixture squad 1");
+        assert_eq!(squad.seat, game.human, "fixture squad 1 must be friendly");
+        assert!(
+            matches!(
+                squad.place,
+                Place::Ground {
+                    island: IslandId(6),
+                    layer: Layer::Deck,
+                    ..
+                }
+            ),
+            "fixture squad 1 must remain on the sink deck: {:?}",
+            squad.place
+        );
+        assert!(
+            squad_position.abs_diff_eq(to_world(game.sim.world_pos(squad)), 1e-3),
+            "squad view does not match the selected squad's simulation position: view={:?} sim={:?}",
+            squad_position,
+            to_world(game.sim.world_pos(squad))
+        );
+        assert_eq!(
+            squad_visibility,
+            Visibility::Inherited,
+            "selected squad is hidden"
+        );
+        let (camera_distance, has_viewport) = {
+            let mut cameras = world.query_filtered::<(&Camera, &OrbitCamera), With<OrbitCamera>>();
+            let (camera, orbit) = cameras.single(world).unwrap();
+            (
+                orbit.0.distance,
+                camera
+                    .logical_viewport_rect()
+                    .is_some_and(|viewport| viewport.width() > 0.0 && viewport.height() > 0.0),
+            )
+        };
+        assert_eq!(
+            camera_distance, MAX_ZOOM_M,
+            "test camera was not set to max zoom"
+        );
+        assert!(has_viewport, "test camera has no logical viewport");
+        let compact = world.get::<CompactRing>(squad_view).unwrap().0;
+        assert_eq!(
+            world.get::<Node>(compact).unwrap().display,
+            Display::Flex,
+            "headless update_selection_rings did not show the constrained ring marker"
+        );
         let (ring, ring_visibility) = world
             .query_filtered::<(&ChildOf, &Transform, &Visibility), With<SelectionRing>>()
             .iter(world)
@@ -1070,7 +1156,6 @@ mod tests {
         assert_eq!(ring.translation, deck_ring().translation);
         assert_eq!(ring.rotation, deck_ring().rotation);
 
-        let compact = world.get::<CompactRing>(squad_view).unwrap().0;
         let (display, left, top, width, height) = {
             let node = world.get::<Node>(compact).unwrap();
             (node.display, node.left, node.top, node.width, node.height)
