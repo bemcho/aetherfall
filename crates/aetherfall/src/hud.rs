@@ -1,6 +1,8 @@
 //! Tide clock and screen-space text anchored over islands and sections.
 
-use af_sim::{IslandId, SectionId, TICK_HZ, Tick, map::SectionState, tide};
+use af_sim::{
+    IslandId, SectionId, SimEvent, SquadId, TICK_HZ, Target, Tick, map::SectionState, tide,
+};
 use bevy::{
     camera::{CameraUpdateSystems, visibility::VisibilitySystems},
     ecs::system::SystemParam,
@@ -12,12 +14,20 @@ use bevy::{
 
 use crate::{
     AppState, MatchSystems,
-    convert::{badge_point, label_point},
-    driver::Match,
+    convert::{badge_point, label_point, to_world},
+    driver::{Match, SimEventMsg},
+    readout::{self, PingLog},
     sync::ViewSync,
     text,
     ui_theme::{UiFont, UiTheme},
 };
+
+const READOUT_WIDTH: f32 = 40.0;
+const READOUT_ROOT_WIDTH: f32 = 52.0;
+const READOUT_SEGMENT_GAP: f32 = 1.0;
+const READOUT_SEGMENT_WIDTH: f32 = 7.2;
+const PING_SIZE: f32 = 24.0;
+const TRACER_SHOWN_S: f32 = 0.15;
 
 #[derive(Component)]
 pub struct TideClockText;
@@ -33,6 +43,37 @@ pub struct FloodBadge(pub IslandId);
 
 #[derive(Component)]
 pub struct CountdownBadge(pub SectionId);
+
+#[derive(Component)]
+pub struct ReadoutView(pub SquadId);
+
+#[derive(Component)]
+pub struct PingView(pub Target);
+
+#[derive(Component)]
+struct ReadoutSegment(SquadId, u8);
+
+#[derive(Component)]
+struct SuppressionFill(SquadId);
+
+#[derive(Component)]
+struct PinnedLabel(SquadId);
+
+#[derive(Component)]
+struct CoverLabel(SquadId);
+
+#[derive(Component)]
+struct OverlayAnchor(Vec3);
+
+#[derive(Component)]
+struct TracerView {
+    from: Vec3,
+    to: Vec3,
+    expires_at: f32,
+}
+
+#[derive(Component)]
+struct ExpiringPing(f32);
 
 #[derive(Component)]
 struct WorldText {
@@ -83,12 +124,24 @@ struct HudViews<'w, 's> {
 }
 
 pub fn add_hud(app: &mut App) {
-    app.add_systems(OnEnter(AppState::Match), spawn_hud)
+    app.init_resource::<PingLog>()
+        .add_systems(OnEnter(AppState::Match), spawn_hud)
         .add_systems(
             Update,
-            sync_hud
+            (sync_hud, sync_readouts, read_combat_events)
+                .chain()
                 .in_set(MatchSystems::Sync)
                 .after(ViewSync)
+                .run_if(in_state(AppState::Match)),
+        )
+        .add_systems(Update, expire_overlays.run_if(in_state(AppState::Match)))
+        .add_systems(
+            PostUpdate,
+            project_overlays
+                .after(CameraUpdateSystems)
+                .after(TransformSystems::Propagate)
+                .before(VisibilitySystems::VisibilityPropagate)
+                .before(UiSystems::Layout)
                 .run_if(in_state(AppState::Match)),
         )
         .add_systems(
@@ -101,6 +154,420 @@ pub fn add_hud(app: &mut App) {
                 .before(UiSystems::Layout)
                 .run_if(in_state(AppState::Match)),
         );
+}
+
+fn sync_readouts(
+    mut commands: Commands,
+    game: Res<Match>,
+    theme: Res<UiTheme>,
+    squads: Query<(Entity, &crate::sync::SquadView, &Transform)>,
+    mut roots: Query<(Entity, &ReadoutView, &mut Visibility, &mut OverlayAnchor)>,
+    mut segments: Query<
+        (&ReadoutSegment, &mut Node, &mut BackgroundColor),
+        (
+            Without<SuppressionFill>,
+            Without<PinnedLabel>,
+            Without<CoverLabel>,
+        ),
+    >,
+    mut suppression: Query<
+        (&SuppressionFill, &mut Node, &mut BackgroundColor),
+        (
+            Without<ReadoutSegment>,
+            Without<PinnedLabel>,
+            Without<CoverLabel>,
+        ),
+    >,
+    mut pinned_labels: Query<
+        (&PinnedLabel, &mut Node),
+        (
+            Without<ReadoutSegment>,
+            Without<SuppressionFill>,
+            Without<CoverLabel>,
+        ),
+    >,
+    mut cover_labels: Query<
+        (&CoverLabel, &mut Node, &mut Text, &mut TextColor),
+        (
+            Without<ReadoutSegment>,
+            Without<SuppressionFill>,
+            Without<PinnedLabel>,
+        ),
+    >,
+) {
+    let sim = &game.sim;
+    let mut existing = Vec::new();
+    for (entity, view, mut visibility, mut anchor) in &mut roots {
+        let Some(squad) = sim.squad(view.0) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        if squad.seat != game.human && !sim.sees(game.human, squad.id) {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        let Some((_, _, transform)) = squads.iter().find(|(_, view, _)| view.0 == squad.id) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        visibility.set_if_neq(Visibility::Inherited);
+        anchor.0 = transform.translation;
+        existing.push(squad.id);
+        let unit = sim.data().unit(squad.unit);
+        let state = readout::readout(
+            squad,
+            unit,
+            sim.cover(squad.id),
+            &sim.data().balance.suppression,
+        );
+        for (segment, mut node, mut color) in &mut segments {
+            if segment.0 == squad.id {
+                let part = (state.health * f32::from(unit.soldiers) - f32::from(segment.1))
+                    .clamp(0.0, 1.0);
+                node.width = Val::Px(READOUT_SEGMENT_WIDTH * part);
+                color.0 = if squad.seat == game.human {
+                    UiTheme::OWN_HEALTH
+                } else {
+                    UiTheme::ENEMY_HEALTH
+                };
+            }
+        }
+        for (fill, mut node, mut color) in &mut suppression {
+            if fill.0 == squad.id {
+                node.width = Val::Percent(state.suppression * 100.0);
+                color.0 = if state.pinned {
+                    UiTheme::PINNED
+                } else {
+                    UiTheme::WARNING
+                };
+            }
+        }
+        for (label, mut node) in &mut pinned_labels {
+            if label.0 == squad.id {
+                node.display = if state.pinned {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+            }
+        }
+        for (label_id, mut node, mut label, mut ink) in &mut cover_labels {
+            if label_id.0 != squad.id {
+                continue;
+            }
+            let value = match state.cover {
+                af_sim::Cover::None => "",
+                af_sim::Cover::Low => text::COVER_LOW,
+                af_sim::Cover::High => text::COVER_HIGH,
+            };
+            node.display = if value.is_empty() {
+                Display::None
+            } else {
+                Display::Flex
+            };
+            label.0 = value.to_owned();
+            ink.0 = UiTheme::SECONDARY_TEXT;
+        }
+    }
+    for (_, view, _) in &squads {
+        let Some(squad) = sim.squad(view.0) else {
+            continue;
+        };
+        if (squad.seat == game.human || sim.sees(game.human, squad.id))
+            && !existing.contains(&squad.id)
+        {
+            commands.spawn(readout_bundle(
+                squad.id,
+                theme.font(UiFont::Mono, UiTheme::HUD_SMALL_PX),
+            ));
+        }
+    }
+}
+
+fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
+    let mut pinned_font = mono.clone();
+    pinned_font.font_size = FontSize::Px(9.0);
+    (
+        ReadoutView(id),
+        OverlayAnchor(Vec3::ZERO),
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Px(READOUT_ROOT_WIDTH),
+            height: Val::Px(31.0),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(2.0),
+            ..default()
+        },
+        UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+        Visibility::Hidden,
+        Pickable::IGNORE,
+        DespawnOnExit(AppState::Match),
+        children![
+            (
+                PinnedLabel(id),
+                Text::new(text::PINNED),
+                pinned_font,
+                TextColor(UiTheme::PINNED),
+                Pickable::IGNORE,
+                Node {
+                    display: Display::None,
+                    ..default()
+                }
+            ),
+            (
+                Node {
+                    width: Val::Px(READOUT_WIDTH),
+                    height: Val::Px(5.0),
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(READOUT_SEGMENT_GAP),
+                    ..default()
+                },
+                Pickable::IGNORE,
+                children![
+                    (ReadoutSegment(id, 0), health_segment()),
+                    (ReadoutSegment(id, 1), health_segment()),
+                    (ReadoutSegment(id, 2), health_segment()),
+                    (ReadoutSegment(id, 3), health_segment()),
+                    (ReadoutSegment(id, 4), health_segment())
+                ]
+            ),
+            (
+                Node {
+                    width: Val::Px(READOUT_WIDTH),
+                    height: Val::Px(3.0),
+                    ..default()
+                },
+                BackgroundColor(UiTheme::PANEL_BORDER),
+                Pickable::IGNORE,
+                children![(
+                    SuppressionFill(id),
+                    Node {
+                        width: Val::Px(0.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    BackgroundColor(UiTheme::WARNING),
+                    Pickable::IGNORE
+                )]
+            ),
+            (
+                CoverLabel(id),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(-11.0),
+                    top: Val::Px(9.0),
+                    width: Val::Px(10.0),
+                    height: Val::Px(10.0),
+                    ..default()
+                },
+                Text::new(""),
+                mono,
+                TextColor(UiTheme::SECONDARY_TEXT),
+                Pickable::IGNORE
+            )
+        ],
+    )
+}
+
+fn health_segment() -> impl Bundle {
+    (
+        Node {
+            width: Val::Px(READOUT_SEGMENT_WIDTH),
+            height: Val::Px(5.0),
+            ..default()
+        },
+        BackgroundColor(UiTheme::OWN_HEALTH),
+        Pickable::IGNORE,
+    )
+}
+
+fn read_combat_events(
+    mut commands: Commands,
+    game: Res<Match>,
+    mut events: MessageReader<SimEventMsg>,
+    mut ping_log: ResMut<PingLog>,
+    clock: Res<Time<Virtual>>,
+    roots: Query<&PingView>,
+) {
+    let now = clock.elapsed_secs();
+    for message in events.read() {
+        match message.event {
+            SimEvent::UnderAttack { seat, what } if seat == game.human => {
+                if roots.iter().any(|ping| ping.0 == what) || !target_visible(&game, what) {
+                    continue;
+                }
+                if ping_log.should_ping(what, now)
+                    && let Some(point) = target_world_pos(&game, what)
+                {
+                    info!("Ping: under attack {what:?}");
+                    commands.spawn((
+                        PingView(what),
+                        ExpiringPing(now + readout::PING_SHOWN_S),
+                        OverlayAnchor(to_world(point)),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Px(PING_SIZE),
+                            height: Val::Px(PING_SIZE),
+                            border: UiRect::all(Val::Px(2.0)),
+                            ..default()
+                        },
+                        BorderColor::all(UiTheme::DANGER),
+                        UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
+                        Pickable::IGNORE,
+                        DespawnOnExit(AppState::Match),
+                    ));
+                }
+            }
+            SimEvent::VolleyFired { squad, target } => {
+                let Some(shooter) = game.sim.squad(squad) else {
+                    continue;
+                };
+                if shooter.seat != game.human && !game.sim.sees(game.human, squad) {
+                    continue;
+                }
+                if !target_visible(&game, target) {
+                    continue;
+                }
+                let (Some(from), Some(to)) = (
+                    target_world_pos(&game, Target::Squad(squad)),
+                    target_world_pos(&game, target),
+                ) else {
+                    continue;
+                };
+                commands.spawn((
+                    TracerView {
+                        from: to_world(from),
+                        to: to_world(to),
+                        expires_at: now + TRACER_SHOWN_S,
+                    },
+                    Node {
+                        position_type: PositionType::Absolute,
+                        height: Val::Px(2.0),
+                        ..default()
+                    },
+                    BackgroundColor(if shooter.seat == game.human {
+                        UiTheme::OWN_HEALTH
+                    } else {
+                        UiTheme::ENEMY_HEALTH
+                    }),
+                    UiTransform::IDENTITY,
+                    Visibility::Hidden,
+                    Pickable::IGNORE,
+                    DespawnOnExit(AppState::Match),
+                ));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn target_visible(game: &Match, target: Target) -> bool {
+    match target {
+        Target::Squad(id) => game
+            .sim
+            .squad(id)
+            .is_some_and(|squad| squad.seat == game.human || game.sim.sees(game.human, id)),
+        _ => false,
+    }
+}
+
+fn target_world_pos(game: &Match, target: Target) -> Option<af_sim::Pos3> {
+    match target {
+        Target::Squad(id) => game.sim.squad(id).map(|squad| game.sim.world_pos(squad)),
+        _ => None,
+    }
+}
+
+fn expire_overlays(
+    mut commands: Commands,
+    clock: Res<Time<Virtual>>,
+    tracers: Query<(Entity, &TracerView)>,
+    pings: Query<(Entity, &ExpiringPing)>,
+) {
+    for (entity, tracer) in &tracers {
+        if clock.elapsed_secs() >= tracer.expires_at {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, ping) in &pings {
+        if clock.elapsed_secs() >= ping.0 {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+fn project_overlays(
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    scale: Option<Res<UiScale>>,
+    clock: Res<Time<Virtual>>,
+    mut readouts: Query<
+        (&OverlayAnchor, &mut Node, &mut Visibility),
+        (With<ReadoutView>, Without<PingView>, Without<TracerView>),
+    >,
+    mut pings: Query<
+        (&OverlayAnchor, &mut Node, &mut UiTransform, &mut Visibility),
+        (With<PingView>, Without<ReadoutView>, Without<TracerView>),
+    >,
+    mut tracers: Query<
+        (&TracerView, &mut Node, &mut UiTransform, &mut Visibility),
+        (Without<ReadoutView>, Without<PingView>),
+    >,
+) {
+    let camera = cameras
+        .single()
+        .ok()
+        .and_then(|(camera, transform)| Some((camera, transform, camera.logical_viewport_rect()?)));
+    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    for (anchor, mut node, mut visibility) in &mut readouts {
+        if let Some((camera, transform, viewport)) = camera
+            && let Ok(point) = camera.world_to_viewport(transform, anchor.0)
+            && viewport.contains(point)
+        {
+            node.left = Val::Px((point.x - viewport.min.x) / scale);
+            node.top = Val::Px((point.y - viewport.min.y) / scale);
+            visibility.set_if_neq(Visibility::Inherited);
+        } else {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+    }
+    for (anchor, mut node, mut transform_ui, mut visibility) in &mut pings {
+        let position = camera.and_then(|(camera, transform, viewport)| {
+            let point = camera.world_to_viewport(transform, anchor.0).ok()? - viewport.min;
+            let point = readout::clamp_to_view(point.to_array(), viewport.size().to_array(), 12.0);
+            Some(Vec2::from_array(point) / scale)
+        });
+        if let Some(point) = position {
+            node.left = Val::Px(point.x);
+            node.top = Val::Px(point.y);
+            transform_ui.translation = Val2::percent(-50.0, -50.0);
+            visibility.set_if_neq(if (clock.elapsed_secs() * 8.0).floor() as u32 % 2 == 0 {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        } else {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+    }
+    for (tracer, mut node, mut transform_ui, mut visibility) in &mut tracers {
+        let line = camera.and_then(|(camera, transform, viewport)| {
+            let from = camera.world_to_viewport(transform, tracer.from).ok()? - viewport.min;
+            let to = camera.world_to_viewport(transform, tracer.to).ok()? - viewport.min;
+            Some((from / scale, to / scale))
+        });
+        if let Some((from, to)) = line {
+            let delta = to - from;
+            node.left = Val::Px((from.x + to.x) * 0.5);
+            node.top = Val::Px((from.y + to.y) * 0.5);
+            node.width = Val::Px(delta.length());
+            transform_ui.translation = Val2::percent(-50.0, -50.0);
+            transform_ui.rotation = Rot2::radians(delta.y.atan2(delta.x));
+            visibility.set_if_neq(Visibility::Inherited);
+        } else {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+    }
 }
 
 fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
@@ -348,6 +815,10 @@ mod tests {
     const FALL_SCENARIO: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../data/scenarios/sink_flood_and_fall.ron"
+    );
+    const FIREFIGHT_SCENARIO: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/scenarios/plateau_firefight.ron"
     );
 
     fn hud_app(scratch: &Scratch) -> App {
@@ -617,5 +1088,87 @@ mod tests {
         advance(&mut app, 4_488);
         assert_eq!(text_of::<IslandLabel>(&mut app).len(), 6);
         assert!(text_of::<FloodBadge>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn hidden_squads_have_no_readout() {
+        let scratch = Scratch::new("firefight-readouts");
+        let mut app = game_app(&scratch, &["--scenario", FIREFIGHT_SCENARIO]);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        app.world_mut().resource_mut::<Match>().sim.step(&[]);
+        app.update();
+
+        let mut ids = {
+            let world = app.world_mut();
+            let mut query = world.query::<&ReadoutView>();
+            query.iter(world).map(|view| view.0).collect::<Vec<_>>()
+        };
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [
+                SquadId(1),
+                SquadId(2),
+                SquadId(3),
+                SquadId(4),
+                SquadId(6),
+                SquadId(7)
+            ]
+        );
+        {
+            let world = app.world_mut();
+            let mut labels = world.query::<(&CoverLabel, &Text)>();
+            assert!(labels.iter(world).any(|(label, label_text)| {
+                label.0 == SquadId(1) && label_text.0 == text::COVER_HIGH
+            }));
+        }
+        assert_ignores_pointer::<ReadoutView>(&mut app);
+    }
+
+    #[test]
+    fn an_under_attack_message_pings_once_for_the_human_seat_and_expires() {
+        let scratch = Scratch::new("firefight-ping");
+        let mut app = game_app(&scratch, &["--scenario", FIREFIGHT_SCENARIO]);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        let event = SimEventMsg {
+            tick: 0,
+            event: SimEvent::UnderAttack {
+                seat: af_sim::Seat::West,
+                what: Target::Squad(SquadId(2)),
+            },
+        };
+        for _ in 0..3 {
+            app.world_mut().write_message(event.clone());
+            app.update();
+        }
+        {
+            let world = app.world_mut();
+            let mut pings = world.query::<&PingView>();
+            assert_eq!(pings.iter(world).count(), 1);
+        }
+
+        app.world_mut().write_message(SimEventMsg {
+            tick: 0,
+            event: SimEvent::UnderAttack {
+                seat: af_sim::Seat::East,
+                what: Target::Squad(SquadId(2)),
+            },
+        });
+        app.update();
+        {
+            let world = app.world_mut();
+            let mut pings = world.query::<&PingView>();
+            assert_eq!(pings.iter(world).count(), 1);
+        }
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(3)));
+        app.update();
+        {
+            let world = app.world_mut();
+            let mut pings = world.query::<&PingView>();
+            assert_eq!(pings.iter(world).count(), 0);
+        }
     }
 }
