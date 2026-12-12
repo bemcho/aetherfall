@@ -26,6 +26,15 @@ running, launch the retained binary from the repository root with fresh settings
 XDG_DATA_HOME=$(mktemp -d) "$OUT/target/playtest/aetherfall" --scenario data/scenarios/skeleton.ron
 ```
 
+Run the staged tide and fall scenario with the same retained binary.
+
+```sh
+XDG_DATA_HOME=$(mktemp -d) "$OUT/target/playtest/aetherfall" --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 8
+```
+
+Omit `--speed 8` to watch at normal speed. Add `--fade-rock` to see the
+supports through the island deck and rock.
+
 For headless replay, set `LOG` to the path of a recorded `.log` file.
 
 ```sh
@@ -50,8 +59,9 @@ cargo run -p af_headless -- rerecord --all
 | `--record FILE` | Write a command log and a companion file with the same basename and a `.hashes` extension. |
 | `--replay FILE` | Play a command log with live match input disabled. Incompatible with `--scenario`, `--seed` and script commands. |
 | `--speed N` | Set the simulation speed multiplier from 1 to 64. Defaults to 1. |
-| `--skip-menu` | Accepted for later milestones. M1 starts in the match. |
-| `--continue`, `--new` | Accepted for compatibility and ignored in M1. |
+| `--fade-rock` | Fade island decks and rock so their supports are visible. |
+| `--skip-menu` | Accepted for later milestones. The current build starts in the match. |
+| `--continue`, `--new` | Accepted for compatibility. |
 
 | Template flag | Effect |
 |---|---|

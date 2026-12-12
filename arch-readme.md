@@ -21,9 +21,14 @@
 - `crates/af_sim/src/squad.rs` defines squad places, orders and living-soldier counts.
 - `crates/af_sim/src/command.rs` defines tick-stamped commands, actions and refusal reasons.
 - `crates/af_sim/src/event.rs` defines the events a step emits.
+- `crates/af_sim/src/tide.rs` calculates the tide surface and the seal and flood thresholds.
+- `crates/af_sim/src/body.rs` defines shared HP and pending damage pools.
+- `crates/af_sim/src/fall.rs` owns the section lifecycle, structural damage routing and destruction handling.
+- `crates/af_sim/src/economy.rs` defines `Player` and its Aether balance.
 - `crates/af_sim/src/movement.rs` steps squads along cell routes, handles arrival and replans after grid changes.
 - `crates/af_sim/src/sim.rs` builds the starting state and runs the tick phases.
 - `crates/af_sim/src/trace.rs` defines match setup, command logs and replay hashes.
+- `crates/af_sim/src/testkit.rs` provides shared rule-test setup behind the `testkit` feature.
 - `crates/af_headless/src/main.rs` provides the `replay` and `rerecord` commands.
 
 ## Dependencies and assets
@@ -33,11 +38,23 @@
 
 ## The tick
 
-The simulation runs at 20 Hz. Each step runs three phases in order.
+The simulation runs at 20 Hz. Each step clears the previous events and runs
+these phases in architecture order.
 
-1. Clear the previous step's events and apply commands stamped for the current tick.
-2. Move squads in squad ID order.
-3. Advance the clock.
+| Phase | Work |
+|---|---|
+| 1 | Apply queued destruction in `fall.rs`. |
+| 2 | Apply commands stamped for the current tick. |
+| 3 | Apply scenario hits in file order in `sim.rs`. |
+| 4 | Update the tide's seal and flood effects in `sim.rs`. |
+| 9 | Move squads in squad ID order. |
+| 12 | Drain body damage pools and queue destruction in `sim.rs`. |
+| 13 | Advance section falls in `fall.rs`. |
+| 15 | Advance the clock. |
+
+Only `fall.rs` writes section state during a step. Tide-driven removal goes
+through `fall::remove_section`. Scenario hits use `fall::damageable` and
+`fall::hit_target` for the shared structural damage path.
 
 Squads spend one tick of speed plus any carry toward the next cell centre.
 The diagonal step vector uses 707 per mille on each axis. A squad snaps to the
@@ -59,11 +76,12 @@ when no cell is free.
 
 ## Data files
 
-- `data/balance.ron` defines match timing and starting resources.
+- `data/balance.ron` defines match timing, tide and fall rules, and starting resources.
 - `data/units.ron` defines the eight unit types in unit ID order.
-- `data/buildings.ron` holds the building definitions, currently an empty list.
-- `data/maps/cinder_strait.ron` defines the seven islands in island ID order.
+- `data/buildings.ron` holds the building definitions, including the Command Core.
+- `data/maps/cinder_strait.ron` defines the seven islands and their sections and supports in island ID order.
 - `data/scenarios/skeleton.ron` places the starting Bulwark Squad on Stillhold.
+- `data/scenarios/sink_flood_and_fall.ron` places opposing squads on The Sink and stages structural hits, a fall, two refused falls and a flood.
 
 ## Determinism
 
@@ -71,7 +89,7 @@ A command log starts with `aetherfall-log 1 data=<16 hex digits>`. The second li
 is the RON match setup, followed by one RON command per line in applied order.
 Human input is stamped for the current tick plus one.
 
-Each hashes file starts with `layout 1` and records decimal ticks and their
+Each hashes file starts with `layout 2` and records decimal ticks and their
 16-digit hexadecimal state hashes. The state hash uses FNV-1a. With the built-in
 rules, replay emits a line every 40 ticks and at the final tick if the run
 advanced the simulation. The initial state has no hash line. The windowed app
@@ -88,21 +106,25 @@ regenerate the hashes from the existing logs in the layout commit.
 - `crates/aetherfall/src/script.rs` parses tick-stamped commands and camera looks.
 - `crates/aetherfall/src/driver.rs` constructs and steps the match at 20 Hz. It stamps script and human commands, replays logs, emits simulation events and writes recordings with their hash lines.
 - `crates/aetherfall/src/convert.rs` converts fixed-point lengths and positions to Bevy world coordinates and interpolates between tick positions.
-- `crates/aetherfall/src/scene.rs` spawns the island slabs and the match lighting.
-- `crates/aetherfall/src/sync.rs` captures squad positions at fixed steps and reconciles and interpolates their capsule views and attached selection rings each frame.
+- `crates/aetherfall/src/scene.rs` spawns one root per section with deck, rock and structural parts as children. It spawns the tide plane, island drop lines and lighting separately.
+- `crates/aetherfall/src/sync.rs` captures fixed-step positions and interpolates squad views, section roots and tide height each frame. A section's children follow its lean and fall and disappear with its root. Drop lines track the gap from each deck to the tide.
 - `crates/aetherfall/src/input.rs` aims the pointer at the decks, tracks the human player's selection, and queues Move and Stop orders for the fixed-step driver.
 - `crates/aetherfall/src/select.rs` picks the closest squad within reach on the hit deck, breaking ties by squad ID.
-- `crates/aetherfall/src/show.rs` fills the match's frame trace columns and logs simulation events.
+- `crates/aetherfall/src/show.rs` fills the match's frame trace columns, including `tide_dm` in decimetres, and logs simulation events.
 - `crates/aetherfall/src/camera.rs` configures the fixed match view, pan and zoom.
 - `crates/aetherfall/src/pick.rs` projects island footprints in metres, finds deck hits and measures distances to the footprints.
+- `crates/aetherfall/src/hud.rs` updates `TideClockText` and `NextPeakText` and projects `IslandLabel`, `FloodBadge` and `CountdownBadge` anchors after camera transforms propagate. Labels and badges hide outside the camera viewport.
+- `crates/aetherfall/src/text.rs` formats the tide clock, altitude labels, and flood and countdown badges.
 - `crates/aetherfall/src/ui_theme.rs` — one AC48 Brass and slate UiTheme, font roles, template style-resource startup, AC49 elevation, button, card and motion tokens; all game UI consumes it.
 - `crates/aetherfall/src/ui_feedback.rs` provides AC49 feedback for `Interactive` controls. For a lifting control, put `Lift` and `Skin` on the fixed hit target and size a direct `LiftVisual` child to match it. Put the artwork and labels below that child and give those descendants `Pickable::IGNORE`. The child carries the skin and moves with `Tween` and `ReduceMotion`. The target carries the visible focus ring. Requests from `Cues` and the template's `WidgetMoved` share a 45 ms limiter and the `ui` volume channel.
 
 ## Tests and walks
 
 - `crates/af_sim/tests/guards.rs` checks the three pure crates' source and dependency boundaries.
-- `crates/af_sim/tests/golden.rs` checks the `skeleton_walk` fixture through tick 400 and provides its recorder. Its ignored timing test `the_mean_step_is_under_1_ms` times only `Sim::step` across those 400 steps and checks the AC31 mean against 1 ms.
-- `crates/af_headless/tests/replay.rs` runs the CLI against the fixture and checks its output and exit codes.
-- The queue's `verify` phase builds both binaries and runs the `skeleton` walk. It checks selection, two Move orders, Stop, reduced motion and zero refusals. It replays the recorded commands headlessly and checks the frame trace's hashes against the recording. The job retains logs, hashes, frame CSV and screenshots under `out/target/playtest/walk-skeleton/`.
+- `crates/af_sim/tests/golden.rs` checks the layout 2 fixtures `skeleton_walk` through tick 400 and `sink_flood_and_fall` through tick 5400. Its ignored timing test `the_mean_step_is_under_1_ms` times only `Sim::step` across the skeleton's 400 steps and checks the AC31 mean against 1 ms.
+- `crates/af_headless/tests/replay.rs` runs the CLI against the `skeleton_walk` fixture and checks its output and exit codes.
+- The queue's `verify` phase depends on a build of both binaries. The `skeleton` walk checks selection, two Move orders, Stop, reduced motion and zero refusals. It replays the recorded commands headlessly and checks the frame trace's hashes against the recording.
+- The `tide-fall` walk checks the staged refusals, countdown, detach, payment, disappearance, flood and seal events. It checks for zero squad losses, joins at least ten frame hashes to the golden fixture and checks the 360 m tide peak. The slower `tide-fall-under` walk fades the rock to show the supports, lean and fall. It checks the countdown and disappearance events.
+- The verification job retains evidence under `out/target/playtest/walk-*/`. Use the job's `out` path from `pwq status <ID>` to open its logs, frame traces and screenshots.
 
 AC49 admits hover entries and visible keyboard focus moves once per 45 ms across all controls. An accepted press always cues and restarts the gap. Disabled controls and controls behind the top dialog or Settings are silent. Press eligibility uses the frame's starting modal state. The UI and master gains control playback, and a confirm cuts a playing tick. Walks force reduced motion and skip audio playback while still publishing admitted cues.
