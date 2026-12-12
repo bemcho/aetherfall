@@ -6,6 +6,7 @@ mod convert;
 pub mod driver;
 mod hud;
 mod input;
+mod pause;
 mod pick;
 mod scene;
 pub mod script;
@@ -21,8 +22,7 @@ use gt_camera::OrbitCameraPlugin;
 use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
 use gt_playtest::{AgentPlaytestPlugin, FrameTracePlugin};
 use gt_settings::{
-    Actions, Binding, Defaults, DisplayMode, DisplaySettings, OpenSettings, PixelSize,
-    PresetChanged, SettingsPlugin, settings_closed,
+    Binding, Defaults, DisplayMode, DisplaySettings, PixelSize, PresetChanged, SettingsPlugin,
 };
 
 use args::Flags;
@@ -43,7 +43,7 @@ pub enum AppState {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Action {
-    Settings,
+    Pause,
     Stop,
 }
 
@@ -107,29 +107,18 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     ui_feedback::add_ui_feedback(app, &flags);
     app.insert_resource(GameFlags(flags));
     ui_theme::add_ui_theme(app);
+    pause::add_pause(app);
     camera::add_camera(app, agent_playtest);
     scene::add_scene(app);
     input::add_input(app);
     sync::add_sync(app);
     hud::add_hud(app);
     show::add_show(app);
-    app.add_systems(PreUpdate, enter_match.run_if(in_state(AppState::Loading)))
-        .add_systems(
-            Update,
-            open_settings
-                .run_if(in_state(AppState::Match))
-                .run_if(settings_closed()),
-        );
+    app.add_systems(PreUpdate, enter_match.run_if(in_state(AppState::Loading)));
 }
 
 fn enter_match(mut next: ResMut<NextState<AppState>>) {
     next.set(AppState::Match);
-}
-
-fn open_settings(actions: Res<Actions<Action>>, mut open: MessageWriter<OpenSettings>) {
-    if actions.just_pressed(Action::Settings) {
-        open.write(OpenSettings);
-    }
 }
 
 fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<QualityCeiling>) {
@@ -141,8 +130,9 @@ fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<Q
 
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
     SettingsPlugin::from_args(args, GAME_ID)
-        .action("settings", Action::Settings, Binding::Key(KeyCode::Escape))
-        .label("settings", "Settings")
+        // Keep the saved binding for the old direct Settings shortcut.
+        .action("settings", Action::Pause, Binding::Key(KeyCode::Escape))
+        .label("settings", text::PAUSE_CONTROL)
         .action("stop", Action::Stop, Binding::Key(KeyCode::KeyS))
         .label("stop", "Stop the selection")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
@@ -180,9 +170,10 @@ pub(crate) mod tests {
     use bevy::transform::TransformPlugin;
     use gt_camera::OrbitCamera;
     use gt_gpu::GpuFrameTime;
-    use gt_settings::SettingsOpen;
 
     use super::*;
+
+    mod pause;
 
     /// A folder for the files one test writes, removed when the test ends.
     pub(crate) struct Scratch(pub PathBuf);
@@ -341,14 +332,5 @@ pub(crate) mod tests {
             let camera = world.query::<&OrbitCamera>().single(world).unwrap();
             assert_eq!(camera.0.focus, focus);
         }
-    }
-
-    #[test]
-    fn escape_opens_the_settings_screen() {
-        let scratch = Scratch::new("escape-settings");
-        let mut app = app(&scratch, &[]);
-        assert!(!app.world().contains_resource::<SettingsOpen>());
-        tap(&mut app, KeyCode::Escape);
-        assert!(app.world().contains_resource::<SettingsOpen>());
     }
 }

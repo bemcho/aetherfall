@@ -395,6 +395,8 @@ mod tests {
         let scratch = Scratch::new("settings_theme");
         let mut app = app(&scratch, &[]);
         tap(&mut app, KeyCode::Escape);
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
 
         let width = app.world().resource::<ScreenStyle>().panel_width;
         let world = app.world_mut();
