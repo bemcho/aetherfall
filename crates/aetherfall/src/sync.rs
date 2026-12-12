@@ -451,7 +451,7 @@ fn sync_fog(
         let texture = material.base_color_texture.as_ref().expect("fog texture");
         let mut image = images.get_mut(texture).expect("fog image");
         let pixels = image.data.as_mut().expect("CPU-side fog pixels");
-        for (pixel, alpha) in pixels.chunks_exact_mut(4).zip(alpha) {
+        for (pixel, alpha) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(alpha) {
             pixel[3] = alpha;
         }
     }
