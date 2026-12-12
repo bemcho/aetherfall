@@ -22,13 +22,6 @@ pub struct Licences {
     pub source_urls: BTreeMap<String, String>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "M15 Tasks 5 and 6 compare candidate facts with cards"
-    )
-)]
 pub struct Candidate {
     pub id: String,
     pub source: String,
