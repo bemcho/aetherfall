@@ -11,11 +11,9 @@ use crate::{
     convert::metres,
     driver::{Driver, Match},
     pick::{DeckHit, ray_to_deck, to_pos2},
-    select::{PICK_REACH_M, squad_at},
-    sync::{CAPSULE_LENGTH_M, SelectionRing, SquadView},
+    select::{hits_outline, pick},
+    sync::{SelectionRing, SquadView},
 };
-
-const PICK_ALLOWANCE_PX: f32 = 10.0;
 
 #[derive(Resource, Default)]
 pub struct Selection(pub Vec<SquadId>);
@@ -104,7 +102,8 @@ fn select_on_click(
     pointer: Res<Pointer>,
     game: Res<Match>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
-    views: Query<(&SquadView, &GlobalTransform)>,
+    views: Query<(&SquadView, &Mesh3d, &GlobalTransform)>,
+    meshes: Res<Assets<Mesh>>,
     mut selection: ResMut<Selection>,
 ) {
     if !buttons.just_pressed(MouseButton::Left) {
@@ -112,7 +111,7 @@ fn select_on_click(
     }
     let picked = pointer.deck.and_then(|hit| {
         let projection = pointer.screen.zip(cameras.single().ok());
-        let squads = views.iter().filter_map(|(view, transform)| {
+        let squads = views.iter().filter_map(|(view, mesh, transform)| {
             let squad = game.sim.squad(view.0)?;
             let Place::Ground {
                 island,
@@ -125,12 +124,16 @@ fn select_on_click(
             if squad.seat != game.human || island != hit.island {
                 return None;
             }
-            let screen_hit = projection.is_some_and(|(cursor, (camera, eye))| {
-                hits_capsule(cursor, camera, eye, transform.translation())
-            });
-            Some((squad.id, [metres(pos.x), metres(pos.y)], screen_hit))
+            Some((squad.id, [metres(pos.x), metres(pos.y)], (mesh, transform)))
         });
-        squad_at(hit.local, squads, PICK_REACH_M)
+        pick(hit.local, squads, |(mesh, transform)| {
+            projection.is_some_and(|(cursor, (camera, eye))| {
+                meshes.get(&mesh.0).is_some_and(|mesh| {
+                    projected_vertices(camera, eye, mesh, transform)
+                        .is_some_and(|mut vertices| hits_outline(cursor, &mut vertices))
+                })
+            })
+        });
     });
     selection.0.clear();
     selection.0.extend(picked);
@@ -139,23 +142,22 @@ fn select_on_click(
     }
 }
 
-fn hits_capsule(cursor: Vec2, camera: &Camera, eye: &GlobalTransform, centre: Vec3) -> bool {
-    // The capsule's hemispheres are centred at the two ends of its cylinder.
-    let half_axis = Vec3::Y * (CAPSULE_LENGTH_M / 2.0);
-    let (Ok(bottom), Ok(top)) = (
-        camera.world_to_viewport(eye, centre - half_axis),
-        camera.world_to_viewport(eye, centre + half_axis),
-    ) else {
-        return false;
-    };
-    let axis = top - bottom;
-    let length_squared = axis.length_squared();
-    let t = if length_squared > 0.0 {
-        ((cursor - bottom).dot(axis) / length_squared).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    cursor.distance_squared(bottom + axis * t) <= PICK_ALLOWANCE_PX.powi(2)
+fn projected_vertices(
+    camera: &Camera,
+    eye: &GlobalTransform,
+    mesh: &Mesh,
+    transform: &GlobalTransform,
+) -> Option<Vec<Vec2>> {
+    // Use the rendered capsule, including the radius and perspective at each cap.
+    mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
+        .as_float3()?
+        .iter()
+        .map(|&vertex| {
+            camera
+                .world_to_viewport(eye, transform.transform_point(Vec3::from_array(vertex)))
+                .ok()
+        })
+        .collect()
 }
 
 fn order_on_right_click(
@@ -308,7 +310,23 @@ mod tests {
     }
 
     fn projected_skeleton(scratch: &Scratch, scale: f32, agent_playtest: bool) -> (App, Entity) {
-        let mut flags = vec!["--scenario", SKELETON_SCENARIO];
+        projected_match(
+            scratch,
+            SKELETON_SCENARIO,
+            UVec2::new(1_280, 720),
+            scale,
+            agent_playtest,
+        )
+    }
+
+    fn projected_match(
+        scratch: &Scratch,
+        scenario: &str,
+        size: UVec2,
+        scale: f32,
+        agent_playtest: bool,
+    ) -> (App, Entity) {
+        let mut flags = vec!["--scenario", scenario];
         if agent_playtest {
             flags.push("--agent-playtest");
         }
@@ -319,7 +337,8 @@ mod tests {
             .spawn((
                 Window {
                     focused: true,
-                    resolution: WindowResolution::new(1_280, 720).with_scale_factor_override(scale),
+                    resolution: WindowResolution::new(size.x, size.y)
+                        .with_scale_factor_override(scale),
                     ..default()
                 },
                 PrimaryWindow,
@@ -336,20 +355,24 @@ mod tests {
             panic!("expected a perspective orbit camera");
         };
         let mut projection = projection.clone();
-        projection.update(1_280.0, 720.0);
+        projection.update(size.x as f32, size.y as f32);
         camera.computed.clip_from_view = projection.get_clip_from_view();
         camera.computed.target_info = Some(RenderTargetInfo {
-            physical_size: UVec2::new(1_280, 720),
+            physical_size: size,
             scale_factor: scale,
         });
         (app, window)
     }
 
     fn zoom_out(app: &mut App) {
+        look_at(app, -600.0, MAX_ZOOM_M);
+    }
+
+    fn look_at(app: &mut App, x_m: f32, distance_m: f32) {
         app.world_mut().write_message(LookAt {
-            x_m: -600.0,
+            x_m,
             y_m: 0.0,
-            distance_m: MAX_ZOOM_M,
+            distance_m,
         });
         app.update();
     }
@@ -405,6 +428,132 @@ mod tests {
         assert_eq!(selection(&app), &[FIRST]);
         click_pixel(&mut app, window, DVec2::new(665.0, 380.0));
         assert!(selection(&app).is_empty());
+    }
+
+    #[test]
+    fn a_4k_click_inside_the_visible_cap_selects_the_squad() {
+        let scratch = Scratch::new("input-4k-cap");
+        let (mut app, window) = projected_match(
+            &scratch,
+            SKELETON_SCENARIO,
+            UVec2::new(3_840, 2_160),
+            1.0,
+            false,
+        );
+        click_pixel(&mut app, window, DVec2::new(1_923.0, 1_050.0));
+        assert_eq!(selection(&app), &[FIRST]);
+    }
+
+    #[test]
+    fn click_allowance_starts_at_the_drawn_edge_at_each_zoom_and_scale() {
+        let scratch = Scratch::new("input-projected-outline");
+        let outward = Vec2::new(1.0, -1.0).normalize();
+        for size in [UVec2::new(1_280, 720), UVec2::new(3_840, 2_160)] {
+            for scale in [1.0, 2.0] {
+                let (mut app, window) =
+                    projected_match(&scratch, SKELETON_SCENARIO, size, scale, false);
+                for distance in [300.0, MAX_ZOOM_M] {
+                    look_at(&mut app, -600.0, distance);
+                    let world = app.world_mut();
+                    let mut cameras =
+                        world.query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>();
+                    let mut views =
+                        world.query_filtered::<(&Mesh3d, &GlobalTransform), With<SquadView>>();
+                    let (camera, eye) = cameras.single(world).unwrap();
+                    let (mesh, squad) = views.single(world).unwrap();
+                    // This vertex is on the silhouette. Moving along the outward normal
+                    // puts the cursor exactly that far from the mesh's projection.
+                    let edge = world
+                        .resource::<Assets<Mesh>>()
+                        .get(&mesh.0)
+                        .unwrap()
+                        .attribute(Mesh::ATTRIBUTE_POSITION)
+                        .unwrap()
+                        .as_float3()
+                        .unwrap()
+                        .iter()
+                        .map(|&vertex| {
+                            let point = squad.transform_point(Vec3::from_array(vertex));
+                            camera.world_to_viewport(eye, point).unwrap()
+                        })
+                        .max_by(|a, b| a.dot(outward).total_cmp(&b.dot(outward)))
+                        .unwrap();
+                    for (gap, expected) in [(0.0, &[FIRST][..]), (9.75, &[FIRST][..]), (10.25, &[])]
+                    {
+                        let physical = (edge + outward * gap) * scale;
+                        click_pixel(&mut app, window, physical.as_dvec2());
+                        let deck = app.world().resource::<Pointer>().deck.unwrap();
+                        assert_eq!(deck.island, STILLHOLD);
+                        if gap > 0.0 {
+                            assert!(Vec2::from_array(deck.local).distance(Vec2::splat(-1.0)) > 3.0);
+                        }
+                        assert_eq!(
+                            selection(&app),
+                            expected,
+                            "{size} at {distance} m, scale {scale}, {gap} px from edge",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_zoomed_out_ring_is_clipped_to_vigil_without_shrinking_its_stroke() {
+        let scratch = Scratch::new("input-ring-on-vigil");
+        let vigil = IslandId(2);
+        let path = scratch.0.join("vigil.ron");
+        let mut scenario: Scenario =
+            ron::from_str(&fs::read_to_string(SKELETON_SCENARIO).unwrap()).unwrap();
+        scenario.squads[0].at = Dest {
+            island: vigil,
+            layer: Layer::Deck,
+            cell: Cell { col: 14, row: 14 },
+        };
+        fs::write(&path, ron::to_string(&scenario).unwrap()).unwrap();
+        let (mut app, window) = projected_match(
+            &scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1_280, 720),
+            2.0,
+            false,
+        );
+        look_at(&mut app, -82.0, MAX_ZOOM_M);
+        click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+        assert_eq!(selection(&app), &[FIRST]);
+
+        let world = app.world_mut();
+        let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>();
+        let mut rings = world.query_filtered::<(&Mesh3d, &GlobalTransform), With<SelectionRing>>();
+        let (camera, eye) = cameras.single(world).unwrap();
+        let (mesh, ring) = rings.single(world).unwrap();
+        let vertices = world
+            .resource::<Assets<Mesh>>()
+            .get(&mesh.0)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let mut on_edge = false;
+        let mut diagonal = Vec::new();
+        for &vertex in vertices {
+            let point = ring.transform_point(Vec3::from_array(vertex));
+            let x = point.x + 82.0;
+            assert!(x.abs() <= 30.001 && point.z.abs() <= 30.001, "{point}");
+            assert!((point.y - 380.05).abs() < 1e-3);
+            on_edge |= (x.abs() - 30.0).abs() < 1e-3 || (point.z.abs() - 30.0).abs() < 1e-3;
+            // Both radii are intact along the northeast diagonal.
+            if vertex[0] > 0.0 && (vertex[0] - vertex[1]).abs() < 1e-4 {
+                diagonal.push(camera.world_to_viewport(eye, point).unwrap());
+            }
+        }
+        assert!(on_edge);
+        assert!(
+            diagonal
+                .iter()
+                .any(|inner| diagonal.iter().any(|outer| inner.distance(*outer) >= 2.0))
+        );
     }
 
     #[test]
