@@ -11,7 +11,7 @@ use bevy::{
     window::{PrimaryWindow, WindowEvent},
 };
 use gt_camera::OrbitCamera;
-use gt_settings::{Actions, settings_closed};
+use gt_settings::{Actions, Binding, Bindings, settings_closed};
 
 use crate::{
     Action, AppState, MatchSystems,
@@ -415,12 +415,17 @@ fn is_friendly_squad(game: &Match, id: SquadId) -> bool {
 
 fn control_groups_on_key(
     actions: Res<Actions<Action>>,
+    bindings: Res<Bindings<Action>>,
+    keys: Res<ButtonInput<KeyCode>>,
     game: Res<Match>,
     mut groups: ResMut<ControlGroups>,
     mut selection: ResMut<Selection>,
     mut gesture: ResMut<LeftGesture>,
 ) {
-    let storing = actions.pressed(Action::GroupModifier);
+    let default_modifier =
+        bindings.binding(Action::GroupModifier) == Binding::Key(KeyCode::ControlLeft);
+    let storing = actions.pressed(Action::GroupModifier)
+        || (default_modifier && keys.pressed(KeyCode::ControlRight));
     for (slot, &action) in GROUP_ACTIONS.iter().enumerate() {
         if !actions.just_pressed(action) {
             continue;
@@ -1930,6 +1935,9 @@ mod tests {
         key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
         tap(&mut app, KeyCode::Digit9);
         key(&mut app, KeyCode::ControlLeft, ButtonState::Released);
+        key(&mut app, KeyCode::ControlRight, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Digit9);
+        key(&mut app, KeyCode::ControlRight, ButtonState::Released);
         start_drag(&mut app, window, Vec2::splat(30.0), Vec2::splat(60.0));
         release_left(&mut app);
         assert!(selection(&app).is_empty());
