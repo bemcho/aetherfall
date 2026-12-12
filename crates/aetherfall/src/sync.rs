@@ -624,7 +624,7 @@ mod tests {
             app.update();
             let world = app.world_mut();
             let mut views = world.query::<(&SquadView, &Visibility)>();
-            let visibility = |id| views.iter(world).find(|(view, _)| view.0 == id).unwrap().1;
+            let mut visibility = |id| views.iter(world).find(|(view, _)| view.0 == id).unwrap().1;
             assert_eq!(*visibility(SquadId(1)), Visibility::Inherited);
             assert_eq!(*visibility(enemy), Visibility::Hidden);
         }
