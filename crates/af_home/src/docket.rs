@@ -101,7 +101,7 @@ pub fn docket(state: &HomeState, data: &HomeData) -> Vec<DocketDay> {
         })
         .collect();
 
-    let mut benches = state.ledger.benches;
+    let mut benches: Vec<_> = state.ledger.benches.iter().collect();
     benches.sort_by_key(|bench| bench.id);
     let mut nets_pay = Vec::new();
     let mut trials = Vec::new();
