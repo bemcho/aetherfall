@@ -1,6 +1,7 @@
 //! Deck intersections and distances in metres.
 
 use af_sim::{IslandId, LEN_PER_M, Len, Pos2, map::Island};
+use bevy::prelude::*;
 
 #[derive(Clone, Copy, Debug)]
 pub struct DeckRect {
@@ -27,30 +28,52 @@ pub struct DeckHit {
     pub distance: f32,
 }
 
-/// Finds the first deck hit from above by a unit ray in Bevy axes.
-pub fn ray_to_deck(origin: [f32; 3], dir: [f32; 3], decks: &[DeckRect]) -> Option<DeckHit> {
-    if dir[1] >= 0.0 {
-        return None;
+/// A section's top face, with its unrotated centre in island coordinates.
+#[derive(Component)]
+pub(crate) struct DeckSurface {
+    pub island: IslandId,
+    pub centre: Vec2,
+    pub half: Vec2,
+}
+
+impl DeckSurface {
+    // Section roots translate and rotate without scaling. Signed distance lets
+    // clearance probe vertically from either side of the tilted plane.
+    fn intersect(&self, pose: &Transform, origin: Vec3, direction: Vec3) -> Option<DeckHit> {
+        let inverse = pose.rotation.inverse();
+        let start = inverse * (origin - pose.translation);
+        let dir = inverse * direction;
+        if dir.y >= 0.0 {
+            return None;
+        }
+        let distance = -start.y / dir.y;
+        let point = (start + dir * distance).xz();
+        point.abs().cmple(self.half).all().then_some(DeckHit {
+            island: self.island,
+            local: (self.centre + point).to_array(),
+            distance,
+        })
     }
 
-    decks
-        .iter()
-        .filter_map(|deck| {
-            let distance = (deck.alt - origin[1]) / dir[1];
-            if distance < 0.0 || !distance.is_finite() {
-                return None;
-            }
-            let local = [
-                origin[0] + distance * dir[0] - deck.centre[0],
-                origin[2] + distance * dir[2] - deck.centre[1],
-            ];
-            (local[0].abs() <= deck.half[0] && local[1].abs() <= deck.half[1]).then_some(DeckHit {
-                island: deck.island,
-                local,
-                distance,
-            })
+    pub fn height_at(&self, pose: &Transform, x: f32, z: f32) -> Option<f32> {
+        let origin = Vec3::new(x, pose.translation.y, z);
+        let hit = self.intersect(pose, origin, Vec3::NEG_Y)?;
+        Some(origin.y - hit.distance)
+    }
+}
+
+pub(crate) fn ray_to_deck<'a>(
+    ray: Ray3d,
+    surfaces: impl Iterator<Item = (&'a DeckSurface, &'a Transform)>,
+) -> Option<DeckHit> {
+    surfaces
+        .filter_map(|(face, pose)| face.intersect(pose, ray.origin, *ray.direction))
+        .filter(|hit| hit.distance >= 0.0)
+        .min_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then_with(|| a.island.cmp(&b.island))
         })
-        .min_by(|a, b| a.distance.total_cmp(&b.distance))
 }
 
 /// Finds the closest rectangle to a map point. The map contains at least one deck.
@@ -144,11 +167,32 @@ pub(crate) mod tests {
             alt: 340.0,
         },
     ];
+    pub(crate) fn flat_hit(origin: [f32; 3], dir: [f32; 3], decks: &[DeckRect]) -> Option<DeckHit> {
+        let faces: Vec<_> = decks
+            .iter()
+            .map(|deck| {
+                (
+                    DeckSurface {
+                        island: deck.island,
+                        centre: Vec2::ZERO,
+                        half: Vec2::from_array(deck.half),
+                    },
+                    Transform::from_xyz(deck.centre[0], deck.alt, deck.centre[1]),
+                )
+            })
+            .collect();
+        let ray = Ray3d::new(
+            Vec3::from_array(origin),
+            Dir3::new(Vec3::from_array(dir)).unwrap(),
+        );
+        ray_to_deck(ray, faces.iter().map(|(face, pose)| (face, pose)))
+    }
+
     const DOWN: [f32; 3] = [0.0, -1.0, 0.0];
 
     #[test]
     fn a_ray_straight_down_hits_the_deck_under_it() {
-        let hit = ray_to_deck([-600.0, 1_000.0, 0.0], DOWN, &DECKS).unwrap();
+        let hit = flat_hit([-600.0, 1_000.0, 0.0], DOWN, &DECKS).unwrap();
         assert_eq!(hit.island, IslandId(0));
         assert_eq!(hit.local, [0.0, 0.0]);
         assert_eq!(hit.distance, 540.0);
@@ -156,18 +200,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_ray_over_open_sky_hits_nothing() {
-        assert!(ray_to_deck([0.0, 1_000.0, 0.0], DOWN, &DECKS).is_none());
-        assert!(ray_to_deck([-600.0, 400.0, 0.0], [0.0, 1.0, 0.0], &DECKS).is_none());
-        assert!(ray_to_deck([-600.0, 460.0, 0.0], [1.0, 0.0, 0.0], &DECKS).is_none());
-        assert!(ray_to_deck([-600.0, 400.0, 0.0], DOWN, &DECKS).is_none());
+        assert!(flat_hit([0.0, 1_000.0, 0.0], DOWN, &DECKS).is_none());
+        assert!(flat_hit([-600.0, 400.0, 0.0], [0.0, 1.0, 0.0], &DECKS).is_none());
+        assert!(flat_hit([-600.0, 460.0, 0.0], [1.0, 0.0, 0.0], &DECKS).is_none());
+        assert!(flat_hit([-600.0, 400.0, 0.0], DOWN, &DECKS).is_none());
     }
 
     #[test]
     fn the_deck_edge_counts_and_one_metre_past_it_does_not() {
-        let hit = ray_to_deck([-470.0, 1_000.0, 0.0], DOWN, &DECKS).unwrap();
+        let hit = flat_hit([-470.0, 1_000.0, 0.0], DOWN, &DECKS).unwrap();
         assert_eq!(hit.island, IslandId(0));
         assert_eq!(hit.local, [130.0, 0.0]);
-        assert!(ray_to_deck([-469.0, 1_000.0, 0.0], DOWN, &DECKS).is_none());
+        assert!(flat_hit([-469.0, 1_000.0, 0.0], DOWN, &DECKS).is_none());
     }
 
     #[test]
@@ -177,7 +221,7 @@ pub(crate) mod tests {
             alt: 400.0,
             ..DECKS[0]
         };
-        let hit = ray_to_deck([-600.0, 1_000.0, 0.0], DOWN, &[lower, DECKS[0]]).unwrap();
+        let hit = flat_hit([-600.0, 1_000.0, 0.0], DOWN, &[lower, DECKS[0]]).unwrap();
         assert_eq!(hit.island, IslandId(0));
         assert_eq!(hit.distance, 540.0);
     }
@@ -186,7 +230,7 @@ pub(crate) mod tests {
     fn the_sixty_degree_view_line_hits_its_focus() {
         let (sin, cos) = 60.0_f32.to_radians().sin_cos();
         let origin = [-600.0, 460.0 + 300.0 * sin, 300.0 * cos];
-        let hit = ray_to_deck(origin, [0.0, -sin, -cos], &DECKS).unwrap();
+        let hit = flat_hit(origin, [0.0, -sin, -cos], &DECKS).unwrap();
         assert_eq!(hit.island, IslandId(0));
         assert!(hit.local.iter().all(|coordinate| coordinate.abs() < 1e-2));
     }

@@ -5,11 +5,12 @@ use af_sim::{
     map::{Island, section_of},
 };
 use bevy::{
-    light::{CascadeShadowConfigBuilder, NotShadowCaster},
+    light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster},
     prelude::*,
 };
 
-use crate::{AppState, GameFlags, convert, driver::Match};
+use crate::{AppState, GameFlags, convert, driver::Match, pick::DeckSurface};
+use gt_camera::{OrbitCamera, OrbitCameraSystems};
 
 // Keep M1's deck palette for the flagships, plateaus and spires.
 const WEST_FLAGSHIP: Color = Color::srgb(0.56, 0.37, 0.19);
@@ -86,7 +87,42 @@ pub struct TidePlaneView;
 pub struct DropLineView(pub IslandId);
 
 pub(crate) fn add_scene(app: &mut App) {
-    app.add_systems(OnEnter(AppState::Match), spawn_scene);
+    app.add_systems(OnEnter(AppState::Match), spawn_scene)
+        .add_systems(
+            PostUpdate,
+            adapt_scene_to_zoom
+                .after(OrbitCameraSystems)
+                .before(bevy::transform::TransformSystems::Propagate)
+                .run_if(in_state(AppState::Match)),
+        );
+}
+
+fn shadow_cascades(weight: f32) -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        minimum_distance: crate::camera::NEAR_M,
+        first_cascade_far_bound: convert::mix(16.0, 300.0, weight),
+        maximum_distance: 3000.0,
+        ..default()
+    }
+    .build()
+}
+
+fn adapt_scene_to_zoom(
+    camera: Query<&OrbitCamera, Changed<Projection>>,
+    mut tide: Query<&mut Transform, With<TidePlaneView>>,
+    mut lights: Query<&mut CascadeShadowConfig, With<DirectionalLight>>,
+) {
+    let Ok(camera) = camera.single() else { return };
+    let weight = crate::camera::strategy_weight(camera.0.distance);
+    for mut plane in &mut tide {
+        // Extend the edges past the fog horizon as the player comes down.
+        let width = convert::mix(8_000.0, TIDE_SIZE_M.x, weight);
+        let depth = convert::mix(8_000.0, TIDE_SIZE_M.z, weight);
+        plane.scale = Vec3::new(width / TIDE_SIZE_M.x, 1.0, depth / TIDE_SIZE_M.z);
+    }
+    for mut cascades in &mut lights {
+        *cascades = shadow_cascades(weight);
+    }
 }
 
 fn spawn_scene(
@@ -103,12 +139,7 @@ fn spawn_scene(
             ..default()
         },
         Transform::from_xyz(-3.0, 5.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
-        CascadeShadowConfigBuilder {
-            first_cascade_far_bound: 300.0,
-            maximum_distance: 3000.0,
-            ..default()
-        }
-        .build(),
+        shadow_cascades(1.0),
     ));
 
     let sim = &game.sim;
@@ -146,6 +177,14 @@ fn spawn_sections(
                 .spawn((
                     DespawnOnExit(AppState::Match),
                     SectionView(section.id),
+                    DeckSurface {
+                        island: island.id,
+                        centre: Vec2::new(
+                            x - convert::metres(island.centre.x),
+                            z - convert::metres(island.centre.y),
+                        ),
+                        half: Vec2::new(width, depth) * 0.5,
+                    },
                     Transform::from_xyz(x, y + thickness / 2.0, z),
                     Visibility::Inherited,
                 ))

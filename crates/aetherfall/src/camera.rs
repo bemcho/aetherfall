@@ -1,19 +1,40 @@
-//! The fixed match view and its pan and zoom controls.
+//! Match camera orbit, pan and zoom.
 
-use af_sim::IslandId;
+use af_sim::{IslandId, SquadId};
+use bevy::input::common_conditions::input_just_released;
 use bevy::prelude::*;
+use bevy::window::WindowEvent;
 use gt_camera::{
-    DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraSystems, OrbitControls, PanKeys,
+    DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraFloor, OrbitCameraMouse,
+    OrbitCameraPan, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys,
 };
-use gt_settings::settings_closed;
+use gt_settings::{Actions, Dialog, settings_closed};
 
-use crate::AppState;
 use crate::driver::LookAt;
+use crate::input::Selection;
 use crate::pause::pause_closed;
-use crate::pick::{DeckRect, nearest_deck};
+use crate::pick::{DeckRect, DeckSurface, nearest_deck};
+use crate::sync::SquadView;
+use crate::{Action, AppState};
 
 pub(crate) const PITCH_DEG: f32 = 60.0; // L3942
-pub(crate) const MIN_ZOOM_M: f32 = 200.0; // L3942
+const MIN_PITCH_DEG: f32 = 35.0;
+const MAX_PITCH_DEG: f32 = 80.0;
+const ROTATION_OFF: MouseButton = MouseButton::Other(255);
+pub(crate) const MIN_ZOOM_M: f32 = 5.0; // Owner, 2026-12-12
+const START_DISTANCE_M: f32 = 300.0;
+const STRATEGY_DISTANCE_M: f32 = 200.0;
+pub(crate) const CLOSE_VIEW_M: f32 = 25.0;
+const CLOSE_PITCH_DEG: f32 = 12.0;
+const CLOSE_MIN_PITCH_DEG: f32 = -5.0;
+const CLOSE_MAX_PITCH_DEG: f32 = 35.0;
+const CLOSE_FOCUS_HEIGHT_M: f32 = 3.0;
+const CLEARANCE_M: f32 = 0.6;
+const EDGE_PX: f32 = 8.0;
+const WHEEL_FACTOR: f32 = 0.9;
+pub(crate) const NEAR_M: f32 = 0.03;
+const STRATEGY_NEAR_M: f32 = 0.1;
+const FAR_M: f32 = 8_000.0;
 pub(crate) const MAX_ZOOM_M: f32 = 1_500.0; // L3942
 pub(crate) const FOCUS_BOUNDS: [[f32; 2]; 2] = [[-760.0, -160.0], [760.0, 310.0]]; // AC15
 const SKY: Color = Color::srgb(0.05, 0.05, 0.07);
@@ -29,7 +50,8 @@ struct PendingLook(Option<LookAt>);
 
 pub(crate) fn controls(agent_playtest: bool) -> OrbitControls {
     OrbitControls {
-        rotate_button: MouseButton::Other(255),
+        rotate_button: ROTATION_OFF,
+        grab_cursor: true,
         pan_button: Some(MouseButton::Middle),
         pan_keys: Some(PanKeys {
             forward: KeyCode::ArrowUp,
@@ -37,21 +59,21 @@ pub(crate) fn controls(agent_playtest: bool) -> OrbitControls {
             left: KeyCode::ArrowLeft,
             right: KeyCode::ArrowRight,
         }),
-        edge_pan: (!agent_playtest).then_some(8.0),
+        edge_pan: (!agent_playtest).then_some(EDGE_PX),
         drag_pan: DragPan::Ground,
         ..default()
     }
 }
 
 pub(crate) fn start_orbit(home: &DeckRect) -> Orbit {
-    let pitch = PITCH_DEG.to_radians();
     Orbit {
         focus: [home.centre[0], home.alt, home.centre[1]],
         yaw: 0.0,
-        pitch,
-        min_pitch: pitch,
-        max_pitch: pitch,
-        distance: 300.0,
+        pitch: PITCH_DEG.to_radians(),
+        min_pitch: MIN_PITCH_DEG.to_radians(),
+        max_pitch: MAX_PITCH_DEG.to_radians(),
+        distance: START_DISTANCE_M,
+        zoom_step: WHEEL_FACTOR,
         min_distance: MIN_ZOOM_M,
         max_distance: MAX_ZOOM_M,
         focus_bounds: Some(FOCUS_BOUNDS),
@@ -59,53 +81,145 @@ pub(crate) fn start_orbit(home: &DeckRect) -> Orbit {
     }
 }
 
-pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
-    app.add_systems(
-        OnEnter(AppState::Match),
-        move |mut commands: Commands, decks: Res<DeckRects>| {
-            commands.init_resource::<PendingLook>();
-            let home = decks
-                .all
-                .iter()
-                .find(|deck| deck.island == decks.home)
-                .expect("a home deck");
-            commands.spawn((
-                Camera3d::default(),
-                Camera {
-                    clear_color: ClearColorConfig::Custom(SKY),
-                    ..default()
-                },
-                DespawnOnExit(AppState::Match),
-                Projection::Perspective(PerspectiveProjection {
-                    far: 8_000.0,
-                    ..default()
-                }),
-                OrbitCamera(start_orbit(home)),
-                controls(agent_playtest),
-            ));
+fn match_camera(decks: &DeckRects, controls: OrbitControls) -> impl Bundle {
+    let home = decks
+        .all
+        .iter()
+        .find(|deck| deck.island == decks.home)
+        .expect("a home deck");
+    (
+        Camera3d::default(),
+        Camera {
+            clear_color: ClearColorConfig::Custom(SKY),
+            ..default()
         },
+        DespawnOnExit(AppState::Match),
+        Projection::Perspective(PerspectiveProjection {
+            near: STRATEGY_NEAR_M,
+            far: FAR_M,
+            ..default()
+        }),
+        DistanceFog {
+            color: SKY,
+            falloff: FogFalloff::Linear {
+                start: 1800.0,
+                end: 2800.0,
+            },
+            ..default()
+        },
+        OrbitCamera(start_orbit(home)),
+        ViewState::default(),
+        controls,
     )
-    .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
-        commands.remove_resource::<PendingLook>();
-    })
-    .add_systems(
-        PostUpdate,
-        capture_look
-            .before(OrbitCameraSystems)
-            .run_if(in_state(AppState::Match)),
-    )
-    .configure_sets(
-        PostUpdate,
-        OrbitCameraSystems
-            .run_if(pause_closed)
-            .run_if(settings_closed()),
-    )
-    .add_systems(
-        PostUpdate,
-        lock_view
-            .in_set(OrbitCameraAdjust)
-            .run_if(in_state(AppState::Match)),
-    );
+}
+
+fn configure_edge_pan(mut cameras: Query<(&OrbitCamera, &mut OrbitControls)>) {
+    for (camera, mut controls) in &mut cameras {
+        controls.edge_pan = (camera.0.distance > CLOSE_VIEW_M).then_some(EDGE_PX);
+    }
+}
+
+pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
+    app.init_resource::<RightPress>()
+        .add_systems(PreUpdate, classify_right_press)
+        .add_systems(
+            OnEnter(AppState::Match),
+            move |mut commands: Commands, decks: Res<DeckRects>| {
+                commands.init_resource::<PendingLook>();
+                commands.spawn(match_camera(&decks, controls(agent_playtest)));
+            },
+        )
+        .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
+            commands.remove_resource::<PendingLook>();
+        })
+        .add_systems(
+            PostUpdate,
+            (
+                capture_look,
+                end_rotation.run_if(input_just_released(MouseButton::Right)),
+            )
+                .before(OrbitCameraSystems)
+                .run_if(in_state(AppState::Match)),
+        )
+        .configure_sets(
+            PostUpdate,
+            OrbitCameraSystems
+                .run_if(pause_closed)
+                .run_if(settings_closed())
+                .run_if(not(any_with_component::<Dialog>)),
+        )
+        .add_systems(
+            PostUpdate,
+            begin_rotation
+                .in_set(OrbitCameraSystems)
+                .before(OrbitCameraMouse)
+                .run_if(in_state(AppState::Match)),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                move_focus.in_set(OrbitCameraAdjust).before(constrain_view),
+                constrain_view
+                    .in_set(OrbitCameraAdjust)
+                    .before(bevy::camera::CameraUpdateSystems),
+                clear_deck.in_set(OrbitCameraFloor),
+                configure_edge_pan
+                    .run_if(move || !agent_playtest)
+                    .after(OrbitCameraMouse)
+                    .before(OrbitCameraPan)
+                    .in_set(OrbitCameraSystems),
+            )
+                .run_if(in_state(AppState::Match)),
+        );
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct RightPress {
+    pub order: bool,
+    start_rotation: bool,
+}
+
+// ButtonInput has already collapsed the frame to its final modifier state.
+fn classify_right_press(
+    mut events: MessageReader<WindowEvent>,
+    mut shifts: Local<[bool; 2]>,
+    mut press: ResMut<RightPress>,
+) {
+    *press = RightPress::default();
+    for event in events.read() {
+        match event {
+            WindowEvent::KeyboardInput(key) => match key.key_code {
+                KeyCode::ShiftLeft => shifts[0] = key.state.is_pressed(),
+                KeyCode::ShiftRight => shifts[1] = key.state.is_pressed(),
+                _ => {}
+            },
+            WindowEvent::KeyboardFocusLost(_) => *shifts = [false; 2],
+            WindowEvent::MouseButtonInput(mouse) if mouse.button == MouseButton::Right => {
+                let shifted = shifts.contains(&true);
+                press.order |= mouse.state.is_pressed() && !shifted;
+                press.start_rotation = mouse.state.is_pressed() && shifted;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn begin_rotation(
+    press: Res<RightPress>,
+    mut cameras: Query<&mut OrbitControls, With<OrbitCamera>>,
+) {
+    if press.start_rotation {
+        for mut controls in &mut cameras {
+            controls.rotate_button = MouseButton::Right;
+        }
+    }
+}
+
+// A release still ends the gesture while a dialog holds the orbit systems.
+fn end_rotation(mut cameras: Query<&mut OrbitControls, With<OrbitCamera>>) {
+    for mut controls in &mut cameras {
+        controls.rotate_button = ROTATION_OFF;
+    }
 }
 
 fn capture_look(mut looks: MessageReader<LookAt>, mut pending: ResMut<PendingLook>) {
@@ -115,34 +229,114 @@ fn capture_look(mut looks: MessageReader<LookAt>, mut pending: ResMut<PendingLoo
     }
 }
 
-fn lock_view(
-    decks: Res<DeckRects>,
-    mut cameras: Query<&mut OrbitCamera>,
+#[derive(Component)]
+struct ViewState {
+    distance: f32,
+    following: Option<SquadId>,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            distance: START_DISTANCE_M,
+            following: None,
+        }
+    }
+}
+
+fn move_focus(
+    actions: Res<Actions<Action>>,
+    selection: Res<Selection>,
+    squads: Query<(&SquadView, &Transform)>,
+    mut cameras: Query<(&mut OrbitCamera, &OrbitView, &mut ViewState)>,
     mut pending: ResMut<PendingLook>,
 ) {
-    if cameras.is_empty() {
+    let Ok((mut camera, view, mut state)) = cameras.single_mut() else {
+        return;
+    };
+    if let Some(look) = pending.0.take() {
+        state.following = None;
+        camera.0.focus = [look.x_m, 0.0, look.y_m];
+        camera.0.distance = look.distance_m;
         return;
     }
+    // Pan has already run. The rig still holds last frame's displayed focus.
+    if actions.just_pressed(Action::Follow) {
+        state.following = selection.0.first().copied();
+    } else if camera.0.focus != view.focus() {
+        state.following = None;
+    }
+    let Some(id) = state.following else { return };
+    let Some((_, squad)) = squads.iter().find(|(view, _)| view.0 == id) else {
+        state.following = None;
+        return;
+    };
+    if !selection.0.contains(&id) {
+        state.following = None;
+        return;
+    }
+    camera.0.focus[0] = squad.translation.x;
+    camera.0.focus[2] = squad.translation.z;
+    if actions.just_pressed(Action::Follow) {
+        info!("Following squad {} at {:.1} m", id.0, camera.0.distance);
+    }
+}
+
+// Smoothstep in wheel space. A drag keeps its pitch until distance changes.
+pub(crate) fn strategy_weight(distance: f32) -> f32 {
+    let t =
+        ((distance / MIN_ZOOM_M).ln() / (STRATEGY_DISTANCE_M / MIN_ZOOM_M).ln()).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn constrain_view(
+    decks: Res<DeckRects>,
+    surfaces: Query<(&DeckSurface, &Transform)>,
+    mut cameras: Query<(&mut OrbitCamera, &mut ViewState, &mut Projection)>,
+) {
     let [low, high] = FOCUS_BOUNDS;
-    let look = pending.0.take();
-    for mut camera in &mut cameras {
+    for (mut camera, mut state, mut projection) in &mut cameras {
         let mut orbit = camera.0;
-        if let Some(look) = look {
-            orbit.focus[0] = look.x_m;
-            orbit.focus[2] = look.y_m;
-            orbit.distance = look.distance_m;
+        orbit.distance = orbit.distance.clamp(MIN_ZOOM_M, MAX_ZOOM_M);
+        let weight = strategy_weight(orbit.distance);
+        if state.distance != orbit.distance {
+            let angle = |close: f32, far: f32| (close + (far - close) * weight).to_radians();
+            orbit.min_pitch = angle(CLOSE_MIN_PITCH_DEG, MIN_PITCH_DEG);
+            orbit.max_pitch = angle(CLOSE_MAX_PITCH_DEG, MAX_PITCH_DEG);
+            orbit.pitch = angle(CLOSE_PITCH_DEG, PITCH_DEG);
+            state.distance = orbit.distance;
+            if let Projection::Perspective(lens) = &mut *projection {
+                lens.near = crate::convert::mix(NEAR_M, STRATEGY_NEAR_M, weight);
+            }
         }
-        orbit.yaw = 0.0;
-        orbit.pitch = PITCH_DEG.to_radians();
-        orbit.pending_turn = 0.0;
         let x = orbit.focus[0].clamp(low[0], high[0]);
         let z = orbit.focus[2].clamp(low[1], high[1]);
-        orbit.focus = [x, nearest_deck(x, z, &decks.all).alt, z];
-        orbit.distance = orbit.distance.clamp(MIN_ZOOM_M, MAX_ZOOM_M);
+        let deck =
+            surface_height(&surfaces, x, z).unwrap_or_else(|| nearest_deck(x, z, &decks.all).alt);
+        orbit.focus = [x, deck + CLOSE_FOCUS_HEIGHT_M * (1.0 - weight), z];
         if orbit != camera.0 {
             camera.0 = orbit;
         }
     }
+}
+
+fn clear_deck(surfaces: Query<(&DeckSurface, &Transform)>, mut cameras: Query<&mut OrbitView>) {
+    for mut view in &mut cameras {
+        let [x, _, z] = view.eye();
+        if let Some(height) = surface_height(&surfaces, x, z) {
+            view.floor = height;
+            view.clearance = Some(CLEARANCE_M);
+        } else {
+            view.clearance = None;
+        }
+    }
+}
+
+fn surface_height(surfaces: &Query<(&DeckSurface, &Transform)>, x: f32, z: f32) -> Option<f32> {
+    surfaces
+        .iter()
+        .filter_map(|(deck, transform)| deck.height_at(transform, x, z))
+        .max_by(f32::total_cmp)
 }
 
 #[cfg(test)]
@@ -154,11 +348,12 @@ mod tests {
 
     use super::*;
     use crate::pick::tests::DECKS;
-    use crate::tests::{Scratch, base_app, key, mouse, tap};
+    use crate::tests::{Scratch, base_app, key, mouse, shift_right_drag, tap};
 
     fn setup_app(scratch: &Scratch, home: IslandId) -> App {
         let mut app = base_app(scratch, &[]);
-        app.add_message::<LookAt>()
+        app.init_resource::<Selection>()
+            .add_message::<LookAt>()
             .insert_state(AppState::Match)
             .insert_resource(DeckRects {
                 all: DECKS.to_vec(),
@@ -273,14 +468,10 @@ mod tests {
     }
 
     #[test]
-    fn a_left_drag_does_not_turn_the_view() {
+    fn plain_left_and_right_drags_do_not_turn_the_view() {
         let scratch = Scratch::new("camera-left-right");
         let mut app = app(&scratch, IslandId(0));
         let start = orbit(&mut app);
-        // The lock would hide a turn by the rig from the final orbit.
-        let world = app.world_mut();
-        let controls = world.query::<&OrbitControls>().single(world).unwrap();
-        assert_eq!(controls.rotate_button, MouseButton::Other(255));
 
         for button in [MouseButton::Left, MouseButton::Right] {
             mouse(&mut app, button, ButtonState::Pressed);
@@ -297,6 +488,72 @@ mod tests {
     }
 
     #[test]
+    fn the_right_press_decides_whether_to_turn_until_release() {
+        use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+
+        let scratch = Scratch::new("camera-turn");
+        let mut app = app(&scratch, IslandId(0));
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        key(&mut app, KeyCode::ShiftRight, ButtonState::Pressed);
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app).yaw, 0.0);
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
+
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::Locked);
+        assert!(!cursor.visible);
+        key(&mut app, KeyCode::ShiftRight, ButtonState::Released);
+        drag_frame(&mut app);
+        let turned = orbit(&mut app);
+        assert_ne!(turned.yaw, 0.0);
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app), turned);
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+        assert!(cursor.visible);
+    }
+
+    #[test]
+    fn a_dialog_holds_the_view_and_a_release_behind_it_ends_the_drag() {
+        let scratch = Scratch::new("camera-dialog");
+        let mut app = app(&scratch, IslandId(0));
+        key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        drag_frame(&mut app);
+        let turned = orbit(&mut app);
+        let dialog = app.world_mut().spawn(Dialog::default()).id();
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app), turned);
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        app.world_mut().despawn(dialog);
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app), turned);
+    }
+
+    #[test]
+    fn shift_right_drag_clamps_pitch_at_both_strategy_limits() {
+        let scratch = Scratch::new("camera-pitch");
+        let mut app = app(&scratch, IslandId(0));
+        shift_right_drag(&mut app, Vec2::new(0.0, 1000.0));
+        assert_eq!(orbit(&mut app).pitch, 80_f32.to_radians());
+        shift_right_drag(&mut app, Vec2::new(0.0, -1000.0));
+        assert_eq!(orbit(&mut app).pitch, 35_f32.to_radians());
+    }
+
+    #[test]
     fn a_middle_drag_pans_and_does_not_turn() {
         let scratch = Scratch::new("camera-middle");
         let mut app = app(&scratch, IslandId(0));
@@ -310,13 +567,157 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_stops_at_200_and_1500_m() {
+    fn the_wheel_stops_at_5_and_1500_m() {
         let scratch = Scratch::new("camera-zoom");
         let mut app = app(&scratch, IslandId(0));
         wheel(&mut app, 100.0);
-        assert_eq!(orbit(&mut app).distance, 200.0);
+        assert_eq!(orbit(&mut app).distance, 5.0);
         wheel(&mut app, -100.0);
         assert_eq!(orbit(&mut app).distance, 1_500.0);
+    }
+
+    #[test]
+    fn wheel_scales_through_the_range_and_pitch_levels_out() {
+        let scratch = Scratch::new("camera-curve");
+        let mut app = app(&scratch, IslandId(0));
+        wheel(&mut app, 100.0);
+        let close = orbit(&mut app);
+        assert_eq!(close.pitch, 12_f32.to_radians());
+        assert_eq!(close.focus[1], 463.0);
+        shift_right_drag(&mut app, Vec2::new(0.0, -1000.0));
+        assert_eq!(orbit(&mut app).pitch, -5_f32.to_radians());
+        shift_right_drag(&mut app, Vec2::new(0.0, 1000.0));
+        assert_eq!(orbit(&mut app).pitch, 35_f32.to_radians());
+
+        for _ in 0..70 {
+            let before = orbit(&mut app);
+            if before.distance == MAX_ZOOM_M {
+                break;
+            }
+            wheel(&mut app, -1.0);
+            let after = orbit(&mut app);
+            assert!(after.distance > before.distance);
+            assert!(after.distance <= before.distance * 1.13);
+            if (50.0..56.0).contains(&before.distance) {
+                assert!((35.0..50.0).contains(&before.pitch.to_degrees()));
+            }
+        }
+        let far = orbit(&mut app);
+        assert_eq!(far.distance, MAX_ZOOM_M);
+        assert_eq!(far.pitch, PITCH_DEG.to_radians());
+        for _ in 0..70 {
+            let before = orbit(&mut app);
+            if before.distance == MIN_ZOOM_M {
+                break;
+            }
+            wheel(&mut app, 1.0);
+            assert!(orbit(&mut app).distance < before.distance);
+        }
+        assert_eq!(orbit(&mut app), close);
+    }
+
+    #[test]
+    fn the_eye_clears_a_leaning_and_descending_section() {
+        let scratch = Scratch::new("camera-clearance");
+        let mut app = app(&scratch, IslandId(0));
+        let deck = app
+            .world_mut()
+            .spawn((
+                DeckSurface {
+                    island: IslandId(0),
+                    centre: Vec2::ZERO,
+                    half: Vec2::splat(50.0),
+                },
+                Transform::from_xyz(-600.0, 460.0, 0.0)
+                    .with_rotation(Quat::from_rotation_x(-3_f32.to_radians())),
+            ))
+            .id();
+        wheel(&mut app, 100.0);
+        for height in [460.0, 420.0] {
+            app.world_mut()
+                .get_mut::<Transform>(deck)
+                .unwrap()
+                .translation
+                .y = height;
+            app.update();
+            let world = app.world_mut();
+            let eye = world
+                .query_filtered::<&Transform, With<OrbitCamera>>()
+                .single(world)
+                .unwrap()
+                .translation;
+            let surface = height + eye.z * 3_f32.to_radians().tan();
+            assert!(eye.y >= surface + CLEARANCE_M);
+            assert!((eye.y - surface).abs() < 5.0);
+        }
+
+        // A higher neighbouring deck under the eye must force a lift even
+        // though the focus is on the lower section.
+        app.world_mut().spawn((
+            DeckSurface {
+                island: IslandId(0),
+                centre: Vec2::ZERO,
+                half: Vec2::splat(2.0),
+            },
+            Transform::from_xyz(-600.0, 425.0, 5.0),
+        ));
+        app.update();
+        let world = app.world_mut();
+        let eye = world
+            .query_filtered::<&Transform, With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(eye.translation.y, 425.0 + CLEARANCE_M);
+    }
+
+    #[test]
+    fn pan_scales_with_distance_and_the_close_edge_is_inactive() {
+        let scratch = Scratch::new("camera-pan-rate");
+        let mut app = app(&scratch, IslandId(0));
+        for lines in [100.0, -100.0] {
+            wheel(&mut app, lines);
+            let before = orbit(&mut app);
+            let world = app.world_mut();
+            let controls = world.query::<&OrbitControls>().single(world).unwrap();
+            assert_eq!(controls.edge_pan.is_none(), before.distance == MIN_ZOOM_M);
+            mouse(&mut app, MouseButton::Middle, ButtonState::Pressed);
+            drag_frame(&mut app);
+            let delta = before.focus[0] - orbit(&mut app).focus[0];
+            assert!((delta / before.distance - 0.04).abs() < 0.0001);
+            mouse(&mut app, MouseButton::Middle, ButtonState::Released);
+            app.update();
+        }
+    }
+
+    #[test]
+    fn follow_tracks_the_view_until_pan_or_loss() {
+        let scratch = Scratch::new("camera-follow");
+        let mut app = app(&scratch, IslandId(0));
+        let id = af_sim::SquadId(1);
+        app.insert_resource(Selection(vec![id]));
+        let spawn = |app: &mut App, x| {
+            app.world_mut()
+                .spawn((SquadView(id), Transform::from_xyz(x, 463.0, 0.0)))
+                .id()
+        };
+        let squad = spawn(&mut app, -580.0);
+        tap(&mut app, KeyCode::KeyF);
+        assert_eq!(orbit(&mut app).focus[0], -580.0);
+        app.world_mut()
+            .get_mut::<Transform>(squad)
+            .unwrap()
+            .translation
+            .x = -550.0;
+        app.update();
+        assert_eq!(orbit(&mut app).focus[0], -550.0);
+        hold_key(&mut app, KeyCode::ArrowRight);
+        assert!(orbit(&mut app).focus[0] > -550.0);
+        tap(&mut app, KeyCode::KeyF);
+        app.world_mut().despawn(squad);
+        app.update();
+        spawn(&mut app, -500.0);
+        app.update();
+        assert_eq!(orbit(&mut app).focus[0], -550.0);
     }
 
     #[test]
@@ -349,11 +750,11 @@ mod tests {
 
         let mut camera = cameras.single_mut(app.world_mut()).unwrap();
         camera.0.focus = [5_000.0, 0.0, 5_000.0];
-        camera.0.distance = 50.0;
+        camera.0.distance = 0.5;
         app.update();
         let view = orbit(&mut app);
-        assert_eq!(view.focus, [760.0, 400.0, 310.0]);
-        assert_eq!(view.distance, 200.0);
+        assert_eq!(view.focus, [760.0, 403.0, 310.0]);
+        assert_eq!(view.distance, 5.0);
     }
 
     #[test]
@@ -373,18 +774,35 @@ mod tests {
         app.world_mut().write_message(LookAt {
             x_m: 5_000.0,
             y_m: 5_000.0,
-            distance_m: 50.0,
+            distance_m: 0.5,
         });
         app.update();
         let view = orbit(&mut app);
-        assert_eq!(view.focus, [760.0, 400.0, 310.0]);
-        assert_eq!(view.distance, 200.0);
+        assert_eq!(view.focus, [760.0, 403.0, 310.0]);
+        assert_eq!(view.distance, 5.0);
     }
 
     #[test]
     fn the_edge_does_not_pan_under_the_agent_playtest() {
-        assert_eq!(controls(true).edge_pan, None);
-        assert_eq!(controls(false).edge_pan, Some(8.0));
+        let scratch = Scratch::new("camera-agent-edge");
+        let mut app = crate::tests::app(&scratch, &["--agent-playtest"]);
+        for distance_m in [START_DISTANCE_M, MIN_ZOOM_M, MAX_ZOOM_M] {
+            app.world_mut().write_message(LookAt {
+                x_m: -600.0,
+                y_m: 0.0,
+                distance_m,
+            });
+            app.update();
+            // The zoom policy runs before scripted looks in the orbit schedule.
+            app.update();
+            let world = app.world_mut();
+            let (camera, controls) = world
+                .query::<(&OrbitCamera, &OrbitControls)>()
+                .single(world)
+                .unwrap();
+            assert_eq!(camera.0.distance, distance_m);
+            assert_eq!(controls.edge_pan, None);
+        }
     }
 
     #[test]
@@ -396,6 +814,7 @@ mod tests {
         app.update();
         assert!(app.world().contains_resource::<SettingsOpen>());
         hold_key(&mut app, KeyCode::ArrowRight);
+        shift_right_drag(&mut app, Vec2::splat(100.0));
         assert_eq!(orbit(&mut app), start);
     }
 
