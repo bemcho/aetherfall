@@ -232,6 +232,10 @@ fn capture_look(mut looks: MessageReader<LookAt>, mut pending: ResMut<PendingLoo
     }
 }
 
+/// Layout altitude in metres, captured from the starting Table orbit.
+#[derive(Component)]
+pub(crate) struct FixedFocusAltitude(pub(crate) f32);
+
 #[derive(Component)]
 struct ViewState {
     distance: f32,
@@ -293,30 +297,46 @@ pub(crate) fn strategy_weight(distance: f32) -> f32 {
 }
 
 fn constrain_view(
-    decks: Res<DeckRects>,
+    decks: Option<Res<DeckRects>>,
     surfaces: Query<(&DeckSurface, &Transform)>,
-    mut cameras: Query<(&mut OrbitCamera, &mut ViewState, &mut Projection)>,
+    mut cameras: Query<(
+        &mut OrbitCamera,
+        Option<&FixedFocusAltitude>,
+        Option<&mut ViewState>,
+        &mut Projection,
+    )>,
 ) {
-    let [low, high] = FOCUS_BOUNDS;
-    for (mut camera, mut state, mut projection) in &mut cameras {
+    for (mut camera, fixed_altitude, state, mut projection) in &mut cameras {
         let mut orbit = camera.0;
-        orbit.distance = orbit.distance.clamp(MIN_ZOOM_M, MAX_ZOOM_M);
-        let weight = strategy_weight(orbit.distance);
-        if state.distance != orbit.distance {
-            let angle = |close: f32, far: f32| (close + (far - close) * weight).to_radians();
-            orbit.min_pitch = angle(CLOSE_MIN_PITCH_DEG, MIN_PITCH_DEG);
-            orbit.max_pitch = angle(CLOSE_MAX_PITCH_DEG, MAX_PITCH_DEG);
-            orbit.pitch = angle(CLOSE_PITCH_DEG, PITCH_DEG);
-            state.distance = orbit.distance;
-            if let Projection::Perspective(lens) = &mut *projection {
-                lens.near = crate::convert::mix(NEAR_M, STRATEGY_NEAR_M, weight);
-            }
-        }
+        let [low, high] = *orbit.focus_bounds.get_or_insert(FOCUS_BOUNDS);
         let x = orbit.focus[0].clamp(low[0], high[0]);
         let z = orbit.focus[2].clamp(low[1], high[1]);
-        let deck =
-            surface_height(&surfaces, x, z).unwrap_or_else(|| nearest_deck(x, z, &decks.all).alt);
-        orbit.focus = [x, deck + CLOSE_FOCUS_HEIGHT_M * (1.0 - weight), z];
+        orbit.focus[0] = x;
+        orbit.focus[2] = z;
+        orbit.distance = orbit.distance.clamp(orbit.min_distance, orbit.max_distance);
+
+        if let Some(altitude) = fixed_altitude {
+            orbit.focus[1] = altitude.0;
+        } else if let Some(mut state) = state {
+            let weight = strategy_weight(orbit.distance);
+            if state.distance != orbit.distance {
+                let angle = |close: f32, far: f32| (close + (far - close) * weight).to_radians();
+                orbit.min_pitch = angle(CLOSE_MIN_PITCH_DEG, MIN_PITCH_DEG);
+                orbit.max_pitch = angle(CLOSE_MAX_PITCH_DEG, MAX_PITCH_DEG);
+                orbit.pitch = angle(CLOSE_PITCH_DEG, PITCH_DEG);
+                state.distance = orbit.distance;
+                if let Projection::Perspective(lens) = &mut *projection {
+                    lens.near = crate::convert::mix(NEAR_M, STRATEGY_NEAR_M, weight);
+                }
+            }
+            let height = surface_height(&surfaces, x, z).or_else(|| {
+                let decks = &decks.as_ref()?.all;
+                (!decks.is_empty()).then(|| nearest_deck(x, z, decks).alt)
+            });
+            if let Some(deck) = height {
+                orbit.focus[1] = deck + CLOSE_FOCUS_HEIGHT_M * (1.0 - weight);
+            }
+        }
         if orbit != camera.0 {
             camera.0 = orbit;
         }
@@ -443,6 +463,81 @@ mod tests {
             .set(AppState::Match);
         app.update();
         assert_eq!(cameras.iter(app.world()).count(), 1);
+    }
+
+    #[test]
+    fn the_table_clamps_independently_and_match_entry_restores_battle_defaults() {
+        let scratch = Scratch::new("camera-table-clamps");
+        let mut app = app(&scratch, IslandId(0));
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let battle_decks = world.resource::<DeckRects>().clone();
+        // Use the starting values supplied by the built-in Table layout.
+        let bounds = [[-600.0, -400.0], [600.0, 400.0]];
+        let table = Orbit {
+            focus: [0.0, 1_600.0, 0.0],
+            distance: 900.0,
+            min_distance: 200.0,
+            max_distance: 1_500.0,
+            focus_bounds: Some(bounds),
+            ..start_orbit(&DECKS[0])
+        };
+        world
+            .entity_mut(camera)
+            .remove::<ViewState>()
+            .insert((OrbitCamera(table), FixedFocusAltitude(table.focus[1])));
+        app.update();
+        assert_eq!(orbit(&mut app), table);
+
+        let empty_decks = DeckRects {
+            all: Vec::new(),
+            home: battle_decks.home,
+        };
+        for (decks, distance, clamped_distance) in [
+            (Some(battle_decks.clone()), 0.5, 200.0),
+            (Some(empty_decks), 2_000.0, 1_500.0),
+            (None, 0.5, 200.0),
+        ] {
+            if let Some(decks) = decks {
+                app.insert_resource(decks);
+            } else {
+                app.world_mut().remove_resource::<DeckRects>();
+            }
+            let mut camera = app.world_mut().get_mut::<OrbitCamera>(camera).unwrap();
+            camera.0.focus = [900.0, 0.0, -900.0];
+            camera.0.distance = distance;
+            app.update();
+            let view = orbit(&mut app);
+            assert_eq!(view.focus, [600.0, 1_600.0, -400.0]);
+            assert_eq!(view.focus_bounds, Some(bounds));
+            assert_eq!(view.distance, clamped_distance);
+            assert_eq!(view.pitch, PITCH_DEG.to_radians());
+        }
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Results);
+        app.update();
+        app.insert_resource(battle_decks);
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Match);
+        app.update();
+        assert_eq!(orbit(&mut app), start_orbit(&DECKS[0]));
+
+        app.world_mut().write_message(LookAt {
+            x_m: 900.0,
+            y_m: -900.0,
+            distance_m: 0.5,
+        });
+        app.update();
+        let battle = orbit(&mut app);
+        assert_eq!(battle.focus, [760.0, 403.0, -160.0]);
+        assert_eq!(battle.distance, MIN_ZOOM_M);
+        assert_eq!(battle.pitch, CLOSE_PITCH_DEG.to_radians());
     }
 
     #[test]
@@ -868,10 +963,12 @@ mod tests {
 
         let mut camera = cameras.single_mut(app.world_mut()).unwrap();
         camera.0.focus = [5_000.0, 0.0, 5_000.0];
+        camera.0.focus_bounds = None;
         camera.0.distance = 0.5;
         app.update();
         let view = orbit(&mut app);
         assert_eq!(view.focus, [760.0, 403.0, 310.0]);
+        assert_eq!(view.focus_bounds, Some(FOCUS_BOUNDS));
         assert_eq!(view.distance, 5.0);
     }
 
