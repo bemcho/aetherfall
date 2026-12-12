@@ -16,12 +16,12 @@ sha2 = "0.10"
 af_sim = { path = "crates/af_sim" }
 af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
-gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }
-gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }
-gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }
-gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }
-gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }
-gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "112e8e25204a1786341deaf32278cd8e63552b0f" }
+gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
+gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
+gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
+gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
+gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
+gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
 
 [profile.release]
 lto = "thin"
