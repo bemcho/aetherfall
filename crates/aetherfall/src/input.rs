@@ -582,17 +582,9 @@ mod tests {
     }
 
     #[test]
-    fn a_zoomed_out_ring_is_clipped_to_vigil_without_shrinking_its_stroke() {
-        check_vigil_ring(UVec2::new(1280, 720), true);
-    }
-
-    #[test]
-    fn a_small_viewport_keeps_a_visible_marker_inside_vigil() {
-        check_vigil_ring(UVec2::new(720, 400), false);
-    }
-
-    fn check_vigil_ring(size: UVec2, full_stroke: bool) {
-        let scratch = Scratch::new(&format!("input-ring-on-vigil-{}", size.x));
+    fn a_small_viewport_keeps_a_visible_ring_capped_to_vigil() {
+        let size = UVec2::new(720, 400);
+        let scratch = Scratch::new("input-ring-on-vigil");
         let vigil = IslandId(2);
         let path = scratch.0.join("vigil.ron");
         let mut scenario: Scenario =
@@ -610,53 +602,37 @@ mod tests {
 
         let world = app.world_mut();
         let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>();
-        let mut rings = world.query_filtered::<(&Mesh3d, &GlobalTransform), With<SelectionRing>>();
+        let mut rings =
+            world.query_filtered::<(&Mesh3d, &GlobalTransform, &Visibility), With<SelectionRing>>();
         let (camera, eye) = cameras.single(world).unwrap();
-        let (mesh, ring) = rings.single(world).unwrap();
-        let vertices = world
-            .resource::<Assets<Mesh>>()
-            .get(&mesh.0)
-            .unwrap()
+        let (mesh, ring, visibility) = rings.single(world).unwrap();
+        assert_eq!(*visibility, Visibility::Inherited);
+        let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+        let vertices = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .unwrap()
             .as_float3()
             .unwrap();
-        let mut on_edge = false;
-        let mut diagonal = Vec::new();
-        for &vertex in vertices {
-            let point = ring.transform_point(Vec3::from_array(vertex));
-            let x = point.x + 82.0;
-            assert!(x.abs() <= 30.001 && point.z.abs() <= 30.001, "{point}");
-            assert!((point.y - 380.05).abs() < 1e-3);
-            on_edge |= (x.abs() - 30.0).abs() < 1e-3 || (point.z.abs() - 30.0).abs() < 1e-3;
-            // Both radii are intact along the northeast diagonal.
-            if vertex[0] > 0.0 && (vertex[0] - vertex[1]).abs() < 1e-4 {
-                diagonal.push(camera.world_to_viewport(eye, point).unwrap());
-            }
-        }
-        let area: f32 = vertices
+        let projected: Vec<_> = vertices
+            .iter()
+            .map(|&vertex| {
+                let point = ring.transform_point(Vec3::from_array(vertex));
+                // Vigil is 60 m across. Even at maximum zoom the radius is at most 12 m.
+                assert!(point.distance(ring.translation()) <= 12.001, "{point}");
+                camera.world_to_viewport(eye, point).unwrap()
+            })
+            .collect();
+        let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
+        let area: f32 = indices
             .as_chunks::<3>()
             .0
             .iter()
             .map(|triangle| {
-                let [a, b, c] = triangle.map(|v| {
-                    camera
-                        .world_to_viewport(eye, ring.transform_point(Vec3::from_array(v)))
-                        .unwrap()
-                });
+                let [a, b, c] = triangle.map(|index| projected[index]);
                 (b - a).perp_dot(c - a).abs() * 0.5
             })
             .sum();
         assert!(area > 4.0, "projected marker area {area}");
-        if !full_stroke {
-            return;
-        }
-        assert!(on_edge);
-        assert!(
-            diagonal
-                .iter()
-                .any(|inner| diagonal.iter().any(|outer| inner.distance(*outer) >= 2.0))
-        );
     }
 
     #[test]
