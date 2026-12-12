@@ -4,7 +4,7 @@ use af_sim::{IslandId, SquadId};
 use bevy::camera::RenderTarget;
 use bevy::input::common_conditions::input_just_released;
 use bevy::prelude::*;
-use bevy::window::WindowRef;
+use bevy::window::{PrimaryWindow, WindowRef};
 use gt_camera::{
     DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraFloor, OrbitCameraMouse,
     OrbitCameraPan, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys,
@@ -196,13 +196,13 @@ fn refresh_match_camera_for_window_size(
     for (camera, target, mut projection) in &mut cameras {
         if camera.viewport.is_none()
             && matches!(target, RenderTarget::Window(WindowRef::Primary))
-            && camera
-                .computed
-                .target_info
-                .is_some_and(|info| info.physical_size != physical_size)
+            && camera.computed.target_info.is_some_and(|info| {
+                info.physical_size != physical_size
+                    || info.scale_factor != window.resolution.scale_factor()
+            })
         {
             // Bevy's camera_system refreshes target info when Projection changes.
-            *projection = projection.clone();
+            projection.set_changed();
         }
     }
 }
@@ -460,7 +460,13 @@ mod tests {
             );
         let window = app
             .world_mut()
-            .spawn((Window::default(), PrimaryWindow))
+            .spawn((
+                Window {
+                    resolution: WindowResolution::new(1280, 720),
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
             .id();
         app.update();
         app.update();
