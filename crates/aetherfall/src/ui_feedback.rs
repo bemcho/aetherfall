@@ -1474,7 +1474,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_apply_matches_raised_pressed_and_reduced_states() {
+    fn settings_apply_keeps_selected_look_while_pressed_and_respects_reduce_motion() {
         for reduced in [false, true] {
             let scratch = Scratch::new("apply-elevation");
             let mut app = ui_app(&scratch, &[], false);
@@ -1483,10 +1483,16 @@ mod tests {
             let face = settings_label_parent(&mut app, "Apply");
             let hit = app.world().get::<ChildOf>(face).unwrap().parent();
             let check = |app: &App, state, offset| {
+                // The template keeps the selected row's material while its hit
+                // node is pressed; the press still sinks the decorative face.
                 matches_surface(
                     app,
                     face,
-                    ButtonLook::Brass.components(state, &mut Node::default()),
+                    ButtonLook::Brass.components(ButtonState::Hover, &mut Node::default()),
+                );
+                assert_eq!(
+                    app.world().get::<Pressed>(hit).is_some(),
+                    state == ButtonState::Pressed
                 );
                 let transform = |entity| *app.world().get::<UiTransform>(entity).unwrap();
                 assert_eq!(transform(hit), UiTransform::IDENTITY);
