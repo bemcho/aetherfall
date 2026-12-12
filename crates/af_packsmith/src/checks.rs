@@ -1334,7 +1334,10 @@ mod tests {
         let cards = fixture_cards();
         for check in SLICE_CHECKS {
             let (findings, field) = refused_example(check, &cards);
-            has_check(&findings, check);
+            assert!(
+                findings.iter().all(|finding| finding.check == check),
+                "check {check} produced cross-check findings: {findings:?}"
+            );
             assert_field(&findings, check, field);
         }
     }
@@ -1345,6 +1348,8 @@ mod tests {
             let text = write_card(&card).replacen("rev: 1,", "rev: 1, colour: 3,", 1);
             return (parse_card(FILE_NAME, &text).unwrap_err(), "colour");
         }
+        // Keep the harvested candidate rows tied to the unchanged fixture card.
+        // Each refusal below should introduce only its intended check finding.
         let mut ctx = context(&card);
         let real = card.real.as_mut().unwrap();
         let game = card.game.as_mut().unwrap();
