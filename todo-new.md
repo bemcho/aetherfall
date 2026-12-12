@@ -224,9 +224,6 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · parallel after M10 T1 · T10–14 in packsmith
 
-- [ ] **[agent-6]** **R028 Define cards and slice tags.** `af_cards/card.rs`, `af_cards/tags.rs`. `pwq test` → valid tags only. M15 T1 · 5 Library. M.
-- [ ] **[agent-2]** **R029 Load fixture and empty packs.** `af_cards/pack.rs`, `packs/slice/`. `pwq test` → stamp and placeholder. M15 T2 · 5 Library. M.
-- [ ] **[agent-2]** **R030 Price one-sentence rows.** `af_cards/price.rs`, `data/cards/bands.ron`. `pwq test` → check 27 bands. M15 T3 · 5 Library. M.
 - [ ] **[agent-2]** **R031 Build checker and sync workshop tables.** `af_packsmith/main.rs`, `af_packsmith/tests/fixtures/tables/`. `pwq test` → check 1 and quoted TSV, then T8 table diff. M15 T4 · 5 Library. M.
 - [ ] **[agent-6]** **R032 Enforce schema and fact checks.** `af_packsmith/checks.rs`. `pwq test` → 4–6 and 12–14 refusal rows. M15 T5 · 5 Library. M.
 - [ ] **[agent-6]** **R033 Enforce licence and game checks.** `af_packsmith/checks.rs`. `pwq test` → one refusal per remaining check. M15 T6 · 5 Library. M.
