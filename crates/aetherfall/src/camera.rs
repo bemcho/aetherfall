@@ -196,7 +196,7 @@ fn refresh_match_camera_for_window_size(
     for (camera, target, mut projection) in &mut cameras {
         if camera.viewport.is_none()
             && matches!(target, RenderTarget::Window(WindowRef::Primary))
-            && camera.computed.target_info.is_some_and(|info| {
+            && camera.computed.target_info.as_ref().is_some_and(|info| {
                 info.physical_size != physical_size
                     || info.scale_factor != window.resolution.scale_factor()
             })
@@ -462,7 +462,7 @@ mod tests {
             .world_mut()
             .spawn((
                 Window {
-                    resolution: WindowResolution::new(1280, 720),
+                    resolution: bevy::window::WindowResolution::new(1280, 720),
                     ..default()
                 },
                 PrimaryWindow,
