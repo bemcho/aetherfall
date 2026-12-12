@@ -55,7 +55,6 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 ### [M3](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m3-squads-fire-sight.md)
 
-- [ ] **[agent-1]** **B020 Sample seat vision.** `af_sim/vision.rs`. `pwq test` → five-tick sight. M3 T3. M.
 - [ ] **[agent-1]** **B021 Choose targets and damage.** `af_sim/combat.rs`. `pwq test` → ties and armour. M3 T4. M.
 - [ ] **[agent-1]** **B022 Resolve timed volleys.** `af_sim/combat.rs`. `pwq test` → set time, accumulator and losses. M3 T5. L.
 - [ ] **[agent-1]** **B023 Apply suppression.** `af_sim/combat.rs`. `pwq test` → Pinned movement and recovery. M3 T6. M.

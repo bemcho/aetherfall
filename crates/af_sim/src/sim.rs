@@ -130,6 +130,7 @@ impl Sim {
         apply_commands(&mut self.state, &mut self.events, commands);
         phase_hits(&mut self.state, &self.data, &mut self.events);
         phase_tide(&mut self.state, &self.data, &mut self.events);
+        crate::vision::update_visible(&mut self.state, &self.data);
         movement::move_squads(&mut self.state, &self.data);
         for squad in self.state.squads.values_mut() {
             let rate = self.data.unit(squad.unit).weapon.fire_rate_pm;
@@ -235,16 +236,28 @@ impl Sim {
     }
 
     pub fn world_pos(&self, squad: &Squad) -> Pos3 {
-        let Place::Ground { island, pos, .. } = squad.place else {
-            // M5 fills Span and Transfer
-            unreachable!("M1 squads stay on the ground");
-        };
-        let deck = &self.state.islands[usize::from(island.0)];
-        Pos3 {
-            x: deck.centre.x + pos.x,
-            y: deck.centre.y + pos.y,
-            alt: deck.deck_alt,
-        }
+        world_pos(&self.state, &self.data, squad)
+    }
+    pub fn sees(&self, seat: Seat, squad: SquadId) -> bool {
+        crate::vision::sees(&self.state, seat, squad)
+    }
+}
+
+pub(crate) fn world_pos(state: &MatchState, data: &GameData, squad: &Squad) -> Pos3 {
+    let Place::Ground { island, pos, layer } = squad.place else {
+        // M5 fills Span and Transfer
+        unreachable!("M1 squads stay on the ground");
+    };
+    let deck = &state.islands[usize::from(island.0)];
+    Pos3 {
+        x: deck.centre.x + pos.x,
+        y: deck.centre.y + pos.y,
+        alt: match layer {
+            Layer::Deck => deck.deck_alt,
+            Layer::Underside => {
+                deck.deck_alt - crate::metres(i64::from(data.balance.fall.underside_drop_m))
+            }
+        },
     }
 }
 
