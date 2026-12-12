@@ -1,0 +1,34 @@
+(
+    squads: [
+        // Advance west on The Sink's north deck to engage. This Hand is the inboard control.
+        (seat: West, unit: "Bulwark Squad", at: (island: 6, layer: Deck, cell: (col: 23, row: 35))),
+        // A separate occupant on the same western rim, 60 m from the rim opponent.
+        (seat: West, unit: "Bulwark Squad", at: (island: 6, layer: Deck, cell: (col: 0, row: 70))),
+        // The rim opponent starts 1 m inside the western edge of the south section.
+        (seat: East, unit: "Tideline Skirmishers", at: (island: 6, layer: Deck, cell: (col: 0, row: 40))),
+    ],
+    hits: [
+        // A south pillar gives the slab its lean. The south Core starts the countdown at tick 900.
+        // Each 160 HP hit fills one 80-tick damage pool.
+        (tick: 20, target: Pillar(26), hp: 160, by: West),
+        (tick: 100, target: Pillar(26), hp: 160, by: West),
+        (tick: 180, target: Pillar(26), hp: 160, by: West),
+        (tick: 260, target: Pillar(26), hp: 160, by: West),
+        (tick: 340, target: Pillar(26), hp: 160, by: West),
+        (tick: 420, target: Pillar(26), hp: 160, by: West),
+        (tick: 500, target: Pillar(26), hp: 160, by: West),
+        (tick: 580, target: Pillar(26), hp: 160, by: West),
+        (tick: 660, target: Pillar(26), hp: 160, by: West),
+        (tick: 740, target: Pillar(26), hp: 160, by: West),
+        (tick: 100, target: Core(15), hp: 160, by: West),
+        (tick: 180, target: Core(15), hp: 160, by: West),
+        (tick: 260, target: Core(15), hp: 160, by: West),
+        (tick: 340, target: Core(15), hp: 160, by: West),
+        (tick: 420, target: Core(15), hp: 160, by: West),
+        (tick: 500, target: Core(15), hp: 160, by: West),
+        (tick: 580, target: Core(15), hp: 160, by: West),
+        (tick: 660, target: Core(15), hp: 160, by: West),
+        (tick: 740, target: Core(15), hp: 160, by: West),
+        (tick: 820, target: Core(15), hp: 160, by: West),
+    ],
+)
