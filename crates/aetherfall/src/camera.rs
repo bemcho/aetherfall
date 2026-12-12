@@ -3,6 +3,7 @@
 use af_sim::{IslandId, SquadId};
 use bevy::input::common_conditions::input_just_released;
 use bevy::prelude::*;
+use bevy::window::WindowEvent;
 use gt_camera::{
     DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraFloor, OrbitCameraMouse,
     OrbitCameraPan, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys,
@@ -82,102 +83,129 @@ pub(crate) fn start_orbit(home: &DeckRect) -> Orbit {
 }
 
 pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
-    app.add_systems(
-        OnEnter(AppState::Match),
-        move |mut commands: Commands, decks: Res<DeckRects>| {
-            commands.init_resource::<PendingLook>();
-            let home = decks
-                .all
-                .iter()
-                .find(|deck| deck.island == decks.home)
-                .expect("a home deck");
-            commands.spawn((
-                Camera3d::default(),
-                Camera {
-                    clear_color: ClearColorConfig::Custom(SKY),
-                    ..default()
-                },
-                DespawnOnExit(AppState::Match),
-                Projection::Perspective(PerspectiveProjection {
-                    near: STRATEGY_NEAR_M,
-                    far: FAR_M,
-                    ..default()
-                }),
-                DistanceFog {
-                    color: SKY,
-                    falloff: FogFalloff::Linear {
-                        start: 1800.0,
-                        end: 2800.0,
+    app.init_resource::<RightPress>()
+        .add_systems(PreUpdate, classify_right_press)
+        .add_systems(
+            OnEnter(AppState::Match),
+            move |mut commands: Commands, decks: Res<DeckRects>| {
+                commands.init_resource::<PendingLook>();
+                let home = decks
+                    .all
+                    .iter()
+                    .find(|deck| deck.island == decks.home)
+                    .expect("a home deck");
+                commands.spawn((
+                    Camera3d::default(),
+                    Camera {
+                        clear_color: ClearColorConfig::Custom(SKY),
+                        ..default()
                     },
-                    ..default()
-                },
-                OrbitCamera(start_orbit(home)),
-                ViewState::default(),
-                controls(agent_playtest),
-            ));
-        },
-    )
-    .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
-        commands.remove_resource::<PendingLook>();
-    })
-    .add_systems(
-        PostUpdate,
-        (
-            capture_look,
-            end_rotation.run_if(input_just_released(MouseButton::Right)),
+                    DespawnOnExit(AppState::Match),
+                    Projection::Perspective(PerspectiveProjection {
+                        near: STRATEGY_NEAR_M,
+                        far: FAR_M,
+                        ..default()
+                    }),
+                    DistanceFog {
+                        color: SKY,
+                        falloff: FogFalloff::Linear {
+                            start: 1800.0,
+                            end: 2800.0,
+                        },
+                        ..default()
+                    },
+                    OrbitCamera(start_orbit(home)),
+                    ViewState::default(),
+                    controls(agent_playtest),
+                ));
+            },
         )
-            .before(OrbitCameraSystems)
-            .run_if(in_state(AppState::Match)),
-    )
-    .configure_sets(
-        PostUpdate,
-        OrbitCameraSystems
-            .run_if(pause_closed)
-            .run_if(settings_closed())
-            .run_if(not(any_with_component::<Dialog>)),
-    )
-    .add_systems(
-        PostUpdate,
-        begin_rotation
-            .in_set(OrbitCameraSystems)
-            .before(OrbitCameraMouse)
-            .run_if(in_state(AppState::Match)),
-    )
-    .add_systems(
-        PostUpdate,
-        (
-            move_focus.in_set(OrbitCameraAdjust).before(constrain_view),
-            constrain_view
-                .in_set(OrbitCameraAdjust)
-                .before(bevy::camera::CameraUpdateSystems),
-            clear_deck.in_set(OrbitCameraFloor),
-            (move |mut cameras: Query<(&OrbitCamera, &mut OrbitControls)>| {
-                for (camera, mut controls) in &mut cameras {
-                    let enabled = !agent_playtest && camera.0.distance > CLOSE_VIEW_M;
-                    controls.edge_pan = enabled.then_some(EDGE_PX);
-                }
-            })
-            .after(OrbitCameraMouse)
-            .before(OrbitCameraPan)
-            .in_set(OrbitCameraSystems),
+        .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
+            commands.remove_resource::<PendingLook>();
+        })
+        .add_systems(
+            PostUpdate,
+            (
+                capture_look,
+                end_rotation.run_if(input_just_released(MouseButton::Right)),
+            )
+                .before(OrbitCameraSystems)
+                .run_if(in_state(AppState::Match)),
         )
-            .run_if(in_state(AppState::Match)),
-    );
+        .configure_sets(
+            PostUpdate,
+            OrbitCameraSystems
+                .run_if(pause_closed)
+                .run_if(settings_closed())
+                .run_if(not(any_with_component::<Dialog>)),
+        )
+        .add_systems(
+            PostUpdate,
+            begin_rotation
+                .in_set(OrbitCameraSystems)
+                .before(OrbitCameraMouse)
+                .run_if(in_state(AppState::Match)),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                move_focus.in_set(OrbitCameraAdjust).before(constrain_view),
+                constrain_view
+                    .in_set(OrbitCameraAdjust)
+                    .before(bevy::camera::CameraUpdateSystems),
+                clear_deck.in_set(OrbitCameraFloor),
+                (move |mut cameras: Query<(&OrbitCamera, &mut OrbitControls)>| {
+                    for (camera, mut controls) in &mut cameras {
+                        let enabled = !agent_playtest && camera.0.distance > CLOSE_VIEW_M;
+                        controls.edge_pan = enabled.then_some(EDGE_PX);
+                    }
+                })
+                .after(OrbitCameraMouse)
+                .before(OrbitCameraPan)
+                .in_set(OrbitCameraSystems),
+            )
+                .run_if(in_state(AppState::Match)),
+        );
 }
 
-pub(crate) fn shift_held(keys: &ButtonInput<KeyCode>) -> bool {
-    keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+#[derive(Resource, Default)]
+pub(crate) struct RightPress {
+    pub order: bool,
+    start_rotation: bool,
+}
+
+// ButtonInput has already collapsed the frame to its final modifier state.
+fn classify_right_press(
+    mut events: MessageReader<WindowEvent>,
+    mut shifts: Local<[bool; 2]>,
+    mut press: ResMut<RightPress>,
+) {
+    *press = RightPress::default();
+    for event in events.read() {
+        match event {
+            WindowEvent::KeyboardInput(key) => match key.key_code {
+                KeyCode::ShiftLeft => shifts[0] = key.state.is_pressed(),
+                KeyCode::ShiftRight => shifts[1] = key.state.is_pressed(),
+                _ => {}
+            },
+            WindowEvent::KeyboardFocusLost(_) => *shifts = [false; 2],
+            WindowEvent::MouseButtonInput(mouse) if mouse.button == MouseButton::Right => {
+                let shifted = shifts.contains(&true);
+                press.order |= mouse.state.is_pressed() && !shifted;
+                press.start_rotation = mouse.state.is_pressed() && shifted;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn begin_rotation(
-    keys: Res<ButtonInput<KeyCode>>,
-    buttons: Res<ButtonInput<MouseButton>>,
+    press: Res<RightPress>,
     mut cameras: Query<&mut OrbitControls, With<OrbitCamera>>,
 ) {
-    let right = MouseButton::Right;
-    if buttons.just_pressed(right) && buttons.pressed(right) && shift_held(&keys) {
+    if press.start_rotation {
         for mut controls in &mut cameras {
-            controls.rotate_button = right;
+            controls.rotate_button = MouseButton::Right;
         }
     }
 }

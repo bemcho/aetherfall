@@ -214,6 +214,7 @@ pub(crate) mod tests {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, TransformPlugin))
+            .add_message::<bevy::window::WindowEvent>()
             .add_plugins(AssetPlugin::default())
             .init_asset::<Font>()
             .init_asset_loader::<FontLoader>()
@@ -260,14 +261,17 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
-        app.world_mut().write_message(KeyboardInput {
+        let event = KeyboardInput {
             key_code,
             logical_key: Key::Dead(None),
             state,
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
-        });
+        };
+        app.world_mut()
+            .write_message(bevy::window::WindowEvent::KeyboardInput(event.clone()));
+        app.world_mut().write_message(event);
     }
 
     pub(crate) fn tap(app: &mut App, key_code: KeyCode) {
@@ -290,11 +294,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn mouse(app: &mut App, button: MouseButton, state: ButtonState) {
-        app.world_mut().write_message(MouseButtonInput {
+        let event = MouseButtonInput {
             button,
             state,
             window: Entity::PLACEHOLDER,
-        });
+        };
+        app.world_mut()
+            .write_message(bevy::window::WindowEvent::MouseButtonInput(event));
+        app.world_mut().write_message(event);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use gt_settings::{Actions, settings_closed};
 
 use crate::{
     Action, AppState, MatchSystems,
-    camera::{DeckRects, shift_held},
+    camera::{DeckRects, RightPress},
     convert::metres,
     driver::{Driver, Match},
     pause::pause_closed,
@@ -174,13 +174,12 @@ fn projected_vertices(
 }
 
 fn order_on_right_click(
-    buttons: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    press: Res<RightPress>,
     pointer: Res<Pointer>,
     selection: Res<Selection>,
     mut game: ResMut<Match>,
 ) {
-    if !buttons.just_pressed(MouseButton::Right) || shift_held(&keys) || selection.0.is_empty() {
+    if !press.order || selection.0.is_empty() {
         return;
     }
     let Some(DeckHit { island, local, .. }) = pointer.deck else {
@@ -942,6 +941,46 @@ mod tests {
         mouse(&mut app, MouseButton::Right, ButtonState::Released);
         app.update();
         assert_eq!(game(&app).outbox, [move_to(99, 64)]);
+    }
+
+    #[test]
+    fn shift_at_right_press_owns_the_gesture_even_within_one_update() {
+        let scratch = Scratch::new("input-ordered-right");
+        for quick in [false, true] {
+            for shifted in [false, true] {
+                let mut app = skeleton(&scratch);
+                freeze_clock(&mut app);
+                select_first(&mut app);
+                point(&mut app, STILLHOLD, [69.0, -0.5]);
+                if shifted {
+                    key(&mut app, KeyCode::ShiftRight, ButtonState::Pressed);
+                }
+                mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+                let state = if shifted {
+                    ButtonState::Released
+                } else {
+                    ButtonState::Pressed
+                };
+                key(&mut app, KeyCode::ShiftRight, state);
+                if quick {
+                    mouse(&mut app, MouseButton::Right, ButtonState::Released);
+                }
+                app.update();
+                if shifted {
+                    assert!(game(&app).outbox.is_empty());
+                } else {
+                    assert_eq!(game(&app).outbox, [move_to(99, 64)]);
+                }
+                app.world_mut()
+                    .write_message(bevy::input::mouse::MouseMotion {
+                        delta: Vec2::X * 50.0,
+                    });
+                app.update();
+                let world = app.world_mut();
+                let orbit = world.query::<&OrbitCamera>().single(world).unwrap();
+                assert_eq!(orbit.0.yaw != 0.0, shifted && !quick);
+            }
+        }
     }
 
     #[test]
