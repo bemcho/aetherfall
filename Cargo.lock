@@ -106,6 +106,7 @@ dependencies = [
  "af_home",
  "af_sim",
  "bevy",
+ "gt_anim",
  "gt_camera",
  "gt_gpu",
  "gt_hud",
@@ -3092,6 +3093,14 @@ dependencies = [
  "presser",
  "thiserror 2.0.21",
  "windows",
+]
+
+[[package]]
+name = "gt_anim"
+version = "0.1.0"
+source = "git+https://github.com/bemcho/rust-game-template?rev=ad66bbb26f40a281a22212af0a4a399d5eb23105#ad66bbb26f40a281a22212af0a4a399d5eb23105"
+dependencies = [
+ "bevy",
 ]
 
 [[package]]

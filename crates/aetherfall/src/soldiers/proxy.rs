@@ -1,0 +1,430 @@
+//! Selection geometry for the living slots of one Hand.
+
+use af_sim::SquadId;
+use bevy::prelude::*;
+
+use crate::{
+    pick::DeckHit,
+    select::{Candidate, outline_distance_squared},
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct SlotEnvelope {
+    pub pose: Transform,
+    /// Bounds in metres relative to the rendered slot's sole origin.
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl SlotEnvelope {
+    fn is_valid(&self) -> bool {
+        self.pose.is_finite()
+            && self.min.is_finite()
+            && self.max.is_finite()
+            && self.min.cmplt(self.max).all()
+    }
+}
+
+pub(crate) struct SquadPick {
+    pub id: SquadId,
+    /// The interpolated Hand origin used for the camera-distance tie-break.
+    pub anchor: Vec3,
+    /// Stable formation order. Spent slots and detached rigs are absent.
+    pub slots: [Option<SlotEnvelope>; 5],
+}
+
+impl SquadPick {
+    /// The caller applies visibility and island eligibility and supplies ground
+    /// distance only where the existing picker permits ground reach.
+    pub(crate) fn candidate(
+        &self,
+        camera: &Camera,
+        eye: &GlobalTransform,
+        cursor: Vec2,
+        deck: Option<(Ray3d, DeckHit)>,
+        ground_squared: Option<f32>,
+    ) -> Option<Candidate> {
+        let mut slots = self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|slot| slot.is_valid())
+            .peekable();
+        if !self.anchor.is_finite() || slots.peek().is_none() {
+            return None;
+        }
+        Some(Candidate {
+            id: self.id,
+            screen: Self::screen_gap_squared(slots, camera, eye, cursor, deck)
+                .map(|gap| (gap, eye.translation().distance_squared(self.anchor))),
+            ground_squared,
+        })
+    }
+
+    fn screen_gap_squared<'a>(
+        slots: impl Iterator<Item = &'a SlotEnvelope>,
+        camera: &Camera,
+        eye: &GlobalTransform,
+        cursor: Vec2,
+        deck: Option<(Ray3d, DeckHit)>,
+    ) -> Option<f32> {
+        let viewport = camera.logical_viewport_rect()?;
+        if !cursor.is_finite() || viewport.size().min_element() <= 0.0 {
+            return None;
+        }
+        let view_from_world = eye.affine().inverse();
+        let clip_from_view = camera.clip_from_view();
+        let occlusion = deck.map(|(ray, hit)| (ray.get_point(hit.distance), ray.direction));
+
+        // Measure each slot independently so the space between slots stays open.
+        slots
+            .filter_map(|slot| {
+                let corners = std::array::from_fn(|index| {
+                    let [min, max] = [slot.min, slot.max];
+                    let local = Vec3::new(
+                        if index & 1 == 0 { min.x } else { max.x },
+                        if index & 2 == 0 { min.y } else { max.y },
+                        if index & 4 == 0 { min.z } else { max.z },
+                    );
+                    let world = slot.pose.transform_point(local);
+                    ClipPoint {
+                        position: clip_from_view
+                            * view_from_world.transform_point3(world).extend(1.0),
+                        deck_distance: occlusion
+                            .map_or(0.0, |(hit, direction)| (hit - world).dot(*direction)),
+                    }
+                });
+                let mut projected = project_slot(corners, viewport);
+                outline_distance_squared(cursor, &mut projected)
+            })
+            .min_by(f32::total_cmp)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ClipPoint {
+    position: Vec4,
+    deck_distance: f32,
+}
+
+impl ClipPoint {
+    fn near_distance(self) -> f32 {
+        // Bevy's reverse-Z near plane is z = w in clip space.
+        self.position.w - self.position.z
+    }
+
+    fn project(self, viewport: Rect) -> Option<Vec2> {
+        if self.position.w <= 0.0 || self.position.z < 0.0 {
+            return None;
+        }
+        let ndc = Vec2::new(self.position.x, self.position.y) / self.position.w;
+        let uv = (ndc * Vec2::new(1.0, -1.0) + Vec2::ONE) * 0.5;
+        let pixel = viewport.min + uv * viewport.size();
+        pixel.is_finite().then_some(pixel)
+    }
+}
+
+fn project_slot(corners: [ClipPoint; 8], viewport: Rect) -> Vec<Vec2> {
+    if corners
+        .iter()
+        .any(|point| !point.position.is_finite() || !point.deck_distance.is_finite())
+        || corners.iter().all(|point| point.near_distance() < 0.0)
+        || corners.iter().all(|point| point.deck_distance < 0.0)
+    {
+        return Vec::new();
+    }
+    if corners
+        .iter()
+        .all(|point| point.near_distance() >= 0.0 && point.deck_distance >= 0.0)
+    {
+        return corners
+            .into_iter()
+            .filter_map(|point| point.project(viewport))
+            .collect();
+    }
+
+    // Clip the faces before dividing by w. This retains the visible outline
+    // where a box crosses the near plane or the existing deck-hit depth plane.
+    const FACES: [[usize; 4]; 6] = [
+        [0, 1, 3, 2],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 3, 7, 6],
+        [0, 2, 6, 4],
+        [1, 3, 7, 5],
+    ];
+    let mut projected = Vec::new();
+    for face in FACES {
+        let face = clip_face(&face.map(|index| corners[index]), ClipPoint::near_distance);
+        let face = clip_face(&face, |point| point.deck_distance);
+        projected.extend(face.into_iter().filter_map(|point| point.project(viewport)));
+    }
+    projected
+}
+
+fn clip_face(face: &[ClipPoint], distance: impl Fn(ClipPoint) -> f32) -> Vec<ClipPoint> {
+    let mut clipped = Vec::new();
+    for (&start, &end) in face.iter().zip(face.iter().cycle().skip(1)) {
+        let from = distance(start);
+        let to = distance(end);
+        if from >= 0.0 {
+            clipped.push(start);
+        }
+        if (from >= 0.0) != (to >= 0.0) {
+            let fraction = from / (from - to);
+            clipped.push(ClipPoint {
+                position: start.position.lerp(end.position, fraction),
+                deck_distance: start.deck_distance
+                    + (end.deck_distance - start.deck_distance) * fraction,
+            });
+        }
+    }
+    clipped
+}
+
+#[cfg(test)]
+mod tests {
+    use af_sim::IslandId;
+    use bevy::camera::{CameraProjection, RenderTargetInfo};
+
+    use super::*;
+    use crate::{
+        pick::{DeckSurface, ray_to_deck},
+        select::pick,
+    };
+
+    const HAND: SquadId = SquadId(7);
+
+    fn camera(scale: f32) -> Camera {
+        let size = UVec2::new(1280, 720) * scale as u32;
+        let mut lens = PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            near: 0.1,
+            ..default()
+        };
+        lens.update(size.x as f32, size.y as f32);
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = lens.get_clip_from_view();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: size,
+            scale_factor: scale,
+        });
+        camera
+    }
+
+    fn shell(pose: Transform) -> SlotEnvelope {
+        SlotEnvelope {
+            pose,
+            min: Vec3::new(-0.25, 0.0, -0.25),
+            max: Vec3::new(0.25, 1.65, 0.25),
+        }
+    }
+
+    fn single(id: SquadId, pose: Transform) -> SquadPick {
+        SquadPick {
+            id,
+            anchor: pose.translation,
+            slots: [Some(shell(pose)), None, None, None, None],
+        }
+    }
+
+    #[test]
+    fn soldiers_camera_each_slot_picks_the_same_hand_at_both_dpi_scales() {
+        let support = Transform::from_xyz(0.0, 0.0, -5.0)
+            .with_rotation(Quat::from_rotation_x(3.0_f32.to_radians()));
+        let slots = [
+            Vec3::ZERO,
+            Vec3::new(-0.6, 0.0, -0.6),
+            Vec3::new(0.6, 0.0, -0.6),
+            Vec3::new(-0.6, 0.0, 0.6),
+            Vec3::new(0.6, 0.0, 0.6),
+        ];
+        let hand = SquadPick {
+            id: HAND,
+            anchor: support.translation,
+            slots: slots.map(|at| {
+                Some(shell(
+                    Transform::from_translation(support.transform_point(at))
+                        .with_rotation(support.rotation),
+                ))
+            }),
+        };
+
+        for scale in [1.0, 2.0] {
+            let camera = camera(scale);
+            for eye_at in [Vec3::new(0.0, 2.5, 0.0), Vec3::new(5.0, 2.5, -5.0)] {
+                let eye = GlobalTransform::from(
+                    Transform::from_translation(eye_at)
+                        .looking_at(support.translation + Vec3::Y * 0.825, Vec3::Y),
+                );
+                for at in slots {
+                    let boot = support.transform_point(at + Vec3::Y * 0.05);
+                    let cursor = camera.world_to_viewport(&eye, boot).unwrap();
+                    let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
+                    assert_eq!(candidate.screen.unwrap().0, 0.0);
+                    assert_eq!(pick(std::iter::once(candidate)), Some(HAND));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn soldiers_camera_slot_gaps_keep_the_existing_logical_pixel_slack() {
+        let eye = GlobalTransform::IDENTITY;
+        let mut hand = single(HAND, Transform::from_xyz(-0.6, 0.0, -5.0));
+        hand.slots[4] = Some(shell(Transform::from_xyz(0.6, 0.0, -5.0)));
+        let point = Vec3::new(-0.35, 0.825, -5.25);
+        for scale in [1.0, 2.0] {
+            let camera = camera(scale);
+            let edge = camera.world_to_viewport(&eye, point).unwrap();
+            for (gap, expected) in [(9.0, Some(HAND)), (11.0, None)] {
+                let cursor = edge + Vec2::X * gap;
+                let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
+                assert!((candidate.screen.unwrap().0 - gap * gap).abs() < 0.01);
+                assert_eq!(pick(std::iter::once(candidate)), expected);
+            }
+        }
+
+        hand.slots[0] = None;
+        let camera = camera(1.0);
+        for (x, expected) in [(-0.6, None), (0.6, Some(HAND))] {
+            let cursor = camera
+                .world_to_viewport(&eye, Vec3::new(x, 0.825, -5.0))
+                .unwrap();
+            let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
+            assert_eq!(pick(std::iter::once(candidate)), expected);
+        }
+    }
+
+    #[test]
+    fn soldiers_camera_keeps_the_visible_slice_of_a_slot_crossing_the_near_plane() {
+        let camera = camera(1.0);
+        let eye = GlobalTransform::IDENTITY;
+        let hand = single(HAND, Transform::from_xyz(0.0, 0.0, -0.2));
+        let outside_far_face = Vec3::new(0.195, 0.08, -0.3);
+        let cursor = camera.world_to_viewport(&eye, outside_far_face).unwrap();
+        let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
+        assert_eq!(candidate.screen.unwrap().0, 0.0);
+
+        let behind = single(HAND, Transform::from_xyz(0.0, 0.0, 0.6));
+        let candidate = behind.candidate(&camera, &eye, cursor, None, None).unwrap();
+        assert!(candidate.screen.is_none());
+    }
+
+    #[test]
+    fn soldiers_camera_deck_hit_clips_the_slot_outline() {
+        let camera = camera(1.0);
+        let eye = GlobalTransform::from(
+            Transform::from_xyz(0.0, 5.0, 0.0).looking_at(Vec3::ZERO, Vec3::NEG_Z),
+        );
+        let deck = DeckSurface {
+            island: IslandId(0),
+            centre: Vec2::ZERO,
+            half: Vec2::ONE,
+        };
+        let deck_pose = Transform::IDENTITY;
+        let cursor = camera.world_to_viewport(&eye, Vec3::ZERO).unwrap();
+        let ray = camera.viewport_to_world(&eye, cursor).unwrap();
+        let hit = ray_to_deck(ray, std::iter::once((&deck, &deck_pose))).unwrap();
+        let deck = Some((ray, hit));
+        let across = single(HAND, Transform::from_xyz(0.0, -1.0, 0.0));
+        let submerged = single(SquadId(8), Transform::from_xyz(0.0, -2.0, 0.0));
+
+        let visible = across.candidate(&camera, &eye, cursor, deck, None).unwrap();
+        let hidden = submerged
+            .candidate(&camera, &eye, cursor, deck, None)
+            .unwrap();
+        assert_eq!(visible.screen.unwrap().0, 0.0);
+        assert!(hidden.screen.is_none());
+        assert_eq!(pick([hidden, visible].into_iter()), Some(HAND));
+    }
+
+    #[test]
+    fn soldiers_camera_preserves_screen_ground_and_anchor_ranking() {
+        let camera = camera(1.0);
+        let eye = GlobalTransform::IDENTITY;
+        let mut hand = single(HAND, Transform::from_xyz(0.0, 0.0, -5.0));
+        let cursor = camera
+            .world_to_viewport(&eye, hand.anchor + Vec3::Y)
+            .unwrap();
+        let other = single(SquadId(8), Transform::from_xyz(0.0, 0.0, -5.0));
+        let candidates = [&other, &hand]
+            .into_iter()
+            .filter_map(|hand| hand.candidate(&camera, &eye, cursor, None, None));
+        assert_eq!(pick(candidates), Some(HAND));
+
+        let off_cursor = single(SquadId(9), Transform::from_xyz(2.0, 0.0, -4.0));
+        let ground = off_cursor
+            .candidate(&camera, &eye, cursor, None, Some(0.0))
+            .unwrap();
+        let outline = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
+        assert_eq!(pick([ground, outline].into_iter()), Some(HAND));
+
+        // The Hand anchor breaks a silhouette tie even when both slots overlap.
+        hand.anchor.z -= 1.0;
+        let candidates = [&hand, &other]
+            .into_iter()
+            .filter_map(|hand| hand.candidate(&camera, &eye, cursor, None, Some(0.0)));
+        assert_eq!(pick(candidates), Some(other.id));
+
+        let sky = Vec2::ZERO;
+        for (ground_squared, expected) in [(9.0, Some(HAND)), (9.1, None)] {
+            let candidate = hand
+                .candidate(&camera, &eye, sky, None, Some(ground_squared))
+                .unwrap();
+            assert_eq!(pick(std::iter::once(candidate)), expected);
+        }
+
+        hand.slots[0] = None;
+        assert!(
+            hand.candidate(&camera, &eye, cursor, None, Some(0.0))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn soldiers_camera_invalid_envelopes_cannot_create_a_ground_only_hand() {
+        let camera = camera(1.0);
+        let eye = GlobalTransform::IDENTITY;
+        let pose = Transform::from_xyz(0.0, 0.0, -5.0);
+        let valid = shell(pose);
+        let mut hand = single(HAND, pose);
+        for invalid in [
+            SlotEnvelope {
+                min: valid.max,
+                ..valid
+            },
+            SlotEnvelope {
+                min: Vec3::splat(f32::NEG_INFINITY),
+                ..valid
+            },
+            SlotEnvelope {
+                max: Vec3::splat(f32::INFINITY),
+                ..valid
+            },
+            SlotEnvelope {
+                min: Vec3::splat(f32::NAN),
+                ..valid
+            },
+            shell(Transform::from_xyz(f32::NAN, 0.0, -5.0)),
+        ] {
+            hand.slots[0] = Some(invalid);
+            assert!(
+                hand.candidate(&camera, &eye, Vec2::ZERO, None, Some(0.0))
+                    .is_none()
+            );
+        }
+
+        hand.slots[4] = Some(valid);
+        let candidate = hand
+            .candidate(&camera, &eye, Vec2::ZERO, None, Some(0.0))
+            .unwrap();
+        assert_eq!(pick(std::iter::once(candidate)), Some(HAND));
+
+        hand.anchor.x = f32::NAN;
+        assert!(
+            hand.candidate(&camera, &eye, Vec2::ZERO, None, Some(0.0))
+                .is_none()
+        );
+    }
+}

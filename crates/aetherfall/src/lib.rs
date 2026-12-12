@@ -22,6 +22,13 @@ pub mod ui_feedback;
 pub mod ui_theme;
 pub mod widgets;
 
+#[cfg(test)]
+#[path = "soldiers/animation.rs"]
+mod soldier_animation;
+#[cfg(test)]
+#[path = "soldiers/proxy.rs"]
+mod soldier_proxy;
+
 use bevy::prelude::*;
 use gt_camera::OrbitCameraPlugin;
 use gt_gpu::{DEFAULT_LADDER, GovernorSystems, GpuCheckPlugin, GpuGovernorPlugin, QualityCeiling};
