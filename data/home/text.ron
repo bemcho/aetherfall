@@ -1,0 +1,32 @@
+{
+    // Place labels from MOCK Main.
+    "places.weigh_house": (text: "Weigh House"),
+    "places.cradle": (text: "The Cradle"),
+    "places.tally_wall": (text: "Tally Wall"),
+    "places.vault": (text: "Vault"),
+    "places.bench_hall_1": (text: "Bench 1 hall"),
+    "places.bench_hall_2": (text: "Bench 2 hall"),
+    "places.tree_wall": (text: "Tree wall"),
+    "places.covenant_lamp": (text: "Covenant lamp"),
+    "places.watch_stair": (text: "Watch Stair"),
+
+    // District names from V2 Frame 2, L446-L456.
+    "districts.stillworks": (text: "The Stillworks"),
+    "districts.ledges": (text: "The Ledges"),
+    "districts.masts": (text: "The Masts"),
+    "districts.roots": (text: "The Roots"),
+    "districts.bower": (text: "The Bower"),
+    "districts.skirts": (text: "The Skirts"),
+
+    // V2 L481 phase names and MOCK Main speed labels.
+    "clock.dawn": (text: "Dawn"),
+    "clock.work": (text: "Work"),
+    "clock.commons": (text: "Commons"),
+    "clock.night": (text: "Night"),
+    "clock.paused": (text: "Paused"),
+    "clock.speed_1x": (text: "1x"),
+    "clock.speed_3x": (text: "3x"),
+
+    "placeholder.start_card": (text: "Month 1 begins at the Table.", draft: true, source: "home M9 placeholder; replaced by M18's start card"),
+    "placeholder.begin": (text: "Begin", draft: true, source: "home M9 placeholder; replaced by M18's start card"),
+}

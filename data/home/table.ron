@@ -1,0 +1,50 @@
+// M9 grey-box Table. Metres from the deck centre, x east and y south.
+(
+    deck: (size_m: (1200, 800), top_alt_m: 1600, thickness_m: 40), // V2 L1519, L442, L450, L1428
+    places: [ // V2 L1519-L1527; grey-box footprints from M9 Task 7 and MOCK Main
+        (place: WeighHouse, centre_m: (40, -60), size_m: (120, 80, 40)),
+        (place: TallyWall, centre_m: (-180, 40), size_m: (100, 12, 30)),
+        (place: CovenantLamp, centre_m: (-120, 110), size_m: (6, 6, 24)),
+        (place: Cradle, centre_m: (330, 30), size_m: (160, 100, 30)),
+        (place: Vault, centre_m: (-330, 230), size_m: (60, 50, 20)),
+        (place: BenchHall(0), centre_m: (-60, 270), size_m: (90, 60, 24)),
+        (place: BenchHall(1), centre_m: (150, 270), size_m: (90, 60, 24)),
+        (place: TreeWall, centre_m: (330, 250), size_m: (80, 6, 20)),
+        (place: WatchStair, centre_m: (520, -250), size_m: (80, 60, 30)), // V2 L450, L1527
+    ],
+    window_boxes: [ // V2 L1519: 40 window boxes
+        (-540, -370), (-420, -370), (-300, -370), (-180, -370), (-60, -370),
+        (60, -370), (180, -370), (300, -370), (420, -370), (540, -370),
+        (-540, -200), (-420, -200), (-300, -200), (-180, -200), (-60, -200),
+        (60, -200), (180, -200), (300, -200), (420, -200), (540, -200),
+        (-540, 160), (-420, 160), (-300, 160), (-180, 160), (-60, 160),
+        (60, 160), (180, 160), (300, 160), (420, 160), (540, 160),
+        (-540, 370), (-420, 370), (-300, 370), (-180, 370), (-60, 370),
+        (60, 370), (180, 370), (300, 370), (420, 370), (540, 370),
+    ],
+    window_box_size_m: (12, 12, 10),
+    stair_segments: [ // V2 L1519: 12 stair-street segments
+        ((-480, -280), (0, -280)),
+        ((0, -280), (480, -280)),
+        ((480, -280), (480, 20)),
+        ((480, 20), (480, 320)),
+        ((480, 320), (0, 320)),
+        ((0, 320), (-480, 320)),
+        ((-480, 320), (-480, 20)),
+        ((-480, 20), (-480, -280)),
+        ((0, -280), (0, -100)),
+        ((0, 320), (0, -20)),
+        ((-480, 20), (-240, 20)),
+        ((480, 20), (420, 20)),
+    ],
+    stair_width_m: 6,
+    silhouettes: [ // V2 L462, L1519: six unlit districts
+        (district: "masts", faction: None, centre_m: (-350, -620), size_m: (500, 120), alt_m: (1650, 1750)), // V2 L453
+        (district: "bower", faction: None, centre_m: (300, -640), size_m: (500, 200), alt_m: (1500, 1600)),
+        (district: "ledges", faction: None, centre_m: (1000, 0), size_m: (600, 700), alt_m: (1450, 1600)),
+        (district: "skirts", faction: Some(Tidewardens), centre_m: (-950, 0), size_m: (400, 700), alt_m: (1450, 1550)), // V2 L456
+        (district: "stillworks", faction: Some(Ironcrown), centre_m: (0, 480), size_m: (900, 60), alt_m: (1480, 1590)), // V2 L451
+        (district: "roots", faction: None, centre_m: (-600, 480), size_m: (200, 60), alt_m: (1400, 1440)), // V2 L458
+    ],
+    camera: (start_focus_m: (0, 0), start_distance_m: 900, bounds_m: ((-600, -400), (600, 400))), // V2 L1324, M9 Task 7
+)
