@@ -23,9 +23,7 @@ impl Clock {
     }
 
     pub(super) fn alpha(&self) -> f32 {
-        let alpha = self.fraction as f32 / SECOND as f32;
-        // The fractional remainder can round up to 1.0 in f32.
-        alpha.min(1.0_f32.next_down())
+        self.fraction as f32 / SECOND as f32
     }
 }
 
