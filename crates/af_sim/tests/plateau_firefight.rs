@@ -211,37 +211,47 @@ fn the_firefight_exercises_the_rules() {
         }
     }
 
-    let first_combat_loss = events.iter().find_map(|&(tick, event)| match event {
-        SimEvent::SquadLost {
-            squad,
-            cause: LossCause::Combat,
-            ..
-        } => Some((tick, squad)),
-        _ => None,
-    });
+    let (loss_index, loss_tick, lost_squad) = events
+        .iter()
+        .enumerate()
+        .find_map(|(index, &(tick, event))| match event {
+            SimEvent::SquadLost {
+                squad,
+                cause: LossCause::Combat,
+                ..
+            } => Some((index, tick, squad)),
+            _ => None,
+        })
+        .expect("the firefight produces a combat loss");
     let survivors: Vec<_> = sim.squads().map(|squad| squad.id.0).collect();
-    assert_eq!(first_combat_loss, Some((272, SquadId(7))));
+    assert_eq!((loss_tick, lost_squad), (272, SquadId(7)));
     assert_eq!(sim.tick(), UNTIL);
     assert_eq!(survivors, [4]);
-    println!(
-        "OUTCOME plateau_firefight first_combat_loss={first_combat_loss:?} survivors_at_{}={survivors:?}",
-        sim.tick()
-    );
-    if let Some((loss_tick, lost_squad)) = first_combat_loss {
-        for &(tick, event) in events.iter().take_while(|(tick, _)| *tick <= loss_tick) {
-            if let SimEvent::VolleyFired {
+
+    let volleys_before_loss: Vec<_> = events[..loss_index]
+        .iter()
+        .filter_map(|&(tick, event)| match event {
+            SimEvent::VolleyFired {
                 squad,
                 target: Target::Squad(target),
-            } = event
-                && target == lost_squad
-            {
-                println!(
-                    "VOLLEY plateau_firefight tick={tick} attacker={} target={}",
-                    squad.0, target.0
-                );
-            }
-        }
-    }
+            } if target == lost_squad => Some((tick, squad)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        volleys_before_loss,
+        [
+            (138, SquadId(2)),
+            (160, SquadId(2)),
+            (182, SquadId(2)),
+            (199, SquadId(4)),
+            (204, SquadId(2)),
+            (226, SquadId(2)),
+            (249, SquadId(2)),
+            (271, SquadId(2)),
+        ],
+        "volleys against {lost_squad:?} before its loss"
+    );
 
     assert_eq!(
         events.iter().find_map(|&(tick, event)| matches!(
@@ -268,10 +278,6 @@ fn the_firefight_exercises_the_rules() {
                 reason: Refusal::UnknownId,
             },
         )]
-    );
-    assert!(
-        first_combat_loss.is_some(),
-        "no combat loss by tick {UNTIL}"
     );
     assert!(saw_pinned_squad);
     if let Some((tick, violation)) = resting_violation {
