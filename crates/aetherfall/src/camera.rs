@@ -81,6 +81,44 @@ pub(crate) fn start_orbit(home: &DeckRect) -> Orbit {
     }
 }
 
+fn match_camera(decks: &DeckRects, controls: OrbitControls) -> impl Bundle {
+    let home = decks
+        .all
+        .iter()
+        .find(|deck| deck.island == decks.home)
+        .expect("a home deck");
+    (
+        Camera3d::default(),
+        Camera {
+            clear_color: ClearColorConfig::Custom(SKY),
+            ..default()
+        },
+        DespawnOnExit(AppState::Match),
+        Projection::Perspective(PerspectiveProjection {
+            near: STRATEGY_NEAR_M,
+            far: FAR_M,
+            ..default()
+        }),
+        DistanceFog {
+            color: SKY,
+            falloff: FogFalloff::Linear {
+                start: 1800.0,
+                end: 2800.0,
+            },
+            ..default()
+        },
+        OrbitCamera(start_orbit(home)),
+        ViewState::default(),
+        controls,
+    )
+}
+
+fn configure_edge_pan(mut cameras: Query<(&OrbitCamera, &mut OrbitControls)>) {
+    for (camera, mut controls) in &mut cameras {
+        controls.edge_pan = (camera.0.distance > CLOSE_VIEW_M).then_some(EDGE_PX);
+    }
+}
+
 pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     app.init_resource::<RightPress>()
         .add_systems(PreUpdate, classify_right_press)
@@ -88,35 +126,7 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
             OnEnter(AppState::Match),
             move |mut commands: Commands, decks: Res<DeckRects>| {
                 commands.init_resource::<PendingLook>();
-                let home = decks
-                    .all
-                    .iter()
-                    .find(|deck| deck.island == decks.home)
-                    .expect("a home deck");
-                commands.spawn((
-                    Camera3d::default(),
-                    Camera {
-                        clear_color: ClearColorConfig::Custom(SKY),
-                        ..default()
-                    },
-                    DespawnOnExit(AppState::Match),
-                    Projection::Perspective(PerspectiveProjection {
-                        near: STRATEGY_NEAR_M,
-                        far: FAR_M,
-                        ..default()
-                    }),
-                    DistanceFog {
-                        color: SKY,
-                        falloff: FogFalloff::Linear {
-                            start: 1800.0,
-                            end: 2800.0,
-                        },
-                        ..default()
-                    },
-                    OrbitCamera(start_orbit(home)),
-                    ViewState::default(),
-                    controls(agent_playtest),
-                ));
+                commands.spawn(match_camera(&decks, controls(agent_playtest)));
             },
         )
         .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
@@ -153,15 +163,11 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
                     .in_set(OrbitCameraAdjust)
                     .before(bevy::camera::CameraUpdateSystems),
                 clear_deck.in_set(OrbitCameraFloor),
-                (move |mut cameras: Query<(&OrbitCamera, &mut OrbitControls)>| {
-                    for (camera, mut controls) in &mut cameras {
-                        let enabled = !agent_playtest && camera.0.distance > CLOSE_VIEW_M;
-                        controls.edge_pan = enabled.then_some(EDGE_PX);
-                    }
-                })
-                .after(OrbitCameraMouse)
-                .before(OrbitCameraPan)
-                .in_set(OrbitCameraSystems),
+                configure_edge_pan
+                    .run_if(move || !agent_playtest)
+                    .after(OrbitCameraMouse)
+                    .before(OrbitCameraPan)
+                    .in_set(OrbitCameraSystems),
             )
                 .run_if(in_state(AppState::Match)),
         );
@@ -778,8 +784,25 @@ mod tests {
 
     #[test]
     fn the_edge_does_not_pan_under_the_agent_playtest() {
-        assert_eq!(controls(true).edge_pan, None);
-        assert_eq!(controls(false).edge_pan, Some(8.0));
+        let scratch = Scratch::new("camera-agent-edge");
+        let mut app = crate::tests::app(&scratch, &["--agent-playtest"]);
+        for distance_m in [START_DISTANCE_M, MIN_ZOOM_M, MAX_ZOOM_M] {
+            app.world_mut().write_message(LookAt {
+                x_m: -600.0,
+                y_m: 0.0,
+                distance_m,
+            });
+            app.update();
+            // The zoom policy runs before scripted looks in the orbit schedule.
+            app.update();
+            let world = app.world_mut();
+            let (camera, controls) = world
+                .query::<(&OrbitCamera, &OrbitControls)>()
+                .single(world)
+                .unwrap();
+            assert_eq!(camera.0.distance, distance_m);
+            assert_eq!(controls.edge_pan, None);
+        }
     }
 
     #[test]
