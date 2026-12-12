@@ -153,7 +153,6 @@ impl<T> ByDamage<T> {
 #[derive(Debug, Deserialize, Hash)]
 pub struct ByArmour {
     pub infantry: PerMille,
-    #[derive(Debug, Deserialize, Hash)]
     pub structure: PerMille,
 }
 impl ByArmour {
@@ -176,7 +175,6 @@ pub struct SuppressionRules {
 #[derive(Debug, Deserialize, Hash)]
 pub struct VisionRules {
     pub every_ticks: u32,
-    #[derive(Debug, Deserialize, Hash)]
     pub structure_sight_m: i32,
 }
 
