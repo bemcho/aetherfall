@@ -1,3 +1,7 @@
+use af_cards::pattern::{PatternKind, PatternRow, parse_patterns};
+use af_sim::fixed::PerMille;
+const PATTERNS_FILE: &str = "pattern_book.ron";
+const PATTERNS_RON: &str = include_str!("../../../data/home/pattern_book.ron");
 use af_cards::{
     tree::{TreeEntry, parse_tree},
     use_row::{Area, Use},
@@ -9,6 +13,18 @@ use crate::time::Day;
 use serde::{Deserialize, Serialize};
 use std::{fmt, fs, path::Path};
 const HOME_RON: &str = include_str!("../../../data/home/home.ron");
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatternCheckRules {
+    pub kit_vp_limit_pm: PerMille,
+    pub targets: Vec<PatternTarget>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatternTarget {
+    pub target: String,
+    pub units: Vec<String>,
+}
 const MONTHS_PER_YEAR: u16 = 12; // V2 L470
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -19,6 +35,9 @@ pub struct HomeData {
     pub start: StartRules,
     #[serde(default)]
     pub tree: Vec<TreeEntry>,
+    pub pattern_check: PatternCheckRules,
+    #[serde(default)]
+    pub patterns: Vec<PatternRow>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,19 +160,46 @@ impl HomeData {
             fs::read_to_string(&path)
                 .map_err(|e| HomeDataError::at(file, "(read)", format!("{}: {e}", path.display())))
         };
-        Self::load(&read("home.ron")?, &read(TREE_FILE)?)
+        Self::load(&read("home.ron")?, &read(TREE_FILE)?, &read(PATTERNS_FILE)?)
     }
     pub fn parse(home_ron: &str) -> Result<Self, HomeDataError> {
-        Self::load(home_ron, TREE_RON)
+        Self::load(home_ron, TREE_RON, PATTERNS_RON)
     }
-    fn load(home_ron: &str, tree: &str) -> Result<Self, HomeDataError> {
+    fn load(home_ron: &str, tree: &str, patterns: &str) -> Result<Self, HomeDataError> {
         let mut data: Self =
             ron::from_str(home_ron).map_err(|e| HomeDataError::new("(parse)", e))?;
         data.clock.validate()?;
         data.calendar.validate(data.clock.month_days)?;
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
         data.validate_tree()?;
+        data.patterns =
+            parse_patterns(patterns).map_err(|e| HomeDataError::at(PATTERNS_FILE, "(parse)", e))?;
+        data.validate_patterns()?;
         Ok(data)
+    }
+    fn validate_patterns(&self) -> Result<(), HomeDataError> {
+        let mut ids = BTreeSet::new();
+        for row in &self.patterns {
+            let error = |field: &str, message: &str| {
+                HomeDataError::at(PATTERNS_FILE, &format!("{}.{field}", row.id), message)
+            };
+            if !ids.insert(&row.id) {
+                return Err(error("id", "duplicate pattern"));
+            }
+            if self.entry(&row.discovery).is_none() {
+                return Err(error("discovery", "unknown discovery"));
+            }
+            if row.kind == PatternKind::Kit
+                && !self
+                    .pattern_check
+                    .targets
+                    .iter()
+                    .any(|t| t.target == row.target)
+            {
+                return Err(error("target", "unknown Kit target"));
+            }
+        }
+        Ok(())
     }
     fn validate_tree(&self) -> Result<(), HomeDataError> {
         let mut ids = BTreeSet::new();
@@ -206,6 +252,18 @@ impl HomeData {
 mod tests {
     use super::*;
     #[test]
+    fn invalid_pattern_references_name_the_row() {
+        for (old, new, field) in [
+            ("PLA-2d\", kind", "unknown\", kind", "discovery"),
+            ("Engineer", "unknown", "target"),
+        ] {
+            let err =
+                HomeData::load(HOME_RON, TREE_RON, &PATTERNS_RON.replace(old, new)).unwrap_err();
+            assert_eq!(err.file, "pattern_book.ron");
+            assert_eq!(err.field, format!("P-PLA-2d.{field}"));
+        }
+    }
+    #[test]
     fn builtin_data_holds_the_seven_rows_and_the_start_purse() {
         let d = HomeData::builtin().unwrap();
         assert_eq!(d.tree.len(), 7);
@@ -224,6 +282,7 @@ mod tests {
         ));
         fs::create_dir_all(dir.join("home")).unwrap();
         fs::write(dir.join("home/home.ron"), HOME_RON).unwrap();
+        fs::write(dir.join("home/pattern_book.ron"), PATTERNS_RON).unwrap();
         fs::write(dir.join("home/tree_pla.ron"), text).unwrap();
         let result = HomeData::from_dir(&dir);
         fs::remove_dir_all(dir).unwrap();

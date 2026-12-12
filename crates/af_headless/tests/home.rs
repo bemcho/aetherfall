@@ -202,6 +202,11 @@ fn home_replay_without_hashes_uses_the_supplied_data() {
         include_str!("../../../data/home/tree_pla.ron"),
     )
     .unwrap();
+    fs::write(
+        dir.0.join("home/pattern_book.ron"),
+        include_str!("../../../data/home/pattern_book.ron"),
+    )
+    .unwrap();
     let data =
         include_str!("../../../data/home/home.ron").replace("month_days: 45", "month_days: 15");
     fs::write(dir.0.join("home/home.ron"), data).unwrap();

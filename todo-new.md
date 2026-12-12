@@ -211,7 +211,6 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 
 ### [M10](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m10-ledger-benches-shelf.md) · 1 Home HUD
 
-- [ ] **[agent-5]** **R016 Add Salt-packed Seals.** `af_cards/pattern.rs`, `data/home/pattern_book.ron`. `pwq test` → T12 Kit VP. M10 T2 · 1 Home HUD. S.
 - [ ] **[agent-2]** **R017 Credit dusk income.** `af_home/purse.rs`. `pwq test` → purse balances. M10 T3 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R018 Run both Bench jobs.** `af_home/jobs.rs`. `pwq test` → Long Count proof and nets credit. M10 T4 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R019 Stop and resume kite Trial.** `af_home/jobs.rs`. `pwq test` → Ready a use after proof. M10 T5 · 4 Trial. M.

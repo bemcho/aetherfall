@@ -9,3 +9,4 @@ fn parse_rows<T: serde::de::DeserializeOwned>(text: &str) -> Result<Vec<T>, Stri
         .from_str(text)
         .map_err(|e| e.to_string())
 }
+pub mod pattern;
