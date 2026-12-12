@@ -1,7 +1,7 @@
 //! Tide clock, order hint and screen-space text anchored over islands and sections.
 
 use af_sim::{
-    IslandId, SectionId, SimEvent, SquadId, TICK_HZ, Target, Tick, map::SectionState, tide,
+    IslandId, Pos3, SectionId, SimEvent, SquadId, TICK_HZ, Target, Tick, map::SectionState, tide,
 };
 use bevy::{
     camera::{CameraUpdateSystems, visibility::VisibilitySystems},
@@ -482,11 +482,11 @@ fn read_combat_events(
         }
         match message.event {
             SimEvent::UnderAttack { seat, what } if seat == game.human => {
-                if roots.iter().any(|ping| ping.0 == what) || !target_visible(&game, what) {
+                if roots.iter().any(|ping| ping.0 == what) {
                     continue;
                 }
-                if ping_log.should_ping(what, now)
-                    && let Some(point) = target_world_pos(&game, what)
+                if let Some(point) = visible_target_pos(&game, what)
+                    && ping_log.should_ping(what, now)
                 {
                     info!("Ping: under attack {what:?}");
                     commands.spawn((
@@ -511,21 +511,15 @@ fn read_combat_events(
                 let Some(shooter) = game.sim.squad(squad) else {
                     continue;
                 };
-                if shooter.seat != game.human && !game.sim.sees(game.human, squad) {
+                if !game.sim.sees(game.human, squad) {
                     continue;
                 }
-                if !target_visible(&game, target) {
-                    continue;
-                }
-                let (Some(from), Some(to)) = (
-                    target_world_pos(&game, Target::Squad(squad)),
-                    target_world_pos(&game, target),
-                ) else {
+                let Some(to) = visible_target_pos(&game, target) else {
                     continue;
                 };
                 commands.spawn((
                     TracerView {
-                        from: to_world(from),
+                        from: to_world(game.sim.world_pos(shooter)),
                         to: to_world(to),
                         expires_at: now + TRACER_SHOWN_S,
                     },
@@ -550,19 +544,25 @@ fn read_combat_events(
     }
 }
 
-fn target_visible(game: &Match, target: Target) -> bool {
+fn visible_target_pos(game: &Match, target: Target) -> Option<Pos3> {
+    let sim = &game.sim;
     match target {
-        Target::Squad(id) => game
-            .sim
-            .squad(id)
-            .is_some_and(|squad| squad.seat == game.human || game.sim.sees(game.human, id)),
-        _ => false,
-    }
-}
-
-fn target_world_pos(game: &Match, target: Target) -> Option<af_sim::Pos3> {
-    match target {
-        Target::Squad(id) => game.sim.squad(id).map(|squad| game.sim.world_pos(squad)),
+        Target::Squad(id) if sim.sees(game.human, id) => {
+            sim.squad(id).map(|squad| sim.world_pos(squad))
+        }
+        Target::Pylon(id) => {
+            // Pylons are public map features, even on a fog-shaded deck.
+            let anchor = sim.anchors().get(usize::from(id.0))?;
+            if !sim.sections()[usize::from(anchor.section.0)].attached() {
+                return None;
+            }
+            let island = &sim.islands()[usize::from(anchor.island.0)];
+            Some(Pos3 {
+                x: island.centre.x + anchor.pos.x,
+                y: island.centre.y + anchor.pos.y,
+                alt: island.deck_alt,
+            })
+        }
         _ => None,
     }
 }
@@ -913,7 +913,9 @@ fn project_world_text(
 mod tests {
     use std::time::Duration;
 
-    use af_sim::{Sim, data::GameData};
+    use af_sim::{
+        Action, AnchorId, Cell, Command, Dest, Layer, Seat, Sim, data::GameData, trace::SquadSpawn,
+    };
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo},
         time::TimeUpdateStrategy,
@@ -1235,6 +1237,81 @@ mod tests {
             }));
         }
         assert_ignores_pointer::<ReadoutView>(&mut app);
+    }
+
+    // Lowbell's southwest Pylon, with a lone West Bulwark staged 20 m from its footprint.
+    const LOWBELL_PYLON: AnchorId = AnchorId(12);
+    const PYLON_POINT: Vec3 = Vec3::new(535.0, 400.0, 65.0);
+    const PYLON_ATTACKER: SquadId = SquadId(1);
+
+    fn pylon_volley_app(scratch: &Scratch, seat: &str) -> App {
+        let mut app = game_app(scratch, &["--seat", seat]);
+        let target = Target::Pylon(LOWBELL_PYLON);
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            let anchor = game.sim.anchors()[usize::from(LOWBELL_PYLON.0)];
+            assert_eq!(anchor.holder, Some(Seat::East));
+            let Cell { col, row } = anchor.pylon_cells.min;
+            game.log.setup.scenario.squads.push(SquadSpawn {
+                seat: Seat::West,
+                unit: "Bulwark Squad".to_owned(),
+                at: Dest {
+                    island: anchor.island,
+                    layer: Layer::Deck,
+                    cell: Cell { col: col - 10, row },
+                },
+            });
+            game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
+            game.log.push(Command {
+                tick: 1,
+                seat: Seat::West,
+                action: Action::Attack {
+                    squads: vec![PYLON_ATTACKER],
+                    target,
+                },
+            });
+        }
+        let volley = SimEvent::VolleyFired {
+            squad: PYLON_ATTACKER,
+            target,
+        };
+        for _ in 0..2 * TICK_HZ {
+            app.update();
+            let sim = &app.world().resource::<Match>().sim;
+            if sim.events().contains(&volley) {
+                return app;
+            }
+        }
+        panic!("the Bulwark did not fire on Lowbell's Pylon within two seconds");
+    }
+
+    #[test]
+    fn a_held_pylon_pings_without_revealing_an_unseen_shooter() {
+        let scratch = Scratch::new("pylon-ping");
+        let mut app = pylon_volley_app(&scratch, "east");
+        let world = app.world_mut();
+        let sim = &world.resource::<Match>().sim;
+        assert!(!sim.sees(Seat::East, PYLON_ATTACKER));
+        let (ping, anchor) = world
+            .query::<(&PingView, &OverlayAnchor)>()
+            .single(world)
+            .unwrap();
+        assert_eq!(ping.0, Target::Pylon(LOWBELL_PYLON));
+        assert_eq!(anchor.0, PYLON_POINT);
+        assert_eq!(world.query::<&TracerView>().iter(world).count(), 0);
+    }
+
+    #[test]
+    fn an_own_volley_traces_to_the_pylon_without_pinging_the_attacker() {
+        let scratch = Scratch::new("pylon-tracer");
+        let mut app = pylon_volley_app(&scratch, "west");
+        let world = app.world_mut();
+        let sim = &world.resource::<Match>().sim;
+        let shooter = to_world(sim.world_pos(sim.squad(PYLON_ATTACKER).unwrap()));
+        let tracer = world.query::<&TracerView>().single(world).unwrap();
+        assert_eq!(tracer.from, shooter);
+        assert_eq!(tracer.to, PYLON_POINT);
+        assert_eq!(world.query::<&PingView>().iter(world).count(), 0);
     }
 
     #[test]
