@@ -49,6 +49,8 @@ pub enum AppState {
 pub enum Action {
     Pause,
     Stop,
+    AttackMove,
+    Hold,
     Follow,
     GroupModifier,
     Group1,
@@ -153,6 +155,14 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .label("settings", text::PAUSE_CONTROL)
         .action("stop", Action::Stop, Binding::Key(KeyCode::KeyS))
         .label("stop", "Stop the selection")
+        .action(
+            "attack_move",
+            Action::AttackMove,
+            Binding::Key(KeyCode::KeyA),
+        )
+        .label("attack_move", "Attack-move")
+        .action("hold", Action::Hold, Binding::Key(KeyCode::KeyH))
+        .label("hold", "Hold position")
         .action("follow", Action::Follow, Binding::Key(KeyCode::KeyF))
         .label("follow", "Focus and follow the selected squad")
         .action(

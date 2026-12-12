@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use af_sim::{Action as SimAction, Dest, IslandId, Layer, Place, Pos2, Seat, Squad, SquadId};
 use bevy::{
+    ecs::system::SystemParam,
     input::{InputSystems, common_conditions::input_just_pressed},
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
@@ -18,7 +19,9 @@ use crate::{
     convert::metres,
     driver::{Driver, Match},
     pause::pause_closed,
-    pick::{DeckHit, DeckSurface, ray_to_deck, to_pos2},
+    pick::{
+        Button, Clicked, DeckHit, DeckSurface, OrderMode, order_for, pylon_on, ray_to_deck, to_pos2,
+    },
     select::{
         Candidate, ClickMemory, OnScreen, box_select, is_drag, outline_distance_squared, pick,
         prune, recall_group, same_type, set_group,
@@ -115,12 +118,14 @@ pub(crate) fn add_input(app: &mut App) {
     add_mouse_gestures(app);
     app.init_resource::<Selection>()
         .init_resource::<ControlGroups>()
+        .init_resource::<OrderMode>()
         .init_resource::<Pointer>()
         .init_resource::<OnScreenSquads>()
         .add_systems(OnEnter(AppState::Match), spawn_selection_box)
         .add_systems(
             Update,
-            cancel_gesture
+            cancel_world_input
+                .in_set(MatchSystems::Input)
                 .run_if(not(pause_closed.and_then(settings_closed())))
                 .run_if(in_state(AppState::Match)),
         )
@@ -134,7 +139,7 @@ pub(crate) fn add_input(app: &mut App) {
         .add_systems(
             OnExit(AppState::Match),
             (
-                cancel_gesture,
+                cancel_world_input,
                 |mut selection: ResMut<Selection>,
                  mut groups: ResMut<ControlGroups>,
                  mut pointer: ResMut<Pointer>,
@@ -152,16 +157,21 @@ pub(crate) fn add_input(app: &mut App) {
                 project_squads,
                 aim_pointer,
                 (
-                    select_on_click
-                        .run_if(input_just_pressed(MouseButton::Left))
-                        .run_if(pointer_off_ui),
-                    finish_left_gesture,
+                    arm_attack_move,
+                    (
+                        select_on_click
+                            .run_if(input_just_pressed(MouseButton::Left))
+                            .run_if(pointer_off_ui),
+                        finish_left_gesture,
+                    )
+                        .chain()
+                        .run_if(|mode: Res<OrderMode>| *mode == OrderMode::Normal),
                 )
                     .chain()
                     .run_if(|driver: Res<Driver>| !driver.replaying)
                     .run_if(settings_closed_at_frame_start),
                 prune_selection,
-                (control_groups_on_key, order_on_right_click, stop_on_key)
+                (control_groups_on_key, order_on_click, orders_on_key)
                     .chain()
                     .run_if(|driver: Res<Driver>| !driver.replaying)
                     .run_if(settings_closed_at_frame_start),
@@ -221,8 +231,9 @@ fn pointer_off_ui(hover: Option<Res<HoverMap>>, nodes: Query<(), With<Node>>) ->
         .is_none_or(|hits| !hits.keys().any(|&entity| nodes.contains(entity)))
 }
 
-fn cancel_gesture(mut gesture: ResMut<LeftGesture>) {
+fn cancel_world_input(mut gesture: ResMut<LeftGesture>, mut mode: ResMut<OrderMode>) {
     *gesture = LeftGesture::default();
+    mode.set_if_neq(OrderMode::Normal);
 }
 
 // ButtonInput has already collapsed the frame to its final modifier state.
@@ -445,13 +456,132 @@ fn control_groups_on_key(
 }
 
 fn friendly_deck_position(squad: &Squad, human: Seat) -> Option<(IslandId, Pos2)> {
+    if squad.seat != human {
+        return None;
+    }
+    deck_position(squad)
+}
+
+fn deck_position(squad: &Squad) -> Option<(IslandId, Pos2)> {
     match squad.place {
         Place::Ground {
             island,
             layer: Layer::Deck,
             pos,
-        } if squad.seat == human => Some((island, pos)),
+        } => Some((island, pos)),
         _ => None,
+    }
+}
+
+#[derive(SystemParam)]
+struct SquadPicker<'w, 's> {
+    cameras: Query<
+        'w,
+        's,
+        (
+            &'static Camera,
+            &'static GlobalTransform,
+            &'static OrbitCamera,
+        ),
+    >,
+    views: Query<
+        'w,
+        's,
+        (
+            &'static SquadView,
+            &'static Mesh3d,
+            &'static GlobalTransform,
+            &'static Visibility,
+        ),
+    >,
+    meshes: Res<'w, Assets<Mesh>>,
+}
+
+impl SquadPicker<'_, '_> {
+    fn squad_at(
+        &self,
+        pointer: &Pointer,
+        game: &Match,
+        eligible: impl Fn(&Squad, Visibility) -> Option<(IslandId, Pos2)>,
+    ) -> Option<SquadId> {
+        let projection = pointer.screen.zip(self.cameras.single().ok());
+        // A three-metre ground allowance spans hundreds of pixels at eye level.
+        // Use one ranking for the entire click, including when a distant deck
+        // lies behind the near capsule.
+        let close = projection
+            .is_some_and(|(_, (_, _, orbit))| orbit.0.distance <= crate::camera::CLOSE_VIEW_M);
+        let ground = pointer.deck.filter(|_| !close);
+        let occlusion = projection.and_then(|(cursor, (camera, eye, _))| {
+            let hit = pointer.deck?;
+            let ray = camera.viewport_to_world(eye, cursor).ok()?;
+            Some((ray.get_point(hit.distance), ray.direction))
+        });
+        let squads = self
+            .views
+            .iter()
+            .filter_map(|(view, mesh, transform, visibility)| {
+                let squad = game.sim.squad(view.0)?;
+                let (island, pos) = eligible(squad, *visibility)?;
+                if ground.is_some_and(|hit| hit.island != island) {
+                    return None;
+                }
+                let screen = projection.and_then(|(cursor, (camera, eye, _))| {
+                    let mut vertices = projected_vertices(
+                        camera,
+                        eye,
+                        self.meshes.get(&mesh.0)?,
+                        transform,
+                        occlusion,
+                    )?;
+                    let gap = outline_distance_squared(cursor, &mut vertices)?;
+                    Some((
+                        gap,
+                        eye.translation().distance_squared(transform.translation()),
+                    ))
+                });
+                let ground_squared = ground.map(|hit| {
+                    Vec2::from_array(hit.local)
+                        .distance_squared(Vec2::new(metres(pos.x), metres(pos.y)))
+                });
+                Some(Candidate {
+                    id: squad.id,
+                    screen,
+                    ground_squared,
+                })
+            });
+        pick(squads)
+    }
+
+    fn clicked_at(&self, pointer: &Pointer, game: &Match) -> Option<Clicked> {
+        if let Some(enemy) = self.squad_at(pointer, game, |squad, visibility| {
+            if squad.seat == game.human
+                || visibility == Visibility::Hidden
+                || !game.sim.sees(game.human, squad.id)
+            {
+                return None;
+            }
+            deck_position(squad)
+        }) {
+            return Some(Clicked::EnemySquad(enemy));
+        }
+        let DeckHit { island, local, .. } = pointer.deck?;
+        let sim = &game.sim;
+        sim.islands().get(usize::from(island.0))?;
+        let layer = Layer::Deck;
+        let at = Dest {
+            island,
+            layer,
+            cell: sim.grid(island, layer).cell_at(to_pos2(local))?,
+        };
+        let anchors = sim.anchors();
+        Some(match pylon_on(anchors, at) {
+            Some(anchor) => Clicked::Pylon {
+                anchor,
+                at,
+                holder: anchors[usize::from(anchor.0)].holder,
+            },
+            None => Clicked::Ground(at),
+        })
     }
 }
 
@@ -459,51 +589,15 @@ fn select_on_click(
     mut gesture: ResMut<LeftGesture>,
     (pointer, time): (Res<Pointer>, Res<Time<Real>>),
     game: Res<Match>,
-    cameras: Query<(&Camera, &GlobalTransform, &OrbitCamera)>,
-    views: Query<(&SquadView, &Mesh3d, &GlobalTransform)>,
-    meshes: Res<Assets<Mesh>>,
+    picker: SquadPicker,
     mut selection: ResMut<Selection>,
 ) {
     let Some(start) = pointer.screen else {
         return;
     };
-    let projection = pointer.screen.zip(cameras.single().ok());
-    // A three-metre ground allowance spans hundreds of pixels at eye level.
-    // Use one ranking for the entire click, including when a distant deck
-    // lies behind the near capsule.
-    let close = projection
-        .is_some_and(|(_, (_, _, orbit))| orbit.0.distance <= crate::camera::CLOSE_VIEW_M);
-    let ground = pointer.deck.filter(|_| !close);
-    let occlusion = projection.and_then(|(cursor, (camera, eye, _))| {
-        let hit = pointer.deck?;
-        let ray = camera.viewport_to_world(eye, cursor).ok()?;
-        Some((ray.get_point(hit.distance), ray.direction))
+    let picked = picker.squad_at(&pointer, &game, |squad, _| {
+        friendly_deck_position(squad, game.human)
     });
-    let squads = views.iter().filter_map(|(view, mesh, transform)| {
-        let squad = game.sim.squad(view.0)?;
-        let (island, pos) = friendly_deck_position(squad, game.human)?;
-        if ground.is_some_and(|hit| hit.island != island) {
-            return None;
-        }
-        let screen = projection.and_then(|(cursor, (camera, eye, _))| {
-            let mut vertices =
-                projected_vertices(camera, eye, meshes.get(&mesh.0)?, transform, occlusion)?;
-            let gap = outline_distance_squared(cursor, &mut vertices)?;
-            Some((
-                gap,
-                eye.translation().distance_squared(transform.translation()),
-            ))
-        });
-        let ground_squared = ground.map(|hit| {
-            Vec2::from_array(hit.local).distance_squared(Vec2::new(metres(pos.x), metres(pos.y)))
-        });
-        Some(Candidate {
-            id: squad.id,
-            screen,
-            ground_squared,
-        })
-    });
-    let picked = pick(squads);
     gesture.press = Some(LeftPress {
         start,
         last: start,
@@ -538,46 +632,85 @@ fn projected_vertices(
     )
 }
 
-fn order_on_right_click(
+fn arm_attack_move(
+    actions: Res<Actions<Action>>,
     mouse: Res<MouseGestures>,
+    game: Res<Match>,
+    selection: Res<Selection>,
+    mut mode: ResMut<OrderMode>,
+    mut gesture: ResMut<LeftGesture>,
+) {
+    if mouse.focus_lost {
+        mode.set_if_neq(OrderMode::Normal);
+    }
+    if actions.just_pressed(Action::AttackMove)
+        && selection.0.iter().any(|&id| is_friendly_squad(&game, id))
+    {
+        mode.set_if_neq(OrderMode::AttackMove);
+        *gesture = LeftGesture::default();
+    }
+}
+
+fn order_on_click(
+    (mouse, buttons): (Res<MouseGestures>, Res<ButtonInput<MouseButton>>),
     pointer: Res<Pointer>,
+    selection: Res<Selection>,
+    mut mode: ResMut<OrderMode>,
+    picker: SquadPicker,
+    mut game: ResMut<Match>,
+    (hover, nodes): (Option<Res<HoverMap>>, Query<(), With<Node>>),
+) {
+    if selection.0.is_empty() || (mouse.right_order && *mode == OrderMode::AttackMove) {
+        mode.set_if_neq(OrderMode::Normal);
+        return;
+    }
+    let button = if mouse.right_order {
+        Button::Right
+    } else if *mode == OrderMode::AttackMove
+        && buttons.just_pressed(MouseButton::Left)
+        && pointer.screen.is_some()
+    {
+        Button::Left
+    } else {
+        return;
+    };
+    if !pointer_off_ui(hover, nodes) {
+        return;
+    }
+    let order_mode = *mode;
+    mode.set_if_neq(OrderMode::Normal);
+    let Some(clicked) = picker.clicked_at(&pointer, &game) else {
+        return;
+    };
+    if let Some(action) = order_for(&selection.0, clicked, order_mode, button, game.human) {
+        if let SimAction::Move { to, .. } = &action {
+            let deck = &game.sim.islands()[usize::from(to.island.0)];
+            info!(
+                "Ordered {} squads to {} {},{}",
+                selection.0.len(),
+                deck.name,
+                to.cell.col,
+                to.cell.row
+            );
+        }
+        game.outbox.push(action);
+    }
+}
+
+fn orders_on_key(
+    actions: Res<Actions<Action>>,
     selection: Res<Selection>,
     mut game: ResMut<Match>,
 ) {
-    if !mouse.right_order || selection.0.is_empty() {
+    if selection.0.is_empty() {
         return;
     }
-    let Some(DeckHit { island, local, .. }) = pointer.deck else {
-        return;
-    };
-    let Match { sim, outbox, .. } = &mut *game;
-    let Some(deck) = sim.islands().get(usize::from(island.0)) else {
-        return;
-    };
-    let layer = Layer::Deck;
-    let Some(cell) = sim.grid(island, layer).cell_at(to_pos2(local)) else {
-        return;
-    };
-    outbox.push(SimAction::Move {
-        squads: selection.0.clone(),
-        to: Dest {
-            island,
-            layer,
-            cell,
-        },
-        attack: false,
-    });
-    info!(
-        "Ordered {} squads to {} {},{}",
-        selection.0.len(),
-        deck.name,
-        cell.col,
-        cell.row
-    );
-}
-
-fn stop_on_key(actions: Res<Actions<Action>>, selection: Res<Selection>, mut game: ResMut<Match>) {
-    if actions.just_pressed(Action::Stop) && !selection.0.is_empty() {
+    if actions.just_pressed(Action::Hold) {
+        game.outbox.push(SimAction::Hold {
+            squads: selection.0.clone(),
+        });
+    }
+    if actions.just_pressed(Action::Stop) {
         game.outbox.push(SimAction::Stop {
             squads: selection.0.clone(),
         });
@@ -602,7 +735,7 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     use af_sim::{
-        BridgeId, Cell, LipId, Order, Sim, Tick,
+        BridgeId, Cell, Command, LipId, Order, Sim, Target, Tick,
         data::GameData,
         trace::{Scenario, SquadSpawn},
     };
@@ -619,7 +752,9 @@ mod tests {
     use crate::{
         camera::{DeckRects, MAX_ZOOM_M, MIN_ZOOM_M},
         driver::LookAt,
-        tests::{SKELETON_SCENARIO, Scratch, app, game_app, key, mouse, shift_right_drag, tap},
+        tests::{
+            FRAME, SKELETON_SCENARIO, Scratch, app, game_app, key, mouse, shift_right_drag, tap,
+        },
     };
 
     const STILLHOLD: IslandId = IslandId(0);
@@ -1898,6 +2033,145 @@ mod tests {
     }
 
     #[test]
+    fn a_then_left_click_orders_an_attack_move_and_keeps_the_selection() {
+        let scratch = Scratch::new("input-attack-move");
+        let path = write_scenario(&scratch, &two_bulwarks());
+        let mut app = app(&scratch, &["--scenario", path.to_str().unwrap()]);
+        freeze_clock(&mut app);
+        tap(&mut app, KeyCode::KeyA);
+        assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+
+        app.world_mut().resource_mut::<Selection>().0 = vec![FIRST, SECOND];
+        tap(&mut app, KeyCode::KeyA);
+        assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::AttackMove);
+        assert!(game(&app).outbox.is_empty());
+        let to = Dest {
+            island: IslandId(1),
+            layer: Layer::Deck,
+            cell: Cell { col: 37, row: 37 },
+        };
+        point(&mut app, to.island, [0.0, 0.0]);
+        click(&mut app, MouseButton::Left);
+        assert_eq!(
+            game(&app).outbox,
+            [SimAction::Move {
+                squads: vec![FIRST, SECOND],
+                to,
+                attack: true,
+            }]
+        );
+        assert_eq!(selection(&app), &[FIRST, SECOND]);
+        assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+    }
+
+    #[test]
+    fn plain_right_click_cancels_attack_move_and_shift_right_keeps_it_armed() {
+        let scratch = Scratch::new("input-cancel-attack-move");
+        let mut app = skeleton(&scratch);
+        freeze_clock(&mut app);
+        select_first(&mut app);
+        point(&mut app, STILLHOLD, [69.0, -0.5]);
+        tap(&mut app, KeyCode::KeyA);
+
+        shift_right_drag(&mut app, Vec2::new(50.0, 0.0));
+        assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::AttackMove);
+        assert!(game(&app).outbox.is_empty());
+
+        click(&mut app, MouseButton::Right);
+        assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+        assert!(game(&app).outbox.is_empty());
+        assert_eq!(selection(&app), &[FIRST]);
+        click(&mut app, MouseButton::Right);
+        assert_eq!(game(&app).outbox, [move_to(99, 64)]);
+    }
+
+    #[test]
+    fn h_queues_hold_for_the_selection_at_tick_plus_one() {
+        let scratch = Scratch::new("input-hold");
+        let path = write_scenario(&scratch, &two_bulwarks());
+        let mut app = app(&scratch, &["--scenario", path.to_str().unwrap()]);
+        freeze_clock(&mut app);
+        tap(&mut app, KeyCode::KeyH);
+        assert!(game(&app).outbox.is_empty());
+
+        app.world_mut().resource_mut::<Selection>().0 = vec![FIRST, SECOND];
+        let current = tick(&app);
+        let action = SimAction::Hold {
+            squads: vec![FIRST, SECOND],
+        };
+        tap(&mut app, KeyCode::KeyH);
+        assert_eq!(tick(&app), current);
+        assert_eq!(game(&app).outbox.as_slice(), std::slice::from_ref(&action));
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
+        let game = game(&app);
+        assert_eq!(game.sim.tick(), current + 1);
+        assert!(game.outbox.is_empty());
+        assert!(game.log.for_tick(current).is_empty());
+        assert_eq!(
+            game.log.for_tick(current + 1),
+            [Command {
+                tick: current + 1,
+                seat: game.human,
+                action,
+            }]
+        );
+    }
+
+    #[test]
+    fn clicks_attack_a_seen_enemy_and_route_to_ground_under_an_unseen_enemy() {
+        let scratch = Scratch::new("input-smart-enemy");
+        let mut scenario = two_bulwarks();
+        for col in [80, 104] {
+            scenario.squads.push(SquadSpawn {
+                seat: Seat::East,
+                unit: "Tideline Skirmishers".to_owned(),
+                at: Dest {
+                    island: STILLHOLD,
+                    layer: Layer::Deck,
+                    cell: Cell { col, row: 64 },
+                },
+            });
+        }
+        let path = write_scenario(&scratch, &scenario);
+        let mut app = app(&scratch, &["--scenario", path.to_str().unwrap()]);
+        // Let the driver take the initial sight sample before freezing the outbox.
+        app.update();
+        freeze_clock(&mut app);
+        let seen = SquadId(3);
+        let unseen = SquadId(4);
+        let game_state = game(&app);
+        assert!(game_state.sim.sees(game_state.human, seen));
+        assert!(!game_state.sim.sees(game_state.human, unseen));
+        select_first(&mut app);
+        let attack = SimAction::Attack {
+            squads: vec![FIRST],
+            target: Target::Squad(seen),
+        };
+        let local = |app: &App, col| {
+            let grid = game(app).sim.grid(STILLHOLD, Layer::Deck);
+            let at = grid.centre(Cell { col, row: 64 });
+            [metres(at.x), metres(at.y)]
+        };
+
+        let seen_point = local(&app, 80);
+        point(&mut app, STILLHOLD, seen_point);
+        click(&mut app, MouseButton::Right);
+        tap(&mut app, KeyCode::KeyA);
+        click(&mut app, MouseButton::Left);
+        assert_eq!(selection(&app), &[FIRST]);
+
+        let unseen_point = local(&app, 104);
+        point(&mut app, STILLHOLD, unseen_point);
+        click(&mut app, MouseButton::Right);
+        assert_eq!(
+            game(&app).outbox,
+            [attack.clone(), attack, move_to(104, 64)]
+        );
+    }
+
+    #[test]
     fn control_and_a_digit_store_a_group_and_the_digit_recalls_it() {
         let scratch = Scratch::new("input-control-groups");
         let path = write_scenario(&scratch, &two_bulwarks());
@@ -2040,6 +2314,9 @@ mod tests {
             point(&mut app, STILLHOLD, [69.0, -0.5]);
             click(&mut app, MouseButton::Right);
             tap(&mut app, KeyCode::KeyS);
+            tap(&mut app, KeyCode::KeyH);
+            tap(&mut app, KeyCode::KeyA);
+            assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
             assert!(game(&app).outbox.is_empty());
         }
     }
