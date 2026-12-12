@@ -8,6 +8,12 @@ The owner's global rules apply. Superpowers documents live in `/home/bemcho/Proj
 - Binding architecture: `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-00-architecture.md`
 - Milestone plans: `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/`
 
+## Work queues
+
+- Read `todo-new.md` before game work. Add game features and bugs there, work top down in your line, and report relevant open items.
+- Read `todo-issues.md` before using or changing project tooling. Record defects in tools, the asset pipeline, builds and playtest setup there.
+- Delete each item in the commit that finishes it.
+
 ## Simulation and app
 
 - Pin Rust 1.100.0 and use edition 2024. Declare Bevy 0.20.1 once and use one revision for every `gt_*` dependency. Exclude Avian.
