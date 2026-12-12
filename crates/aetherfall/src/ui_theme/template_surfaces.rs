@@ -69,10 +69,13 @@ type SettingsRoots<'w, 's> = Query<
     ),
 >;
 
+type DialogScrims<'w, 's> =
+    Query<'w, 's, &'static DialogStyle, (With<Dialog>, With<GlobalZIndex>, Allow<Disabled>)>;
+
 fn paint_settings(
     hoverables: Query<(Entity, &Hoverable)>,
     roots: SettingsRoots,
-    dialogs: Query<&DialogStyle, (With<Dialog>, With<GlobalZIndex>, Allow<Disabled>)>,
+    dialogs: DialogScrims,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
     mut faces: IdleFaces,
