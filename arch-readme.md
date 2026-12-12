@@ -140,3 +140,5 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_home/src/ledger.rs` holds the hashed home state.
 - `crates/af_home/src/command.rs` defines home actions, prompts, refusals and events.
 - `crates/af_home/src/sim.rs` applies commands and advances the home clock.
+- `crates/af_home/src/trace.rs` serializes and replays home logs and emits versioned hashes.
+- `crates/af_home/tests/golden.rs` records and verifies the home clock fixture, events and final state.

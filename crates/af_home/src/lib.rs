@@ -8,3 +8,4 @@ pub mod ledger;
 pub mod rate;
 pub mod sim;
 pub mod time;
+pub mod trace;
