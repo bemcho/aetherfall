@@ -45,12 +45,9 @@ fn event_known_to_human(
     visible_before_step: &std::collections::BTreeSet<af_sim::SquadId>,
 ) -> bool {
     match event {
-        SimEvent::VolleyFired { squad, .. }
-        | SimEvent::SquadLost {
-            squad,
-            cause: af_sim::LossCause::Combat,
-            ..
-        } => visible_before_step.contains(squad),
+        SimEvent::VolleyFired { squad, .. } | SimEvent::SquadLost { squad, .. } => {
+            visible_before_step.contains(squad)
+        }
         SimEvent::UnderAttack { seat, .. } => *seat == human,
         _ => true,
     }
@@ -344,7 +341,7 @@ mod tests {
     use std::time::Duration;
 
     use af_sim::{
-        Cell, Dest, IslandId, Layer, Pos3, Refusal, SquadId,
+        Cell, Dest, IslandId, Layer, LossCause, Pos3, Refusal, SquadId,
         hash::LAYOUT_VERSION,
         trace::{assert_lines_match, read_fixture, run_log},
     };
@@ -375,18 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn combat_event_logging_requires_pre_step_visibility() {
+    fn volley_logging_requires_pre_step_visibility() {
         let visible = std::collections::BTreeSet::from([SquadId(1)]);
         let volley = |squad| SimEvent::VolleyFired {
             squad,
             target: af_sim::Target::Squad(SquadId(2)),
         };
-        let loss = |squad| SimEvent::SquadLost {
-            squad,
-            seat: Seat::East,
-            cause: af_sim::LossCause::Combat,
-        };
-
         assert!(event_known_to_human(
             &volley(SquadId(1)),
             Seat::West,
@@ -397,16 +388,32 @@ mod tests {
             Seat::West,
             &visible
         ));
-        assert!(event_known_to_human(
-            &loss(SquadId(1)),
-            Seat::West,
-            &visible
-        ));
-        assert!(!event_known_to_human(
-            &loss(SquadId(2)),
-            Seat::West,
-            &visible
-        ));
+    }
+
+    #[test]
+    fn squad_loss_logging_requires_pre_step_visibility_for_every_cause() {
+        let visible = std::collections::BTreeSet::from([SquadId(1)]);
+        for cause in [
+            LossCause::Combat,
+            LossCause::Flood,
+            LossCause::Fall,
+            LossCause::Swallow,
+            LossCause::SpanLost,
+        ] {
+            let loss = |squad| SimEvent::SquadLost {
+                squad,
+                seat: Seat::East,
+                cause,
+            };
+            assert!(
+                event_known_to_human(&loss(SquadId(1)), Seat::West, &visible),
+                "visible {cause:?} loss must be logged"
+            );
+            assert!(
+                !event_known_to_human(&loss(SquadId(2)), Seat::West, &visible),
+                "hidden {cause:?} loss must be suppressed"
+            );
+        }
     }
 
     #[test]
