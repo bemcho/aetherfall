@@ -5,6 +5,8 @@ use bevy::prelude::*;
 use gt_hud::{HudPlugin, NoticeMotion, NoticeStyle, NoticeSystems};
 use gt_settings::{DialogDefaults, DialogStyle, Motion, Raised, ReduceMotion, ScreenStyle};
 
+pub mod icons;
+
 // BRIEF.md L37–38
 const HEADING_FONT: &str = "fonts/SpaceGrotesk-SemiBold.ttf";
 const BODY_FONT: &str = "fonts/Inter-Regular.ttf";
