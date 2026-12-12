@@ -113,6 +113,114 @@ type HudTextQuery<'w, 's> = Query<
     ),
 >;
 
+type SquadReadoutQuery<'w, 's> =
+    Query<'w, 's, (Entity, &'static crate::sync::SquadView, &'static Transform)>;
+type ReadoutRootQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static ReadoutView,
+        &'static mut Visibility,
+        &'static mut OverlayAnchor,
+    ),
+>;
+type ReadoutSegmentQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ReadoutSegment,
+        &'static mut Node,
+        &'static mut BackgroundColor,
+    ),
+    (
+        Without<SuppressionFill>,
+        Without<PinnedLabel>,
+        Without<CoverLabel>,
+    ),
+>;
+type SuppressionQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SuppressionFill,
+        &'static mut Node,
+        &'static mut BackgroundColor,
+    ),
+    (
+        Without<ReadoutSegment>,
+        Without<PinnedLabel>,
+        Without<CoverLabel>,
+    ),
+>;
+type PinnedLabelQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static PinnedLabel, &'static mut Node),
+    (
+        Without<ReadoutSegment>,
+        Without<SuppressionFill>,
+        Without<CoverLabel>,
+    ),
+>;
+type CoverLabelQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static CoverLabel,
+        &'static mut Node,
+        &'static mut Text,
+        &'static mut TextColor,
+    ),
+    (
+        Without<ReadoutSegment>,
+        Without<SuppressionFill>,
+        Without<PinnedLabel>,
+    ),
+>;
+type ReadoutOverlayQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static OverlayAnchor,
+        &'static mut Node,
+        &'static mut Visibility,
+    ),
+    (With<ReadoutView>, Without<PingView>, Without<TracerView>),
+>;
+type PingOverlayQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static OverlayAnchor,
+        &'static mut Node,
+        &'static mut UiTransform,
+        &'static mut Visibility,
+    ),
+    (With<PingView>, Without<ReadoutView>, Without<TracerView>),
+>;
+type TracerOverlayQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static TracerView,
+        &'static mut Node,
+        &'static mut UiTransform,
+        &'static mut Visibility,
+    ),
+    (Without<ReadoutView>, Without<PingView>),
+>;
+
+#[derive(SystemParam)]
+struct ReadoutViews<'w, 's> {
+    squads: SquadReadoutQuery<'w, 's>,
+    roots: ReadoutRootQuery<'w, 's>,
+    segments: ReadoutSegmentQuery<'w, 's>,
+    suppression: SuppressionQuery<'w, 's>,
+    pinned_labels: PinnedLabelQuery<'w, 's>,
+    cover_labels: CoverLabelQuery<'w, 's>,
+}
+
 #[derive(SystemParam)]
 struct HudViews<'w, 's> {
     clock: Single<'w, 's, Entity, With<TideClockText>>,
@@ -160,44 +268,11 @@ fn sync_readouts(
     mut commands: Commands,
     game: Res<Match>,
     theme: Res<UiTheme>,
-    squads: Query<(Entity, &crate::sync::SquadView, &Transform)>,
-    mut roots: Query<(Entity, &ReadoutView, &mut Visibility, &mut OverlayAnchor)>,
-    mut segments: Query<
-        (&ReadoutSegment, &mut Node, &mut BackgroundColor),
-        (
-            Without<SuppressionFill>,
-            Without<PinnedLabel>,
-            Without<CoverLabel>,
-        ),
-    >,
-    mut suppression: Query<
-        (&SuppressionFill, &mut Node, &mut BackgroundColor),
-        (
-            Without<ReadoutSegment>,
-            Without<PinnedLabel>,
-            Without<CoverLabel>,
-        ),
-    >,
-    mut pinned_labels: Query<
-        (&PinnedLabel, &mut Node),
-        (
-            Without<ReadoutSegment>,
-            Without<SuppressionFill>,
-            Without<CoverLabel>,
-        ),
-    >,
-    mut cover_labels: Query<
-        (&CoverLabel, &mut Node, &mut Text, &mut TextColor),
-        (
-            Without<ReadoutSegment>,
-            Without<SuppressionFill>,
-            Without<PinnedLabel>,
-        ),
-    >,
+    mut views: ReadoutViews,
 ) {
     let sim = &game.sim;
     let mut existing = Vec::new();
-    for (entity, view, mut visibility, mut anchor) in &mut roots {
+    for (entity, view, mut visibility, mut anchor) in &mut views.roots {
         let Some(squad) = sim.squad(view.0) else {
             commands.entity(entity).despawn();
             continue;
@@ -206,7 +281,8 @@ fn sync_readouts(
             commands.entity(entity).despawn();
             continue;
         }
-        let Some((_, _, transform)) = squads.iter().find(|(_, view, _)| view.0 == squad.id) else {
+        let Some((_, _, transform)) = views.squads.iter().find(|(_, view, _)| view.0 == squad.id)
+        else {
             commands.entity(entity).despawn();
             continue;
         };
@@ -220,7 +296,7 @@ fn sync_readouts(
             sim.cover(squad.id),
             &sim.data().balance.suppression,
         );
-        for (segment, mut node, mut color) in &mut segments {
+        for (segment, mut node, mut color) in &mut views.segments {
             if segment.0 == squad.id {
                 let part = (state.health * f32::from(unit.soldiers) - f32::from(segment.1))
                     .clamp(0.0, 1.0);
@@ -232,7 +308,7 @@ fn sync_readouts(
                 };
             }
         }
-        for (fill, mut node, mut color) in &mut suppression {
+        for (fill, mut node, mut color) in &mut views.suppression {
             if fill.0 == squad.id {
                 node.width = Val::Percent(state.suppression * 100.0);
                 color.0 = if state.pinned {
@@ -242,7 +318,7 @@ fn sync_readouts(
                 };
             }
         }
-        for (label, mut node) in &mut pinned_labels {
+        for (label, mut node) in &mut views.pinned_labels {
             if label.0 == squad.id {
                 node.display = if state.pinned {
                     Display::Flex
@@ -251,7 +327,7 @@ fn sync_readouts(
                 };
             }
         }
-        for (label_id, mut node, mut label, mut ink) in &mut cover_labels {
+        for (label_id, mut node, mut label, mut ink) in &mut views.cover_labels {
             if label_id.0 != squad.id {
                 continue;
             }
@@ -269,7 +345,7 @@ fn sync_readouts(
             ink.0 = UiTheme::SECONDARY_TEXT;
         }
     }
-    for (_, view, _) in &squads {
+    for (_, view, _) in &views.squads {
         let Some(squad) = sim.squad(view.0) else {
             continue;
         };
@@ -501,18 +577,9 @@ fn project_overlays(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
     clock: Res<Time<Virtual>>,
-    mut readouts: Query<
-        (&OverlayAnchor, &mut Node, &mut Visibility),
-        (With<ReadoutView>, Without<PingView>, Without<TracerView>),
-    >,
-    mut pings: Query<
-        (&OverlayAnchor, &mut Node, &mut UiTransform, &mut Visibility),
-        (With<PingView>, Without<ReadoutView>, Without<TracerView>),
-    >,
-    mut tracers: Query<
-        (&TracerView, &mut Node, &mut UiTransform, &mut Visibility),
-        (Without<ReadoutView>, Without<PingView>),
-    >,
+    mut readouts: ReadoutOverlayQuery,
+    mut pings: PingOverlayQuery,
+    mut tracers: TracerOverlayQuery,
 ) {
     let camera = cameras
         .single()
@@ -541,11 +608,13 @@ fn project_overlays(
             node.left = Val::Px(point.x);
             node.top = Val::Px(point.y);
             transform_ui.translation = Val2::percent(-50.0, -50.0);
-            visibility.set_if_neq(if (clock.elapsed_secs() * 8.0).floor() as u32 % 2 == 0 {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
+            visibility.set_if_neq(
+                if ((clock.elapsed_secs() * 8.0).floor() as u32).is_multiple_of(2) {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                },
+            );
         } else {
             visibility.set_if_neq(Visibility::Hidden);
         }

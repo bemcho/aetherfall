@@ -8,7 +8,6 @@ use bevy::prelude::Resource;
 
 pub struct Readout {
     pub health: f32,
-    pub soldiers: u8,
     pub suppression: f32,
     pub pinned: bool,
     pub cover: Cover,
@@ -19,7 +18,6 @@ pub fn readout(squad: &Squad, unit: &UnitDef, cover: Cover, rules: &SuppressionR
     let pinned_at = i64::from(rules.pinned_at) * 1_000;
     Readout {
         health: (squad.hp as f32 / max_hp as f32).clamp(0.0, 1.0),
-        soldiers: squad.living(unit),
         suppression: (squad.suppression as f32 / (i64::from(rules.max) * 1_000) as f32)
             .clamp(0.0, 1.0),
         pinned: squad.suppression >= pinned_at,
@@ -92,14 +90,12 @@ mod tests {
 
         let full = readout(&squad, unit, Cover::High, rules);
         assert_eq!(full.health, 1.0);
-        assert_eq!(full.soldiers, 5);
         assert_eq!(full.cover, Cover::High);
 
         squad.hp = 560_000;
         squad.suppression = 50_000;
         let damaged = readout(&squad, unit, Cover::Low, rules);
         assert_eq!(damaged.health, 0.8);
-        assert_eq!(damaged.soldiers, 4);
         assert_eq!(damaged.suppression, 0.5);
         assert!(damaged.pinned);
         assert_eq!(damaged.cover, Cover::Low);
@@ -107,7 +103,6 @@ mod tests {
         squad.hp = 560_001;
         squad.suppression = 49_999;
         let just_above = readout(&squad, unit, Cover::None, rules);
-        assert_eq!(just_above.soldiers, 5);
         assert!(!just_above.pinned);
     }
 
