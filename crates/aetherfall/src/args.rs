@@ -17,6 +17,7 @@ pub struct Flags {
     pub replay: Option<PathBuf>,
     pub speed: u32,
     pub skip_menu: bool,
+    pub no_sound: bool,
     pub agent_playtest: bool,
     pub fade_rock: bool,
 }
@@ -32,6 +33,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         replay: None,
         speed: 1,
         skip_menu: false,
+        no_sound: false,
         agent_playtest: false,
         fade_rock: false,
     };
@@ -79,6 +81,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
                     })?;
             }
             "--skip-menu" => flags.skip_menu = true,
+            "--no-sound" => flags.no_sound = true,
             "--agent-playtest" => flags.agent_playtest = true,
             "--fade-rock" => flags.fade_rock = true,
             _ => {}
