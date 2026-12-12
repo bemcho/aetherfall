@@ -192,6 +192,35 @@ fn the_firefight_exercises_the_rules() {
         unique_resting_cells &= cells_are_unique(&sim);
     }
 
+    let first_combat_loss = events.iter().find_map(|&(tick, event)| match event {
+        SimEvent::SquadLost {
+            squad,
+            cause: LossCause::Combat,
+            ..
+        } => Some((tick, squad)),
+        _ => None,
+    });
+    let survivors: Vec<_> = sim.squads().map(|squad| squad.id.0).collect();
+    println!(
+        "OUTCOME plateau_firefight first_combat_loss={first_combat_loss:?} survivors_at_{}={survivors:?}",
+        sim.tick()
+    );
+    if let Some((loss_tick, lost_squad)) = first_combat_loss {
+        for &(tick, event) in events.iter().take_while(|(tick, _)| *tick <= loss_tick) {
+            if let SimEvent::VolleyFired {
+                squad,
+                target: Target::Squad(target),
+            } = event
+                && target == lost_squad
+            {
+                println!(
+                    "VOLLEY plateau_firefight tick={tick} attacker={} target={}",
+                    squad.0, target.0
+                );
+            }
+        }
+    }
+
     assert_eq!(
         events.iter().find_map(|&(tick, event)| matches!(
             event,
@@ -203,26 +232,25 @@ fn the_firefight_exercises_the_rules() {
         .then_some(tick)),
         Some(99)
     );
+    let refusals: Vec<_> = events
+        .iter()
+        .copied()
+        .filter(|(_, event)| matches!(event, SimEvent::Refused { .. }))
+        .collect();
     assert_eq!(
-        events
-            .iter()
-            .filter(|(_, event)| matches!(
-                event,
-                SimEvent::Refused {
-                    seat: Seat::East,
-                    reason: Refusal::UnknownId
-                }
-            ))
-            .count(),
-        1
+        refusals,
+        [(
+            600,
+            SimEvent::Refused {
+                seat: Seat::East,
+                reason: Refusal::UnknownId,
+            },
+        )]
     );
-    assert!(events.iter().any(|(_, event)| matches!(
-        event,
-        SimEvent::SquadLost {
-            cause: LossCause::Combat,
-            ..
-        }
-    )));
+    assert!(
+        first_combat_loss.is_some(),
+        "no combat loss by tick {UNTIL}"
+    );
     assert!(saw_pinned_squad);
     assert!(unique_resting_cells, "two squads rested on the same cell");
 }
