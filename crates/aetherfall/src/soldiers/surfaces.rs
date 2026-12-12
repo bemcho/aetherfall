@@ -1,0 +1,509 @@
+//! Finite deck support geometry for ragdoll collision proxies.
+//!
+//! Use `convert::section_slab` for the render mesh dimensions and the caller's
+//! rendered section root for the pose.
+
+use std::collections::BTreeMap;
+
+use af_sim::{
+    SectionId,
+    map::{Island, Section, SectionState},
+};
+use bevy::{
+    math::{Quat, Vec3, Vec3Swizzles},
+    prelude::Transform,
+};
+
+use crate::convert::{Slab, section_slab};
+
+/// One finite deck plate in rendered world space.
+///
+/// The section root sits at the centre of the top face. The solid plate hangs
+/// below local Y = 0, so the top face stays aligned through lean and descent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DeckSlab {
+    pub(crate) section: SectionId,
+    origin: Vec3,
+    rotation: Quat,
+    /// Half extents of the plate along its own axes: width, thickness, depth.
+    half: Vec3,
+}
+
+/// A world-space segment with a conservative margin in the slab's local axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SweptReach {
+    pub(crate) from: Vec3,
+    pub(crate) to: Vec3,
+    pub(crate) margin: f32,
+}
+
+impl DeckSlab {
+    /// Build a live plate from its unscaled rendered root. Falling sections
+    /// keep their plate until their state becomes `Gone`.
+    pub(crate) fn for_section(
+        island: &Island,
+        section: &Section,
+        root: &Transform,
+    ) -> Option<Self> {
+        if section.island != island.id || section.state == SectionState::Gone {
+            return None;
+        }
+        Self::new(section.id, &section_slab(island, section), root)
+    }
+
+    fn new(section: SectionId, slab: &Slab, root: &Transform) -> Option<Self> {
+        let half = Vec3::from(slab.size) * 0.5;
+        (half.is_finite()
+            && half.min_element() > 0.0
+            && root.translation.is_finite()
+            && root.rotation.is_normalized()
+            && root.scale == Vec3::ONE)
+            .then_some(Self {
+                section,
+                origin: root.translation,
+                rotation: root.rotation,
+                half,
+            })
+    }
+
+    /// Half extents for a box collider proxy, in the plate's own axes.
+    pub(crate) fn half_extents(&self) -> Vec3 {
+        self.half
+    }
+
+    /// Pose of the solid plate's centre, for a box collider proxy of `half_extents`.
+    pub(crate) fn body_pose(&self) -> Transform {
+        let centre = self.origin + self.rotation * Vec3::new(0.0, -self.half.y, 0.0);
+        Transform::from_translation(centre).with_rotation(self.rotation)
+    }
+
+    /// Intersect a world vertical line with the finite, upward-facing top.
+    pub(crate) fn top_height(&self, x: f32, z: f32) -> Option<f32> {
+        // Use the same local ray projection as DeckSurface::height_at.
+        let inverse = self.rotation.inverse();
+        let down = inverse * Vec3::NEG_Y;
+        if down.y >= 0.0 {
+            return None;
+        }
+        let start = inverse * Vec3::new(x - self.origin.x, 0.0, z - self.origin.z);
+        let distance = -start.y / down.y;
+        let local = (start + down * distance).xz();
+        let height = self.origin.y - distance;
+        (height.is_finite() && local.abs().cmple(self.half.xz()).all()).then_some(height)
+    }
+}
+
+impl SweptReach {
+    fn touches(&self, slab: &DeckSlab) -> bool {
+        // Clip the whole segment against the solid in its local frame. Both
+        // endpoints can lie outside when a fast sweep crosses the plate.
+        let inverse = slab.rotation.inverse();
+        let local = |point: Vec3| inverse * (point - slab.origin);
+        let margin = Vec3::splat(self.margin);
+        let min = Vec3::new(-slab.half.x, -2.0 * slab.half.y, -slab.half.z) - margin;
+        let max = Vec3::new(slab.half.x, 0.0, slab.half.z) + margin;
+        segment_meets_box(local(self.from), local(self.to), min, max)
+    }
+}
+
+/// The distinct slabs the sweep can reach, in section ID order. The first
+/// supplied pose for each ID is authoritative, even if it is out of reach.
+pub(crate) fn slabs_in_reach(
+    candidates: impl IntoIterator<Item = DeckSlab>,
+    reach: &SweptReach,
+) -> Vec<DeckSlab> {
+    if !(reach.from.is_finite()
+        && reach.to.is_finite()
+        && reach.margin.is_finite()
+        && reach.margin >= 0.0)
+    {
+        return Vec::new();
+    }
+
+    let mut unique = BTreeMap::new();
+    for slab in candidates {
+        unique.entry(slab.section).or_insert(slab);
+    }
+    unique
+        .into_values()
+        .filter(|slab| reach.touches(slab))
+        .collect()
+}
+
+// Slab method: clip the segment's parameter span against each axis pair.
+fn segment_meets_box(from: Vec3, to: Vec3, min: Vec3, max: Vec3) -> bool {
+    let delta = to - from;
+    let mut span = (0.0_f32, 1.0_f32);
+    (0..3).all(|axis| clip_axis(from[axis], delta[axis], min[axis], max[axis], &mut span))
+}
+
+fn clip_axis(start: f32, delta: f32, lo: f32, hi: f32, span: &mut (f32, f32)) -> bool {
+    if delta == 0.0 {
+        return (lo..=hi).contains(&start);
+    }
+    let (a, b) = ((lo - start) / delta, (hi - start) / delta);
+    span.0 = span.0.max(a.min(b));
+    span.1 = span.1.min(a.max(b));
+    span.0 <= span.1
+}
+
+#[cfg(test)]
+mod tests {
+    use af_sim::{
+        Sim,
+        data::GameData,
+        trace::{MatchSetup, Scenario},
+    };
+    use bevy::math::Vec2;
+
+    use super::*;
+    use crate::{
+        convert::{lean_rad, metres},
+        pick::DeckSurface,
+    };
+
+    // The Sink's north and south sections: 150 by 76 m and 150 by 74 m, flush at z = 206 m, with
+    // the deck surface at 340 m.
+    const NORTH: usize = 12;
+    const SOUTH: usize = 13;
+
+    fn match_start() -> Sim {
+        Sim::new(
+            GameData::builtin(),
+            &MatchSetup {
+                seed: 1,
+                scenario: Scenario::default(),
+            },
+        )
+        .unwrap()
+    }
+
+    fn slab_of(sim: &Sim, index: usize) -> Slab {
+        let section = &sim.sections()[index];
+        section_slab(&sim.islands()[usize::from(section.island.0)], section)
+    }
+
+    fn rest_root(slab: &Slab) -> Transform {
+        // Same placement as scene::spawn_sections.
+        let [x, y, z] = slab.centre;
+        Transform::from_xyz(x, y + slab.size[1] / 2.0, z)
+    }
+
+    fn at_rest(sim: &Sim, index: usize) -> DeckSlab {
+        let section = &sim.sections()[index];
+        let island = &sim.islands()[usize::from(section.island.0)];
+        let root = rest_root(&section_slab(island, section));
+        DeckSlab::for_section(island, section, &root).unwrap()
+    }
+
+    /// Lean as sync renders a section that lost one pillar.
+    fn leaning(sim: &Sim, index: usize) -> DeckSlab {
+        let section = &sim.sections()[index];
+        let island = &sim.islands()[usize::from(section.island.0)];
+        let mut root = rest_root(&section_slab(island, section));
+        root.rotation = Quat::from_rotation_x(lean_rad(section.half, 1, 3_000));
+        DeckSlab::for_section(island, section, &root).unwrap()
+    }
+
+    fn moved(slab: &Slab, id: u8, by: Vec3) -> DeckSlab {
+        let mut root = rest_root(slab);
+        root.translation += by;
+        DeckSlab::new(SectionId(id), slab, &root).unwrap()
+    }
+
+    fn sweep(from: [f32; 3], to: [f32; 3], margin: f32) -> SweptReach {
+        SweptReach {
+            from: Vec3::from(from),
+            to: Vec3::from(to),
+            margin,
+        }
+    }
+
+    fn sections_in(decks: &[DeckSlab], reach: &SweptReach) -> Vec<SectionId> {
+        slabs_in_reach(decks.iter().copied(), reach)
+            .into_iter()
+            .map(|slab| slab.section)
+            .collect()
+    }
+
+    fn proxy_top_corners(deck: &DeckSlab) -> [Vec3; 4] {
+        let pose = deck.body_pose();
+        let half = deck.half_extents();
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(x, z)| pose.transform_point(Vec3::new(x * half.x, half.y, z * half.z)))
+    }
+
+    #[test]
+    fn soldiers_surfaces_rest_proxies_match_every_section_slab() {
+        let sim = match_start();
+        for (index, section) in sim.sections().iter().enumerate() {
+            let island = &sim.islands()[usize::from(section.island.0)];
+            let slab = section_slab(island, section);
+            let deck = at_rest(&sim, index);
+            let proxy = deck.body_pose();
+            let size = deck.half_extents() * 2.0;
+            assert_eq!(deck.section, section.id);
+            assert!(proxy.translation.abs_diff_eq(Vec3::from(slab.centre), 1e-4));
+            assert_eq!(proxy.rotation, Quat::IDENTITY);
+            assert!(size.abs_diff_eq(Vec3::from(slab.size), 1e-5));
+            for corner in proxy_top_corners(&deck) {
+                assert!((corner.y - metres(island.deck_alt)).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn soldiers_surfaces_the_sinks_south_top_face_is_74_by_150_m_at_deck_height() {
+        let sim = match_start();
+        let south = at_rest(&sim, SOUTH);
+        let expected = [
+            Vec3::new(-75.0, 340.0, 206.0),
+            Vec3::new(75.0, 340.0, 206.0),
+            Vec3::new(75.0, 340.0, 280.0),
+            Vec3::new(-75.0, 340.0, 280.0),
+        ];
+        for (corner, expected) in proxy_top_corners(&south).into_iter().zip(expected) {
+            assert!(corner.abs_diff_eq(expected, 1e-4), "{expected}");
+        }
+        let centre = south.top_height(0.0, 243.0).unwrap();
+        assert!((centre - 340.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn soldiers_surfaces_top_footprint_follows_a_tilted_and_translated_deck() {
+        let sim = match_start();
+        let section = &sim.sections()[SOUTH];
+        let island = &sim.islands()[usize::from(section.island.0)];
+        let mut root = rest_root(&section_slab(island, section));
+        root.translation += Vec3::new(3.0, -7.0, -2.0);
+        root.rotation = Quat::from_rotation_x(3.0_f32.to_radians());
+        let deck = DeckSlab::for_section(island, section, &root).unwrap();
+        let face = DeckSurface {
+            island: island.id,
+            centre: Vec2::ZERO,
+            half: Vec2::new(75.0, 37.0),
+        };
+
+        let expected = [(-75.0, -37.0), (75.0, -37.0), (75.0, 37.0), (-75.0, 37.0)]
+            .map(|(x, z)| root.transform_point(Vec3::new(x, 0.0, z)));
+        for (corner, expected) in proxy_top_corners(&deck).into_iter().zip(expected) {
+            assert!(corner.abs_diff_eq(expected, 1e-3), "{expected}");
+        }
+
+        // Heights agree with the picking code that reads the same rendered root.
+        let inside = [(3.0, 241.0), (50.0, 260.0), (-60.0, 230.0), (77.9, 241.0)];
+        for (x, z) in inside.into_iter().chain([(3.0, 277.8), (3.0, 204.2)]) {
+            let mine = deck.top_height(x, z).unwrap();
+            let theirs = face.height_at(&root, x, z).unwrap();
+            assert!((mine - theirs).abs() < 1e-3, "{x},{z}");
+        }
+        // The leaning face stops short of both level Z rims. The shifted east rim is x = 78.
+        let outside = [(78.0005, 241.0), (-72.1, 241.0), (3.0, 278.0), (3.0, 204.0)];
+        for (x, z) in outside {
+            assert_eq!(deck.top_height(x, z), None, "{x},{z}");
+            assert_eq!(face.height_at(&root, x, z), None, "{x},{z}");
+        }
+
+        // An oriented edge still clips the footprint inside its world-axis bounds.
+        root.rotation = Quat::from_rotation_y(0.5) * root.rotation;
+        let turned = DeckSlab::for_section(island, section, &root).unwrap();
+        let inside = root.transform_point(Vec3::new(74.9, 0.0, 0.0));
+        let outside = root.transform_point(Vec3::new(75.1, 0.0, 0.0));
+        assert!(turned.top_height(inside.x, inside.z).is_some());
+        assert_eq!(turned.top_height(outside.x, outside.z), None);
+    }
+
+    #[test]
+    fn soldiers_surfaces_a_flush_seam_has_no_hole_and_keeps_each_section_once() {
+        let sim = match_start();
+        let (north, south) = (at_rest(&sim, NORTH), at_rest(&sim, SOUTH));
+        assert_eq!(north.top_height(0.0, 205.99), Some(340.0));
+        assert_eq!(south.top_height(0.0, 205.99), None);
+        assert_eq!(north.top_height(0.0, 206.0), Some(340.0));
+        assert_eq!(south.top_height(0.0, 206.0), Some(340.0));
+        assert_eq!(north.top_height(0.0, 206.01), None);
+        assert_eq!(south.top_height(0.0, 206.01), Some(340.0));
+
+        let seam = sweep([0.0, 341.0, 206.0], [0.0, 339.0, 206.0], 0.0);
+        assert_eq!(
+            slabs_in_reach([south, north, south, north], &seam),
+            [north, south]
+        );
+        assert_eq!(slabs_in_reach([north, south], &seam), [north, south]);
+    }
+
+    #[test]
+    fn soldiers_surfaces_leaning_neighbours_open_a_gap_with_no_support() {
+        let sim = match_start();
+        let north = leaning(&sim, NORTH);
+        let south = leaning(&sim, SOUTH);
+        // Each seam edge draws back about 5 cm and lifts about 2 m.
+        assert_eq!(north.top_height(0.0, 206.0), None);
+        assert_eq!(south.top_height(0.0, 206.0), None);
+        assert!(north.top_height(0.0, 205.9).unwrap() > 341.0);
+        assert!(south.top_height(0.0, 206.1).unwrap() > 341.0);
+
+        // A body crossing the gap still finds both plates in its reach.
+        let over_gap = sweep([0.0, 345.0, 206.0], [0.0, 338.0, 206.0], 0.5);
+        assert_eq!(slabs_in_reach([south, north], &over_gap), [north, south]);
+    }
+
+    #[test]
+    fn soldiers_surfaces_the_rim_ends_support_and_no_floor_is_invented() {
+        let sim = match_start();
+        let decks = [at_rest(&sim, NORTH), at_rest(&sim, SOUTH)];
+        let top = |x, z| decks.iter().find_map(|deck| deck.top_height(x, z));
+        for (x, z) in [(75.0, 150.0), (-75.0, 250.0), (0.0, 130.0), (0.0, 280.0)] {
+            assert!(top(x, z).is_some(), "rim {x},{z} is still deck");
+        }
+        assert!(top(75.0, 280.0).is_some());
+        for (x, z) in [
+            (75.01, 150.0),
+            (-75.01, 250.0),
+            (0.0, 129.99),
+            (0.0, 280.01),
+            (75.01, 280.01),
+            (120.0, 205.0),
+        ] {
+            assert_eq!(top(x, z), None, "{x},{z} is past the rim");
+        }
+    }
+
+    #[test]
+    fn soldiers_surfaces_reach_takes_only_slabs_the_sweep_can_touch() {
+        let sim = match_start();
+        let (north, south) = (at_rest(&sim, NORTH), at_rest(&sim, SOUTH));
+        let far = moved(&slab_of(&sim, NORTH), 99, Vec3::new(1_000.0, 0.0, 0.0));
+        let decks = [far, south, north];
+        let (n, s, f) = (north.section, south.section, far.section);
+        let cases = [
+            // Standing over the north plate only.
+            ([0.0, 341.0, 150.0], [0.0, 340.2, 150.0], 0.5, vec![n]),
+            // Hovering beyond the margin.
+            ([0.0, 342.0, 150.0], [0.0, 341.0, 150.0], 0.5, vec![]),
+            // Walking across the seam at deck height.
+            ([0.0, 340.05, 200.0], [0.0, 340.05, 212.0], 0.1, vec![n, s]),
+            // A fast fall through the plate's thickness.
+            ([0.0, 345.0, 150.0], [0.0, 330.0, 150.0], 0.0, vec![n]),
+            // A fast diagonal crossing over the seam, reaching both plates in one step.
+            ([-40.0, 345.0, 150.0], [40.0, 335.0, 270.0], 0.5, vec![n, s]),
+            // Past the east rim.
+            ([80.0, 340.2, 150.0], [90.0, 340.2, 150.0], 0.5, vec![]),
+            // Under the plate.
+            ([0.0, 335.0, 150.0], [0.0, 320.0, 150.0], 0.5, vec![]),
+            // Over a distant plate, in the same list.
+            (
+                [1_000.0, 341.0, 150.0],
+                [1_000.0, 340.2, 150.0],
+                0.5,
+                vec![f],
+            ),
+        ];
+        for (from, to, margin, expected) in cases {
+            let found = sections_in(&decks, &sweep(from, to, margin));
+            assert_eq!(found, expected, "{from:?} to {to:?}");
+        }
+    }
+
+    #[test]
+    fn soldiers_surfaces_reach_uses_only_the_first_pose_for_an_id() {
+        let sim = match_start();
+        let (north, south) = (at_rest(&sim, NORTH), at_rest(&sim, SOUTH));
+        let drop = Vec3::new(0.0, -2.0, 0.0);
+        let lowered = moved(&slab_of(&sim, SOUTH), south.section.0, drop);
+        assert_eq!(lowered.section, south.section);
+        assert_ne!(lowered, south);
+
+        // This sweep passes through both poses of the south plate and misses the north plate.
+        let over_south = sweep([0.0, 341.0, 240.0], [0.0, 336.0, 240.0], 1.0);
+        let found = slabs_in_reach([south, north, lowered, south], &over_south);
+        assert_eq!(found, [south]);
+        let found = slabs_in_reach([lowered, south], &over_south);
+        assert_eq!(found, [lowered]);
+
+        let over_old_height = sweep([0.0, 341.0, 240.0], [0.0, 339.0, 240.0], 0.0);
+        assert!(slabs_in_reach([lowered, south], &over_old_height).is_empty());
+    }
+
+    #[test]
+    fn soldiers_surfaces_a_falling_plate_follows_its_pose_then_leaves_reach_when_gone() {
+        let sim = match_start();
+        let section = sim.sections()[SOUTH];
+        let island = &sim.islands()[usize::from(section.island.0)];
+        let rest = at_rest(&sim, SOUTH);
+        let north = at_rest(&sim, NORTH);
+        let mut root = rest_root(&section_slab(island, &section));
+        root.translation.y -= 30.0;
+        root.rotation = Quat::from_rotation_x(3.0_f32.to_radians());
+        let falling = Section {
+            state: SectionState::Falling {
+                alt: 3_099_000,
+                speed: 1_000,
+            },
+            ..section
+        };
+        let gone = Section {
+            state: SectionState::Gone,
+            ..section
+        };
+        let fallen = DeckSlab::for_section(island, &falling, &root).unwrap();
+        assert!(DeckSlab::for_section(&sim.islands()[0], &section, &root).is_none());
+        assert_eq!(fallen.top_height(0.0, 243.0), Some(310.0));
+        let at_old_height = sweep([0.0, 341.0, 243.0], [0.0, 339.0, 243.0], 0.5);
+        let at_new_height = sweep([0.0, 311.0, 243.0], [0.0, 309.0, 243.0], 0.5);
+        assert_eq!(slabs_in_reach([rest, north], &at_old_height), [rest]);
+        assert!(slabs_in_reach([fallen, north], &at_old_height).is_empty());
+        assert_eq!(slabs_in_reach([fallen, north], &at_new_height), [fallen]);
+
+        let removed = DeckSlab::for_section(island, &gone, &root);
+        assert!(removed.is_none());
+        let remaining: Vec<_> = [Some(north), removed].into_iter().flatten().collect();
+        assert!(slabs_in_reach(remaining.iter().copied(), &at_new_height).is_empty());
+        assert!(
+            remaining
+                .iter()
+                .all(|deck| deck.top_height(0.0, 243.0).is_none())
+        );
+        assert_eq!(remaining[0].top_height(0.0, 150.0), Some(340.0));
+    }
+
+    #[test]
+    fn soldiers_surfaces_refuse_invalid_roots_slabs_and_sweeps() {
+        let sim = match_start();
+        let slab = slab_of(&sim, SOUTH);
+        let root = rest_root(&slab);
+        let id = SectionId(13);
+        assert!(DeckSlab::new(id, &slab, &root).is_some());
+        for bad in [
+            root.with_translation(Vec3::NAN),
+            root.with_rotation(Quat::from_xyzw(0.0, 0.0, 0.0, 2.0)),
+            root.with_scale(Vec3::splat(2.0)),
+        ] {
+            assert!(DeckSlab::new(id, &slab, &bad).is_none());
+        }
+        for size in [
+            [0.0, 4.0, 74.0],
+            [150.0, 4.0, f32::NAN],
+            [150.0, -4.0, 74.0],
+        ] {
+            let empty = Slab {
+                centre: slab.centre,
+                size,
+            };
+            assert!(DeckSlab::new(id, &empty, &root).is_none());
+        }
+
+        let deck = at_rest(&sim, NORTH);
+        assert_eq!(deck.top_height(0.0, f32::NAN), None);
+        for reach in [
+            sweep([f32::NAN, 341.0, 150.0], [0.0, 340.0, 150.0], 0.5),
+            sweep([0.0, 341.0, 150.0], [0.0, f32::INFINITY, 150.0], 0.5),
+            sweep([0.0, 341.0, 150.0], [0.0, 340.0, 150.0], -0.5),
+            sweep([0.0, 341.0, 150.0], [0.0, 340.0, 150.0], f32::NAN),
+        ] {
+            assert!(slabs_in_reach([deck], &reach).is_empty());
+        }
+        let sane = sweep([0.0, 341.0, 150.0], [0.0, 340.0, 150.0], 0.5);
+        assert_eq!(slabs_in_reach([deck], &sane), [deck]);
+    }
+}
