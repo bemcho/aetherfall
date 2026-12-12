@@ -1078,8 +1078,8 @@ mod tests {
         assert_eq!(
             game.sim.islands()[6].size,
             Pos2 {
-                x: metres(150),
-                y: metres(150)
+                x: 1_500_000,
+                y: 1_500_000
             }
         );
         assert_eq!(
@@ -1088,7 +1088,7 @@ mod tests {
         );
         assert_eq!(
             unsupported_edge_distance(&game.sim, island, pos),
-            Some(metres(1)),
+            Some(10_000),
             "the detached south section starts one metre from the squad"
         );
         let expected_squad_position =
