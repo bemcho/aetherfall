@@ -204,6 +204,11 @@ pub(crate) fn mark_chase_for_replan(
     let Target::Squad(enemy) = target else {
         return;
     };
+    // Phase 9 resets still_ticks on movement, after phase 8 samples targeting.
+    let interval = u16::try_from(data.balance.combat.retarget_every_ticks).unwrap_or(u16::MAX);
+    if state.squads[&enemy].still_ticks >= interval {
+        return;
+    }
     let unit = &state.squads[&squad];
     let Place::Ground { island, layer, pos } = unit.place else {
         return;
@@ -949,26 +954,65 @@ mod tests {
     #[test]
     fn a_chaser_replans_for_a_target_that_stopped_after_moving() {
         let (mut sim, ids) = testkit::staged(&[
-            (Seat::West, "Breacher Squad", BELLWETHER, Layer::Deck, 5, 37),
-            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 40, 37),
+            (
+                Seat::West,
+                "Siege Mortar Team",
+                BELLWETHER,
+                Layer::Deck,
+                18,
+                37,
+            ),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 34, 37),
         ]);
         let (hunter, enemy) = (ids[0], ids[1]);
-        sim.step(&[attack(1, hunter, Target::Squad(enemy))]);
+        let moved_to = dest(BELLWETHER, 32, 37);
+        let orders = [
+            attack(1, hunter, Target::Squad(enemy)),
+            command(8, Seat::East, &[enemy], moved_to),
+        ];
+        // The crew enters column 32 after targeting on tick 20 and arrives on tick 23.
+        testkit::run(&mut sim, &orders, 24);
+        assert_resting_marker(&sim, enemy, moved_to);
+        assert_eq!(sim.squad(enemy).unwrap().still_ticks, 1);
+        assert_eq!(
+            sim.state.routes[&hunter].cells.back().copied(),
+            Some(dest(BELLWETHER, 34, 36).cell)
+        );
 
-        let moved_to = dest(BELLWETHER, 34, 37);
-        let moved_pos = centre(&sim, moved_to);
-        let retarget_every_ticks = sim.data().balance.combat.retarget_every_ticks;
-        let enemy_squad = sim.state.squads.get_mut(&enemy).unwrap();
-        enemy_squad.place = Place::Ground {
-            island: moved_to.island,
-            layer: moved_to.layer,
-            pos: moved_pos,
-        };
-        enemy_squad.still_ticks = retarget_every_ticks as u16;
+        sim.step(&[]);
+        assert_eq!(
+            sim.state.routes[&hunter].cells.back().copied(),
+            Some(dest(BELLWETHER, 32, 36).cell)
+        );
+    }
 
-        mark_chase_for_replan(&mut sim.state, sim.data(), hunter, Target::Squad(enemy));
+    #[test]
+    fn a_stationary_target_with_a_distant_route_end_does_not_trigger_a_replan() {
+        let (mut sim, ids) = testkit::staged(&[
+            (
+                Seat::West,
+                "Siege Mortar Team",
+                BELLWETHER,
+                Layer::Deck,
+                18,
+                37,
+            ),
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 32, 37),
+        ]);
+        let (hunter, enemy) = (ids[0], ids[1]);
+        // Surround the crew with blocked cells. The mortar is inside its minimum range.
+        block(&mut sim, dest(BELLWETHER, 31, 36), 3, 3, true);
+        block(&mut sim, dest(BELLWETHER, 32, 37), 1, 1, false);
+        let orders = [attack(1, hunter, Target::Squad(enemy))];
+        testkit::run(&mut sim, &orders, 4);
+        let route = sim.state.routes[&hunter].clone();
+        assert_eq!(
+            route.cells.back().copied(),
+            Some(dest(BELLWETHER, 32, 35).cell)
+        );
 
-        assert!(sim.state.routes[&hunter].needs_plan);
+        sim.step(&[]);
+        assert_eq!(sim.state.routes[&hunter], route);
     }
 
     #[test]
