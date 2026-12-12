@@ -27,18 +27,33 @@ gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bb
 lto = "thin"
 codegen-units = 1
 
-# --- Playtest build: release-speed game that rebuilds fast (`--profile playtest`). ---
-# Without cross-crate LTO, and with the game split into 16 parallel units, an edit
-# rebuilds in ~36 s instead of ~3.5 min; CPU frame time stays within a few percent.
+# --- Playtest build: release profile without cross-crate LTO. ---
 [profile.playtest]
 inherits = "release"
 lto = false
 codegen-units = 16
 
-# --- Dev build: small amount of optimization for our code, full for dependencies. ---
-# Makes running the game via `cargo run` actually playable while keeping rebuilds fast.
+# --- Dev build: dynamic linking and file watching are enabled by `cargo dev`. ---
 [profile.dev]
 opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# Optimize the app and simulation while keeping development builds parallel.
+[profile.dev.package.aetherfall]
+opt-level = 3
+codegen-units = 16
+
+[profile.dev.package.af_sim]
+opt-level = 3
+codegen-units = 16
+
+# Preserve the previous incremental test profile for the app and simulation.
+[profile.test.package.aetherfall]
+opt-level = 1
+codegen-units = 256
+
+[profile.test.package.af_sim]
+opt-level = 1
+codegen-units = 256

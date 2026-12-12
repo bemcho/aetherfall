@@ -6,6 +6,22 @@ Build dependency on Debian and Ubuntu: `libasound2-dev`.
 
 ## Run
 
+Run the app with Cargo's default dev profile:
+
+```sh
+cargo run -p aetherfall -- --scenario data/scenarios/skeleton.ron
+```
+
+`cargo dev` enables Bevy dynamic linking and file watching. It optimizes app and
+simulation code at level 3 with 16 codegen units while keeping dependency
+optimization and the other dev settings. `cargo playtest` uses the release-based
+playtest profile without LTO. Both aliases forward game arguments after `--`:
+
+```sh
+cargo dev -- --scenario data/scenarios/skeleton.ron
+cargo playtest -- --scenario data/scenarios/skeleton.ron
+```
+
 From the repository root, build through the queue and wait for the job. Set
 `JOB` to the ID returned by `build`.
 
