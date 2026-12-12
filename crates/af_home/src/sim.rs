@@ -1,7 +1,8 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
     data::HomeData,
-    ledger::{HomeState, Ledger},
+    ids::BenchId,
+    ledger::{Bench, DiscoveryState, HomeState, Ledger},
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
 };
 use af_sim::hash::Fnv64;
@@ -36,6 +37,29 @@ impl HomeSim {
             day: 1,
             fast_unlocked: setup.fast_from_start,
             prompts: vec![],
+            aether: af_sim::fixed::aether(data.start.aether.into()),
+            discoveries: data
+                .tree
+                .iter()
+                .map(|entry| {
+                    let state = if entry.kind == af_cards::tree::DiscoveryKind::Held {
+                        DiscoveryState::Free
+                    } else {
+                        DiscoveryState::Open
+                    };
+                    (entry.id.clone(), state)
+                })
+                .collect(),
+            benches: [0, 1].map(|id| Bench {
+                id: BenchId(id),
+                project: None,
+                away: None,
+            }),
+            projects: Default::default(),
+            next_project: 1,
+            shelves: vec![],
+            readied: Default::default(),
+            nets_rounds: 0,
         };
         Ok(Self {
             data,

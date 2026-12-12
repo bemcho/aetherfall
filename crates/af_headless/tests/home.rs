@@ -1,3 +1,4 @@
+use af_home::trace::HOME_LAYOUT_VERSION;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -103,7 +104,10 @@ fn home_replay_names_the_first_differing_tick() {
 fn home_replay_of_another_layout_exits_1() {
     let dir = Scratch::new();
     let (_, err) = replay(
-        &dir.write("hashes", &read("hashes").replace("layout 1", "layout 0")),
+        &dir.write(
+            "hashes",
+            &read("hashes").replace(&format!("layout {HOME_LAYOUT_VERSION}"), "layout 0"),
+        ),
         1,
     );
     assert!(err.contains("home state layout changed"));
@@ -157,14 +161,20 @@ fn home_run_summary_reads_the_end_of_the_month() {
 fn home_rerecord_rewrites_the_hashes_from_the_log() {
     let dir = Scratch::new();
     dir.write("log", &read("log"));
-    let hashes = dir.write("hashes", &changed_hashes().replace("layout 1", "layout 0"));
+    let hashes = dir.write(
+        "hashes",
+        &changed_hashes().replace(&format!("layout {HOME_LAYOUT_VERSION}"), "layout 0"),
+    );
     let (out, _) = check(
         cli("home-rerecord")
             .args(["--all", "--fixtures"])
             .arg(&dir.0),
         0,
     );
-    assert_eq!(out, "home rerecorded copy: 12 lines, layout 1\n");
+    assert_eq!(
+        out,
+        format!("home rerecorded copy: 12 lines, layout {HOME_LAYOUT_VERSION}\n")
+    );
     assert_eq!(fs::read_to_string(hashes).unwrap(), read("hashes"));
 }
 #[test]
