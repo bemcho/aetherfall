@@ -541,7 +541,7 @@ fn digest_with_signatures(bytes: &[u8]) -> Result<(String, (String, String)), St
     }
     let mut unsigned = bytes.to_vec();
     let mut content_ranges: Vec<_> = ranges.values().copied().collect();
-    content_ranges.sort_unstable_by(|left, right| right.0.cmp(&left.0));
+    content_ranges.sort_unstable_by_key(|range| std::cmp::Reverse(range.0));
     for (start, end) in content_ranges {
         unsigned.drain(start..end);
     }

@@ -88,7 +88,7 @@ fn run() -> Result<usize, String> {
     let ctx = CheckContext::load(&cards_src, &data, &tables, &candidates)?;
 
     if is_build {
-        let out = out.map(PathBuf::from).ok_or(BUILD_USAGE)?;
+        let out = out.ok_or(BUILD_USAGE)?;
         let version = version
             .as_deref()
             .and_then(|value| parse_version(value.as_os_str()))
