@@ -4,6 +4,8 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 **Who takes what (2026-12-12).** Take up to five ready items in your line. The bold tags reserve lanes. Mark each claim `[agent-N]` here with its branch and in the Dark Factory journal with `df-note`. Check live runs and task worktrees before another batch. Give each subagent a brief, linked worktree and branch for one item. Hand it back to the lead for merge. Delete the item in its own finishing commit. Keep IDs stable and clear satisfied `needs:` references when deleting.
 
+As a lane nears completion, slice the next planned research in `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/` into concrete queue tasks. Preserve source IDs and order, link sources, check dependencies, state acceptance proof, and avoid duplicates or speculative scope.
+
 **Lanes.** [agent-1] B Battles · [agent-2] R R&D workbench · [agent-3] M Theme and assets · [agent-4] [U Elevated UI 1:1 with the mocks](#line-u-elevated-ui-11-with-the-mocks). Spare helpers [agent-5] and [agent-6] take tagged batches by agreement with the lead.
 
 ## Open now
@@ -407,6 +409,9 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 - [ ] **[agent-5]** **M005 Match heading, body, medium and mono roles using installed fonts.** `assets/fonts/`, `ui_theme.rs`. `pwq verify` → skeleton glyphs and weights, no fallback. Elevation T2 fonts · 11 Elevation. M. Claimed on `task/m005-fonts`, pending proof.
 - [ ] **[agent-5]** **M006 Complete stroke icons and real/fiction pills.** `assets/`, `ui_theme.rs`. `pwq test` → word labels stay visible. Elevation T2 icons · 11 Elevation. M.
+- [ ] **[agent-3]** **M033 Add selected raised styles and interactive padding to template controls.** `gt_settings` controls and style API. `pwq test` → selected styling persists as focus moves and padded controls retain correct hit areas. Elevation T2 · owner board 11, 2026-12-12. M. Claimed on `task/m033-controls`. [Elevation plan](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-template-ui-elevation.md) · [Owner board 11](/home/bemcho/Downloads/aetherfall-mocks/11.%20Elevation%20and%20motion%20(proposal).png)
+- [ ] **[agent-6]** **M034 Capture the exit flow and resume walk.** `crates/aetherfall/src/`, walk evidence. `pwq verify` → retain screenshots of default Quit, selected Cancel and selected Quit; Cancel resumes the app. Owner board 11, 2026-12-12. M. Claimed on `task/m034-exit-walk`. [M8 interface plan](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md) · [Owner board 11](/home/bemcho/Downloads/aetherfall-mocks/11.%20Elevation%20and%20motion%20(proposal).png)
+- [ ] **[agent-3]** **M035 Wire the raised theme through Settings and menus.** `crates/aetherfall/src/ui_theme.rs`, menu and Settings style hooks. `pwq verify` → Settings and other menus show padded controls with persistent elevated yellow selection and dark text; exit panel and choices are raised; retain proof with M034's walk. Owner board 11, 2026-12-12. M. needs: M033, M034. [Elevation plan](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-template-ui-elevation.md) · [Owner board 11](/home/bemcho/Downloads/aetherfall-mocks/11.%20Elevation%20and%20motion%20(proposal).png)
 
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD
 
