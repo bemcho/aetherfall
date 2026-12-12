@@ -5,7 +5,7 @@ use crate::{
     data::{ArmourType, CombatRules, GameData, SuppressionRules, UnitDef, WeaponDef},
     fall,
     grid::{dist2_to_rect, footprint_dist2},
-    hp, metres, mul_pm,
+    hp, hp_per_tick, metres, mul_pm, seconds,
     sim::{MatchState, world_pos},
     vision,
 };
@@ -128,6 +128,21 @@ pub(crate) fn fire_rate_now(unit: &UnitDef, pinned: bool, rules: &SuppressionRul
     }
 }
 
+pub(crate) fn suppression_gain(rules: &CombatRules, weapon: &WeaponDef, cover: Cover) -> MilliHp {
+    let cover_pm = match cover {
+        Cover::None => 1_000,
+        Cover::Low => *rules.low_cover_pm.get(weapon.kind),
+        Cover::High => *rules.high_cover_pm.get(weapon.kind),
+    };
+    mul_pm(hp_per_tick(i64::from(weapon.suppression)), cover_pm)
+}
+
+pub(crate) fn decay(squad: &mut Squad, tick: crate::Tick, rules: &SuppressionRules) {
+    if tick.saturating_sub(squad.last_fired_on) >= seconds(rules.decay_after_s) {
+        squad.suppression = (squad.suppression - hp_per_tick(i64::from(rules.decay_per_s))).max(0);
+    }
+}
+
 fn volley_damage(
     state: &MatchState,
     data: &GameData,
@@ -157,18 +172,26 @@ pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<Sim
     let suppression = &data.balance.suppression;
     let ids: Vec<_> = state.squads.keys().copied().collect();
     let mut volleys = Vec::new();
+    let mut suppression_gains = std::collections::BTreeMap::<crate::SquadId, MilliHp>::new();
     for id in ids {
         let squad = &state.squads[&id];
         let unit = data.unit(squad.unit);
         let rate = fire_rate_now(unit, squad.pinned(suppression), suppression);
         let filled = i64::from(squad.accumulator) + i64::from(rate);
         let still_seconds = u32::from(squad.still_ticks) / TICK_HZ;
-        let accumulator = if filled >= full
-            && squad.hp > 0
-            && still_seconds >= unit.weapon.set_s
-            && let Some(target) = squad.target
-            && can_engage(state, data, squad, target)
-        {
+        let firing = (squad.hp > 0)
+            .then_some(squad.target)
+            .flatten()
+            .filter(|_| still_seconds >= unit.weapon.set_s)
+            .filter(|&target| can_engage(state, data, squad, target));
+        if let Some(Target::Squad(defender)) = firing {
+            *suppression_gains.entry(defender).or_default() += suppression_gain(
+                &data.balance.combat,
+                &unit.weapon,
+                cover_of(state, data, &state.squads[&defender]),
+            );
+        }
+        let accumulator = if let Some(target) = firing.filter(|_| filled >= full) {
             let damage = volley_damage(state, data, squad, unit, target);
             volleys.push((id, squad.seat, target, damage));
             filled - full
@@ -182,6 +205,12 @@ pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<Sim
             .accumulator = i32::try_from(accumulator).expect("combat accumulator fits in i32");
     }
 
+    for (defender, gain) in suppression_gains {
+        let squad = state.squads.get_mut(&defender).expect("engaged squad");
+        squad.suppression = (squad.suppression + gain).min(hp(i64::from(suppression.max)));
+        squad.last_fired_on = state.tick;
+    }
+
     for (squad, seat, target, damage) in volleys {
         fall::hit_target(state, data, events, target, damage, seat);
         events.push(SimEvent::VolleyFired { squad, target });
@@ -193,6 +222,10 @@ pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<Sim
         if let Some(seat) = defender {
             events.push(SimEvent::UnderAttack { seat, what: target });
         }
+    }
+
+    for squad in state.squads.values_mut() {
+        decay(squad, state.tick, suppression);
     }
 }
 
@@ -235,6 +268,94 @@ mod tests {
         ] {
             assert_eq!(
                 hit_damage(r, &weapon(damage, kind), armour, value, cover),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn suppression_gain_uses_weapon_power_and_cover_type() {
+        use DamageType::*;
+        let rules = &GameData::builtin().balance.combat;
+        for (power, kind, cover, expected) in [
+            (8, Kinetic, Cover::None, 400),
+            (8, Kinetic, Cover::High, 140),
+            (5, Kinetic, Cover::High, 87),
+            (9, Explosive, Cover::High, 157),
+            (3, Energy, Cover::High, 90),
+            (3, Energy, Cover::Low, 120),
+            (5, Kinetic, Cover::Low, 150),
+        ] {
+            let mut gun = weapon(1, kind);
+            gun.suppression = power;
+            assert_eq!(suppression_gain(rules, &gun, cover), expected);
+        }
+    }
+
+    #[test]
+    fn two_squads_pin_a_squad_in_the_open() {
+        let (mut sim, ids) = encounter("Bulwark Squad", &[(25, 32), (25, 42)]);
+        run(&mut sim, &[], 117);
+        assert_eq!(sim.squad(ids[0]).unwrap().suppression, 49_500);
+        assert!(
+            !sim.squad(ids[0])
+                .unwrap()
+                .pinned(&sim.data().balance.suppression)
+        );
+        run(&mut sim, &[], 118);
+        assert!(
+            sim.squad(ids[0])
+                .unwrap()
+                .pinned(&sim.data().balance.suppression)
+        );
+    }
+
+    #[test]
+    fn suppression_is_capped_at_one_hundred() {
+        let (mut sim, ids) = encounter("Bulwark Squad", &[(25, 37)]);
+        run(&mut sim, &[], 19);
+        let tick = sim.tick();
+        let defender = sim.state.squads.get_mut(&ids[0]).unwrap();
+        defender.suppression = 99_900;
+        defender.last_fired_on = tick;
+        run(&mut sim, &[], 20);
+        assert_eq!(sim.squad(ids[0]).unwrap().suppression, 100_000);
+    }
+
+    #[test]
+    fn suppression_caps_and_recovers_after_three_quiet_seconds() {
+        let (sim, ids) = staged(&[(Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37)]);
+        let mut squad = sim.squad(ids[0]).unwrap().clone();
+        let rules = &sim.data().balance.suppression;
+        squad.suppression = 100_000;
+        squad.last_fired_on = 1_000;
+
+        for tick in 1_001..=1_059 {
+            decay(&mut squad, tick, rules);
+        }
+        assert_eq!(squad.suppression, 100_000);
+        decay(&mut squad, 1_060, rules);
+        assert_eq!(squad.suppression, 99_750);
+        for tick in 1_061..=1_259 {
+            decay(&mut squad, tick, rules);
+        }
+        assert!(squad.pinned(rules));
+        decay(&mut squad, 1_260, rules);
+        assert!(!squad.pinned(rules));
+    }
+
+    #[test]
+    fn pinned_fire_rate_is_halved() {
+        let data = GameData::builtin();
+        let rules = &data.balance.suppression;
+        for (name, expected) in [
+            ("Bulwark Squad", 450),
+            ("Breacher Squad", 250),
+            ("Siege Mortar Team", 100),
+            ("Stormlance Team", 150),
+        ] {
+            assert_eq!(
+                fire_rate_now(data.unit(data.unit_named(name).unwrap()), true, rules),
                 expected
             );
         }

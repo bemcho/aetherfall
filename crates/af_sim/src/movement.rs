@@ -6,6 +6,7 @@ use crate::{
     Cell, Dir8, IslandId, Layer, Len, Pos2, Speed, SquadId, Tick,
     data::GameData,
     grid::{Grid, astar, nearest_free},
+    mul_pm,
     sim::MatchState,
     speed_from_mps,
     squad::{Dest, Order, Place, Squad},
@@ -213,6 +214,11 @@ fn move_squad(state: &mut MatchState, data: &GameData, squad: SquadId, replans: 
 
     let unit = state.squads.get_mut(&squad).expect("walking squad");
     let speed = speed_from_mps(data.unit(unit.unit).speed_mps);
+    let speed = if unit.pinned(&data.balance.suppression) {
+        mul_pm(i64::from(speed), data.balance.suppression.pinned_speed_pm) as Speed
+    } else {
+        speed
+    };
     if advance(unit, grid.centre(next), speed) {
         route.cells.pop_front();
         if route.cells.is_empty() {
@@ -565,6 +571,24 @@ mod tests {
         assert_eq!(order(&sim, FIRST), Order::Move { to });
         run(&mut sim, &[], 21);
         assert_at_rest(&sim, FIRST, to);
+    }
+
+    #[test]
+    fn a_pinned_squad_moves_at_half_speed() {
+        let mut sim = staged(LOWBELL, Seat::East, "Tideline Skirmishers", &[(64, 64)]);
+        let id = FIRST;
+        let tick = sim.tick();
+        let unit = sim.state.squads.get_mut(&id).unwrap();
+        unit.suppression = 60_000;
+        unit.last_fired_on = tick;
+        let from = dest(LOWBELL, 64, 64);
+        let to = dest(LOWBELL, 67, 64);
+        let start = centre(&sim, from);
+        order_move(&mut sim.state, id, to, false);
+
+        let data = GameData::builtin();
+        move_squads(&mut sim.state, &data);
+        assert_eq!(pos(&sim, id).x - start.x, 1_500);
     }
 
     #[test]
