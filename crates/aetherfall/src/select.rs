@@ -1,42 +1,52 @@
 //! Squad picking in deck metres and logical screen pixels.
 
+use af_sim::SquadId;
 use bevy::math::Vec2;
 
 const PICK_REACH_M: f32 = 3.0;
 const PICK_SLACK_PX: f32 = 10.0;
 
-/// Finds the nearest eligible squad on the hit deck, breaking ties by ID.
-pub(crate) fn pick<E: Ord, Shape>(
-    hit: [f32; 2],
-    squads: impl Iterator<Item = (E, [f32; 2], Shape)>,
-    mut hits_outline: impl FnMut(Shape) -> bool,
-) -> Option<E> {
-    squads
-        .filter_map(|(id, at, shape)| {
-            let distance_squared = Vec2::from_array(hit).distance_squared(Vec2::from_array(at));
-            (distance_squared <= PICK_REACH_M.powi(2) || hits_outline(shape))
-                .then_some((id, distance_squared))
-        })
-        .min_by(|(a_id, a_distance), (b_id, b_distance)| {
-            a_distance
-                .total_cmp(b_distance)
-                .then_with(|| a_id.cmp(b_id))
-        })
-        .map(|(id, _)| id)
+pub(crate) struct Candidate {
+    pub id: SquadId,
+    /// Squared logical pixel gap and squared camera distance in metres.
+    pub screen: Option<(f32, f32)>,
+    /// Only available on the island intersected by the pointer ray.
+    pub ground_squared: Option<f32>,
 }
 
-/// Tests the convex silhouette of the projected mesh with screen-space slack.
-pub(crate) fn hits_outline(hit: Vec2, vertices: &mut [Vec2]) -> bool {
+pub(crate) fn pick(squads: impl Iterator<Item = Candidate>) -> Option<SquadId> {
+    squads
+        .filter_map(|squad| {
+            if let Some((gap, camera)) = squad.screen
+                && gap <= PICK_SLACK_PX.powi(2)
+            {
+                return Some((gap, camera, squad.id));
+            }
+            // Ground hits rank after all outlines, then by deck distance and ID.
+            let ground = squad.ground_squared?;
+            (ground <= PICK_REACH_M.powi(2)).then_some((f32::INFINITY, ground, squad.id))
+        })
+        .min_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        })
+        .map(|(_, _, id)| id)
+}
+
+/// Distance to the filled silhouette is zero anywhere inside the projected mesh.
+pub(crate) fn outline_distance_squared(hit: Vec2, vertices: &mut [Vec2]) -> Option<f32> {
     vertices.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
     let mut outline = Vec::new();
     // Trace the two chains of the convex hull, removing collinear and interior points.
     extend_outline(&mut outline, vertices.iter().copied());
     extend_outline(&mut outline, vertices.iter().rev().skip(1).copied());
     if outline.len() < 4 {
-        return false;
+        return None;
     }
 
     let mut inside = true;
+    let mut nearest = f32::INFINITY;
     for edge in outline.windows(2) {
         let start = edge[0];
         let segment = edge[1] - start;
@@ -46,11 +56,9 @@ pub(crate) fn hits_outline(hit: Vec2, vertices: &mut [Vec2]) -> bool {
         let offset = hit - start;
         inside &= segment.perp_dot(offset) >= 0.0;
         let t = (segment.dot(offset) / segment.length_squared()).clamp(0.0, 1.0);
-        if hit.distance_squared(start + t * segment) <= PICK_SLACK_PX.powi(2) {
-            return true;
-        }
+        nearest = nearest.min(hit.distance_squared(start + t * segment));
     }
-    inside
+    Some(if inside { 0.0 } else { nearest })
 }
 
 fn extend_outline(outline: &mut Vec<Vec2>, points: impl Iterator<Item = Vec2>) {
@@ -70,34 +78,40 @@ fn extend_outline(outline: &mut Vec<Vec2>, points: impl Iterator<Item = Vec2>) {
 
 #[cfg(test)]
 mod tests {
-    use af_sim::SquadId;
-
     use super::*;
 
     #[test]
-    fn the_nearest_squad_within_reach_is_picked() {
-        // Put the higher ID first to exercise the tie-break independently of input order.
-        let squads = [
-            (SquadId(2), [2.0, 0.0], false),
-            (SquadId(1), [0.0, 0.0], false),
-        ];
-        let pick_at = |hit| pick(hit, squads.into_iter(), |screen_hit| screen_hit);
-        assert_eq!(pick_at([1.4, 0.0]), Some(SquadId(2)));
-        assert_eq!(pick_at([1.0, 0.0]), Some(SquadId(1)));
-        assert_eq!(pick_at([5.0, 0.0]), Some(SquadId(2)));
-        assert_eq!(pick_at([9.0, 9.0]), None);
+    fn ground_fallback_uses_reach_then_distance_and_id() {
+        let pick_at = |x: f32| {
+            pick([(2, 2.0), (1, 0.0)].into_iter().map(|(id, at)| Candidate {
+                id: SquadId(id),
+                screen: None,
+                ground_squared: Some((x - at).powi(2)),
+            }))
+        };
+        assert_eq!(pick_at(1.4), Some(SquadId(2)));
+        assert_eq!(pick_at(1.0), Some(SquadId(1)));
+        assert_eq!(pick_at(5.0), Some(SquadId(2)));
+        assert_eq!(pick_at(5.1), None);
     }
 
     #[test]
-    fn screen_hits_outside_deck_reach_keep_the_distance_and_id_order() {
-        let squads = [
-            (SquadId(3), [0.0, -4.0], true),
-            (SquadId(2), [4.0, 0.0], true),
-            (SquadId(1), [4.0, 4.0], true),
+    fn outlines_rank_by_gap_then_camera_distance_then_id_even_off_deck() {
+        let candidates = [
+            (1, 0.0, 900.0, Some(0.0)),
+            (2, 1.0, 100.0, None),
+            (4, 0.0, 400.0, None),
+            (3, 0.0, 400.0, None),
         ];
-        assert_eq!(
-            pick([0.0, 0.0], squads.into_iter(), |screen_hit| screen_hit),
-            Some(SquadId(2))
+        let picked = pick(
+            candidates
+                .into_iter()
+                .map(|(id, gap, camera, ground_squared)| Candidate {
+                    id: SquadId(id),
+                    screen: Some((gap, camera)),
+                    ground_squared,
+                }),
         );
+        assert_eq!(picked, Some(SquadId(3)));
     }
 }

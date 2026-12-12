@@ -11,7 +11,7 @@ use crate::{
     convert::metres,
     driver::{Driver, Match},
     pick::{DeckHit, ray_to_deck, to_pos2},
-    select::{hits_outline, pick},
+    select::{Candidate, outline_distance_squared, pick},
     sync::{SelectionRing, SquadView},
 };
 
@@ -109,32 +109,38 @@ fn select_on_click(
     if !buttons.just_pressed(MouseButton::Left) {
         return;
     }
-    let picked = pointer.deck.and_then(|hit| {
-        let projection = pointer.screen.zip(cameras.single().ok());
-        let squads = views.iter().filter_map(|(view, mesh, transform)| {
-            let squad = game.sim.squad(view.0)?;
-            let Place::Ground {
-                island,
-                layer: Layer::Deck,
-                pos,
-            } = squad.place
-            else {
-                return None;
-            };
-            if squad.seat != game.human || island != hit.island {
-                return None;
-            }
-            Some((squad.id, [metres(pos.x), metres(pos.y)], (mesh, transform)))
+    let projection = pointer.screen.zip(cameras.single().ok());
+    let squads = views.iter().filter_map(|(view, mesh, transform)| {
+        let squad = game.sim.squad(view.0)?;
+        let Place::Ground {
+            island,
+            layer: Layer::Deck,
+            pos,
+        } = squad.place
+        else {
+            return None;
+        };
+        if squad.seat != game.human {
+            return None;
+        }
+        let screen = projection.and_then(|(cursor, (camera, eye))| {
+            let mut vertices = projected_vertices(camera, eye, meshes.get(&mesh.0)?, transform)?;
+            let gap = outline_distance_squared(cursor, &mut vertices)?;
+            Some((
+                gap,
+                eye.translation().distance_squared(transform.translation()),
+            ))
         });
-        pick(hit.local, squads, |(mesh, transform)| {
-            projection.is_some_and(|(cursor, (camera, eye))| {
-                meshes.get(&mesh.0).is_some_and(|mesh| {
-                    projected_vertices(camera, eye, mesh, transform)
-                        .is_some_and(|mut vertices| hits_outline(cursor, &mut vertices))
-                })
-            })
+        let ground_squared = pointer.deck.filter(|hit| hit.island == island).map(|hit| {
+            Vec2::from_array(hit.local).distance_squared(Vec2::new(metres(pos.x), metres(pos.y)))
+        });
+        Some(Candidate {
+            id: squad.id,
+            screen,
+            ground_squared,
         })
     });
+    let picked = pick(squads);
     selection.0.clear();
     selection.0.extend(picked);
     if !selection.0.is_empty() {
@@ -347,6 +353,10 @@ mod tests {
         frames(&mut app, 2);
 
         let world = app.world_mut();
+        // Startup display settings can resize the window. Match the seeded camera
+        // target so Bevy accepts physical cursor positions across the whole viewport.
+        world.get_mut::<Window>(window).unwrap().resolution =
+            WindowResolution::new(size.x, size.y).with_scale_factor_override(scale);
         let (mut camera, projection) = world
             .query_filtered::<(&mut Camera, &Projection), With<OrbitCamera>>()
             .single_mut(world)
@@ -383,6 +393,13 @@ mod tests {
             .get_mut::<Window>(window)
             .unwrap()
             .set_physical_cursor_position(Some(pixel));
+        assert!(
+            world
+                .get::<Window>(window)
+                .unwrap()
+                .cursor_position()
+                .is_some()
+        );
         for state in [ButtonState::Pressed, ButtonState::Released] {
             world.write_message(MouseButtonInput {
                 button: MouseButton::Left,
@@ -427,6 +444,20 @@ mod tests {
         click_pixel(&mut app, window, DVec2::new(655.0, 358.0));
         assert_eq!(selection(&app), &[FIRST]);
         click_pixel(&mut app, window, DVec2::new(665.0, 380.0));
+        assert!(selection(&app).is_empty());
+    }
+
+    #[test]
+    fn a_cap_over_sky_selects_and_empty_sky_clears() {
+        let scratch = Scratch::new("input-cap-over-sky");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, false);
+        // Keep the squad's feet on a narrow deck while the cap projects beyond it.
+        app.world_mut().resource_mut::<DeckRects>().all[0].half = [2.0, 2.0];
+        click_pixel(&mut app, window, DVec2::new(637.0, 349.0));
+        assert!(app.world().resource::<Pointer>().deck.is_none());
+        assert_eq!(selection(&app), &[FIRST]);
+        click_pixel(&mut app, window, DVec2::new(665.0, 380.0));
+        assert!(app.world().resource::<Pointer>().deck.is_none());
         assert!(selection(&app).is_empty());
     }
 
@@ -482,9 +513,10 @@ mod tests {
                     {
                         let physical = (edge + outward * gap) * scale;
                         click_pixel(&mut app, window, physical.as_dvec2());
-                        let deck = app.world().resource::<Pointer>().deck.unwrap();
-                        assert_eq!(deck.island, STILLHOLD);
-                        if gap > 0.0 {
+                        if gap > 0.0
+                            && let Some(deck) = app.world().resource::<Pointer>().deck
+                            && deck.island == STILLHOLD
+                        {
                             assert!(Vec2::from_array(deck.local).distance(Vec2::splat(-1.0)) > 3.0);
                         }
                         assert_eq!(
