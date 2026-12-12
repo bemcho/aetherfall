@@ -1133,6 +1133,12 @@ mod tests {
             "test camera was not set to max zoom"
         );
         assert!(has_viewport, "test camera has no logical viewport");
+        let compact = world.get::<CompactRing>(squad_view).unwrap().0;
+        assert_eq!(
+            world.get::<Node>(compact).unwrap().display,
+            Display::Flex,
+            "headless update_selection_rings did not show the constrained ring marker"
+        );
         let (ring, ring_visibility) = world
             .query_filtered::<(&ChildOf, &Transform, &Visibility), With<SelectionRing>>()
             .iter(world)
@@ -1150,7 +1156,6 @@ mod tests {
         assert_eq!(ring.translation, deck_ring().translation);
         assert_eq!(ring.rotation, deck_ring().rotation);
 
-        let compact = world.get::<CompactRing>(squad_view).unwrap().0;
         let (display, left, top, width, height) = {
             let node = world.get::<Node>(compact).unwrap();
             (node.display, node.left, node.top, node.width, node.height)
