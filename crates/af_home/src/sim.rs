@@ -87,7 +87,8 @@ impl HomeSim {
         self.state.tick += 1;
     }
 
-    /// Applies commands at the current tick without advancing the clock.
+    /// Clears the previous events and applies commands stamped with the current
+    /// tick without advancing the clock or running dawn and dusk rules.
     pub fn apply_held(&mut self, commands: &[HomeCommand]) {
         self.begin_step();
         self.apply_commands(commands);
@@ -95,6 +96,7 @@ impl HomeSim {
 
     fn begin_step(&mut self) {
         self.events.clear();
+        // M14 Task 6 checks Ledger::closed here, after clearing events.
     }
 
     fn apply_commands(&mut self, commands: &[HomeCommand]) {
@@ -412,24 +414,33 @@ mod tests {
 
     #[test]
     fn apply_held_refuses_actions_while_the_close_prompt_blocks() {
-        let mut sim = home(false);
-        dismiss_start_card(&mut sim);
-        sim.state_mut().ledger.prompts.push(Close);
-        let hash = sim.state_hash();
+        let mut held = home(false);
+        let mut direct = home(false);
+        for sim in [&mut held, &mut direct] {
+            dismiss_start_card(sim);
+            sim.state_mut().ledger.prompts.push(Close);
+        }
+        let hash = held.state_hash();
         let commands = [HomeCommand {
-            tick: sim.tick(),
+            tick: held.tick(),
             action: HomeAction::PlaceShelf { plot: PlotId(0) },
         }];
 
-        sim.apply_held(&commands);
-        assert_eq!(sim.tick(), 2);
-        assert_eq!(sim.state_hash(), hash);
+        held.apply_held(&commands);
         assert_eq!(
-            sim.events(),
+            held.events(),
             [Refused {
                 reason: HomeRefusal::Blocked,
             }]
         );
+        assert_eq!(held.tick(), 2);
+        assert_eq!(held.state_hash(), hash);
+
+        direct.step(&commands);
+        assert_eq!(held.events(), direct.events());
+        held.step(&[]);
+        assert!(held.events().is_empty());
+        assert_eq!(held.state_hash(), direct.state_hash());
     }
 
     #[test]
