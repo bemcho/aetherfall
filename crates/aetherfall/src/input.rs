@@ -518,6 +518,66 @@ mod tests {
     }
 
     #[test]
+    fn a_visible_cap_beats_a_neighbours_click_allowance() {
+        let scratch = Scratch::new("input-direct-hit");
+        let mut scenario: Scenario =
+            ron::from_str(&fs::read_to_string(SKELETON_SCENARIO).unwrap()).unwrap();
+        let mut neighbour = scenario.squads[0].clone();
+        neighbour.at.cell.row -= 2;
+        scenario.squads.push(neighbour);
+        let path = scratch.0.join("neighbours.ron");
+        fs::write(&path, ron::to_string(&scenario).unwrap()).unwrap();
+        let (mut app, window) = projected_match(
+            &scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1280, 720),
+            1.0,
+            true,
+        );
+
+        // At 60 degrees this ray hits the deck almost three metres north of the feet.
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let cap = camera
+            .world_to_viewport(eye, Vec3::new(-601.0, 465.0, -1.0))
+            .unwrap();
+        click_pixel(&mut app, window, cap.as_dvec2());
+        assert_eq!(selection(&app), &[FIRST]);
+
+        // At eye level the nearer capsule misses the ray by a few pixels.
+        look_at(&mut app, -600.0, MIN_ZOOM_M);
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let centre = Vec2::new(640.0, 360.0);
+        let ray = camera.viewport_to_world(eye, centre).unwrap();
+        for (view, mut transform) in world
+            .query::<(&SquadView, &mut GlobalTransform)>()
+            .iter_mut(world)
+        {
+            let at = if view.0 == FIRST {
+                ray.get_point(5.0) + Vec3::X * 1.53
+            } else {
+                ray.get_point(9.0)
+            };
+            *transform = GlobalTransform::from_translation(at);
+        }
+        click_pixel(&mut app, window, centre.as_dvec2());
+        assert_eq!(selection(&app), &[SquadId(2)]);
+        let world = app.world_mut();
+        let mut rings = world.query_filtered::<(&ChildOf, &Visibility), With<SelectionRing>>();
+        for (parent, visibility) in rings.iter(world) {
+            let id = world.get::<SquadView>(parent.parent()).unwrap().0;
+            assert_eq!(*visibility == Visibility::Inherited, id == SquadId(2));
+        }
+    }
+
+    #[test]
     fn at_five_metres_the_first_deck_hides_only_capsules_behind_it() {
         let scratch = Scratch::new("input-close-depth");
         let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
