@@ -389,17 +389,7 @@ fn play_cues(
     }
 }
 
-#[derive(Resource, Default)]
-pub struct ReduceMotion {
-    pub setting: bool,
-    pub forced: bool,
-}
-
-impl ReduceMotion {
-    pub fn on(&self) -> bool {
-        self.setting || self.forced
-    }
-}
+pub use gt_settings::ReduceMotion;
 
 #[derive(Component)]
 #[require(Tween)]
@@ -647,28 +637,25 @@ pub fn add_ui_feedback(app: &mut App, flags: &Flags) {
     if forced {
         info!("ui_feedback: reduce motion forced on");
     }
-    app.insert_resource(ReduceMotion {
-        setting: false,
-        forced,
-    })
-    .init_resource::<FrameModal>()
-    .init_resource::<DialogSpaceActivation>()
-    .add_message::<UiCueRequest>()
-    .add_message::<UiCueEvent>()
-    .configure_sets(Update, (Detect, Arbitrate, Play, Animate).chain())
-    .add_systems(First, snapshot_modal)
-    .add_systems(
-        Update,
-        (
-            (hover_source, focus_source).chain().in_set(Detect),
-            snapshot_template_controls.before(WidgetSystems::Moved),
-            template_source.in_set(Detect).after(WidgetSystems::Moved),
-            arbitrate_cues.in_set(Arbitrate),
-            (animate_lift, apply_skin, focus_ring).in_set(Animate),
-        ),
-    )
-    .add_observer(track_dialog_space)
-    .add_observer(press_source);
+    app.world_mut().resource_mut::<ReduceMotion>().forced = forced;
+    app.init_resource::<FrameModal>()
+        .init_resource::<DialogSpaceActivation>()
+        .add_message::<UiCueRequest>()
+        .add_message::<UiCueEvent>()
+        .configure_sets(Update, (Detect, Arbitrate, Play, Animate).chain())
+        .add_systems(First, snapshot_modal)
+        .add_systems(
+            Update,
+            (
+                (hover_source, focus_source).chain().in_set(Detect),
+                snapshot_template_controls.before(WidgetSystems::Moved),
+                template_source.in_set(Detect).after(WidgetSystems::Moved),
+                arbitrate_cues.in_set(Arbitrate),
+                (animate_lift, apply_skin, focus_ring).in_set(Animate),
+            ),
+        )
+        .add_observer(track_dialog_space)
+        .add_observer(press_source);
     if !forced && app.world().contains_resource::<Assets<AudioSource>>() {
         app.add_systems(Startup, prepare_clips)
             .add_systems(Update, play_cues.in_set(Play));

@@ -130,6 +130,7 @@ fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<Q
 
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
     SettingsPlugin::from_args(args, GAME_ID)
+        .reduce_motion_row(true)
         // Keep the saved binding for the old direct Settings shortcut.
         .action("settings", Action::Pause, Binding::Key(KeyCode::Escape))
         .label("settings", text::PAUSE_CONTROL)

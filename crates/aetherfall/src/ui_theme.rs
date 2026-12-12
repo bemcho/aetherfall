@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use bevy::curve::CubicSegment;
 use bevy::prelude::*;
-use gt_hud::NoticeStyle;
-use gt_settings::{DialogDefaults, DialogStyle, Raised, ScreenStyle};
+use gt_hud::{HudPlugin, NoticeMotion, NoticeStyle, NoticeSystems};
+use gt_settings::{DialogDefaults, DialogStyle, Motion, Raised, ReduceMotion, ScreenStyle};
 
 // BRIEF.md L37–38
 const HEADING_FONT: &str = "fonts/SpaceGrotesk-SemiBold.ttf";
@@ -69,6 +69,8 @@ impl UiTheme {
 
     pub fn dialog_style(&self) -> DialogStyle {
         let mut style = DialogStyle {
+            backdrop: SCRIM.with_alpha(SCRIM_ALPHA),
+            motion: motion(),
             raised: raised(Elevation::Dialog.spec()),
             button_raised: raised(ButtonLook::Slate.spec(ButtonState::Rest)),
             button_lit: raised(ButtonLook::Slate.spec(ButtonState::Hover)),
@@ -97,7 +99,28 @@ impl UiTheme {
 }
 
 pub fn add_ui_theme(app: &mut App) {
-    app.add_systems(PreStartup, install_ui_theme);
+    app.add_plugins(HudPlugin)
+        .add_systems(PreStartup, install_ui_theme)
+        .add_systems(Update, sync_notice_motion.before(NoticeSystems::Motion));
+}
+
+fn sync_notice_motion(preference: Res<ReduceMotion>, mut style: ResMut<NoticeStyle>) {
+    let reduce = preference.on();
+    if style.motion.reduce != reduce {
+        style.motion.reduce = reduce;
+    }
+}
+
+fn motion() -> Motion {
+    Motion {
+        quick: MOTION_QUICK,
+        standard: MOTION_STANDARD,
+        lift_px: LIFT_PX,
+        press_px: PRESS_SINK_PX,
+        rise_px: DIALOG_RISE_PX,
+        scale_from: DIALOG_SCALE_FROM,
+        ease: EASE_OUT,
+    }
 }
 
 fn install_ui_theme(
@@ -114,6 +137,7 @@ fn install_ui_theme(
     screen.panel = UiTheme::PANEL_BG;
     screen.panel_border = UiTheme::PANEL_BORDER;
     screen.panel_border_width = SURFACE_BORDER_PX;
+    screen.motion = motion();
     screen.raised = raised(Elevation::Panel.spec());
     screen.button_node.border = UiRect::all(px(SURFACE_BORDER_PX));
     screen.button = raised(ButtonLook::Slate.spec(ButtonState::Rest));
@@ -136,6 +160,12 @@ fn install_ui_theme(
     commands.insert_resource(DialogDefaults(theme.dialog_style()));
     let panel = raised(Elevation::Panel.spec());
     commands.insert_resource(NoticeStyle {
+        motion: NoticeMotion {
+            duration: MOTION_GENTLE,
+            slide_px: NOTICE_SLIDE_PX,
+            ease: EASE_OUT,
+            reduce: false,
+        },
         shadows: panel.shadows,
         fill: panel.fill,
         border: panel.border,
@@ -466,9 +496,10 @@ mod tests {
         step(&mut app, 0);
         let label = assert_text(&mut app, "Apply", UiTheme::ON_ACCENT, UiFont::BodyMedium);
         let face = app.world().get::<ChildOf>(label).unwrap().parent();
-        press(&mut app, face);
+        let hit = app.world().get::<ChildOf>(face).unwrap().parent();
+        press(&mut app, hit);
         assert_surface(&app, face, ButtonLook::Brass.spec(ButtonState::Pressed));
-        release_elsewhere(&mut app, face);
+        release_elsewhere(&mut app, hit);
         assert_surface(&app, face, ButtonLook::Brass.spec(ButtonState::Rest));
         ui_tap(&mut app, KeyCode::Escape);
 
@@ -492,11 +523,125 @@ mod tests {
             .iter(world)
             .find_map(|(e, answer)| answer.yes.then_some(e))
             .unwrap();
-        let before = world.get::<BoxShadow>(hit).unwrap().0.clone();
+        let face = world.get::<Children>(hit).unwrap()[0];
+        let before = world.get::<BoxShadow>(face).unwrap().0.clone();
         press(&mut app, hit);
-        assert_surface(&app, hit, ButtonLook::Slate.spec(ButtonState::Pressed));
+        assert_surface(&app, face, ButtonLook::Slate.spec(ButtonState::Pressed));
         release_elsewhere(&mut app, hit);
-        assert_eq!(app.world().get::<BoxShadow>(hit).unwrap().0, before);
+        assert_eq!(app.world().get::<BoxShadow>(face).unwrap().0, before);
+    }
+
+    fn transform(app: &App, entity: Entity) -> UiTransform {
+        *app.world().get::<UiTransform>(entity).unwrap()
+    }
+
+    fn open_dialog(app: &mut App) -> (Entity, Entity) {
+        let root = app.world_mut().spawn(gt_settings::Dialog::default()).id();
+        step(app, 0);
+        let panel = app.world().get::<Children>(root).unwrap()[0];
+        assert!(app.world().get::<gt_settings::DialogPanel>(panel).is_some());
+        (root, panel)
+    }
+
+    #[test]
+    fn dialog_wears_the_dialog_elevation_and_motion() {
+        let scratch = Scratch::new("dialog-motion");
+        let mut app = app(&scratch, &[]);
+        let (root, panel) = open_dialog(&mut app);
+        assert_surface(&app, panel, Elevation::Dialog.spec());
+        assert_eq!(transform(&app, root), UiTransform::IDENTITY);
+        assert_eq!(transform(&app, panel).translation.y, px(12));
+        assert_eq!(transform(&app, panel).scale, Vec2::splat(0.96));
+        assert_eq!(
+            app.world().get::<BackgroundColor>(root).unwrap().0.alpha(),
+            0.0
+        );
+        step(&mut app, 180);
+        assert_eq!(transform(&app, panel), UiTransform::IDENTITY);
+        assert_eq!(
+            app.world().get::<BackgroundColor>(root).unwrap().0,
+            SCRIM.with_alpha(SCRIM_ALPHA)
+        );
+    }
+
+    #[test]
+    fn notice_slides_in_on_the_ease_out_curve() {
+        let scratch = Scratch::new("notice-motion");
+        let mut app = app(&scratch, &[]);
+        let notice = app
+            .world_mut()
+            .spawn((gt_hud::Notice::default(), Text::new("Ready")))
+            .id();
+        step(&mut app, 0);
+        assert_surface(&app, notice, Elevation::Panel.spec());
+        assert_eq!(transform(&app, notice).translation.x, px(48));
+        step(&mut app, 120);
+        let Val::Px(x) = transform(&app, notice).translation.x else {
+            panic!("expected pixels")
+        };
+        assert!(x > 0.0 && x < 24.0);
+        step(&mut app, 120);
+        assert_eq!(transform(&app, notice), UiTransform::IDENTITY);
+    }
+
+    #[test]
+    fn reduce_motion_finishes_a_dialog_tween_in_progress() {
+        let scratch = Scratch::new("reduce-running");
+        let mut app = app(&scratch, &[]);
+        let notice = app
+            .world_mut()
+            .spawn((gt_hud::Notice::default(), Text::new("Ready")))
+            .id();
+        let (_, panel) = open_dialog(&mut app);
+        step(&mut app, 90);
+        for entity in [panel, notice] {
+            assert_ne!(transform(&app, entity), UiTransform::IDENTITY);
+        }
+        app.world_mut()
+            .write_message(gt_settings::SetReduceMotion(true));
+        step(&mut app, 1);
+        for entity in [panel, notice] {
+            assert_eq!(transform(&app, entity), UiTransform::IDENTITY);
+        }
+        let changed = app.world().resource_ref::<NoticeStyle>().last_changed();
+        step(&mut app, 1);
+        assert_eq!(
+            app.world().resource_ref::<NoticeStyle>().last_changed(),
+            changed
+        );
+    }
+
+    #[test]
+    fn reduce_motion_row_is_in_settings() {
+        let scratch = Scratch::new("reduce-reload");
+        let mut app = ui_app(&scratch, &[], false);
+        app.world_mut().write_message(gt_settings::OpenSettings);
+        step(&mut app, 0);
+        assert_text(
+            &mut app,
+            "Reduce motion",
+            UiTheme::PRIMARY_TEXT,
+            UiFont::Body,
+        );
+        for _ in 0..3 {
+            ui_tap(&mut app, KeyCode::ArrowDown);
+        }
+        ui_tap(&mut app, KeyCode::ArrowRight);
+        assert!(!app.world().resource::<gt_settings::ReduceMotion>().on());
+        ui_tap(&mut app, KeyCode::ArrowDown);
+        ui_tap(&mut app, KeyCode::Enter);
+        assert!(app.world().resource::<gt_settings::ReduceMotion>().setting);
+        drop(app);
+        let mut fresh = ui_app(&scratch, &[], false);
+        assert!(
+            fresh
+                .world()
+                .resource::<gt_settings::ReduceMotion>()
+                .setting
+        );
+        assert!(fresh.world().resource::<NoticeStyle>().motion.reduce);
+        let (_, panel) = open_dialog(&mut fresh);
+        assert_eq!(transform(&fresh, panel), UiTransform::IDENTITY);
     }
 
     #[test]
@@ -529,7 +674,7 @@ mod tests {
         }
 
         assert_apply(&mut app, false);
-        for _ in 0..3 {
+        for _ in 0..4 {
             tap(&mut app, KeyCode::ArrowDown);
         }
         assert_apply(&mut app, true);
