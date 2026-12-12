@@ -243,6 +243,44 @@ pub(crate) fn complete_at_dusk(
         events.push(HomeEvent::BenchFree { bench });
     }
 }
+
+pub(crate) fn trial_check_at_dawn(
+    state: &mut HomeState,
+    _data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+) {
+    for p in state.ledger.projects.values_mut() {
+        if !p.trial_fired && p.trial_after.is_some_and(|n| p.done >= n) {
+            p.trial_fired = true;
+            events.push(HomeEvent::TrialHeld { project: p.id });
+        }
+    }
+}
+pub(crate) fn check_stop(
+    state: &HomeState,
+    data: &HomeData,
+    bench: BenchId,
+) -> Result<(), HomeRefusal> {
+    let b = state
+        .ledger
+        .benches
+        .get(usize::from(bench.0))
+        .ok_or(HomeRefusal::WrongBench)?;
+    let nets = &data.jobs.mending_nets;
+    if b.project.is_none() || (bench.0 == nets.fixed_bench && state.ledger.day <= nets.fixed_to_day)
+    {
+        return Err(HomeRefusal::NotOffered);
+    }
+    Ok(())
+}
+pub(crate) fn stop(state: &mut HomeState, events: &mut Vec<HomeEvent>, bench: BenchId) {
+    let id = state.ledger.benches[usize::from(bench.0)]
+        .project
+        .take()
+        .expect("checked active Bench");
+    state.ledger.projects.get_mut(&id).unwrap().bench = None;
+    events.push(HomeEvent::BenchFree { bench });
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +511,100 @@ mod tests {
             let err = HomeData::parse(&text.replace(old, new)).unwrap_err();
             assert_eq!(err.field, format!("jobs.{field}"));
         }
+    }
+
+    fn stop_action(id: u8) -> HomeAction {
+        HomeAction::Stop { bench: BenchId(id) }
+    }
+    #[test]
+    fn the_kite_trial_flies_at_the_dawn_of_day_five() {
+        let mut sim = home();
+        start_day1(&mut sim);
+        let mut trials = vec![];
+        for tick in 2..2341 {
+            sim.step(&[]);
+            for event in sim.events() {
+                if let HomeEvent::TrialHeld { project } = event {
+                    trials.push((tick, *project));
+                }
+            }
+            if tick == 960 {
+                assert!(sim.ledger().projects[&ProjectId(2)].trial_fired);
+            }
+        }
+        assert_eq!(trials, [(960, ProjectId(2))]);
+    }
+    #[test]
+    fn a_stopped_job_keeps_its_days_and_resumes_free() {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, 600);
+        assert_eq!(
+            act(&mut sim, stop_action(0)),
+            [HomeEvent::BenchFree { bench: BenchId(0) }]
+        );
+        let id = ProjectId(2);
+        let p = &sim.ledger().projects[&id];
+        assert_eq!((p.bench, p.done), (None, 2));
+        run_to_tick(&mut sim, 721);
+        assert_eq!(sim.ledger().projects[&id].done, 2);
+        let before = sim.ledger().aether;
+        assert!(act(&mut sim, research(0)).is_empty());
+        assert_eq!(sim.ledger().aether, before);
+        let p = &sim.ledger().projects[&id];
+        assert_eq!((p.bench, p.done), (Some(BenchId(0)), 2));
+        run_to_tick(&mut sim, dusk_of(11));
+        assert!(act_nothing(&mut sim).contains(&HomeEvent::ProjectDone {
+            project: id,
+            job: Job::Research {
+                discovery: "PLA-2c".into()
+            }
+        }));
+    }
+    #[test]
+    fn a_stop_before_dusk_loses_that_days_credit() {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, 179);
+        act(&mut sim, stop_action(0));
+        act_nothing(&mut sim);
+        act(&mut sim, research(0));
+        assert_eq!(sim.ledger().projects[&ProjectId(2)].done, 0);
+    }
+    #[test]
+    fn bench_2_cannot_be_stopped_while_its_nets_are_fixed() {
+        let mut sim = idle();
+        run_to_tick(&mut sim, 600);
+        assert_eq!(
+            refusal(&act(&mut sim, stop_action(1))),
+            Some(HomeRefusal::NotOffered)
+        );
+        run_to_tick(&mut sim, dawn_of(16) + 1);
+        assert_eq!(
+            act(&mut sim, stop_action(1)),
+            [HomeEvent::BenchFree { bench: BenchId(1) }]
+        );
+    }
+    #[test]
+    fn stop_on_an_idle_bench_is_refused() {
+        assert_eq!(
+            refusal(&act(&mut idle(), stop_action(0))),
+            Some(HomeRefusal::NotOffered)
+        );
+    }
+    #[test]
+    fn ready_a_use_takes_five_bench_days_and_banks_the_use() {
+        let mut sim = idle();
+        let data = sim.data().clone();
+        let job = Job::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
+        };
+        let project = start(sim.state_mut(), &data, &mut vec![], BenchId(0), job.clone());
+        run_to_tick(&mut sim, dusk_of(5));
+        let events = act_nothing(&mut sim);
+        assert!(events.contains(&HomeEvent::ProjectDone { project, job }));
+        assert!(events.contains(&HomeEvent::BenchFree { bench: BenchId(0) }));
+        assert_eq!(sim.ledger().readied, ["PLA-2c.Planet".to_string()].into());
+        assert_eq!(sim.ledger().aether, aether(475));
     }
 }

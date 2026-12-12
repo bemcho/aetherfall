@@ -96,6 +96,7 @@ impl HomeSim {
     fn apply(&mut self, action: &HomeAction) -> Result<(), HomeRefusal> {
         self.check(action)?;
         match action {
+            HomeAction::Stop { bench } => jobs::stop(&mut self.state, &mut self.events, *bench),
             HomeAction::Dismiss(prompt) => self.state.ledger.prompts.retain(|p| p != prompt),
             HomeAction::Assign { bench, job } => jobs::assign(
                 &mut self.state,
@@ -116,6 +117,7 @@ impl HomeSim {
             self.events.push(HomeEvent::PromptOpened(Prompt::StartCard));
         }
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
+        jobs::trial_check_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
         jobs::offers(&self.state, &self.data, bench)
@@ -127,6 +129,7 @@ impl HomeSim {
             Err(HomeRefusal::Blocked)
         } else {
             match action {
+                HomeAction::Stop { bench } => jobs::check_stop(&self.state, &self.data, *bench),
                 HomeAction::Dismiss(_) => Err(HomeRefusal::NotOffered),
                 HomeAction::Assign { bench, job } => {
                     jobs::check_assign(&self.state, &self.data, *bench, job)

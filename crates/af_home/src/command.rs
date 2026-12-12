@@ -14,6 +14,7 @@ pub struct HomeCommand {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeAction {
     Dismiss(Prompt),
+    Stop { bench: BenchId },
     Assign { bench: BenchId, job: JobChoice },
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -44,7 +45,7 @@ impl Prompt {
 }
 pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
     match action {
-        HomeAction::Assign { .. } => false,
+        HomeAction::Stop { .. } | HomeAction::Assign { .. } => false,
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
@@ -82,6 +83,7 @@ pub enum HomeRefusal {
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeEvent {
+    TrialHeld { project: ProjectId },
     BenchDay { bench: BenchId, project: ProjectId },
     ProjectDone { project: ProjectId, job: Job },
     BenchFree { bench: BenchId },
