@@ -48,6 +48,16 @@ pub enum Action {
     Pause,
     Stop,
     Follow,
+    GroupModifier,
+    Group1,
+    Group2,
+    Group3,
+    Group4,
+    Group5,
+    Group6,
+    Group7,
+    Group8,
+    Group9,
 }
 
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -143,6 +153,30 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .label("stop", "Stop the selection")
         .action("follow", Action::Follow, Binding::Key(KeyCode::KeyF))
         .label("follow", "Focus and follow the selected squad")
+        .action(
+            "group_modifier",
+            Action::GroupModifier,
+            Binding::Key(KeyCode::ControlLeft),
+        )
+        .label("group_modifier", "Group modifier")
+        .action("group_1", Action::Group1, Binding::Key(KeyCode::Digit1))
+        .label("group_1", "Group 1")
+        .action("group_2", Action::Group2, Binding::Key(KeyCode::Digit2))
+        .label("group_2", "Group 2")
+        .action("group_3", Action::Group3, Binding::Key(KeyCode::Digit3))
+        .label("group_3", "Group 3")
+        .action("group_4", Action::Group4, Binding::Key(KeyCode::Digit4))
+        .label("group_4", "Group 4")
+        .action("group_5", Action::Group5, Binding::Key(KeyCode::Digit5))
+        .label("group_5", "Group 5")
+        .action("group_6", Action::Group6, Binding::Key(KeyCode::Digit6))
+        .label("group_6", "Group 6")
+        .action("group_7", Action::Group7, Binding::Key(KeyCode::Digit7))
+        .label("group_7", "Group 7")
+        .action("group_8", Action::Group8, Binding::Key(KeyCode::Digit8))
+        .label("group_8", "Group 8")
+        .action("group_9", Action::Group9, Binding::Key(KeyCode::Digit9))
+        .label("group_9", "Group 9")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")

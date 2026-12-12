@@ -1,12 +1,17 @@
 //! Squad picking in deck metres and logical screen pixels.
 
-use af_sim::SquadId;
+use std::time::Duration;
+
+use af_sim::{SquadId, UnitTypeId};
 use bevy::math::{Rect, Vec2};
 
 pub(crate) const DRAG_PIXELS: f32 = 4.0;
+// Look value for double-click selection.
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(350);
 
 pub(crate) struct OnScreen {
     pub squad: SquadId,
+    pub unit: UnitTypeId,
     pub at: Vec2,
 }
 
@@ -20,6 +25,54 @@ pub(crate) fn box_select(bounds: Rect, squads: &[OnScreen]) -> Vec<SquadId> {
         .filter(|s| bounds.contains(s.at))
         .map(|s| s.squad)
         .collect()
+}
+
+pub(crate) fn same_type(clicked: SquadId, squads: &[OnScreen]) -> Vec<SquadId> {
+    let Some(clicked) = squads.iter().find(|squad| squad.squad == clicked) else {
+        return Vec::new();
+    };
+    squads
+        .iter()
+        .filter(|squad| squad.unit == clicked.unit)
+        .map(|squad| squad.squad)
+        .collect()
+}
+
+#[derive(Default)]
+pub(crate) struct ClickMemory(Option<(SquadId, Duration)>);
+
+impl ClickMemory {
+    pub(crate) fn click(&mut self, squad: SquadId, at: Duration) -> bool {
+        if self.0.is_some_and(|(previous, time)| {
+            previous == squad
+                && at
+                    .checked_sub(time)
+                    .is_some_and(|elapsed| elapsed <= DOUBLE_CLICK_TIME)
+        }) {
+            self.0 = None;
+            return true;
+        }
+        self.0 = Some((squad, at));
+        false
+    }
+}
+
+pub(crate) fn set_group(groups: &mut [Vec<SquadId>; 9], slot: usize, selection: &[SquadId]) {
+    groups[slot] = selection.to_vec();
+}
+
+pub(crate) fn recall_group(
+    groups: &mut [Vec<SquadId>; 9],
+    slot: usize,
+    alive: impl Fn(SquadId) -> bool,
+) -> &[SquadId] {
+    let group = &mut groups[slot];
+    prune(group, alive);
+    group
+}
+
+pub(crate) fn prune(selection: &mut Vec<SquadId>, alive: impl Fn(SquadId) -> bool) {
+    selection.retain(|&id| alive(id));
 }
 
 const PICK_REACH_M: f32 = 3.0;
@@ -104,27 +157,63 @@ fn extend_outline(outline: &mut Vec<Vec2>, points: impl Iterator<Item = Vec2>) {
 mod tests {
     use super::*;
 
+    fn on_screen(squad: u32, unit: u8, at: Vec2) -> OnScreen {
+        OnScreen {
+            squad: SquadId(squad),
+            unit: UnitTypeId(unit),
+            at,
+        }
+    }
+
     #[test]
     fn box_select_includes_centres_on_the_border_in_either_direction() {
         let a = Vec2::new(50.0, 60.0);
         let b = Vec2::new(150.0, 120.0);
         let squads = [
-            OnScreen {
-                squad: SquadId(1),
-                at: a,
-            },
-            OnScreen {
-                squad: SquadId(2),
-                at: b,
-            },
-            OnScreen {
-                squad: SquadId(3),
-                at: b + Vec2::X,
-            },
+            on_screen(1, 0, a),
+            on_screen(2, 0, b),
+            on_screen(3, 1, b + Vec2::X),
         ];
         for bounds in [Rect::from_corners(a, b), Rect::from_corners(b, a)] {
             assert_eq!(box_select(bounds, &squads), [SquadId(1), SquadId(2)]);
         }
+    }
+
+    #[test]
+    fn same_type_includes_only_matches_from_the_projected_squads() {
+        let squads = [
+            on_screen(1, 0, Vec2::ZERO),
+            on_screen(2, 0, Vec2::X),
+            on_screen(3, 1, Vec2::Y),
+        ];
+        assert_eq!(same_type(SquadId(2), &squads), [SquadId(1), SquadId(2)]);
+        assert!(same_type(SquadId(4), &squads).is_empty());
+    }
+
+    #[test]
+    fn a_double_click_requires_the_same_squad_within_350_ms_and_consumes_the_pair() {
+        let mut memory = ClickMemory::default();
+        let first = SquadId(1);
+        let second = SquadId(2);
+        assert!(!memory.click(first, Duration::ZERO));
+        assert!(memory.click(first, Duration::from_millis(350)));
+        assert!(!memory.click(first, Duration::from_millis(400)));
+        assert!(!memory.click(second, Duration::from_millis(450)));
+        assert!(!memory.click(second, Duration::from_millis(801)));
+        assert!(memory.click(second, Duration::from_millis(850)));
+    }
+
+    #[test]
+    fn a_group_is_replaced_and_recalled_without_its_lost_squads() {
+        let mut groups = Default::default();
+        let [first, second, third] = [1, 2, 3].map(SquadId);
+        set_group(&mut groups, 0, &[third]);
+        set_group(&mut groups, 0, &[first, second]);
+        assert_eq!(recall_group(&mut groups, 0, |id| id != second), &[first]);
+        assert_eq!(groups[0], [first]);
+        assert!(recall_group(&mut groups, 1, |_| true).is_empty());
+        assert!(recall_group(&mut groups, 0, |_| false).is_empty());
+        assert!(groups[0].is_empty());
     }
 
     #[test]
