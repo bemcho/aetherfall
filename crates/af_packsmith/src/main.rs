@@ -3,6 +3,7 @@
 
 mod checks;
 mod tables;
+mod words;
 
 use std::{
     env,
