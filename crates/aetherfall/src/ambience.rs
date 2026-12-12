@@ -1,6 +1,11 @@
 //! Piano Rain → Futurescapes stays on the same player across non-battle screens.
 
-use bevy::prelude::*;
+use std::{iter::Take, time::Duration};
+
+use bevy::{
+    audio::{AddAudioSource, AudioPlugin, ChannelCount, Decodable, Sample, SampleRate, Source},
+    prelude::*,
+};
 use gt_settings::{BaseVolume, SettingsOpen, VolumeChannel};
 
 use crate::{
@@ -12,29 +17,90 @@ pub(crate) const AMBIENCE: &str = "ambience";
 // M18 Task 8, A18-4 and the duration of one travel leg.
 const AMBIENT_VOLUME: f32 = 0.5;
 const FADE_SECONDS: f32 = 1.5;
+const MASTER_FRAMES: usize = 18_432_000;
 
 #[derive(Component)]
 struct HomeAmbience;
 
 #[derive(Resource)]
-struct AmbienceClip(Handle<AudioSource>);
+struct AmbienceClip(Handle<AmbienceSource>);
 
 pub(crate) fn add_ambience(app: &mut App, flags: &Flags) {
-    if flags.no_sound {
+    if flags.no_sound || !app.world().contains_resource::<Assets<AudioSource>>() {
         return;
     }
-    if let Some(mut sources) = app.world_mut().get_resource_mut::<Assets<AudioSource>>() {
-        let handle = sources.add(clip());
-        app.insert_resource(AmbienceClip(handle))
-            .add_systems(Update, mix_ambience);
+    if app.is_plugin_added::<AudioPlugin>() {
+        app.add_audio_source::<AmbienceSource>();
+    } else {
+        // Headless apps can exercise the mixer without opening an audio device.
+        app.init_resource::<Assets<AmbienceSource>>();
     }
+    let handle = app
+        .world_mut()
+        .resource_mut::<Assets<AmbienceSource>>()
+        .add(clip());
+    app.insert_resource(AmbienceClip(handle))
+        .add_systems(Update, mix_ambience);
 }
 
-fn clip() -> AudioSource {
-    AudioSource {
+#[derive(Asset, TypePath)]
+struct AmbienceSource(AudioSource);
+
+fn clip() -> AmbienceSource {
+    AmbienceSource(AudioSource {
         bytes: include_bytes!("../../../assets/audio/home-ambience.ogg")
             .as_slice()
             .into(),
+    })
+}
+
+impl Decodable for AmbienceSource {
+    type Decoder = AmbienceDecoder;
+
+    fn decoder(&self) -> Self::Decoder {
+        let decoder = self.0.decoder();
+        let channels = decoder.channels();
+        let sample_rate = decoder.sample_rate();
+        // The bundled Ogg's final packet declares 192 frames of discard padding.
+        // Bevy's Vorbis decoder yields them, so stop at the master's exact frame count.
+        AmbienceDecoder {
+            samples: decoder.take(MASTER_FRAMES * usize::from(channels.get())),
+            channels,
+            sample_rate,
+        }
+    }
+}
+
+struct AmbienceDecoder {
+    samples: Take<<AudioSource as Decodable>::Decoder>,
+    channels: ChannelCount,
+    sample_rate: SampleRate,
+}
+
+impl Iterator for AmbienceDecoder {
+    type Item = Sample;
+
+    fn next(&mut self) -> Option<Sample> {
+        self.samples.next()
+    }
+}
+
+impl Source for AmbienceDecoder {
+    fn current_span_len(&self) -> Option<usize> {
+        // Channel count and sample rate stay constant through the end of the clip.
+        None
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs(384))
     }
 }
 
@@ -75,19 +141,21 @@ fn mix_ambience(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use bevy::{
-        audio::{Decodable, PlaybackMode, Source},
-        state::app::StatesPlugin,
-        time::TimeUpdateStrategy,
-    };
+    use bevy::{audio::PlaybackMode, state::app::StatesPlugin, time::TimeUpdateStrategy};
 
     use super::*;
 
     #[test]
     fn ambience_decodes_to_the_exact_stereo_master_length() {
-        let decoder = clip().decoder();
+        let mut app = menu(&[]);
+        let player = bed(&mut app, 0.5);
+        let world = app.world();
+        let handle = &world.get::<AudioPlayer<AmbienceSource>>(player).unwrap().0;
+        let decoder = world
+            .resource::<Assets<AmbienceSource>>()
+            .get(handle)
+            .unwrap()
+            .decoder();
         assert_eq!(decoder.sample_rate().get(), 48_000);
         assert_eq!(decoder.channels().get(), 2);
         assert_eq!(decoder.count(), 18_432_000 * 2);
@@ -110,21 +178,22 @@ mod tests {
 
     fn bed(app: &mut App, level: f32) -> Entity {
         let world = app.world_mut();
-        let mut players = world.query_filtered::<Entity, With<AudioPlayer>>();
+        let mut players = world.query_filtered::<Entity, With<PlaybackSettings>>();
         let entity = players.single(world).unwrap();
         let player = world.entity(entity);
+        assert!(player.contains::<AudioPlayer<AmbienceSource>>());
         assert_eq!(player.get::<VolumeChannel>().unwrap().0, "ambience");
         assert_eq!(player.get::<BaseVolume>().unwrap().0, level);
-        assert!(matches!(
-            player.get::<PlaybackSettings>().unwrap().mode,
-            PlaybackMode::Loop
-        ));
+        let playback = player.get::<PlaybackSettings>().unwrap();
+        assert!(matches!(playback.mode, PlaybackMode::Loop));
+        assert_eq!(playback.start_position, None);
+        assert_eq!(playback.duration, None);
         entity
     }
 
     fn silent(app: &mut App) {
         let world = app.world_mut();
-        assert_eq!(world.query::<&AudioPlayer>().iter(world).count(), 0);
+        assert_eq!(world.query::<&PlaybackSettings>().iter(world).count(), 0);
     }
 
     #[test]
@@ -197,5 +266,6 @@ mod tests {
         let mut app = menu(&["--no-sound".into()]);
         silent(&mut app);
         assert!(app.world().resource::<Assets<AudioSource>>().is_empty());
+        assert!(!app.world().contains_resource::<Assets<AmbienceSource>>());
     }
 }

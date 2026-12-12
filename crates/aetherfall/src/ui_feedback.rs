@@ -1529,7 +1529,12 @@ mod tests {
         key_cue(&mut app, KeyCode::ArrowDown, &[(UiCue::Focus, root)]);
         key_cue(&mut app, KeyCode::Enter, &[(UiCue::Press, root)]);
         assert!(app.world().resource::<ReduceMotion>().setting);
-        assert_eq!(players(&mut app).len(), 1);
+        let voices: Vec<_> = players(&mut app)
+            .into_iter()
+            .filter(|(_, channel)| channel.0 == UI)
+            .collect();
+        assert_eq!(voices.len(), 1);
+        assert_clip(&app, voices[0].0, &gt_synth::menu_confirm());
     }
 
     #[test]

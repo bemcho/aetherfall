@@ -663,9 +663,10 @@ mod tests {
         assert_eq!(*border, BorderColor::all(UiTheme::PANEL_BORDER));
         assert_eq!(panel.border, UiRect::all(Val::Px(1.0)));
 
+        // An inactive tab uses the primary ink of a raised Slate action.
         for (text, ink, role) in [
             ("Display", UiTheme::ACCENT, UiFont::Heading),
-            ("Audio", UiTheme::SECONDARY_TEXT, UiFont::Heading),
+            ("Audio", UiTheme::PRIMARY_TEXT, UiFont::Heading),
             ("Mode", UiTheme::PRIMARY_TEXT, UiFont::Body),
             ("VSync", UiTheme::PRIMARY_TEXT, UiFont::Body),
             ("1280x720", UiTheme::PRIMARY_TEXT, UiFont::Mono),
@@ -678,6 +679,10 @@ mod tests {
             tap(&mut app, KeyCode::ArrowDown);
         }
         assert_apply(&mut app, true);
+
+        tap(&mut app, KeyCode::Tab);
+        assert_text(&mut app, "Display", UiTheme::PRIMARY_TEXT, UiFont::Heading);
+        assert_text(&mut app, "Audio", UiTheme::ACCENT, UiFont::Heading);
     }
 
     fn assert_text(app: &mut App, label: &str, ink: Color, role: UiFont) -> Entity {
