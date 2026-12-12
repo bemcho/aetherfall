@@ -307,6 +307,7 @@ fn the_menu_owns_the_arrows_and_holds_match_input() {
     tap(&mut app, KeyCode::ArrowDown);
     menu(&mut app, 1);
     tap(&mut app, KeyCode::ArrowRight);
+    super::shift_right_drag(&mut app, Vec2::new(100.0, 100.0));
     assert_eq!(orbit(&mut app), start);
 
     mouse(&mut app, MouseButton::Left, ButtonState::Pressed);

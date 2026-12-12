@@ -1,0 +1,527 @@
+use crate::time::Day;
+use af_cards::{
+    pattern::{PatternKind, PatternRow, parse_patterns},
+    tree::{TreeEntry, parse_tree},
+    use_row::{Area, Use},
+};
+use af_sim::fixed::PerMille;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, fmt, fs, path::Path};
+
+const HOME_RON: &str = include_str!("../../../data/home/home.ron");
+const TREE_FILE: &str = "tree_pla.ron";
+const TREE_RON: &str = include_str!("../../../data/home/tree_pla.ron");
+const PATTERNS_FILE: &str = "pattern_book.ron";
+const PATTERNS_RON: &str = include_str!("../../../data/home/pattern_book.ron");
+const MONTHS_PER_YEAR: u16 = 12; // V2 L470
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatternCheckRules {
+    pub kit_vp_limit_pm: PerMille,
+    pub targets: Vec<PatternTarget>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatternTarget {
+    pub target: String,
+    pub units: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeData {
+    pub clock: ClockRules,
+    pub calendar: CalendarRules,
+    pub start: StartRules,
+    pub income: IncomeRules,
+    pub jobs: JobRules,
+    pub shelf: ShelfRules,
+    pub pattern_check: PatternCheckRules,
+    #[serde(default)]
+    pub tree: Vec<TreeEntry>,
+    #[serde(default)]
+    pub patterns: Vec<PatternRow>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClockRules {
+    pub month_days: Day,
+    pub fast_from_day: Day,
+    pub fast_multiplier: u32,
+    pub hash_every_ticks: u32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarRules {
+    pub year: u16,
+    pub month: u16,
+    pub days_per_month: Day,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarDate {
+    pub year: u16,
+    pub month: u16,
+    pub day: Day,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartRules {
+    pub aether: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IncomeRules {
+    pub glean_per_day_aether: i32,
+}
+impl CalendarRules {
+    pub fn date_of(&self, day: Day) -> CalendarDate {
+        let offset = day - 1;
+        CalendarDate {
+            year: self.year,
+            month: self.month + offset / self.days_per_month,
+            day: offset % self.days_per_month + 1,
+        }
+    }
+    fn validate(&self, days: Day) -> Result<(), HomeDataError> {
+        if self.days_per_month == 0 {
+            return Err(HomeDataError::new(
+                "calendar.days_per_month",
+                "must be positive",
+            ));
+        }
+        if !(1..=MONTHS_PER_YEAR).contains(&self.month)
+            || days / self.days_per_month > MONTHS_PER_YEAR - self.month
+        {
+            return Err(HomeDataError::new(
+                "calendar.month",
+                "start and close must fall within the same year",
+            ));
+        }
+        Ok(())
+    }
+}
+impl ClockRules {
+    fn validate(&self) -> Result<(), HomeDataError> {
+        if self.month_days == 0 || self.month_days == Day::MAX {
+            return Err(HomeDataError::new(
+                "clock.month_days",
+                "must allow at least one day and a closing dawn",
+            ));
+        }
+        if !(1..=self.month_days + 1).contains(&self.fast_from_day) {
+            return Err(HomeDataError::new(
+                "clock.fast_from_day",
+                "must fall between day 1 and the close",
+            ));
+        }
+        if self.fast_multiplier == 0 {
+            return Err(HomeDataError::new(
+                "clock.fast_multiplier",
+                "must be positive",
+            ));
+        }
+        if self.hash_every_ticks == 0 {
+            return Err(HomeDataError::new(
+                "clock.hash_every_ticks",
+                "must be positive",
+            ));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeDataError {
+    pub file: String,
+    pub field: String,
+    pub message: String,
+}
+impl HomeDataError {
+    fn at(file: &str, field: &str, message: impl ToString) -> Self {
+        Self {
+            file: file.into(),
+            ..Self::new(field, message)
+        }
+    }
+    fn new(field: &str, message: impl ToString) -> Self {
+        Self {
+            file: "home.ron".into(),
+            field: field.into(),
+            message: message.to_string(),
+        }
+    }
+}
+impl fmt::Display for HomeDataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}: {}", self.file, self.field, self.message)
+    }
+}
+impl std::error::Error for HomeDataError {}
+impl HomeData {
+    pub fn builtin() -> Result<Self, HomeDataError> {
+        Self::parse(HOME_RON)
+    }
+    pub fn from_dir(dir: &Path) -> Result<Self, HomeDataError> {
+        let read = |file: &str| {
+            let path = dir.join("home").join(file);
+            fs::read_to_string(&path)
+                .map_err(|e| HomeDataError::at(file, "(read)", format!("{}: {e}", path.display())))
+        };
+        Self::load(&read("home.ron")?, &read(TREE_FILE)?, &read(PATTERNS_FILE)?)
+    }
+    pub fn parse(home_ron: &str) -> Result<Self, HomeDataError> {
+        Self::load(home_ron, TREE_RON, PATTERNS_RON)
+    }
+    fn load(home_ron: &str, tree: &str, patterns: &str) -> Result<Self, HomeDataError> {
+        let mut data: Self =
+            ron::from_str(home_ron).map_err(|e| HomeDataError::new("(parse)", e))?;
+        data.clock.validate()?;
+        data.calendar.validate(data.clock.month_days)?;
+        data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
+        data.validate_tree()?;
+        data.validate_jobs()?;
+        if data.shelf.aether < 0 {
+            return Err(HomeDataError::new(
+                "shelf.aether",
+                "expected a nonnegative price",
+            ));
+        }
+        if !(1..=data.clock.month_days).contains(&data.shelf.appears_after_days) {
+            return Err(HomeDataError::new(
+                "shelf.appears_after_days",
+                "expected a delay within the month",
+            ));
+        }
+        data.patterns =
+            parse_patterns(patterns).map_err(|e| HomeDataError::at(PATTERNS_FILE, "(parse)", e))?;
+        data.validate_patterns()?;
+        Ok(data)
+    }
+    fn validate_patterns(&self) -> Result<(), HomeDataError> {
+        let mut ids = BTreeSet::new();
+        for row in &self.patterns {
+            let error = |field: &str, message: &str| {
+                HomeDataError::at(PATTERNS_FILE, &format!("{}.{field}", row.id), message)
+            };
+            if !ids.insert(&row.id) {
+                return Err(error("id", "duplicate pattern"));
+            }
+            if self.entry(&row.discovery).is_none() {
+                return Err(error("discovery", "unknown discovery"));
+            }
+            if row.kind == PatternKind::Kit
+                && !self
+                    .pattern_check
+                    .targets
+                    .iter()
+                    .any(|t| t.target == row.target)
+            {
+                return Err(error("target", "unknown Kit target"));
+            }
+        }
+        Ok(())
+    }
+    fn validate_tree(&self) -> Result<(), HomeDataError> {
+        let mut ids = BTreeSet::new();
+        let mut uses = BTreeSet::new();
+        for entry in &self.tree {
+            if !ids.insert(&entry.id) {
+                return Err(HomeDataError::at(
+                    TREE_FILE,
+                    &format!("{}.id", entry.id),
+                    "duplicate discovery",
+                ));
+            }
+            for row in entry.rows() {
+                let error = |field: &str, message: &str| {
+                    HomeDataError::at(TREE_FILE, &format!("{}.{field}", row.id), message)
+                };
+                if row.discovery != entry.id {
+                    return Err(error("discovery", "must name its entry"));
+                }
+                if row.id != format!("{}.{:?}", entry.id, row.area) || !uses.insert(&row.id) {
+                    return Err(error("id", "expected a unique discovery.area"));
+                }
+            }
+            if entry.common_use.area != Area::Common {
+                return Err(HomeDataError::at(
+                    TREE_FILE,
+                    &format!("{}.area", entry.common_use.id),
+                    "expected Common",
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub fn entry(&self, id: &str) -> Option<&TreeEntry> {
+        self.tree.iter().find(|e| e.id == id)
+    }
+    pub fn use_row(&self, use_id: &str) -> Option<&Use> {
+        self.tree
+            .iter()
+            .flat_map(TreeEntry::rows)
+            .find(|u| u.id == use_id)
+    }
+    pub fn hash(&self) -> u64 {
+        let text = ron::to_string(self).expect("serializable home rules");
+        af_sim::hash::fnv1a(text.as_bytes())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobRules {
+    pub long_count: LongCountRules,
+    pub mending_nets: NetsRules,
+    pub ready_use: ReadyRules,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LongCountRules {
+    pub discovery: String,
+    pub bench: u8,
+    pub trial_bench_day: u16,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetsRules {
+    pub bench_days: u16,
+    pub tables_bench_days: u16,
+    pub pays_aether: i32,
+    pub fixed_bench: u8,
+    pub fixed_to_day: Day,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadyRules {
+    pub bench_days: u16,
+    pub tables_bench_days: u16,
+    pub from_day: Day,
+}
+impl HomeData {
+    fn validate_jobs(&self) -> Result<(), HomeDataError> {
+        let long = &self.jobs.long_count;
+        let nets = &self.jobs.mending_nets;
+        let ready = &self.jobs.ready_use;
+        let cost = self
+            .entry(&long.discovery)
+            .filter(|e| e.first_playable == af_cards::tree::Playable::Researchable)
+            .and_then(|e| e.cost)
+            .filter(|c| c.aether >= 0 && c.bench_days > 0)
+            .ok_or_else(|| {
+                HomeDataError::new(
+                    "jobs.long_count.discovery",
+                    "expected a researchable entry with a valid cost",
+                )
+            })?;
+        if !(1..=cost.bench_days).contains(&long.trial_bench_day) {
+            return Err(HomeDataError::new(
+                "jobs.long_count.trial_bench_day",
+                "outside the project",
+            ));
+        }
+        if long.bench > 1 {
+            return Err(HomeDataError::new(
+                "jobs.long_count.bench",
+                "expected Bench 0 or 1",
+            ));
+        }
+        if nets.fixed_bench > 1 || nets.fixed_bench == long.bench {
+            return Err(HomeDataError::new(
+                "jobs.mending_nets.fixed_bench",
+                "expected the other Bench",
+            ));
+        }
+        for (name, base, tables) in [
+            ("mending_nets", nets.bench_days, nets.tables_bench_days),
+            ("ready_use", ready.bench_days, ready.tables_bench_days),
+        ] {
+            if !(1..=base).contains(&tables) {
+                return Err(HomeDataError::new(
+                    &format!("jobs.{name}.tables_bench_days"),
+                    "expected positive days within the base length",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShelfRules {
+    pub aether: i32,
+    pub appears_after_days: u16,
+    pub hearth: i32,
+    pub plots: u8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invalid_pattern_references_name_the_row() {
+        for (old, new, field) in [
+            ("PLA-2d\", kind", "unknown\", kind", "discovery"),
+            ("Engineer", "unknown", "target"),
+        ] {
+            let err =
+                HomeData::load(HOME_RON, TREE_RON, &PATTERNS_RON.replace(old, new)).unwrap_err();
+            assert_eq!(err.file, "pattern_book.ron");
+            assert_eq!(err.field, format!("P-PLA-2d.{field}"));
+        }
+    }
+    #[test]
+    fn builtin_data_holds_the_seven_rows_and_the_start_purse() {
+        let d = HomeData::builtin().unwrap();
+        assert_eq!(d.tree.len(), 7);
+        assert_eq!(d.start.aether, 400); // V2 L1536
+        assert_eq!(
+            d.use_row("PLA-2c.People").unwrap().mark.as_deref(),
+            Some("Open Almanac")
+        );
+        assert_eq!(d.entry("PLA-2c").unwrap().name, "Long Count");
+    }
+    fn load_tree(text: &str) -> Result<HomeData, HomeDataError> {
+        let dir = std::env::temp_dir().join(format!(
+            "af-tree-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(dir.join("home")).unwrap();
+        fs::write(dir.join("home/home.ron"), HOME_RON).unwrap();
+        fs::write(dir.join("home/pattern_book.ron"), PATTERNS_RON).unwrap();
+        fs::write(dir.join("home/tree_pla.ron"), text).unwrap();
+        let result = HomeData::from_dir(&dir);
+        fs::remove_dir_all(dir).unwrap();
+        result
+    }
+    #[test]
+    fn a_use_whose_discovery_differs_from_its_row_is_refused_naming_file_and_field() {
+        let err = load_tree(&TREE_RON.replace(
+            r#""PLA-2c.People", discovery: "PLA-2c""#,
+            r#""PLA-2c.People", discovery: "PLA-2d""#,
+        ))
+        .unwrap_err();
+        assert_eq!(err.file, "tree_pla.ron");
+        assert_eq!(err.field, "PLA-2c.People.discovery");
+    }
+    #[test]
+    fn a_use_id_that_is_not_discovery_dot_area_is_refused() {
+        let err = load_tree(&TREE_RON.replace("PLA-2c.People", "PLA-2c.Peeple")).unwrap_err();
+        assert_eq!(err.file, "tree_pla.ron");
+        assert_eq!(err.field, "PLA-2c.Peeple.id");
+    }
+    #[test]
+    fn the_data_hash_ignores_comments_and_follows_values() {
+        let hash = HomeData::builtin().unwrap().hash();
+        assert_eq!(
+            load_tree(&TREE_RON.replace("// V2", "// citation"))
+                .unwrap()
+                .hash(),
+            hash
+        );
+        assert_ne!(
+            load_tree(&TREE_RON.replacen("aether: 200", "aether: 201", 1))
+                .unwrap()
+                .hash(),
+            hash
+        );
+    }
+
+    #[test]
+    fn the_builtin_home_data_loads_with_the_spec_values() {
+        let data = HomeData::builtin().unwrap();
+        assert_eq!(
+            data.clock,
+            ClockRules {
+                month_days: 45,
+                fast_from_day: 16,
+                fast_multiplier: 3,
+                hash_every_ticks: 60
+            }
+        );
+        assert_eq!(
+            data.calendar,
+            CalendarRules {
+                year: 340,
+                month: 1,
+                days_per_month: 30
+            }
+        );
+    }
+    #[test]
+    fn the_calendar_has_30_day_months() {
+        let calendar = HomeData::builtin().unwrap().calendar;
+        for (slice, month, day) in [(1, 1, 1), (30, 1, 30), (31, 2, 1), (45, 2, 15), (46, 2, 16)] {
+            assert_eq!(
+                calendar.date_of(slice),
+                CalendarDate {
+                    year: 340,
+                    month,
+                    day
+                }
+            );
+        }
+    }
+    #[test]
+    fn a_broken_home_file_names_the_file_and_the_field() {
+        for (old, new, field) in [
+            ("month_days: 45", "month_days: 0", "clock.month_days"),
+            ("month_days: 45", "month_days: 65535", "clock.month_days"),
+            (
+                "fast_from_day: 16",
+                "fast_from_day: 47",
+                "clock.fast_from_day",
+            ),
+            (
+                "fast_multiplier: 3",
+                "fast_multiplier: 0",
+                "clock.fast_multiplier",
+            ),
+            (
+                "hash_every_ticks: 60",
+                "hash_every_ticks: 0",
+                "clock.hash_every_ticks",
+            ),
+            ("month: 1", "month: 13", "calendar.month"),
+            ("month: 1", "month: 12", "calendar.month"),
+            (
+                "days_per_month: 30",
+                "days_per_month: 0",
+                "calendar.days_per_month",
+            ),
+        ] {
+            let text = HOME_RON.replace(old, new);
+            let error = HomeData::parse(&text).unwrap_err();
+            assert_eq!(error.file, "home.ron");
+            assert_eq!(error.field, field);
+        }
+        for (text, detail) in [
+            (HOME_RON.replace("clock: (", "clock: (speed: 2,"), "speed"),
+            ("(clock: (".to_owned(), "1:"),
+        ] {
+            let err = HomeData::parse(&text).unwrap_err();
+            assert_eq!(err.field, "(parse)");
+            assert!(err.to_string().contains("home.ron"));
+            assert!(err.message.contains(detail), "{err}");
+        }
+    }
+    #[test]
+    fn from_dir_reads_home_ron_under_home() {
+        assert_eq!(load_tree(TREE_RON).unwrap(), HomeData::builtin().unwrap());
+    }
+    #[test]
+    fn the_data_hash_follows_the_values_not_the_text() {
+        let hash = HomeData::builtin().unwrap().hash();
+        let spaced = HOME_RON.replace("//", " // note ").replace('\n', "\r\n");
+        assert_eq!(HomeData::parse(&spaced).unwrap().hash(), hash);
+        assert_ne!(
+            HomeData::parse(&HOME_RON.replace("fast_from_day: 16", "fast_from_day: 17"))
+                .unwrap()
+                .hash(),
+            hash
+        );
+    }
+}

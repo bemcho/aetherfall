@@ -10,7 +10,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 - U can start U001 and U002 independently (finish U001 with M005 fonts) and request missing screen designs (U018). Reserve U003 with M001, M002 and M010.
 
-- Fix B001–B006 on `camera-shift-rotate` (reviewed changes through b819a8c, current tip c99f451). Get a fresh review and gate the combined candidate today. The previous green walks predate the findings.
+- Get a fresh review and gate the combined camera and box-selection candidate. Earlier green walks predate the camera fixes and the box-selection check.
 - Land pause-menu → select-fix → playtest-integration → corrected camera, preserving the existing merges. Then start M3. R can repair packsmith and verify the pure Home branch now. M can check the elevation PIN, fonts and audio now.
 - **Owner only.** Hand-run merged local main (select, orbit, pause, Settings, resume and tide fall), then push Aetherfall main when satisfied. The Tripo models are the owner's (2026-12-12), so there is no rights-clearance step; approve any Table art credit spend before generation. Handmade kit work can proceed at zero credits.
 
@@ -28,20 +28,11 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 ## High priority
 
-### Review · [camera findings](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/launch-m2-strait-tide-falls-attempt1-111430-xu7ymhw8/result.md)
-
-- [ ] **[agent-1]** **B001 Reject occluded picks at 5 m.** `input.rs`. `pwq test` → both capsule/deck depth orders. Camera review Important 1. M.
-- [ ] **[agent-1]** **B002 Assign Shift and right press once in event order.** `camera.rs`, `input.rs`. `pwq test` → both same-frame orders and quick clicks. Camera review Important 2. M.
-- [ ] **[agent-1]** **B003 Raycast live section faces for orders.** `camera.rs`, `input.rs`. `pwq test` → shallow lean hits and departed faces. Camera review Important 3. M.
-- [ ] **[agent-1]** **B004 Exercise fog transitions at minimum zoom.** `sync.rs`. `pwq test` → five-tick entry/exit, Pylon and layer isolation. Camera review Nit 1. S.
-- [ ] **[agent-1]** **B005 Extract camera setup and edge pan policy.** `camera.rs`. `pwq test` → orbit, pan and playtest gates unchanged. Camera review Nit 2. S.
-- [ ] **[agent-1]** **B006 Describe close-range depth eligibility.** `arch-readme.md`. `pwq test` → both depth cases match the text. Camera review Nit 3. S. needs: B001.
-
 ### Playtest branches · [reports](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/)
 
 - [ ] **[agent-1]** **B007 Integrate pause-menu 0d150c9 with the Settings limit tracked in Shared T1.** `pause.rs`. `pwq verify` → skeleton pause, focus and resume. Reports pause-menu-rereview2.md. S. Serial, first merge in the playtest stack.
 - [ ] **[agent-1]** **B008 Integrate select-fix 256c1da and check ring limits.** `sync.rs`, `select.rs`. `pwq verify` → skeleton at 300 and 1,500 m plus 720×400 at 2×, check the 12 m Vigil cap. Reports select-fix5.md and select-fix-rereview3.md. M. Serial, shares input with pause.
-- [ ] **[agent-1]** **B009 Land the reviewed stack through d46a0dd and fixed camera.** `input.rs`, `camera.rs`, `pwq.json`. `pwq verify` → skeleton feet and cap, Shift orbit, F follow and tide-fall replay. Reports camera-shift-rotate.md. M. Serial, preserve both merges and re-review B001–B006.
+- [ ] **[agent-1]** **B009 Land the reviewed stack through d46a0dd and fixed camera.** `input.rs`, `camera.rs`, `pwq.json`. `pwq verify` → skeleton feet and cap, Shift orbit, F follow and tide-fall replay. Reports camera-shift-rotate.md. M. Serial, preserve both merges and re-review the camera fixes.
 - [ ] **[agent-1]** **B010 Set BEVY_ASSET_ROOT="$PWD" in both retained binary examples.** `README.md`. `pwq build` then run both examples with fonts loaded. M2 T15 · [hand run](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/briefs/m2-select-bug.md). S.
 
 ### Selection follow-up · [known limits](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/select-fix-rereview3.md)
@@ -59,10 +50,6 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 ### [M3](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m3-squads-fire-sight.md)
 
-- [ ] **[agent-1]** **B018 Seed squad combat rules and test kit.** `af_sim/squad.rs`, `data/balance.ron`. `pwq test` → layout replay. M3 T1. L. Serial, fixture layout.
-- [ ] **[agent-1]** **B019 Measure footprint cover.** `af_sim/grid.rs`. `pwq test` → outcrop boundaries. M3 T2. M.
-- [ ] **[agent-1]** **B020 Sample seat vision.** `af_sim/vision.rs`. `pwq test` → five-tick sight. M3 T3. M.
-- [ ] **[agent-1]** **B021 Choose targets and damage.** `af_sim/combat.rs`. `pwq test` → ties and armour. M3 T4. M.
 - [ ] **[agent-1]** **B022 Resolve timed volleys.** `af_sim/combat.rs`. `pwq test` → set time, accumulator and losses. M3 T5. L.
 - [ ] **[agent-1]** **B023 Apply suppression.** `af_sim/combat.rs`. `pwq test` → Pinned movement and recovery. M3 T6. M.
 - [ ] **[agent-1]** **B024 Issue combat orders.** `af_sim/command.rs`. `pwq test` → attack-move halt and Hold. M3 T7. M.
@@ -215,13 +202,6 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 
 ### [M10](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m10-ledger-benches-shelf.md) · 1 Home HUD
 
-- [ ] **[agent-2]** **R015 Seed af_cards tree and ledger layout.** `af_cards/`, `data/home/tree_pla.ron`. `pwq test` → tree load and goldens. M10 T1 · 1 Home HUD. L. Serial, layout.
-- [ ] **[agent-6]** **R016 Add Salt-packed Seals.** `af_cards/pattern.rs`, `data/home/pattern_book.ron`. `pwq test` → T12 Kit VP. M10 T2 · 1 Home HUD. S.
-- [ ] **[agent-2]** **R017 Credit dusk income.** `af_home/purse.rs`. `pwq test` → purse balances. M10 T3 · 1 Home HUD. M.
-- [ ] **[agent-2]** **R018 Run both Bench jobs.** `af_home/jobs.rs`. `pwq test` → Long Count proof and nets credit. M10 T4 · 1 Home HUD. M.
-- [ ] **[agent-2]** **R019 Stop and resume kite Trial.** `af_home/jobs.rs`. `pwq test` → Ready a use after proof. M10 T5 · 4 Trial. M.
-- [ ] **[agent-2]** **R020 Grow Garden shelves.** `af_home/shelf.rs`. `pwq test` → two Plot limits. M10 T6 · 1 Home HUD. M.
-- [ ] **[agent-6]** **R021 Record both Bench fixtures.** `af_home/tests/golden.rs`. `pwq test` → long_count_day10 and shelves_and_nets. M10 T7 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R022 Replay held Home actions.** `home/driver.rs`. `pwq test` → paused command hashes. M10 T8 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R023 Select places and stop with S.** `home/pick.rs`, `home/input.rs`. `pwq test` → hit and stop actions. M10 T9 · 1 Home HUD. M.
 - [ ] **[agent-2]** **R024 Expose hall progress, kite and case.** `home/views.rs`. `pwq test` → Bench state transitions. M10 T10 · 1 Home HUD. M.
@@ -231,9 +211,6 @@ Tasks 8–9 already exist on packsmith `m15-workshop` (60de64e). These are relea
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · parallel after M10 T1 · T10–14 in packsmith
 
-- [ ] **[agent-6]** **R028 Define cards and slice tags.** `af_cards/card.rs`, `af_cards/tags.rs`. `pwq test` → valid tags only. M15 T1 · 5 Library. M.
-- [ ] **[agent-2]** **R029 Load fixture and empty packs.** `af_cards/pack.rs`, `packs/slice/`. `pwq test` → stamp and placeholder. M15 T2 · 5 Library. M.
-- [ ] **[agent-2]** **R030 Price one-sentence rows.** `af_cards/price.rs`, `data/cards/bands.ron`. `pwq test` → check 27 bands. M15 T3 · 5 Library. M.
 - [ ] **[agent-2]** **R031 Build checker and sync workshop tables.** `af_packsmith/main.rs`, `af_packsmith/tests/fixtures/tables/`. `pwq test` → check 1 and quoted TSV, then T8 table diff. M15 T4 · 5 Library. M.
 - [ ] **[agent-6]** **R032 Enforce schema and fact checks.** `af_packsmith/checks.rs`. `pwq test` → 4–6 and 12–14 refusal rows. M15 T5 · 5 Library. M.
 - [ ] **[agent-6]** **R033 Enforce licence and game checks.** `af_packsmith/checks.rs`. `pwq test` → one refusal per remaining check. M15 T6 · 5 Library. M.
@@ -434,22 +411,14 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ### [Elevation](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-template-ui-elevation.md) · 11 Elevation · apply hooks in Aetherfall · M8 global constraints
 
-- [ ] **[agent-3]** **M001 Verify published elevation PIN at or after template main 112e8e2 and adopt one full SHA.** `Cargo.toml`, `Cargo.lock`. Compare remote main and PIN ancestry, then `pwq gate` with game rows intact. Elevation T4 · 11 Elevation. M. Serial, coordinate Shared T5 without downgrading.
-- [ ] **[agent-3]** **M002 Apply Brass-and-slate UiTheme to Raised controls and focus outlines.** `ui_theme.rs`. `pwq verify` → skeleton Settings and dialog focus. Elevation T2 · 11 Elevation. M.
-- [ ] **[agent-3]** **M003 Bind Motion and reduce-motion across dialogs and notices.** `ui_feedback.rs`, `ui_theme.rs`. `pwq test` → persisted switch removes travel. Elevation T3 · 11 Elevation. M.
-- [ ] **[agent-3]** **M004 Route UI sounds through the existing cue limiter.** `ui_feedback.rs`. `pwq test` → one cue per move or activation. Elevation T1 · 11 Elevation. M.
 - [ ] **[agent-5]** **M005 Match heading, body, medium and mono roles using installed fonts.** `assets/fonts/`, `ui_theme.rs`. `pwq verify` → skeleton glyphs and weights, no fallback. Elevation T2 fonts · 11 Elevation. M.
 - [ ] **[agent-5]** **M006 Complete stroke icons and real/fiction pills.** `assets/`, `ui_theme.rs`. `pwq test` → word labels stay visible. Elevation T2 icons · 11 Elevation. M.
-- [ ] **[agent-3]** **M007 Compare raised, pressed and reduced states with Elevation.dc.html.** `ui_feedback.rs`. `pwq verify` → skeleton Settings screenshot pairs, B keeps navigation. Elevation T3 board · 11 Elevation. M.
 
 ### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md) · 1 Home HUD · audio decision · reuse for M18 T8
 
-- [ ] **[agent-5]** **M008 Package the [Ogg q9 loop](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience/home-ambience-q9.ogg) with Bevy vorbis beside wav.** `assets/audio/`, `Cargo.toml`. `pwq test` → 48 kHz stereo decodes to exactly 18,432,000 frames. M8 T11 asset · 1 Home HUD. M. Owner audio decision 2026-12-12.
-- [ ] **[agent-3]** **M009 Loop Piano Rain → Futurescapes on ambience outside battles.** `ambience.rs`. `pwq test` → one bed in menu, Settings, Pause, Home, research and Results, fade on battle transitions. M8 T11 bed · 1 Home HUD. M. B owns combat loops, needs: M008.
 
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD
 
-- [ ] **[agent-5]** **M010 Restyle nine shared widget primitives and anchors in one batch.** `widgets.rs`. `pwq test` → widget layout and offscreen anchor tests. M11 T1 · 1 Home HUD. L. Serial, one file.
 - [ ] **[agent-3]** **M011 Move battle HUD call sites to widgets via B.** `hud.rs`, `panels.rs`, `strip_ui.rs`. `pwq verify` → full HUD before/after screenshots and baseline parity. M11 T1 HUD · 1 Home HUD. M. needs: B116, M010.
 
 ## Medium priority

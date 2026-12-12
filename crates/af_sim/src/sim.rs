@@ -1,7 +1,7 @@
 //! Match construction, command application and the deterministic tick.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     hash::{Hash, Hasher},
 };
@@ -9,6 +9,7 @@ use std::{
 use crate::{
     AnchorId, AnchorPart, IslandId, IslandKind, Layer, Len, Pos3, Seat, SquadId, Tick, aether,
     body::Body,
+    combat::{Cover, cover_of},
     command::{Action, Command, Refusal},
     data::{CapRules, GameData, TideRules},
     economy::Player,
@@ -64,6 +65,7 @@ pub(crate) struct MatchState {
     pub(crate) players: [Player; 2],
     /// The scenario's scripted hits, read by phase 3.
     pub(crate) hits: Vec<ScriptedHit>,
+    pub(crate) visible: [BTreeSet<SquadId>; 2],
 }
 
 pub struct Sim {
@@ -97,6 +99,7 @@ impl Sim {
             destruction: Vec::new(),
             players: Seat::BOTH.map(|seat| start_player(&data, seat, setup.scenario.aether)),
             hits: Vec::new(),
+            visible: Default::default(),
         };
         for (index, spawn) in setup.scenario.squads.iter().enumerate() {
             spawn_squad(&mut state, &data, spawn).map_err(|why| SetupError {
@@ -127,7 +130,16 @@ impl Sim {
         apply_commands(&mut self.state, &mut self.events, commands);
         phase_hits(&mut self.state, &self.data, &mut self.events);
         phase_tide(&mut self.state, &self.data, &mut self.events);
+        crate::vision::update_visible(&mut self.state, &self.data);
+        crate::combat::retarget(&mut self.state, &self.data);
         movement::move_squads(&mut self.state, &self.data);
+        for squad in self.state.squads.values_mut() {
+            let rate = self.data.unit(squad.unit).weapon.fire_rate_pm;
+            squad.accumulator = squad
+                .accumulator
+                .saturating_add(rate)
+                .min(self.data.balance.combat.accumulator_full);
+        }
         phase_bodies(&mut self.state, &self.data);
         phase_falls(&mut self.state, &self.data, &mut self.events);
         self.state.tick = self.state.tick.saturating_add(1);
@@ -219,17 +231,34 @@ impl Sim {
         self.state.squads.get(&id)
     }
 
+    pub fn cover(&self, squad: SquadId) -> Cover {
+        self.squad(squad)
+            .map_or(Cover::None, |s| cover_of(&self.state, &self.data, s))
+    }
+
     pub fn world_pos(&self, squad: &Squad) -> Pos3 {
-        let Place::Ground { island, pos, .. } = squad.place else {
-            // M5 fills Span and Transfer
-            unreachable!("M1 squads stay on the ground");
-        };
-        let deck = &self.state.islands[usize::from(island.0)];
-        Pos3 {
-            x: deck.centre.x + pos.x,
-            y: deck.centre.y + pos.y,
-            alt: deck.deck_alt,
-        }
+        world_pos(&self.state, &self.data, squad)
+    }
+    pub fn sees(&self, seat: Seat, squad: SquadId) -> bool {
+        crate::vision::sees(&self.state, seat, squad)
+    }
+}
+
+pub(crate) fn world_pos(state: &MatchState, data: &GameData, squad: &Squad) -> Pos3 {
+    let Place::Ground { island, pos, layer } = squad.place else {
+        // M5 fills Span and Transfer
+        unreachable!("M1 squads stay on the ground");
+    };
+    let deck = &state.islands[usize::from(island.0)];
+    Pos3 {
+        x: deck.centre.x + pos.x,
+        y: deck.centre.y + pos.y,
+        alt: match layer {
+            Layer::Deck => deck.deck_alt,
+            Layer::Underside => {
+                deck.deck_alt - crate::metres(i64::from(data.balance.fall.underside_drop_m))
+            }
+        },
     }
 }
 
@@ -268,9 +297,6 @@ fn spawn_squad(state: &mut MatchState, data: &GameData, spawn: &SquadSpawn) -> R
         .grids
         .get_mut(usize::from(island.0))
         .ok_or_else(|| format!("island {} is out of range", island.0))?;
-    if layer != Layer::Deck {
-        return Err(format!("layer {layer:?} is unavailable for spawns"));
-    }
     let grid = &mut grids[layer as usize];
     if !grid.walkable(cell) {
         return Err(format!("cell {cell:?} is outside the grid or unwalkable"));
@@ -294,6 +320,11 @@ fn spawn_squad(state: &mut MatchState, data: &GameData, spawn: &SquadSpawn) -> R
             place: Place::Ground { island, layer, pos },
             order: Order::Idle,
             step_carry: 0,
+            still_ticks: 0,
+            accumulator: 0,
+            suppression: 0,
+            last_fired_on: 0,
+            target: None,
         },
     );
     Ok(())
@@ -330,7 +361,10 @@ fn check_hit(state: &MatchState, hit: &ScriptedHit) -> Result<(), String> {
 
 fn check_action(state: &MatchState, seat: Seat, action: &Action) -> Result<(), Refusal> {
     let squads = match action {
-        Action::Move { squads, .. } | Action::Stop { squads } => squads,
+        Action::Move { squads, .. }
+        | Action::Attack { squads, .. }
+        | Action::Hold { squads }
+        | Action::Stop { squads } => squads,
     };
     if squads.is_empty() {
         return Err(Refusal::UnknownId);
@@ -370,9 +404,19 @@ fn apply_commands(state: &mut MatchState, events: &mut Vec<SimEvent>, commands: 
                     movement::order_move(state, id, *to, *attack);
                 }
             }
+            Action::Attack { squads, target } => {
+                for &id in squads {
+                    movement::order_stop(state, id, Order::Attack { target: *target });
+                }
+            }
+            Action::Hold { squads } => {
+                for &id in squads {
+                    movement::order_stop(state, id, Order::Hold);
+                }
+            }
             Action::Stop { squads } => {
                 for &id in squads {
-                    movement::order_stop(state, id);
+                    movement::order_stop(state, id, Order::Idle);
                 }
             }
         }
@@ -575,6 +619,40 @@ fn flood_damage(state: &mut MatchState, data: &GameData, island: IslandId) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_accumulator_fills_at_the_fire_rate_and_holds_at_full() {
+        use crate::testkit::{BELLWETHER, run, staged};
+        let (mut sim, ids) =
+            staged(&[(Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37)]); // fire_rate_pm 900
+        run(&mut sim, &[], 21); // 22 steps
+        assert_eq!(sim.squad(ids[0]).unwrap().accumulator, 19_800);
+        run(&mut sim, &[], 22);
+        assert_eq!(sim.squad(ids[0]).unwrap().accumulator, 20_000); // 20,700 held at full
+    }
+
+    #[test]
+    fn a_scenario_squad_may_start_on_the_underside() {
+        use crate::testkit::{BELLWETHER, staged};
+        let (sim, ids) = staged(&[(
+            Seat::West,
+            "Salvage Crew",
+            BELLWETHER,
+            Layer::Underside,
+            20,
+            37,
+        )]);
+        let grid = sim.grid(BELLWETHER, Layer::Underside);
+        let cell = Cell { col: 20, row: 37 };
+        assert_eq!(
+            sim.squad(ids[0]).unwrap().place,
+            Place::Ground {
+                island: BELLWETHER,
+                layer: Layer::Underside,
+                pos: grid.centre(cell)
+            }
+        );
+        assert_eq!(grid.resting(cell), Some(ids[0]));
+    }
     use super::*;
     use crate::{BridgeId, Cell, Faction, UnitTypeId, aether, metres, trace::Scenario};
 
@@ -740,13 +818,6 @@ mod tests {
                     ..spawn.at
                 },
                 "island",
-            ),
-            (
-                Dest {
-                    layer: Layer::Underside,
-                    ..spawn.at
-                },
-                "layer",
             ),
         ] {
             setup.scenario.squads[0] = SquadSpawn {

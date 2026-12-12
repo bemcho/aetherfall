@@ -1,12 +1,20 @@
 //! Events raised during the most recent simulation step.
 
-use crate::{AnchorId, IslandId, Seat, SectionId, SquadId, command::Refusal};
+use crate::{AnchorId, IslandId, Seat, SectionId, SquadId, Target, command::Refusal};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SimEvent {
     Refused {
         seat: Seat,
         reason: Refusal,
+    },
+    VolleyFired {
+        squad: SquadId,
+        target: Target,
+    },
+    UnderAttack {
+        seat: Seat,
+        what: Target,
     },
     SquadLost {
         squad: SquadId,

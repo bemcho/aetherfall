@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav"] }
+bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav", "vorbis"] }
 af_sim = { workspace = true }
 ron = { workspace = true }
 gt_playtest = { workspace = true }

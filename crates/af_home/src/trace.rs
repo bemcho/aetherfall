@@ -1,0 +1,233 @@
+use crate::{
+    command::HomeCommand,
+    data::HomeData,
+    sim::{HomeSetup, HomeSim},
+    time::HomeTick,
+};
+use af_sim::trace::hash_line;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::fmt::Write as _;
+
+pub const HOME_LAYOUT_VERSION: u32 = 2;
+const PREFIX: &str = "aetherfall-home-log 1 data=";
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct HomeLog {
+    pub data_hash: u64,
+    pub pack_hash: Option<String>,
+    pub setup: HomeSetup,
+    pub commands: Vec<HomeCommand>,
+}
+impl HomeLog {
+    pub fn new(data_hash: u64, pack_hash: Option<String>, setup: HomeSetup) -> Self {
+        Self {
+            data_hash,
+            pack_hash,
+            setup,
+            commands: vec![],
+        }
+    }
+
+    fn accepts_tick(&self, tick: HomeTick) -> bool {
+        self.commands.last().is_none_or(|last| last.tick <= tick)
+    }
+    pub fn push(&mut self, c: HomeCommand) {
+        assert!(
+            self.accepts_tick(c.tick),
+            "commands must be stamped in non-decreasing tick order"
+        );
+        self.commands.push(c);
+    }
+    pub fn for_tick(&self, t: HomeTick) -> &[HomeCommand] {
+        let start = self.commands.partition_point(|c| c.tick < t);
+        let rest = &self.commands[start..];
+        &rest[..rest.partition_point(|c| c.tick == t)]
+    }
+
+    pub fn to_text(&self) -> String {
+        let pack = self.pack_hash.as_deref().unwrap_or("none");
+        let mut text = format!("{PREFIX}{:016x} pack={pack}\n", self.data_hash);
+        writeln!(
+            text,
+            "{}",
+            ron::to_string(&self.setup).expect("serializable home setup")
+        )
+        .unwrap();
+        for command in &self.commands {
+            writeln!(
+                text,
+                "{}",
+                ron::to_string(command).expect("serializable home command")
+            )
+            .unwrap();
+        }
+        text
+    }
+    pub fn from_text(text: &str) -> Result<Self, String> {
+        let mut lines = text.lines();
+        let (hash, pack) = lines.next().and_then(parse_header).ok_or(
+            "line 1: expected aetherfall-home-log 1 data=<16 hex digits> pack=<hash or none>",
+        )?;
+        let setup = parse_line(2, lines.next().ok_or("line 2: missing home setup")?)?;
+        let mut log = Self::new(hash, pack, setup);
+        for (index, line) in lines.enumerate() {
+            let number = index + 3;
+            let command: HomeCommand = parse_line(number, line)?;
+            if !log.accepts_tick(command.tick) {
+                return Err(format!(
+                    "line {number}: command tick precedes the previous command"
+                ));
+            }
+            log.push(command);
+        }
+        Ok(log)
+    }
+}
+fn parse_header(line: &str) -> Option<(u64, Option<String>)> {
+    let (data, pack) = line.strip_prefix(PREFIX)?.split_once(" pack=")?;
+    if data.len() != 16
+        || !data.bytes().all(|b| b.is_ascii_hexdigit())
+        || pack.is_empty()
+        || pack.contains(char::is_whitespace)
+    {
+        return None;
+    }
+    Some((
+        u64::from_str_radix(data, 16).ok()?,
+        (pack != "none").then(|| pack.to_owned()),
+    ))
+}
+fn parse_line<T: DeserializeOwned>(number: usize, line: &str) -> Result<T, String> {
+    ron::from_str(line).map_err(|e| format!("line {number}: {e}"))
+}
+
+/// Observe each attempted step once, including refusals at a held tick.
+pub fn replay_steps(
+    sim: &mut HomeSim,
+    log: &HomeLog,
+    until: HomeTick,
+    mut observe: impl FnMut(HomeTick, &HomeSim),
+) {
+    while sim.tick() < until {
+        let before = sim.tick();
+        let commands = log.for_tick(before);
+        if sim.blocked() && commands.is_empty() {
+            break;
+        }
+        sim.step(commands);
+        observe(before, sim);
+        // All commands at this tick have been consumed. Later commands cannot unblock it.
+        if sim.tick() == before {
+            break;
+        }
+    }
+}
+
+pub fn run_log(data: HomeData, log: &HomeLog, until: HomeTick) -> Vec<String> {
+    let mut sim = HomeSim::new(data, &log.setup).unwrap_or_else(|e| panic!("{e}"));
+    let mut lines = vec![];
+    replay_steps(&mut sim, log, until, |before, sim| {
+        if sim.tick() > before && sim.tick().is_multiple_of(sim.data().clock.hash_every_ticks) {
+            lines.push(hash_line(sim.tick(), sim.state_hash()));
+        }
+    });
+    lines
+}
+pub fn run_to_block(sim: &mut HomeSim, limit: HomeTick) {
+    for _ in 0..limit {
+        if sim.blocked() {
+            break;
+        }
+        sim.step(&[]);
+    }
+}
+pub fn home_hashes_text(lines: &[String]) -> String {
+    let mut text = format!("layout {HOME_LAYOUT_VERSION}\n");
+    for line in lines {
+        writeln!(text, "{line}").unwrap();
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::{HomeAction, Prompt};
+    fn log() -> HomeLog {
+        HomeLog::new(
+            HomeData::builtin().unwrap().hash(),
+            None,
+            HomeSetup {
+                age_seed: 1,
+                fast_from_start: false,
+            },
+        )
+    }
+    fn dismiss(tick: HomeTick, p: Prompt) -> HomeCommand {
+        HomeCommand {
+            tick,
+            action: HomeAction::Dismiss(p),
+        }
+    }
+    #[test]
+    fn a_home_log_survives_its_text() {
+        let mut log = log();
+        log.push(dismiss(1, Prompt::StartCard));
+        log.push(dismiss(3, Prompt::Say));
+        let text = log.to_text();
+        assert_eq!(text.lines().count(), 4);
+        assert_eq!(
+            text.lines().next().unwrap(),
+            format!(
+                "aetherfall-home-log 1 data={:016x} pack=none",
+                log.data_hash
+            )
+        );
+        assert_eq!(HomeLog::from_text(&text).unwrap(), log);
+    }
+    #[test]
+    fn a_home_log_with_a_bad_line_names_it() {
+        assert!(HomeLog::from_text("bad").unwrap_err().contains("line 1"));
+        assert!(
+            HomeLog::from_text(&(log().to_text() + "bad"))
+                .unwrap_err()
+                .contains("line 3")
+        );
+        let mut log = log();
+        log.push(dismiss(3, Prompt::Say));
+        let text = log.to_text() + &ron::to_string(&dismiss(2, Prompt::Echo)).unwrap();
+        assert!(HomeLog::from_text(&text).unwrap_err().contains("line 4"));
+    }
+    #[test]
+    fn hash_lines_come_every_60_ticks_and_never_for_tick_0() {
+        let mut log = log();
+        log.push(dismiss(1, Prompt::StartCard));
+        let lines = run_log(HomeData::builtin().unwrap(), &log, 150);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("60 "));
+        assert!(lines[1].starts_with("120 "));
+    }
+    #[test]
+    fn run_log_stops_at_the_start_card_when_the_log_does_not_dismiss_it() {
+        assert!(run_log(HomeData::builtin().unwrap(), &log(), 720).is_empty());
+    }
+    #[test]
+    fn a_refusal_and_an_unreachable_future_command_cannot_repeat_a_held_tick() {
+        let mut data = HomeData::builtin().unwrap();
+        data.clock.hash_every_ticks = 1;
+        let mut log = log();
+        log.push(dismiss(1, Prompt::Say));
+        log.push(dismiss(2, Prompt::StartCard));
+        let lines = run_log(data, &log, 720);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("1 "));
+    }
+    #[test]
+    fn run_to_block_stops_at_a_block_or_after_the_limit() {
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log().setup).unwrap();
+        run_to_block(&mut sim, 100);
+        assert_eq!(sim.tick(), 1);
+        sim.step(&[dismiss(1, Prompt::StartCard)]);
+        run_to_block(&mut sim, 100);
+        assert_eq!(sim.tick(), 102);
+    }
+}

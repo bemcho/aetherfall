@@ -10,6 +10,7 @@ name = "af-headless"
 path = "src/main.rs"
 
 [dependencies]
+af_home.workspace = true
 af_sim.workspace = true
 
 [dev-dependencies]
