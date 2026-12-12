@@ -1,18 +1,20 @@
-use af_cards::pattern::{PatternKind, PatternRow, parse_patterns};
-use af_sim::fixed::PerMille;
-const PATTERNS_FILE: &str = "pattern_book.ron";
-const PATTERNS_RON: &str = include_str!("../../../data/home/pattern_book.ron");
+use crate::time::Day;
 use af_cards::{
+    pattern::{PatternKind, PatternRow, parse_patterns},
     tree::{TreeEntry, parse_tree},
     use_row::{Area, Use},
 };
-use std::collections::BTreeSet;
-const TREE_RON: &str = include_str!("../../../data/home/tree_pla.ron");
-const TREE_FILE: &str = "tree_pla.ron";
-use crate::time::Day;
+use af_sim::fixed::PerMille;
 use serde::{Deserialize, Serialize};
-use std::{fmt, fs, path::Path};
+use std::{collections::BTreeSet, fmt, fs, path::Path};
+
 const HOME_RON: &str = include_str!("../../../data/home/home.ron");
+const TREE_FILE: &str = "tree_pla.ron";
+const TREE_RON: &str = include_str!("../../../data/home/tree_pla.ron");
+const PATTERNS_FILE: &str = "pattern_book.ron";
+const PATTERNS_RON: &str = include_str!("../../../data/home/pattern_book.ron");
+const MONTHS_PER_YEAR: u16 = 12; // V2 L470
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatternCheckRules {
@@ -25,20 +27,19 @@ pub struct PatternTarget {
     pub target: String,
     pub units: Vec<String>,
 }
-const MONTHS_PER_YEAR: u16 = 12; // V2 L470
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HomeData {
-    pub jobs: JobRules,
-    pub shelf: ShelfRules,
     pub clock: ClockRules,
     pub calendar: CalendarRules,
     pub start: StartRules,
     pub income: IncomeRules,
+    pub jobs: JobRules,
+    pub shelf: ShelfRules,
+    pub pattern_check: PatternCheckRules,
     #[serde(default)]
     pub tree: Vec<TreeEntry>,
-    pub pattern_check: PatternCheckRules,
     #[serde(default)]
     pub patterns: Vec<PatternRow>,
 }
@@ -269,6 +270,93 @@ impl HomeData {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobRules {
+    pub long_count: LongCountRules,
+    pub mending_nets: NetsRules,
+    pub ready_use: ReadyRules,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LongCountRules {
+    pub discovery: String,
+    pub bench: u8,
+    pub trial_bench_day: u16,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetsRules {
+    pub bench_days: u16,
+    pub tables_bench_days: u16,
+    pub pays_aether: i32,
+    pub fixed_bench: u8,
+    pub fixed_to_day: Day,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadyRules {
+    pub bench_days: u16,
+    pub tables_bench_days: u16,
+    pub from_day: Day,
+}
+impl HomeData {
+    fn validate_jobs(&self) -> Result<(), HomeDataError> {
+        let long = &self.jobs.long_count;
+        let nets = &self.jobs.mending_nets;
+        let ready = &self.jobs.ready_use;
+        let cost = self
+            .entry(&long.discovery)
+            .filter(|e| e.first_playable == af_cards::tree::Playable::Researchable)
+            .and_then(|e| e.cost)
+            .filter(|c| c.aether >= 0 && c.bench_days > 0)
+            .ok_or_else(|| {
+                HomeDataError::new(
+                    "jobs.long_count.discovery",
+                    "expected a researchable entry with a valid cost",
+                )
+            })?;
+        if !(1..=cost.bench_days).contains(&long.trial_bench_day) {
+            return Err(HomeDataError::new(
+                "jobs.long_count.trial_bench_day",
+                "outside the project",
+            ));
+        }
+        if long.bench > 1 {
+            return Err(HomeDataError::new(
+                "jobs.long_count.bench",
+                "expected Bench 0 or 1",
+            ));
+        }
+        if nets.fixed_bench > 1 || nets.fixed_bench == long.bench {
+            return Err(HomeDataError::new(
+                "jobs.mending_nets.fixed_bench",
+                "expected the other Bench",
+            ));
+        }
+        for (name, base, tables) in [
+            ("mending_nets", nets.bench_days, nets.tables_bench_days),
+            ("ready_use", ready.bench_days, ready.tables_bench_days),
+        ] {
+            if !(1..=base).contains(&tables) {
+                return Err(HomeDataError::new(
+                    &format!("jobs.{name}.tables_bench_days"),
+                    "expected positive days within the base length",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShelfRules {
+    pub aether: i32,
+    pub appears_after_days: u16,
+    pub hearth: i32,
+    pub plots: u8,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,90 +524,4 @@ mod tests {
             hash
         );
     }
-}
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct JobRules {
-    pub long_count: LongCountRules,
-    pub mending_nets: NetsRules,
-    pub ready_use: ReadyRules,
-}
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LongCountRules {
-    pub discovery: String,
-    pub bench: u8,
-    pub trial_bench_day: u16,
-}
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NetsRules {
-    pub bench_days: u16,
-    pub tables_bench_days: u16,
-    pub pays_aether: i32,
-    pub fixed_bench: u8,
-    pub fixed_to_day: Day,
-}
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReadyRules {
-    pub bench_days: u16,
-    pub tables_bench_days: u16,
-    pub from_day: Day,
-}
-impl HomeData {
-    fn validate_jobs(&self) -> Result<(), HomeDataError> {
-        let long = &self.jobs.long_count;
-        let nets = &self.jobs.mending_nets;
-        let ready = &self.jobs.ready_use;
-        let cost = self
-            .entry(&long.discovery)
-            .filter(|e| e.first_playable == af_cards::tree::Playable::Researchable)
-            .and_then(|e| e.cost)
-            .filter(|c| c.aether >= 0 && c.bench_days > 0)
-            .ok_or_else(|| {
-                HomeDataError::new(
-                    "jobs.long_count.discovery",
-                    "expected a researchable entry with a valid cost",
-                )
-            })?;
-        if !(1..=cost.bench_days).contains(&long.trial_bench_day) {
-            return Err(HomeDataError::new(
-                "jobs.long_count.trial_bench_day",
-                "outside the project",
-            ));
-        }
-        if long.bench > 1 {
-            return Err(HomeDataError::new(
-                "jobs.long_count.bench",
-                "expected Bench 0 or 1",
-            ));
-        }
-        if nets.fixed_bench > 1 || nets.fixed_bench == long.bench {
-            return Err(HomeDataError::new(
-                "jobs.mending_nets.fixed_bench",
-                "expected the other Bench",
-            ));
-        }
-        for (name, base, tables) in [
-            ("mending_nets", nets.bench_days, nets.tables_bench_days),
-            ("ready_use", ready.bench_days, ready.tables_bench_days),
-        ] {
-            if !(1..=base).contains(&tables) {
-                return Err(HomeDataError::new(
-                    &format!("jobs.{name}.tables_bench_days"),
-                    "expected positive days within the base length",
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ShelfRules {
-    pub aether: i32,
-    pub appears_after_days: u16,
-    pub hearth: i32,
-    pub plots: u8,
 }

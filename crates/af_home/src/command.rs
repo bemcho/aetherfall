@@ -14,9 +14,9 @@ pub struct HomeCommand {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeAction {
     Dismiss(Prompt),
-    PlaceShelf { plot: PlotId },
-    Stop { bench: BenchId },
     Assign { bench: BenchId, job: JobChoice },
+    Stop { bench: BenchId },
+    PlaceShelf { plot: PlotId },
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -86,14 +86,14 @@ pub enum HomeRefusal {
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeEvent {
-    ShelfPlaced { plot: PlotId },
-    ShelfBuilt { plot: PlotId },
-    TrialHeld { project: ProjectId },
-    BenchDay { bench: BenchId, project: ProjectId },
-    ProjectDone { project: ProjectId, job: Job },
-    BenchFree { bench: BenchId },
     Refused { reason: HomeRefusal },
     DayBegan { day: Day },
     PromptOpened(Prompt),
     Dusk { banked: af_sim::fixed::Aether60 },
+    BenchDay { bench: BenchId, project: ProjectId },
+    ProjectDone { project: ProjectId, job: Job },
+    BenchFree { bench: BenchId },
+    TrialHeld { project: ProjectId },
+    ShelfPlaced { plot: PlotId },
+    ShelfBuilt { plot: PlotId },
 }

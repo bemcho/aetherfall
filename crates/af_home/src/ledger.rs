@@ -1,10 +1,7 @@
 use crate::{
     command::Prompt,
-    time::{Day, HomeTick},
-};
-use crate::{
     ids::{BenchId, PlotId, ProjectId},
-    time::BenchDays,
+    time::{BenchDays, Day, HomeTick},
 };
 use af_sim::fixed::Aether60;
 use serde::{Deserialize, Serialize};

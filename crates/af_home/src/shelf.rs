@@ -59,25 +59,21 @@ pub(crate) fn appear_at_dawn(state: &mut HomeState, data: &HomeData, events: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        command::HomeAction,
-        testkit::{self, *},
-        time::dawn_of,
-    };
+    use crate::{command::HomeAction, testkit::*, time::dawn_of};
     fn place_action(id: u8) -> HomeAction {
         HomeAction::PlaceShelf { plot: PlotId(id) }
     }
     #[test]
     fn a_shelf_costs_90_and_appears_four_days_later() {
         // V2 L1528; R60
-        let mut sim = testkit::home();
-        testkit::dismiss_start_card(&mut sim); // tick 2, day 1
-        let ev = testkit::act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
+        let mut sim = home();
+        dismiss_start_card(&mut sim); // tick 2, day 1
+        let ev = act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
         assert!(ev.contains(&HomeEvent::ShelfPlaced { plot: PlotId(0) }));
         assert_eq!(sim.ledger().aether, aether(310));
-        testkit::run_to_tick(&mut sim, dawn_of(5));
+        run_to_tick(&mut sim, dawn_of(5));
         assert!(!sim.ledger().shelves[0].built);
-        let ev = testkit::act_nothing(&mut sim); // dawn of day 5 = placed_day 1 + 4
+        let ev = act_nothing(&mut sim); // dawn of day 5 = placed_day 1 + 4
         assert!(ev.contains(&HomeEvent::ShelfBuilt { plot: PlotId(0) }));
         assert!(sim.ledger().shelves[0].built);
     }

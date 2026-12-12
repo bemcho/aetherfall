@@ -287,7 +287,7 @@ mod tests {
     use crate::{
         command::{HomeAction, HomeCommand},
         sim::HomeSim,
-        testkit::{self, *},
+        testkit::*,
         time::{dawn_of, dusk_of},
     };
     fn research(id: u8) -> HomeAction {
@@ -312,8 +312,8 @@ mod tests {
     #[test]
     fn bench_2_takes_mending_nets_at_the_dawn_of_day_one() {
         // V2 L1539, L1563
-        let mut sim = testkit::home();
-        testkit::run_to_tick(&mut sim, 1);
+        let mut sim = home();
+        run_to_tick(&mut sim, 1);
         let p = &sim.ledger().projects[&ProjectId(1)];
         assert_eq!(
             (sim.ledger().benches[1].project, &p.job, p.needed, p.done),
@@ -323,13 +323,13 @@ mod tests {
     #[test]
     fn long_count_started_on_day_one_is_proved_at_the_dusk_of_day_ten() {
         // V2 L1565, L1602; T3, R54
-        let mut sim = testkit::home();
-        testkit::start_day1(&mut sim);
+        let mut sim = home();
+        start_day1(&mut sim);
         assert_eq!(sim.ledger().aether, aether(200)); // V2 L1538
         assert_eq!(sim.ledger().discoveries["PLA-2c"], DiscoveryState::Running);
-        testkit::run_to_tick(&mut sim, 2_340);
+        run_to_tick(&mut sim, 2_340);
         assert_eq!(sim.ledger().projects[&ProjectId(2)].done, 9);
-        let events = testkit::act_nothing(&mut sim); // the step for tick 2,340 (dusk of day 10)
+        let events = act_nothing(&mut sim); // the step for tick 2,340 (dusk of day 10)
         assert!(events.contains(&HomeEvent::ProjectDone {
             project: ProjectId(2),
             job: Job::Research {
@@ -396,6 +396,35 @@ mod tests {
         run_to_tick(&mut sim, 2339);
         assert!(act_nothing(&mut sim).is_empty());
         assert_eq!(sim.ledger().projects[&ProjectId(2)].done, 9);
+    }
+    #[test]
+    fn an_away_bench_offers_nothing_and_misses_dusk_credit() {
+        use crate::ledger::{Away, AwayReason};
+        let mut sim = idle();
+        let away = Away {
+            back_on: 2,
+            reason: AwayReason::Nursing,
+            pay_on_return: 0,
+        };
+        for bench in &mut sim.state_mut().ledger.benches {
+            bench.away = Some(away);
+        }
+        assert!(sim.offers(BenchId(0)).is_empty());
+        assert_eq!(sim.check(&research(0)), Err(HomeRefusal::BenchAway));
+        assert_eq!(sim.check(&research(1)), Err(HomeRefusal::WrongBench));
+        assert_eq!(
+            sim.check(&HomeAction::Assign {
+                bench: BenchId(1),
+                job: JobChoice::MendingNets
+            }),
+            Err(HomeRefusal::BenchAway)
+        );
+        run_to_tick(&mut sim, dusk_of(1));
+        assert_eq!(
+            act_nothing(&mut sim),
+            [HomeEvent::Dusk { banked: aether(15) }]
+        );
+        assert_eq!(sim.ledger().projects[&ProjectId(1)].done, 0);
     }
     #[test]
     fn long_count_goes_only_to_bench_1() {
@@ -604,7 +633,10 @@ mod tests {
         let events = act_nothing(&mut sim);
         assert!(events.contains(&HomeEvent::ProjectDone { project, job }));
         assert!(events.contains(&HomeEvent::BenchFree { bench: BenchId(0) }));
-        assert_eq!(sim.ledger().readied, ["PLA-2c.Planet".to_string()].into());
+        assert_eq!(
+            sim.ledger().readied,
+            std::collections::BTreeSet::from(["PLA-2c.Planet".to_string()])
+        );
         assert_eq!(sim.ledger().aether, aether(475));
     }
 }

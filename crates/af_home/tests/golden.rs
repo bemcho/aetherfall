@@ -1,17 +1,12 @@
 use af_home::{
-    command::HomeRefusal,
-    ids::PlotId,
+    command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
+    data::HomeData,
+    ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
     ledger::{DiscoveryState, Job},
-    trace::replay_steps,
-};
-use af_home::{
-    command::{HomeAction, HomeCommand, HomeEvent, Prompt},
-    data::HomeData,
-    ids::{BenchId, ProjectId},
     sim::{HomeSetup, HomeSim},
     time::{DayPhase, HomeTick},
-    trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, run_log},
+    trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, replay_steps, run_log},
 };
 use af_sim::fixed::aether;
 use af_sim::trace::{assert_lines_match, print_recording, read_fixture};
@@ -51,11 +46,14 @@ fn fixture(name: &str) -> String {
 #[ignore = "prints the home_clock_days recording"]
 fn record_home_clock_days() {
     let log = home_clock_days_log();
-    for (tag, text) in [
-        ("home_clock_days.log", log.to_text()),
-        ("home_clock_days.hashes", home_hashes_text(&replay(&log))),
-    ] {
-        print_recording(tag, &text.lines().map(String::from).collect::<Vec<_>>());
+    print_fixture("home_clock_days", &log, &replay(&log));
+}
+fn print_fixture(name: &str, log: &HomeLog, lines: &[String]) {
+    for (ext, text) in [("log", log.to_text()), ("hashes", home_hashes_text(lines))] {
+        print_recording(
+            &format!("{name}.{ext}"),
+            &text.lines().map(String::from).collect::<Vec<_>>(),
+        );
     }
 }
 #[test]
@@ -283,11 +281,6 @@ fn record_m10_fixtures() {
     ] {
         let lines = run_log(HomeData::builtin().unwrap(), &log, WORKBENCH_UNTIL);
         assert_eq!(lines.len(), 40);
-        for (ext, text) in [("log", log.to_text()), ("hashes", home_hashes_text(&lines))] {
-            print_recording(
-                &format!("{name}.{ext}"),
-                &text.lines().map(String::from).collect::<Vec<_>>(),
-            );
-        }
+        print_fixture(name, &log, &lines);
     }
 }
