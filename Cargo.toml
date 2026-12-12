@@ -12,6 +12,7 @@ publish = false
 bevy = { version = "0.20.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
+sha2 = "0.10"
 af_sim = { path = "crates/af_sim" }
 af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
