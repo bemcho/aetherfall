@@ -17,6 +17,7 @@ pub(crate) const COLUMNS: &[&str] = &[
     "gpu_ms",
     "squads",
     "tide_dm",
+    "seen",
 ];
 
 pub(crate) fn add_show(app: &mut App) {
@@ -43,6 +44,12 @@ fn fill_trace(
     }
     columns.set("squads", game.sim.squads().count());
     columns.set("tide_dm", game.sim.tide_surface() / LEN_PER_DM);
+    let seen = game
+        .sim
+        .squads()
+        .filter(|squad| squad.seat != game.human && game.sim.sees(game.human, squad.id))
+        .count();
+    columns.set("seen", seen);
 }
 
 fn log_events(mut events: MessageReader<SimEventMsg>) {
@@ -60,7 +67,7 @@ mod tests {
     use super::*;
     use crate::{
         scene::TidePlaneView,
-        tests::{FRAME, SKELETON_SCENARIO, Scratch, app, game_app},
+        tests::{FRAME, SKELETON_SCENARIO, Scratch, app, game_app, sight_scenario},
     };
 
     #[test]
@@ -91,16 +98,43 @@ mod tests {
         let mut lines = csv.lines();
         assert_eq!(
             lines.next().unwrap(),
-            "frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms,squads,tide_dm"
+            "frame_index,elapsed_s,tick,state_hash,sim_ms,gpu_ms,squads,tide_dm,seen"
         );
         let row: Vec<_> = lines.next_back().unwrap().split(',').collect();
         let previous: Vec<_> = lines.next_back().unwrap().split(',').collect();
-        assert_eq!(row.len(), 8);
+        assert_eq!(row.len(), 9);
         assert_eq!(row[2], tick.to_string());
         assert_eq!(row[3], format!("{hash:016x}"));
         assert_eq!(row[4].split_once('.').unwrap().1.len(), 2);
-        assert_eq!(&row[5..], ["", "1", "1200"]);
+        assert_eq!(&row[5..], ["", "1", "1200", "0"]);
         assert_eq!(previous[5], "12.35");
+    }
+
+    #[test]
+    fn the_trace_has_a_seen_column_counting_only_visible_enemies() {
+        let scratch = Scratch::new("seen-trace");
+        let scenario = sight_scenario(&scratch);
+        for (seat, seen) in [("west", "2"), ("east", "1")] {
+            let path = scratch.0.join(format!("{seat}.csv"));
+            let mut app = app(
+                &scratch,
+                &[
+                    "--scenario",
+                    scenario.to_str().unwrap(),
+                    "--seat",
+                    seat,
+                    "--trace-frames",
+                    path.to_str().unwrap(),
+                ],
+            );
+            app.update();
+            assert!(app.world().resource::<Match>().sim.tick() > 0);
+            drop(app);
+            let csv = std::fs::read_to_string(path).unwrap();
+            let row: Vec<_> = csv.lines().last().unwrap().split(',').collect();
+            assert_eq!(row[6], "5");
+            assert_eq!(row[8], seen);
+        }
     }
 
     #[test]

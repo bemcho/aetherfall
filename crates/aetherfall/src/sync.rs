@@ -3,19 +3,26 @@
 use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
 
 use af_sim::{
-    Layer, Len, Place, Pos3, Sim, Speed, SquadId, Tick,
+    IslandId, Layer, Len, Place, Pos3, Seat, Sim, Speed, SquadId, Tick,
     map::{Section, SectionState, section_of},
     tide,
 };
 use bevy::{
-    camera::CameraUpdateSystems, light::NotShadowCaster, prelude::*, transform::TransformSystems,
+    asset::RenderAssetUsages,
+    camera::CameraUpdateSystems,
+    image::ImageSampler,
+    light::NotShadowCaster,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    transform::TransformSystems,
 };
 use gt_camera::{OrbitCamera, OrbitCameraSystems};
 
 use crate::{
     AppState, MatchSystems,
-    convert::{drop_line, lean_rad, lerp_world, metres, mix},
+    convert::{drop_line, lean_rad, lerp_world, metres, mix, to_world},
     driver::Match,
+    fog::{self, Viewer},
     input::Selection,
     scene::{DropLineView, SectionView, TidePlaneView},
 };
@@ -34,9 +41,13 @@ const RING_DIAMETER_PX: f32 = 16.0;
 const CLOSE_RING_DIAMETER_PX: f32 = 32.0;
 const MAX_DECK_RING_PX: f32 = 96.0;
 const MAX_RING_RADIUS_FRACTION: f32 = 0.2;
+const FOG_LIFT_M: f32 = 0.2;
 
 #[derive(Component)]
 pub struct SquadView(pub SquadId);
+
+#[derive(Component)]
+pub struct FogView(pub IslandId);
 
 #[derive(Component)]
 pub(crate) struct SelectionRing;
@@ -99,7 +110,7 @@ struct SquadAssets {
 pub(crate) struct ViewSync;
 
 pub(crate) fn add_sync(app: &mut App) {
-    app.add_systems(OnEnter(AppState::Match), prepare_views)
+    app.add_systems(OnEnter(AppState::Match), (prepare_views, spawn_fog))
         .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
             commands.remove_resource::<TickPositions>();
             commands.remove_resource::<BeforeStep>();
@@ -122,6 +133,7 @@ pub(crate) fn add_sync(app: &mut App) {
             (
                 sync_squad_views,
                 sync_visibility.after(sync_squad_views),
+                sync_fog,
                 sync_section_views,
                 position_squads
                     .after(sync_squad_views)
@@ -325,61 +337,122 @@ fn sync_squad_views(
     }
 }
 
-// The current simulation has ground squads and pylons, but no visibility
-// read yet. Use their simulation positions, independent of the camera.
-fn in_sight(game: &Match, target: &af_sim::Squad) -> bool {
-    if target.seat == game.human {
-        return true;
+fn sync_visibility(game: Res<Match>, mut squads: Query<(&SquadView, &mut Visibility)>) {
+    for (view, mut visibility) in &mut squads {
+        visibility.set_if_neq(if game.sim.sees(game.human, view.0) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
-    let Place::Ground { island, layer, pos } = target.place else {
-        return false;
-    };
-    let sim = &game.sim;
-    let at = sim.world_pos(target);
-    sim.squads().any(|observer| {
-        let Place::Ground {
-            island: from,
-            layer: level,
-            ..
-        } = observer.place
-        else {
-            return false;
-        };
-        if observer.seat != game.human || level != layer || (layer != Layer::Deck && from != island)
-        {
-            return false;
-        }
-        let sight = af_sim::metres(i64::from(sim.data().unit(observer.unit).sight_m));
-        sim.world_pos(observer).dist2(at) <= sight * sight
-    }) || (layer == Layer::Deck
-        && sim.anchors().iter().any(|anchor| {
-            const PYLON_SIGHT: Len = af_sim::metres(40); // First playable, Fog of war
-            anchor.holder == Some(game.human)
-                && anchor.island == island
-                && anchor.pylon.alive()
-                && anchor.pos.dist2(pos) <= PYLON_SIGHT * PYLON_SIGHT
-        }))
 }
 
-fn sync_visibility(
+fn spawn_fog(
     game: Res<Match>,
-    mut last_sample: Local<Option<Tick>>,
-    mut squads: Query<(&SquadView, &mut Visibility)>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    const SIGHT_HZ: Tick = 4;
-    let sample = game.sim.tick() / (af_sim::TICK_HZ / SIGHT_HZ);
+    for island in game.sim.islands() {
+        let mut image = Image::new_fill(
+            Extent3d {
+                width: u32::from(island.cols),
+                height: u32::from(island.rows),
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0, 0, 0, 0],
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        image.sampler = ImageSampler::linear();
+        let material = materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(image)),
+            unlit: true,
+            fog_enabled: false,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        });
+        let mesh = Plane3d::default()
+            .mesh()
+            .size(metres(island.size.x), metres(island.size.y));
+        commands.spawn((
+            FogView(island.id),
+            DespawnOnExit(AppState::Match),
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(material),
+            Transform::from_xyz(
+                metres(island.centre.x),
+                metres(island.deck_alt) + FOG_LIFT_M,
+                metres(island.centre.y),
+            ),
+            NotShadowCaster,
+            Pickable::IGNORE,
+        ));
+    }
+}
+
+pub(crate) fn fog_viewers(sim: &Sim, seat: Seat) -> Vec<Viewer> {
+    sim.squads()
+        .filter(|squad| {
+            squad.seat == seat
+                && matches!(
+                    squad.place,
+                    Place::Ground {
+                        layer: Layer::Deck,
+                        ..
+                    }
+                )
+        })
+        .map(|squad| Viewer {
+            at: to_world(sim.world_pos(squad)).to_array(),
+            sight: sim.data().unit(squad.unit).sight_m as f32,
+        })
+        .collect()
+}
+
+fn sync_fog(
+    game: Res<Match>,
+    mut last_sample: Local<Option<(Seat, Tick)>>,
+    views: Query<(Ref<FogView>, &MeshMaterial3d<StandardMaterial>)>,
+    materials: Res<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let sim = &game.sim;
+    let sample = (
+        game.human,
+        sim.tick() / sim.data().balance.vision.every_ticks,
+    );
     let refresh = last_sample.replace(sample) != Some(sample);
-    for (view, mut visibility) in &mut squads {
-        if refresh || visibility.is_added() {
-            let visible = game
-                .sim
-                .squad(view.0)
-                .is_some_and(|squad| in_sight(&game, squad));
-            visibility.set_if_neq(if visible {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
+    if !refresh && !views.iter().any(|(view, _)| view.is_added()) {
+        return;
+    }
+    let viewers = fog_viewers(sim, game.human);
+    for (view, material) in &views {
+        let island = &sim.islands()[usize::from(view.0.0)];
+        let north_west = [
+            metres(island.centre.x - island.size.x / 2),
+            metres(island.deck_alt),
+            metres(island.centre.y - island.size.y / 2),
+        ];
+        let gone: Vec<_> = island
+            .sections
+            .map(|id| &sim.sections()[usize::from(id.0)])
+            .into_iter()
+            .filter(|section| !section.attached())
+            .map(|section| {
+                let cells = section.cells;
+                [cells.min.col, cells.min.row, cells.cols, cells.rows]
+            })
+            .collect();
+        let alpha = fog::mask(island.cols, island.rows, north_west, &viewers, &gone);
+        let material = materials.get(&material.0).expect("fog material");
+        let texture = material.base_color_texture.as_ref().expect("fog texture");
+        let mut image = images.get_mut(texture).expect("fog image");
+        let pixels = image.data.as_mut().expect("CPU-side fog pixels");
+        for (pixel, alpha) in pixels.chunks_exact_mut(4).zip(alpha) {
+            pixel[3] = alpha;
         }
     }
 }
@@ -533,17 +606,15 @@ mod tests {
     use std::time::Duration;
 
     use af_sim::{
-        Action, Cell, Dest, IslandId, Layer, PillarId, Seat, SectionId, Target, data::GameData,
-        trace::ScriptedHit,
+        Action, Cell, Dest, PillarId, SectionId, Target, data::GameData, trace::ScriptedHit,
     };
     use bevy::{camera::primitives::MeshAabb, time::TimeUpdateStrategy};
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
     use crate::{
-        convert::to_world,
         scene::{PillarView, PylonView, RockView},
-        tests::{FRAME, SKELETON_SCENARIO, Scratch, app, game_app},
+        tests::{FRAME, SKELETON_SCENARIO, Scratch, app, game_app, sight_scenario},
     };
 
     const FALL_SCENARIO: &str = concat!(
@@ -633,29 +704,73 @@ mod tests {
         let world = app.world_mut();
         let orbit = world.query::<&OrbitCamera>().single(world).unwrap();
         assert_eq!(orbit.0.distance, crate::camera::MIN_ZOOM_M);
-        let mut views = world.query::<(&SquadView, &Visibility)>();
-        *views
+        squad_visibility(app, 2)
+    }
+
+    fn squad_visibility(app: &mut App, id: u32) -> Visibility {
+        let world = app.world_mut();
+        *world
+            .query::<(&SquadView, &Visibility)>()
             .iter(world)
-            .find(|(view, _)| view.0 == SquadId(2))
+            .find(|(view, _)| view.0 == SquadId(id))
             .unwrap()
             .1
     }
 
-    // Scenarios can only spawn on deck. Probe the same position one layer below.
-    fn assert_underside_hidden(game: &Match) {
-        let mut below = game.sim.squad(SquadId(2)).unwrap().clone();
-        let Place::Ground { ref mut layer, .. } = below.place else {
-            unreachable!()
-        };
-        *layer = Layer::Underside;
-        assert!(!in_sight(game, &below));
+    fn fog_alpha(app: &mut App, island: IslandId, col: usize, row: usize) -> u8 {
+        let world = app.world_mut();
+        let (_, material) = world
+            .query::<(&FogView, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(world)
+            .find(|(view, _)| view.0 == island)
+            .unwrap();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let material = materials.get(&material.0).unwrap();
+        let images = world.resource::<Assets<Image>>();
+        let image = images
+            .get(material.base_color_texture.as_ref().unwrap())
+            .unwrap();
+        let width = image.texture_descriptor.size.width as usize;
+        image.data.as_ref().unwrap()[4 * (row * width + col) + 3]
     }
 
     #[test]
-    fn sight_enters_and_leaves_on_five_tick_boundaries_at_minimum_zoom() {
+    fn hiding_and_fog_follow_the_humans_seat_without_a_fixed_step() {
+        use Visibility::{Hidden, Inherited};
+
+        let scratch = Scratch::new("fog-seat-switch");
+        let scenario = sight_scenario(&scratch);
+        let mut app = app(&scratch, &["--scenario", scenario.to_str().unwrap()]);
+        let tick = app.world().resource::<Match>().sim.tick();
+        assert!(tick > 0);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        let island = IslandId(1);
+
+        let west = [Inherited, Inherited, Inherited, Hidden, Inherited];
+        let east = [Inherited, Inherited, Inherited, Inherited, Hidden];
+        for (seat, visibility, west_alpha, east_alpha) in [
+            (Seat::West, west, 0, fog::FOG_ALPHA),
+            (Seat::East, east, fog::FOG_ALPHA, 0),
+            (Seat::West, west, 0, fog::FOG_ALPHA),
+        ] {
+            app.world_mut().resource_mut::<Match>().human = seat;
+            app.update();
+            assert_eq!(app.world().resource::<Match>().sim.tick(), tick);
+            for (id, expected) in (1..=5).zip(visibility) {
+                assert_eq!(squad_visibility(&mut app, id), expected, "{seat:?} {id}");
+            }
+            assert_eq!(fog_alpha(&mut app, island, 5, 37), west_alpha);
+            assert_eq!(fog_alpha(&mut app, island, 31, 43), east_alpha);
+        }
+    }
+
+    #[test]
+    fn visibility_follows_sim_sight_and_fog_refreshes_on_vision_intervals() {
         let scratch = Scratch::new("sight-interval");
         let mut app = sight_app(&scratch, Seat::East);
         assert_eq!(enemy_visibility(&mut app), Visibility::Hidden);
+        let island = IslandId(6);
+        assert_eq!(fog_alpha(&mut app, island, 5, 32), 0);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         let walk_to = |col| Action::Move {
             squads: vec![SquadId(1)],
@@ -670,25 +785,24 @@ mod tests {
             .resource_mut::<Match>()
             .outbox
             .push(walk_to(6));
-        for tick in 1..=20 {
+        for tick in 1..=21 {
             app.update();
-            let game = app.world().resource::<Match>();
-            assert_eq!(game.sim.tick(), tick);
-            let enemy = game.sim.squad(SquadId(2)).unwrap();
-            // The one-cell move reaches exactly 40 m at tick 11, then turns back after tick 15.
-            assert_eq!(
-                in_sight(game, enemy),
-                (11..=16).contains(&tick),
-                "tick {tick}"
-            );
+            assert_eq!(app.world().resource::<Match>().sim.tick(), tick);
+            if tick == 4 {
+                assert_eq!(fog_alpha(&mut app, island, 5, 32), 0);
+            }
+            if tick == 5 {
+                assert_eq!(fog_alpha(&mut app, island, 5, 32), fog::FOG_ALPHA);
+                assert_eq!(fog_alpha(&mut app, island, 6, 12), 0);
+            }
             if tick == 15 {
-                assert_underside_hidden(game);
                 app.world_mut()
                     .resource_mut::<Match>()
                     .outbox
                     .push(walk_to(5));
             }
-            let expected = if (15..20).contains(&tick) {
+            // Sim samples before movement and publishes the result on the completed tick.
+            let expected = if (16..21).contains(&tick) {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -698,17 +812,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_friendly_pylon_reveals_the_enemy_and_only_on_deck() {
+    fn a_friendly_pylon_does_not_override_sampled_sight() {
         let scratch = Scratch::new("sight-pylon");
-        for (holder, expected) in [
-            (Seat::East, Visibility::Hidden),
-            (Seat::West, Visibility::Inherited),
-        ] {
-            let mut app = sight_app(&scratch, holder);
-            assert_eq!(enemy_visibility(&mut app), expected);
-            let game = app.world().resource::<Match>();
-            assert_underside_hidden(game);
-        }
+        let mut app = sight_app(&scratch, Seat::West);
+        advance(&mut app, 1);
+        assert_eq!(enemy_visibility(&mut app), Visibility::Hidden);
+        assert_eq!(fog_alpha(&mut app, IslandId(6), 26, 12), fog::FOG_ALPHA);
     }
 
     #[test]
@@ -898,6 +1007,7 @@ mod tests {
         advance(&mut app, 1_199);
         let (entity, before) = root(&mut app, SectionId(13)).unwrap();
         assert_eq!(before.translation.y, 340.0);
+        assert_eq!(fog_alpha(&mut app, IslandId(6), 37, 60), fog::FOG_ALPHA);
         let child = app
             .world()
             .get::<Children>(entity)
@@ -919,6 +1029,7 @@ mod tests {
         assert_eq!(app.world().resource::<Match>().sim.tick(), 1_300);
         let y = root(&mut app, SectionId(13)).unwrap().1.translation.y;
         assert!((y - 260.91).abs() < 1e-3, "{y}");
+        assert_eq!(fog_alpha(&mut app, IslandId(6), 37, 60), 0);
 
         let half_frame = TimeUpdateStrategy::ManualDuration(FRAME / 2);
         app.insert_resource(half_frame);
