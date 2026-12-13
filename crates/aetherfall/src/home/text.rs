@@ -1,7 +1,9 @@
 //! Player-facing Home copy and clock labels.
 
 use af_home::{
-    data::CalendarRules,
+    data::{CalendarRules, HomeData},
+    docket::PegMark,
+    ids::BenchId,
     rate::HomeSpeed,
     time::{Day, DayPhase},
 };
@@ -241,10 +243,54 @@ pub fn clock_line(
     )
 }
 
+/// The words on a Docket day's peg: the first event mark's, else "Today" on today's day.
+/// A past day has none.
+pub fn peg_label(marks: &[PegMark], t: &HomeText, data: &HomeData) -> String {
+    let event = marks.iter().find_map(|&mark| event_words(mark, t, data));
+    match event {
+        Some(words) => words,
+        None if marks.contains(&PegMark::Today) => t.line("pegs.today").to_owned(),
+        None => String::new(),
+    }
+}
+
+fn event_words(mark: PegMark, t: &HomeText, data: &HomeData) -> Option<String> {
+    let plain = |key: &str| t.line(key).to_owned();
+    let words = match mark {
+        PegMark::Today | PegMark::Past => return None,
+        PegMark::Weighing => plain("pegs.weighing"),
+        PegMark::Covenant => plain("pegs.covenant"),
+        PegMark::LampOut => plain("pegs.lamp_out"),
+        PegMark::ShelfReady { .. } => plain("pegs.shelf_ready"),
+        PegMark::Trial { bench } => bench_words(t, "pegs.trial", bench),
+        PegMark::JobDone { bench } => bench_words(t, "pegs.job_done", bench),
+        PegMark::NetsPay { .. } => nets_pay_words(t, data),
+    };
+    Some(words)
+}
+
+fn bench_words(t: &HomeText, key: &str, bench: BenchId) -> String {
+    let number = u16::from(bench.0) + 1;
+    t.line(key).replace("{n}", &number.to_string())
+}
+
+fn nets_pay_words(t: &HomeText, data: &HomeData) -> String {
+    let aether = data.jobs.mending_nets.pays_aether.to_string();
+    t.line("pegs.nets_pay").replace("{aether}", &aether)
+}
+
+/// The days left on a covenant: "24 days left", "1 day left".
+pub fn days_left(n: u16, t: &HomeText) -> String {
+    match n {
+        1 => t.line("stack.day_left").to_owned(),
+        _ => t.line("stack.days_left").replace("{n}", &n.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use af_home::data::HomeData;
+    use af_home::ids::PlotId;
 
     #[test]
     fn the_date_line_follows_the_30_day_month() {
@@ -435,6 +481,46 @@ mod tests {
             let key = format!("place_lines.{}", place.place.key());
             assert!(text.entry(&key).draft, "{key}");
         }
+    }
+
+    #[test]
+    fn peg_labels_take_the_first_mark_with_words() {
+        let text = HomeText::builtin().unwrap();
+        let data = HomeData::builtin().unwrap();
+        let label = |marks: &[PegMark]| peg_label(marks, &text, &data);
+        let trial = PegMark::Trial { bench: BenchId(0) };
+        let job_done = PegMark::JobDone { bench: BenchId(0) };
+        let nets_pay = PegMark::NetsPay { bench: BenchId(1) };
+        assert_eq!(label(&[PegMark::Today]), "Today");
+        assert_eq!(label(&[PegMark::Today, trial]), "Trial: Bench 1");
+        assert_eq!(label(&[job_done, nets_pay]), "Bench 1: job done");
+        assert_eq!(label(&[PegMark::Past]), "");
+        assert_eq!(label(&[]), "");
+    }
+
+    #[test]
+    fn every_peg_with_words_reads_its_own_line() {
+        let text = HomeText::builtin().unwrap();
+        let data = HomeData::builtin().unwrap();
+        let label = |mark: PegMark| peg_label(&[mark], &text, &data);
+        assert_eq!(label(PegMark::Weighing), "Weighing, Cinder Strait");
+        assert_eq!(label(PegMark::Covenant), "Covenant");
+        assert_eq!(label(PegMark::LampOut), "Lamp out");
+        let second = BenchId(1);
+        assert_eq!(label(PegMark::Trial { bench: second }), "Trial: Bench 2");
+        assert_eq!(label(PegMark::NetsPay { bench: second }), "Nets pay 60");
+        assert_eq!(
+            label(PegMark::ShelfReady { plot: PlotId(0) }),
+            "Garden shelf ready"
+        );
+    }
+
+    #[test]
+    fn days_left_reads_plural_singular_and_zero() {
+        let text = HomeText::builtin().unwrap();
+        assert_eq!(days_left(24, &text), "24 days left");
+        assert_eq!(days_left(1, &text), "1 day left");
+        assert_eq!(days_left(0, &text), "0 days left");
     }
 
     #[test]
