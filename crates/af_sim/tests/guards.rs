@@ -194,3 +194,99 @@ fn files_with_cr(root: &Path) -> Vec<PathBuf> {
     found.sort();
     found
 }
+
+const NEWS_CRATE: &str = "af_news";
+/// Crates that must never depend on `af_news`: the home simulation and its headless runner.
+const NEWS_FREE_CRATES: [&str; 2] = ["af_home", "af_headless"];
+/// Dependency names, or the starts of names, that would give `af_news` a window or a network.
+const NEWS_BANNED_DEPENDENCIES: [&str; 16] = [
+    "bevy",
+    "ureq",
+    "reqwest",
+    "hyper",
+    "curl",
+    "isahc",
+    "attohttpc",
+    "minreq",
+    "surf",
+    "tokio",
+    "async-std",
+    "rustls",
+    "native-tls",
+    "openssl",
+    "socket2",
+    "mio",
+];
+
+fn news_sources() -> Vec<(PathBuf, String)> {
+    sources_of(&[NEWS_CRATE])
+}
+
+fn bare_name(name: &str) -> &str {
+    name.trim().trim_matches(['"', '\''])
+}
+
+fn is_banned_news_name(name: &str) -> bool {
+    let mut banned = NEWS_BANNED_DEPENDENCIES.iter();
+    banned.any(|prefix| name.starts_with(prefix))
+}
+
+/// True for a manifest line that names a banned dependency as a key (`ureq = "3"`,
+/// `ureq.workspace = true`) or in a table header (`[dependencies.ureq]`).
+fn names_a_banned_news_dependency(line: &str) -> bool {
+    let line = line.trim();
+    let path = match line.strip_prefix('[') {
+        Some(header) => header.trim_matches(['[', ']']),
+        None => line.split('=').next().unwrap_or_default(),
+    };
+    let mut names = path.split('.').map(bare_name);
+    names.any(is_banned_news_name)
+}
+
+#[test]
+fn af_news_has_no_bevy_or_network_dependency() {
+    let manifest = crates_dir().join(NEWS_CRATE).join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    assert_lines_clean(&manifest, &text, names_a_banned_news_dependency);
+    for (path, source) in news_sources() {
+        assert_lines_clean(&path, &source, |line| {
+            line.contains("std::net") || line.contains("unsafe")
+        });
+    }
+    for name in NEWS_FREE_CRATES {
+        let manifest = crates_dir().join(name).join("Cargo.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert_lines_clean(&manifest, &text, |line| line.contains(NEWS_CRATE));
+    }
+}
+
+#[test]
+fn af_news_has_no_floats_or_hash_collections() {
+    for (path, source) in news_sources() {
+        assert_lines_clean(&path, &source, |line| {
+            names_a_float_type(line) || line.contains("HashMap") || line.contains("HashSet")
+        });
+    }
+}
+
+#[test]
+fn the_news_guard_reads_keys_and_table_names() {
+    let banned = [
+        "ureq.workspace = true",
+        "reqwest = { version = \"0.12\" }",
+        "\"tokio\" = \"1\"",
+        "[dependencies.hyper]",
+        "[target.'cfg(unix)'.dependencies.mio]",
+    ];
+    let allowed = [
+        "af_cards.workspace = true",
+        "name = \"af_news\"",
+        "[package]",
+    ];
+    for line in banned {
+        assert!(names_a_banned_news_dependency(line), "{line}");
+    }
+    for line in allowed {
+        assert!(!names_a_banned_news_dependency(line), "{line}");
+    }
+}

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Fixture science news</title>
+    <link>https://science.nasa.gov/</link>
+    <description>Invented items in the shape of an agency feed. No real headline is used.</description>
+    <language>en-US</language>
+    <item>
+      <title>A probe's last look at a frozen crater</title>
+      <link>https://science.nasa.gov/fixture-23/</link>
+      <dc:creator>Fixture Desk</dc:creator>
+      <pubDate>Thu, 10 Dec 2026 15:00:00 +0000</pubDate>
+      <description>Invented fixture text that is never shown.</description>
+      <enclosure url="https://science.nasa.gov/fixture-image-23.jpg" length="0" type="image/jpeg"/>
+      <guid isPermaLink="false">fixture-23</guid>
+    </item>
+    <item>
+      <title>Dust sensors tested on a high-altitude balloon</title>
+      <link>https://science.nasa.gov/fixture-24/</link>
+      <dc:creator>Fixture Desk</dc:creator>
+      <pubDate>Mon, 07 Dec 2026 18:20:00 +0000</pubDate>
+      <description>Invented fixture text that is never shown.</description>
+      <guid isPermaLink="false">fixture-24</guid>
+    </item>
+    <item>
+      <title>Training crews for a long quiet transit</title>
+      <link>https://science.nasa.gov/fixture-25/</link>
+      <dc:creator>Fixture Desk</dc:creator>
+      <pubDate>Fri, 04 Dec 2026 13:35:00 +0000</pubDate>
+      <description>Invented fixture text that is never shown.</description>
+      <guid isPermaLink="false">fixture-25</guid>
+    </item>
+  </channel>
+</rss>

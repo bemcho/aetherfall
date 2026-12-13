@@ -152,3 +152,13 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_tally/src/data.rs` loads and validates the Step A rules and the drawn glyphs.
 - `data/tally/step_a_v1.ron` holds every Step A number with its addendum line, architect's call or owner call.
 - `data/tally/glyphs_v1.ron` holds the stroke data of the letters, kind and area glyphs and seam keys.
+
+## News
+
+- `crates/af_news/src/lib.rs` declares the news digest's pure modules and re-exports the feed types. The crate has no Bevy, network, float, hash collection or unsafe code, and `af_home` and `af_headless` do not depend on it.
+- `crates/af_news/src/feeds.rs` loads and validates `data/news/feeds.ron`: the feeds, the World, Europe and Both source sets, the credits, the keyword phrases and the digest numbers.
+- `crates/af_news/src/tags.rs` gives a Horizon, CORDIS or JRC headline one of the fields its feed may give, from whole-word keyword phrases in data: an excluded phrase (staff, an event, a tender) or no match leaves the item out, and an equal match goes to the earlier field.
+- `crates/af_news/src/select.rs` chooses the digest's rows from cached items: plain-text headlines from the last 14 days, one of each duplicate headline or link, each field's preferred source first, then the newest remaining items to eight rows, two a field at most, and whether that is a quiet week.
+- `crates/af_news/src/cache.rs` keeps the cache on disk: each feed's items, its last attempt and last fetch, the merge after a fetch with the 30-day cutoff, and the digest a source set shows offline or on a clock behind the fetch.
+- `crates/af_news/tests/walk_fixtures.rs` checks the `home-news` walk's digest without the app: the eight staged feed files give eight rows over six fields, and each field's first pick is Phys.org.
+- `data/news/feeds.ron` holds every feed with its link hosts and credit line, the four permission-gated feeds in no set, the keyword phrases and exclusions, and each digest number with its spec line. It is in no hash.

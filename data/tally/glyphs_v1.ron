@@ -1,68 +1,75 @@
 // The drawn content of the Tally generator, version 1 (ADD L658): stroke data, no font.
 // A glyph is at most four strokes; a stroke is a list of grid points (x, y), and each segment runs
 // along a grid line or a diagonal. Letters are drawn on a 4 x 6 grid (x 0 to 3, y 0 to 5);
-// kind and area glyphs on a 5 x 5 grid. A key is a polygon on the 0.25 mm grid of its 4 x 3 mm box
+// kind and area glyphs on a 5 x 5 grid. In both, y 0 is the baseline and y grows upward.
+// A stroke of one repeated point is a dot.
+// A key is a polygon on the 0.25 mm grid of its 4 x 3 mm box
 // (x 0 to 16, y 0 to 12), listed in ADD L688's order for the seam key's shape index.
+// Laid on the Tally a key is turned a quarter counter-clockwise: its x runs along the seam toward
+// the back, its y across the seam toward the stem's side (the left).
+// Every part is at least 1.5 mm across and every gap at least 1.0 mm, so that the opening and the
+// closing (ADD L679) keep the drawing. A closed ring needs 1.3 + 0.9 + 1.3 mm across, more than the
+// box's 3 mm, so the ring is split.
 // Until the first player-facing release an edit here re-pins the v1 rasters in its own commit.
 (
     letters: {
-        '0': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        '1': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        '2': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        '3': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        '4': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        '5': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        '6': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        '7': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        '8': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        '9': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'A': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'B': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'C': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'D': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'E': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'F': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'G': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'H': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'I': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'J': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'K': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'L': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'M': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'N': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'O': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'P': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'Q': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'R': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'S': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'T': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'U': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'V': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'W': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'X': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'Y': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
-        'Z': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '0': (strokes: [[(0, 1), (0, 4), (1, 5), (2, 5), (3, 4), (3, 1), (2, 0), (1, 0), (0, 1)], [(1, 2), (2, 3)]]), // slashed, to tell it from O
+        '1': (strokes: [[(0, 4), (1, 5), (1, 0)], [(0, 0), (2, 0)]]),
+        '2': (strokes: [[(0, 4), (1, 5), (2, 5), (3, 4), (3, 3), (0, 0), (3, 0)]]),
+        '3': (strokes: [[(0, 5), (2, 5), (3, 4), (3, 3), (2, 2), (1, 2)], [(2, 2), (3, 1), (2, 0), (0, 0)]]),
+        '4': (strokes: [[(2, 0), (2, 5), (0, 3), (0, 2), (3, 2)]]),
+        '5': (strokes: [[(3, 5), (0, 5), (0, 3), (2, 3), (3, 2), (3, 1), (2, 0), (0, 0)]]),
+        '6': (strokes: [[(3, 5), (1, 5), (0, 4), (0, 1), (1, 0), (2, 0), (3, 1), (3, 2), (2, 3), (0, 3)]]),
+        '7': (strokes: [[(0, 5), (3, 5), (3, 4), (1, 2), (1, 0)]]),
+        '8': (strokes: [[(1, 2), (0, 3), (0, 4), (1, 5), (2, 5), (3, 4), (3, 3), (2, 2)], [(1, 2), (2, 2), (3, 1), (2, 0), (1, 0), (0, 1), (1, 2)]]),
+        '9': (strokes: [[(0, 0), (2, 0), (3, 1), (3, 4), (2, 5), (1, 5), (0, 4), (0, 3), (1, 2), (3, 2)]]),
+        'A': (strokes: [[(0, 0), (0, 4), (1, 5), (2, 5), (3, 4), (3, 0)], [(0, 2), (3, 2)]]),
+        'B': (strokes: [[(0, 0), (0, 5), (2, 5), (3, 4), (3, 3), (2, 2), (0, 2)], [(2, 2), (3, 1), (2, 0), (0, 0)]]),
+        'C': (strokes: [[(3, 4), (2, 5), (1, 5), (0, 4), (0, 1), (1, 0), (2, 0), (3, 1)]]),
+        'D': (strokes: [[(0, 0), (0, 5), (2, 5), (3, 4), (3, 1), (2, 0), (0, 0)]]),
+        'E': (strokes: [[(3, 5), (0, 5), (0, 0), (3, 0)], [(0, 3), (2, 3)]]),
+        'F': (strokes: [[(3, 5), (0, 5), (0, 0)], [(0, 3), (2, 3)]]),
+        'G': (strokes: [[(3, 4), (2, 5), (1, 5), (0, 4), (0, 1), (1, 0), (2, 0), (3, 1), (3, 2), (2, 2)]]),
+        'H': (strokes: [[(0, 0), (0, 5)], [(3, 0), (3, 5)], [(0, 3), (3, 3)]]),
+        'I': (strokes: [[(0, 5), (2, 5)], [(0, 0), (2, 0)], [(1, 0), (1, 5)]]),
+        'J': (strokes: [[(1, 5), (3, 5), (3, 1), (2, 0), (1, 0), (0, 1)]]),
+        'K': (strokes: [[(0, 0), (0, 5)], [(3, 5), (0, 2)], [(1, 3), (3, 1), (3, 0)]]),
+        'L': (strokes: [[(0, 5), (0, 0), (3, 0)]]),
+        'M': (strokes: [[(0, 0), (0, 5), (1, 4), (2, 4), (3, 5), (3, 0)]]),
+        'N': (strokes: [[(0, 0), (0, 5)], [(3, 0), (3, 5)], [(0, 5), (3, 2)]]),
+        'O': (strokes: [[(1, 0), (0, 1), (0, 4), (1, 5), (2, 5), (3, 4), (3, 1), (2, 0), (1, 0)]]),
+        'P': (strokes: [[(0, 0), (0, 5), (2, 5), (3, 4), (2, 3), (0, 3)]]),
+        'Q': (strokes: [[(1, 0), (0, 1), (0, 4), (1, 5), (2, 5), (3, 4), (3, 1), (2, 0), (1, 0)], [(2, 1), (3, 0)]]),
+        'R': (strokes: [[(0, 0), (0, 5), (2, 5), (3, 4), (2, 3), (0, 3)], [(1, 3), (3, 1), (3, 0)]]),
+        'S': (strokes: [[(3, 4), (2, 5), (1, 5), (0, 4), (0, 3), (1, 2), (2, 2), (3, 1), (2, 0), (1, 0), (0, 1)]]),
+        'T': (strokes: [[(0, 5), (2, 5)], [(1, 0), (1, 5)]]),
+        'U': (strokes: [[(0, 5), (0, 1), (1, 0), (2, 0), (3, 1), (3, 5)]]),
+        'V': (strokes: [[(0, 5), (0, 3), (1, 2), (2, 2), (3, 3), (3, 5)]]),
+        'W': (strokes: [[(0, 5), (0, 1), (1, 0), (1, 3)], [(3, 5), (3, 1), (2, 0), (2, 3)]]),
+        'X': (strokes: [[(0, 5), (3, 2), (3, 0)], [(3, 5), (0, 2), (0, 0)]]),
+        'Y': (strokes: [[(0, 5), (1, 4), (2, 5)], [(1, 4), (1, 0)]]),
+        'Z': (strokes: [[(0, 5), (3, 5), (3, 4), (0, 1), (0, 0), (3, 0)]]),
     },
     kinds: {
-        Book: (strokes: [[(2, 0), (2, 4)]]),  // placeholder, drawn in Task 5
-        Pylon: (strokes: [[(2, 0), (2, 4)]]), // placeholder, drawn in Task 5
-        Braid: (strokes: [[(2, 0), (2, 4)]]), // placeholder, drawn in Task 5
+        Book: (strokes: [[(0, 4), (1, 4), (2, 3), (3, 4), (4, 4), (4, 1), (3, 0), (1, 0), (0, 1), (0, 4)], [(2, 3), (2, 0)]]), // an open book
+        Pylon: (strokes: [[(0, 0), (0, 1), (1, 2), (1, 4), (3, 4), (3, 2), (4, 1), (4, 0), (0, 0)], [(2, 0), (2, 2)]]),        // a gateway between two towers
+        Braid: (strokes: [[(1, 0), (3, 2), (1, 4)], [(3, 0), (1, 2), (3, 4)]]),                                                // two strands crossing
     },
     areas: {
-        War: (strokes: [[(2, 0), (2, 4)]]),     // placeholder, drawn in Task 5
-        Science: (strokes: [[(2, 0), (2, 4)]]), // placeholder, drawn in Task 5
-        Planet: (strokes: [[(2, 0), (2, 4)]]),  // placeholder, drawn in Task 5
-        People: (strokes: [[(2, 0), (2, 4)]]),  // placeholder, drawn in Task 5
-        Horizon: (strokes: [[(2, 0), (2, 4)]]), // placeholder, drawn in Task 5
+        War: (strokes: [[(0, 4), (4, 4), (4, 2), (2, 0), (0, 2), (0, 4)], [(2, 4), (2, 1)]]),     // a shield
+        Science: (strokes: [[(1, 0), (3, 0), (4, 1), (4, 3), (3, 4), (1, 4), (0, 3), (0, 1), (1, 0)], [(2, 2), (2, 2)]]), // a lens: a ring round a dot
+        Planet: (strokes: [[(2, 0), (4, 2), (2, 4), (0, 2), (2, 0)], [(0, 2), (4, 2)]]),          // a ringed disc
+        People: (strokes: [[(0, 2), (2, 4), (4, 2)], [(1, 0), (1, 3)], [(3, 0), (3, 3)]]),        // a roof on two posts
+        Horizon: (strokes: [[(0, 3), (1, 4), (3, 4), (4, 3)], [(0, 1), (4, 1)]]),                 // an arc over a line
     },
     keys: [
-        (name: "dovetail", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),        // placeholder, drawn in Task 8
-        (name: "bowtie", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),          // placeholder, drawn in Task 8
-        (name: "round pin", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),       // placeholder, drawn in Task 8
-        (name: "square pin", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),      // placeholder, drawn in Task 8
-        (name: "double dovetail", points: [(7, 0), (9, 0), (9, 12), (7, 12)]), // placeholder, drawn in Task 8
-        (name: "chevron", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),        // placeholder, drawn in Task 8
-        (name: "ring", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),           // placeholder, drawn in Task 8
-        (name: "bar", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),            // placeholder, drawn in Task 8
+        (name: "dovetail", points: [(0, 3), (16, 0), (16, 12), (0, 9)]),                                     // one tail, 1.5 mm across at the front and 3 mm at the back
+        (name: "bowtie", points: [(0, 0), (8, 3), (16, 0), (16, 12), (8, 9), (0, 12)]),                      // two wide ends joined at a 1.5 mm waist
+        (name: "round pin", points: [(5, 0), (11, 0), (14, 3), (14, 9), (11, 12), (5, 12), (2, 9), (2, 3)]), // an octagon 3 mm across
+        (name: "square pin", points: [(2, 0), (14, 0), (14, 12), (2, 12)]),                                  // a square 3 mm on a side
+        (name: "double dovetail", points: [(0, 3), (8, 0), (16, 3), (16, 9), (8, 12), (0, 9)]),              // two tails base to base: a hexagon
+        (name: "chevron", points: [(1, 0), (10, 0), (16, 6), (10, 12), (1, 12), (7, 6)]),                    // a V with its point to the back, arms 1.6 mm thick
+        (name: "ring", points: [(3, 0), (13, 0), (16, 3), (16, 12), (10, 12), (10, 6), (6, 6), (6, 12), (0, 12), (0, 3)]), // a split ring, open to the stem's side
+        (name: "bar", points: [(5, 0), (11, 0), (11, 12), (5, 12)]),                                         // a bar 1.5 mm wide across the seam
     ],
 )

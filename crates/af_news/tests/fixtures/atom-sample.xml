@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
+  <title>Fixture Atom feed</title>
+  <id>urn:fixture:atom-sample</id>
+  <updated>2026-12-10T12:00:00Z</updated>
+  <link rel="self" href="https://rss.arxiv.org/atom/fixture"/>
+  <entry>
+    <title>An atom entry with two links</title>
+    <id>urn:fixture:atom-sample:26</id>
+    <link rel="related" href="https://arxiv.org/pdf/2612.000026"/>
+    <link rel="alternate" href="https://arxiv.org/abs/2612.000026"/>
+    <published>2026-12-09T10:30:00Z</published>
+    <updated>2026-12-10T09:00:00Z</updated>
+    <summary>A short atom summary. A second sentence follows it.</summary>
+  </entry>
+  <entry>
+    <title>An atom entry with only an updated date</title>
+    <id>urn:fixture:atom-sample:27</id>
+    <link href="https://arxiv.org/abs/2612.000027"/>
+    <updated>2026-12-05T23:00:00Z</updated>
+    <summary>Announce Type: new Abstract: Entry two has an abstract marker. More text follows.</summary>
+  </entry>
+</feed>

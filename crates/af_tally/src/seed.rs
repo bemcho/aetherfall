@@ -15,6 +15,8 @@ pub const IOTA_COUNT: usize = 8;
 
 /// `>> 61` keeps the top three bits of a hash: a parameter from 0 to 7 (ADD L668, L701).
 const PARAMETER_SHIFT: u32 = 61;
+/// The most a parameter, σ or ι, can be: those three bits all set (ADD L668).
+pub(crate) const PARAMETER_MAX: u8 = (u64::MAX >> PARAMETER_SHIFT) as u8;
 /// `>> 56` keeps the top byte of a hash (ADD L701).
 const MARK_SHIFT: u32 = 56;
 

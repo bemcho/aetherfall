@@ -219,6 +219,11 @@
         fill_azimuth_mdeg: 0,       // ADD L785 (from the right)
         fill_elevation_mdeg: 30000, // architect's call (M19 D13)
         background: (27, 33, 40),   // architect's call (M19 D13)
+        margin_um: 1000,            // M19 Task 9 (D13): a 1 mm margin on each side of the raster
+        ambient_pm: 200,            // M19 Task 9 (D13): ambient light 0.2
+        key_pm: 800,                // M19 Task 9 (D13): key light 0.8
+        fill_pm: 300,               // M19 Task 9 (D13): fill light 0.3
+        shininess: 64,              // not in the plan: the exponent of Task 9's specular term; R144's call, to confirm (M19 D13)
     ),
     sheet: (
         sizes_px: (64, 128, 512), // ADD L932; L786 (the 64 px icon)
