@@ -14,7 +14,7 @@ use bevy::{prelude::*, ui_widgets::Activate};
 use gt_settings::{Actions, settings_closed};
 
 use super::{
-    PreviewTable,
+    HomeLook,
     driver::{HomeEventMsg, HomeGame, HomeSystems},
     hud::{
         BOARD_MEASURES, BoardCause, BoardValue, HomeHud, HudState, fly, sync_board, sync_text,
@@ -166,7 +166,7 @@ pub(crate) fn add(app: &mut App) {
 fn collect_alerts(
     mut events: MessageReader<HomeEventMsg>,
     game: Res<HomeGame>,
-    look: Res<PreviewTable>,
+    look: Res<HomeLook>,
     mut alerts: ResMut<HomeAlerts>,
 ) {
     let messages: Vec<HomeEventMsg> = events.read().cloned().collect();
@@ -184,7 +184,7 @@ fn step_alerts(
     tick: HomeTick,
     step: &[HomeEventMsg],
     game: &HomeGame,
-    look: &PreviewTable,
+    look: &HomeLook,
     raised: &mut Vec<Alert>,
 ) {
     let day = day_of(tick);
@@ -197,7 +197,7 @@ fn step_alerts(
             game.sim.ledger(),
             game.sim.data(),
             &look.text,
-            &look.layout,
+            &look.table,
         );
         if let Some(alert) = found {
             raised.push(alert);
@@ -209,7 +209,7 @@ fn step_alerts(
 fn tab_alerts(
     actions: Res<Actions<Action>>,
     mut alerts: ResMut<HomeAlerts>,
-    look: Res<PreviewTable>,
+    look: Res<HomeLook>,
     mut looks: MessageWriter<LookAt>,
 ) {
     if !actions.just_pressed(Action::HomeAlerts) {
@@ -218,7 +218,7 @@ fn tab_alerts(
     let Some(place) = alerts.0.next().and_then(|alert| alert.place) else {
         return;
     };
-    fly(&look.layout, place, &mut looks);
+    fly(&look.table, place, &mut looks);
 }
 
 /// A click takes its alert off the list and flies to it.
@@ -226,7 +226,7 @@ fn on_alert_click(
     activate: On<Activate>,
     buttons: Query<&AlertButton>,
     mut alerts: ResMut<HomeAlerts>,
-    look: Res<PreviewTable>,
+    look: Res<HomeLook>,
     mut looks: MessageWriter<LookAt>,
 ) {
     let Ok(button) = buttons.get(activate.entity) else {
@@ -236,7 +236,7 @@ fn on_alert_click(
         return;
     };
     if let Some(place) = alert.place {
-        fly(&look.layout, place, &mut looks);
+        fly(&look.table, place, &mut looks);
     }
 }
 
@@ -288,7 +288,7 @@ fn sync_selection_panel(
     mut commands: Commands,
     theme: Res<UiTheme>,
     state: Res<HudState>,
-    look: Res<PreviewTable>,
+    look: Res<HomeLook>,
     panels: Query<(Entity, &SelectionBody)>,
 ) {
     let wanted = state
@@ -593,13 +593,13 @@ fn on_stop(_activate: On<Activate>, state: Res<HudState>, mut game: ResMut<HomeG
 fn on_fly_to_hall(
     _activate: On<Activate>,
     state: Res<HudState>,
-    look: Res<PreviewTable>,
+    look: Res<HomeLook>,
     mut looks: MessageWriter<LookAt>,
 ) {
     let Some(view) = bench_view(&state) else {
         return;
     };
-    fly(&look.layout, Place::BenchHall(view.bench), &mut looks);
+    fly(&look.table, Place::BenchHall(view.bench), &mut looks);
 }
 
 fn bench_view(state: &HudState) -> Option<&BenchView> {
@@ -611,7 +611,7 @@ fn bench_view(state: &HudState) -> Option<&BenchView> {
 
 fn sync_sel_title(
     state: Res<HudState>,
-    look: Res<PreviewTable>,
+    look: Res<HomeLook>,
     mut titles: Query<&mut Text, With<SelTitle>>,
 ) {
     let words = match state.0.as_ref().and_then(|model| model.selection.as_ref()) {

@@ -67,6 +67,9 @@ impl HomeSim {
             start_measures: measures,
             trust: data.start.trust(),
             causes: vec![],
+            tenders: vec![],
+            weighing: None,
+            weighing_starts: 0,
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state))
@@ -136,6 +139,10 @@ impl HomeSim {
                 *bench,
                 job.clone(),
             )?,
+            HomeAction::FileTender { .. }
+            | HomeAction::GoToWeighing
+            | HomeAction::RecordWeighing(_)
+            | HomeAction::StartWeighing => return Err(HomeRefusal::NotOffered),
         }
         Ok(())
     }
@@ -155,21 +162,21 @@ impl HomeSim {
         jobs::offers(&self.state, &self.data, bench)
     }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
-        if self.ledger().prompts.iter().any(|p| answers(action, p)) {
-            Ok(())
-        } else if self.blocked() {
-            Err(HomeRefusal::Blocked)
-        } else {
-            match action {
-                HomeAction::PlaceShelf { plot } => {
-                    crate::shelf::check_place(&self.state, &self.data, *plot)
-                }
-                HomeAction::Stop { bench } => jobs::check_stop(&self.state, &self.data, *bench),
-                HomeAction::Dismiss(_) => Err(HomeRefusal::NotOffered),
-                HomeAction::Assign { bench, job } => {
-                    jobs::check_assign(&self.state, &self.data, *bench, job)
-                }
+        match action {
+            HomeAction::StartWeighing => Err(HomeRefusal::NotOffered),
+            _ if self.ledger().prompts.iter().any(|p| answers(action, p)) => Ok(()),
+            _ if self.blocked() => Err(HomeRefusal::Blocked),
+            HomeAction::PlaceShelf { plot } => {
+                crate::shelf::check_place(&self.state, &self.data, *plot)
             }
+            HomeAction::Stop { bench } => jobs::check_stop(&self.state, &self.data, *bench),
+            HomeAction::Assign { bench, job } => {
+                jobs::check_assign(&self.state, &self.data, *bench, job)
+            }
+            HomeAction::Dismiss(_)
+            | HomeAction::FileTender { .. }
+            | HomeAction::GoToWeighing
+            | HomeAction::RecordWeighing(_) => Err(HomeRefusal::NotOffered),
         }
     }
 

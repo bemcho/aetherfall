@@ -17,7 +17,7 @@ use gt_camera::OrbitCameraPlace;
 use gt_settings::{ReduceMotion, SettingsOpen};
 
 use super::{
-    HomeScene, PreviewTable,
+    HomeLook, HomeScene,
     art::motion::{
         MotionClock, MotionPreferences, STEAM_MAX_OPACITY, STEAM_PER_WORKSHOP, WORKSHOPS,
     },
@@ -75,7 +75,7 @@ pub(super) fn add(app: &mut App) {
 
 fn spawn(
     mut commands: Commands,
-    preview: Res<PreviewTable>,
+    preview: Res<HomeLook>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -96,7 +96,7 @@ fn spawn(
 
     for workshop in 0..WORKSHOPS {
         let bench = BenchId(u8::try_from(workshop).expect("workshop index fits in u8"));
-        let anchor = bench_roof_anchor(&preview.layout, bench);
+        let anchor = bench_roof_anchor(&preview.table, bench);
         for slot in 0..STEAM_PER_WORKSHOP {
             commands.spawn((
                 SteamCard {
@@ -363,9 +363,9 @@ mod tests {
         let scratch = Scratch::new("preview-steam-pool");
         let mut app = launch_app_with(&scratch, &[], |_| {});
         // Move the second hall and make it taller before entering Home.
-        let mut preview = app.world_mut().resource_mut::<PreviewTable>();
+        let mut preview = app.world_mut().resource_mut::<HomeLook>();
         let hall = preview
-            .layout
+            .table
             .places
             .iter_mut()
             .find(|hall| hall.place == Place::BenchHall(BenchId(1)))

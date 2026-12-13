@@ -7,7 +7,8 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
-    fmt,
+    fmt, fs, io,
+    path::{Path, PathBuf},
 };
 
 use crate::{camera, pick::DeckRect};
@@ -19,6 +20,7 @@ const MAX_TABLE_ZOOM_M: i32 = 1_500;
 
 #[derive(Debug)]
 pub enum TableLayoutError {
+    Read { path: PathBuf, source: io::Error },
     Parse(ron::error::SpannedError),
     InvalidField { field: String, message: String },
 }
@@ -26,6 +28,7 @@ pub enum TableLayoutError {
 impl fmt::Display for TableLayoutError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Read { path, source } => write!(formatter, "{}: {source}", path.display()),
             Self::Parse(source) => write!(formatter, "table.ron: (parse): {source}"),
             Self::InvalidField { field, message } => {
                 write!(formatter, "table.ron: {field}: {message}")
@@ -37,6 +40,7 @@ impl fmt::Display for TableLayoutError {
 impl Error for TableLayoutError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::Read { source, .. } => Some(source),
             Self::Parse(source) => Some(source),
             Self::InvalidField { .. } => None,
         }
@@ -621,7 +625,17 @@ pub fn parse_table(text: &str) -> Result<TableLayout, TableLayoutError> {
 }
 
 pub fn builtin_table() -> TableLayout {
-    parse_table(TABLE_RON).unwrap_or_else(|error| panic!("{error}"))
+    load_table(None).unwrap_or_else(|error| panic!("{error}"))
+}
+
+pub(super) fn load_table(dir: Option<&Path>) -> Result<TableLayout, TableLayoutError> {
+    let Some(dir) = dir else {
+        return parse_table(TABLE_RON);
+    };
+    let path = dir.join("home/table.ron");
+    let text =
+        fs::read_to_string(&path).map_err(|source| TableLayoutError::Read { path, source })?;
+    parse_table(&text)
 }
 
 pub fn table_orbit(layout: &TableLayout) -> Orbit {

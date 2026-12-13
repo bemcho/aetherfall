@@ -634,7 +634,10 @@ pub fn alert_for(
         | HomeEvent::TrialHeld { .. }
         | HomeEvent::ShelfPlaced { .. }
         | HomeEvent::MeasureMoved(_)
-        | HomeEvent::TrustMoved { .. } => None,
+        | HomeEvent::TrustMoved { .. }
+        | HomeEvent::TenderFiled { .. }
+        | HomeEvent::Called
+        | HomeEvent::WeighingRecorded { .. } => None,
     }
 }
 

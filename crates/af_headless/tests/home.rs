@@ -213,9 +213,10 @@ fn home_replay_without_hashes_uses_the_supplied_data() {
         include_str!("../../../data/home/pattern_book.ron"),
     )
     .unwrap();
-    let data =
-        include_str!("../../../data/home/home.ron").replace("month_days: 45", "month_days: 15");
-    fs::write(dir.0.join("home/home.ron"), data).unwrap();
+    let short_month_data = include_str!("../../../data/home/home.ron")
+        .replace("month_days: 45", "month_days: 15")
+        .replace("weighing_day: 15", "weighing_day: 14");
+    fs::write(dir.0.join("home/home.ron"), short_month_data).unwrap();
     let (out, err) = check(
         cli("home-replay")
             .arg(fixture("log"))

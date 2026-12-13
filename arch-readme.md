@@ -114,6 +114,17 @@ version change and its refreshed fixtures in one commit.
 held tick without advancing the clock. Home rules and table layout live under
 [`data/home/`](data/home).
 
+The Weighing has its [report and verdict types](crates/af_home/src/weighing.rs).
+Tender filing and the Call go in the [Tender module](crates/af_home/src/tender.rs).
+
+The [Home driver](crates/aetherfall/src/home/driver.rs) advances the shared
+`HomeGame` at 4 Hz at normal speed and suspends the clock during battle. Both
+Rock City panels read that game, and F5 advances it by up to one day. The
+[speed controls](crates/aetherfall/src/home/input.rs) bind Space to pause or
+resume, Minus to 1× and Equal to 3× once unlocked. The driver resolves the
+[save path](crates/af_home/src/save.rs) from `--home-save`, defaulting to
+`aetherfall/home/save.ron` under the user's data directory.
+
 [Rock City](crates/aetherfall/src/home/mod.rs) mounts the
 [Home and Science Bench previews](crates/aetherfall/src/home/preview.rs)
 and the [news panel](crates/aetherfall/src/home/news_panel.rs).
