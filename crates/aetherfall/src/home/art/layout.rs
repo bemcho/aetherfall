@@ -428,8 +428,16 @@ fn to_world([east, south, up]: [f32; 3]) -> Vec3 {
 
 #[cfg(test)]
 mod tests {
+    use bevy::{
+        camera::CameraProjection,
+        prelude::{PerspectiveProjection, Vec2},
+    };
+
     use super::*;
-    use crate::home::layout::{builtin_table, parse_table};
+    use crate::{
+        camera::{FAR_M, STRATEGY_NEAR_M},
+        home::layout::{builtin_table, parse_table, table_orbit},
+    };
 
     const TABLE_RON: &str = include_str!("../../../../../data/home/table.ron");
     const BAY_ANCHOR: &str = "Place(WeighHouse)";
@@ -444,16 +452,94 @@ mod tests {
         assert!(art.label_offsets_m.is_empty());
         assert_eq!(art.instances.len(), 2);
 
-        let bay = resolve(&art.instances[0], &table).unwrap();
+        let bay = &art.instances[0];
+        assert!(matches!(&bay.anchor, Anchor::Place(Place::WeighHouse)));
+        let bay_pose = resolve(bay, &table).unwrap();
         let [east, south] = table.place_box(Place::WeighHouse).centre_m;
+        let deck_top = table.deck.top_alt_m as f32;
         assert_eq!(
-            bay.translation,
-            Vec3::new(east as f32, 1600.0, south as f32)
+            bay_pose.transform_point(to_world(bay.module.pivot_m)),
+            Vec3::new(east as f32, deck_top, south as f32)
+        );
+        assert_eq!(
+            bay_pose.transform_point(to_world(bay.module.bounds_m[0])).y,
+            deck_top
         );
 
-        let tank = resolve(&art.instances[1], &table).unwrap();
-        assert_eq!(tank.translation, Vec3::new(-270.0, 1516.0, 380.0));
-        assert_eq!(tank.transform_point(Vec3::Y * 44.0).y, 1560.0);
+        let tank = &art.instances[1];
+        assert!(matches!(&tank.anchor, Anchor::Underside));
+        let tank_pose = resolve(tank, &table).unwrap();
+        assert_eq!(
+            tank_pose
+                .transform_point(to_world(tank.module.bounds_m[1]))
+                .y,
+            deck_top - table.deck.thickness_m as f32
+        );
+    }
+
+    #[test]
+    fn table_art_pilot_bounds_fit_the_m012_opening() {
+        let mut table = builtin_table();
+        // Pin M012's fitted pose from 67bf19b on this test's layout.
+        table.camera.start_focus_m = [0, 200];
+        table.camera.start_distance_m = 970;
+        let art = parse_table_art(TABLE_ART_RON, &table).unwrap();
+
+        let orbit = table_orbit(&table);
+        let camera_pose =
+            Transform::from_translation(orbit.eye().into()).looking_at(orbit.focus.into(), Vec3::Y);
+        let view_from_world = camera_pose.compute_affine().inverse();
+        let viewport = Vec2::new(1920.0, 1080.0);
+        let mut lens = PerspectiveProjection {
+            near: STRATEGY_NEAR_M,
+            far: FAR_M,
+            ..Default::default()
+        };
+        lens.update(viewport.x, viewport.y);
+        let clip_from_view = lens.get_clip_from_view();
+        // Use the same three-percent inset as M012's near deck corners.
+        let margin = viewport * 0.03;
+
+        // Use the Table art plan's 40 px LOD scale as a floor on both axes.
+        // The slab can mask projected tank geometry in this view.
+        let min_size = Vec2::splat(40.0);
+        for id in ["weigh_house_pilot", "hanging_tank_pilot"] {
+            let instance = art
+                .instances
+                .iter()
+                .find(|instance| instance.id == id)
+                .unwrap_or_else(|| panic!("missing shipped placement {id}"));
+            let pose = resolve(instance, &table).unwrap();
+            let [min, max] = instance.module.bounds_m.map(to_world);
+            let mut screen_min = Vec2::splat(f32::INFINITY);
+            let mut screen_max = Vec2::splat(f32::NEG_INFINITY);
+            for x in [min.x, max.x] {
+                for y in [min.y, max.y] {
+                    for z in [min.z, max.z] {
+                        let point = pose.transform_point(Vec3::new(x, y, z));
+                        let view = view_from_world.transform_point3(point);
+                        assert!(
+                            (lens.near..=lens.far).contains(&-view.z),
+                            "{id} corner {point:?} clips at view depth {} m",
+                            -view.z
+                        );
+                        let ndc = clip_from_view.project_point3(view);
+                        let pixel = (Vec2::new(ndc.x, -ndc.y) + Vec2::ONE) * viewport * 0.5;
+                        screen_min = screen_min.min(pixel);
+                        screen_max = screen_max.max(pixel);
+                    }
+                }
+            }
+            assert!(
+                screen_min.cmpge(margin).all() && screen_max.cmple(viewport - margin).all(),
+                "{id} bounds {screen_min:?} to {screen_max:?} need {margin:?} px clearance"
+            );
+            let size = screen_max - screen_min;
+            assert!(
+                size.cmpge(min_size).all(),
+                "{id} projects to {size:?} px and needs at least {min_size:?} px"
+            );
+        }
     }
 
     #[test]
