@@ -151,7 +151,7 @@ mod tests {
         trace::run_log,
     };
     use bevy::{
-        ecs::schedule::ExecutorKind,
+        ecs::schedule::SingleThreadedExecutor,
         input_focus::InputFocus,
         log::{tracing, tracing_subscriber},
         time::TimeUpdateStrategy,
@@ -518,7 +518,7 @@ mod tests {
     ) -> String {
         // The subscriber is thread-local. Run the observed systems on this thread.
         app.edit_schedule(schedule, |schedule| {
-            schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+            schedule.set_executor(SingleThreadedExecutor::new());
         });
         let output = TestLog::default();
         let subscriber = tracing_subscriber::fmt()
