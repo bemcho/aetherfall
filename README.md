@@ -1,176 +1,130 @@
 # Aetherfall
 
-Aetherfall is a real-time strategy game fought across floating islands. Its first playable build pits the Ironcrown against the Tidewardens on Cinder Strait.
+Aetherfall is a real-time strategy game fought across floating islands. Its battle
+preview pits the Ironcrown against the Tidewardens on Cinder Strait. The Rock
+City preview includes a Home overview and the Science Bench.
 
-Build dependency on Debian and Ubuntu: `libasound2-dev`.
+## Run from source
 
-## Run
-
-### Rock City preview
-
-An ordinary launch opens the grey-box Rock City Table. From the repository root,
-run the app with Cargo's default dev profile.
+Use the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml).
+On Debian and Ubuntu, install `libasound2-dev` for audio. Launch the game
+from the repository root.
 
 ```sh
 cargo run -p aetherfall
 ```
 
-Cargo supplies the repository root as the default `BEVY_ASSET_ROOT` via
-`.cargo/config.toml`.
-`cargo dev` enables Bevy dynamic linking and file watching. It optimizes app and
-simulation code at level 3 with 16 codegen units while keeping dependency
-optimization and the other dev settings. `cargo playtest` uses the release-based
-playtest profile without LTO. Both aliases also open Rock City when run without
-game arguments and forward game arguments after `--`.
+The game opens the Rock City Table. [Cargo's configuration](.cargo/config.toml)
+sets the default asset root to the repository root. You can also launch with
+`cargo dev` for dynamic linking and file watching or `cargo playtest` for the
+optimized playtest profile. Pass game arguments after `--` with any of these
+commands.
 
-From the repository root, build through the queue and wait for the job. Set
-`JOB` to the ID returned by `build`.
+### Rock City preview
 
-```sh
-PWQ=/home/bemcho/Projects/agentic/XPerimental/dark-factory/integrations/roadside/pwq
-"$PWQ" build
-```
+These keys work with Pause and Settings closed.
 
-```sh
-"$PWQ" wait "$JOB"
-"$PWQ" status "$JOB"
-```
+| Input | Action |
+|---|---|
+| F4 without modifiers | Cycle Dawn, Night and Original lighting without advancing the clock. |
+| F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. |
+| F6 | Toggle the sky and cloud sea. The sky starts off. |
+| F7 | Toggle the Home overview. |
+| F8 | Toggle the Science Bench. |
+| F9 | Enter Plateau Firefight over Bellwether. Press F9 in the battle to return to Rock City, then press it again to resume the same battle. |
 
-Set `OUT` to the job's `out` path from `status`. While no scripted walk is
-running, launch the retained binary from the repository root. Set
-`BEVY_ASSET_ROOT` to that directory so Bevy can find fonts and shaders under
-`assets/`.
+The read-only Home and Science panels share an in-memory simulation. Closing
+or switching panels keeps their progress for the current visit. Returning from
+battle resets the panels, restores the original lighting and turns the sky off.
+The battle has its own in-memory session. Both previews start fresh on restart.
 
-```sh
-BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall"
-```
-
-The Home overview and Science Bench show the live Home simulation, seeded to
-day 2 for an ordinary Rock City launch. At 1x, Home runs at four ticks per
-second and a day takes one minute. Closing the panels keeps the clock running.
-F9 suspends Home during battle, and returning retains bench progress, restores
-the original lighting and resets the sky to off. Restarting starts a fresh
-session. Both previews run without a campaign save.
-See [Preview keys](#preview-keys).
-
-`--home-save` overrides the path reserved for the Home save. It defaults to
-`$XDG_DATA_HOME/aetherfall/home/save.ron`, with `$HOME/.local/share` as the
-default data directory.
+[Plateau Firefight](data/scenarios/plateau_firefight.ron) starts with four squads
+per side. You control the Ironcrown and can see enemies within friendly sight.
+The Tidewardens follow the simulation's idle combat rules.
 
 ### Battle scenarios
 
-Pass the skeleton scenario to start directly in battle with a squad to select.
+Pass `--scenario` to skip Rock City. [Skeleton](data/scenarios/skeleton.ron)
+starts with a Bulwark Squad on Stillhold. [Sink Flood and Fall](data/scenarios/sink_flood_and_fall.ron)
+stages structural hits, a section fall and a flood.
 
 ```sh
 cargo run -p aetherfall -- --scenario data/scenarios/skeleton.ron
-cargo dev -- --scenario data/scenarios/skeleton.ron
-cargo playtest -- --scenario data/scenarios/skeleton.ron
+cargo playtest -- --scenario data/scenarios/sink_flood_and_fall.ron --speed 8 --fade-rock
 ```
 
-For the same scenario with the retained binary, use the same `OUT` and asset root.
-
-```sh
-BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall" --scenario data/scenarios/skeleton.ron
-```
-
-Run the staged tide and fall scenario with the same retained binary.
-
-```sh
-BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall" --skip-menu --scenario data/scenarios/sink_flood_and_fall.ron --speed 8
-```
-
-Omit `--speed 8` to watch at normal speed. Add `--fade-rock` to see the
-supports through the island deck and rock.
+Omit `--speed 8` for normal speed. `--fade-rock` reveals the supports through
+the island decks and rock. By itself, `--skip-menu` opens battle with no
+starting squads.
 
 ### Settings
 
-Cargo and retained-binary launches share the same saved settings by default.
-On Linux, the file is `$XDG_DATA_HOME/aetherfall/settings.txt` if `XDG_DATA_HOME`
-is absolute, or `~/.local/share/aetherfall/settings.txt` otherwise. To keep an
-isolated settings file across runs, pass the same stable path each time, for
-example `--settings "$PWD/target/playtest/aetherfall-settings.txt"`. Put it after
-`--` with Cargo or after the executable path with the retained binary.
-
-### Headless replay
-
-For headless replay, set `LOG` to the path of a recorded `.log` file.
+On Linux, the default settings file is `$XDG_DATA_HOME/aetherfall/settings.txt`
+when `XDG_DATA_HOME` is absolute. Otherwise it is
+`~/.local/share/aetherfall/settings.txt`. Pass the same `--settings FILE` each time to keep a separate file
+across launches. This command keeps preview settings in the build directory.
 
 ```sh
-cargo run -p af_headless -- replay "$LOG" --hashes "${LOG%.log}.hashes"
+cargo run -p aetherfall -- --settings "$PWD/target/aetherfall-preview-settings.txt"
 ```
 
-Regenerate the golden fixtures after an intended rule or hash layout change.
+## Battle controls
 
-```sh
-cargo run -p af_headless -- rerecord --all
-```
+| Input | Action |
+|---|---|
+| Left click or left drag | Select a squad or box-select several. Hold Shift when releasing a box to add its squads to the selection. |
+| Double-click a squad | Select visible friendly squads of the same type on screen. |
+| Right click | Move to a point on the deck or attack a visible enemy squad or enemy-held Pylon. |
+| A, then left click | Attack-move to a point or attack a visible enemy squad or an enemy-held or neutral Pylon. |
+| S / H | Stop the selection / hold position. |
+| Ctrl + 1–9 / 1–9 | Store the selection in a control group / recall that group. |
+| F | Toggle squad follow. Pan to release. |
+| Arrows, screen edge, or middle drag | Pan the camera. Battle edge pan switches off within 25 m and during agent playtests. |
+| Shift + right drag | Turn and tilt the camera. Hold either Shift when starting the drag and release the mouse button to free the cursor. |
+| Mouse wheel | Zoom from 5 to 1,500 m. The view lowers as you zoom in. |
+| Escape | Open or close Pause in Rock City or battle. The menu offers Resume, Settings and Quit. Escape returns from Settings or the quit prompt to Pause. |
+| F12 | Quit from battle with `--agent-playtest`. |
 
-## Flags
+Use **Settings → Controls** to rebind keyboard actions such as Stop, Hold
+position and Focus and follow. Shift + right drag is a fixed gesture.
+
+## Launch flags
 
 | Flag | Effect |
 |---|---|
-| `--seat west\|east` | Choose the human seat. Defaults to `west`. |
+| `--seat west` or `--seat east` | Choose the human seat. Defaults to west. |
 | `--seed N` | Set the match seed. Defaults to 1. |
 | `--scenario FILE` | Start directly in battle with a RON scenario. |
-| `--data DIR` | Load data files from a directory in place of the embedded data. |
-| `--script EVENTS` | Run semicolon-separated events of the form `<tick> cmd <seat> <Action RON>` or `<tick> look <x_m> <y_m> <distance_m>`. |
-| `--record FILE` | Write a command log and a companion file with the same basename and a `.hashes` extension. |
-| `--replay FILE` | Play a command log with live match input disabled. Incompatible with `--scenario`, `--seed` and script commands. |
-| `--speed N` | Set the simulation speed multiplier from 1 to 64. Defaults to 1. |
-| `--fade-rock` | Fade island decks and rock so their supports are visible. |
-| `--skip-menu` | Start directly in battle, bypassing the Rock City preview. |
-| `--continue`, `--new` | Accepted for compatibility. |
-
-| Template flag | Effect |
-|---|---|
+| `--data DIR` | Load battle data from a directory in place of the embedded data. |
+| `--script EVENTS` | Schedule semicolon-separated events of the form `<tick> cmd <seat> <Action RON>` or `<tick> look <x_m> <y_m> <distance_m>`. |
+| `--record FILE` | Write a command log and a companion file with the extension replaced by `.hashes`. |
+| `--replay FILE` | Play a command log with live battle orders disabled. Use camera-only scripts with a replay. The log supplies the scenario, seed and commands. |
+| `--speed N` | Set a simulation speed multiplier from 1 to 64. Defaults to 1. |
+| `--fade-rock` | Fade the island decks and rock to reveal their supports. |
+| `--skip-menu` | Start directly in battle. |
 | `--agent-playtest` | Force reduced motion and enable F12 to quit in battle. |
-| `--trace-frames FILE` | Write one CSV row per match frame. |
+| `--trace-frames FILE` | Write one CSV row per match frame. This flag starts directly in battle. |
+| `--no-sound` | Disable ambience and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |
 | `--allow-slow-gpu` | Bypass the slow-GPU startup check. |
 | `--target-fps N` | Set the GPU quality governor's frame-rate target. |
 | `--gpu-quality N` | Pin a GPU quality level. |
 
-## Keys
+## Headless replay
 
-| Input | Action |
-|---|---|
-| Left click | Select a squad. |
-| Right click | Move the selected squad. |
-| Shift + right drag | Turn and tilt the camera. Tilt ranges from 5° above level to 35° down up close, and 35°–80° down at strategy distance. Hold either Shift when pressing the button. Release the button to free the cursor. This control cannot yet be rebound. |
-| F | Focus and follow the selected squad. Pan to release. Rebind in Settings → Controls. |
-| S | Stop the selected squad. |
-| H | Order the selected squad to hold position. |
-| Arrow keys, screen edge, or middle-mouse drag | Pan the camera. In battle, edge pan switches off within 25 m and throughout agent playtests. |
-| Mouse wheel | Zoom from 5 to 1,500 m. The view lowers to eye level as you zoom in. |
-| Escape | Open or close Pause in Rock City or battle. The pause menu offers Resume, Settings and Quit. Escape returns from Settings or the quit question to the pause menu. |
-| F12 | Quit from battle under `--agent-playtest`. |
+This command replays the checked-in [Skeleton recording](crates/af_sim/tests/fixtures/skeleton_walk.log)
+and compares its state hashes with the [companion file](crates/af_sim/tests/fixtures/skeleton_walk.hashes).
 
-### Preview keys
+```sh
+LOG=crates/af_sim/tests/fixtures/skeleton_walk.log
+cargo run -p af_headless -- replay "$LOG" --hashes "${LOG%.log}.hashes"
+```
 
-These shortcuts are available on an ordinary Rock City launch with Pause and
-Settings closed, including under `--agent-playtest`.
+For a recording made with custom battle data, pass the same `--data DIR` to
+the replay. See [Determinism](arch-readme.md#determinism) for fixture maintenance.
 
-| Input | Action |
-|---|---|
-| Space | Pause or resume the Home clock at its previous speed. |
-| Minus | Set the Home clock to 1x. |
-| Equal | Set the Home clock to 3x from day 16, or from the start with `--home-debug`. |
-| Plain F4 | Cycle Dawn, Night and Original lighting in Rock City. Starts at Original. |
-| F5 | Advance up to one day while either panel is open and the clock is running. Stops at a simulation hold or the end of the month. |
-| F6 | Toggle the sky and cloud sea. Starts off. |
-| F7 | Open or close the Home overview. |
-| F8 | Open or close the Science Bench. |
-| F9 | Open the Plateau Firefight over Bellwether. Press again to return to Rock City and suspend the battle. The next F9 resumes the same battle. |
+## Further reading
 
-Plateau Firefight starts with four squads per side. You control the Ironcrown
-squads with the usual battle controls and fog of war. The Tidewardens use the
-simulation's normal idle behaviour. Explicit battle launches retain their own
-setup. For example, `--skip-menu` by itself opens an empty battle directly.
+See the [architecture guide](arch-readme.md) for the workspace layout, simulation rules and replay format.
 
-## Contributing
-
-Follow [AGENTS.md](AGENTS.md) and load the `aetherfall-game-dev` skill at
-`/home/bemcho/Projects/agentic/agentic-tooling/skills/aetherfall-game-dev/SKILL.md`.
-The milestone plans are in `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/`.
-
-MIT licence, see [LICENSE](LICENSE).
+Aetherfall is released under the [MIT licence](LICENSE).

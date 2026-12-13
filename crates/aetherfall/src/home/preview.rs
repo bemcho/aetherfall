@@ -341,12 +341,17 @@ fn card_row() -> impl Bundle {
     )
 }
 
+struct BenchProgress {
+    filled: u16,
+    caption: Option<String>,
+}
+
 fn card(
     cards: &mut ChildSpawnerCommands,
     theme: &UiTheme,
     title: impl Into<String>,
     detail: impl Into<String>,
-    progress: Option<u16>,
+    progress: Option<BenchProgress>,
 ) {
     cards
         .spawn(widgets::panel_at(Node {
@@ -375,8 +380,29 @@ fn card(
                 UiFont::Body,
                 UiTheme::SECONDARY_TEXT,
             );
-            if let Some(progress) = progress {
-                body.spawn(progress_track(progress));
+            if let Some(BenchProgress { filled, caption }) = progress {
+                body.spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        margin: UiRect::top(Val::Auto),
+                        row_gap: LABEL_GAP,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|progress| {
+                    if let Some(caption) = caption {
+                        label(
+                            progress,
+                            theme,
+                            caption,
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::Mono,
+                            UiTheme::ACCENT,
+                        );
+                    }
+                    progress.spawn(progress_track(filled));
+                });
             }
         });
 }
@@ -384,7 +410,6 @@ fn card(
 fn progress_track(progress: u16) -> impl Bundle {
     let mut track = Node {
         height: px(8),
-        margin: UiRect::top(Val::Auto),
         ..default()
     };
     let surface = Elevation::Flush.components(&mut track);
@@ -460,17 +485,44 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, them
         for hall in views::hall_lines(sim, &look.text, PROGRESS_SCALE) {
             let place = Place::BenchHall(hall.bench);
             let title = look.text.line(&format!("places.{}", place.key()));
-            if let Some(completed) = completed_job(sim, hall.bench, &look.text) {
-                card(cards, theme, title, completed, Some(PROGRESS_SCALE));
+            let completed = completed_job(sim, hall.bench, &look.text);
+            let (detail, filled) = if let Some(completed) = &completed {
+                (completed.as_str(), PROGRESS_SCALE)
             } else {
                 let status = hall
                     .line
                     .split_once(": ")
                     .map_or(hall.line.as_str(), |(_, status)| status);
-                card(cards, theme, title, status, Some(hall.ring_lit));
-            }
+                (status, hall.ring_lit)
+            };
+            let progress = BenchProgress {
+                filled,
+                caption: bench_progress_caption(sim, hall.bench),
+            };
+            card(cards, theme, title, detail, Some(progress));
         }
     });
+}
+
+fn bench_progress_caption(sim: &HomeSim, bench: BenchId) -> Option<String> {
+    let ledger = sim.ledger();
+    let bench = ledger.benches[usize::from(bench.0)];
+    if bench.away.is_some() {
+        return Some("Away".into());
+    }
+    let project = &ledger.projects[&bench.project?];
+    if sim.blocked() {
+        return Some("Held".into());
+    }
+    if sim.tick() >= month_end(sim) {
+        return Some("Month ended".into());
+    }
+
+    match project.needed.saturating_sub(project.done) {
+        0 => None,
+        1 => Some("1 day left".into()),
+        days => Some(format!("{days} days left")),
+    }
 }
 
 fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Option<String> {
@@ -504,7 +556,7 @@ mod tests {
     use std::{path::Path, time::Duration};
 
     use super::*;
-    use af_home::ledger::Job;
+    use af_home::{ledger::Job, testkit};
     use bevy::{
         asset::AssetEventSystems,
         camera::{CameraPlugin, CameraUpdateSystems, RenderTarget, visibility::update_frusta},
@@ -678,24 +730,6 @@ mod tests {
         [left, right]
     }
 
-    fn assert_progress(world: &World, cards: [Entity; 2], fractions: [f32; 2], context: &str) {
-        for (card, fraction) in cards.into_iter().zip(fractions) {
-            let track = world.get::<Children>(card).unwrap()[2];
-            let fill = world.get::<Children>(track).unwrap()[0];
-            let track_width = world
-                .get::<ComputedNode>(track)
-                .unwrap()
-                .content_box()
-                .width();
-            let actual = world.get::<ComputedNode>(fill).unwrap().size().x;
-            let expected = track_width * fraction;
-            assert!(
-                (actual - expected).abs() <= 1.0,
-                "{context}, track {track} fill is {actual}px, expected {expected}px",
-            );
-        }
-    }
-
     #[test]
     fn preview_surfaces_keep_text_and_raised_cards_inside_the_viewport() {
         let scratch = Scratch::new("rock-city-preview-layout");
@@ -703,6 +737,7 @@ mod tests {
             (UVec2::new(1280, 720), 1.0),
             (UVec2::new(1280, 720), 2.0),
             (UVec2::new(640, 360), 1.5),
+            (UVec2::new(720, 400), 1.0),
             (UVec2::new(720, 400), 2.0),
         ];
         let (mut app, camera) = layout_app(&scratch, cases[0].0);
@@ -772,33 +807,72 @@ mod tests {
                     );
                 }
                 if panel == Panel::Science {
-                    assert_progress(world, cards, [0.1; 2], &context);
+                    assert_science_cards(
+                        &app,
+                        ["Long Count 1 / 10", "Mending nets 1 / 10"],
+                        [Some("9 days left"); 2],
+                        [0.1; 2],
+                        &context,
+                    );
                 }
             }
         }
         tap(&mut app, KeyCode::F5);
-        let world = app.world();
-        let (_, root) = session(&app).open.unwrap();
-        let surface = world.get::<Children>(root).unwrap()[0];
-        assert_progress(
-            world,
-            preview_cards(world, surface),
+        assert_science_cards(
+            &app,
+            ["Long Count 2 / 10", "Mending nets 2 / 10"],
+            [Some("8 days left"); 2],
             [0.2; 2],
             "Science after F5",
         );
     }
 
-    fn assert_science_cards(app: &App, details: [&str; 2], fractions: [f32; 2], context: &str) {
+    fn assert_science_cards(
+        app: &App,
+        details: [&str; 2],
+        captions: [Option<&str>; 2],
+        fractions: [f32; 2],
+        context: &str,
+    ) {
         assert_panel(app, Some(Panel::Science));
         let world = app.world();
         let (_, root) = session(app).open.unwrap();
         let surface = world.get::<Children>(root).unwrap()[0];
         let cards = preview_cards(world, surface);
-        for (card, detail) in cards.into_iter().zip(details) {
-            let label = world.get::<Children>(card).unwrap()[1];
-            assert_eq!(world.get::<Text>(label).unwrap().0, detail, "{context}");
+        for (index, card) in cards.into_iter().enumerate() {
+            let children = world.get::<Children>(card).unwrap();
+            assert_eq!(
+                world.get::<Text>(children[1]).unwrap().0,
+                details[index],
+                "{context}"
+            );
+            let progress = world.get::<Children>(children[2]).unwrap();
+            let (&track, labels) = progress.split_last().unwrap();
+            if let Some(expected) = captions[index] {
+                let &[label] = labels else {
+                    panic!("{context}, expected a progress caption");
+                };
+                assert_eq!(world.get::<Text>(label).unwrap().0, expected, "{context}");
+                assert!(
+                    bounds(world, label, context).max.y < bounds(world, track, context).min.y,
+                    "{context}, caption {expected:?} overlaps the progress bar",
+                );
+            } else {
+                assert!(labels.is_empty(), "{context}, unexpected progress caption");
+            }
+            let fill = world.get::<Children>(track).unwrap()[0];
+            let track_width = world
+                .get::<ComputedNode>(track)
+                .unwrap()
+                .content_box()
+                .width();
+            let actual = world.get::<ComputedNode>(fill).unwrap().size().x;
+            let expected = track_width * fractions[index];
+            assert!(
+                (actual - expected).abs() <= 1.0,
+                "{context}, track {track} fill is {actual}px, expected {expected}px",
+            );
         }
-        assert_progress(world, cards, fractions, context);
     }
 
     #[test]
@@ -811,6 +885,7 @@ mod tests {
         assert_science_cards(
             &app,
             ["Long Count 1 / 10", "Mending nets 1 / 10"],
+            [Some("9 days left"); 2],
             [0.1; 2],
             "first open",
         );
@@ -821,6 +896,7 @@ mod tests {
         assert_science_cards(
             &app,
             ["Long Count 9 / 10", "Mending nets 9 / 10"],
+            [Some("1 day left"); 2],
             [0.9; 2],
             "before the first completions",
         );
@@ -836,6 +912,7 @@ mod tests {
         assert_science_cards(
             &app,
             ["Long Count proved", "Mending nets 0 / 10"],
+            [None, Some("10 days left")],
             [1.0, 0.0],
             "first nets round replaced by ongoing work",
         );
@@ -853,6 +930,7 @@ mod tests {
         assert_science_cards(
             &app,
             completed,
+            [None; 2],
             [1.0; 2],
             "both benches idle after completion",
         );
@@ -861,12 +939,19 @@ mod tests {
         assert_panel(&app, Some(Panel::Home));
         tap(&mut app, KeyCode::F8);
         assert_eq!(home_sim(&app).tick(), tick);
-        assert_science_cards(&app, completed, [1.0; 2], "after switching back to Science");
+        assert_science_cards(
+            &app,
+            completed,
+            [None; 2],
+            [1.0; 2],
+            "after switching back to Science",
+        );
         tap(&mut app, KeyCode::F5);
         assert_eq!(home_sim(&app).tick(), tick + TICKS_PER_DAY);
         assert_science_cards(
             &app,
             completed,
+            [None; 2],
             [1.0; 2],
             "a day later with both benches idle",
         );
@@ -877,6 +962,26 @@ mod tests {
             root,
             Rect::from_corners(Vec2::ZERO, size.as_vec2()),
             "completed Science at 720x400 and UI scale 2",
+        );
+    }
+
+    #[test]
+    fn science_cards_keep_paused_progress_without_a_countdown() {
+        let scratch = Scratch::new("rock-city-preview-paused");
+        let (mut app, _) = layout_app(&scratch, UVec2::new(720, 400));
+        let bench = BenchId(home_sim(&app).data().jobs.long_count.bench);
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::Stop { bench });
+        tap(&mut app, KeyCode::F8);
+        tap(&mut app, KeyCode::F5);
+        assert_science_cards(
+            &app,
+            ["paused, Long Count 1 / 10", "Mending nets 2 / 10"],
+            [None, Some("8 days left")],
+            [0.1, 0.2],
+            "after F5 with research paused",
         );
     }
 
@@ -1016,8 +1121,8 @@ mod tests {
     #[test]
     fn advance_respects_holds_and_the_final_day() {
         let scratch = Scratch::new("rock-city-preview-bounds");
-        let mut app = launch(&scratch);
-        let mut held = af_home::testkit::home();
+        let (mut app, _) = layout_app(&scratch, UVec2::new(720, 400));
+        let mut held = testkit::home();
         held.step(&[]);
         assert!(held.blocked());
         let held_hash = held.state_hash();
@@ -1026,19 +1131,38 @@ mod tests {
         tap(&mut app, KeyCode::F8);
         tap(&mut app, KeyCode::F5);
         assert_eq!(home_sim(&app).state_hash(), held_hash);
-        assert_text(
-            &mut app,
-            &["F5 · Advance held", "idle", "Mending nets 0 / 10"],
+        assert_text(&mut app, &["F5 · Advance held"]);
+        assert_science_cards(
+            &app,
+            ["idle", "Mending nets 0 / 10"],
+            [None, Some("Held")],
+            [0.0; 2],
+            "after F5 with a held advance",
         );
 
         let end = month_end(&last_day);
-        let steps = end - 1 - last_day.tick();
-        af_home::trace::run_to_block(&mut last_day, steps);
+        testkit::run_to_tick(&mut last_day, end - 2);
+        let bench = BenchId(last_day.data().jobs.mending_nets.fixed_bench);
+        let events = testkit::act(
+            &mut last_day,
+            HomeAction::Assign {
+                bench,
+                job: JobChoice::MendingNets,
+            },
+        );
+        assert_eq!(testkit::refusal(&events), None);
         assert_eq!(last_day.tick(), end - 1);
         app.world_mut().resource_mut::<HomeGame>().sim = last_day;
         tap(&mut app, KeyCode::F5);
         assert_eq!(home_sim(&app).tick(), end);
         assert_text(&mut app, &["F5 · Month ended"]);
+        assert_science_cards(
+            &app,
+            ["Long Count proved", "Mending nets 0 / 10"],
+            [None, Some("Month ended")],
+            [1.0, 0.0],
+            "after the month ends with unfinished work",
+        );
         tap(&mut app, KeyCode::F5);
         assert_eq!(home_sim(&app).tick(), end);
     }

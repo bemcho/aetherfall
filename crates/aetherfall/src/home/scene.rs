@@ -1,11 +1,11 @@
-//! The grey-box Table and its world-anchored labels.
+//! The Table preview and its world-anchored labels.
 
 use af_home::ids::BenchId;
 use af_sim::ids::Faction;
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use super::{
-    art::glow::GlowInsert,
+    art::{glow::GlowInsert, surface::Surface},
     layout::{Place, TableLayout, segment_pose},
     text::HomeText,
 };
@@ -112,11 +112,13 @@ pub(crate) fn spawn_table(
     let [width, depth] = table.deck.size_m.map(|metres| metres as f32);
     let deck_top = table.deck.top_alt_m as f32;
     let thickness = table.deck.thickness_m as f32;
-    let deck = meshes.add(Cuboid::new(width, thickness, depth));
+    let deck_size = Vec3::new(width, thickness, depth);
+    let deck = meshes.add(Surface::Masonry.mesh(deck_size, deck_size));
     let deck_material = materials.add(DECK_GREY);
     commands.spawn((
         ChildOf(geometry),
         TableDeck,
+        Surface::Masonry,
         mesh_box(
             &deck,
             &deck_material,
@@ -174,19 +176,21 @@ pub(crate) fn spawn_table(
 
     let window_material = materials.add(WINDOW_GREY);
     let window_size = box_size(table.window_box_size_m);
+    let window_mesh = meshes.add(Surface::Bronze.mesh(Vec3::ONE, window_size));
     for (index, &centre) in table.window_boxes.iter().enumerate() {
         let index = u8::try_from(index).expect("window box index fits in u8");
         let mut window = commands.spawn((
             ChildOf(geometry),
             WindowBox(index),
+            Surface::Bronze,
             mesh_box(
-                &cube,
+                &window_mesh,
                 &window_material,
                 grounded_box(map_point(centre, deck_top), window_size),
             ),
         ));
         if index == PREVIEW_AMBER_WINDOW {
-            window.with_child(glow_insert(&cube, GlowInsert::Amber, 0.0, 0.60));
+            window.with_child(glow_insert(&window_mesh, GlowInsert::Amber, 0.0, 0.60));
         }
     }
 
