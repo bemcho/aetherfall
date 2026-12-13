@@ -35,6 +35,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -76,10 +77,8 @@ def read_object(data, path):
 
 
 def write_json(path, value):
-    path.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
 
 
 def pinned_bytes(path, expected):
@@ -91,6 +90,20 @@ def pinned_bytes(path, expected):
 def file_digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def check_output_directory(tree, directory):
+    # Check ancestors first so lstat never walks through a redirected directory.
+    path = tree
+    for component in directory.relative_to(tree).parts:
+        path /= component
+        require(stat.S_ISDIR(path.lstat().st_mode), f"{path}: expected an output directory without links")
+
+
+def check_evidence_file(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > 0,
+            f"{path}: expected a nonempty regular evidence file without links")
 
 
 def reference_regions(metadata):
@@ -178,22 +191,31 @@ def check_game_log(path, ready, observed):
     require(not any(line.endswith("Game ready") for line in messages), f"{path}: entered Match")
 
 
-def compare_capture(comparator, out, paths, label):
+def compare_capture(comparator, tree, out, paths, label):
+    outputs = (paths["diff"], paths["report"])
+    for path in outputs:
+        require(not os.path.lexists(path), f"{path}: preexisting comparison output")
     command = [sys.executable, "-B", str(comparator)]
     for option, path in paths.items():
         command.extend([f"--{option}", str(path)])
     command.extend(["--label", label])
     result = subprocess.run(command, cwd=out, stdout=subprocess.PIPE, text=True)
+    check_output_directory(tree, out)
+    verdict_lines = result.stdout.splitlines()
+    passed = result.returncode == 0 and verdict_lines == [f"UI PASS {label}"]
+    if passed:
+        for path in outputs:
+            check_evidence_file(path)
+
     verdict = out / "verdict.txt"
-    verdict.write_text(result.stdout, encoding="utf-8")
-    if result.returncode == 1 and result.stdout.splitlines() == [f"UI FAIL {label}"]:
+    with verdict.open("x", encoding="utf-8") as stream:
+        stream.write(result.stdout)
+    if result.returncode == 1 and verdict_lines == [f"UI FAIL {label}"]:
         print(f"UI FAIL {label}", flush=True)
     require(
-        result.returncode == 0 and result.stdout.splitlines() == [f"UI PASS {label}"],
+        passed,
         f"comparison did not return one matching PASS (exit {result.returncode}); see {verdict}",
     )
-    for key in ("diff", "report"):
-        require(paths[key].stat().st_size > 0, f"{paths[key]}: missing comparison evidence")
     print(f"UI PASS {label}", flush=True)
 
 
@@ -218,7 +240,9 @@ def walk(args):
     png, original, regions = load_reference(args, manifest)
 
     board_dir = tree / BINARY.parent / f"walk-{tag}"
-    board_dir.mkdir(parents=True, exist_ok=True)
+    check_output_directory(tree, board_dir.parent)
+    board_dir.mkdir(exist_ok=True)
+    check_output_directory(tree, board_dir)
     run_dir = Path(tempfile.mkdtemp(prefix=f"{args.state}-", dir=board_dir))
     out = run_dir / "capture"  # The walker creates this directory and its private XDG data.
     observed_path = out / f"{stem}.observed.json"
@@ -239,6 +263,7 @@ def walk(args):
          "-b", str(BINARY), "-r", ready, "-i", steps, "--", "--mock-board", str(args.board)],
         cwd=tree, env=env, check=True,
     )
+    check_output_directory(tree, out)
 
     paths = {
         "reference": out / f"{stem}.reference.png",
@@ -248,12 +273,19 @@ def walk(args):
         "diff": out / "diff.png",
         "report": out / "report.json",
     }
-    paths["reference"].write_bytes(png)
-    (out / f"{stem}.reference.json").write_bytes(original)
-    (out / "manifest.json").write_bytes(manifest_bytes)
-    (out / "comparator.sha256").write_text(args.comparator_sha256 + "\n", encoding="utf-8")
+    game_log = out / "game.log"
+    for path in (game_log, observed_path, paths["actual"]):
+        check_evidence_file(path)
+    for path, data in (
+        (paths["reference"], png),
+        (out / f"{stem}.reference.json", original),
+        (out / "manifest.json", manifest_bytes),
+        (out / "comparator.sha256", (args.comparator_sha256 + "\n").encode("ascii")),
+    ):
+        with path.open("xb") as stream:
+            stream.write(data)
     write_json(paths["regions"], regions)
-    check_game_log(out / "game.log", ready, observed_message)
+    check_game_log(game_log, ready, observed_message)
 
     observed = read_object(observed_path.read_bytes(), observed_path)
     require(
@@ -265,7 +297,7 @@ def walk(args):
     require(observed.get("png_sha256", actual_digest) == actual_digest,
             f"{observed_path}: PNG SHA-256 mismatch")
     write_json(paths["observed"], dict(observed, png_sha256=actual_digest))
-    compare_capture(comparator, out, paths, label)
+    compare_capture(comparator, tree, out, paths, label)
 
 
 def validate_shot(state, inputs):
