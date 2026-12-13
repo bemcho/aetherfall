@@ -254,7 +254,7 @@ mod tests {
             .world()
             .resource::<Messages<AssetEvent<StandardMaterial>>>()
             .get_cursor_current();
-        let material_binding = |world: &World, entity| {
+        let material_binding = |world: &World, entity: Entity| {
             let material = world
                 .entity(entity)
                 .get_ref::<MeshMaterial3d<StandardMaterial>>()
