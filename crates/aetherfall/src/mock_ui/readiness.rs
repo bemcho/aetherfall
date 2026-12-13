@@ -1,4 +1,5 @@
 use bevy::{
+    ecs::system::SystemParam,
     image::TextureAtlasLayout,
     prelude::*,
     text::{FontSource, TextElement},
@@ -41,6 +42,13 @@ type BoardNodes<'w, 's> = Query<
     ),
 >;
 
+#[derive(SystemParam)]
+struct BoardAssets<'w> {
+    fonts: Res<'w, Assets<Font>>,
+    images: Res<'w, Assets<Image>>,
+    atlases: Res<'w, Assets<TextureAtlasLayout>>,
+}
+
 pub(super) fn add(app: &mut App, board: u8) {
     observed::configure(app);
     app.insert_resource(MockReadiness {
@@ -69,9 +77,11 @@ fn check_readiness(
     nodes: BoardNodes,
     mut text: TextUiReader,
     inline_images: Query<&InlineImage>,
-    fonts: Res<Assets<Font>>,
-    images: Res<Assets<Image>>,
-    atlases: Res<Assets<TextureAtlasLayout>>,
+    BoardAssets {
+        fonts,
+        images,
+        atlases,
+    }: BoardAssets,
 ) {
     if readiness.ready && !observer.as_ref().is_some_and(|observer| observer.active()) {
         return;

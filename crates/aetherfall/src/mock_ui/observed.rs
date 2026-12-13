@@ -97,7 +97,6 @@ type Controls<'w, 's> = Query<
         Has<Selected>,
         Has<Checked>,
         Option<&'static Hovered>,
-        Option<&'static Interaction>,
     ),
     With<MockControl>,
 >;
@@ -183,16 +182,10 @@ impl Scene<'_, '_> {
             if let Some(role) = role {
                 semantics.push(("style_role", quote(role.0)));
             }
-            if let Ok((disabled, pressed, selected, checked, hovered, interaction)) =
-                self.controls.get(entity)
-            {
+            if let Ok((disabled, pressed, selected, checked, hovered)) = self.controls.get(entity) {
                 let under_pointer = node.contains_point(*transform, pointer)
                     && clip.is_none_or(|clip| clip.contains_point(pointer));
-                if under_pointer
-                    || pressed
-                    || hovered.is_some_and(|hover| hover.get())
-                    || interaction.is_some_and(|state| *state != Interaction::None)
-                {
+                if under_pointer || pressed || hovered.is_some_and(Hovered::get) {
                     return Ok(None);
                 }
                 let state = if disabled {

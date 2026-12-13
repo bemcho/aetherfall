@@ -116,13 +116,14 @@ mod tests {
         camera::RenderTargetInfo,
         image::TextureAtlasLayout,
         input::InputPlugin,
+        picking::hover::Hovered,
         state::app::StatesPlugin,
         text::{
             FontAtlasSet, FontCx, FontLoader, LayoutCx, ScaleCx, TextPipeline,
             detect_text_needs_rerender, load_font_assets_into_font_collection,
         },
         ui::{
-            ComputedUiTargetCamera, UiSystems, ui_layout_system,
+            ComputedUiTargetCamera, Pressed, UiSystems, ui_layout_system,
             ui_surface::UiSurface,
             update::propagate_ui_target_cameras,
             widget::{measure_text_system, text_system},
@@ -339,6 +340,21 @@ mod tests {
         assert!(!sidecar.exists());
 
         park_pointer(&mut app);
+        app.world_mut().entity_mut(panel).insert(Hovered(true));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(!sidecar.exists());
+
+        app.world_mut()
+            .entity_mut(panel)
+            .insert((Hovered(false), Pressed));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(!sidecar.exists());
+
+        app.world_mut().entity_mut(panel).remove::<Pressed>();
         app.update();
         assert!(!sidecar.exists());
         probe_width(&mut app, 128.0);
