@@ -13,6 +13,7 @@
       "needs": "build",
       "mem_gb": 12,
       "gpu_target": 90,
+      "walk_slots": 4,
       "walk_groups": [[0, 0], [1, 1], [2, 13], [14, 28], [29, 31], [32, 32], [33, 33]],
       "run": [
         "sh tools/walk_vigil.sh \"$@\"",
