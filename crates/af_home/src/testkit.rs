@@ -1,6 +1,7 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     data::HomeData,
+    ledger::HomeState,
     sim::{HomeSetup, HomeSim},
     time::{Day, HomeTick, dawn_of},
 };
@@ -16,6 +17,15 @@ pub fn home() -> HomeSim {
 }
 pub fn home_with(data: HomeData, setup: HomeSetup) -> HomeSim {
     HomeSim::new(data, &setup).unwrap()
+}
+pub fn from_state(data: HomeData, setup: HomeSetup, state: HomeState) -> HomeSim {
+    HomeSim::from_state(data, setup, state)
+}
+pub fn state_of(sim: &HomeSim) -> HomeState {
+    HomeState {
+        tick: sim.tick(),
+        ledger: sim.ledger().clone(),
+    }
 }
 pub fn act(sim: &mut HomeSim, action: HomeAction) -> Vec<HomeEvent> {
     sim.step(&[HomeCommand {

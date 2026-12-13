@@ -1,7 +1,7 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
     data::HomeData,
-    docket::{self, DocketDay},
+    docket::{self, CovenantView, DocketDay},
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
@@ -63,12 +63,18 @@ impl HomeSim {
             readied: Default::default(),
             nets_rounds: 0,
         };
-        Ok(Self {
+        let state = HomeState { tick: 0, ledger };
+        Ok(Self::from_state(data, setup.clone(), state))
+    }
+
+    /// A sim standing at `state`, with no events yet.
+    pub(crate) fn from_state(data: HomeData, setup: HomeSetup, state: HomeState) -> Self {
+        Self {
             data,
-            setup: setup.clone(),
-            state: HomeState { tick: 0, ledger },
+            setup,
+            state,
             events: vec![],
-        })
+        }
     }
 
     pub fn step(&mut self, commands: &[HomeCommand]) {
@@ -168,6 +174,10 @@ impl HomeSim {
     /// Projects the month's Docket from the current simulation state.
     pub fn docket(&self) -> Vec<DocketDay> {
         docket::docket(&self.state, &self.data)
+    }
+    /// The covenant the stack and lamp draw; `None` until M13.
+    pub fn covenant_view(&self) -> Option<CovenantView> {
+        docket::covenant_view(&self.state, &self.data)
     }
     #[cfg(test)]
     pub(crate) fn state_mut(&mut self) -> &mut HomeState {
