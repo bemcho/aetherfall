@@ -36,7 +36,6 @@ mod soldier_assets;
 #[cfg(test)]
 #[path = "soldiers/burst.rs"]
 mod soldier_burst;
-#[cfg(test)]
 #[path = "soldiers/events.rs"]
 mod soldier_events;
 #[cfg(test)]

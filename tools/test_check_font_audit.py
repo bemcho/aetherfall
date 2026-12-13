@@ -25,11 +25,14 @@ class FontAuditTests(unittest.TestCase):
         self.log = Path(scratch.name) / "game.log"
         self.report = self.log.with_name("font-audit.txt")
 
-    def audit(self, log=None):
+    def audit(self, log=None, *, retained=False):
         if log is not None:
             self.log.write_text(log, encoding="utf-8")
+        command = [sys.executable, str(SCRIPT), str(self.log), "--report", str(self.report)]
+        if retained:
+            command.append("--retained")
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), str(self.log), "--report", str(self.report)],
+            command,
             capture_output=True,
             text=True,
         )
@@ -55,6 +58,32 @@ class FontAuditTests(unittest.TestCase):
         self.assertIn("coverage=incomplete fallback=none-observed", result.stdout)
         self.assertIn('MISSING body-medium face="Inter" weight=500 index=0 runs=0', result.stdout)
         self.assertIn('OBSERVED body face="Inter" weight=400', result.stdout)
+
+    def test_retained_requires_body_and_mono_and_allows_other_bundled_roles(self):
+        heading, body, _, mono, medium = COMPLETE.splitlines()
+        hud = "\n".join((body, mono))
+        default = self.audit(hud)
+        self.assertEqual(default.returncode, 1)
+        self.assertIn("MISSING heading ", default.stdout)
+        self.assertIn("MISSING body-medium ", default.stdout)
+
+        for log in (hud, COMPLETE):
+            with self.subTest(log=log):
+                result = self.audit(log, retained=True)
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("Retained example font audit coverage=complete fallback=none-observed", result.stdout)
+                self.assertIn("OBSERVED body ", result.stdout)
+                self.assertIn("OBSERVED mono ", result.stdout)
+                self.assertNotIn("MISSING ", result.stdout)
+                if log == COMPLETE:
+                    self.assertIn("OBSERVED heading ", result.stdout)
+                    self.assertIn("OBSERVED body-medium ", result.stdout)
+
+        for record, missing in ((mono, "body"), (body, "mono")):
+            with self.subTest(missing=missing):
+                result = self.audit("\n".join((heading, record, medium)), retained=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"MISSING {missing} ", result.stdout)
 
     def test_fallback_fails_even_with_complete_bundled_coverage(self):
         result = self.audit(
@@ -99,10 +128,22 @@ class FontAuditTests(unittest.TestCase):
         self.assertIn('UNEXPECTED face="Inter" weight=600 index=0 runs=1', result.stdout)
 
     def test_malformed_records_fail_even_with_complete_bundled_coverage(self):
-        result = self.audit(COMPLETE + 'Font audit run entity=6v0 line=0 run=0 face="Inter"\n')
-
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("MALFORMED audit records=1", result.stdout)
+        for record in (
+            'Font audit run entity=6v0 line=0 run=0 face="Inter"',
+            "Font audit run",
+            'Font audit run\tentity=6v0 line=0 run=0 face="Inter" weight=400 index=0',
+            'Font audit run entity=invalid line=0 run=0 face="Inter" weight=400 index=0',
+            'Font audit run entity=PLACEHOLDER line=0 run=0 face="Inter" weight=400 index=0',
+            'Font audit run entity=6v0 line=0 run=0 face="Inter" weight=400 index=0 extra',
+            'Font audit run entity=6v0 line=0 run=0 face="Inter" weight=0400 index=0',
+            'Font audit run entity=6v0 line=0 run=0 face="Inter" weight=400 index=' + "9" * 5000,
+            "Font audit run entity=6v0 line=0 run=0 face=unknown-fallback index=0",
+        ):
+            for retained in (False, True):
+                with self.subTest(record=record[:100], retained=retained):
+                    result = self.audit(COMPLETE + record + "\n", retained=retained)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("MALFORMED audit records=1", result.stdout)
 
 
 if __name__ == "__main__":

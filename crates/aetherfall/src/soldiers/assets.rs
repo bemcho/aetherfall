@@ -396,7 +396,7 @@ mod tests {
         },
         gltf::GltfPlugin,
         image::{CompressedImageFormats, ImageLoader},
-        mesh::MeshPlugin,
+        mesh::{MeshPlugin, skinning::SkinnedMeshInverseBindposes},
         world_serialization::WorldSerializationPlugin,
     };
 
@@ -406,6 +406,8 @@ mod tests {
     struct Observed {
         failures: Vec<String>,
         ready: Vec<WorldInstanceReady>,
+        graph_inserts: Vec<Entity>,
+        transition_inserts: Vec<Entity>,
     }
 
     fn shell_app(dir: &Dir, paths: Option<(&str, &str)>) -> App {
@@ -698,6 +700,89 @@ mod tests {
                     .unwrap()
                     .bind_instance(world, root, event)
             })
+    }
+
+    #[test]
+    fn soldiers_assets_rejects_mismatched_skins_and_binds_matching_retry_once() {
+        let dir = Dir::default();
+        insert_rig(&dir, "shell.gltf", &CLIPS, &JOINTS);
+        let mut app = shell_app(&dir, Some(("shell.gltf", "missing.glb")));
+        app.add_observer(
+            |event: On<Insert<AnimationGraphHandle>>, mut observed: ResMut<Observed>| {
+                observed.graph_inserts.push(event.entity);
+            },
+        )
+        .add_observer(
+            |event: On<Insert<AnimationTransitions>>, mut observed: ResMut<Observed>| {
+                observed.transition_inserts.push(event.entity);
+            },
+        );
+        wait_for_tiers(&mut app);
+        let assets = app.world().resource::<ShellAssets>();
+        let shell = assets.ready(ShellTier::High).unwrap();
+        let graph = shell.graph.clone();
+        let scene = shell.scene.clone();
+        let root = app.world_mut().spawn(WorldAssetRoot(scene)).id();
+        update_until(&mut app, |world| {
+            world.resource::<Observed>().ready.len() == 1
+        });
+
+        let world = app.world();
+        let ready = world.resource::<Observed>().ready[0];
+        let [first, second]: [Entity; 2] = world
+            .resource::<WorldInstanceSpawner>()
+            .iter_instance_entities(ready.instance_id)
+            .filter(|&entity| world.get::<SkinnedMesh>(entity).is_some())
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("one scene instance with two skinned primitives");
+        let original = world.get::<SkinnedMesh>(second).unwrap().clone();
+        let matching = world.get::<SkinnedMesh>(first).unwrap();
+        assert_eq!(matching.joints, original.joints);
+        assert_eq!(matching.inverse_bindposes, original.inverse_bindposes);
+        let player = world.get::<AnimatedBy>(original.joints[0]).unwrap().0;
+
+        // Keep the matrices identical so this case tests handle identity alone.
+        let matrices = world
+            .resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .get(&original.inverse_bindposes)
+            .unwrap()
+            .to_vec();
+        let mut different_handle = original.clone();
+        different_handle.inverse_bindposes = app
+            .world_mut()
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(matrices));
+        let mut reordered = original.clone();
+        reordered.joints.swap(0, 1);
+
+        for (case, skin) in [
+            ("joint order", reordered),
+            ("inverse bind handle", different_handle),
+        ] {
+            app.world_mut().entity_mut(second).insert(skin);
+            let result = bind(&mut app, ShellTier::High, root, &ready);
+            assert!(matches!(result, Err(ShellRigError::Skin)), "{case}");
+            let world = app.world();
+            let observed = world.resource::<Observed>();
+            assert!(observed.graph_inserts.is_empty(), "{case}");
+            assert!(observed.transition_inserts.is_empty(), "{case}");
+            assert!(world.get::<AnimationGraphHandle>(player).is_none());
+            assert!(world.get::<AnimationTransitions>(player).is_none());
+        }
+
+        // Restore the original skin and retry the same ready event.
+        let expected_joints = original.joints.clone();
+        app.world_mut().entity_mut(second).insert(original);
+        let rig = bind(&mut app, ShellTier::High, root, &ready).unwrap();
+        assert_eq!(rig.player, player);
+        assert_eq!(rig.joints.as_slice(), expected_joints.as_slice());
+        let world = app.world();
+        let observed = world.resource::<Observed>();
+        assert_eq!(observed.graph_inserts, [player]);
+        assert_eq!(observed.transition_inserts, [player]);
+        assert_eq!(world.get::<AnimationGraphHandle>(player).unwrap().0, graph);
+        assert!(world.get::<AnimationTransitions>(player).is_some());
     }
 
     #[test]

@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 use af_sim::{
-    Action, Cell, Command, Cover, Dest, IslandId, Layer, LossCause, Place, Refusal, Seat, Sim,
-    SimEvent, SquadId, Target, Tick,
+    Action, Cell, Command, Cover, Dest, IslandId, Layer, LossCause, Order, Place, Refusal, Seat,
+    Sim, SimEvent, SquadId, Target, Tick,
     data::GameData,
     hash::LAYOUT_VERSION,
     trace::{
@@ -283,6 +283,105 @@ fn the_firefight_exercises_the_rules() {
     if let Some((tick, violation)) = resting_violation {
         panic!("resting cell invariant failed at tick {tick}: {violation}");
     }
+}
+
+#[test]
+fn attack_moving_squads_stay_stationary_during_sustained_firefight_halts() {
+    struct Halt {
+        at: Dest,
+        target: Target,
+        since: Tick,
+        fired: bool,
+    }
+
+    let log = log();
+    let mut sim = Sim::new(GameData::builtin(), &log.setup).unwrap();
+    // The witness must span a targeting update and more than one step.
+    let min_halt_ticks = sim.data().balance.combat.retarget_every_ticks.max(2);
+    let mut halts = BTreeMap::<SquadId, Halt>::new();
+    let mut saw_sustained_halt_with_fire = false;
+
+    while sim.tick() < UNTIL {
+        let tick = sim.tick();
+        let commands = log.for_tick(tick);
+        sim.step(commands);
+
+        halts.retain(|&id, halt| {
+            let Some(squad) = sim.squad(id) else {
+                return false;
+            };
+            let new_order = commands.iter().any(|command| match &command.action {
+                Action::Move { squads, .. }
+                | Action::Attack { squads, .. }
+                | Action::Hold { squads }
+                | Action::Stop { squads } => squads.contains(&id),
+            });
+            let Dest {
+                island,
+                layer,
+                cell,
+            } = halt.at;
+            let grid = sim.grid(island, layer);
+            // A blocked halt cell can legitimately displace the squad.
+            if new_order
+                || squad.target != Some(halt.target)
+                || !sim.damageable(&halt.target)
+                || !grid.walkable(cell)
+            {
+                return false;
+            }
+            assert_eq!(
+                squad.place,
+                Place::Ground {
+                    island,
+                    layer,
+                    pos: grid.centre(cell)
+                },
+                "{id:?} moved at tick {tick} during a halt facing {:?}",
+                halt.target
+            );
+            halt.fired |= sim.events().contains(&SimEvent::VolleyFired {
+                squad: id,
+                target: halt.target,
+            });
+            saw_sustained_halt_with_fire |= halt.fired && sim.tick() - halt.since >= min_halt_ticks;
+            true
+        });
+
+        for squad in sim.squads() {
+            let (Order::AttackMove { .. }, Some(target), Place::Ground { island, layer, pos }) =
+                (squad.order, squad.target, squad.place)
+            else {
+                continue;
+            };
+            let grid = sim.grid(island, layer);
+            // A route still exists, but the squad has already settled at a cell centre.
+            if sim.has_movement_route(squad.id)
+                && sim.damageable(&target)
+                && let Some(cell) = grid.cell_at(pos)
+                && grid.walkable(cell)
+                && pos == grid.centre(cell)
+                && grid.resting(cell) == Some(squad.id)
+            {
+                halts.entry(squad.id).or_insert(Halt {
+                    at: Dest {
+                        island,
+                        layer,
+                        cell,
+                    },
+                    target,
+                    since: sim.tick(),
+                    fired: false,
+                });
+            }
+        }
+    }
+
+    assert!(
+        saw_sustained_halt_with_fire,
+        "expected a halted attack-mover to fire and stay stationary for at least \
+         {min_halt_ticks} consecutive steps against the same target"
+    );
 }
 
 #[test]

@@ -1,0 +1,68 @@
+// The cards of the Cut 0 contact sheet (ADD L932; M19 plan Task 10, D14).
+// A Real card's primary tag is k = 1 + (field index + tier) mod 5, ENG 0 to PLA 5; its second tag is
+// the next one of the field (k mod 5 + 1); its areas are the primary tag's three (V3 L441 to L476).
+(
+    // keys[0] is "the player". Keys 1 to 5 are (H("SHEET-KEY", i, 0), H("SHEET-KEY", i, 1)), written
+    // out; sheet.rs's tests check each against the rule.
+    keys: [
+        (0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210),
+        (0x9F62_A4BF_8544_4E3C, 0xD548_1D64_83C9_F757),
+        (0xEAD6_6AF1_C4D8_F585, 0xF0DA_29CF_5363_BD59),
+        (0xA435_01C9_FFF7_96ED, 0x94F4_4A6B_D164_849C),
+        (0xD3CE_C97D_1E06_0F0E, 0x9813_CE25_3FD1_7790),
+        (0xFE72_D4FA_9180_478F, 0x59AA_08F6_7D11_A31A),
+    ],
+    ledger_id: 42,
+    faction: Tidewardens,
+    day_known: 10,
+    reals: [
+        (name: "sheet:eng-2", spec: (card_id: "sheet:eng-2", kind: Real, field: ENG, tier: 2, primary_k: 3, second_k: Some(4), areas: Some((War, People, Science)), braid: None)),
+        (name: "sheet:eng-3", spec: (card_id: "sheet:eng-3", kind: Real, field: ENG, tier: 3, primary_k: 4, second_k: Some(5), areas: Some((War, People, Horizon)), braid: None)),
+        (name: "sheet:eng-4", spec: (card_id: "sheet:eng-4", kind: Real, field: ENG, tier: 4, primary_k: 5, second_k: Some(1), areas: Some((Science, People, Planet)), braid: None)),
+        (name: "sheet:mat-2", spec: (card_id: "sheet:mat-2", kind: Real, field: MAT, tier: 2, primary_k: 4, second_k: Some(5), areas: Some((Science, Planet, Horizon)), braid: None)),
+        (name: "sheet:mat-3", spec: (card_id: "sheet:mat-3", kind: Real, field: MAT, tier: 3, primary_k: 5, second_k: Some(1), areas: Some((War, People, Horizon)), braid: None)),
+        (name: "sheet:mat-4", spec: (card_id: "sheet:mat-4", kind: Real, field: MAT, tier: 4, primary_k: 1, second_k: Some(2), areas: Some((War, Planet, People)), braid: None)),
+        (name: "sheet:phy-2", spec: (card_id: "sheet:phy-2", kind: Real, field: PHY, tier: 2, primary_k: 5, second_k: Some(1), areas: Some((Science, Planet, Horizon)), braid: None)),
+        (name: "sheet:phy-3", spec: (card_id: "sheet:phy-3", kind: Real, field: PHY, tier: 3, primary_k: 1, second_k: Some(2), areas: Some((War, People, Horizon)), braid: None)),
+        (name: "sheet:phy-4", spec: (card_id: "sheet:phy-4", kind: Real, field: PHY, tier: 4, primary_k: 2, second_k: Some(3), areas: Some((War, Planet, People)), braid: None)),
+        (name: "sheet:com-2", spec: (card_id: "sheet:com-2", kind: Real, field: COM, tier: 2, primary_k: 1, second_k: Some(2), areas: Some((War, People, Horizon)), braid: None)),
+        (name: "sheet:com-3", spec: (card_id: "sheet:com-3", kind: Real, field: COM, tier: 3, primary_k: 2, second_k: Some(3), areas: Some((War, Science, People)), braid: None)),
+        (name: "sheet:com-4", spec: (card_id: "sheet:com-4", kind: Real, field: COM, tier: 4, primary_k: 3, second_k: Some(4), areas: Some((Science, Planet, Horizon)), braid: None)),
+        (name: "sheet:bio-2", spec: (card_id: "sheet:bio-2", kind: Real, field: BIO, tier: 2, primary_k: 2, second_k: Some(3), areas: Some((War, People, Science)), braid: None)),
+        (name: "sheet:bio-3", spec: (card_id: "sheet:bio-3", kind: Real, field: BIO, tier: 3, primary_k: 3, second_k: Some(4), areas: Some((War, Planet, Horizon)), braid: None)),
+        (name: "sheet:bio-4", spec: (card_id: "sheet:bio-4", kind: Real, field: BIO, tier: 4, primary_k: 4, second_k: Some(5), areas: Some((Science, Planet, Horizon)), braid: None)),
+        (name: "sheet:pla-2", spec: (card_id: "sheet:pla-2", kind: Real, field: PLA, tier: 2, primary_k: 3, second_k: Some(4), areas: Some((Science, Planet, Horizon)), braid: None)),
+        (name: "sheet:pla-3", spec: (card_id: "sheet:pla-3", kind: Real, field: PLA, tier: 3, primary_k: 4, second_k: Some(5), areas: Some((War, Science, Horizon)), braid: None)),
+        (name: "sheet:pla-4", spec: (card_id: "sheet:pla-4", kind: Real, field: PLA, tier: 4, primary_k: 5, second_k: Some(1), areas: Some((War, Planet, Horizon)), braid: None)),
+    ],
+    // D14: one Relic and one Story Tally, so that the kind question covers all four rims (A11).
+    // The Relic is a Founding card (no areas); the Story card's tag is `the-tide` (k 6).
+    kinds: [
+        (name: "sheet:pla-relic-2", spec: (card_id: "sheet:pla-relic-2", kind: Relic, field: PLA, tier: 2, primary_k: 6, second_k: None, areas: None, braid: None)),
+        (name: "sheet:pla-story-3", spec: (card_id: "sheet:pla-story-3", kind: Story, field: PLA, tier: 3, primary_k: 6, second_k: None, areas: Some((War, Planet, People)), braid: None)),
+    ],
+    // ADD 5.10 and the mockup. A Braid's field and primary tag are its stem's; its second tag is the
+    // bond. All parents are held, known on day 10.
+    braids: [
+        // Real + Real: PHY `fields` (k 2) with PLA `weather` (k 1); bond `reckoning` (k 2).
+        (name: "sheet:braid-rr", spec: (card_id: "sheet:braid-rr", kind: Braid, field: PHY, tier: 3, primary_k: 2, second_k: Some(2), areas: Some((War, Science, People)), braid: Some((
+            stem: (spec: (card_id: "sheet:braid-rr-stem", kind: Real, field: PHY, tier: 2, primary_k: 2, second_k: None, areas: Some((War, Planet, People)), braid: None), held: true, day_known: 10),
+            graft: (spec: (card_id: "sheet:braid-rr-graft", kind: Real, field: PLA, tier: 2, primary_k: 1, second_k: None, areas: Some((Science, People, Planet)), braid: None), held: true, day_known: 10),
+        )))),
+        // Real + Relic: MAT `composites` (k 2) with a BIO Relic on `living-links` (k 6); bond k 1.
+        (name: "sheet:braid-rx", spec: (card_id: "sheet:braid-rx", kind: Braid, field: MAT, tier: 3, primary_k: 2, second_k: Some(1), areas: Some((Science, Planet, People)), braid: Some((
+            stem: (spec: (card_id: "sheet:braid-rx-stem", kind: Real, field: MAT, tier: 3, primary_k: 2, second_k: None, areas: Some((War, Science, Horizon)), braid: None), held: true, day_known: 10),
+            graft: (spec: (card_id: "sheet:braid-rx-graft", kind: Relic, field: BIO, tier: 2, primary_k: 6, second_k: None, areas: Some((War, Planet, People)), braid: None), held: true, day_known: 10),
+        )))),
+        // Generation 2: COM `learning-machines` (k 3) with the first Braid; bond `fields` (k 2).
+        (name: "sheet:braid-g2", spec: (card_id: "sheet:braid-g2", kind: Braid, field: COM, tier: 4, primary_k: 3, second_k: Some(2), areas: Some((War, Planet, People)), braid: Some((
+            stem: (spec: (card_id: "sheet:braid-g2-stem", kind: Real, field: COM, tier: 3, primary_k: 3, second_k: None, areas: Some((Science, Planet, Horizon)), braid: None), held: true, day_known: 10),
+            graft: (spec: (card_id: "sheet:braid-rr", kind: Braid, field: PHY, tier: 3, primary_k: 2, second_k: Some(2), areas: Some((War, Science, People)), braid: Some((
+                stem: (spec: (card_id: "sheet:braid-rr-stem", kind: Real, field: PHY, tier: 2, primary_k: 2, second_k: None, areas: Some((War, Planet, People)), braid: None), held: true, day_known: 10),
+                graft: (spec: (card_id: "sheet:braid-rr-graft", kind: Real, field: PLA, tier: 2, primary_k: 1, second_k: None, areas: Some((Science, People, Planet)), braid: None), held: true, day_known: 10),
+            ))), held: true, day_known: 10),
+        )))),
+    ],
+    castings_of: "sheet:pla-2",
+    print_preview: ["sheet:pla-3", "sheet:braid-rr"],
+)

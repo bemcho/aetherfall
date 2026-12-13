@@ -283,6 +283,25 @@ class ShellFightWalkTests(unittest.TestCase):
         self.assertIn("3 captures (30 checkpoints through tick 1200, layout 1)", result.stdout)
         self.assertEqual(1, len(self.calls_path.read_text().splitlines()))
 
+    def test_compare_rejects_reused_reference_and_capture_files(self):
+        reference, captures = self.prepare_replays()
+        for path, original, link in (
+            (captures["full"], reference / "fight.hashes", Path.symlink_to),
+            (captures["capsule"], captures["animated"], Path.hardlink_to),
+        ):
+            with self.subTest(path=path):
+                contents = path.read_bytes()
+                path.unlink()
+                link(path, original)
+                self.headless_call.unlink(missing_ok=True)
+                result = self.run_take("compare", "1200")
+                path.unlink()
+                path.write_bytes(contents)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(f"{path}: reuses the same file as {original}", result.stderr)
+                self.assertTrue(self.headless_call.exists())
+                self.assertNotIn("Replay hashes match", result.stdout)
+
     def test_compare_rejects_missing_or_empty_captures_for_each_mode(self):
         _, captures = self.prepare_replays()
         for mode, path in captures.items():
