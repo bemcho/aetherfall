@@ -416,20 +416,37 @@ impl StepA {
 }
 
 impl SerialRules {
-    /// A serial reads `chars` groups of `log2(alphabet length)` bits from the shifted lane, so
-    /// the alphabet must have a power-of-two count of distinct symbols and the groups must fit.
+    /// The bits each serial symbol stands for: log2 of the alphabet length.
+    pub fn bits_per_symbol(&self) -> u32 {
+        self.alphabet.chars().count().ilog2()
+    }
+
+    /// A serial reads `chars` groups of `bits_per_symbol` bits from the shifted lane.
     fn check(&self) -> Result<(), DataError> {
-        let symbols: BTreeSet<char> = self.alphabet.chars().collect();
-        let count = self.alphabet.chars().count();
-        if count < 2 || !count.is_power_of_two() || symbols.len() != count {
-            return Err(DataError::SerialAlphabet {
-                count,
-                distinct: symbols.len(),
-            });
+        self.check_alphabet()?;
+        self.check_width()
+    }
+
+    /// Every group must name a symbol and every symbol must be told apart: 2^n distinct, n >= 1.
+    fn check_alphabet(&self) -> Result<(), DataError> {
+        let symbols: Vec<char> = self.alphabet.chars().collect();
+        let distinct = symbols.iter().collect::<BTreeSet<_>>().len();
+        let count = symbols.len();
+        if count < 2 || !count.is_power_of_two() || distinct != count {
+            return Err(DataError::SerialAlphabet { count, distinct });
         }
-        let bits = u64::from(self.shift) + u64::from(self.chars) * u64::from(count.ilog2());
-        if bits > u64::from(u64::BITS) {
-            return Err(DataError::SerialWidth { bits });
+        Ok(())
+    }
+
+    /// At least one symbol, and every group inside the 64-bit lane after the shift.
+    fn check_width(&self) -> Result<(), DataError> {
+        let bits =
+            u64::from(self.shift) + u64::from(self.chars) * u64::from(self.bits_per_symbol());
+        if self.chars == 0 || bits > u64::from(u64::BITS) {
+            return Err(DataError::SerialWidth {
+                chars: self.chars,
+                bits,
+            });
         }
         Ok(())
     }
@@ -638,7 +655,7 @@ enum DataError {
     UnknownArea(Area),
     KeyCount { found: usize },
     SerialAlphabet { count: usize, distinct: usize },
-    SerialWidth { bits: u64 },
+    SerialWidth { chars: u32, bits: u64 },
     Drawing { glyph: String, fault: DrawingFault },
 }
 
@@ -663,9 +680,12 @@ impl fmt::Display for DataError {
             Self::KeyCount { found } => write!(f, "{found} key shapes, expected {KEY_SHAPES}"),
             Self::SerialAlphabet { count, distinct } => write!(
                 f,
-                "serial alphabet has {count} symbols ({distinct} distinct); need 2^n distinct"
+                "serial alphabet has {count} symbols ({distinct} distinct); need 2, 4, 8... distinct"
             ),
-            Self::SerialWidth { bits } => write!(f, "serial needs {bits} bits of a 64-bit lane"),
+            Self::SerialWidth { chars, bits } => write!(
+                f,
+                "serial of {chars} symbols needs {bits} bits; need 1 or more within 64"
+            ),
             Self::Drawing { glyph, fault } => write!(f, "{glyph}: {fault}"),
         }
     }
@@ -784,7 +804,21 @@ mod tests {
     fn a_serial_wider_than_the_lane_is_refused() {
         let text = STEP_A_RON.replacen("chars: 8,", "chars: 9,", 1);
         let err = StepA::from_text(&text).unwrap_err();
-        assert!(err.contains("serial needs 69 bits"), "{err}");
+        assert!(err.contains("serial of 9 symbols needs 69 bits"), "{err}");
+    }
+
+    #[test]
+    fn a_serial_without_symbols_is_refused() {
+        let text = STEP_A_RON.replacen("chars: 8,", "chars: 0,", 1);
+        let err = StepA::from_text(&text).unwrap_err();
+        assert!(err.contains("serial of 0 symbols"), "{err}");
+    }
+
+    #[test]
+    fn a_one_symbol_serial_alphabet_is_refused() {
+        let text = STEP_A_RON.replacen("\"0123456789ABCDEFGHJKMNPQRSTVWXYZ\"", "\"0\"", 1);
+        let err = StepA::from_text(&text).unwrap_err();
+        assert!(err.contains("serial alphabet has 1 symbols"), "{err}");
     }
 
     #[test]

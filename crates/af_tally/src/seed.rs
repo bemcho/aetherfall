@@ -133,14 +133,12 @@ pub fn serial(seed: &TallySeed, rules: &SerialRules) -> String {
     let value = seed.lanes[0] >> rules.shift;
     (0..rules.chars)
         .rev()
-        .map(|place| symbol_at(value, place, &symbols))
+        .map(|place| symbol_at(value, place, rules.bits_per_symbol(), &symbols))
         .collect()
 }
 
-/// The symbol for the group of bits `place` groups above the lowest; one symbol per
-/// `log2(alphabet length)` bits.
-fn symbol_at(value: u64, place: u32, symbols: &[char]) -> char {
-    let bits_per_symbol = symbols.len().ilog2();
+/// The symbol for the group of bits `place` groups above the lowest.
+fn symbol_at(value: u64, place: u32, bits_per_symbol: u32, symbols: &[char]) -> char {
     let group = (value >> (place * bits_per_symbol)) & (symbols.len() as u64 - 1);
     symbols[group as usize]
 }
