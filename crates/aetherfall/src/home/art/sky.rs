@@ -627,7 +627,7 @@ mod tests {
         let world = app.world_mut();
         assert_eq!(world.resource::<State<AppState>>().get(), &AppState::Match);
         assert!(!world.contains_resource::<Assets<SkyMaterial>>());
-        assert!(world.query::<&SkyRoot>().is_empty(world));
+        assert!(world.query::<&SkyRoot>().iter(world).next().is_none());
     }
 
     #[test]
