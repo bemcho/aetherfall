@@ -140,6 +140,11 @@ impl KitLifecycle {
         }
     }
 
+    /// Poll assets only while this root's request is pending.
+    pub fn is_pending(&self, token: KitLoadToken) -> bool {
+        token.0 == self.generation && self.request == Some(KitRequest::Pending)
+    }
+
     /// Apply a status only to the request that is still current for this Home root.
     pub fn observe(&mut self, token: KitLoadToken, status: KitStatus) -> KitLifecycleAction {
         if token.0 != self.generation {
