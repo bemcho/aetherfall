@@ -15,7 +15,7 @@ mod views;
 
 #[allow(
     dead_code,
-    reason = "the Library and the leads card mount these in M16 Tasks 11 and 12; the news Settings rows need the link checks now"
+    reason = "the Library and the leads card mount these in M16 Tasks 11 and 12; news.rs is compiled now and imports browser_command"
 )]
 mod browser;
 #[cfg(test)]
