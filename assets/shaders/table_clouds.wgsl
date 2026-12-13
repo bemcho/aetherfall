@@ -16,6 +16,7 @@ struct SkyUniform {
     cliff_base_m: f32,
     cliff_fade_m: f32,
     haze: f32,
+    waterfall_uv: vec4<f32>,
 }
 
 // Prefix of Bevy's view uniform through world_position.
@@ -87,16 +88,27 @@ fn storm_plate(uv: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(slate + warm * vec3<f32>(0.28, 0.16, 0.076), 1.0);
 }
 
+struct IslandLip {
+    top: f32,
+    ridge: f32,
+    strata: f32,
+}
+
+fn island_lip(u: f32, seed: f32) -> IslandLip {
+    let shoulder = abs(u * 2.0 - 1.0);
+    let ridge = value_noise(vec2<f32>(u * 9.0, seed * 5.2));
+    let strata = value_noise(vec2<f32>(u * 26.0, seed));
+    let top = 0.16 + 0.13 * shoulder + 0.12 * ridge + 0.025 * strata;
+    return IslandLip(top, ridge, strata);
+}
+
 fn island_card(uv: vec2<f32>) -> vec4<f32> {
     let seed = layer.seed;
     let x = uv.x * 2.0 - 1.0;
-    let shoulder = abs(x);
-    let ridge = value_noise(vec2<f32>(uv.x * 9.0, seed * 5.2));
-    let strata = value_noise(vec2<f32>(uv.x * 26.0, seed));
-    let top = 0.16 + 0.13 * shoulder + 0.12 * ridge + 0.025 * strata;
+    let lip = island_lip(uv.x, seed);
     let keel = mix(-0.26, 0.26, hash21(vec2<f32>(seed, 2.0)));
-    let bottom = 0.92 - 0.63 * abs(x - keel) + (strata - 0.5) * 0.09;
-    if shoulder > 0.95 || uv.y < top || uv.y > bottom {
+    let bottom = 0.92 - 0.63 * abs(x - keel) + (lip.strata - 0.5) * 0.09;
+    if abs(x) > 0.95 || uv.y < lip.top || uv.y > bottom {
         discard;
     }
     let rock = mix(
@@ -104,17 +116,39 @@ fn island_card(uv: vec2<f32>) -> vec4<f32> {
         vec3<f32>(0.089, 0.084, 0.076),
         smoothstep(0.22, 0.68, fbm(uv * vec2<f32>(26.0, 5.0) + vec2<f32>(seed))),
     );
-    let rim = 1.0 - smoothstep(top + 0.025, top + 0.073, uv.y);
-    let grass = vec3<f32>(0.105, 0.121, 0.104) * (0.65 + 0.47 * ridge);
+    let rim = 1.0 - smoothstep(lip.top + 0.025, lip.top + 0.073, uv.y);
+    let grass = vec3<f32>(0.105, 0.121, 0.104) * (0.65 + 0.47 * lip.ridge);
     return vec4<f32>(mix(mix(rock, grass, rim), HAZE_BLUE, layer.haze), 1.0);
 }
 
 fn waterfall_strip(uv: vec2<f32>) -> vec4<f32> {
-    let width = 1.0 - smoothstep(0.18, 0.50, abs(uv.x - 0.5));
-    let length_fade = smoothstep(0.0, 0.075, uv.y) * (1.0 - smoothstep(0.46, 1.0, uv.y));
-    let streak = value_noise(vec2<f32>(uv.x * 7.0 + layer.seed, (uv.y - layer.phase) * 10.0));
-    let water = mix(vec3<f32>(0.21, 0.30, 0.35), vec3<f32>(0.59, 0.68, 0.69), streak);
-    return vec4<f32>(water, layer.opacity * width * length_fade * (0.52 + streak * 0.48));
+    let island_uv = layer.waterfall_uv.xy + uv * layer.waterfall_uv.zw;
+    let lip = island_lip(island_uv.x, layer.seed);
+    // UV y increases downwards; subtracting phase carries the breaks below the lip.
+    let down = (island_uv.y - lip.top) / layer.waterfall_uv.w;
+    let falling = down - layer.phase;
+    let across = uv.x - 0.5;
+    let strand_x = across * 5.0 + layer.seed * 0.31;
+    let footprint = fwidth(strand_x);
+    let ridge = 1.0 - smoothstep(0.11, 0.30, abs(fract(strand_x) - 0.5));
+    // Blend toward average coverage when a strand is too narrow to resolve.
+    let strands = mix(ridge, 0.41, smoothstep(0.25, 0.80, footprint));
+    let streak = value_noise(vec2<f32>(strand_x, falling * 14.0));
+    let breaks = mix(0.83, smoothstep(0.20, 0.68, streak), smoothstep(0.02, 0.16, down));
+    let span = mix(0.45, 0.20, smoothstep(0.08, 0.56, down));
+    let core = 1.0 - smoothstep(0.55 * span, span, abs(across));
+    let water = smoothstep(0.0, 0.013, down) * (1.0 - smoothstep(0.32, 0.65, down))
+        * core * (0.08 + 0.92 * strands * breaks);
+
+    // Dissolve the narrow tail into soft spray within the same strip (~220 m of fall).
+    let spread = mix(0.20, 0.46, smoothstep(0.35, 0.70, down));
+    let mist_edge = 1.0 - smoothstep(0.13 * spread, spread, abs(across - 0.02));
+    let wisps = value_noise(vec2<f32>(across * 5.0 + layer.seed, (down - layer.phase * 0.4) * 10.0));
+    let mist = 0.23 * smoothstep(0.35, 0.59, down) * (1.0 - smoothstep(0.59, 0.78, down))
+        * mist_edge * mix(0.30, 0.90, wisps);
+    let tint = mix(vec3<f32>(0.21, 0.30, 0.35), vec3<f32>(0.59, 0.68, 0.69), streak);
+    let color = mix(tint, HAZE_BLUE * 1.8, mist / max(water + mist, 0.001));
+    return vec4<f32>(color, layer.opacity * (water + mist));
 }
 
 fn cloud_plane(uv: vec2<f32>) -> vec4<f32> {
