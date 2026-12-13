@@ -267,10 +267,12 @@ mod tests {
                 let Some(Indices::U32(indices)) = mesh.indices() else {
                     panic!("deck should use indexed triangles");
                 };
+                let (triangles, remainder) = indices.as_chunks::<3>();
+                assert!(remainder.is_empty());
                 let mut top_area = 0.0;
                 let mut top_triangles = 0;
-                for face in indices.chunks_exact(3) {
-                    let [i, j, k] = [face[0], face[1], face[2]].map(|index| index as usize);
+                for face in triangles {
+                    let [i, j, k] = face.map(|index| index as usize);
                     let [a, b, c] = [i, j, k].map(|index| Vec3::from_array(positions[index]));
                     let normal = Vec3::from_array(normals[i]);
                     let twice_area = (b - a).cross(c - a).dot(normal);
@@ -315,10 +317,12 @@ mod tests {
         // The sides and bottom use a single sample. Each group of eight top
         // vertices is a stone's outer joint and inner face.
         let sides = 5 * 4;
-        for ((points, uvs), colors) in positions[sides..]
-            .chunks_exact(8)
-            .zip(uvs[sides..].chunks_exact(8))
-            .zip(colors[sides..].chunks_exact(8))
+        let (stones, remainder) = positions[sides..].as_chunks::<8>();
+        assert!(remainder.is_empty());
+        for ((points, uvs), colors) in stones
+            .iter()
+            .zip(uvs[sides..].as_chunks::<8>().0)
+            .zip(colors[sides..].as_chunks::<8>().0)
         {
             let texel = |i: usize| Vec2::from_array(uvs[i]) * ATLAS_SIZE;
             let centre = (texel(0) + texel(2)) * 0.5;
