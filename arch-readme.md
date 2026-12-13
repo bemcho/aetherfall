@@ -117,6 +117,9 @@ held tick without advancing the clock. Home rules and table layout live under
 [Rock City](crates/aetherfall/src/home/mod.rs) mounts the
 [Home and Science Bench previews](crates/aetherfall/src/home/preview.rs)
 and the [news panel](crates/aetherfall/src/home/news_panel.rs).
+Home logs `Home ready` on entry and takes the home flags (`--home`, `--new`,
+`--continue`, `--home-save`, `--home-debug`). Esc opens Pause at Home, with
+Settings in the Pause menu, and F12 quits only under `--agent-playtest`.
 The full Home HUD is currently compiled only for tests. Its modules cover the [purse and board](crates/aetherfall/src/home/hud.rs)
 and for [selection panels and alerts](crates/aetherfall/src/home/hud_alerts.rs).
 

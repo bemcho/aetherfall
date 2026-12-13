@@ -17,7 +17,7 @@ use gt_camera::OrbitCameraPlace;
 use gt_settings::{ReduceMotion, SettingsOpen};
 
 use super::{
-    PreviewTable,
+    HomeScene, PreviewTable,
     art::motion::{
         MotionClock, MotionPreferences, STEAM_MAX_OPACITY, STEAM_PER_WORKSHOP, WORKSHOPS,
     },
@@ -110,7 +110,7 @@ fn spawn(
                 Visibility::Hidden,
                 Pickable::IGNORE,
                 NotShadowCaster,
-                DespawnOnExit(AppState::Home),
+                HomeScene,
             ));
         }
     }

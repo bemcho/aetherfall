@@ -18,7 +18,7 @@ use gt_camera::OrbitCamera;
 use gt_settings::{OpenSettings, SettingsOpen};
 
 use super::{
-    BATTLE_HINT_TOP_PX, TO_BATTLE, TO_ROCK_CITY,
+    BATTLE_HINT_TOP_PX, HomeScene, HomeSystems, TO_BATTLE, TO_ROCK_CITY,
     art::glow::{GlowInsert, TableLight},
     layout::Place,
     light::daylight_look,
@@ -59,6 +59,7 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     assert_eq!(count::<Camera>(world), 1);
     assert_eq!(count::<Camera3d>(world), 1);
     assert_eq!(count::<DirectionalLight>(world), 1);
+    assert_eq!(count::<HomeScene>(world) > 0, home);
     assert_eq!(count::<TableDeck>(world), usize::from(home));
     assert_eq!(count::<TidePlaneView>(world), usize::from(!home));
     // The Table has eleven place labels, including both Garden shelf plots, and six district labels.
@@ -260,6 +261,76 @@ fn set_headless_viewport(world: &mut World, window: Entity) {
         physical_size: size,
         scale_factor: 1.0,
     });
+}
+
+#[test]
+fn the_home_flag_goes_from_loading_to_home() {
+    let scratch = Scratch::new("home-flag");
+    for flags in [
+        &["--home", "--new"][..],
+        &["--home", "--new", "--speed", "2"],
+    ] {
+        let mut app = launch_app_with(&scratch, flags, |_| {});
+        assert_eq!(scene(&app), AppState::Loading);
+        app.update();
+        assert_view(&mut app, AppState::Home, Some(TO_BATTLE));
+    }
+}
+
+#[test]
+fn home_systems_run_in_order_and_stop_on_exit() {
+    #[derive(Resource, Default)]
+    struct Visits(Vec<HomeSystems>);
+
+    use HomeSystems::{Input, Step, Sync};
+
+    let scratch = Scratch::new("home-system-sets");
+    let mut app = launch_app_with(&scratch, &[], |app| {
+        app.init_resource::<Visits>()
+            .add_systems(
+                FixedUpdate,
+                (|mut visits: ResMut<Visits>| visits.0.push(Step)).in_set(Step),
+            )
+            .add_systems(
+                Update,
+                (
+                    (|mut visits: ResMut<Visits>| visits.0.push(Sync)).in_set(Sync),
+                    (|mut visits: ResMut<Visits>| visits.0.push(Input)).in_set(Input),
+                ),
+            );
+    });
+    app.update();
+    app.world_mut().resource_mut::<Visits>().0.clear();
+    app.update();
+    assert_eq!(app.world().resource::<Visits>().0, [Step, Input, Sync]);
+
+    let world = app.world_mut();
+    world.resource_mut::<Visits>().0.clear();
+    world
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Menu);
+    app.update();
+    assert_eq!(scene(&app), AppState::Menu);
+    assert!(app.world().resource::<Visits>().0.is_empty());
+    assert_eq!(count::<HomeScene>(app.world_mut()), 0);
+}
+
+#[test]
+fn f12_quits_at_home_only_under_agent_playtest() {
+    let scratch = Scratch::new("home-agent-quit");
+    for (flags, exits) in [
+        (&["--home", "--new"][..], 0),
+        (&["--agent-playtest", "--home", "--new"][..], 1),
+        (&["--agent-playtest"][..], 1),
+    ] {
+        let mut app = launch_app_with(&scratch, flags, |_| {});
+        app.update();
+        assert_eq!(scene(&app), AppState::Home);
+        key(&mut app, KeyCode::F12, ButtonState::Pressed);
+        app.update();
+        assert_eq!(app.world().resource::<Messages<AppExit>>().len(), exits);
+        assert_eq!(app.should_exit(), (exits == 1).then_some(AppExit::Success));
+    }
 }
 
 #[test]
@@ -579,6 +650,7 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
         *app.world().resource::<State<MatchPhase>>().get(),
         MatchPhase::PauseMenu
     );
+    assert!(!app.world().contains_resource::<SettingsOpen>());
     tap(&mut app, KeyCode::F9);
     assert_eq!(scene(&app), AppState::Home);
 

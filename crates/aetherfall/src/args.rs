@@ -23,6 +23,11 @@ pub struct Flags {
     pub agent_playtest: bool,
     pub fade_rock: bool,
     pub mock_board: Option<u8>,
+    pub home: bool,
+    pub home_new: bool,
+    pub home_continue: bool,
+    pub home_save: Option<PathBuf>,
+    pub home_debug: bool,
     pub(crate) battle_requested: bool,
 }
 
@@ -41,10 +46,16 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         agent_playtest: false,
         fade_rock: false,
         mock_board: None,
+        home: false,
+        home_new: false,
+        home_continue: false,
+        home_save: None,
+        home_debug: false,
         battle_requested: false,
     };
     let mut seed_given = false;
     let mut script_has_commands = false;
+    let mut home_conflict = None;
     let mut args = args.iter().map(String::as_str);
     while let Some(flag) = args.next() {
         let mut value = || match args.next() {
@@ -53,6 +64,26 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             None => Err(format!("{flag}: missing value")),
         };
         match flag {
+            "--home" => {
+                flags.home = true;
+                continue;
+            }
+            "--new" => {
+                flags.home_new = true;
+                continue;
+            }
+            "--continue" => {
+                flags.home_continue = true;
+                continue;
+            }
+            "--home-save" => {
+                flags.home_save = Some(value()?.into());
+                continue;
+            }
+            "--home-debug" => {
+                flags.home_debug = true;
+                continue;
+            }
             "--mock-board" => {
                 if flags.mock_board.is_some() {
                     return Err("--mock-board: specify one board only".into());
@@ -118,7 +149,18 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             _ => continue,
         }
+        if matches!(
+            flag,
+            "--scenario" | "--script" | "--replay" | "--record" | "--skip-menu"
+        ) {
+            home_conflict.get_or_insert(flag);
+        }
         flags.battle_requested = true;
+    }
+    if flags.home
+        && let Some(flag) = home_conflict
+    {
+        return Err(format!("--home cannot be combined with {flag}"));
     }
     if flags.mock_board.is_some() && flags.battle_requested {
         return Err("--mock-board: cannot be combined with battle flags".into());
@@ -126,6 +168,8 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     if flags.replay.is_some() && (seed_given || flags.scenario.is_some() || script_has_commands) {
         return Err("--replay: a replay carries its own setup and commands".into());
     }
+    flags.home_continue = !flags.home_new && (flags.home || flags.home_continue);
+    flags.battle_requested &= !flags.home;
     Ok(flags)
 }
 
@@ -212,16 +256,63 @@ mod tests {
     }
 
     #[test]
-    fn the_stock_flags_are_left_alone() {
-        let args = argv([
-            "aetherfall",
-            "--continue",
+    fn home_flags_are_parsed() {
+        let flags = parse(&argv([
+            "--home",
             "--new",
-            "--settings",
-            "s.txt",
-            "--gpu-quality",
-            "2",
-        ]);
+            "--home-debug",
+            "--home-save",
+            "/x/s.ron",
+        ]))
+        .unwrap();
+        assert!(flags.home && flags.home_new && flags.home_debug);
+        assert!(!flags.home_continue);
+        assert_eq!(flags.home_save, Some(PathBuf::from("/x/s.ron")));
+        assert!(parse(&argv(["--continue"])).unwrap().home_continue);
+        assert!(parse(&argv(["--home"])).unwrap().home_continue);
+    }
+
+    #[test]
+    fn home_with_a_match_flag_is_an_error() {
+        for conflict in [
+            &["--scenario", "a.ron"][..],
+            &["--script", "0 look 0 0 300"],
+            &["--script", ""],
+            &["--replay", "r.log"],
+            &["--record", "r.log"],
+            &["--skip-menu"],
+        ] {
+            let args = ["--home"]
+                .into_iter()
+                .chain(conflict.iter().copied())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let mut home_last = args.clone();
+            home_last.rotate_left(1);
+            for args in [args, home_last] {
+                assert_eq!(
+                    parse(&args).unwrap_err(),
+                    format!("--home cannot be combined with {}", conflict[0])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn new_wins_over_continue() {
+        for args in [
+            ["--home", "--new", "--continue"],
+            ["--home", "--continue", "--new"],
+        ] {
+            let flags = parse(&argv(args)).unwrap();
+            assert!(flags.home_new);
+            assert!(!flags.home_continue);
+        }
+    }
+
+    #[test]
+    fn the_stock_flags_are_left_alone() {
+        let args = argv(["aetherfall", "--settings", "s.txt", "--gpu-quality", "2"]);
         assert_eq!(parse(&args).unwrap(), parse(&args[..1]).unwrap());
     }
 

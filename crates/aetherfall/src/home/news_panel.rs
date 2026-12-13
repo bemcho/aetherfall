@@ -30,7 +30,7 @@ use crate::{
 };
 
 use super::{
-    browser,
+    HomeScene, browser,
     news::{self, NewsRowView},
     news_fetch::{FetchEnd, FetchRequests, NewsFetch},
     text::HomeText,
@@ -577,7 +577,7 @@ fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState) {
     commands
         .spawn((
             NewsSlot,
-            DespawnOnExit(AppState::Home),
+            HomeScene,
             GlobalZIndex(NEWS_LAYER),
             widgets::panel_at(Node {
                 position_type: PositionType::Absolute,
@@ -614,7 +614,7 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
     let root = commands
         .spawn((
             NewsPanel,
-            DespawnOnExit(AppState::Home),
+            HomeScene,
             GlobalZIndex(NEWS_LAYER + 1),
             widgets::panel_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
@@ -1545,7 +1545,7 @@ mod tests {
         );
     }
 
-    /// Esc closes the panel and is spent there; with no panel open it pauses as it always did.
+    /// Esc closes the panel first. With the panel closed, another Esc opens Pause.
     ///
     /// The app is the real Home route (`launch_app_with`), so the pause and Settings plugins it
     /// uses are the ones the player has (M22 Task 8, HARCH 3.26).
