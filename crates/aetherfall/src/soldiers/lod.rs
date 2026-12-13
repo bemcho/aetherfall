@@ -6,6 +6,8 @@ use bevy::{
     prelude::{Camera, GlobalTransform},
 };
 
+use crate::soldier_assets::{ShellAssetState, ShellAssets, ShellTier};
+
 const HIGH_ENTER_PX: f32 = 160.0;
 const HIGH_KEEP_PX: f32 = 130.0;
 const MEDIUM_ENTER_PX: f32 = 18.0;
@@ -124,12 +126,19 @@ impl SkinBudget {
         (medium_triangles <= triangles_left).then_some(SkinUsage { high, medium })
     }
 
-    fn allocate_best(self, used: &mut SkinUsage, preferred: LodTier, count: u32) -> LodTier {
+    fn allocate_best(
+        self,
+        used: &mut SkinUsage,
+        preferred: LodTier,
+        count: u32,
+        resolve: &impl Fn(LodTier) -> Option<(LodTier, bool)>,
+    ) -> LodTier {
         if count == 0 {
             return LodTier::Marker;
         }
-        for tier in [LodTier::High, LodTier::Medium] {
-            if tier <= preferred
+        for requested in [LodTier::High, LodTier::Medium] {
+            if requested <= preferred
+                && let Some((tier, _)) = resolve(requested)
                 && let Some(next) = self.try_allocate(*used, tier, count)
             {
                 *used = next;
@@ -269,9 +278,16 @@ impl HandLod {
         }
     }
 
-    fn request_swap(&mut self, budget: SkinBudget, used: &mut SkinUsage, count: u32) {
+    fn request_swap(
+        &mut self,
+        budget: SkinBudget,
+        used: &mut SkinUsage,
+        count: u32,
+        resolve: &impl Fn(LodTier) -> Option<(LodTier, bool)>,
+    ) {
         if self.pending.is_none()
             && self.allocated != self.visible
+            && resolve(self.allocated) == Some((self.allocated, true))
             && let Some(next) = budget.try_allocate(*used, self.allocated, count)
         {
             *used = next;
@@ -296,14 +312,51 @@ pub(super) struct LodPlan {
 /// budget together. Pass detached skins through `occupied` or `evictable_remains`,
 /// depending on the retirement policy. Supply evictable remains oldest first,
 /// with a stable age tie-break.
+/// A loading asset can be a target. Starting a swap requires a ready asset at
+/// the same tier that the budget allocated.
 /// Apply visibility changes, cancellations, lost-slot cleanup and remain
 /// evictions before admitting new requests. Confirm actual occupancy at spawn.
 pub(super) fn select_hands(
+    assets: &ShellAssets,
     budget: SkinBudget,
     occupied: SkinUsage,
     evictable_remains: &[LodTier],
     focused: Option<SquadId>,
     candidates: &[HandCandidate<'_>],
+) -> LodPlan {
+    plan_hands(
+        budget,
+        occupied,
+        evictable_remains,
+        focused,
+        candidates,
+        |tier| {
+            let requested = match tier {
+                LodTier::Marker => return None,
+                LodTier::Medium => ShellTier::Medium,
+                LodTier::High => ShellTier::High,
+            };
+            let (actual, state) = assets.resolve(requested);
+            let actual = match actual {
+                ShellTier::High => LodTier::High,
+                ShellTier::Medium => LodTier::Medium,
+            };
+            match state {
+                ShellAssetState::Loading => Some((actual, false)),
+                ShellAssetState::Ready(_) => Some((actual, true)),
+                ShellAssetState::Failed(_) => None,
+            }
+        },
+    )
+}
+
+fn plan_hands(
+    budget: SkinBudget,
+    occupied: SkinUsage,
+    evictable_remains: &[LodTier],
+    focused: Option<SquadId>,
+    candidates: &[HandCandidate<'_>],
+    resolve: impl Fn(LodTier) -> Option<(LodTier, bool)>,
 ) -> LodPlan {
     let mut ranked = candidates.to_vec();
     ranked.sort_unstable_by(|a, b| {
@@ -319,7 +372,7 @@ pub(super) fn select_hands(
     let mut priority = ranked.iter().copied().peekable();
     let mut allocate_hand = |hand: HandCandidate<'_>, used: &mut SkinUsage| {
         let preferred = hand.previous_preference.at_height(hand.height_px);
-        let allocated = budget.allocate_best(used, preferred, u32::from(hand.living));
+        let allocated = budget.allocate_best(used, preferred, u32::from(hand.living), &resolve);
         hands.push(HandLod::from_allocation(hand, preferred, allocated));
         allocated
     };
@@ -335,7 +388,7 @@ pub(super) fn select_hands(
             reserve_count = u32::from(HAND_SLOTS.saturating_sub(hand.living));
         }
     }
-    budget.allocate_best(&mut used, reserve_tier, reserve_count);
+    budget.allocate_best(&mut used, reserve_tier, reserve_count, &resolve);
     for hand in priority {
         allocate_hand(hand, &mut used);
     }
@@ -353,12 +406,12 @@ pub(super) fn select_hands(
 
     let mut priority = ranked.iter().zip(&mut hands).peekable();
     if let Some((hand, decision)) = priority.next_if(|(hand, _)| Some(hand.squad) == focused) {
-        decision.request_swap(budget, &mut used, u32::from(hand.living));
+        decision.request_swap(budget, &mut used, u32::from(hand.living), &resolve);
     }
-    let reserve_tier = budget.allocate_best(&mut used, reserve_tier, reserve_count);
+    let reserve_tier = budget.allocate_best(&mut used, reserve_tier, reserve_count, &resolve);
     let foreground_reserve = SkinUsage::for_tier(reserve_tier, reserve_count);
     for (hand, decision) in priority {
-        decision.request_swap(budget, &mut used, u32::from(hand.living));
+        decision.request_swap(budget, &mut used, u32::from(hand.living), &resolve);
     }
 
     let mut evict_oldest = evictable_remains.len();
@@ -383,6 +436,23 @@ mod tests {
 
     use super::*;
     use crate::soldier_assets::SHELL_HEIGHT_M;
+
+    fn select_hands(
+        budget: SkinBudget,
+        occupied: SkinUsage,
+        evictable_remains: &[LodTier],
+        focused: Option<SquadId>,
+        candidates: &[HandCandidate<'_>],
+    ) -> LodPlan {
+        plan_hands(
+            budget,
+            occupied,
+            evictable_remains,
+            focused,
+            candidates,
+            |tier| Some((tier, true)),
+        )
+    }
 
     fn camera(width: u32, height: u32, scale_factor: f32) -> Camera {
         let mut camera = Camera::default();
