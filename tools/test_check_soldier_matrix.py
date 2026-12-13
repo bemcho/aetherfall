@@ -13,6 +13,9 @@ import check_soldier_matrix as matrix  # noqa: E402
 from test_summarize_soldier_probe import Evidence  # noqa: E402
 
 
+NATIVE_SCREEN = "Screen 0: minimum 8 x 8, current 1920 x 1080, maximum 32767 x 32767\n"
+
+
 class MatrixTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -31,8 +34,11 @@ class MatrixTests(unittest.TestCase):
         evidence.host = (
             f"trial={','.join(fields)}\nrepeat={repeat}\norder={order}\n"
             f"display_kind={display}\ndisplay=:0\nsha={sha}\nasset_root=/private/derivatives\n"
-            "Architecture: x86_64\nModel name: Synthetic test CPU\n"
+            "Architecture:            x86_64\nModel name:              Synthetic test CPU\n"
+            "balanced\n"
         )
+        if display == "native":
+            evidence.host += NATIVE_SCREEN + "   1920x1080     60.00\n"
         for row in evidence.window:
             row["draw_calls"] = draw_calls
             if frame_ms is not None:
@@ -122,6 +128,47 @@ class MatrixTests(unittest.TestCase):
         self.capture("fall", 5, 2, sha="b" * 40)
         self.capture("animated", 10, 1, tier="high")
         self.check(2, "none", "mixed matrix sha", "trial belongs to a different configuration")
+
+    def test_missing_host_configuration_blocks_candidate(self):
+        self.complete(omit=(("fall", 5, 2),))
+        host = self.capture("fall", 5, 2) / "host.txt"
+        original = host.read_text(encoding="utf-8")
+        for field, line, replacement in (
+            ("Architecture", "Architecture:            x86_64\n", ""),
+            ("Model name", "Model name:              Synthetic test CPU\n", "Model name:   \n"),
+            ("power profile", "balanced\n", "powerprofilesctl unavailable\n"),
+            ("native display resolution", NATIVE_SCREEN, ""),
+        ):
+            with self.subTest(field=field):
+                host.write_text(original.replace(line, replacement), encoding="utf-8")
+                self.check(3, "none", f"INCOMPLETE: host.txt: missing {field}")
+
+    def test_mismatched_host_configuration_blocks_candidate(self):
+        self.complete(omit=(("fall", 5, 2),))
+        host = self.capture("fall", 5, 2) / "host.txt"
+        original = host.read_text(encoding="utf-8")
+        for field, value, replacement in (
+            ("Architecture", "x86_64", "aarch64"),
+            ("Model name", "Synthetic test CPU", "Other test CPU"),
+            ("power profile", "balanced", "performance"),
+        ):
+            with self.subTest(field=field):
+                host.write_text(original.replace(value, replacement), encoding="utf-8")
+                self.check(2, "none", f"INVALID: mixed matrix {field}")
+
+    def test_native_current_resolution_must_match_requested_extent(self):
+        self.complete(omit=(("fall", 5, 2),))
+        host = self.capture("fall", 5, 2) / "host.txt"
+        original = host.read_text(encoding="utf-8")
+        host.write_text(original.replace("current 1920 x 1080", "current 2560 x 1440"), encoding="utf-8")
+        self.check(2, "none", "INVALID: host.txt: native display resolution is 2560x1440, expected 1920x1080")
+
+    def test_mismatched_stress_resolution_keeps_primary_candidate(self):
+        self.complete((1, 5, 10, 20, 40), omit=(("fall", 40, 2),))
+        host = self.capture("fall", 40, 2) / "host.txt"
+        original = host.read_text(encoding="utf-8")
+        host.write_text(original.replace("current 1920 x 1080", "current 2560 x 1440"), encoding="utf-8")
+        self.check(0, 20, "40-rig stress only: invalid", "40-rig stress: mixed native display resolution")
 
     def test_wrong_host_identity_and_missing_status_are_detected(self):
         out = self.capture("fall", 1, 2)

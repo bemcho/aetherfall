@@ -8,6 +8,8 @@ Choose one tier, view, surface and hit. The defaults are flat and idle. Supply
 one capsule baseline per repeat (its count label has no effect) and matching
 animation and fall trials at each count. Use repeat numbers 1, 2 and 3. Trials
 can come from separate batches, with only one capture per case and repeat.
+Each repeat needs matching CPU model, architecture and power profile, and a
+native display query that confirms the current resolution is 1920x1080.
 
 Exit 2 means invalid evidence or a harness failure, 3 means incomplete, and 4
 means over budget, in that order. Exit 0 means the baseline and every pair
@@ -33,6 +35,7 @@ COUNTS = (*CAPACITY_COUNTS, STRESS_COUNT)
 REPEATS = (1, 2, 3)
 MODES = ("animated", "fall")
 BASELINE = ("capsule", 0)
+DISPLAY_SIZE = "1920x1080"
 STATUS = {
     "complete": probe.EXIT_OK,
     "invalid": probe.EXIT_INVALID,
@@ -54,21 +57,49 @@ def combine(codes):
 
 
 def read_fields(path, keys, report, separator="="):
-    """Read the selected key=value fields, allowing other text in host.txt."""
-    contents = probe.read_text(path)
+    return parse_fields(probe.read_text(path), path.name, keys, report, separator)
+
+
+def parse_fields(contents, name, keys, report, separator="="):
     if contents is None:
-        report.needs(False, f"{path.name} missing")
+        report.needs(False, f"{name} missing")
         return {}
     fields = {}
     for line in contents.splitlines():
         key, sep, value = line.partition(separator)
         if not sep or key not in keys:
             continue
-        report.require(key not in fields, f"{path.name}: duplicate {key}")
+        report.require(key not in fields, f"{name}: duplicate {key}")
         fields[key] = value.strip()
     for key in keys:
-        report.needs(bool(fields.get(key)), f"{path.name}: missing {key}")
+        report.needs(bool(fields.get(key)), f"{name}: missing {key}")
     return fields
+
+
+def check_host_configuration(contents, native, report):
+    config = parse_fields(contents, "host.txt", ("Architecture", "Model name"), report, ":")
+    if contents is None:
+        return config
+
+    # The walker appends powerprofilesctl and xrandr output to the host record.
+    profiles = re.findall(r"^(balanced|performance|power-saver)[ \t]*$", contents, re.M)
+    report.needs(bool(profiles), "host.txt: missing power profile")
+    report.require(len(profiles) <= 1, "host.txt: multiple power profiles")
+    if len(profiles) == 1:
+        config["power profile"] = profiles[0]
+
+    if native:
+        sizes = re.findall(r"^Screen [0-9]+: [^\n]*, current ([0-9]+) x ([0-9]+),", contents, re.M)
+        report.needs(bool(sizes), "host.txt: missing native display resolution")
+        report.require(len(sizes) <= 1, "host.txt: multiple native display resolutions")
+        if len(sizes) == 1:
+            size = "x".join(sizes[0])
+            config["native display resolution"] = size
+            report.require(
+                size == DISPLAY_SIZE,
+                f"host.txt: native display resolution is {size}, expected {DISPLAY_SIZE}",
+            )
+    return config
 
 
 def check_status(out, report):
@@ -107,8 +138,10 @@ def check_trial(out, label, repeat, order):
     config = {}
     try:
         check_status(out, report)
-        host = read_fields(
-            out / "host.txt",
+        host_text = probe.read_text(out / "host.txt")
+        host = parse_fields(
+            host_text,
+            "host.txt",
             ("trial", "repeat", "order", "sha", "display_kind", "display", "asset_root"),
             report,
         )
@@ -119,14 +152,16 @@ def check_trial(out, label, repeat, order):
         if sha:
             report.require(bool(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", sha)), "invalid build SHA")
         config.update({key: host.get(key) for key in ("sha", "display_kind", "display", "asset_root")})
+        native = host.get("display_kind") == "native"
+        config.update(check_host_configuration(host_text, native, report))
 
         settings = read_fields(
             out / "settings.txt", ("display.mode", "display.size", "display.vsync"), report, " = "
         )
-        for key, expected in (("display.size", "1920x1080"), ("display.vsync", "off")):
+        for key, expected in (("display.size", DISPLAY_SIZE), ("display.vsync", "off")):
             if settings.get(key):
                 report.require(settings[key] == expected, f"expected {key} = {expected}")
-        if host.get("display_kind") == "native" and settings.get("display.mode"):
+        if native and settings.get("display.mode"):
             report.require(
                 settings["display.mode"] == "fullscreen", "native trial did not request fullscreen"
             )
@@ -137,12 +172,6 @@ def check_trial(out, label, repeat, order):
         report.require(len(adapters) <= 1, "conflicting adapter or driver details")
         if len(adapters) == 1:
             config["adapter and driver"] = adapters.pop().strip()
-        host_text = probe.read_text(out / "host.txt") or ""
-        for name, value in re.findall(r"^(Model name|Architecture):[ \t]+([^\r\n]+)", host_text, re.M):
-            config[name] = value.strip()
-        power = re.search(r"^(balanced|performance|power-saver)$", host_text, re.M)
-        if power:
-            config["power profile"] = power[0]
         report.needs(bool(probe.read_text(out / "walker.log")), "walker.log missing or empty")
     except probe.EvidenceError as error:
         report.require(False, str(error))
