@@ -1,5 +1,6 @@
 //! Support-local formation geometry for a Hand's five visual slots.
 
+use af_sim::SectionId;
 use bevy::{
     math::{Quat, Vec2, Vec3},
     prelude::Transform,
@@ -22,6 +23,13 @@ pub(crate) struct SupportPose {
     origin: Vec3,
     rotation: Quat,
     half: Vec2,
+}
+
+/// A visible Hand's centre in its section's local X/Z coordinates, in metres.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FormationSample {
+    pub section: SectionId,
+    pub local: Vec2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,8 +70,25 @@ impl SupportPose {
         self.origin + self.rotation * Vec3::new(local.x, 0.0, local.y)
     }
 
-    /// Both samples use this support's local axes. After a support change or a
-    /// teleport, pass the current sample twice to restart interpolation and travel.
+    /// Sample against the rendered pose of `current.section`. Pass `None` for
+    /// `previous` if the immediately preceding sample was absent or concealed.
+    /// Teleports explicitly restart interpolation, including within a section.
+    pub(crate) fn sample_slots(
+        &self,
+        previous: Option<FormationSample>,
+        current: FormationSample,
+        teleported: bool,
+        alpha: f32,
+        resting_facing: Vec2,
+    ) -> Option<FormationPose> {
+        let previous = match previous {
+            Some(previous) if previous.section == current.section && !teleported => previous.local,
+            _ => current.local,
+        };
+        self.place_slots(previous, current.local, alpha, resting_facing)
+    }
+
+    /// Place slots from an already continuous pair in this support's local axes.
     /// At rest, use a visible target direction or the last facing in local space.
     pub(crate) fn place_slots(
         &self,
@@ -126,6 +151,21 @@ mod tests {
             for earlier in &formation.slots[..index] {
                 assert_ne!(earlier.local, slot.local);
             }
+        }
+    }
+
+    fn assert_interior_formation(
+        formation: &FormationPose,
+        deck: &Transform,
+        centre: Vec2,
+        facing: Vec3,
+    ) {
+        for (slot, offset) in formation.slots.iter().zip(SLOT_OFFSETS) {
+            let local = centre + offset * CORNER_OFFSET_M;
+            assert_eq!(slot.local, local);
+            let expected = deck.transform_point(Vec3::new(local.x, 0.0, local.y));
+            assert!(slot.world.translation.abs_diff_eq(expected, 1e-6));
+            assert!((slot.world.rotation * Vec3::Z).abs_diff_eq(deck.rotation * facing, 1e-6));
         }
     }
 
@@ -203,11 +243,17 @@ mod tests {
         let flat = Transform::from_translation(origin);
         let lowered = Transform::from_translation(origin - Vec3::Y * 7.0)
             .with_rotation(Quat::from_rotation_x(3.0_f32.to_radians()));
-        let centre = Vec2::new(-0.4, 1.0);
-        let before = still(&SupportPose::new(&flat, deck.half).unwrap(), centre);
+        let sample = FormationSample {
+            section: SectionId(3),
+            local: Vec2::new(-0.4, 1.0),
+        };
+        let before = SupportPose::new(&flat, deck.half)
+            .unwrap()
+            .sample_slots(None, sample, false, 0.1, Vec2::Y)
+            .unwrap();
         let after = SupportPose::new(&lowered, deck.half)
             .unwrap()
-            .place_slots(centre, centre, 0.1, Vec2::Y)
+            .sample_slots(Some(sample), sample, false, 0.1, Vec2::Y)
             .unwrap();
 
         assert_eq!(after.travel, Vec2::ZERO);
@@ -217,36 +263,66 @@ mod tests {
             assert!((at.y - deck.height_at(&lowered, at.x, at.z).unwrap()).abs() < 1e-4);
             assert!((after.world.rotation * Vec3::Y).abs_diff_eq(lowered.rotation * Vec3::Y, 1e-6));
         }
-        let expected = lowered.transform_point(Vec3::new(centre.x, 0.0, centre.y));
-        assert!(after.slots[0].world.translation.abs_diff_eq(expected, 1e-5));
+        assert_interior_formation(&after, &lowered, sample.local, Vec3::Z);
     }
 
     #[test]
     fn soldiers_motion_interpolates_in_support_space_and_faces_travel() {
+        let earlier_deck = Transform::from_xyz(8.0, 27.0, -3.0);
         let deck = Transform::from_xyz(1.0, 20.0, -3.0)
             .with_rotation(Quat::from_rotation_x(3.0_f32.to_radians()));
         let support = SupportPose::new(&deck, Vec2::splat(4.0)).unwrap();
-        let previous = Vec2::new(-1.0, 0.5);
-        let current = Vec2::new(1.0, 0.5);
-        let formation = support
-            .place_slots(previous, current, 0.25, Vec2::NEG_Y)
+        let previous = FormationSample {
+            section: SectionId(3),
+            local: Vec2::new(-1.0, 0.5),
+        };
+        let current = FormationSample {
+            local: Vec2::new(1.0, 0.5),
+            ..previous
+        };
+        let before = SupportPose::new(&earlier_deck, Vec2::splat(4.0))
+            .unwrap()
+            .sample_slots(None, previous, false, 0.0, Vec2::NEG_Y)
             .unwrap();
-        let centre = formation.slots[0];
+        let formation = support
+            .sample_slots(Some(previous), current, false, 0.25, Vec2::NEG_Y)
+            .unwrap();
 
         assert_eq!(formation.travel, Vec2::new(2.0, 0.0));
-        assert_eq!(centre.local, Vec2::new(-0.5, 0.5));
-        assert!(
-            centre
-                .world
-                .translation
-                .abs_diff_eq(deck.transform_point(Vec3::new(-0.5, 0.0, 0.5)), 1e-6)
-        );
-        assert!((centre.world.rotation * Vec3::Z).abs_diff_eq(Vec3::X, 1e-6));
+        assert!(formation.slots[0].world.translation.x < before.slots[0].world.translation.x);
+        assert_interior_formation(&formation, &deck, Vec2::new(-0.5, 0.5), Vec3::X);
+    }
 
-        let stationary = support
-            .place_slots(current, current, 1.0, Vec2::NEG_Y)
-            .unwrap();
-        let forward = stationary.slots[0].world.rotation * Vec3::Z;
-        assert!(forward.abs_diff_eq(deck.rotation * Vec3::NEG_Z, 1e-6));
+    #[test]
+    fn soldiers_motion_snaps_all_slots_on_first_sight_reveal_support_change_or_teleport() {
+        let deck = Transform::from_xyz(6.0, 20.0, -3.0)
+            .with_rotation(Quat::from_rotation_x(3.0_f32.to_radians()));
+        let support = SupportPose::new(&deck, Vec2::splat(4.0)).unwrap();
+        let current = FormationSample {
+            section: SectionId(3),
+            local: Vec2::new(1.0, 0.5),
+        };
+        let previous = FormationSample {
+            local: Vec2::new(-1.0, 0.5),
+            ..current
+        };
+        let other_section = FormationSample {
+            section: SectionId(4),
+            ..previous
+        };
+
+        for (previous, teleported) in [
+            (None, false), // First sight or reveal after a missing sample.
+            (Some(other_section), false),
+            (Some(previous), true),
+        ] {
+            for alpha in [0.0, 0.5, 1.0] {
+                let formation = support
+                    .sample_slots(previous, current, teleported, alpha, Vec2::NEG_Y)
+                    .unwrap();
+                assert_eq!(formation.travel, Vec2::ZERO);
+                assert_interior_formation(&formation, &deck, current.local, Vec3::NEG_Z);
+            }
+        }
     }
 }
