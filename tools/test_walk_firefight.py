@@ -1,5 +1,6 @@
 """Exercise the queue script offline with temporary capture and replay stand-ins."""
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,8 @@ import sys
 import tempfile
 import textwrap
 import unittest
+
+from PIL import Image, ImageDraw
 
 
 SCRIPT = Path(__file__).with_name("walk_firefight.sh").resolve()
@@ -27,6 +30,7 @@ QUIT = "Agent playtest quit shortcut: F12"
 READY = "Game ready"
 PRESENTED = "Battle frame presented at 1280x720"
 FIRST_VOLLEY = "Sim 99: VolleyFired { squad: SquadId(4), target: Squad(SquadId(7)) }"
+PING_VOLLEY = FIRST_VOLLEY.replace("99:", "199:")
 STORED = "Control group 1 stored 4 squads"
 RECALLED = "Control group 1 recalled 4 squads"
 ARMED = "Attack move armed for 4 squads"
@@ -54,6 +58,7 @@ WALKER = """
     from pathlib import Path
     import re
     import shutil
+    import subprocess
     import sys
 
     args = sys.argv[1:]
@@ -66,11 +71,26 @@ WALKER = """
     for path in capture.iterdir():
         if path.suffix != ".png":
             shutil.copyfile(path, out / path.name)
+    if os.environ.get("VOLLEY_ON_RELEASE"):
+        log = out / "game.log"
+        head, _, _ = log.read_text().partition("Attack move armed for 4 squads\\n")
+        log.write_text(head + "Attack move armed for 4 squads\\n")
     check_log = os.environ.get("WALK_CHECK_LOG") == "1"
+    check_x11 = os.environ.get("WALK_CHECK_X11") == "1"
+    helpers = Path(os.environ["X11_APP_SCREENSHOT"])
+    batch = []
+
+    def flush_input():
+        if batch:
+            subprocess.run([sys.executable, helpers / "xinput.py", *batch], check=True)
+            batch.clear()
+
     if check_log:
         # Like waitlog, consume the staged log up through each matching line.
         lines = iter((capture / "game.log").read_text().splitlines())
     for step in steps:
+        if step.startswith(("waitlog:", "shot:")):
+            flush_input()
         if check_log and step.startswith("waitlog:"):
             pattern = re.compile(step.removeprefix("waitlog:").rsplit(":", 1)[0])
             if not any(pattern.search(line) for line in lines):
@@ -78,9 +98,65 @@ WALKER = """
         elif step.startswith("shot:"):
             shot = step.removeprefix("shot:")
             path = capture / f"firefight-{shot}.png"
-            if path.exists():
+            if shot == "start" and check_x11:
+                subprocess.run([helpers / "capture.sh", "-id", "0x12", out / f"{tag}-start.png"], check=True)
+            elif path.exists():
                 shutil.copyfile(path, out / f"{tag}-{shot}.png")
+        elif check_x11 and not step.startswith("waitlog:"):
+            batch.append(step)
+    flush_input()
     sys.exit(int(os.environ.get("WALK_STATUS", "0")))
+"""
+
+X11_CAPTURE = """
+    import json
+    import os
+    from pathlib import Path
+    import shutil
+    import sys
+
+    assert sys.argv[1:3] == ["-id", "0x12"]
+    assert Path(sys.argv[3]).name == os.environ["FIREFIGHT_TAG"] + "-start.png"
+    calls = Path(os.environ["X11_CALLS"])
+    count = calls.read_text().count("capture ") if calls.exists() else 0
+    frames = json.loads(os.environ["START_FRAMES"])
+    frame = frames[min(count, len(frames) - 1)]
+    with calls.open("a") as trace:
+        print("capture", frame, file=trace)
+    shutil.copyfile(Path(os.environ["CAPTURE"]) / frame, sys.argv[3])
+    print(sys.argv[3], "fake capture")
+"""
+
+X11_INPUT = """
+    from datetime import datetime, timezone
+    import os
+    from pathlib import Path
+    import sys
+
+    with Path(os.environ["X11_CALLS"]).open("a") as trace:
+        for step in sys.argv[1:]:
+            print(step, file=trace)
+            if step == "up:a" and (volley := os.environ.get("VOLLEY_ON_RELEASE")):
+                timestamp = datetime.now(timezone.utc).isoformat()
+                staged = (Path(os.environ["CAPTURE"]) / "game.log").read_text()
+                _, _, tail = staged.partition("Attack move armed for 4 squads\\n")
+                with (Path(os.environ["FIREFIGHT_OUT"]) / "game.log").open("a") as log:
+                    print(f"{timestamp} INFO aetherfall::show: {volley}", file=log)
+                    log.write(tail)
+            if step == "drag:1:0:0:0.2":
+                print(datetime.now(timezone.utc).isoformat(), file=trace)
+"""
+
+WAIT_FOR_LOG = """
+    # The staged log is complete by the time the test input reaches the barrier.
+    def wait_for_log(path, offset, pattern, timeout):
+        assert timeout == 20
+        with path.open("rb") as log:
+            log.seek(offset)
+            while line := log.readline():
+                if line.endswith(b"\\n") and pattern.search(line.decode()):
+                    return log.tell()
+        raise ValueError(f"missing {pattern.pattern} in {path}")
 """
 
 HEADLESS = """
@@ -114,9 +190,16 @@ class FirefightWalkTests(unittest.TestCase):
         self.capture.mkdir()
         self.walk_call = root / "walker.json"
         self.replay_calls = root / "replays.jsonl"
+        self.x11_calls = root / "x11-calls.txt"
         self.foreign_out = root / "other walk"
         factory = root / "fake factory"
-        self.write_executable(factory / "integrations/roadside/walk/walk.sh", WALKER)
+        walker = factory / "integrations/roadside/walk"
+        x11 = root / "fake x11"
+        self.write_executable(walker / "walk.sh", WALKER)
+        self.write_executable(walker / "x11_tools.py", f"print({str(x11)!r})")
+        self.write_executable(walker / "steps.py", WAIT_FOR_LOG)
+        self.write_executable(x11 / "capture.sh", X11_CAPTURE)
+        self.write_executable(x11 / "xinput.py", X11_INPUT)
         self.write_executable(self.out.parent / "af-headless", HEADLESS)
         (self.tree / SCENARIO).parent.mkdir(parents=True)
         (self.tree / SCENARIO).write_text("()\n")
@@ -143,6 +226,9 @@ class FirefightWalkTests(unittest.TestCase):
             "REPLAY_CALLS": str(self.replay_calls),
             "WALK_STATUS": "0",
             "WALK_CHECK_LOG": "0",
+            "WALK_CHECK_X11": "0",
+            "X11_CALLS": str(self.x11_calls),
+            "VOLLEY_ON_RELEASE": "",
             "FAIL_REPLAY": "",
         }
 
@@ -153,7 +239,7 @@ class FirefightWalkTests(unittest.TestCase):
 
     def write_messages(self, messages):
         # Match the coloured module separator in retained game.log captures.
-        prefix = "2026-12-12 INFO aetherfall\x1b[2m:\x1b[0m "
+        prefix = "\x1b[2m2026-12-12T00:00:00.000000Z\x1b[0m INFO aetherfall\x1b[2m:\x1b[0m "
         (self.capture / "game.log").write_text("".join(f"{prefix}{line}\n" for line in messages))
 
     def write_commands(self, commands):
@@ -162,17 +248,28 @@ class FirefightWalkTests(unittest.TestCase):
             + "\n".join(commands) + "\n"
         )
 
-    def run_walk(self, *args, **controls):
+    def write_start_frame(self, name, size=(1280, 720), *, visible=True):
+        frame = Image.new("RGB", size)
+        if visible:
+            ImageDraw.Draw(frame).rectangle((390, 240, 560, 420), fill=(14, 21, 17))
+        frame.save(self.capture / name)
+
+    def run_x11_walk(self, *args, frames=("battle-start.png",), **controls):
+        return self.run_walk(
+            *args, WALK_CHECK_LOG="1", WALK_CHECK_X11="1", START_FRAMES=json.dumps(frames), **controls,
+        )
+
+    def run_walk(self, *args, timeout=10, **controls):
         return subprocess.run(
             ["sh", str(SCRIPT), *args], env={**self.env, **controls},
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=timeout,
         )
 
     def stage_ping_capture(self, move_tick=235):
         first, move, hold, second = COMMANDS
         self.write_commands((first, move.replace("tick:396", f"tick:{move_tick}"), hold, second))
         incoming = FIRST_INCOMING.replace("255", str(move_tick + 20))
-        self.write_messages((*OPENING_MESSAGES, FIRST_VOLLEY.replace("99:", "199:"), incoming, PING, LOSS))
+        self.write_messages((*OPENING_MESSAGES, PING_VOLLEY, incoming, PING, LOSS))
         (self.capture / "firefight-ping.png").write_bytes(b"offline ping capture\n")
 
     def stage_zoom_capture(self, *events, move_tick=232):
@@ -360,7 +457,7 @@ class FirefightWalkTests(unittest.TestCase):
         order = steps.index("drag:1:0:0:0.2")
         contact = steps.index("shot:contact")
         steps[order:contact + 1] = [
-            r"waitlog:Sim\s199\x3a\sVolleyFired:20", "sleep:1.55", steps[order],
+            "wait-ping-volley", steps[order],
             "shot:advancing",
             r"waitlog:Ping\x3a\sunder\sattack\sSquad\(SquadId\([1-4]\)\)$:45",
             "shot:ping", "sleep:0.2", "shot:contact",
@@ -382,6 +479,43 @@ class FirefightWalkTests(unittest.TestCase):
         self.assertEqual(b"offline ping capture\n", (self.ping_out / "firefight-ping-ping.png").read_bytes())
         self.assertEqual(b"offline capture\n", (self.out / "firefight-contact.png").read_bytes())
         self.assertEqual(self.expected_replays() + self.expected_replays(self.ping_out), self.read_replays())
+
+    def test_offscreen_ping_keeps_volley_between_recall_and_arm(self):
+        self.stage_ping_capture()
+        self.write_start_frame("battle-start.png")
+        self.write_messages((*BOOT_MESSAGES, *SELECTION_MESSAGES, PING_VOLLEY, ARMED,
+                             FIRST_INCOMING, PING, LOSS))
+        result = self.run_x11_walk("--offscreen-ping")
+        self.assertEqual(0, result.returncode, result.stderr)
+        trace = self.x11_calls.read_text().splitlines()
+        self.assertLess(trace.index("up:a"), trace.index("drag:1:0:0:0.2"))
+        self.assertEqual(self.expected_replays(self.ping_out), self.read_replays())
+
+    def test_offscreen_ping_paces_click_from_volley_after_arming(self):
+        self.stage_ping_capture()
+        self.write_start_frame("battle-start.png")
+        self.write_messages((*OPENING_MESSAGES, FIRST_INCOMING, PING, LOSS))
+        result = self.run_x11_walk("--offscreen-ping", VOLLEY_ON_RELEASE=PING_VOLLEY)
+        self.assertEqual(0, result.returncode, result.stderr)
+        trace = self.x11_calls.read_text().splitlines()
+        clicked = datetime.fromisoformat(trace[trace.index("drag:1:0:0:0.2") + 1])
+        log = (self.ping_out / "game.log").read_text().splitlines()
+        fired = datetime.fromisoformat(next(line for line in log if line.endswith(PING_VOLLEY)).split()[0])
+        self.assertGreaterEqual((clicked - fired).total_seconds(), 1.55)
+        self.assertEqual(self.expected_replays(self.ping_out), self.read_replays())
+
+    def test_offscreen_ping_stops_before_click_without_tick_199_volley(self):
+        self.stage_ping_capture()
+        self.write_start_frame("battle-start.png")
+        self.write_messages((*OPENING_MESSAGES, PING_VOLLEY.replace("199", "198"), FIRST_INCOMING, PING, LOSS))
+        result = self.run_x11_walk("--offscreen-ping")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("tick-199 ping volley", result.stderr)
+        trace = self.x11_calls.read_text().splitlines()
+        self.assertIn("up:a", trace)
+        self.assertNotIn("drag:1:0:0:0.2", trace)
+        self.assertFalse((self.ping_out / "firefight-ping-ping.png").exists())
+        self.assertFalse(self.replay_calls.exists())
 
     def test_offscreen_ping_accepts_hud_log_before_sim_log_in_the_same_frame(self):
         self.stage_ping_capture()
@@ -514,6 +648,32 @@ class FirefightWalkTests(unittest.TestCase):
         self.assertTrue((self.out / "firefight-start.png").exists())
         self.assertTrue((self.out / "firefight-selected.png").exists())
         self.assertEqual(self.expected_replays(), self.read_replays())
+
+    def test_start_capture_and_drag_wait_for_visible_pixels_at_the_target_size(self):
+        frames = ("wrong-size.png", "black-start.png", "battle-start.png")
+        self.write_start_frame(frames[0], (1279, 720))
+        self.write_start_frame(frames[1], visible=False)
+        self.write_start_frame(frames[2])
+        result = self.run_x11_walk(frames=frames)
+        self.assertEqual(0, result.returncode, result.stderr)
+        start = (self.out / "firefight-start.png").read_bytes()
+        self.assertEqual((self.capture / frames[-1]).read_bytes(), start)
+        trace = self.x11_calls.read_text().splitlines()
+        drag_at = trace.index("drag:1:1160:600:0.6")
+        self.assertEqual([f"capture {frame}" for frame in frames],
+                         [step for step in trace[:drag_at] if step.startswith("capture ")])
+        self.assertEqual(self.expected_replays(), self.read_replays())
+
+    def test_start_capture_times_out_without_a_visible_frame(self):
+        self.write_start_frame("black-start.png", visible=False)
+        result = self.run_x11_walk(frames=("black-start.png",), timeout=24)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("no visible 1280x720 battle frame within 15 s", result.stderr)
+        trace = self.x11_calls.read_text().splitlines()
+        self.assertIn("capture black-start.png", trace)
+        self.assertNotIn("drag:1:1160:600:0.6", trace)
+        self.assertFalse((self.out / "firefight-start.png").exists())
+        self.assertFalse(self.replay_calls.exists())
 
     def test_every_variant_requires_fresh_group_storage_and_recall(self):
         (self.capture / "firefight-tracers.png").write_bytes(b"offline capture\n")

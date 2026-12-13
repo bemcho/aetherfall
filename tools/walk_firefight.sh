@@ -87,11 +87,9 @@ steps='
     up:a
 '
 if [ "$offscreen_ping" -eq 1 ]; then
-    # Pace the click from the mortar volley at 199. The 1.55 s wait, button
-    # hold and input overhead target about tick 235; the first hit followed
-    # the move by 20 ticks in the retained runs. At 1x each tick is 50 ms.
+    # Pace the click from the mortar volley at 199 using a separate log cursor.
     # Capture on the HUD event, then take a second shot while the marker blinks.
-    steps="$steps"'    waitlog:Sim\s199\x3a\sVolleyFired:20 sleep:1.55
+    steps="$steps"'    wait-ping-volley
     drag:1:0:0:0.2 shot:advancing
     waitlog:Ping\x3a\sunder\sattack\sSquad\(SquadId\([1-4]\)\)$:45 shot:ping
     sleep:0.2 shot:contact
@@ -124,6 +122,102 @@ if [ "$look_tick" -gt 0 ]; then
     script="$script; $look_tick look $look_view"
 fi
 script="$script; 900 cmd east $second_wave"
+
+# Use the walker's X11 helper override so the start checkpoint blocks the next
+# input batch until the captured window contains a frame. A queued present can
+# still leave a blank window, even at the expected resolution.
+walk_dir=$(dirname "$(readlink -f "$walk")")
+x11=$(python3 "$walk_dir/x11_tools.py")
+helpers=$(mktemp -d)
+trap 'rm -rf -- "$helpers"' EXIT
+cat > "$helpers/capture.sh" <<'CAPTURE'
+#!/bin/sh
+for output do :; done
+case ${output##*/} in
+    "$FIREFIGHT_TAG-start.png") exec python3 - "$@" ;;
+    *) exec "$FIREFIGHT_X11/capture.sh" "$@" ;;
+esac <<'PYTHON'
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+from PIL import Image
+
+*selection, output = sys.argv[1:]
+output = Path(output)
+capture = Path(os.environ["FIREFIGHT_X11"]) / "capture.sh"
+deadline = time.monotonic() + 15
+try:
+    with TemporaryDirectory(dir=output.parent) as scratch:
+        probe = Path(scratch) / output.name
+        while (remaining := deadline - time.monotonic()) > 0:
+            shot = subprocess.run([capture, *selection, probe], check=True,
+                                  stdout=subprocess.PIPE, text=True, timeout=remaining)
+            with Image.open(probe, formats=("PNG",)) as frame:
+                # Sample the battle viewport away from window edges and HUD.
+                if frame.size == (1280, 720) and any(
+                    low != high for low, high in frame.crop((320, 180, 960, 540)).convert("RGB").getextrema()
+                ):
+                    probe.replace(output)
+                    print(shot.stdout.replace(str(probe), str(output)), end="")
+                    sys.exit(0)
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+except subprocess.TimeoutExpired:
+    pass
+except (OSError, subprocess.CalledProcessError) as error:
+    sys.exit(f"firefight: startup capture failed: {error}")
+sys.exit(f"firefight: no visible 1280x720 battle frame within 15 s for {output}")
+PYTHON
+CAPTURE
+chmod +x "$helpers/capture.sh"
+if [ "$offscreen_ping" -eq 1 ]; then
+    cat > "$helpers/xinput.py" <<'PYTHON'
+import os
+from pathlib import Path
+import runpy
+import sys
+
+source = Path(os.environ["FIREFIGHT_X11"]) / "xinput.py"
+args = sys.argv[1:]
+if "wait-ping-volley" in args:
+    from datetime import datetime
+    import re
+    import subprocess
+    import time
+
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.environ["FIREFIGHT_WALK_DIR"])
+    from steps import wait_for_log
+
+    barrier = args.index("wait-ping-volley")
+    # Deliver the A release before waiting. The arm step may have advanced the
+    # walker's cursor past the volley, so read from the fresh log's beginning.
+    subprocess.run([sys.executable, source, *args[:barrier]], check=True)
+    path = Path(os.environ["FIREFIGHT_OUT"]) / "game.log"
+    try:
+        end = wait_for_log(path, 0, re.compile(r"(?:^|:\S*\s)Sim 199: VolleyFired \{"), 20)
+        with path.open("rb") as log:
+            line = log.read(end).rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
+        timestamp = re.sub(rb"\x1b\[[0-9;]*m", b"", line).split()[0].decode()
+        # At 1x the 1.55 s delay, button hold and input overhead target tick 235.
+        # If arming followed the volley, spend only the remaining time waiting.
+        delay = datetime.fromisoformat(timestamp).timestamp() + 1.55 - time.time()
+    except (OSError, ValueError) as error:
+        sys.exit(f"firefight: tick-199 ping volley: {error}")
+    time.sleep(max(0, min(1.55, delay)))
+    args = args[barrier + 1:]
+
+sys.argv = [str(source), *args]
+runpy.run_path(str(source), run_name="__main__")
+PYTHON
+else
+    ln -s "$x11/xinput.py" "$helpers/xinput.py"
+fi
+FIREFIGHT_TAG="$tag" FIREFIGHT_X11="$x11" FIREFIGHT_WALK_DIR="$walk_dir" FIREFIGHT_OUT="$out" \
+X11_APP_SCREENSHOT="$helpers" \
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,aetherfall::input=debug,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
     -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed "$speed" \
