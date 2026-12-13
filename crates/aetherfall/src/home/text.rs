@@ -16,7 +16,12 @@ use af_home::{
 use af_sim::ids::Faction;
 use bevy::prelude::Resource;
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
 
 const TEXT_RON: &str = include_str!("../../../../data/home/text.ron");
 
@@ -184,6 +189,43 @@ pub struct TextEntry {
     pub source: String,
 }
 
+#[derive(Debug)]
+pub enum HomeTextError {
+    Read { path: PathBuf, source: io::Error },
+    Parse(ron::error::SpannedError),
+    InvalidEntry { key: String, source: ron::Error },
+    InvalidLine { key: String, message: String },
+}
+
+impl fmt::Display for HomeTextError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read { path, source } => write!(formatter, "{}: {source}", path.display()),
+            Self::Parse(source) => write!(formatter, "text.ron: (parse): {source}"),
+            Self::InvalidEntry { key, source } => write!(formatter, "text.ron: {key}: {source}"),
+            Self::InvalidLine { key, message } => write!(formatter, "text.ron: {key}: {message}"),
+        }
+    }
+}
+
+impl Error for HomeTextError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Read { source, .. } => Some(source),
+            Self::Parse(source) => Some(source),
+            Self::InvalidEntry { source, .. } => Some(source),
+            Self::InvalidLine { .. } => None,
+        }
+    }
+}
+
+fn invalid_line(key: impl Into<String>, message: impl Into<String>) -> HomeTextError {
+    HomeTextError::InvalidLine {
+        key: key.into(),
+        message: message.into(),
+    }
+}
+
 /// The Home copy, loaded once and shared: screens read its lines, and the Settings rows built on
 /// startup name themselves from it.
 #[derive(Clone, Debug, Resource)]
@@ -193,34 +235,38 @@ pub struct HomeText {
 
 impl HomeText {
     /// Parse a text map or a fragment of one.
-    pub fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, HomeTextError> {
         let values: BTreeMap<String, ron::Value> =
-            ron::from_str(text).map_err(|error| format!("text.ron: (parse): {error}"))?;
+            ron::from_str(text).map_err(HomeTextError::Parse)?;
         let mut entries = BTreeMap::new();
         for (key, value) in values {
-            let entry: TextEntry = value
-                .into_rust()
-                .map_err(|error| format!("text.ron: {key}: {error}"))?;
+            let entry: TextEntry =
+                value
+                    .into_rust()
+                    .map_err(|source| HomeTextError::InvalidEntry {
+                        key: key.clone(),
+                        source,
+                    })?;
             if entry.text.is_empty() {
-                return Err(format!("text.ron: {key}: empty text"));
+                return Err(invalid_line(key, "empty text"));
             }
             entries.insert(key, entry);
         }
         Ok(Self { entries })
     }
 
-    pub fn builtin() -> Result<Self, String> {
+    pub fn builtin() -> Result<Self, HomeTextError> {
         Self::parse_catalog(TEXT_RON)
     }
 
-    pub fn from_dir(dir: &Path) -> Result<Self, String> {
+    pub fn from_dir(dir: &Path) -> Result<Self, HomeTextError> {
         let path = dir.join("home/text.ron");
         let text =
-            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            fs::read_to_string(&path).map_err(|source| HomeTextError::Read { path, source })?;
         Self::parse_catalog(&text)
     }
 
-    fn parse_catalog(text: &str) -> Result<Self, String> {
+    fn parse_catalog(text: &str) -> Result<Self, HomeTextError> {
         let catalog = Self::parse(text)?;
         for &(key, placeholders) in HUD_LINES {
             catalog.validate_line(key, placeholders)?;
@@ -233,26 +279,29 @@ impl HomeText {
         Ok(catalog)
     }
 
-    fn validate_line(&self, key: &str, placeholders: &[&str]) -> Result<(), String> {
+    fn validate_line(&self, key: &str, placeholders: &[&str]) -> Result<(), HomeTextError> {
         let entry = self
             .entries
             .get(key)
-            .ok_or_else(|| format!("text.ron: {key}: missing key"))?;
+            .ok_or_else(|| invalid_line(key, "missing key"))?;
         let text = &entry.text;
         let mut missing = placeholders.to_vec();
         let mut braces = text.match_indices(['{', '}']);
         while let Some((start, brace)) = braces.next() {
             let ("{", Some((end, "}"))) = (brace, braces.next()) else {
-                return Err(format!("text.ron: {key}: malformed placeholder"));
+                return Err(invalid_line(key, "malformed placeholder"));
             };
             let field = &text[start + 1..end];
             if !placeholders.contains(&field) {
-                return Err(format!("text.ron: {key}: unexpected placeholder {field:?}"));
+                return Err(invalid_line(
+                    key,
+                    format!("unexpected placeholder {field:?}"),
+                ));
             }
             missing.retain(|&name| name != field);
         }
         if let Some(field) = missing.first() {
-            return Err(format!("text.ron: {key}: missing placeholder {field:?}"));
+            return Err(invalid_line(key, format!("missing placeholder {field:?}")));
         }
         Ok(())
     }
@@ -633,11 +682,14 @@ mod tests {
             clock_line(&text, &cal, 9, DayPhase::Night, HomeSpeed::Three),
             "Year 340, Month 1, day 9, Night, 3x"
         );
-        assert_eq!(speed_label(&text, HomeSpeed::Paused), "Paused");
+        assert_eq!(
+            clock_line(&text, &cal, 9, DayPhase::Night, HomeSpeed::Paused),
+            "Year 340, Month 1, day 9, Night, Paused"
+        );
     }
 
     #[test]
-    fn numbered_entries_list_in_order_until_the_first_gap() {
+    fn numbered_entries_list_in_order() {
         let text = HomeText::parse(
             r#"{
                 "a.1": (text: "one"),
@@ -655,17 +707,41 @@ mod tests {
     fn a_broken_text_entry_names_its_key() {
         for (source, message) in [
             (r#"{ "a.b": (draft: true) }"#, "text"),
-            (r#"{ "a.b": (text: "") }"#, "empty text"),
             (r#"{ "a.b": (text: "x", colour: 1) }"#, "colour"),
         ] {
             let error = HomeText::parse(source).unwrap_err();
-            let detail = error.strip_prefix("text.ron: a.b: ").unwrap();
+            assert!(matches!(&error, HomeTextError::InvalidEntry { key, .. } if key == "a.b"));
+            let report = error.to_string();
+            let detail = report.strip_prefix("text.ron: a.b: ").unwrap();
             assert!(detail.contains(message), "{error}");
         }
+
+        let empty = HomeText::parse(r#"{ "a.b": (text: "") }"#).unwrap_err();
+        assert!(matches!(&empty, HomeTextError::InvalidLine { key, .. } if key == "a.b"));
+        assert_eq!(empty.to_string(), "text.ron: a.b: empty text");
+
         let syntax_error = HomeText::parse(r#"{ "a.b": ("#).unwrap_err();
+        assert!(matches!(&syntax_error, HomeTextError::Parse(_)));
         assert!(
-            syntax_error.starts_with("text.ron: (parse):"),
+            syntax_error.to_string().starts_with("text.ron: (parse):"),
             "{syntax_error}"
+        );
+    }
+
+    #[test]
+    fn a_text_read_error_names_the_requested_file() {
+        let scratch = crate::tests::Scratch::new("home-text-missing-file");
+        let expected = scratch.0.join("home/text.ron");
+        let error = HomeText::from_dir(&scratch.0).unwrap_err();
+        assert!(
+            matches!(&error, HomeTextError::Read { path, source }
+                if path == &expected && source.kind() == io::ErrorKind::NotFound),
+            "{error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("{}:", expected.display()))
         );
     }
 
@@ -694,7 +770,7 @@ mod tests {
                 .collect();
             fs::write(&path, incomplete).unwrap();
             let error = HomeText::from_dir(&scratch.0).unwrap_err();
-            assert_eq!(error, format!("text.ron: {key}: missing key"));
+            assert_eq!(error.to_string(), format!("text.ron: {key}: missing key"));
         }
     }
 
@@ -746,7 +822,7 @@ mod tests {
         ] {
             let invalid = TEXT_RON.replacen(original, edited, 1);
             let error = HomeText::parse_catalog(&invalid).unwrap_err();
-            assert_eq!(error, format!("text.ron: {key}: {detail}"));
+            assert_eq!(error.to_string(), format!("text.ron: {key}: {detail}"));
         }
     }
 
@@ -1175,12 +1251,12 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "places.nowhere")]
-    fn a_missing_text_key_panics_naming_it() {
+    fn a_missing_key_panics_naming_it() {
         HomeText::builtin().unwrap().entry("places.nowhere");
     }
 
     #[test]
-    fn the_placeholder_texts_are_drafts_with_sources() {
+    fn the_placeholder_texts_are_drafts() {
         let text = HomeText::builtin().unwrap();
         for key in ["placeholder.start_card", "placeholder.begin"] {
             let entry = text.entry(key);
