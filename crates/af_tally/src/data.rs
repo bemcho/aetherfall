@@ -384,6 +384,11 @@ pub struct ViewRules {
     pub fill_azimuth_mdeg: i32,
     pub fill_elevation_mdeg: i32,
     pub background: Rgb,
+    pub margin_um: i32,
+    pub ambient_pm: i32,
+    pub key_pm: i32,
+    pub fill_pm: i32,
+    pub shininess: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

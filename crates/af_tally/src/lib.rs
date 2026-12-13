@@ -7,6 +7,7 @@ pub mod glyph;
 pub mod height;
 pub mod outline;
 pub mod raster;
+pub mod render;
 pub mod seed;
 pub mod spec;
 #[cfg(test)]
