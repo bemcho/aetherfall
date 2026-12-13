@@ -1,17 +1,13 @@
-//! Daylight on the Table using the shared directional light and sky.
-//!
-//! Capture the look once the scene has one directional light and a `ClearColor`.
-//! Apply daylight with the current simulation tick after capture, and restore
-//! the look before the light is torn down. The Table camera uses `ClearColor`.
+//! The Table's daylight curve and projection onto a lighting baseline.
 
-use af_home::time::{DUSK_TICK, HomeTick, TICKS_PER_DAY, tick_of_day};
+use af_home::time::{DUSK_TICK, HomeTick, TICKS_PER_DAY};
 use bevy::prelude::*;
 
 pub const NIGHT_PM: u32 = 150;
 pub const DUSK_FADE_TICKS: HomeTick = 20;
 
 const DAY_PM: u32 = 1_000;
-const DAWN_TICKS: HomeTick = TICKS_PER_DAY / 4;
+pub(super) const DAWN_TICKS: HomeTick = TICKS_PER_DAY / 4;
 const NIGHT_SKY: Color = Color::srgb(0.025, 0.035, 0.065);
 
 /// Per-mille daylight for a tick within one day, as returned by `tick_of_day`.
@@ -26,6 +22,12 @@ pub fn daylight_pm(tick_of_day: HomeTick) -> u32 {
     }
 }
 
+pub(super) fn daylight_look(tick_of_day: HomeTick, illuminance: f32, sky: Color) -> (f32, Color) {
+    let fraction = daylight_pm(tick_of_day) as f32 / DAY_PM as f32;
+    (illuminance * fraction, NIGHT_SKY.mix(&sky, fraction))
+}
+
+#[cfg(test)]
 #[derive(Resource)]
 pub(crate) struct BattleLook {
     light: Entity,
@@ -37,6 +39,7 @@ pub(crate) struct BattleLook {
 ///
 /// An existing snapshot is kept, so a repeated run cannot adopt an already
 /// dimmed light or sky as the baseline.
+#[cfg(test)]
 pub(crate) fn save_battle_look(
     mut commands: Commands,
     saved: Option<Res<BattleLook>>,
@@ -56,6 +59,7 @@ pub(crate) fn save_battle_look(
 }
 
 /// Project the current simulation tick onto the saved illuminance and sky.
+#[cfg(test)]
 pub(crate) fn apply_daylight(
     In(tick): In<HomeTick>,
     look: Option<Res<BattleLook>>,
@@ -66,12 +70,15 @@ pub(crate) fn apply_daylight(
     let Ok(mut light) = lights.get_mut(look.light) else {
         return;
     };
-    let fraction = daylight_pm(tick_of_day(tick)) as f32 / DAY_PM as f32;
-    light.illuminance = look.illuminance * fraction;
-    clear.0 = NIGHT_SKY.mix(&look.clear, fraction);
+    (light.illuminance, clear.0) = daylight_look(
+        af_home::time::tick_of_day(tick),
+        look.illuminance,
+        look.clear,
+    );
 }
 
 /// Restore the captured values and discard the snapshot.
+#[cfg(test)]
 pub(crate) fn restore_battle_look(
     mut commands: Commands,
     look: Option<Res<BattleLook>>,
