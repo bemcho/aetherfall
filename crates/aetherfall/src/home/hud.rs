@@ -13,7 +13,10 @@ use af_home::{
     sim::HomeSim,
     time::Day,
 };
-use bevy::{prelude::*, ui_widgets::Button};
+use bevy::{
+    prelude::*,
+    ui_widgets::{Activate, Button},
+};
 
 use super::{
     PreviewTable,
