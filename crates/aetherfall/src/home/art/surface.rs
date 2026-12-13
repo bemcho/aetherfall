@@ -220,7 +220,10 @@ mod tests {
             for value in uvs.iter().flatten() {
                 assert!(value.is_finite() && (inner_min..=inner_max).contains(value));
             }
-            for (uv, position) in uvs.chunks_exact(4).zip(positions.chunks_exact(4)) {
+            let (uv_quads, remainder) = uvs.as_chunks::<4>();
+            let (position_quads, _) = positions.as_chunks::<4>();
+            assert!(remainder.is_empty());
+            for (uv, position) in uv_quads.iter().zip(position_quads) {
                 let origin = Vec3::from_array(position[0]);
                 for (axis, corner) in [(0, 1), (1, 3)] {
                     let edge_m = ((Vec3::from_array(position[corner]) - origin) * size).length();
