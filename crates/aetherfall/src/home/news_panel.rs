@@ -401,7 +401,7 @@ fn poll_fetch(mut state: ResMut<NewsState>, mut fetch: ResMut<NewsFetch>) {
 fn sync_news(
     settings: Res<Settings>,
     mut state: ResMut<NewsState>,
-    mut fetch: ResMut<NewsFetch>,
+    fetch: Res<NewsFetch>,
     mut ui: NewsUi,
 ) {
     let switch_on = news::switch_on(settings.game_value(news::NEWS_SETTING));
@@ -709,10 +709,10 @@ fn badge(contents: impl Bundle, fill: Color) -> impl Bundle {
         Node {
             padding: widgets::CHIP_PADDING,
             align_items: AlignItems::Center,
+            border_radius: PILL_RADIUS,
             ..default()
         },
         BackgroundColor(fill),
-        PILL_RADIUS,
         Pickable::IGNORE,
         children![contents],
     )
@@ -1007,7 +1007,7 @@ mod tests {
     fn collect_descendants(world: &World, entity: Entity, all: &mut Vec<Entity>) {
         all.push(entity);
         if let Some(children) = world.get::<Children>(entity) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 collect_descendants(world, child, all);
             }
         }
@@ -1235,7 +1235,7 @@ mod tests {
         }
     }
 
-    fn assert_physorg_credit_on_each_physorg_row(app: &mut App, cache: &Cache) {
+    fn assert_physorg_credit_on_each_physorg_row(app: &mut App) {
         let credit = builtin_config().expect("the news feeds").credits[&Source::PhysOrg]
             .row
             .clone();
@@ -1350,7 +1350,7 @@ mod tests {
             );
         }
         assert_row_dates_and_fonts(&mut app, &cache, UiFont::Mono);
-        assert_physorg_credit_on_each_physorg_row(&mut app, &cache);
+        assert_physorg_credit_on_each_physorg_row(&mut app);
         assert_footer_contains(&mut app, PHYSORG_FOOTER);
 
         let (mut europe, _scratch, europe_cache) = open_fixture_panel(
