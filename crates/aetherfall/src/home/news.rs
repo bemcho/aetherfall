@@ -11,6 +11,7 @@ use af_news::date::iso_date;
 use af_news::parse::{NewsItem, checked_link, parse};
 use af_news::select::Digest;
 use af_news::{Feed, FetchRules, NewsConfig, Source, SourceSet};
+use bevy::prelude::{Res, ResMut};
 use gt_settings::{GameChoice, GameRow, GameRows};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1290,7 +1291,6 @@ mod tests {
         let children = world.get::<Children>(row).expect("a choice row's children");
         let label = children
             .iter()
-            .copied()
             .find(|&child| {
                 world
                     .get::<Text>(child)
@@ -1394,7 +1394,7 @@ mod tests {
 
     fn is_choice_row(world: &World, row: Entity) -> bool {
         world.get::<Children>(row).is_some_and(|children| {
-            children.iter().any(|&child| {
+            children.iter().any(|child| {
                 subtree_has_text(world, child, "<") && subtree_has_text(world, child, ">")
             })
         })
@@ -1440,7 +1440,7 @@ mod tests {
             texts.push(text.0.clone());
         }
         if let Some(children) = world.get::<Children>(entity) {
-            for &child in children.iter() {
+            for child in children.iter() {
                 collect_texts(world, child, texts);
             }
         }
@@ -1451,7 +1451,7 @@ mod tests {
             || world.get::<Children>(root).is_some_and(|children| {
                 children
                     .iter()
-                    .any(|&child| subtree_has_text(world, child, line))
+                    .any(|child| subtree_has_text(world, child, line))
             })
     }
 
@@ -1465,7 +1465,7 @@ mod tests {
             .get::<Children>(controls)
             .expect("the controls' children")
             .iter()
-            .find_map(|&child| world.get::<Text>(child))
+            .find_map(|child| world.get::<Text>(child))
             .map(|text| text.0.clone())
             .expect("the value between the arrows")
     }
@@ -1479,7 +1479,6 @@ mod tests {
             .get::<Children>(controls)
             .expect("the controls' children")
             .iter()
-            .copied()
             .find(|&child| subtree_has_text(world, child, ">"))
             .expect("a forward arrow beside the value")
     }
