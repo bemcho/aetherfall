@@ -66,10 +66,11 @@ pub(super) fn mesh() -> Mesh {
     face(&top, 1.16);
     // Linear shade multipliers retain the holder's colour across the footing, stem and crown.
     let tones = [0.62, 0.80, 0.86, 0.69, 1.02, 1.12];
-    for (tone, [lower, upper]) in tones.into_iter().zip(rings.as_windows::<2>()) {
-        for i in 0..OCTAGON.len() {
+    let adjacent_rings = rings.iter().zip(&rings[1..]);
+    for (tone, (lower, upper)) in tones.into_iter().zip(adjacent_rings) {
+        for (i, &point) in lower.iter().enumerate() {
             let next = (i + 1) % OCTAGON.len();
-            face(&[lower[next], lower[i], upper[i], upper[next]], tone);
+            face(&[lower[next], point, upper[i], upper[next]], tone);
         }
     }
 
