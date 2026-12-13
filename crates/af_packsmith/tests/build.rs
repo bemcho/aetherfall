@@ -34,6 +34,7 @@ const SENTENCES_POINTER: &str = "/check_result/sentence_findings";
 // The reasons the build gives, in the words of its approval interface.
 const DIGEST_REFUSAL: &str = "card_digest does not match card evidence";
 const SIGNED_DIGEST_REFUSAL: &str = "signed_card_digest does not match card evidence";
+const REV_REFUSAL: &str = "rev does not match card evidence";
 const UNSIGNED_REFUSAL: &str = "reviewed_by and a valid reviewed_on date are required";
 const MECHANICAL_REFUSAL: &str = "mechanical_pass must be true";
 const UNPASSED_REFUSAL: &str = "check_result must be passing with no error";
@@ -866,6 +867,80 @@ fn digest_refusal_mismatch(refusal: &DigestRefusal, card: &Card) -> Option<Strin
         .map(|difference| format!("{}: {difference}", refusal.label))
 }
 
+/// One edit to the approved card, and the reason the build must give for refusing the result.
+struct CardEdit {
+    label: &'static str,
+    apply: fn(&mut Card),
+    reason: &'static str,
+}
+
+/// Stores an edited card in the workshop, with or without evidence for the edit.
+type StoreCard = fn(&Path, &Card);
+
+fn reapproved(path: &Path, card: &Card) {
+    write_approved_card(path, card, &builtin_band().text.abbreviations);
+}
+
+fn rewritten(path: &Path, card: &Card) {
+    fs::write(path, write_card(card)).unwrap();
+}
+
+fn unsigned_edits() -> [CardEdit; 3] {
+    [
+        CardEdit {
+            label: "reviewed_by cleared",
+            apply: |card| card.prov.reviewed_by.clear(),
+            reason: UNSIGNED_REFUSAL,
+        },
+        CardEdit {
+            label: "reviewed_on cleared",
+            apply: |card| card.prov.reviewed_on.clear(),
+            reason: UNSIGNED_REFUSAL,
+        },
+        CardEdit {
+            label: "reviewed_on not a calendar date",
+            apply: |card| card.prov.reviewed_on = "2026-02-30".into(),
+            reason: UNSIGNED_REFUSAL,
+        },
+    ]
+}
+
+fn changed_card_edits() -> [CardEdit; 2] {
+    [
+        CardEdit {
+            label: "a found sentence changed",
+            apply: |card| {
+                let real = card.real.as_mut().unwrap();
+                real.found = replace_once(&real.found, "stronger", "weaker");
+            },
+            reason: DIGEST_REFUSAL,
+        },
+        CardEdit {
+            label: "rev raised",
+            // The build compares the sidecar's old rev before it compares the digests.
+            apply: |card| card.rev += 1,
+            reason: REV_REFUSAL,
+        },
+    ]
+}
+
+fn assert_edits_refused(edits: &[CardEdit], store: StoreCard) {
+    let workshop = Workshop::approved();
+    let path = workshop.0.join(card_path(TAMPERED_CARD));
+    let approved = read_card(&path);
+    let mut mismatches = Vec::new();
+    for edit in edits {
+        let mut card = approved.clone();
+        (edit.apply)(&mut card);
+        store(&path, &card);
+        let prefix = refusal_line(TAMPERED_CARD, edit.reason);
+        if let Some(difference) = refusal_mismatch(&workshop.0, &prefix) {
+            mismatches.push(format!("{}: {difference}", edit.label));
+        }
+    }
+    assert_no_mismatches(&mismatches);
+}
+
 #[test]
 fn build_writes_three_files_that_the_game_loads() {
     let workshop = Workshop::approved();
@@ -925,6 +1000,12 @@ fn build_refuses_a_card_marked_drafted_even_with_passing_evidence() {
 }
 
 #[test]
+fn build_refuses_an_unsigned_card() {
+    // Each edited card is approved again, so that the missing signature is the only fault.
+    assert_edits_refused(&unsigned_edits(), reapproved);
+}
+
+#[test]
 fn build_refuses_a_signed_card_without_approval_evidence() {
     assert_missing_sidecar_refused(TAMPERED_CARD);
 }
@@ -951,6 +1032,12 @@ fn build_refuses_missing_or_failed_approval_result() {
 #[test]
 fn build_refuses_missing_or_failed_approval_result_for_a_primer() {
     assert_approval_damage_refused(TAMPERED_PRIMER);
+}
+
+#[test]
+fn build_refuses_changed_card_after_approval() {
+    // Each edited card keeps its signatures but is stored without new approval evidence.
+    assert_edits_refused(&changed_card_edits(), rewritten);
 }
 
 #[test]
