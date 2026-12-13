@@ -1,17 +1,16 @@
 //! Read-only Home and Science Bench overlays for the Rock City preview.
 
 use af_home::{
-    command::{HomeAction, HomeCommand, Prompt},
-    data::HomeData,
+    command::{HomeAction, Prompt},
     ids::{BenchId, PlotId},
     jobs::JobChoice,
     ledger::DiscoveryState,
-    sim::{HomeSetup, HomeSim},
+    sim::HomeSim,
     time::{HomeTick, TICKS_PER_DAY, dawn_of},
 };
 use af_sim::fixed::AETHER60_PER_AETHER;
 use bevy::{prelude::*, text::LineBreak, ui::UiSystems};
-use gt_settings::{Actions, settings_closed};
+use gt_settings::{Actions, DialogSystems, WidgetSystems, settings_closed};
 
 use crate::{
     Action, AppState,
@@ -21,7 +20,12 @@ use crate::{
     widgets::{self, PANEL_MARGIN_PX, WorldAnchorExclusion},
 };
 
-use super::{HomeScene, PreviewTable, layout::Place, text, views};
+use super::{
+    HomeScene, HomeSystems,
+    driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
+    layout::Place,
+    text, views,
+};
 
 const PREVIEW_TOP_PX: f32 = 48.0;
 const PREVIEW_WIDTH_PX: f32 = 464.0;
@@ -47,8 +51,9 @@ impl Panel {
 
 #[derive(Resource, Default)]
 struct Session {
-    sim: Option<HomeSim>,
+    selected: Option<Panel>,
     open: Option<(Panel, Entity)>,
+    advance: &'static str,
 }
 
 pub(super) fn add(app: &mut App) {
@@ -59,24 +64,31 @@ pub(super) fn add(app: &mut App) {
         commands.remove_resource::<Session>();
     })
     .add_systems(
-        // Settings requests and dialog key handling finish in Update.
-        PostUpdate,
+        Update,
         handle_keys
-            .before(UiSystems::Prepare)
+            .after(DialogSystems::Draw)
+            .after(WidgetSystems::Moved)
+            .after(HomeSystems::Input)
+            .before(HomeSystems::Sync)
             .run_if(in_state(AppState::Home))
             .run_if(pause_closed)
             .run_if(settings_closed())
             .run_if(settings_closed_at_frame_start),
+    )
+    .add_systems(
+        PostUpdate,
+        refresh_panel
+            .before(UiSystems::Prepare)
+            .run_if(in_state(AppState::Home)),
     );
 }
 
 fn handle_keys(
-    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     actions: Res<Actions<Action>>,
-    theme: Res<UiTheme>,
-    table: Res<PreviewTable>,
     mut session: ResMut<Session>,
+    mut game: ResMut<HomeGame>,
+    mut events: MessageWriter<HomeEventMsg>,
 ) {
     if actions.just_pressed(Action::Pause)
         || keys.any_just_pressed([KeyCode::F6, KeyCode::F9, KeyCode::F12])
@@ -92,87 +104,113 @@ fn handle_keys(
         (true, false, false) => Panel::Home,
         (false, true, false) => Panel::Science,
         (false, false, true) => {
-            let (Some((panel, root)), Some(sim)) = (session.open, &mut session.sim) else {
-                return;
-            };
-            let before = sim.tick();
-            step_until(sim, before.saturating_add(TICKS_PER_DAY));
-            if sim.tick() > before {
-                commands.entity(root).despawn();
-                let root = spawn(&mut commands, panel, sim, &table, &theme);
-                session.open = Some((panel, root));
-                info!("Science Bench advanced");
+            if session.selected.is_some() && game.speed != HomeSpeed::Paused {
+                let before = game.sim.tick();
+                step_until(&mut game, &mut events, before.saturating_add(TICKS_PER_DAY));
+                if game.sim.tick() > before {
+                    info!("Science Bench advanced");
+                }
             }
             return;
         }
         _ => return,
     };
 
-    if let Some((old, root)) = session.open.take() {
-        commands.entity(root).despawn();
-        match old {
-            Panel::Home => info!("Home overview closed"),
-            Panel::Science => info!("Science Bench closed"),
-        }
+    if let Some(old) = session.selected.take() {
+        info!("{} closed", old.title());
         if old == panel {
             return;
         }
     }
+    session.selected = Some(panel);
+    info!("{} opened", panel.title());
+}
 
-    let sim = session.sim.get_or_insert_with(seed);
-    let root = spawn(&mut commands, panel, sim, &table, &theme);
-    session.open = Some((panel, root));
-    match panel {
-        Panel::Home => info!("Home overview opened"),
-        Panel::Science => info!("Science Bench opened"),
+fn refresh_panel(
+    mut commands: Commands,
+    mut session: ResMut<Session>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    mut events: MessageReader<HomeEventMsg>,
+) {
+    let changed = !events.is_empty();
+    events.clear();
+    if session.selected.is_none() && session.open.is_none() {
+        return;
+    }
+    let advance = advance_hint(&game);
+    if session.selected == session.open.map(|(panel, _)| panel)
+        && !changed
+        && session.advance == advance
+    {
+        return;
+    }
+    if let Some((_, root)) = session.open.take() {
+        commands.entity(root).despawn();
+    }
+    if let Some(panel) = session.selected {
+        let root = spawn(&mut commands, panel, &game.sim, &look, &theme, advance);
+        session.open = Some((panel, root));
+    }
+    session.advance = advance;
+}
+
+fn advance_hint(game: &HomeGame) -> &'static str {
+    if game.sim.blocked() {
+        "F5 · Advance held"
+    } else if game.sim.tick() >= month_end(&game.sim) {
+        "F5 · Month ended"
+    } else if game.speed == HomeSpeed::Paused {
+        "F5 · Advance paused"
+    } else {
+        "F5 · Advance one day"
     }
 }
 
-fn new_sim() -> HomeSim {
-    HomeSim::new(
-        HomeData::builtin().expect("valid built-in Home data"),
-        &HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        },
-    )
-    .expect("valid Home preview setup")
-}
+pub(super) fn seed_rock_city(mut game: ResMut<HomeGame>, mut events: MessageWriter<HomeEventMsg>) {
+    if game.sim.tick() != 0 {
+        return;
+    }
+    game.step(&mut events);
+    preview_action(
+        &mut game,
+        &mut events,
+        HomeAction::Dismiss(Prompt::StartCard),
+    );
 
-fn seed() -> HomeSim {
-    let mut sim = new_sim();
-    sim.step(&[]);
-    act(&mut sim, HomeAction::Dismiss(Prompt::StartCard));
-
-    let bench = BenchId(sim.data().jobs.long_count.bench);
-    let job = sim
-        .offers(bench)
-        .into_iter()
-        .find(|job| matches!(job, JobChoice::Research { .. }))
-        .expect("research is offered at the preview's start");
-    act(&mut sim, HomeAction::Assign { bench, job });
-    act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
+    let rules = &game.sim.data().jobs.long_count;
+    let bench = BenchId(rules.bench);
+    let job = JobChoice::Research {
+        discovery: rules.discovery.clone(),
+    };
+    preview_action(&mut game, &mut events, HomeAction::Assign { bench, job });
+    preview_action(
+        &mut game,
+        &mut events,
+        HomeAction::PlaceShelf { plot: PlotId(0) },
+    );
     // Include the first dusk's project credit and the following dawn's rules.
-    step_until(&mut sim, dawn_of(2) + 1);
-    sim
+    step_until(&mut game, &mut events, dawn_of(2) + 1);
 }
 
-fn act(sim: &mut HomeSim, action: HomeAction) {
-    sim.check(&action).expect("valid Home preview action");
-    sim.step(&[HomeCommand {
-        tick: sim.tick(),
-        action,
-    }]);
+fn preview_action(
+    game: &mut HomeGame,
+    events: &mut MessageWriter<HomeEventMsg>,
+    action: HomeAction,
+) {
+    game.outbox.push(action);
+    game.step(events);
 }
 
 fn month_end(sim: &HomeSim) -> HomeTick {
     dawn_of(sim.data().clock.month_days + 1)
 }
 
-fn step_until(sim: &mut HomeSim, end: HomeTick) {
-    let end = end.min(month_end(sim));
-    while sim.tick() < end && !sim.blocked() {
-        sim.step(&[]);
+fn step_until(game: &mut HomeGame, events: &mut MessageWriter<HomeEventMsg>, end: HomeTick) {
+    let end = end.min(month_end(&game.sim));
+    while game.sim.tick() < end && !game.sim.blocked() {
+        game.step(events);
     }
 }
 
@@ -180,8 +218,9 @@ fn spawn(
     commands: &mut Commands,
     panel: Panel,
     sim: &HomeSim,
-    table: &PreviewTable,
+    look: &HomeLook,
     theme: &UiTheme,
+    advance: &str,
 ) -> Entity {
     let margin = Val::Px(PANEL_MARGIN_PX);
     let root = commands
@@ -205,13 +244,6 @@ fn spawn(
             HomeScene,
         ))
         .id();
-    let advance = if sim.blocked() {
-        "F5 · Advance held"
-    } else if sim.tick() >= month_end(sim) {
-        "F5 · Month ended"
-    } else {
-        "F5 · Advance one day"
-    };
     commands.entity(root).with_children(|parent| {
         parent
             .spawn((
@@ -264,8 +296,8 @@ fn spawn(
                     );
                 });
                 match panel {
-                    Panel::Home => home(body, sim, table, theme),
-                    Panel::Science => science(body, sim, table, theme),
+                    Panel::Home => home(body, sim, look, theme),
+                    Panel::Science => science(body, sim, look, theme),
                 }
             });
     });
@@ -398,11 +430,11 @@ fn progress_track(progress: u16) -> impl Bundle {
     )
 }
 
-fn home(body: &mut ChildSpawnerCommands, sim: &HomeSim, table: &PreviewTable, theme: &UiTheme) {
+fn home(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, theme: &UiTheme) {
     let ledger = sim.ledger();
     let aether = ledger.aether / AETHER60_PER_AETHER;
     let income = sim.income_per_day() / AETHER60_PER_AETHER;
-    let shelves = views::shelf_views(sim, &table.text);
+    let shelves = views::shelf_views(sim, &look.text);
     let built = shelves.iter().filter(|shelf| shelf.built).count();
     let plots = sim.data().shelf.plots;
     let shelf_status = shelves.first().map_or("No shelves placed", |shelf| {
@@ -448,12 +480,12 @@ fn home(body: &mut ChildSpawnerCommands, sim: &HomeSim, table: &PreviewTable, th
     });
 }
 
-fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, table: &PreviewTable, theme: &UiTheme) {
+fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, theme: &UiTheme) {
     body.spawn(card_row()).with_children(|cards| {
-        for hall in views::hall_lines(sim, &table.text, PROGRESS_SCALE) {
+        for hall in views::hall_lines(sim, &look.text, PROGRESS_SCALE) {
             let place = Place::BenchHall(hall.bench);
-            let title = table.text.line(&format!("places.{}", place.key()));
-            let completed = completed_job(sim, hall.bench, &table.text);
+            let title = look.text.line(&format!("places.{}", place.key()));
+            let completed = completed_job(sim, hall.bench, &look.text);
             let (detail, filled) = if let Some(completed) = &completed {
                 (completed.as_str(), PROGRESS_SCALE)
             } else {
@@ -521,10 +553,10 @@ fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{path::Path, time::Duration};
 
     use super::*;
-    use af_home::ledger::Job;
+    use af_home::{ledger::Job, testkit};
     use bevy::{
         asset::AssetEventSystems,
         camera::{CameraPlugin, CameraUpdateSystems, RenderTarget, visibility::update_frusta},
@@ -534,6 +566,7 @@ mod tests {
         picking::DefaultPickingPlugins,
         render::{camera::camera_system, texture::ManualTextureViews},
         text::{FontSource, TextLayoutInfo, TextPlugin},
+        time::TimeUpdateStrategy,
         ui::{
             ComputedUiRenderTargetInfo, ComputedUiTargetCamera, IsDefaultUiCamera,
             UiGlobalTransform, UiPlugin, UiScale,
@@ -545,11 +578,12 @@ mod tests {
 
     use crate::{
         driver::Match,
-        tests::{Scratch, key, launch_app_with, tap},
+        tests::{FRAME, Scratch, key, launch_app_with, tap},
     };
 
     fn launch(scratch: &Scratch) -> App {
         let mut app = launch_app_with(scratch, &[], |_| {});
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.update();
         app
     }
@@ -567,6 +601,10 @@ mod tests {
 
     fn session(app: &App) -> &Session {
         app.world().resource::<Session>()
+    }
+
+    fn home_sim(app: &App) -> &HomeSim {
+        &app.world().resource::<HomeGame>().sim
     }
 
     fn assert_panel(app: &App, panel: Option<Panel>) {
@@ -610,6 +648,7 @@ mod tests {
             .world_mut()
             .spawn((Camera2d, RenderTarget::None { size }, IsDefaultUiCamera))
             .id();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.update();
         // Make the theme fonts available to the layout schedule without waiting for asset I/O.
         let world = app.world_mut();
@@ -862,7 +901,7 @@ mod tests {
             "before the first completions",
         );
         tap(&mut app, KeyCode::F5);
-        let ledger = session(&app).sim.as_ref().unwrap().ledger();
+        let ledger = home_sim(&app).ledger();
         assert_eq!(ledger.day, 11);
         assert_eq!(ledger.discoveries["PLA-2c"], DiscoveryState::Proved);
         assert!(ledger.benches[0].project.is_none());
@@ -881,7 +920,7 @@ mod tests {
         for _ in 11..21 {
             tap(&mut app, KeyCode::F5);
         }
-        let sim = session(&app).sim.as_ref().unwrap();
+        let sim = home_sim(&app);
         let ledger = sim.ledger();
         assert_eq!(ledger.day, 21);
         assert_eq!(ledger.nets_rounds, 2);
@@ -899,7 +938,7 @@ mod tests {
         tap(&mut app, KeyCode::F7);
         assert_panel(&app, Some(Panel::Home));
         tap(&mut app, KeyCode::F8);
-        assert_eq!(session(&app).sim.as_ref().unwrap().tick(), tick);
+        assert_eq!(home_sim(&app).tick(), tick);
         assert_science_cards(
             &app,
             completed,
@@ -908,10 +947,7 @@ mod tests {
             "after switching back to Science",
         );
         tap(&mut app, KeyCode::F5);
-        assert_eq!(
-            session(&app).sim.as_ref().unwrap().tick(),
-            tick + TICKS_PER_DAY
-        );
+        assert_eq!(home_sim(&app).tick(), tick + TICKS_PER_DAY);
         assert_science_cards(
             &app,
             completed,
@@ -933,10 +969,11 @@ mod tests {
     fn science_cards_keep_paused_progress_without_a_countdown() {
         let scratch = Scratch::new("rock-city-preview-paused");
         let (mut app, _) = layout_app(&scratch, UVec2::new(720, 400));
-        let mut sim = seed();
-        let bench = BenchId(sim.data().jobs.long_count.bench);
-        act(&mut sim, HomeAction::Stop { bench });
-        app.world_mut().resource_mut::<Session>().sim = Some(sim);
+        let bench = BenchId(home_sim(&app).data().jobs.long_count.bench);
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::Stop { bench });
         tap(&mut app, KeyCode::F8);
         tap(&mut app, KeyCode::F5);
         assert_science_cards(
@@ -954,8 +991,9 @@ mod tests {
         let mut app = launch(&scratch);
         assert_panel(&app, None);
         assert_text(&mut app, &[super::super::TO_BATTLE]);
+        let tick = home_sim(&app).tick();
         tap(&mut app, KeyCode::F5);
-        assert!(session(&app).sim.is_none());
+        assert_eq!(home_sim(&app).tick(), tick);
         let battle_tick = app.world().resource::<Match>().sim.tick();
 
         tap(&mut app, KeyCode::F7);
@@ -991,12 +1029,9 @@ mod tests {
                 "Mending nets 1 / 10",
             ],
         );
-        let tick = session(&app).sim.as_ref().unwrap().tick();
+        let tick = home_sim(&app).tick();
         tap(&mut app, KeyCode::F5);
-        assert_eq!(
-            session(&app).sim.as_ref().unwrap().tick(),
-            tick + TICKS_PER_DAY
-        );
+        assert_eq!(home_sim(&app).tick(), tick + TICKS_PER_DAY);
         assert_text(&mut app, &["Long Count 2 / 10", "Mending nets 2 / 10"]);
         let (_, bench_root) = session(&app).open.unwrap();
         tap(&mut app, KeyCode::F8);
@@ -1006,7 +1041,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_switches_keep_progress_until_home_exits() {
+    fn direct_switches_and_f9_keep_the_live_bench_progress() {
         let scratch = Scratch::new("rock-city-preview-session");
         let mut app = launch(&scratch);
         tap(&mut app, KeyCode::F8);
@@ -1019,6 +1054,7 @@ mod tests {
         tap(&mut app, KeyCode::F8);
         assert_panel(&app, Some(Panel::Science));
         assert_text(&mut app, &["Long Count 2 / 10"]);
+        let tick = home_sim(&app).tick();
 
         let (_, science_root) = session(&app).open.unwrap();
         chord(&mut app, &[KeyCode::F9, KeyCode::F7]);
@@ -1031,7 +1067,25 @@ mod tests {
         tap(&mut app, KeyCode::F9);
         assert_panel(&app, None);
         tap(&mut app, KeyCode::F8);
-        assert_text(&mut app, &["Long Count 1 / 10"]);
+        assert_eq!(home_sim(&app).tick(), tick);
+        assert_text(&mut app, &["Long Count 2 / 10", "Mending nets 2 / 10"]);
+    }
+
+    #[test]
+    fn the_live_clock_advances_the_open_science_bench() {
+        let scratch = Scratch::new("rock-city-live-bench");
+        let mut app = launch(&scratch);
+        tap(&mut app, KeyCode::F8);
+        assert_text(&mut app, &["Long Count 1 / 10", "Mending nets 1 / 10"]);
+        let tick = home_sim(&app).tick();
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        for _ in 0..1200 {
+            app.update();
+        }
+
+        assert_eq!(home_sim(&app).tick(), tick + TICKS_PER_DAY);
+        assert_text(&mut app, &["Long Count 2 / 10", "Mending nets 2 / 10"]);
     }
 
     #[test]
@@ -1042,7 +1096,7 @@ mod tests {
         chord(&mut app, &[KeyCode::F6, KeyCode::F7]);
         assert_panel(&app, None);
         tap(&mut app, KeyCode::F7);
-        let tick = session(&app).sim.as_ref().unwrap().tick();
+        let tick = home_sim(&app).tick();
         chord(&mut app, &[KeyCode::F5, KeyCode::F8]);
         assert_panel(&app, Some(Panel::Home));
 
@@ -1058,27 +1112,25 @@ mod tests {
         chord(&mut app, &[KeyCode::Escape, KeyCode::F5]);
         assert!(!app.world().contains_resource::<SettingsOpen>());
         assert_panel(&app, Some(Panel::Home));
-        assert_eq!(session(&app).sim.as_ref().unwrap().tick(), tick);
+        assert_eq!(home_sim(&app).tick(), tick);
 
         tap(&mut app, KeyCode::F5);
-        assert_eq!(
-            session(&app).sim.as_ref().unwrap().tick(),
-            tick + TICKS_PER_DAY
-        );
+        assert_eq!(home_sim(&app).tick(), tick + TICKS_PER_DAY);
     }
 
     #[test]
     fn advance_respects_holds_and_the_final_day() {
         let scratch = Scratch::new("rock-city-preview-bounds");
         let (mut app, _) = layout_app(&scratch, UVec2::new(720, 400));
-        let mut held = new_sim();
+        let mut held = testkit::home();
         held.step(&[]);
         assert!(held.blocked());
         let held_hash = held.state_hash();
-        app.world_mut().resource_mut::<Session>().sim = Some(held);
+        let mut last_day =
+            std::mem::replace(&mut app.world_mut().resource_mut::<HomeGame>().sim, held);
         tap(&mut app, KeyCode::F8);
         tap(&mut app, KeyCode::F5);
-        assert_eq!(session(&app).sim.as_ref().unwrap().state_hash(), held_hash);
+        assert_eq!(home_sim(&app).state_hash(), held_hash);
         assert_text(&mut app, &["F5 · Advance held"]);
         assert_science_cards(
             &app,
@@ -1088,21 +1140,21 @@ mod tests {
             "after F5 with a held advance",
         );
 
-        let mut last_day = seed();
         let end = month_end(&last_day);
-        step_until(&mut last_day, end - 2);
+        testkit::run_to_tick(&mut last_day, end - 2);
         let bench = BenchId(last_day.data().jobs.mending_nets.fixed_bench);
-        act(
+        let events = testkit::act(
             &mut last_day,
             HomeAction::Assign {
                 bench,
                 job: JobChoice::MendingNets,
             },
         );
+        assert_eq!(testkit::refusal(&events), None);
         assert_eq!(last_day.tick(), end - 1);
-        app.world_mut().resource_mut::<Session>().sim = Some(last_day);
+        app.world_mut().resource_mut::<HomeGame>().sim = last_day;
         tap(&mut app, KeyCode::F5);
-        assert_eq!(session(&app).sim.as_ref().unwrap().tick(), end);
+        assert_eq!(home_sim(&app).tick(), end);
         assert_text(&mut app, &["F5 · Month ended"]);
         assert_science_cards(
             &app,
@@ -1112,6 +1164,6 @@ mod tests {
             "after the month ends with unfinished work",
         );
         tap(&mut app, KeyCode::F5);
-        assert_eq!(session(&app).sim.as_ref().unwrap().tick(), end);
+        assert_eq!(home_sim(&app).tick(), end);
     }
 }

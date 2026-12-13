@@ -4,7 +4,9 @@ use crate::{
     ledger::Job,
     measures::CauseLine,
     time::{Day, HomeTick},
+    weighing::{ResultName, WeighingReport},
 };
+use af_cards::use_row::Area;
 use af_sim::ids::Faction;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -19,6 +21,10 @@ pub enum HomeAction {
     Assign { bench: BenchId, job: JobChoice },
     Stop { bench: BenchId },
     PlaceShelf { plot: PlotId },
+    FileTender { area: Area },
+    GoToWeighing,
+    RecordWeighing(WeighingReport),
+    StartWeighing,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -48,9 +54,13 @@ impl Prompt {
 }
 pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
     match action {
-        HomeAction::PlaceShelf { .. } | HomeAction::Stop { .. } | HomeAction::Assign { .. } => {
-            false
-        }
+        HomeAction::PlaceShelf { .. }
+        | HomeAction::Stop { .. }
+        | HomeAction::Assign { .. }
+        | HomeAction::FileTender { .. }
+        | HomeAction::GoToWeighing
+        | HomeAction::RecordWeighing(_)
+        | HomeAction::StartWeighing => false,
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
@@ -88,16 +98,48 @@ pub enum HomeRefusal {
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeEvent {
-    Refused { reason: HomeRefusal },
-    DayBegan { day: Day },
+    Refused {
+        reason: HomeRefusal,
+    },
+    DayBegan {
+        day: Day,
+    },
     PromptOpened(Prompt),
-    Dusk { banked: af_sim::fixed::Aether60 },
-    BenchDay { bench: BenchId, project: ProjectId },
-    ProjectDone { project: ProjectId, job: Job },
-    BenchFree { bench: BenchId },
-    TrialHeld { project: ProjectId },
-    ShelfPlaced { plot: PlotId },
-    ShelfBuilt { plot: PlotId },
+    Dusk {
+        banked: af_sim::fixed::Aether60,
+    },
+    BenchDay {
+        bench: BenchId,
+        project: ProjectId,
+    },
+    ProjectDone {
+        project: ProjectId,
+        job: Job,
+    },
+    BenchFree {
+        bench: BenchId,
+    },
+    TrialHeld {
+        project: ProjectId,
+    },
+    ShelfPlaced {
+        plot: PlotId,
+    },
+    ShelfBuilt {
+        plot: PlotId,
+    },
     MeasureMoved(CauseLine),
-    TrustMoved { faction: Faction, delta: i32 },
+    TrustMoved {
+        faction: Faction,
+        delta: i32,
+    },
+    TenderFiled {
+        faction: Faction,
+        area: Area,
+        by_keepers: bool,
+    },
+    Called,
+    WeighingRecorded {
+        result: ResultName,
+    },
 }
