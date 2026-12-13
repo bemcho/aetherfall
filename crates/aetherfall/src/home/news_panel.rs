@@ -1,16 +1,8 @@
 //! The news digest's panel on the tree wall: the "News from the fields" button, the mirrored
-//! on/off switch, the first-visit panel and the one background fetch thread of its own (M22 Task
-//! 8, NEWS 3, 6). Nothing here reads or writes home state: the digest is app state only.
+//! on/off switch, the first-visit panel and its scrolling column (M22 Task 8, NEWS 3, 6). Nothing
+//! here reads or writes home state: the digest is app state only.
 
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, TryRecvError, channel},
-    },
-};
+use std::{collections::BTreeSet, path::PathBuf};
 
 use af_cards::use_row::Field;
 use af_news::cache::{Cache, Shown};
@@ -18,10 +10,14 @@ use af_news::date::day_of;
 use af_news::{NewsConfig, SourceSet};
 use bevy::{
     ecs::system::SystemParam,
-    input::InputSystems,
+    input::{
+        InputSystems,
+        mouse::{MouseScrollUnit, MouseWheel},
+    },
     prelude::*,
     text::{Justify, LineBreak, TextLayout},
     ui_widgets::Activate,
+    window::PrimaryWindow,
 };
 use gt_settings::{SetGameValue, Settings, SettingsSystems, settings_closed};
 
@@ -35,7 +31,8 @@ use crate::{
 
 use super::{
     browser,
-    news::{self, FetchOutcome, NewsRowView},
+    news::{self, NewsRowView},
+    news_fetch::{FetchEnd, FetchRequests, NewsFetch},
     text::HomeText,
     tree_wall::NewsSlot,
 };
@@ -45,8 +42,14 @@ const PANEL_WIDTH_PX: f32 = 600.0;
 /// The panel stays within the lower part of the window it shares with the drop targets (NEWS 3).
 const PANEL_MAX_HEIGHT_PERCENT: f32 = 40.0;
 const ROW_GAP_PX: f32 = 4.0;
+/// A row's headline sits this close under its chip and credit line (NEWS 3).
+const ROW_LINE_GAP_PX: f32 = 2.0;
 const SLOT_GAP_PX: f32 = 8.0;
-/// The news UI sits above the HUD and below the Settings dialogs.
+/// One wheel line scrolls the digest by about two rows, so a notch or two reaches the footer
+/// credits and the privacy line (NEWS 3).
+const SCROLL_LINE_PX: f32 = 40.0;
+/// The news UI sits above the home hint (z 1, M9) and the preview panels (z 2, M11), and below the
+/// template's dialogs and Settings screen (`DialogStyle::default` z 950, `SCREEN_Z` 1000).
 const NEWS_LAYER: i32 = 4;
 
 /// The digest's app state: the feed list, the cache it read, the two Settings values and the fetch
@@ -61,97 +64,57 @@ pub struct NewsState {
     pub seen: bool,
     pub fetch_allowed: bool,
     pub refresh_requested: bool,
+    /// The digest `refresh_digest` last found, and what it was computed from.
+    digest: Option<Shown>,
+    digest_key: Option<DigestKey>,
+    /// How many fetches replaced `cache`, so a digest from an older cache is never shown.
+    cache_writes: u32,
+}
+
+/// What the digest was computed from: the cache, the switch, the source set and the day (NEWS 3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DigestKey {
+    cache_writes: u32,
+    switch_on: bool,
+    source_set: SourceSet,
+    today: u32,
 }
 
 impl NewsState {
-    /// The digest the current source set may show today, or `None` when there is nothing to show.
-    fn shown(&self) -> Option<Shown> {
-        let cache = self.cache.as_ref()?;
-        news::shown_for(cache, day_of(news::now_s()), self.source_set, &self.config)
+    /// Recomputes the digest only when the cache, the switch, the source set or the day changed,
+    /// so a frame that changes nothing costs one comparison instead of a cache clone (NEWS 3).
+    fn refresh_digest(&mut self) {
+        let today = day_of(news::now_s());
+        let key = DigestKey {
+            cache_writes: self.cache_writes,
+            switch_on: self.switch_on,
+            source_set: self.source_set,
+            today,
+        };
+        if self.digest_key == Some(key) {
+            return;
+        }
+        let digest = if self.switch_on {
+            self.cache
+                .as_ref()
+                .and_then(|cache| news::shown_for(cache, today, self.source_set, &self.config))
+        } else {
+            None
+        };
+        self.digest = digest;
+        self.digest_key = Some(key);
+    }
+
+    /// The digest the panel may show, as the last `refresh_digest` found it (NEWS 3).
+    fn digest(&self) -> Option<&Shown> {
+        self.digest.as_ref()
     }
 }
 
-/// What one worker sends back: the run's outcome, or the cache write error that stopped it.
-type FetchResult = Result<FetchOutcome, String>;
-
-/// The one background fetch: its result channel while a run is in flight, and the stop switch a
-/// source-set change, the switch going off or a quit raises before the next request (NEWS 6).
+/// The digest's cache file: the player's own beside the home save, unless the app was given one,
+/// which is how an app test keeps clear of the developer's cache (NEWS 6).
 #[derive(Resource)]
-pub struct NewsFetch {
-    rx: Mutex<Option<Receiver<FetchResult>>>,
-    stop: Arc<AtomicBool>,
-}
-
-impl Default for NewsFetch {
-    fn default() -> Self {
-        Self {
-            rx: Mutex::new(None),
-            stop: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
-/// How one background run ended.
-enum FetchEnd {
-    Outcome(Result<FetchOutcome, String>),
-    Lost,
-}
-
-impl NewsFetch {
-    fn in_flight(&self) -> bool {
-        self.lock().is_some()
-    }
-
-    /// Starts the run on its own thread, with the request function reachable only from that
-    /// thread: no main-thread network, no waiting (NEWS 6, Review Focus 3).
-    fn start(&mut self, config: NewsConfig, set: SourceSet, cache: Cache, cache_path: &Path) {
-        self.stop.store(false, Ordering::Relaxed);
-        let (tx, rx) = channel();
-        *self.lock() = Some(rx);
-        let cache_path = cache_path.to_path_buf();
-        let stop = self.stop.clone();
-        std::thread::spawn(move || {
-            let agent = news::http_agent(&config.fetch);
-            let outcome = news::refresh(
-                &config,
-                set,
-                cache,
-                news::now_s,
-                std::thread::sleep,
-                || !stop.load(Ordering::Relaxed),
-                |feed| news::http_get(&agent, &feed.url, &config.fetch),
-                |cache| af_news::cache::write(&cache_path, cache),
-            );
-            let _ = tx.send(outcome);
-        });
-    }
-
-    /// Asks the run to stop before its next request; the result is still read and dropped on disk
-    /// by the worker, so its attempt stamps stay visible (NEWS 6).
-    fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-
-    /// The finished run's result, or `None` while it is still going.
-    fn take(&self) -> Option<FetchEnd> {
-        let rx = self.lock();
-        let rx = rx.as_ref()?;
-        match rx.try_recv() {
-            Ok(result) => Some(FetchEnd::Outcome(result)),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(FetchEnd::Lost),
-        }
-    }
-
-    /// Forgets the finished run, so a requested replacement may start (NEWS 6).
-    fn finish(&mut self) {
-        *self.lock() = None;
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Receiver<FetchResult>>> {
-        self.rx.lock().expect("the news fetch's lock")
-    }
-}
+pub struct NewsCacheFile(pub PathBuf);
 
 /// Whether a link click opens the browser; an agent playtest only logs it (M22-A8).
 #[derive(Resource)]
@@ -234,6 +197,11 @@ struct NewsAge;
 #[derive(Component)]
 struct NewsPrivacy;
 
+/// The panel's scrolling middle column: the age and quiet lines, the rows and the footer (NEWS 3).
+#[derive(Component)]
+#[require(ScrollPosition)]
+struct NewsScroll;
+
 /// The one theme and Home text the digest draws with, so its spawn helpers borrow no resource
 /// pair a system is still using.
 #[derive(Clone, Copy)]
@@ -262,12 +230,10 @@ struct NewsUi<'w, 's> {
 /// Mounts the digest on the tree wall. `feeds.ron` is read here, as `build_home` reads its data:
 /// a broken file stops the game before a window opens (NEWS 4).
 pub fn add_news(app: &mut App, flags: &Flags) {
-    add_news_with_cache(app, flags, news::default_cache_path());
-}
-
-/// Mounts the digest on a chosen cache file, which is where the app tests stage their fixtures.
-#[cfg(test)]
-pub(crate) fn add_news_at(app: &mut App, flags: &Flags, cache_path: PathBuf) {
+    let cache_path = app
+        .world()
+        .get_resource::<NewsCacheFile>()
+        .map_or_else(news::default_cache_path, |file| file.0.clone());
     add_news_with_cache(app, flags, cache_path);
 }
 
@@ -291,10 +257,14 @@ fn add_news_with_cache(app: &mut App, flags: &Flags, cache_path: PathBuf) {
         switch_on: true,
         source_set: SourceSet::World,
         seen: false,
-        fetch_allowed: !flags.agent_playtest && !cfg!(test),
+        fetch_allowed: may_fetch(flags.agent_playtest, cfg!(test)),
         refresh_requested: false,
+        digest: None,
+        digest_key: None,
+        cache_writes: 0,
     })
-    .insert_resource(NewsFetch::default())
+    .init_resource::<NewsFetch>()
+    .init_resource::<FetchRequests>()
     .insert_resource(NewsPlaytest(flags.agent_playtest))
     .init_resource::<NewsEntry>()
     .add_systems(Startup, read_news_settings)
@@ -307,38 +277,90 @@ fn add_news_with_cache(app: &mut App, flags: &Flags, cache_path: PathBuf) {
     )
     .add_systems(
         PreUpdate,
-        close_panel_on_escape
-            .after(InputSystems)
-            .before(SettingsSystems::Actions)
-            .run_if(in_state(AppState::Home))
-            .run_if(pause_closed)
-            .run_if(settings_closed()),
+        (
+            close_panel_on_escape
+                .after(InputSystems)
+                .before(SettingsSystems::Actions)
+                .run_if(pause_closed)
+                .run_if(settings_closed())
+                .run_if(any_with_component::<NewsPanel>),
+            scroll_news_panel.after(InputSystems),
+        )
+            .run_if(in_state(AppState::Home)),
     )
     .add_systems(Last, stop_fetch_on_exit);
 }
 
-/// Reads the two Settings values once, before any fetch is asked for (NEWS 4, 6).
+/// Whether this build may reach the network: never under `--agent-playtest`, and never in a test
+/// app, which stages its own cache instead (NEWS 6).
+fn may_fetch(agent_playtest: bool, is_test: bool) -> bool {
+    !agent_playtest && !is_test
+}
+
+/// Reads the two Settings values once, before any fetch is asked for, and logs the startup source
+/// set the walks grep (NEWS 4, 6).
 fn read_news_settings(
     settings: Res<Settings>,
     playtest: Res<NewsPlaytest>,
     mut state: ResMut<NewsState>,
 ) {
-    state.switch_on = news::switch_on(settings.game_value(news::NEWS_SETTING));
-    state.source_set = news::source_set(settings.game_value(news::SOURCE_SETTING));
+    let (switch_on, source_set) = read_settings(&settings);
+    state.switch_on = switch_on;
+    state.source_set = source_set;
     info!("Home news: source set {}", set_name(state.source_set));
     if playtest.0 {
         info!("Home news: no fetch under --agent-playtest");
     }
 }
 
+/// The digest's two Settings values: the web switch and the source set (NEWS 4, 6).
+fn read_settings(settings: &Settings) -> (bool, SourceSet) {
+    let switch_on = news::switch_on(settings.game_value(news::NEWS_SETTING));
+    let set = news::source_set(settings.game_value(news::SOURCE_SETTING));
+    (switch_on, set)
+}
+
+/// Applies the two Settings values to `state`, logging each one that changed (NEWS 4, 6).
+fn apply_settings(settings: &Settings, state: &mut NewsState) -> SettingsChange {
+    let (switch_on, set) = read_settings(settings);
+    let switch = state.switch_on != switch_on;
+    let set_changed = state.source_set != set;
+    if switch {
+        state.switch_on = switch_on;
+        info!("Home news: switched {}", on_off(switch_on));
+    }
+    if set_changed {
+        state.source_set = set;
+        info!("Home news: source set {}", set_name(set));
+    }
+    SettingsChange {
+        switch,
+        source_set: set_changed,
+    }
+}
+
+/// Which of the digest's two Settings values changed, so the sync system answers each once
+/// (NEWS 4, 6).
+struct SettingsChange {
+    switch: bool,
+    source_set: bool,
+}
+
 /// Fills the tree wall's title row and opens the panel on the first visit of the session (NEWS 3).
-fn enter_home(mut ui: NewsUi, mut state: ResMut<NewsState>, mut entry: ResMut<NewsEntry>) {
-    let look = PanelLook::new(&ui.theme, &ui.text);
-    spawn_slot(&mut ui.commands, look, &state);
+fn enter_home(
+    settings: Res<Settings>,
+    mut ui: NewsUi,
+    mut state: ResMut<NewsState>,
+    mut entry: ResMut<NewsEntry>,
+) {
+    apply_settings(&settings, &mut state);
+    state.refresh_digest();
     if !entry.0 {
         entry.0 = true;
-        state.refresh_requested = true;
+        state.refresh_requested = state.switch_on;
     }
+    let look = PanelLook::new(&ui.theme, &ui.text);
+    spawn_slot(&mut ui.commands, look, &state);
     open_first_digest(&mut ui.commands, look, &mut state);
 }
 
@@ -348,25 +370,39 @@ fn open_first_digest(commands: &mut Commands, look: PanelLook, state: &mut NewsS
     if state.seen || !state.switch_on {
         return;
     }
-    match state.shown() {
-        Some(_) => {
-            spawn_panel(commands, look, state);
-            state.seen = true;
-        }
-        None => info!("Home news: no digest"),
+    if state.digest().is_none() {
+        info!("Home news: no digest");
+        return;
     }
+    spawn_panel(commands, look, state);
+    state.seen = true;
 }
 
-/// Starts the fetch the first Home visit and any news setting ask for, when one is due and the
-/// player has not turned the switch off (NEWS 6).
-fn advance_fetch(mut state: ResMut<NewsState>, mut fetch: ResMut<NewsFetch>) {
-    if !state.refresh_requested || !state.fetch_allowed || fetch.in_flight() {
+/// Starts the fetch the first Home visit and any news setting ask for, when the switch is on,
+/// something is due and the app may fetch (NEWS 6).
+fn advance_fetch(
+    mut state: ResMut<NewsState>,
+    mut fetch: ResMut<NewsFetch>,
+    mut requests: ResMut<FetchRequests>,
+) {
+    if !state.refresh_requested {
+        return;
+    }
+    if !state.switch_on {
+        state.refresh_requested = false;
+        return;
+    }
+    if fetch.in_flight() {
         return;
     }
     state.refresh_requested = false;
     let cache = state.cache.clone().unwrap_or_else(news::empty_cache);
     let due = news::due_feeds(&state.config, state.source_set, &cache, news::now_s());
     if due.is_empty() {
+        return;
+    }
+    requests.ask();
+    if !state.fetch_allowed {
         return;
     }
     info!("Home news: fetch started {} feeds", due.len());
@@ -385,7 +421,7 @@ fn poll_fetch(mut state: ResMut<NewsState>, mut fetch: ResMut<NewsFetch>) {
     };
     fetch.finish();
     match end {
-        FetchEnd::Outcome(Ok(outcome)) => {
+        FetchEnd::Done(outcome) => {
             for (feed, error) in &outcome.failures {
                 info!("Home news: fetch failed {feed}: {error}");
             }
@@ -394,8 +430,10 @@ fn poll_fetch(mut state: ResMut<NewsState>, mut fetch: ResMut<NewsFetch>) {
             let items = outcome.cache.items.len();
             info!("Home news: fetched {read} of {total} feeds, {items} items");
             state.cache = Some(outcome.cache);
+            state.cache_writes += 1;
+            state.refresh_digest();
         }
-        FetchEnd::Outcome(Err(error)) => {
+        FetchEnd::Failed(error) => {
             info!(
                 "Home news: cache not written {}: {error}",
                 state.cache_path.display()
@@ -413,38 +451,38 @@ fn sync_news(
     fetch: Res<NewsFetch>,
     mut ui: NewsUi,
 ) {
-    let switch_on = news::switch_on(settings.game_value(news::NEWS_SETTING));
-    let source_set = news::source_set(settings.game_value(news::SOURCE_SETTING));
-    let mut respawn = false;
-    if state.switch_on != switch_on {
-        state.switch_on = switch_on;
-        info!("Home news: switched {}", on_off(switch_on));
-        state.refresh_requested |= switch_on;
-        if !switch_on {
+    let change = apply_settings(&settings, &mut state);
+    state.refresh_digest();
+    if change.source_set {
+        fetch.stop();
+        clear_panels(&mut ui.commands, &ui.panels);
+        state.refresh_requested = state.switch_on;
+    }
+    if change.switch {
+        if state.switch_on {
+            state.refresh_requested = true;
+        } else {
             fetch.stop();
             clear_panels(&mut ui.commands, &ui.panels);
         }
-        respawn = true;
     }
-    if state.source_set != source_set {
-        state.source_set = source_set;
-        info!("Home news: source set {}", set_name(source_set));
-        fetch.stop();
-        clear_panels(&mut ui.commands, &ui.panels);
-        state.refresh_requested = true;
-        respawn = true;
+    if change.switch || change.source_set {
+        respawn_slot(&mut ui, &state);
     }
-    if respawn {
-        for slot in &ui.slots {
-            ui.commands.entity(slot).despawn();
-        }
-        let look = PanelLook::new(&ui.theme, &ui.text);
-        spawn_slot(&mut ui.commands, look, &state);
-    }
-    let shown = state.switch_on && state.shown().is_some();
+    let shows = state.digest().is_some();
     for mut visibility in &mut ui.buttons {
-        visibility.set_if_neq(visible_when(shown));
+        visibility.set_if_neq(visible_when(shows));
     }
+}
+
+/// Redraws the tree wall's title row after a setting changed: its button's visibility and its
+/// switch label follow the digest (NEWS 3, 6).
+fn respawn_slot(ui: &mut NewsUi, state: &NewsState) {
+    for slot in &ui.slots {
+        ui.commands.entity(slot).despawn();
+    }
+    let look = PanelLook::new(&ui.theme, &ui.text);
+    spawn_slot(&mut ui.commands, look, state);
 }
 
 /// Esc closes the panel and is spent here, so it does not also reach the pause menu or Settings
@@ -468,6 +506,53 @@ fn stop_fetch_on_exit(mut exits: MessageReader<AppExit>, fetch: Res<NewsFetch>) 
     }
 }
 
+/// The wheel scrolls the panel's middle column while the pointer is over the panel, so rows four
+/// to eight, the footer credits and the privacy line can be reached (NEWS 3).
+fn scroll_news_panel(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut wheels: MessageReader<MouseWheel>,
+    mut columns: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition), With<NewsScroll>>,
+) {
+    let Some(pointer) = windows.single().ok().and_then(Window::cursor_position) else {
+        return;
+    };
+    let delta: f32 = wheels.read().map(wheel_px).sum();
+    if delta == 0.0 {
+        return;
+    }
+    for (computed, transform, mut scroll) in &mut columns {
+        if !over_node(computed, transform, pointer) {
+            continue;
+        }
+        let limit = scroll_limit(computed);
+        scroll.y = (scroll.y.clamp(0.0, limit) - delta).clamp(0.0, limit);
+    }
+}
+
+/// One wheel message in logical pixels, positive toward the top of the digest (NEWS 3).
+fn wheel_px(wheel: &MouseWheel) -> f32 {
+    match wheel.unit {
+        MouseScrollUnit::Line => wheel.y * SCROLL_LINE_PX,
+        MouseScrollUnit::Pixel => wheel.y,
+    }
+}
+
+/// Whether `pointer` lies inside the node, both in the logical pixels a `Window` reports (NEWS 3).
+fn over_node(computed: &ComputedNode, transform: &UiGlobalTransform, pointer: Vec2) -> bool {
+    let inverse_scale = computed.inverse_scale_factor();
+    let rect = Rect::from_center_size(
+        transform.translation * inverse_scale,
+        computed.size() * inverse_scale,
+    );
+    rect.contains(pointer)
+}
+
+/// How far the column may scroll: its content beyond its own height, never below zero (NEWS 3).
+fn scroll_limit(computed: &ComputedNode) -> f32 {
+    let hidden = computed.content_size().y - computed.size().y;
+    (hidden * computed.inverse_scale_factor()).max(0.0)
+}
+
 fn clear_panels(commands: &mut Commands, panels: &Query<Entity, With<NewsPanel>>) {
     for panel in panels {
         commands.entity(panel).despawn();
@@ -476,7 +561,7 @@ fn clear_panels(commands: &mut Commands, panels: &Query<Entity, With<NewsPanel>>
 
 /// The tree wall's title row: the "News from the fields" button and the mirrored switch (NEWS 3).
 fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState) {
-    let shows = visible_when(state.switch_on && state.shown().is_some());
+    let shows = visible_when(state.digest().is_some());
     commands
         .spawn((
             NewsSlot,
@@ -510,10 +595,10 @@ fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState) {
 
 /// Spawns the whole panel from the digest the current set shows (NEWS 3).
 fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
-    let Some(shown) = state.shown() else {
+    let Some(shown) = state.digest() else {
         return;
     };
-    let view = news::news_view(&shown, state.source_set, &state.config, look.text);
+    let view = news::news_view(shown, state.source_set, &state.config, look.text);
     let root = commands
         .spawn((
             NewsPanel,
@@ -523,7 +608,7 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
         ))
         .id();
-    log_shown(&shown);
+    log_shown(shown);
     commands.entity(root).with_children(|panel| {
         panel.spawn(widgets::row()).with_children(|title| {
             title.spawn(widgets::label(
@@ -552,6 +637,7 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
         });
         panel
             .spawn((
+                NewsScroll,
                 Node {
                     flex_direction: FlexDirection::Column,
                     flex_grow: 1.0,
@@ -564,28 +650,10 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
             ))
             .with_children(|middle| {
                 if let Some(quiet) = view.quiet {
-                    middle.spawn((
-                        NewsQuiet,
-                        wrapped_label(
-                            look.theme,
-                            quiet,
-                            SMALL_TEXT_PX,
-                            UiFont::Body,
-                            UiTheme::ACCENT,
-                        ),
-                    ));
+                    middle.spawn((NewsQuiet, note(look.theme, quiet, UiTheme::ACCENT)));
                 }
                 if let Some(age) = view.age {
-                    middle.spawn((
-                        NewsAge,
-                        wrapped_label(
-                            look.theme,
-                            age,
-                            SMALL_TEXT_PX,
-                            UiFont::Body,
-                            UiTheme::SECONDARY_TEXT,
-                        ),
-                    ));
+                    middle.spawn((NewsAge, note(look.theme, age, UiTheme::SECONDARY_TEXT)));
                 }
                 for row in &view.rows {
                     spawn_row(middle, row, look.theme, &view.open);
@@ -593,24 +661,12 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
                 for credit in view.footer {
                     middle.spawn((
                         NewsFooterCredit,
-                        wrapped_label(
-                            look.theme,
-                            credit,
-                            SMALL_TEXT_PX,
-                            UiFont::Body,
-                            UiTheme::SECONDARY_TEXT,
-                        ),
+                        note(look.theme, credit, UiTheme::SECONDARY_TEXT),
                     ));
                 }
                 middle.spawn((
                     NewsPrivacy,
-                    wrapped_label(
-                        look.theme,
-                        view.privacy,
-                        SMALL_TEXT_PX,
-                        UiFont::Body,
-                        UiTheme::SECONDARY_TEXT,
-                    ),
+                    note(look.theme, view.privacy, UiTheme::SECONDARY_TEXT),
                 ));
             });
     });
@@ -639,7 +695,7 @@ fn spawn_row(parent: &mut ChildSpawnerCommands, row: &NewsRowView, theme: &UiThe
             NewsRowRoot,
             Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(2.0),
+                row_gap: Val::Px(ROW_LINE_GAP_PX),
                 ..default()
             },
             Pickable::IGNORE,
@@ -743,6 +799,12 @@ fn wrapped_label(
         TextLayout::new(Justify::Left, LineBreak::WordBoundary),
         Pickable::IGNORE,
     )
+}
+
+/// A small paragraph of the digest: the quiet and age lines, a footer credit or the privacy note,
+/// wrapped at word boundaries in the ink its line calls for (NEWS 3, 5.4).
+fn note(theme: &UiTheme, text: impl Into<String>, ink: Color) -> impl Bundle {
+    wrapped_label(theme, text, SMALL_TEXT_PX, UiFont::Body, ink)
 }
 
 /// The field chip's fill, from the area colours of HARCH 3.25 (NEWS 3).
@@ -875,12 +937,13 @@ mod tests {
     use af_news::date::iso_date;
     use af_news::parse::NewsItem;
     use bevy::input::ButtonState;
+    use bevy::input::touch::TouchPhase;
     use bevy::text::FontSource;
     use gt_settings::SettingsOpen;
 
     use super::*;
     use crate::pause::MatchPhase;
-    use crate::tests::{Scratch, base_app, key, tap};
+    use crate::tests::{Scratch, base_app, key, launch_app_with, tap};
     use crate::ui_theme::add_ui_theme;
 
     use super::news::fixtures::{
@@ -910,20 +973,41 @@ mod tests {
     }
 
     /// The app tests' headless news app: `base_app` with the one UiTheme, the Home text and the
-    /// digest, staged on `scratch`'s own cache and settings files.
+    /// digest, which reads `scratch`'s own cache file and stores its Settings in `scratch`.
     fn panel_app(scratch: &Scratch, settings: &str, args: &[&str]) -> App {
         std::fs::write(scratch.0.join(SETTINGS_FILE), settings).expect("a staged settings file");
         let mut app = base_app(scratch, args);
         add_ui_theme(&mut app);
         app.insert_state(AppState::Home);
         app.insert_resource(HomeText::builtin().expect("the home text"));
-        add_news_at(&mut app, &flags_for(args), scratch.0.join(NEWS_CACHE_FILE));
+        add_news(&mut app, &flags_for(args));
         app.update();
         app
     }
 
     fn write_cache(scratch: &Scratch, cache: &Cache) {
         write(&scratch.0.join(NEWS_CACHE_FILE), cache).expect("the staged cache");
+    }
+
+    /// A cache of `ids` staged for `day` and written on `scratch`; the app under test reads it.
+    fn stage_digest(scratch: &Scratch, ids: &[&str], day: u32) -> Cache {
+        let config = builtin_config().expect("the news feeds");
+        let cache = staged_cache(ids, day, &config);
+        write_cache(scratch, &cache);
+        cache
+    }
+
+    /// The app on a digest staged from `ids` for today, with `settings` as its settings file.
+    fn staged_panel(
+        label: &str,
+        settings: &str,
+        ids: &[&str],
+        args: &[&str],
+    ) -> (App, Scratch, Cache) {
+        let scratch = panel_scratch(label);
+        let cache = stage_digest(&scratch, ids, day_of(news::now_s()));
+        let app = panel_app(&scratch, settings, args);
+        (app, scratch, cache)
     }
 
     /// The app on a digest staged from `ids` for `set`, with the panel opened on the first visit.
@@ -937,22 +1021,8 @@ mod tests {
         ids: &[&str],
         args: &[&str],
     ) -> (App, Scratch, Cache) {
-        let scratch = panel_scratch(label);
-        let today = day_of(news::now_s());
-        let config = builtin_config().expect("the news feeds");
-        let cache = staged_cache(ids, today, &config);
-        write_cache(&scratch, &cache);
-        let settings = format!("game.source_set = {}\n", set_value(set));
-        let app = panel_app(&scratch, &settings, args);
-        (app, scratch, cache)
-    }
-
-    fn set_value(set: SourceSet) -> &'static str {
-        match set {
-            SourceSet::World => "world",
-            SourceSet::Europe => "europe",
-            SourceSet::Both => "both",
-        }
+        let settings = format!("game.source_set = {}\n", set_name(set));
+        staged_panel(label, &settings, ids, args)
     }
 
     fn count<T: Component>(app: &mut App) -> usize {
@@ -1157,14 +1227,80 @@ mod tests {
         app.world().resource::<NewsFetch>().in_flight()
     }
 
+    fn fetch_requests(app: &App) -> usize {
+        app.world().resource::<FetchRequests>().0
+    }
+
+    fn fetch_stopped(app: &App) -> bool {
+        app.world().resource::<NewsFetch>().stopped()
+    }
+
+    fn phase(app: &App) -> MatchPhase {
+        *app.world().resource::<State<MatchPhase>>().get()
+    }
+
     fn settings_open(app: &App) -> bool {
         app.world().get_resource::<SettingsOpen>().is_some()
     }
 
     fn pause_menu_open(app: &App) -> bool {
+        phase(app) != MatchPhase::Running
+    }
+
+    /// Clicks the "Open" button of the digest's first Phys.org row.
+    fn open_first_physorg_row(app: &mut App) {
+        let link = open_links(app)
+            .into_iter()
+            .find(|link| link.starts_with("https://phys.org/"))
+            .expect("a Phys.org row");
+        let open = open_entity(app, &link);
+        activate(app, open);
+    }
+
+    fn wheel(app: &mut App, lines: f32) {
+        app.world_mut().write_message(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: lines,
+            window: Entity::PLACEHOLDER,
+            phase: TouchPhase::Moved,
+        });
+        app.update();
+    }
+
+    /// A window whose pointer sits at `at`, and the panel's column sized for scrolling.
+    fn pointer_over_panel(app: &mut App, size: Vec2, at: Vec2, content_height: f32) -> Entity {
+        let column = single_marked::<NewsScroll>(app);
+        let world = app.world_mut();
+        world.entity_mut(column).insert((
+            ComputedNode {
+                size,
+                content_size: Vec2::new(size.x, content_height),
+                inverse_scale_factor: 1.0,
+                ..default()
+            },
+            UiGlobalTransform::from_xy(at.x, at.y),
+        ));
+        world.spawn((Window::default(), PrimaryWindow));
+        move_pointer_to(app, at);
+        column
+    }
+
+    fn move_pointer_to(app: &mut App, at: Vec2) {
+        let world = app.world_mut();
+        let mut windows = world.query_filtered::<Entity, With<PrimaryWindow>>();
+        let window = windows.single(world).expect("the window");
+        world
+            .get_mut::<Window>(window)
+            .expect("the window")
+            .set_cursor_position(Some(at));
+    }
+
+    fn scroll_of(app: &App, column: Entity) -> f32 {
         app.world()
-            .get_resource::<State<MatchPhase>>()
-            .is_some_and(|state| *state.get() != MatchPhase::Running)
+            .get::<ScrollPosition>(column)
+            .expect("the column's scroll position")
+            .y
     }
 
     fn assert_pill_node(app: &mut App, line: &str, fill: Color, ink: Color, role: UiFont) {
@@ -1391,15 +1527,30 @@ mod tests {
         );
     }
 
+    /// Esc closes the panel and is spent there; with no panel open it pauses as it always did.
+    ///
+    /// The app is the real Home route (`launch_app_with`), so the pause and Settings plugins it
+    /// uses are the ones the player has (M22 Task 8, HARCH 3.26).
     #[test]
     fn esc_closes_the_panel_and_does_not_open_the_settings() {
-        let (mut app, _scratch, _cache) =
-            open_fixture_panel("esc", SourceSet::World, &WORLD_FIXTURE_IDS);
-        assert!(has_news_panel(&mut app));
+        let scratch = panel_scratch("esc");
+        let cache = stage_digest(&scratch, &WORLD_FIXTURE_IDS, day_of(news::now_s()));
+        assert!(!cache.items.is_empty(), "the staged digest has rows");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        assert!(has_news_panel(&mut app), "the first visit opens the panel");
+
         tap(&mut app, KeyCode::Escape);
-        assert!(!has_news_panel(&mut app));
+        assert!(!has_news_panel(&mut app), "Esc closed the panel");
         assert!(!settings_open(&app), "Esc did not open Settings");
-        assert!(!pause_menu_open(&app), "Esc did not open the pause menu");
+        assert!(!pause_menu_open(&app), "the panel's Esc did not pause");
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            phase(&app),
+            MatchPhase::PauseMenu,
+            "Esc pauses with no panel"
+        );
     }
 
     #[test]
@@ -1428,6 +1579,17 @@ mod tests {
         let mut app = panel_app(&scratch, "", &[]);
         assert!(!has_news_panel(&mut app));
         assert_eq!(visibility_of::<NewsButton>(&mut app), Visibility::Hidden);
+    }
+
+    /// The digest reads the cache file the app was given, never the developer's own (NEWS 6).
+    #[test]
+    fn the_app_reads_its_own_cache_file() {
+        let scratch = panel_scratch("cache-file");
+        let app = panel_app(&scratch, "", &[]);
+        assert_eq!(
+            app.world().resource::<NewsState>().cache_path,
+            scratch.0.join(NEWS_CACHE_FILE)
+        );
     }
 
     #[test]
@@ -1527,33 +1689,150 @@ mod tests {
 
     #[test]
     fn an_open_click_under_agent_playtest_logs_and_opens_nothing() {
-        let (mut app, _scratch, _cache) = open_fixture_panel_with(
+        let (mut playtest, _scratch, _cache) = open_fixture_panel_with(
             "playtest-open",
             SourceSet::World,
             &WORLD_FIXTURE_IDS,
             &["--agent-playtest"],
         );
-        let link = open_links(&mut app)
-            .into_iter()
-            .find(|link| link.starts_with("https://phys.org/news/2026-12-fixture-"))
-            .expect("a Phys.org row");
+        let before = browser::launches().len();
+        open_first_physorg_row(&mut playtest);
+        assert_eq!(
+            browser::launches().len(),
+            before,
+            "no browser opens under --agent-playtest"
+        );
+
+        let (mut plain, _scratch, _cache) =
+            open_fixture_panel("plain-open", SourceSet::World, &WORLD_FIXTURE_IDS);
+        open_first_physorg_row(&mut plain);
+        assert_eq!(
+            browser::launches().len(),
+            before + 1,
+            "the same click without the flag opens the browser"
+        );
+    }
+
+    #[test]
+    fn an_open_click_the_browser_refuses_shows_the_error_under_its_row() {
+        let (mut app, _scratch, _cache) =
+            open_fixture_panel("open-error", SourceSet::World, &WORLD_FIXTURE_IDS);
+        let link = open_links(&mut app).first().cloned().expect("a row");
         let open = open_entity(&mut app, &link);
+        let root = {
+            let world = app.world();
+            row_root(world, open).expect("the row's root")
+        };
+        let refused = "http://phys.org/news/1.html";
+        app.world_mut()
+            .entity_mut(open)
+            .insert(NewsOpen(refused.to_owned()));
         activate(&mut app, open);
+
+        let world = app.world();
+        let errors: Vec<String> = descendants(world, root)
+            .into_iter()
+            .filter_map(|entity| world.get::<Text>(entity).map(|text| text.0.clone()))
+            .filter(|text| text.starts_with(refused))
+            .collect();
+        assert_eq!(errors, [format!("{refused}: not an https link")]);
         assert!(
             browser::launches().is_empty(),
-            "no browser opens under --agent-playtest"
+            "a refused link opens nothing"
         );
     }
 
     #[test]
     fn under_agent_playtest_no_fetch_starts() {
-        let (app, _scratch, _cache) = open_fixture_panel_with(
-            "playtest-fetch",
-            SourceSet::World,
-            &WORLD_FIXTURE_IDS,
-            &["--agent-playtest"],
+        let scratch = panel_scratch("playtest-fetch");
+        let mut app = panel_app(&scratch, "", &["--agent-playtest"]);
+        assert_eq!(
+            fetch_requests(&app),
+            1,
+            "the first visit asks for its fetch"
         );
-        assert!(!fetch_receiver_exists(&app));
+        assert!(
+            !fetch_receiver_exists(&app),
+            "no thread starts in a test app"
+        );
+        assert!(
+            !may_fetch(true, false),
+            "a real build under --agent-playtest starts no thread"
+        );
+    }
+
+    #[test]
+    fn the_switch_off_never_asks_for_a_fetch() {
+        let scratch = panel_scratch("switch-off-fetch");
+        let mut app = panel_app(&scratch, "game.news_from_web = off\n", &[]);
+        assert_eq!(
+            fetch_requests(&app),
+            0,
+            "the first Home visit asks for nothing while off"
+        );
+
+        click_news_switch(&mut app);
+        app.update();
+        assert_eq!(
+            fetch_requests(&app),
+            1,
+            "switching on asks for the due feeds"
+        );
+
+        click_news_switch(&mut app);
+        app.update();
+        assert_eq!(fetch_requests(&app), 1, "switching off asks for nothing");
+        assert!(fetch_stopped(&app), "the switch off stops the worker");
+
+        save_source_choice(&mut app, "europe");
+        app.update();
+        assert_eq!(
+            fetch_requests(&app),
+            1,
+            "a set change while off asks for nothing"
+        );
+    }
+
+    #[test]
+    fn a_quit_stops_the_fetch() {
+        let (mut app, _scratch, _cache) =
+            open_fixture_panel("quit-stop", SourceSet::World, &WORLD_FIXTURE_IDS);
+        assert!(!fetch_stopped(&app));
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert!(
+            fetch_stopped(&app),
+            "a quit stops the worker before its next request"
+        );
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_panels_middle_column() {
+        let (mut app, _scratch, _cache) =
+            open_fixture_panel("scroll", SourceSet::World, &WORLD_FIXTURE_IDS);
+        let column = pointer_over_panel(
+            &mut app,
+            Vec2::new(576.0, 288.0),
+            Vec2::new(640.0, 500.0),
+            900.0,
+        );
+
+        wheel(&mut app, -3.0);
+        assert_eq!(scroll_of(&app, column), 3.0 * SCROLL_LINE_PX);
+
+        wheel(&mut app, -100.0);
+        assert_eq!(scroll_of(&app, column), 612.0, "clamped to the last row");
+
+        wheel(&mut app, 100.0);
+        assert_eq!(scroll_of(&app, column), 0.0, "clamped at the first row");
+
+        move_pointer_to(&mut app, Vec2::new(10.0, 10.0));
+        wheel(&mut app, -3.0);
+        assert_eq!(
+            scroll_of(&app, column),
+            0.0,
+            "a wheel outside the panel leaves it"
+        );
     }
 
     #[test]

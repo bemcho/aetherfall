@@ -403,6 +403,8 @@ pub(crate) mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>()
+            // A test never reads the developer's own digest cache (M22 Task 8, NEWS 6).
+            .insert_resource(home::NewsCacheFile(scratch.0.join("news-cache.ron")))
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         app
     }
