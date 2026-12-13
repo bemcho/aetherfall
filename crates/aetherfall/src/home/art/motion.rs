@@ -1,0 +1,248 @@
+//! Presentation samples for the Table's workshop steam, banners and distant flash.
+//!
+//! Start a fresh clock on Home entry. Feed it presentation deltas and the pause
+//! and accessibility state. Keep one card per steam slot for the visit and apply
+//! flash opacity only to the distant sky mask.
+
+use std::{array, f64::consts::TAU, time::Duration};
+
+const WORKSHOPS: usize = 2;
+const STEAM_PER_WORKSHOP: usize = 12;
+const BANNER_HZ: f64 = 0.3;
+const BANNER_HEM_LIMIT_M: f32 = 0.6;
+const FLASH_DURATION: Duration = Duration::from_millis(400);
+const FLASH_FIRST_S: u64 = 18;
+// Event starts within the repeating schedule. The last-to-first gap is 18 s.
+const FLASH_STARTS_S: [u64; 5] = [0, 27, 48, 80, 104];
+const FLASH_CYCLE_S: u64 = 122;
+
+#[derive(Default)]
+pub(crate) struct MotionClock {
+    elapsed: Duration,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MotionPreferences {
+    pub(crate) reduced_motion: bool,
+    pub(crate) flashes_enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SteamSample {
+    /// Camera-facing card offset from its workshop flue, in local metres.
+    pub(crate) offset_m: [f32; 3],
+    pub(crate) size_m: f32,
+    pub(crate) opacity: f32,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct MotionFrame {
+    pub(crate) steam: [[SteamSample; STEAM_PER_WORKSHOP]; WORKSHOPS],
+    /// Signed world-metre hem offsets for banner MeshTags 0 and 1.
+    pub(crate) banner_hem_m: [f32; 2],
+    /// Opacity of a local sky mask.
+    pub(crate) flash_opacity: f32,
+}
+
+impl MotionClock {
+    /// A pause holds the sample. Accessibility settings apply immediately even
+    /// during a pause. Reduced motion holds the clock and displays the rest pose.
+    pub(crate) fn advance(
+        &mut self,
+        delta: Duration,
+        paused: bool,
+        preferences: MotionPreferences,
+    ) -> MotionFrame {
+        if preferences.reduced_motion {
+            return MotionFrame::default();
+        }
+        if !paused {
+            self.elapsed = self.elapsed.saturating_add(delta);
+        }
+
+        let seconds = self.elapsed.as_secs_f64();
+        let phase = (seconds * BANNER_HZ).fract() * TAU;
+        MotionFrame {
+            steam: array::from_fn(|workshop| {
+                array::from_fn(|slot| steam_sample(seconds, workshop, slot))
+            }),
+            banner_hem_m: [phase.sin() as f32, phase.cos() as f32]
+                .map(|wave| wave * BANNER_HEM_LIMIT_M),
+            flash_opacity: if preferences.flashes_enabled {
+                flash_opacity(self.elapsed)
+            } else {
+                0.0
+            },
+        }
+    }
+}
+
+fn steam_sample(seconds: f64, workshop: usize, slot: usize) -> SteamSample {
+    let lifetime_s = 2.0 + 2.0 * slot as f64 / (STEAM_PER_WORKSHOP - 1) as f64;
+    let stagger = (slot * WORKSHOPS + workshop) as f64 / (STEAM_PER_WORKSHOP * WORKSHOPS) as f64;
+    let age = (seconds / lifetime_s + stagger).fract() as f32;
+    // Both ends are transparent so a slot can return to the flue without popping.
+    SteamSample {
+        offset_m: [2.4 * age, 11.0 * age, 0.8 * age],
+        size_m: 2.0 + 4.0 * age,
+        opacity: 0.22 * (age * (1.0 - age) * 4.0),
+    }
+}
+
+fn flash_opacity(elapsed: Duration) -> f32 {
+    let Some(seconds_since_first) = elapsed.as_secs().checked_sub(FLASH_FIRST_S) else {
+        return 0.0;
+    };
+
+    let age = elapsed.subsec_nanos();
+    if FLASH_STARTS_S.contains(&(seconds_since_first % FLASH_CYCLE_S))
+        && age < FLASH_DURATION.subsec_nanos()
+    {
+        let progress = age as f32 / FLASH_DURATION.subsec_nanos() as f32;
+        return progress * (1.0 - progress);
+    }
+    0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_MOTION: MotionPreferences = MotionPreferences {
+        reduced_motion: false,
+        flashes_enabled: true,
+    };
+
+    #[test]
+    fn table_art_motion_pause_holds_samples_and_resumes_without_catch_up() {
+        let mut clock = MotionClock::default();
+        let before = clock.advance(Duration::from_millis(18_200), false, FULL_MOTION);
+        assert!(before.flash_opacity > 0.0);
+        assert_eq!(
+            clock.advance(Duration::from_secs(90), true, FULL_MOTION),
+            before
+        );
+
+        let resumed = clock.advance(Duration::from_millis(100), false, FULL_MOTION);
+        let expected =
+            MotionClock::default().advance(Duration::from_millis(18_300), false, FULL_MOTION);
+        assert_eq!(resumed, expected);
+        assert_ne!(resumed, before);
+    }
+
+    #[test]
+    fn table_art_reduced_motion_rests_both_banners_and_hides_steam_and_flash() {
+        let mut clock = MotionClock::default();
+        let before = clock.advance(Duration::from_millis(18_200), false, FULL_MOTION);
+        assert!(before.flash_opacity > 0.0);
+        assert!(before.steam.iter().flatten().any(|card| card.opacity > 0.0));
+        assert!(before.banner_hem_m.iter().any(|offset| offset.abs() > 0.0));
+
+        let reduced = MotionPreferences {
+            reduced_motion: true,
+            ..FULL_MOTION
+        };
+        for paused in [true, false] {
+            assert_eq!(
+                clock.advance(Duration::from_secs(5), paused, reduced),
+                MotionFrame::default(),
+            );
+        }
+        assert_eq!(clock.advance(Duration::ZERO, false, FULL_MOTION), before);
+    }
+
+    #[test]
+    fn table_art_disabled_flashes_leave_steam_and_banner_timing_intact() {
+        let mut clock = MotionClock::default();
+        let before = clock.advance(Duration::from_millis(18_200), false, FULL_MOTION);
+        assert!(before.flash_opacity > 0.0);
+
+        let mut expected = before;
+        expected.flash_opacity = 0.0;
+        let disabled = MotionPreferences {
+            flashes_enabled: false,
+            ..FULL_MOTION
+        };
+        assert_eq!(
+            clock.advance(Duration::from_secs(90), true, disabled),
+            expected
+        );
+
+        let later = clock.advance(Duration::from_millis(27_000), false, disabled);
+        let mut enabled =
+            MotionClock::default().advance(Duration::from_millis(45_200), false, FULL_MOTION);
+        assert!(enabled.flash_opacity > 0.0);
+        assert_eq!(clock.advance(Duration::ZERO, false, FULL_MOTION), enabled);
+        enabled.flash_opacity = 0.0;
+        assert_eq!(later, enabled);
+        assert_ne!(later, expected);
+    }
+
+    #[test]
+    fn table_art_motion_bounds_samples_and_restarts_each_home_visit() {
+        let mut clock = MotionClock::default();
+        let entry = clock.advance(Duration::ZERO, false, FULL_MOTION);
+        let quarter_period = clock.advance(Duration::from_millis(833), false, FULL_MOTION);
+        assert!((quarter_period.banner_hem_m[0] - 0.6).abs() < 0.001);
+        assert!(quarter_period.banner_hem_m[1].abs() < 0.001);
+
+        for _ in 0..720 {
+            let sample = clock.advance(Duration::from_millis(137), false, FULL_MOTION);
+            assert_eq!(sample.steam.iter().flatten().count(), 24);
+            for workshop in sample.steam {
+                assert!(workshop.iter().any(|card| card.opacity > 0.0));
+                for card in workshop {
+                    assert!((0.0..=0.22).contains(&card.opacity));
+                    assert!((2.0..=6.0).contains(&card.size_m));
+                    assert!((0.0..=11.0).contains(&card.offset_m[1]));
+                }
+            }
+            assert!(sample.banner_hem_m.iter().all(|offset| offset.abs() <= 0.6));
+            assert!((0.0..=0.25).contains(&sample.flash_opacity));
+        }
+        assert_eq!(
+            MotionClock::default().advance(Duration::ZERO, false, FULL_MOTION),
+            entry
+        );
+    }
+
+    #[test]
+    fn table_art_steam_slots_recycle_at_their_lifetime_bounds() {
+        let near_end = steam_sample(1.99, 0, 0);
+        assert!(near_end.offset_m[1] > 10.9);
+        assert!(near_end.opacity < 0.01);
+        assert_eq!(steam_sample(2.0, 0, 0), steam_sample(0.0, 0, 0));
+
+        let last = STEAM_PER_WORKSHOP - 1;
+        let start = steam_sample(0.0, 1, last);
+        assert_ne!(steam_sample(2.0, 1, last), start);
+        assert_eq!(steam_sample(4.0, 1, last), start);
+    }
+
+    #[test]
+    fn table_art_flash_stays_inside_400_ms_windows_spaced_18_to_32_seconds() {
+        let starts = [18, 45, 66, 98, 122, 140, 167];
+        for pair in starts.windows(2) {
+            assert!((18..=32).contains(&(pair[1] - pair[0])));
+        }
+        for second in starts {
+            let start = Duration::from_secs(second);
+            for (offset_ms, visible) in [
+                (-1, false),
+                (0, false),
+                (1, true),
+                (200, true),
+                (399, true),
+                (400, false),
+            ] {
+                let millis = start.as_millis() as i64 + offset_ms;
+                let frame = MotionClock::default().advance(
+                    Duration::from_millis(millis as u64),
+                    false,
+                    FULL_MOTION,
+                );
+                assert_eq!(frame.flash_opacity > 0.0, visible, "{millis} ms");
+            }
+        }
+    }
+}
