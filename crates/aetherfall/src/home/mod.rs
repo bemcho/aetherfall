@@ -15,7 +15,7 @@ mod views;
 
 #[allow(
     dead_code,
-    reason = "the Library and the leads card mount these in M16 Tasks 11 and 12; news.rs is compiled now and imports browser_command"
+    reason = "the Library clicks links in M16 Task 12; the news panel clicks them in M22 Task 8"
 )]
 mod browser;
 #[cfg(test)]
@@ -38,9 +38,15 @@ mod input;
 mod kite;
 #[allow(
     dead_code,
-    reason = "the news panel mounts the fetch and the view in M22 Task 8; the Settings rows ship now"
+    reason = "the news panel mounts the fetch and the view; some helpers wait for the walks"
 )]
 mod news;
+mod news_fetch;
+mod news_panel;
+
+#[cfg(test)]
+pub(crate) use news_panel::TestNewsCache;
+pub(crate) use news_panel::no_news_panel;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod pick;
@@ -53,8 +59,10 @@ mod reading;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod refusal;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+#[allow(
+    dead_code,
+    reason = "the drag rules wait for the M10 app work; the news slot node ships with M22 Task 8"
+)]
 mod tree_wall;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
@@ -65,7 +73,9 @@ use gt_camera::OrbitCamera;
 use gt_settings::{Actions, SettingsSystems, settings_closed};
 
 use crate::{
-    Action, AppState, camera,
+    Action, AppState,
+    args::Flags,
+    camera,
     pause::pause_closed,
     scene::{IRONCROWN_PYLON, TIDEWARDEN_PYLON},
     ui_theme::{UiFont, UiTheme},
@@ -85,9 +95,10 @@ struct PreviewTable {
     text: HomeText,
 }
 
-pub(crate) fn add_preview(app: &mut App) {
+pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     let text = HomeText::builtin().unwrap_or_else(|error| panic!("{error}"));
     add_news_settings(app, text.clone());
+    news_panel::add_news(app, flags);
     app.insert_resource(PreviewTable {
         layout: layout::builtin_table(),
         text,

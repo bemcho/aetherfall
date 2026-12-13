@@ -1,4 +1,12 @@
+//! The tree wall's drag rules, and the node the news digest fills on its title row (M22 Task 8).
+
+use bevy::prelude::*;
+
 use af_home::{command::HomeAction, ids::BenchId, jobs::JobChoice, ledger::Bench};
+
+/// The node on the tree wall's title row that the digest's button and switch fill (M22 Task 8).
+#[derive(Component)]
+pub struct NewsSlot;
 
 /// A pending research drag shared by the panel drop and the world drag-end paths.
 #[derive(Default)]

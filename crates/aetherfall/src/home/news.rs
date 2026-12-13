@@ -15,6 +15,7 @@ use bevy::prelude::{Res, ResMut};
 use gt_settings::{GameChoice, GameRow, GameRows};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -105,6 +106,27 @@ fn game_row(
 /// The digest cache's file, beside the save it belongs to (NEWS 6).
 pub fn cache_path_beside(save: &Path) -> PathBuf {
     save.with_file_name(CACHE_FILE_NAME)
+}
+
+/// The user's data folder: an absolute `$XDG_DATA_HOME`, else `~/.local/share` (HARCH 3.27).
+pub(crate) fn data_folder(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+}
+
+/// The default home save's file, so the digest's cache sits in the same folder (HARCH 3.27).
+pub(crate) fn default_save_path(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    match data_folder(var) {
+        Some(dir) => dir.join("aetherfall/home/save.ron"),
+        None => PathBuf::from("aetherfall-home-save.ron"),
+    }
+}
+
+/// The digest cache's file in the user's data folder, beside the home save (NEWS 6).
+pub fn default_cache_path() -> PathBuf {
+    cache_path_beside(&default_save_path(|name| std::env::var_os(name)))
 }
 
 /// The current Unix time in whole seconds; 0 when the clock stands before 1970.
@@ -214,7 +236,7 @@ pub fn refresh(
 }
 
 /// A cache with nothing in it: what stands in the batch's place while a merge takes ownership.
-fn empty_cache() -> Cache {
+pub(crate) fn empty_cache() -> Cache {
     Cache {
         attempted_s: BTreeMap::new(),
         fetched_s: BTreeMap::new(),
@@ -520,41 +542,20 @@ fn footer_credits(set: SourceSet, digest: &Digest, config: &NewsConfig) -> Vec<S
     footer
 }
 
+/// The feed files the app tests stage and the caches `af-news stage` writes from them, shared by
+/// `news_panel`'s tests (M22 Task 8).
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use af_news::builtin_config;
-    use af_news::cache::{read, restage, write};
-    use bevy::ecs::message::MessageCursor;
-    use bevy::prelude::*;
-    use bevy::text::FontSource;
-    use gt_settings::{OpenSettings, ScreenStyle, Settings, SettingsChanged};
-    use std::collections::BTreeMap;
+pub(crate) mod fixtures {
+    use af_news::cache::restage;
 
-    use crate::home::add_news_settings;
-    use crate::tests::{Scratch, base_app};
-    use crate::ui_feedback::fixtures::{press, release, ui_app_with, ui_tap};
-    use crate::ui_theme::{UiTheme, add_ui_theme};
+    use super::*;
 
     /// 2026-12-11, the day the tests stage their cache to.
-    const T: u32 = 20_798;
-    const DAY_S: u64 = 86_400;
-
-    const ARXIV_FOOTER: &str = "Thank you to arXiv for use of its open access interoperability.";
-    const PHYSORG_FOOTER: &str = "News: Phys.org";
-    const NASA_FOOTER: &str = "News: NASA (public domain)";
-    /// The six European footer credits, in the spec table's order (NEWS 4).
-    const EUROPE_FOOTERS: [&str; 6] = [
-        "Source: ESO (CC BY 4.0)",
-        "ESA/Webb (CC BY 4.0)",
-        "ESA/Hubble (CC BY 4.0)",
-        "Horizon, the EU Research and Innovation Magazine (CC BY 4.0)",
-        "CORDIS, (c) European Union, CC BY 4.0",
-        "European Commission, Joint Research Centre (CC BY 4.0)",
-    ];
+    pub(crate) const T: u32 = 20_798;
+    pub(crate) const DAY_S: u64 = 86_400;
 
     /// Every feed file the tests stage, by the file stem its feed ID is.
-    const FIXTURES: [(&str, &str); 14] = [
+    pub(crate) const FIXTURES: [(&str, &str); 14] = [
         (
             "physorg-engineering",
             include_str!("../../../af_news/tests/fixtures/physorg-engineering.xml"),
@@ -614,7 +615,7 @@ mod tests {
     ];
 
     /// The eight World feeds the `home-news` walk stages.
-    const WORLD_FIXTURE_IDS: [&str; 8] = [
+    pub(crate) const WORLD_FIXTURE_IDS: [&str; 8] = [
         "physorg-engineering",
         "physorg-materials",
         "physorg-physics",
@@ -626,7 +627,7 @@ mod tests {
     ];
 
     /// A European digest's feeds: arXiv plus the six European sources.
-    const EUROPE_FIXTURE_IDS: [&str; 7] = [
+    pub(crate) const EUROPE_FIXTURE_IDS: [&str; 7] = [
         "arxiv-quant-ph",
         "eso-press",
         "esa-webb",
@@ -636,33 +637,33 @@ mod tests {
         "jrc",
     ];
 
-    /// The first three World feeds of the file, for the fetch-order tests.
-    const ENGINEERING_MATERIALS_PHYSICS: [&str; 3] = [
-        "physorg-engineering",
-        "physorg-materials",
-        "physorg-physics",
+    pub(crate) const ARXIV_FOOTER: &str =
+        "Thank you to arXiv for use of its open access interoperability.";
+    pub(crate) const PHYSORG_FOOTER: &str = "News: Phys.org";
+    pub(crate) const NASA_FOOTER: &str = "News: NASA (public domain)";
+    /// The six European footer credits, in the spec table's order (NEWS 4).
+    pub(crate) const EUROPE_FOOTERS: [&str; 6] = [
+        "Source: ESO (CC BY 4.0)",
+        "ESA/Webb (CC BY 4.0)",
+        "ESA/Hubble (CC BY 4.0)",
+        "Horizon, the EU Research and Innovation Magazine (CC BY 4.0)",
+        "CORDIS, (c) European Union, CC BY 4.0",
+        "European Commission, Joint Research Centre (CC BY 4.0)",
     ];
 
-    fn t_s() -> u64 {
+    pub(crate) fn t_s() -> u64 {
         u64::from(T) * DAY_S
     }
 
-    /// The builtin config with only `ids` left, so a fetch test reads a few feeds in file order.
-    fn clipped(ids: &[&str]) -> NewsConfig {
-        let mut config = builtin_config().unwrap();
-        config.feeds.retain(|feed| ids.contains(&feed.id.as_str()));
-        config
-    }
-
     /// `id`'s fixture feed file.
-    fn fixture_text(id: &str) -> &'static str {
+    pub(crate) fn fixture_text(id: &str) -> &'static str {
         let fixture = FIXTURES.iter().find(|fixture| fixture.0 == id);
         fixture.expect("a staged feed").1
     }
 
     /// The cache `af-news stage` writes for `ids`: every feed attempted and fetched on `day`, and
     /// every item restaged so the newest is `day`.
-    fn staged_cache(ids: &[&str], day: u32, config: &NewsConfig) -> Cache {
+    pub(crate) fn staged_cache(ids: &[&str], day: u32, config: &NewsConfig) -> Cache {
         let abbreviations = builtin_band().text.abbreviations;
         let mut items = Vec::new();
         for id in ids {
@@ -682,7 +683,7 @@ mod tests {
     }
 
     /// A cache whose every item's feed was fetched at `t_s()`.
-    fn cache_of(items: Vec<NewsItem>) -> Cache {
+    pub(crate) fn cache_of(items: Vec<NewsItem>) -> Cache {
         let times: BTreeMap<String, u64> = items
             .iter()
             .map(|item| (item.feed.clone(), t_s()))
@@ -692,6 +693,38 @@ mod tests {
             fetched_s: times,
             items,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use af_news::builtin_config;
+    use af_news::cache::{read, write};
+    use bevy::ecs::message::MessageCursor;
+    use bevy::prelude::*;
+    use bevy::text::FontSource;
+    use gt_settings::{OpenSettings, ScreenStyle, Settings, SettingsChanged};
+    use std::collections::BTreeMap;
+
+    use super::fixtures::*;
+    use crate::home::add_news_settings;
+    use crate::tests::{Scratch, base_app};
+    use crate::ui_feedback::fixtures::{press, release, ui_app_with, ui_tap};
+    use crate::ui_theme::{UiTheme, add_ui_theme};
+
+    /// The first three World feeds of the file, for the fetch-order tests.
+    const ENGINEERING_MATERIALS_PHYSICS: [&str; 3] = [
+        "physorg-engineering",
+        "physorg-materials",
+        "physorg-physics",
+    ];
+
+    /// The builtin config with only `ids` left, so a fetch test reads a few feeds in file order.
+    fn clipped(ids: &[&str]) -> NewsConfig {
+        let mut config = builtin_config().unwrap();
+        config.feeds.retain(|feed| ids.contains(&feed.id.as_str()));
+        config
     }
 
     /// A cache holding nothing but `id`'s last attempt, made at `attempted_s`.
@@ -736,6 +769,28 @@ mod tests {
         assert_eq!(
             cache_path_beside(Path::new("aetherfall-home-save.ron")),
             PathBuf::from("news-cache.ron")
+        );
+    }
+
+    #[test]
+    fn the_default_save_sits_in_the_users_data_folder() {
+        let xdg = |name: &str| (name == "XDG_DATA_HOME").then(|| OsString::from("/data"));
+        assert_eq!(
+            default_save_path(xdg),
+            PathBuf::from("/data/aetherfall/home/save.ron")
+        );
+        assert_eq!(
+            cache_path_beside(&default_save_path(xdg)),
+            PathBuf::from("/data/aetherfall/home/news-cache.ron")
+        );
+        let home = |name: &str| (name == "HOME").then(|| OsString::from("/user"));
+        assert_eq!(
+            default_save_path(home),
+            PathBuf::from("/user/.local/share/aetherfall/home/save.ron")
+        );
+        assert_eq!(
+            default_save_path(|_| None),
+            PathBuf::from("aetherfall-home-save.ron")
         );
     }
 
