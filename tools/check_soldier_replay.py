@@ -27,6 +27,8 @@ A capture with a .csv suffix may use the game's --trace-frames output.
 The tick and state_hash columns supply the hashes, and the other columns
 are ignored. Every checkpoint must be present, including the end tick.
 Repeated render samples at any tick must agree and ticks may never go back.
+CSV captures may sample different ticks between checkpoints. Their hashes
+must match at every tick they share.
 The CSV carries no layout ID, so use the same build. Prefer the --record
 companion for full sequences when several sim steps can land in one frame.
 The companion records cadence ticks only. A CSV can also detect steps past
@@ -74,7 +76,7 @@ def hash_rows(source):
             ) from error
 
 
-def frame_checkpoints(source, start, end, cadence):
+def frame_checkpoints(source, start, end, cadence, non_checkpoints):
     reader = csv.reader(source, strict=True)
     header = next(reader, [])
     if len(set(header)) != len(header):
@@ -101,9 +103,12 @@ def frame_checkpoints(source, start, end, cadence):
         previous_tick, previous_hash = tick, hash_text
         if tick > start and tick % cadence == 0:
             yield tick, hash_text
+        else:
+            non_checkpoints[tick] = hash_text
 
 
 def read_capture(path, start, end, cadence, *, seen_files, expected_layout=None):
+    non_checkpoints = {}
     try:
         with path.open(encoding="utf-8", newline="") as source:
             metadata = fstat(source.fileno())
@@ -114,7 +119,7 @@ def read_capture(path, start, end, cadence, *, seen_files, expected_layout=None)
 
             if expected_layout is not None and path.suffix == ".csv":
                 layout = expected_layout
-                rows = frame_checkpoints(source, start, end, cadence)
+                rows = frame_checkpoints(source, start, end, cadence, non_checkpoints)
             else:
                 layout = read_layout(source)
                 if expected_layout is not None and layout != expected_layout:
@@ -134,7 +139,7 @@ def read_capture(path, start, end, cadence, *, seen_files, expected_layout=None)
                 hashes.append((tick, hash_text))
     except (OSError, ValueError, csv.Error) as error:
         raise ValueError(f"{path}: {error}") from error
-    return layout, hashes
+    return layout, hashes, non_checkpoints
 
 
 def main():
@@ -156,14 +161,24 @@ def main():
 
     window = (args.start_tick, args.end_tick, args.cadence)
     seen_files = {}
+    seen_samples = {}
     try:
-        layout, reference = read_capture(args.reference, *window, seen_files=seen_files)
+        layout, reference, _ = read_capture(args.reference, *window, seen_files=seen_files)
         for path in args.capture:
-            _, capture = read_capture(path, *window, seen_files=seen_files, expected_layout=layout)
+            _, capture, non_checkpoints = read_capture(
+                path, *window, seen_files=seen_files, expected_layout=layout
+            )
             for (tick, expected), (_, actual) in zip(reference, capture, strict=True):
                 if actual != expected:
                     raise ValueError(
                         f"{path}: hash mismatch at tick {tick}: expected {expected}, got {actual}"
+                    )
+            for tick, actual in non_checkpoints.items():
+                expected, earlier_path = seen_samples.setdefault(tick, (actual, path))
+                if actual != expected:
+                    raise ValueError(
+                        f"{path}: hash mismatch at tick {tick}: "
+                        f"expected {expected} from {earlier_path}, got {actual}"
                     )
     except ValueError as error:
         parser.exit(1, f"{error}\n")
