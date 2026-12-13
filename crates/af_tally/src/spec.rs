@@ -15,6 +15,7 @@ pub enum TallyKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TallySpec {
     pub card_id: String,
     pub kind: TallyKind,
@@ -30,12 +31,14 @@ pub struct TallySpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BraidSpec {
     pub stem: Box<Parent>,
     pub graft: Box<Parent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Parent {
     pub spec: TallySpec,
     /// `false` gives the parent's species with a neutral individual layer (ADD L685).

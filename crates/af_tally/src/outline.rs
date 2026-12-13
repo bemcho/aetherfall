@@ -1,8 +1,9 @@
 //! The six field outlines, the kind edges, the Braid blend and the tread frames.
 //!
 //! Angles are millidegrees counter-clockwise from the viewer's right (the front at 270,000),
-//! lengths are micrometres and shares are per-mille. A float is only ever a `libm` evaluation,
-//! rounded to an integer at once, so every result is the same on every machine.
+//! lengths are micrometres and shares are per-mille. Floats come only from `libm` and IEEE basic
+//! operations, which give the same bits on every machine, and every value that leaves this
+//! module is rounded to an integer.
 
 use crate::data::{KindEdgeRules, OutlineRules, StepA};
 use crate::spec::TallyKind;
@@ -454,6 +455,10 @@ fn locate(line: &[Point], arc_um: i32) -> (usize, f64) {
     let arc = f64::from(arc_um);
     let segment = ends.partition_point(|&end| end <= arc).min(ends.len() - 1);
     let start = segment.checked_sub(1).map_or(0.0, |before| ends[before]);
+    assert!(
+        ends[segment] > start,
+        "a centre line has no zero-length segment"
+    );
     let fraction = (arc - start) / (ends[segment] - start);
     (segment, fraction.clamp(0.0, 1.0))
 }
@@ -467,6 +472,7 @@ fn chord_tangent_pm(line: &[Point], segment: usize) -> Point {
     let last = (segment + 1 + TANGENT_REACH_SEGMENTS).min(line.len() - 1);
     let (from, to) = (line[first], line[last]);
     let length_um = distance_um(from, to);
+    assert!(length_um > 0.0, "a tangent chord joins two distinct points");
     let along = |delta_um: i32| rounded(f64::from(delta_um) * f64::from(PER_MILLE) / length_um);
     (along(to.0 - from.0), along(to.1 - from.1))
 }
