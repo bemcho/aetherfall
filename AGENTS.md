@@ -16,7 +16,7 @@ The owner's global rules apply. Superpowers documents live in `/home/bemcho/Proj
 
 ## Simulation and app
 
-- Pin Rust 1.100.0 and use edition 2024. Declare Bevy 0.20.1 once and use one revision for every `gt_*` dependency. Exclude Avian.
+- Pin Rust 1.100.0 and use edition 2024. Declare Bevy 0.20.1 once and use one revision for every `gt_*` dependency. Avian is allowed only for the native B031 (M3R T1) presentation trial behind the Aetherfall app’s opt-in `soldier-probe` feature. Keep it out of default builds and simulation crates. Native presentation requires a physics engine. Avian is the planned engine for B036 after B031 passes and the production scope is reviewed.
 - Keep `af_sim`, `af_bot`, `af_headless`, `af_cards` and `af_home` free of Bevy, floating-point types, hash collections and unsafe code.
 - Tick at 20 Hz. Use 0.1 mm positions (`i64`), 0.1 mm/tick speeds (`i32`), thousandths for HP and suppression (`i64`), sixtieths for Aether (`i64`), whole LP (`i32`) and per-mille multipliers (`i32`). Divide toward zero and compare squared distances for range checks. Keep spec values in data files.
 - Stamp human and bot commands at tick + 1. Only `Sim::step` changes the simulation. The app reads simulation state and writes transforms.
