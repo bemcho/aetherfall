@@ -96,8 +96,8 @@ install -m 700 -- "$script" "$launcher"
 export AF_ROCK_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"
 printf '%s\n' "Retained Rock City motion evidence at $out"
 
-# Frame the roofs above Pause, then leave the camera and pointer fixed for all shots.
-frame='sleep:1 at:1100:600 key:Down:0.6 sleep:0.2 scroll:6 sleep:1'
+# Pan to the south limit at the opening zoom so both flues sit above Pause.
+frame='sleep:1 at:1100:600 key:Down:0.6 sleep:1'
 home='shot:home-start sleep:2 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
 resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later'
@@ -137,8 +137,8 @@ tools, directory, tag, started = sys.argv[1:]
 sys.path.insert(0, tools)
 from check_rock_preview import brass_pixels, decode_png
 
-# These regions cover the roofs above Pause and the focused Resume fill.
-roofs = (250, 65, 950, 220)
+# Both flues project to about y=230 at the south limit, just above the dialog.
+roofs = (475, 175, 725, 230)
 resume_fill = (530, 312, 750, 343)
 min_visible_pixels = 16
 
