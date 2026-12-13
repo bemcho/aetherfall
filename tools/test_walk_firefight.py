@@ -23,17 +23,26 @@ COMMANDS = (
     "(tick:874,seat:West,action:Hold(squads:[1,2,3,4]))",
     f"(tick:901,seat:East,action:{SECOND_WAVE})",
 )
-MESSAGES = (
-    "Agent playtest quit shortcut: F12",
-    "Game ready",
-    "Sim 99: VolleyFired { squad: SquadId(4), target: Squad(SquadId(7)) }",
+QUIT = "Agent playtest quit shortcut: F12"
+READY = "Game ready"
+PRESENTED = "Battle frame presented at 1280x720"
+FIRST_VOLLEY = "Sim 99: VolleyFired { squad: SquadId(4), target: Squad(SquadId(7)) }"
+STORED = "Control group 1 stored 4 squads"
+RECALLED = "Control group 1 recalled 4 squads"
+ARMED = "Attack move armed for 4 squads"
+BOOT_MESSAGES = (QUIT, READY, FIRST_VOLLEY, PRESENTED)
+SELECTION_MESSAGES = (
     "Box selected 4 squads",
     "Selected 4 squads",
+    STORED,
     "Box selected 0 squads",
+    RECALLED,
     "Selected 4 squads",
-    "Ping: under attack Squad(SquadId(2))",
-    "Sim 455: SquadLost { squad: SquadId(6), seat: East, cause: Combat }",
 )
+OPENING_MESSAGES = (*BOOT_MESSAGES, *SELECTION_MESSAGES, ARMED)
+PING = "Ping: under attack Squad(SquadId(2))"
+LOSS = "Sim 455: SquadLost { squad: SquadId(6), seat: East, cause: Combat }"
+MESSAGES = (*OPENING_MESSAGES, PING, LOSS)
 FIRST_INCOMING = "Sim 255: UnderAttack { seat: West, what: Squad(SquadId(2)) }"
 ZOOM_CONTACT = "Sim 334: UnderAttack { seat: West, what: Squad(SquadId(3)) }"
 ZOOM_VOLLEY = "Sim 334: VolleyFired { squad: SquadId(6), target: Squad(SquadId(3)) }"
@@ -53,23 +62,24 @@ WALKER = """
     out = Path(os.environ.get("ROADSIDE_WALK_OUT") or Path.cwd() / f"target/playtest/walk-{tag}")
     Path(os.environ["WALK_CALL"]).write_text(json.dumps(args))
     capture = Path(os.environ["CAPTURE"])
-    if os.environ.get("WALK_CHECK_LOG") == "1":
-        # Like waitlog, consume the staged log up through each matching line.
-        lines = iter((capture / "game.log").read_text().splitlines())
-        for step in steps:
-            if step.startswith("waitlog:"):
-                pattern = re.compile(step.removeprefix("waitlog:").rsplit(":", 1)[0])
-                if not any(pattern.search(line) for line in lines):
-                    sys.exit(f"stub waitlog could not match {step}")
     out.mkdir(parents=True, exist_ok=True)
     for path in capture.iterdir():
-        name = path.name
-        if path.suffix == ".png":
-            shot = path.stem.removeprefix("firefight-")
-            if f"shot:{shot}" not in steps:
-                continue
-            name = f"{tag}-{shot}.png"
-        shutil.copyfile(path, out / name)
+        if path.suffix != ".png":
+            shutil.copyfile(path, out / path.name)
+    check_log = os.environ.get("WALK_CHECK_LOG") == "1"
+    if check_log:
+        # Like waitlog, consume the staged log up through each matching line.
+        lines = iter((capture / "game.log").read_text().splitlines())
+    for step in steps:
+        if check_log and step.startswith("waitlog:"):
+            pattern = re.compile(step.removeprefix("waitlog:").rsplit(":", 1)[0])
+            if not any(pattern.search(line) for line in lines):
+                sys.exit(f"stub waitlog could not match {step}")
+        elif step.startswith("shot:"):
+            shot = step.removeprefix("shot:")
+            path = capture / f"firefight-{shot}.png"
+            if path.exists():
+                shutil.copyfile(path, out / f"{tag}-{shot}.png")
     sys.exit(int(os.environ.get("WALK_STATUS", "0")))
 """
 
@@ -162,14 +172,14 @@ class FirefightWalkTests(unittest.TestCase):
         first, move, hold, second = COMMANDS
         self.write_commands((first, move.replace("tick:396", f"tick:{move_tick}"), hold, second))
         incoming = FIRST_INCOMING.replace("255", str(move_tick + 20))
-        self.write_messages((*MESSAGES[:7], incoming, *MESSAGES[7:]))
+        self.write_messages((*OPENING_MESSAGES, FIRST_VOLLEY.replace("99:", "199:"), incoming, PING, LOSS))
         (self.capture / "firefight-ping.png").write_bytes(b"offline ping capture\n")
 
-    def stage_zoom_capture(self, *events):
+    def stage_zoom_capture(self, *events, move_tick=232):
         first, move, hold, second = COMMANDS
-        self.write_commands((first, move.replace("tick:396", "tick:232"), hold, second))
-        self.write_messages((*MESSAGES[:7], FIRST_INCOMING, MESSAGES[7],
-                             ZOOM_CONTACT.replace("334", "314"), *events, MESSAGES[8]))
+        self.write_commands((first, move.replace("tick:396", f"tick:{move_tick}"), hold, second))
+        self.write_messages((*OPENING_MESSAGES, FIRST_INCOMING, PING,
+                             ZOOM_CONTACT.replace("334", "314"), *events, LOSS))
 
     def assert_rejected_before_replay(self, diagnostic, *args):
         result = self.run_walk(*args)
@@ -190,7 +200,7 @@ class FirefightWalkTests(unittest.TestCase):
         return [json.loads(line) for line in self.replay_calls.read_text().splitlines()]
 
     def test_runs_existing_walk_and_both_replays(self):
-        result = self.run_walk("-T", "60")
+        result = self.run_walk("-T", "60", WALK_CHECK_LOG="1")
         self.assertEqual(0, result.returncode, result.stderr)
         args = json.loads(self.walk_call.read_text())
         self.assertEqual(
@@ -200,14 +210,21 @@ class FirefightWalkTests(unittest.TestCase):
         )
         self.assertEqual(
             r"""
-            resize:roadside:1280:720 sleep:0.5 shot:start
-            at:60:80 sleep:0.2 drag:1:1160:600:0.6
-            waitlog:Box\sselected\s4\ssquads:15 shot:selected
-            down:Control_L sleep:0.1 key:1:0.2 up:Control_L
-            at:1030:140 sleep:0.2 drag:1:100:60:0.4
-            waitlog:Box\sselected\s0\ssquads:15
-            key:1:0.2 waitlog:Selected\s4\ssquads:15 shot:recalled
-            at:640:360 sleep:0.2 key:a:0.2 shot:attack_mode
+            resize:roadside:1280:720
+            waitlog:(^|\x3a\S*\s)Game\sready$:15
+            waitlog:(^|\x3a\S*\s)Battle\sframe\spresented\sat\s1280x720$:15 shot:start
+            at:60:80 drag:1:1160:600:0.6
+            waitlog:(^|\x3a\S*\s)Box\sselected\s4\ssquads$:15 shot:selected
+            down:Control_L down:1
+            waitlog:(^|\x3a\S*\s)Control\sgroup\s1\sstored\s4\ssquads$:5
+            up:1 up:Control_L
+            at:1030:140 drag:1:100:60:0.4
+            waitlog:(^|\x3a\S*\s)Box\sselected\s0\ssquads$:15
+            down:1
+            waitlog:(^|\x3a\S*\s)Control\sgroup\s1\srecalled\s4\ssquads$:5 shot:recalled
+            up:1 at:640:360 down:a
+            waitlog:(^|\x3a\S*\s)Attack\smove\sarmed\sfor\s4\ssquads$:5 shot:attack_mode
+            up:a
             drag:1:0:0:0.2 sleep:1 shot:advancing
             waitlog:Ping\x3a\sunder\sattack:45 shot:contact
             sleep:8 key:h:0.2 sleep:0.5 shot:holding
@@ -289,6 +306,27 @@ class FirefightWalkTests(unittest.TestCase):
         self.assertIn("attack-move must be stamped by the contact look at tick 320", result.stderr)
         self.assertFalse(self.replay_calls.exists())
 
+    def test_contact_move_at_tick_320_passes_but_tick_321_fails(self):
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline capture\n")
+        for zoom in ("200", "1500"):
+            with self.subTest(zoom=zoom):
+                self.stage_zoom_capture(ZOOM_CONTACT, ZOOM_VOLLEY.replace("334", "374"), move_tick=320)
+                result = self.run_walk("--contact-zoom", zoom, WALK_CHECK_LOG="1")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.replay_calls.unlink()
+                self.stage_zoom_capture(ZOOM_CONTACT, ZOOM_VOLLEY.replace("334", "374"), move_tick=321)
+                self.assert_rejected_before_replay("attack-move must be stamped by the contact look at tick 320",
+                                                   "--contact-zoom", zoom)
+
+    def test_recalled_squads_attacking_an_enemy_after_the_look_fail(self):
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline capture\n")
+        self.stage_zoom_capture(ZOOM_CONTACT, ZOOM_VOLLEY.replace("334", "374"))
+        first, _, hold, second = COMMANDS
+        self.write_commands((first, "(tick:365,seat:West,action:Attack(squads:[1,2,3,4],target:Squad(6)))",
+                             hold, second))
+        self.assert_rejected_before_replay("expected West deck-centre attack-move then Hold",
+                                           "--contact-zoom", "1500")
+
     def test_contact_zoom_requires_a_fresh_tracer_shot(self):
         out = self.out.parent / "walk-firefight-1500m"
         out.mkdir()
@@ -313,7 +351,7 @@ class FirefightWalkTests(unittest.TestCase):
         default_args = json.loads(self.walk_call.read_text())
         self.stage_ping_capture()
 
-        result = self.run_walk("--offscreen-ping", "-T", "60")
+        result = self.run_walk("--offscreen-ping", "-T", "60", WALK_CHECK_LOG="1")
         self.assertEqual(0, result.returncode, result.stderr)
         args = json.loads(self.walk_call.read_text())
         self.assertEqual("firefight-ping", args[1])
@@ -347,7 +385,7 @@ class FirefightWalkTests(unittest.TestCase):
 
     def test_offscreen_ping_accepts_hud_log_before_sim_log_in_the_same_frame(self):
         self.stage_ping_capture()
-        self.write_messages((*MESSAGES[:8], FIRST_INCOMING, *MESSAGES[8:]))
+        self.write_messages((*OPENING_MESSAGES, PING, FIRST_INCOMING, LOSS))
         result = self.run_walk("--offscreen-ping")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(self.expected_replays(self.ping_out), self.read_replays())
@@ -384,7 +422,7 @@ class FirefightWalkTests(unittest.TestCase):
             (FIRST_INCOMING.replace("255", "245"), FIRST_INCOMING),
         ):
             with self.subTest(incoming=incoming):
-                self.write_messages((*MESSAGES[:7], *incoming, *MESSAGES[7:]))
+                self.write_messages((*OPENING_MESSAGES, *incoming, PING, LOSS))
                 self.assert_rejected_before_replay("expected first incoming fire after the off-screen look",
                                                    "--offscreen-ping")
 
@@ -436,22 +474,89 @@ class FirefightWalkTests(unittest.TestCase):
         self.assertEqual("keep\n", (self.out / "notes.txt").read_text())
 
     def test_rejects_missing_game_markers(self):
-        for index, name in ((0, "quit shortcut"), (1, "ready"), (2, "volley"),
-                            (7, "under-attack ping"), (8, "combat loss")):
+        for marker, name in ((QUIT, "quit shortcut"), (READY, "ready"), (FIRST_VOLLEY, "volley"),
+                             (PING, "under-attack ping"), (LOSS, "combat loss")):
             with self.subTest(marker=name):
-                self.write_messages(MESSAGES[:index] + MESSAGES[index + 1:])
+                self.write_messages(line for line in MESSAGES if line != marker)
                 self.assert_rejected_before_replay(name)
 
     def test_rejects_wrong_selection_progression(self):
         for selection in (
-            MESSAGES[3:6],  # only the initial four-squad selection
+            SELECTION_MESSAGES[:4],  # only the initial selection, store and clear
             ("Box selected 0 squads", "Box selected 4 squads", "Selected 4 squads"),
             ("Box selected 4 squads", "Box selected 0 squads", "Selected 3 squads"),
             ("Box selected 4 squads", "Box selected 0 squads", "Box selected 4 squads", "Selected 4 squads"),
         ):
             with self.subTest(selection=selection):
-                self.write_messages(MESSAGES[:3] + selection + MESSAGES[7:])
-                self.assert_rejected_before_replay("box select 4, clear to 0, then recall 4")
+                self.write_messages((*BOOT_MESSAGES, *selection, ARMED, PING, LOSS))
+                self.assert_rejected_before_replay("box select 4, group 1 store 4, clear to 0, recall 4")
+
+    def test_start_capture_waits_for_a_presented_battle_frame(self):
+        # The retained standard failure entered Match long before a useful frame.
+        (self.capture / "frames.csv").write_text(FRAME_TRACE.replace("1,0.07,2,2", "1,0.2716,10,2\n2,2.0661,20,2"))
+        without_presentation = tuple(line for line in MESSAGES if line != PRESENTED)
+        for messages in (
+            without_presentation,
+            (PRESENTED, *without_presentation),
+            (*without_presentation, PRESENTED.replace("1280x720", "720x400")),
+        ):
+            with self.subTest(messages=messages):
+                self.write_messages(messages)
+                result = self.run_walk(WALK_CHECK_LOG="1")
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(r"stub waitlog could not match waitlog:(^|\x3a\S*\s)Battle\sframe", result.stderr)
+                self.assertFalse((self.out / "firefight-start.png").exists())
+                self.assertFalse((self.out / "firefight-selected.png").exists())
+                self.assertFalse(self.replay_calls.exists())
+        self.write_messages(MESSAGES)
+        result = self.run_walk(WALK_CHECK_LOG="1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue((self.out / "firefight-start.png").exists())
+        self.assertTrue((self.out / "firefight-selected.png").exists())
+        self.assertEqual(self.expected_replays(), self.read_replays())
+
+    def test_every_variant_requires_fresh_group_storage_and_recall(self):
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline capture\n")
+        for variant in ((), ("--contact-zoom", "200"), ("--contact-zoom", "1500"), ("--offscreen-ping",)):
+            if variant[:1] == ("--contact-zoom",):
+                self.stage_zoom_capture(ZOOM_CONTACT, ZOOM_VOLLEY.replace("334", "374"))
+            elif variant:
+                self.stage_ping_capture()
+            else:
+                self.write_messages(MESSAGES)
+            path = self.capture / "game.log"
+            valid = path.read_text().splitlines(keepends=True)
+            for marker, action, preceding in ((STORED, "stored", "Box selected 4 squads"),
+                                              (RECALLED, "recalled", "Box selected 0 squads")):
+                line = next(line for line in valid if line.rstrip().endswith(marker))
+                earlier = next(index for index, line in enumerate(valid) if line.rstrip().endswith(preceding))
+                for case, messages in (
+                    ("missing", [entry for entry in valid if entry != line]),
+                    ("stale", valid[:earlier] + [line] + [entry for entry in valid[earlier:] if entry != line]),
+                    ("wrong slot", [entry.replace(marker, marker.replace("group 1", "group 2")) for entry in valid]),
+                    ("wrong count", [entry.replace(marker, marker.replace("4 squads", "0 squads")) for entry in valid]),
+                ):
+                    with self.subTest(variant=variant, action=action, case=case):
+                        path.write_text("".join(messages))
+                        result = self.run_walk(*variant, WALK_CHECK_LOG="1")
+                        self.assertEqual(1, result.returncode, result.stderr)
+                        self.assertIn("stub waitlog could not match", result.stderr)
+                        self.assertIn(rf"Control\sgroup\s1\s{action}\s4\ssquads", result.stderr)
+                        self.assertFalse(self.replay_calls.exists())
+                with self.subTest(variant=variant, action=action, case="stale and fresh"):
+                    path.write_text("".join(valid[:earlier] + [line] + valid[earlier:]))
+                    self.assert_rejected_before_replay("box select 4, group 1 store 4, clear to 0, recall 4",
+                                                       *variant)
+
+    def test_attack_mode_capture_and_order_require_the_arm_acknowledgement(self):
+        self.write_messages(line for line in MESSAGES if line != ARMED)
+        result = self.run_walk(WALK_CHECK_LOG="1")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn(r"Attack\smove\sarmed\sfor\s4\ssquads", result.stderr)
+        self.assertTrue((self.out / "firefight-recalled.png").exists())
+        self.assertFalse((self.out / "firefight-attack_mode.png").exists())
+        self.assertFalse((self.out / "firefight-advancing.png").exists())
+        self.assertFalse(self.replay_calls.exists())
 
     def test_rejects_wrong_command_progression(self):
         first, move, hold, second = COMMANDS

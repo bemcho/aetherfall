@@ -67,16 +67,24 @@ for artifact in $artifacts; do
     rm -f -- "$out/$artifact"
 done
 
-# Clear the selection after storing group 1 so the recall must restore all four squads.
+# Pacing comes from the window and from input processed by the game. Keep each
+# key held through its acknowledgement so a slow frame can't swallow the press.
 steps='
-    resize:roadside:1280:720 sleep:0.5 shot:start
-    at:60:80 sleep:0.2 drag:1:1160:600:0.6
-    waitlog:Box\sselected\s4\ssquads:15 shot:selected
-    down:Control_L sleep:0.1 key:1:0.2 up:Control_L
-    at:1030:140 sleep:0.2 drag:1:100:60:0.4
-    waitlog:Box\sselected\s0\ssquads:15
-    key:1:0.2 waitlog:Selected\s4\ssquads:15 shot:recalled
-    at:640:360 sleep:0.2 key:a:0.2 shot:attack_mode
+    resize:roadside:1280:720
+    waitlog:(^|\x3a\S*\s)Game\sready$:15
+    waitlog:(^|\x3a\S*\s)Battle\sframe\spresented\sat\s1280x720$:15 shot:start
+    at:60:80 drag:1:1160:600:0.6
+    waitlog:(^|\x3a\S*\s)Box\sselected\s4\ssquads$:15 shot:selected
+    down:Control_L down:1
+    waitlog:(^|\x3a\S*\s)Control\sgroup\s1\sstored\s4\ssquads$:5
+    up:1 up:Control_L
+    at:1030:140 drag:1:100:60:0.4
+    waitlog:(^|\x3a\S*\s)Box\sselected\s0\ssquads$:15
+    down:1
+    waitlog:(^|\x3a\S*\s)Control\sgroup\s1\srecalled\s4\ssquads$:5 shot:recalled
+    up:1 at:640:360 down:a
+    waitlog:(^|\x3a\S*\s)Attack\smove\sarmed\sfor\s4\ssquads$:5 shot:attack_mode
+    up:a
 '
 if [ "$offscreen_ping" -eq 1 ]; then
     # Pace the click from the mortar volley at 199. The 1.55 s wait, button
@@ -116,7 +124,7 @@ if [ "$look_tick" -gt 0 ]; then
     script="$script; $look_tick look $look_view"
 fi
 script="$script; 900 cmd east $second_wave"
-ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,aetherfall::input=debug,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
     -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed "$speed" \
     --scenario "$scenario" --record "$out/firefight.log" --script "$script"
@@ -159,22 +167,38 @@ if [ "$offscreen_ping" -eq 1 ] && ! awk -v look_tick="$look_tick" '
     exit 1
 fi
 
-# The initial box select also logs "Selected 4 squads". Recall must follow the
-# empty box and cannot be supplied by another box selection.
+# The initial box select also logs "Selected 4 squads". Require a group 1
+# acknowledgement for each key action in sequence, including the actual count.
 if ! awk '
-    /(^|:[^ ]* )Box selected [0-9]+ squads$/ {
-        boxes++
-        if (boxes == 1 && /Box selected 4 squads$/) next
-        if (boxes == 2 && /Box selected 0 squads$/) next
-        bad = 1
-    }
-    boxes == 2 && /(^|:[^ ]* )Selected [0-9]+ squads$/ && !recalled {
-        if (/Selected 4 squads$/) recalled = 1
+    /(^|:[^ ]* )Game ready$/ { ready = 1 }
+    /(^|:[^ ]* )Battle frame presented at 1280x720$/ {
+        if (ready && !stage) stage = 1
         else bad = 1
     }
-    END { exit !(boxes == 2 && recalled && !bad) }
+    /(^|:[^ ]* )Box selected [0-9]+ squads$/ {
+        if (stage == 1 && /Box selected 4 squads$/) stage = 2
+        else if (stage == 3 && /Box selected 0 squads$/) stage = 4
+        else bad = 1
+    }
+    /(^|:[^ ]* )Control group 1 stored [0-9]+ squads$/ {
+        if (stage == 2 && /stored 4 squads$/) stage = 3
+        else bad = 1
+    }
+    /(^|:[^ ]* )Control group 1 recalled [0-9]+ squads$/ {
+        if (stage == 4 && /recalled 4 squads$/) stage = 5
+        else bad = 1
+    }
+    /(^|:[^ ]* )Selected [0-9]+ squads$/ && (stage == 4 || stage == 5) {
+        if (stage == 5 && /Selected 4 squads$/) stage = 6
+        else bad = 1
+    }
+    /(^|:[^ ]* )Attack move armed for [0-9]+ squads$/ {
+        if (stage == 6 && /armed for 4 squads$/) stage = 7
+        else bad = 1
+    }
+    END { exit !(stage == 7 && !bad) }
 ' "$out/game.log"; then
-    printf 'firefight: expected box select 4, clear to 0, then recall 4 in %s\n' "$out/game.log" >&2
+    printf 'firefight: expected battle presentation, box select 4, group 1 store 4, clear to 0, recall 4 and attack-move arming in %s\n' "$out/game.log" >&2
     exit 1
 fi
 
