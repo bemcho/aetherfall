@@ -27,6 +27,7 @@ use crate::{
     input::Selection,
     pick::{DeckSurface, ray_to_deck},
     scene::{DropLineView, SectionView, TidePlaneView},
+    soldier_events::{CasualtyEvents, StepLosses, StepSample},
 };
 
 const CAPSULE_RADIUS_M: f32 = 1.5;
@@ -105,7 +106,7 @@ pub(crate) struct TickPositions {
 
 #[derive(Resource)]
 struct BeforeStep {
-    tick: Tick,
+    sample: StepSample,
     section_leans: Vec<f32>,
 }
 
@@ -121,13 +122,23 @@ struct SquadAssets {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ViewSync;
 
+/// Read this frame's `StepLosses` here while disappearing squad views still exist.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CasualtyPresentation;
+
 pub(crate) fn add_sync(app: &mut App) {
-    app.add_systems(OnEnter(AppState::Match), (prepare_views, spawn_fog))
-        .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
-            commands.remove_resource::<TickPositions>();
-            commands.remove_resource::<BeforeStep>();
-            commands.remove_resource::<SquadAssets>();
-        })
+    app.add_message::<StepLosses>()
+        .add_systems(OnEnter(AppState::Match), (prepare_views, spawn_fog))
+        .add_systems(
+            OnExit(AppState::Match),
+            |mut commands: Commands, mut losses: ResMut<Messages<StepLosses>>| {
+                commands.remove_resource::<TickPositions>();
+                commands.remove_resource::<BeforeStep>();
+                commands.remove_resource::<SquadAssets>();
+                commands.remove_resource::<CasualtyEvents>();
+                losses.clear();
+            },
+        )
         .add_systems(
             FixedUpdate,
             capture_before_step
@@ -140,9 +151,18 @@ pub(crate) fn add_sync(app: &mut App) {
                 .after(MatchSystems::Step)
                 .run_if(in_state(AppState::Match)),
         )
+        .configure_sets(
+            Update,
+            CasualtyPresentation
+                .before(sync_squad_views)
+                .run_if(in_state(AppState::Match)),
+        )
         .add_systems(
             Update,
             (
+                publish_casualties
+                    .before(CasualtyPresentation)
+                    .before(sync_squad_views),
                 sync_squad_views,
                 sync_visibility.after(sync_squad_views),
                 sync_fog,
@@ -184,9 +204,13 @@ fn prepare_views(
         now,
     });
     commands.insert_resource(BeforeStep {
-        tick: game.sim.tick(),
+        sample: StepSample {
+            tick: game.sim.tick(),
+            ..default()
+        },
         section_leans: Vec::new(),
     });
+    commands.init_resource::<CasualtyEvents>();
     commands.insert_resource(SquadAssets {
         // The two annuli can overlap at high DPI. Capture the deck alone too.
         compact_color: if flags.0.agent_playtest && std::env::var_os("AF_DECK_RING_ONLY").is_some()
@@ -423,7 +447,12 @@ fn ring_scale(camera: &Camera, eye: &GlobalTransform, at: Vec3, rotation: Quat) 
     Some((stroke_scale.max(diameter_scale) / pixels_per_m).max(1.0))
 }
 
-fn capture_positions(game: Res<Match>, mut positions: ResMut<TickPositions>) {
+fn capture_positions(
+    game: Res<Match>,
+    before: Res<BeforeStep>,
+    mut positions: ResMut<TickPositions>,
+    mut casualties: ResMut<CasualtyEvents>,
+) {
     let TickPositions { prev, now } = &mut *positions;
     std::mem::swap(prev, now);
     now.clear();
@@ -432,6 +461,22 @@ fn capture_positions(game: Res<Match>, mut positions: ResMut<TickPositions>) {
         prev.entry(squad.id).or_insert(at);
         now.insert(squad.id, at);
     }
+
+    let sim = &game.sim;
+    if before.sample.tick.checked_add(1) == Some(sim.tick()) {
+        let after = StepSample::from_sim(sim, game.human, Layer::Deck);
+        casualties.capture(&before.sample, &after, sim.events());
+    }
+}
+
+fn publish_casualties(
+    mut casualties: ResMut<CasualtyEvents>,
+    mut losses: ResMut<Messages<StepLosses>>,
+) {
+    // Let every fixed step withdraw newly concealed falls before presenting this frame.
+    // Expire the previous frame even when the fixed clock is held.
+    losses.clear();
+    losses.write_batch(casualties.drain());
 }
 
 fn sync_squad_views(
@@ -645,7 +690,8 @@ fn section_lean(sim: &Sim, section: &Section) -> f32 {
 
 fn capture_before_step(game: Res<Match>, mut before: ResMut<BeforeStep>) {
     let sim = &game.sim;
-    before.tick = sim.tick();
+    // The battle presents the Deck layer until the Underside view lands.
+    before.sample = StepSample::from_sim(sim, game.human, Layer::Deck);
     before.section_leans.clear();
     before.section_leans.extend(
         sim.sections()
@@ -661,7 +707,7 @@ fn capture_falls(
     mut views: FallViews,
 ) {
     let sim = &game.sim;
-    let stepped = sim.tick() != before.tick;
+    let stepped = sim.tick() != before.sample.tick;
     for (entity, view, track) in &mut views {
         let index = usize::from(view.0.0);
         let section = &sim.sections()[index];
@@ -723,7 +769,7 @@ fn sync_tide(
     mut lines: Query<(Entity, &DropLineView, &mut Transform, &mut Visibility)>,
 ) {
     let sim = &game.sim;
-    let prev = tide::surface(&sim.data().balance.tide, before.tick);
+    let prev = tide::surface(&sim.data().balance.tide, before.sample.tick);
     let surface = mix(
         metres(prev),
         metres(sim.tide_surface()),
@@ -752,7 +798,9 @@ mod tests {
     use std::time::Duration;
 
     use af_sim::{
-        Action, Cell, Dest, PillarId, SectionId, Target, data::GameData, trace::ScriptedHit,
+        Action, Cell, Dest, LossCause, PillarId, SectionId, Target,
+        data::GameData,
+        trace::{Scenario, ScriptedHit, SquadSpawn},
     };
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo, primitives::MeshAabb},
@@ -764,7 +812,9 @@ mod tests {
     use crate::{
         camera::MAX_ZOOM_M,
         driver::LookAt,
+        pause::MatchPhase,
         scene::{PillarView, PylonView, RockView},
+        soldier_events::Casualty,
         tests::{FRAME, SKELETON_SCENARIO, Scratch, app, game_app, sight_scenario},
     };
 
@@ -1542,6 +1592,164 @@ mod tests {
         let bounds = meshes.get(&mesh.0).unwrap().get_aabb().unwrap();
         assert_eq!([at.x, at.z], [-601.0, -1.0]);
         assert!((at.y + bounds.min().y - 460.0).abs() < 1e-3);
+    }
+
+    #[derive(Resource, Default)]
+    struct PresentedLosses {
+        batches: Vec<StepLosses>,
+        source_view: Option<Entity>,
+    }
+
+    fn read_losses(
+        mut reader: MessageReader<StepLosses>,
+        views: Query<(Entity, &SquadView)>,
+        mut presented: ResMut<PresentedLosses>,
+    ) {
+        presented.batches.clear();
+        presented
+            .batches
+            .extend(reader.read().map(|batch| StepLosses {
+                tick: batch.tick,
+                changes: batch.changes.clone(),
+            }));
+        presented.source_view = views
+            .iter()
+            .find_map(|(entity, view)| (view.0 == SquadId(1)).then_some(entity));
+    }
+
+    #[test]
+    fn soldiers_events_present_each_real_step_once_before_view_retirement() {
+        const FIRST_FLOOD: Tick = 3_351;
+        let scratch = Scratch::new("soldiers-events-fixed-steps");
+        let mut app = game_app(&scratch, &[]);
+        let mut log = app.world().resource::<Match>().log.clone();
+        log.setup.scenario = Scenario {
+            start_tick: FIRST_FLOOD,
+            squads: [
+                (Seat::West, Layer::Deck, 5),
+                (Seat::East, Layer::Deck, 70),
+                (Seat::West, Layer::Underside, 5),
+            ]
+            .map(|(seat, layer, col)| SquadSpawn {
+                seat,
+                unit: "Bulwark Squad".to_owned(),
+                at: Dest {
+                    island: IslandId(6),
+                    layer,
+                    cell: Cell { col, row: 12 },
+                },
+            })
+            .into(),
+            ..default()
+        };
+        let new_match = || {
+            let mut data = GameData::builtin();
+            // 350 HP per step takes the visible Bulwark from five living slots to three to zero.
+            data.balance.tide.flood_hp_per_s = 7_000;
+            Match {
+                sim: Sim::new(data, &log.setup).unwrap(),
+                human: Seat::West,
+                log: log.clone(),
+                outbox: Vec::new(),
+            }
+        };
+        let mut reference = new_match().sim;
+        app.insert_resource(new_match())
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+            .init_resource::<PresentedLosses>()
+            .add_systems(Update, read_losses.in_set(CasualtyPresentation));
+        app.update();
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME * 2));
+        app.update();
+        let sim = &app.world().resource::<Match>().sim;
+        assert_eq!(sim.tick(), FIRST_FLOOD + 2);
+        assert_eq!(sim.squads().count(), 3);
+        assert!(sim.squads().all(|squad| squad.hp == 0));
+        assert!(!sim.sees(Seat::West, SquadId(2)));
+        assert!(sim.sees(Seat::West, SquadId(3)));
+        reference.step(&[]);
+        reference.step(&[]);
+        assert_eq!(sim.state_hash(), reference.state_hash());
+
+        let batches = &app.world().resource::<PresentedLosses>().batches;
+        assert_eq!(batches.len(), 2);
+        for (batch, (tick, old, new, slots)) in batches.iter().zip([
+            (FIRST_FLOOD, 5, 3, &[4, 3][..]),
+            (FIRST_FLOOD + 1, 3, 0, &[2, 1, 0][..]),
+        ]) {
+            assert_eq!(batch.tick, tick);
+            assert_eq!(batch.changes.len(), slots.len());
+            for (change, &slot) in batch.changes.iter().zip(slots) {
+                let Casualty::ShellFall(fall) = change else {
+                    panic!("expected a fall, got {change:?}");
+                };
+                assert_eq!((fall.squad, fall.slot), (SquadId(1), slot));
+                assert_eq!((fall.before.living, fall.after.unwrap().living), (old, new));
+                assert_eq!(
+                    (fall.cause, fall.impact_from),
+                    (Some(LossCause::Flood), None)
+                );
+            }
+        }
+        let mut expected =
+            std::mem::take(&mut app.world_mut().resource_mut::<PresentedLosses>().batches);
+
+        app.world_mut()
+            .resource_mut::<NextState<MatchPhase>>()
+            .set(MatchPhase::PauseMenu);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME * 3));
+        app.update();
+        let sim = &app.world().resource::<Match>().sim;
+        assert_eq!(sim.tick(), FIRST_FLOOD + 2);
+        assert_eq!(sim.state_hash(), reference.state_hash());
+        assert!(app.world().resource::<PresentedLosses>().batches.is_empty());
+        assert!(app.world().resource::<Messages<StepLosses>>().is_empty());
+
+        app.world_mut()
+            .resource_mut::<NextState<MatchPhase>>()
+            .set(MatchPhase::Running);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
+        let sim = &app.world().resource::<Match>().sim;
+        assert_eq!(sim.tick(), FIRST_FLOOD + 3);
+        assert_eq!(sim.squads().count(), 0);
+        reference.step(&[]);
+        assert_eq!(sim.state_hash(), reference.state_hash());
+        let presented = app.world().resource::<PresentedLosses>();
+        assert_eq!(
+            presented.batches,
+            [StepLosses {
+                tick: FIRST_FLOOD + 2,
+                changes: vec![Casualty::SquadLost {
+                    squad: SquadId(1),
+                    seat: Seat::West,
+                    cause: LossCause::Flood,
+                }],
+            }]
+        );
+        let source_view = presented.source_view.expect("source view at presentation");
+        assert!(app.world().get::<SquadView>(source_view).is_none());
+        assert_eq!(app.world().resource::<Messages<StepLosses>>().len(), 1);
+        expected.append(&mut app.world_mut().resource_mut::<PresentedLosses>().batches);
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Results);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        assert!(app.world().resource::<Messages<StepLosses>>().is_empty());
+        assert!(!app.world().contains_resource::<CasualtyEvents>());
+
+        app.insert_resource(new_match());
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Match);
+        app.update();
+        assert!(app.world().resource::<PresentedLosses>().batches.is_empty());
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME * 3));
+        app.update();
+        assert_eq!(app.world().resource::<PresentedLosses>().batches, expected);
     }
 
     #[test]
