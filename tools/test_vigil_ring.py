@@ -38,21 +38,21 @@ def frame(pixels):
     return rgb
 
 
-def annulus(radius_x, radius_y):
+def annulus(radius_x, radius_y, inner_fraction=0.45):
     return {
         (x, y): MINT
         for y in range(-radius_y, radius_y)
         for x in range(-radius_x, radius_x)
-        if 0.45 <= ((x + 0.5) / radius_x) ** 2 + ((y + 0.5) / radius_y) ** 2 <= 1
+        if inner_fraction <= ((x + 0.5) / radius_x) ** 2 + ((y + 0.5) / radius_y) ** 2 <= 1
     }
 
 
 class VigilRingTests(unittest.TestCase):
-    def check_far(self, before=None, deck=None, compact=None):
+    def check_far(self, before=None, deck=None, compact=None, scale=1):
         before = {} if before is None else before
         deck = DECK if deck is None else deck
         compact = annulus(8, 8) if compact is None else compact
-        return check_rings(frame(before), frame(deck), frame(deck | compact), 720, 400, 1, 1500)
+        return check_rings(frame(before), frame(deck), frame(deck | compact), 720, 400, scale, 1500)
 
     def test_pale_label_in_unselected_frame_does_not_hide_deck_samples(self):
         for before, recovered in (({}, 0), (LABEL, 4)):
@@ -117,14 +117,54 @@ class VigilRingTests(unittest.TestCase):
             with self.subTest(samples=len(deck)), self.assertRaisesRegex(ValueError, "deck ring must"):
                 self.check_far(deck=deck)
 
-    def test_missing_or_incorrect_compact_marker_fails(self):
+    def test_missing_compact_marker_fails_even_with_deck_ring(self):
+        with self.assertRaisesRegex(ValueError, "compact marker 0 px .*independent display size"):
+            self.check_far(compact={})
+
+    def test_incorrect_compact_width_or_coverage_fails(self):
         scant = dict.fromkeys([(-8, 0), (7, 0), (-1, 7), (0, 7), (1, 7), (-1, -8), (0, -8)], MINT)
-        for compact in ({}, scant, annulus(4, 4), annulus(12, 12)):
+        for compact in (scant, annulus(4, 4), annulus(12, 12)):
             with (
                 self.subTest(samples=len(compact)),
                 self.assertRaisesRegex(ValueError, "compact marker must"),
             ):
                 self.check_far(compact=compact)
+
+    def test_compact_annulus_meets_physical_floors_at_both_scales(self):
+        for scale, radius_x, radius_y in ((1, 8, 7), (2, 16, 16)):
+            with self.subTest(scale=scale):
+                compact = annulus(radius_x, radius_y, inner_fraction=((radius_x - 2) / radius_x) ** 2)
+                result = self.check_far(compact=compact, scale=scale)
+                self.assertIn(f"short diameter {2 * radius_y} px, minimum axial stroke 2 px", result)
+
+    def test_thin_compact_stroke_fails_even_with_right_diameter(self):
+        for scale, radius in ((1, 8), (2, 16)):
+            compact = annulus(radius, radius, inner_fraction=((radius - 2) / radius) ** 2)
+            del compact[(radius - 2, 0)]
+            with (
+                self.subTest(scale=scale),
+                self.assertRaisesRegex(ValueError, "minimum axial stroke 1 px .*2 physical px stroke floor"),
+            ):
+                self.check_far(compact=compact, scale=scale)
+
+    def test_short_compact_diameter_fails_even_with_enough_stroke(self):
+        compact = annulus(8, 6, inner_fraction=0.25)
+        with self.assertRaisesRegex(
+            ValueError, "short diameter 12 px, minimum axial stroke 3 px .*14 physical px short diameter floor"
+        ):
+            self.check_far(compact=compact)
+
+    def test_filled_compact_marker_fails_even_with_right_diameter(self):
+        with self.assertRaisesRegex(ValueError, "compact marker 16 px .*enclose a clear centre"):
+            self.check_far(compact=annulus(8, 8, inner_fraction=0))
+
+    def test_occluded_arc_fails_even_with_readable_centre_scanlines(self):
+        compact = annulus(8, 8)
+        for x, y in compact:
+            if x >= 2 and y <= -3:
+                compact[(x, y)] = (214, 212, 207)
+        with self.assertRaisesRegex(ValueError, "minimum axial stroke 3 px .*enclose a clear centre"):
+            self.check_far(compact=compact)
 
     def test_compact_marker_must_remain_hidden_when_deck_ring_is_readable(self):
         deck = annulus(10, 9)
