@@ -50,7 +50,6 @@ mod soldier_probe_clock;
 #[cfg(test)]
 #[path = "soldier_probe/config.rs"]
 mod soldier_probe_config;
-#[cfg(test)]
 #[path = "soldiers/proxy.rs"]
 mod soldier_proxy;
 #[cfg(test)]
