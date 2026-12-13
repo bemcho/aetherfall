@@ -4,10 +4,10 @@ set -eu
 
 tree=${PWQ_TREE:?Run this adapter in the playtest queue}
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+audit="$(dirname "$0")/check_font_audit.py"
 steps='waitlog:Agent\splaytest\squit\sshortcut:\sF12:10 sleep:2 shot:match'
 
-check_log() {
-    # The Match HUD exercises the body and mono faces on startup.
+check_game_log() {
     awk '
         BEGIN {
             settings = "Display settings: file=" ENVIRON["XDG_DATA_HOME"] "/aetherfall/settings.txt mode="
@@ -32,18 +32,10 @@ check_log() {
                 failed = 1
             }
         }
-        /Font audit run .*face=unknown-fallback/ {
-            print "Fallback font observed: " $0
-            failed = 1
-        }
-        /Font audit run entity=[^[:space:]]+ line=[0-9]+ run=[0-9]+ face="Inter" weight=400 index=0$/ { inter = 1 }
-        /Font audit run entity=[^[:space:]]+ line=[0-9]+ run=[0-9]+ face="IBM Plex Mono" weight=500 index=0$/ { mono = 1 }
         END {
             if (!ready || !quit) print "Missing Game ready or F12 shortcut evidence"
             if (!private_settings) print "Missing private settings evidence"
-            if (!inter) print "Missing shaped Inter Regular evidence"
-            if (!mono) print "Missing shaped IBM Plex Mono Medium evidence"
-            exit (failed || !ready || !quit || !private_settings || !inter || !mono)
+            exit (failed || !ready || !quit || !private_settings)
         }
     ' "$1"
 }
@@ -68,7 +60,13 @@ run_case() (
         printf '%s\n' "Missing retained walk log $log" >&2
         exit 1
     fi
-    if ! check_log "$log" >&2; then
+    failed=0
+    check_game_log "$log" >&2 || failed=1
+    if ! font_report=$(python3 "$audit" --retained "$log"); then
+        printf '%s\n' "$font_report" >&2
+        failed=1
+    fi
+    if [ "$failed" -ne 0 ]; then
         printf '%s\n' "Retained $scenario walk failed evidence checks in $log" >&2
         exit 1
     fi

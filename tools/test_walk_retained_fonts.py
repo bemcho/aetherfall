@@ -20,6 +20,8 @@ F12 = "Agent playtest quit shortcut: F12"
 SETTINGS = "Display settings: file=@settings@ mode=windowed size=1280x720 window=1280x720"
 INTER = 'Font audit run entity=531v0 line=0 run=0 face="Inter" weight=400 index=0'
 MONO = 'Font audit run entity=674v0 line=0 run=0 face="IBM Plex Mono" weight=500 index=0'
+HEADING = 'Font audit run entity=675v0 line=0 run=0 face="Space Grotesk" weight=600 index=0'
+MEDIUM = INTER.replace("weight=400", "weight=500")
 MESSAGES = (F12, "Font audit enabled", READY, SETTINGS, INTER, MONO)
 
 STUB = r"""
@@ -110,9 +112,11 @@ class RetainedFontsWalkTests(unittest.TestCase):
             result, calls = self.run_walk()
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(2, len(calls))
-            for call, scenario in zip(calls, SCENARIOS, strict=True):
+            names = ("skeleton", "sink-flood")
+            for call, scenario, name in zip(calls, SCENARIOS, names, strict=True):
                 out = Path(call["out"])
                 tag = call["args"][1]
+                self.assertTrue(tag.startswith(f"retained-{name}."))
                 self.assertEqual([
                     "-t", tag, "-c", str(self.tree), "-b", "target/playtest/aetherfall",
                     "-S", "1280x720", "-r", READY, "-i",
@@ -139,8 +143,8 @@ class RetainedFontsWalkTests(unittest.TestCase):
     def test_missing_evidence_in_either_scenario_fails(self):
         for scenario in ("skeleton", "sink_flood_and_fall"):
             for missing, diagnostic in (
-                (INTER, "Missing shaped Inter Regular evidence"),
-                (MONO, "Missing shaped IBM Plex Mono Medium evidence"),
+                (INTER, 'MISSING body face="Inter"'),
+                (MONO, 'MISSING mono face="IBM Plex Mono"'),
                 (READY, "Missing Game ready or F12 shortcut evidence"),
                 (F12, "Missing Game ready or F12 shortcut evidence"),
                 (SETTINGS, "Missing private settings evidence"),
@@ -155,15 +159,33 @@ class RetainedFontsWalkTests(unittest.TestCase):
         messages = (*MESSAGES[:4], 'Font audit loaded face="Inter" weight=400 index=0', MONO)
         result, _ = self.run_walk(skeleton={"messages": messages})
         self.assertEqual(1, result.returncode)
-        self.assertIn("Missing shaped Inter Regular evidence", result.stderr)
+        self.assertIn('MISSING body face="Inter"', result.stderr)
 
-    def test_fallback_is_rejected_even_with_both_bundled_faces(self):
-        fallback = "Font audit run entity=531v0 line=0 run=1 face=unknown-fallback blob=5 index=0"
-        result, calls = self.run_walk(sink_flood_and_fall={"messages": (*MESSAGES, fallback)})
+    def test_optional_bundled_roles_are_allowed_in_both_scenarios(self):
+        case = {"messages": (*MESSAGES, HEADING, MEDIUM)}
+        result, calls = self.run_walk(skeleton=case, sink_flood_and_fall=case)
+        self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(2, len(calls))
-        self.assertEqual(1, result.returncode)
-        self.assertIn("Fallback font observed", result.stderr)
-        self.assertIn(fallback, (Path(calls[-1]["out"]) / "game.log").read_text())
+
+    def test_invalid_runs_fail_in_either_scenario_even_with_both_required_faces(self):
+        required_and_optional = (*MESSAGES, HEADING, MEDIUM)
+        for scenario, call_count in (("skeleton", 1), ("sink_flood_and_fall", 2)):
+            for record, diagnostic in (
+                ("Font audit run entity=531v0 line=0 run=1 face=unknown-fallback blob=5 index=0",
+                 "FALLBACK face=unknown-fallback"),
+                (INTER.replace("weight=400", "weight=600"), 'UNEXPECTED face="Inter" weight=600'),
+                (MONO.replace("index=0", "index=1"), 'UNEXPECTED face="IBM Plex Mono" weight=500 index=1'),
+                (HEADING.replace("Space Grotesk", "System Sans"), 'UNEXPECTED face="System Sans"'),
+                ("Font audit run", "MALFORMED audit records=1"),
+            ):
+                with self.subTest(scenario=scenario, record=record):
+                    result, calls = self.run_walk(**{
+                        scenario: {"messages": (*required_and_optional, record)},
+                    })
+                    self.assertEqual(1, result.returncode)
+                    self.assertEqual(call_count, len(calls))
+                    self.assertIn(diagnostic, result.stderr)
+                    self.assertIn(record, (Path(calls[-1]["out"]) / "game.log").read_text())
 
     def test_asset_errors_and_settings_leaks_fail(self):
         for override, diagnostic in (
@@ -185,10 +207,12 @@ class RetainedFontsWalkTests(unittest.TestCase):
                 self.assertIn(f"Missing retained walk {filename}", result.stderr)
 
     def test_walker_failure_propagates_with_log_retained(self):
-        result, calls = self.run_walk(skeleton={"status": 37})
-        self.assertEqual(37, result.returncode)
-        self.assertTrue((Path(calls[0]["out"]) / "game.log").is_file())
-        self.assertNotIn("exited cleanly", result.stdout)
+        for scenario, tag_name in (("skeleton", "skeleton"), ("sink_flood_and_fall", "sink-flood")):
+            with self.subTest(scenario=scenario):
+                result, calls = self.run_walk(**{scenario: {"status": 37}})
+                self.assertEqual(37, result.returncode)
+                self.assertTrue((Path(calls[-1]["out"]) / "game.log").is_file())
+                self.assertNotIn(f"Retained {tag_name} walk observed", result.stdout)
 
 
 if __name__ == "__main__":
