@@ -21,7 +21,7 @@ use crate::{
     widgets::{self, PANEL_MARGIN_PX, WorldAnchorExclusion},
 };
 
-use super::{PreviewTable, layout::Place, text, views};
+use super::{HomeScene, PreviewTable, layout::Place, text, views};
 
 const PREVIEW_TOP_PX: f32 = 48.0;
 const PREVIEW_WIDTH_PX: f32 = 464.0;
@@ -202,7 +202,7 @@ fn spawn(
             },
             Pickable::IGNORE,
             GlobalZIndex(2),
-            DespawnOnExit(AppState::Home),
+            HomeScene,
         ))
         .id();
     let advance = if sim.blocked() {
