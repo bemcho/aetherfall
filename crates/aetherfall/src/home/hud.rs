@@ -19,7 +19,7 @@ use bevy::{
 };
 
 use super::{
-    PreviewTable,
+    HomeLook,
     driver::{HomeGame, HomeSystems},
     hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, hud_model},
@@ -332,7 +332,7 @@ pub(crate) fn add_hud(app: &mut App) {
     hud_alerts::add(app);
 }
 
-fn spawn_hud(mut commands: Commands, theme: Res<UiTheme>, look: Res<PreviewTable>) {
+fn spawn_hud(mut commands: Commands, theme: Res<UiTheme>, look: Res<HomeLook>) {
     spawn_purse(&mut commands, &theme, &look.text);
     spawn_board(&mut commands, &theme, &look.text);
     spawn_stack(&mut commands, &theme, &look.text);
@@ -708,10 +708,10 @@ fn stack_row_bundle(theme: &UiTheme) -> impl Bundle {
 pub(super) fn update_hud_state(
     game: Res<HomeGame>,
     selection: Res<HomeSelection>,
-    look: Res<PreviewTable>,
+    look: Res<HomeLook>,
     mut state: ResMut<HudState>,
 ) {
-    state.0 = Some(hud_model(&game.sim, &look.text, &look.layout, &selection));
+    state.0 = Some(hud_model(&game.sim, &look.text, &look.table, &selection));
 }
 
 /// The purse's four text lines, one query each.
@@ -920,7 +920,7 @@ fn day_index(day: Day) -> usize {
 
 fn sync_docket_days(
     state: Res<HudState>,
-    look: Res<PreviewTable>,
+    look: Res<HomeLook>,
     mut days: Query<&mut Text, With<DocketDays>>,
 ) {
     let Some(model) = state.0.as_ref() else {
@@ -1059,7 +1059,7 @@ fn fly_on_row_activate(_activate: On<Activate>, state: Res<HudState>, mut queue:
 
 fn advance_fly_queue(
     time: Res<Time<Real>>,
-    look: Res<PreviewTable>,
+    look: Res<HomeLook>,
     mut queue: ResMut<FlyQueue>,
     mut looks: MessageWriter<LookAt>,
 ) {
@@ -1078,7 +1078,7 @@ fn advance_fly_queue(
     } else {
         FLY_HOLD_MS
     };
-    fly(&look.layout, stop, &mut looks);
+    fly(&look.table, stop, &mut looks);
 }
 
 fn frame_ms(delta: Duration) -> u32 {
@@ -1586,7 +1586,10 @@ mod tests {
         );
         model.stack = Some(stack_row_of(&covenant(rings_left), &data, &text, &layout));
         app.insert_state(AppState::Loading)
-            .insert_resource(PreviewTable { layout, text })
+            .insert_resource(HomeLook {
+                table: layout,
+                text,
+            })
             .insert_resource(HudState(Some(model)));
         add_hud(&mut app);
         app.update();

@@ -27,7 +27,7 @@ use bevy::{
 use gt_camera::OrbitCameraSystems;
 use gt_settings::{Actions, ReduceMotion, SettingsSystems, settings_closed};
 
-use crate::{Action, AetherfallPlugin, AppState, home::layout::builtin_table, pause::pause_closed};
+use crate::{Action, AetherfallPlugin, AppState, home::driver::HomeLook, pause::pause_closed};
 
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
 const CLIFF_DEPTH_M: f32 = 220.0;
@@ -258,7 +258,8 @@ impl AetherfallPlugin {
             .add_systems(OnExit(AppState::Home), release_depth_prepass);
         }
 
-        app.insert_resource(SkyDeckAltitude(builtin_table().deck.top_alt_m as f32))
+        let deck = &app.world().resource::<HomeLook>().table.deck;
+        app.insert_resource(SkyDeckAltitude(deck.top_alt_m as f32))
             .add_systems(
                 PreUpdate,
                 toggle_sky
@@ -536,7 +537,10 @@ mod tests {
 
     use crate::{
         camera::{FAR_M, STRATEGY_NEAR_M},
-        home::layout::{Place, table_orbit},
+        home::{
+            driver::build_look,
+            layout::{Place, builtin_table, table_orbit},
+        },
         tests::{FRAME, Scratch, key, launch_app_with, tap},
     };
 
@@ -673,6 +677,7 @@ mod tests {
 
     fn sky_app() -> App {
         let mut app = App::new();
+        let flags = crate::args::parse(&[]).unwrap();
         app.add_plugins((
             MinimalPlugins,
             AssetPlugin::default(),
@@ -683,6 +688,7 @@ mod tests {
         .add_message::<bevy::window::WindowEvent>()
         .init_asset::<Mesh>()
         .init_resource::<Actions<Action>>()
+        .insert_resource(build_look(&flags).unwrap())
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(FRAME));
         AetherfallPlugin::add_home_sky(&mut app);
         app

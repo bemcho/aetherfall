@@ -106,6 +106,9 @@ pub enum Action {
     Group8,
     Group9,
     HomeAlerts,
+    HomePause,
+    HomeSlower,
+    HomeFaster,
 }
 
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -226,6 +229,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         home,
     };
     let agent_playtest = flags.agent_playtest;
+    home::add_home(app, &flags);
     let first_scene = if flags.battle_requested {
         AppState::Match
     } else {
@@ -309,6 +313,24 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::Tab),
         )
         .label("home_alerts", "Next alert")
+        .action(
+            "home_pause",
+            Action::HomePause,
+            Binding::Key(KeyCode::Space),
+        )
+        .label("home_pause", "Pause the Home clock")
+        .action(
+            "home_slower",
+            Action::HomeSlower,
+            Binding::Key(KeyCode::Minus),
+        )
+        .label("home_slower", "Set the Home clock to 1x")
+        .action(
+            "home_faster",
+            Action::HomeFaster,
+            Binding::Key(KeyCode::Equal),
+        )
+        .label("home_faster", "Set the Home clock to 3x")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")
