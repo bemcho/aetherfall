@@ -8,6 +8,8 @@ Choose one tier, surface and hit. The defaults are flat and idle. Supply one
 capsule baseline per repeat (its count label has no effect) and matching
 animation and fall trials at each count. Use repeat numbers 1, 2 and 3. Trials
 can come from separate batches, with only one capture per case and repeat.
+Each trial needs its own probe.csv and frames.csv. Links to another trial's
+raw traces do not count as independent evidence.
 Each repeat needs matching CPU model, architecture and power profile, and a
 native display query that confirms the current resolution is 1920x1080.
 Use --view both for independent close and wide matrices with matching build,
@@ -26,6 +28,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
+import stat
 import sys
 
 import summarize_soldier_probe as probe
@@ -55,9 +58,16 @@ DIRECTORY = re.compile(
 ACCEPTANCE = "M3R acceptance: undecided pending stock and scale, motion and natural-battle review."
 
 
+@dataclass(frozen=True)
+class Trial:
+    path: Path
+    report: probe.Report
+    is_stress: bool
+
+
 @dataclass
 class ViewEvidence:
-    trials: dict[tuple[tuple[str, int], int], list[tuple[Path, int]]] = field(
+    trials: dict[tuple[tuple[str, int], int], list[Trial]] = field(
         default_factory=lambda: defaultdict(list)
     )
     primary: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
@@ -202,6 +212,34 @@ def check_trial(out, label, repeat, order):
     return report, config
 
 
+def check_distinct_traces(trials):
+    traces = defaultdict(dict)
+    for trial in trials:
+        for name in ("probe.csv", "frames.csv"):
+            path = trial.path / name
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                # The trial summary already handles missing files and dangling links.
+                continue
+            except OSError as error:
+                trial.report.require(False, f"{name}: cannot identify raw trace ({error})")
+                continue
+            if stat.S_ISREG(info.st_mode):
+                traces[info.st_dev, info.st_ino].setdefault(trial.path, (path, trial))
+
+    for references in traces.values():
+        if len(references) < 2:
+            continue
+        # A stress trial can invalidate another stress trial, but never a primary one.
+        (first_path, first), *others = sorted(references.values(), key=lambda entry: entry[1].is_stress)
+        for path, trial in others:
+            message = f"shared raw trace: {first_path} and {path} refer to the same file"
+            trial.report.require(False, message)
+            if trial.is_stress == first.is_stress:
+                first.report.require(False, message)
+
+
 def candidate_capacity(prefix):
     candidate = str(prefix) if prefix >= MIN_CAPACITY else "none"
     return f"{candidate} (minimum {MIN_CAPACITY}, target 10, ceiling 20)"
@@ -220,11 +258,11 @@ def check_view(evidence: ViewEvidence) -> ViewResult:
                 lines.append(f"INCOMPLETE: {name}, missing repeat {repeat}")
                 codes.append(probe.EXIT_INCOMPLETE)
             elif len(runs) > 1:
-                duplicate_paths = ", ".join(str(path) for path, _ in runs)
+                duplicate_paths = ", ".join(str(run.path) for run in runs)
                 lines.append(f"INVALID: {name}, duplicate repeat {repeat}: {duplicate_paths}")
                 codes.append(probe.EXIT_INVALID)
             else:
-                codes.append(runs[0][1])
+                codes.append(runs[0].report.code)
         cases[case] = combine(codes)
         lines.append(f"{name} repeats 1–3: {', '.join(RESULT[code] for code in codes)}")
 
@@ -261,7 +299,7 @@ def check_matrix(paths, tier, view, surface="flat", hit="idle"):
     views = VIEWS if view == "both" else (view,)
     evidence = {name: ViewEvidence() for name in views}
     unassigned = ViewEvidence() if view == "both" else evidence[view]
-    details = []
+    trials = []
     for out in sorted(map(Path, paths)):
         match = DIRECTORY.fullmatch(out.name)
         if match is None:
@@ -282,13 +320,15 @@ def check_matrix(paths, tier, view, surface="flat", hit="idle"):
             continue
         case = BASELINE if mode == "capsule" else (mode, int(count))
         report, config = check_trial(out, ",".join(fields), repeat, order)
-        view_evidence.trials[case, int(repeat)].append((out, report.code))
+        trial = Trial(out, report, is_stress)
+        view_evidence.trials[case, int(repeat)].append(trial)
+        trials.append(trial)
         configuration = view_evidence.stress if is_stress else view_evidence.primary
         for key, value in config.items():
             if value:
                 configuration[key].add(value)
-        details += [f"\n{out}", report.render()]
 
+    check_distinct_traces(trials)
     results = {name: check_view(trials) for name, trials in evidence.items()}
     lines = []
     if view == "both":
@@ -312,6 +352,9 @@ def check_matrix(paths, tier, view, surface="flat", hit="idle"):
     for name, result in results.items():
         lines.append(f"M3R timing matrix for {tier}/{name}/{surface}/{hit}")
         lines.extend(result.lines)
+    details = []
+    for trial in trials:
+        details.extend((f"\n{trial.path}", trial.report.render()))
     return code, "\n".join([*lines, ACCEPTANCE, *details])
 
 
