@@ -13,3 +13,6 @@ af_cards.workspace = true
 af_sim.workspace = true
 serde.workspace = true
 ron.workspace = true
+
+[dev-dependencies]
+af_cards = { workspace = true, features = ["testkit"] }

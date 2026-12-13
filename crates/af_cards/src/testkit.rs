@@ -286,3 +286,177 @@ fn method(id: &str, n: usize) -> Use {
     };
     row(id, Area::Science, effects, vec![cost])
 }
+
+/// The draw fixture of M16: six PLA tier-2 cards whose tags give every draw weight, two Primers
+/// and `test:x3`, a tier-3 card that a tier-2 draw must leave out. It stays apart from
+/// [`fixture_slice`], which mirrors the shipped pack.
+pub fn test_pack() -> SlicePack {
+    let cards = test_pack_cards();
+    let pack = Pack {
+        id: "test".into(),
+        title: "Test pack".into(),
+        version: (0, 1, 0),
+        format: PACK_FORMAT,
+        card_count: cards.len() as u32,
+        content_hash: content_hash(write_cards(&cards).as_bytes()),
+        build_date: TEST_DATE.into(),
+        sources: vec![],
+    };
+    SlicePack { pack, cards }
+}
+
+const TEST_DATE: &str = "2026-12-11";
+const TEST_AUTHOR: &str = "Ada Sample";
+const PAPER_LICENCE_URL: &str = "https://creativecommons.org/licenses/by/4.0/";
+
+// A lead is `known` plus the first sentence of `found`: 10 + 15 words, within the 20 to 40 that
+// the test pack's leads keep to.
+const KNOWN: &str = "Surveyors have long logged the winds of the test world.";
+const FOUND_FIRST: &str =
+    "A new survey found that winds grow steadily stronger at greater heights above the ground.";
+const FOUND_NEXT: &str = "The same pattern held in every season.";
+
+// (id, tags, tier). The weather cards come first, so `test:w1` is card number 1 and its arXiv ID
+// is the 2401.00001 that the Library's page test reads.
+const TEST_POOL_CARDS: [(&str, &str, u8); 7] = [
+    ("test:w1", "weather", 2),
+    ("test:w2", "weather climate", 2),
+    ("test:c1", "climate", 2),
+    ("test:c2", "climate weather", 2),
+    ("test:g1", "giant-planets", 2),
+    ("test:g2", "giant-planets weather", 2),
+    ("test:x3", "weather", 3),
+];
+
+// (id, founding, tag)
+const TEST_PRIMERS: [(&str, &str, &str); 2] = [
+    ("test:p1", "PLA-1a", "climate"),
+    ("test:p2", "PLA-2b", "weather"),
+];
+
+/// The cards in id order, as `load_pack` returns them from `write_cards`.
+fn test_pack_cards() -> Vec<Card> {
+    let mut cards = Vec::new();
+    for (id, tags, tier) in TEST_POOL_CARDS {
+        let number = cards.len() + 1;
+        let game = test_game(id, number, tags, tier);
+        cards.push(test_card(id, number, game));
+    }
+    for (id, founding, tag) in TEST_PRIMERS {
+        let number = cards.len() + 1;
+        let game = test_primer_game(number, tag, founding);
+        cards.push(test_card(id, number, game));
+    }
+    cards.sort_by_key(|card| card.id.clone());
+    cards
+}
+
+fn test_game(id: &str, number: usize, tags: &str, tier: u8) -> GameHalf {
+    let mut game = game(number, tags);
+    game.tier = tier;
+    game.bridge = Some("The surveyors use the wind estimates to choose a safer route.".into());
+    game.uses = uses(id, number);
+    game.common_use = Some(row(id, Area::Common, vec![Effect::Text], vec![]));
+    game
+}
+
+fn test_primer_game(number: usize, tag: &str, founding: &str) -> GameHalf {
+    let mut game = game(number, tag);
+    game.primer_of = Some(founding.into());
+    game
+}
+
+/// A Real card from arXiv whose `source_url` is `https://arxiv.org/abs/0000.0000<number>`.
+fn test_card(id: &str, number: usize, game: GameHalf) -> Card {
+    let primer = game.primer_of.is_some();
+    let source_id = format!("2401.{number:05}");
+    let title = format!("Wind observations {number}");
+    let real = RealHalf {
+        title: title.clone(),
+        authors: vec![TEST_AUTHOR.into()],
+        author_count: 1,
+        byline: None,
+        year: 2021,
+        venue: "Test Journal".into(),
+        status: if primer {
+            Status::Established
+        } else {
+            Status::Preprint
+        },
+        source_url: format!("https://arxiv.org/abs/0000.0000{number}"),
+        doi: None,
+        known: KNOWN.into(),
+        found: format!("{FOUND_FIRST} {FOUND_NEXT}"),
+        matters: "Better wind estimates help planners choose safer routes.".into(),
+        terms: vec![("altitude".into(), "height above sea level".into())],
+        abstract_text: (!primer).then(|| "Fixture abstract $alpha$.".into()),
+    };
+    let prov = Provenance {
+        source: "arXiv".into(),
+        source_id: source_id.clone(),
+        facts_from: "arXiv".into(),
+        licence: "CC0-1.0 (metadata)".into(),
+        licence_url: "https://creativecommons.org/publicdomain/zero/1.0/".into(),
+        paper_licence_url: (!primer).then(|| PAPER_LICENCE_URL.into()),
+        licence_seen_on: TEST_DATE.into(),
+        licence_seen_by: SeenBy::Tool,
+        abstract_ok: true,
+        attribution: format!("{TEST_AUTHOR}, \"{title}\" (2021). arXiv:{source_id}."),
+        drafted_by: "Test draft 1".into(),
+        reviewed_by: "Test check 1".into(),
+        reviewed_on: TEST_DATE.into(),
+        retraction_checked_on: TEST_DATE.into(),
+    };
+    Card {
+        id: id.into(),
+        rev: 1,
+        kind: CardKind::Real,
+        fixed: false,
+        retired: false,
+        real: Some(real),
+        game: Some(game),
+        prov,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::price::builtin_band;
+    use crate::text::{first_sentence, words};
+
+    #[test]
+    fn test_pack_is_a_pack_the_loader_accepts() {
+        let pack = test_pack();
+        let layout = ron::ser::PrettyConfig::new();
+        let pack_ron = ron::ser::to_string_pretty(&pack.pack, layout).unwrap();
+        let cards_ron = write_cards(&pack.cards);
+        let loaded = load_pack(&pack_ron, cards_ron.as_bytes(), &[], false);
+        assert_eq!(loaded, Ok(pack));
+    }
+
+    #[test]
+    fn every_test_pack_lead_is_20_to_40_words() {
+        let abbreviations = builtin_band().text.abbreviations;
+        for card in test_pack().pool() {
+            let real = card.real.as_ref().unwrap();
+            let known = words(&real.known);
+            let found = words(first_sentence(&real.found, &abbreviations));
+            let lead_words = known + found;
+            assert!(
+                (20..=40).contains(&lead_words),
+                "{}: {lead_words} words",
+                card.id
+            );
+        }
+    }
+
+    #[test]
+    fn test_w1_has_the_term_uses_and_arxiv_id_the_library_page_test_reads() {
+        let pack = test_pack();
+        let w1 = pack.card("test:w1").unwrap();
+        assert_eq!(w1.real.as_ref().unwrap().terms.len(), 1);
+        assert_eq!(w1.game.as_ref().unwrap().uses.len(), 3);
+        assert_eq!(w1.prov.source_id, "2401.00001");
+    }
+}
