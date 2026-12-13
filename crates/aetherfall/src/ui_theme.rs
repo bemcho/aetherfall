@@ -158,6 +158,8 @@ fn install_ui_theme(
     screen.panel = UiTheme::PANEL_BG;
     screen.panel_border = UiTheme::PANEL_BORDER;
     screen.panel_border_width = SURFACE_BORDER_PX;
+    // The Settings template also uses this size for panel spacing.
+    screen.font_size = 16.0;
     screen.motion = motion();
     screen.raised = raised(Elevation::Dialog.spec());
     screen.row_gap = ROW_GAP_PX;
@@ -1022,6 +1024,9 @@ mod tests {
         assert_eq!(fill.0, UiTheme::PANEL_BG);
         assert_eq!(*border, BorderColor::all(UiTheme::PANEL_BORDER));
         assert_eq!(panel.border, UiRect::all(Val::Px(1.0)));
+        assert_eq!(panel.padding, UiRect::all(px(16)));
+        assert_eq!(panel.row_gap, px(16));
+        assert_eq!(panel.max_height, Val::Auto);
         let root = parent(&app, entity);
         assert_eq!(
             app.world().get::<BackgroundColor>(root).unwrap().0,
@@ -1031,6 +1036,8 @@ mod tests {
         assert_text(&mut app, "Audio", UiTheme::PRIMARY_TEXT, UiFont::Heading);
         assert_text(&mut app, "1280x720", UiTheme::PRIMARY_TEXT, UiFont::Mono);
         assert_selected_tab(&mut app, "Display");
+        let label = assert_text(&mut app, "Mode", UiTheme::ON_ACCENT, UiFont::Body);
+        assert_font(&app, label, UiFont::Body, 16.0);
         let mode = assert_settings_row(&mut app, "Mode", true);
         for label in ["Resolution", "VSync", "Reduce motion"] {
             assert_settings_row(&mut app, label, false);
@@ -1077,13 +1084,33 @@ mod tests {
         assert_settings_row(&mut app, crate::text::PAUSE_CONTROL, true);
         assert_settings_row(&mut app, "Stop the selection", false);
         let reset = assert_text(&mut app, "Reset", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
+        assert_font(&app, reset, UiFont::BodyMedium, 16.0);
         assert_padding(&app, parent(&app, reset), UiRect::axes(px(8), px(2)));
+        let apply = assert_text(&mut app, "Apply", UiTheme::ON_ACCENT, UiFont::BodyMedium);
         let back = assert_text(&mut app, "Back", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
-        assert_padding(&app, parent(&app, back), CONTROL_LABEL_PADDING);
+        let world = app.world();
+        assert_eq!(world.get::<Node>(entity).unwrap().max_height, percent(98));
+        assert_eq!(world.get::<Node>(body).unwrap().min_height, px(0));
+        let body_children = world.get::<Children>(body).unwrap();
+        assert_eq!(body_children.len(), 3);
+        let viewport = world.get::<Node>(body_children[1]).unwrap();
+        assert_eq!(viewport.overflow, Overflow::scroll_y());
+        assert_eq!(viewport.min_height, px(0));
+        for label in [apply, back] {
+            let hit = parent(&app, parent(&app, label));
+            assert_eq!(parent(&app, hit), body_children[2]);
+            assert_action(&app, hit);
+        }
         assert_surface(
             &app,
             parent(&app, back),
             ButtonLook::Slate.spec(ButtonState::Rest),
+        );
+        tap(&mut app, KeyCode::Tab);
+        assert_selected_tab(&mut app, "Display");
+        assert_eq!(
+            app.world().get::<Node>(entity).unwrap().max_height,
+            Val::Auto
         );
     }
 
@@ -1140,11 +1167,11 @@ mod tests {
             world.get::<Node>(body).unwrap().flex_direction,
             FlexDirection::Column
         );
-        assert_eq!(
-            world.get::<Node>(panel).unwrap().width,
-            px(screen.panel_width)
-        );
-        assert_font(&app, note, UiFont::Body, screen.font_size);
+        let panel = world.get::<Node>(panel).unwrap();
+        assert_eq!(panel.width, px(screen.panel_width));
+        assert_eq!(panel.padding, UiRect::all(px(16)));
+        assert_eq!(panel.row_gap, px(16));
+        assert_font(&app, note, UiFont::Body, 16.0);
     }
 
     fn assert_settings_row(app: &mut App, name: &str, selected: bool) -> Entity {

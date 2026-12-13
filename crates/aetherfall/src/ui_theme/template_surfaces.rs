@@ -252,4 +252,13 @@ fn layout_settings(
         }
         commands.entity(note).insert(LineHeight::default());
     }
+
+    // The template caps scrolling pages at the window height. Leave a small
+    // margin for the panel border while the list still takes the spare space.
+    if pending.is_none()
+        && let Ok(mut panel_node) = nodes.get_mut(panel)
+        && panel_node.max_height == percent(100)
+    {
+        panel_node.max_height = percent(98);
+    }
 }
