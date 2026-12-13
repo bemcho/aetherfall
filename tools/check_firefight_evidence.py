@@ -10,11 +10,13 @@ CAPTURES = (
     "start", "selected", "recalled", "attack_mode",
     "advancing", "contact", "holding", "late",
 )
+ZOOM_TAGS = ("firefight-200m", "firefight-1500m")
+ZOOM_CAPTURES = ("contact", "tracers")
 
 # T13 step 5. Capture labels point to candidate stills for the reviewer.
 REVIEW_CHECKLIST = (
-    "Use contact to check whether tracers show who is shooting whom. The walk uses "
-    "260 m. Dedicated captures at 200 m and 1,500 m are missing.",
+    "Use the dedicated tracers frames to check who is shooting whom at 200 m and "
+    "1,500 m. Compare each with its contact frame. The standard contact is at 260 m.",
     "Use contact, holding and late to inspect the readouts for squad health, all "
     "five soldier segments and the suppression bar. Check in play that Pinned is obvious. "
     "A capture timed to the Pinned state is missing.",
@@ -47,6 +49,18 @@ def capture_status(path):
     return "PRESENT"
 
 
+def inventory_captures(playtest_dir, tag, labels):
+    walk_dir = playtest_dir / f"walk-{tag}"
+    print(f"M3 T13 retained captures in {walk_dir}")
+    present = 0
+    for label in labels:
+        path = walk_dir / f"{tag}-{label}.png"
+        status = capture_status(path)
+        print(f"  {status}  {path.name}")
+        present += status == "PRESENT"
+    return present
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -55,24 +69,34 @@ def main():
     parser.add_argument(
         "job_dir", type=Path, help="retained Roadside Queue job directory containing out/"
     )
+    parser.add_argument(
+        "--require-zoom", action="store_true",
+        help="also require contact and tracers frames from both dedicated zoom walks",
+    )
     args = parser.parse_args()
-    walk_dir = args.job_dir / "out/target/playtest/walk-firefight"
+    playtest_dir = args.job_dir / "out/target/playtest"
 
-    print(f"M3 T13 retained captures in {walk_dir}")
-    present = 0
-    for label in CAPTURES:
-        path = walk_dir / f"firefight-{label}.png"
-        status = capture_status(path)
-        print(f"  {status}  {path.name}")
-        present += status == "PRESENT"
+    present = inventory_captures(playtest_dir, "firefight", CAPTURES)
+    zoom_present = sum(
+        inventory_captures(playtest_dir, tag, ZOOM_CAPTURES) for tag in ZOOM_TAGS
+    )
 
     complete = present == len(CAPTURES)
     summary = "complete" if complete else "incomplete"
     print(f"\nCapture inventory {summary} ({present}/{len(CAPTURES)} required stills present).")
+    zoom_total = len(ZOOM_TAGS) * len(ZOOM_CAPTURES)
+    zoom_complete = zoom_present == zoom_total
+    zoom_summary = "complete" if zoom_complete else "incomplete"
+    zoom_requirement = "required" if args.require_zoom else "optional"
+    print(
+        f"Zoom capture inventory {zoom_summary} "
+        f"({zoom_present}/{zoom_total} zoom stills present, {zoom_requirement})."
+    )
+    print("Inventory checks for nonempty regular files only.")
     print("Human review pending for all T13 checks in stills and live play.")
     for number, item in enumerate(REVIEW_CHECKLIST, start=1):
         print(f"  {number}. {item}")
-    return 0 if complete else 1
+    return 0 if complete and (not args.require_zoom or zoom_complete) else 1
 
 
 if __name__ == "__main__":
