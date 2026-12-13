@@ -8,9 +8,10 @@ conditions and pass criteria. Measured results belong in the retained job output
 
 Run the offline tools from the root of this checkout. The summary and matrix
 checker read retained trial directories and print their reports to stdout.
-The walker has a help command that exits without starting a trial.
+The help commands exit without reading trial evidence or starting a trial.
 
 ```bash
+python3 -B tools/summarize_soldier_probe.py --help
 python3 -B tools/check_soldier_matrix.py --help
 bash tools/walk_soldier_probe.sh --help
 ```
@@ -19,8 +20,9 @@ bash tools/walk_soldier_probe.sh --help
 
 Set `EVIDENCE_DIR` to the absolute path of a retained `target/playtest` directory.
 Replace the example trial name with an existing directory to summarize one window.
-Running the summarizer with zero arguments prints usage and exits `2`. Its
-single-argument interface treats `--help` as a directory path.
+Run the summarizer with `-h` or `--help` on its own for usage, required files,
+and exit statuses. Help prints to stdout and exits `0`. Running the summarizer
+with zero arguments prints usage to stderr and exits `2`.
 
 ```bash
 python3 -B tools/summarize_soldier_probe.py \
