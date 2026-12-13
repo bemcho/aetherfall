@@ -18,7 +18,7 @@ ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 RUN_MARKER = re.compile(r"\bFont audit run\b")
 # The largest fields are 64-bit integers, which need at most 20 digits.
 DECIMAL = r"(?:0|[1-9][0-9]{0,19})"
-ENTITY = rf"(?:{DECIMAL}v{DECIMAL}|PLACEHOLDER)"
+ENTITY = rf"{DECIMAL}v{DECIMAL}"
 RUN_POSITION = rf" entity={ENTITY} line={DECIMAL} run={DECIMAL} "
 BUNDLED = re.compile(RUN_POSITION + rf'face="([^"]+)" weight=({DECIMAL}) index=({DECIMAL})')
 FALLBACK = re.compile(RUN_POSITION + rf"face=unknown-fallback blob=({DECIMAL}) index=({DECIMAL})")

@@ -133,6 +133,7 @@ class FontAuditTests(unittest.TestCase):
             "Font audit run",
             'Font audit run\tentity=6v0 line=0 run=0 face="Inter" weight=400 index=0',
             'Font audit run entity=invalid line=0 run=0 face="Inter" weight=400 index=0',
+            'Font audit run entity=PLACEHOLDER line=0 run=0 face="Inter" weight=400 index=0',
             'Font audit run entity=6v0 line=0 run=0 face="Inter" weight=400 index=0 extra',
             'Font audit run entity=6v0 line=0 run=0 face="Inter" weight=0400 index=0',
             'Font audit run entity=6v0 line=0 run=0 face="Inter" weight=400 index=' + "9" * 5000,
