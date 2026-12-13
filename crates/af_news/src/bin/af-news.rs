@@ -1,14 +1,18 @@
-//! `af-news`: lists the feeds of a source set and parses saved feed files. It does no
-//! networking: the files it reads were fetched by something else.
+//! `af-news`: lists the feeds of a source set, parses saved feed files and stages a cache from
+//! them. It does no networking: the files it reads were fetched by something else.
 
 use af_cards::price::builtin_band;
-use af_news::date::iso_date;
+use af_news::cache::{self, Cache};
+use af_news::date::{day_of, iso_date};
 use af_news::parse::{NewsItem, parse};
-use af_news::{NewsConfig, SourceSet, builtin_config};
+use af_news::{Feed, NewsConfig, SourceSet, builtin_config};
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: af-news feeds [--set world|europe|both]\n       \
-                     af-news parse --feed ID FILE";
+                     af-news parse --feed ID FILE\n       \
+                     af-news stage --out FILE FIXTURE.xml...";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -30,6 +34,7 @@ fn run(arguments: &[&str]) -> Result<String, String> {
     match arguments {
         ["feeds", options @ ..] => list_feeds(&config, options),
         ["parse", options @ ..] => parse_file(&config, options),
+        ["stage", options @ ..] => stage(&config, options),
         _ => Err(USAGE.to_string()),
     }
 }
@@ -70,6 +75,56 @@ fn parse_file(config: &NewsConfig, options: &[&str]) -> Result<String, String> {
 fn report(items: &[NewsItem]) -> String {
     let summary = format!("parse ok: {} items", items.len());
     lines(items.iter().map(item_line).chain(std::iter::once(summary)))
+}
+
+/// Writes a cache for saved feed files: each file's stem names its feed, both of its times are
+/// now, and every item is restaged so that the newest is today.
+fn stage(config: &NewsConfig, options: &[&str]) -> Result<String, String> {
+    let (out, files) = match options {
+        ["--out", out, files @ ..] if !files.is_empty() => (*out, files),
+        _ => return Err(USAGE.to_string()),
+    };
+    let now_s = unix_seconds()?;
+    let abbreviations = builtin_band().text.abbreviations;
+    let mut items = Vec::new();
+    let mut staged_ids = Vec::new();
+    for file in files {
+        let feed = staged_feed(config, file)?;
+        let read = std::fs::read_to_string(file);
+        let xml = read.map_err(|error| format!("cannot read {file}: {error}"))?;
+        items.extend(parse(feed, &xml, config, &abbreviations)?);
+        staged_ids.push(feed.id.clone());
+    }
+    let today = day_of(now_s);
+    let times: BTreeMap<String, u64> = staged_ids.iter().map(|id| (id.clone(), now_s)).collect();
+    let staged_cache = Cache {
+        attempted_s: times.clone(),
+        fetched_s: times,
+        items: cache::restage(items, today),
+    };
+    cache::write(Path::new(out), &staged_cache)?;
+    Ok(format!(
+        "stage ok: {} items -> {out}\n",
+        staged_cache.items.len()
+    ))
+}
+
+/// The configured feed a saved file is named after: its file stem is the feed ID.
+fn staged_feed<'a>(config: &'a NewsConfig, file: &str) -> Result<&'a Feed, String> {
+    let stem = Path::new(file)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| format!("{file}: has no feed name"))?;
+    config
+        .feed(stem)
+        .ok_or_else(|| format!("unknown feed `{stem}`: {file}"))
+}
+
+fn unix_seconds() -> Result<u64, String> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("the system clock is before 1970: {error}"))?;
+    Ok(elapsed.as_secs())
 }
 
 fn item_line(item: &NewsItem) -> String {
@@ -150,9 +205,15 @@ mod tests {
     #[test]
     fn no_command_or_an_unknown_one_prints_the_usage() {
         let no_command = run(&[]);
-        let unknown_command = run(&["stage"]);
+        let unknown_command = run(&["jump"]);
         let missing_options = run(&["parse", "physorg-engineering"]);
-        for result in [no_command, unknown_command, missing_options] {
+        let stage_without_out = run(&["stage", "physorg-engineering.xml"]);
+        for result in [
+            no_command,
+            unknown_command,
+            missing_options,
+            stage_without_out,
+        ] {
             assert!(result.unwrap_err().contains("usage"));
         }
     }
