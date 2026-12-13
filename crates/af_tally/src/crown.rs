@@ -7,7 +7,7 @@
 use crate::data::StepA;
 use crate::height::crown_s_pm;
 use crate::outline;
-use crate::seed::{Casting, IOTA_COUNT, TallySeed, species};
+use crate::seed::{Casting, IOTA_COUNT, PARAMETER_MAX, TallySeed, species};
 use crate::spec::TallySpec;
 use af_cards::use_row::Field;
 use std::f64::consts::PI;
@@ -27,12 +27,10 @@ const THOUSANDTHS: f64 = 1_000.0;
 const DEPTH_IOTA: usize = 4;
 const DOME_IOTA: usize = 5;
 const TURN_IOTA: usize = 6;
-/// σ and ι each run from 0 to 7 (ADD L668).
-const PARAMETER_MAX: i32 = 7;
 /// A face's normal is a vector of this length in µm, so that its components keep six places.
 const NORMAL_UM: i32 = 1_000_000;
 /// COM's k picks the rule and not a count, so no count of it can fail to show (ADD L675).
-const COM_SHOWS_ITS_TAG: bool = true;
+const COM_COUNT_ALWAYS_SHOWN: bool = true;
 
 /// A sample of the crown seen in the crown's own frame: the outline's frame turned back by the
 /// crown's turn, ι6 · 45° (ADD L668). `u_pm` and `crown_radius_um` belong to the sample's place
@@ -165,7 +163,7 @@ pub fn count_shown(input: &CrownInput, data: &StepA) -> bool {
         Field::ENG => eng_spokes(input, data).1,
         Field::PHY => phy_waves(input, data).shown,
         Field::MAT => mat_faces(input, data).1,
-        Field::COM => COM_SHOWS_ITS_TAG,
+        Field::COM => COM_COUNT_ALWAYS_SHOWN,
         Field::BIO => bio_arms(input, data).1,
     }
 }
@@ -206,7 +204,7 @@ fn relief_depth_um(iota: &[u8; IOTA_COUNT], data: &StepA) -> i32 {
 }
 
 fn turn_mdeg(input: &CrownInput, data: &StepA) -> i32 {
-    i32::from(input.iota[TURN_IOTA]) * data.relief.turn_per_iota_mdeg
+    iota_of(input, TURN_IOTA) * data.relief.turn_per_iota_mdeg
 }
 
 /// The point as the crown sees it once the crown is turned by `turn_mdeg` counter-clockwise.
@@ -234,6 +232,11 @@ fn count_of(rule: u32) -> i32 {
 /// Species parameter σ`index` of the card: the same for every player (ADD L668).
 fn sigma(input: &CrownInput, index: u32) -> i32 {
     i32::from(species(input.card_id, index))
+}
+
+/// Individual parameter ι`index` of the casting (ADD L668).
+fn iota_of(input: &CrownInput, index: usize) -> i32 {
+    i32::from(input.iota[index])
 }
 
 /// `ridge(d)` of ADD L666 in per-mille: 1,000 within `width − 2e` of a centre line, falling to 0
@@ -339,8 +342,8 @@ fn pla_pattern(input: &CrownInput, p: &CrownPoint, data: &StepA) -> Pattern {
 /// crown's width, started at 45° ι1.
 fn band_wave_um(input: &CrownInput, x_um: i32, width_um: i32, data: &StepA) -> i32 {
     let rules = &data.crowns.pla;
-    let amplitude_um = rules.wave_per_iota_um * i32::from(input.iota[WAVE_SIZE_IOTA]);
-    let start_mdeg = rules.wave_phase_per_iota_mdeg * i32::from(input.iota[WAVE_START_IOTA]);
+    let amplitude_um = rules.wave_per_iota_um * iota_of(input, WAVE_SIZE_IOTA);
+    let start_mdeg = rules.wave_phase_per_iota_mdeg * iota_of(input, WAVE_START_IOTA);
     let turns_mdeg = i64::from(x_um) * i64::from(FULL_TURN_MDEG) / i64::from(width_um);
     let angle_mdeg = (turns_mdeg % i64::from(FULL_TURN_MDEG)) as i32 + start_mdeg;
     rounded(f64::from(amplitude_um) * libm::sin(outline::rad(angle_mdeg)))
@@ -381,7 +384,6 @@ struct VortexPlace {
 impl Vortex {
     fn of(input: &CrownInput, extent: &Extent, data: &StepA) -> Vortex {
         let rules = &data.crowns.pla;
-        let iota = |index: usize| i32::from(input.iota[index]);
         let size_pm = rules.vortex_base_pm + rules.vortex_per_sigma_pm * sigma(input, 0);
         let half_height_um = scaled(extent.half_length_um, size_pm, PER_MILLE);
         let last_place = count_of(rules.vortex_places) - 1;
@@ -391,12 +393,12 @@ impl Vortex {
             centre_um: (
                 scaled(
                     extent.half_width_um,
-                    place_pm(iota(VORTEX_ACROSS_IOTA)),
+                    place_pm(iota_of(input, VORTEX_ACROSS_IOTA)),
                     PER_MILLE,
                 ),
                 scaled(
                     extent.half_length_um,
-                    place_pm(iota(VORTEX_ALONG_IOTA)),
+                    place_pm(iota_of(input, VORTEX_ALONG_IOTA)),
                     PER_MILLE,
                 ),
             ),
@@ -505,21 +507,21 @@ struct Wheel<'a> {
 impl<'a> Wheel<'a> {
     fn of(input: &CrownInput, data: &'a StepA) -> Wheel<'a> {
         let rules = &data.crowns.eng;
-        let iota = |index: usize| i32::from(input.iota[index]);
         let (spokes, shown) = eng_spokes(input, data);
         let per_spoke = rules.teeth_per_spoke[(sigma(input, 1) % 2) as usize];
         let limit = readable_around(input.tier, data);
         let (teeth, _) = count_or_smallest(spokes * per_spoke, 0, limit);
+        let rim_width_pm = rules.rim_base_pm + rules.rim_per_iota_pm * iota_of(input, RIM_IOTA);
         Wheel {
             data,
             tier: input.tier,
             turn_mdeg: turn_mdeg(input, data),
             spokes: count_of(spokes),
             shown,
-            hub_edge_pm: rules.hub_base_pm + rules.hub_per_iota_pm * iota(HUB_IOTA),
-            rim_edge_pm: PER_MILLE - (rules.rim_base_pm + rules.rim_per_iota_pm * iota(RIM_IOTA)),
-            rim_twist_mdeg: rules.twist_per_iota_mdeg * iota(TWIST_IOTA),
-            hub_taper_um: rules.taper_per_iota_um * iota(TAPER_IOTA),
+            hub_edge_pm: rules.hub_base_pm + rules.hub_per_iota_pm * iota_of(input, HUB_IOTA),
+            rim_edge_pm: PER_MILLE - rim_width_pm,
+            rim_twist_mdeg: rules.twist_per_iota_mdeg * iota_of(input, TWIST_IOTA),
+            hub_taper_um: rules.taper_per_iota_um * iota_of(input, TAPER_IOTA),
             teeth: count_of(teeth),
             has_chords: sigma(input, 0) % 2 == 1,
         }
@@ -637,17 +639,20 @@ fn phy_waves(input: &CrownInput, data: &StepA) -> Waves {
 fn phy_pattern(input: &CrownInput, p: &CrownPoint, data: &StepA) -> Pattern {
     let rules = &data.crowns.phy;
     let waves = phy_waves(input, data);
-    let iota = |index: usize| i32::from(input.iota[index]);
     let plate = Plate {
         n: waves.n,
         m: waves.m,
-        sign: if iota(SIGN_IOTA) % 2 == 0 { 1 } else { -1 },
-        zoom_pm: rules.zoom_base_pm + rules.zoom_per_iota_pm * iota(ZOOM_IOTA),
-        shift_steps: iota(SLIDE_IOTA),
+        sign: if iota_of(input, SIGN_IOTA) % 2 == 0 {
+            1
+        } else {
+            -1
+        },
+        zoom_pm: rules.zoom_base_pm + rules.zoom_per_iota_pm * iota_of(input, ZOOM_IOTA),
+        shift_steps: iota_of(input, SLIDE_IOTA),
         phase_steps: count_of(rules.phase_steps),
         radius_um: p.crown_radius_um,
     };
-    let width_um = rules.ridge_base_um + rules.ridge_per_iota_um * iota(RIDGE_IOTA);
+    let width_um = rules.ridge_base_um + rules.ridge_per_iota_um * iota_of(input, RIDGE_IOTA);
     let distance_um = plate.distance_to_nodal_line_um(p.x_um, p.y_um);
     Pattern {
         f_pm: ridge_pm(distance_um, width_um, data),
@@ -779,7 +784,7 @@ fn face_azimuths_mdeg(input: &CrownInput, faces: u32, data: &StepA) -> Vec<i32> 
 fn face_jitter_mdeg(input: &CrownInput, face: u32, data: &StepA) -> i32 {
     let rules = &data.crowns.mat;
     let value = sigma(input, rules.jitter_species_from + face);
-    value * 2 * rules.jitter_max_mdeg / PARAMETER_MAX - rules.jitter_max_mdeg
+    value * 2 * rules.jitter_max_mdeg / i32::from(PARAMETER_MAX) - rules.jitter_max_mdeg
 }
 
 /// A faceted gem: planes falling away from the apex round a flat table.
@@ -797,8 +802,7 @@ struct Gem {
 impl Gem {
     fn of(input: &CrownInput, faces: u32, data: &StepA) -> Gem {
         let rules = &data.crowns.mat;
-        let iota = |index: usize| i32::from(input.iota[index]);
-        let tilt_mdeg = rules.tilt_base_mdeg + rules.tilt_per_iota_mdeg * iota(0);
+        let tilt_mdeg = rules.tilt_base_mdeg + rules.tilt_per_iota_mdeg * iota_of(input, 0);
         let slope = libm::tan(outline::rad(tilt_mdeg));
         let normal_of = |azimuth_mdeg| outline::unit_um(azimuth_mdeg, NORMAL_UM);
         Gem {
@@ -807,10 +811,10 @@ impl Gem {
                 .map(normal_of)
                 .collect(),
             apex_um: outline::unit_um(
-                rules.apex_dir_per_iota_mdeg * iota(2),
-                rules.apex_shift_per_iota_um * iota(3),
+                rules.apex_dir_per_iota_mdeg * iota_of(input, 2),
+                rules.apex_shift_per_iota_um * iota_of(input, 3),
             ),
-            table_pm: rules.table_base_pm + rules.table_per_iota_pm * iota(1),
+            table_pm: rules.table_base_pm + rules.table_per_iota_pm * iota_of(input, 1),
             slope_micro: i64::from(rounded(slope * MILLIONTHS)),
             depth_um: relief_depth_um(&input.iota, data),
         }
@@ -836,7 +840,8 @@ impl Gem {
     }
 }
 
-/// How far `offset_um` reaches along a normal of `NORMAL_UM`.
+/// How far the offset (`x_um`, `y_um`) reaches along the normal (`normal_x`, `normal_y`), which
+/// is `NORMAL_UM` long.
 fn reach_along_um((x_um, y_um): (i32, i32), (normal_x, normal_y): (i32, i32)) -> i32 {
     let reach = i64::from(x_um) * i64::from(normal_x) + i64::from(y_um) * i64::from(normal_y);
     (reach / i64::from(NORMAL_UM)) as i32
@@ -847,7 +852,7 @@ fn reach_along_um((x_um, y_um): (i32, i32), (normal_x, normal_y): (i32, i32)) ->
 fn com_pattern(input: &CrownInput, p: &CrownPoint, data: &StepA) -> Pattern {
     Pattern {
         f_pm: RuleGrid::of(input, data).value_pm(p),
-        shown: COM_SHOWS_ITS_TAG,
+        shown: COM_COUNT_ALWAYS_SHOWN,
     }
 }
 
@@ -892,7 +897,6 @@ struct RuleGrid {
 impl RuleGrid {
     fn of(input: &CrownInput, data: &StepA) -> RuleGrid {
         let rules = &data.crowns.com;
-        let iota = |index: usize| i32::from(input.iota[index]);
         let side = (crown_diameter_um(input.tier, data) / i64::from(rules.pitch_um)) as u32;
         let rule_at = (usize::from(input.k) + sigma(input, 0) as usize) % rules.rules.len();
         let rule = rules.rules[rule_at];
@@ -904,8 +908,12 @@ impl RuleGrid {
             side: count_of(side),
             rows: rows.take(side as usize).collect(),
             mirrored: input.k.is_multiple_of(2),
-            shift_um: scaled(rules.pitch_um, iota(1), count_of(rules.offset_steps)),
-            corner_um: rules.corner_per_iota_um * iota(0),
+            shift_um: scaled(
+                rules.pitch_um,
+                iota_of(input, 1),
+                count_of(rules.offset_steps),
+            ),
+            corner_um: rules.corner_per_iota_um * iota_of(input, 0),
             cell_um: rules.cell_um,
             pitch_um: rules.pitch_um,
         }
@@ -1011,21 +1019,21 @@ struct Rosette<'a> {
 impl<'a> Rosette<'a> {
     fn of(input: &CrownInput, raised_arms: u32, data: &'a StepA) -> Rosette<'a> {
         let rules = &data.crowns.bio;
-        let iota = |index: usize| i32::from(input.iota[index]);
-        let spacing_um = i64::from(rules.spacing_base_um + rules.spacing_per_iota_um * iota(1));
+        let spacing_um =
+            i64::from(rules.spacing_base_um + rules.spacing_per_iota_um * iota_of(input, 1));
         let radius_um = crown_radius_um(Field::BIO, QUARTER_TURN_MDEG, input.tier, data);
         let disc_um2 = PI_MILLIONTHS * i64::from(radius_um).pow(2) / MILLION;
         Rosette {
             data,
             dots: (disc_um2 / spacing_um.pow(2)) as i32,
             radius_um,
-            boss_um: rules.boss_base_um + rules.boss_per_iota_um * iota(2),
+            boss_um: rules.boss_base_um + rules.boss_per_iota_um * iota_of(input, 2),
             profile: if sigma(input, 0) % 2 == 0 {
                 DotProfile::Domed
             } else {
                 DotProfile::Conical
             },
-            first_arm: iota(0),
+            first_arm: iota_of(input, 0),
             raised_arms: count_of(raised_arms),
         }
     }
@@ -1498,9 +1506,11 @@ mod tests {
         let seed_bits: Vec<bool> = (0..13)
             .map(|bit| ((casting.seed.lanes[1] >> bit) & 1) == 1)
             .collect();
+        let mirrored: Vec<bool> = seed_bits.iter().rev().copied().collect();
+        // A palindrome would pass the mirroring check with no mirroring at all.
+        assert_ne!(seed_bits, mirrored, "the seeded first row is a palindrome");
         let front_row = |k: u8| com_rows("test:com-2", k).swap_remove(0);
         assert_eq!(front_row(3), seed_bits);
-        let mirrored: Vec<bool> = seed_bits.into_iter().rev().collect();
         assert_eq!(front_row(2), mirrored);
     }
 
@@ -1645,7 +1655,8 @@ mod tests {
 
     /// Asserts that every crown sample of `raster` stands within `(floor, ceiling)`. The opening
     /// rounds the crown's own convex corners, where its edge steps down 2 mm, so a sample may stand
-    /// below the floor only within the opening's reach of that edge.
+    /// below the floor only within the opening's reach of that edge, and there no lower than the
+    /// step below the crown.
     fn assert_crown_within(
         raster: &HeightField,
         (floor, ceiling): (i32, i32),
@@ -1653,6 +1664,7 @@ mod tests {
         data: &StepA,
     ) {
         let reach = data.filters.opening_radius_um / data.size.raster_step_um;
+        let step_below = floor - data.steps.riser_um / data.filters.round_to_um;
         for row in 0..raster.height {
             for col in 0..raster.width {
                 let at = raster.index(col, row);
@@ -1661,8 +1673,15 @@ mod tests {
                 }
                 let z = raster.z[at];
                 assert!(z <= ceiling, "{name}: z {z} at ({col}, {row}) > {ceiling}");
-                let held = z >= floor || near_the_crown_edge(raster, col, row, reach);
-                assert!(held, "{name}: z {z} at ({col}, {row}) < {floor}");
+                if z >= floor {
+                    continue;
+                }
+                let near_edge = near_the_crown_edge(raster, col, row, reach);
+                assert!(near_edge, "{name}: z {z} at ({col}, {row}) < {floor}");
+                assert!(
+                    z >= step_below,
+                    "{name}: z {z} at ({col}, {row}) < {step_below}"
+                );
             }
         }
     }
