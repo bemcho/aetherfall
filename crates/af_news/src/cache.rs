@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(digest_for(&mixed, T + 30, SourceSet::World, &config), None);
         for set in [SourceSet::Europe, SourceSet::Both] {
             let shown = digest_for(&mixed, T + 30, set, &config).unwrap();
-            assert_eq!(shown.digest.rows, [young.clone()], "{set:?}");
+            assert_eq!(shown.digest.rows, std::slice::from_ref(&young), "{set:?}");
             assert_eq!(shown.age_days, 1, "{set:?}");
         }
     }
