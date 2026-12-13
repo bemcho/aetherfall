@@ -21,6 +21,10 @@ type BoardRenderer = fn(&mut App);
 // Add an entry when its real board builder is available.
 const BOARD_RENDERERS: &[(u8, BoardRenderer)] = &[];
 
+#[cfg(test)]
+#[derive(Resource)]
+struct TestBoardRenderers(&'static [(u8, BoardRenderer)]);
+
 /// A stable identifier for an actionable node on a mock board.
 #[derive(Component)]
 pub struct MockControl(pub &'static str);
@@ -31,8 +35,8 @@ enum MockState {
     Active,
 }
 
-fn renderer(board: u8) -> Result<BoardRenderer, String> {
-    BOARD_RENDERERS
+fn renderer(board: u8, renderers: &[(u8, BoardRenderer)]) -> Result<BoardRenderer, String> {
+    renderers
         .iter()
         .find_map(|&(id, render)| (id == board).then_some(render))
         .ok_or_else(|| format!("--mock-board {board}: unavailable (board renderer is missing)"))
@@ -40,7 +44,7 @@ fn renderer(board: u8) -> Result<BoardRenderer, String> {
 
 /// Check the requested renderer before opening a window or loading game settings.
 pub fn window(board: u8) -> Result<Window, String> {
-    renderer(board)?;
+    renderer(board, BOARD_RENDERERS)?;
     Ok(fixed_window())
 }
 
@@ -63,13 +67,14 @@ pub fn register_assets(app: &mut App, root: PathBuf) {
 }
 
 pub fn add_mock_board(app: &mut App, board: u8) -> Result<(), String> {
-    let render = renderer(board)?;
-    add_host(app);
-    render(app);
-    Ok(())
-}
+    let renderers = BOARD_RENDERERS;
+    #[cfg(test)]
+    let renderers = app
+        .world()
+        .get_resource::<TestBoardRenderers>()
+        .map_or(renderers, |test| test.0);
+    let render = renderer(board, renderers)?;
 
-fn add_host(app: &mut App) {
     app.insert_resource(UiScale(1.0))
         .init_resource::<ScreenStyle>()
         .init_resource::<ReduceMotion>()
@@ -78,6 +83,8 @@ fn add_host(app: &mut App) {
         });
     crate::ui_theme::add_ui_theme(app);
     crate::widgets::add_widgets(app);
+    render(app);
+    Ok(())
 }
 
 pub(crate) fn add_agent_quit(app: &mut App) {
@@ -99,7 +106,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        AppState, GameFlags,
+        AetherfallPlugin, AppState, DisplayTrace, GAME_ID, GameFlags,
         driver::Match,
         tests::{Scratch, tap},
         ui_theme::UiTheme,
@@ -119,13 +126,17 @@ mod tests {
 
     #[test]
     fn mock_boot_without_match() {
-        let mut app = boot_host(false);
+        let scratch = Scratch::new("mock-boot");
+        let mut app = boot_mock(&scratch, false);
         let world = app.world_mut();
+        assert!(world.contains_resource::<ProbeBoardStarted>());
         assert!(world.contains_resource::<UiTheme>());
+        assert_eq!(world.resource::<UiScale>().0, 1.0);
         assert!(!world.contains_resource::<Match>());
         assert!(!world.contains_resource::<GameFlags>());
         assert!(!world.contains_resource::<State<AppState>>());
         assert!(!world.contains_resource::<Settings>());
+        assert!(!world.contains_resource::<DisplayTrace>());
         assert!(
             world
                 .query::<(&Camera2d, &IsDefaultUiCamera)>()
@@ -134,9 +145,33 @@ mod tests {
         );
         assert!(world.query::<&Camera3d>().iter(world).next().is_none());
         assert!(!app.is_plugin_added::<AudioPlugin>());
+        assert!(std::fs::read_dir(&scratch.0).unwrap().next().is_none());
     }
 
-    fn boot_host(agent_playtest: bool) -> App {
+    #[derive(Resource)]
+    struct ProbeBoardStarted;
+
+    fn register_probe_board(app: &mut App) {
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.insert_resource(ProbeBoardStarted);
+        });
+    }
+
+    fn boot_mock(scratch: &Scratch, agent_playtest: bool) -> App {
+        let settings = scratch.0.join("settings.txt");
+        let mut args = [
+            GAME_ID,
+            "--settings",
+            settings.to_str().unwrap(),
+            "--continue",
+            "--mock-board",
+            "1",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if agent_playtest {
+            args.push("--agent-playtest".into());
+        }
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -146,23 +181,21 @@ mod tests {
         ))
         .add_message::<WindowEvent>()
         .init_asset::<Font>()
-        .init_asset_loader::<FontLoader>();
-        // Exercise the common host directly while the production renderer table is empty.
-        add_host(&mut app);
-        if agent_playtest {
-            add_agent_quit(&mut app);
-        }
+        .init_asset_loader::<FontLoader>()
+        .insert_resource(TestBoardRenderers(&[(1, register_probe_board)]))
+        .add_plugins(AetherfallPlugin::from_args(args));
         app.update();
         app
     }
 
     #[test]
     fn mock_f12_quits_only_in_agent_playtest() {
-        let mut ordinary = boot_host(false);
+        let scratch = Scratch::new("mock-f12");
+        let mut ordinary = boot_mock(&scratch, false);
         tap(&mut ordinary, KeyCode::F12);
         assert_eq!(ordinary.should_exit(), None);
 
-        let mut agent = boot_host(true);
+        let mut agent = boot_mock(&scratch, true);
         tap(&mut agent, KeyCode::F12);
         assert_eq!(agent.should_exit(), Some(AppExit::Success));
     }
