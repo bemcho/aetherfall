@@ -1,0 +1,642 @@
+use af_cards::use_row::Field;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+const BUILTIN_FEEDS: &str = include_str!("../../../data/news/feeds.ron");
+
+/// Where a feed's items come from. The gated sources are data only: no set lists them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub enum Source {
+    PhysOrg,
+    Arxiv,
+    Nasa,
+    Eso,
+    EsaWebb,
+    EsaHubble,
+    Horizon,
+    Cordis,
+    Jrc,
+    Esa,
+    MaxPlanck,
+    Eumetsat,
+}
+
+impl Source {
+    /// Lower is picked first in a field. Sources that need written permission rank last: no set
+    /// lists them, so selection never sees them.
+    pub fn preference(self) -> u8 {
+        match self {
+            Self::PhysOrg => 0,
+            Self::Nasa => 1,
+            Self::Eso
+            | Self::EsaWebb
+            | Self::EsaHubble
+            | Self::Horizon
+            | Self::Cordis
+            | Self::Jrc => 2,
+            Self::Arxiv => 3,
+            Self::Esa | Self::MaxPlanck | Self::Eumetsat => 4,
+        }
+    }
+}
+
+/// The player's choice of sources. A feed lists only `World` or `Europe`; `Both` is their union.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum SourceSet {
+    #[default]
+    World,
+    Europe,
+    Both,
+}
+
+impl SourceSet {
+    fn bases(self) -> &'static [SourceSet] {
+        match self {
+            Self::World => &[Self::World],
+            Self::Europe => &[Self::Europe],
+            Self::Both => &[Self::World, Self::Europe],
+        }
+    }
+}
+
+/// How a feed's items are filtered before they are shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ItemFilter {
+    Editorial,
+    EsoRelease,
+    HorizonArticle,
+    CordisEditorial,
+    JrcResearch,
+}
+
+/// One feed. `link_hosts` are the hosts of its article links, not of the feed itself.
+/// `field: None` means keyword-tagged: `keyword_fields` then lists the fields it may give.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Feed {
+    pub id: String,
+    pub url: String,
+    pub link_hosts: Vec<String>,
+    pub field: Option<Field>,
+    pub keyword_fields: Vec<Field>,
+    pub source: Source,
+    pub sets: Vec<SourceSet>,
+    pub needs_written_permission: bool,
+    pub english_endpoint: bool,
+    pub filter: ItemFilter,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Credit {
+    pub row: String,
+    pub footer: String,
+    pub licence_url: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectRules {
+    pub window_days: u32,
+    pub stale_days: u32,
+    pub max_rows: u32,
+    pub min_rows: u32,
+    pub per_field_cap: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FetchRules {
+    pub every_hours: u32,
+    pub gap_ms: u32,
+    pub timeout_ms: u32,
+    pub max_feed_bytes: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeywordRules {
+    pub fields: BTreeMap<Field, Vec<String>>,
+    pub exclude: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewsConfig {
+    pub select: SelectRules,
+    pub fetch: FetchRules,
+    pub items_per_feed: u32,
+    pub first_sentence_max_words: u32,
+    pub feeds: Vec<Feed>,
+    pub credits: BTreeMap<Source, Credit>,
+    pub keywords: KeywordRules,
+    pub tracking_keys: Vec<String>,
+    pub tracking_prefixes: Vec<String>,
+}
+
+impl NewsConfig {
+    pub fn feed(&self, id: &str) -> Option<&Feed> {
+        self.feeds.iter().find(|feed| feed.id == id)
+    }
+
+    pub fn active_feeds(&self, set: SourceSet) -> impl Iterator<Item = &Feed> {
+        let feeds = self.feeds.iter();
+        feeds.filter(move |feed| feed.is_active_in(set))
+    }
+}
+
+pub fn parse_config(text: &str) -> Result<NewsConfig, String> {
+    load(text).map_err(|error| error.to_string())
+}
+
+pub fn builtin_config() -> Result<NewsConfig, String> {
+    parse_config(BUILTIN_FEEDS)
+}
+
+fn load(text: &str) -> Result<NewsConfig, ConfigError> {
+    let config: NewsConfig = ron::from_str(text).map_err(ConfigError::syntax)?;
+    config.validate()?;
+    Ok(config)
+}
+
+/// Why the feed list was refused: its text, one setting, or one field of one feed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum ConfigError {
+    Syntax(String),
+    Setting {
+        path: String,
+        problem: String,
+    },
+    Feed {
+        id: String,
+        field: &'static str,
+        problem: String,
+    },
+}
+
+impl ConfigError {
+    fn syntax(error: impl fmt::Display) -> Self {
+        Self::Syntax(error.to_string())
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Syntax(message) => write!(out, "news config: {message}"),
+            Self::Setting { path, problem } => write!(out, "news config: {path} {problem}"),
+            Self::Feed { id, field, problem } => write!(out, "feed `{id}`, {field}: {problem}"),
+        }
+    }
+}
+
+fn bad_setting(path: &str, problem: &str) -> ConfigError {
+    ConfigError::Setting {
+        path: path.to_string(),
+        problem: problem.to_string(),
+    }
+}
+
+fn require_positive(numbers: &[(&str, u32)]) -> Result<(), ConfigError> {
+    for (path, value) in numbers {
+        if *value == 0 {
+            return Err(bad_setting(path, "must be at least 1"));
+        }
+    }
+    Ok(())
+}
+
+fn has_duplicates<T: PartialEq>(items: &[T]) -> bool {
+    for (index, item) in items.iter().enumerate() {
+        if items[..index].contains(item) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_host_byte(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+}
+
+fn is_host_label(label: &str) -> bool {
+    !label.is_empty()
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(is_host_byte)
+}
+
+/// A lower-case dotted host name and nothing else: no scheme, path, port or user.
+fn is_exact_host(host: &str) -> bool {
+    host.contains('.') && host.split('.').all(is_host_label)
+}
+
+fn is_https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let printable = url.bytes().all(|byte| byte.is_ascii_graphic());
+    let host = rest.split(['/', '?', '#']).next();
+    printable && host.is_some_and(is_exact_host)
+}
+
+impl SelectRules {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.window_days == 0 {
+            return Err(bad_setting("select.window_days", "must be at least 1"));
+        }
+        if self.stale_days < self.window_days {
+            return Err(bad_setting(
+                "select.stale_days",
+                "is shorter than window_days",
+            ));
+        }
+        if !(1..=self.max_rows).contains(&self.min_rows) {
+            return Err(bad_setting("select.min_rows", "must be from 1 to max_rows"));
+        }
+        if self.per_field_cap == 0 {
+            return Err(bad_setting("select.per_field_cap", "must be at least 1"));
+        }
+        Ok(())
+    }
+}
+
+impl FetchRules {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let numbers = [
+            ("fetch.every_hours", self.every_hours),
+            ("fetch.gap_ms", self.gap_ms),
+            ("fetch.timeout_ms", self.timeout_ms),
+            ("fetch.max_feed_bytes", self.max_feed_bytes),
+        ];
+        require_positive(&numbers)
+    }
+}
+
+impl Credit {
+    fn defect(&self) -> Option<&'static str> {
+        if self.row.trim().is_empty() {
+            return Some("the row credit is empty");
+        }
+        if self.footer.trim().is_empty() {
+            return Some("the footer credit is empty");
+        }
+        match self.licence_url.as_deref() {
+            Some(url) if !is_https_url(url) => Some("licence_url is not an https URL"),
+            _ => None,
+        }
+    }
+}
+
+impl Feed {
+    fn error(&self, field: &'static str, problem: impl Into<String>) -> ConfigError {
+        ConfigError::Feed {
+            id: self.id.clone(),
+            field,
+            problem: problem.into(),
+        }
+    }
+
+    fn is_active_in(&self, set: SourceSet) -> bool {
+        let bases = set.bases();
+        !self.needs_written_permission && self.sets.iter().any(|base| bases.contains(base))
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        self.check_id()?;
+        self.check_url()?;
+        self.check_link_hosts()?;
+        self.check_sets()?;
+        self.check_keyword_fields()
+    }
+
+    fn check_id(&self) -> Result<(), ConfigError> {
+        if self.id.trim().is_empty() {
+            return Err(self.error("id", "is empty"));
+        }
+        Ok(())
+    }
+
+    fn check_url(&self) -> Result<(), ConfigError> {
+        if !is_https_url(&self.url) {
+            return Err(self.error("url", "must be an https URL on a plain host name"));
+        }
+        Ok(())
+    }
+
+    fn check_link_hosts(&self) -> Result<(), ConfigError> {
+        if self.link_hosts.is_empty() {
+            return Err(self.error("link_hosts", "is empty"));
+        }
+        if let Some(host) = self.link_hosts.iter().find(|name| !is_exact_host(name)) {
+            let problem = format!("`{host}` is not an exact host name");
+            return Err(self.error("link_hosts", problem));
+        }
+        if has_duplicates(&self.link_hosts) {
+            return Err(self.error("link_hosts", "lists a host twice"));
+        }
+        Ok(())
+    }
+
+    fn check_sets(&self) -> Result<(), ConfigError> {
+        if self.needs_written_permission && !self.sets.is_empty() {
+            return Err(self.error("sets", "needs written permission: no set may list it"));
+        }
+        if !self.needs_written_permission && self.sets.is_empty() {
+            return Err(self.error("sets", "an active feed must be in World or Europe"));
+        }
+        if self.sets.contains(&SourceSet::Both) {
+            return Err(self.error("sets", "Both is the union of World and Europe"));
+        }
+        if has_duplicates(&self.sets) {
+            return Err(self.error("sets", "lists a set twice"));
+        }
+        Ok(())
+    }
+
+    fn check_keyword_fields(&self) -> Result<(), ConfigError> {
+        let keyword_tagged = !self.needs_written_permission && self.field.is_none();
+        if keyword_tagged && self.keyword_fields.is_empty() {
+            return Err(self.error("keyword_fields", "is empty: the feed has no fixed field"));
+        }
+        if !keyword_tagged && !self.keyword_fields.is_empty() {
+            return Err(self.error("keyword_fields", "is only for keyword-tagged feeds"));
+        }
+        if has_duplicates(&self.keyword_fields) {
+            return Err(self.error("keyword_fields", "lists a field twice"));
+        }
+        Ok(())
+    }
+}
+
+impl NewsConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        self.select.validate()?;
+        self.fetch.validate()?;
+        self.validate_counts()?;
+        self.validate_tracking()?;
+        self.validate_feeds()
+    }
+
+    fn validate_counts(&self) -> Result<(), ConfigError> {
+        let numbers = [
+            ("items_per_feed", self.items_per_feed),
+            ("first_sentence_max_words", self.first_sentence_max_words),
+        ];
+        require_positive(&numbers)
+    }
+
+    fn validate_tracking(&self) -> Result<(), ConfigError> {
+        if self.tracking_keys.iter().any(String::is_empty) {
+            return Err(bad_setting("tracking_keys", "holds an empty key"));
+        }
+        if self.tracking_prefixes.iter().any(String::is_empty) {
+            return Err(bad_setting("tracking_prefixes", "holds an empty prefix"));
+        }
+        Ok(())
+    }
+
+    fn validate_feeds(&self) -> Result<(), ConfigError> {
+        let mut seen_ids = BTreeSet::new();
+        for feed in &self.feeds {
+            if !seen_ids.insert(feed.id.as_str()) {
+                return Err(feed.error("id", "is used by another feed"));
+            }
+            feed.validate()?;
+            self.validate_credit(feed)?;
+        }
+        Ok(())
+    }
+
+    fn validate_credit(&self, feed: &Feed) -> Result<(), ConfigError> {
+        let credit = self.credits.get(&feed.source);
+        if feed.needs_written_permission {
+            return match credit {
+                Some(_) => Err(feed.error("credits", "a gated source is never credited")),
+                None => Ok(()),
+            };
+        }
+        let Some(credit) = credit else {
+            return Err(feed.error("credits", "its source has no credit"));
+        };
+        match credit.defect() {
+            Some(problem) => Err(feed.error("credits", problem)),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn has_feed(config: &NewsConfig, field: Field, source: Source) -> bool {
+        let mut feeds = config.feeds.iter();
+        feeds.any(|feed| feed.field == Some(field) && feed.source == source)
+    }
+
+    fn ids(config: &NewsConfig, set: SourceSet) -> BTreeSet<&str> {
+        let feeds = config.active_feeds(set);
+        feeds.map(|row| row.id.as_str()).collect()
+    }
+
+    fn reject(field: &str, change: impl FnOnce(&mut NewsConfig), id: &str) {
+        let mut cfg = builtin_config().unwrap();
+        change(&mut cfg);
+        let err = parse_config(&ron::to_string(&cfg).unwrap()).unwrap_err();
+        assert!(err.contains(field) && err.contains(id), "{err}");
+    }
+
+    #[test]
+    fn the_builtin_feed_list_loads_and_tags_every_field() {
+        let c = builtin_config().unwrap();
+        for f in [
+            Field::ENG,
+            Field::MAT,
+            Field::PHY,
+            Field::COM,
+            Field::BIO,
+            Field::PLA,
+        ] {
+            let physorg = has_feed(&c, f, Source::PhysOrg);
+            let arxiv = has_feed(&c, f, Source::Arxiv);
+            assert!(physorg, "{f:?} has no phys.org feed");
+            assert!(arxiv, "{f:?} has no arXiv feed");
+        }
+        assert!(has_feed(&c, Field::PLA, Source::Nasa));
+    }
+
+    #[test]
+    fn the_numbers_are_news_numbers() {
+        let c = builtin_config().unwrap();
+        let (s, f) = (&c.select, &c.fetch);
+        // NEWS 3, 5
+        assert_eq!(
+            (s.window_days, s.max_rows, s.min_rows, s.per_field_cap),
+            (14, 8, 5, 2)
+        );
+        // NEWS 6
+        assert_eq!((f.every_hours, f.gap_ms, f.timeout_ms), (24, 3000, 5000));
+        // NEWS 5.1
+        assert_eq!(s.stale_days, 30);
+    }
+
+    #[test]
+    fn the_feed_list_refuses_bad_feeds() {
+        let id = "physorg-engineering";
+        reject("url", |c| c.feeds[0].url = "http://phys.org/".into(), id);
+        reject(
+            "id",
+            |c| {
+                let dup = c.feeds[0].clone();
+                c.feeds.push(dup);
+            },
+            id,
+        );
+        reject("link_hosts", |c| c.feeds[0].link_hosts.clear(), id);
+        reject(
+            "link_hosts",
+            |c| c.feeds[0].link_hosts = vec!["phys.org/news".into()],
+            id,
+        );
+        reject("keyword_fields", |c| c.feeds[0].field = None, id);
+        reject(
+            "keyword_fields",
+            |c| c.feeds[0].keyword_fields = vec![Field::ENG],
+            id,
+        );
+        reject(
+            "sets",
+            |c| {
+                let gated = c.feeds.iter_mut().find(|f| f.id == "esa-space-science");
+                gated.unwrap().sets.push(SourceSet::Europe);
+            },
+            "esa-space-science",
+        );
+        reject(
+            "credits",
+            |c| {
+                c.credits.remove(&Source::PhysOrg);
+            },
+            id,
+        );
+        reject("min_rows", |c| c.select.min_rows = 9, "select");
+        reject("per_field_cap", |c| c.select.per_field_cap = 0, "select");
+    }
+
+    #[test]
+    fn the_feed_list_refuses_a_union_set_and_a_credited_gated_source() {
+        let id = "physorg-engineering";
+        reject("sets", |c| c.feeds[0].sets = vec![SourceSet::Both], id);
+        reject(
+            "credits",
+            |c| {
+                let credit = c.credits[&Source::PhysOrg].clone();
+                c.credits.insert(Source::Esa, credit);
+            },
+            "esa-space-science",
+        );
+    }
+
+    #[test]
+    fn european_and_gated_rows_match_the_review() {
+        let c = builtin_config().unwrap();
+        for (id, source, wording) in [
+            ("eso-press", Source::Eso, "Source: ESO (CC BY 4.0)"),
+            ("esa-webb", Source::EsaWebb, "ESA/Webb (CC BY 4.0)"),
+            ("esa-hubble", Source::EsaHubble, "ESA/Hubble (CC BY 4.0)"),
+            (
+                "horizon",
+                Source::Horizon,
+                "Horizon, the EU Research and Innovation Magazine (CC BY 4.0)",
+            ),
+            (
+                "cordis",
+                Source::Cordis,
+                "CORDIS, (c) European Union, CC BY 4.0",
+            ),
+            (
+                "jrc",
+                Source::Jrc,
+                "European Commission, Joint Research Centre (CC BY 4.0)",
+            ),
+        ] {
+            let row = c.feed(id).unwrap();
+            assert_eq!(row.source, source);
+            assert_eq!(row.sets, [SourceSet::Europe]);
+            assert!(!row.needs_written_permission);
+            let credit = &c.credits[&source];
+            assert_eq!(credit.row, wording);
+            assert_eq!(credit.footer, wording);
+            let licence = credit.licence_url.as_deref();
+            assert!(licence.is_some_and(|url| url.starts_with("https://")));
+        }
+        for id in [
+            "esa-space-science",
+            "esa-space-news",
+            "max-planck",
+            "eumetsat",
+        ] {
+            let row = c.feed(id).unwrap();
+            assert!(row.needs_written_permission && row.sets.is_empty());
+            assert!(!c.credits.contains_key(&row.source));
+        }
+        assert!(Source::PhysOrg.preference() < Source::Nasa.preference());
+        assert!(Source::Nasa.preference() < Source::Eso.preference());
+        assert!(Source::Eso.preference() < Source::Arxiv.preference());
+    }
+
+    #[test]
+    fn source_sets_exclude_permission_gated_feeds_and_share_arxiv() {
+        let c = builtin_config().unwrap();
+        let world = ids(&c, SourceSet::World);
+        let europe = ids(&c, SourceSet::Europe);
+        let both = ids(&c, SourceSet::Both);
+        assert_eq!((world.len(), europe.len(), both.len()), (18, 16, 24));
+        let union: BTreeSet<&str> = world.union(&europe).copied().collect();
+        assert_eq!(union, both);
+        let common: Vec<&str> = world.intersection(&europe).copied().collect();
+        assert_eq!(common.len(), 10);
+        for id in common {
+            assert_eq!(c.feed(id).unwrap().source, Source::Arxiv);
+        }
+        let mut both_feeds = c.active_feeds(SourceSet::Both);
+        assert!(both_feeds.all(|row| !row.needs_written_permission));
+    }
+
+    #[test]
+    fn world_is_the_default_source_set() {
+        assert_eq!(SourceSet::default(), SourceSet::World);
+    }
+
+    #[test]
+    fn the_world_credits_read_as_the_news_spec_asks() {
+        let c = builtin_config().unwrap();
+        let phys_org = &c.credits[&Source::PhysOrg];
+        assert_eq!(phys_org.row, "Phys.org");
+        assert_eq!(phys_org.footer, "News: Phys.org");
+        let arxiv = &c.credits[&Source::Arxiv];
+        assert_eq!(
+            arxiv.footer,
+            "Thank you to arXiv for use of its open access interoperability."
+        );
+    }
+
+    #[test]
+    fn a_gated_feed_is_never_active_even_when_a_set_lists_it() {
+        let mut c = builtin_config().unwrap();
+        let gated = c.feeds.iter_mut().find(|f| f.id == "eumetsat").unwrap();
+        gated.sets = vec![SourceSet::World, SourceSet::Europe];
+        let mut active = c.active_feeds(SourceSet::Both);
+        assert!(active.all(|row| row.id != "eumetsat"));
+    }
+
+    #[test]
+    fn an_unknown_field_in_the_data_is_refused_and_named() {
+        let extra =
+            BUILTIN_FEEDS.replacen("items_per_feed: 30,", "items_per_feed: 30, extra: 1,", 1);
+        let err = parse_config(&extra).unwrap_err();
+        assert!(err.contains("extra"), "{err}");
+    }
+}
