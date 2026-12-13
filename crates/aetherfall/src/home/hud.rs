@@ -1,8 +1,10 @@
-//! The Home clock line and the start-card placeholder (M9 T10, R011).
+//! The Home clock line, the start-card placeholder (M9 T10, R011) and the purse and board
+//! (M11 T8).
 //!
 //! The parent supplies the Home scene marker and schedules the HUD. The driver
 //! supplies the simulation, speed and action outbox.
 
+use af_cards::use_row::Measure;
 use af_home::{
     command::{HomeAction, Prompt},
     rate::HomeSpeed,
@@ -10,11 +12,19 @@ use af_home::{
 };
 use bevy::prelude::*;
 
-use super::text::{HomeText, clock_line};
+use super::{
+    PreviewTable,
+    driver::{HomeGame, HomeSystems},
+    hud_model::{Arrow, HudModel, hud_model},
+    pick::HomeSelection,
+    text::{HomeText, clock_line, measure_name},
+};
 use crate::{
     ui_theme::{UiFont, UiTheme},
     widgets::{self, Corner},
 };
+
+const BOARD_MEASURES: [Measure; 3] = [Measure::Hearth, Measure::Guard, Measure::Accord];
 
 // Placeholder spacing; M18's card replaces it.
 const CARD_PAD_PX: f32 = 24.0;
@@ -23,6 +33,38 @@ const CARD_GAP_PX: f32 = 16.0;
 /// The clock line at top centre.
 #[derive(Component)]
 pub struct DateText;
+
+/// Marks every node of the Home HUD.
+#[derive(Component)]
+pub struct HomeHud;
+
+/// The HUD's read model, rebuilt from the simulation each frame.
+#[derive(Resource, Default)]
+pub struct HudState(pub Option<HudModel>);
+
+/// The Aether in the purse.
+#[derive(Component)]
+pub struct PurseAether;
+
+/// The purse's daily income.
+#[derive(Component)]
+pub struct PurseIncome;
+
+/// The purse's Headroom line.
+#[derive(Component)]
+pub struct PurseHeadroom;
+
+/// The busy Benches against the total.
+#[derive(Component)]
+pub struct PurseBenches;
+
+/// One measure's value and arrow mark on the board.
+#[derive(Component)]
+pub struct BoardValue(pub Measure);
+
+/// One measure's cause line on the board.
+#[derive(Component)]
+pub struct BoardCause(pub Measure);
 
 /// The centred start-card panel.
 #[derive(Component)]
@@ -41,8 +83,10 @@ pub fn clock_text(text: &HomeText, sim: &HomeSim, speed: HomeSpeed) -> String {
 /// The caller adds the `HomeScene` root.
 pub fn date_panel(theme: &UiTheme, line: impl Into<String>) -> impl Bundle {
     (
+        HomeHud,
         widgets::panel(Corner::TopCentre),
         children![(
+            HomeHud,
             DateText,
             widgets::label(
                 theme,
@@ -57,11 +101,7 @@ pub fn date_panel(theme: &UiTheme, line: impl Into<String>) -> impl Bundle {
 
 /// Write the clock line, touching the text only when it changed.
 pub fn sync_date_text(line: &str, dates: &mut Query<&mut Text, With<DateText>>) {
-    for mut date in dates.iter_mut() {
-        if date.0 != line {
-            line.clone_into(&mut date.0);
-        }
-    }
+    sync_text(line, dates);
 }
 
 /// Call from `HomeSystems::Sync` with the current ledger prompts and the
@@ -145,6 +185,269 @@ pub fn enter_begins(
     keys.just_pressed(KeyCode::Enter) && dismiss_start_card(prompts, outbox)
 }
 
+/// Register the HUD's model and its purse and board panels.
+pub(crate) fn add_hud(app: &mut App) {
+    app.init_resource::<HudState>()
+        .add_systems(OnEnter(AppState::Home), spawn_hud)
+        .add_systems(
+            Update,
+            (
+                update_hud_state.run_if(resource_exists::<HomeGame>),
+                sync_purse.after(update_hud_state),
+                sync_board.after(update_hud_state),
+            )
+                .in_set(HomeSystems::Sync)
+                .run_if(in_state(AppState::Home)),
+        );
+}
+
+fn spawn_hud(mut commands: Commands, theme: Res<UiTheme>, look: Res<PreviewTable>) {
+    spawn_purse(&mut commands, &theme, &look.text);
+    spawn_board(&mut commands, &theme, &look.text);
+}
+
+fn spawn_purse(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    commands.spawn((
+        HomeHud,
+        DespawnOnExit(AppState::Home),
+        widgets::panel(Corner::TopLeft),
+        children![
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    (
+                        HomeHud,
+                        widgets::label(
+                            theme,
+                            text.line("purse.aether"),
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        PurseAether,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::TEXT_PX,
+                            UiFont::Mono,
+                            UiTheme::PRIMARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        PurseIncome,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                ],
+            ),
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    (
+                        HomeHud,
+                        widgets::label(
+                            theme,
+                            text.line("purse.benches"),
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        PurseBenches,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::PRIMARY_TEXT
+                        )
+                    ),
+                ],
+            ),
+            (
+                HomeHud,
+                PurseHeadroom,
+                widgets::label(
+                    theme,
+                    "",
+                    widgets::SMALL_TEXT_PX,
+                    UiFont::BodyMedium,
+                    UiTheme::SECONDARY_TEXT
+                )
+            ),
+        ],
+    ));
+}
+
+fn spawn_board(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    let board = commands
+        .spawn((
+            HomeHud,
+            DespawnOnExit(AppState::Home),
+            widgets::panel(Corner::TopRight),
+        ))
+        .id();
+    commands.spawn((
+        HomeHud,
+        widgets::label(
+            theme,
+            text.line("board.title"),
+            widgets::TEXT_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+        ChildOf(board),
+    ));
+    for measure in BOARD_MEASURES {
+        spawn_measure_row(commands, theme, text, board, measure);
+    }
+}
+
+fn spawn_measure_row(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    board: Entity,
+    measure: Measure,
+) {
+    commands.spawn((
+        HomeHud,
+        widgets::column(),
+        ChildOf(board),
+        children![
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    (
+                        HomeHud,
+                        widgets::label(
+                            theme,
+                            measure_name(measure, text),
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        BoardValue(measure),
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::TEXT_PX,
+                            UiFont::Mono,
+                            UiTheme::PRIMARY_TEXT
+                        )
+                    ),
+                ],
+            ),
+            (
+                HomeHud,
+                BoardCause(measure),
+                widgets::label(
+                    theme,
+                    "",
+                    widgets::SMALL_TEXT_PX,
+                    UiFont::Body,
+                    UiTheme::SECONDARY_TEXT
+                )
+            ),
+        ],
+    ));
+}
+
+fn update_hud_state(
+    game: Res<HomeGame>,
+    selection: Res<HomeSelection>,
+    look: Res<PreviewTable>,
+    mut state: ResMut<HudState>,
+) {
+    state.0 = Some(hud_model(&game.sim, &look.text, &look.layout, &selection));
+}
+
+fn sync_purse(
+    state: Res<HudState>,
+    mut lines: ParamSet<(
+        Query<&mut Text, With<PurseAether>>,
+        Query<&mut Text, With<PurseIncome>>,
+        Query<&mut Text, With<PurseHeadroom>>,
+        Query<&mut Text, With<PurseBenches>>,
+    )>,
+) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    let purse = &model.purse;
+    sync_text(&purse.aether, &mut lines.p0());
+    sync_text(&purse.income, &mut lines.p1());
+    sync_text(&purse.headroom, &mut lines.p2());
+    sync_text(&purse.benches, &mut lines.p3());
+}
+
+fn sync_board(
+    state: Res<HudState>,
+    mut rows: ParamSet<(
+        Query<(&BoardValue, &mut Text, &mut TextColor)>,
+        Query<(&BoardCause, &mut Text)>,
+    )>,
+) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    for row in &model.board {
+        for (marked, mut text, mut colour) in rows.p0().iter_mut() {
+            if marked.0 == row.measure {
+                write_text(&mut text, &row.value);
+                let ink = arrow_colour(row.arrow);
+                if colour.0 != ink {
+                    colour.0 = ink;
+                }
+            }
+        }
+    }
+    for row in &model.board {
+        for (marked, mut text) in rows.p1().iter_mut() {
+            if marked.0 == row.measure {
+                write_text(&mut text, &row.cause);
+            }
+        }
+    }
+}
+
+fn arrow_colour(arrow: Arrow) -> Color {
+    match arrow {
+        Arrow::Up => UiTheme::SUCCESS,
+        Arrow::Down => UiTheme::DANGER,
+        Arrow::Level => UiTheme::NEUTRAL,
+    }
+}
+
+fn sync_text<C: Component>(line: &str, labels: &mut Query<&mut Text, With<C>>) {
+    for mut label in labels.iter_mut() {
+        write_text(&mut label, line);
+    }
+}
+
+fn write_text(text: &mut Text, line: &str) {
+    if text.0 != line {
+        line.clone_into(&mut text.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{mem, time::Duration};
@@ -154,6 +457,8 @@ mod tests {
         data::HomeData,
         rate::{FIXED_STEPS_PER_HOME_TICK, HomeRate},
         sim::HomeSetup,
+        testkit::{Staged, staged},
+        time::{TICKS_PER_DAY, dusk_of},
     };
     use bevy::{
         camera::NormalizedRenderTarget,
@@ -163,11 +468,13 @@ mod tests {
             pointer::{Location, PointerButton, PointerId},
         },
         text::FontSize,
+        time::TimeUpdateStrategy,
         ui_widgets::Button,
     };
 
     use super::*;
     use crate::{
+        home::{home_app_with, hud_format::whole_aether, texts},
         tests::{Scratch, base_app},
         ui_theme::{CONTROL_LABEL_PADDING, add_ui_theme},
     };
@@ -393,6 +700,8 @@ mod tests {
             .query_filtered::<Entity, With<DateText>>()
             .single(world)
             .unwrap();
+        assert!(world.get::<HomeHud>(panel).is_some());
+        assert!(world.get::<HomeHud>(date).is_some());
         assert_eq!(world.get::<ChildOf>(date).unwrap().parent(), panel);
         assert_eq!(world.get::<Text>(date).unwrap().0, initial_line);
         assert_eq!(
@@ -461,6 +770,84 @@ mod tests {
         assert_eq!(
             world.get::<Text>(label).unwrap().0,
             text.line("placeholder.begin")
+        );
+    }
+
+    #[test]
+    fn the_purse_and_board_show_the_shelf_day_eight_numbers() {
+        let mut app = home_app_with(staged(Staged::ShelfDayEight));
+        app.update();
+        app.update();
+        assert_eq!(texts::<PurseAether>(&mut app), ["215"]);
+        assert_eq!(
+            texts::<PurseHeadroom>(&mut app),
+            ["Headroom 200, holding 20 LP"]
+        );
+        assert_eq!(texts::<BoardValue>(&mut app).len(), 3); // R41: three measures only
+        assert!(texts::<BoardCause>(&mut app).contains(&"Garden shelf +1, day 5".to_string()));
+    }
+
+    #[test]
+    fn the_purse_follows_the_sim_after_a_dusk() {
+        let mut app = home_app_with(staged(Staged::DayOneWork));
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        *app.world_mut().resource_mut::<TimeUpdateStrategy>() =
+            TimeUpdateStrategy::ManualDuration(Duration::from_millis(250));
+        let dusk = dusk_of(1);
+        for _ in 0..=TICKS_PER_DAY {
+            if app.world().resource::<HomeGame>().sim.tick() > dusk {
+                break;
+            }
+            app.update();
+        }
+
+        let tick = app.world().resource::<HomeGame>().sim.tick();
+        let aether = whole_aether(app.world().resource::<HomeGame>().sim.ledger().aether);
+        assert!(tick > dusk);
+        assert_eq!(aether, 215); // V2 L1536: 200 at dawn plus the day's 15
+        assert_eq!(texts::<PurseAether>(&mut app), [aether.to_string()]);
+    }
+
+    #[test]
+    fn every_home_hud_node_is_marked_and_layout_nodes_ignore_the_pointer() {
+        let mut app = home_app_with(staged(Staged::DayOneWork));
+        app.update();
+        let world = app.world_mut();
+        let marked: Vec<Entity> = world
+            .query_filtered::<Entity, With<HomeHud>>()
+            .iter(world)
+            .collect();
+        assert!(marked.len() > 4, "the purse and board have nodes");
+
+        let mut roots: Vec<Entity> = marked
+            .iter()
+            .copied()
+            .filter(|entity| world.get::<ChildOf>(*entity).is_none())
+            .collect();
+        roots.sort_unstable();
+        assert_eq!(roots.len(), 2, "the purse and the board");
+
+        let mut stack = roots;
+        let mut seen = 0;
+        while let Some(entity) = stack.pop() {
+            seen += 1;
+            assert!(
+                world.get::<HomeHud>(entity).is_some(),
+                "{entity:?} is marked"
+            );
+            assert_eq!(
+                world.get::<Pickable>(entity),
+                Some(&Pickable::IGNORE),
+                "{entity:?} ignores the pointer"
+            );
+            if let Some(children) = world.get::<Children>(entity) {
+                stack.extend(children.iter());
+            }
+        }
+        assert_eq!(
+            seen,
+            marked.len(),
+            "every HUD node hangs under the two panels"
         );
     }
 }
