@@ -5,11 +5,16 @@
 
 use std::time::Duration;
 
+use af_sim::SectionId;
 use bevy::{
     animation::{AnimationTargetId, animated_field},
     prelude::*,
 };
-use gt_anim::{BoneRole, RolePose, advance_phase};
+use gt_anim::{
+    BoneRole, FootCycle, RolePose, Stance, StrideRules, advance_phase, contact_weight, swing_lift,
+};
+
+use crate::soldier_formation::SlotPose;
 
 const GAIT_BLEND: Duration = Duration::from_millis(180);
 const WALK_CYCLE_M: f32 = 1.5;
@@ -18,6 +23,14 @@ const RUN_ENTER_MPS: f32 = 2.3;
 const RUN_EXIT_MPS: f32 = 2.1;
 // Deck samples reconstructed from f32 world coordinates can differ at rest.
 const DECK_TRAVEL_TOLERANCE_M: f32 = 0.0005;
+const WALK_STANCE: Stance = Stance {
+    start: 0.25,
+    end: 0.75,
+};
+const RUN_STANCE: Stance = Stance {
+    start: 0.35,
+    end: 0.65,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShellGait {
@@ -105,6 +118,65 @@ pub(crate) fn deck_travel(
         Vec2::ZERO
     } else {
         travel
+    }
+}
+
+/// One pair of contacts per logical slot, stored in the section's X/Z plane.
+#[derive(Default)]
+pub(crate) struct FootAnchors {
+    support: Option<SectionId>,
+    planted: [Option<Vec2>; 2],
+}
+
+impl FootAnchors {
+    /// Call before sampling a teleported slot, even on the same section.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Take fresh animated soles in slot-local metres, left then right. Use the
+    /// deck rotation from the frame that placed the slot. The returned targets
+    /// are also slot-local, ready to be posed under the existing slot root.
+    pub(crate) fn targets(
+        &mut self,
+        support: SectionId,
+        deck_rotation: Quat,
+        slot: &SlotPose,
+        stride: ShellStride,
+        animated: [Vec3; 2],
+        lift_effort: f32,
+    ) -> [Vec3; 2] {
+        if self.support != Some(support) {
+            self.reset();
+            self.support = Some(support);
+        }
+
+        let cycle = match stride.gait() {
+            ShellGait::Idle => FootCycle::Planted,
+            ShellGait::Walk => FootCycle::Stride(WALK_STANCE),
+            ShellGait::Run => FootCycle::Stride(RUN_STANCE),
+        };
+        let rules = StrideRules::default();
+        // The slot already carries the section's translation and tilt. Only
+        // its yaw relative to the deck and its local origin enter the contact.
+        let slot_to_deck = deck_rotation.inverse() * slot.world.rotation;
+        let deck_to_slot = slot_to_deck.inverse();
+        std::array::from_fn(|side| {
+            let sole = animated[side];
+            let weight = contact_weight(cycle, stride.phase(), side, &rules);
+            let lift = swing_lift(cycle, stride.phase(), side, lift_effort, &rules);
+            let free = sole + Vec3::Y * lift;
+            let contact = &mut self.planted[side];
+            if weight <= 0.0 {
+                *contact = None;
+                return free;
+            }
+
+            let anchor = *contact.get_or_insert_with(|| slot.local + (slot_to_deck * sole).xz());
+            let offset = anchor - slot.local;
+            let planted = deck_to_slot * Vec3::new(offset.x, 0.0, offset.y);
+            free.lerp(planted, weight)
+        })
     }
 }
 
@@ -242,6 +314,166 @@ mod tests {
     fn moving_deck(t: f32) -> Transform {
         Transform::from_xyz(100.0 + 1.2 * t, 340.0 - 8.0 * t, 205.0 - 0.8 * t)
             .with_rotation(Quat::from_rotation_x((3.0 * t).to_radians()))
+    }
+
+    fn stance_slot(deck: &Transform, centre: Vec2, facing: Vec2) -> (SupportPose, SlotPose) {
+        let support = SupportPose::new(deck, Vec2::splat(4.0)).unwrap();
+        let slot = support
+            .place_slots(centre, centre, 0.5, facing)
+            .unwrap()
+            .slots[4];
+        (support, slot)
+    }
+
+    const SOLES: [Vec3; 2] = [Vec3::new(-0.12, 0.0, 0.07), Vec3::new(0.12, 0.0, -0.07)];
+
+    #[test]
+    fn soldiers_motion_planted_soles_follow_the_moving_deck_once() {
+        let centre = Vec2::new(-0.4, 1.0);
+        let stride = ShellStride::new(4);
+        let mut anchors = FootAnchors::default();
+        let start = moving_deck(0.0);
+        let (_, slot) = stance_slot(&start, centre, Vec2::Y);
+        let planted = SOLES.map(|sole| slot.local + sole.xz());
+        let first = anchors.targets(SectionId(3), start.rotation, &slot, stride, SOLES, 1.0);
+        let first_world = first.map(|sole| slot.world.transform_point(sole));
+
+        let mut worst_drift: f32 = 0.0;
+        for frame in 0..=60 {
+            let t = frame as f32 / 60.0;
+            let deck = moving_deck(t);
+            let (support, slot) = stance_slot(&deck, centre, Vec2::new(t, 1.0));
+            // The slot stays put on the section while its turn and the clip
+            // both move the uncorrected soles.
+            let animated = SOLES.map(|sole| sole + Vec3::new(0.08, 0.03, -0.06));
+            let targets =
+                anchors.targets(SectionId(3), deck.rotation, &slot, stride, animated, 1.0);
+            for (target, local) in targets.into_iter().zip(planted) {
+                let world = slot.world.transform_point(target);
+                worst_drift = worst_drift.max(world.distance(support.world_point(local)));
+            }
+            if frame == 60 {
+                let last_world = slot.world.transform_point(targets[0]);
+                assert!(last_world.y < first_world[0].y - 7.0);
+                assert!(last_world.xz().distance(first_world[0].xz()) > 1.0);
+            }
+        }
+        assert!(worst_drift <= 0.02, "worst planted drift: {worst_drift} m");
+    }
+
+    #[test]
+    fn soldiers_motion_contact_fades_into_bounded_swing_lift_and_replants() {
+        let deck = moving_deck(1.0);
+        let (_, slot) = stance_slot(&deck, Vec2::ZERO, Vec2::Y);
+        let animated = SOLES.map(|sole| sole + Vec3::X * 0.16);
+        let rules = StrideRules::default();
+        for (gait, stance) in [(ShellGait::Walk, WALK_STANCE), (ShellGait::Run, RUN_STANCE)] {
+            let mut anchors = FootAnchors::default();
+            let mut sample = |phase, soles| {
+                anchors.targets(
+                    SectionId(3),
+                    deck.rotation,
+                    &slot,
+                    ShellStride { gait, phase },
+                    soles,
+                    1.0,
+                )
+            };
+            let mut previous = sample(0.5, SOLES)[0];
+            assert!(previous.abs_diff_eq(SOLES[0], 1e-3));
+            for frame in 0..=24 {
+                let phase = stance.end - rules.fade + 2.0 * rules.fade * frame as f32 / 24.0;
+                let target = sample(phase, animated)[0];
+                assert!(target.x >= previous.x - 1e-5 && target.x <= animated[0].x + 1e-5);
+                assert!(
+                    target.distance(previous) <= 0.012,
+                    "swing release jumped at {phase}"
+                );
+                assert!((-1e-5..=rules.lift).contains(&target.y));
+                previous = target;
+            }
+            near_mm(previous.x, animated[0].x);
+            let swing = sample(0.0, animated)[0];
+            near(swing.x, animated[0].x);
+            assert!(swing.y > 0.0 && swing.y <= rules.lift);
+            near(
+                swing.y,
+                swing_lift(FootCycle::Stride(stance), 0.0, 0, 1.0, &rules),
+            );
+
+            let landing_start = stance.start - rules.fade * 0.5;
+            let mut previous = sample(landing_start, animated)[0];
+            near_mm(previous.x, animated[0].x);
+            for frame in 1..=18 {
+                let fraction = frame as f32 / 18.0;
+                let phase = landing_start + rules.fade * 1.5 * fraction;
+                let moving = animated.map(|sole| sole + Vec3::X * (0.04 * fraction));
+                let target = sample(phase, moving)[0];
+                assert!(target.x >= animated[0].x - 1e-5 && target.x <= moving[0].x + 1e-5);
+                assert!(
+                    target.distance(previous) <= 0.012,
+                    "landing jumped at {phase}"
+                );
+                previous = target;
+            }
+            near_mm(previous.x, animated[0].x);
+            let planted = sample(0.5, SOLES)[0];
+            near_mm(planted.x, animated[0].x);
+            near_mm(planted.y, 0.0);
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_feet_keep_independent_contacts() {
+        let deck = moving_deck(0.5);
+        let (_, slot) = stance_slot(&deck, Vec2::ZERO, Vec2::X);
+        let mut anchors = FootAnchors::default();
+        let mut sample = |phase, soles| {
+            let stride = ShellStride {
+                gait: ShellGait::Walk,
+                phase,
+            };
+            anchors.targets(SectionId(3), deck.rotation, &slot, stride, soles, 1.0)
+        };
+        let changed = [SOLES[0] + Vec3::X * 0.09, SOLES[1] + Vec3::X * 0.15];
+        sample(0.5, SOLES);
+        let [left, right] = sample(0.5, changed);
+        assert!(left.abs_diff_eq(SOLES[0], 1e-3));
+        near_mm(right.x, changed[1].x);
+        assert!(right.y > 0.0);
+
+        sample(0.0, changed);
+        let [left, right] = sample(0.0, SOLES);
+        near_mm(left.x, SOLES[0].x);
+        assert!(left.y > 0.0);
+        assert!(right.abs_diff_eq(changed[1], 1e-3));
+    }
+
+    #[test]
+    fn soldiers_motion_replants_after_support_change_and_same_support_teleport() {
+        let deck = moving_deck(1.0);
+        let stride = ShellStride::new(4);
+        let mut anchors = FootAnchors::default();
+        let first = SectionId(3);
+        let second = SectionId(4);
+        let (_, start) = stance_slot(&deck, Vec2::ZERO, Vec2::Y);
+        anchors.targets(first, deck.rotation, &start, stride, SOLES, 0.0);
+
+        let (_, switched) = stance_slot(&deck, Vec2::X, Vec2::Y);
+        let after_switch = anchors.targets(second, deck.rotation, &switched, stride, SOLES, 0.0);
+        let (_, teleported) = stance_slot(&deck, Vec2::NEG_X, Vec2::Y);
+        anchors.reset();
+        let after_teleport =
+            anchors.targets(second, deck.rotation, &teleported, stride, SOLES, 0.0);
+        let changed = SOLES.map(|sole| sole + Vec3::Z * 0.1);
+        let after_replant =
+            anchors.targets(second, deck.rotation, &teleported, stride, changed, 0.0);
+
+        for targets in [after_switch, after_teleport, after_replant] {
+            for (actual, expected) in targets.into_iter().zip(SOLES) {
+                assert!(actual.abs_diff_eq(expected, 1e-3), "{actual} != {expected}");
+            }
+        }
     }
 
     /// Deck travel for a Shell at deck-local `from` at deck time `t0` and `to`
