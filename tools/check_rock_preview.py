@@ -16,10 +16,11 @@ SHOTS = (
 # Regions of the ordinary startup camera and overlay at 1280x720.
 TABLE = (300, 60, 950, 460)
 SKY = (1024, 520, 1248, 704)
-BENCH = (16, 48, 416, 182)
-BENCH_BARS = ((36, 151, 140, 167), (222, 151, 326, 167))
+BENCH = (16, 48, 480, 216)  # preview.rs panel, 464 px wide
+# Crop the 8 px tracks at the bottom of the cards, below the project labels.
+BENCH_BARS = ((44, 179, 231, 187), (265, 179, 452, 187))
 # Sample the shared body area below the key hint, titles and date row.
-PANEL_BODY = (32, 118, 400, 168)
+PANEL_BODY = (32, 118, 464, 213)
 
 # Ignore small RGB drift and allow sparse moving detail in restored views.
 CHANNEL_DELTA = 12
