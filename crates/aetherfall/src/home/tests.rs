@@ -1,8 +1,13 @@
+use af_home::ids::PlotId;
 use bevy::audio::{AudioSource, PlaybackMode, PlaybackSettings};
 use bevy::prelude::*;
 use gt_settings::SettingsOpen;
 
-use super::{BATTLE_HINT_TOP_PX, TO_BATTLE, TO_ROCK_CITY, scene::TableDeck};
+use super::{
+    BATTLE_HINT_TOP_PX, TO_BATTLE, TO_ROCK_CITY,
+    layout::Place,
+    scene::{PlaceLabel, TableDeck},
+};
 use crate::{
     AppState,
     driver::Match,
@@ -37,7 +42,20 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     assert_eq!(count::<DirectionalLight>(world), 1);
     assert_eq!(count::<TableDeck>(world), usize::from(home));
     assert_eq!(count::<TidePlaneView>(world), usize::from(!home));
-    assert_eq!(count::<WorldAnchor>(world), if home { 15 } else { 0 });
+    // The Table has eleven place labels, including both Garden shelf plots, and six district labels.
+    assert_eq!(count::<WorldAnchor>(world), if home { 17 } else { 0 });
+    if home {
+        let mut plots: Vec<_> = world
+            .query_filtered::<&PlaceLabel, With<WorldAnchor>>()
+            .iter(world)
+            .filter_map(|label| match label.0 {
+                Place::Plot(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        plots.sort_unstable();
+        assert_eq!(plots, [PlotId(0), PlotId(1)]);
+    }
     for scope in world.query::<&DespawnOnExit<AppState>>().iter(world) {
         assert_eq!(scope.0, state, "a view from the previous scene survived");
     }

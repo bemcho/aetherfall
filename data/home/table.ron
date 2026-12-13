@@ -11,6 +11,8 @@
         (place: BenchHall(1), centre_m: (150, 270), size_m: (90, 60, 24)),
         (place: TreeWall, centre_m: (330, 250), size_m: (80, 6, 20)),
         (place: WatchStair, centre_m: (520, -250), size_m: (80, 60, 30)), // V2 L450, L1527
+        (place: Plot(0), centre_m: (-200, 330), size_m: (60, 40, 1)), // V2 L1528 two free Plots; flat grey-box footprint, M10 Task 9
+        (place: Plot(1), centre_m: (40, 340), size_m: (60, 40, 1)), // V2 L1528; same footprint, M10 Task 9
     ],
     window_boxes: [ // V2 L1519: 40 window boxes
         (-540, -370), (-420, -370), (-300, -370), (-180, -370), (-60, -370),
@@ -47,7 +49,7 @@
         (district: "roots", faction: None, centre_m: (-600, 480), size_m: (200, 60), alt_m: (1400, 1440)), // V2 L458
     ],
     camera: (
-        start_focus_m: (0, 0), start_distance_m: 900, bounds_m: ((-600, -400), (600, 400)), // V2 L1324, M9 Task 7
+        start_focus_m: (135, 265), start_distance_m: 900, bounds_m: ((-600, -400), (600, 400)), // V2 L1324, M9 Task 7; focus between Bench 1's hall and the tree wall, M10 Task 10 (MOCK Main)
         watch_bounds_m: ((-600, -400), (1500, 400)), // M11 Task 6: Table bounds plus the Fallow focus
     ),
     hud: (stack_flash_days: 3), // V2 L1946
@@ -69,6 +71,10 @@
         island_size_m: (24, 24, 8),
         view_distance_m: 360,
     ),
+    ring: (segments: 20, radius_m: 24, height_m: 30), // V2 L1524 progress ring over each hall roof; grey-box size, M10 Task 10 (MOCK Main)
+    kite: (at_m: (260, 400), height_m: 40, line_m: 60), // V2 L1538 kite on a line off the south rim; grey-box place, M10 Task 10 (MOCK Main)
+    case_offset_m: (0, 30), // V2 L1492 sealed case at Bench 1's hall; grey-box offset, M10 Task 10 (MOCK Main)
+    shelf_box_m: (40, 20, 8), // V2 L1528 Garden shelf; grey-box size inside a Plot, M10 Task 12
     use_props: { // V2 L1546; M11 Task 6
         "PLA-2c.People": WeighHouse,
         "PLA-2c.Planet": WatchStair,

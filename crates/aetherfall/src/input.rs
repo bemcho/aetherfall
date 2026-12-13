@@ -911,6 +911,18 @@ mod tests {
         app.update();
     }
 
+    fn look_at_skeleton_squad(app: &mut App, distance_m: f32) {
+        let world = app.world_mut();
+        let mut squads = world.query_filtered::<&Transform, With<SquadView>>();
+        let centre = squads.single(world).unwrap().translation;
+        world.write_message(LookAt {
+            x_m: centre.x,
+            y_m: centre.z,
+            distance_m,
+        });
+        app.update();
+    }
+
     fn click_pixel(app: &mut App, window: Entity, pixel: DVec2) {
         let world = app.world_mut();
         world
@@ -1479,17 +1491,18 @@ mod tests {
         let scratch = Scratch::new("input-zoom-limits");
         for scale in [1.0, 2.0] {
             let (mut app, window) = projected_skeleton(&scratch, scale, true);
+            let mut cameras = app.world_mut().query::<&OrbitCamera>();
             for distance in [MIN_ZOOM_M, MAX_ZOOM_M] {
-                look_at(&mut app, -600.0, distance);
+                look_at_skeleton_squad(&mut app, distance);
                 click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
                 assert_eq!(selection(&app), &[FIRST]);
-                tap(&mut app, KeyCode::KeyF);
                 if distance == MIN_ZOOM_M {
                     click_pixel(&mut app, window, DVec2::new(800.0, 180.0));
                     assert_eq!(selection(&app), &[FIRST]);
                 }
                 click_pixel(&mut app, window, DVec2::new(1200.0, 110.0));
                 assert!(selection(&app).is_empty());
+                assert_eq!(cameras.single(app.world()).unwrap().0.distance, distance);
             }
         }
     }
@@ -1681,9 +1694,9 @@ mod tests {
         for scale in [1.0, 2.0] {
             let (mut app, window) = projected_skeleton(&scratch, scale, false);
             click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+            assert_eq!(selection(&app), &[FIRST]);
             for distance in [MIN_ZOOM_M, 300.0, MAX_ZOOM_M] {
-                look_at(&mut app, -600.0, distance);
-                tap(&mut app, KeyCode::KeyF);
+                look_at_skeleton_squad(&mut app, distance);
                 let world = app.world_mut();
                 let mut cameras = world.query::<(&Camera, &GlobalTransform, &OrbitCamera)>();
                 let mut rings = world.query_filtered::<
