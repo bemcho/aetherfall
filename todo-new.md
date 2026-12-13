@@ -219,11 +219,10 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 
 ### [M9](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m9-home-skeleton.md) · 1 Home HUD
 
-- [ ] **[agent2]** **R010 Use the current camera interface for Home bounds.** `home/layout.rs`, `camera.rs`. `pwq test` → Table clamps with the existing camera. Battle-clamp switch and restoration proof are deferred with R012–R014. M9 T9 · 1 Home HUD. M.
 - [ ] **[agent2]** **R011 Stage grey Table with clock and daylight.** `home/{scene,light,hud}.rs`. `pwq test` → day/night date changes. M9 T10 · 1 Home HUD. M.
 - [ ] **[agent2]** **R012 Start and return via MatchRequest.** `home/mod.rs`, `flow.rs`. `pwq test` → return restores Home. M9 T11 · 1 Home HUD. M. Serial, B adapter. Coordinate with Agent 4 when the battle interface is ready.
 - [ ] **[agent2]** **R013 Travel with F9.** `home/travel.rs`. `pwq test` → three-second fades. M9 T12 · 1 Home HUD. M. Further F9 battle handover and fade work requires the live transition. Retain the existing preview and its receipts.
-- [ ] **[agent2]** **R014 Deliver the Home portion of the skeleton.** `pwq.json`. `pwq verify` → home-skeleton from ordinary startup, Home entry and exit, date and daylight, pan and zoom, and Home record/replay parity. M9 T13 · 1 Home HUD. M. Serial, needs: R010, R011. The planned live Home–Match–Home round trip, camera restoration and battle transition evidence are tracked with R012–R013.
+- [ ] **[agent2]** **R014 Deliver the Home portion of the skeleton.** `pwq.json`. `pwq verify` → home-skeleton from ordinary startup, Home entry and exit, date and daylight, pan and zoom, and Home record/replay parity. M9 T13 · 1 Home HUD. M. Serial, needs: R011. The planned live Home–Match–Home round trip, camera restoration and battle transition evidence are tracked with R012–R013.
 
 ### [M10](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m10-ledger-benches-shelf.md) · 1 Home HUD
 
@@ -247,7 +246,7 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD · Use existing widgets for Home · T1 battle migration under M011
 
-- [ ] **[agent2]** **R050 Connect places and Watch Stair.** `home/scene.rs`, `home/watch.rs`. `pwq test` → V and nine names. M11 T11 · 1 Home HUD. M. needs: R010, R011. Use the Home layout, scene roots, lamp view, camera and focus interfaces. Verify that releasing V restores the Table view and bounds. Defer the live Match boundary proof with R012.
+- [ ] **[agent2]** **R050 Connect places and Watch Stair.** `home/scene.rs`, `home/watch.rs`. `pwq test` → V and nine names. M11 T11 · 1 Home HUD. M. needs: R011. Use the Home layout, scene roots, lamp view, camera and focus interfaces. Verify that releasing V restores the Table view and bounds. Defer the live Match boundary proof with R012.
 - [ ] **[agent2]** **R051 Accept T4.** `pwq.json`. `pwq verify` → home-board on the actual live board and staged ledger cases. M11 T12 · 1 Home HUD. M. Serial, milestone proof. needs: R050.
 
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
