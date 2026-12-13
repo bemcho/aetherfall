@@ -650,7 +650,7 @@ pub fn table_orbit(layout: &TableLayout) -> Orbit {
     orbit.distance = camera_layout.start_distance_m as f32;
     orbit.min_distance = MIN_TABLE_ZOOM_M as f32;
     orbit.max_distance = MAX_TABLE_ZOOM_M as f32;
-    orbit.focus_bounds = Some(camera_layout.focus_corners());
+    orbit.focus_bounds = Some(camera::CameraBounds::table(layout).corners());
     orbit
 }
 

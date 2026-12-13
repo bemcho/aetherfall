@@ -1,4 +1,4 @@
-//! Match camera orbit, pan and zoom.
+//! Match and Home camera orbit, pan and zoom.
 
 use af_sim::{IslandId, Place, SquadId};
 use bevy::camera::RenderTarget;
@@ -14,6 +14,7 @@ use gt_camera::{
 use gt_settings::{Actions, Dialog, settings_closed};
 
 use crate::driver::{LookAt, Match};
+use crate::home::{driver::HomeLook, layout::TableLayout};
 use crate::input::{MouseGestures, Selection};
 use crate::pause::pause_closed;
 use crate::pick::{DeckRect, DeckSurface, nearest_deck};
@@ -46,6 +47,51 @@ pub(crate) const FAR_M: f32 = 8_000.0;
 pub(crate) const MAX_ZOOM_M: f32 = 1_500.0; // L3942
 pub(crate) const FOCUS_BOUNDS: [[f32; 2]; 2] = [[-760.0, -160.0], [760.0, 310.0]]; // AC15
 pub(crate) const SKY: Color = Color::srgb(0.05, 0.05, 0.07);
+
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct CameraBounds {
+    pub min_x_m: f32,
+    pub max_x_m: f32,
+    pub min_y_m: f32,
+    pub max_y_m: f32,
+    pub focus_alt_m: FocusAlt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FocusAlt {
+    NearestDeck,
+    Fixed(f32),
+}
+
+impl CameraBounds {
+    pub fn strait() -> Self {
+        Self::from_corners(FOCUS_BOUNDS, FocusAlt::NearestDeck)
+    }
+
+    pub fn table(layout: &TableLayout) -> Self {
+        Self::from_corners(
+            layout.camera.focus_corners(),
+            FocusAlt::Fixed(layout.deck.top_alt_m as f32),
+        )
+    }
+
+    fn from_corners(
+        [[min_x_m, min_y_m], [max_x_m, max_y_m]]: [[f32; 2]; 2],
+        focus_alt_m: FocusAlt,
+    ) -> Self {
+        Self {
+            min_x_m,
+            max_x_m,
+            min_y_m,
+            max_y_m,
+            focus_alt_m,
+        }
+    }
+
+    pub fn corners(&self) -> [[f32; 2]; 2] {
+        [[self.min_x_m, self.min_y_m], [self.max_x_m, self.max_y_m]]
+    }
+}
 
 #[derive(Resource, Clone, Debug)]
 pub(crate) struct DeckRects {
@@ -84,7 +130,7 @@ pub(crate) fn start_orbit(home: &DeckRect) -> Orbit {
         zoom_step: WHEEL_FACTOR,
         min_distance: MIN_ZOOM_M,
         max_distance: MAX_ZOOM_M,
-        focus_bounds: Some(FOCUS_BOUNDS),
+        focus_bounds: Some(CameraBounds::strait().corners()),
         ..default()
     }
 }
@@ -132,9 +178,11 @@ fn configure_edge_pan(
 }
 
 pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
+    app.insert_resource(CameraBounds::strait());
     app.add_systems(
         OnEnter(AppState::Match),
-        move |mut commands: Commands, decks: Res<DeckRects>| {
+        move |mut commands: Commands, decks: Res<DeckRects>, mut bounds: ResMut<CameraBounds>| {
+            *bounds = CameraBounds::strait();
             commands.init_resource::<PendingLook>();
             commands.spawn(match_camera(&decks, controls(agent_playtest)));
         },
@@ -142,6 +190,12 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
         commands.remove_resource::<PendingLook>();
     })
+    .add_systems(
+        OnEnter(AppState::Home),
+        |mut bounds: ResMut<CameraBounds>, look: Res<HomeLook>| {
+            *bounds = CameraBounds::table(&look.table);
+        },
+    )
     .add_systems(
         PostUpdate,
         (
@@ -171,10 +225,7 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     .add_systems(
         PostUpdate,
         (
-            move_focus.in_set(OrbitCameraAdjust).before(constrain_view),
-            constrain_view
-                .in_set(OrbitCameraAdjust)
-                .before(bevy::camera::CameraUpdateSystems),
+            move_focus.in_set(OrbitCameraAdjust).before(lock_view),
             clear_deck.in_set(OrbitCameraFloor),
             configure_edge_pan
                 .run_if(move || !agent_playtest)
@@ -183,6 +234,13 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
                 .in_set(OrbitCameraSystems),
         )
             .run_if(in_state(AppState::Match)),
+    )
+    .add_systems(
+        PostUpdate,
+        lock_view
+            .in_set(OrbitCameraAdjust)
+            .before(bevy::camera::CameraUpdateSystems)
+            .run_if(in_state(AppState::Match).or_else(in_state(AppState::Home))),
     )
     .add_systems(
         PostUpdate,
@@ -238,10 +296,6 @@ fn capture_look(mut looks: MessageReader<LookAt>, mut pending: ResMut<PendingLoo
         pending.0 = Some(*look);
     }
 }
-
-/// Layout altitude in metres, captured from the starting Table orbit.
-#[derive(Component)]
-pub(crate) struct FixedFocusAltitude(pub(crate) f32);
 
 #[derive(Component)]
 struct ViewState {
@@ -373,55 +427,68 @@ pub(crate) fn strategy_weight(distance: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn constrain_view(
+fn lock_view(
+    bounds: Res<CameraBounds>,
     decks: Option<Res<DeckRects>>,
     surfaces: Query<(&DeckSurface, &Transform)>,
-    mut cameras: Query<(
-        &mut OrbitCamera,
-        Option<&FixedFocusAltitude>,
-        Option<&mut ViewState>,
-        &mut Projection,
-    )>,
+    mut cameras: Query<(&mut OrbitCamera, Option<&mut ViewState>, &mut Projection)>,
 ) {
-    for (mut camera, fixed_altitude, state, mut projection) in &mut cameras {
+    let corners @ [low, high] = bounds.corners();
+    for (mut camera, state, projection) in &mut cameras {
         let mut orbit = camera.0;
-        let [low, high] = *orbit.focus_bounds.get_or_insert(FOCUS_BOUNDS);
-        let x = orbit.focus[0].clamp(low[0], high[0]);
-        let z = orbit.focus[2].clamp(low[1], high[1]);
-        orbit.focus[0] = x;
-        orbit.focus[2] = z;
+        orbit.focus_bounds = Some(corners);
+        orbit.focus[0] = orbit.focus[0].clamp(low[0], high[0]);
+        orbit.focus[2] = orbit.focus[2].clamp(low[1], high[1]);
         orbit.distance = orbit.distance.clamp(orbit.min_distance, orbit.max_distance);
 
-        if let Some(altitude) = fixed_altitude {
-            orbit.focus[1] = altitude.0;
-        } else if let Some(mut state) = state {
-            let weight = strategy_weight(orbit.distance);
-            if state.distance != orbit.distance {
-                let angle = |close: f32, far: f32| (close + (far - close) * weight).to_radians();
-                orbit.min_pitch = angle(CLOSE_MIN_PITCH_DEG, MIN_PITCH_DEG);
-                orbit.max_pitch = angle(CLOSE_MAX_PITCH_DEG, MAX_PITCH_DEG);
-                orbit.pitch = if state.following.is_some() {
-                    orbit.pitch.clamp(orbit.min_pitch, orbit.max_pitch)
-                } else {
-                    angle(CLOSE_PITCH_DEG, PITCH_DEG)
-                };
-                state.distance = orbit.distance;
-                if let Projection::Perspective(lens) = &mut *projection {
-                    lens.near = crate::convert::mix(NEAR_M, STRATEGY_NEAR_M, weight);
-                }
+        match (bounds.focus_alt_m, state) {
+            (FocusAlt::Fixed(altitude), _) => {
+                orbit.focus[1] = altitude;
+                orbit.yaw = 0.0;
+                orbit.pitch = PITCH_DEG.to_radians();
+                orbit.cancel_turn();
             }
-            if state.following.is_none() {
-                let height = surface_height(&surfaces, x, z).or_else(|| {
-                    let decks = &decks.as_ref()?.all;
-                    (!decks.is_empty()).then(|| nearest_deck(x, z, decks).alt)
-                });
-                if let Some(deck) = height {
-                    orbit.focus[1] = deck + CLOSE_FOCUS_HEIGHT_M * (1.0 - weight);
-                }
+            (FocusAlt::NearestDeck, Some(state)) => {
+                constrain_battle_view(&mut orbit, state, projection, decks.as_deref(), &surfaces);
             }
+            (FocusAlt::NearestDeck, None) => {}
         }
         if orbit != camera.0 {
             camera.0 = orbit;
+        }
+    }
+}
+
+fn constrain_battle_view(
+    orbit: &mut Orbit,
+    mut state: Mut<ViewState>,
+    mut projection: Mut<Projection>,
+    decks: Option<&DeckRects>,
+    surfaces: &Query<(&DeckSurface, &Transform)>,
+) {
+    let weight = strategy_weight(orbit.distance);
+    if state.distance != orbit.distance {
+        let angle = |close: f32, far: f32| (close + (far - close) * weight).to_radians();
+        orbit.min_pitch = angle(CLOSE_MIN_PITCH_DEG, MIN_PITCH_DEG);
+        orbit.max_pitch = angle(CLOSE_MAX_PITCH_DEG, MAX_PITCH_DEG);
+        orbit.pitch = if state.following.is_some() {
+            orbit.pitch.clamp(orbit.min_pitch, orbit.max_pitch)
+        } else {
+            angle(CLOSE_PITCH_DEG, PITCH_DEG)
+        };
+        state.distance = orbit.distance;
+        if let Projection::Perspective(lens) = &mut *projection {
+            lens.near = crate::convert::mix(NEAR_M, STRATEGY_NEAR_M, weight);
+        }
+    }
+    if state.following.is_none() {
+        let [x, _, z] = orbit.focus;
+        let height = surface_height(surfaces, x, z).or_else(|| {
+            let decks = &decks?.all;
+            (!decks.is_empty()).then(|| nearest_deck(x, z, decks).alt)
+        });
+        if let Some(deck) = height {
+            orbit.focus[1] = deck + CLOSE_FOCUS_HEIGHT_M * (1.0 - weight);
         }
     }
 }
@@ -459,9 +526,10 @@ mod tests {
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
+    use crate::home::layout::{builtin_table, table_orbit};
     use crate::input::add_mouse_gestures;
     use crate::pick::tests::DECKS;
-    use crate::tests::{Scratch, base_app, key, mouse, shift_right_drag, tap};
+    use crate::tests::{Scratch, base_app, key, launch_app_with, mouse, shift_right_drag, tap};
 
     fn setup_app(scratch: &Scratch, home: IslandId) -> App {
         let mut app = base_app(scratch, &[]);
@@ -481,6 +549,24 @@ mod tests {
         let mut app = setup_app(scratch, home);
         app.update();
         app.update();
+        app
+    }
+
+    fn home_app(scratch: &Scratch) -> App {
+        let mut app = launch_app_with(scratch, &["--home", "--new"], |_| {});
+        assert_eq!(
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Loading
+        );
+        assert_eq!(
+            *app.world().resource::<CameraBounds>(),
+            CameraBounds::strait()
+        );
+        app.update();
+        assert_eq!(
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Home
+        );
         app
     }
 
@@ -580,78 +666,151 @@ mod tests {
     }
 
     #[test]
-    fn the_table_clamps_independently_and_match_entry_restores_battle_defaults() {
-        let scratch = Scratch::new("camera-table-clamps");
-        let mut app = app(&scratch, IslandId(0));
-        let world = app.world_mut();
-        let camera = world
-            .query_filtered::<Entity, With<OrbitCamera>>()
-            .single(world)
-            .unwrap();
-        let battle_decks = world.resource::<DeckRects>().clone();
-        // Use the starting values supplied by the built-in Table layout.
-        let bounds = [[-600.0, -400.0], [600.0, 400.0]];
-        let table = Orbit {
-            focus: [0.0, 1_600.0, 0.0],
-            distance: 900.0,
-            min_distance: 200.0,
-            max_distance: 1_500.0,
-            focus_bounds: Some(bounds),
-            ..start_orbit(&DECKS[0])
-        };
-        world
-            .entity_mut(camera)
-            .remove::<ViewState>()
-            .insert((OrbitCamera(table), FixedFocusAltitude(table.focus[1])));
-        app.update();
-        assert_eq!(orbit(&mut app), table);
+    fn the_table_view_starts_over_its_centre_at_60_degrees_facing_north() {
+        let scratch = Scratch::new("camera-table-start");
+        let mut app = home_app(&scratch);
+        let start = table_orbit(&builtin_table());
+        assert_eq!(start.focus, [135.0, 1_600.0, 265.0]);
+        assert_eq!(start.distance, 900.0);
+        assert_eq!(start.yaw, 0.0);
+        assert_eq!(start.pitch, 60.0_f32.to_radians());
+        assert_eq!(orbit(&mut app), start);
 
-        let empty_decks = DeckRects {
-            all: Vec::new(),
-            home: battle_decks.home,
-        };
-        for (decks, distance, clamped_distance) in [
-            (Some(battle_decks.clone()), 0.5, 200.0),
-            (Some(empty_decks), 2_000.0, 1_500.0),
-            (None, 0.5, 200.0),
+        let (sin, cos) = start.pitch.sin_cos();
+        let world = app.world_mut();
+        let eye = world
+            .query_filtered::<&Transform, With<OrbitCamera>>()
+            .single(world)
+            .unwrap()
+            .translation;
+        let offset = eye - Vec3::from_array(start.focus);
+        assert!(offset.abs_diff_eq(900.0 * Vec3::new(0.0, sin, cos), 1e-3));
+    }
+
+    #[test]
+    fn the_focus_stays_on_the_table_deck() {
+        let scratch = Scratch::new("camera-table-clamps");
+        let mut app = home_app(&scratch);
+        let bounds = *app.world().resource::<CameraBounds>();
+        assert_eq!(bounds.corners(), [[-600.0, -400.0], [600.0, 400.0]]);
+        assert_eq!(bounds.focus_alt_m, FocusAlt::Fixed(1_600.0));
+        let world = app.world_mut();
+        world.remove_resource::<DeckRects>();
+        let mut cameras = world.query::<&mut OrbitCamera>();
+        for (focus, distance, clamped_focus, clamped_distance) in [
+            (
+                [5_000.0, 0.0, 5_000.0],
+                50.0,
+                [600.0, 1_600.0, 400.0],
+                200.0,
+            ),
+            (
+                [-5_000.0, 0.0, -5_000.0],
+                2_000.0,
+                [-600.0, 1_600.0, -400.0],
+                1_500.0,
+            ),
         ] {
-            if let Some(decks) = decks {
-                app.insert_resource(decks);
-            } else {
-                app.world_mut().remove_resource::<DeckRects>();
-            }
-            let mut camera = app.world_mut().get_mut::<OrbitCamera>(camera).unwrap();
-            camera.0.focus = [900.0, 0.0, -900.0];
+            let mut camera = cameras.single_mut(app.world_mut()).unwrap();
+            camera.0.focus = focus;
+            camera.0.focus_bounds = Some(FOCUS_BOUNDS);
             camera.0.distance = distance;
+            camera.0.yaw = 0.25;
+            camera.0.pitch = 0.5;
+            camera.0.pending_turn = 0.2;
             app.update();
             let view = orbit(&mut app);
-            assert_eq!(view.focus, [600.0, 1_600.0, -400.0]);
-            assert_eq!(view.focus_bounds, Some(bounds));
+            assert_eq!(view.focus, clamped_focus);
+            assert_eq!(view.focus_bounds, Some(bounds.corners()));
             assert_eq!(view.distance, clamped_distance);
+            assert_eq!(view.yaw, 0.0);
             assert_eq!(view.pitch, PITCH_DEG.to_radians());
+            assert_eq!(view.pending_turn, 0.0);
         }
+    }
 
-        app.world_mut()
-            .resource_mut::<NextState<AppState>>()
-            .set(AppState::Results);
-        app.update();
-        app.insert_resource(battle_decks);
-        app.world_mut()
-            .resource_mut::<NextState<AppState>>()
-            .set(AppState::Match);
-        app.update();
-        assert_eq!(orbit(&mut app), start_orbit(&DECKS[0]));
+    #[test]
+    fn the_wheel_stops_at_200_and_1500_m_at_home() {
+        let scratch = Scratch::new("camera-table-zoom");
+        let mut app = home_app(&scratch);
+        wheel(&mut app, 100.0);
+        assert_eq!(orbit(&mut app).distance, 200.0);
+        wheel(&mut app, -100.0);
+        let view = orbit(&mut app);
+        assert_eq!(view.distance, 1_500.0);
+        assert_eq!(view.pitch, PITCH_DEG.to_radians());
+    }
 
+    #[test]
+    fn the_arrows_and_a_middle_drag_pan_at_home_and_wasd_do_not() {
+        let scratch = Scratch::new("camera-table-pan");
+        let mut app = home_app(&scratch);
+        let start = orbit(&mut app);
+        hold_key(&mut app, KeyCode::ArrowRight);
+        let right = orbit(&mut app);
+        assert!(right.focus[0] > start.focus[0]);
+        hold_key(&mut app, KeyCode::ArrowUp);
+        let up = orbit(&mut app);
+        assert!(up.focus[2] < right.focus[2]);
+
+        mouse(&mut app, MouseButton::Middle, ButtonState::Pressed);
+        drag_frame(&mut app);
+        mouse(&mut app, MouseButton::Middle, ButtonState::Released);
+        app.update();
+        let dragged = orbit(&mut app);
+        assert!(dragged.focus[0] < up.focus[0]);
+        assert!(dragged.focus[2] < up.focus[2]);
+        assert_eq!(dragged.focus[1], start.focus[1]);
+
+        for code in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
+            tap(&mut app, code);
+            assert_eq!(orbit(&mut app), dragged, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn entering_the_match_restores_the_strait_bounds() {
+        let scratch = Scratch::new("camera-table-to-strait");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let table = CameraBounds::table(&builtin_table());
+        assert_eq!(*app.world().resource::<CameraBounds>(), table);
+
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Match
+        );
+        assert_eq!(
+            *app.world().resource::<CameraBounds>(),
+            CameraBounds::strait()
+        );
+        let decks = &app.world().resource::<DeckRects>().all;
+        let expected_alt = nearest_deck(760.0, -160.0, decks).alt;
         app.world_mut().write_message(LookAt {
-            x_m: 900.0,
-            y_m: -900.0,
-            distance_m: 0.5,
+            x_m: 5_000.0,
+            y_m: -5_000.0,
+            distance_m: 300.0,
         });
         app.update();
         let battle = orbit(&mut app);
-        assert_eq!(battle.focus, [760.0, 403.0, -160.0]);
-        assert_eq!(battle.distance, MIN_ZOOM_M);
-        assert_eq!(battle.pitch, CLOSE_PITCH_DEG.to_radians());
+        assert_eq!(battle.focus_bounds, Some(FOCUS_BOUNDS));
+        assert_eq!(battle.focus, [760.0, expected_alt, -160.0]);
+
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(*app.world().resource::<CameraBounds>(), table);
+        assert_eq!(orbit(&mut app), table_orbit(&builtin_table()));
+    }
+
+    #[test]
+    fn u_and_the_battle_keys_do_nothing_at_home() {
+        let scratch = Scratch::new("camera-table-battle-keys");
+        let mut app = home_app(&scratch);
+        let start = orbit(&mut app);
+        for code in [KeyCode::KeyU, KeyCode::KeyB, KeyCode::KeyG, KeyCode::KeyC] {
+            tap(&mut app, code);
+            assert_eq!(orbit(&mut app), start, "{code:?}");
+        }
     }
 
     #[test]
