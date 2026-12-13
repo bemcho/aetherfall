@@ -693,9 +693,24 @@ fn project_overlays(
     }
     for (anchor, mut node, mut transform_ui, mut visibility) in &mut pings {
         let position = camera.and_then(|(camera, transform, viewport)| {
-            let point = camera.world_to_viewport(transform, anchor.0).ok()? - viewport.min;
-            let point = readout::clamp_to_view(point.to_array(), viewport.size().to_array(), 12.0);
-            Some(Vec2::from_array(point) / scale)
+            if !scale.is_finite() || scale <= 0.0 {
+                return None;
+            }
+            // Use the same UI pixels for the bounds and the ping's size.
+            let size = viewport.size() / scale;
+            if !size.is_finite() || size.min_element() <= 0.0 {
+                return None;
+            }
+            let point =
+                (camera.world_to_viewport(transform, anchor.0).ok()? - viewport.min) / scale;
+            if !point.is_finite() {
+                return None;
+            }
+            Some(Vec2::from_array(readout::clamp_to_view(
+                point.to_array(),
+                size.to_array(),
+                PING_SIZE * 0.5,
+            )))
         });
         if let Some(point) = position {
             node.left = Val::Px(point.x);
@@ -1237,7 +1252,7 @@ mod tests {
         Action, AnchorId, Cell, Command, Dest, Layer, Seat, Sim, data::GameData, trace::SquadSpawn,
     };
     use bevy::{
-        camera::{CameraProjection, RenderTargetInfo},
+        camera::{CameraProjection, RenderTargetInfo, Viewport},
         mesh::VertexAttributeValues,
         time::TimeUpdateStrategy,
     };
@@ -2223,6 +2238,107 @@ mod tests {
         assert_eq!(tracer.from, shooter);
         assert_eq!(tracer.to, PYLON_POINT);
         assert_eq!(world.query::<&PingView>().iter(world).count(), 0);
+    }
+
+    #[test]
+    fn a_live_ping_survives_tiny_or_unavailable_viewports() {
+        let scratch = Scratch::new("ping-viewport");
+        let mut app = game_app(&scratch, &["--scenario", FIREFIGHT_SCENARIO]);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+            .insert_resource(UiScale(2.0));
+        app.update();
+
+        let squad = SquadId(2);
+        let target = Target::Squad(squad);
+        app.world_mut().resource_mut::<Selection>().0 = vec![squad];
+        app.world_mut().write_message(SimEventMsg {
+            tick: 0,
+            event: SimEvent::UnderAttack {
+                seat: Seat::West,
+                what: target,
+            },
+            known_to_human: true,
+        });
+        app.update();
+
+        let world = app.world_mut();
+        let ping = world
+            .query_filtered::<Entity, With<PingView>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(world.get::<Visibility>(ping), Some(&Visibility::Hidden));
+        let camera_entity = world
+            .query_filtered::<Entity, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+
+        let target_size = UVec2::new(1280, 720);
+        set_test_viewport(&mut app, target_size, 2.0);
+        let world = app.world_mut();
+        let camera = world.get::<Camera>(camera_entity).unwrap();
+        let eye = world.get::<GlobalTransform>(camera_entity).unwrap();
+        // Off-screen to the right, one quarter down the viewport. Keep the
+        // same lens as the viewport changes to isolate the HUD projection.
+        let anchor = camera
+            .ndc_to_world(eye, Vec3::new(3.0, 0.5, 0.001))
+            .unwrap();
+        let behind = eye.transform_point(Vec3::Z * 100.0);
+        world.get_mut::<OverlayAnchor>(ping).unwrap().0 = anchor;
+
+        // The display scale and UI scale are both 2, so 96 physical pixels fit one ping.
+        let normal = (Some(UVec2::new(800, 480)), Some(Vec2::new(188.0, 30.0)));
+        for (physical_size, expected) in [
+            normal,
+            (Some(UVec2::new(32, 480)), Some(Vec2::new(4.0, 30.0))),
+            (Some(UVec2::new(800, 64)), Some(Vec2::new(188.0, 8.0))),
+            (Some(UVec2::splat(96)), Some(Vec2::splat(12.0))),
+            (Some(UVec2::new(0, 480)), None),
+            normal,
+            (Some(UVec2::new(800, 0)), None),
+            normal,
+            (None, None),
+            normal,
+        ] {
+            let mut camera = app.world_mut().get_mut::<Camera>(camera_entity).unwrap();
+            camera.viewport = physical_size.map(|physical_size| Viewport {
+                physical_position: UVec2::new(80, 40),
+                physical_size,
+                ..default()
+            });
+            camera.computed.target_info = physical_size.map(|_| RenderTargetInfo {
+                physical_size: target_size,
+                scale_factor: 2.0,
+            });
+            app.update();
+
+            let world = app.world();
+            assert_eq!(world.get::<PingView>(ping).unwrap().0, target);
+            assert_eq!(world.resource::<Selection>().0, [squad]);
+            if let Some(expected) = expected {
+                assert_eq!(world.get::<Visibility>(ping), Some(&Visibility::Inherited));
+                let node = world.get::<Node>(ping).unwrap();
+                let (Val::Px(x), Val::Px(y)) = (node.left, node.top) else {
+                    panic!("expected a projected ping position in pixels");
+                };
+                assert!(
+                    Vec2::new(x, y).abs_diff_eq(expected, 0.01),
+                    "viewport {physical_size:?}: expected {expected:?}, got ({x}, {y})"
+                );
+            } else {
+                assert_eq!(world.get::<Visibility>(ping), Some(&Visibility::Hidden));
+            }
+        }
+
+        for (point, visibility) in [
+            (behind, Visibility::Hidden),
+            (anchor, Visibility::Inherited),
+            (Vec3::NAN, Visibility::Hidden),
+            (anchor, Visibility::Inherited),
+        ] {
+            app.world_mut().get_mut::<OverlayAnchor>(ping).unwrap().0 = point;
+            app.update();
+            assert_eq!(app.world().get::<Visibility>(ping), Some(&visibility));
+        }
     }
 
     #[test]
