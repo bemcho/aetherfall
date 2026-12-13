@@ -3,6 +3,7 @@
 pub mod date;
 pub mod feeds;
 pub mod parse;
+pub mod select;
 pub mod tags;
 
 pub use feeds::{
