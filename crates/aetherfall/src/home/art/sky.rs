@@ -523,10 +523,15 @@ fn frame_sky(
 mod tests {
     use super::*;
     use bevy::{
+        asset::AssetEvent,
+        camera::RenderTarget,
         ecs::system::RunSystemOnce,
         input::{ButtonState, InputPlugin, keyboard::Key},
+        render::{camera::camera_system, texture::ManualTextureViews},
         state::app::StatesPlugin,
+        window::{WindowCreated, WindowResized, WindowScaleFactorChanged},
     };
+    use gt_camera::OrbitCamera;
     use gt_settings::SettingsOpen;
 
     use crate::{
@@ -681,6 +686,203 @@ mod tests {
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(FRAME));
         AetherfallPlugin::add_home_sky(&mut app);
         app
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct ProjectedLayer {
+        kind: LayerKind,
+        seed: f32,
+        pose: GlobalTransform,
+        ndc: Vec3,
+    }
+
+    fn projected_sky(world: &mut World, camera: Entity) -> Vec<ProjectedLayer> {
+        let mut visibility = world.query_filtered::<&Visibility, With<SkyRoot>>();
+        assert_eq!(*visibility.single(world).unwrap(), Visibility::Inherited);
+
+        let mut layers = world.query::<(&MeshMaterial3d<SkyMaterial>, &GlobalTransform)>();
+        let materials = world.resource::<Assets<SkyMaterial>>();
+        let lens = world.get::<Camera>(camera).unwrap();
+        let eye = world.get::<GlobalTransform>(camera).unwrap();
+        let project = |point: Vec3| {
+            let ndc = lens.world_to_ndc(eye, point).unwrap();
+            assert!(ndc.is_finite() && (0.0..1.0).contains(&ndc.z));
+            ndc
+        };
+        let mut projected = Vec::new();
+        for (handle, pose) in layers.iter(world) {
+            let material = materials.get(&handle.0).unwrap();
+            let kind = material.kind;
+            let seed = material.layer.seed;
+            let authored_scale = match kind {
+                LayerKind::Storm => {
+                    for x in [-1.0, 1.0] {
+                        for y in [-1.0, 1.0] {
+                            let corner = project(pose.transform_point(Vec3::new(x, y, 0.0) * 0.5));
+                            assert!(x * corner.x > 1.0 && y * corner.y > 1.0);
+                        }
+                    }
+                    None
+                }
+                LayerKind::Island => Some(ISLANDS[seed as usize - 1].size.extend(1.0)),
+                LayerKind::Waterfall => Some(Vec3::new(19.0, FALL_LENGTH_M, 1.0)),
+                LayerKind::Cloud => {
+                    let size = CLOUDS[seed as usize].size_m;
+                    Some(Vec3::new(size, 1.0, size))
+                }
+            };
+            if let Some(scale) = authored_scale {
+                assert!(pose.scale().abs_diff_eq(scale, 0.01), "{kind:?} {seed}");
+            }
+            projected.push(ProjectedLayer {
+                kind,
+                seed,
+                pose: *pose,
+                ndc: project(pose.translation()),
+            });
+        }
+        projected.sort_by(|a, b| {
+            (a.kind as u32)
+                .cmp(&(b.kind as u32))
+                .then_with(|| a.seed.total_cmp(&b.seed))
+        });
+        projected
+    }
+
+    fn move_table_camera(app: &mut App, camera: Entity, focus: Vec3, distance: f32) -> Vec3 {
+        let mut orbit = app.world_mut().get_mut::<OrbitCamera>(camera).unwrap();
+        orbit.0.focus = focus.to_array();
+        orbit.0.distance = distance;
+        app.update();
+        app.world()
+            .get::<GlobalTransform>(camera)
+            .unwrap()
+            .translation()
+    }
+
+    fn assert_table_sky_parallax(zoom: f32) {
+        let scratch = Scratch::new(&format!("sky-parallax-{zoom}"));
+        let size = UVec2::new(1920, 1080);
+        let mut app = launch_app_with(&scratch, &[], |app| {
+            app.init_resource::<ManualTextureViews>()
+                .add_message::<AssetEvent<Image>>()
+                .add_message::<WindowCreated>()
+                .add_message::<WindowResized>()
+                .add_message::<WindowScaleFactorChanged>()
+                .add_systems(PostUpdate, camera_system.in_set(CameraUpdateSystems));
+        });
+        let inactive = app
+            .world_mut()
+            .spawn((
+                test_camera(false),
+                Transform::from_xyz(-500.0, 850.0, 350.0),
+                Projection::Perspective(PerspectiveProjection {
+                    fov: 60.0_f32.to_radians(),
+                    ..default()
+                }),
+                RenderTarget::None {
+                    size: UVec2::new(640, 480),
+                },
+            ))
+            .id();
+        app.update();
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        world.entity_mut(camera).insert(RenderTarget::None { size });
+        // The Home camera has no window in this app. Refresh its real projection for the viewport.
+        world.get_mut::<Projection>(camera).unwrap().set_changed();
+        let orbit = world.get::<OrbitCamera>(camera).unwrap().0;
+        assert!(zoom == orbit.min_distance || zoom == orbit.max_distance);
+
+        tap(&mut app, KeyCode::F6);
+        assert_sky(&mut app, true);
+        assert_eq!(layer_counts(app.world_mut()), [1, 4, 2, 2]);
+        let lens = app.world().get::<Camera>(camera).unwrap();
+        assert!(lens.is_active);
+        assert_eq!(lens.logical_viewport_size(), Some(size.as_vec2()));
+
+        let focus = Vec3::from_array(orbit.focus);
+        let pan = Vec3::X * 120.0;
+        let first_eye = move_table_camera(&mut app, camera, focus, zoom);
+        assert!((first_eye.distance(focus) - zoom).abs() < 0.01);
+        let start = projected_sky(app.world_mut(), camera);
+
+        let panned_eye = move_table_camera(&mut app, camera, focus + pan, zoom);
+        assert!((panned_eye - first_eye).abs_diff_eq(pan, 0.01));
+        let moved = projected_sky(app.world_mut(), camera);
+        let (storm_before, storm_after) = (&start[0], &moved[0]);
+        assert!(storm_after.ndc.abs_diff_eq(storm_before.ndc, 0.0001));
+        let storm_translation = storm_after.pose.translation() - storm_before.pose.translation();
+        assert!(storm_translation.abs_diff_eq(pan, 0.01));
+        assert!(
+            storm_after
+                .pose
+                .scale()
+                .abs_diff_eq(storm_before.pose.scale(), 0.01)
+        );
+
+        // Screen movement shows the depth separation. World movement also shows that
+        // the layers partially follow the camera instead of staying anchored in place.
+        let shift = |kind, seed| {
+            let (before, after) = start
+                .iter()
+                .zip(&moved)
+                .find(|(before, _)| before.kind == kind && before.seed == seed)
+                .unwrap();
+            assert_eq!((after.kind, after.seed), (kind, seed));
+            let left = before.ndc.x - after.ndc.x;
+            let east = after.pose.translation().x - before.pose.translation().x;
+            assert!(left > 0.01, "{kind:?} {seed} moved left by {left}");
+            assert!(
+                (1.0..pan.x).contains(&east),
+                "{kind:?} {seed} moved east by {east}"
+            );
+            (left, east)
+        };
+        let near = [1.0, 2.0].map(|seed| shift(LayerKind::Island, seed));
+        let far = [3.0, 4.0].map(|seed| shift(LayerKind::Island, seed));
+        for (near_left, near_east) in near {
+            for (far_left, far_east) in far {
+                assert!(near_left > far_left && near_east < far_east);
+            }
+        }
+        let (lower_left, lower_east) = shift(LayerKind::Cloud, 0.0);
+        let (upper_left, upper_east) = shift(LayerKind::Cloud, 1.0);
+        assert!(upper_left > lower_left && upper_east < lower_east);
+        shift(LayerKind::Waterfall, 0.0);
+        shift(LayerKind::Waterfall, 1.0);
+
+        app.world_mut()
+            .get_mut::<Transform>(inactive)
+            .unwrap()
+            .translation -= Vec3::X * 375.0;
+        app.update();
+        assert_eq!(
+            projected_sky(app.world_mut(), camera),
+            moved,
+            "inactive camera motion"
+        );
+
+        let returned_eye = move_table_camera(&mut app, camera, focus, zoom);
+        assert!(returned_eye.abs_diff_eq(first_eye, 0.01));
+        assert_eq!(
+            projected_sky(app.world_mut(), camera),
+            start,
+            "camera round trip"
+        );
+    }
+
+    #[test]
+    fn f6_sky_shows_parallax_at_200_m() {
+        assert_table_sky_parallax(200.0);
+    }
+
+    #[test]
+    fn f6_sky_shows_parallax_at_1500_m() {
+        assert_table_sky_parallax(1500.0);
     }
 
     #[test]
