@@ -1,0 +1,192 @@
+//! Tiled kit finishes for the deck and window housings in the Table preview.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{
+        CompressedImageFormatSupport, CompressedImageFormats, ImageLoaderSettings, ImageSampler,
+        ImageSamplerDescriptor,
+    },
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+    render::render_resource::TextureFormat,
+};
+
+use crate::AppState;
+
+const ATLAS_SIZE: u32 = 2048;
+const CELL_SIZE: f32 = 512.0;
+const GUTTER: f32 = 16.0;
+
+#[derive(Component, Clone, Copy)]
+pub(in crate::home) enum Surface {
+    Masonry,
+    Bronze,
+}
+
+impl Surface {
+    pub(in crate::home) fn mesh(self, size: Vec3, size_m: Vec3) -> Mesh {
+        let tile_m = match self {
+            Self::Masonry => 24.0, // Four pavers across the swatch.
+            Self::Bronze => 12.0,
+        };
+        // Paving and bronze both occupy column 2, row 0 of their respective atlas.
+        let swatch_min = (Vec2::new(2.0 * CELL_SIZE, 0.0) + GUTTER + 0.5) / ATLAS_SIZE as f32;
+        let uv_per_m = (CELL_SIZE - 2.0 * GUTTER - 1.0) / (ATLAS_SIZE as f32 * tile_m);
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut tangents = Vec::new();
+        let mut uvs = Vec::new();
+        let mut indices = Vec::new();
+        for (normal, u) in [
+            (Vec3::X, Vec3::NEG_Z),
+            (Vec3::NEG_X, Vec3::Z),
+            (Vec3::Y, Vec3::X),
+            (Vec3::NEG_Y, Vec3::X),
+            (Vec3::Z, Vec3::X),
+            (Vec3::NEG_Z, Vec3::NEG_X),
+        ] {
+            // UV rows run down the face. Bevy reconstructs V as cross(N, U) * tangent.w.
+            let v = u.cross(normal);
+            let tangent = u.extend(-1.0);
+            let center = normal * (size.dot(normal.abs()) * 0.5);
+            let face_size = Vec2::new(size.dot(u.abs()), size.dot(v.abs()));
+            let face_m = Vec2::new(size_m.dot(u.abs()), size_m.dot(v.abs()));
+            let tiles = (face_m / tile_m).ceil().as_uvec2();
+            for y in 0..tiles.y {
+                for x in 0..tiles.x {
+                    // Wrap within one swatch and clip the last tile at the original box edge.
+                    let start = Vec2::new(x as f32, y as f32) * tile_m;
+                    let end = (start + tile_m).min(face_m);
+                    let first =
+                        u32::try_from(positions.len()).expect("Table mesh vertex index fits");
+                    for point in [
+                        start,
+                        Vec2::new(end.x, start.y),
+                        end,
+                        Vec2::new(start.x, end.y),
+                    ] {
+                        let offset = (point / face_m - 0.5) * face_size;
+                        positions.push((center + u * offset.x + v * offset.y).to_array());
+                        normals.push(normal.to_array());
+                        tangents.push(tangent.to_array());
+                        uvs.push((swatch_min + (point - start) * uv_per_m).to_array());
+                    }
+                    indices.extend([first, first + 2, first + 1, first, first + 3, first + 2]);
+                }
+            }
+        }
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices))
+    }
+}
+
+pub(in crate::home) fn add(app: &mut App) {
+    app.add_systems(Update, apply_surfaces.run_if(in_state(AppState::Home)));
+}
+
+struct Atlas {
+    name: &'static str,
+    maps: [Handle<Image>; 3],
+    material: Option<Handle<StandardMaterial>>,
+}
+
+impl Atlas {
+    fn load(server: &AssetServer, name: &'static str) -> Self {
+        let maps = [("base", true), ("normal", false), ("orm", false)].map(|(map, is_srgb)| {
+            server
+                .load_builder()
+                .with_settings(move |settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = is_srgb;
+                    settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                        // The 16 px gutters still cover half a texel at mip 5.
+                        lod_max_clamp: 5.0,
+                        ..ImageSamplerDescriptor::linear()
+                    });
+                })
+                .load(format!("models/table/textures/{name}_{map}.ktx2"))
+        });
+        Self {
+            name,
+            maps,
+            material: None,
+        }
+    }
+
+    fn ready(
+        &mut self,
+        images: &Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Option<&Handle<StandardMaterial>> {
+        if self.material.is_none() {
+            let [base, normal, orm] = &self.maps;
+            let formats = [
+                TextureFormat::Bc7RgbaUnormSrgb,
+                TextureFormat::Bc5RgUnorm,
+                TextureFormat::Bc7RgbaUnorm,
+            ];
+            for (handle, format) in self.maps.iter().zip(formats) {
+                let texture = &images.get(handle)?.texture_descriptor;
+                if texture.format != format
+                    || texture.size.width != ATLAS_SIZE
+                    || texture.size.height != ATLAS_SIZE
+                    || texture.size.depth_or_array_layers != 1
+                {
+                    return None;
+                }
+            }
+            self.material = Some(materials.add(StandardMaterial {
+                base_color_texture: Some(base.clone()),
+                normal_map_texture: Some(normal.clone()),
+                // The bake's +Y points up the atlas, opposite increasing UV rows.
+                flip_normal_map_y: true,
+                occlusion_texture: Some(orm.clone()),
+                metallic_roughness_texture: Some(orm.clone()),
+                metallic: 1.0,
+                perceptual_roughness: 1.0,
+                ..default()
+            }));
+            info!("Rock City {} surface ready", self.name);
+        }
+        self.material.as_ref()
+    }
+}
+
+fn apply_surfaces(
+    support: Option<Res<CompressedImageFormatSupport>>,
+    server: Res<AssetServer>,
+    images: Res<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut atlases: Local<Option<[Atlas; 2]>>,
+    mut surfaces: Query<(&Surface, &mut MeshMaterial3d<StandardMaterial>)>,
+) {
+    if !support.is_some_and(|support| support.0.contains(CompressedImageFormats::BC)) {
+        return;
+    }
+    let [masonry, metal] = atlases.get_or_insert_with(|| {
+        [
+            Atlas::load(&server, "masonry"),
+            Atlas::load(&server, "metal"),
+        ]
+    });
+    let masonry = masonry.ready(&images, &mut materials);
+    let metal = metal.ready(&images, &mut materials);
+    // Keep the spawned grey material until all three maps for that finish are usable.
+    for (surface, mut material) in &mut surfaces {
+        let ready = match surface {
+            Surface::Masonry => masonry,
+            Surface::Bronze => metal,
+        };
+        if let Some(ready) = ready
+            && material.0 != *ready
+        {
+            material.0 = ready.clone();
+        }
+    }
+}
