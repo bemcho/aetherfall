@@ -9,6 +9,7 @@ out="$tree/target/playtest/walk-$tag"
 log="$out/game.log"
 
 # Sample the startup camera and light before opening any preview or changing light.
+# On first battle entry, pin the X11 window for the firefight walk's Bellwether box drag.
 steps='waitlog:Home\sready:30 sleep:1 shot:home-start
 sleep:2 shot:home-start-later
 key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
@@ -25,7 +26,8 @@ key:F5:0.2 waitlog:(?:^|:\s)Science\sBench\sadvanced$:30 sleep:1 shot:bench-prog
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30 sleep:1 shot:home-closed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night-before-battle
-key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-1
+key:F9:0.2 waitlog:Game\sready:30 resize:roadside:1280:720 sleep:1 shot:battle-1
+at:60:80 sleep:0.2 drag:1:1160:600:0.6 waitlog:^\S+\s+INFO\s+\S+:\sBox\sselected\s4\ssquads$:15 sleep:0.5 shot:battle-1-selected
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-1
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-2
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-2
@@ -76,6 +78,7 @@ Science Bench closed
 Home light dawn
 Home light night
 Game ready
+Box selected 4 squads
 Home ready
 Game ready
 Home ready
@@ -88,7 +91,7 @@ actual=$(awk -v expected="$expected" '
     }
     {
         sub(/^[^[:space:]]+[[:space:]]+INFO[[:space:]]+[^[:space:]]+: /, "")
-        if ($0 in markers) print
+        if ($0 in markers || /^Box selected [0-9]+ squads$/) print
     }
 ' "$log")
 if [ "$actual" != "$expected" ]; then
@@ -99,7 +102,7 @@ fi
 pause_samples='home-start-later home-pause home-pause-later home-resumed'
 for shot in home-start $pause_samples home-light-dawn home-light-night home-light-original \
     sky-on sky-off home-overview bench-open bench-progress home-closed home-light-night-before-battle \
-    battle-1 home-return-1 battle-2 home-return-2 bench-reset; do
+    battle-1 battle-1-selected home-return-1 battle-2 home-return-2 bench-reset; do
     path="$out/$tag-$shot.png"
     if [ ! -f "$path" ] || [ ! -s "$path" ]; then
         printf '%s\n' "Missing Rock City preview screenshot $path" >&2
@@ -111,8 +114,8 @@ for shot in home-start $pause_samples home-light-dawn home-light-night home-ligh
     fi
 done
 
-# Keep the timed captures for visual review. The checker compares the original checkpoints.
-for shot in $pause_samples; do
+# Check the format and geometry of the timed and selected captures.
+for shot in $pause_samples battle-1-selected; do
     path="$out/$tag-$shot.png"
     if ! geometry=$(identify -regard-warnings -format '%m %wx%h' "$path") || [ "$geometry" != "PNG $size" ]; then
         printf '%s\n' "Expected $size PNG in $path" >&2

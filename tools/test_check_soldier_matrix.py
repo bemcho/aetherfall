@@ -173,6 +173,85 @@ class MatrixTests(unittest.TestCase):
         self.complete()
         self.check(0, 20, "40-rig stress only: incomplete", "frame interval p50 / p95 / p99")
 
+    def test_equal_csv_contents_in_independent_files_are_accepted(self):
+        self.complete(omit=(("fall", 10, 1), ("fall", 10, 2)))
+        first = self.capture("fall", 10, 1)
+        second = self.capture("fall", 10, 2, batch="other")
+        for name in ("probe.csv", "frames.csv"):
+            self.assertEqual((first / name).read_bytes(), (second / name).read_bytes())
+            self.assertFalse((first / name).samefile(second / name))
+        self.check(0, 20)
+
+    def test_linked_repeat_traces_invalidate_the_affected_count(self):
+        self.complete(omit=(("fall", 10, 1), ("fall", 10, 2)))
+        first = self.capture("fall", 10, 1)
+        second = self.capture("fall", 10, 2, batch="other")
+        for name in ("probe.csv", "frames.csv"):
+            source, alias = first / name, second / name
+            original = alias.read_bytes()
+            for link in (alias.symlink_to, alias.hardlink_to):
+                with self.subTest(trace=name, link=link.__name__):
+                    alias.unlink()
+                    link(source)
+                    try:
+                        self.check(2, 5, "shared raw trace", str(source), str(alias),
+                                   "fall 10 repeats 1–3: invalid, invalid, within budget")
+                    finally:
+                        alias.unlink()
+                        alias.write_bytes(original)
+
+    def test_shared_trace_beats_missing_and_over_budget_with_diagnostics_intact(self):
+        self.complete(omit=(("fall", 10, 1), ("fall", 10, 2)))
+        first = self.capture("fall", 10, 1, frame_ms="24.0")
+        second = self.capture("fall", 10, 2)
+        (second / "frames.csv").unlink()
+        (second / "frames.csv").symlink_to(first / "frames.csv")
+        (second / "probe.csv").unlink()
+        (second / "probe.csv").symlink_to(second / "missing.csv")
+        self.check(2, 5, "shared raw trace", "INCOMPLETE: probe.csv missing",
+                   "OVER BUDGET: frame interval p99")
+
+    def test_missing_and_dangling_traces_do_not_share_an_identity(self):
+        self.complete(omit=(("fall", 10, 1), ("fall", 10, 2)))
+        first = self.capture("fall", 10, 1)
+        second = self.capture("fall", 10, 2)
+        (first / "probe.csv").unlink()
+        (second / "probe.csv").unlink()
+        (second / "probe.csv").symlink_to(first / "probe.csv")
+        report = self.check(3, 5, "fall 10 repeats 1–3: incomplete, incomplete, within budget")
+        self.assertEqual(report.count("INCOMPLETE: probe.csv missing"), 2)
+
+    def test_shared_stress_traces_do_not_invalidate_primary_capacity(self):
+        self.complete((1, 5, 10, 20, 40), omit=(("fall", 5, 1), ("fall", 40, 1), ("fall", 40, 2)))
+        primary = self.capture("fall", 5, 1) / "frames.csv"
+        first_stress = self.capture("fall", 40, 1) / "frames.csv"
+        second_stress = self.capture("fall", 40, 2) / "frames.csv"
+        first_stress.unlink()
+        first_stress.hardlink_to(primary)
+        self.check(0, 20, "shared raw trace", "40-rig stress only: invalid (exit 2)",
+                   "fall 40 repeats 1–3: invalid, within budget, within budget")
+        first_stress.unlink()
+        first_stress.symlink_to(second_stress)
+        self.check(0, 20, "shared raw trace", "40-rig stress only: invalid (exit 2)",
+                   "fall 40 repeats 1–3: invalid, invalid, within budget")
+
+    def test_cli_rejects_a_frame_trace_shared_across_views(self):
+        self.complete(omit=(("fall", 10, 1),))
+        self.complete(view="wide", omit=(("fall", 10, 2),))
+        close = self.capture("fall", 10, 1) / "frames.csv"
+        wide = self.capture("fall", 10, 2, view="wide") / "frames.csv"
+        wide.unlink()
+        wide.symlink_to(close)
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOLS / "check_soldier_matrix.py"),
+             "--tier", "medium", "--view", "both", *map(str, self.paths)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(f"{close} and {wide}", result.stdout)
+        self.assertIn("Common capacity measurements: invalid (exit 2)", result.stdout)
+        self.assertEqual(result.stdout.count("\nContiguous measured prefix (rigs): 5"), 2)
+
     def test_stress_failure_is_reported_without_reducing_twenty(self):
         self.complete((1, 5, 10, 20, 40), omit=(("fall", 40, 2),))
         self.capture("fall", 40, 2, frame_ms="24.0")
