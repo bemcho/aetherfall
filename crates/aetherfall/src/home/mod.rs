@@ -1,8 +1,10 @@
 //! Temporary Rock City and battle preview.
 
 pub mod layout;
+mod preview;
 mod scene;
 pub mod text;
+mod views;
 
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
@@ -36,9 +38,6 @@ mod refusal;
 mod tree_wall;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
-mod views;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod watch;
 
 use bevy::prelude::*;
@@ -55,7 +54,7 @@ use crate::{
 
 use self::{layout::TableLayout, scene::FactionMarks, text::HomeText};
 
-const TO_BATTLE: &str = "Rock City · F9 for battle";
+const TO_BATTLE: &str = "F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 // Leave the top row to the battle clock and tide status.
 const BATTLE_HINT_TOP_PX: f32 = 52.0;
@@ -80,6 +79,7 @@ pub(crate) fn add_preview(app: &mut App) {
             .run_if(pause_closed)
             .run_if(settings_closed()),
     );
+    preview::add(app);
 }
 
 fn spawn_home(
@@ -137,6 +137,8 @@ fn spawn_hint(mut commands: Commands, state: Res<State<AppState>>, theme: Res<Ui
     let hint = if state == AppState::Home {
         node.left = margin;
         node.top = margin;
+        node.max_width = Val::Percent(90.0);
+        node.overflow = Overflow::clip();
         TO_BATTLE
     } else {
         node.right = margin;
@@ -149,7 +151,11 @@ fn spawn_hint(mut commands: Commands, state: Res<State<AppState>>, theme: Res<Ui
             widgets::label(
                 &theme,
                 hint,
-                widgets::TEXT_PX,
+                if state == AppState::Home {
+                    widgets::SMALL_TEXT_PX
+                } else {
+                    widgets::TEXT_PX
+                },
                 UiFont::BodyMedium,
                 UiTheme::PRIMARY_TEXT,
             ),

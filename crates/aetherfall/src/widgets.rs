@@ -1,17 +1,24 @@
 //! Shared battle and home HUD primitives.
 
+use std::time::Duration;
+
 use af_sim::PerMille;
 use bevy::{
     camera::{CameraUpdateSystems, visibility::VisibilitySystems},
+    input_focus::{InputFocus, InputFocusVisible},
+    picking::hover::Hovered,
     prelude::*,
     transform::TransformSystems,
-    ui::{UiScale, UiSystems},
+    ui::{InteractionDisabled, Pressed, UiScale, UiSystems},
     ui_widgets::Button,
 };
 
 use crate::{
-    ui_feedback::{Interactive, Lift, LiftVisual, Skin},
-    ui_theme::{ButtonLook, ButtonState, CONTROL_LABEL_PADDING, Elevation, UiFont, UiTheme},
+    ui_feedback::{Interactive, Lift, LiftVisual, ReduceMotion, Skin, Tween, UiFeedbackSystems},
+    ui_theme::{
+        ACTION_HEIGHT_PX, ACTION_TEXT_PX, ButtonLook, ButtonState, CONTROL_LABEL_PADDING,
+        Elevation, MOTION_QUICK, PRESS_SINK_PX, UiFont, UiTheme,
+    },
 };
 
 pub const PANEL_PAD_PX: f32 = 12.0;
@@ -22,7 +29,6 @@ pub(crate) const CHIP_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(4.0)
 
 const DOCKET_TOP_PX: f32 = 92.0;
 const ALERT_BOTTOM_PX: f32 = 50.0;
-const BUTTON_PX: f32 = 44.0;
 const GAP_PX: f32 = 8.0;
 const ANCHOR_GAP_PX: f32 = 4.0;
 
@@ -125,11 +131,17 @@ pub fn bar(fraction_pm: PerMille, width_px: f32, colour: Color) -> impl Bundle {
     )
 }
 
+#[derive(Component, Default)]
+struct ButtonMotion {
+    target: f32,
+    tween: Tween,
+}
+
 /// Attach the Activate observer to the stationary hit target.
 pub fn button<M: Component>(theme: &UiTheme, text: impl Into<String>, marker: M) -> impl Bundle {
     let mut face = Node {
-        min_width: Val::Px(BUTTON_PX),
-        height: Val::Px(BUTTON_PX),
+        min_width: px(ACTION_HEIGHT_PX),
+        min_height: px(ACTION_HEIGHT_PX),
         padding: CONTROL_LABEL_PADDING,
         justify_content: JustifyContent::Center,
         align_items: AlignItems::Center,
@@ -145,20 +157,21 @@ pub fn button<M: Component>(theme: &UiTheme, text: impl Into<String>, marker: M)
         Skin::Button(ButtonLook::Brass),
         Node {
             min_width: face.min_width,
-            height: face.height,
+            min_height: face.min_height,
             border_radius: face.border_radius,
             flex_shrink: 0.0,
             ..default()
         },
         children![(
             LiftVisual,
+            ButtonMotion::default(),
             face,
             surface,
             BackgroundColor(UiTheme::ACCENT),
             children![label(
                 theme,
                 text,
-                SMALL_TEXT_PX,
+                ACTION_TEXT_PX,
                 UiFont::BodyMedium,
                 UiTheme::ON_ACCENT
             )],
@@ -214,14 +227,59 @@ type WorldAnchorQuery<'w, 's> = Query<
 >;
 
 pub fn add_widgets(app: &mut App) {
-    app.add_systems(
-        PostUpdate,
-        project_anchors
-            .after(CameraUpdateSystems)
-            .after(TransformSystems::Propagate)
-            .before(VisibilitySystems::VisibilityPropagate)
-            .before(UiSystems::Layout),
-    );
+    app.add_systems(Update, animate_button.after(UiFeedbackSystems::Animate))
+        .add_systems(
+            PostUpdate,
+            project_anchors
+                .after(CameraUpdateSystems)
+                .after(TransformSystems::Propagate)
+                .before(VisibilitySystems::VisibilityPropagate)
+                .before(UiSystems::Layout),
+        );
+}
+
+fn animate_button(
+    focus: Option<Res<InputFocus>>,
+    visible: Option<Res<InputFocusVisible>>,
+    time: Option<Res<Time<Real>>>,
+    reduced: Option<Res<ReduceMotion>>,
+    hits: Query<(&Lift, Has<InteractionDisabled>, Has<Pressed>, &Hovered)>,
+    mut faces: Query<(&ChildOf, &mut ButtonMotion, &mut UiTransform)>,
+) {
+    let Some(time) = time else { return };
+    let focused = focus
+        .and_then(|focus| focus.get())
+        .filter(|_| visible.is_some_and(|visible| visible.0));
+    let now = time.elapsed_secs_f64();
+    for (parent, mut motion, mut transform) in &mut faces {
+        let hit = parent.parent();
+        let Ok((lift, disabled, pressed, hovered)) = hits.get(hit) else {
+            continue;
+        };
+        let target = if disabled {
+            0.0
+        } else if pressed {
+            PRESS_SINK_PX
+        } else if focused == Some(hit) || hovered.get() {
+            -lift.rest_px
+        } else {
+            0.0
+        };
+        let snap = disabled || reduced.as_ref().is_some_and(|preference| preference.on());
+        if motion.target != target || (snap && motion.tween.sample(now) != target) {
+            motion.target = target;
+            motion.tween.to(
+                target,
+                now,
+                if snap { Duration::ZERO } else { MOTION_QUICK },
+            );
+        }
+        // One tween keeps transitions between focus, hover and press continuous.
+        let y = px(motion.tween.sample(now));
+        if transform.translation.y != y {
+            transform.translation.y = y;
+        }
+    }
 }
 
 fn project_anchors(
@@ -315,6 +373,7 @@ mod tests {
     use super::*;
     use crate::{
         tests::{Scratch, base_app},
+        ui_feedback::fixtures::{focus, step, ui_app},
         ui_theme::add_ui_theme,
     };
 
@@ -476,12 +535,12 @@ mod tests {
         assert!(!target.contains::<TabIndex>());
         let hit_node = target.get::<Node>().unwrap();
         assert_eq!(hit_node.min_width, Val::Px(44.0));
-        assert_eq!(hit_node.height, Val::Px(44.0));
+        assert_eq!(hit_node.min_height, Val::Px(44.0));
         let face = target.get::<Children>().unwrap()[0];
         assert!(world.get::<LiftVisual>(face).is_some());
         assert_eq!(
             world.get::<Node>(face).unwrap().padding,
-            UiRect::axes(Val::Px(14.0), Val::Px(6.0))
+            UiRect::horizontal(Val::Px(20.0))
         );
         assert_eq!(
             world.get::<BackgroundColor>(face).unwrap().0,
@@ -490,10 +549,40 @@ mod tests {
         let text = world.get::<Children>(face).unwrap()[0];
         assert_eq!(world.get::<Text>(text).unwrap().0, "Fly to hall");
         assert_eq!(world.get::<TextColor>(text).unwrap().0, UiTheme::ON_ACCENT);
-        assert_eq!(
-            world.get::<TextFont>(text).unwrap().font,
-            theme.font(UiFont::BodyMedium, SMALL_TEXT_PX).font
-        );
+        let font = world.get::<TextFont>(text).unwrap();
+        assert_eq!(font.font, theme.font(UiFont::BodyMedium, 15.0).font);
+        assert_eq!(font.font_size, FontSize::Px(15.0));
+    }
+
+    #[test]
+    fn focused_brass_button_lifts_its_face_and_disabled_restores_it() {
+        #[derive(Component)]
+        struct Action;
+        let scratch = Scratch::new("widget-focus");
+        let mut app = ui_app(&scratch, &[], false);
+        let hit = app
+            .world_mut()
+            .resource_scope(|world, theme: Mut<UiTheme>| {
+                world.spawn(button(&theme, "Continue", Action)).id()
+            });
+        let face = app.world().get::<Children>(hit).unwrap()[0];
+        focus(&mut app, hit, true);
+        step(&mut app, 121);
+        let offset = |app: &App, entity| {
+            app.world()
+                .get::<UiTransform>(entity)
+                .unwrap()
+                .translation
+                .y
+        };
+        assert_eq!(offset(&app, face), px(-2));
+        assert_eq!(offset(&app, hit), Val::ZERO);
+        assert!(app.world().get::<Outline>(hit).is_some());
+
+        app.world_mut().entity_mut(hit).insert(InteractionDisabled);
+        step(&mut app, 0);
+        assert_eq!(offset(&app, face), Val::ZERO);
+        assert!(app.world().get::<Outline>(hit).is_none());
     }
 
     #[test]

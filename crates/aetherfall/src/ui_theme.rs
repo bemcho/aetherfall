@@ -7,6 +7,7 @@ use gt_settings::{
     DialogDefaults, DialogStyle, Motion, Raised, ReduceMotion, ScreenStyle, SelectionLook,
 };
 
+mod dialogs;
 mod font_audit;
 pub mod icons;
 mod template_surfaces;
@@ -101,11 +102,7 @@ impl UiTheme {
         style.row_text.color = Self::PRIMARY_TEXT;
         style.button_text.color = Self::PRIMARY_TEXT;
         style.hint.color = Self::SECONDARY_TEXT;
-        style.list.row_gap = px(ROW_GAP_PX);
-        style.list.column_gap = px(ROW_GAP_PX);
-        style.row.padding = CONTROL_LABEL_PADDING;
-        style.row.border = UiRect::all(px(SURFACE_BORDER_PX));
-        style.button.padding = CONTROL_LABEL_PADDING;
+        dialogs::apply_layout(&mut style);
         style
     }
 }
@@ -115,6 +112,7 @@ pub fn add_ui_theme(app: &mut App) {
         .add_systems(PreStartup, install_ui_theme)
         .add_systems(Update, sync_notice_motion.before(NoticeSystems::Motion));
     template_surfaces::add(app);
+    dialogs::add(app);
 
     if app
         .world()
@@ -160,13 +158,14 @@ fn install_ui_theme(
     screen.panel = UiTheme::PANEL_BG;
     screen.panel_border = UiTheme::PANEL_BORDER;
     screen.panel_border_width = SURFACE_BORDER_PX;
+    // The Settings template also uses this size for panel spacing.
+    screen.font_size = 16.0;
     screen.motion = motion();
     screen.raised = raised(Elevation::Dialog.spec());
     screen.row_gap = ROW_GAP_PX;
-    screen.button_node.border = UiRect::all(px(SURFACE_BORDER_PX));
-    screen.button_node.padding = CONTROL_LABEL_PADDING;
+    dialogs::apply_button_size(&mut screen.button_node);
     screen.tab_padding = UiRect::axes(px(10), px(5));
-    screen.row_padding = CONTROL_LABEL_PADDING;
+    screen.row_padding = SETTINGS_ROW_PADDING;
     screen.arrow_padding = UiRect::axes(px(6), px(2));
     screen.reset_padding = UiRect::axes(px(8), px(2));
     screen.button = raised(ButtonLook::Slate.spec(ButtonState::Rest));
@@ -218,7 +217,10 @@ pub const RADIUS_BUTTON_PX: f32 = 7.0; // L34
 pub const PILL_RADIUS: BorderRadius = BorderRadius::MAX; // BRIEF L48 and AC49
 pub const SURFACE_BORDER_PX: f32 = 1.0; // L26, L34
 const ROW_GAP_PX: f32 = 8.0;
-pub(crate) const CONTROL_LABEL_PADDING: UiRect = UiRect::axes(Val::Px(14.0), Val::Px(6.0));
+const SETTINGS_ROW_PADDING: UiRect = UiRect::axes(Val::Px(14.0), Val::Px(6.0));
+pub(crate) const CONTROL_LABEL_PADDING: UiRect = UiRect::horizontal(Val::Px(20.0));
+pub(crate) const ACTION_HEIGHT_PX: f32 = 44.0;
+pub(crate) const ACTION_TEXT_PX: f32 = 15.0;
 pub const MOTION_QUICK: Duration = Duration::from_millis(120); // L22
 pub const MOTION_STANDARD: Duration = Duration::from_millis(180); // L57
 pub const MOTION_GENTLE: Duration = Duration::from_millis(240); // L63
@@ -496,8 +498,12 @@ pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
 #[cfg(test)]
 mod tests {
     use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
+    use bevy::text::LineHeight;
     use bevy::ui::Gradient;
-    use gt_settings::{Dialog, DialogChosen, DialogCursor, DialogPanel, DialogRow, DialogRowNode};
+    use gt_settings::{
+        Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogHint, DialogPanel, DialogRow,
+        DialogRowNode, DialogTitle, Question,
+    };
 
     use super::*;
     use crate::pause::MatchPhase;
@@ -572,8 +578,6 @@ mod tests {
 
     #[test]
     fn template_buttons_wear_the_pressed_look() {
-        use gt_settings::{DialogAnswer, Question};
-
         let scratch = Scratch::new("raised-press");
         let mut app = ui_app(&scratch, &[], false);
         app.world_mut().write_message(gt_settings::OpenSettings);
@@ -623,6 +627,74 @@ mod tests {
         assert_surface(&app, face, ButtonLook::Slate.spec(ButtonState::Pressed));
         release_elsewhere(&mut app, hit);
         assert_eq!(app.world().get::<BoxShadow>(face).unwrap().0, before);
+    }
+
+    #[test]
+    fn question_renders_board_11_type_and_answer_actions() {
+        let scratch = Scratch::new("question-layout");
+        let mut app = ui_app(&scratch, &[], false);
+        let root = app
+            .world_mut()
+            .spawn(Dialog {
+                rows: vec![DialogRow {
+                    confirm: Some(Question {
+                        text: "Continue?".into(),
+                        hint: "Choose an answer.".into(),
+                        yes: "Yes".into(),
+                        no: "No".into(),
+                    }),
+                    ..DialogRow::new("Continue")
+                }],
+                ..default()
+            })
+            .id();
+        step(&mut app, 0);
+        let panel = app.world().get::<Children>(root).unwrap()[0];
+        let empty_actions = app.world().get::<Children>(panel).unwrap()[2];
+        assert_eq!(
+            app.world().get::<Node>(empty_actions).unwrap().display,
+            Display::None
+        );
+
+        ui_tap(&mut app, KeyCode::Enter);
+        step(&mut app, 120);
+        let world = app.world();
+        let panel = world.get::<Children>(root).unwrap()[0];
+        let parts = world.get::<Children>(panel).unwrap();
+        assert_dialog_panel(&app, panel);
+        assert!(world.get::<DialogTitle>(parts[0]).is_some());
+        assert_eq!(world.get::<Text>(parts[0]).unwrap().0, "Continue?");
+        assert_font(&app, parts[0], UiFont::Heading, 24.0);
+        assert_eq!(
+            world.get::<LineHeight>(parts[0]),
+            Some(&LineHeight::Px(30.0))
+        );
+        assert!(world.get::<DialogHint>(parts[1]).is_some());
+        assert_eq!(world.get::<Text>(parts[1]).unwrap().0, "Choose an answer.");
+        assert_font(&app, parts[1], UiFont::Body, 14.0);
+        assert_eq!(world.get::<Node>(parts[1]).unwrap().margin.top, px(8));
+        assert_eq!(
+            world.get::<LineHeight>(parts[1]),
+            Some(&LineHeight::Px(21.0))
+        );
+
+        let actions = parts[3];
+        assert_action_group(&app, actions, FlexDirection::Row);
+        let answer_hits = world.get::<Children>(actions).unwrap();
+        let [yes, no] = [answer_hits[0], answer_hits[1]];
+        for (hit, yes) in [(yes, true), (no, false)] {
+            assert_eq!(world.get::<DialogAnswer>(hit).unwrap().yes, yes);
+            assert_action(&app, hit);
+        }
+        let yes_face = world.get::<Children>(yes).unwrap()[0];
+        let no_face = world.get::<Children>(no).unwrap()[0];
+        assert_selected(&app, yes_face);
+        assert_eq!(transform(&app, yes_face).translation.y, px(-2));
+        ui_tap(&mut app, KeyCode::ArrowRight);
+        step(&mut app, 120);
+        assert_selected(&app, no_face);
+        assert_eq!(transform(&app, no_face).translation.y, px(-2));
+        assert!(app.world().get::<Outline>(yes_face).is_none());
     }
 
     fn transform(app: &App, entity: Entity) -> UiTransform {
@@ -722,6 +794,12 @@ mod tests {
             UiTransform::from_translation(Val2::px(0.0, -LIFT_PX))
         );
         assert_surface(&app, rows[2], slate);
+        press(&mut app, first);
+        assert_eq!(transform(&app, rows[0]).translation.y, px(PRESS_SINK_PX));
+        assert_surface(&app, rows[0], brass);
+        release_elsewhere(&mut app, dialog);
+        assert_eq!(transform(&app, rows[0]).translation.y, px(-LIFT_PX));
+        assert_eq!(choices.read(app.world().resource()).next(), None);
     }
 
     fn assert_disabled_dialog_face(app: &App, disabled: Entity) {
@@ -758,13 +836,16 @@ mod tests {
             .single(world)
             .unwrap();
         let list = parent(app, parent(app, faces[0]));
-        let list = app.world().get::<Node>(list).unwrap();
-        assert_eq!(list.row_gap, px(ROW_GAP_PX));
-        assert_eq!(list.column_gap, px(ROW_GAP_PX));
-        assert_surface(app, panel, Elevation::Dialog.spec());
+        let direction = if phase == MatchPhase::PauseMenu {
+            FlexDirection::Column
+        } else {
+            FlexDirection::Row
+        };
+        assert_action_group(app, list, direction);
+        assert_dialog_panel(app, panel);
         let mut selected_count = 0;
         for face in faces {
-            assert_padding(app, face, CONTROL_LABEL_PADDING);
+            assert_action(app, parent(app, face));
             let world = app.world();
             let label = world.get::<Children>(face).unwrap()[0];
             let ink = world.get::<TextColor>(label).unwrap().0;
@@ -780,6 +861,48 @@ mod tests {
             }
         }
         assert_eq!(selected_count, 1, "selected row {selected}");
+    }
+
+    fn assert_dialog_panel(app: &App, panel: Entity) {
+        let node = app.world().get::<Node>(panel).unwrap();
+        assert_eq!(node.width, px(520));
+        assert_eq!(node.min_width, px(0));
+        assert_eq!(node.max_width, percent(96));
+        assert_eq!(node.padding, UiRect::all(px(24)));
+        assert_surface(app, panel, Elevation::Dialog.spec());
+    }
+
+    fn assert_action_group(app: &App, group: Entity, direction: FlexDirection) {
+        let node = app.world().get::<Node>(group).unwrap();
+        assert_eq!(node.flex_direction, direction);
+        assert_eq!(node.margin.top, px(22));
+        assert_eq!(node.align_items, AlignItems::Stretch);
+        assert_eq!(node.row_gap, px(12));
+        assert_eq!(node.column_gap, px(12));
+        let (align, wrap) = if direction == FlexDirection::Row {
+            (JustifyContent::FlexEnd, FlexWrap::Wrap)
+        } else {
+            (JustifyContent::FlexStart, FlexWrap::NoWrap)
+        };
+        assert_eq!(node.justify_content, align);
+        assert_eq!(node.flex_wrap, wrap);
+    }
+
+    fn assert_action(app: &App, hit: Entity) {
+        let world = app.world();
+        assert_eq!(world.get::<Node>(hit).unwrap().min_height, px(44));
+        let face = world.get::<Children>(hit).unwrap()[0];
+        assert_padding(app, face, UiRect::horizontal(px(20)));
+        let label = world.get::<Children>(face).unwrap()[0];
+        assert_font(app, label, UiFont::BodyMedium, 15.0);
+    }
+
+    fn assert_font(app: &App, label: Entity, role: UiFont, size: f32) {
+        let world = app.world();
+        let actual = world.get::<TextFont>(label).unwrap();
+        let expected = world.resource::<UiTheme>().font(role, size);
+        assert_eq!(actual.font, expected.font);
+        assert_eq!(actual.font_size, expected.font_size);
     }
 
     #[test]
@@ -901,6 +1024,9 @@ mod tests {
         assert_eq!(fill.0, UiTheme::PANEL_BG);
         assert_eq!(*border, BorderColor::all(UiTheme::PANEL_BORDER));
         assert_eq!(panel.border, UiRect::all(Val::Px(1.0)));
+        assert_eq!(panel.padding, UiRect::all(px(16)));
+        assert_eq!(panel.row_gap, px(16));
+        assert_eq!(panel.max_height, Val::Auto);
         let root = parent(&app, entity);
         assert_eq!(
             app.world().get::<BackgroundColor>(root).unwrap().0,
@@ -910,6 +1036,8 @@ mod tests {
         assert_text(&mut app, "Audio", UiTheme::PRIMARY_TEXT, UiFont::Heading);
         assert_text(&mut app, "1280x720", UiTheme::PRIMARY_TEXT, UiFont::Mono);
         assert_selected_tab(&mut app, "Display");
+        let label = assert_text(&mut app, "Mode", UiTheme::ON_ACCENT, UiFont::Body);
+        assert_font(&app, label, UiFont::Body, 16.0);
         let mode = assert_settings_row(&mut app, "Mode", true);
         for label in ["Resolution", "VSync", "Reduce motion"] {
             assert_settings_row(&mut app, label, false);
@@ -956,14 +1084,94 @@ mod tests {
         assert_settings_row(&mut app, crate::text::PAUSE_CONTROL, true);
         assert_settings_row(&mut app, "Stop the selection", false);
         let reset = assert_text(&mut app, "Reset", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
+        assert_font(&app, reset, UiFont::BodyMedium, 16.0);
         assert_padding(&app, parent(&app, reset), UiRect::axes(px(8), px(2)));
+        let apply = assert_text(&mut app, "Apply", UiTheme::ON_ACCENT, UiFont::BodyMedium);
         let back = assert_text(&mut app, "Back", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
-        assert_padding(&app, parent(&app, back), CONTROL_LABEL_PADDING);
+        let world = app.world();
+        assert_eq!(world.get::<Node>(entity).unwrap().max_height, percent(98));
+        assert_eq!(world.get::<Node>(body).unwrap().min_height, px(0));
+        let body_children = world.get::<Children>(body).unwrap();
+        assert_eq!(body_children.len(), 3);
+        let viewport = world.get::<Node>(body_children[1]).unwrap();
+        assert_eq!(viewport.overflow, Overflow::scroll_y());
+        assert_eq!(viewport.min_height, px(0));
+        for label in [apply, back] {
+            let hit = parent(&app, parent(&app, label));
+            assert_eq!(parent(&app, hit), body_children[2]);
+            assert_action(&app, hit);
+        }
         assert_surface(
             &app,
             parent(&app, back),
             ButtonLook::Slate.spec(ButtonState::Rest),
         );
+        tap(&mut app, KeyCode::Tab);
+        assert_selected_tab(&mut app, "Display");
+        assert_eq!(
+            app.world().get::<Node>(entity).unwrap().max_height,
+            Val::Auto
+        );
+    }
+
+    #[test]
+    fn settings_display_confirmation_uses_board_11_actions_and_restores_the_screen() {
+        use gt_settings::{
+            DisplayMode, DisplaySettings, PendingDisplay, RevertDisplay, SetDisplay,
+        };
+
+        let scratch = Scratch::new("settings-confirm-layout");
+        let mut app = ui_app(&scratch, &[], false);
+        app.world_mut().write_message(gt_settings::OpenSettings);
+        step(&mut app, 0);
+        app.world_mut().write_message(SetDisplay(DisplaySettings {
+            mode: DisplayMode::Borderless,
+            ..default()
+        }));
+        step(&mut app, 0);
+        step(&mut app, 120);
+        assert!(app.world().contains_resource::<PendingDisplay>());
+        let keep = assert_text(&mut app, "Keep", UiTheme::ON_ACCENT, UiFont::BodyMedium);
+        let revert = assert_text(&mut app, "Revert", UiTheme::ON_ACCENT, UiFont::BodyMedium);
+        let keep_hit = parent(&app, parent(&app, keep));
+        let revert_hit = parent(&app, parent(&app, revert));
+        let body = parent(&app, keep_hit);
+        assert_eq!(parent(&app, revert_hit), body);
+        assert_action(&app, keep_hit);
+        assert_action(&app, revert_hit);
+
+        let panel = parent(&app, body);
+        assert_dialog_panel(&app, panel);
+        let world = app.world();
+        let panel_node = world.get::<Node>(panel).unwrap();
+        assert_eq!(panel_node.flex_direction, FlexDirection::ColumnReverse);
+        assert_eq!(panel_node.row_gap, px(22));
+        let actions = world.get::<Node>(body).unwrap();
+        assert_eq!(actions.flex_direction, FlexDirection::Row);
+        assert_eq!(actions.justify_content, JustifyContent::FlexEnd);
+        assert_eq!((actions.row_gap, actions.column_gap), (px(12), px(12)));
+        assert_eq!(actions.flex_wrap, FlexWrap::Wrap);
+        let note = world.get::<Children>(panel).unwrap()[1];
+        let number = world.get::<Children>(note).unwrap()[0];
+        assert_font(&app, note, UiFont::Body, 14.0);
+        assert_font(&app, number, UiFont::Mono, 14.0);
+        assert_selected(&app, parent(&app, revert));
+        assert_eq!(transform(&app, parent(&app, revert)).translation.y, px(-2));
+
+        app.world_mut().write_message(RevertDisplay);
+        step(&mut app, 0);
+        let world = app.world();
+        assert!(!world.contains_resource::<PendingDisplay>());
+        let screen = world.resource::<ScreenStyle>();
+        assert_eq!(
+            world.get::<Node>(body).unwrap().flex_direction,
+            FlexDirection::Column
+        );
+        let panel = world.get::<Node>(panel).unwrap();
+        assert_eq!(panel.width, px(screen.panel_width));
+        assert_eq!(panel.padding, UiRect::all(px(16)));
+        assert_eq!(panel.row_gap, px(16));
+        assert_font(&app, note, UiFont::Body, 16.0);
     }
 
     fn assert_settings_row(app: &mut App, name: &str, selected: bool) -> Entity {
@@ -974,7 +1182,7 @@ mod tests {
         };
         let label = assert_text(app, name, ink, UiFont::Body);
         let row = parent(app, label);
-        assert_padding(app, row, CONTROL_LABEL_PADDING);
+        assert_padding(app, row, SETTINGS_ROW_PADDING);
         let face = app.world().get::<Children>(row).unwrap()[0];
         assert_surface(app, face, look.spec(state));
         if selected {
@@ -993,7 +1201,21 @@ mod tests {
             .find(|(_, text, _, _)| text.0 == label)
             .unwrap_or_else(|| panic!("missing Settings label {label}"));
         let theme = world.resource::<UiTheme>();
-        let size = world.resource::<ScreenStyle>().font_size;
+        let screen = world.resource::<ScreenStyle>();
+        let size = if role == UiFont::BodyMedium
+            && [
+                &screen.texts.apply,
+                &screen.texts.back,
+                &screen.texts.keep,
+                &screen.texts.revert,
+            ]
+            .iter()
+            .any(|caption| caption.as_str() == label)
+        {
+            ACTION_TEXT_PX
+        } else {
+            screen.font_size
+        };
         let expected = theme.font(role, size);
         assert_eq!(color.0, ink, "{label}");
         assert_eq!(font.font, expected.font, "{label}");
