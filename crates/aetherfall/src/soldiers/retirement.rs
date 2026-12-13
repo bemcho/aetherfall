@@ -1,13 +1,4 @@
 //! Retirement decisions and timing for one visual fall.
-//!
-//! DF can compile and run the colocated tests independently of the app module
-//! declaration. From the worktree root, with the pinned Rust toolchain:
-//!
-//! ```sh
-//! rustc --edition 2024 --test crates/aetherfall/src/soldiers/retirement.rs \
-//!     -o /tmp/aetherfall-b036-retirement-tests
-//! /tmp/aetherfall-b036-retirement-tests
-//! ```
 
 use std::time::Duration;
 

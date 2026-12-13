@@ -408,7 +408,7 @@ mod tests {
         ready: Vec<WorldInstanceReady>,
     }
 
-    fn shell_app(dir: &Dir, high: &str, medium: &str) -> App {
+    fn shell_app(dir: &Dir, paths: Option<(&str, &str)>) -> App {
         let reader = MemoryAssetReader { root: dir.clone() };
         let mut app = App::new();
         app.register_asset_source(
@@ -427,18 +427,6 @@ mod tests {
         .init_asset::<AnimationGraph>()
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE))
         .init_resource::<Observed>()
-        .add_systems(
-            Update,
-            |mut assets: ResMut<ShellAssets>,
-             server: Res<AssetServer>,
-             files: Res<Assets<Gltf>>,
-             mut graphs: ResMut<Assets<AnimationGraph>>,
-             mut observed: ResMut<Observed>| {
-                assets.poll(&server, &files, &mut graphs, |path, _| {
-                    observed.failures.push(path.to_owned());
-                });
-            },
-        )
         .add_observer(
             |event: On<WorldInstanceReady>, mut observed: ResMut<Observed>| {
                 observed.ready.push(*event.event());
@@ -446,9 +434,27 @@ mod tests {
         );
         app.finish();
         app.cleanup();
-        let assets =
-            ShellAssets::request_paths(app.world().resource::<AssetServer>(), high, medium);
-        app.insert_resource(assets);
+        let server = app.world().resource::<AssetServer>();
+        if let Some((high, medium)) = paths {
+            let assets = ShellAssets::request_paths(server, high, medium);
+            app.insert_resource(assets);
+            app.add_systems(
+                Update,
+                |mut assets: ResMut<ShellAssets>,
+                 server: Res<AssetServer>,
+                 files: Res<Assets<Gltf>>,
+                 mut graphs: ResMut<Assets<AnimationGraph>>,
+                 mut observed: ResMut<Observed>| {
+                    assets.poll(&server, &files, &mut graphs, |path, _| {
+                        observed.failures.push(path.to_owned());
+                    });
+                },
+            );
+        } else {
+            let assets = ShellAssets::request(server);
+            app.insert_resource(assets);
+            app.add_systems(Update, poll_shell_assets);
+        }
         app
     }
 
@@ -489,7 +495,8 @@ mod tests {
         for sample in [0.0_f32, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
             buffer.extend(sample.to_le_bytes());
         }
-        dir.insert_asset(Path::new("shell.bin"), buffer);
+        let path = Path::new(path);
+        dir.insert_asset(&path.with_file_name("shell.bin"), buffer);
 
         let mesh_node = JOINTS.len() + 1;
         let mut nodes = vec![format!(
@@ -547,7 +554,7 @@ mod tests {
                 ]
             }}"#
         );
-        dir.insert_asset_text(Path::new(path), &gltf);
+        dir.insert_asset_text(path, &gltf);
     }
 
     #[test]
@@ -567,7 +574,7 @@ mod tests {
         insert_rig(&dir, "medium.gltf", &CLIPS, &JOINTS);
         for (path, contents) in [("malformed.glb", "glTF"), ("pointer.glb", LFS_POINTER)] {
             dir.insert_asset_text(Path::new(path), contents);
-            let mut app = shell_app(&dir, path, "medium.gltf");
+            let mut app = shell_app(&dir, Some((path, "medium.gltf")));
             let assets = app.world().resource::<ShellAssets>();
             assert!(matches!(
                 assets.state(ShellTier::High),
@@ -613,7 +620,7 @@ mod tests {
             if let Some(texture) = texture {
                 dir.insert_asset_text(Path::new("texture.ktx2"), texture);
             }
-            let mut app = shell_app(&dir, "textured.gltf", "missing.glb");
+            let mut app = shell_app(&dir, Some(("textured.gltf", "missing.glb")));
             wait_for_tiers(&mut app);
             for _ in 0..3 {
                 app.update();
@@ -659,7 +666,7 @@ mod tests {
         joint_names[4] = "unexpected_head";
         insert_rig(&dir, "missing-walk.gltf", &clips, &JOINTS);
         insert_rig(&dir, "missing-head.gltf", &CLIPS, &joint_names);
-        let mut app = shell_app(&dir, "missing-walk.gltf", "missing-head.gltf");
+        let mut app = shell_app(&dir, Some(("missing-walk.gltf", "missing-head.gltf")));
         wait_for_tiers(&mut app);
         let world = app.world();
         let assets = world.resource::<ShellAssets>();
@@ -696,9 +703,10 @@ mod tests {
     #[test]
     fn soldiers_assets_binds_only_the_current_bevy_scene_instance() {
         let dir = Dir::default();
-        insert_rig(&dir, "high.gltf", &CLIPS, &JOINTS);
-        insert_rig(&dir, "medium.gltf", &CLIPS, &JOINTS);
-        let mut app = shell_app(&dir, "high.gltf", "medium.gltf");
+        // The glTF loader accepts JSON fixture bytes at the default request paths.
+        insert_rig(&dir, "models/shells/high.glb", &CLIPS, &JOINTS);
+        insert_rig(&dir, "models/shells/medium.glb", &CLIPS, &JOINTS);
+        let mut app = shell_app(&dir, None);
         wait_for_tiers(&mut app);
         let assets = app.world().resource::<ShellAssets>();
         let high = assets.ready(ShellTier::High).unwrap().scene.clone();
