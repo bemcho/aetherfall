@@ -19,9 +19,7 @@ mod views;
     reason = "the Library clicks links in M16 Task 12; the news panel clicks them in M22 Task 8"
 )]
 mod browser;
-#[cfg(test)]
-#[allow(dead_code, reason = "the live Home clock mounts in M9 Task 8")]
-mod driver;
+pub mod driver;
 #[cfg(test)]
 #[allow(dead_code, reason = "the live Home HUD mounts in M9 Task 10")]
 mod hud;
@@ -34,8 +32,6 @@ mod hud_format;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod hud_model;
-#[cfg(test)]
-#[allow(dead_code, reason = "the live Home clock keys mount in M9 Task 8")]
 mod input;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
@@ -89,7 +85,7 @@ use crate::{
     widgets::{self, PANEL_MARGIN_PX, WorldAnchorExclusion},
 };
 
-use self::{layout::TableLayout, scene::FactionMarks, text::HomeText};
+use self::{driver::HomeLook, scene::FactionMarks, text::HomeText};
 
 #[cfg(test)]
 use crate::tests::Scratch;
@@ -98,12 +94,6 @@ const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 // Leave the top row to the battle clock and tide status.
 const BATTLE_HINT_TOP_PX: f32 = 52.0;
-
-#[derive(Resource)]
-struct PreviewTable {
-    layout: TableLayout,
-    text: HomeText,
-}
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HomeSystems {
@@ -119,24 +109,19 @@ pub struct HomeScene;
 
 /// Registers the Table scene and the schedules used by Home systems.
 pub fn add_home(app: &mut App, flags: &Flags) {
-    let text = HomeText::builtin().unwrap_or_else(|error| panic!("{error}"));
-    add_news_settings(app, text.clone());
-    news_panel::add_news(app, flags);
-    app.insert_resource(PreviewTable {
-        layout: layout::builtin_table(),
-        text,
-    })
-    .add_systems(OnEnter(AppState::Home), spawn_home)
-    .configure_sets(
-        FixedUpdate,
-        HomeSystems::Step.run_if(in_state(AppState::Home)),
-    )
-    .configure_sets(
-        Update,
-        (HomeSystems::Input, HomeSystems::Sync)
-            .chain()
-            .run_if(in_state(AppState::Home)),
-    );
+    driver::add_driver(app, flags);
+    input::add_input(app);
+    app.add_systems(OnEnter(AppState::Home), spawn_home)
+        .configure_sets(
+            FixedUpdate,
+            HomeSystems::Step.run_if(in_state(AppState::Home)),
+        )
+        .configure_sets(
+            Update,
+            (HomeSystems::Input, HomeSystems::Sync)
+                .chain()
+                .run_if(in_state(AppState::Home)),
+        );
     if flags.agent_playtest {
         app.add_systems(
             Update,
@@ -150,7 +135,9 @@ pub fn add_home(app: &mut App, flags: &Flags) {
 }
 
 pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
-    add_home(app, flags);
+    let text = app.world().resource::<HomeLook>().text.clone();
+    add_news_settings(app, text);
+    news_panel::add_news(app, flags);
     app.add_systems(OnEnter(AppState::Home), spawn_hint)
         .add_systems(OnEnter(AppState::Match), spawn_hint)
         .add_systems(
@@ -161,6 +148,9 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
                 .run_if(settings_closed()),
         );
     preview::add(app);
+    if !flags.home && !flags.home_new && !flags.home_continue {
+        app.add_systems(OnEnter(AppState::Home), preview::seed_rock_city);
+    }
     preview_light::add(app);
     art::glow::add_glow(app);
     art::surface::add(app);
@@ -176,7 +166,7 @@ pub(crate) fn add_news_settings(app: &mut App, text: HomeText) {
 
 fn spawn_home(
     mut commands: Commands,
-    table: Res<PreviewTable>,
+    look: Res<HomeLook>,
     theme: Res<UiTheme>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -193,7 +183,7 @@ fn spawn_home(
             far: camera::FAR_M,
             ..default()
         }),
-        OrbitCamera(layout::table_orbit(&table.layout)),
+        OrbitCamera(layout::table_orbit(&look.table)),
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
         HomeScene,
@@ -210,8 +200,8 @@ fn spawn_home(
     };
     for root in scene::spawn_table(
         &mut commands,
-        &table.layout,
-        &table.text,
+        &look.table,
+        &look.text,
         &marks,
         &theme,
         &mut meshes,
@@ -304,18 +294,15 @@ pub(crate) fn home_app_with(sim: af_home::sim::HomeSim) -> App {
         "home-app-{}",
         std::thread::current().name().unwrap_or("test")
     ));
-    let save_path = scratch.0.join("home-save.ron");
+    let mut flags = crate::args::parse(&[]).unwrap();
+    flags.home_save = Some(scratch.0.join("home-save.ron"));
     let mut app = base_app(&scratch, &[]);
     app.insert_resource(Time::<Fixed>::from_hz(20.0))
-        .insert_resource(PreviewTable {
-            layout: layout::builtin_table(),
-            text: HomeText::builtin().expect("the home text loads"),
-        })
         .insert_state(AppState::Loading)
         .insert_resource(pick::HomeSelection::default())
         .insert_resource(HomeScratch(scratch));
     add_ui_theme(&mut app);
-    driver::add_driver(&mut app, None, false, Some(save_path.as_path()));
+    driver::add_driver(&mut app, &flags);
     hud::add_hud(&mut app);
     app.update();
     app.world_mut()

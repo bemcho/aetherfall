@@ -6,6 +6,7 @@ use super::browser::{Os, browser_command};
 use super::text::HomeText;
 use af_cards::price::builtin_band;
 use af_cards::use_row::Field;
+use af_home::save::default_save_path;
 use af_news::cache::{Cache, Shown, digest_for, merge};
 use af_news::date::iso_date;
 use af_news::parse::{NewsItem, checked_link, parse};
@@ -15,7 +16,6 @@ use bevy::prelude::{Res, ResMut};
 use gt_settings::{GameChoice, GameRow, GameRows};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -108,25 +108,9 @@ pub fn cache_path_beside(save: &Path) -> PathBuf {
     save.with_file_name(CACHE_FILE_NAME)
 }
 
-/// The user's data folder: an absolute `$XDG_DATA_HOME`, else `~/.local/share` (HARCH 3.27).
-pub(crate) fn data_folder(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-}
-
-/// The default home save's file, so the digest's cache sits in the same folder (HARCH 3.27).
-pub(crate) fn default_save_path(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
-    match data_folder(var) {
-        Some(dir) => dir.join("aetherfall/home/save.ron"),
-        None => PathBuf::from("aetherfall-home-save.ron"),
-    }
-}
-
 /// The digest cache's file in the user's data folder, beside the home save (NEWS 6).
 pub fn default_cache_path() -> PathBuf {
-    cache_path_beside(&default_save_path(|name| std::env::var_os(name)))
+    cache_path_beside(&default_save_path())
 }
 
 /// The current Unix time in whole seconds; 0 when the clock stands before 1970.
@@ -769,28 +753,6 @@ mod tests {
         assert_eq!(
             cache_path_beside(Path::new("aetherfall-home-save.ron")),
             PathBuf::from("news-cache.ron")
-        );
-    }
-
-    #[test]
-    fn the_default_save_sits_in_the_users_data_folder() {
-        let xdg = |name: &str| (name == "XDG_DATA_HOME").then(|| OsString::from("/data"));
-        assert_eq!(
-            default_save_path(xdg),
-            PathBuf::from("/data/aetherfall/home/save.ron")
-        );
-        assert_eq!(
-            cache_path_beside(&default_save_path(xdg)),
-            PathBuf::from("/data/aetherfall/home/news-cache.ron")
-        );
-        let home = |name: &str| (name == "HOME").then(|| OsString::from("/user"));
-        assert_eq!(
-            default_save_path(home),
-            PathBuf::from("/user/.local/share/aetherfall/home/save.ron")
-        );
-        assert_eq!(
-            default_save_path(|_| None),
-            PathBuf::from("aetherfall-home-save.ron")
         );
     }
 

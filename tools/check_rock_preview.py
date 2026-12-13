@@ -11,7 +11,7 @@ SHOTS = (
     "home-start", "home-light-dawn", "home-light-night", "home-light-original",
     "sky-on", "sky-off", "home-overview", "bench-open", "bench-progress", "home-closed",
     "home-light-night-before-battle", "battle-1", "home-return-1", "battle-2", "home-return-2",
-    "bench-reset",
+    "bench-return",
 )
 PAUSE_SHOTS = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
 
@@ -108,14 +108,13 @@ def check_walk(directory):
             raise ValueError(f"{result}, expected a gain of at least {MIN_BRASS_GAIN}")
         report.append(result)
 
-        reset = brass_pixels(frames["bench-reset"], region)
+        restored = brass_pixels(frames["bench-return"], region)
         result = (
-            f"F9 Bench {hall} reset (bench-open -> bench-progress -> bench-reset): "
-            f"{before} -> {after} -> {reset} brass pixels"
+            f"F9 Bench {hall} retains progress (bench-open -> bench-progress -> bench-return): "
+            f"{before} -> {after} -> {restored} brass pixels"
         )
-        # F5 already proved the advanced fill differs from the original.
-        if not 0 < reset == before:
-            raise ValueError(f"{result}, expected a visible fill matching bench-open")
+        if before <= 0 or restored != after:
+            raise ValueError(f"{result}, expected a visible initial fill and a return matching bench-progress")
         report.append(result)
 
     report.extend([
@@ -132,7 +131,7 @@ def check_walk(directory):
 
     # Check the panel body so motion in the rest of Rock City cannot mask the result.
     report.append(compare(
-        "bench-open", "bench-reset", "F8 restores Bench panel", region=PANEL_BODY, maximum=MAX_RESTORED,
+        "bench-progress", "bench-return", "F8 restores Bench panel", region=PANEL_BODY, maximum=MAX_RESTORED,
     ))
 
     if has_pause_samples:
