@@ -6,6 +6,8 @@ use af_sim::Seat;
 
 use crate::script::{self, ScriptAct, ScriptEvent};
 
+const MOCK_BOARDS: std::ops::RangeInclusive<u8> = 1..=11;
+
 #[derive(Debug, PartialEq)]
 pub struct Flags {
     pub seat: Seat,
@@ -20,6 +22,7 @@ pub struct Flags {
     pub no_sound: bool,
     pub agent_playtest: bool,
     pub fade_rock: bool,
+    pub mock_board: Option<u8>,
     pub(crate) battle_requested: bool,
 }
 
@@ -37,6 +40,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         no_sound: false,
         agent_playtest: false,
         fade_rock: false,
+        mock_board: None,
         battle_requested: false,
     };
     let mut seed_given = false;
@@ -49,6 +53,25 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             None => Err(format!("{flag}: missing value")),
         };
         match flag {
+            "--mock-board" => {
+                if flags.mock_board.is_some() {
+                    return Err("--mock-board: specify one board only".into());
+                }
+                let board = value()?;
+                flags.mock_board = Some(
+                    board
+                        .parse()
+                        .ok()
+                        .filter(|number| MOCK_BOARDS.contains(number))
+                        .ok_or_else(|| {
+                            format!("{flag}: expected an integer from 1 to 11, got {board:?}")
+                        })?,
+                );
+                continue;
+            }
+            _ if flag.starts_with("--mock-board=") => {
+                return Err("--mock-board: use --mock-board N with a separate value".into());
+            }
             "--seat" => {
                 flags.seat =
                     script::parse_seat(value()?).map_err(|error| format!("{flag}: {error}"))?;
@@ -97,6 +120,9 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         }
         flags.battle_requested = true;
     }
+    if flags.mock_board.is_some() && flags.battle_requested {
+        return Err("--mock-board: cannot be combined with battle flags".into());
+    }
     if flags.replay.is_some() && (seed_given || flags.scenario.is_some() || script_has_commands) {
         return Err("--replay: a replay carries its own setup and commands".into());
     }
@@ -126,6 +152,7 @@ mod tests {
         assert!(!flags.skip_menu);
         assert!(!flags.agent_playtest);
         assert!(!flags.fade_rock);
+        assert_eq!(flags.mock_board, None);
     }
 
     #[test]
@@ -203,6 +230,54 @@ mod tests {
         let flags = parse(&argv(["aetherfall", "--agent-playtest"])).unwrap();
         assert!(flags.agent_playtest);
         assert!(!flags.battle_requested);
+    }
+
+    #[test]
+    fn mock_board_accepts_the_walkers_flags() {
+        for (number, expected) in [("1", 1), ("11", 11)] {
+            let flags = parse(&argv([
+                "aetherfall",
+                "--continue",
+                "--agent-playtest",
+                "--mock-board",
+                number,
+            ]))
+            .unwrap();
+            assert_eq!(flags.mock_board, Some(expected));
+            assert!(flags.agent_playtest);
+            assert!(!flags.battle_requested);
+        }
+    }
+
+    #[test]
+    fn reject_bad_board() {
+        for tail in [
+            &["--mock-board"][..],
+            &["--mock-board", "--continue"],
+            &["--mock-board", "0"],
+            &["--mock-board", "12"],
+            &["--mock-board", "-1"],
+            &["--mock-board", "Main"],
+            &["--mock-board=1"],
+            &["--mock-board", "1", "--mock-board", "2"],
+        ] {
+            let args = tail.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+            assert!(parse(&args).unwrap_err().contains("--mock-board"));
+        }
+
+        for (flag, value) in [
+            ("--scenario", "unused.ron"),
+            ("--replay", "unused.log"),
+            ("--record", "unused.log"),
+            ("--trace-frames", "unused.csv"),
+        ] {
+            for args in [
+                argv([flag, value, "--mock-board", "1"]),
+                argv(["--mock-board", "1", flag, value]),
+            ] {
+                assert!(parse(&args).unwrap_err().contains("battle flags"));
+            }
+        }
     }
 
     #[test]
