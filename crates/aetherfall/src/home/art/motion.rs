@@ -40,10 +40,8 @@ pub(crate) struct SteamSample {
 pub(crate) struct MotionFrame {
     pub(crate) steam: [[SteamSample; STEAM_PER_WORKSHOP]; WORKSHOPS],
     /// Signed world-metre hem offsets for banner MeshTags 0 and 1.
-    #[cfg_attr(not(test), expect(dead_code, reason = "preview mounts steam only"))]
     pub(crate) banner_hem_m: [f32; 2],
     /// Opacity of a local sky mask.
-    #[cfg_attr(not(test), expect(dead_code, reason = "preview mounts steam only"))]
     pub(crate) flash_opacity: f32,
 }
 
