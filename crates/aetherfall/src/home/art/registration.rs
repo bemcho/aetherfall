@@ -224,7 +224,8 @@ mod tests {
 
         enter(&mut app, AppState::Home);
         let (first_root, first_token) = registration(&app).live.unwrap();
-        let first_pose = grey_weigh_house(&mut app, first_root);
+        let (geometry, _, first_pose) = grey_weigh_house(&mut app);
+        assert_eq!(geometry, first_root);
         let scene_id = registration(&app).kit.as_ref().unwrap().models["hall_bay"]
             .medium
             .id();
@@ -257,7 +258,31 @@ mod tests {
             loading.lifecycle.observe(first_token, KitStatus::Ready),
             KitLifecycleAction::IgnoreStale,
         );
-        assert_eq!(grey_weigh_house(&mut app, second_root), first_pose);
+        let (geometry, _, second_pose) = grey_weigh_house(&mut app);
+        assert_eq!(geometry, second_root);
+        assert_eq!(second_pose, first_pose);
+    }
+
+    #[test]
+    fn home_without_bc_keeps_the_grey_weigh_house_without_starting_the_kit() {
+        let scratch = Scratch::new("table-kit-no-bc");
+        copy_home_override(&scratch);
+        fs::write(scratch.0.join(ART_PATH), TABLE_ART_RON).unwrap();
+        let mut app = home_app(&scratch, true);
+        app.insert_resource(CompressedImageFormatSupport(CompressedImageFormats::empty()));
+        assert!(!registration(&app).art.instances.is_empty());
+
+        for _ in 0..2 {
+            enter(&mut app, AppState::Home);
+            let (root, house) = assert_non_bc_fallback(&mut app);
+            app.update();
+            assert_eq!(assert_non_bc_fallback(&mut app), (root, house));
+
+            enter(&mut app, AppState::Menu);
+            assert!(app.world().get_entity(root).is_err());
+            assert!(app.world().get_entity(house).is_err());
+            assert_no_kit_request(&app);
+        }
     }
 
     #[test]
@@ -378,7 +403,36 @@ mod tests {
         assert_eq!(game(app).sim.tick(), target);
     }
 
-    fn grey_weigh_house(app: &mut App, root: Entity) -> Transform {
+    fn assert_no_kit_request(app: &App) {
+        let registration = registration(app);
+        assert!(registration.live.is_none(), "a live kit token was issued");
+        assert!(registration.kit.is_none(), "the Table kit was requested");
+    }
+
+    fn assert_non_bc_fallback(app: &mut App) -> (Entity, Entity) {
+        assert_no_kit_request(app);
+        let (root, house, pose) = grey_weigh_house(app);
+        assert_eq!(
+            pose,
+            Transform::from_xyz(40.0, 1_620.0, -60.0).with_scale(Vec3::new(120.0, 40.0, 80.0)),
+        );
+
+        let world = app.world();
+        let mesh = world.get::<Mesh3d>(house).unwrap();
+        assert!(world.resource::<Assets<Mesh>>().get(&mesh.0).is_some());
+        let material = world
+            .get::<MeshMaterial3d<StandardMaterial>>(house)
+            .unwrap();
+        let material = world
+            .resource::<Assets<StandardMaterial>>()
+            .get(&material.0)
+            .unwrap();
+        assert_eq!(material.base_color, Color::srgb(0.54, 0.54, 0.54));
+        assert!(material.base_color_texture.is_none());
+        (root, house)
+    }
+
+    fn grey_weigh_house(app: &mut App) -> (Entity, Entity, Transform) {
         let world = app.world_mut();
         assert!(
             world
@@ -388,14 +442,18 @@ mod tests {
                 > 1
         );
         let mut deck = world.query_filtered::<&ChildOf, With<TableDeck>>();
-        assert_eq!(deck.single(world).unwrap().parent(), root);
-        let mut places = world.query::<(&PlaceView, &Transform, &ChildOf)>();
-        let (_, pose, parent) = places
+        let root = deck.single(world).unwrap().parent();
+        assert!(world.get::<HomeScene>(root).is_some());
+        assert!(world.get::<ChildOf>(root).is_none());
+        let mut places = world.query::<(Entity, &PlaceView)>();
+        let mut houses = places
             .iter(world)
-            .find(|(view, _, _)| view.0 == Place::WeighHouse)
-            .unwrap();
-        assert_eq!(parent.parent(), root);
+            .filter_map(|(entity, view)| (view.0 == Place::WeighHouse).then_some(entity));
+        let house = houses.next().expect("there is a live WeighHouse");
+        assert!(houses.next().is_none(), "more than one live WeighHouse");
+        assert_eq!(world.get::<ChildOf>(house).unwrap().parent(), root);
+        let pose = *world.get::<Transform>(house).unwrap();
         assert!(pose.scale.x > 1.0);
-        *pose
+        (root, house, pose)
     }
 }
