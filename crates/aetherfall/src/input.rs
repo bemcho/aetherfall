@@ -762,8 +762,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        GameFlags,
         camera::{DeckRects, MAX_ZOOM_M, MIN_ZOOM_M},
-        driver::LookAt,
+        driver::{LookAt, build_match},
         pause::MatchPhase,
         soldier_proxy::SlotEnvelope,
         tests::{
@@ -2678,6 +2679,81 @@ mod tests {
         assert_eq!(selection(&app), &[FIRST, SECOND]);
         tap(&mut app, KeyCode::Digit1);
         assert_eq!(selection(&app), &[FIRST, SECOND]);
+    }
+
+    #[test]
+    fn control_groups_survive_pause_and_reset_before_the_next_match_accepts_input() {
+        let scratch = Scratch::new("input-control-groups-reentry");
+        let mut app = skeleton(&scratch);
+        freeze_clock(&mut app);
+        select_first(&mut app);
+        key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Digit1);
+        key(&mut app, KeyCode::ControlLeft, ButtonState::Released);
+        point(&mut app, STILLHOLD, [50.0, 50.0]);
+        click(&mut app, MouseButton::Left);
+        assert!(selection(&app).is_empty());
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            *app.world().resource::<State<MatchPhase>>().get(),
+            MatchPhase::PauseMenu
+        );
+        tap(&mut app, KeyCode::Digit1);
+        assert!(selection(&app).is_empty());
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(
+            *app.world().resource::<State<MatchPhase>>().get(),
+            MatchPhase::Running
+        );
+        tap(&mut app, KeyCode::Digit1);
+        assert_eq!(selection(&app), &[FIRST]);
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Home);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+
+        let fresh_match = build_match(&app.world().resource::<GameFlags>().0).unwrap();
+        assert_eq!(
+            fresh_match.sim.squad(FIRST).unwrap().seat,
+            fresh_match.human
+        );
+        app.insert_resource(fresh_match);
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Match);
+        key(&mut app, KeyCode::Digit1, ButtonState::Pressed);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Match
+        );
+        assert!(
+            selection(&app).is_empty(),
+            "recalled a group on match entry"
+        );
+        key(&mut app, KeyCode::Digit1, ButtonState::Released);
+        app.update();
+        tap(&mut app, KeyCode::Digit1);
+        assert!(
+            selection(&app).is_empty(),
+            "recalled a group from the previous match"
+        );
+
+        select_first(&mut app);
+        key(&mut app, KeyCode::ControlLeft, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Digit1);
+        key(&mut app, KeyCode::ControlLeft, ButtonState::Released);
+        point(&mut app, STILLHOLD, [50.0, 50.0]);
+        click(&mut app, MouseButton::Left);
+        assert!(selection(&app).is_empty());
+        tap(&mut app, KeyCode::Digit1);
+        assert_eq!(selection(&app), &[FIRST]);
     }
 
     #[test]
