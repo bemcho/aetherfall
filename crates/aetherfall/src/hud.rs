@@ -1489,7 +1489,7 @@ mod tests {
             Some(&Visibility::Hidden)
         );
         look(&mut app, -600.0);
-        visible_left(&app);
+        visible_x(&app);
         let behind = app
             .world()
             .get::<GlobalTransform>(camera_entity)
