@@ -15,12 +15,13 @@ TEST_FLAG = "--firefight-timing"
 TEST_NAME = "twenty_a_side_step_time"
 TIMING_ARGS = [
     "test", "-p", "af_sim", "--release", "--test", "plateau_firefight", "--",
-    "--ignored", "--nocapture", "--exact", TEST_NAME,
+    "--ignored", "--nocapture", "--format=pretty", "--exact", TEST_NAME,
 ]
 TIMING = "TIMING twenty_a_side mean_us 999 max_us 1512 lost 8"
 NAMED_PASS = f"test {TEST_NAME} ... ok"
 SUMMARY = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out"
 PASS = f"\nrunning 1 test\n{TIMING}\n{NAMED_PASS}\n\n{SUMMARY}; finished in 2.40s\n"
+QUIET_PASS = f"\nrunning 1 test\n{TIMING}\n.\n{SUMMARY}; finished in 0.02s\n"
 
 
 class VerifyFirefightTiming(unittest.TestCase):
@@ -42,25 +43,31 @@ class VerifyFirefightTiming(unittest.TestCase):
             "import json, os, sys\n"
             "with open('cargo.calls', 'a') as calls:\n"
             "    print(json.dumps(sys.argv[1:]), file=calls)\n"
-            "sys.stdout.write(os.environ['FAKE_STDOUT'])\n"
+            "stdout = os.environ['FAKE_STDOUT']\n"
+            "if '--format=pretty' not in sys.argv[1:]:\n"
+            "    stdout = os.environ.get('FAKE_QUIET_STDOUT', stdout)\n"
+            "sys.stdout.write(stdout)\n"
             "sys.stderr.write(os.environ['FAKE_STDERR'])\n"
             "sys.exit(int(os.environ['FAKE_STATUS']))\n"
         )
         cargo.chmod(0o700)
         self.path = str(bin_dir)
 
-    def dispatch(self, *args, stdout="", stderr="", status=0):
+    def dispatch(self, *args, stdout="", stderr="", status=0, quiet_stdout=None):
         calls = self.tree / "cargo.calls"
         calls.unlink(missing_ok=True)
+        env = {
+            "PATH": self.path,
+            "FAKE_STDOUT": stdout,
+            "FAKE_STDERR": stderr,
+            "FAKE_STATUS": str(status),
+        }
+        if quiet_stdout is not None:
+            env["FAKE_QUIET_STDOUT"] = quiet_stdout
         result = subprocess.run(
             ["/bin/sh", "-c", DISPATCH, "pwq", *args],
             cwd=self.tree,
-            env={
-                "PATH": self.path,
-                "FAKE_STDOUT": stdout,
-                "FAKE_STDERR": stderr,
-                "FAKE_STATUS": str(status),
-            },
+            env=env,
             capture_output=True,
             text=True,
             timeout=10,
@@ -99,6 +106,17 @@ class VerifyFirefightTiming(unittest.TestCase):
                 result = self.check_timing(output)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(TIMING, result.stdout)
+
+    def test_timing_requests_named_output_under_quiet_cargo(self):
+        result, calls = self.dispatch(TEST_FLAG, stdout=PASS, quiet_stdout=QUIET_PASS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(NAMED_PASS, result.stdout)
+        self.assertEqual(calls, [TIMING_ARGS])
+
+    def test_dot_output_cannot_prove_the_timing_test_passed(self):
+        result = self.check_timing(QUIET_PASS)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Expected exactly one successful test named twenty_a_side_step_time.", result.stderr)
 
     def test_zero_matches_fails_even_with_cargo_success(self):
         output = f"\nrunning 0 tests\n\n{SUMMARY.replace('1 passed', '0 passed')}\n"
