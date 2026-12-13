@@ -263,6 +263,21 @@ class CheckTableKitTests(unittest.TestCase):
                 path.write_bytes(mutated)
                 self.assert_rejected(path, reason)
 
+    def test_rejects_partial_dfd_sample_records(self):
+        for channel, block_sizes in (("base", (25, 39)), ("normal", (41, 55))):
+            path = self.root / "textures" / f"masonry_{channel}.ktx2"
+            original = path.read_bytes()
+            dfd_offset, = struct.unpack_from("<I", original, 48)
+            for block_size in block_sizes:
+                with self.subTest(channel=channel, block_size=block_size):
+                    mutated = bytearray(original)
+                    struct.pack_into("<H", mutated, dfd_offset + 10, block_size)
+                    path.write_bytes(mutated)
+                    self.assert_rejected(
+                        path, "KTX2 basic data format descriptor has a partial sample record",
+                    )
+            path.write_bytes(original)
+
     def test_rejects_truncated_atlas_index_without_a_traceback(self):
         path = self.root / "textures/metal_orm.ktx2"
         path.write_bytes(path.read_bytes()[:80 + 12 * 24 - 1])

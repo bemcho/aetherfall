@@ -143,9 +143,9 @@ $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
     done
 }
 
-# The masonry marker confirms the atlas is loaded. Render preparation and
-# the first visible frame can follow several seconds later under GPU load.
-wait_for_surface='waitlog:Rock\sCity\smasonry\ssurface\sready$:30'
+# Wait for the masonry atlas or the renderer's explicit non-BC fallback.
+# The first visible frame can follow several seconds later under GPU load.
+wait_for_surface='waitlog:Rock\sCity\s(?:masonry\ssurface\sready|surfaces\susing\sgrey\sfallback\swithout\sBC\ssupport)$:30'
 motion_settle='sleep:1'
 open_quit="sleep:5 at:0:0 key:Escape:0.2 $motion_settle key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:2"
 # Require process exit inside the input script, before walk.sh's fallback key.

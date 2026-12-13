@@ -8,7 +8,9 @@ import unittest
 
 
 TOOLS = Path(__file__).resolve().parent
-HOME_SURFACE_WAIT = r"waitlog:Rock\sCity\smasonry\ssurface\sready$:30"
+HOME_SURFACE_WAIT = (
+    r"waitlog:Rock\sCity\s(?:masonry\ssurface\sready|surfaces\susing\sgrey\sfallback\swithout\sBC\ssupport)$:30"
+)
 EXIT_WAIT = r"waitlog:^U025\sordinary\sprocess\sexited\scleanly$:15"
 OPEN_QUIT = [
     "sleep:5",
@@ -45,9 +47,12 @@ print("Home ready" if fault != "match" else "Game ready")
 path = "/outside/settings.txt" if fault == "settings-log" else settings
 print(f"Display settings: file={path} mode=windowed size=720x400 window=720x400")
 route = "pointer" if out.name.startswith("walk-dialog-motion-pointer.") else "keyboard"
-if fault != f"no-surface-{route}":
-    print(" INFO aetherfall::home::art::surface: Rock City masonry surface ready")
-print(" INFO aetherfall::home::art::surface: Rock City metal surface ready")
+if fault == "no-bc":
+    print(" INFO aetherfall::home::art::surface: Rock City surfaces using grey fallback without BC support")
+else:
+    if fault != f"no-surface-{route}":
+        print(" INFO aetherfall::home::art::surface: Rock City masonry surface ready")
+    print(" INFO aetherfall::home::art::surface: Rock City metal surface ready")
 if fault == "agent-log":
     print("Agent playtest quit shortcut: F12")
 if fault == "forced-motion":
@@ -230,6 +235,17 @@ class DialogMotionWalkTests(unittest.TestCase):
             self.assertEqual(json.loads((out / "binary-argv.json").read_text()), [str(self.binary)])
             self.assertFalse((out / "launch-dialog-motion").exists())
         self.assertEqual(self.owner_settings.read_text(), "display.reduce_motion = on\n")
+
+    def test_non_bc_fallback_runs_both_quit_routes(self):
+        result = self.walk(MOTION_FAULT="no-bc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ordinary keyboard and pointer Quit exits", result.stdout)
+        for route in ("keyboard", "pointer"):
+            out, = self.outputs(route)
+            log = (out / "game.log").read_text()
+            self.assertIn("Rock City surfaces using grey fallback without BC support", log)
+            self.assertNotIn("surface ready", log)
+            self.assertEqual(len(list(out.glob("*.png"))), 2)
 
     def test_missing_masonry_readiness_stops_each_route_before_capture(self):
         for route in ("keyboard", "pointer"):

@@ -48,6 +48,7 @@ KTX2_HEADER = struct.Struct("<12s13I2Q")
 KTX2_LEVEL = struct.Struct("<3Q")
 # Total size and the fixed fields of the basic Data Format Descriptor, before samples.
 KTX2_DFD_PREFIX = struct.Struct("<IIHHBxBx4s8s")
+KTX2_DFD_SAMPLE_SIZE = 16
 KTX2_ZSTD = 2
 LFS_POINTER_LIMIT = 1024
 LFS_POINTER = re.compile(
@@ -280,10 +281,15 @@ def check_ktx2(stream, channel):
     total_size, vendor_and_type, version, block_size, model, transfer, dimensions, planes = (
         KTX2_DFD_PREFIX.unpack(dfd)
     )
+    basic_header_size = KTX2_DFD_PREFIX.size - 4  # Exclude the total size field.
     require(
         total_size == dfd_size and vendor_and_type == 0 and version == 2
-        and KTX2_DFD_PREFIX.size - 4 <= block_size <= dfd_size - 4,
+        and basic_header_size <= block_size <= dfd_size - 4,
         "invalid KTX2 basic data format descriptor",
+    )
+    require(
+        (block_size - basic_header_size) % KTX2_DFD_SAMPLE_SIZE == 0,
+        "KTX2 basic data format descriptor has a partial sample record",
     )
     require(
         (model, transfer) == (expected_model, expected_transfer),
