@@ -1,5 +1,6 @@
 //! The news digest's app side: where its cache lives, when a feed is due, the one fetch loop with
-//! its one HTTP call, and the rows as plain text (NEWS 3, 5, 6). Bevy-free, and offline in tests.
+//! its one HTTP call, the rows as plain text (NEWS 3, 5, 6) and the two Settings game rows the
+//! digest reads back (NEWS 4, 6). Nothing fetches in tests.
 
 use super::browser::{Os, browser_command};
 use super::text::HomeText;
@@ -10,6 +11,7 @@ use af_news::date::iso_date;
 use af_news::parse::{NewsItem, checked_link, parse};
 use af_news::select::Digest;
 use af_news::{Feed, FetchRules, NewsConfig, Source, SourceSet};
+use gt_settings::{GameChoice, GameRow, GameRows};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -41,6 +43,62 @@ pub fn source_set(value: Option<&str>) -> SourceSet {
 /// Whether the web switch is on: it is off only when the stored value says so (NEWS 6).
 pub fn switch_on(value: Option<&str>) -> bool {
     value != Some("off")
+}
+
+/// The source-set choices in the order the arrows cycle them, World first (NEWS 4).
+const SOURCE_CHOICES: [(&str, &str); 3] = [
+    ("world", "news.source.world"),
+    ("europe", "news.source.europe"),
+    ("both", "news.source.both"),
+];
+/// The web switch's choices, on first (NEWS 6).
+const SWITCH_CHOICES: [(&str, &str); 2] = [("on", "news.switch.on"), ("off", "news.switch.off")];
+
+/// Registers the digest's two rows in the Settings screen's Game tab: the source set, then the
+/// independent web switch (NEWS 4, 6; owner decision 2026-12-11). It runs on startup, after the
+/// Home text is loaded and before any Settings screen can open.
+pub fn register_news_settings(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+    let source_row = game_row(
+        &text,
+        SOURCE_SETTING,
+        "news.sources_label",
+        &SOURCE_CHOICES,
+        "world",
+    );
+    let switch_row = game_row(
+        &text,
+        NEWS_SETTING,
+        "news.switch_label",
+        &SWITCH_CHOICES,
+        "on",
+    );
+    for row in [source_row, switch_row] {
+        rows.register_game_row(row)
+            .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    }
+}
+
+/// One themed Game-tab row: `key` stores the chosen value, `label_key` names the row, and each of
+/// `choices` pairs a stored value with the text key of its label.
+fn game_row(
+    text: &HomeText,
+    key: &str,
+    label_key: &str,
+    choices: &[(&str, &str)],
+    default: &str,
+) -> GameRow {
+    GameRow {
+        key: key.to_owned(),
+        label: text.line(label_key).to_owned(),
+        choices: choices
+            .iter()
+            .map(|&(value, choice_label_key)| GameChoice {
+                value: value.to_owned(),
+                label: text.line(choice_label_key).to_owned(),
+            })
+            .collect(),
+        default: default.to_owned(),
+    }
 }
 
 /// The digest cache's file, beside the save it belongs to (NEWS 6).
@@ -466,7 +524,16 @@ mod tests {
     use super::*;
     use af_news::builtin_config;
     use af_news::cache::{read, restage, write};
+    use bevy::ecs::message::MessageCursor;
+    use bevy::prelude::*;
+    use bevy::text::FontSource;
+    use gt_settings::{OpenSettings, ScreenStyle, Settings, SettingsChanged};
     use std::collections::BTreeMap;
+
+    use crate::home::add_news_settings;
+    use crate::tests::{Scratch, base_app};
+    use crate::ui_feedback::fixtures::{press, release, ui_app_with, ui_tap};
+    use crate::ui_theme::{UiTheme, add_ui_theme};
 
     /// 2026-12-11, the day the tests stage their cache to.
     const T: u32 = 20_798;
@@ -1000,5 +1067,496 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// The Game tab's own name.
+    const GAME_TAB_LABEL: &str = "Game";
+    /// The source row's label in the Game tab, as the Home text words it (NEWS 4).
+    const SOURCES_LABEL: &str = "Science news sources";
+    /// The web switch row's label in the Game tab (NEWS 6).
+    const SWITCH_LABEL: &str = "Science news from the web";
+    /// The Game tab's two action rows.
+    const APPLY_LABEL: &str = "Apply";
+    const BACK_LABEL: &str = "Back";
+    /// The tabs on the game's screen: Display, Audio, Graphics, Controls, then Game.
+    const VISIBLE_TAB_COUNT: usize = 5;
+    /// The Game tab's rows: the source set, the web switch, then Apply and Back.
+    const GAME_ROW_COUNT: usize = 4;
+    const SOURCE_ROW: usize = 0;
+    const APPLY_ROW: usize = 2;
+    /// The source set's three choices, so an arrow reaches any of them in two presses.
+    const SOURCE_CHOICE_COUNT: usize = 3;
+    /// The template's settings file, the one the fixture hands to `--settings`.
+    const SETTINGS_FILE: &str = "settings.txt";
+    /// A staged home save: no Settings write may touch it (HARCH 1.9 keeps the digest out of saves).
+    const SAVE_FILE: &str = "save.ron";
+    const SAVE_FIXTURE: &str = "(home_save: staged)\n";
+
+    /// Counts the writes the Settings screen's Apply makes, so a test can wait for one and check
+    /// it happened.
+    #[derive(Resource, Default)]
+    struct SettingsChangeLog {
+        cursor: MessageCursor<SettingsChanged>,
+        since_drain: usize,
+    }
+
+    // The running test's name, so two tests that use the settings fixture never share a folder.
+    fn test_name() -> String {
+        std::thread::current()
+            .name()
+            .unwrap_or("news-settings")
+            .to_owned()
+    }
+
+    /// A scratch folder with a staged home save that Settings may not change.
+    fn news_settings_scratch() -> Scratch {
+        let scratch = Scratch::new(&format!("news-settings-{}", test_name()));
+        std::fs::write(scratch.0.join(SAVE_FILE), SAVE_FIXTURE).expect("a staged home save");
+        scratch
+    }
+
+    /// The scratch settings fixture with `contents` already in the settings file.
+    fn news_settings_scratch_with(contents: &str) -> Scratch {
+        let scratch = news_settings_scratch();
+        std::fs::write(scratch.0.join(SETTINGS_FILE), contents).expect("a staged settings file");
+        scratch
+    }
+
+    /// The staged home save's bytes, which every news Settings write must leave as they were.
+    fn save_bytes(scratch: &Scratch) -> Vec<u8> {
+        std::fs::read(scratch.0.join(SAVE_FILE)).expect("the staged home save")
+    }
+
+    fn original_save_fixture_bytes() -> Vec<u8> {
+        SAVE_FIXTURE.as_bytes().to_vec()
+    }
+
+    /// The app tests' headless Settings app: `base_app` with the one UiTheme, the Home text
+    /// resource and the real registration system, all in place before the first update.
+    fn news_settings_app(scratch: &Scratch) -> App {
+        let mut app = base_app(scratch, &[]);
+        add_ui_theme(&mut app);
+        add_news_settings(&mut app, HomeText::builtin().expect("the home text"));
+        watch_settings_changes(&mut app);
+        app
+    }
+
+    /// The pointer fixture: the app's screen and picking setup, with the same Home text and
+    /// registration installed before the first update.
+    fn news_settings_pointer_app(scratch: &Scratch) -> App {
+        let mut app = ui_app_with(scratch, &[], false, |app| {
+            add_news_settings(app, HomeText::builtin().expect("the home text"))
+        });
+        watch_settings_changes(&mut app);
+        app
+    }
+
+    fn watch_settings_changes(app: &mut App) {
+        app.init_resource::<SettingsChangeLog>()
+            .add_systems(Update, count_settings_changes);
+    }
+
+    fn count_settings_changes(
+        mut log: ResMut<SettingsChangeLog>,
+        messages: Res<Messages<SettingsChanged>>,
+    ) {
+        let log = &mut *log;
+        let seen = log.cursor.read(&messages).count();
+        log.since_drain += seen;
+    }
+
+    /// The settings writes since the last call, counted past this frame's write first.
+    fn drain_settings_changes(app: &mut App) -> usize {
+        app.update();
+        let mut log = app.world_mut().resource_mut::<SettingsChangeLog>();
+        std::mem::take(&mut log.since_drain)
+    }
+
+    fn loaded_home_text(app: &App) -> HomeText {
+        app.world().resource::<HomeText>().clone()
+    }
+
+    fn live_source_set(app: &App) -> SourceSet {
+        source_set(
+            app.world()
+                .resource::<Settings>()
+                .game_value(SOURCE_SETTING),
+        )
+    }
+
+    fn live_news_switch(app: &App) -> bool {
+        switch_on(app.world().resource::<Settings>().game_value(NEWS_SETTING))
+    }
+
+    fn open_settings(app: &mut App) {
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+    }
+
+    /// Opens Settings and taps the tabs until the Game tab shows.
+    fn open_game_tab(app: &mut App) {
+        open_settings(app);
+        for _ in 0..=VISIBLE_TAB_COUNT {
+            if has_row(app, SOURCES_LABEL) {
+                return;
+            }
+            ui_tap(app, KeyCode::Tab);
+        }
+        panic!("the Game tab was never reached");
+    }
+
+    fn has_row(app: &mut App, label: &str) -> bool {
+        let world = app.world_mut();
+        let mut texts = world.query::<&Text>();
+        texts.iter(world).any(|text| text.0 == label)
+    }
+
+    fn click(app: &mut App, control: Entity) {
+        press(app, control);
+        release(app, control);
+    }
+
+    fn click_game_tab(app: &mut App) {
+        let tab = button_for(app, GAME_TAB_LABEL);
+        click(app, tab);
+    }
+
+    fn click_source_step_right(app: &mut App) {
+        let row = row_holding(app, SOURCES_LABEL);
+        let step = forward_step(app.world(), row);
+        click(app, step);
+    }
+
+    fn click_apply(app: &mut App) {
+        let apply = button_for(app, APPLY_LABEL);
+        click(app, apply);
+    }
+
+    /// Steps the source set to `label` and applies it, from the keyboard as a player would.
+    fn choose_source_and_apply(app: &mut App, label: &str) {
+        focus_source_row(app);
+        step_source_to(app, label);
+        for _ in 0..GAME_ROW_COUNT {
+            if focused_game_row(app) == APPLY_ROW {
+                break;
+            }
+            ui_tap(app, KeyCode::ArrowDown);
+        }
+        assert_eq!(
+            focused_game_row(app),
+            APPLY_ROW,
+            "Apply never held the focus"
+        );
+        ui_tap(app, KeyCode::Enter);
+        app.update();
+    }
+
+    fn focus_source_row(app: &mut App) {
+        for _ in 0..GAME_ROW_COUNT {
+            if focused_game_row(app) == SOURCE_ROW {
+                return;
+            }
+            ui_tap(app, KeyCode::ArrowUp);
+        }
+        assert_eq!(
+            focused_game_row(app),
+            SOURCE_ROW,
+            "the source row never held the focus"
+        );
+    }
+
+    fn step_source_to(app: &mut App, label: &str) {
+        for _ in 0..SOURCE_CHOICE_COUNT {
+            if source_row_text(app).1 == label {
+                return;
+            }
+            ui_tap(app, KeyCode::ArrowRight);
+        }
+        assert_eq!(
+            source_row_text(app).1,
+            label,
+            "the source row never reached {label}"
+        );
+    }
+
+    fn source_row_text(app: &mut App) -> (String, String) {
+        let row = row_holding(app, SOURCES_LABEL);
+        (SOURCES_LABEL.to_owned(), choice_value(app.world(), row))
+    }
+
+    fn source_row_font(app: &mut App) -> Handle<Font> {
+        let row = row_holding(app, SOURCES_LABEL);
+        let world = app.world();
+        let children = world.get::<Children>(row).expect("a choice row's children");
+        let label = children
+            .iter()
+            .copied()
+            .find(|&child| {
+                world
+                    .get::<Text>(child)
+                    .is_some_and(|text| text.0 == SOURCES_LABEL)
+            })
+            .expect("the source row's label");
+        let font = world.get::<TextFont>(label).expect("a text node's font");
+        let FontSource::Handle(handle) = &font.font else {
+            panic!("the source row's label uses the bundled font");
+        };
+        handle.clone()
+    }
+
+    fn body_font(app: &App) -> Handle<Font> {
+        app.world()
+            .resource::<ScreenStyle>()
+            .font
+            .clone()
+            .expect("the themed body font")
+    }
+
+    /// The Apply button's face fill (AC48 brass primary action).
+    fn apply_fill(app: &mut App) -> Color {
+        let face = apply_face(app);
+        app.world()
+            .get::<BackgroundColor>(face)
+            .expect("the Apply button's fill")
+            .0
+    }
+
+    /// The Apply button's label ink (on-accent text).
+    fn apply_ink(app: &mut App) -> Color {
+        let world = app.world_mut();
+        let label = text_entity(world, APPLY_LABEL);
+        world
+            .get::<TextColor>(label)
+            .expect("the Apply label's ink")
+            .0
+    }
+
+    fn apply_face(app: &mut App) -> Entity {
+        let row = button_for(app, APPLY_LABEL);
+        row_face(app.world(), row).expect("the Apply row's face")
+    }
+
+    /// Which Game-tab row is the screen's row: the source set, the switch, Apply or Back. The
+    /// keyboard focus draws an outline; the pointer selects without one, so its row is read from
+    /// the brass selection band, and Apply's own primary band only counts once no other row is
+    /// selected.
+    fn focused_game_row(app: &mut App) -> usize {
+        let rows = game_rows(app);
+        let world = app.world();
+        rows.iter()
+            .position(|&row| row_has_focus(world, row))
+            .or_else(|| rows.iter().position(|&row| row_is_selected(world, row)))
+            .expect("the Game tab marks one row as the screen's row")
+    }
+
+    fn game_rows(app: &mut App) -> [Entity; GAME_ROW_COUNT] {
+        [
+            row_holding(app, SOURCES_LABEL),
+            row_holding(app, SWITCH_LABEL),
+            button_for(app, APPLY_LABEL),
+            button_for(app, BACK_LABEL),
+        ]
+    }
+
+    fn row_has_focus(world: &World, row: Entity) -> bool {
+        row_face(world, row).is_some_and(|face| world.get::<Outline>(face).is_some())
+    }
+
+    fn row_is_selected(world: &World, row: Entity) -> bool {
+        row_face(world, row)
+            .and_then(|face| world.get::<BackgroundColor>(face))
+            .is_some_and(|fill| fill.0 == UiTheme::ACCENT)
+    }
+
+    fn row_face(world: &World, row: Entity) -> Option<Entity> {
+        let children = world.get::<Children>(row)?;
+        children.first().copied()
+    }
+
+    /// The row that shows `label` beside a value and its two arrows.
+    fn row_holding(app: &mut App, label: &str) -> Entity {
+        let world = app.world_mut();
+        let text = text_entity(world, label);
+        let mut node = world
+            .get::<ChildOf>(text)
+            .expect("a row label inside the screen")
+            .parent();
+        loop {
+            if is_choice_row(world, node) {
+                return node;
+            }
+            node = world
+                .get::<ChildOf>(node)
+                .expect("the screen above every row")
+                .parent();
+        }
+    }
+
+    fn is_choice_row(world: &World, row: Entity) -> bool {
+        world.get::<Children>(row).is_some_and(|children| {
+            children.iter().any(|&child| {
+                subtree_has_text(world, child, "<") && subtree_has_text(world, child, ">")
+            })
+        })
+    }
+
+    /// The control a click on `label` reaches: the highest ancestor whose only text is that label.
+    fn button_for(app: &mut App, label: &str) -> Entity {
+        let world = app.world_mut();
+        let text = text_entity(world, label);
+        let mut node = world
+            .get::<ChildOf>(text)
+            .expect("a label inside the screen")
+            .parent();
+        let mut button = None;
+        loop {
+            if subtree_texts(world, node) == [label.to_owned()] {
+                button = Some(node);
+            }
+            match world.get::<ChildOf>(node) {
+                Some(parent) => node = parent.parent(),
+                None => break,
+            }
+        }
+        button.unwrap_or_else(|| panic!("no control around {label:?}"))
+    }
+
+    fn text_entity(world: &mut World, line: &str) -> Entity {
+        let mut texts = world.query::<(Entity, &Text)>();
+        texts
+            .iter(world)
+            .find_map(|(entity, text)| (text.0 == line).then_some(entity))
+            .unwrap_or_else(|| panic!("the screen shows no {line:?}"))
+    }
+
+    fn subtree_texts(world: &World, root: Entity) -> Vec<String> {
+        let mut texts = Vec::new();
+        collect_texts(world, root, &mut texts);
+        texts
+    }
+
+    fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
+        if let Some(text) = world.get::<Text>(entity) {
+            texts.push(text.0.clone());
+        }
+        if let Some(children) = world.get::<Children>(entity) {
+            for &child in children.iter() {
+                collect_texts(world, child, texts);
+            }
+        }
+    }
+
+    fn subtree_has_text(world: &World, root: Entity, line: &str) -> bool {
+        world.get::<Text>(root).is_some_and(|text| text.0 == line)
+            || world.get::<Children>(root).is_some_and(|children| {
+                children
+                    .iter()
+                    .any(|&child| subtree_has_text(world, child, line))
+            })
+    }
+
+    /// The value between a choice row's arrows.
+    fn choice_value(world: &World, row: Entity) -> String {
+        let controls = world
+            .get::<Children>(row)
+            .and_then(|children| children.last().copied())
+            .expect("a choice row's controls");
+        world
+            .get::<Children>(controls)
+            .expect("the controls' children")
+            .iter()
+            .find_map(|&child| world.get::<Text>(child))
+            .map(|text| text.0.clone())
+            .expect("the value between the arrows")
+    }
+
+    fn forward_step(world: &World, row: Entity) -> Entity {
+        let controls = world
+            .get::<Children>(row)
+            .and_then(|children| children.last().copied())
+            .expect("a choice row's controls");
+        world
+            .get::<Children>(controls)
+            .expect("the controls' children")
+            .iter()
+            .copied()
+            .find(|&child| subtree_has_text(world, child, ">"))
+            .expect("a forward arrow beside the value")
+    }
+
+    #[test]
+    fn settings_shows_world_by_default_and_persists_europe_and_both() {
+        let scratch = news_settings_scratch();
+        let mut app = news_settings_app(&scratch);
+        open_game_tab(&mut app);
+        assert_eq!(
+            source_row_text(&mut app),
+            ("Science news sources".into(), "World".into())
+        );
+        assert_eq!(live_source_set(&app), SourceSet::World);
+        for (next, label, set) in [
+            ("europe", "Europe", SourceSet::Europe),
+            ("both", "Both", SourceSet::Both),
+        ] {
+            choose_source_and_apply(&mut app, label);
+            assert_eq!(
+                app.world().resource::<Settings>().game_value("source_set"),
+                Some(next)
+            );
+            assert_eq!(live_source_set(&app), set);
+            assert!(live_news_switch(&app));
+            app = news_settings_app(&scratch);
+            open_game_tab(&mut app);
+            assert_eq!(source_row_text(&mut app).1, label);
+        }
+        assert!(
+            std::fs::read_to_string(scratch.0.join(SETTINGS_FILE))
+                .unwrap()
+                .contains("game.source_set = both\n")
+        );
+    }
+
+    #[test]
+    fn invalid_source_set_defaults_to_world_without_changing_on_off() {
+        assert_eq!(source_set(None), SourceSet::World);
+        assert_eq!(source_set(Some("unknown")), SourceSet::World);
+        let scratch =
+            news_settings_scratch_with("game.source_set = unknown\ngame.news_from_web = off\n");
+        let mut app = news_settings_app(&scratch);
+        open_game_tab(&mut app);
+        assert_eq!(source_row_text(&mut app).1, "World");
+        choose_source_and_apply(&mut app, "Europe");
+        assert!(!live_news_switch(&app));
+        assert_eq!(live_source_set(&app), SourceSet::Europe);
+        assert_eq!(save_bytes(&scratch), original_save_fixture_bytes());
+    }
+
+    #[test]
+    fn science_news_settings_use_the_existing_ui_theme() {
+        let scratch = news_settings_scratch();
+        let mut app = news_settings_pointer_app(&scratch);
+        open_settings(&mut app);
+        click_game_tab(&mut app);
+        let text = loaded_home_text(&app);
+        for (key, wording) in [
+            ("news.sources_label", "Science news sources"),
+            ("news.source.world", "World"),
+            ("news.source.europe", "Europe"),
+            ("news.source.both", "Both"),
+        ] {
+            assert_eq!(text.line(key), wording);
+        }
+        assert_eq!(source_row_text(&mut app).0, "Science news sources");
+        assert_eq!(source_row_font(&mut app), body_font(&app));
+        assert_eq!(apply_fill(&mut app), UiTheme::ACCENT);
+        assert_eq!(apply_ink(&mut app), UiTheme::ON_ACCENT);
+        click_source_step_right(&mut app);
+        assert_eq!(source_row_text(&mut app).1, "Europe");
+        assert_eq!(focused_game_row(&mut app), 0);
+        drain_settings_changes(&mut app);
+        click_apply(&mut app);
+        app.update();
+        assert!(drain_settings_changes(&mut app) > 0);
+        assert_eq!(live_source_set(&app), SourceSet::Europe);
     }
 }
