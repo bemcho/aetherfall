@@ -3,6 +3,7 @@
 mod art {
     pub(super) mod glow;
     pub(super) mod motion;
+    pub(super) mod surface;
 }
 pub mod layout;
 mod light;
@@ -121,6 +122,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     preview::add(app);
     preview_light::add(app);
     art::glow::add_glow(app);
+    art::surface::add(app);
     steam::add(app);
 }
 
