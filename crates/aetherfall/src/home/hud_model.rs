@@ -17,9 +17,10 @@ use af_cards::{
     use_row::{Area, Measure},
 };
 use af_home::{
+    command::{HomeEvent, Prompt},
     data::HomeData,
     docket::{CovenantView, PegMark, projected_end},
-    ids::BenchId,
+    ids::{BenchId, ProjectId},
     ledger::{Bench, DiscoveryState, HomeState, Job, Ledger, Project},
     measures::cause_of,
     sim::HomeSim,
@@ -34,7 +35,7 @@ use std::cmp::Ordering;
 /// The Table is the Tidewardens': the faction a Bench works for and the holder marked "(you)".
 const PLAYER_FACTION: Faction = Faction::Tidewardens;
 /// The two factions whose cards the Weigh House board shows.
-const CARD_FACTIONS: [Faction; 2] = [Faction::Tidewardens, Faction::Ironcrown];
+pub(super) const CARD_FACTIONS: [Faction; 2] = [Faction::Tidewardens, Faction::Ironcrown];
 const WHOLE_PM: PerMille = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,7 +278,7 @@ fn peg_kind(marks: &[PegMark]) -> PegKind {
 }
 
 /// The row for a covenant. No M11 state holds one, so this is tested directly.
-fn stack_row_of(
+pub(super) fn stack_row_of(
     view: &CovenantView,
     data: &HomeData,
     text: &HomeText,
@@ -513,14 +514,212 @@ fn tree_entry<'a>(data: &'a HomeData, discovery: &str) -> &'a TreeEntry {
         .unwrap_or_else(|| panic!("tree: {discovery}: no such discovery"))
 }
 
+/// How many alerts the bar keeps: a new one drops the oldest beyond this (look value).
+pub const MAX_ALERTS: usize = 5;
+
+/// What raised an alert. The log line names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertKind {
+    Prompt,
+    ProjectDone,
+    BenchFree,
+    ShelfBuilt,
+}
+
+impl AlertKind {
+    /// The name the alert's log line gives it: `Home alert shelf_built: ...`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::ProjectDone => "project_done",
+            Self::BenchFree => "bench_free",
+            Self::ShelfBuilt => "shelf_built",
+        }
+    }
+}
+
+/// One line of the alerts bar. `place` is where a Tab or a click flies; an alert with no place is
+/// listed without flying anywhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alert {
+    pub kind: AlertKind,
+    pub text: String,
+    pub place: Option<Place>,
+    pub day: Day,
+}
+
+/// The alerts the bar lists, newest first, and where Tab resumes.
+#[derive(Default)]
+pub struct Alerts {
+    list: Vec<Alert>,
+    cursor: usize,
+}
+
+impl Alerts {
+    /// Show `alert` newest first; beyond `MAX_ALERTS` the oldest falls off.
+    pub fn push(&mut self, alert: Alert) {
+        self.list.insert(0, alert);
+        self.list.truncate(MAX_ALERTS);
+    }
+
+    /// The alert Tab shows next, wrapping back to the newest after the oldest.
+    pub fn next(&mut self) -> Option<&Alert> {
+        let shown = self.list.len();
+        if shown == 0 {
+            return None;
+        }
+        let index = self.cursor % shown;
+        self.cursor = (index + 1) % shown;
+        self.list.get(index)
+    }
+
+    /// Remove the alert a click landed on.
+    pub fn take(&mut self, index: usize) -> Option<Alert> {
+        if index >= self.list.len() {
+            return None;
+        }
+        Some(self.list.remove(index))
+    }
+
+    /// Every alert on the bar, newest first; an empty bar is no alerts at all.
+    pub fn list(&self) -> &[Alert] {
+        &self.list
+    }
+}
+
+/// The alert an event raises, or `None` for an event that raises none. `step` holds every event of
+/// the same home step, in order: a finished job takes its Bench from the credit that came first.
+pub fn alert_for(
+    event: &HomeEvent,
+    step: &[HomeEvent],
+    day: Day,
+    ledger: &Ledger,
+    data: &HomeData,
+    text: &HomeText,
+    layout: &TableLayout,
+) -> Option<Alert> {
+    match event {
+        HomeEvent::PromptOpened(prompt) => prompt_alert(prompt, day, ledger, text, layout),
+        HomeEvent::ProjectDone { project, job } => Some(Alert {
+            kind: AlertKind::ProjectDone,
+            text: text
+                .line("alerts.project_done")
+                .replace("{job}", &job_name(job, data, text))
+                .replace("{d}", &day.to_string()),
+            place: completed_bench(step, *project).map(Place::BenchHall),
+            day,
+        }),
+        HomeEvent::BenchFree { bench } => Some(Alert {
+            kind: AlertKind::BenchFree,
+            text: text
+                .line("alerts.bench_free")
+                .replace("{n}", &(u16::from(bench.0) + 1).to_string())
+                .replace("{d}", &day.to_string()),
+            place: Some(Place::BenchHall(*bench)),
+            day,
+        }),
+        HomeEvent::ShelfBuilt { plot } => Some(Alert {
+            kind: AlertKind::ShelfBuilt,
+            text: text
+                .line("alerts.shelf_built")
+                .replace("{d}", &day.to_string()),
+            place: Some(Place::Plot(*plot)),
+            day,
+        }),
+        // Each milestone that appends a `HomeEvent` variant adds its arm here (HOME 3.14).
+        HomeEvent::Refused { .. }
+        | HomeEvent::DayBegan { .. }
+        | HomeEvent::Dusk { .. }
+        | HomeEvent::BenchDay { .. }
+        | HomeEvent::TrialHeld { .. }
+        | HomeEvent::ShelfPlaced { .. }
+        | HomeEvent::MeasureMoved(_)
+        | HomeEvent::TrustMoved { .. } => None,
+    }
+}
+
+/// A prompt's alert: the words of `alerts.prompt.<key>` and where it stands.
+fn prompt_alert(
+    prompt: &Prompt,
+    day: Day,
+    ledger: &Ledger,
+    text: &HomeText,
+    layout: &TableLayout,
+) -> Option<Alert> {
+    let (key, place, event) = prompt_parts(prompt, ledger, layout)?;
+    let words = text.line(&format!("alerts.prompt.{key}"));
+    let words = words.replace("{d}", &day.to_string());
+    let words = match event {
+        Some(id) => words.replace("{event}", text.line(&format!("events.{id}.title"))),
+        None => words,
+    };
+    Some(Alert {
+        kind: AlertKind::Prompt,
+        text: words,
+        place,
+        day,
+    })
+}
+
+/// A prompt's alert key, the place it stands at, and an `Event` prompt's id.
+fn prompt_parts<'a>(
+    prompt: &'a Prompt,
+    ledger: &Ledger,
+    layout: &TableLayout,
+) -> Option<(&'static str, Option<Place>, Option<&'a str>)> {
+    let parts = match prompt {
+        // The card is on screen.
+        Prompt::StartCard => return None,
+        Prompt::Tender => ("tender", Some(Place::Vault), None),
+        Prompt::Call => ("call", Some(Place::Cradle), None),
+        Prompt::AwaitResult => ("await_result", Some(Place::Cradle), None),
+        Prompt::Say => ("say", Some(Place::WeighHouse), None),
+        Prompt::Echo => ("echo", Some(Place::WeighHouse), None),
+        Prompt::Close => ("close", Some(Place::WeighHouse), None),
+        Prompt::FreeUse => ("free_use", Some(Place::CovenantLamp), None),
+        Prompt::Event { id } => ("event", Some(event_place(id, layout)), Some(id.as_str())),
+        Prompt::Leads { project } => ("leads", project_hall(ledger, *project), None),
+    };
+    Some(parts)
+}
+
+/// Where an event's card stands.
+fn event_place(id: &str, layout: &TableLayout) -> Place {
+    *layout
+        .event_places
+        .get(id)
+        .unwrap_or_else(|| panic!("table.ron: event_places: missing {id}"))
+}
+
+/// The hall of the Bench that works a project; a project with no Bench has no hall.
+fn project_hall(ledger: &Ledger, project: ProjectId) -> Option<Place> {
+    let worked = ledger
+        .projects
+        .get(&project)
+        .unwrap_or_else(|| panic!("ledger: projects: missing {project:?}"));
+    worked.bench.map(Place::BenchHall)
+}
+
+/// The Bench that earned a finished job: the step credits it just before it completes (HOME 3.6).
+fn completed_bench(step: &[HomeEvent], project: ProjectId) -> Option<BenchId> {
+    step.iter().find_map(|event| match event {
+        HomeEvent::BenchDay {
+            bench,
+            project: worked,
+        } if *worked == project => Some(*bench),
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::home::layout::builtin_table;
     use af_home::{
         command::HomeAction,
-        ids::ProjectId,
+        ids::{PlotId, ProjectId},
         ledger::{Away, AwayReason},
+        measures::{Cause, CauseLine},
         testkit::{Staged, act, home, refusal, staged, start_day1},
         time::dawn_of,
     };
@@ -974,5 +1173,111 @@ mod tests {
         let ask = project_of(Job::AskQuestion);
         assert_eq!(job_name(&ask.job, &data, &text), "Ask a question");
         assert_eq!(job_detail(&ask, &data, &text), "");
+    }
+
+    fn alert_words(words: &str) -> Alert {
+        Alert {
+            kind: AlertKind::Prompt,
+            text: words.to_owned(),
+            place: None,
+            day: 1,
+        }
+    }
+
+    #[test]
+    fn tab_cycles_and_wraps_and_does_nothing_with_no_alerts() {
+        // Review Focus 4
+        let mut alerts = Alerts::default();
+        assert!(alerts.next().is_none());
+        alerts.push(alert_words("one"));
+        alerts.push(alert_words("two"));
+        assert_eq!(alerts.next().unwrap().text, "two");
+        assert_eq!(alerts.next().unwrap().text, "one");
+        assert_eq!(alerts.next().unwrap().text, "two");
+    }
+
+    #[test]
+    fn a_sixth_alert_drops_the_oldest() {
+        let mut alerts = Alerts::default();
+        for words in ["one", "two", "three", "four", "five", "six"] {
+            alerts.push(alert_words(words));
+        }
+        let shown: Vec<&str> = alerts
+            .list()
+            .iter()
+            .map(|alert| alert.text.as_str())
+            .collect();
+        assert_eq!(shown.len(), MAX_ALERTS);
+        assert_eq!(shown, ["six", "five", "four", "three", "two"]);
+
+        assert_eq!(alerts.take(0).unwrap().text, "six");
+        let past_the_end = alerts.list().len();
+        assert!(alerts.take(past_the_end).is_none());
+    }
+
+    #[test]
+    fn the_m10_and_m11_events_give_their_alerts() {
+        let sim = staged(Staged::ShelfDayEight);
+        let data = HomeData::builtin().unwrap();
+        let text = HomeText::builtin().unwrap();
+        let layout = builtin_table();
+        let ledger = sim.ledger();
+        let alert = |event: &HomeEvent, step: &[HomeEvent]| {
+            alert_for(event, step, 8, ledger, &data, &text, &layout)
+        };
+
+        let built = HomeEvent::ShelfBuilt { plot: PlotId(0) };
+        let shelf = alert(&built, &[]).expect("a built shelf tells the player");
+        assert_eq!(shelf.kind, AlertKind::ShelfBuilt);
+        let shelf_place = shelf.place.expect("a shelf stands in its Plot");
+        assert_eq!(shelf_place, Place::Plot(PlotId(0)));
+        assert_eq!(shelf_place.key(), "plot_1");
+
+        let project = ledger.benches[0].project.expect("Bench 1 runs a project");
+        let job = ledger.projects[&project].job.clone();
+        let done = HomeEvent::ProjectDone { project, job };
+        assert_eq!(alert(&done, &[]).unwrap().place, None);
+        let credit = HomeEvent::BenchDay {
+            bench: BenchId(0),
+            project,
+        };
+        let finished = alert(&done, &[credit, done.clone()]).expect("a finished job tells");
+        assert_eq!(finished.kind, AlertKind::ProjectDone);
+        let hall = finished.place.expect("a finished job knows its hall");
+        assert_eq!(hall, Place::BenchHall(BenchId(0)));
+        assert_eq!(hall.key(), "bench_hall_1");
+
+        let tender = HomeEvent::PromptOpened(Prompt::Tender);
+        assert_eq!(alert(&tender, &[]).unwrap().place, Some(Place::Vault));
+        let card = HomeEvent::PromptOpened(Prompt::StartCard);
+        assert_eq!(alert(&card, &[]), None);
+        let moved = HomeEvent::MeasureMoved(CauseLine {
+            day: 8,
+            measure: Measure::Hearth,
+            delta: 1,
+            cause: Cause::Shelf { plot: PlotId(0) },
+        });
+        assert_eq!(alert(&moved, &[]), None);
+        assert_eq!(alert(&HomeEvent::DayBegan { day: 9 }, &[]), None);
+    }
+
+    #[test]
+    fn alert_texts_name_the_event_day() {
+        let sim = staged(Staged::ShelfDayEight);
+        let data = HomeData::builtin().unwrap();
+        let text = HomeText::builtin().unwrap();
+        let layout = builtin_table();
+        let ledger = sim.ledger();
+        let project = ledger.benches[1].project.expect("Bench 2 runs a project");
+        let done = HomeEvent::ProjectDone {
+            project,
+            job: Job::MendingNets,
+        };
+        let alert = alert_for(&done, &[], 10, ledger, &data, &text, &layout).expect("an alert");
+        assert_eq!(alert.day, 10);
+        assert_eq!(alert.text, "Mending nets done, day 10");
+
+        let later = alert_for(&done, &[], 11, ledger, &data, &text, &layout).expect("an alert");
+        assert_eq!(later.text, "Mending nets done, day 11");
     }
 }

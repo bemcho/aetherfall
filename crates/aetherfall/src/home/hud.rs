@@ -1,28 +1,187 @@
-//! The Home clock line and the start-card placeholder (M9 T10, R011).
+//! The Home clock line, the start-card placeholder (M9 T10, R011), the purse and board (M11 T8),
+//! and the Docket strip and Covenant stack (M11 T9).
 //!
 //! The parent supplies the Home scene marker and schedules the HUD. The driver
 //! supplies the simulation, speed and action outbox.
 
+use std::{collections::VecDeque, time::Duration};
+
+use af_cards::use_row::{Area, Measure};
 use af_home::{
     command::{HomeAction, Prompt},
     rate::HomeSpeed,
     sim::HomeSim,
+    time::Day,
 };
-use bevy::prelude::*;
+use bevy::{
+    prelude::*,
+    ui_widgets::{Activate, Button},
+};
 
-use super::text::{HomeText, clock_line};
+use super::{
+    PreviewTable,
+    driver::{HomeGame, HomeSystems},
+    hud_alerts,
+    hud_model::{Arrow, HudModel, PegKind, hud_model},
+    layout::{Place, TableLayout},
+    pick::HomeSelection,
+    text::{HomeText, clock_line, measure_name},
+};
 use crate::{
-    ui_theme::{UiFont, UiTheme},
+    AppState,
+    driver::LookAt,
+    ui_feedback::Interactive,
+    ui_theme::{
+        DISABLED_TEXT, FOCUS_RING_PX, RADIUS_BUTTON_PX, SURFACE_BORDER_PX, UiFont, UiTheme,
+    },
     widgets::{self, Corner},
 };
+
+pub(super) const BOARD_MEASURES: [Measure; 3] = [Measure::Hearth, Measure::Guard, Measure::Accord];
 
 // Placeholder spacing; M18's card replaces it.
 const CARD_PAD_PX: f32 = 24.0;
 const CARD_GAP_PX: f32 = 16.0;
 
+// Look values (owner decision 2026-12-11): the Docket strip fits a 720 px window, and the stack
+// sits under the board as in MOCK Main.dc.html.
+const DOCKET_ROW_PX: f32 = 13.0;
+const DOCKET_GAP_PX: f32 = 6.0;
+const DOCKET_NUMBER_PX: f32 = 20.0;
+const DOCKET_PEG_PX: f32 = 8.0;
+const DOCKET_TEXT_PX: f32 = 11.0;
+const STACK_TOP_PX: f32 = 248.0;
+const STACK_WIDTH_PX: f32 = 320.0;
+const STACK_GAP_PX: f32 = 6.0;
+const STACK_PAD_PX: f32 = 6.0;
+const STACK_SWATCH_PX: f32 = 10.0;
+const STACK_BAR_PX: f32 = 120.0;
+
+/// Time at the lamp before the view flies on to the use (V2 L1946; look value).
+pub const FLY_HOLD_MS: u32 = 1_500;
+/// How far out the view stands for a fly-to (look value).
+pub const FLY_DISTANCE_M: f32 = 300.0;
+/// How long each half of the last-days flash lasts (look value).
+const FLASH_PERIOD_MS: u64 = 500;
+
 /// The clock line at top centre.
 #[derive(Component)]
 pub struct DateText;
+
+/// Marks every node of the Home HUD.
+#[derive(Component)]
+pub struct HomeHud;
+
+/// The HUD's read model, rebuilt from the simulation each frame.
+#[derive(Resource, Default)]
+pub struct HudState(pub Option<HudModel>);
+
+/// One day's number on the Docket strip.
+#[derive(Component)]
+pub struct DocketDayNumber(pub Day);
+
+/// One day's peg colour on the Docket strip.
+#[derive(Component)]
+pub struct DocketPeg(pub Day);
+
+/// One day's mark in words on the Docket strip.
+#[derive(Component)]
+pub struct DocketLabel(pub Day);
+
+/// The Covenant stack's row: its click flies to the lamp, then to the use.
+#[derive(Component)]
+pub struct StackRowButton;
+
+/// The covenant's name on the stack row.
+#[derive(Component)]
+pub struct StackName;
+
+/// The days left on the stack row.
+#[derive(Component)]
+pub struct StackDays;
+
+/// The first holders on the stack row.
+#[derive(Component)]
+pub struct StackHolders;
+
+/// The player's own mark on the stack row.
+#[derive(Component)]
+pub struct StackYou;
+
+/// The stack row's rider mark.
+#[derive(Component)]
+pub struct StackRider;
+
+/// The stack row's area name and swatch.
+#[derive(Component)]
+struct StackArea;
+
+#[derive(Component)]
+struct StackSwatch;
+
+/// The stack row's lit-segments bar; its fill is the bar's only child.
+#[derive(Component)]
+struct StackBar;
+
+/// The Docket strip's `n days` header.
+#[derive(Component)]
+struct DocketDays;
+
+/// The Docket strip's column of day rows.
+#[derive(Component)]
+struct DocketRows;
+
+/// The stops a covenant click flies through, with the wait before the next one.
+#[derive(Resource, Default)]
+pub struct FlyQueue {
+    pub stops: VecDeque<Place>,
+    pub next_in_ms: u32,
+}
+
+/// Where the view flies for `place`: its box centre from `FLY_DISTANCE_M` out.
+pub fn fly_to(layout: &TableLayout, place: Place) -> LookAt {
+    let [x_m, y_m] = layout.place_box(place).centre_m.map(|metres| metres as f32);
+    LookAt {
+        x_m,
+        y_m,
+        distance_m: FLY_DISTANCE_M,
+    }
+}
+
+/// The log line for one fly-to stop: `Home fly to covenant_lamp`.
+pub fn fly_line(place: Place) -> String {
+    format!("Home fly to {}", place.key())
+}
+
+/// Send the view to `place` and log the stop: every fly-to says where it went.
+pub(super) fn fly(layout: &TableLayout, place: Place, looks: &mut MessageWriter<LookAt>) {
+    info!("{}", fly_line(place));
+    looks.write(fly_to(layout, place));
+}
+
+/// The Aether in the purse.
+#[derive(Component)]
+pub struct PurseAether;
+
+/// The purse's daily income.
+#[derive(Component)]
+pub struct PurseIncome;
+
+/// The purse's Headroom line.
+#[derive(Component)]
+pub struct PurseHeadroom;
+
+/// The busy Benches against the total.
+#[derive(Component)]
+pub struct PurseBenches;
+
+/// One measure's value and arrow mark on the board.
+#[derive(Component)]
+pub struct BoardValue(pub Measure);
+
+/// One measure's cause line on the board.
+#[derive(Component)]
+pub struct BoardCause(pub Measure);
 
 /// The centred start-card panel.
 #[derive(Component)]
@@ -41,8 +200,10 @@ pub fn clock_text(text: &HomeText, sim: &HomeSim, speed: HomeSpeed) -> String {
 /// The caller adds the `HomeScene` root.
 pub fn date_panel(theme: &UiTheme, line: impl Into<String>) -> impl Bundle {
     (
+        HomeHud,
         widgets::panel(Corner::TopCentre),
         children![(
+            HomeHud,
             DateText,
             widgets::label(
                 theme,
@@ -57,11 +218,7 @@ pub fn date_panel(theme: &UiTheme, line: impl Into<String>) -> impl Bundle {
 
 /// Write the clock line, touching the text only when it changed.
 pub fn sync_date_text(line: &str, dates: &mut Query<&mut Text, With<DateText>>) {
-    for mut date in dates.iter_mut() {
-        if date.0 != line {
-            line.clone_into(&mut date.0);
-        }
-    }
+    sync_text(line, dates);
 }
 
 /// Call from `HomeSystems::Sync` with the current ledger prompts and the
@@ -145,6 +302,814 @@ pub fn enter_begins(
     keys.just_pressed(KeyCode::Enter) && dismiss_start_card(prompts, outbox)
 }
 
+/// Register the HUD's model, its purse, board, Docket and stack panels, the fly-to queue, and the
+/// selection panel and alerts bar that `hud_alerts` draws.
+pub(crate) fn add_hud(app: &mut App) {
+    app.init_resource::<HudState>()
+        .init_resource::<FlyQueue>()
+        .add_message::<LookAt>()
+        .add_systems(OnEnter(AppState::Home), spawn_hud)
+        .add_systems(
+            Update,
+            (
+                update_hud_state.run_if(resource_exists::<HomeGame>),
+                sync_purse.after(update_hud_state),
+                sync_board.after(update_hud_state),
+                spawn_docket_rows.after(update_hud_state),
+                sync_docket_labels.after(spawn_docket_rows),
+                sync_docket_inks.after(spawn_docket_rows),
+                sync_docket_days.after(update_hud_state),
+                sync_stack_lines.after(update_hud_state),
+                sync_stack_bar.after(update_hud_state),
+                sync_stack_swatch.after(update_hud_state),
+                hide_stack_row.after(update_hud_state),
+                flash_stack_row.after(update_hud_state),
+                advance_fly_queue,
+            )
+                .in_set(HomeSystems::Sync)
+                .run_if(in_state(AppState::Home)),
+        );
+    hud_alerts::add(app);
+}
+
+fn spawn_hud(mut commands: Commands, theme: Res<UiTheme>, look: Res<PreviewTable>) {
+    spawn_purse(&mut commands, &theme, &look.text);
+    spawn_board(&mut commands, &theme, &look.text);
+    spawn_stack(&mut commands, &theme, &look.text);
+    spawn_docket(&mut commands, &theme, &look.text);
+}
+
+fn spawn_purse(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    commands.spawn((
+        HomeHud,
+        DespawnOnExit(AppState::Home),
+        widgets::panel(Corner::TopLeft),
+        children![
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    (
+                        HomeHud,
+                        widgets::label(
+                            theme,
+                            text.line("purse.aether"),
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        PurseAether,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::TEXT_PX,
+                            UiFont::Mono,
+                            UiTheme::PRIMARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        PurseIncome,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                ],
+            ),
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    (
+                        HomeHud,
+                        widgets::label(
+                            theme,
+                            text.line("purse.benches"),
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        PurseBenches,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::PRIMARY_TEXT
+                        )
+                    ),
+                ],
+            ),
+            (
+                HomeHud,
+                PurseHeadroom,
+                widgets::label(
+                    theme,
+                    "",
+                    widgets::SMALL_TEXT_PX,
+                    UiFont::BodyMedium,
+                    UiTheme::SECONDARY_TEXT
+                )
+            ),
+        ],
+    ));
+}
+
+fn spawn_board(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    let board = commands
+        .spawn((
+            HomeHud,
+            DespawnOnExit(AppState::Home),
+            widgets::panel(Corner::TopRight),
+        ))
+        .id();
+    commands.spawn((
+        HomeHud,
+        widgets::label(
+            theme,
+            text.line("board.title"),
+            widgets::TEXT_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+        ChildOf(board),
+    ));
+    for measure in BOARD_MEASURES {
+        spawn_measure_row(commands, theme, text, board, measure);
+    }
+}
+
+fn spawn_measure_row(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    board: Entity,
+    measure: Measure,
+) {
+    commands.spawn((
+        HomeHud,
+        widgets::column(),
+        ChildOf(board),
+        children![
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    (
+                        HomeHud,
+                        widgets::label(
+                            theme,
+                            measure_name(measure, text),
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        BoardValue(measure),
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::TEXT_PX,
+                            UiFont::Mono,
+                            UiTheme::PRIMARY_TEXT
+                        )
+                    ),
+                ],
+            ),
+            (
+                HomeHud,
+                BoardCause(measure),
+                widgets::label(
+                    theme,
+                    "",
+                    widgets::SMALL_TEXT_PX,
+                    UiFont::Body,
+                    UiTheme::SECONDARY_TEXT
+                )
+            ),
+        ],
+    ));
+}
+
+fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    let panel = commands
+        .spawn((
+            HomeHud,
+            DespawnOnExit(AppState::Home),
+            widgets::panel(Corner::Left),
+        ))
+        .id();
+    commands.entity(panel).with_children(|body| {
+        body.spawn((
+            HomeHud,
+            widgets::row(),
+            children![
+                (
+                    HomeHud,
+                    widgets::label(
+                        theme,
+                        text.line("docket.title"),
+                        widgets::TEXT_PX,
+                        UiFont::Heading,
+                        UiTheme::PRIMARY_TEXT
+                    )
+                ),
+                (
+                    HomeHud,
+                    DocketDays,
+                    widgets::label(
+                        theme,
+                        "",
+                        widgets::SMALL_TEXT_PX,
+                        UiFont::Mono,
+                        UiTheme::SECONDARY_TEXT
+                    )
+                ),
+            ],
+        ));
+        body.spawn((HomeHud, DocketRows, widgets::column()));
+    });
+}
+
+fn spawn_stack(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    let panel = commands
+        .spawn((
+            HomeHud,
+            DespawnOnExit(AppState::Home),
+            widgets::panel_at(stack_panel_node()),
+        ))
+        .id();
+    commands.spawn((
+        HomeHud,
+        widgets::label(
+            theme,
+            text.line("stack.title"),
+            widgets::TEXT_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+        ChildOf(panel),
+    ));
+    let row = commands.spawn(stack_row_bundle(theme)).id();
+    commands.entity(row).insert(ChildOf(panel));
+    commands.entity(row).observe(fly_on_row_activate);
+}
+
+fn stack_panel_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        right: Val::Px(widgets::PANEL_MARGIN_PX),
+        top: Val::Px(STACK_TOP_PX),
+        width: Val::Px(STACK_WIDTH_PX),
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::all(Val::Px(widgets::PANEL_PAD_PX)),
+        row_gap: Val::Px(STACK_GAP_PX),
+        ..default()
+    }
+}
+
+fn stack_row_bundle(theme: &UiTheme) -> impl Bundle {
+    (
+        HomeHud,
+        StackRowButton,
+        Button,
+        Interactive,
+        Visibility::Inherited,
+        Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(STACK_GAP_PX),
+            padding: UiRect::all(Val::Px(STACK_PAD_PX)),
+            border: UiRect::all(Val::Px(SURFACE_BORDER_PX)),
+            border_radius: BorderRadius::all(Val::Px(RADIUS_BUTTON_PX)),
+            ..default()
+        },
+        BorderColor::all(UiTheme::PANEL_BORDER),
+        BackgroundColor(UiTheme::PANEL_BG),
+        children![
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    (
+                        HomeHud,
+                        StackSwatch,
+                        Node {
+                            width: Val::Px(STACK_SWATCH_PX),
+                            height: Val::Px(STACK_SWATCH_PX),
+                            flex_shrink: 0.0,
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        BackgroundColor(UiTheme::NEUTRAL),
+                        Pickable::IGNORE,
+                    ),
+                    (
+                        HomeHud,
+                        StackArea,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                ],
+            ),
+            (
+                HomeHud,
+                StackName,
+                widgets::label(
+                    theme,
+                    "",
+                    widgets::SMALL_TEXT_PX,
+                    UiFont::Body,
+                    UiTheme::PRIMARY_TEXT
+                )
+            ),
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    (
+                        HomeHud,
+                        StackDays,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::Mono,
+                            UiTheme::PRIMARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        StackBar,
+                        widgets::bar(0, STACK_BAR_PX, UiTheme::NEUTRAL)
+                    ),
+                ],
+            ),
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    (
+                        HomeHud,
+                        StackHolders,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::Body,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        StackYou,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::ACCENT
+                        )
+                    ),
+                    (
+                        HomeHud,
+                        StackRider,
+                        widgets::label(
+                            theme,
+                            "",
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::SECONDARY_TEXT
+                        )
+                    ),
+                ],
+            ),
+        ],
+    )
+}
+
+pub(super) fn update_hud_state(
+    game: Res<HomeGame>,
+    selection: Res<HomeSelection>,
+    look: Res<PreviewTable>,
+    mut state: ResMut<HudState>,
+) {
+    state.0 = Some(hud_model(&game.sim, &look.text, &look.layout, &selection));
+}
+
+/// The purse's four text lines, one query each.
+type PurseLines = (
+    Query<'static, 'static, &'static mut Text, With<PurseAether>>,
+    Query<'static, 'static, &'static mut Text, With<PurseIncome>>,
+    Query<'static, 'static, &'static mut Text, With<PurseHeadroom>>,
+    Query<'static, 'static, &'static mut Text, With<PurseBenches>>,
+);
+
+/// The board's value texts with their ink, and its cause lines.
+type BoardRows = (
+    Query<
+        'static,
+        'static,
+        (
+            &'static BoardValue,
+            &'static mut Text,
+            &'static mut TextColor,
+        ),
+    >,
+    Query<'static, 'static, (&'static BoardCause, &'static mut Text)>,
+);
+
+fn sync_purse(state: Res<HudState>, mut lines: ParamSet<PurseLines>) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    let purse = &model.purse;
+    sync_text(&purse.aether, &mut lines.p0());
+    sync_text(&purse.income, &mut lines.p1());
+    sync_text(&purse.headroom, &mut lines.p2());
+    sync_text(&purse.benches, &mut lines.p3());
+}
+
+pub(super) fn sync_board(state: Res<HudState>, mut rows: ParamSet<BoardRows>) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    for row in &model.board {
+        for (marked, mut text, mut colour) in rows.p0().iter_mut() {
+            if marked.0 == row.measure {
+                write_text(&mut text, &row.value);
+                let ink = arrow_colour(row.arrow);
+                if colour.0 != ink {
+                    colour.0 = ink;
+                }
+            }
+        }
+    }
+    for row in &model.board {
+        for (marked, mut text) in rows.p1().iter_mut() {
+            if marked.0 == row.measure {
+                write_text(&mut text, &row.cause);
+            }
+        }
+    }
+}
+
+fn arrow_colour(arrow: Arrow) -> Color {
+    match arrow {
+        Arrow::Up => UiTheme::SUCCESS,
+        Arrow::Down => UiTheme::DANGER,
+        Arrow::Level => UiTheme::NEUTRAL,
+    }
+}
+
+/// Spawn the Docket's rows once the model first has them; the strip is 45 rows for the month.
+fn spawn_docket_rows(
+    mut commands: Commands,
+    theme: Res<UiTheme>,
+    state: Res<HudState>,
+    rows: Query<Entity, With<DocketRows>>,
+    existing: Query<(), With<DocketDayNumber>>,
+) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    if !existing.is_empty() {
+        return;
+    }
+    let Ok(rows) = rows.single() else {
+        return;
+    };
+    commands.entity(rows).with_children(|column| {
+        for peg in &model.docket {
+            spawn_docket_row(column, &theme, peg.day);
+        }
+    });
+}
+
+fn spawn_docket_row(column: &mut ChildSpawnerCommands, theme: &UiTheme, day: Day) {
+    column.spawn((
+        HomeHud,
+        Node {
+            height: Val::Px(DOCKET_ROW_PX),
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(DOCKET_GAP_PX),
+            ..default()
+        },
+        Pickable::IGNORE,
+        children![
+            (
+                HomeHud,
+                Node {
+                    width: Val::Px(DOCKET_NUMBER_PX),
+                    ..default()
+                },
+                Pickable::IGNORE,
+                children![(
+                    HomeHud,
+                    DocketDayNumber(day),
+                    widgets::label(
+                        theme,
+                        day.to_string(),
+                        DOCKET_TEXT_PX,
+                        UiFont::Mono,
+                        UiTheme::SECONDARY_TEXT
+                    )
+                )],
+            ),
+            (
+                HomeHud,
+                DocketPeg(day),
+                Node {
+                    width: Val::Px(DOCKET_PEG_PX),
+                    height: Val::Px(DOCKET_PEG_PX),
+                    flex_shrink: 0.0,
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(UiTheme::PANEL_BORDER),
+                Pickable::IGNORE,
+            ),
+            (
+                HomeHud,
+                DocketLabel(day),
+                widgets::label(
+                    theme,
+                    "",
+                    DOCKET_TEXT_PX,
+                    UiFont::BodyMedium,
+                    UiTheme::SECONDARY_TEXT
+                )
+            ),
+        ],
+    ));
+}
+
+fn sync_docket_labels(state: Res<HudState>, mut labels: Query<(&DocketLabel, &mut Text)>) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    for (label, mut text) in &mut labels {
+        if let Some(row) = model.docket.get(day_index(label.0)) {
+            write_text(&mut text, &row.label);
+        }
+    }
+}
+
+fn sync_docket_inks(
+    mut commands: Commands,
+    state: Res<HudState>,
+    mut pegs: Query<(Entity, &DocketPeg, &mut BackgroundColor, Option<&Outline>)>,
+) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    let area = model.stack.as_ref().map(|row| row.area);
+    for (entity, peg, mut background, outline) in &mut pegs {
+        let kind = model
+            .docket
+            .get(day_index(peg.0))
+            .map_or(PegKind::Plain, |row| row.kind);
+        let ink = peg_ink(kind, area);
+        if background.0 != ink {
+            background.0 = ink;
+        }
+        if kind == PegKind::Today && outline.is_none() {
+            commands.entity(entity).insert(Outline::new(
+                Val::Px(FOCUS_RING_PX),
+                Val::ZERO,
+                UiTheme::ACCENT,
+            ));
+        } else if kind != PegKind::Today && outline.is_some() {
+            commands.entity(entity).remove::<Outline>();
+        }
+    }
+}
+
+/// Today is brass and a covenant day takes its area's ink. `PegKind` does not keep a weighing, a
+/// lamp-out or a trial apart from a done job, so any other marked day takes the planet ink.
+fn peg_ink(kind: PegKind, area: Option<Area>) -> Color {
+    match kind {
+        PegKind::Today => UiTheme::ACCENT,
+        PegKind::Past => DISABLED_TEXT,
+        PegKind::Covenant => area.map_or(UiTheme::SECONDARY_TEXT, area_ink),
+        PegKind::Key => UiTheme::PLANET,
+        PegKind::Plain => UiTheme::SECONDARY_TEXT,
+    }
+}
+
+fn day_index(day: Day) -> usize {
+    usize::from(day).saturating_sub(1)
+}
+
+fn sync_docket_days(
+    state: Res<HudState>,
+    look: Res<PreviewTable>,
+    mut days: Query<&mut Text, With<DocketDays>>,
+) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    let words = look
+        .text
+        .line("docket.days")
+        .replace("{n}", &model.docket.len().to_string());
+    for mut text in &mut days {
+        write_text(&mut text, &words);
+    }
+}
+
+/// The stack row's six labels; each carries exactly one of the column markers.
+/// The stack row's six text columns, one filtered query each, so no other text is touched.
+type StackLines = (
+    Query<'static, 'static, &'static mut Text, With<StackArea>>,
+    Query<'static, 'static, &'static mut Text, With<StackName>>,
+    Query<'static, 'static, &'static mut Text, With<StackDays>>,
+    Query<'static, 'static, &'static mut Text, With<StackHolders>>,
+    Query<'static, 'static, &'static mut Text, With<StackYou>>,
+    Query<'static, 'static, &'static mut Text, With<StackRider>>,
+);
+
+fn sync_stack_lines(state: Res<HudState>, mut lines: ParamSet<StackLines>) {
+    let row = state.0.as_ref().and_then(|model| model.stack.as_ref());
+    let (area, name, days, holders, you, rider) = row.map_or(("", "", "", "", "", ""), |row| {
+        (
+            row.area_name.as_str(),
+            row.name.as_str(),
+            row.days.as_str(),
+            row.holders.as_str(),
+            row.you.as_str(),
+            row.rider.as_str(),
+        )
+    });
+    sync_text(area, &mut lines.p0());
+    sync_text(name, &mut lines.p1());
+    sync_text(days, &mut lines.p2());
+    sync_text(holders, &mut lines.p3());
+    sync_text(you, &mut lines.p4());
+    sync_text(rider, &mut lines.p5());
+}
+
+fn sync_stack_bar(
+    state: Res<HudState>,
+    tracks: Query<(&StackBar, &Children)>,
+    mut nodes: Query<&mut Node>,
+    mut fills: Query<&mut BackgroundColor>,
+) {
+    let Some(row) = state.0.as_ref().and_then(|model| model.stack.as_ref()) else {
+        return;
+    };
+    let width = widgets::bar_width(row.lit_pm, STACK_BAR_PX);
+    let ink = area_ink(row.area);
+    for (_, children) in &tracks {
+        let Some(fill) = children.first().copied() else {
+            continue;
+        };
+        if let Ok(mut node) = nodes.get_mut(fill)
+            && node.width != Val::Px(width)
+        {
+            node.width = Val::Px(width);
+        }
+        if let Ok(mut background) = fills.get_mut(fill)
+            && background.0 != ink
+        {
+            background.0 = ink;
+        }
+    }
+}
+
+fn sync_stack_swatch(
+    state: Res<HudState>,
+    mut swatches: Query<&mut BackgroundColor, With<StackSwatch>>,
+) {
+    let Some(row) = state.0.as_ref().and_then(|model| model.stack.as_ref()) else {
+        return;
+    };
+    let ink = area_ink(row.area);
+    for mut background in &mut swatches {
+        if background.0 != ink {
+            background.0 = ink;
+        }
+    }
+}
+
+fn hide_stack_row(state: Res<HudState>, mut rows: Query<&mut Visibility, With<StackRowButton>>) {
+    let target = if state.0.as_ref().is_some_and(|model| model.stack.is_some()) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut visibility in &mut rows {
+        if *visibility != target {
+            *visibility = target;
+        }
+    }
+}
+
+fn flash_stack_row(
+    state: Res<HudState>,
+    time: Res<Time<Real>>,
+    mut rows: Query<&mut BackgroundColor, With<StackRowButton>>,
+) {
+    let Some(row) = state.0.as_ref().and_then(|model| model.stack.as_ref()) else {
+        return;
+    };
+    let ink = if row.flashing && flash_is_lit(time.elapsed()) {
+        area_ink(row.area)
+    } else {
+        UiTheme::PANEL_BG
+    };
+    for mut background in &mut rows {
+        if background.0 != ink {
+            background.0 = ink;
+        }
+    }
+}
+
+/// The lit half of the flash alternates every `FLASH_PERIOD_MS` of real time.
+fn flash_is_lit(elapsed: Duration) -> bool {
+    !(elapsed.as_millis() / u128::from(FLASH_PERIOD_MS)).is_multiple_of(2)
+}
+
+fn fly_on_row_activate(_activate: On<Activate>, state: Res<HudState>, mut queue: ResMut<FlyQueue>) {
+    let Some(row) = state.0.as_ref().and_then(|model| model.stack.as_ref()) else {
+        return;
+    };
+    queue.stops.clear();
+    queue.stops.push_back(row.lamp_place);
+    queue.stops.push_back(row.use_place);
+    queue.next_in_ms = 0;
+}
+
+fn advance_fly_queue(
+    time: Res<Time<Real>>,
+    look: Res<PreviewTable>,
+    mut queue: ResMut<FlyQueue>,
+    mut looks: MessageWriter<LookAt>,
+) {
+    let Some(&stop) = queue.stops.front() else {
+        return;
+    };
+    if queue.next_in_ms > 0 {
+        queue.next_in_ms = queue.next_in_ms.saturating_sub(frame_ms(time.delta()));
+        if queue.next_in_ms > 0 {
+            return;
+        }
+    }
+    queue.stops.pop_front();
+    queue.next_in_ms = if queue.stops.is_empty() {
+        0
+    } else {
+        FLY_HOLD_MS
+    };
+    fly(&look.layout, stop, &mut looks);
+}
+
+fn frame_ms(delta: Duration) -> u32 {
+    u32::try_from(delta.as_millis()).unwrap_or(u32::MAX)
+}
+
+fn area_ink(area: Area) -> Color {
+    match area {
+        Area::War => UiTheme::WAR,
+        Area::Science => UiTheme::SCIENCE,
+        Area::Planet => UiTheme::PLANET,
+        Area::People => UiTheme::PEOPLE,
+        Area::Horizon => UiTheme::HORIZON,
+        Area::Common => UiTheme::NEUTRAL,
+    }
+}
+
+pub(super) fn sync_text<C: Component>(line: &str, labels: &mut Query<&mut Text, With<C>>) {
+    for mut label in labels.iter_mut() {
+        write_text(&mut label, line);
+    }
+}
+
+/// Compares through `Deref` and writes only on a difference, so an unchanged label is not
+/// flagged `Changed<Text>` and re-measured every frame.
+pub(super) fn write_text(text: &mut Mut<Text>, line: &str) {
+    if text.0 != line {
+        line.clone_into(&mut text.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{mem, time::Duration};
@@ -152,9 +1117,13 @@ mod tests {
     use af_home::{
         command::{HomeCommand, HomeEvent},
         data::HomeData,
+        docket::CovenantView,
         rate::{FIXED_STEPS_PER_HOME_TICK, HomeRate},
         sim::HomeSetup,
+        testkit::{Staged, staged},
+        time::{TICKS_PER_DAY, dusk_of},
     };
+    use af_sim::ids::Faction;
     use bevy::{
         camera::NormalizedRenderTarget,
         picking::{
@@ -163,12 +1132,17 @@ mod tests {
             pointer::{Location, PointerButton, PointerId},
         },
         text::FontSize,
-        ui_widgets::Button,
+        time::TimeUpdateStrategy,
+        ui_widgets::Activate,
     };
 
     use super::*;
     use crate::{
-        tests::{Scratch, base_app},
+        home::{
+            home_app_with, hud_format::whole_aether, hud_model::stack_row_of,
+            layout::builtin_table, texts,
+        },
+        tests::{FRAME, Scratch, base_app},
         ui_theme::{CONTROL_LABEL_PADDING, add_ui_theme},
     };
 
@@ -393,6 +1367,8 @@ mod tests {
             .query_filtered::<Entity, With<DateText>>()
             .single(world)
             .unwrap();
+        assert!(world.get::<HomeHud>(panel).is_some());
+        assert!(world.get::<HomeHud>(date).is_some());
         assert_eq!(world.get::<ChildOf>(date).unwrap().parent(), panel);
         assert_eq!(world.get::<Text>(date).unwrap().0, initial_line);
         assert_eq!(
@@ -462,5 +1438,257 @@ mod tests {
             world.get::<Text>(label).unwrap().0,
             text.line("placeholder.begin")
         );
+    }
+
+    #[test]
+    fn the_purse_and_board_show_the_shelf_day_eight_numbers() {
+        let mut app = home_app_with(staged(Staged::ShelfDayEight));
+        app.update();
+        app.update();
+        assert_eq!(texts::<PurseAether>(&mut app), ["215"]);
+        assert_eq!(
+            texts::<PurseHeadroom>(&mut app),
+            ["Headroom 200, holding 20 LP"]
+        );
+        assert_eq!(texts::<BoardValue>(&mut app).len(), 3); // R41: three measures only
+        assert!(texts::<BoardCause>(&mut app).contains(&"Garden shelf +1, day 5".to_string()));
+    }
+
+    #[test]
+    fn the_purse_follows_the_sim_after_a_dusk() {
+        let mut app = home_app_with(staged(Staged::DayOneWork));
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        *app.world_mut().resource_mut::<TimeUpdateStrategy>() =
+            TimeUpdateStrategy::ManualDuration(Duration::from_millis(250));
+        let dusk = dusk_of(1);
+        for _ in 0..=TICKS_PER_DAY {
+            if app.world().resource::<HomeGame>().sim.tick() > dusk {
+                break;
+            }
+            app.update();
+        }
+
+        let tick = app.world().resource::<HomeGame>().sim.tick();
+        let aether = whole_aether(app.world().resource::<HomeGame>().sim.ledger().aether);
+        assert!(tick > dusk);
+        assert_eq!(aether, 215); // V2 L1536: 200 at dawn plus the day's 15
+        assert_eq!(texts::<PurseAether>(&mut app), [aether.to_string()]);
+    }
+
+    #[test]
+    fn every_home_hud_node_is_marked_and_layout_nodes_ignore_the_pointer() {
+        let mut app = home_app_with(staged(Staged::DayOneWork));
+        app.update();
+        let world = app.world_mut();
+        let marked: Vec<Entity> = world
+            .query_filtered::<Entity, With<HomeHud>>()
+            .iter(world)
+            .collect();
+        assert!(marked.len() > 4, "the four surfaces have nodes");
+
+        let mut roots: Vec<Entity> = marked
+            .iter()
+            .copied()
+            .filter(|entity| world.get::<ChildOf>(*entity).is_none())
+            .collect();
+        roots.sort_unstable();
+        assert_eq!(
+            roots.len(),
+            4,
+            "the purse, the board, the Docket and the stack"
+        );
+
+        let mut stack = roots;
+        let mut seen = 0;
+        while let Some(entity) = stack.pop() {
+            seen += 1;
+            assert!(
+                world.get::<HomeHud>(entity).is_some(),
+                "{entity:?} is marked"
+            );
+            if world.get::<Button>(entity).is_none() {
+                assert_eq!(
+                    world.get::<Pickable>(entity),
+                    Some(&Pickable::IGNORE),
+                    "{entity:?} ignores the pointer"
+                );
+            }
+            if let Some(children) = world.get::<Children>(entity) {
+                // A shared widget's own nodes (the bar's fill, a button's face) are not the HUD's.
+                stack.extend(
+                    children
+                        .iter()
+                        .filter(|child| world.get::<HomeHud>(*child).is_some()),
+                );
+            }
+        }
+        assert_eq!(
+            seen,
+            marked.len(),
+            "every HUD node hangs under the four surfaces"
+        );
+    }
+
+    fn label_of(app: &mut App, day: Day) -> String {
+        let world = app.world_mut();
+        let mut labels = world.query::<(&DocketLabel, &Text)>();
+        labels
+            .iter(world)
+            .find(|(label, _)| label.0 == day)
+            .map(|(_, text)| text.0.clone())
+            .unwrap_or_default()
+    }
+
+    fn peg_is_outlined(app: &mut App, day: Day) -> bool {
+        let world = app.world_mut();
+        let mut pegs = world.query::<(&DocketPeg, &Outline)>();
+        pegs.iter(world).any(|(peg, _)| peg.0 == day)
+    }
+
+    #[test]
+    fn the_strip_has_45_pegs_and_marks_today() {
+        let mut app = home_app_with(staged(Staged::DayOneWork));
+        app.update();
+        app.update();
+        assert_eq!(texts::<DocketDayNumber>(&mut app).len(), 45);
+        assert_eq!(texts::<DocketDays>(&mut app), ["45 days"]);
+        assert_eq!(label_of(&mut app, 5), "Trial: Bench 1");
+        assert_eq!(label_of(&mut app, 10), "Bench 1: job done");
+        assert!(peg_is_outlined(&mut app, 1));
+        assert!(!peg_is_outlined(&mut app, 2));
+    }
+
+    fn covenant(rings_left: u16) -> CovenantView {
+        CovenantView {
+            discovery: "PLA-2c".to_owned(),
+            use_id: "PLA-2c.People".to_owned(),
+            area: Area::People,
+            first_holders: vec![Faction::Tidewardens],
+            player_holds: true,
+            rings_left,
+            segments: 30,
+            shorten: false,
+        }
+    }
+
+    /// The HUD alone, with no driver: the stack row reads the model the test hands `HudState`.
+    fn stack_app(scratch: &Scratch, rings_left: u16) -> App {
+        let mut app = base_app(scratch, &[]);
+        add_ui_theme(&mut app);
+        let layout = builtin_table();
+        let text = HomeText::builtin().unwrap();
+        let data = HomeData::builtin().unwrap();
+        let mut model = hud_model(
+            &staged(Staged::DayOneWork),
+            &text,
+            &layout,
+            &HomeSelection::default(),
+        );
+        model.stack = Some(stack_row_of(&covenant(rings_left), &data, &text, &layout));
+        app.insert_state(AppState::Loading)
+            .insert_resource(PreviewTable { layout, text })
+            .insert_resource(HudState(Some(model)));
+        add_hud(&mut app);
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Home);
+        app.update();
+        app
+    }
+
+    fn row_entity(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<StackRowButton>>()
+            .single(world)
+            .unwrap()
+    }
+
+    fn row_background(app: &mut App) -> Color {
+        let row = row_entity(app);
+        app.world().get::<BackgroundColor>(row).unwrap().0
+    }
+
+    #[test]
+    fn a_stack_row_shows_its_columns_and_a_click_flies_to_the_lamp_then_the_use() {
+        let scratch = Scratch::new("home-hud-stack");
+        let mut app = stack_app(&scratch, 24);
+        assert_eq!(texts::<StackName>(&mut app), ["Long Count: Season Board"]);
+        assert_eq!(texts::<StackArea>(&mut app), ["People"]);
+        assert_eq!(texts::<StackDays>(&mut app), ["24 days left"]);
+        assert_eq!(texts::<StackHolders>(&mut app), ["Tidewardens (you)"]);
+        assert_eq!(texts::<StackYou>(&mut app), ["Yours"]);
+        assert_eq!(texts::<StackRider>(&mut app), [""]);
+
+        let row = row_entity(&mut app);
+        assert_eq!(
+            app.world().get::<Visibility>(row),
+            Some(&Visibility::Inherited)
+        );
+        let layout = builtin_table();
+        app.world_mut().trigger(Activate { entity: row });
+        let mut cursor = app.world().resource::<Messages<LookAt>>().get_cursor();
+        app.update();
+        let lamp = fly_to(&layout, Place::CovenantLamp);
+        let mut looks = cursor.read(app.world().resource::<Messages<LookAt>>());
+        let first = looks.next().expect("the first stop flies at once");
+        assert_eq!(
+            [first.x_m, first.y_m, first.distance_m],
+            [lamp.x_m, lamp.y_m, lamp.distance_m]
+        );
+        assert!(looks.next().is_none());
+        assert_eq!(fly_line(Place::CovenantLamp), "Home fly to covenant_lamp");
+
+        let hold = FLY_HOLD_MS / u32::try_from(FRAME.as_millis()).unwrap();
+        for _ in 0..hold - 1 {
+            app.update();
+            assert_eq!(
+                cursor
+                    .read(app.world().resource::<Messages<LookAt>>())
+                    .count(),
+                0
+            );
+        }
+        app.update();
+        let use_place = fly_to(&layout, Place::WeighHouse);
+        let mut looks = cursor.read(app.world().resource::<Messages<LookAt>>());
+        let second = looks.next().expect("the use follows the lamp");
+        assert_eq!(
+            [second.x_m, second.y_m, second.distance_m],
+            [use_place.x_m, use_place.y_m, use_place.distance_m]
+        );
+        assert!(looks.next().is_none());
+        assert_eq!(fly_line(Place::WeighHouse), "Home fly to weigh_house");
+    }
+
+    #[test]
+    fn a_3_day_row_flashes_and_a_4_day_row_does_not() {
+        let scratch = Scratch::new("home-hud-flash");
+        for (rings_left, flashes) in [(3, true), (4, false)] {
+            let mut app = stack_app(&scratch, rings_left);
+            let before = row_background(&mut app);
+            let frames = FLASH_PERIOD_MS / u64::try_from(FRAME.as_millis()).unwrap();
+            for _ in 0..frames {
+                app.update();
+            }
+            let after = row_background(&mut app);
+            assert_eq!(after != before, flashes, "{rings_left} days left");
+        }
+    }
+
+    #[test]
+    fn with_no_covenant_the_row_is_hidden() {
+        let mut app = home_app_with(staged(Staged::DayOneWork));
+        app.update();
+        app.update();
+        let row = row_entity(&mut app);
+        assert_eq!(
+            app.world().get::<Visibility>(row),
+            Some(&Visibility::Hidden)
+        );
+        let world = app.world_mut();
+        let mut all = world.query::<&Text>();
+        assert!(all.iter(world).any(|text| text.0 == "Covenants"));
     }
 }
