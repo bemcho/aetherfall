@@ -18,10 +18,13 @@ TABLE = (300, 60, 950, 460)
 SKY = (1024, 520, 1248, 704)
 BENCH = (16, 48, 416, 182)
 BENCH_BARS = ((36, 151, 140, 167), (222, 151, 326, 167))
+# Sample the shared body area below the key hint, titles and date row.
+PANEL_BODY = (32, 118, 400, 168)
 
 # Ignore small RGB drift and allow sparse moving detail in restored views.
 CHANNEL_DELTA = 12
 MIN_CHANGED = 25.0
+MIN_PANEL_BODY_DIFFERENCE = 8.0  # Home and Bench share most of their slate surface.
 MAX_RESTORED = 2.0
 MAX_PROGRESS_PANEL_CHANGE = 5.0
 MIN_BRASS_GAIN = 32  # About four columns of an eight-pixel-high fill.
@@ -75,7 +78,12 @@ def check_walk(directory):
         compare("home-start", "home-light-original", "F4 reset", maximum=MAX_RESTORED),
         compare("home-light-original", "sky-on", "F6 sky", region=SKY, minimum=MIN_CHANGED),
         compare("home-light-original", "sky-off", "F6 restores sky", region=SKY, maximum=MAX_RESTORED),
+        compare("sky-off", "home-overview", "F7 Home opening", region=PANEL_BODY, minimum=MIN_CHANGED),
         compare("home-light-original", "bench-open", "F8 Bench opening", region=BENCH, minimum=MIN_CHANGED),
+        compare(
+            "home-overview", "bench-open", "F7 Home differs from F8 Bench",
+            region=PANEL_BODY, minimum=MIN_PANEL_BODY_DIFFERENCE,
+        ),
         compare(
             "bench-open", "bench-progress", "F5 Bench panel stays open",
             region=BENCH, maximum=MAX_PROGRESS_PANEL_CHANGE,
