@@ -63,12 +63,12 @@ NewsConfig(
     // A phrase matches as whole words in any ASCII case; punctuation only separates words (NEWS 4).
     keywords: KeywordRules(
         fields: {
-            ENG: ["engineering", "bridge monitoring", "energy storage"],              // NEWS 4: EU review terms
-            MAT: ["materials science", "perovskite", "perovskites"],                  // NEWS 4: EU review terms; plural added
-            PHY: ["quantum optics", "particle physics"],                              // NEWS 4: EU review terms
-            COM: ["machine learning", "artificial intelligence", "supercomputing", "supercomputer", "supercomputers"], // NEWS 4: EU review terms; singular and plural added
-            BIO: ["biodiversity", "genomics", "genomic"],                             // NEWS 4: EU review terms; adjective added
-            PLA: ["earth observation", "climate", "planetary science"],               // NEWS 4: EU review terms
+            ENG: ["engineering", "bridge monitoring", "energy storage"],              // M22 Task 2 Step 3 phrases
+            MAT: ["materials science", "perovskite", "perovskites"],                  // M22 Task 2 Step 3 phrases; plural added (agent choice)
+            PHY: ["quantum optics", "particle physics"],                              // M22 Task 2 Step 3 phrases
+            COM: ["machine learning", "artificial intelligence", "supercomputing", "supercomputer", "supercomputers"], // M22 Task 2 Step 3 phrases; singular and plural added (agent choice)
+            BIO: ["biodiversity", "genomics", "genomic"],                             // M22 Task 2 Step 3 phrases; adjective added (agent choice)
+            PLA: ["earth observation", "climate", "planetary science"],               // M22 Task 2 Step 3 phrases
         },
         exclude: [
             "staff", "vacancy", "vacancies", "recruitment",                           // NEWS 4: drop staff items
