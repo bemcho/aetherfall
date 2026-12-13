@@ -277,7 +277,7 @@ fn peg_kind(marks: &[PegMark]) -> PegKind {
 }
 
 /// The row for a covenant. No M11 state holds one, so this is tested directly.
-fn stack_row_of(
+pub(super) fn stack_row_of(
     view: &CovenantView,
     data: &HomeData,
     text: &HomeText,

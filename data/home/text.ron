@@ -52,6 +52,8 @@
 
     "purse.aether": (text: "Aether", source: "V2 L1192, L1357"),
     "purse.benches": (text: "Benches busy", source: "V2 L1192, L1357"),
+    "docket.title": (text: "Docket", source: "V2 L1555; MOCK Main"),
+    "docket.days": (text: "{n} days", draft: true, source: "V2 L1555; MOCK Main"),
     "pegs.today": (text: "Today", draft: true, source: "MOCK Main"),
     "pegs.weighing": (text: "Weighing, Cinder Strait", draft: true, source: "MOCK Main"),
     "pegs.lamp_out": (text: "Lamp out", draft: true, source: "MOCK Main"),
