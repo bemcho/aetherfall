@@ -693,19 +693,24 @@ fn project_overlays(
     }
     for (anchor, mut node, mut transform_ui, mut visibility) in &mut pings {
         let position = camera.and_then(|(camera, transform, viewport)| {
-            let size = viewport.size();
-            if !size.is_finite() || size.min_element() <= 0.0 || !scale.is_finite() || scale <= 0.0
-            {
+            if !scale.is_finite() || scale <= 0.0 {
                 return None;
             }
-            let point = camera.world_to_viewport(transform, anchor.0).ok()? - viewport.min;
+            // Use the same UI pixels for the bounds and the ping's size.
+            let size = viewport.size() / scale;
+            if !size.is_finite() || size.min_element() <= 0.0 {
+                return None;
+            }
+            let point =
+                (camera.world_to_viewport(transform, anchor.0).ok()? - viewport.min) / scale;
             if !point.is_finite() {
                 return None;
             }
-            let clamped =
-                readout::clamp_to_view(point.to_array(), size.to_array(), PING_SIZE * 0.5);
-            let position = Vec2::from_array(clamped) / scale;
-            position.is_finite().then_some(position)
+            Some(Vec2::from_array(readout::clamp_to_view(
+                point.to_array(),
+                size.to_array(),
+                PING_SIZE * 0.5,
+            )))
         });
         if let Some(point) = position {
             node.left = Val::Px(point.x);
@@ -2280,12 +2285,13 @@ mod tests {
         let behind = eye.transform_point(Vec3::Z * 100.0);
         world.get_mut::<OverlayAnchor>(ping).unwrap().0 = anchor;
 
-        let normal = (Some(UVec2::new(800, 480)), Some(Vec2::new(194.0, 30.0)));
+        // The display scale and UI scale are both 2, so 96 physical pixels fit one ping.
+        let normal = (Some(UVec2::new(800, 480)), Some(Vec2::new(188.0, 30.0)));
         for (physical_size, expected) in [
             normal,
             (Some(UVec2::new(32, 480)), Some(Vec2::new(4.0, 30.0))),
-            (Some(UVec2::new(800, 32)), Some(Vec2::new(194.0, 4.0))),
-            (Some(UVec2::splat(48)), Some(Vec2::splat(6.0))),
+            (Some(UVec2::new(800, 64)), Some(Vec2::new(188.0, 8.0))),
+            (Some(UVec2::splat(96)), Some(Vec2::splat(12.0))),
             (Some(UVec2::new(0, 480)), None),
             normal,
             (Some(UVec2::new(800, 0)), None),
@@ -2314,7 +2320,10 @@ mod tests {
                 let (Val::Px(x), Val::Px(y)) = (node.left, node.top) else {
                     panic!("expected a projected ping position in pixels");
                 };
-                assert!(Vec2::new(x, y).abs_diff_eq(expected, 0.01));
+                assert!(
+                    Vec2::new(x, y).abs_diff_eq(expected, 0.01),
+                    "viewport {physical_size:?}: expected {expected:?}, got ({x}, {y})"
+                );
             } else {
                 assert_eq!(world.get::<Visibility>(ping), Some(&Visibility::Hidden));
             }

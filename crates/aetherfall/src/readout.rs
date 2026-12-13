@@ -49,8 +49,11 @@ pub fn clamp_to_view(at: [f32; 2], view: [f32; 2], margin: f32) -> [f32; 2] {
     std::array::from_fn(|axis| {
         let extent = view[axis];
         // Center the ping on any axis that cannot fit both insets.
-        let inset = margin.min(extent * 0.5);
-        at[axis].clamp(inset, extent - inset)
+        if extent <= 2.0 * margin {
+            extent * 0.5
+        } else {
+            at[axis].clamp(margin, extent - margin)
+        }
     })
 }
 
