@@ -19,3 +19,20 @@
   Storage has no acknowledgement, so the trace cannot prove which input failed.
 - Synchronize storage with the app before clearing. Preserve the required
   four, zero, four sequence, contact and ping timing, and replay checks.
+
+## Firefight can start the first drag before the window presents the battle
+
+- Found on 2026-12-13 in standard walk verification
+  4cf08dbe2eec466db44d209bfb240055, group 6.
+- In `tools/walk_firefight.sh`, the start capture was black and the first box
+  select timed out. Frames 1 and 2 were 1.7945 seconds apart after `Game ready`.
+- Gate the first capture and drag on progress from the match renderer.
+
+## Firefight can miss the contact zoom attack-move deadline
+
+- Found on 2026-12-13 in verification 6c7f5caea698440291e6557b1c742f42,
+  group 10 at 1500 m.
+- In `tools/walk_firefight.sh`, recall succeeded. West's first recorded order
+  was `Attack` on squad 6 at tick 365, after the scheduled camera change at 320.
+- Use input acknowledgements to remove pre-click timing delays. Retain the
+  tick 320 deadline, exact deck-centre attack-move, both East waves and evidence.
