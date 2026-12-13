@@ -1,12 +1,15 @@
 //! Player-facing Home copy and clock labels.
 
+use af_cards::use_row::Object;
 use af_home::{
     data::{CalendarRules, HomeData},
     docket::PegMark,
     ids::BenchId,
+    measures::{BuildFrom, Cause, CauseLine, TrustReason},
     rate::HomeSpeed,
     time::{Day, DayPhase},
 };
+use af_sim::ids::Faction;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -287,10 +290,140 @@ pub fn days_left(n: u16, t: &HomeText) -> String {
     }
 }
 
+/// A measure's last change in words: "Garden shelf +1, day 5". A zero change writes no line, so
+/// the delta always carries a sign.
+pub fn cause_line(c: &CauseLine, t: &HomeText, data: &HomeData) -> String {
+    let cause = cause_words(&c.cause, t, data);
+    format!("{cause} {:+}, day {}", c.delta, c.day)
+}
+
+/// The words for a measure that has not moved this Month.
+pub fn no_cause_line(t: &HomeText) -> String {
+    t.line("no_change").to_owned()
+}
+
+fn cause_words(cause: &Cause, t: &HomeText, data: &HomeData) -> String {
+    match cause {
+        Cause::Shelf { .. } => t.line("cause.shelf").to_owned(),
+        Cause::Use { use_id, from } => use_words(use_id, *from, t, data),
+        // The event keys are M17's: M11 writes none, so these arms panic naming the key until M17
+        // adds them, as every other lookup in this file does.
+        Cause::Event { id, choice } => event_cause_words(id, &format!("events.{id}.{choice}"), t),
+        Cause::EventEnded { id } => event_cause_words(id, "events.over", t),
+        Cause::Echo => t.line("cause.echo").to_owned(),
+        Cause::Trust {
+            faction,
+            delta: _,
+            reason,
+        } => trust_words(*faction, *reason, t),
+    }
+}
+
+fn use_words(use_id: &str, from: BuildFrom, t: &HomeText, data: &HomeData) -> String {
+    let words = t.line(match from {
+        BuildFrom::Say => "cause.use_say",
+        BuildFrom::Button => "cause.use_button",
+    });
+    words.replace("{use}", use_object_name(use_id, data))
+}
+
+/// The name a built Use goes by in the tree: "Season Board", "Fallow Trim".
+fn use_object_name<'a>(use_id: &str, data: &'a HomeData) -> &'a str {
+    let row = data
+        .use_row(use_id)
+        .unwrap_or_else(|| panic!("tree: {use_id}: no such use"));
+    match &row.object {
+        Object::Method(name)
+        | Object::Work(name)
+        | Object::Service(name)
+        | Object::Venture(name) => name.as_str(),
+        Object::Pattern(_) | Object::Common => {
+            panic!("tree: {use_id}: a built use has an object name")
+        }
+    }
+}
+
+/// "<event title>: <detail>", the detail being a choice label or "over".
+fn event_cause_words(id: &str, detail_key: &str, t: &HomeText) -> String {
+    let title = t.line(&format!("events.{id}.title"));
+    format!("{title}: {}", t.line(detail_key))
+}
+
+fn trust_words(faction: Faction, reason: TrustReason, t: &HomeText) -> String {
+    let words = t.line(match reason {
+        TrustReason::AreaFavoured => "cause.trust.area_favoured",
+        TrustReason::AreaWary => "cause.trust.area_wary",
+        TrustReason::ResultWin => "cause.trust.result_win",
+        TrustReason::ResultLoss => "cause.trust.result_loss",
+        TrustReason::SetDown => "cause.trust.set_down",
+        TrustReason::KeptCovenant => "cause.trust.kept_covenant",
+    });
+    words.replace("{faction}", faction_name(faction, t))
+}
+
+fn faction_name(faction: Faction, t: &HomeText) -> &str {
+    t.line(match faction {
+        Faction::Tidewardens => "faction_cards.tidewardens.name",
+        Faction::Ironcrown => "faction_cards.ironcrown.name",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use af_cards::use_row::Measure;
     use af_home::ids::PlotId;
+
+    fn caused(measure: Measure, delta: i32, day: Day, cause: Cause) -> CauseLine {
+        CauseLine {
+            day,
+            measure,
+            delta,
+            cause,
+        }
+    }
+
+    fn use_cause(use_id: &str, from: BuildFrom) -> Cause {
+        Cause::Use {
+            use_id: use_id.to_owned(),
+            from,
+        }
+    }
+
+    fn trust_cause(faction: Faction, delta: i32, reason: TrustReason) -> Cause {
+        Cause::Trust {
+            faction,
+            delta,
+            reason,
+        }
+    }
+
+    /// One of every cause M11 writes: both ways to build a Use, and every Trust reason for both
+    /// factions. Event and EventEnded are M17's.
+    fn m11_causes() -> Vec<Cause> {
+        let reasons = [
+            TrustReason::AreaFavoured,
+            TrustReason::AreaWary,
+            TrustReason::ResultWin,
+            TrustReason::ResultLoss,
+            TrustReason::SetDown,
+            TrustReason::KeptCovenant,
+        ];
+        let mut causes = vec![
+            Cause::Shelf { plot: PlotId(0) },
+            use_cause("PLA-2c.People", BuildFrom::Say),
+            use_cause("PLA-2c.Planet", BuildFrom::Button),
+            Cause::Echo,
+        ];
+        for faction in [Faction::Ironcrown, Faction::Tidewardens] {
+            causes.extend(reasons.map(|reason| trust_cause(faction, 1, reason)));
+        }
+        causes
+    }
+
+    fn is_printable_ascii(text: &str) -> bool {
+        text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+    }
 
     #[test]
     fn the_date_line_follows_the_30_day_month() {
@@ -410,11 +543,15 @@ mod tests {
     fn every_hud_string_is_ascii() {
         let text = HomeText::builtin().unwrap();
         for (key, entry) in &text.entries {
-            assert!(
-                entry.text.bytes().all(|byte| (b' '..=b'~').contains(&byte)),
-                "{key}"
-            );
+            assert!(is_printable_ascii(&entry.text), "{key}");
         }
+        let data = HomeData::builtin().unwrap();
+        for cause in m11_causes() {
+            let line = cause_line(&caused(Measure::Hearth, -1, 5, cause), &text, &data);
+            assert!(is_printable_ascii(&line), "{line}");
+        }
+        let no_change = no_cause_line(&text);
+        assert!(is_printable_ascii(&no_change), "{no_change}");
         for &(key, _) in HUD_LINES {
             assert!(!text.entry(key).source.is_empty(), "{key}");
         }
@@ -521,6 +658,85 @@ mod tests {
         assert_eq!(days_left(24, &text), "24 days left");
         assert_eq!(days_left(1, &text), "1 day left");
         assert_eq!(days_left(0, &text), "0 days left");
+    }
+
+    #[test]
+    fn cause_lines_name_the_cause_the_change_and_the_day() {
+        let text = HomeText::builtin().unwrap();
+        let data = HomeData::builtin().unwrap();
+        let line = |measure, delta, day, cause| {
+            cause_line(&caused(measure, delta, day, cause), &text, &data)
+        };
+        let garden_shelf = Cause::Shelf { plot: PlotId(0) };
+        let people_say = use_cause("PLA-2c.People", BuildFrom::Say);
+        let planet_button = use_cause("PLA-2c.Planet", BuildFrom::Button);
+        let ironcrown_loss = trust_cause(Faction::Ironcrown, -1, TrustReason::ResultLoss);
+        assert_eq!(
+            line(Measure::Hearth, 1, 5, garden_shelf),
+            "Garden shelf +1, day 5"
+        );
+        assert_eq!(
+            line(Measure::Hearth, 3, 16, people_say),
+            "Season Board +3, day 16"
+        );
+        assert_eq!(
+            line(Measure::Hearth, -1, 31, planet_button),
+            "Fallow Trim (built) -1, day 31"
+        );
+        assert_eq!(
+            line(Measure::Accord, -1, 16, ironcrown_loss),
+            "Ironcrown lost the Weighing -1, day 16"
+        );
+        assert_eq!(
+            line(Measure::Hearth, 1, 35, Cause::Echo),
+            "The Echo: Table-folk read the tide +1, day 35"
+        );
+        assert_eq!(no_cause_line(&text), "No change this Month");
+    }
+
+    #[test]
+    fn every_trust_reason_and_non_event_cause_has_words() {
+        let text = HomeText::builtin().unwrap();
+        let data = HomeData::builtin().unwrap();
+        for cause in m11_causes() {
+            match &cause {
+                // M17's keys: no M11 state holds such a line.
+                Cause::Event { .. } | Cause::EventEnded { .. } => {}
+                Cause::Shelf { .. } | Cause::Use { .. } | Cause::Echo | Cause::Trust { .. } => {
+                    let words = cause_words(&cause, &text, &data);
+                    assert!(!words.is_empty(), "{cause:?}");
+                    assert!(!words.contains(['{', '}']), "{cause:?}: {words}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn event_causes_read_m17s_title_choice_and_over_keys() {
+        let text = HomeText::parse(
+            r#"{
+                "events.mist-net-tear.title": (text: "Mist-net tear"),
+                "events.mist-net-tear.courier": (text: "Send the courier"),
+                "events.over": (text: "over"),
+            }"#,
+        )
+        .unwrap();
+        let data = HomeData::builtin().unwrap();
+        let chosen = Cause::Event {
+            id: "mist-net-tear".to_owned(),
+            choice: "courier".to_owned(),
+        };
+        let ended = Cause::EventEnded {
+            id: "mist-net-tear".to_owned(),
+        };
+        assert_eq!(
+            cause_line(&caused(Measure::Guard, 1, 20, chosen), &text, &data),
+            "Mist-net tear: Send the courier +1, day 20"
+        );
+        assert_eq!(
+            cause_line(&caused(Measure::Guard, -1, 24, ended), &text, &data),
+            "Mist-net tear: over -1, day 24"
+        );
     }
 
     #[test]
