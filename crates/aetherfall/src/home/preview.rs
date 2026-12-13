@@ -10,21 +10,24 @@ use af_home::{
     time::{HomeTick, TICKS_PER_DAY, dawn_of},
 };
 use af_sim::fixed::AETHER60_PER_AETHER;
-use bevy::{prelude::*, ui::UiSystems};
+use bevy::{prelude::*, text::LineBreak, ui::UiSystems};
 use gt_settings::{Actions, settings_closed};
 
 use crate::{
     Action, AppState,
     pause::pause_closed,
     ui_feedback::settings_closed_at_frame_start,
-    ui_theme::{UiFont, UiTheme},
-    widgets::{self, PANEL_MARGIN_PX, PANEL_PAD_PX, WorldAnchorExclusion},
+    ui_theme::{Elevation, UiFont, UiTheme},
+    widgets::{self, PANEL_MARGIN_PX, WorldAnchorExclusion},
 };
 
 use super::{PreviewTable, layout::Place, text, views};
 
 const PREVIEW_TOP_PX: f32 = 48.0;
-const GAP: Val = Val::Px(6.0);
+const PREVIEW_WIDTH_PX: f32 = 464.0;
+// Vertical spacing compresses in short viewports while text follows UI scale.
+const SECTION_GAP: Val = Val::Vh(1.0);
+const LABEL_GAP: Val = Val::Vh(0.55);
 const PROGRESS_SCALE: u16 = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -188,10 +191,9 @@ fn spawn(
                 left: margin,
                 right: margin,
                 top: Val::Px(PREVIEW_TOP_PX),
-                bottom: margin,
+                bottom: px(8),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Start,
-                overflow: Overflow::clip(),
                 ..default()
             },
             Pickable::IGNORE,
@@ -210,35 +212,52 @@ fn spawn(
         parent
             .spawn((
                 widgets::panel_at(Node {
-                    width: Val::Percent(100.0),
-                    max_width: Val::Px(400.0),
-                    max_height: Val::Percent(100.0),
+                    width: percent(100),
+                    max_width: px(PREVIEW_WIDTH_PX),
                     flex_direction: FlexDirection::Column,
-                    padding: UiRect::all(Val::Px(PANEL_PAD_PX)),
-                    row_gap: GAP,
-                    overflow: Overflow::clip(),
+                    flex_shrink: 0.0,
+                    padding: UiRect::axes(px(16), vh(2.2)),
+                    row_gap: SECTION_GAP,
                     ..default()
                 }),
                 WorldAnchorExclusion,
             ))
             .with_children(|body| {
-                body.spawn(row()).with_children(|header| {
-                    header.spawn(widgets::label(
+                body.spawn(header_row()).with_children(|header| {
+                    label(
+                        header,
                         theme,
                         panel.title(),
-                        20.0,
+                        24.0,
                         UiFont::Heading,
                         UiTheme::PRIMARY_TEXT,
-                    ));
-                    header.spawn(small(theme, "Preview", UiTheme::ACCENT));
+                    );
+                    label(
+                        header,
+                        theme,
+                        "Preview",
+                        12.0,
+                        UiFont::BodyMedium,
+                        UiTheme::SECONDARY_TEXT,
+                    );
                 });
-                body.spawn(row()).with_children(|details| {
-                    details.spawn(small(
+                body.spawn(header_row()).with_children(|details| {
+                    label(
+                        details,
                         theme,
                         text::date_line(&sim.data().calendar, sim.ledger().day),
+                        12.0,
+                        UiFont::Body,
                         UiTheme::SECONDARY_TEXT,
-                    ));
-                    details.spawn(small(theme, advance, UiTheme::ACCENT));
+                    );
+                    label(
+                        details,
+                        theme,
+                        advance,
+                        12.0,
+                        UiFont::BodyMedium,
+                        UiTheme::ACCENT,
+                    );
                 });
                 match panel {
                     Panel::Home => home(body, sim, table, theme),
@@ -249,50 +268,104 @@ fn spawn(
     root
 }
 
-fn row() -> impl Bundle {
+fn header_row() -> impl Bundle {
     (
         Node {
             align_items: AlignItems::Baseline,
+            justify_content: JustifyContent::SpaceBetween,
             flex_wrap: FlexWrap::Wrap,
-            flex_shrink: 0.0,
-            column_gap: Val::Px(10.0),
-            row_gap: GAP,
+            column_gap: px(10),
+            row_gap: LABEL_GAP,
             ..default()
         },
         Pickable::IGNORE,
     )
 }
 
-fn small(theme: &UiTheme, text: impl Into<String>, color: Color) -> impl Bundle {
-    widgets::label(
-        theme,
-        text,
-        widgets::SMALL_TEXT_PX,
-        UiFont::BodyMedium,
-        color,
+fn label(
+    parent: &mut ChildSpawnerCommands,
+    theme: &UiTheme,
+    text: impl Into<String>,
+    size: f32,
+    font: UiFont,
+    color: Color,
+) {
+    parent
+        .spawn(widgets::label(theme, text, size, font, color))
+        .insert(TextLayout::linebreak(LineBreak::WordOrCharacter));
+}
+
+fn card_row() -> impl Bundle {
+    (
+        Node {
+            column_gap: px(12),
+            ..default()
+        },
+        Pickable::IGNORE,
     )
 }
 
-fn card(theme: &UiTheme, title: impl Into<String>, detail: impl Into<String>) -> impl Bundle {
-    widgets::chip_at(
-        Node {
+fn card(
+    cards: &mut ChildSpawnerCommands,
+    theme: &UiTheme,
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    progress: Option<u16>,
+) {
+    cards
+        .spawn(widgets::panel_at(Node {
             flex_direction: FlexDirection::Column,
+            flex_basis: px(0),
             flex_grow: 1.0,
-            row_gap: Val::Px(3.0),
+            min_width: px(0),
+            padding: UiRect::axes(px(10), vh(1.5)),
+            row_gap: LABEL_GAP,
             ..default()
-        },
-        (
+        }))
+        .with_children(|body| {
+            label(
+                body,
+                theme,
+                title,
+                16.0,
+                UiFont::Heading,
+                UiTheme::PRIMARY_TEXT,
+            );
+            label(
+                body,
+                theme,
+                detail,
+                widgets::SMALL_TEXT_PX,
+                UiFont::Body,
+                UiTheme::SECONDARY_TEXT,
+            );
+            if let Some(progress) = progress {
+                body.spawn(progress_track(progress));
+            }
+        });
+}
+
+fn progress_track(progress: u16) -> impl Bundle {
+    let mut track = Node {
+        height: px(8),
+        margin: UiRect::top(Val::Auto),
+        ..default()
+    };
+    let surface = Elevation::Flush.components(&mut track);
+    let filled = f32::from(progress.min(PROGRESS_SCALE)) * 100.0 / f32::from(PROGRESS_SCALE);
+    (
+        track,
+        surface,
+        Pickable::IGNORE,
+        children![(
             Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(2.0),
+                width: percent(filled),
+                border_radius: BorderRadius::MAX,
                 ..default()
             },
+            BackgroundColor(UiTheme::ACCENT),
             Pickable::IGNORE,
-            children![
-                small(theme, title, UiTheme::PRIMARY_TEXT),
-                small(theme, detail, UiTheme::SECONDARY_TEXT),
-            ],
-        ),
+        )],
     )
 }
 
@@ -320,27 +393,34 @@ fn home(body: &mut ChildSpawnerCommands, sim: &HomeSim, table: &PreviewTable, th
         .filter(|&&state| state == DiscoveryState::Running)
         .count();
 
-    body.spawn(small(
+    label(
+        body,
         theme,
         format!("{aether} Aether · Income {income:+} / day"),
+        15.0,
+        UiFont::Mono,
         UiTheme::PRIMARY_TEXT,
-    ));
-    body.spawn(row()).with_children(|cards| {
-        cards.spawn(card(
+    );
+    body.spawn(card_row()).with_children(|cards| {
+        card(
+            cards,
             theme,
             format!("Shelves · {built}/{plots} built"),
             shelf_status,
-        ));
-        cards.spawn(card(
+            None,
+        );
+        card(
+            cards,
             theme,
             "Discoveries",
             format!("{proved} proved · {running} running"),
-        ));
+            None,
+        );
     });
 }
 
 fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, table: &PreviewTable, theme: &UiTheme) {
-    body.spawn(row()).with_children(|cards| {
+    body.spawn(card_row()).with_children(|cards| {
         for hall in views::hall_lines(sim, &table.text, PROGRESS_SCALE) {
             let place = Place::BenchHall(hall.bench);
             let title = table.text.line(&format!("places.{}", place.key()));
@@ -353,17 +433,27 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, table: &PreviewTable,
             } else {
                 (status, hall.ring_lit)
             };
-            cards
-                .spawn(card(theme, title, status))
-                .with_child(widgets::bar(i32::from(progress), 96.0, UiTheme::ACCENT));
+            card(cards, theme, title, status, Some(progress));
         }
     });
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
-    use bevy::input::ButtonState;
+    use bevy::{
+        camera::{CameraPlugin, RenderTargetInfo},
+        image::{ImagePlugin, TextureAtlasPlugin},
+        input::ButtonState,
+        mesh::MeshPlugin,
+        picking::DefaultPickingPlugins,
+        text::{FontSource, TextLayoutInfo, TextPlugin},
+        ui::{IsDefaultUiCamera, UiGlobalTransform, UiPlugin, UiScale},
+        ui_widgets::Button,
+        window::ExitCondition,
+    };
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use crate::{
@@ -402,6 +492,165 @@ mod tests {
         for text in expected {
             assert!(labels.iter(world).any(|label| label.0 == *text), "{text}");
         }
+    }
+
+    fn layout_app(scratch: &Scratch) -> App {
+        let mut app = launch_app_with(scratch, &[], |app| {
+            app.add_plugins((
+                WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                },
+                CameraPlugin,
+                ImagePlugin::default(),
+                TextureAtlasPlugin,
+                MeshPlugin,
+                TextPlugin,
+                UiPlugin,
+                DefaultPickingPlugins,
+            ));
+        });
+        app.update();
+        // Make the theme fonts available to the layout schedule without waiting for asset I/O.
+        let world = app.world_mut();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        for role in [
+            UiFont::Heading,
+            UiFont::Body,
+            UiFont::BodyMedium,
+            UiFont::Mono,
+        ] {
+            let FontSource::Handle(font) = world.resource::<UiTheme>().font(role, 12.0).font else {
+                panic!("expected a bundled font for {role:?}");
+            };
+            let path = assets.join(font.path().unwrap().path());
+            let bytes = std::fs::read(path).expect("bundled theme font");
+            world
+                .resource_mut::<Assets<Font>>()
+                .insert(font.id(), Font::from_bytes(bytes))
+                .unwrap();
+        }
+        app
+    }
+
+    fn bounds(world: &World, entity: Entity) -> Rect {
+        let size = world.get::<ComputedNode>(entity).unwrap().size();
+        let centre = world.get::<UiGlobalTransform>(entity).unwrap().translation;
+        assert!(size.cmpgt(Vec2::ZERO).all(), "empty UI node {entity}");
+        Rect::from_center_size(centre, size)
+    }
+
+    fn assert_fits(world: &World, entity: Entity, available: Rect) {
+        let bounds = bounds(world, entity);
+        let rounding = Vec2::ONE;
+        assert!(
+            bounds.min.cmpge(available.min - rounding).all()
+                && bounds.max.cmple(available.max + rounding).all(),
+            "{entity}: {bounds:?} exceeds {available:?}"
+        );
+        assert_eq!(world.get::<Pickable>(entity), Some(&Pickable::IGNORE));
+        assert!(world.get::<Button>(entity).is_none());
+        if let Some(text) = world.get::<Text>(entity) {
+            let layout = world.get::<TextLayoutInfo>(entity).unwrap();
+            assert!(!layout.glyphs.is_empty(), "{}", text.0);
+            assert!(
+                layout.size.cmple(bounds.size() + rounding).all(),
+                "{}",
+                text.0
+            );
+        }
+        if let Some(children) = world.get::<Children>(entity) {
+            let inset = world.get::<ComputedNode>(entity).unwrap().content_inset();
+            let content =
+                Rect::from_corners(bounds.min + inset.min_inset, bounds.max - inset.max_inset);
+            for &child in children {
+                assert_fits(world, child, content);
+            }
+        }
+    }
+
+    fn preview_cards(world: &World, panel: Entity) -> [Entity; 2] {
+        let row = *world.get::<Children>(panel).unwrap().last().unwrap();
+        let &[left, right] = &**world.get::<Children>(row).unwrap() else {
+            panic!("expected two preview cards");
+        };
+        [left, right]
+    }
+
+    fn assert_progress(world: &World, cards: [Entity; 2], fraction: f32) {
+        for card in cards {
+            let track = world.get::<Children>(card).unwrap()[2];
+            let fill = world.get::<Children>(track).unwrap()[0];
+            let track_width = world
+                .get::<ComputedNode>(track)
+                .unwrap()
+                .content_box()
+                .width();
+            assert!((bounds(world, fill).width() - track_width * fraction).abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn preview_surfaces_keep_text_and_raised_cards_inside_the_viewport() {
+        let scratch = Scratch::new("rock-city-preview-layout");
+        let mut app = layout_app(&scratch);
+        let cases = [
+            (UVec2::new(1280, 720), 1.0),
+            (UVec2::new(1280, 720), 2.0),
+            (UVec2::new(640, 360), 1.5),
+            (UVec2::new(720, 400), 2.0),
+        ];
+        let camera = app
+            .world_mut()
+            .spawn((Camera::default(), IsDefaultUiCamera))
+            .id();
+        for (panel, key) in [(Panel::Home, KeyCode::F7), (Panel::Science, KeyCode::F8)] {
+            tap(&mut app, key);
+            assert_panel(&app, Some(panel));
+            let (_, root) = session(&app).open.unwrap();
+            for (size, scale) in cases {
+                app.insert_resource(UiScale(scale));
+                app.world_mut()
+                    .get_mut::<Camera>(camera)
+                    .unwrap()
+                    .computed
+                    .target_info = Some(RenderTargetInfo {
+                    physical_size: size,
+                    scale_factor: 1.0,
+                });
+                app.update();
+                let world = app.world();
+                let surface = world.get::<Children>(root).unwrap()[0];
+                assert!(world.get::<WorldAnchorExclusion>(surface).is_some());
+                assert_fits(world, root, Rect::from_corners(Vec2::ZERO, size.as_vec2()));
+                let cards = preview_cards(world, surface);
+                let [left, right] = cards.map(|card| bounds(world, card));
+                assert!(right.min.x > left.max.x);
+                assert!((left.width() - right.width()).abs() <= 1.0);
+                for raised in [surface, cards[0], cards[1]] {
+                    assert_eq!(world.get::<BoxShadow>(raised).unwrap().len(), 2);
+                    assert!(world.get::<BorderGradient>(raised).is_some());
+                    assert!(
+                        world
+                            .get::<ComputedNode>(raised)
+                            .unwrap()
+                            .padding()
+                            .min_inset
+                            .x
+                            > 0.0
+                    );
+                }
+                if panel == Panel::Science {
+                    assert_progress(world, cards, 0.1);
+                }
+            }
+        }
+        tap(&mut app, KeyCode::F5);
+        let world = app.world();
+        let (_, root) = session(&app).open.unwrap();
+        let surface = world.get::<Children>(root).unwrap()[0];
+        assert_progress(world, preview_cards(world, surface), 0.2);
     }
 
     #[test]
