@@ -497,13 +497,15 @@ pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
 mod tests {
     use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
     use bevy::ui::Gradient;
-    use gt_settings::{Dialog, DialogPanel, DialogRow, DialogRowNode};
+    use gt_settings::{Dialog, DialogChosen, DialogCursor, DialogPanel, DialogRow, DialogRowNode};
 
     use super::*;
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, app, tap};
     use crate::text::{PAUSE_CANCEL, PAUSE_QUIT, PAUSE_RESUME, PAUSE_SETTINGS};
-    use crate::ui_feedback::fixtures::{move_onto, press, release_elsewhere, step, ui_app, ui_tap};
+    use crate::ui_feedback::fixtures::{
+        move_onto, press, release, release_elsewhere, step, ui_app, ui_tap,
+    };
 
     fn assert_surface(app: &App, entity: Entity, spec: SurfaceSpec) {
         assert_surface_paint(app, entity, spec);
@@ -660,43 +662,76 @@ mod tests {
         let mut app = ui_app(&scratch, &[], false);
         app.world_mut()
             .write_message(gt_settings::SetReduceMotion(true));
-        app.world_mut().spawn(Dialog {
-            rows: vec![
-                DialogRow::new("First"),
-                DialogRow {
-                    enabled: false,
-                    ..DialogRow::new("Disabled")
-                },
-                DialogRow::new("Last"),
-            ],
-            ..default()
-        });
+        let dialog = app
+            .world_mut()
+            .spawn(Dialog {
+                rows: vec![
+                    DialogRow::new("First"),
+                    DialogRow {
+                        enabled: false,
+                        ..DialogRow::new("Disabled")
+                    },
+                    DialogRow::new("Last"),
+                ],
+                ..default()
+            })
+            .id();
         step(&mut app, 0);
         let rows = dialog_faces(&mut app);
         let disabled = rows[1];
+        let brass = ButtonLook::Brass.spec(ButtonState::Hover);
+        let slate = ButtonLook::Slate.spec(ButtonState::Rest);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+
+        // The template cursor can land on a disabled row. Its painting and
+        // activation still depend on whether the row is enabled.
+        ui_tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(app.world().get::<DialogCursor>(dialog).unwrap().lit(), 1);
+        assert_disabled_dialog_face(&app, disabled);
+        assert_surface(&app, rows[0], slate);
+        assert!(app.world().get::<Outline>(rows[0]).is_none());
+        ui_tap(&mut app, KeyCode::Enter);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
 
         ui_tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(app.world().get::<DialogCursor>(dialog).unwrap().lit(), 2);
         assert_selected(&app, rows[2]);
+        assert_surface(&app, rows[2], brass);
+
         let disabled_hit = parent(&app, disabled);
         move_onto(&mut app, disabled_hit);
-        assert_selected(&app, rows[2]);
-        assert_surface(
-            &app,
-            disabled,
-            ButtonLook::Slate.spec(ButtonState::Disabled),
-        );
-        assert!(app.world().get::<Outline>(disabled).is_none());
-        let label = app.world().get::<Children>(disabled).unwrap()[0];
-        assert_eq!(
-            app.world().get::<TextColor>(label).unwrap().0,
-            DISABLED_TEXT
-        );
+        assert_eq!(app.world().get::<DialogCursor>(dialog).unwrap().lit(), 1);
+        assert_disabled_dialog_face(&app, disabled);
+        assert_surface(&app, rows[2], slate);
+        assert!(app.world().get::<Outline>(rows[2]).is_none());
+        press(&mut app, disabled_hit);
+        assert_disabled_dialog_face(&app, disabled);
+        release(&mut app, disabled_hit);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        assert_disabled_dialog_face(&app, disabled);
 
         let first = parent(&app, rows[0]);
         move_onto(&mut app, first);
-        assert_surface(&app, rows[0], ButtonLook::Brass.spec(ButtonState::Hover));
+        assert_selected(&app, rows[0]);
+        assert_surface(&app, rows[0], brass);
         assert_eq!(transform(&app, rows[0]), UiTransform::IDENTITY);
-        assert_surface(&app, rows[2], ButtonLook::Slate.spec(ButtonState::Rest));
+        assert_surface(&app, rows[2], slate);
+    }
+
+    fn assert_disabled_dialog_face(app: &App, disabled: Entity) {
+        assert_surface(app, disabled, ButtonLook::Slate.spec(ButtonState::Disabled));
+        let world = app.world();
+        assert_eq!(
+            world.get::<BackgroundColor>(disabled).unwrap().0,
+            Color::NONE
+        );
+        assert!(world.get::<Outline>(disabled).is_none());
+        assert_eq!(transform(app, disabled), UiTransform::IDENTITY);
+        let label = world.get::<Children>(disabled).unwrap()[0];
+        assert_eq!(world.get::<TextColor>(label).unwrap().0, DISABLED_TEXT);
     }
 
     fn dialog_faces(app: &mut App) -> Vec<Entity> {
@@ -704,6 +739,7 @@ mod tests {
         let mut rows: Vec<_> = world
             .query::<(&DialogRowNode, &Children)>()
             .iter(world)
+            // The row marker is on the input container. Its child paints the face.
             .map(|(row, children)| (row.row, children[0]))
             .collect();
         rows.sort_unstable_by_key(|&(index, _)| index);
