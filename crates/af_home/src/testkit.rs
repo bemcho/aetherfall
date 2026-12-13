@@ -1,10 +1,16 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     data::HomeData,
-    ledger::HomeState,
+    ids::{BenchId, PerFaction, PlotId},
+    jobs::JobChoice,
+    ledger::{Away, AwayReason, HomeState, Ledger},
+    measures::{BuildFrom, Cause, CauseLine, Measures, TrustReason},
     sim::{HomeSetup, HomeSim},
     time::{Day, HomeTick, dawn_of},
+    trace::HomeLog,
 };
+use af_cards::use_row::Measure;
+use af_sim::ids::Faction;
 
 pub fn home() -> HomeSim {
     home_with(
@@ -65,21 +71,327 @@ pub fn refusal(events: &[HomeEvent]) -> Option<HomeRefusal> {
 }
 pub fn start_day1(sim: &mut HomeSim) {
     sim.step(&[]);
-    sim.step(&[
+    sim.step(&day_one_commands());
+    assert_eq!(sim.tick(), 2);
+    assert_eq!(refusal(sim.events()), None);
+}
+
+/// The Start card dismissed and Long Count put on Bench 1, on the tick the card is open.
+fn day_one_commands() -> [HomeCommand; 2] {
+    let tick = 1;
+    [
         HomeCommand {
-            tick: 1,
+            tick,
             action: HomeAction::Dismiss(Prompt::StartCard),
         },
         HomeCommand {
-            tick: 1,
+            tick,
             action: HomeAction::Assign {
-                bench: crate::ids::BenchId(0),
-                job: crate::jobs::JobChoice::Research {
+                bench: BenchId(0),
+                job: JobChoice::Research {
                     discovery: "PLA-2c".into(),
                 },
             },
         },
-    ]);
-    assert_eq!(sim.tick(), 2);
-    assert_eq!(refusal(sim.events()), None);
+    ]
+}
+
+/// The home states the HUD tests and the board walk start from. The save format is M13's, so
+/// these are testkit states (Addition A11); later milestones add states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Staged {
+    DayOneWork,
+    ShelfDayEight,
+    ProvedDayTwelve,
+    EditedBoard,
+}
+
+impl Staged {
+    pub const ALL: [Staged; 4] = [
+        Staged::DayOneWork,
+        Staged::ShelfDayEight,
+        Staged::ProvedDayTwelve,
+        Staged::EditedBoard,
+    ];
+}
+
+/// A home standing in the staged state `which`.
+pub fn staged(which: Staged) -> HomeSim {
+    match play(which) {
+        Some(played) => played.sim,
+        None => edited_board(),
+    }
+}
+
+/// The commands that play a home into the staged state `which`: `Some` for the played states,
+/// `None` for an edited one.
+pub fn staged_log(which: Staged) -> Option<HomeLog> {
+    play(which).map(|played| played.log)
+}
+
+/// A home that has been played, with the commands that played it. Every command goes through
+/// `step`, so the log cannot differ from the state.
+struct Played {
+    sim: HomeSim,
+    log: HomeLog,
+}
+
+impl Played {
+    fn started_on_day_one() -> Self {
+        let sim = home();
+        let log = HomeLog::new(sim.data().hash(), None, sim.setup().clone());
+        let mut played = Self { sim, log };
+        played.step(&[]);
+        played.step(&day_one_commands());
+        played
+    }
+
+    fn step(&mut self, commands: &[HomeCommand]) {
+        self.sim.step(commands);
+        let refused = refusal(self.sim.events());
+        assert_eq!(refused, None, "a staged command was refused");
+        for command in commands {
+            self.log.push(command.clone());
+        }
+    }
+
+    fn then_act(mut self, action: HomeAction) -> Self {
+        self.step(&[HomeCommand {
+            tick: self.sim.tick(),
+            action,
+        }]);
+        self
+    }
+
+    fn then_run_to(mut self, tick: HomeTick) -> Self {
+        run_to_tick(&mut self.sim, tick);
+        self
+    }
+}
+
+fn play(which: Staged) -> Option<Played> {
+    match which {
+        Staged::DayOneWork => Some(day_one_work()),
+        Staged::ShelfDayEight => Some(shelf_day_eight()),
+        Staged::ProvedDayTwelve => Some(proved_day_twelve()),
+        Staged::EditedBoard => None,
+    }
+}
+
+fn day_one_work() -> Played {
+    Played::started_on_day_one().then_run_to(work_of(1))
+}
+
+fn shelf_day_eight() -> Played {
+    Played::started_on_day_one()
+        .then_act(HomeAction::PlaceShelf { plot: PlotId(0) })
+        .then_run_to(commons_of(8))
+}
+
+fn proved_day_twelve() -> Played {
+    Played::started_on_day_one().then_run_to(work_of(12))
+}
+
+fn work_of(day: Day) -> HomeTick {
+    dawn_of(day) + 60
+}
+
+fn commons_of(day: Day) -> HomeTick {
+    dawn_of(day) + 120
+}
+
+/// Day twelve's proved state with the board pushed to its edges: the clamps, an empty purse, an
+/// Accord line from Trust and an away Bench (Review Focus 1, 2, 3).
+fn edited_board() -> HomeSim {
+    let proved = staged(Staged::ProvedDayTwelve);
+    let mut state = state_of(&proved);
+    edit_for_the_board(&mut state.ledger);
+    from_state(proved.data().clone(), proved.setup().clone(), state)
+}
+
+fn edit_for_the_board(ledger: &mut Ledger) {
+    ledger.aether = 0;
+    ledger.measures = Measures {
+        hearth: 100,
+        guard: 0,
+        accord: 49,
+    };
+    ledger.trust = PerFaction {
+        tidewardens: 52,
+        ironcrown: 46,
+    };
+    ledger.causes = board_causes(ledger.day);
+    let [_, bench_2] = &mut ledger.benches;
+    bench_2.away = Some(Away {
+        back_on: 14,
+        reason: AwayReason::Nursing,
+        pay_on_return: 0,
+    });
+}
+
+/// The newest change of each measure, in the order the ledger keeps them.
+fn board_causes(day: Day) -> Vec<CauseLine> {
+    let ironcrown_lost = Cause::Trust {
+        faction: Faction::Ironcrown,
+        delta: -1,
+        reason: TrustReason::ResultLoss,
+    };
+    vec![
+        cause_line(day, Measure::Hearth, 3, people_use_by_say()),
+        cause_line(day, Measure::Guard, -1, people_use_by_say()),
+        cause_line(day, Measure::Accord, -1, ironcrown_lost),
+    ]
+}
+
+fn cause_line(day: Day, measure: Measure, delta: i32, cause: Cause) -> CauseLine {
+    CauseLine {
+        day,
+        measure,
+        delta,
+        cause,
+    }
+}
+
+fn people_use_by_say() -> Cause {
+    Cause::Use {
+        use_id: "PLA-2c.People".into(),
+        from: BuildFrom::Say,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ledger::{Bench, DiscoveryState, Job},
+        measures::cause_of,
+        time::{BenchDays, DayPhase},
+        trace::run_log,
+    };
+    use af_sim::fixed::aether;
+    use af_sim::trace::{hash_line, print_recording};
+
+    const PLAYED: [Staged; 3] = [
+        Staged::DayOneWork,
+        Staged::ShelfDayEight,
+        Staged::ProvedDayTwelve,
+    ];
+
+    fn long_count() -> Job {
+        Job::Research {
+            discovery: "PLA-2c".into(),
+        }
+    }
+
+    fn measures(hearth: i32, guard: i32, accord: i32) -> Measures {
+        Measures {
+            hearth,
+            guard,
+            accord,
+        }
+    }
+
+    /// What a Bench is at: its job, and the bench-days done and needed.
+    fn work_on(ledger: &Ledger, bench: &Bench) -> (Job, BenchDays, BenchDays) {
+        let id = bench.project.expect("a Bench at work");
+        let project = &ledger.projects[&id];
+        (project.job.clone(), project.done, project.needed)
+    }
+
+    fn played_log(which: Staged) -> HomeLog {
+        staged_log(which).expect("a played state has a log")
+    }
+
+    fn assert_day_one_work() {
+        let sim = staged(Staged::DayOneWork);
+        let l = sim.ledger();
+        let [bench_1, bench_2] = l.benches;
+        assert_eq!((sim.day(), sim.phase()), (1, DayPhase::Work));
+        assert_eq!(l.aether, aether(200)); // 400 - 200: V2 L1536, L1538
+        assert_eq!(l.discoveries["PLA-2c"], DiscoveryState::Running);
+        assert_eq!(work_on(l, &bench_1), (long_count(), 0, 10));
+        assert_eq!(work_on(l, &bench_2), (Job::MendingNets, 0, 10));
+        assert_eq!(l.measures, measures(55, 60, 50));
+    }
+
+    fn assert_shelf_day_eight() {
+        let sim = staged(Staged::ShelfDayEight);
+        let l = sim.ledger();
+        let [bench_1, bench_2] = l.benches;
+        assert_eq!((sim.day(), sim.phase()), (8, DayPhase::Commons));
+        assert_eq!(l.aether, aether(215)); // 400 - 200 - 90 + 7 x 15
+        assert_eq!(l.measures.hearth, 56);
+        let shelf = Cause::Shelf { plot: PlotId(0) };
+        let line = cause_line(5, Measure::Hearth, 1, shelf);
+        assert_eq!(cause_of(l, Measure::Hearth), Some(&line));
+        assert_eq!(work_on(l, &bench_1), (long_count(), 7, 10));
+        assert_eq!(work_on(l, &bench_2), (Job::MendingNets, 7, 10));
+    }
+
+    fn assert_proved_day_twelve() {
+        let sim = staged(Staged::ProvedDayTwelve);
+        let l = sim.ledger();
+        let [bench_1, bench_2] = l.benches;
+        assert_eq!((sim.day(), sim.phase()), (12, DayPhase::Work));
+        assert_eq!(l.aether, aether(425)); // 200 + 11 x 15 + 60
+        assert_ne!(l.discoveries["PLA-2c"], DiscoveryState::Running);
+        assert_eq!(bench_1.project, None);
+        assert_eq!(l.nets_rounds, 1);
+        assert_eq!(work_on(l, &bench_2), (Job::MendingNets, 1, 10));
+    }
+
+    fn assert_edited_board() {
+        let sim = staged(Staged::EditedBoard);
+        let l = sim.ledger();
+        let [_, bench_2] = l.benches;
+        assert_eq!(l.aether, 0);
+        assert_eq!(l.measures, measures(100, 0, 49));
+        assert_eq!((l.trust.tidewardens, l.trust.ironcrown), (52, 46));
+        assert_eq!(sim.data().start.accord_of(&l.trust), l.measures.accord);
+        let ironcrown_lost = Cause::Trust {
+            faction: Faction::Ironcrown,
+            delta: -1,
+            reason: TrustReason::ResultLoss,
+        };
+        let lines = [
+            cause_line(12, Measure::Hearth, 3, people_use_by_say()),
+            cause_line(12, Measure::Guard, -1, people_use_by_say()),
+            cause_line(12, Measure::Accord, -1, ironcrown_lost),
+        ];
+        assert_eq!(l.causes, lines);
+        let nursing = Away {
+            back_on: 14,
+            reason: AwayReason::Nursing,
+            pay_on_return: 0,
+        };
+        assert_eq!(bench_2.away, Some(nursing));
+    }
+
+    #[test]
+    fn the_staged_states_hold_their_numbers() {
+        assert_day_one_work();
+        assert_shelf_day_eight();
+        assert_proved_day_twelve();
+        assert_edited_board();
+    }
+
+    #[test]
+    fn a_staged_log_replays_to_the_staged_state() {
+        for which in PLAYED {
+            let sim = staged(which);
+            let log = played_log(which);
+            let hashes = run_log(sim.data().clone(), &log, sim.tick());
+            let staged_hash = hash_line(sim.tick(), sim.state_hash());
+            assert_eq!(hashes.last(), Some(&staged_hash), "{which:?}");
+        }
+        assert_eq!(staged_log(Staged::EditedBoard), None);
+    }
+
+    #[test]
+    #[ignore = "prints the board_day8.log recording"]
+    fn print_staged_logs() {
+        let text = played_log(Staged::ShelfDayEight).to_text();
+        let lines: Vec<String> = text.lines().map(String::from).collect();
+        print_recording("board_day8.log", &lines);
+    }
 }
