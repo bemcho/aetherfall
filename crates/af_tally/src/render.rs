@@ -49,7 +49,7 @@ impl Image {
     }
 
     fn pixels(&self) -> impl Iterator<Item = Pixel> + '_ {
-        self.rgba.chunks_exact(BYTES_PER_PIXEL).map(as_pixel)
+        self.rgba.as_chunks::<BYTES_PER_PIXEL>().0.iter().copied()
     }
 }
 
