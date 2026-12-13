@@ -878,6 +878,7 @@ mod tests {
         assert_eq!(camera.bounds_m, [[-600, -400], [600, 400]]);
         assert_eq!(camera.start_focus_m, [0, 200]);
         assert_eq!(camera.start_distance_m, 970);
+        assert!(parse_table(&TABLE_RON.replace("(600, 400)", "(600, 200)")).is_ok());
         for (original, replacement, field) in [
             ("(600, 400)", "(601, 400)", "camera.bounds_m[1]"),
             (
@@ -890,7 +891,7 @@ mod tests {
                 "start_focus_m: (0, 401)",
                 "camera.start_focus_m",
             ),
-            ("(600, 400)", "(600, 250)", "camera.start_focus_m"),
+            ("(600, 400)", "(600, 199)", "camera.start_focus_m"),
             (
                 "start_distance_m: 970",
                 "start_distance_m: 199",

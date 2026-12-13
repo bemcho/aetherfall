@@ -208,7 +208,15 @@ fn release_assets(
 
 #[cfg(test)]
 mod tests {
-    use bevy::{camera::CameraProjection, input::ButtonState};
+    use bevy::{
+        camera::CameraProjection,
+        input::{
+            ButtonState,
+            mouse::{MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
+        },
+    };
+    use gt_camera::OrbitCamera;
     use gt_settings::{OpenSettings, SetReduceMotion};
 
     use super::*;
@@ -243,7 +251,10 @@ mod tests {
         ]
     }
 
-    fn assert_plumes_project_in(world: &mut World, min: Vec2, max: Vec2) {
+    fn assert_plumes_project_in(
+        world: &mut World,
+        crops: [(Vec2, Vec2); WORKSHOPS],
+    ) -> [bool; WORKSHOPS] {
         let (camera, projection) = world
             .query_filtered::<(&Transform, &Projection), With<PreviewLight>>()
             .single(world)
@@ -268,14 +279,21 @@ mod tests {
             if *visibility == Visibility::Hidden {
                 continue;
             }
-            let centre = screen(pose.translation);
-            assert!(
-                centre.cmpge(min).all() && centre.cmplt(max).all(),
-                "{centre:?}"
-            );
-            clears_roof[card.workshop] |= screen(card.anchor).y - centre.y > 20.0;
+            let (min, max) = crops[card.workshop];
+            for x in [-0.5, 0.5] {
+                for y in [-0.5, 0.5] {
+                    let corner = screen(pose.transform_point(Vec3::new(x, y, 0.0)));
+                    assert!(
+                        corner.cmpge(min).all() && corner.cmplt(max).all(),
+                        "workshop {} slot {} corner {corner:?} outside {min:?}..{max:?}",
+                        card.workshop,
+                        card.slot,
+                    );
+                }
+            }
+            clears_roof[card.workshop] |= screen(card.anchor).y - screen(pose.translation).y > 20.0;
         }
-        assert_eq!(clears_roof, [true; WORKSHOPS]);
+        clears_roof
     }
 
     #[test]
@@ -283,20 +301,56 @@ mod tests {
         let scratch = Scratch::new("preview-steam-projection");
         let mut app = launch_app_with(&scratch, &[], |_| {});
         app.update();
-        assert_plumes_project_in(app.world_mut(), Vec2::ZERO, Vec2::new(1280.0, 720.0));
+        let mut orbit = app
+            .world_mut()
+            .query_filtered::<&OrbitCamera, With<PreviewLight>>();
+        let opening = orbit.single(app.world()).unwrap().0;
+        assert_eq!(opening.focus, [0.0, 1600.0, 200.0]);
+        assert_eq!(opening.distance, 970.0);
+        let clears_roof = assert_plumes_project_in(
+            app.world_mut(),
+            [(Vec2::ZERO, Vec2::new(1280.0, 720.0)); WORKSHOPS],
+        );
+        assert_eq!(clears_roof, [true; WORKSHOPS]);
 
-        // The walk holds Down for 0.6 s at the opening zoom.
+        // Match the walk: hold Down for 1 s at 970 m, then scroll in twice.
         key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
-        for _ in 0..12 {
+        for _ in 0..20 {
             app.update();
         }
         key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
         app.update();
-        assert_plumes_project_in(
-            app.world_mut(),
-            Vec2::new(475.0, 175.0),
-            Vec2::new(725.0, 230.0),
+        assert_eq!(
+            orbit.single(app.world()).unwrap().0.focus,
+            [0.0, 1600.0, 400.0]
         );
+        for _ in 0..2 {
+            app.world_mut().write_message(MouseWheel {
+                unit: MouseScrollUnit::Line,
+                x: 0.0,
+                y: 1.0,
+                window: Entity::PLACEHOLDER,
+                phase: TouchPhase::Moved,
+            });
+            app.update();
+        }
+        let framed = orbit.single(app.world()).unwrap().0;
+        assert_eq!(framed.focus, [0.0, 1600.0, 400.0]);
+        assert!((framed.distance - 785.7).abs() < 0.01);
+
+        // Keep in sync with walk_rock_motion.sh. Both crops end above settled Pause.
+        let crops = [
+            (Vec2::new(604.0, 152.0), Vec2::new(644.0, 219.0)),
+            (Vec2::new(821.0, 152.0), Vec2::new(878.0, 219.0)),
+        ];
+        // Four seconds at 50 ms per update cover every card's lifetime.
+        for frame in 0..80 {
+            let clears_roof = assert_plumes_project_in(app.world_mut(), crops);
+            if frame == 0 {
+                assert_eq!(clears_roof, [true; WORKSHOPS]);
+            }
+            app.update();
+        }
     }
 
     #[test]

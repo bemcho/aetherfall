@@ -78,7 +78,11 @@ walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integration
 host_display=${DISPLAY:-unset}
 host_display=${host_display##*:}
 export AF_ROCK_MOTION_HOST_DISPLAY="${host_display%%.*}"
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
+# Grouped GPU admission reads the queue's budget ledger from this state home.
+if [ -z "${DF_RESOURCE_GROUP:-}" ] || [ -z "${XDG_STATE_HOME:-}" ]; then
+    unset XDG_STATE_HOME
+fi
 export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info,winit::platform_impl::linux::x11::window=info'
 umask 077
@@ -96,8 +100,8 @@ install -m 700 -- "$script" "$launcher"
 export AF_ROCK_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"
 printf '%s\n' "Retained Rock City motion evidence at $out"
 
-# Pan to the south limit at the opening zoom so both flues sit above Pause.
-frame='sleep:1 at:1100:600 key:Down:0.6 sleep:1'
+# Pan to the south limit at 970 m, then zoom to 785.7 m to clear Pause.
+frame='sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1'
 home='shot:home-start sleep:2 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
 resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later'
@@ -137,14 +141,15 @@ tools, directory, tag, started = sys.argv[1:]
 sys.path.insert(0, tools)
 from check_rock_preview import brass_pixels, decode_png
 
-# Both flues project to about y=230 at the south limit, just above the dialog.
-roofs = (475, 175, 725, 230)
+# At this framing both plumes span y=155..216. Settled Pause starts at y=231.
+# Match the two crops in the steam projection test.
+plumes = ((604, 152, 644, 219), (821, 152, 878, 219))
 resume_fill = (530, 312, 750, 343)
 min_visible_pixels = 16
 
 
-def changed_pixels(before, after):
-    red, green, blue = ImageChops.difference(before.crop(roofs), after.crop(roofs)).split()
+def changed_pixels(before, after, crop):
+    red, green, blue = ImageChops.difference(before.crop(crop), after.crop(crop)).split()
     largest_delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
     return sum(largest_delta.histogram()[5:])
 
@@ -167,12 +172,13 @@ try:
             has_pause = brass_pixels(frame, resume_fill) >= 3410  # Half the sampled fill.
             if has_pause != (phase == "Pause"):
                 raise ValueError(f"Expected {'visible' if phase == 'Pause' else 'closed'} Pause in {shot}")
-        changed = changed_pixels(*frames)
-        if phase == "Pause" and changed >= min_visible_pixels:
-            raise ValueError(f"Rooftop region changed during settled Pause ({changed} pixels)")
-        if phase != "Pause" and changed < min_visible_pixels:
-            raise ValueError(f"No visible {phase} motion in the rooftop region ({changed} pixels)")
-        print(f"{phase} rooftop region: {changed} changed pixels")
+        changed = [changed_pixels(*frames, crop) for crop in plumes]
+        if phase == "Pause":
+            if sum(changed) >= min_visible_pixels:
+                raise ValueError(f"Rooftop region changed during settled Pause ({changed} pixels per plume)")
+        elif min(changed) < min_visible_pixels:
+            raise ValueError(f"No visible {phase} motion in both rooftop plumes ({changed} pixels per plume)")
+        print(f"{phase} rooftop plumes: {changed} changed pixels per plume")
 except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY
