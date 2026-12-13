@@ -28,7 +28,9 @@ key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-1
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-1
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-2
-key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-2'
+key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-2
+key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-reset
+key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30'
 # F12 is active in battle. Quit from the final Rock City view via Pause.
 steps="$steps
 key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
@@ -76,7 +78,9 @@ Home light night
 Game ready
 Home ready
 Game ready
-Home ready'
+Home ready
+Science Bench opened
+Science Bench closed'
 actual=$(awk -v expected="$expected" '
     BEGIN {
         count = split(expected, lines, "\n")
@@ -95,7 +99,7 @@ fi
 pause_samples='home-start-later home-pause home-pause-later home-resumed'
 for shot in home-start $pause_samples home-light-dawn home-light-night home-light-original \
     sky-on sky-off home-overview bench-open bench-progress home-closed home-light-night-before-battle \
-    battle-1 home-return-1 battle-2 home-return-2; do
+    battle-1 home-return-1 battle-2 home-return-2 bench-reset; do
     path="$out/$tag-$shot.png"
     if [ ! -f "$path" ] || [ ! -s "$path" ]; then
         printf '%s\n' "Missing Rock City preview screenshot $path" >&2
