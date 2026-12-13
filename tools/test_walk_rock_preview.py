@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,7 @@ MARKERS = (
     "Game ready", "Home ready", "Game ready", "Home ready",
 )
 SHOTS = (
-    "home-start", *LIGHT_SHOTS, "sky-on", "home-overview", "bench-open", "bench-progress",
+    "home-start", *LIGHT_SHOTS, "sky-on", "sky-off", "home-overview", "bench-open", "bench-progress",
     "home-closed", NIGHT_BEFORE_BATTLE, "battle-1", "home-return-1", "battle-2", "home-return-2",
 )
 XSETTINGS_WARNING = (
@@ -109,7 +110,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             if stale:
                 out.mkdir(parents=True)
                 old_shot = out / f"rock-preview-{stale}.png"
-                old_shot.write_bytes(b"previous walk screenshot")
+                shutil.copyfile(self.frames / old_shot.name, old_shot)
                 os.utime(old_shot, (1, 1))
             env = {
                 **os.environ,
@@ -145,7 +146,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             expected += [*light_step(message), "sleep:1", f"shot:{shot}"]
         for key, message, shot in zip(
             ("F6", "F6", "F7", "F7", "F8", "F5", "F8"), PREVIEW_MESSAGES,
-            ("sky-on", None, "home-overview", None, "bench-open", "bench-progress", "home-closed"),
+            ("sky-on", "sky-off", "home-overview", None, "bench-open", "bench-progress", "home-closed"),
             strict=True,
         ):
             pattern = message.replace(" ", r"\s")
@@ -169,15 +170,21 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertEqual({"game.log", *(f"rock-preview-{name}.png" for name in SHOTS)}, evidence.keys())
         self.assertTrue(all(size > 0 for size in evidence.values()))
         self.assertEqual(list(MARKERS), result.stdout.splitlines()[-len(MARKERS) - 1:-1])
+        self.assertIn("Rock City pixels: F6 restores sky", result.stdout)
         self.assertIn("Rock City pixels: F9 restores Home 2", result.stdout)
         self.assertIn("completed two round trips and exited cleanly", result.stdout)
 
     def test_fresh_duplicate_pixels_fail_the_walk_after_all_checkpoints(self):
-        result, _, evidence = self.run_walk(copies={"bench-progress": "bench-open"})
-        self.assertEqual(1, result.returncode, result.stderr)
-        self.assertGreater(evidence["rock-preview-home-return-2.png"], 0)
-        self.assertIn("Rock City pixels: F5 Bench 1 progress", result.stderr)
-        self.assertNotIn("exited cleanly", result.stdout)
+        for shot, source, label in (
+            ("sky-off", "sky-on", "F6 restores sky"),
+            ("bench-progress", "bench-open", "F5 Bench 1 progress"),
+        ):
+            with self.subTest(shot=shot):
+                result, _, evidence = self.run_walk(copies={shot: source})
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertGreater(evidence["rock-preview-home-return-2.png"], 0)
+                self.assertIn(f"Rock City pixels: {label}", result.stderr)
+                self.assertNotIn("exited cleanly", result.stdout)
 
     def test_missing_and_reordered_preview_messages_fail_live_waits(self):
         overview = MARKERS.index("Home overview opened")
@@ -247,8 +254,8 @@ class RockPreviewWalkTests(unittest.TestCase):
                     self.assertEqual(1, result.returncode, result.stderr)
                     self.assertIn(f"rock-preview-{shot}.png", result.stderr)
 
-    def test_rejects_stale_light_shots_when_current_capture_is_missing(self):
-        for shot in (*LIGHT_SHOTS, NIGHT_BEFORE_BATTLE):
+    def test_rejects_stale_light_and_sky_shots_when_current_capture_is_missing(self):
+        for shot in (*LIGHT_SHOTS, NIGHT_BEFORE_BATTLE, "sky-off"):
             with self.subTest(shot=shot):
                 result, _, evidence = self.run_walk(missing=shot, stale=shot)
                 self.assertEqual(1, result.returncode, result.stderr)

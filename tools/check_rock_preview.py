@@ -9,7 +9,7 @@ from PIL import Image, ImageChops
 SIZE = (1280, 720)
 SHOTS = (
     "home-start", "home-light-dawn", "home-light-night", "home-light-original",
-    "sky-on", "home-overview", "bench-open", "bench-progress", "home-closed",
+    "sky-on", "sky-off", "home-overview", "bench-open", "bench-progress", "home-closed",
     "home-light-night-before-battle", "battle-1", "home-return-1", "battle-2", "home-return-2",
 )
 
@@ -74,6 +74,7 @@ def check_walk(directory):
         compare("home-start", "home-light-night", "F4 night versus startup", region=TABLE, minimum=MIN_CHANGED),
         compare("home-start", "home-light-original", "F4 reset", maximum=MAX_RESTORED),
         compare("home-light-original", "sky-on", "F6 sky", region=SKY, minimum=MIN_CHANGED),
+        compare("home-light-original", "sky-off", "F6 restores sky", region=SKY, maximum=MAX_RESTORED),
         compare("home-light-original", "bench-open", "F8 Bench opening", region=BENCH, minimum=MIN_CHANGED),
         compare(
             "bench-open", "bench-progress", "F5 Bench panel stays open",
