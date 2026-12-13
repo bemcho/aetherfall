@@ -6,9 +6,9 @@ use crate::{
 use af_cards::{
     pattern::{PatternKind, PatternRow, parse_patterns},
     tree::{TreeEntry, parse_tree},
-    use_row::{Area, Use},
+    use_row::{Area, Field, Use},
 };
-use af_sim::fixed::PerMille;
+use af_sim::{fixed::PerMille, ids::Faction};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt, fs, path::Path};
 
@@ -44,6 +44,10 @@ pub struct HomeData {
     pub shelf: ShelfRules,
     pub board_fixed: BoardFixedRules,
     pub pattern_check: PatternCheckRules,
+    pub tender: TenderRules,
+    pub weighing: WeighRules,
+    pub free_use: FreeUseRules,
+    pub mark: MarkRules,
     #[serde(default)]
     pub tree: Vec<TreeEntry>,
     #[serde(default)]
@@ -274,6 +278,9 @@ impl HomeData {
         data.calendar.validate(data.clock.month_days)?;
         data.start.validate()?;
         data.clamp.validate()?;
+        data.tender.validate(data.clock.month_days)?;
+        data.weighing.validate(&data.tender)?;
+        data.free_use.validate()?;
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
         data.validate_tree()?;
         data.validate_jobs()?;
@@ -452,17 +459,152 @@ pub struct ShelfRules {
     pub plots: u8,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TenderRules {
+    pub finder: Faction,
+    pub rival: Faction,
+    pub keepers_by_day: Day,
+    pub keepers_area: Area,
+    pub rival_day: Day,
+    pub rival_names: Area,
+    pub rival_if_people: Area,
+    pub weighing_day: Day,
+    pub impostors_from_day: Day,
+}
+
+impl TenderRules {
+    fn validate(&self, month_days: Day) -> Result<(), HomeDataError> {
+        if !(1..month_days).contains(&self.weighing_day) {
+            return Err(HomeDataError::new(
+                "tender.weighing_day",
+                "must be positive and before clock.month_days",
+            ));
+        }
+        for (field, day) in [
+            ("tender.keepers_by_day", self.keepers_by_day),
+            ("tender.rival_day", self.rival_day),
+            ("tender.impostors_from_day", self.impostors_from_day),
+        ] {
+            if !(1..=self.weighing_day).contains(&day) {
+                return Err(HomeDataError::new(
+                    field,
+                    "must fall between day 1 and tender.weighing_day inclusive",
+                ));
+            }
+        }
+        if self.rival_names == self.rival_if_people {
+            return Err(HomeDataError::new(
+                "tender.rival_if_people",
+                "must differ from tender.rival_names",
+            ));
+        }
+        if self.finder == self.rival {
+            return Err(HomeDataError::new(
+                "tender.rival",
+                "must differ from tender.finder",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeighRules {
+    pub match_seed: u64,
+    pub ground: String,
+    pub hands_lost_causes: Vec<String>,
+    pub notes_taking_part: u16,
+    pub notes_win: u16,
+    pub close_ratio_x: i32,
+    pub home_fields: Vec<(Faction, Field)>,
+}
+
+impl WeighRules {
+    fn validate(&self, tender: &TenderRules) -> Result<(), HomeDataError> {
+        if let Some(cause) = self.hands_lost_causes.iter().find(|cause| {
+            !matches!(
+                cause.as_str(),
+                "Combat" | "Flood" | "Fall" | "Swallow" | "SpanLost"
+            )
+        }) {
+            return Err(HomeDataError::new(
+                "weighing.hands_lost_causes",
+                format!("unknown cause {cause:?}"),
+            ));
+        }
+        if self.close_ratio_x < 1 {
+            return Err(HomeDataError::new(
+                "weighing.close_ratio_x",
+                "must be positive",
+            ));
+        }
+        if self.home_fields.len() != 2
+            || ![tender.finder, tender.rival].into_iter().all(|faction| {
+                self.home_fields
+                    .iter()
+                    .any(|&(listed, _)| listed == faction)
+            })
+        {
+            return Err(HomeDataError::new(
+                "weighing.home_fields",
+                "expected one field for tender.finder and one for tender.rival",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FreeUseRules {
+    pub button_aether: i32,
+    pub later_gain_divisor: i32,
+}
+
+impl FreeUseRules {
+    fn validate(&self) -> Result<(), HomeDataError> {
+        if self.later_gain_divisor < 1 {
+            return Err(HomeDataError::new(
+                "free_use.later_gain_divisor",
+                "must be positive",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkRules {
+    pub slice_marks: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn data_with(file: &str, old: &str, new: &str) -> Result<HomeData, HomeDataError> {
+        let replace = |text: &str| {
+            assert!(text.contains(old), "{file} must contain {old:?}");
+            text.replacen(old, new, 1)
+        };
+        match file {
+            "home.ron" => HomeData::parse(&replace(HOME_RON)),
+            TREE_FILE => HomeData::load(HOME_RON, &replace(TREE_RON), PATTERNS_RON),
+            PATTERNS_FILE => HomeData::load(HOME_RON, TREE_RON, &replace(PATTERNS_RON)),
+            _ => panic!("unknown Home data file: {file}"),
+        }
+    }
+
     #[test]
     fn invalid_pattern_references_name_the_row() {
         for (old, new, field) in [
             ("PLA-2d\", kind", "unknown\", kind", "discovery"),
             ("Engineer", "unknown", "target"),
         ] {
-            let err =
-                HomeData::load(HOME_RON, TREE_RON, &PATTERNS_RON.replace(old, new)).unwrap_err();
+            let err = data_with(PATTERNS_FILE, old, new).unwrap_err();
             assert_eq!(err.file, "pattern_book.ron");
             assert_eq!(err.field, format!("P-PLA-2d.{field}"));
         }
@@ -587,6 +729,78 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn the_m12_blocks_load_with_the_spec_values() {
+        let data = HomeData::builtin().unwrap();
+        assert_eq!(
+            data.tender,
+            TenderRules {
+                finder: Faction::Tidewardens,
+                rival: Faction::Ironcrown,
+                keepers_by_day: 11,
+                keepers_area: Area::Planet,
+                rival_day: 11,
+                rival_names: Area::People,
+                rival_if_people: Area::Science,
+                weighing_day: 15,
+                impostors_from_day: 11,
+            }
+        );
+        assert_eq!(
+            (data.weighing.match_seed, data.weighing.ground.as_str()),
+            (1, "Cinder Strait")
+        );
+        assert_eq!(
+            data.weighing.hands_lost_causes,
+            ["Flood", "Fall", "Swallow", "SpanLost"]
+        );
+        assert_eq!(
+            (
+                data.weighing.notes_taking_part,
+                data.weighing.notes_win,
+                data.weighing.close_ratio_x
+            ),
+            (2, 1, 2)
+        );
+        assert_eq!(
+            data.weighing.home_fields,
+            [
+                (Faction::Tidewardens, Field::PLA),
+                (Faction::Ironcrown, Field::ENG)
+            ]
+        );
+        assert_eq!(data.mark.slice_marks, ["Open Almanac"]);
+        assert_eq!(
+            (
+                data.free_use.button_aether,
+                data.free_use.later_gain_divisor
+            ),
+            (100, 2)
+        );
+    }
+
+    #[test]
+    fn an_unknown_hands_lost_cause_is_refused_naming_the_field() {
+        let err = data_with("home.ron", "\"SpanLost\"", "\"Drowned\"").unwrap_err();
+        assert_eq!(err.file, "home.ron");
+        assert_eq!(err.field, "weighing.hands_lost_causes");
+    }
+
+    #[test]
+    fn a_weighing_day_after_the_month_is_refused_naming_the_field() {
+        let err = data_with("home.ron", "weighing_day: 15", "weighing_day: 46").unwrap_err();
+        assert_eq!(err.file, "home.ron");
+        assert_eq!(err.field, "tender.weighing_day");
+    }
+
+    #[test]
+    fn a_home_field_missing_for_the_rival_is_refused_naming_the_field() {
+        let err = data_with("home.ron", ", (Ironcrown, ENG)", "").unwrap_err();
+        assert_eq!(err.file, "home.ron");
+        assert_eq!(err.field, "weighing.home_fields");
+    }
+
     #[test]
     fn the_calendar_has_30_day_months() {
         let calendar = HomeData::builtin().unwrap().calendar;

@@ -13,7 +13,9 @@ pub mod purse;
 pub mod rate;
 pub mod shelf;
 pub mod sim;
+pub mod tender;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 pub mod time;
 pub mod trace;
+pub mod weighing;

@@ -3,8 +3,10 @@ use crate::{
     ids::{BenchId, PerFaction, PlotId, ProjectId},
     measures::{CauseLine, Measures},
     time::{BenchDays, Day, HomeTick},
+    weighing::{ResultName, WeighingReport},
 };
-use af_sim::fixed::Aether60;
+use af_cards::use_row::Area;
+use af_sim::{fixed::Aether60, ids::Faction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -30,6 +32,10 @@ pub struct Ledger {
     pub start_measures: Measures,
     pub trust: PerFaction<i32>,
     pub causes: Vec<CauseLine>,
+    // M12. The finder's Tender precedes the rival's.
+    pub tenders: Vec<Tender>,
+    pub weighing: Option<Weighing>,
+    pub weighing_starts: u16,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum DiscoveryState {
@@ -90,14 +96,95 @@ pub struct Shelf {
     pub built: bool,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tender {
+    pub discovery: String,
+    pub faction: Faction,
+    pub area: Area,
+    pub day_filed: Day,
+    pub by_keepers: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weighing {
+    pub kind: WeighingKind,
+    pub lane: Lane,
+    pub tenders: [Tender; 2],
+    pub day: Day,
+    pub ground: String,
+    pub arena: Arena,
+    pub report: Option<WeighingReport>,
+    pub result: Option<ResultName>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub enum WeighingKind {
+    Discovery,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub enum Lane {
+    Player,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub enum Arena {
+    BareGround,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
+        command::HomeAction,
         data::HomeData,
         sim::{HomeSetup, HomeSim},
+        testkit,
     };
-    use af_sim::fixed::aether;
+    use af_sim::{fixed::aether, outcome::EndReason};
+
+    #[test]
+    fn a_fresh_home_has_no_tender_and_no_weighing() {
+        let sim = testkit::home();
+        assert!(sim.ledger().tenders.is_empty());
+        assert!(sim.ledger().weighing.is_none());
+        assert_eq!(sim.ledger().weighing_starts, 0);
+    }
+
+    #[test]
+    fn a_weighing_report_reads_back_from_one_line_of_ron() {
+        let action = HomeAction::RecordWeighing(testkit_report());
+        let line = ron::to_string(&action).unwrap();
+        assert!(!line.contains('\n'));
+        assert_eq!(ron::from_str::<HomeAction>(&line).unwrap(), action);
+    }
+
+    fn testkit_report() -> WeighingReport {
+        WeighingReport {
+            winner: Some(Faction::Tidewardens),
+            reason: EndReason::Timeout,
+            end_tick: 10,
+            standing: PerFaction {
+                tidewardens: 1050,
+                ironcrown: 450,
+            },
+            anchors_destroyed: PerFaction {
+                tidewardens: 3,
+                ironcrown: 2,
+            },
+            hands_lost: PerFaction {
+                tidewardens: 2,
+                ironcrown: 3,
+            },
+            aether_at_bell: PerFaction {
+                tidewardens: 410,
+                ironcrown: 280,
+            },
+        }
+    }
+
     #[test]
     fn a_new_home_starts_with_400_aether_two_idle_benches_and_the_held_rows_free() {
         let sim = HomeSim::new(
