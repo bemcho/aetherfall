@@ -26,6 +26,9 @@ mod driver;
 mod hud;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod hud_alerts;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod hud_format;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
@@ -83,6 +86,9 @@ use crate::{
 };
 
 use self::{layout::TableLayout, scene::FactionMarks, text::HomeText};
+
+#[cfg(test)]
+use crate::tests::Scratch;
 
 const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
@@ -226,6 +232,66 @@ fn toggle_preview(
         }
     }
 }
+
+/// The Home HUD tests' app: `base_app` on the built-in Table and text, the driver's systems and
+/// the HUD, with `sim` standing where the driver started it and the clock paused.
+#[cfg(test)]
+pub(crate) fn home_app_with(sim: af_home::sim::HomeSim) -> App {
+    use af_home::rate::{HomeRate, HomeSpeed};
+
+    use crate::{tests::base_app, ui_theme::add_ui_theme};
+
+    let scratch = Scratch::new(&format!(
+        "home-app-{}",
+        std::thread::current().name().unwrap_or("test")
+    ));
+    let save_path = scratch.0.join("home-save.ron");
+    let mut app = base_app(&scratch, &[]);
+    app.insert_resource(Time::<Fixed>::from_hz(20.0))
+        .insert_resource(PreviewTable {
+            layout: layout::builtin_table(),
+            text: HomeText::builtin().expect("the home text loads"),
+        })
+        .insert_state(AppState::Loading)
+        .insert_resource(pick::HomeSelection::default())
+        .insert_resource(HomeScratch(scratch));
+    add_ui_theme(&mut app);
+    driver::add_driver(&mut app, None, false, Some(save_path.as_path()));
+    hud::add_hud(&mut app);
+    app.update();
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Home);
+    app.update();
+
+    let mut game = app.world_mut().resource_mut::<driver::HomeGame>();
+    game.log = af_home::trace::HomeLog::new(sim.data().hash(), None, sim.setup().clone());
+    game.rate = HomeRate::new(sim.data().clock.fast_multiplier);
+    game.sim = sim;
+    game.speed = HomeSpeed::Paused;
+    game.outbox.clear();
+    app
+}
+
+/// The text of every node marked `C`, sorted.
+#[cfg(test)]
+pub(crate) fn texts<C: Component>(app: &mut App) -> Vec<String> {
+    let world = app.world_mut();
+    let mut lines: Vec<String> = world
+        .query_filtered::<&Text, With<C>>()
+        .iter(world)
+        .map(|text| text.0.clone())
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// Keeps the test's scratch folder until the app is dropped.
+#[cfg(test)]
+#[derive(Resource)]
+struct HomeScratch(
+    #[allow(dead_code, reason = "held only so its folder is removed with the app")] Scratch,
+);
 
 #[cfg(test)]
 mod tests;

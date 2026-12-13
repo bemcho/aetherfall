@@ -2,13 +2,24 @@
 
 Game features and bugs, by priority. Work top down within your line, skipping blocked items. Tooling defects, including the asset pipeline and build or playtest setup, go in `todo-issues.md`. Read this queue before starting game work, delete each item in the commit that finishes it and report relevant open items. Each gives the goal, files, proof, source and size (S, M or L).
 
-**Who takes what (2026-12-13).** Each lead takes up to seven ready assignments in their lines, including active assignments draining on the old controller. The bold tag identifies the lead for each row. Check live jobs, journal claims and linked worktrees across both lanes and the old controller before claiming work. Give each job a brief, linked worktree and branch for one assigned scope. Keep existing branch claims and record each new claim with its branch beside the tag and in the Dark Factory journal. Keep IDs stable, delete completed items in their finishing commits and clear satisfied `needs:` references when deleting.
+**Who takes what (2026-12-13).** Count all active assignments once, including work draining on earlier controllers. The bold tag identifies the lead for each row. Check live jobs, journal claims and linked worktrees across all lanes and the old controller before claiming work. Give each job a brief, linked worktree and branch for one assigned scope. Keep existing branch claims and record each new claim with its branch beside the tag and in the Dark Factory journal. Keep IDs stable, delete completed items in their finishing commits and clear satisfied `needs:` references when deleting.
 
 As a lane nears completion, slice the next planned research in `/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/` into concrete queue tasks. Preserve source IDs and order, link sources, check dependencies, state acceptance proof, and avoid duplicates or speculative scope.
 
-**Two leads.** [agent1] owns B Battles, M Theme and assets, and [U Elevated UI 1:1 with the mocks](#line-u-elevated-ui-11-with-the-mocks). [agent2] owns R Research, Home and Rock City gameplay, and the Science Bench. Each lead runs Dark Factory for their own lane and delivers its fully verified revisions directly to local `main`.
+**Four leads.** Row tags assign remaining work. Each lead runs Dark Factory for their own lane and delivers verified revisions to local `main`.
 
-**Handoff to [agent2].** Before claiming ready R work, review live Dark Factory jobs, journal claims and linked task worktrees with [agent1]. Leave active branch claims and assigned scopes in place and skip overlapping work. [agent1] retains `task/r026-dragproof` through delivery. Its R025 claim covers HomeSim tests only, and the interactive Bench drops remain open. Full M9 Home app work at R007 waits for B116. Keep the existing Rock City preview and follow the listed dependencies for R014 and the M10 app work.
+| Lead | Initial slots | Scope and first work |
+| --- | ---: | --- |
+| [agent1] | 4 | Shared rendering, UI, theme, U and remaining M rows. Finish M012 camera, materials, sky, lighting, motion and M023 Bench feedback. Coordinate shared files. |
+| [agent2] | 4 | R, Home gameplay, research and Science Bench. Start R007, interactive Bench work and R052 using the shared report contract. |
+| [agent3] | 4 | Rock City M013–M016 and M020–M021. Resolve placements and load the existing kit, show a hall bay and tank, then dress the plaza, WeighHouse and underside. |
+| [agent4] | 3 | B and M011. Reconcile M3/M3R, prioritize visible battlefield and unit work alongside gameplay, then progress through B116. |
+
+**Startup and ownership.** The owner starts the new leads. Battle development resumes in Agent 4’s lane on startup. Keep Rock City as default and retain F9. No non-battle task depends on battle development or acceptance, including through shared work or closing walks. Coordinate real transitions separately when both interfaces exist.
+
+**Existing claims take precedence.** [agent1] keeps `b030-f9walk`, `b034-footprint`, `b031-distinct`, `b035-regroup`, `b036-pool`, `home-report-reason`, `m014-surface` and `m014-atlas` through delivery. Check live receipts before taking any remaining scope. Never duplicate a queued, active or verified slice. Do not revive blocked jobs automatically.
+
+**Handoff to [agent2].** Before claiming ready R work, review live Dark Factory jobs, journal claims and linked task worktrees with [agent1]. Leave active branch claims and assigned scopes in place and skip overlapping work. [agent1] retains `task/r026-dragproof` through delivery. Its R025 claim covers HomeSim tests only, and the interactive Bench drops remain open. Start R007 immediately from ordinary startup and the existing Home entry points. Keep the Rock City preview and prioritize the live Science Bench, including R025's open interaction work. Use the Home-only R014 closeout for M10 app work. [agent1] prioritizes visible art using the existing preview and supplies styling from the widgets already in the app.
 
 ## Open now
 
@@ -17,8 +28,8 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
   [/home/bemcho/.local/state/roadside-queue/000d930a44064f0e9a2664f34a04b4a1/out/target/playtest/walk-vigil-1500-720x400-1x/vigil-1500-720x400-1x-selected.png](/home/bemcho/.local/state/roadside-queue/000d930a44064f0e9a2664f34a04b4a1/out/target/playtest/walk-vigil-1500-720x400-1x/vigil-1500-720x400-1x-selected.png) · [/home/bemcho/.local/state/roadside-queue/000d930a44064f0e9a2664f34a04b4a1/out/target/playtest/walk-vigil-1500-720x400-2x/vigil-1500-720x400-2x-selected.png](/home/bemcho/.local/state/roadside-queue/000d930a44064f0e9a2664f34a04b4a1/out/target/playtest/walk-vigil-1500-720x400-2x/vigil-1500-720x400-2x-selected.png)
 - **B012 complete.** Local `main` contains `task/b012-overhang` at `56532e3`. The deck ring's radius is bounded by the nearest shared edge with a detached section. At 1,500 m, `the_sink_ring_stops_at_its_detached_south_section` checks the 1 m radius at The Sink's surviving edge and the visible compact marker centered on the selected squad. DF `test` job `dabb90840d234f8595df32e925e5ab54` passed the unfiltered workspace suite on `aec0098`, whose tree matches the `64fb0ab` main merge. The quiet log reports aggregate results. [/home/bemcho/.local/state/roadside-queue/dabb90840d234f8595df32e925e5ab54/run.log](/home/bemcho/.local/state/roadside-queue/dabb90840d234f8595df32e925e5ab54/run.log)
 - The standard M3 firefight walk passed with combat losses, both seats' orders and clean walk and fixture replays. On `98c91b5`, verify `6d2531cf8e444a1a8ac8365aea6b6cea` passed the 200 m and 1,500 m firefight capture groups. B030 still needs the evidence inventory, live off-screen ping proof and the M3 T13 visual and person checks. M3R still needs Shell runtime walks and capacity measurements. B015's starter walk and B017's Aetherfall consumer verification remain outstanding. [/home/bemcho/.local/state/roadside-queue/6d2531cf8e444a1a8ac8365aea6b6cea/run.log](/home/bemcho/.local/state/roadside-queue/6d2531cf8e444a1a8ac8365aea6b6cea/run.log)
-- The M15 checker, schema, licence checks and pack builder (R031–R034) are on main. Packsmith publication (R005) still needs a remote SHA receipt. Full Home app work (R007) waits for B116. The R025 HomeSim test claim leaves interactive Bench drops open, and R027 still needs the Long Count walk.
-- **Owner priority preview (2026-12-13).** `173c5f1` includes the grey-box Rock City Table from `task/rock-start` and the preview increments from `task/bench-preview`, `task/preview-sky` and `task/preview-walk`. The no-scenario walk toggled the off-by-default sky and cloud sea on and off with F6, opened and closed the Home overview with F7, and opened Science Bench with F8, advanced one day with F5 and closed it with F8. The preview uses an isolated in-memory `HomeSim` without a campaign save. The walk made two F9 round trips between the Table and the same paused battle and exited cleanly through Pause and Quit confirmation. F12 was logged as the agent-playtest shortcut at startup. Explicit battle starts still enter battle. B116, full M9 acceptance and the dressed Table walks remain open. [/home/bemcho/.local/state/roadside-queue/27d0040838aa4dea9ea9b33d1b2b0dea/out/target/playtest/walk-rock-preview](/home/bemcho/.local/state/roadside-queue/27d0040838aa4dea9ea9b33d1b2b0dea/out/target/playtest/walk-rock-preview)
+- The M15 checker, schema, licence checks and pack builder (R031–R034) are on main. R007 is ready now. The R025 HomeSim test claim leaves interactive Bench drops open, and R027 still needs the Long Count walk.
+- **Owner priority preview (2026-12-13).** `173c5f1` includes the grey-box Rock City Table from `task/rock-start` and the preview increments from `task/bench-preview`, `task/preview-sky` and `task/preview-walk`. The no-scenario walk toggled the off-by-default sky and cloud sea on and off with F6, opened and closed the Home overview with F7, and opened Science Bench with F8, advanced one day with F5 and closed it with F8. The preview uses an isolated in-memory `HomeSim` without a campaign save. The walk made two F9 round trips between the Table and the same paused battle and exited cleanly through Pause and Quit confirmation. F12 was logged as the agent-playtest shortcut at startup. Explicit battle starts still enter battle. B116 and full M9 battle-transition acceptance remain open and paused. The Home-only R014 and dressed Table walks remain open. [/home/bemcho/.local/state/roadside-queue/27d0040838aa4dea9ea9b33d1b2b0dea/out/target/playtest/walk-rock-preview](/home/bemcho/.local/state/roadside-queue/27d0040838aa4dea9ea9b33d1b2b0dea/out/target/playtest/walk-rock-preview)
 - **B010 complete.** `README.md` documents ordinary Rock City startup with Cargo and the retained binary, the asset root, F5–F9, preview limits and persistence. It retains both battle examples. DF verify `012826da151442828a03736552f4281b` passed on `integration-agent1` at `08e0350`. The retained `skeleton` and `sink_flood_and_fall` examples both reached `Game ready`, showed bundled Inter Regular and IBM Plex Mono Medium with no fallback observed in the Match HUD, and exited cleanly via F12. [/home/bemcho/.local/state/roadside-queue/012826da151442828a03736552f4281b/run.log](/home/bemcho/.local/state/roadside-queue/012826da151442828a03736552f4281b/run.log) · [/home/bemcho/.local/state/roadside-queue/012826da151442828a03736552f4281b/out/target/playtest/walk-retained-skeleton.oj7T9V/game.log](/home/bemcho/.local/state/roadside-queue/012826da151442828a03736552f4281b/out/target/playtest/walk-retained-skeleton.oj7T9V/game.log) · [/home/bemcho/.local/state/roadside-queue/012826da151442828a03736552f4281b/out/target/playtest/walk-retained-sink-flood.qafVLq/game.log](/home/bemcho/.local/state/roadside-queue/012826da151442828a03736552f4281b/out/target/playtest/walk-retained-sink-flood.qafVLq/game.log)
 - The handmade Table kit still needs hydrated asset and visual proof. The dressed Table sky, fog and parallax at both zooms, glow and motion still need live proof. The skeleton font audit found all four M005 roles with no fallback observed. Board 11 font proof for the final U001 render remains open. The queued resize and restart passed, and U019 still needs the owner desktop proof. U018's five layouts still need owner designs.
 - **U025 complete.** On `54ec6a8`, DF test passed all 606 app tests, including `disabled_dialog_row_stays_dim_during_keyboard_and_pointer_navigation`. DF verify passed Pause, Settings, resolution confirmation and clean keyboard and mouse Quit exits at 720×400 and 1×. Automated screenshot checks found the light upper and dark lower bevels on both brass choices under keyboard focus and mouse hover. The ordinary startup walks repeated the settled button checks and both clean exits with Reduce Motion off. [/home/bemcho/.local/state/roadside-queue/f14348c7a0d0452a9bc402fd84497b27/run.log](/home/bemcho/.local/state/roadside-queue/f14348c7a0d0452a9bc402fd84497b27/run.log) · [/home/bemcho/.local/state/roadside-queue/1fde2d2620264e96a63abf35a60884b8/run.log](/home/bemcho/.local/state/roadside-queue/1fde2d2620264e96a63abf35a60884b8/run.log) · [/home/bemcho/.local/state/roadside-queue/1fde2d2620264e96a63abf35a60884b8/out/target/playtest](/home/bemcho/.local/state/roadside-queue/1fde2d2620264e96a63abf35a60884b8/out/target/playtest)
@@ -34,14 +45,16 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
 
 ## Working in parallel
 
-**Dark Factory lanes.** Use one flow per lead. All new worker jobs go to the owning lane. The existing `aetherfall` controller only drains active jobs in place with their current claims, scopes and evidence. Keep each active assignment in its original flow and account for it once against its lead’s seven slots and resource budget. Reduce new admissions by the slots and resources still held for that lead in the old flow, and reconcile those holds before reclaiming capacity. Keep both lanes and draining jobs under the same host admission limits.
+**Dark Factory lanes.** Use one flow per lead. Keep active jobs in their original flows. Count draining jobs against their current lead and shared host limits. Reconcile reservations before new admissions. The following names are targets for setup, not evidence that a lane is running.
 
 | Lead | DF group | Integration branch | Linked checkout | Flow manifest |
 | --- | --- | --- | --- | --- |
 | [agent1] | `aetherfall-agent1` | `integration-agent1` | `$DF_WT/integration-agent1` | `$DF_WT/aetherfall-agent1-flow.json` |
 | [agent2] | `aetherfall-agent2` | `integration-agent2` | `$DF_WT/integration-agent2` | `$DF_WT/aetherfall-agent2-flow.json` |
+| [agent3] | `aetherfall-agent3` | `integration-agent3` | `$DF_WT/integration-agent3` | `$DF_WT/aetherfall-agent3-flow.json` |
+| [agent4] | `aetherfall-agent4` | `integration-agent4` | `$DF_WT/integration-agent4` | `$DF_WT/aetherfall-agent4-flow.json` |
 
-**Capacity.** Set each lane’s `cap` and lead’s `line_limits` entry to 7, and set each job’s `line` to its lead. Use `cpu`, `ram_gb`, `vram_gb`, `gpu_percent` and `disk_gb` in manifest `resources` for ceilings and in job `resources` for numeric estimates. Budget each lead up to 5 logical CPUs, 11 GiB RAM, 2 GiB VRAM, 40% GPU and 18 GiB scratch. Together the lanes have up to 10 logical CPUs, 22 GiB RAM, 4 GiB VRAM, 80% GPU and 36 GiB scratch, including work still draining. These estimates guide admission. Live usage can exceed them. [agent1] manages the desktop and OS reserve with `df-budget`, checks headroom and active holds with `df-budget list` before allocating or renewing capacity, and releases holds as work drains.
+**Capacity.** Target 15 concurrent assignments total, initially 4/4/4/3 in lead order. Coordinate each lane’s `cap` and `line_limits` before dispatch. Set each job’s `line` to its lead. Keep CPU, RAM, VRAM, GPU and scratch estimates in DF. Share the existing host budget across all four lanes. The lanes have up to 10 logical CPUs, 22 GiB RAM, 4 GiB VRAM, 80% GPU and 36 GiB scratch, including work still draining. These estimates guide admission. Live usage can exceed them. [agent1] manages the desktop and OS reserve with `df-budget`, checks headroom and active holds with `df-budget list` before allocating or renewing capacity, and releases holds as work drains.
 
 **Checks and playtests.** Workers commit their assigned scope in their linked task checkout. Dark Factory handles routine branch checks, independent reviews, integration staging and verification, reporting, and escalation automatically. DF runs only `pwq check` (format and Clippy) on task branches. It runs `build`, `test`, `gate` and `verify` on clean, committed integration revisions, batching compatible changes. Workers leave queue submissions and verification to DF and use the checklist commands as evidence requirements. Each test arrow names the assertion to check in the integration test job. Add indicated regressions or walk coverage when missing. Use each external repo’s own checks. Keep snapshots, mutable Cargo target and build directories, and retained outputs isolated. Shared registry downloads and configured sccache are safe.
 
@@ -51,13 +64,15 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
 
 **Sync with local main.** Sync each lane to the latest local `main` before staging more work. While a stage pins a lane tip, defer its sync and resume when the pin is released. If sync conflicts, block staging and delivery for the affected lane until resolved. In the serialized delivery slot, check again that the candidate contains the current local `main` tip. If `main` has advanced beyond the candidate, sync the lane and require fresh passing DF verification for the exact changed candidate before delivery.
 
-**One writer per file.** [agent1] coordinates shared file reservations across both lanes and the draining controller in the journal. The reserved writer prepares a small commit for the owning lane and edits only the owning line’s section. If two edits overlap, the second lead waits for the first change, reconciles both contracts with the first lead and lets DF verify the resulting revision. This covers `Cargo.toml`, `Cargo.lock`, crate manifests, `crates/aetherfall/src/{main,lib,app,args}.rs` (current wiring in lib), `arch-readme.md`, `pwq.json`, `README.md`, `AGENTS.md`, its import pointer `CLAUDE.md` and this queue. Keep the pointer intact. B supplies battle adapters and shared camera hooks, R supplies Home calls and home-only headless handlers, and M supplies theme and asset hooks. U reserves mock startup and verify wiring, assembles `mock_ui/{mod,views}.rs` and agrees field and control IDs with R before a board lands. Hand the owning lead a patch for foreign call sites. Keep parallel work on disjoint rows, assets or tests and assemble shared modules through the reserved writer.
+**One writer per file.** [agent1] coordinates shared file reservations across all lanes and the draining controller in the journal. The reserved writer prepares a small commit for the owning lane and edits only the owning line’s section. If two edits overlap, the second lead waits for the first change, reconciles both contracts with the first lead and lets DF verify the resulting revision. This covers `Cargo.toml`, `Cargo.lock`, crate manifests, `crates/aetherfall/src/{main,lib,app,args}.rs` (current wiring in lib), `arch-readme.md`, `pwq.json`, `README.md`, `AGENTS.md`, its import pointer `CLAUDE.md` and this queue. Keep the pointer intact. R uses the existing camera and app hooks for Home calls and home-only headless handlers, and M supplies theme and asset hooks. Coordinate R052's shared data contract through the `af_sim` owner. Coordinate battle hooks with [agent4]. U reserves mock startup and verify wiring, assembles `mock_ui/{mod,views}.rs` and agrees field and control IDs with R before a board lands. Hand the owning lead a patch for foreign call sites. Keep parallel work on disjoint rows, assets or tests and assemble shared modules through the reserved writer.
 
-**Reading items.** Each linked heading gives the plan path for its T (task) numbers. Paths below use crate names for `crates/<crate>/src`, bare Rust files for `crates/aetherfall/src` and `home/` for its Home module. Board numbers refer to the [mock canvas](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/mockups/2026-12-11-research-screens/project/canvas.json). Serial items stay with one worker for the stated reason. Wait for plan prerequisites and serialize edits to the same file across both leads. A crate prefix followed by `tests/` refers to its integration tests. Bare Python files are in packsmith. Template crate paths start under its `crates/`. Keep direct Cargo build and target directories private to the checkout. Milestone closeouts include the plan’s docs, evidence and acceptance checks.
+**Reading items.** Each linked heading gives the plan path for its T (task) numbers. Paths below use crate names for `crates/<crate>/src`, bare Rust files for `crates/aetherfall/src` and `home/` for its Home module. Board numbers refer to the [mock canvas](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/mockups/2026-12-11-research-screens/project/canvas.json). Serial items stay with one worker for the stated reason. Use the queue’s 2026-12-13 priority and row scopes for scheduling where linked plans still call for unfinished battle work. Honor the remaining plan prerequisites and serialize edits to the same file across all leads. A crate prefix followed by `tests/` refers to its integration tests. Bare Python files are in packsmith. Template crate paths start under its `crates/`. Keep direct Cargo build and target directories private to the checkout. Milestone closeouts include their docs and evidence. Keep existing regression coverage and use the Home-only checks below for non-battle closeouts. Track any unimplemented battle scenario, adapter or acceptance proof separately until its interfaces are ready.
 
 # Line B: Battles
 
-**[agent1]** Owns `af_sim`, `af_bot`, battle commands in `af_headless`, battle RON, scenarios and fixtures, app camera, input, selection, sync, views, soldiers, flow, menus, results and battle sound. R supplies Home requests. M supplies styles and the non-battle loop.
+**[agent4]** Owns `af_sim`, `af_bot`, battle commands in `af_headless`, battle RON, scenarios and fixtures, battle camera, input, selection, sync, views, soldiers, flow, menus, results and battle sound. R supplies Home requests for the battle adapters. M supplies styles and the non-battle loop.
+
+On Agent 4 startup, reconcile existing battle work with local main and DF receipts before admitting new work. Keep one visible work item active when eligible.
 
 ## High priority
 
@@ -65,127 +80,127 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
 
 ### [Shared](/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/plans/2026-12-12-shared-pause-and-selection.md) · template first, then Aetherfall
 
-- [ ] **[agent1]** **[task/b014-select]** **B014 Extract unit click geometry and selection helpers.** `gt_select/src/`. `pwq test` → hit order and selection parity. Shared T2. M.
-- [ ] **[agent1]** **B015 Use both helpers in the RTS starter.** `starters/rts/src/`. `pwq verify` → starter Pause and selection. Shared T3. M. needs: B014. Claimed on `task/b015-starter`.
-- [ ] **[agent1]** **B016 Publish the verified template revision and tag.** `rust-game-template/Cargo.lock`. `pwq gate` and `pwq verify` then compare remote tag and main SHA for the shared Pause and selection release. Shared T4. S. Serial, consumers need one published PIN. needs: B015.
-- [ ] **[agent1]** **B017 Pin template main for shared Pause and click selection.** `Cargo.toml`, `Cargo.lock`, `pause.rs`, `input.rs`, `select.rs`. `pwq verify` → skeleton Settings, orders and replay hashes. Shared T5. L. Serial, preserve elevation support. needs: B016.
+- [ ] **[agent4]** **[task/b014-select]** **B014 Extract unit click geometry and selection helpers.** `gt_select/src/`. `pwq test` → hit order and selection parity. Shared T2. M.
+- [ ] **[agent4]** **B015 Use both helpers in the RTS starter.** `starters/rts/src/`. `pwq verify` → starter Pause and selection. Shared T3. M. needs: B014. Claimed on `task/b015-starter`.
+- [ ] **[agent4]** **B016 Publish the verified template revision and tag.** `rust-game-template/Cargo.lock`. `pwq gate` and `pwq verify` then compare remote tag and main SHA for the shared Pause and selection release. Shared T4. S. Serial, consumers need one published PIN. needs: B015.
+- [ ] **[agent4]** **B017 Pin template main for shared Pause and click selection.** `Cargo.toml`, `Cargo.lock`, `pause.rs`, `input.rs`, `select.rs`. `pwq verify` → skeleton Settings, orders and replay hashes. Shared T5. L. Serial, preserve elevation support. needs: B016.
 
 ### [M3](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m3-squads-fire-sight.md)
 
-- [ ] **[agent1]** **B023 Verify suppression in the high-cover encounters and open-deck duel.** `af_sim/combat.rs`. `pwq test` → a Bulwark behind Bellwether's north-west outcrop reaches 8,700 suppression at tick 118 under Tideline fire and 9,000 at tick 138 under Stormlance fire in a separate run. In the open-deck Bulwark–Tideline duel with suppression enabled, verify that the Tideline is first Pinned at tick 143. M3 T6. M.
-- [ ] **[agent1]** **[task/b028-pylon-input]** (partial, app Pylon pointer routing and tick + 1 stamping) **B028 Route A, H and smart clicks.** `pick.rs`, `input.rs`. `pwq test` → tick + 1 orders. M3 T11. M.
-- [ ] **[agent1]** **[task/b029-firstframe]** (partial, first-frame readouts for newly visible squads) **B029 Show losses and incoming fire.** `readout.rs`, `hud.rs`. `pwq test` → bars, tracers and ping expiry. M3 T12. M.
-- [ ] **[agent1]** **[task/b030-zoom]** (partial, firefight contact captures at 200 m and 1,500 m) **[task/b030-evidence]** (partial, offline visual inventory) **[task/b030-halt]** (partial, sustained halt regression in the sim) **[task/b030-live]** (partial, DF registration of the off-screen ping and B010 font walks) **B030 Accept deck combat.** `pwq.json`. `pwq verify` → firefight hashes. M3 T13. M. Serial, combined walk. Verify `fa0994d62d844d70a4005d3336089fc5` passed the firefight walk and replay checks. Retain the T13 screenshot and person checks for selection, orders, cover, fog, tracers, readouts, the off-screen attack ping and squads halting without jitter. Partial claim on `task/b030-proof` for offline tests of the walk adapter's handling of missing evidence, wrong input progression and replay errors, with acceptance thresholds unchanged.
+- [ ] **[agent4]** **B023 Verify suppression in the high-cover encounters and open-deck duel.** `af_sim/combat.rs`. `pwq test` → a Bulwark behind Bellwether's north-west outcrop reaches 8,700 suppression at tick 118 under Tideline fire and 9,000 at tick 138 under Stormlance fire in a separate run. In the open-deck Bulwark–Tideline duel with suppression enabled, verify that the Tideline is first Pinned at tick 143. M3 T6. M.
+- [ ] **[agent4]** **[task/b028-pylon-input]** (partial, app Pylon pointer routing and tick + 1 stamping) **B028 Route A, H and smart clicks.** `pick.rs`, `input.rs`. `pwq test` → tick + 1 orders. M3 T11. M.
+- [ ] **[agent4]** **[task/b029-firstframe]** (partial, first-frame readouts for newly visible squads) **B029 Show losses and incoming fire.** `readout.rs`, `hud.rs`. `pwq test` → bars, tracers and ping expiry. M3 T12. M.
+- [ ] **[agent4]** **[task/b030-zoom]** (partial, firefight contact captures at 200 m and 1,500 m) **[task/b030-evidence]** (partial, offline visual inventory) **[task/b030-halt]** (partial, sustained halt regression in the sim) **[task/b030-live]** (partial, DF registration of the off-screen ping and B010 font walks) **B030 Accept deck combat.** `pwq.json`. `pwq verify` → firefight hashes. M3 T13. M. Serial, combined walk. Verify `fa0994d62d844d70a4005d3336089fc5` passed the firefight walk and replay checks. Retain the T13 screenshot and person checks for selection, orders, cover, fog, tracers, readouts, the off-screen attack ping and squads halting without jitter. Partial claim on `task/b030-proof` for offline tests of the walk adapter's handling of missing evidence, wrong input progression and replay errors, with acceptance thresholds unchanged.
   - **[task/b030-views]** (partial) queue independent `--contact-zoom 200` and `--contact-zoom 1500` verify groups with isolated tags and preserve the standard walk.
   - **[task/b030-index]** (partial) inventory contact and tracer captures at both zooms alongside the standard series. Keep historical runs readable and add a strict zoom check for new runs. Visual acceptance still requires inspection.
   - **[task/b030-ping]** (partial) add the opt-in `--offscreen-ping` variant to capture a real incoming-fire ping with the targeted squad offscreen. Queue registration and live validation remain open.
 
 ### [M3R](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-12-unit-ragdoll-soldiers.md) · scaled Roadside port · after M3 combat, fog, goldens and walk
 
-- [ ] **[agent1]** **[task/b031-wire]** (partial, soldier probe config and clock tests) **[task/b031-matrix]** (partial, offline capacity aggregation) **B031 Measure simultaneous falls before choosing capacity.** `soldiers/probe.rs`, `pwq.json`. `pwq verify` → --soldier-probe frame and solver percentiles. M3R T1. L. Serial, performance decides tier. Partial claim on `task/b031-protocol` for probe documentation.
-- [ ] **[agent1]** **B032 Port scaled Roadside soldier assets and fallback.** `assets/models/shells/`, `soldiers/assets.rs`. `pwq test` → missing asset fallback and dimensions. M3R T2. L. The Tripo models are the owner's (2026-12-12): record provenance only. Partial claim on `task/b036-lossproof` for compiling and exercising the existing asset and fallback tests. Runtime asset and fallback evidence remains open.
-- [ ] **[agent1]** **[task/b033-sample]** (partial, simulation step samples for casualty accounting) **B033 Transfer each loss once.** `soldiers/events.rs`, `sync.rs`. `pwq test` → multiple steps per frame. M3R T3. M. Partial claim on `task/b036-lossproof` for existing loss deduplication tests. Runtime transfer across simulation steps remains open.
-- [ ] **[agent1]** **[task/b034-follow]** (partial, Hand follow camera) **B034 Keep one selectable Hand.** `pick.rs`, `readout.rs`. `pwq test` → follow and select five bodies as one. M3R T4. M.
-- [ ] **[agent1]** **B035 Animate five stable slots.** `soldiers/formation.rs`, `soldiers/lod.rs`. `pwq test` → budget and foot placement. M3R T5. L. Partial claim on `task/b036-lossproof` for existing formation and LOD tests. Runtime slot stability and foot placement remain open.
-- [ ] **[agent1]** **B036 Port scaled Roadside ragdoll and retirement.** `soldiers/physics.rs`, `soldiers/surfaces.rs`. `pwq test` → finite edge contacts and cleanup. M3R T6. L. Partial claim on `task/b036-lossproof` for existing surface, retirement and burst tests. Live edge contacts and bounded cleanup still need Shell walk evidence in B037.
-- [ ] **[agent1]** **[task/b037-fallback]** (partial, standalone fallback walk preparation) **B037 Accept the soldier port.** `pwq.json`, `data/scenarios/`. `pwq verify` → shell-close, shell-fight, shell-edge, shell-load and shell-fallback traces and replay parity. M3R T7. L. Serial, before M4.
+- [ ] **[agent4]** **[task/b031-wire]** (partial, soldier probe config and clock tests) **[task/b031-matrix]** (partial, offline capacity aggregation) **B031 Measure simultaneous falls before choosing capacity.** `soldiers/probe.rs`, `pwq.json`. `pwq verify` → --soldier-probe frame and solver percentiles. M3R T1. L. Serial, performance decides tier. Partial claim on `task/b031-protocol` for probe documentation.
+- [ ] **[agent4]** **B032 Port scaled Roadside soldier assets and fallback.** `assets/models/shells/`, `soldiers/assets.rs`. `pwq test` → missing asset fallback and dimensions. M3R T2. L. The Tripo models are the owner's (2026-12-12): record provenance only. Partial claim on `task/b036-lossproof` for compiling and exercising the existing asset and fallback tests. Runtime asset and fallback evidence remains open.
+- [ ] **[agent4]** **[task/b033-sample]** (partial, simulation step samples for casualty accounting) **B033 Transfer each loss once.** `soldiers/events.rs`, `sync.rs`. `pwq test` → multiple steps per frame. M3R T3. M. Partial claim on `task/b036-lossproof` for existing loss deduplication tests. Runtime transfer across simulation steps remains open.
+- [ ] **[agent4]** **[task/b034-follow]** (partial, Hand follow camera) **B034 Keep one selectable Hand.** `pick.rs`, `readout.rs`. `pwq test` → follow and select five bodies as one. M3R T4. M.
+- [ ] **[agent4]** **B035 Animate five stable slots.** `soldiers/formation.rs`, `soldiers/lod.rs`. `pwq test` → budget and foot placement. M3R T5. L. Partial claim on `task/b036-lossproof` for existing formation and LOD tests. Runtime slot stability and foot placement remain open.
+- [ ] **[agent4]** **B036 Port scaled Roadside ragdoll and retirement.** `soldiers/physics.rs`, `soldiers/surfaces.rs`. `pwq test` → finite edge contacts and cleanup. M3R T6. L. Partial claim on `task/b036-lossproof` for existing surface, retirement and burst tests. Live edge contacts and bounded cleanup still need Shell walk evidence in B037.
+- [ ] **[agent4]** **[task/b037-fallback]** (partial, standalone fallback walk preparation) **B037 Accept the soldier port.** `pwq.json`, `data/scenarios/`. `pwq verify` → shell-close, shell-fight, shell-edge, shell-load and shell-fallback traces and replay parity. M3R T7. L. Serial, before M4.
 
 ## Medium priority
 
 ### [M4](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m4-economy-buildings-lift.md)
 
-- [ ] **[agent1]** **B038 Seed buildings and Command Cores.** `af_sim/build.rs`. `pwq test` → starting layout and goldens. M4 T1. L. Serial, layout.
-- [ ] **[agent1]** **B039 Compute lift and supply.** `af_sim/lift.rs`. `pwq test` → load limits. M4 T2. M.
-- [ ] **[agent1]** **B040 Guard placement.** `af_sim/build.rs`. `pwq test` → invalid footprints refused. M4 T3. M.
-- [ ] **[agent1]** **B041 Construct placed buildings.** `af_sim/build.rs`. `pwq test` → completion tick. M4 T4. M.
-- [ ] **[agent1]** **B042 Sell and clear footprints.** `af_sim/build.rs`. `pwq test` → walking squads stay valid. M4 T5. M.
-- [ ] **[agent1]** **B043 Pay Refinery income.** `af_sim/economy.rs`. `pwq test` → trickle and floods. M4 T6. M.
-- [ ] **[agent1]** **B044 Queue Barracks production.** `af_sim/economy.rs`. `pwq test` → blocked spawn and cost. M4 T7. M.
-- [ ] **[agent1]** **B045 Unlock Armory upgrades.** `af_sim/economy.rs`. `pwq test` → Tier 2 and reinforced Pylon. M4 T8. M.
-- [ ] **[agent1]** **B046 Target buildings.** `af_sim/combat.rs`. `pwq test` → structure damage. M4 T9. M.
-- [ ] **[agent1]** **B047 Remove swallowed buildings.** `af_sim/fall.rs`. `pwq test` → section loss cleanup. M4 T10. M.
-- [ ] **[agent1]** **B048 Resolve Walls and sight.** `af_sim/vision.rs`. `pwq test` → cover and blocked paths. M4 T11. M.
-- [ ] **[agent1]** **B049 Record west_opening.** `af_sim/tests/golden.rs`. `pwq test` → opening replay. M4 T12. M.
-- [ ] **[agent1]** **B050 Show building fog and economy.** `hud.rs`, `sync.rs`. `pwq test` → visible load and income. M4 T13. M.
-- [ ] **[agent1]** **B051 Preview builds and Sell.** `build_tool.rs`, `panels.rs`. `pwq test` → ghost validity and sale. M4 T14. M.
-- [ ] **[agent1]** **B052 Control production panels.** `panels.rs`. `pwq test` → Barracks and Armory actions. M4 T15. M.
-- [ ] **[agent1]** **B053 Accept the opening.** `pwq.json`. `pwq verify` → opening build and replay. M4 T16. M. Serial, milestone proof.
+- [ ] **[agent4]** **B038 Seed buildings and Command Cores.** `af_sim/build.rs`. `pwq test` → starting layout and goldens. M4 T1. L. Serial, layout.
+- [ ] **[agent4]** **B039 Compute lift and supply.** `af_sim/lift.rs`. `pwq test` → load limits. M4 T2. M.
+- [ ] **[agent4]** **B040 Guard placement.** `af_sim/build.rs`. `pwq test` → invalid footprints refused. M4 T3. M.
+- [ ] **[agent4]** **B041 Construct placed buildings.** `af_sim/build.rs`. `pwq test` → completion tick. M4 T4. M.
+- [ ] **[agent4]** **B042 Sell and clear footprints.** `af_sim/build.rs`. `pwq test` → walking squads stay valid. M4 T5. M.
+- [ ] **[agent4]** **B043 Pay Refinery income.** `af_sim/economy.rs`. `pwq test` → trickle and floods. M4 T6. M.
+- [ ] **[agent4]** **B044 Queue Barracks production.** `af_sim/economy.rs`. `pwq test` → blocked spawn and cost. M4 T7. M.
+- [ ] **[agent4]** **B045 Unlock Armory upgrades.** `af_sim/economy.rs`. `pwq test` → Tier 2 and reinforced Pylon. M4 T8. M.
+- [ ] **[agent4]** **B046 Target buildings.** `af_sim/combat.rs`. `pwq test` → structure damage. M4 T9. M.
+- [ ] **[agent4]** **B047 Remove swallowed buildings.** `af_sim/fall.rs`. `pwq test` → section loss cleanup. M4 T10. M.
+- [ ] **[agent4]** **B048 Resolve Walls and sight.** `af_sim/vision.rs`. `pwq test` → cover and blocked paths. M4 T11. M.
+- [ ] **[agent4]** **B049 Record west_opening.** `af_sim/tests/golden.rs`. `pwq test` → opening replay. M4 T12. M.
+- [ ] **[agent4]** **B050 Show building fog and economy.** `hud.rs`, `sync.rs`. `pwq test` → visible load and income. M4 T13. M.
+- [ ] **[agent4]** **B051 Preview builds and Sell.** `build_tool.rs`, `panels.rs`. `pwq test` → ghost validity and sale. M4 T14. M.
+- [ ] **[agent4]** **B052 Control production panels.** `panels.rs`. `pwq test` → Barracks and Armory actions. M4 T15. M.
+- [ ] **[agent4]** **B053 Accept the opening.** `pwq.json`. `pwq verify` → opening build and replay. M4 T16. M. Serial, milestone proof.
 
 ### [M5](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m5-links-underside.md)
 
-- [ ] **[agent1]** **B054 Seed link and grapple state.** `af_sim/links.rs`. `pwq test` → NotTargetable and layout replay. M5 T1. L. Serial, layout.
-- [ ] **[agent1]** **B055 Construct bridges.** `af_sim/links.rs`. `pwq test` → legal sockets and heads. M5 T2. M.
-- [ ] **[agent1]** **B056 Support span occupancy.** `af_sim/links/span.rs`. `pwq test` → entry and exit. M5 T3. M.
-- [ ] **[agent1]** **B057 Grapple between layers.** `af_sim/links/grapple.rs`. `pwq test` → transfer guards. M5 T4. M.
-- [ ] **[agent1]** **B058 Route link journeys.** `af_sim/nav.rs`. `pwq test` → deterministic paths. M5 T5. L.
-- [ ] **[agent1]** **B059 Cut or shoot heads.** `af_sim/links/cut.rs`. `pwq test` → Cut eligibility. M5 T6. M.
-- [ ] **[agent1]** **B060 Resolve bridge loss.** `af_sim/links/span.rs`. `pwq test` → falls and replan. M5 T7. M.
-- [ ] **[agent1]** **B061 Separate sight and fire by place.** `af_sim/{vision,combat}.rs`. `pwq test` → cross-layer exclusions. M5 T8. M.
-- [ ] **[agent1]** **B062 Target pillars and Gravity Cores.** `af_sim/combat.rs`. `pwq test` → fall fixture unchanged where required. M5 T9. M.
-- [ ] **[agent1]** **B063 Record plateau_raid.** `data/scenarios/plateau_raid.ron`. `pwq test` → replay and reference timing. M5 T10. M.
-- [ ] **[agent1]** **B064 Show links and Lip markers.** `scene.rs`, `sync.rs`. `pwq test` → socket alignment. M5 T11. M.
-- [ ] **[agent1]** **B065 Route B, C and G.** `link_orders.rs`, `input.rs`. `pwq test` → smart link orders. M5 T12. M.
-- [ ] **[agent1]** **B066 Toggle Underside.** `underside.rs`. `pwq test` → picking follows layer. M5 T13. M.
-- [ ] **[agent1]** **B067 Support soldiers on moving spans.** `soldiers/surfaces.rs`. `pwq test` → span removal drops bodies. M3R T8. M.
-- [ ] **[agent1]** **B068 Accept the raid.** `pwq.json`. `pwq verify` → raid replay and layer changes. M5 T14. M. Serial, milestone proof.
+- [ ] **[agent4]** **B054 Seed link and grapple state.** `af_sim/links.rs`. `pwq test` → NotTargetable and layout replay. M5 T1. L. Serial, layout.
+- [ ] **[agent4]** **B055 Construct bridges.** `af_sim/links.rs`. `pwq test` → legal sockets and heads. M5 T2. M.
+- [ ] **[agent4]** **B056 Support span occupancy.** `af_sim/links/span.rs`. `pwq test` → entry and exit. M5 T3. M.
+- [ ] **[agent4]** **B057 Grapple between layers.** `af_sim/links/grapple.rs`. `pwq test` → transfer guards. M5 T4. M.
+- [ ] **[agent4]** **B058 Route link journeys.** `af_sim/nav.rs`. `pwq test` → deterministic paths. M5 T5. L.
+- [ ] **[agent4]** **B059 Cut or shoot heads.** `af_sim/links/cut.rs`. `pwq test` → Cut eligibility. M5 T6. M.
+- [ ] **[agent4]** **B060 Resolve bridge loss.** `af_sim/links/span.rs`. `pwq test` → falls and replan. M5 T7. M.
+- [ ] **[agent4]** **B061 Separate sight and fire by place.** `af_sim/{vision,combat}.rs`. `pwq test` → cross-layer exclusions. M5 T8. M.
+- [ ] **[agent4]** **B062 Target pillars and Gravity Cores.** `af_sim/combat.rs`. `pwq test` → fall fixture unchanged where required. M5 T9. M.
+- [ ] **[agent4]** **B063 Record plateau_raid.** `data/scenarios/plateau_raid.ron`. `pwq test` → replay and reference timing. M5 T10. M.
+- [ ] **[agent4]** **B064 Show links and Lip markers.** `scene.rs`, `sync.rs`. `pwq test` → socket alignment. M5 T11. M.
+- [ ] **[agent4]** **B065 Route B, C and G.** `link_orders.rs`, `input.rs`. `pwq test` → smart link orders. M5 T12. M.
+- [ ] **[agent4]** **B066 Toggle Underside.** `underside.rs`. `pwq test` → picking follows layer. M5 T13. M.
+- [ ] **[agent4]** **B067 Support soldiers on moving spans.** `soldiers/surfaces.rs`. `pwq test` → span removal drops bodies. M3R T8. M.
+- [ ] **[agent4]** **B068 Accept the raid.** `pwq.json`. `pwq verify` → raid replay and layer changes. M5 T14. M. Serial, milestone proof.
 
 ### [M6](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m6-ownership-capture-match-end.md)
 
-- [ ] **[agent1]** **B069 Derive island owners.** `af_sim/capture.rs`. `pwq test` → layout hashes and ownership. M6 T1. M. Serial, layout.
-- [ ] **[agent1]** **B070 Count owned neutral lift.** `af_sim/lift.rs`. `pwq test` → supply after capture. M6 T2. S.
-- [ ] **[agent1]** **B071 Time unowned captures.** `af_sim/capture.rs`. `pwq test` → interruption resets. M6 T3. M.
-- [ ] **[agent1]** **B072 Capture enemy Pylons.** `af_sim/capture.rs`. `pwq test` → zero HP, relight, restore and seal. M6 T4. L.
-- [ ] **[agent1]** **B073 Transfer owner effects.** `af_sim/economy.rs`. `pwq test` → queues, floods and sight. M6 T5. M.
-- [ ] **[agent1]** **B074 Detach after 20 seconds.** `af_sim/lift.rs`. `pwq test` → threshold tick. M6 T6. M.
-- [ ] **[agent1]** **B075 Resolve three match endings.** `af_sim/outcome.rs`. `pwq test` → standing and tie order. M6 T7. M.
-- [ ] **[agent1]** **B076 Track MatchStats.** `af_sim/outcome.rs`. `pwq test` → loss counters. M6 T8. M.
-- [ ] **[agent1]** **B077 Stage capture_and_overload.** `af_sim/tests/golden.rs`. `pwq test` → golden plus two scenarios. M6 T9. M.
-- [ ] **[agent1]** **B078 Expose capture state.** `sync.rs`, `hud.rs`. `pwq test` → colours, fog and countdown. M6 T10. M.
-- [ ] **[agent1]** **B079 Add Core alert and Surrender to Pause.** `menu.rs`, `hud.rs`. `pwq test` → confirmation and resume. M6 T11. M.
-- [ ] **[agent1]** **B080 Show results.** `menu.rs`, `text.rs`. `pwq test` → outcome and F12. M6 T12. M.
-- [ ] **[agent1]** **B081 Reconcile casualties with results.** `soldiers/events.rs`. `pwq test` → MatchStats parity. M3R T8. M.
-- [ ] **[agent1]** **B082 Accept match endings.** `pwq.json`. `pwq verify` → capture-end and capture-end-timeout. M6 T13. M. Serial, milestone proof.
+- [ ] **[agent4]** **B069 Derive island owners.** `af_sim/capture.rs`. `pwq test` → layout hashes and ownership. M6 T1. M. Serial, layout.
+- [ ] **[agent4]** **B070 Count owned neutral lift.** `af_sim/lift.rs`. `pwq test` → supply after capture. M6 T2. S.
+- [ ] **[agent4]** **B071 Time unowned captures.** `af_sim/capture.rs`. `pwq test` → interruption resets. M6 T3. M.
+- [ ] **[agent4]** **B072 Capture enemy Pylons.** `af_sim/capture.rs`. `pwq test` → zero HP, relight, restore and seal. M6 T4. L.
+- [ ] **[agent4]** **B073 Transfer owner effects.** `af_sim/economy.rs`. `pwq test` → queues, floods and sight. M6 T5. M.
+- [ ] **[agent4]** **B074 Detach after 20 seconds.** `af_sim/lift.rs`. `pwq test` → threshold tick. M6 T6. M.
+- [ ] **[agent4]** **B075 Resolve three match endings.** `af_sim/outcome.rs`. `pwq test` → standing and tie order. M6 T7. M. Use the shared `EndReason` contract from R052.
+- [ ] **[agent4]** **B076 Track MatchStats.** `af_sim/outcome.rs`. `pwq test` → loss counters. M6 T8. M.
+- [ ] **[agent4]** **B077 Stage capture_and_overload.** `af_sim/tests/golden.rs`. `pwq test` → golden plus two scenarios. M6 T9. M.
+- [ ] **[agent4]** **B078 Expose capture state.** `sync.rs`, `hud.rs`. `pwq test` → colours, fog and countdown. M6 T10. M.
+- [ ] **[agent4]** **B079 Add Core alert and Surrender to Pause.** `menu.rs`, `hud.rs`. `pwq test` → confirmation and resume. M6 T11. M.
+- [ ] **[agent4]** **B080 Show results.** `menu.rs`, `text.rs`. `pwq test` → outcome and F12. M6 T12. M.
+- [ ] **[agent4]** **B081 Reconcile casualties with results.** `soldiers/events.rs`. `pwq test` → MatchStats parity. M3R T8. M.
+- [ ] **[agent4]** **B082 Accept match endings.** `pwq.json`. `pwq verify` → capture-end and capture-end-timeout. M6 T13. M. Serial, milestone proof.
 
 ## Low priority
 
 ### [M7](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m7-opponent-duels.md)
 
-- [ ] **[agent1]** **B083 Configure bot roles.** `data/balance.ron`, `af_bot/`. `pwq test` → interface smoke. M7 T1. M.
-- [ ] **[agent1]** **B084 Step bots through first build.** `af_bot/run.rs`. `pwq test` → queue step 1. M7 T2. M.
-- [ ] **[agent1]** **B085 Train first line squad.** `af_bot/queue.rs`. `pwq test` → step 2. M7 T3. S.
-- [ ] **[agent1]** **B086 Capture and hold next island.** `af_bot/orders.rs`. `pwq test` → bridge jobs. M7 T4. M.
-- [ ] **[agent1]** **B087 Schedule opening steps 4–6.** `af_bot/queue.rs`. `pwq test` → build order. M7 T5. M.
-- [ ] **[agent1]** **B088 Trace both openings.** `af_bot/tests/opening.rs`. `pwq test` → both seats repeat. M7 T6. M.
-- [ ] **[agent1]** **B089 Advance the lane.** `af_bot/orders.rs`. `pwq test` → Refinery and holder assignment. M7 T7. M.
-- [ ] **[agent1]** **B090 Build rear bridge.** `af_bot/orders.rs`. `pwq test` → expansion trace. M7 T8. M.
-- [ ] **[agent1]** **B091 Retreat from floods.** `af_bot/squads.rs`. `pwq test` → Sink timing. M7 T9. M.
-- [ ] **[agent1]** **B092 Launch 12-minute raid.** `af_bot/orders.rs`. `pwq test` → 12:00 orders. M7 T10. M.
-- [ ] **[agent1]** **B093 Launch assault.** `af_bot/orders.rs`. `pwq test` → 20:00 orders. M7 T11. M.
-- [ ] **[agent1]** **B094 Raid below Outer.** `af_bot/squads.rs`. `pwq test` → raider route. M7 T12. M.
-- [ ] **[agent1]** **B095 Answer Lip markers.** `af_bot/orders.rs`. `pwq test` → defender response. M7 T13. M.
-- [ ] **[agent1]** **B096 Record full bot matches.** `af_headless/matches.rs`. `pwq test` → both golden matches. M7 T14. L.
-- [ ] **[agent1]** **B097 Report batch measures.** `af_sim/measures.rs`, `data/playtest.ron`. `pwq test` → repeatable batch totals. M7 T15. M.
-- [ ] **[agent1]** **B098 Script duels.** `af_headless/duels.rs`. `pwq test` → duel verdicts. M7 T16. M.
-- [ ] **[agent1]** **B099 Enable --bot.** `driver.rs`, `args.rs`. `pwq test` → seat ownership. M7 T17. M.
-- [ ] **[agent1]** **B100 Exercise soldiers in bot replay.** `soldiers/formation.rs`. `pwq test` → recorded bot loss parity. M3R T8. M.
-- [ ] **[agent1]** **B101 Measure balance and timing.** `pwq.json`. `pwq verify` → bot-match plus batch and duel report. M7 T18. L. Serial, final measurements.
+- [ ] **[agent4]** **B083 Configure bot roles.** `data/balance.ron`, `af_bot/`. `pwq test` → interface smoke. M7 T1. M.
+- [ ] **[agent4]** **B084 Step bots through first build.** `af_bot/run.rs`. `pwq test` → queue step 1. M7 T2. M.
+- [ ] **[agent4]** **B085 Train first line squad.** `af_bot/queue.rs`. `pwq test` → step 2. M7 T3. S.
+- [ ] **[agent4]** **B086 Capture and hold next island.** `af_bot/orders.rs`. `pwq test` → bridge jobs. M7 T4. M.
+- [ ] **[agent4]** **B087 Schedule opening steps 4–6.** `af_bot/queue.rs`. `pwq test` → build order. M7 T5. M.
+- [ ] **[agent4]** **B088 Trace both openings.** `af_bot/tests/opening.rs`. `pwq test` → both seats repeat. M7 T6. M.
+- [ ] **[agent4]** **B089 Advance the lane.** `af_bot/orders.rs`. `pwq test` → Refinery and holder assignment. M7 T7. M.
+- [ ] **[agent4]** **B090 Build rear bridge.** `af_bot/orders.rs`. `pwq test` → expansion trace. M7 T8. M.
+- [ ] **[agent4]** **B091 Retreat from floods.** `af_bot/squads.rs`. `pwq test` → Sink timing. M7 T9. M.
+- [ ] **[agent4]** **B092 Launch 12-minute raid.** `af_bot/orders.rs`. `pwq test` → 12:00 orders. M7 T10. M.
+- [ ] **[agent4]** **B093 Launch assault.** `af_bot/orders.rs`. `pwq test` → 20:00 orders. M7 T11. M.
+- [ ] **[agent4]** **B094 Raid below Outer.** `af_bot/squads.rs`. `pwq test` → raider route. M7 T12. M.
+- [ ] **[agent4]** **B095 Answer Lip markers.** `af_bot/orders.rs`. `pwq test` → defender response. M7 T13. M.
+- [ ] **[agent4]** **B096 Record full bot matches.** `af_headless/matches.rs`. `pwq test` → both golden matches. M7 T14. L.
+- [ ] **[agent4]** **B097 Report batch measures.** `af_sim/measures.rs`, `data/playtest.ron`. `pwq test` → repeatable batch totals. M7 T15. M.
+- [ ] **[agent4]** **B098 Script duels.** `af_headless/duels.rs`. `pwq test` → duel verdicts. M7 T16. M.
+- [ ] **[agent4]** **B099 Enable --bot.** `driver.rs`, `args.rs`. `pwq test` → seat ownership. M7 T17. M.
+- [ ] **[agent4]** **B100 Exercise soldiers in bot replay.** `soldiers/formation.rs`. `pwq test` → recorded bot loss parity. M3R T8. M.
+- [ ] **[agent4]** **B101 Measure balance and timing.** `pwq.json`. `pwq verify` → bot-match plus batch and duel report. M7 T18. L. Serial, final measurements.
 
 ### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md)
 
-- [ ] **[agent1]** **B102 Guard faction wording and colours.** `text.rs`, `convert.rs`. `pwq test` → wording tests. M8 T1. S.
-- [ ] **[agent1]** **B103 Summarize measured runs.** `af_headless/main.rs`, `af_headless/tests/summary.rs`. `pwq test` → summary totals. M8 T2. M.
-- [ ] **[agent1]** **B104 Lay out the battle strip.** `strip.rs`. `pwq test` → projection bounds. M8 T3. M.
-- [ ] **[agent1]** **B105 Draw the strip.** `strip_ui.rs`. `pwq test` → marker positions. M8 T4. M.
-- [ ] **[agent1]** **B106 Pan from strip pings.** `strip_ui.rs`. `pwq test` → click and ping expiry. M8 T5. M.
-- [ ] **[agent1]** **B107 Wire match lifecycle.** `flow.rs`. `pwq test` → seat, teardown, pause and F12. M8 T6. L. Serial, Home consumes flow.
-- [ ] **[agent1]** **B108 Pick a faction.** `screens.rs`, `menu.rs`. `pwq test` → both starts. M8 T7. M.
-- [ ] **[agent1]** **B109 Show Codex.** `screens.rs`, `menu.rs`. `pwq test` → return navigation. M8 T8. M.
-- [ ] **[agent1]** **B110 Save results measures.** `screens.rs`, `menu.rs`. `pwq test` → --measures rows. M8 T9. M.
-- [ ] **[agent1]** **B111 Mix battle cues.** `cues.rs`. `pwq test` → three alerts and band levels. M8 T10. M.
-- [ ] **[agent1]** **B113 Audit HUD requirement 104.** `hud.rs`, `data/scenarios/hud_audit.ron`. `pwq test` → all HUD states. M8 T12. M.
-- [ ] **[agent1]** **B114 Measure late match.** `show.rs`, `pwq.json`. `pwq verify` → perf frame and step thresholds. M8 T13. M.
-- [ ] **[agent1]** **B115 Package playtest instructions.** `playtest/`, `README.md`. `pwq verify` → full steps reproduce sheet. M8 T14. M.
-- [ ] **[agent1]** **B116 Accept first playable.** `pwq.json`. `pwq verify` → full, replay, sound and person checks. M8 T15. L. Serial, unlocks Home.
+- [ ] **[agent4]** **B102 Guard faction wording and colours.** `text.rs`, `convert.rs`. `pwq test` → wording tests. M8 T1. S.
+- [ ] **[agent4]** **B103 Summarize measured runs.** `af_headless/main.rs`, `af_headless/tests/summary.rs`. `pwq test` → summary totals. M8 T2. M.
+- [ ] **[agent4]** **B104 Lay out the battle strip.** `strip.rs`. `pwq test` → projection bounds. M8 T3. M.
+- [ ] **[agent4]** **B105 Draw the strip.** `strip_ui.rs`. `pwq test` → marker positions. M8 T4. M.
+- [ ] **[agent4]** **B106 Pan from strip pings.** `strip_ui.rs`. `pwq test` → click and ping expiry. M8 T5. M.
+- [ ] **[agent4]** **B107 Wire match lifecycle.** `flow.rs`. `pwq test` → seat, teardown, pause and F12. M8 T6. L. Serial, supplies the deferred Home–battle adapters.
+- [ ] **[agent4]** **B108 Pick a faction.** `screens.rs`, `menu.rs`. `pwq test` → both starts. M8 T7. M.
+- [ ] **[agent4]** **B109 Show Codex.** `screens.rs`, `menu.rs`. `pwq test` → return navigation. M8 T8. M.
+- [ ] **[agent4]** **B110 Save results measures.** `screens.rs`, `menu.rs`. `pwq test` → --measures rows. M8 T9. M.
+- [ ] **[agent4]** **B111 Mix battle cues.** `cues.rs`. `pwq test` → three alerts and band levels. M8 T10. M.
+- [ ] **[agent4]** **B113 Audit HUD requirement 104.** `hud.rs`, `data/scenarios/hud_audit.ron`. `pwq test` → all HUD states. M8 T12. M.
+- [ ] **[agent4]** **B114 Measure late match.** `show.rs`, `pwq.json`. `pwq verify` → perf frame and step thresholds. M8 T13. M.
+- [ ] **[agent4]** **B115 Package playtest instructions.** `playtest/`, `README.md`. `pwq verify` → full steps reproduce sheet. M8 T14. M.
+- [ ] **[agent4]** **B116 Accept first playable.** `pwq.json`. `pwq verify` → full, replay, sound and person checks. M8 T15. L. Serial, battle acceptance only.
 
 ## Merge train
 
@@ -193,7 +208,7 @@ Wave 1 delivered Pause (`0d150c9`), click and box selection, the playtest stack 
 
 # Line R: R&D workbench
 
-**[agent2]** Owns `af_home`, `af_cards`, `af_tally`, `af_news`, `af_packsmith`, home headless commands, `data/home/` except table_art.ron, card packs, tally and feed data, packsmith and `home/` except art and presentation modules. Owns actions, state, live projections into U’s plain view models, semantic scene roots and walk staging. B lands requested battle-side edits in reserved integration commits. R mounts U’s screens and binds drag, drop, Enter and save. M checks their live styling.
+**[agent2]** Owns `af_home`, `af_cards`, `af_tally`, `af_news`, `af_packsmith`, home headless commands, `data/home/` except table_art.ron, card packs, tally and feed data, packsmith and `home/` except art and presentation modules. Owns actions, state, live projections into U’s plain view models, semantic scene roots and walk staging. B lands requested battle-side edits in reserved integration commits with [agent4]. R mounts U’s screens and binds drag, drop, Enter and save. M checks their live styling.
 
 ## High priority
 
@@ -201,35 +216,30 @@ Wave 1 delivered Pause (`0d150c9`), click and box selection, the playtest stack 
 
 Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the same tree as the reviewed `8d1be15` and its 80 passing offline tests. Embedded-key ambiguities, decoding-order gaps, split answer fields and workshop follow-ups remain in Packsmith's issue queue. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/packsmith-fixes2.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/packsmith-fixes2.md) · [/home/bemcho/Projects/RustWorld/packsmith/todo-issues.md](/home/bemcho/Projects/RustWorld/packsmith/todo-issues.md)
 
-- [ ] **[agent2]** **R005 Publish reviewed Packsmith main and verify the remote SHA.** `packsmith/`. Retain the green `python3 -m unittest discover -s tests -v` receipt for the published tree and confirm the remote SHA matches local main. Live `ListSets` remains in R035. M15 T8–9 · 5 Library. S.
 
 ### [M9](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m9-home-skeleton.md) · 1 Home HUD
 
-- [ ] **[agent2]** **R007 Enter Home from menu with flags, Escape and F12.** `home/mod.rs`, `args.rs`. `pwq test` → Home ready and exit. M9 T6 · 1 Home HUD. M. needs: B116.
+- [ ] **[agent2]** **R007 Enter Home from ordinary Rock City startup and the existing menu, with flags, Escape and F12.** `home/mod.rs`, `args.rs`. `pwq test` → Home ready and exit. M9 T6 · 1 Home HUD. M. Ready now.
 - [ ] **[agent2]** **R008 Load Table layout and words.** `home/layout.rs`, `data/home/{table,text}.ron`. `pwq test` → invalid anchors refused. M9 T7 · 1 Home HUD. M.
 - [ ] **[agent2]** **R009 Drive Home at 4 Hz.** `home/driver.rs`, `home/input.rs`. `pwq test` → speed keys and save path. M9 T8 · 1 Home HUD. M.
-- [ ] **[agent2]** **R010 Supply Home CameraBounds to B.** `home/layout.rs`, `camera.rs`. `pwq test` → Table and battle clamps independent. M9 T9 · 1 Home HUD. M.
+- [ ] **[agent2]** **R010 Use the current camera interface for Home bounds.** `home/layout.rs`, `camera.rs`. `pwq test` → Table clamps with the existing camera. Battle-clamp switch and restoration proof are deferred with R012–R014. M9 T9 · 1 Home HUD. M.
 - [ ] **[agent2]** **R011 Stage grey Table with clock and daylight.** `home/{scene,light,hud}.rs`. `pwq test` → day/night date changes. M9 T10 · 1 Home HUD. M.
-- [ ] **[agent2]** **R012 Start and return via MatchRequest.** `home/mod.rs`, `flow.rs`. `pwq test` → return restores Home. M9 T11 · 1 Home HUD. M. Serial, B adapter.
-- [ ] **[agent2]** **R013 Travel with F9.** `home/travel.rs`. `pwq test` → three-second fades. M9 T12 · 1 Home HUD. M.
-- [ ] **[agent2]** **R014 Deliver Home skeleton.** `pwq.json`. `pwq verify` → home-skeleton round trip. M9 T13 · 1 Home HUD. M. Serial, gate resumed branch.
+- [ ] **[agent2]** **R012 Start and return via MatchRequest.** `home/mod.rs`, `flow.rs`. `pwq test` → return restores Home. M9 T11 · 1 Home HUD. M. Serial, B adapter. Coordinate with Agent 4 when the battle interface is ready.
+- [ ] **[agent2]** **R013 Travel with F9.** `home/travel.rs`. `pwq test` → three-second fades. M9 T12 · 1 Home HUD. M. Further F9 battle handover and fade work requires the live transition. Retain the existing preview and its receipts.
+- [ ] **[agent2]** **R014 Deliver the Home portion of the skeleton.** `pwq.json`. `pwq verify` → home-skeleton from ordinary startup, Home entry and exit, date and daylight, pan and zoom, and Home record/replay parity. M9 T13 · 1 Home HUD. M. Serial, needs: R007, R008, R009, R010, R011. The planned live Home–Match–Home round trip, camera restoration and battle transition evidence are tracked with R012–R013.
 
 ### [M10](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m10-ledger-benches-shelf.md) · 1 Home HUD
 
 - [ ] **[agent2]** **R022 Replay held Home actions.** `home/driver.rs`. `pwq test` → paused command hashes. M10 T8 · 1 Home HUD. M.
 - [ ] **[agent2]** **R023 Select places and stop with S.** `home/pick.rs`, `home/input.rs`. `pwq test` → hit and stop actions. M10 T9 · 1 Home HUD. M.
 - [ ] **[agent2]** **R024 Expose hall progress, kite and case.** `home/views.rs`. `pwq test` → Bench state transitions. M10 T10 · 1 Home HUD. M.
-- [ ] **[agent2]** **R025 Assign from tree wall.** `home/tree_wall.rs`. `pwq test` → hall and panel drops. M10 T11 · 2 Tree wall. L. Partial claim on `task/r026-dragproof` for public HomeSim tests of accepted and refused commands in both Benches, repeated assignment, LP hold and return, and replay parity. Retain the interactive exactly-once check for both drop targets and secondary click in the Long Count walk.
-- [ ] **[agent2]** **R026 Build shelves via B.** `home/input.rs`, `home/views.rs`. `pwq test` → invalid plot notice. M10 T12 · 1 Home HUD. M.
-- [ ] **[agent2]** **R027 Accept Long Count.** `pwq.json`. `pwq verify` → home-long-count, one TrialHeld at tick 960, both ProjectDone events at 2340 and replay parity through 2400. Retain the day-ten HUD and sealed-case shots, both 40-line headless fixture replays and the interactive assignment, stop/resume and two Garden plot checks. M10 T13 · 1 Home HUD. M. Serial, milestone proof. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md) Partial claim on `task/r027-proof` for the offline replay evidence checker.
+- [ ] **[agent2]** **R025 Assign from tree wall.** `home/tree_wall.rs`. `pwq test` → hall and panel drops. M10 T11 · 2 Tree wall. L. Partial claim on `task/r026-dragproof` for public HomeSim tests of accepted and refused commands in both Benches, repeated assignment, LP hold and return, and replay parity. Retain the interactive exactly-once check for both drop targets and secondary click in the Long Count walk. Give the live Science Bench interaction priority as soon as the Home driver, picking and hall views are ready. Reuse the existing Home and widget interfaces.
+- [ ] **[agent2]** **R026 Build shelves with B then a plot click in Home.** `home/input.rs`, `home/views.rs`. `pwq test` → invalid plot notice. M10 T12 · 1 Home HUD. M.
+- [ ] **[agent2]** **R027 Accept Long Count.** `pwq.json`. `pwq verify` → home-long-count, one TrialHeld at tick 960, both ProjectDone events at 2340 and replay parity through 2400. Retain the day-ten HUD and sealed-case shots, both 40-line headless fixture replays and the interactive assignment, stop/resume and two Garden plot checks. M10 T13 · 1 Home HUD. M. Serial, milestone proof. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md) Partial claim on `task/r027-proof` for the offline replay evidence checker. Use the Home-only R014 walk and live Home interactions for this closeout.
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · T1–3 landed · T10–14 in Packsmith
 
-- [ ] **[agent2]** **[task/r031-checker]** **R031 Build checker and sync workshop tables.** `af_packsmith/main.rs`, `af_packsmith/tests/fixtures/tables/`. `pwq test` → check 1 and a quoted TSV field with doubled quotes, then T8 table diff excluding workshop-only `keywords.tsv`. M15 T4 · 5 Library. M.
-- [ ] **[agent2]** **R032 Enforce schema and fact checks.** `af_packsmith/checks.rs`. `pwq test` → 4–6 and 12–14 refusal rows. M15 T5 · 5 Library. M. Claimed on `task/r032-schema`.
-- [ ] **[agent2]** **[task/r033-checks]** **R033 Enforce licence and game checks.** `af_packsmith/checks.rs`. `pwq test` → one refusal per remaining check. M15 T6 · 5 Library. M.
-- [ ] **[agent2]** **R034 Build pack and credits.** `af_packsmith/build.rs`. `pwq test` → repeatable outputs. M15 T7 · 5 Library. M.
-- [ ] **[agent2]** **R035 Verify live sets and harvest shortlist.** `config.toml`, `shortlist.py`. `python3 -m unittest discover -s tests -v` plus T8 Step 5 live ListSets and `python3 measures.py shortlist candidates/pla.tsv` → twelve candidates. M15 T10 · 5 Library. M. needs: R005.
+- [ ] **[agent2]** **R035 Verify live sets and harvest shortlist.** `config.toml`, `shortlist.py`. `python3 -m unittest discover -s tests -v` plus T8 Step 5 live ListSets and `python3 measures.py shortlist candidates/pla.tsv` → twelve candidates. M15 T10 · 5 Library. M.
 - [ ] **[agent2]** **R036 Draft twelve permitted sources once.** `sources.py`, `draft.py`, `cards-src/`. `python3 -m unittest discover -s tests -v` → retry skips prior attempts and preserves approvals. M15 T11 · 5 Library. L.
 - [ ] **[agent2]** **R037 Run independent capped checks and retraction lookup.** `check.py`, `retraction.py`. `python3 -m unittest discover -s tests -v` → check receipts and retraction cases. M15 T12 · 5 Library. L. Serial, recorded cap.
 - [ ] **[agent2]** **R038 Select six after one rewrite at most.** `curate.py`. `python3 -m unittest discover -s tests -v` and `python3 measures.py checks reports/checks.tsv` → six signed, discards recorded. M15 T13 · 5 Library. M.
@@ -238,39 +248,37 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 
 ## Medium priority
 
-### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD · T1 belongs to M
+### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD · Use existing widgets for Home · T1 battle migration under M011
 
 - [ ] **[agent2]** **R041 Extend ledger and rules.** `af_home/ledger.rs`. `pwq test` → layout replay. M11 T2 · 1 Home HUD. M. Serial, layout.
 - [ ] **[agent2]** **R042 Apply clamped measures.** `af_home/measures.rs`. `pwq test` → cause lines, Trust, Accord and Hearth. M11 T3 · 1 Home HUD. M.
-- [ ] **[agent2]** **R043 Project 45 Docket days.** `af_home/docket.rs`. `pwq test` → both seams. M11 T4 · 1 Home HUD. M.
 - [ ] **[agent2]** **R044 Stage four board states.** `af_home/testkit.rs`, `data/home/saves/`. `pwq test` → walk log replay. M11 T5 · 1 Home HUD. M.
-- [ ] **[agent2]** **R045 Load HUD words and anchors.** `home/text.rs`, `data/home/text.ron`. `pwq test` → missing keys rejected. M11 T6 · 1 Home HUD. S. Partial claims on `task/r045-words` for the HUD text catalog and on `task/r045-anchors` for the Table layout.
-- [ ] **[agent2]** **R046 Provide one HUD model.** `home/hud_model.rs`. `pwq test` → staged snapshots. M11 T7 · 1 Home HUD. M.
-- [ ] **[agent2]** **R047 Bind purse and board.** `home/hud.rs`. `pwq test` → balances match model. M11 T8 · 1 Home HUD. M. needs: M011.
-- [ ] **[agent2]** **R048 Bind Docket and Covenant stack.** `home/hud.rs`. `pwq test` → projected days. M11 T9 · 1 Home HUD. M.
-- [ ] **[agent2]** **R049 Route selection and Tab alerts.** `home/hud.rs`. `pwq test` → Weigh House focus. M11 T10 · 1 Home HUD. M.
-- [ ] **[agent2]** **R050 Connect places and Watch Stair.** `home/scene.rs`, `home/watch.rs`. `pwq test` → V and nine names. M11 T11 · 1 Home HUD. M.
-- [ ] **[agent2]** **R051 Accept T4.** `pwq.json`. `pwq verify` → home-board. M11 T12 · 1 Home HUD. M. Serial, milestone proof.
+- [ ] **[agent2]** **R050 Connect places and Watch Stair.** `home/scene.rs`, `home/watch.rs`. `pwq test` → V and nine names. M11 T11 · 1 Home HUD. M. needs: R010, R011. Use the Home layout, scene roots, lamp view, camera and focus interfaces. Verify that releasing V restores the Table view and bounds. Defer the live Match boundary proof with R012.
+- [ ] **[agent2]** **R051 Accept T4.** `pwq.json`. `pwq verify` → home-board on the actual live board and staged ledger cases. M11 T12 · 1 Home HUD. M. Serial, milestone proof. needs: R044, R050.
 
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
-- [ ] **[agent2]** **R052 Add Tender ledger and commands.** `af_home/ledger.rs`. `pwq test` → layout replay. M12 T1 · 3 Tender. M. Serial, layout.
-- [ ] **[agent2]** **R053 Translate match reports.** `af_home/report.rs`. `pwq test` → home verdicts. M12 T2 · 3 Tender. M.
-- [ ] **[agent2]** **R054 Offer three Tender effects.** `af_home/tender.rs`. `pwq test` → slice_effect options. M12 T3 · 3 Tender. M.
-- [ ] **[agent2]** **R055 File Tender.** `af_home/tender.rs`. `pwq test` → Keepers, rival and peg. M12 T4 · 3 Tender. M.
-- [ ] **[agent2]** **R056 Gate Call and record outcome.** `af_home/weighing.rs`. `pwq test` → RecordWeighing once. M12 T5 · 3 Tender. M.
-- [ ] **[agent2]** **R057 Record tender_each_area.** `af_home/tests/golden.rs`. `pwq test` → area replays. M12 T6 · 3 Tender. M.
-- [ ] **[agent2]** **R058 Accept report or bots seed.** `af_headless/homes.rs`. `pwq test` → both CLI paths. M12 T7 · 3 Tender. M.
-- [ ] **[agent2]** **R059 Supply weighing request to B.** `flow.rs`. `pwq test` → T5 standard start. M12 T8 · 3 Tender. M.
+- [ ] **[agent2]** **R052 Provide the shared outcome data contract, then add Tender ledger and commands.** First expose the architecture §3.13 `pub enum EndReason { CommandCore, Surrender, Timeout }` at `af_sim::outcome::EndReason`, in that order, with serde `Serialize` and `Deserialize` and `Hash`. This first step is the enum and its export only. Battle outcome logic and resolution remain with B075. Then wire the Tender ledger and commands in `af_home/ledger.rs`. `pwq test` → layout replay. M12 T1 · 3 Tender. M. Serial, layout.
+- [ ] **[agent2]** **R053 Define and interpret Home reports.** `af_home/weighing.rs`, `af_home/testkit.rs`. Use the shared R052 enum in `WeighingReport` and deterministic Home report fixtures for `result_name`, `notes_earned` and `result_lines`. `pwq test` → Home verdicts. The real match adapter is tracked below. M12 T2 · 3 Tender. M.
+- [ ] **[agent2]** **R054 Offer three Tender effects.** `af_home/tender.rs`. `pwq test` → slice_effect options from Home state and deterministic report fixtures where needed. M12 T3 · 3 Tender. M.
+- [ ] **[agent2]** **R055 File Tender.** `af_home/tender.rs`. `pwq test` → Keepers, rival and peg in deterministic Home cases. M12 T4 · 3 Tender. M.
+- [ ] **[agent2]** **R056 Gate Call and record a supplied report.** `af_home/weighing.rs`. `pwq test` → `AwaitResult` holds without a report and `RecordWeighing` accepts a deterministic Home report once. M12 T5 · 3 Tender. M.
+- [ ] **[agent2]** **R057 Record tender_each_area.** `af_home/tests/golden.rs`. `pwq test` → area replays with deterministic Home report fixtures. M12 T6 · 3 Tender. M.
+- [ ] **[agent2]** **R058 Accept an explicit Home report.** `af_headless/homes.rs`. `pwq test` → `home-run --report FILE` with a deterministic Home report fixture and stop at `AwaitResult` when no report is supplied. The live `--bots SEED` path is tracked below. M12 T7 · 3 Tender. M.
+- [ ] **[agent2]** **R059 Supply weighing request to B.** `flow.rs`. `pwq test` → T5 standard start. M12 T8 · 3 Tender. M. Coordinate with Agent 4 when the battle interface is ready.
 - [ ] **[agent2]** **R060 Wire Tender and case.** `home/cards.rs`. `pwq test` → file choice seals. M12 T9 · 3 Tender. M.
 - [ ] **[agent2]** **R061 Expose Fallow, flagships and Vault.** `home/scene.rs`. `pwq test` → rival line and cards. M12 T10 · 3 Tender. M.
-- [ ] **[agent2]** **R062 Trigger Call travel.** `home/script.rs`, `home/input.rs`. `pwq test` → Nadia, Cradle and Enter. M12 T11 · 3 Tender. M.
-- [ ] **[agent2]** **R063 Add Back to Table and extra lines via B.** `screens.rs`, `menu.rs`. `pwq test` → battle-only results unchanged. M12 T12 · 3 Tender. M. Serial, results adapter.
-- [ ] **[agent2]** **R064 Record return in Home.** `home/travel.rs`. `pwq test` → observer applies two lines once. M12 T13 · 3 Tender. M.
-- [ ] **[agent2]** **R065 Expose visor lights and avatar text via B.** `readout.rs`, `data/text.ron`. `pwq verify` → visor. M12 T14 · 3 Tender. M.
-- [ ] **[agent2]** **R066 Accept Weighing.** `pwq.json`. `pwq verify` → home-call round trip. M12 T15 · 3 Tender. L. Serial, milestone proof.
+- [ ] **[agent2]** **R062 Run the Home Call to the Weighing gate.** `home/script.rs`, `home/input.rs`. `pwq test` → Nadia, Sealing, Cradle and Enter/click enqueue once, reach `AwaitResult` from running and held input, and keep Home at the gate without a report. Match travel is tracked below. M12 T11 · 3 Tender. M.
+- [ ] **[agent2]** **R063 Add Back to Table and extra lines via B.** `screens.rs`, `menu.rs`. `pwq test` → battle-only results unchanged. M12 T12 · 3 Tender. M. Serial, results adapter. Coordinate with Agent 4 when the battle interface is ready.
+- [ ] **[agent2]** **R064 Record return in Home.** `home/travel.rs`. `pwq test` → observer applies two lines once. M12 T13 · 3 Tender. M. Live observer, capture and application on return require the live return interface.
+- [ ] **[agent2]** **R065 Expose visor lights and avatar text via B.** `readout.rs`, `data/text.ron`. `pwq verify` → visor. M12 T14 · 3 Tender. M. Coordinate with Agent 4 when the battle interface is ready.
+- [ ] **[agent2]** **R066 Accept the Home portion of Tender and the Call.** `pwq.json`. `pwq verify` → `home-call` reaches the gate from Home and retains the Tender, Nadia and Sealing shots. Prove report application and replay with separately labeled deterministic Home fixtures. Keep T5 live round-trip acceptance open. M12 T15 · 3 Tender. L. Serial, milestone proof.
+
+**M12 deferred battle scope.** Retain R053's `af_home/report.rs` work (`AnchorTally` and `report_from_match` on a real finished `Sim`), R058's `home-run --bots SEED` with a real bot Weighing, R059's standard East start and menu-start hash comparison, R062's actual match fade and handover, R063–R065's Results, return/observer and visor work, and R066's full live `home-call` walk through surrender and return. Keep the real end-to-end proofs open, including the two result lines, exactly-once recording at day 16, live app log versus headless replay hashes, and the bot proof through tick 3,840. Test and staged Home reports are explicit fixtures. Never substitute fixture outcomes for a real battle or a live report, including on ordinary startup, at the Call or when continuing a real save.
 
 ### [M13](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m13-say-covenant-save.md) · 6 Say
+
+Use deterministic Home reports from R053–R058 for the Say matrix, staged saves, replay and reload. The gate save and hold remain part of Home. Reloading it must preserve `AwaitResult`. The live “Go to the Cradle” restart, match quit/reload/return proof and any replay proof sourced from a real battle are deferred with M12 battle scope.
 
 - [ ] **[agent2]** **R067 Seed covenant ledger.** `af_home/ledger.rs`. `pwq test` → layout replay. M13 T1 · 6 Say. M. Serial, layout.
 - [ ] **[agent2]** **R068 Apply Season Tables.** `af_home/covenant.rs`. `pwq test` → use income. M13 T2 · 6 Say. M.
@@ -280,12 +288,12 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 - [ ] **[agent2]** **R072 Burn lamp rings.** `af_home/covenant.rs`. `pwq test` → one per dawn. M13 T6 · 6 Say. S.
 - [ ] **[agent2]** **R073 Persist Home.** `af_home/save.rs`. `pwq test` → save round trip. M13 T7 · 6 Say. M.
 - [ ] **[agent2]** **R074 Stage T6 matrix.** `af_home/tests/golden.rs`, `data/home/saves/`. `pwq test` → say_* replays. M13 T8 · 6 Say. M.
-- [ ] **[agent2]** **R075 Load --continue and save at checkpoints.** `home/save_slot.rs`. `pwq test` → reload preserves state. M13 T9 · 6 Say. M.
+- [ ] **[agent2]** **R075 Load --continue and save at checkpoints.** `home/save_slot.rs`. `pwq test` → reload preserves state, including the held gate. The live restart is deferred. M13 T9 · 6 Say. M.
 - [ ] **[agent2]** **R076 Present Say decisions.** `home/cards.rs`, `home/covenant_scene.rs`. `pwq test` → Cantor and Tally text. M13 T10 · 6 Say. M.
 - [ ] **[agent2]** **R077 Enable day 16 Bench controls.** `home/input.rs`. `pwq test` → 3× speed. M13 T11 · 6 Say. M.
 - [ ] **[agent2]** **R078 Bind use props and notice.** `home/covenant_scene.rs`. `pwq test` → ribbon status. M13 T12 · 6 Say. M.
 - [ ] **[agent2]** **R079 Expose covenant read model.** `home/hud_model.rs`. `pwq test` → lamp, Wall and Docket agree. M13 T13 · 6 Say. M.
-- [ ] **[agent2]** **R080 Accept covenant.** `pwq.json`. `pwq verify` → home-say and reload. M13 T14 · 6 Say. M. Serial, milestone proof.
+- [ ] **[agent2]** **R080 Accept covenant.** `pwq.json`. `pwq verify` → home-say and reload from deterministic Home report saves. M13 T14 · 6 Say. M. Serial, milestone proof.
 
 ### [M14](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m14-free-use-close.md) · 7 Summary
 
@@ -298,22 +306,22 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 - [ ] **[agent2]** **R087 Compute summary and Aims.** `af_home/summary.rs`. `pwq test` → T13 oracle. M14 T7 · 7 Summary. M.
 - [ ] **[agent2]** **R088 Stage free_use_close.** `data/home/saves/`, `af_headless/homes.rs`. `pwq test` → day 46 summary replay. M14 T8 · 7 Summary. M.
 - [ ] **[agent2]** **R089 Wire Ready and free-use panel.** `home/cards.rs`, `home/scene.rs`. `pwq test` → props and extinguished lamp. M14 T9 · 7 Summary. M.
-- [ ] **[agent2]** **R090 Deliver close dialog and saved summary.** `home/cards.rs`, `home/driver.rs`. `pwq verify` → home-free-use and closed reload. M14 T10 · 7 Summary. L. Serial, final save transition.
+- [ ] **[agent2]** **R090 Deliver close dialog and saved summary.** `home/cards.rs`, `home/driver.rs`. `pwq verify` → home-free-use and closed reload using Home fixtures and M12–M13 Home rules. M14 T10 · 7 Summary. L. Serial, final save transition.
 
 ### [M16](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m16-ask-a-question.md) · 4 Trial · test pack allowed while content is pending
 
-- [ ] **[agent2]** **R091 Pass pack through Home state.** `af_home/sim.rs`. `pwq test` → layout replay. M16 T1 · 4 Trial. L. Serial, needs: R031.
+- [ ] **[agent2]** **R091 Pass pack through Home state.** `af_home/sim.rs`. `pwq test` → layout replay. M16 T1 · 4 Trial. L. Serial.
 - [ ] **[agent2]** **R092 Implement deterministic H.** `af_cards/hash.rs`. `pwq test` → hash vectors. M16 T2 · 4 Trial. S. May land early after M10.
 - [ ] **[agent2]** **R093 Draw leads from test pack.** `af_cards/draw.rs`. `pwq test` → seeded draws. M16 T3 · 4 Trial. M.
 - [ ] **[agent2]** **R094 Offer and fund a question.** `af_home/question.rs`. `pwq test` → cost and eligibility. M16 T4 · 2 Tree wall. M.
 - [ ] **[agent2]** **R095 Resolve Trial pick or default.** `af_home/question.rs`. `pwq test` → two leads and proof. M16 T5 · 4 Trial. M.
-- [ ] **[agent2]** **R096 Stamp saves.** `af_home/trace.rs`. `pwq test` → reload between Trial and pick. M16 T6 · 4 Trial. M.
+- [ ] **[agent2]** **R096 Stamp saves.** `af_home/trace.rs`. `pwq test` → reload between Trial and pick with Home fixture logs. Keep the real M12 app-to-headless round-trip caller sweep deferred. M16 T6 · 4 Trial. M.
 - [ ] **[agent2]** **R097 Score fourth Aim.** `af_home/summary.rs`. `pwq test` → V3 lines. M16 T7 · 7 Summary. M.
 - [ ] **[agent2]** **R098 Expose draws CLI.** `af_headless/homes.rs`. `pwq test` → repeated seed output. M16 T8 · 4 Trial. M.
 - [ ] **[agent2]** **R099 Pass --age-seed and --pack.** `args.rs`, `home/driver.rs`. `pwq test` → log pack matches load. M16 T9 · 4 Trial. M.
 - [ ] **[agent2]** **R100 Decide reading and open links.** `home/reading.rs`, `home/browser.rs`. `pwq test` → link policy. M16 T10 · 5 Library. M.
 - [ ] **[agent2]** **R101 Bind question tile and leads.** `home/tree_wall.rs`, `home/library.rs`. `pwq test` → kite and fiction labels. M16 T11 · 4 Trial. M.
-- [ ] **[agent2]** **R102 Wire Library panel and link.** `home/library.rs`. `pwq test` → board line and link activation. M16 T12 · 5 Library. M.
+- [ ] **[agent2]** **R102 Wire Library panel and link.** `home/library.rs`. `pwq test` → board line and link activation using existing widgets. M16 T12 · 5 Library. M.
 - [ ] **[agent2]** **R103 Deliver question_weather.** `af_home/tests/question.rs`, `pwq.json`. `pwq verify` → home-question-fund and home-question-reload, compare hashes. M16 T13 · 4 Trial. L. Serial, shipped golden needs: R040.
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library
@@ -327,9 +335,6 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 - [ ] **[agent2]** **R107 Parse RSS and Atom.** `af_news/parse.rs`. `pwq test` → dates, fixtures and live feed smoke. M22 T3 · 2 Tree wall. M.
 - [ ] **[agent2]** **R108 Choose credited headlines.** `af_news/select.rs`. `pwq test` → field diversity and limit. M22 T4 · 2 Tree wall. M.
 - [ ] **[agent2]** **R109 Merge and stage offline cache.** `af_news/cache.rs`. `pwq test` → offline fallback. M22 T5 · 2 Tree wall. M.
-- [ ] **[agent2]** **R110 Schedule fetch and view.** `home/news.rs`. `pwq test` → cache and retry timing. M22 T6 · 2 Tree wall. M.
-- [ ] **[agent2]** **R111 Persist World, Europe or Both.** `home/news.rs`. `pwq test` → Settings round trip preserves elevation and game rows. M22 T7 · 2 Tree wall. M.
-- [ ] **[agent2]** **R112 Wire news panel and background fetch.** `home/news_panel.rs`, `home/tree_wall.rs`. `pwq test` → first visit and toggle. M22 T8 · 2 Tree wall. M.
 - [ ] **[agent2]** **R113 Accept digest.** `pwq.json`. `pwq verify` → home-news and home-news-europe with credits. M22 T9 · 2 Tree wall. M. Serial, after M16 before M17.
 
 ### [M17](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m17-town-life-events.md) · 1 Home HUD
@@ -342,7 +347,7 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 - [ ] **[agent2]** **R119 Exercise Echo and every choice.** `af_home/tests/`. `pwq test` → events_every_choice replay. M17 T6 · 1 Home HUD. M.
 - [ ] **[agent2]** **R120 Stage Hearth lighting.** `af_home/measures.rs`, `data/home/saves/`. `pwq test` → night counts. M17 T7 · 1 Home HUD. M.
 - [ ] **[agent2]** **R121 Bind lit windows.** `home/town.rs`. `pwq test` → night and day changes. M17 T8 · 1 Home HUD. M.
-- [ ] **[agent2]** **R122 Route walkers.** `home/walkers.rs`. `pwq test` → 200 street and 24 hall walkers. M17 T9 · 1 Home HUD. M.
+- [ ] **[agent2]** **R122 Route walkers.** `home/walkers.rs`. `pwq test` → 200 street and 24 hall walkers. M17 T9 · 1 Home HUD. M. Use Home layout and the specified faction colours. Compare against shared faction data already present and defer any check requiring unfinished M8 text or match wiring.
 - [ ] **[agent2]** **R123 Bind event cards and props.** `home/cards.rs`, `home/town.rs`. `pwq test` → Echo and choices. M17 T10 · 1 Home HUD. M.
 - [ ] **[agent2]** **R124 Accept town life.** `pwq.json`. `pwq verify` → home-night-50, home-night-60 and home-night-fever. M17 T11 · 1 Home HUD. L. Serial, population proof needs: M020.
 
@@ -351,14 +356,16 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 - [ ] **[agent2]** **R125 Define Aim targets.** `af_home/summary.rs`. `pwq test` → start and end agree. M18 T1 · 7 Summary. M.
 - [ ] **[agent2]** **R126 Measure Month and covenant speed.** `af_home/playtest.rs`. `pwq test` → counter rows. M18 T2 · 7 Summary. M.
 - [ ] **[agent2]** **R127 Expose T14 verdict.** `af_headless/playtest.rs`. `pwq test` → home-summary and --measures. M18 T3 · 7 Summary. M.
-- [ ] **[agent2]** **R128 Run scripted Months.** `af_headless/tests/month.rs`. `pwq test` → six-run matrix and remedy. M18 T4 · 7 Summary. L.
+- [ ] **[agent2]** **R128 Run scripted Months with deterministic Home report fixtures.** `af_headless/tests/month.rs`. `pwq test` → six-run matrix and remedy. M18 T4 · 7 Summary. L.
 - [ ] **[agent2]** **R129 Author speaker and summary rows.** `data/home/text.ron`. `pwq test` → Tallis and speaker keys. M18 T5 · 7 Summary. M.
 - [ ] **[agent2]** **R130 Bind start and speaker cards.** `home/cards.rs`. `pwq test` → start dismissal. M18 T6 · 1 Home HUD. M.
 - [ ] **[agent2]** **R131 Wire summary actions and measures.** `home/cards.rs`, `home/driver.rs`. `pwq test` → both buttons and output. M18 T7 · 7 Summary. M.
-- [ ] **[agent2]** **R132 Trigger pulse and dawn bell on existing bed.** `home/sounds.rs`, `home/audio.rs`. `pwq test` → one bell per dawn, no duplicate loop. Listen for bed continuity through Home and research when both are available. M18 T8 · 1 Home HUD. M.
-- [ ] **[agent2]** **R133 Prove start and both endings.** `pwq.json`. `pwq verify` → home-start, home-close-win and home-close-loss. M18 T9 · 7 Summary. M.
-- [ ] **[agent2]** **R134 Ship Month playtest pack.** `playtest/home-README.md`, `playtest/home-sheet.md`. `pwq test` → home_pack. M18 T10 · 7 Summary. M.
-- [ ] **[agent2]** **R135 Record human acceptance.** `playtest/home-sheet.md`. `pwq verify` → home-close-win and loss against signed checklist. M18 T11 · 7 Summary. M. Serial, person checks.
+- [ ] **[agent2]** **R132 Trigger pulse and dawn bell on existing bed.** `home/sounds.rs`, `home/audio.rs`. `pwq test` → one bell per dawn, no duplicate loop. Listen for bed continuity through Home and research when both are available. M18 T8 · 1 Home HUD. M. Use the installed volume channels. Match crossfades and in-match isolation are deferred.
+- [ ] **[agent2]** **R133 Prove start and both endings.** `pwq.json`. `pwq verify` → home-start and both Home endings via fixture-backed home-close-win and home-close-loss. M18 T9 · 7 Summary. M.
+- [ ] **[agent2]** **R134 Ship Month playtest pack.** `playtest/home-README.md`, `playtest/home-sheet.md`. `pwq test` → home_pack. M18 T10 · 7 Summary. M. Ship the Home instructions, fixture walks and measurement workflow. Keep the full live Month instructions and playtest obligations tracked as deferred battle scope.
+- [ ] **[agent2]** **R135 Record Home human acceptance.** `playtest/home-sheet.md`. `pwq verify` → home-close-win and loss against signed checklist. M18 T11 · 7 Summary. M. Serial, person checks. Review Home cards, named speakers, both summary states, controls and Home sound. Record fixture coverage as such and keep the live verdicts open. This Home review is the R147 prerequisite.
+
+**M18 deferred battle scope.** Once live match returns work, collect real full-Month playtests and measures including five new testers for T9 and the learning test, T10 coverage from real Months, and the human T11 and T14 verdicts. Retain the planned full-Month listening at 1× and 3×, both battle crossfades, battle bed isolation and live return, and any replay transition proof that requires real battle. Fixture walks can prove Home behavior and the measures format only.
 
 ## Low priority
 
@@ -413,37 +420,41 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 
 ## Merge train
 
-Publish Packsmith independently in R005. Wave 1 delivered pure M9 T1–5 and M10 T1–7, with passing `home_clock_days`, CLI replay, `long_count_day10` and `shelves_and_nets` tests on home fixture layout 2. Retain the `m9-home-skeleton` branch and the R014 Home app walk. Resume M9 app work at R007 after B116, and M10 app work after R014. DF gates and verifies on `integration-agent2` with closing walks in order M9 → M10 → M11 → M12 → M13 → M14 → M16 → M22 → M17 → M18 → M20 → M21. M15 T1–3 landed with the placeholder card pack, and the T4–7 implementation is on main. Keep their row-level evidence and continue T8–15 alongside M11–14, then T16 after M16. M19 can land after M10 and the standalone hash. DF verifies those changes in the same lane. Retain prior walks and attach the pack or sheet proof. [agent2] delivers the verified lane revision directly to local `main` under the delivery rules above. Pause M21 if the 64 px test fails.
+Wave 1 delivered pure M9 T1–5 and M10 T1–7, with passing `home_clock_days`, CLI replay, `long_count_day10` and `shelves_and_nets` tests on home fixture layout 2. Retain the `m9-home-skeleton` branch and the R014 Home app walk. Start R007 now. Run the independent M10 app work against the Home interfaces from R014, prioritizing live Science Bench controls and drops. DF gates and verifies on `integration-agent2` with Home closing walks in order M9 → M10 → M11 → M12 → M13 → M14 → M16 → M22 → M17 → M18 → M20 → M21. Use the standalone Home reports and staged saves downstream. The M20 and M21 checks keep their shipped-pack, Home review, Braid, 64 px and physical proof prerequisites. M15 T1–3 landed with the placeholder card pack, and the T4–7 implementation is on main. Keep their row-level evidence and continue T8–15 alongside M11–14, then T16 after M16. M19 can land after M10 and the standalone hash. DF verifies those changes in the same lane. Retain prior walks and attach the pack or sheet proof. [agent2] delivers the verified lane revision directly to local `main` under the delivery rules above. Pause M21 if the 64 px test fails.
 
 # Line M: Mock implementation
 
-**[agent1]** Owns `ui_theme.rs`, `ui_feedback.rs`, `widgets.rs`, live style checks under proposed `home/visuals/`, `home/art/`, `data/home/table_art.ron`, fonts, icons, UI sounds, ambience, Table models and shaders. B owns soldier integration. R owns screen behaviour, layouts used for picking and semantic state. Send host hooks to the owning lead.
+**[agent1]** Owns shared widgets, fonts, icons, UI sounds, ambience, visual comparisons, camera framing, surface rendering, sky, lighting, motion and shaders. [agent2] owns screen behaviour, picking and semantic state.
+
+**[agent3]** Owns Table placement data, kit assets, loading, city assembly and dressed city acceptance. Coordinate Home scene registration with [agent1] and [agent2]. [agent4] owns the battle HUD migration and soldier integration.
+
+Prioritize visible Rock City increments from ordinary startup and live styling for Home and the interactive Science Bench. Use the current art, scene and widget hooks. Keep the actual Home targets and final comparisons as dependencies where the named proof needs them.
 
 For each board, retain the named walk screenshot beside the matching [canvas source](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/mockups/2026-12-11-research-screens/project/canvas.json) at the same viewport. Compare type, spacing, focus, contrast and clipping, record differences and repeat at 1280×720. Use staged states for shots missing from a walk. M022–M032 check live integration and report theme or asset fixes. Proposed visual filenames below are for integration checks only. Reuse U004–U013 for layout and U014 for state samples. B and R keep their call sites.
 
 ## High priority
 
-### [Elevation](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-template-ui-elevation.md) · 11 Elevation · apply hooks in Aetherfall · M8 global constraints
+### [Elevation](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-template-ui-elevation.md) · 11 Elevation · apply hooks in Aetherfall · existing style and motion constraints
 
-- [ ] **[agent1]** **[task/m005-audit]** (partial, skeleton shaped-font evidence) **M005 Match heading, body, medium and mono roles using installed fonts.** `assets/fonts/`, `ui_theme.rs`. `pwq verify` → skeleton glyphs and weights, no fallback. Elevation T2 fonts · 11 Elevation. M. Claimed on `task/m005-fonts`, pending proof.
+- [ ] **[agent1]** **[task/m005-audit]** (partial, skeleton shaped-font evidence) **M005 Match heading, body, medium and mono roles using installed fonts.** `assets/fonts/`, `ui_theme.rs`. `pwq verify` → four roles displayed with correct glyphs and weights and no fallback using the existing UI from ordinary startup. Retain the skeleton proof already collected. Compare the final reference fonts during U001's Board 11 render. Elevation T2 fonts · 11 Elevation. M. Claimed on `task/m005-fonts`, pending proof.
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD
 
-- [ ] **[agent1]** **M011 Move battle HUD call sites to widgets via B.** `hud.rs`, `panels.rs`, `strip_ui.rs`. `pwq verify` → full HUD before/after screenshots and baseline parity. M11 T1 HUD · 1 Home HUD. M. needs: B116.
+- [ ] **[agent4]** **M011 Move battle HUD call sites to widgets via B.** `hud.rs`, `panels.rs`, `strip_ui.rs`. `pwq verify` → full HUD before/after screenshots and baseline parity. M11 T1 HUD · 1 Home HUD. M. needs: B116. R047 uses the widgets already present.
 
 ## Medium priority
 
 ### [M9A](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-12-home-table-art.md) · 1 Home HUD · M9 grey roots remain under R
 
-- [ ] **[agent1]** **M012 Frame the opening against the painting.** `home/art/`, `pwq.json`. `pwq verify` → home-skeleton and home-table-art projection baseline. M9A T1 · 1 Home HUD. M. needs: R014.
-- [ ] **[agent1]** **M013 Resolve app-only placements.** `home/art/layout.rs`, `data/home/table_art.ron`. `pwq test` → invalid roots rejected and hashes unchanged. M9A T2 · 1 Home HUD. M. needs: M012.
-- [ ] **[agent1]** **[task/m014-budget]** (partial, offline Table kit triangle budget audit) **[task/m014-kit]** **M014 Build stone and brass kit with medium and low LODs.** `assets/models/table/`. `pwq verify` → home-table-art asset and texture audit. M9A T3 kit · 1 Home HUD. L. Private kit first, no unapproved credits. Handmade kit source landed in `d607a7c`. Partial claim on `task/m014-audit` for offline module and LOD coverage, GLB references, shared KTX2 texture presence and detection of unhydrated LFS pointers. The hydrated pilot and complete kit still need load, texture and LOD review in the app.
-- [ ] **[agent1]** **M015 Load hydrated kit safely.** `home/art/assets.rs`. `pwq test` → missing assets and LFS pointers fall back. M9A T3 loader · 1 Home HUD. M. needs: M013, M014.
-- [ ] **[agent1]** **M016 Assemble cliff, plaza, armillary and machinery.** `home/art/city.rs`, `data/home/table_art.ron`. `pwq verify` → home-table-art plus both Bench drops. M9A T4 · 1 Home HUD. L. needs: R027, M015.
-- [ ] **[agent1]** **[task/preview-sky]** (partial, F6 toggle for ordinary Rock City launch delivered in `173c5f1`) **M017 Paint distant islands and layer the cloud sea.** `home/art/sky.rs`, `assets/shaders/table_clouds.wgsl`. `pwq verify` → home-table-art parallax at both zooms. M9A T5 · 1 Home HUD. L. Sky and shader source landed in `b7793ab`. Partial claim on `task/m017-skyproof` for wiring tests of camera cleanup, F9 re-entry without duplicate layers and Reduce Motion. Dressed Table activation waits on art dependencies. The dressed Table sky, fog and parallax still need visual proof.
-- [ ] **[agent1]** **[task/m018-preview]** (partial, optional F4 Dawn/Night/Original light sample in ordinary Rock City) **[task/m018-walk]** (partial, F4 markers and captures in the ordinary startup walk, including the F9 round trip) **M018 Light stone, glass and windows from R’s clock.** `home/art/glow.rs`. `pwq verify` → home-table-art dawn and night. M9A T6 · 1 Home HUD. M. Partial claim on `task/m019-proof` for test wiring from candidate `a1419e1`. Live lighting on the dressed Table at dawn and night and restoration of the battle baseline remain open.
-- [ ] **[agent1]** **M019 Animate steam, banners and machinery.** `home/art/motion.rs`, `assets/shaders/table_banner.wgsl`. `pwq verify` → home-table-art pause and motion traces. M9A T7 · 1 Home HUD. M. Partial claim on `task/m019-proof` for motion test wiring and the banner shader from candidate `a1419e1`. Keep Rock City preview behavior. Live pause, Reduce Motion and rendered banner, steam and machinery evidence remain open.
-- [ ] **[agent1]** **M020 Accept dressed Table against Main.dc.html and the-table.webp.** `home/art/mod.rs`, `pwq.json`. `pwq verify` → home-table-art and home-board, compare HUD and pick clearance. M9A T8 · 1 Home HUD. L. Serial, needs: R090.
-- [ ] **[agent1]** **M021 Verify the populated city.** `home/art/mod.rs`. `pwq verify` → home-night-fever, 224 walkers and lit window parity. M9A T8 population · 1 Home HUD. M. needs: R124.
+- [ ] **[agent1]** **M012 Frame the opening against the painting.** `home/art/`, `pwq.json`. `pwq verify` → ordinary Rock City startup and home-table-art projection baseline. Start from the available grey Table. Retain the Home skeleton comparison as its scene becomes available. M9A T1 · 1 Home HUD. M.
+- [ ] **[agent3]** **M013 Resolve app-only placements.** `home/art/layout.rs`, `data/home/table_art.ron`. `pwq test` → invalid roots rejected and hashes unchanged. M9A T2 · 1 Home HUD. M. needs: M012.
+- [ ] **[agent3]** **[task/m014-budget]** (partial, offline Table kit triangle budget audit) **[task/m014-kit]** **M014 Build stone and brass kit with medium and low LODs.** `assets/models/table/`. `pwq verify` → home-table-art asset and texture audit. M9A T3 kit · 1 Home HUD. L. Private kit first, no unapproved credits. Handmade kit source landed in `d607a7c`. Partial claim on `task/m014-audit` for offline module and LOD coverage, GLB references, shared KTX2 texture presence and detection of unhydrated LFS pointers. The hydrated pilot and complete kit still need load, texture and LOD review in the app.
+- [ ] **[agent3]** **M015 Load hydrated kit safely.** `home/art/assets.rs`. `pwq test` → missing assets and LFS pointers fall back. M9A T3 loader · 1 Home HUD. M. needs: M013, M014.
+- [ ] **[agent3]** **M016 Assemble cliff, plaza, armillary and machinery.** `home/art/city.rs`, `data/home/table_art.ron`. `pwq verify` → home-table-art and pick parity on grey and dressed roots. M9A T4 · 1 Home HUD. L. needs: R023, M015. Keep R027's live Bench drop and plot checks for final dressed Table parity in M020.
+- [ ] **[agent1]** **[task/preview-sky]** (partial, F6 toggle for ordinary Rock City launch delivered in `173c5f1`) **M017 Paint distant islands and layer the cloud sea.** `home/art/sky.rs`, `assets/shaders/table_clouds.wgsl`. `pwq verify` → home-table-art parallax at both zooms. M9A T5 · 1 Home HUD. L. Sky and shader source landed in `b7793ab`. Partial claim on `task/m017-skyproof` for wiring tests of camera cleanup, F9 re-entry without duplicate layers and Reduce Motion. Dressed Table activation waits on art dependencies. The dressed Table sky, fog and parallax still need visual proof. Use ordinary startup and Home entry/exit for new sky evidence. Further F9 transition proof is deferred.
+- [ ] **[agent1]** **[task/m018-preview]** (partial, optional F4 Dawn/Night/Original light sample in ordinary Rock City) **[task/m018-walk]** (partial, F4 markers and captures in the ordinary startup walk, including the F9 round trip) **M018 Light stone, glass and windows from R’s clock.** `home/art/glow.rs`. `pwq verify` → home-table-art dawn and night. M9A T6 · 1 Home HUD. M. Partial claim on `task/m019-proof` for test wiring from candidate `a1419e1`. Live lighting on the dressed Table at dawn and night remains open. Further restoration of the battle baseline is deferred.
+- [ ] **[agent1]** **M019 Animate steam, banners and machinery.** `home/art/motion.rs`, `assets/shaders/table_banner.wgsl`. `pwq verify` → home-table-art pause and motion traces. M9A T7 · 1 Home HUD. M. Partial claim on `task/m019-proof` for motion test wiring and the banner shader from candidate `a1419e1`. Keep Rock City preview behavior. Live pause, Reduce Motion and rendered banner, steam and machinery evidence remain open. Keep the Match particle-isolation proof deferred with battle transitions.
+- [ ] **[agent3]** **M020 Accept dressed Table against Main.dc.html and the-table.webp.** `home/art/mod.rs`, `pwq.json`. `pwq verify` → home-table-art and home-board, compare HUD and pick clearance. M9A T8 · 1 Home HUD. L. Serial, needs: R027, R051, R090, M016, M017, M018, M019. Use Home-only interactions, art on/off parity and Home replay. Keep the battle transition, restoration and transition performance checks open for resumed battle work.
+- [ ] **[agent3]** **M021 Verify the populated city.** `home/art/mod.rs`. `pwq verify` → home-night-fever, 224 walkers and lit window parity. M9A T8 population · 1 Home HUD. M. needs: R124.
 
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD
 
@@ -455,7 +466,7 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
-- [ ] **[agent1]** **M024 Match day 10 Vault card, R owns options and filing.** `home/visuals/tender_card.rs`. `pwq verify` → home-call screenshot vs TenderCard.dc.html. M12 T9–11 · 3 Tender. M. needs: R066.
+- [ ] **[agent1]** **M024 Match day 10 Vault card, R owns options and filing.** `home/visuals/tender_card.rs`. `pwq verify` → Home portion of home-call screenshot vs TenderCard.dc.html. M12 T9–11 · 3 Tender. M. needs: R066.
 
 ### [M13](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m13-say-covenant-save.md) · 6 Say
 
@@ -493,11 +504,11 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ## Merge train
 
-Wave 1 adopted the published elevation PIN `112e8e25204a1786341deaf32278cd8e63552b0f` and landed theme hooks, feedback, ambience and widgets. Gate and verify each remaining ready batch independently. Use the existing widgets in R’s M11 bindings, then migrate the battle HUD after B116. Capture a home-table-art walk before and after each visible increment. Table scene work starts after R014, integrates after M14 before M17 and takes its population receipt with M17. Land board comparisons as R stages each screen. Each batch needs retained screenshot pairs and the named walks, with the CPU sheet comparison for board 9. [/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/reviews/2026-12-12-template-ui-elevation-factory/PUBLISHED.md](/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/reviews/2026-12-12-template-ui-elevation-factory/PUBLISHED.md)
+Wave 1 adopted the published elevation PIN `112e8e25204a1786341deaf32278cd8e63552b0f` and landed theme hooks, feedback, ambience and widgets. Gate and verify each remaining ready batch independently. Use the existing widgets in R’s M11 bindings. Leave battle HUD migration to [agent4]. Capture a home-table-art walk before and after each visible increment. Start scene work from ordinary Rock City now, integrate against Home M14 before M17 and take the population receipt with M17. Land board comparisons as R stages each screen. Each batch needs retained screenshot pairs and the named walks, with the CPU sheet comparison for board 9. [/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/reviews/2026-12-12-template-ui-elevation-factory/PUBLISHED.md](/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/reviews/2026-12-12-template-ui-elevation-factory/PUBLISHED.md)
 
 In the normal hand run, compare Apply and Back at rest, hover and hold against boards 11 and 1. Check 120 ms control motion, 180 ms dialog rise and 240 ms notice slide. Apply Reduce Motion, reopen Settings and restart to check persistence and instant end states. Listen for one entry tick, suppressed rapid repeats and one confirm. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/elevation.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/elevation.md)
 
-Retain listening evidence for the 300 s `undertow-bass.ogg` battle loop and 384 s home ambience wrap, independent Ambience and master gain, Settings continuity, rapid resume, Results and Menu, and `--no-sound`. Repeat continuity through Home and research with R132. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md)
+Retain listening evidence for the 300 s `undertow-bass.ogg` battle loop and 384 s home ambience wrap, independent Ambience and master gain, Settings continuity, rapid resume, Results and Menu, and `--no-sound`. Repeat continuity through Home and research with R132 using ordinary startup and Home. Further battle loop, Results return and crossfade evidence are deferred. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md)
 
 # Line U: Elevated UI 1:1 with the mocks
 
@@ -509,7 +520,7 @@ Each board check below runs in `pwq verify` on integration. Require `UI PASS boa
 
 ## High priority
 
-- [ ] **[agent1]** **[task/u019-settings]** (partial, isolated Settings capture after ordinary Cargo startup before display edits) **U019 Reproduce and inspect the Settings resolution resize and restart.** `tools/verify_resize.sh`, `pwq.json`. Normal `pwq verify` changes Windowed 1280×720 to 1920×1080 through Settings keyboard controls, applies and keeps it, resumes, then cold launches again with the saved settings. Retain resize and restart screenshots; assert the saved mode and size plus client-window PNG dimensions for both walks. Inspect for inset content. DF verify `a4881a3e` on X11 and isolated KWin walk `dc3e6228` restored 1920×1080; no inset was seen in the X11 screenshots. After plain Cargo startup, the user reports Settings shows 1280×720 again although the saved file is 1920×1080, with inset content after Apply. Visible resolution text, inset inspection and confirmation on the real user desktop remain open. M8 Settings and navigation · [M8 plan](</home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md>). S.
+- [ ] **[agent1]** **[task/u019-settings]** (partial, isolated Settings capture after ordinary Cargo startup before display edits) **U019 Reproduce and inspect the Settings resolution resize and restart.** `tools/verify_resize.sh`, `pwq.json`. From ordinary startup, `pwq verify` changes Windowed 1280×720 to 1920×1080 through Settings keyboard controls, applies and keeps it, resumes, then cold launches again with the saved settings. Retain resize and restart screenshots; assert the saved mode and size plus client-window PNG dimensions for both walks. Inspect for inset content. DF verify `a4881a3e` on X11 and isolated KWin walk `dc3e6228` restored 1920×1080; no inset was seen in the X11 screenshots. After plain Cargo startup, the user reports Settings shows 1280×720 again although the saved file is 1920×1080, with inset content after Apply. Visible resolution text, inset inspection and confirmation on the real user desktop remain open. M8 Settings and navigation · [M8 plan](</home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md>). S.
 - [ ] **[agent1]** **[task/u001-render]** **U001 Render the eleven references.** Mock root `tools/render_boards.py`. `python3 tools/render_boards.py --all --check` → two identical sets, real paintings, fonts and tally PNGs. UI T1. L. needs: M005 for final render.
 - [ ] **[agent1]** **U003 Add --mock-board N and the capture walk.** `args.rs`, `lib.rs`, `main.rs`, `mock_ui/{mod,views}.rs`, `tools/walk_mock_ui.py`, `pwq.json`. `pwq test` → mock_boot_without_match, `pwq verify` → mock-1 ready and F12 with U004. UI T3. L. needs: U001.
 - [ ] **[agent1]** **U004 Board 1 · Home HUD.** `mock_ui/main.rs`, `mock_ui/views.rs`. `pwq verify` → mock-1 vs Main.dc.html, day 22, Aether 483, +18 a day, both 6/10 rings (±1 px, ≤1% above 12/255 per region). UI T4 · see R046–R051, M022. L. needs: U003, M005.
@@ -530,10 +541,10 @@ Each board check below runs in `pwq verify` on integration. Require `UI PASS boa
 - [ ] **[agent1]** **U011 Board 8 · Braid bench.** `mock_ui/braid_bench.rs`, `mock_ui/views.rs`. `pwq verify` → mock-8 vs BraidBench.dc.html, A Shrinking Storm and Twist Before Breaking in the sockets (±1 px, ≤1% above 12/255 per region). UI T11 · see R158–R159, M031. L. needs: U003, M005.
 - [ ] **[agent1]** **U012 Board 9 · Token contact sheet.** `mock_ui/token_sheet.rs`, `mock_ui/views.rs`. `pwq verify` → mock-9 vs TokenSheet.dc.html, 6 fields × 3 tiers, Tier 3 at 128 px (±1 px, ≤1% above 12/255 per region). UI T12 · see R144–R146, M030. L. needs: U003, M005.
 - [ ] **[agent1]** **U013 Board 10 · Tally inspect.** `mock_ui/tally_inspect.rs`, `mock_ui/views.rs`. `pwq verify` → mock-10 vs TallyInspect.dc.html, Forecast-Lightning, kind glyphs at 160° and 20° (±1 px, ≤1% above 12/255 per region). UI T13 · see R172–R174, M032. L. needs: U003, M005.
-- [ ] **[agent1]** **U014 Board 11 · Elevation and motion.** `mock_ui/elevation.rs`, `mock_ui/views.rs`. `pwq verify` → mock-11 vs Elevation.dc.html, levels 0–3, selected card b, Not enough Aether disabled (±1 px, ≤1% above 12/255 per region). UI T14 · see the shared Pause tests (11 pass), B017, B079 and the M hand-run checks. L. needs: U003, M005.
+- [ ] **[agent1]** **U014 Board 11 · Elevation and motion.** `mock_ui/elevation.rs`, `mock_ui/views.rs`. `pwq verify` → mock-11 vs Elevation.dc.html, levels 0–3, selected card b, Not enough Aether disabled (±1 px, ≤1% above 12/255 per region). UI T14 · see the shared Pause tests (11 pass) and the M hand-run checks. B017 and B079 are battle-side references for resumed work. L. needs: U003, M005.
 - [ ] **[agent1]** **U017 Accept batch C · boards 8–11.** `tools/walk_mock_ui.py`, `target/playtest/walk-mock-*/`. `pwq verify` → boards 1–11 and variants all PASS, inspect diffs and playtest. UI T17. M. needs: U016, U011, U012, U013, U014.
-- [ ] **[agent1]** **[task/u018-layouts]** **U018 Request main menu, Settings, Pause, battle HUD and results mocks from the owner.** Board 11 Elevation is the approved style reference. All five layouts remain pending. Record the request and response in the UI plan T18 and check `project/canvas.json` for five named designs or an explicit pending list. See B080, B107–B113 and M011. S.
+- [ ] **[agent1]** **[task/u018-layouts]** **U018 Request main menu, Settings, Pause, battle HUD and results mocks from the owner.** Board 11 Elevation is the approved style reference. All five layouts remain pending. Record the request and response in the UI plan T18 and check `project/canvas.json` for five named designs or an explicit pending list. Keep the layout request open. Battle HUD and Results implementation and live comparisons are tracked with B080, B107–B113 and M011. S.
 
 ## Merge train
 
-U001 reference setup can start with the landed theme and widgets. Finish U001 with M005, then U003 → U004–U006 and U015 → U007–U010 and U016 → U011–U014 and U017. DF verifies each batch on `integration-agent1` with cumulative walks and keeps independent scenarios in distinct walk groups. Continue the owner layout request in U018 alongside the eleven boards. Hand accepted modules to R and state evidence to M and B.
+U001 reference setup can start with the landed theme and widgets. Finish U001 with M005, then U003 → U004–U006 and U015 → U007–U010 and U016 → U011–U014 and U017. DF verifies each batch on `integration-agent1` with cumulative walks and keeps independent scenarios in distinct walk groups. Continue the owner layout request in U018 alongside the eleven boards. Hand accepted modules to R and state evidence to M. Retain the same evidence for B when battle interfaces are ready.

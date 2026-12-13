@@ -113,6 +113,8 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("faction_cards.labels.favours", &[]),
     ("faction_cards.labels.wary_of", &[]),
     ("board.title", &[]),
+    ("docket.title", &[]),
+    ("docket.days", &["n"]),
     ("board.weigh_house", &[]),
     ("board.lift", &["lp"]),
     ("board.load", &["lp"]),

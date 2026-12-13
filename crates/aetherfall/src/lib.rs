@@ -105,6 +105,7 @@ pub enum Action {
     Group7,
     Group8,
     Group9,
+    HomeAlerts,
 }
 
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -302,6 +303,12 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .label("group_8", "Group 8")
         .action("group_9", Action::Group9, Binding::Key(KeyCode::Digit9))
         .label("group_9", "Group 9")
+        .action(
+            "home_alerts",
+            Action::HomeAlerts,
+            Binding::Key(KeyCode::Tab),
+        )
+        .label("home_alerts", "Next alert")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")
