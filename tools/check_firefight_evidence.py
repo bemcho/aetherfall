@@ -1,11 +1,17 @@
-"""Inventory the retained M3 T13 firefight screenshots for human review."""
+"""Inventory the retained M3 T13 firefight screenshots for human review. Requires Pillow."""
 
 import argparse
+from os import SEEK_END
 from pathlib import Path
 import stat
 
+from PIL import Image
+
 
 # The fixed T13 capture set, in the order used by walk_firefight.sh.
+CAPTURE_SIZE = (1280, 720)
+CAPTURE_DIMENSIONS = f"{CAPTURE_SIZE[0]}x{CAPTURE_SIZE[1]}"
+PNG_IEND = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
 CAPTURES = (
     "start", "selected", "recalled", "attack_mode",
     "advancing", "contact", "holding", "late",
@@ -47,6 +53,26 @@ def capture_status(path):
         return "NOT A REGULAR FILE"
     if info.st_size == 0:
         return "EMPTY"
+
+    try:
+        with path.open("rb") as capture:
+            with Image.open(capture, formats=("PNG",)) as image:
+                if image.size != CAPTURE_SIZE:
+                    return f"WRONG SIZE ({image.width}x{image.height}, expected {CAPTURE_DIMENSIONS})"
+                image.verify()
+
+            # Pillow's verification stops at the IEND header, before its checksum.
+            capture.seek(-len(PNG_IEND), SEEK_END)
+            if capture.read(len(PNG_IEND)) != PNG_IEND:
+                return "INVALID PNG (missing or damaged IEND chunk)"
+
+            # Reopen the image after verify() to decode its pixel data.
+            with Image.open(capture, formats=("PNG",)) as image:
+                image.load()
+    except Image.UnidentifiedImageError:
+        return "INVALID PNG (unrecognized or damaged file)"
+    except (OSError, EOFError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        return f"INVALID PNG ({error})"
     return "PRESENT"
 
 
@@ -65,7 +91,7 @@ def inventory_captures(playtest_dir, tag, labels):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="Checks file presence and size only. Human visual review is required.",
+        epilog=f"Checks for decodable {CAPTURE_DIMENSIONS} PNGs. Human visual review is required.",
     )
     parser.add_argument(
         "job_dir", type=Path, help="retained Roadside Queue job directory containing out/"
@@ -104,7 +130,7 @@ def main():
         f"Ping capture inventory {ping_summary} "
         f"({ping_present}/1 ping stills present, {ping_requirement})."
     )
-    print("Inventory checks for nonempty regular files only.")
+    print(f"Inventory checks for decodable {CAPTURE_DIMENSIONS} PNGs.")
     print("Human review pending for all T13 checks in stills and live play.")
     for number, item in enumerate(REVIEW_CHECKLIST, start=1):
         print(f"  {number}. {item}")

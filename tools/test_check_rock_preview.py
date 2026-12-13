@@ -7,7 +7,7 @@ import unittest
 
 from PIL import Image, ImageDraw
 
-from check_rock_preview import SIZE, check_walk
+from check_rock_preview import SIZE, SKY, check_walk
 
 
 def shot_path(directory, shot):
@@ -39,6 +39,11 @@ def write_preview_frames(directory):
     sky = startup.copy()
     ImageDraw.Draw(sky).rectangle((1010, 500, 1279, 719), fill=(68, 87, 108))
     save("sky-on", sky)
+
+    sky_off = restored.point(lambda value: value + 3)
+    left, top, _, _ = SKY
+    ImageDraw.Draw(sky_off).rectangle((left, top, left + 19, top + 19), fill=(68, 87, 108))
+    save("sky-off", sky_off)
 
     overview = startup.copy()
     ImageDraw.Draw(overview).rectangle((16, 48, 415, 105), fill=(30, 39, 49))
@@ -74,7 +79,7 @@ class RockPreviewPixelTests(unittest.TestCase):
 
     def test_accepts_visible_changes_and_restoration_with_small_drift(self):
         report = "\n".join(check_walk(self.frames))
-        for label in ("F4 reset", "F6 sky", "F5 Bench 1 progress", "F5 Bench 2 progress",
+        for label in ("F4 reset", "F6 sky (", "F6 restores sky", "F5 Bench 1 progress", "F5 Bench 2 progress",
                       "F9 restores Home 1", "F9 restores Home 2"):
             self.assertIn(label, report)
 
@@ -95,6 +100,18 @@ class RockPreviewPixelTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, label):
                     check_walk(self.frames)
                 shutil.copyfile(shot_path(self.valid, shot), path)
+
+    def test_rejects_stuck_sky_even_when_most_of_frame_matches(self):
+        # A third of the sky region changes, covering less than 2% of the full frame.
+        left, top, right, bottom = SKY
+        with Image.open(shot_path(self.frames, "home-light-original")) as sky:
+            ImageDraw.Draw(sky).rectangle(
+                (left, top, left + (right - left) // 3 - 1, bottom - 1), fill=(68, 87, 108),
+            )
+            sky.save(shot_path(self.frames, "sky-on"))
+            sky.save(shot_path(self.frames, "sky-off"))
+        with self.assertRaisesRegex(ValueError, "F6 restores sky"):
+            check_walk(self.frames)
 
     def test_rejects_light_leak_after_reset_and_each_return(self):
         for shot, label in (
