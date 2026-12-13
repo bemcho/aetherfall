@@ -104,6 +104,9 @@ struct ProjectedWorldText {
 #[derive(Component)]
 struct AttackMoveHint;
 
+#[derive(Component)]
+struct EdgeHudRow;
+
 impl WorldText {
     fn new(point: [f32; 3], offset_y: f32) -> Self {
         Self {
@@ -113,12 +116,7 @@ impl WorldText {
     }
 
     fn components(self) -> impl Bundle {
-        (
-            self,
-            UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
-            Visibility::Hidden,
-            DespawnOnExit(AppState::Match),
-        )
+        (self, Visibility::Hidden, DespawnOnExit(AppState::Match))
     }
 }
 
@@ -141,9 +139,22 @@ type WorldTextQuery<'w, 's> = Query<
         Option<&'static IslandLabel>,
         Option<&'static FloodBadge>,
         &'static ComputedNode,
-        &'static mut Node,
+        &'static mut UiGlobalTransform,
         &'static mut Visibility,
     ),
+>;
+
+type EdgeHudRows<'w, 's> =
+    Query<'w, 's, (&'static Children, &'static Visibility), (With<EdgeHudRow>, Without<WorldText>)>;
+type EdgeHudChips<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        &'static BoxShadow,
+    ),
+    Without<WorldText>,
 >;
 
 type SquadReadoutQuery<'w, 's> =
@@ -264,6 +275,12 @@ struct HudViews<'w, 's> {
     texts: HudTextQuery<'w, 's>,
 }
 
+#[derive(SystemParam)]
+struct EdgeHudViews<'w, 's> {
+    rows: EdgeHudRows<'w, 's>,
+    chips: EdgeHudChips<'w, 's>,
+}
+
 pub fn add_hud(app: &mut App) {
     app.init_resource::<PingLog>()
         .add_systems(OnEnter(AppState::Match), spawn_hud)
@@ -292,12 +309,13 @@ pub fn add_hud(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            // Use this frame's orbit transform and viewport before UI layout.
+            // Both the camera and wrapped HUD chips must have this frame's bounds.
             project_world_text
                 .after(CameraUpdateSystems)
                 .after(TransformSystems::Propagate)
+                .after(UiSystems::Layout)
+                .before(UiSystems::PostLayout)
                 .before(VisibilitySystems::VisibilityPropagate)
-                .before(UiSystems::Layout)
                 .run_if(in_state(AppState::Match)),
         );
 }
@@ -785,6 +803,7 @@ fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
 
 fn edge_hud_row(top: Val, bottom: Val) -> impl Bundle {
     (
+        EdgeHudRow,
         Node {
             position_type: PositionType::Absolute,
             top,
@@ -967,6 +986,7 @@ fn project_world_text(
     selection: Res<Selection>,
     squads: Query<(&SquadView, &GlobalTransform, &Visibility), Without<WorldText>>,
     surfaces: Query<(&DeckSurface, &Transform)>,
+    hud: EdgeHudViews,
     mut texts: WorldTextQuery,
 ) {
     let Some((camera, eye, viewport)) = cameras
@@ -981,12 +1001,28 @@ fn project_world_text(
         return;
     };
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let view_size = viewport.size() / scale;
     let readout_bottom = readout_top_offset(scale) + READOUT_ROOT_HEIGHT;
     let project = |world_point| {
         let point = camera.world_to_viewport(eye, world_point).ok()?;
         viewport.contains(point).then_some(point)
     };
     let mut occupied = Vec::new();
+    for (children, visibility) in &hud.rows {
+        if *visibility == Visibility::Hidden {
+            continue;
+        }
+        for child in children.iter() {
+            if let Ok((node, transform, shadows)) = hud.chips.get(child)
+                && !node.is_empty()
+            {
+                occupied.push(
+                    painted_hud_bounds(node, transform, shadows, view_size)
+                        .inflate(WORLD_LABEL_GAP_PX),
+                );
+            }
+        }
+    }
     for (squad, transform, visibility) in &squads {
         if *visibility == Visibility::Hidden || !selection.0.contains(&squad.0) {
             continue;
@@ -1017,30 +1053,32 @@ fn project_world_text(
 
     let mut labels = Vec::new();
     let mut floods = BTreeMap::new();
-    for (entity, anchor, label, flood, measured, node, mut visibility) in &mut texts {
+    for (entity, anchor, label, flood, measured, transform, mut visibility) in &mut texts {
         let Some(point) = project(anchor.point) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
+        if measured.is_empty() {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
         let position = (point - viewport.min) / scale + Vec2::Y * anchor.offset_y;
         let projected = ProjectedWorldText {
             entity,
             position,
-            // Read the previous layout's physical size without pixel rounding from its position.
-            size: measured.unrounded_size() * measured.inverse_scale_factor(),
+            size: measured.size() * measured.inverse_scale_factor(),
         };
         if let Some(label) = label {
             labels.push((label.0, projected));
         } else if let Some(flood) = flood {
             floods.insert(flood.0, projected);
         } else {
-            set_world_text_position(node, visibility, Some(position));
+            set_world_text_position(measured, transform, visibility, Some(position));
         }
     }
 
     // Give islands a stable order and move each flood badge with its label.
     labels.sort_unstable_by_key(|(id, _)| *id);
-    let view_size = viewport.size() / scale;
     for (id, label) in labels {
         let flood = floods.remove(&id);
         let size = flood.as_ref().map_or(label.size, |flood| {
@@ -1050,12 +1088,13 @@ fn project_world_text(
         });
         let bounds = place_island_label(label.position, size, view_size, &occupied);
         let position = bounds.map(|bounds| Vec2::new(bounds.center().x, bounds.min.y));
-        let (_, _, _, _, _, node, visibility) = texts.get_mut(label.entity).unwrap();
-        set_world_text_position(node, visibility, position);
+        let (_, _, _, _, measured, transform, visibility) = texts.get_mut(label.entity).unwrap();
+        set_world_text_position(measured, transform, visibility, position);
         if let Some(flood) = flood {
-            let (_, _, _, _, _, node, visibility) = texts.get_mut(flood.entity).unwrap();
+            let (_, _, _, _, measured, transform, visibility) =
+                texts.get_mut(flood.entity).unwrap();
             let position = position.map(|position| position + (flood.position - label.position));
-            set_world_text_position(node, visibility, position);
+            set_world_text_position(measured, transform, visibility, position);
         }
         if let Some(bounds) = bounds
             && !bounds.is_empty()
@@ -1065,63 +1104,100 @@ fn project_world_text(
     }
 }
 
+fn painted_hud_bounds(
+    node: &ComputedNode,
+    transform: &UiGlobalTransform,
+    shadows: &BoxShadow,
+    view_size: Vec2,
+) -> Rect {
+    let inverse_scale = node.inverse_scale_factor();
+    let centre = transform.translation * inverse_scale;
+    let size = node.size() * inverse_scale;
+    let mut bounds = Rect::from_center_size(centre, size);
+    for shadow in shadows
+        .iter()
+        .filter(|shadow| !shadow.color.is_fully_transparent())
+    {
+        let resolve = |value: Val, base| {
+            value
+                .resolve(1.0, base, view_size, node.em_size, node.rem_size)
+                .unwrap_or(0.0)
+        };
+        // Match Bevy's shadow quad: spread follows the aspect ratio, with three blur radii per edge.
+        let spread = resolve(shadow.spread_radius, size.x);
+        let shadow_size = size * ((size.x + spread) / size.x);
+        if shadow_size.min_element() <= 0.0 {
+            continue;
+        }
+        let offset = Vec2::new(
+            resolve(shadow.x_offset, size.x),
+            resolve(shadow.y_offset, size.y),
+        );
+        let blur = resolve(shadow.blur_radius, size.x);
+        bounds =
+            bounds.union(Rect::from_center_size(centre + offset, shadow_size).inflate(3.0 * blur));
+    }
+    bounds
+}
+
 fn place_island_label(
     anchor: Vec2,
     size: Vec2,
     view_size: Vec2,
     occupied: &[Rect],
 ) -> Option<Rect> {
-    let last_top = view_size.y - size.y;
-    if size.x > view_size.x || last_top < 0.0 {
+    let limit = view_size - size;
+    if limit.min_element() < 0.0 {
         return None;
     }
-    let half_width = size.x * 0.5;
-    let centre_x = anchor.x.clamp(half_width, view_size.x - half_width);
-    let left = centre_x - half_width;
-    let right = centre_x + half_width;
-    let top = anchor.y.clamp(0.0, last_top);
-    let horizontal_overlap = |other: &Rect| left < other.max.x && right > other.min.x;
-    let fits = |y| {
-        (0.0..=last_top).contains(&y)
-            && !occupied
-                .iter()
-                .filter(|other| horizontal_overlap(other))
-                .any(|other| y > other.min.y - size.y && y < other.max.y)
-    };
-    // A nearest free slot starts at the anchor or at an edge of an exclusion rectangle.
-    let y = if fits(top) {
-        top
-    } else {
-        occupied
+    let origin = (anchor - Vec2::X * (size.x * 0.5)).clamp(Vec2::ZERO, limit);
+    let fits = |position: Vec2| {
+        !occupied
             .iter()
-            .filter(|other| horizontal_overlap(other))
-            .flat_map(|other| [other.min.y - size.y, other.max.y])
-            .filter(|&y| fits(y))
-            .min_by(|&a, &b| {
-                (a - top)
-                    .abs()
-                    .total_cmp(&(b - top).abs())
-                    .then(a.total_cmp(&b))
+            .any(|other| position.cmpgt(other.min - size).all() && position.cmplt(other.max).all())
+    };
+    let min = if fits(origin) {
+        origin
+    } else {
+        // Try the edges on both axes so labels can move sideways in a crowded viewport.
+        let mut xs = vec![origin.x];
+        let mut ys = vec![origin.y];
+        for other in occupied {
+            xs.extend(
+                [other.min.x - size.x, other.max.x]
+                    .into_iter()
+                    .filter(|x| (0.0..=limit.x).contains(x)),
+            );
+            ys.extend(
+                [other.min.y - size.y, other.max.y]
+                    .into_iter()
+                    .filter(|y| (0.0..=limit.y).contains(y)),
+            );
+        }
+        xs.into_iter()
+            .flat_map(|x| ys.iter().map(move |&y| Vec2::new(x, y)))
+            .filter(|&position| fits(position))
+            .min_by(|a, b| {
+                a.distance_squared(origin)
+                    .total_cmp(&b.distance_squared(origin))
+                    .then((a.x - origin.x).abs().total_cmp(&(b.x - origin.x).abs()))
+                    .then(a.y.total_cmp(&b.y))
+                    .then(a.x.total_cmp(&b.x))
             })?
     };
-    Some(Rect {
-        min: Vec2::new(left, y),
-        max: Vec2::new(right, y + size.y),
-    })
+    Some(Rect::from_corners(min, min + size))
 }
 
 fn set_world_text_position(
-    mut node: Mut<Node>,
+    measured: &ComputedNode,
+    mut transform: Mut<UiGlobalTransform>,
     mut visibility: Mut<Visibility>,
     position: Option<Vec2>,
 ) {
     if let Some(position) = position {
-        let left = Val::Px(position.x);
-        let top = Val::Px(position.y);
-        if node.left != left || node.top != top {
-            node.left = left;
-            node.top = top;
-        }
+        // World text is a UI root. Apply its physical centre after layout has measured it.
+        let centre = position / measured.inverse_scale_factor() + Vec2::Y * measured.size().y * 0.5;
+        transform.set_if_neq(UiGlobalTransform::from_translation(centre));
         visibility.set_if_neq(Visibility::Inherited);
     } else {
         visibility.set_if_neq(Visibility::Hidden);
@@ -1236,10 +1312,6 @@ mod tests {
         let node = assert_surface(world, entity, Elevation::Chip.spec());
         assert_eq!(node.position_type, PositionType::Absolute);
         assert_eq!(node.padding, UiRect::axes(Val::Px(5.0), Val::Px(2.0)));
-        assert_eq!(
-            world.get::<UiTransform>(entity).unwrap().translation,
-            Val2::percent(-50.0, 0.0),
-        );
         assert_ignores_pointer::<C>(app);
     }
 
@@ -1361,7 +1433,7 @@ mod tests {
             .iter(world)
             .find_map(|(entity, id)| (id.0 == IslandId(0)).then_some(entity))
             .unwrap();
-        world.get_mut::<ComputedNode>(label).unwrap().unrounded_size = Vec2::new(100.0, 18.0);
+        world.get_mut::<ComputedNode>(label).unwrap().size = Vec2::new(100.0, 18.0);
         let look = |app: &mut App, x_m| {
             app.world_mut().write_message(LookAt {
                 x_m,
@@ -1370,29 +1442,31 @@ mod tests {
             });
             app.update();
         };
-        let visible_left = |app: &App| {
+        let visible_x = |app: &App| {
             assert_eq!(
                 app.world().get::<Visibility>(label),
                 Some(&Visibility::Inherited)
             );
-            let Val::Px(left) = app.world().get::<Node>(label).unwrap().left else {
-                panic!("expected a projected pixel position");
-            };
-            left
+            app.world()
+                .get::<UiGlobalTransform>(label)
+                .unwrap()
+                .translation
+                .x
         };
 
         look(&mut app, -600.0);
-        let start = visible_left(&app);
+        let start = visible_x(&app);
         let world = app.world();
         let camera = world.get::<Camera>(camera_entity).unwrap();
         let eye = world.get::<GlobalTransform>(camera_entity).unwrap();
         let anchor = world.get::<WorldText>(label).unwrap();
         let projected = camera.world_to_viewport(eye, anchor.point).unwrap();
         assert!((start - projected.x).abs() < 0.01);
-        assert_eq!(world.get::<Node>(label).unwrap().top, Val::Px(projected.y));
+        let label_transform = world.get::<UiGlobalTransform>(label).unwrap();
+        assert!((label_transform.translation.y - 9.0 - projected.y).abs() < 0.01);
 
         look(&mut app, -570.0);
-        let panned = visible_left(&app);
+        let panned = visible_x(&app);
         assert!(panned > 0.0 && panned < start, "{start} -> {panned}");
 
         look(&mut app, 600.0);
@@ -1402,7 +1476,7 @@ mod tests {
         );
 
         look(&mut app, -600.0);
-        visible_left(&app);
+        visible_x(&app);
         app.world_mut().write_message(LookAt {
             x_m: -600.0,
             y_m: 0.0,
@@ -1465,16 +1539,16 @@ mod tests {
         app
     }
 
-    fn vigil_labels_app(scratch: &Scratch) -> App {
-        let mut app = vigil_app(scratch, VIGIL_PHYSICAL_SIZE, VIGIL_DISPLAY_SCALE);
+    fn vigil_labels_app(scratch: &Scratch, display_scale: f32) -> App {
+        let mut app = vigil_app(scratch, VIGIL_PHYSICAL_SIZE, display_scale);
         let world = app.world_mut();
         // The headless app has no UI layout pass, so provide physical node measurements.
         let measured_widths = [204.0, 224.0, 166.0, 174.0, 196.0, 202.0, 220.0];
         let mut labels = world.query::<(&IslandLabel, &mut ComputedNode)>();
         for (island, mut node) in labels.iter_mut(world) {
             let width = measured_widths[usize::from(island.0.0)];
-            node.unrounded_size = Vec2::new(width, 36.0);
-            node.inverse_scale_factor = VIGIL_DISPLAY_SCALE.recip();
+            node.size = Vec2::new(width, 36.0) * (display_scale / VIGIL_DISPLAY_SCALE);
+            node.inverse_scale_factor = display_scale.recip();
         }
         world.write_message(LookAt {
             x_m: -75.0,
@@ -1580,30 +1654,26 @@ mod tests {
     fn measured_label_bounds(app: &mut App) -> BTreeMap<IslandId, Rect> {
         let world = app.world_mut();
         world
-            .query::<(&IslandLabel, &Node, &ComputedNode, &Visibility)>()
+            .query::<(&IslandLabel, &UiGlobalTransform, &ComputedNode, &Visibility)>()
             .iter(world)
-            .map(|(island, node, measured, visibility)| {
+            .map(|(island, transform, measured, visibility)| {
                 assert_eq!(*visibility, Visibility::Inherited, "island {:?}", island.0);
-                assert!(measured.unrounded_size.x > 0.0, "island {:?}", island.0);
-                let (Val::Px(x), Val::Px(y)) = (node.left, node.top) else {
-                    panic!("expected a projected pixel position");
-                };
-                let size = measured.unrounded_size() * measured.inverse_scale_factor();
-                let min = Vec2::new(x - size.x * 0.5, y);
+                assert!(!measured.is_empty(), "island {:?}", island.0);
+                let inverse_scale = measured.inverse_scale_factor();
                 (
                     island.0,
-                    Rect {
-                        min,
-                        max: min + size,
-                    },
+                    Rect::from_center_size(
+                        transform.translation * inverse_scale,
+                        measured.size() * inverse_scale,
+                    ),
                 )
             })
             .collect()
     }
 
-    fn assert_labels_fit_without_overlap(labels: &BTreeMap<IslandId, Rect>) {
+    fn assert_labels_fit_without_overlap(labels: &BTreeMap<IslandId, Rect>, display_scale: f32) {
         assert_eq!(labels.len(), 7);
-        let view_size = VIGIL_PHYSICAL_SIZE.as_vec2() / VIGIL_DISPLAY_SCALE;
+        let view_size = VIGIL_PHYSICAL_SIZE.as_vec2() / display_scale;
         let viewport = Rect::from_corners(Vec2::ZERO, view_size);
         for (id, label) in labels {
             assert!(
@@ -1622,9 +1692,9 @@ mod tests {
     #[test]
     fn crowded_island_labels_fit_without_overlap_at_double_display_scale() {
         let scratch = Scratch::new("crowded-island-labels");
-        let mut app = vigil_labels_app(&scratch);
+        let mut app = vigil_labels_app(&scratch, VIGIL_DISPLAY_SCALE);
         let labels = measured_label_bounds(&mut app);
-        assert_labels_fit_without_overlap(&labels);
+        assert_labels_fit_without_overlap(&labels, VIGIL_DISPLAY_SCALE);
         app.update();
         assert_eq!(measured_label_bounds(&mut app), labels);
     }
@@ -1632,7 +1702,7 @@ mod tests {
     #[test]
     fn selecting_at_vigil_keeps_all_labels_clear_of_the_marker_and_readout() {
         let scratch = Scratch::new("vigil-label-selection");
-        let mut app = vigil_labels_app(&scratch);
+        let mut app = vigil_labels_app(&scratch, VIGIL_DISPLAY_SCALE);
         let before = measured_label_bounds(&mut app);
         let world = app.world_mut();
         let mut camera = world.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
@@ -1666,7 +1736,7 @@ mod tests {
             .push(SquadId(1));
         app.update();
         let after = measured_label_bounds(&mut app);
-        assert_labels_fit_without_overlap(&after);
+        assert_labels_fit_without_overlap(&after, VIGIL_DISPLAY_SCALE);
         for (id, label) in after {
             assert!(
                 label.intersect(marker).is_empty(),
@@ -1681,6 +1751,78 @@ mod tests {
         app.world_mut().resource_mut::<Selection>().0.clear();
         app.update();
         assert_eq!(measured_label_bounds(&mut app), before);
+    }
+
+    #[test]
+    fn vigil_labels_clear_the_tide_chip_and_its_shadow_at_both_display_scales() {
+        let scratch = Scratch::new("vigil-tide-chip-clearance");
+        for (display_scale, chip_size) in [
+            (1.0, Vec2::new(370.0, 29.0)),
+            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 48.0)),
+        ] {
+            let mut app = vigil_labels_app(&scratch, display_scale);
+            let view_size = VIGIL_PHYSICAL_SIZE.as_vec2() / display_scale;
+            let world = app.world_mut();
+            let chip = world
+                .query_filtered::<&ChildOf, With<TideClockText>>()
+                .single(world)
+                .unwrap()
+                .parent();
+            // The retained walks show a centered one-line chip at 1× and a wrapped chip at 2×.
+            let chip_centre = Vec2::new(view_size.x * 0.5, 8.0 + chip_size.y * 0.5);
+            let mut measured = world.get_mut::<ComputedNode>(chip).unwrap();
+            measured.size = chip_size * display_scale;
+            measured.inverse_scale_factor = display_scale.recip();
+            *world.get_mut::<UiGlobalTransform>(chip).unwrap() =
+                UiGlobalTransform::from_translation(chip_centre * display_scale);
+            let face = Rect::from_center_size(chip_centre, chip_size);
+            // Board 11's chip has an 8 px ambient blur and a 3 px downward offset.
+            let paint = Rect::from_corners(
+                face.min - Vec2::new(24.0, 21.0),
+                face.max + Vec2::new(24.0, 27.0),
+            );
+            let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
+            let mut squads = world.query_filtered::<&GlobalTransform, With<SquadView>>();
+            let (camera, eye) = cameras.single(world).unwrap();
+            let marker_centre = camera
+                .world_to_viewport(eye, squads.single(world).unwrap().translation())
+                .unwrap();
+            let marker = Rect::from_center_size(marker_centre, Vec2::splat(16.0));
+            let assert_clear = |app: &mut App, obstacles: &[(&str, Rect)]| {
+                let labels = measured_label_bounds(app);
+                assert_labels_fit_without_overlap(&labels, display_scale);
+                for (id, label) in labels {
+                    for &(name, bounds) in obstacles {
+                        assert!(
+                            label.intersect(bounds).is_empty(),
+                            "{display_scale}x: {id:?} at {label:?} overlaps {name} {bounds:?}"
+                        );
+                    }
+                }
+            };
+
+            world.resource_mut::<Selection>().0.push(SquadId(1));
+            app.update();
+            assert_clear(&mut app, &[("tide chip paint", paint), ("marker", marker)]);
+
+            let world = app.world_mut();
+            world.resource_mut::<Selection>().0.clear();
+            let (camera, eye) = cameras.single(world).unwrap();
+            // Put the first island's anchor in the shadow alone, including at the roomier 1×.
+            let shadow_point = Vec2::new(chip_centre.x, face.max.y + 4.0);
+            let anchor = camera
+                .viewport_to_world(eye, shadow_point)
+                .unwrap()
+                .get_point(1_500.0);
+            let mut labels = world.query::<(&IslandLabel, &mut WorldText)>();
+            for (id, mut label) in labels.iter_mut(world) {
+                if id.0 == IslandId(0) {
+                    label.point = anchor;
+                }
+            }
+            app.update();
+            assert_clear(&mut app, &[("tide chip paint", paint)]);
+        }
     }
 
     #[test]
