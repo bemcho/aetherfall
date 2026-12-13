@@ -71,6 +71,7 @@ pub(crate) fn add_pause(app: &mut App) {
         .add_systems(
             PreUpdate,
             (
+                // Escape opens Pause at Home to preserve Rock City's Quit route.
                 open_pause
                     .run_if(state_exists::<MatchPhase>)
                     .run_if(settings_closed()),
