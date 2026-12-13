@@ -26,6 +26,9 @@ mod driver;
 mod hud;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod hud_alerts;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod hud_format;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
