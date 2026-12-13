@@ -139,4 +139,11 @@ fn toggle_preview(
 }
 
 #[cfg(test)]
+mod art {
+    mod glow;
+    mod motion;
+}
+#[cfg(test)]
+mod light;
+#[cfg(test)]
 mod tests;
