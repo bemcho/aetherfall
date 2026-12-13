@@ -349,7 +349,7 @@ mod tests {
         expected_places.sort_unstable();
         places.sort_unstable();
         labels.sort_unstable();
-        assert_eq!(places.len(), 9);
+        assert_eq!(places.len(), 11);
         assert_eq!(places, expected_places);
         assert_eq!(labels, places);
         assert_indices(

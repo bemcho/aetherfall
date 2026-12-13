@@ -4,6 +4,43 @@ pub mod layout;
 mod scene;
 pub mod text;
 
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod driver;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod hud;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod hud_format;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod hud_model;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod input;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod kite;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod light;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod pick;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod refusal;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod tree_wall;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod views;
+#[cfg(test)]
+#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+mod watch;
+
 use bevy::prelude::*;
 use gt_camera::OrbitCamera;
 use gt_settings::{Actions, SettingsSystems, settings_closed};

@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav", "vorbis"] }
+af_cards = { workspace = true }
 af_home = { workspace = true }
 af_sim = { workspace = true }
 ron = { workspace = true }
@@ -18,6 +19,7 @@ gt_hud = { workspace = true }
 gt_synth = { workspace = true }
 
 [dev-dependencies]
+af_home = { workspace = true, features = ["testkit"] }
 gt_anim = { workspace = true }
 
 [features]

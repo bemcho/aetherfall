@@ -2,8 +2,10 @@ use crate::{
     ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
     ledger::Job,
+    measures::CauseLine,
     time::{Day, HomeTick},
 };
+use af_sim::ids::Faction;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,4 +98,6 @@ pub enum HomeEvent {
     TrialHeld { project: ProjectId },
     ShelfPlaced { plot: PlotId },
     ShelfBuilt { plot: PlotId },
+    MeasureMoved(CauseLine),
+    TrustMoved { faction: Faction, delta: i32 },
 }
