@@ -289,17 +289,21 @@ impl ShellClips {
         player: &mut AnimationPlayer,
         transitions: &mut AnimationTransitions,
     ) {
-        let clip = match stride.gait() {
+        let gait = stride.gait();
+        let clip = match gait {
             ShellGait::Idle => self.idle,
             ShellGait::Walk => self.walk,
             ShellGait::Run => self.run,
         };
         if transitions.get_main_animation() != Some(clip.node) {
-            transitions.play(player, clip.node, GAIT_BLEND).repeat();
+            let active = transitions.play(player, clip.node, GAIT_BLEND).repeat();
+            if gait == ShellGait::Idle {
+                active.set_seek_time(stride.phase() * clip.duration_s);
+            }
         }
 
-        // The faded-out gait and its replacement use the same normalized phase.
-        // Idle alone advances using Bevy's animation clock.
+        // Walk and Run follow the stride phase even while fading out.
+        // After its entry seek, Idle advances using Bevy's animation clock.
         for clip in [self.walk, self.run] {
             if let Some(active) = player.animation_mut(clip.node) {
                 active
@@ -360,7 +364,13 @@ pub(crate) fn aim_pose(direction: Vec3, tracer_progress: Option<f32>) -> RolePos
 
 #[cfg(test)]
 mod tests {
-    use bevy::animation::transition::{advance_transitions, expire_completed_transitions};
+    use bevy::{
+        animation::{
+            advance_animations,
+            transition::{advance_transitions, expire_completed_transitions},
+        },
+        app::TaskPoolPlugin,
+    };
 
     use super::*;
     use crate::soldier_formation::SupportPose;
@@ -864,16 +874,150 @@ mod tests {
         }
     }
 
+    fn gait_graph(idle_duration_s: f32) -> (ShellClips, AnimationGraph, Assets<AnimationClip>) {
+        let mut clips = Assets::<AnimationClip>::default();
+        let (graph, nodes) =
+            AnimationGraph::from_clips([idle_duration_s, 1.0, 0.67].map(|duration| {
+                let mut clip = AnimationClip::default();
+                clip.set_duration(duration);
+                clips.add(clip)
+            }));
+        let [idle, walk, run]: [AnimationNodeIndex; 3] = nodes.try_into().unwrap();
+        let shell_clips = ShellClips::new(&graph, &clips, idle, walk, run).unwrap();
+        (shell_clips, graph, clips)
+    }
+
+    #[test]
+    fn soldiers_motion_fresh_players_start_at_five_distinct_idle_offsets() {
+        let (clips, _, _) = gait_graph(2.0);
+        let idle = clips.idle.node;
+        for (slot, expected_time) in [0.0, 0.4, 0.8, 1.2, 1.6].into_iter().enumerate() {
+            let mut player = AnimationPlayer::default();
+            let mut transitions = AnimationTransitions::new();
+            clips.apply(ShellStride::new(slot), &mut player, &mut transitions);
+
+            assert_eq!(transitions.get_main_animation(), Some(idle));
+            assert_eq!(player.playing_animations().count(), 1);
+            near(player.animation(idle).unwrap().seek_time(), expected_time);
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_idle_keeps_playing_and_loops_across_updates() {
+        let (clips, graph, assets) = gait_graph(2.0);
+        let idle = clips.idle.node;
+        let stride = ShellStride::new(4);
+        let mut graphs = Assets::<AnimationGraph>::default();
+        let graph = graphs.add(graph);
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default())
+            .insert_resource(Time::<()>::default())
+            .insert_resource(assets)
+            .insert_resource(graphs)
+            .add_systems(
+                Update,
+                (
+                    move |mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>| {
+                        let (mut player, mut transitions) = players.single_mut().unwrap();
+                        clips.apply(stride, &mut player, &mut transitions);
+                    },
+                    advance_animations,
+                )
+                    .chain(),
+            );
+        let entity = app
+            .world_mut()
+            .spawn((
+                AnimationPlayer::default(),
+                AnimationTransitions::new(),
+                AnimationGraphHandle(graph),
+            ))
+            .id();
+
+        for (paused, expected_time) in [(false, 1.85), (true, 1.85), (false, 0.1), (false, 0.35)] {
+            let world = app.world_mut();
+            {
+                let mut player = world.get_mut::<AnimationPlayer>(entity).unwrap();
+                if paused {
+                    player.pause_all();
+                } else {
+                    player.resume_all();
+                }
+            }
+            world
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(250));
+            world.run_schedule(Update);
+            let player = world.get::<AnimationPlayer>(entity).unwrap();
+            near(player.animation(idle).unwrap().seek_time(), expected_time);
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_returning_to_idle_seeds_from_the_held_stride_phase() {
+        let (clips, _, _) = gait_graph(2.0);
+        let idle = clips.idle.node;
+        let tick = Duration::from_millis(50);
+        for (gait, travel, outgoing) in [
+            (ShellGait::Walk, 0.075, clips.walk),
+            (ShellGait::Run, 0.2, clips.run),
+        ] {
+            let mut stride = ShellStride::new(2);
+            let mut player = AnimationPlayer::default();
+            let mut transitions = AnimationTransitions::new();
+            clips.apply(stride, &mut player, &mut transitions);
+
+            stride.advance(Vec2::Y * travel, Vec2::Y, tick, 1.0);
+            assert_eq!(stride.gait(), gait);
+            clips.apply(stride, &mut player, &mut transitions);
+            assert_eq!(transitions.get_main_animation(), Some(outgoing.node));
+            // Return to rest while the previous Idle is still fading out.
+            assert!(player.animation(idle).is_some());
+
+            stride.advance(Vec2::ZERO, Vec2::Y, tick, 1.0);
+            clips.apply(stride, &mut player, &mut transitions);
+            assert_eq!(transitions.get_main_animation(), Some(idle));
+            near(
+                player.animation(idle).unwrap().seek_time(),
+                stride.phase() * 2.0,
+            );
+            near(player.animation(idle).unwrap().speed(), 1.0);
+            let active = player.animation(outgoing.node).unwrap();
+            near(active.speed(), 0.0);
+            near(active.seek_time(), stride.phase() * outgoing.duration_s);
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_replacement_idle_uses_the_retained_slot_phase() {
+        let (original, _, _) = gait_graph(2.0);
+        let (replacement, _, _) = gait_graph(3.0);
+        let mut stride = ShellStride::new(3);
+        let tick = Duration::from_millis(50);
+        stride.advance(Vec2::Y * 0.075, Vec2::Y, tick, 1.0);
+        stride.advance(Vec2::ZERO, Vec2::Y, tick, 1.0);
+
+        let mut old_player = AnimationPlayer::default();
+        let mut old_transitions = AnimationTransitions::new();
+        original.apply(stride, &mut old_player, &mut old_transitions);
+        let old_idle = old_player.animation_mut(original.idle.node).unwrap();
+        near(old_idle.seek_time(), 1.3);
+        old_idle.set_seek_time(1.7);
+
+        let mut new_player = AnimationPlayer::default();
+        let mut new_transitions = AnimationTransitions::new();
+        replacement.apply(stride, &mut new_player, &mut new_transitions);
+        let idle = replacement.idle.node;
+        assert_eq!(new_transitions.get_main_animation(), Some(idle));
+        assert_eq!(new_player.playing_animations().count(), 1);
+        near(new_player.animation(idle).unwrap().seek_time(), 1.95);
+        near(old_idle.seek_time(), 1.7);
+    }
+
     #[test]
     fn soldiers_motion_samples_both_clips_during_blend_and_resumes_on_a_new_player() {
-        let mut clips = Assets::<AnimationClip>::default();
-        let (graph, nodes) = AnimationGraph::from_clips([2.0, 1.0, 0.67].map(|duration| {
-            let mut clip = AnimationClip::default();
-            clip.set_duration(duration);
-            clips.add(clip)
-        }));
-        let [idle, walk, run]: [AnimationNodeIndex; 3] = nodes.try_into().unwrap();
-        let clips = ShellClips::new(&graph, &clips, idle, walk, run).unwrap();
+        let (clips, _, _) = gait_graph(2.0);
+        let (idle, walk, run) = (clips.idle.node, clips.walk.node, clips.run.node);
         let mut stride = ShellStride::new(1);
         let mut player = AnimationPlayer::default();
         let mut transitions = AnimationTransitions::new();
