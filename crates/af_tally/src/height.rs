@@ -31,6 +31,10 @@ const UPRIGHT: Frame = Frame {
     tangent_pm: (PER_MILLE, 0),
     normal_pm: (0, PER_MILLE),
 };
+/// The floor of a tier 3 crown in units of 10 µm, which the tests of the crown and of the
+/// height field both read: 4 mm of tread and three risers of 2 mm.
+#[cfg(test)]
+pub(crate) const TIER_3_CROWN_FLOOR: i32 = 1_000;
 
 /// What one half of the crown shows of its field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,14 +131,7 @@ impl<'a> Stage<'a> {
 
     /// What the crown's pattern is made from: the card's field, tag and tier, and the casting.
     fn crown_input(&self) -> CrownInput<'a> {
-        CrownInput {
-            field: self.spec.field,
-            k: self.spec.primary_k,
-            tier: self.spec.tier,
-            card_id: &self.spec.card_id,
-            iota: self.casting.iota,
-            seed: &self.casting.seed,
-        }
+        CrownInput::of(self.spec, self.casting)
     }
 
     // The plinth: tread, risers and the crown on the top step (steps 1 to 3 of the plan).
@@ -482,8 +479,6 @@ mod tests {
     const FIRST_STEP: i32 = 600;
     /// ρ of the circle, whose points sit at plain multiples of 25 mm.
     const CIRCLE_UM: i32 = 25_000;
-    /// The floor of a tier 3 crown: the tread plus three risers of 2.0 mm.
-    const CROWN_FLOOR: i32 = 1_000;
 
     fn plain(field: Field, tier: u8, kind: TallyKind) -> TallySpec {
         let name = format!("{field:?}").to_lowercase();
@@ -517,14 +512,7 @@ mod tests {
     /// leave at the crown floor when there is no dome.
     fn bare_crown_sample(tally: &Tally, spec: &TallySpec, casting: &Casting) -> usize {
         let data = StepA::builtin();
-        let input = CrownInput {
-            field: spec.field,
-            k: spec.primary_k,
-            tier: spec.tier,
-            card_id: &spec.card_id,
-            iota: casting.iota,
-            seed: &casting.seed,
-        };
+        let input = CrownInput::of(spec, casting);
         let crown_edge_pm = crown_s_pm(spec.tier, &data.steps);
         let pattern_at = |x_um: i32, y_um: i32| {
             let (theta_mdeg, _) = outline::polar_um(x_um, y_um);
@@ -568,7 +556,7 @@ mod tests {
             .map(|(&z, _)| z)
             .max();
         assert!(
-            highest > Some(CROWN_FLOOR),
+            highest > Some(TIER_3_CROWN_FLOOR),
             "the relief stands on the floor"
         );
 
@@ -586,7 +574,7 @@ mod tests {
             high: false,
         };
         let found = (t.raster.z[bare], t.raster.region[bare]);
-        assert_eq!(found, (CROWN_FLOOR, low_crown));
+        assert_eq!(found, (TIER_3_CROWN_FLOOR, low_crown));
     }
 
     #[test]
