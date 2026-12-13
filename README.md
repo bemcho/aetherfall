@@ -45,12 +45,17 @@ running, launch the retained binary from the repository root. Set
 BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall"
 ```
 
-The Home overview and Science Bench are read-only panels backed by a seeded,
-in-memory Home simulation. Closing or switching panels keeps progress during
-the same visit. Leaving Rock City or restarting clears Home panel progress,
-restores the original lighting and resets the sky to off. The battle preview
-has its own in-memory session. Both previews run without a campaign save.
+The Home overview and Science Bench show the live Home simulation, seeded to
+day 2 for an ordinary Rock City launch. At 1x, Home runs at four ticks per
+second and a day takes one minute. Closing the panels keeps the clock running.
+F9 suspends Home during battle, and returning retains bench progress, restores
+the original lighting and resets the sky to off. Restarting starts a fresh
+session. Both previews run without a campaign save.
 See [Preview keys](#preview-keys).
+
+`--home-save` overrides the path reserved for the Home save. It defaults to
+`$XDG_DATA_HOME/aetherfall/home/save.ron`, with `$HOME/.local/share` as the
+default data directory.
 
 ### Battle scenarios
 
@@ -147,8 +152,11 @@ Settings closed, including under `--agent-playtest`.
 
 | Input | Action |
 |---|---|
-| Plain F4 | Cycle Dawn, Night and Original lighting in Rock City. Starts at Original. These samples leave the preview clock at its current tick. |
-| F5 | Advance up to one day while either panel is open. Stops at a simulation hold or the end of the month. |
+| Space | Pause or resume the Home clock at its previous speed. |
+| Minus | Set the Home clock to 1x. |
+| Equal | Set the Home clock to 3x from day 16, or from the start with `--home-debug`. |
+| Plain F4 | Cycle Dawn, Night and Original lighting in Rock City. Starts at Original. |
+| F5 | Advance up to one day while either panel is open and the clock is running. Stops at a simulation hold or the end of the month. |
 | F6 | Toggle the sky and cloud sea. Starts off. |
 | F7 | Open or close the Home overview. |
 | F8 | Open or close the Science Bench. |

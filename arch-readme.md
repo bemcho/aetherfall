@@ -137,6 +137,7 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_home/src/time.rs` maps home ticks to days and phases.
 - `crates/af_home/src/ids.rs` defines home identifiers and faction pairs.
 - `crates/af_home/src/rate.rs` converts fixed steps into home ticks.
+- `crates/af_home/src/save.rs` resolves the default Home save path from the user's data directory.
 - `crates/af_home/src/data.rs` validates and hashes `data/home/home.ron` and computes calendar dates.
 - `crates/af_home/src/ledger.rs` holds the hashed home state.
 - `crates/af_home/src/command.rs` defines home actions, prompts, refusals and events.
@@ -145,6 +146,9 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_home/tests/golden.rs` records and verifies the home clock fixture, events and final state.
 - `crates/af_headless/src/homes.rs` runs, verifies and re-records home logs.
 - `crates/af_headless/tests/home.rs` exercises the three home commands through the binary.
+- `crates/aetherfall/src/home/driver.rs` loads the Home rules, table and text once at plugin build and names a broken file in its error. It runs the 4 Hz Home clock, stamps commands and logs events and hashes. The scene and panels read the same `HomeLook`.
+- `crates/aetherfall/src/home/input.rs` handles Home's bindable Space, Minus and Equal speed controls.
+- `crates/aetherfall/src/home/preview.rs` seeds ordinary Rock City on first entry and shows the live `HomeGame`. F5 advances that game by up to one day. F9 suspends Home while battle is active.
 - `crates/aetherfall/src/home/hud_alerts.rs` draws the Home HUD's selection panel and alerts bar (M11 T10): the Bench panel with its bench-days bar, "Stop (S)" and "Fly to hall", the Weigh House board with its fixed numbers, measures, faction cards and twelve discoveries, the place panels, and the alert buttons that `HomeAlerts` (Tab) cycles and a click takes and flies from. The panel is rebuilt when the kind of selection changes and the bar when the alert list does; every line it writes is one filtered query per marker.
 
 ## Tally
@@ -163,6 +167,6 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_news/src/cache.rs` keeps the cache on disk: each feed's items, its last attempt and last fetch, the merge after a fetch with the 30-day cutoff, and the digest a source set shows offline or on a clock behind the fetch.
 - `crates/af_news/tests/walk_fixtures.rs` checks the `home-news` walk's digest without the app: the eight staged feed files give eight rows over six fields, and each field's first pick is Phys.org.
 - `crates/aetherfall/src/home/news.rs` is the digest's app side: the cache path beside the save, the 24-hour fetch rule, the injected fetch loop with its one `ureq` call, and the plain-text view. Its startup system registers the two themed Settings game rows: `game.source_set` (World by default, Europe or Both) and `game.news_from_web` (on unless the player turns it off). No test and no agent playtest fetches.
-- `crates/aetherfall/src/home/news_panel.rs` mounts the digest on the tree wall with a "News from the fields" button and mirrored switch (`tree_wall::NewsSlot`). The scrollable panel shows the grey pill, field chips, headlines, dates and footer credits on the first visit. `home::add_home` registers the digest as app state. `browser::follow_link` opens a row's link during ordinary play. Esc closes an open digest. With the digest closed, Esc opens Pause at Home. Settings is available from the Pause menu.
+- `crates/aetherfall/src/home/news_panel.rs` mounts the digest on the tree wall with a "News from the fields" button and mirrored switch (`tree_wall::NewsSlot`). The scrollable panel shows the grey pill, field chips, headlines, dates and footer credits on the first visit. `home::add_preview` registers the digest as app state. `browser::follow_link` opens a row's link during ordinary play. Esc closes an open digest. With the digest closed, Esc opens Pause at Home. Settings is available from the Pause menu.
 - `crates/aetherfall/src/home/news_fetch.rs` is the digest's one background fetch: its own `std::thread`, the stop switch that a set change, the switch going off or a quit raises, and the result the panel polls each frame. Its `FetchRequests` count is what an app test reads, because a test app starts no thread and never reaches the network.
 - `data/news/feeds.ron` holds every feed with its link hosts and credit line, the four permission-gated feeds in no set, the keyword phrases and exclusions, and each digest number with its spec line. It is in no hash.
