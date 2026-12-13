@@ -6,6 +6,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -175,6 +176,7 @@ class MockWalkTests(unittest.TestCase):
         self.assertEqual(walk[walk.index("-i") + 1].split()[0], "at:1599:899")
         self.assertEqual(self.env["WINIT_X11_SCALE_FACTOR"], "1")
         self.assertEqual(self.env["AETHERFALL_MOCK_ASSET_DIR"], str(self.assets))
+        self.assertEqual(self.env["AETHERFALL_MOCK_REQUESTED_STATE"], "default")
         paths = compare_options(compare)
         expected = json.loads(Path(paths["--regions"]).read_text())
         actual = json.loads(Path(paths["--observed"]).read_text())
@@ -194,11 +196,22 @@ class MockWalkTests(unittest.TestCase):
                          (self.references / "1-default.json").read_bytes())
 
     def test_variant_waits_for_observation_after_inputs(self):
-        self.assertEqual(self.invoke(2, "--state", "day16", "--inputs", "at:32:45 click:1"), 0)
+        request = "AETHERFALL_MOCK_REQUESTED_STATE"
+        with patch.dict(os.environ, {request: "inherited"}):
+            self.assertEqual(self.invoke(2, "--state", "day16", "--inputs", "at:32:45 click:1"), 0)
+            self.assertEqual(os.environ[request], "inherited")
         args = self.commands[0]
+        self.assertEqual(args[-3:], ["--", "--mock-board", "2"])
+        self.assertEqual(args[args.index("-r") + 1], "Mock ready board=2")
+        self.assertEqual(self.env[request], "day16")
         steps = args[args.index("-i") + 1].split()
         self.assertEqual(steps[:3], ["at:1599:899", "at:32:45", "click:1"])
-        self.assertIn("state=day16", steps[-2])
+        wait_pattern, timeout = steps[-2].removeprefix("waitlog:").rsplit(":", 1)
+        self.assertEqual(timeout, "30")
+        self.assertIsNotNone(re.fullmatch(wait_pattern, "Mock observed board=2 state=day16"))
+        for marker in ("Mock observed board=1 state=day16", "Mock observed board=2 state=day160",
+                       "Mock observed board=2 state=default"):
+            self.assertIsNone(re.fullmatch(wait_pattern, marker))
         self.assertEqual(steps[-1], "shot:day16")
         self.assertEqual(self.commands[1][-1], "board=2 state=day16")
 
@@ -217,6 +230,8 @@ class MockWalkTests(unittest.TestCase):
         self.assertEqual(variant[variant.index("-i") + 1].split()[1:3], ["at:32:45", "click:1"])
         for key in ("ROADSIDE_WALK_OUT", "XDG_DATA_HOME", "AETHERFALL_MOCK_OBSERVED"):
             self.assertEqual(len({env[key] for env in self.walk_envs}), 3)
+        self.assertEqual([env["AETHERFALL_MOCK_REQUESTED_STATE"] for env in self.walk_envs],
+                         ["default", "default", "day16"])
         for env, label in zip(self.walk_envs, labels, strict=True):
             out = Path(env["ROADSIDE_WALK_OUT"])
             self.assertEqual((out / "verdict.txt").read_text(), f"UI PASS {label}\n")
@@ -410,8 +425,15 @@ class MockWalkTests(unittest.TestCase):
         self.assertEqual(self.invoke(), 0)
 
     def test_wrong_observed_state_stops_before_comparison(self):
-        self.observed_state = "hover"
-        self.assertEqual(self.invoke(), 1)
+        self.observed_state = "default"
+        self.assertEqual(self.invoke(2, "--state", "day16", "--inputs", "click:1"), 1)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_invalidated_observation_stops_before_comparison_even_if_sidecar_remains(self):
+        self.walk_log += "Mock observation failed board=1: capture state changed after publication\n"
+        with redirect_stderr(StringIO()) as stderr:
+            self.assertEqual(self.invoke(), 1)
+        self.assertIn("capture state changed after publication", stderr.getvalue())
         self.assertEqual(len(self.commands), 1)
 
     def test_wrong_or_missing_markers_stop_before_comparison(self):
