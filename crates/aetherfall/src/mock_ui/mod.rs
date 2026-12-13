@@ -11,6 +11,7 @@ use bevy::{
 use gt_playtest::AgentPlaytestPlugin;
 use gt_settings::{ReduceMotion, ScreenStyle};
 
+mod readiness;
 pub mod views;
 
 const WIDTH: u32 = 1600;
@@ -84,6 +85,7 @@ pub fn add_mock_board(app: &mut App, board: u8) -> Result<(), String> {
     crate::ui_theme::add_ui_theme(app);
     crate::widgets::add_widgets(app);
     render(app);
+    readiness::add(app, board);
     Ok(())
 }
 
@@ -99,8 +101,18 @@ pub(crate) fn add_agent_quit(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use bevy::{
-        asset::io::AssetSourceId, audio::AudioPlugin, input::InputPlugin, state::app::StatesPlugin,
-        text::FontLoader, window::WindowEvent,
+        app::{HierarchyPropagatePlugin, PropagateSet},
+        asset::io::AssetSourceId,
+        audio::AudioPlugin,
+        camera::RenderTargetInfo,
+        image::TextureAtlasLayout,
+        input::InputPlugin,
+        state::app::StatesPlugin,
+        text::{FontCx, FontLoader},
+        ui::{
+            UiSystems, ui_layout_system, ui_surface::UiSurface, update::propagate_ui_target_cameras,
+        },
+        window::WindowEvent,
     };
     use gt_settings::Settings;
 
@@ -121,6 +133,7 @@ mod tests {
             assert_eq!(add_mock_board(&mut app, board).unwrap_err(), expected);
         }
         assert!(!app.world().contains_resource::<UiScale>());
+        assert!(!app.world().contains_resource::<readiness::MockReadiness>());
         assert!(app.should_exit().is_none());
     }
 
@@ -149,12 +162,68 @@ mod tests {
     }
 
     #[derive(Resource)]
-    struct ProbeBoardStarted;
+    struct ProbeBoardStarted(Entity);
 
     fn register_probe_board(app: &mut App) {
         app.add_systems(Startup, |mut commands: Commands| {
-            commands.insert_resource(ProbeBoardStarted);
-        });
+            let panel = commands
+                .spawn((probe_node(0.0), BackgroundColor(Color::WHITE)))
+                .id();
+            commands.insert_resource(ProbeBoardStarted(panel));
+        })
+        .add_systems(
+            PostStartup,
+            |mut camera: Single<&mut Camera, With<IsDefaultUiCamera>>| {
+                camera.computed.target_info = Some(RenderTargetInfo {
+                    physical_size: UVec2::new(WIDTH, HEIGHT),
+                    scale_factor: 1.0,
+                });
+            },
+        )
+        .init_resource::<UiSurface>()
+        .init_resource::<FontCx>()
+        .init_resource::<RemSize>()
+        .add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(
+            PostUpdate,
+        ))
+        .configure_sets(
+            PostUpdate,
+            (
+                UiSystems::Prepare,
+                PropagateSet::<ComputedUiRenderTargetInfo>::default(),
+                UiSystems::Layout,
+            )
+                .chain(),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                propagate_ui_target_cameras.in_set(UiSystems::Prepare),
+                ui_layout_system.in_set(UiSystems::Layout),
+            ),
+        );
+    }
+
+    fn probe_node(width: f32) -> (Node, InheritedVisibility) {
+        (
+            Node {
+                width: Val::Px(width),
+                height: Val::Px(40.0),
+                ..default()
+            },
+            InheritedVisibility::VISIBLE,
+        )
+    }
+
+    fn probe_width(app: &mut App, width: f32) {
+        let panel = app.world().resource::<ProbeBoardStarted>().0;
+        app.world_mut().get_mut::<Node>(panel).unwrap().width = Val::Px(width);
+    }
+
+    fn mock_ready(app: &App) -> bool {
+        app.world()
+            .resource::<readiness::MockReadiness>()
+            .is_ready()
     }
 
     fn boot_mock(scratch: &Scratch, agent_playtest: bool) -> App {
@@ -181,11 +250,93 @@ mod tests {
         ))
         .add_message::<WindowEvent>()
         .init_asset::<Font>()
+        .init_asset::<Image>()
+        .init_asset::<TextureAtlasLayout>()
         .init_asset_loader::<FontLoader>()
         .insert_resource(TestBoardRenderers(&[(1, register_probe_board)]))
         .add_plugins(AetherfallPlugin::from_args(args));
         app.update();
         app
+    }
+
+    #[test]
+    fn mock_readiness_requires_nonempty_layout() {
+        let scratch = Scratch::new("mock-ready-empty");
+        let mut app = boot_mock(&scratch, false);
+        for _ in 0..3 {
+            app.update();
+            assert!(!mock_ready(&app));
+        }
+    }
+
+    #[test]
+    fn mock_readiness_waits_for_font_and_art_assets() {
+        let scratch = Scratch::new("mock-ready-assets");
+        let mut app = boot_mock(&scratch, false);
+        probe_width(&mut app, 120.0);
+        app.update();
+        assert!(!mock_ready(&app));
+
+        let world = app.world_mut();
+        let font = world.resource::<Assets<Font>>().reserve_handle();
+        let art = world.resource::<Assets<Image>>().reserve_handle();
+        // The text and art both have zero width, as can happen before intrinsic measurement.
+        world.spawn((probe_node(0.0), Text::new(""))).with_child((
+            TextSpan::new("Probe"),
+            TextFont::default().with_font(font.clone()),
+        ));
+        for _ in 0..2 {
+            app.update();
+            assert!(!mock_ready(&app));
+        }
+
+        let world = app.world_mut();
+        world.spawn((probe_node(0.0), ImageNode::new(art.clone())));
+        world
+            .resource_mut::<Assets<Font>>()
+            .insert(
+                font.id(),
+                Font::from_bytes(
+                    include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").into(),
+                ),
+            )
+            .unwrap();
+        for _ in 0..2 {
+            app.update();
+            assert!(!mock_ready(&app));
+        }
+
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(art.id(), Image::default())
+            .unwrap();
+        app.update();
+        assert!(!mock_ready(&app));
+        app.update();
+        assert!(mock_ready(&app));
+    }
+
+    #[test]
+    fn mock_readiness_restarts_after_geometry_changes_and_latches() {
+        let scratch = Scratch::new("mock-ready-layout");
+        let mut app = boot_mock(&scratch, false);
+        for width in [120.0, 130.0, 0.0, 130.0] {
+            probe_width(&mut app, width);
+            app.update();
+            assert!(!mock_ready(&app));
+        }
+        let panel = app.world().resource::<ProbeBoardStarted>().0;
+        app.world_mut().get_mut::<Node>(panel).unwrap().left = Val::Px(8.0);
+        app.update();
+        assert!(!mock_ready(&app));
+        app.update();
+        assert!(mock_ready(&app));
+
+        for width in [0.0, 60.0, 60.0] {
+            probe_width(&mut app, width);
+            app.update();
+            assert!(mock_ready(&app));
+        }
     }
 
     #[test]
