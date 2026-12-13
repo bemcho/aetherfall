@@ -91,7 +91,41 @@ markers=$(sed -nE 's/.*(Home ready|Game ready|Agent playtest quit shortcut: F12|
 Table pilot Home process exited cleanly' ] || fail "Expected ordinary Home startup and clean exit in $log"
 
 for shot in opening hall-far hall-near rim-far rim-near; do
-    check_fresh "$out/$tag-$shot.png" 'screenshot'
+    path="$out/$tag-$shot.png"
+    check_fresh "$path" 'screenshot'
+    set -- "$@" "$path"
 done
+
+python3 -B - "$size" "$@" <<'PY'
+from os import SEEK_END
+from pathlib import Path
+import sys
+
+from PIL import Image
+
+size, *paths = sys.argv[1:]
+expected = tuple(map(int, size.split("x")))
+png_iend = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
+
+for path in map(Path, paths):
+    try:
+        with path.open("rb") as capture:
+            with Image.open(capture, formats=("PNG",)) as image:
+                if image.size != expected:
+                    width, height = image.size
+                    sys.exit(f"{path}: expected {size} PNG, got {width}x{height}")
+                image.verify()
+
+            # Pillow's verify stops before the IEND checksum.
+            capture.seek(-len(png_iend), SEEK_END)
+            if capture.read(len(png_iend)) != png_iend:
+                raise ValueError("missing or damaged IEND chunk")
+            with Image.open(capture, formats=("PNG",)) as image:
+                extrema = image.convert("RGB").getextrema()
+    except (OSError, EOFError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        sys.exit(f"{path}: cannot decode PNG ({error})")
+    if all(low == high for low, high in extrema):
+        sys.exit(f"{path}: solid RGB frame")
+PY
 
 printf '%s\n' 'Table pilot captured five views for visual comparison.'
