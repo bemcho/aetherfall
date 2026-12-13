@@ -35,6 +35,7 @@ class FirefightEvidenceTests(unittest.TestCase):
         self.playtest = self.job / "out/target/playtest"
         self.walk = self.playtest / "walk-firefight"
         self.ping = self.playtest / "walk-firefight-ping" / "firefight-ping-ping.png"
+        self.ping_companion = self.ping.with_name("firefight-ping-contact.png")
 
     def inventory(self, *options):
         return subprocess.run(
@@ -78,6 +79,7 @@ class FirefightEvidenceTests(unittest.TestCase):
             self.assertIn(item, result.stdout)
         self.assertIn(str(self.ping.parent), result.stdout)
         self.assertIn(f"MISSING  {self.ping.name}", result.stdout)
+        self.assertIn(f"MISSING  {self.ping_companion.name}", result.stdout)
         self.assertIn("0/1 ping stills present, optional", result.stdout)
 
         strict = self.inventory("--require-zoom")
@@ -88,13 +90,39 @@ class FirefightEvidenceTests(unittest.TestCase):
     def test_required_ping_uses_the_dedicated_ping_still(self):
         self.write_captures()
         self.write_capture(self.walk / "firefight-ping.png")
-        self.write_capture(self.ping.with_name("firefight-ping-contact.png"))
+        self.write_capture(self.ping_companion)
 
         result = self.inventory("--require-ping")
 
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(f"MISSING  {self.ping.name}", result.stdout)
+        self.assertIn(f"PRESENT  {self.ping_companion.name}", result.stdout)
         self.assertIn("0/1 ping stills present, required", result.stdout)
+
+    def test_strict_inventory_reports_valid_and_corrupt_optional_ping_companions(self):
+        self.write_captures()
+        self.write_zoom_captures()
+        self.write_capture(self.ping)
+        self.write_capture(self.ping_companion)
+
+        result = self.inventory("--require-zoom", "--require-ping")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"PRESENT  {self.ping_companion.name}", result.stdout)
+        self.assertIn("1/1 ping stills present, required", result.stdout)
+        _, _, checklist = result.stdout.partition("Human review pending for all T13 checks")
+        self.assertIn(self.ping.name, checklist)
+        self.assertIn(f"optional {self.ping_companion.name}", checklist)
+        self.assertIn("Confirm in live play", checklist)
+
+        self.ping_companion.write_bytes(b"corrupt capture")
+        result = self.inventory("--require-zoom", "--require-ping")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(
+            result.stdout, rf"INVALID PNG \([^\n]*\)  {self.ping_companion.name}"
+        )
+        self.assertIn("1/1 ping stills present, required", result.stdout)
 
     def test_broken_ping_still_fails_only_when_required(self):
         self.write_captures()
@@ -137,6 +165,7 @@ class FirefightEvidenceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("4/4 zoom stills present, required", result.stdout)
         self.assertIn("1/1 ping stills present, required", result.stdout)
+        self.assertIn(f"MISSING  {self.ping_companion.name}", result.stdout)
         self.assertIn("Human review pending for all T13 checks", result.stdout)
         self.assertIn("Confirm in live play", result.stdout)
         self.assertNotIn("A staged off-screen attack is missing", result.stdout)
