@@ -12,6 +12,41 @@ const FROZEN_HOLD: Duration = Duration::from_secs(2);
 const FADE: Duration = Duration::from_millis(350);
 const MAX_ACTIVE_AGE: Duration = Duration::from_secs(12);
 
+pub(crate) struct PartVerticalBounds {
+    pub(crate) min_y_m: f32,
+    pub(crate) max_y_m: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct TideImmersion {
+    /// Indices of parts to hide, in input order.
+    pub(crate) submerged_parts: Vec<usize>,
+    pub(crate) immersed: bool,
+}
+
+/// Use the current plane height from `sync_tide` and world-space bounds for every part.
+/// A part is submerged when its top is strictly below the surface.
+pub(crate) fn tide_immersion(surface_m: f32, parts: &[PartVerticalBounds]) -> TideImmersion {
+    if !surface_m.is_finite() {
+        return TideImmersion::default();
+    }
+
+    let mut submerged_parts = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        if part.min_y_m.is_finite()
+            && part.max_y_m.is_finite()
+            && part.min_y_m <= part.max_y_m
+            && part.max_y_m < surface_m
+        {
+            submerged_parts.push(index);
+        }
+    }
+    TideImmersion {
+        immersed: !parts.is_empty() && submerged_parts.len() == parts.len(),
+        submerged_parts,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Signals<'a> {
     /// Match time since the previous update.
@@ -25,7 +60,7 @@ pub(crate) struct Signals<'a> {
     pub(crate) contact: Option<SectionId>,
     /// Authoritative match sections, including those outside the collision sweep.
     pub(crate) sections: &'a [Section],
-    /// Whether the current rendered tide covers the fall.
+    /// Full immersion from `tide_immersion` for the current step.
     pub(crate) immersed: bool,
 }
 
@@ -241,6 +276,96 @@ mod soldiers_retirement {
         fall
     }
 
+    const fn bounds(min_y_m: f32, max_y_m: f32) -> PartVerticalBounds {
+        PartVerticalBounds { min_y_m, max_y_m }
+    }
+
+    #[test]
+    fn dry_and_mixed_poses_only_hide_parts_entirely_below_the_tide() {
+        let parts = [
+            bounds(120.5, 121.5),
+            bounds(120.0, 120.5),
+            bounds(121.5, 122.0),
+            bounds(120.25, 120.75),
+        ];
+        let dry = tide_immersion(119.0, &parts);
+        assert!(dry.submerged_parts.is_empty());
+        assert!(!dry.immersed);
+
+        let mixed = tide_immersion(121.0, &parts);
+        assert_eq!(mixed.submerged_parts, [1, 3]);
+        assert!(!mixed.immersed);
+    }
+
+    #[test]
+    fn a_part_whose_top_touches_the_tide_stays_visible() {
+        let parts = [bounds(120.0, 120.5), bounds(120.5, 121.0)];
+        let touching = tide_immersion(121.0, &parts);
+        assert_eq!(touching.submerged_parts, [0]);
+        assert!(!touching.immersed);
+    }
+
+    #[test]
+    fn rising_rendered_tide_retires_the_fall_when_the_last_part_submerges() {
+        let parts = [bounds(120.0, 120.5), bounds(120.5, 121.0)];
+        let mut fall = Retirement::default();
+        for (surface_m, hidden) in [(119.0, &[][..]), (120.75, &[0][..]), (121.0, &[0][..])] {
+            let tide = tide_immersion(surface_m, &parts);
+            assert_eq!(tide.submerged_parts.as_slice(), hidden);
+            let decision = fall.advance(Signals {
+                immersed: tide.immersed,
+                ..falling(ms(50))
+            });
+            assert_eq!(
+                (decision.phase, decision.action),
+                (Phase::Active, Action::None)
+            );
+        }
+
+        let tide = tide_immersion(121.25, &parts);
+        assert_eq!(tide.submerged_parts, [0, 1]);
+        let signals = Signals {
+            immersed: tide.immersed,
+            ..falling(ms(50))
+        };
+        let decision = fall.advance(signals);
+        assert_eq!(decision.phase, Phase::Gone(Ending::Immersed));
+        assert_eq!(decision.action, Action::Teardown);
+        assert_eq!(fall.advance(signals).action, Action::None);
+    }
+
+    #[test]
+    fn empty_or_invalid_samples_cannot_retire_a_fall_by_immersion() {
+        let mut fall = Retirement::default();
+        let valid = [bounds(120.0, 120.5)];
+        let invalid_samples: [(f32, &[PartVerticalBounds], &[usize]); 7] = [
+            (121.0, &[], &[]),
+            (f32::NAN, &valid, &[]),
+            (f32::INFINITY, &valid, &[]),
+            (
+                121.0,
+                &[bounds(f32::NAN, 120.5), bounds(120.0, 120.5)],
+                &[1],
+            ),
+            (121.0, &[bounds(f32::NEG_INFINITY, 120.5)], &[]),
+            (121.0, &[bounds(120.0, f32::INFINITY)], &[]),
+            (121.0, &[bounds(120.5, 120.0)], &[]),
+        ];
+        for (surface_m, parts, hidden) in invalid_samples {
+            let tide = tide_immersion(surface_m, parts);
+            assert_eq!(tide.submerged_parts.as_slice(), hidden);
+            assert!(!tide.immersed);
+            let decision = fall.advance(Signals {
+                immersed: tide.immersed,
+                ..falling(ms(50))
+            });
+            assert_eq!(
+                (decision.phase, decision.action),
+                (Phase::Active, Action::None)
+            );
+        }
+    }
+
     #[test]
     fn only_a_complete_uninterrupted_rest_window_freezes() {
         let mut fall = Retirement::default();
@@ -306,6 +431,10 @@ mod soldiers_retirement {
 
     #[test]
     fn immersion_removes_fresh_active_frozen_and_fading_poses_immediately() {
+        let tide = tide_immersion(122.0, &[bounds(120.0, 120.5), bounds(120.5, 121.0)]);
+        assert_eq!(tide.submerged_parts, [0, 1]);
+        assert!(tide.immersed);
+
         let mut fading = frozen();
         fading.advance(supported(ms(2_001), Duration::ZERO));
         let mut expiring = Retirement::default();
@@ -320,7 +449,7 @@ mod soldiers_retirement {
             (expiring, Action::None),
         ] {
             let submerged = Signals {
-                immersed: true,
+                immersed: tide.immersed,
                 paused: true,
                 ..falling(Duration::ZERO)
             };
