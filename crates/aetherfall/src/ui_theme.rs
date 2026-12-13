@@ -717,7 +717,10 @@ mod tests {
         move_onto(&mut app, first);
         assert_selected(&app, rows[0]);
         assert_surface(&app, rows[0], brass);
-        assert_eq!(transform(&app, rows[0]), UiTransform::IDENTITY);
+        assert_eq!(
+            transform(&app, rows[0]),
+            UiTransform::from_translation(Val2::px(0.0, -LIFT_PX))
+        );
         assert_surface(&app, rows[2], slate);
     }
 
