@@ -84,10 +84,7 @@ fn finish_layout(
     defaults: Res<DialogDefaults>,
     styles: Query<&DialogStyle>,
     panels: Query<(&ChildOf, &Children), Added<DialogPanel>>,
-    titles: Query<(), With<DialogTitle>>,
-    hints: Query<(), With<DialogHint>>,
-    children: Query<&Children>,
-    mut nodes: Query<&mut Node>,
+    mut nodes: Query<(&mut Node, Has<DialogTitle>, Has<DialogHint>, Has<Children>)>,
     mut commands: Commands,
 ) {
     for (parent, parts) in &panels {
@@ -98,19 +95,20 @@ fn finish_layout(
             continue;
         }
         for part in parts.iter() {
-            if titles.contains(part) {
+            let Ok((mut node, is_title, is_hint, has_children)) = nodes.get_mut(part) else {
+                continue;
+            };
+            if is_title {
                 commands.entity(part).insert(LineHeight::Px(30.0));
-            } else if let Ok(mut node) = nodes.get_mut(part) {
-                if hints.contains(part) {
-                    node.margin.top = px(8);
-                    commands.entity(part).insert(BODY_LINE_HEIGHT);
-                } else if !children.contains(part) {
-                    // Question-capable dialogs reserve a buttons node before they ask.
-                    node.display = Display::None;
-                } else if node.flex_direction == FlexDirection::Column {
-                    node.flex_wrap = FlexWrap::NoWrap;
-                    node.justify_content = JustifyContent::FlexStart;
-                }
+            } else if is_hint {
+                node.margin.top = px(8);
+                commands.entity(part).insert(BODY_LINE_HEIGHT);
+            } else if !has_children {
+                // Question-capable dialogs reserve a buttons node before they ask.
+                node.display = Display::None;
+            } else if node.flex_direction == FlexDirection::Column {
+                node.flex_wrap = FlexWrap::NoWrap;
+                node.justify_content = JustifyContent::FlexStart;
             }
         }
     }
@@ -201,10 +199,9 @@ fn end_hold(pointer: PointerId, holds: &RowHolds, commands: &mut Commands) {
     }
 }
 
-fn forget_cleared_holds(
-    rows: Query<Entity, (With<RowHold>, Without<Pressed>, Allow<Disabled>)>,
-    mut commands: Commands,
-) {
+type ClearedRowHold = (With<RowHold>, Without<Pressed>, Allow<Disabled>);
+
+fn forget_cleared_holds(rows: Query<Entity, ClearedRowHold>, mut commands: Commands) {
     // The template clears Pressed when a dialog loses input coverage.
     for row in &rows {
         commands.entity(row).remove::<RowHold>();

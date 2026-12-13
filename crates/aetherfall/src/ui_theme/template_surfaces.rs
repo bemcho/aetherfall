@@ -1,6 +1,7 @@
 use std::ops::Deref;
 
 use bevy::ecs::entity_disabling::Disabled;
+use bevy::ecs::system::SystemParam;
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::prelude::*;
 use bevy::text::{FontSource, LineHeight};
@@ -150,18 +151,27 @@ fn paint_settings(
     }
 }
 
+#[derive(SystemParam)]
+struct SettingsLayout<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    nodes: Query<'w, 's, &'static mut Node>,
+    fonts: Query<'w, 's, (Option<&'static Text>, &'static mut TextFont)>,
+    heights: Query<'w, 's, &'static LineHeight>,
+}
+
 fn layout_settings(
     hoverables: Query<(Entity, &Hoverable)>,
     roots: SettingsRoots,
     style: Res<ScreenStyle>,
     pending: Option<Res<PendingDisplay>>,
-    children: Query<&Children>,
-    (mut nodes, mut fonts, heights): (
-        Query<&mut Node>,
-        Query<(Option<&Text>, &mut TextFont)>,
-        Query<&LineHeight>,
-    ),
-    (mut confirming_panel, mut commands): (Local<Option<Entity>>, Commands),
+    SettingsLayout {
+        children,
+        mut nodes,
+        mut fonts,
+        heights,
+    }: SettingsLayout,
+    mut confirming_panel: Local<Option<Entity>>,
+    mut commands: Commands,
 ) {
     let Some((root, _)) = settings_root(&hoverables, &roots) else {
         return;
