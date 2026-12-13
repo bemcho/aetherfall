@@ -765,8 +765,10 @@ mod tests {
     }
 
     fn shown(items: &[NewsItem]) -> Vec<(Field, &str, &str)> {
-        let row = |item: &NewsItem| (item.field, item.title.as_str(), item.link.as_str());
-        items.iter().map(row).collect()
+        items
+            .iter()
+            .map(|item| (item.field, item.title.as_str(), item.link.as_str()))
+            .collect()
     }
 
     fn rss_item(title_xml: &str, number: u32, date: &str) -> String {
