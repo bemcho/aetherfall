@@ -1,17 +1,18 @@
 //! Storm backdrop, distant cutouts and the cloud sea for Home.
 //!
-//! Register with `add_sky` after the asset plugins and call `spawn_sky` from Home entry
-//! with the Table's deck altitude. The sky reads the active, unparented Home perspective
-//! camera. Its root and descendants despawn on Home exit.
+//! The Rock City preview starts with the sky off. F6 toggles a sky framed by the
+//! active Home perspective camera. Its root and descendants despawn on Home exit.
 //!
 //! Soft cloud contact against the lower cliff needs the camera's depth prepass. While Home is
-//! running on a backend with depth texture support, the sky supplies a `DepthPrepass` if
-//! the active camera needs one. It releases its prepass on camera changes and Home exit.
+//! displaying the sky on a backend with depth texture support, the sky supplies a
+//! `DepthPrepass` if the active camera needs one. It releases its prepass on camera
+//! changes, when toggled off and on Home exit.
 
 use bevy::{
-    asset::AssetApp,
+    asset::{AssetApp, AssetTrackingSystems},
     camera::CameraUpdateSystems,
     core_pipeline::{core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED, prepass::DepthPrepass},
+    input::keyboard::KeyboardInput,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{
         Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin, MeshPipelineKey, PbrPlugin,
@@ -24,9 +25,9 @@ use bevy::{
     transform::TransformSystems,
 };
 use gt_camera::OrbitCameraSystems;
-use gt_settings::ReduceMotion;
+use gt_settings::{Actions, ReduceMotion, SettingsSystems, settings_closed};
 
-use crate::AppState;
+use crate::{Action, AetherfallPlugin, AppState, home::layout::builtin_table, pause::pause_closed};
 
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
 const CLIFF_DEPTH_M: f32 = 220.0;
@@ -110,6 +111,9 @@ struct StormBackdrop;
 #[derive(Component)]
 struct SkyRoot;
 
+#[derive(Resource)]
+struct SkyDeckAltitude(f32);
+
 /// Tracks the sky's own prepass so cameras can keep a pre-existing prepass.
 #[derive(Component)]
 struct SkyDepthPrepass;
@@ -138,7 +142,7 @@ struct Drift(f32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
-pub(super) enum LayerKind {
+enum LayerKind {
     Storm,
     Island,
     Waterfall,
@@ -159,7 +163,7 @@ struct SkyUniform {
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 #[bind_group_data(LayerKind)]
-pub(super) struct SkyMaterial {
+struct SkyMaterial {
     #[uniform(0)]
     layer: SkyUniform,
     kind: LayerKind,
@@ -238,33 +242,78 @@ impl Material for SkyMaterial {
     }
 }
 
-pub(crate) fn add_sky(app: &mut App) {
-    if app.is_plugin_added::<PbrPlugin>() {
-        app.add_plugins(MaterialPlugin::<SkyMaterial>::default());
-    } else {
-        app.init_asset::<SkyMaterial>();
-    }
+impl AetherfallPlugin {
+    pub(crate) fn add_home_sky(app: &mut App) {
+        if app.is_plugin_added::<PbrPlugin>() {
+            app.add_plugins(MaterialPlugin::<SkyMaterial>::default());
+        } else {
+            app.init_asset::<SkyMaterial>();
+        }
 
-    if DEPTH_PREPASS_TEXTURE_SUPPORTED {
-        app.add_systems(
-            PostUpdate,
-            sync_depth_prepass.run_if(in_state(AppState::Home)),
-        )
-        .add_systems(OnExit(AppState::Home), release_depth_prepass);
-    }
+        if DEPTH_PREPASS_TEXTURE_SUPPORTED {
+            app.add_systems(
+                PostUpdate,
+                sync_depth_prepass.run_if(in_state(AppState::Home)),
+            )
+            .add_systems(OnExit(AppState::Home), release_depth_prepass);
+        }
 
-    app.add_systems(Update, drift_layers.run_if(in_state(AppState::Home)))
-        .add_systems(
-            PostUpdate,
-            frame_sky
-                .after(OrbitCameraSystems)
-                .after(CameraUpdateSystems)
-                .before(TransformSystems::Propagate)
-                .run_if(in_state(AppState::Home)),
-        );
+        app.insert_resource(SkyDeckAltitude(builtin_table().deck.top_alt_m as f32))
+            .add_systems(
+                PreUpdate,
+                toggle_sky
+                    .after(SettingsSystems::Actions)
+                    .after(AssetTrackingSystems)
+                    .run_if(fresh_sky_press)
+                    .run_if(in_state(AppState::Home))
+                    .run_if(pause_closed)
+                    .run_if(settings_closed()),
+            )
+            .add_systems(Update, drift_layers.run_if(in_state(AppState::Home)))
+            .add_systems(
+                PostUpdate,
+                frame_sky
+                    .after(OrbitCameraSystems)
+                    .after(CameraUpdateSystems)
+                    .before(TransformSystems::Propagate)
+                    .run_if(in_state(AppState::Home)),
+            );
+    }
 }
 
-pub(super) fn spawn_sky(
+fn fresh_sky_press(mut keys: MessageReader<KeyboardInput>) -> bool {
+    let pressed = keys
+        .read()
+        .any(|key| key.key_code == KeyCode::F6 && key.state.is_pressed() && !key.repeat);
+    // Drain every frame, including while a modal owns input or the battle is active.
+    keys.clear();
+    pressed
+}
+
+fn toggle_sky(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    actions: Res<Actions<Action>>,
+    deck: Res<SkyDeckAltitude>,
+    roots: Query<Entity, With<SkyRoot>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    if keys.just_pressed(KeyCode::F9) || actions.just_pressed(Action::Pause) {
+        return;
+    }
+    if let Some(root) = roots.iter().next() {
+        // The descendants own the mesh and material handles. Asset tracking releases
+        // them before a later F6 can allocate a new sky.
+        commands.entity(root).despawn();
+        info!("Home sky disabled");
+    } else {
+        spawn_sky(&mut commands, &mut meshes, &mut materials, deck.0);
+        info!("Home sky enabled");
+    }
+}
+
+fn spawn_sky(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<SkyMaterial>,
@@ -393,12 +442,13 @@ type PrepassCameras<'w, 's> = Query<
 
 fn sync_depth_prepass(
     mut commands: Commands,
+    roots: Query<(), With<SkyRoot>>,
     cameras: PrepassCameras,
     owned: Query<Entity, With<SkyDepthPrepass>>,
 ) {
     let mut active = cameras.iter().filter(|(_, camera, _, _)| camera.is_active);
-    let target = match (active.next(), active.next()) {
-        (Some((entity, _, Projection::Perspective(_), has_prepass)), None) => {
+    let target = match (roots.is_empty(), active.next(), active.next()) {
+        (false, Some((entity, _, Projection::Perspective(_), has_prepass)), None) => {
             if !has_prepass {
                 commands
                     .entity(entity)
@@ -446,6 +496,9 @@ fn frame_sky(
     mut backdrops: Backdrops,
     mut layers: Query<(&Parallax, &mut Transform), Without<Camera3d>>,
 ) {
+    if roots.is_empty() {
+        return;
+    }
     let mut active = cameras.iter().filter(|(camera, _, _)| camera.is_active);
     let (Some((_, Projection::Perspective(lens), camera)), None) = (active.next(), active.next())
     else {
@@ -469,36 +522,165 @@ fn frame_sky(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::{ecs::system::RunSystemOnce, state::app::StatesPlugin};
+    use bevy::{
+        ecs::system::RunSystemOnce,
+        input::{ButtonState, InputPlugin, keyboard::Key},
+        state::app::StatesPlugin,
+    };
+    use gt_settings::SettingsOpen;
 
     use crate::{
         camera::{FAR_M, STRATEGY_NEAR_M},
-        home::{
-            PreviewTable, TO_BATTLE, TO_ROCK_CITY,
-            layout::{Place, builtin_table, table_orbit},
-            tests::{assert_view, count},
-        },
-        tests::{Scratch, launch_app_with, tap},
+        home::layout::{Place, table_orbit},
+        tests::{FRAME, Scratch, key, launch_app_with, tap},
     };
 
-    fn launch_sky_preview(scratch: &Scratch) -> App {
-        launch_app_with(scratch, &[], |app| {
-            add_sky(app);
-            app.add_systems(
-                OnEnter(AppState::Home),
-                |mut commands: Commands,
-                 mut meshes: ResMut<Assets<Mesh>>,
-                 mut materials: ResMut<Assets<SkyMaterial>>,
-                 table: Res<PreviewTable>| {
-                    spawn_sky(
-                        &mut commands,
-                        &mut meshes,
-                        &mut materials,
-                        table.layout.deck.top_alt_m as f32,
-                    );
-                },
+    fn assert_sky(app: &mut App, enabled: bool) {
+        let world = app.world_mut();
+        let roots = world.query::<&SkyRoot>().iter(world).count();
+        let layers = world
+            .query::<&MeshMaterial3d<SkyMaterial>>()
+            .iter(world)
+            .count();
+        let prepasses = world.query::<&SkyDepthPrepass>().iter(world).count();
+        assert_eq!(roots, usize::from(enabled));
+        assert_eq!(layers, if enabled { 9 } else { 0 });
+        assert_eq!(world.resource::<Assets<SkyMaterial>>().len(), layers);
+        assert_eq!(
+            prepasses,
+            usize::from(enabled && DEPTH_PREPASS_TEXTURE_SUPPORTED)
+        );
+    }
+
+    #[test]
+    fn f6_toggles_sky_at_the_table_altitude_and_releases_assets() {
+        let scratch = Scratch::new("sky-toggle");
+        let mut app = launch_app_with(&scratch, &[], |app| {
+            app.init_asset::<Mesh>();
+        });
+        app.update();
+        assert_sky(&mut app, false);
+
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::F6);
+            assert_sky(&mut app, true);
+            let world = app.world_mut();
+            let mut cloud_heights: Vec<_> = world
+                .query::<(&Name, &Transform, &MeshMaterial3d<SkyMaterial>)>()
+                .iter(world)
+                .filter(|(name, _, _)| name.as_str() == "Table cloud plane")
+                .map(|(_, transform, _)| transform.translation.y)
+                .collect();
+            cloud_heights.sort_by(f32::total_cmp);
+            let deck_m = builtin_table().deck.top_alt_m as f32;
+            assert_eq!(cloud_heights, [deck_m - 650.0, deck_m - 120.0]);
+            let meshes: Vec<_> = world
+                .query_filtered::<&Mesh3d, With<MeshMaterial3d<SkyMaterial>>>()
+                .iter(world)
+                .map(|mesh| mesh.0.id())
+                .collect();
+
+            tap(&mut app, KeyCode::F6);
+            assert_sky(&mut app, false);
+            let world = app.world_mut();
+            let assets = world.resource::<Assets<Mesh>>();
+            assert!(meshes.into_iter().all(|id| assets.get(id).is_none()));
+            assert_eq!(world.query::<&DepthPrepass>().iter(world).count(), 0);
+        }
+    }
+
+    #[test]
+    fn f9_clears_sky_and_each_home_visit_starts_off() {
+        let scratch = Scratch::new("sky-round-trips");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::F6);
+            assert_sky(&mut app, true);
+            tap(&mut app, KeyCode::F9);
+            assert_eq!(
+                app.world().resource::<State<AppState>>().get(),
+                &AppState::Match
             );
-        })
+            assert_sky(&mut app, false);
+            tap(&mut app, KeyCode::F6);
+            assert_sky(&mut app, false);
+
+            key(&mut app, KeyCode::F6, ButtonState::Pressed);
+            tap(&mut app, KeyCode::F9);
+            key(&mut app, KeyCode::F6, ButtonState::Released);
+            app.update();
+            assert_eq!(
+                app.world().resource::<State<AppState>>().get(),
+                &AppState::Home
+            );
+            assert_sky(&mut app, false);
+        }
+    }
+
+    #[test]
+    fn explicit_battle_launch_does_not_register_the_sky() {
+        let scratch = Scratch::new("sky-battle-launch");
+        let mut app = launch_app_with(&scratch, &["--skip-menu"], |_| {});
+        app.update();
+        tap(&mut app, KeyCode::F6);
+        let world = app.world_mut();
+        assert_eq!(world.resource::<State<AppState>>().get(), &AppState::Match);
+        assert!(!world.contains_resource::<Assets<SkyMaterial>>());
+        assert!(world.query::<&SkyRoot>().iter(world).next().is_none());
+    }
+
+    #[test]
+    fn modal_input_and_key_repeat_do_not_toggle_sky() {
+        let scratch = Scratch::new("sky-modal-input");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        key(&mut app, KeyCode::F6, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Escape);
+        key(&mut app, KeyCode::F6, ButtonState::Released);
+        app.update();
+        assert_sky(&mut app, false);
+        tap(&mut app, KeyCode::F6);
+        assert_sky(&mut app, false);
+
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        assert!(app.world().contains_resource::<SettingsOpen>());
+        tap(&mut app, KeyCode::F6);
+        assert_sky(&mut app, false);
+        tap(&mut app, KeyCode::Escape);
+        assert!(!app.world().contains_resource::<SettingsOpen>());
+        tap(&mut app, KeyCode::Escape);
+
+        tap(&mut app, KeyCode::F6);
+        assert_sky(&mut app, true);
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::F6,
+            logical_key: Key::Dead(None),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: true,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert_sky(&mut app, true);
+    }
+
+    fn sky_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            StatesPlugin,
+            InputPlugin,
+        ))
+        .insert_state(AppState::Home)
+        .add_message::<bevy::window::WindowEvent>()
+        .init_asset::<Mesh>()
+        .init_resource::<Actions<Action>>()
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(FRAME));
+        AetherfallPlugin::add_home_sky(&mut app);
+        app
     }
 
     #[test]
@@ -565,50 +747,6 @@ mod tests {
         kinds
     }
 
-    fn preview_camera(world: &mut World) -> Entity {
-        world
-            .query_filtered::<Entity, With<Camera3d>>()
-            .single(world)
-            .unwrap()
-    }
-
-    fn assert_home_sky(app: &mut App) -> Entity {
-        assert_view(app, AppState::Home, Some(TO_BATTLE));
-        let world = app.world_mut();
-        assert_eq!(count::<SkyRoot>(world), 1);
-        assert_eq!(count::<Parallax>(world), 6);
-        assert_eq!(layer_counts(world), [1, 4, 2, 2]);
-        let camera = preview_camera(world);
-        assert_eq!(
-            world.entity(camera).contains::<SkyDepthPrepass>(),
-            DEPTH_PREPASS_TEXTURE_SUPPORTED
-        );
-        camera
-    }
-
-    #[test]
-    fn sky_layers_and_cameras_are_recreated_once_per_f9_round_trip() {
-        let scratch = Scratch::new("sky-preview-round-trips");
-        let mut app = launch_sky_preview(&scratch);
-        app.update();
-        let mut home_camera = assert_home_sky(&mut app);
-        for _ in 0..3 {
-            tap(&mut app, KeyCode::F9);
-            assert_view(&mut app, AppState::Match, Some(TO_ROCK_CITY));
-            let world = app.world_mut();
-            assert!(world.get_entity(home_camera).is_err());
-            assert_eq!(count::<SkyRoot>(world), 0);
-            assert_eq!(count::<Parallax>(world), 0);
-            assert_eq!(layer_counts(world), [0; 4]);
-            assert_eq!(count::<SkyDepthPrepass>(world), 0);
-            let battle_camera = preview_camera(world);
-
-            tap(&mut app, KeyCode::F9);
-            home_camera = assert_home_sky(&mut app);
-            assert!(app.world().get_entity(battle_camera).is_err());
-        }
-    }
-
     fn drift_phases(world: &mut World) -> Vec<f32> {
         let mut layers = world.query_filtered::<&MeshMaterial3d<SkyMaterial>, With<Drift>>();
         let materials = world.resource::<Assets<SkyMaterial>>();
@@ -622,9 +760,11 @@ mod tests {
 
     #[test]
     fn reduced_motion_freezes_clouds_and_waterfalls_until_motion_resumes() {
-        let scratch = Scratch::new("sky-preview-reduced-motion");
-        let mut app = launch_sky_preview(&scratch);
+        let mut app = sky_app();
+        app.world_mut().spawn(test_camera(true));
         app.update();
+        tap(&mut app, KeyCode::F6);
+        assert_eq!(layer_counts(app.world_mut()), [1, 4, 2, 2]);
         let initial = drift_phases(app.world_mut());
 
         app.update();
@@ -677,10 +817,8 @@ mod tests {
         if !DEPTH_PREPASS_TEXTURE_SUPPORTED {
             return;
         }
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin))
-            .insert_state(AppState::Home);
-        add_sky(&mut app);
+        let mut app = sky_app();
+        app.world_mut().spawn(SkyRoot);
         let active = app.world_mut().spawn(test_camera(true)).id();
         let idle = app.world_mut().spawn(test_camera(false)).id();
 
@@ -712,6 +850,7 @@ mod tests {
     #[test]
     fn sky_leaves_a_depth_prepass_the_camera_already_had() {
         let mut world = World::new();
+        world.spawn(SkyRoot);
         let owned = world.spawn((test_camera(true), DepthPrepass)).id();
 
         world.run_system_once(sync_depth_prepass).unwrap();
@@ -723,6 +862,7 @@ mod tests {
     #[test]
     fn sky_skips_the_depth_prepass_when_the_active_camera_is_ambiguous() {
         let mut world = World::new();
+        world.spawn(SkyRoot);
         let cameras = [
             world.spawn(test_camera(true)).id(),
             world.spawn(test_camera(true)).id(),
