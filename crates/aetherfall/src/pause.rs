@@ -74,7 +74,7 @@ pub(crate) fn add_pause(app: &mut App) {
                 open_pause
                     .run_if(state_exists::<MatchPhase>)
                     .run_if(settings_closed()),
-                open_requested_settings,
+                open_requested_settings.run_if(crate::home::no_news_panel),
             )
                 .after(SettingsSystems::Actions),
         )

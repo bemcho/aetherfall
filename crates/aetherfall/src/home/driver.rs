@@ -74,18 +74,7 @@ pub fn build_home(
 
 /// Resolve the M9 save path without file I/O or changes to the process environment.
 fn resolve_save_path(requested: Option<&Path>, var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
-    if let Some(path) = requested {
-        return path.to_path_buf();
-    }
-
-    let data_home = var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-    match data_home {
-        Some(dir) => dir.join("aetherfall/home/save.ron"),
-        None => PathBuf::from("aetherfall-home-save.ron"),
-    }
+    requested.map_or_else(|| super::news::default_save_path(var), Path::to_path_buf)
 }
 
 pub(crate) fn add_driver(

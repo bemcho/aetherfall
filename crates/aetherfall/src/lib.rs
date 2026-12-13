@@ -225,7 +225,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     let first_scene = if flags.battle_requested {
         AppState::Match
     } else {
-        home::add_preview(app);
+        home::add_preview(app, &flags);
         AetherfallPlugin::add_home_sky(app);
         AppState::Home
     };
@@ -402,6 +402,7 @@ pub(crate) mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>()
+            .insert_resource(home::TestNewsCache(scratch.0.join("news-cache.ron")))
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         app
     }
