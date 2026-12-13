@@ -764,6 +764,7 @@ mod tests {
     use crate::{
         camera::{DeckRects, MAX_ZOOM_M, MIN_ZOOM_M},
         driver::LookAt,
+        pause::MatchPhase,
         soldier_proxy::SlotEnvelope,
         tests::{
             FRAME, SKELETON_SCENARIO, Scratch, app, game_app, key, mouse, shift_right_drag, tap,
@@ -2255,6 +2256,104 @@ mod tests {
         );
         assert_eq!(selection(&app), &[FIRST, SECOND]);
         assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+    }
+
+    fn arm_selected_attack_move(app: &mut App) {
+        assert_eq!(selection(app), &[FIRST]);
+        tap(app, KeyCode::KeyA);
+        assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::AttackMove);
+        assert!(game(app).outbox.is_empty());
+    }
+
+    fn assert_attack_move_cancelled(app: &App) {
+        assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+        assert!(game(app).outbox.is_empty());
+    }
+
+    #[test]
+    fn opening_pause_cancels_an_armed_attack_move() {
+        let scratch = Scratch::new("input-armed-pause");
+        let mut app = skeleton(&scratch);
+        freeze_clock(&mut app);
+        select_first(&mut app);
+        arm_selected_attack_move(&mut app);
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            *app.world().resource::<State<MatchPhase>>().get(),
+            MatchPhase::PauseMenu
+        );
+        assert_attack_move_cancelled(&app);
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            *app.world().resource::<State<MatchPhase>>().get(),
+            MatchPhase::Running
+        );
+        assert_eq!(selection(&app), &[FIRST]);
+        point(&mut app, STILLHOLD, [69.0, -0.5]);
+        click(&mut app, MouseButton::Left);
+        assert!(selection(&app).is_empty());
+        assert_attack_move_cancelled(&app);
+    }
+
+    #[test]
+    fn opening_settings_cancels_an_armed_attack_move() {
+        let scratch = Scratch::new("input-armed-settings");
+        let mut app = skeleton(&scratch);
+        freeze_clock(&mut app);
+        select_first(&mut app);
+        arm_selected_attack_move(&mut app);
+
+        // Open Settings from the running match so Pause cannot cancel the mode first.
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        assert!(app.world().contains_resource::<SettingsOpen>());
+        // Give match input a frame with Settings already open.
+        app.update();
+        assert_attack_move_cancelled(&app);
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(!app.world().contains_resource::<SettingsOpen>());
+        assert_eq!(selection(&app), &[FIRST]);
+        point(&mut app, STILLHOLD, [69.0, -0.5]);
+        click(&mut app, MouseButton::Left);
+        assert!(selection(&app).is_empty());
+        assert_attack_move_cancelled(&app);
+    }
+
+    #[test]
+    fn losing_window_focus_cancels_an_armed_attack_move() {
+        let scratch = Scratch::new("input-armed-focus");
+        for regain_in_same_frame in [false, true] {
+            let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+            click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+            arm_selected_attack_move(&mut app);
+
+            let world = app.world_mut();
+            world.get_mut::<Window>(window).unwrap().focused = false;
+            world.write_message(WindowEvent::WindowFocused(WindowFocused {
+                window,
+                focused: false,
+            }));
+            if !regain_in_same_frame {
+                app.update();
+                assert_attack_move_cancelled(&app);
+            }
+            assert_eq!(selection(&app), &[FIRST]);
+
+            let world = app.world_mut();
+            world.get_mut::<Window>(window).unwrap().focused = true;
+            world.write_message(WindowEvent::WindowFocused(WindowFocused {
+                window,
+                focused: true,
+            }));
+            cursor(&mut app, window, Some(Vec2::new(665.0, 380.0)));
+            click(&mut app, MouseButton::Left);
+            assert!(app.world().resource::<Pointer>().deck.is_some());
+            assert!(selection(&app).is_empty());
+            assert_attack_move_cancelled(&app);
+        }
     }
 
     #[test]
