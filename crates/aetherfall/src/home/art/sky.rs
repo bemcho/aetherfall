@@ -34,7 +34,9 @@ const CLIFF_DEPTH_M: f32 = 220.0;
 const CLIFF_FADE_M: f32 = 100.0;
 const BACKDROP_DEPTH: f32 = 0.9;
 const BACKDROP_MARGIN: f32 = 1.025;
-const FALL_LENGTH_M: f32 = 220.0;
+const FALL_WIDTH_M: f32 = 19.0;
+const FALL_CARD_HEIGHT_M: f32 = 280.0;
+const FALL_CARD_TOP_V: f32 = 0.18;
 
 #[derive(Clone, Copy)]
 struct Island {
@@ -159,6 +161,8 @@ struct SkyUniform {
     cliff_base_m: f32,
     cliff_fade_m: f32,
     haze: f32,
+    // Origin and scale of the strip in the island's UV space.
+    waterfall_uv: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -181,6 +185,7 @@ impl SkyMaterial {
                 cliff_base_m: 0.0,
                 cliff_fade_m: CLIFF_FADE_M,
                 haze: 0.0,
+                waterfall_uv: Vec4::ZERO,
             },
             kind,
         }
@@ -269,7 +274,13 @@ impl AetherfallPlugin {
                     .run_if(pause_closed)
                     .run_if(settings_closed()),
             )
-            .add_systems(Update, drift_layers.run_if(in_state(AppState::Home)))
+            .add_systems(
+                Update,
+                drift_layers
+                    .run_if(in_state(AppState::Home))
+                    .run_if(pause_closed)
+                    .run_if(settings_closed()),
+            )
             .add_systems(
                 PostUpdate,
                 frame_sky
@@ -341,13 +352,14 @@ fn spawn_sky(
     ));
 
     for (index, island) in ISLANDS.iter().enumerate() {
+        let seed = index as f32 + 1.0;
         let parallax = Parallax {
             anchor: island.offset + Vec3::Y * deck_m,
             follow: island.follow(),
             face_camera: true,
         };
         let mut rock = SkyMaterial::new(LayerKind::Island);
-        rock.layer.seed = index as f32 + 1.0;
+        rock.layer.seed = seed;
         rock.layer.haze = if island.near { 0.24 } else { 0.49 };
         let island_root = commands
             .spawn((
@@ -367,19 +379,27 @@ fn spawn_sky(
         ));
         if let Some(x) = island.waterfall_x {
             let mut water = SkyMaterial::new(LayerKind::Waterfall);
-            water.layer.seed = index as f32;
+            water.layer.seed = seed;
             water.layer.opacity = 0.48;
-            // Attach the strip just in front of the rock, starting at cutout UV y = 0.32.
+            // Cover the ridge and let the shader start the fall at the cutout lip.
+            // Both rectangles have UV (0, 0) at their top left.
+            let uv_scale = Vec2::new(FALL_WIDTH_M, FALL_CARD_HEIGHT_M) / island.size;
+            water.layer.waterfall_uv = Vec4::new(
+                x - 0.5 * uv_scale.x,
+                FALL_CARD_TOP_V,
+                uv_scale.x,
+                uv_scale.y,
+            );
             commands.spawn((
                 Name::new("Distant waterfall"),
                 Mesh3d(card.clone()),
                 MeshMaterial3d(materials.add(water)),
                 Transform::from_xyz(
                     (x - 0.5) * island.size.x,
-                    0.18 * island.size.y - FALL_LENGTH_M * 0.5,
+                    (0.5 - FALL_CARD_TOP_V) * island.size.y - FALL_CARD_HEIGHT_M * 0.5,
                     1.0,
                 )
-                .with_scale(Vec3::new(19.0, FALL_LENGTH_M, 1.0)),
+                .with_scale(Vec3::new(FALL_WIDTH_M, FALL_CARD_HEIGHT_M, 1.0)),
                 Drift(0.52),
                 ChildOf(island_root),
                 Pickable::IGNORE,
@@ -527,6 +547,7 @@ mod tests {
         camera::RenderTarget,
         ecs::system::RunSystemOnce,
         input::{ButtonState, InputPlugin, keyboard::Key},
+        mesh::VertexAttributeValues,
         render::{camera::camera_system, texture::ManualTextureViews},
         state::app::StatesPlugin,
         window::{WindowCreated, WindowResized, WindowScaleFactorChanged},
@@ -537,6 +558,7 @@ mod tests {
     use crate::{
         camera::{FAR_M, STRATEGY_NEAR_M},
         home::layout::{Place, table_orbit},
+        pause::MatchPhase,
         tests::{FRAME, Scratch, key, launch_app_with, tap},
     };
 
@@ -725,7 +747,7 @@ mod tests {
                     None
                 }
                 LayerKind::Island => Some(ISLANDS[seed as usize - 1].size.extend(1.0)),
-                LayerKind::Waterfall => Some(Vec3::new(19.0, FALL_LENGTH_M, 1.0)),
+                LayerKind::Waterfall => Some(Vec3::new(FALL_WIDTH_M, FALL_CARD_HEIGHT_M, 1.0)),
                 LayerKind::Cloud => {
                     let size = CLOUDS[seed as usize].size_m;
                     Some(Vec3::new(size, 1.0, size))
@@ -852,8 +874,8 @@ mod tests {
         let (lower_left, lower_east) = shift(LayerKind::Cloud, 0.0);
         let (upper_left, upper_east) = shift(LayerKind::Cloud, 1.0);
         assert!(upper_left > lower_left && upper_east < lower_east);
-        shift(LayerKind::Waterfall, 0.0);
         shift(LayerKind::Waterfall, 1.0);
+        shift(LayerKind::Waterfall, 2.0);
 
         app.world_mut()
             .get_mut::<Transform>(inactive)
@@ -949,6 +971,71 @@ mod tests {
         kinds
     }
 
+    #[test]
+    fn waterfall_uvs_follow_the_two_near_island_cards_downward() {
+        let mut app = sky_app();
+        app.world_mut().spawn(test_camera(true));
+        app.update();
+        tap(&mut app, KeyCode::F6);
+        let world = app.world_mut();
+        assert_eq!(layer_counts(world), [1, 4, 2, 2]);
+
+        let mut query =
+            world.query::<(&ChildOf, &Transform, &Mesh3d, &MeshMaterial3d<SkyMaterial>)>();
+        let cards: Vec<_> = query.iter(world).collect();
+        let materials = world.resource::<Assets<SkyMaterial>>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        for (seed, source_u) in [(1.0, 0.33), (2.0, 0.67)] {
+            let find_card = |kind| {
+                cards
+                    .iter()
+                    .copied()
+                    .find(|(_, _, _, handle)| {
+                        let material = materials.get(&handle.0).unwrap();
+                        material.kind == kind && material.layer.seed == seed
+                    })
+                    .unwrap()
+            };
+            let (rock_parent, rock, _, _) = find_card(LayerKind::Island);
+            let (water_parent, water, mesh, handle) = find_card(LayerKind::Waterfall);
+            assert_eq!(water_parent.parent(), rock_parent.parent());
+
+            let map = materials.get(&handle.0).unwrap().layer.waterfall_uv;
+            assert!((map.x + 0.5 * map.z - source_u).abs() < 0.0001);
+            assert!(map.w > 0.0, "waterfall V increases down the island card");
+            let mesh = meshes.get(&mesh.0).unwrap();
+            let Some(VertexAttributeValues::Float32x3(vertices)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("expected waterfall card positions");
+            };
+            let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("expected waterfall card UVs");
+            };
+            assert_eq!((vertices.len(), uvs.len()), (4, 4));
+            let rock_from_parent = rock.compute_affine().inverse();
+            for (&vertex, &[u, v]) in vertices.iter().zip(uvs) {
+                let point = water.transform_point(Vec3::from_array(vertex));
+                let on_rock = rock_from_parent.transform_point3(point);
+                let rock_uv = Vec2::new(on_rock.x + 0.5, 0.5 - on_rock.y);
+                let mapped = Vec2::new(map.x + u * map.z, map.y + v * map.w);
+                assert!(rock_uv.abs_diff_eq(mapped, 0.0001));
+                assert!(on_rock.z > 0.0);
+
+                // The shader's ridge and strata noise are both in [0, 1].
+                let highest_lip = 0.16 + 0.13 * (2.0 * mapped.x - 1.0).abs();
+                let lowest_lip = highest_lip + 0.12 + 0.025;
+                if v == 0.0 {
+                    assert!(mapped.y < highest_lip, "card covers the start of the fall");
+                } else {
+                    let down = (mapped.y - lowest_lip) / map.w;
+                    assert!(down > 0.78, "mist fades inside the card");
+                }
+            }
+        }
+    }
+
     fn drift_phases(world: &mut World) -> Vec<f32> {
         let mut layers = world.query_filtered::<&MeshMaterial3d<SkyMaterial>, With<Drift>>();
         let materials = world.resource::<Assets<SkyMaterial>>();
@@ -1001,6 +1088,33 @@ mod tests {
                 .iter()
                 .zip(moving)
                 .all(|(&phase, before)| phase > before)
+        );
+    }
+
+    #[test]
+    fn home_pause_freezes_sky_drift_until_resume() {
+        let scratch = Scratch::new("sky-pause");
+        let mut app = launch_app_with(&scratch, &[], |app| {
+            app.init_asset::<Mesh>();
+        });
+        app.update();
+        tap(&mut app, KeyCode::F6);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            app.world().resource::<State<MatchPhase>>().get(),
+            &MatchPhase::PauseMenu
+        );
+        let held = drift_phases(app.world_mut());
+        app.update();
+        assert_eq!(drift_phases(app.world_mut()), held);
+
+        tap(&mut app, KeyCode::Escape);
+        app.update();
+        assert!(
+            drift_phases(app.world_mut())
+                .iter()
+                .zip(held)
+                .all(|(&phase, held)| phase > held)
         );
     }
 
