@@ -9,6 +9,7 @@ use gt_settings::{
 
 mod font_audit;
 pub mod icons;
+mod template_surfaces;
 
 // BRIEF.md L37–38
 const HEADING_FONT: &str = "fonts/SpaceGrotesk-SemiBold.ttf";
@@ -74,7 +75,7 @@ impl UiTheme {
 
     pub fn dialog_style(&self) -> DialogStyle {
         let mut style = DialogStyle {
-            backdrop: SCRIM.with_alpha(SCRIM_ALPHA),
+            backdrop: modal_scrim(),
             motion: motion(),
             raised: raised(Elevation::Dialog.spec()),
             button_raised: raised(ButtonLook::Slate.spec(ButtonState::Rest)),
@@ -89,7 +90,7 @@ impl UiTheme {
             button_background: Color::NONE,
             lit_background: Self::ACCENT,
             lit_text: Some(Self::ON_ACCENT),
-            dim: Self::SECONDARY_TEXT,
+            dim: DISABLED_TEXT,
             font: Some(self.body.clone()),
             heading_font: Some(self.heading.clone()),
             button_font: Some(self.body_medium.clone()),
@@ -100,8 +101,8 @@ impl UiTheme {
         style.row_text.color = Self::PRIMARY_TEXT;
         style.button_text.color = Self::PRIMARY_TEXT;
         style.hint.color = Self::SECONDARY_TEXT;
-        style.list.row_gap = px(8);
-        style.list.column_gap = px(8);
+        style.list.row_gap = px(ROW_GAP_PX);
+        style.list.column_gap = px(ROW_GAP_PX);
         style.row.padding = CONTROL_LABEL_PADDING;
         style.row.border = UiRect::all(px(SURFACE_BORDER_PX));
         style.button.padding = CONTROL_LABEL_PADDING;
@@ -113,6 +114,7 @@ pub fn add_ui_theme(app: &mut App) {
     app.add_plugins(HudPlugin)
         .add_systems(PreStartup, install_ui_theme)
         .add_systems(Update, sync_notice_motion.before(NoticeSystems::Motion));
+    template_surfaces::add(app);
 
     if app
         .world()
@@ -159,11 +161,12 @@ fn install_ui_theme(
     screen.panel_border = UiTheme::PANEL_BORDER;
     screen.panel_border_width = SURFACE_BORDER_PX;
     screen.motion = motion();
-    screen.raised = raised(Elevation::Panel.spec());
+    screen.raised = raised(Elevation::Dialog.spec());
+    screen.row_gap = ROW_GAP_PX;
     screen.button_node.border = UiRect::all(px(SURFACE_BORDER_PX));
     screen.button_node.padding = CONTROL_LABEL_PADDING;
     screen.tab_padding = UiRect::axes(px(10), px(5));
-    screen.row_padding = UiRect::axes(px(8), px(4));
+    screen.row_padding = CONTROL_LABEL_PADDING;
     screen.arrow_padding = UiRect::axes(px(6), px(2));
     screen.reset_padding = UiRect::axes(px(8), px(2));
     screen.button = raised(ButtonLook::Slate.spec(ButtonState::Rest));
@@ -214,6 +217,7 @@ pub const RADIUS_PANEL_PX: f32 = 8.0; // L26
 pub const RADIUS_BUTTON_PX: f32 = 7.0; // L34
 pub const PILL_RADIUS: BorderRadius = BorderRadius::MAX; // BRIEF L48 and AC49
 pub const SURFACE_BORDER_PX: f32 = 1.0; // L26, L34
+const ROW_GAP_PX: f32 = 8.0;
 pub(crate) const CONTROL_LABEL_PADDING: UiRect = UiRect::axes(Val::Px(14.0), Val::Px(6.0));
 pub const MOTION_QUICK: Duration = Duration::from_millis(120); // L22
 pub const MOTION_STANDARD: Duration = Duration::from_millis(180); // L57
@@ -280,6 +284,10 @@ pub fn surface(spec: &SurfaceSpec, node: &mut Node) -> Surface {
 
 fn focus_outline() -> Outline {
     Outline::new(px(FOCUS_RING_PX), px(FOCUS_RING_OFFSET_PX), FOCUS_RING)
+}
+
+fn modal_scrim() -> Color {
+    SCRIM.with_alpha(SCRIM_ALPHA)
 }
 
 fn brass_selection() -> SelectionLook {
@@ -489,12 +497,15 @@ pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
 mod tests {
     use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
     use bevy::ui::Gradient;
-    use gt_settings::{DialogPanel, DialogRowNode};
+    use gt_settings::{Dialog, DialogChosen, DialogCursor, DialogPanel, DialogRow, DialogRowNode};
 
     use super::*;
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, app, tap};
-    use crate::ui_feedback::fixtures::{press, release_elsewhere, step, ui_app, ui_tap};
+    use crate::text::{PAUSE_CANCEL, PAUSE_QUIT, PAUSE_RESUME, PAUSE_SETTINGS};
+    use crate::ui_feedback::fixtures::{
+        move_onto, press, release, release_elsewhere, step, ui_app, ui_tap,
+    };
 
     fn assert_surface(app: &App, entity: Entity, spec: SurfaceSpec) {
         assert_surface_paint(app, entity, spec);
@@ -519,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_panel_wears_the_panel_elevation() {
+    fn standalone_settings_has_dialog_elevation_and_scrim() {
         let scratch = Scratch::new("raised-settings");
         let mut app = ui_app(&scratch, &[], false);
         app.world_mut().write_message(gt_settings::OpenSettings);
@@ -531,12 +542,37 @@ mod tests {
             .iter(world)
             .find_map(|(e, n)| (n.width == px(width)).then_some(e))
             .unwrap();
-        assert_surface(&app, panel, Elevation::Panel.spec());
+        assert_surface(&app, panel, Elevation::Dialog.spec());
+        let root = parent(&app, panel);
+        assert_eq!(
+            app.world().get::<BackgroundColor>(root).unwrap().0,
+            modal_scrim()
+        );
+    }
+
+    #[test]
+    fn settings_pointer_selection_keeps_brass_and_leaves_focus_to_keyboard() {
+        let scratch = Scratch::new("settings-pointer-selection");
+        let mut app = ui_app(&scratch, &[], false);
+        app.world_mut().write_message(gt_settings::OpenSettings);
+        step(&mut app, 0);
+        let resolution = assert_settings_row(&mut app, "Resolution", false);
+        let hit = parent(&app, resolution);
+
+        move_onto(&mut app, hit);
+        assert_surface(&app, resolution, ButtonLook::Brass.spec(ButtonState::Hover));
+        assert!(app.world().get::<Outline>(resolution).is_none());
+        assert_text(&mut app, "Resolution", UiTheme::ON_ACCENT, UiFont::Body);
+        assert_settings_row(&mut app, "Mode", false);
+
+        ui_tap(&mut app, KeyCode::ArrowUp);
+        assert_settings_row(&mut app, "Mode", true);
+        assert_settings_row(&mut app, "Resolution", false);
     }
 
     #[test]
     fn template_buttons_wear_the_pressed_look() {
-        use gt_settings::{Dialog, DialogAnswer, DialogRow, Question};
+        use gt_settings::{DialogAnswer, Question};
 
         let scratch = Scratch::new("raised-press");
         let mut app = ui_app(&scratch, &[], false);
@@ -602,56 +638,148 @@ mod tests {
     }
 
     #[test]
-    fn pause_and_quit_share_raised_selection_and_keyboard_focus() {
+    fn pause_and_quit_rows_share_slate_brass_and_keyboard_focus() {
         let scratch = Scratch::new("pause-quit-elevation");
         let mut app = app(&scratch, &[]);
         tap(&mut app, KeyCode::Escape);
+        assert_dialog_rows(&mut app, MatchPhase::PauseMenu, PAUSE_RESUME);
         tap(&mut app, KeyCode::ArrowDown);
-        assert_dialog_selection(&mut app, MatchPhase::PauseMenu, crate::text::PAUSE_SETTINGS);
+        assert_dialog_rows(&mut app, MatchPhase::PauseMenu, PAUSE_SETTINGS);
 
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);
-        let cancel =
-            assert_dialog_selection(&mut app, MatchPhase::ConfirmQuit, crate::text::PAUSE_CANCEL);
+        assert_dialog_rows(&mut app, MatchPhase::ConfirmQuit, PAUSE_CANCEL);
         tap(&mut app, KeyCode::ArrowRight);
-        assert_dialog_selection(&mut app, MatchPhase::ConfirmQuit, crate::text::PAUSE_QUIT);
-        let world = app.world();
-        assert!(world.get::<Outline>(cancel).is_none());
-        let label = world.get::<Children>(cancel).unwrap()[0];
-        assert_eq!(
-            world.get::<TextColor>(label).unwrap().0,
-            UiTheme::PRIMARY_TEXT
-        );
+        assert_dialog_rows(&mut app, MatchPhase::ConfirmQuit, PAUSE_QUIT);
         tap(&mut app, KeyCode::Escape);
-        assert_dialog_selection(&mut app, MatchPhase::PauseMenu, crate::text::PAUSE_QUIT);
+        assert_dialog_rows(&mut app, MatchPhase::PauseMenu, PAUSE_QUIT);
         assert!(app.should_exit().is_none());
     }
 
-    fn assert_dialog_selection(app: &mut App, phase: MatchPhase, label: &str) -> Entity {
+    #[test]
+    fn disabled_dialog_row_stays_dim_during_keyboard_and_pointer_navigation() {
+        let scratch = Scratch::new("disabled-dialog-row");
+        let mut app = ui_app(&scratch, &[], false);
+        app.world_mut()
+            .write_message(gt_settings::SetReduceMotion(true));
+        let dialog = app
+            .world_mut()
+            .spawn(Dialog {
+                rows: vec![
+                    DialogRow::new("First"),
+                    DialogRow {
+                        enabled: false,
+                        ..DialogRow::new("Disabled")
+                    },
+                    DialogRow::new("Last"),
+                ],
+                ..default()
+            })
+            .id();
+        step(&mut app, 0);
+        let rows = dialog_faces(&mut app);
+        let disabled = rows[1];
+        let brass = ButtonLook::Brass.spec(ButtonState::Hover);
+        let slate = ButtonLook::Slate.spec(ButtonState::Rest);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+
+        // The template cursor can land on a disabled row. Its painting and
+        // activation still depend on whether the row is enabled.
+        ui_tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(app.world().get::<DialogCursor>(dialog).unwrap().lit(), 1);
+        assert_disabled_dialog_face(&app, disabled);
+        assert_surface(&app, rows[0], slate);
+        assert!(app.world().get::<Outline>(rows[0]).is_none());
+        ui_tap(&mut app, KeyCode::Enter);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+
+        ui_tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(app.world().get::<DialogCursor>(dialog).unwrap().lit(), 2);
+        assert_selected(&app, rows[2]);
+        assert_surface(&app, rows[2], brass);
+
+        let disabled_hit = parent(&app, disabled);
+        move_onto(&mut app, disabled_hit);
+        assert_eq!(app.world().get::<DialogCursor>(dialog).unwrap().lit(), 1);
+        assert_disabled_dialog_face(&app, disabled);
+        assert_surface(&app, rows[2], slate);
+        assert!(app.world().get::<Outline>(rows[2]).is_none());
+        press(&mut app, disabled_hit);
+        assert_disabled_dialog_face(&app, disabled);
+        release(&mut app, disabled_hit);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        assert_disabled_dialog_face(&app, disabled);
+
+        let first = parent(&app, rows[0]);
+        move_onto(&mut app, first);
+        assert_selected(&app, rows[0]);
+        assert_surface(&app, rows[0], brass);
+        assert_eq!(
+            transform(&app, rows[0]),
+            UiTransform::from_translation(Val2::px(0.0, -LIFT_PX))
+        );
+        assert_surface(&app, rows[2], slate);
+    }
+
+    fn assert_disabled_dialog_face(app: &App, disabled: Entity) {
+        assert_surface(app, disabled, ButtonLook::Slate.spec(ButtonState::Disabled));
+        let world = app.world();
+        assert_eq!(
+            world.get::<BackgroundColor>(disabled).unwrap().0,
+            Color::NONE
+        );
+        assert!(world.get::<Outline>(disabled).is_none());
+        assert_eq!(transform(app, disabled), UiTransform::IDENTITY);
+        let label = world.get::<Children>(disabled).unwrap()[0];
+        assert_eq!(world.get::<TextColor>(label).unwrap().0, DISABLED_TEXT);
+    }
+
+    fn dialog_faces(app: &mut App) -> Vec<Entity> {
+        let world = app.world_mut();
+        let mut rows: Vec<_> = world
+            .query::<(&DialogRowNode, &Children)>()
+            .iter(world)
+            // The row marker is on the input container. Its child paints the face.
+            .map(|(row, children)| (row.row, children[0]))
+            .collect();
+        rows.sort_unstable_by_key(|&(index, _)| index);
+        rows.into_iter().map(|(_, face)| face).collect()
+    }
+
+    fn assert_dialog_rows(app: &mut App, phase: MatchPhase, selected: &str) {
+        let faces = dialog_faces(app);
         let world = app.world_mut();
         assert_eq!(*world.resource::<State<MatchPhase>>().get(), phase);
         let panel = world
             .query_filtered::<Entity, With<DialogPanel>>()
             .single(world)
             .unwrap();
-        let mut rows = world.query_filtered::<&Children, With<DialogRowNode>>();
-        let (face, text) = rows
-            .iter(world)
-            .map(|children| children[0])
-            .find_map(|face| {
-                let text = world.get::<Children>(face)?[0];
-                (world.get::<Text>(text)?.0 == label).then_some((face, text))
-            })
-            .unwrap_or_else(|| panic!("missing dialog row {label}"));
-        assert_eq!(world.get::<TextColor>(text).unwrap().0, UiTheme::ON_ACCENT);
-        assert_eq!(
-            world.get::<Node>(face).unwrap().padding,
-            CONTROL_LABEL_PADDING
-        );
+        let list = parent(app, parent(app, faces[0]));
+        let list = app.world().get::<Node>(list).unwrap();
+        assert_eq!(list.row_gap, px(ROW_GAP_PX));
+        assert_eq!(list.column_gap, px(ROW_GAP_PX));
         assert_surface(app, panel, Elevation::Dialog.spec());
-        assert_selected(app, face);
-        assert_surface(app, face, ButtonLook::Brass.spec(ButtonState::Hover));
-        face
+        let mut selected_count = 0;
+        for face in faces {
+            assert_padding(app, face, CONTROL_LABEL_PADDING);
+            let world = app.world();
+            let label = world.get::<Children>(face).unwrap()[0];
+            let ink = world.get::<TextColor>(label).unwrap().0;
+            if world.get::<Text>(label).unwrap().0 == selected {
+                selected_count += 1;
+                assert_eq!(ink, UiTheme::ON_ACCENT);
+                assert_selected(app, face);
+                assert_surface(app, face, ButtonLook::Brass.spec(ButtonState::Hover));
+            } else {
+                assert_eq!(ink, UiTheme::PRIMARY_TEXT);
+                assert!(world.get::<Outline>(face).is_none());
+                assert_surface(app, face, ButtonLook::Slate.spec(ButtonState::Rest));
+            }
+        }
+        assert_eq!(selected_count, 1, "selected row {selected}");
     }
 
     #[test]
@@ -765,51 +893,96 @@ mod tests {
 
         let width = app.world().resource::<ScreenStyle>().panel_width;
         let world = app.world_mut();
-        let (panel, fill, border) = world
-            .query::<(&Node, &BackgroundColor, &BorderColor)>()
+        let (entity, panel, fill, border) = world
+            .query::<(Entity, &Node, &BackgroundColor, &BorderColor)>()
             .iter(world)
-            .find(|(node, _, _)| node.width == Val::Px(width))
+            .find(|(_, node, _, _)| node.width == Val::Px(width))
             .expect("the Settings panel");
         assert_eq!(fill.0, UiTheme::PANEL_BG);
         assert_eq!(*border, BorderColor::all(UiTheme::PANEL_BORDER));
         assert_eq!(panel.border, UiRect::all(Val::Px(1.0)));
+        let root = parent(&app, entity);
+        assert_eq!(
+            app.world().get::<BackgroundColor>(root).unwrap().0,
+            Color::NONE
+        );
 
-        for (text, ink, role) in [
-            ("Audio", UiTheme::PRIMARY_TEXT, UiFont::Heading),
-            ("VSync", UiTheme::PRIMARY_TEXT, UiFont::Body),
-            ("1280x720", UiTheme::PRIMARY_TEXT, UiFont::Mono),
-        ] {
-            assert_text(&mut app, text, ink, role);
-        }
+        assert_text(&mut app, "Audio", UiTheme::PRIMARY_TEXT, UiFont::Heading);
+        assert_text(&mut app, "1280x720", UiTheme::PRIMARY_TEXT, UiFont::Mono);
         assert_selected_tab(&mut app, "Display");
-        let mode = assert_text(&mut app, "Mode", UiTheme::ON_ACCENT, UiFont::Body);
+        let mode = assert_settings_row(&mut app, "Mode", true);
+        for label in ["Resolution", "VSync", "Reduce motion"] {
+            assert_settings_row(&mut app, label, false);
+        }
         let row = parent(&app, mode);
-        assert_padding(&app, row, UiRect::axes(px(8), px(4)));
-        let face = app.world().get::<Children>(row).unwrap()[0];
-        assert_selected(&app, face);
-        assert_surface_paint(&app, face, ButtonLook::Brass.spec(ButtonState::Hover));
-        for arrow in ["<", ">"] {
-            let label = assert_text(&mut app, arrow, UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
-            assert_padding(&app, parent(&app, label), UiRect::axes(px(6), px(2)));
+        let body = parent(&app, row);
+        assert_eq!(
+            app.world().get::<Node>(body).unwrap().row_gap,
+            px(ROW_GAP_PX)
+        );
+        let group = *app.world().get::<Children>(row).unwrap().last().unwrap();
+        let controls = app.world().get::<Children>(group).unwrap();
+        let arrows = [(controls[0], "<"), (controls[2], ">")];
+        for (arrow, text) in arrows {
+            let face = app.world().get::<Children>(arrow).unwrap()[0];
+            assert_padding(&app, face, UiRect::axes(px(6), px(2)));
+            assert_surface(&app, face, ButtonLook::Slate.spec(ButtonState::Rest));
+            let label = app.world().get::<Children>(face).unwrap()[0];
+            assert_eq!(app.world().get::<Text>(label).unwrap().0, text);
+            assert_eq!(
+                app.world().get::<TextColor>(label).unwrap().0,
+                UiTheme::PRIMARY_TEXT
+            );
         }
 
         assert_apply(&mut app, false);
-        for _ in 0..4 {
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_settings_row(&mut app, "Resolution", true);
+        assert_text(&mut app, "1280x720", UiTheme::ON_ACCENT, UiFont::Mono);
+        assert_settings_row(&mut app, "Mode", false);
+        for _ in 0..3 {
             tap(&mut app, KeyCode::ArrowDown);
         }
         assert_apply(&mut app, true);
-        assert_text(&mut app, "Mode", UiTheme::PRIMARY_TEXT, UiFont::Body);
+        assert_settings_row(&mut app, "Resolution", false);
 
         tap(&mut app, KeyCode::Tab);
         assert_text(&mut app, "Display", UiTheme::PRIMARY_TEXT, UiFont::Heading);
         assert_selected_tab(&mut app, "Audio");
+        assert_settings_row(&mut app, "Master", true);
         tap(&mut app, KeyCode::Tab);
         tap(&mut app, KeyCode::Tab);
         assert_selected_tab(&mut app, "Controls");
+        assert_settings_row(&mut app, crate::text::PAUSE_CONTROL, true);
+        assert_settings_row(&mut app, "Stop the selection", false);
         let reset = assert_text(&mut app, "Reset", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
         assert_padding(&app, parent(&app, reset), UiRect::axes(px(8), px(2)));
         let back = assert_text(&mut app, "Back", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
         assert_padding(&app, parent(&app, back), CONTROL_LABEL_PADDING);
+        assert_surface(
+            &app,
+            parent(&app, back),
+            ButtonLook::Slate.spec(ButtonState::Rest),
+        );
+    }
+
+    fn assert_settings_row(app: &mut App, name: &str, selected: bool) -> Entity {
+        let (ink, look, state) = if selected {
+            (UiTheme::ON_ACCENT, ButtonLook::Brass, ButtonState::Hover)
+        } else {
+            (UiTheme::PRIMARY_TEXT, ButtonLook::Slate, ButtonState::Rest)
+        };
+        let label = assert_text(app, name, ink, UiFont::Body);
+        let row = parent(app, label);
+        assert_padding(app, row, CONTROL_LABEL_PADDING);
+        let face = app.world().get::<Children>(row).unwrap()[0];
+        assert_surface(app, face, look.spec(state));
+        if selected {
+            assert_selected(app, face);
+        } else {
+            assert!(app.world().get::<Outline>(face).is_none());
+        }
+        face
     }
 
     fn assert_text(app: &mut App, label: &str, ink: Color, role: UiFont) -> Entity {
@@ -909,7 +1082,7 @@ mod tests {
         assert_eq!(dialog.row_text.color, UiTheme::PRIMARY_TEXT);
         assert_eq!(dialog.button_text.color, UiTheme::PRIMARY_TEXT);
         assert_eq!(dialog.hint.color, UiTheme::SECONDARY_TEXT);
-        assert_eq!(dialog.dim, UiTheme::SECONDARY_TEXT);
+        assert_eq!(dialog.dim, DISABLED_TEXT);
         assert_eq!(dialog.lit_background, UiTheme::ACCENT);
         assert_eq!(dialog.lit_text, Some(UiTheme::ON_ACCENT));
         assert_eq!(dialog.row_background, Color::NONE);

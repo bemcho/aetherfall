@@ -17,5 +17,8 @@ gt_gpu = { workspace = true }
 gt_hud = { workspace = true }
 gt_synth = { workspace = true }
 
+[dev-dependencies]
+gt_anim = { workspace = true }
+
 [features]
 dev = ["bevy/dynamic_linking", "bevy/file_watcher"]

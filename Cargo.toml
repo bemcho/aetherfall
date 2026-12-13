@@ -22,6 +22,7 @@ gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66b
 gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
 gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
 gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
+gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
 
 [profile.release]
 lto = "thin"
