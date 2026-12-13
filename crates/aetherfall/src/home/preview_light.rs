@@ -1,12 +1,16 @@
 //! Fixed lighting samples for the ordinary Rock City preview.
 
 use af_home::time::DUSK_TICK;
-use bevy::{input::keyboard::KeyboardInput, prelude::*};
+use bevy::{camera::visibility::VisibilitySystems, input::keyboard::KeyboardInput, prelude::*};
 use gt_settings::{Actions, settings_closed};
 
 use crate::{Action, AppState, pause::pause_closed, ui_feedback::settings_closed_at_frame_start};
 
-use super::light::{DAWN_TICKS, DUSK_FADE_TICKS, daylight_look};
+use super::{
+    art::glow::{GlowInsert, TableLight, UpdateGlow},
+    light::{DAWN_TICKS, DUSK_FADE_TICKS, daylight_look, daylight_pm},
+    scene::WindowBox,
+};
 
 const MODIFIERS: [KeyCode; 8] = [
     KeyCode::AltLeft,
@@ -48,9 +52,19 @@ pub(super) struct PreviewSun;
 
 pub(super) fn add(app: &mut App) {
     // Let Update finish routing Settings requests before acting on the shortcut.
-    app.add_systems(
+    app.add_systems(OnEnter(AppState::Home), |mut commands: Commands| {
+        commands.insert_resource(TableLight {
+            daylight_pm: daylight_pm(DAWN_TICKS),
+        });
+    })
+    .add_systems(OnExit(AppState::Home), |mut commands: Commands| {
+        commands.remove_resource::<TableLight>();
+    })
+    .add_systems(
         PostUpdate,
         cycle_light
+            .before(UpdateGlow)
+            .before(VisibilitySystems::VisibilityPropagate)
             .run_if(fresh_light_press)
             .run_if(in_state(AppState::Home))
             .run_if(pause_closed)
@@ -73,6 +87,8 @@ fn cycle_light(
     actions: Res<Actions<Action>>,
     mut cameras: Query<(&mut Camera, &mut PreviewLight)>,
     mut suns: Query<&mut DirectionalLight, With<PreviewSun>>,
+    mut table_light: ResMut<TableLight>,
+    mut inserts: Query<&mut Visibility, (With<GlowInsert>, Without<WindowBox>)>,
 ) {
     // A modifier released this frame may have been held when F4 was pressed.
     // F9 can enter Home before PostUpdate, so it takes precedence over F4.
@@ -103,6 +119,15 @@ fn cycle_light(
     });
     sun.illuminance = illuminance;
     camera.clear_color = ClearColorConfig::Custom(sky);
+    table_light.daylight_pm = daylight_pm(sample.unwrap_or(DAWN_TICKS));
+    let visibility = if sample.is_some() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut insert in &mut inserts {
+        insert.set_if_neq(visibility);
+    }
     look.mode = mode;
     info!("{message}");
 }
