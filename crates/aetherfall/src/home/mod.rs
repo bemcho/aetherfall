@@ -1,5 +1,10 @@
 //! Temporary Rock City and battle preview.
 
+mod art {
+    pub(super) mod glow;
+    #[cfg(test)]
+    mod motion;
+}
 pub mod layout;
 mod light;
 mod preview;
@@ -80,6 +85,7 @@ pub(crate) fn add_preview(app: &mut App) {
     );
     preview::add(app);
     preview_light::add(app);
+    art::glow::add_glow(app);
 }
 
 fn spawn_home(
@@ -184,10 +190,5 @@ fn toggle_preview(
     }
 }
 
-#[cfg(test)]
-mod art {
-    mod glow;
-    mod motion;
-}
 #[cfg(test)]
 mod tests;
