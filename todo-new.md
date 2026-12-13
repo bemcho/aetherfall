@@ -55,9 +55,9 @@ As a lane nears completion, slice the next planned research in `/home/bemcho/Pro
 
 ### Selection follow-up · [known limits](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/select-fix-rereview3.md)
 
-- [ ] **[agent1]** **[task/b011-ring]** **B011 Keep capped rings readable on small islands.** `sync.rs`. `pwq verify` → compare Vigil at 1,500 m at 1× and 2× with a compact fallback for the 14 px short diameter and 2 px stroke floors. Selection review Important 1. M.
+- [ ] **[agent1]** **[task/b011-stroke]** (partial, rendered stroke proof) **[task/b011-ring]** **B011 Keep capped rings readable on small islands.** `sync.rs`. `pwq verify` → compare Vigil at 1,500 m at 1× and 2× with a compact fallback for the 14 px short diameter and 2 px stroke floors. Selection review Important 1. M.
 - [ ] **[agent1]** **B012 Bound overhang beside detached sections.** `sync.rs`. `pwq test` → The Sink's surviving edge supports the ring and retains the fallback. Selection review Important 2. M. Serial, shares geometry. needs: B011. Claimed on `task/b012-overhang`.
-- [ ] **[agent1]** **B117 Keep island names separate and clear of the squad marker.** `hud.rs`. `pwq verify` → queued Vigil screenshots at 1,500 m, 720×400 and 2× show no label overlap and an unobstructed selected squad marker. M. Source job `d3b07ad5ad8044b3930dd8383ef4dc7f` at `a337db72`. [Selected Vigil screenshot](/home/bemcho/.local/state/roadside-queue/d3b07ad5ad8044b3930dd8383ef4dc7f/out/target/playtest/walk-vigil-1500-720x400-2x/vigil-1500-720x400-2x-selected.png)
+- [ ] **[agent1]** **[task/b117-clock]** (partial, tide HUD clearance) **B117 Keep island names separate and clear of the squad marker.** `hud.rs`. `pwq verify` → queued Vigil screenshots at 1,500 m, 720×400 and 2× show no label overlap and an unobstructed selected squad marker. M. Source job `d3b07ad5ad8044b3930dd8383ef4dc7f` at `a337db72`. [Selected Vigil screenshot](/home/bemcho/.local/state/roadside-queue/d3b07ad5ad8044b3930dd8383ef4dc7f/out/target/playtest/walk-vigil-1500-720x400-2x/vigil-1500-720x400-2x-selected.png)
 
 ### [Shared](/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/plans/2026-12-12-shared-pause-and-selection.md) · template first, then Aetherfall
 
