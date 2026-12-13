@@ -156,5 +156,6 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 ## News
 
 - `crates/af_news/src/lib.rs` declares the news digest's pure modules and re-exports the feed types. The crate has no Bevy, network, float, hash collection or unsafe code, and `af_home` and `af_headless` do not depend on it.
-- `crates/af_news/src/feeds.rs` loads and validates `data/news/feeds.ron`: the feeds, the World, Europe and Both source sets, the credits and the digest numbers.
-- `data/news/feeds.ron` holds every feed with its link hosts and credit line, the four permission-gated feeds in no set, and each digest number with its spec line. It is in no hash.
+- `crates/af_news/src/feeds.rs` loads and validates `data/news/feeds.ron`: the feeds, the World, Europe and Both source sets, the credits, the keyword phrases and the digest numbers.
+- `crates/af_news/src/tags.rs` gives a Horizon, CORDIS or JRC headline one of the fields its feed may give, from whole-word keyword phrases in data: an excluded phrase (staff, an event, a tender) or no match leaves the item out, and an equal match goes to the earlier field.
+- `data/news/feeds.ron` holds every feed with its link hosts and credit line, the four permission-gated feeds in no set, the keyword phrases and exclusions, and each digest number with its spec line. It is in no hash.
