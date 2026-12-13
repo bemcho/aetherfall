@@ -12,7 +12,7 @@ key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:home-l
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:home-light-original
 key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1 shot:sky-on
-key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30
+key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30 sleep:1 shot:sky-off
 key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sopened$:30 sleep:1 shot:home-overview
 key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sclosed$:30
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-open
@@ -88,7 +88,7 @@ if [ "$actual" != "$expected" ]; then
 fi
 
 for shot in home-start home-light-dawn home-light-night home-light-original \
-    sky-on home-overview bench-open bench-progress home-closed home-light-night-before-battle \
+    sky-on sky-off home-overview bench-open bench-progress home-closed home-light-night-before-battle \
     battle-1 home-return-1 battle-2 home-return-2; do
     path="$out/$tag-$shot.png"
     if [ ! -f "$path" ] || [ ! -s "$path" ]; then
