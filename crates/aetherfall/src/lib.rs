@@ -7,6 +7,10 @@ mod convert;
 pub mod driver;
 mod fog;
 pub mod home;
+// Unit tests already mount this file through home/tests.rs.
+#[cfg(not(test))]
+#[path = "home/art/sky.rs"]
+mod home_sky;
 mod hud;
 mod input;
 pub mod mock_ui;
@@ -224,6 +228,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         AppState::Match
     } else {
         home::add_preview(app);
+        AetherfallPlugin::add_home_sky(app);
         AppState::Home
     };
     app.insert_resource(game).insert_resource(decks);
