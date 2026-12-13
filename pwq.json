@@ -14,7 +14,7 @@
       "mem_gb": 12,
       "gpu_target": 90,
       "walk_slots": 4,
-      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35]],
+      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35], [36, 36], [37, 37]],
       "run": [
         "sh tools/walk_vigil.sh \"$@\"",
         "bash tools/verify_resize.sh",
@@ -51,7 +51,9 @@
         "grep -Fq 'Sim 900: CountdownStarted { section: SectionId(13), by: Some(West) }' \"$PWQ_TREE/target/playtest/walk-tide-fall-under/game.log\"",
         "sh \"$PWQ_TREE/tools/walk_firefight.sh\" \"$@\"",
         "sh \"$PWQ_TREE/tools/walk_rock_preview.sh\"",
-        "sh \"$PWQ_TREE/tools/walk_dialogs.sh\""
+        "sh \"$PWQ_TREE/tools/walk_dialogs.sh\"",
+        "sh \"$PWQ_TREE/tools/walk_firefight.sh\" --contact-zoom 200 \"$@\"",
+        "sh \"$PWQ_TREE/tools/walk_firefight.sh\" --contact-zoom 1500 \"$@\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     }
