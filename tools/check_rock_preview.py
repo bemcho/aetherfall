@@ -12,6 +12,7 @@ SHOTS = (
     "sky-on", "sky-off", "home-overview", "bench-open", "bench-progress", "home-closed",
     "home-light-night-before-battle", "battle-1", "home-return-1", "battle-2", "home-return-2",
 )
+PAUSE_SHOTS = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
 
 # Regions of the ordinary startup camera and overlay at 1280x720.
 TABLE = (300, 60, 950, 460)
@@ -21,6 +22,9 @@ BENCH = (16, 48, 480, 216)  # preview.rs panel, 464 px wide
 BENCH_BARS = ((44, 179, 231, 187), (265, 179, 452, 187))
 # Sample the shared body area below the key hint, titles and date row.
 PANEL_BODY = (32, 118, 464, 213)
+# The centered Pause dialog opens with Resume focused. Sample inside its brass face.
+PAUSE_RESUME_FACE = (500, 314, 780, 342)
+MIN_RESUME_BRASS = 5_880  # 75% of the sampled face.
 
 # Ignore small RGB drift and allow sparse moving detail in restored views.
 CHANNEL_DELTA = 12
@@ -64,6 +68,11 @@ def brass_pixels(image, region):
 
 def check_walk(directory):
     frames = {shot: decode_png(directory / f"rock-preview-{shot}.png") for shot in SHOTS}
+    pause_paths = {shot: directory / f"rock-preview-{shot}.png" for shot in PAUSE_SHOTS}
+    # Older walks have none of the timed samples. Once one is present, require all four.
+    has_pause_samples = any(path.exists() or path.is_symlink() for path in pause_paths.values())
+    if has_pause_samples:
+        frames.update({shot: decode_png(path) for shot, path in pause_paths.items()})
 
     def compare(before, after, label, *, region=None, minimum=0.0, maximum=100.0):
         changed = changed_percent(frames[before], frames[after], region)
@@ -109,6 +118,18 @@ def check_walk(directory):
         home = f"home-return-{number}"
         report.append(compare(f"battle-{number}", home, f"F9 leaves battle {number}", minimum=MIN_CHANGED))
         report.append(compare("home-start", home, f"F9 restores Home {number}", maximum=MAX_RESTORED))
+
+    if has_pause_samples:
+        report.append(compare("home-start", "home-start-later", "Home before Pause", maximum=MAX_RESTORED))
+        before = brass_pixels(frames["home-start-later"], PAUSE_RESUME_FACE)
+        opened = brass_pixels(frames["home-pause"], PAUSE_RESUME_FACE)
+        result = f"Escape opens Pause (home-start-later -> home-pause): {before} -> {opened} Resume-face brass pixels"
+        if not before < MIN_RESUME_BRASS <= opened:
+            raise ValueError(f"{result}, expected to reach at least {MIN_RESUME_BRASS} from below")
+        report.append(result)
+        # Compare the entire settled frame so a fixed menu cannot hide changes in the visible Table.
+        report.append(compare("home-pause", "home-pause-later", "Pause stays stable", maximum=0.0))
+        report.append(compare("home-start", "home-resumed", "Escape restores Home", maximum=MAX_RESTORED))
     return report
 
 
