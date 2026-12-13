@@ -369,9 +369,13 @@ mod tests {
             min: Vec3::new(-0.5, 0.2, -0.1),
             max: Vec3::new(0.25, 1.65, 0.3),
         });
-        let expected = (2.0 + 0.5 * tilt.cos() + 0.3 * tilt.sin()).hypot(1.5);
+        // The negative Z rotation mixes scaled base X and Y, while Z only
+        // receives the slot's scale and translation.
+        let far_x = 2.0 + (0.25 * 2.0) * tilt.cos() + (0.2 * 1.5) * tilt.sin();
+        let far_z = 0.6 + 0.3 * 3.0;
+        let expected = far_x.hypot(far_z);
         let radius = hand.footprint_radius(Vec3::Y).unwrap();
-        assert!((radius - expected).abs() < 1e-5);
+        assert!((radius - expected).abs() < 1e-5, "{radius} vs {expected}");
 
         hand.slots[4] = None;
         let radius = hand.footprint_radius(Vec3::Y).unwrap();
