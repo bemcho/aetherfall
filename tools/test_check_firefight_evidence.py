@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
+
+from PIL import Image
 
 
 SCRIPT = Path(__file__).with_name("check_firefight_evidence.py").resolve()
@@ -48,9 +51,10 @@ class FirefightEvidenceTests(unittest.TestCase):
             for name in names:
                 self.write_capture(self.playtest / f"walk-{tag}" / name)
 
-    def write_capture(self, path):
+    def write_capture(self, path, *, size=(1280, 720), format="PNG"):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"nonempty capture stand-in")
+        with Image.new("RGB", size) as capture:
+            capture.save(path, format=format)
 
     def test_historical_inventory_succeeds_by_default_and_reports_missing_optional_stills(self):
         self.write_captures()
@@ -155,7 +159,7 @@ class FirefightEvidenceTests(unittest.TestCase):
             for name in names:
                 self.assertIn(f"PRESENT  {name}", result.stdout)
         self.assertIn("4/4 zoom stills present, required", result.stdout)
-        self.assertIn("nonempty regular files only", result.stdout)
+        self.assertIn("Inventory checks for decodable 1280x720 PNGs", result.stdout)
         self.assertIn("Human review pending for all T13 checks", result.stdout)
         self.assertNotIn("Dedicated captures at 200 m and 1,500 m are missing", result.stdout)
 
@@ -217,6 +221,77 @@ class FirefightEvidenceTests(unittest.TestCase):
         self.assertIn("4/4 zoom stills present, required", result.stdout)
         self.assertIn("1/1 ping stills present, required", result.stdout)
         self.assertIn("Human review pending for all T13 checks", result.stdout)
+
+    def test_required_capture_has_wrong_dimensions(self):
+        self.write_captures()
+        path = self.walk / "firefight-contact.png"
+        self.write_capture(path, size=(1280, 719))
+
+        result = self.inventory()
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"WRONG SIZE (1280x719, expected 1280x720)  {path.name}", result.stdout)
+        self.assertIn("7/8 required stills present", result.stdout)
+
+    def test_required_capture_is_corrupt_or_truncated(self):
+        self.write_captures()
+        path = self.walk / "firefight-contact.png"
+        png = path.read_bytes()
+        for label, payload in (
+            ("arbitrary bytes", b"nonempty capture stand-in"),
+            ("truncated image data", png[:len(png) // 2]),
+            ("truncated final checksum", png[:-1]),
+        ):
+            with self.subTest(label=label):
+                path.write_bytes(payload)
+
+                result = self.inventory()
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertRegex(result.stdout, rf"INVALID PNG \([^\n]*\)  {path.name}")
+                self.assertIn("7/8 required stills present", result.stdout)
+
+    def test_required_capture_must_decode_even_with_valid_chunk_checksums(self):
+        self.write_captures()
+        path = self.walk / "firefight-contact.png"
+        png = path.read_bytes()
+        start = png.index(b"IDAT") - 4
+        length = int.from_bytes(png[start:start + 4], "big")
+        end = start + length + 12
+        invalid_data = b"invalid compressed data"
+        chunk = b"IDAT" + invalid_data
+        replacement = (
+            len(invalid_data).to_bytes(4, "big") + chunk + zlib.crc32(chunk).to_bytes(4, "big")
+        )
+        path.write_bytes(png[:start] + replacement + png[end:])
+
+        with Image.open(path) as capture:
+            capture.verify()
+
+        result = self.inventory()
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertRegex(result.stdout, rf"INVALID PNG \([^\n]*\)  {path.name}")
+        self.assertIn("7/8 required stills present", result.stdout)
+
+    def test_other_image_formats_fail_optional_checks_only_when_required(self):
+        self.write_captures()
+        self.write_zoom_captures()
+        zoom = self.playtest / "walk-firefight-200m" / "firefight-200m-contact.png"
+        self.write_capture(zoom, format="JPEG")
+        self.write_capture(self.ping, format="JPEG")
+
+        for options, returncode in (
+            ((), 0), (("--require-zoom",), 1), (("--require-ping",), 1),
+        ):
+            with self.subTest(options=options):
+                result = self.inventory(*options)
+
+                self.assertEqual(result.returncode, returncode, result.stderr)
+                for path in (zoom, self.ping):
+                    self.assertRegex(result.stdout, rf"INVALID PNG \([^\n]*\)  {path.name}")
+                self.assertIn("3/4 zoom stills present", result.stdout)
+                self.assertIn("0/1 ping stills present", result.stdout)
 
     def test_absent_retained_directory_lists_every_missing_capture(self):
         result = self.inventory()

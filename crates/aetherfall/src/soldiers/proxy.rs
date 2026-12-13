@@ -25,6 +25,7 @@ impl SlotEnvelope {
     }
 }
 
+#[derive(Component)]
 pub(crate) struct SquadPick {
     pub id: SquadId,
     /// The interpolated Hand origin used for the camera-distance tie-break.
@@ -100,7 +101,11 @@ impl SquadPick {
         deck: Option<(Ray3d, DeckHit)>,
     ) -> Option<f32> {
         let viewport = camera.logical_viewport_rect()?;
-        if !cursor.is_finite() || viewport.size().min_element() <= 0.0 {
+        if !viewport.min.is_finite()
+            || !viewport.max.is_finite()
+            || viewport.is_empty()
+            || !viewport.contains(cursor)
+        {
             return None;
         }
         let view_from_world = eye.affine().inverse();
@@ -156,17 +161,26 @@ impl ClipPoint {
 }
 
 fn project_slot(corners: [ClipPoint; 8], viewport: Rect) -> Vec<Vec2> {
+    let planes: [fn(ClipPoint) -> f32; 6] = [
+        ClipPoint::near_distance,
+        |point| point.deck_distance,
+        |point| point.position.w + point.position.x,
+        |point| point.position.w - point.position.x,
+        |point| point.position.w + point.position.y,
+        |point| point.position.w - point.position.y,
+    ];
     if corners
         .iter()
         .any(|point| !point.position.is_finite() || !point.deck_distance.is_finite())
-        || corners.iter().all(|point| point.near_distance() < 0.0)
-        || corners.iter().all(|point| point.deck_distance < 0.0)
+        || planes
+            .iter()
+            .any(|plane| corners.iter().all(|&point| plane(point) < 0.0))
     {
         return Vec::new();
     }
-    if corners
+    if planes
         .iter()
-        .all(|point| point.near_distance() >= 0.0 && point.deck_distance >= 0.0)
+        .all(|plane| corners.iter().all(|&point| plane(point) >= 0.0))
     {
         return corners
             .into_iter()
@@ -174,8 +188,7 @@ fn project_slot(corners: [ClipPoint; 8], viewport: Rect) -> Vec<Vec2> {
             .collect();
     }
 
-    // Clip the faces before dividing by w. This retains the visible outline
-    // where a box crosses the near plane or the existing deck-hit depth plane.
+    // Clip before dividing by w so only visible geometry contributes an outline.
     const FACES: [[usize; 4]; 6] = [
         [0, 1, 3, 2],
         [4, 5, 7, 6],
@@ -186,9 +199,16 @@ fn project_slot(corners: [ClipPoint; 8], viewport: Rect) -> Vec<Vec2> {
     ];
     let mut projected = Vec::new();
     for face in FACES {
-        let face = clip_face(&face.map(|index| corners[index]), ClipPoint::near_distance);
-        let face = clip_face(&face, |point| point.deck_distance);
-        projected.extend(face.into_iter().filter_map(|point| point.project(viewport)));
+        let face = face.map(|index| corners[index]);
+        let mut clipped = clip_face(&face, planes[0]);
+        for &plane in &planes[1..] {
+            clipped = clip_face(&clipped, plane);
+        }
+        projected.extend(
+            clipped
+                .into_iter()
+                .filter_map(|point| point.project(viewport)),
+        );
     }
     projected
 }

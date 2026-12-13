@@ -26,6 +26,7 @@ use crate::{
         Candidate, ClickMemory, OnScreen, box_select, is_drag, outline_distance_squared, pick,
         prune, recall_group, same_type, set_group,
     },
+    soldier_proxy::SquadPick,
     sync::{SelectionRing, SquadView},
     ui_feedback::settings_closed_at_frame_start,
     ui_theme::UiTheme,
@@ -473,6 +474,14 @@ fn deck_position(squad: &Squad) -> Option<(IslandId, Pos2)> {
     }
 }
 
+type PickableSquadView = (
+    &'static SquadView,
+    Option<&'static Mesh3d>,
+    &'static GlobalTransform,
+    &'static Visibility,
+    Option<&'static SquadPick>,
+);
+
 #[derive(SystemParam)]
 struct SquadPicker<'w, 's> {
     cameras: Query<
@@ -484,16 +493,7 @@ struct SquadPicker<'w, 's> {
             &'static OrbitCamera,
         ),
     >,
-    views: Query<
-        'w,
-        's,
-        (
-            &'static SquadView,
-            &'static Mesh3d,
-            &'static GlobalTransform,
-            &'static Visibility,
-        ),
-    >,
+    views: Query<'w, 's, PickableSquadView>,
     meshes: Res<'w, Assets<Mesh>>,
 }
 
@@ -507,24 +507,40 @@ impl SquadPicker<'_, '_> {
         let projection = pointer.screen.zip(self.cameras.single().ok());
         // A three-metre ground allowance spans hundreds of pixels at eye level.
         // Use one ranking for the entire click, including when a distant deck
-        // lies behind the near capsule.
+        // lies behind the near squad.
         let close = projection
             .is_some_and(|(_, (_, _, orbit))| orbit.0.distance <= crate::camera::CLOSE_VIEW_M);
         let ground = pointer.deck.filter(|_| !close);
-        let occlusion = projection.and_then(|(cursor, (camera, eye, _))| {
+        let deck = projection.and_then(|(cursor, (camera, eye, _))| {
             let hit = pointer.deck?;
             let ray = camera.viewport_to_world(eye, cursor).ok()?;
-            Some((ray.get_point(hit.distance), ray.direction))
+            Some((ray, hit))
         });
+        let occlusion = deck.map(|(ray, hit)| (ray.get_point(hit.distance), ray.direction));
         let squads = self
             .views
             .iter()
-            .filter_map(|(view, mesh, transform, visibility)| {
+            .filter_map(|(view, mesh, transform, visibility, proxy)| {
                 let squad = game.sim.squad(view.0)?;
                 let (island, pos) = eligible(squad, *visibility)?;
                 if ground.is_some_and(|hit| hit.island != island) {
                     return None;
                 }
+                let ground_squared = ground.map(|hit| {
+                    Vec2::from_array(hit.local)
+                        .distance_squared(Vec2::new(metres(pos.x), metres(pos.y)))
+                });
+                if let Some(proxy) = proxy {
+                    if proxy.id != squad.id || *visibility == Visibility::Hidden {
+                        return None;
+                    }
+                    let (cursor, (camera, eye, _)) = projection?;
+                    let candidate = proxy.candidate(camera, eye, cursor, deck, ground_squared)?;
+                    // Ground reach only applies when the proxy has a projected outline.
+                    candidate.screen?;
+                    return Some(candidate);
+                }
+                let mesh = mesh?;
                 let screen = projection.and_then(|(cursor, (camera, eye, _))| {
                     let mut vertices = projected_vertices(
                         camera,
@@ -538,10 +554,6 @@ impl SquadPicker<'_, '_> {
                         gap,
                         eye.translation().distance_squared(transform.translation()),
                     ))
-                });
-                let ground_squared = ground.map(|hit| {
-                    Vec2::from_array(hit.local)
-                        .distance_squared(Vec2::new(metres(pos.x), metres(pos.y)))
                 });
                 Some(Candidate {
                     id: squad.id,
@@ -752,6 +764,7 @@ mod tests {
     use crate::{
         camera::{DeckRects, MAX_ZOOM_M, MIN_ZOOM_M},
         driver::LookAt,
+        soldier_proxy::SlotEnvelope,
         tests::{
             FRAME, SKELETON_SCENARIO, Scratch, app, game_app, key, mouse, shift_right_drag, tap,
         },
@@ -771,6 +784,22 @@ mod tests {
         let mut second = scenario.squads[0].clone();
         second.at.cell.col = 74;
         scenario.squads.push(second);
+        scenario
+    }
+
+    fn enemy_visibility_scenario() -> Scenario {
+        let mut scenario = two_bulwarks();
+        for col in [80, 104] {
+            scenario.squads.push(SquadSpawn {
+                seat: Seat::East,
+                unit: "Tideline Skirmishers".to_owned(),
+                at: Dest {
+                    island: STILLHOLD,
+                    layer: Layer::Deck,
+                    cell: Cell { col, row: 64 },
+                },
+            });
+        }
         scenario
     }
 
@@ -951,6 +980,25 @@ mod tests {
             .get_mut::<Window>(window)
             .unwrap()
             .set_cursor_position(position);
+    }
+
+    fn squad_view_entity(app: &mut App, id: SquadId) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &SquadView)>()
+            .iter(world)
+            .find_map(|(entity, view)| (view.0 == id).then_some(entity))
+            .unwrap()
+    }
+
+    fn glyph_proxy(id: SquadId, anchor: Vec3, centre: Vec2) -> SquadPick {
+        let half = Vec2::splat(8.0);
+        SquadPick {
+            id,
+            anchor,
+            slots: [None; 5],
+            glyph: Some(Rect::from_center_half_size(centre, half)),
+        }
     }
 
     fn start_drag(app: &mut App, window: Entity, from: Vec2, to: Vec2) {
@@ -1484,6 +1532,138 @@ mod tests {
             assert!((10.0..30.0).contains(&hit.distance));
             assert_eq!(selection(&app), expected);
         }
+    }
+
+    #[test]
+    fn soldiers_camera_picker_selects_a_meshless_glyph_and_keeps_ground_reach() {
+        let scratch = Scratch::new("input-soldier-glyph");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        zoom_out(&mut app);
+        let hand = squad_view_entity(&mut app, FIRST);
+        let world = app.world_mut();
+        let anchor = world.get::<GlobalTransform>(hand).unwrap().translation();
+        let glyph = Vec2::new(680.0, 360.0);
+        world
+            .entity_mut(hand)
+            .remove::<Mesh3d>()
+            .insert(glyph_proxy(FIRST, anchor, glyph));
+
+        click_pixel(&mut app, window, glyph.as_dvec2());
+        assert_eq!(selection(&app), &[FIRST]);
+
+        // The deck centre is within ground reach and well outside the glyph's slack.
+        click_pixel(&mut app, window, DVec2::new(640.0, 360.0));
+        assert_eq!(
+            app.world().resource::<Pointer>().deck.unwrap().island,
+            STILLHOLD
+        );
+        assert_eq!(selection(&app), &[FIRST]);
+
+        *app.world_mut().get_mut::<Visibility>(hand).unwrap() = Visibility::Hidden;
+        click_pixel(&mut app, window, glyph.as_dvec2());
+        assert!(selection(&app).is_empty());
+    }
+
+    #[test]
+    fn soldiers_camera_picker_selects_living_slots_in_front_of_the_deck() {
+        let scratch = Scratch::new("input-soldier-slots");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        look_at(&mut app, -600.0, MIN_ZOOM_M);
+        let hand = squad_view_entity(&mut app, FIRST);
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let pixels = [480.0, 800.0, 640.0].map(|x| Vec2::new(x, 360.0));
+        let [left, right, occluded] = std::array::from_fn(|i| {
+            let ray = camera.viewport_to_world(eye, pixels[i]).unwrap();
+            let depth = if i == 2 { 45.0 } else { 5.0 };
+            Some(SlotEnvelope {
+                pose: Transform::from_translation(ray.get_point(depth) - Vec3::Y * 0.825),
+                min: Vec3::new(-0.25, 0.0, -0.25),
+                max: Vec3::new(0.25, 1.65, 0.25),
+            })
+        });
+        let anchor = world.get::<GlobalTransform>(hand).unwrap().translation();
+        world.entity_mut(hand).remove::<Mesh3d>().insert(SquadPick {
+            id: FIRST,
+            anchor,
+            slots: [left, right, occluded, None, None],
+            glyph: None,
+        });
+
+        for (pixel, expected) in pixels.into_iter().zip([&[FIRST][..], &[FIRST], &[]]) {
+            click_pixel(&mut app, window, pixel.as_dvec2());
+            assert_eq!(selection(&app), expected, "{pixel}");
+        }
+        let hit = app.world().resource::<Pointer>().deck.unwrap();
+        assert!((10.0..30.0).contains(&hit.distance));
+    }
+
+    #[test]
+    fn soldiers_camera_picker_rejects_bad_proxies_and_keeps_capsule_fallback() {
+        let scratch = Scratch::new("input-invalid-soldier-proxy");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        zoom_out(&mut app);
+        let hand = squad_view_entity(&mut app, FIRST);
+        let centre = Vec2::new(640.0, 360.0);
+        let anchor = app
+            .world()
+            .get::<GlobalTransform>(hand)
+            .unwrap()
+            .translation();
+        click_pixel(&mut app, window, centre.as_dvec2());
+        assert_eq!(selection(&app), &[FIRST]);
+
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let offscreen = camera
+            .viewport_to_world(eye, Vec2::new(-300.0, centre.y))
+            .unwrap()
+            .get_point(5.0);
+        for proxy in [
+            glyph_proxy(SECOND, anchor, centre),
+            SquadPick {
+                glyph: None,
+                ..glyph_proxy(FIRST, anchor, centre)
+            },
+            SquadPick {
+                glyph: Some(Rect::from_corners(centre, centre)),
+                ..glyph_proxy(FIRST, anchor, centre)
+            },
+            SquadPick {
+                id: FIRST,
+                anchor,
+                slots: [
+                    Some(SlotEnvelope {
+                        pose: Transform::from_translation(offscreen),
+                        min: Vec3::splat(-0.25),
+                        max: Vec3::splat(0.25),
+                    }),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+                glyph: None,
+            },
+        ] {
+            app.world_mut().entity_mut(hand).insert(proxy);
+            click_pixel(&mut app, window, centre.as_dvec2());
+            assert!(selection(&app).is_empty());
+        }
+
+        app.world_mut().entity_mut(hand).remove::<SquadPick>();
+        click_pixel(&mut app, window, centre.as_dvec2());
+        assert_eq!(selection(&app), &[FIRST]);
+
+        app.world_mut().entity_mut(hand).remove::<Mesh3d>();
+        click_pixel(&mut app, window, centre.as_dvec2());
+        assert!(selection(&app).is_empty());
     }
 
     #[test]
@@ -2135,19 +2315,7 @@ mod tests {
     #[test]
     fn clicks_attack_a_seen_enemy_and_route_to_ground_under_an_unseen_enemy() {
         let scratch = Scratch::new("input-smart-enemy");
-        let mut scenario = two_bulwarks();
-        for col in [80, 104] {
-            scenario.squads.push(SquadSpawn {
-                seat: Seat::East,
-                unit: "Tideline Skirmishers".to_owned(),
-                at: Dest {
-                    island: STILLHOLD,
-                    layer: Layer::Deck,
-                    cell: Cell { col, row: 64 },
-                },
-            });
-        }
-        let path = write_scenario(&scratch, &scenario);
+        let path = write_scenario(&scratch, &enemy_visibility_scenario());
         let mut app = app(&scratch, &["--scenario", path.to_str().unwrap()]);
         // Let the driver take the initial sight sample before freezing the outbox.
         app.update();
@@ -2182,6 +2350,58 @@ mod tests {
             game(&app).outbox,
             [attack.clone(), attack, move_to(104, 64)]
         );
+    }
+
+    #[test]
+    fn soldiers_camera_picker_attacks_only_seen_enemy_proxies() {
+        let scratch = Scratch::new("input-soldier-target");
+        let path = write_scenario(&scratch, &enemy_visibility_scenario());
+        let (mut app, window) = projected_match(
+            &scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1280, 720),
+            1.0,
+            true,
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
+        freeze_clock(&mut app);
+        look_at(&mut app, -600.0, 300.0);
+
+        for (id, seen) in [(SquadId(3), true), (SquadId(4), false)] {
+            assert_eq!(game(&app).sim.sees(game(&app).human, id), seen);
+            let hand = squad_view_entity(&mut app, id);
+            let world = app.world_mut();
+            let anchor = world.get::<GlobalTransform>(hand).unwrap().translation();
+            let (camera, eye) = world
+                .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+                .single(world)
+                .unwrap();
+            let pixel = camera.world_to_viewport(eye, anchor).unwrap();
+            world
+                .entity_mut(hand)
+                .remove::<Mesh3d>()
+                .insert(glyph_proxy(id, anchor, pixel));
+            click_pixel(&mut app, window, pixel.as_dvec2());
+            assert!(selection(&app).is_empty());
+
+            app.world_mut().resource_mut::<Selection>().0 = vec![FIRST];
+            // Even a stale visible view cannot override the simulation's fog of war.
+            *app.world_mut().get_mut::<Visibility>(hand).unwrap() = Visibility::Inherited;
+            click(&mut app, MouseButton::Right);
+        }
+
+        let [attack, ground] = game(&app).outbox.as_slice() else {
+            panic!("expected one attack and one ground order");
+        };
+        assert_eq!(
+            *attack,
+            SimAction::Attack {
+                squads: vec![FIRST],
+                target: Target::Squad(SquadId(3)),
+            }
+        );
+        assert!(matches!(ground, SimAction::Move { attack: false, .. }));
     }
 
     #[test]
