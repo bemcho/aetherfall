@@ -34,6 +34,8 @@ MESSAGES = (
     "Ping: under attack Squad(SquadId(2))",
     "Sim 455: SquadLost { squad: SquadId(6), seat: East, cause: Combat }",
 )
+FIRST_INCOMING = "Sim 255: UnderAttack { seat: West, what: Squad(SquadId(2)) }"
+PING_MESSAGES = (*MESSAGES[:7], FIRST_INCOMING, *MESSAGES[7:])
 FRAME_TRACE = "frame_index,elapsed_s,tick,seen\n0,0.0,0,0\n1,0.07,2,2\n1923,49.29,1971,0\n"
 
 WALKER = """
@@ -86,6 +88,7 @@ class FirefightWalkTests(unittest.TestCase):
         root = Path(scratch.name)
         self.tree = root / "queue snapshot"
         self.out = self.tree / "target/playtest/walk-firefight"
+        self.ping_out = self.out.parent / "walk-firefight-ping"
         self.capture = root / "capture"
         self.capture.mkdir()
         self.walk_call = root / "walker.json"
@@ -143,8 +146,14 @@ class FirefightWalkTests(unittest.TestCase):
             capture_output=True, text=True, timeout=10,
         )
 
-    def assert_rejected_before_replay(self, diagnostic):
-        result = self.run_walk()
+    def stage_ping_capture(self, move_tick=235):
+        first, move, hold, second = COMMANDS
+        self.write_commands((first, move.replace("tick:396", f"tick:{move_tick}"), hold, second))
+        self.write_messages(PING_MESSAGES)
+        (self.capture / "firefight-ping.png").write_bytes(b"offline ping capture\n")
+
+    def assert_rejected_before_replay(self, diagnostic, *args):
+        result = self.run_walk(*args)
         self.assertEqual(1, result.returncode, result.stderr)
         self.assertIn(diagnostic, result.stderr)
         self.assertFalse(self.replay_calls.exists())
@@ -260,6 +269,76 @@ class FirefightWalkTests(unittest.TestCase):
                 self.assertEqual(2, result.returncode, result.stderr)
                 self.assertIn("--contact-zoom requires 200 or 1500 metres", result.stderr)
                 self.assertFalse(self.walk_call.exists())
+
+    def test_offscreen_ping_captures_after_the_hud_event_and_replays_both_pairs(self):
+        result = self.run_walk("-T", "60")
+        self.assertEqual(0, result.returncode, result.stderr)
+        default_args = json.loads(self.walk_call.read_text())
+        self.stage_ping_capture()
+
+        result = self.run_walk("--offscreen-ping", "-T", "60")
+        self.assertEqual(0, result.returncode, result.stderr)
+        args = json.loads(self.walk_call.read_text())
+        self.assertEqual("firefight-ping", args[1])
+        self.assertEqual(default_args[2:12], args[2:12])
+        steps = default_args[12].split()
+        order = steps.index("drag:1:0:0:0.2")
+        contact = steps.index("shot:contact")
+        steps[order + 1:contact + 1] = [
+            "shot:advancing",
+            r"waitlog:Ping\x3a\sunder\sattack\sSquad\(SquadId\([1-4]\)\)$:45",
+            "shot:ping", "sleep:0.2", "shot:contact",
+        ]
+        self.assertEqual(steps, args[12].split())
+        self.assertEqual(default_args[13:-3], args[13:-3])
+        self.assertEqual(
+            [str(self.ping_out / "firefight.log"), "--script",
+             f"0 look -291 0 260; 100 cmd east {FIRST_WAVE}; "
+             f"245 look -600 0 200; 900 cmd east {SECOND_WAVE}"],
+            args[-3:],
+        )
+        self.assertEqual({f"firefight-ping-{shot}.png" for shot in (*SHOTS, "ping")},
+                         {path.name for path in self.ping_out.glob("*.png")})
+        self.assertEqual(b"offline ping capture\n", (self.ping_out / "firefight-ping-ping.png").read_bytes())
+        self.assertEqual(b"offline capture\n", (self.out / "firefight-contact.png").read_bytes())
+        self.assertEqual(self.expected_replays() + self.expected_replays(self.ping_out), self.read_replays())
+
+    def test_offscreen_ping_accepts_hud_log_before_sim_log_in_the_same_frame(self):
+        self.stage_ping_capture()
+        self.write_messages((*MESSAGES[:8], FIRST_INCOMING, *MESSAGES[8:]))
+        result = self.run_walk("--offscreen-ping")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(self.expected_replays(self.ping_out), self.read_replays())
+
+    def test_offscreen_ping_requires_attack_move_before_look(self):
+        for move_tick in (245, 246):
+            with self.subTest(move_tick=move_tick):
+                self.stage_ping_capture(move_tick)
+                self.assert_rejected_before_replay("attack-move must be stamped before the off-screen look",
+                                                   "--offscreen-ping")
+
+    def test_offscreen_ping_requires_first_hit_after_look_and_matching_ping(self):
+        self.stage_ping_capture()
+        for incoming in (
+            (),
+            (FIRST_INCOMING.replace("seat: West", "seat: East"),),
+            (FIRST_INCOMING.replace("SquadId(2)", "SquadId(3)"), FIRST_INCOMING),
+            (FIRST_INCOMING.replace("255", "244"), FIRST_INCOMING),
+            (FIRST_INCOMING.replace("255", "245"), FIRST_INCOMING),
+        ):
+            with self.subTest(incoming=incoming):
+                self.write_messages((*MESSAGES[:7], *incoming, *MESSAGES[7:]))
+                self.assert_rejected_before_replay("expected first incoming fire after the off-screen look",
+                                                   "--offscreen-ping")
+
+    def test_offscreen_ping_requires_a_fresh_ping_shot(self):
+        self.stage_ping_capture()
+        self.ping_out.mkdir()
+        shot = self.ping_out / "firefight-ping-ping.png"
+        shot.write_bytes(b"stale capture\n")
+        (self.capture / "firefight-ping.png").unlink()
+        self.assert_rejected_before_replay(f"missing or empty evidence: {shot}", "--offscreen-ping")
+        self.assertFalse(shot.exists())
 
     def test_second_wave_can_precede_hold_by_surviving_squads(self):
         first, move, hold, second = COMMANDS
