@@ -23,10 +23,10 @@ class MatrixTests(unittest.TestCase):
         self.root = Path(scratch.name)
         self.paths = []
 
-    def capture(self, mode, count, repeat, *, order=0, batch="batch", tier="medium",
+    def capture(self, mode, count, repeat, *, order=0, batch="batch", tier="medium", view="close",
                 sha="a" * 40, display="native", frame_ms=None, draw_calls="400",
                 walker_exit=0, status="complete", summary_exit=0, sampler_exit=143):
-        fields = (mode, tier, "close", str(count), "flat", "idle")
+        fields = (mode, tier, view, str(count), "flat", "idle")
         tag = f"soldier-{'-'.join(fields)}-r{repeat}-o{order}-{batch}"
         out = self.root / f"walk-{tag}"
         out.mkdir()
@@ -58,13 +58,13 @@ class MatrixTests(unittest.TestCase):
         self.paths.append(out)
         return out
 
-    def complete(self, counts=(1, 5, 10, 20), *, omit=()):
+    def complete(self, counts=(1, 5, 10, 20), *, omit=(), view="close"):
         cases = [("capsule", 1), *((mode, n) for n in counts for mode in ("animated", "fall"))]
         for repeat in (1, 2, 3):
             ordered = cases if repeat != 2 else list(reversed(cases))
             for order, (mode, count) in enumerate(ordered):
                 if (mode, count, repeat) not in omit:
-                    self.capture(mode, count, repeat, order=order)
+                    self.capture(mode, count, repeat, order=order, view=view)
 
     def check(self, code, candidate, *findings):
         actual_code, report = matrix.check_matrix(self.paths, "medium", "close")
@@ -74,6 +74,100 @@ class MatrixTests(unittest.TestCase):
         for finding in findings:
             self.assertIn(finding, report)
         return report
+
+    def check_both(self, code, prefix, candidate, *findings):
+        actual_code, report = matrix.check_matrix(self.paths, "medium", "both")
+        self.assertEqual(actual_code, code, report)
+        self.assertIn(f"Common contiguous measured prefix (rigs): {prefix}", report)
+        self.assertIn(f"Common timing candidate capacity: {candidate} (", report)
+        self.assertIn("M3R acceptance: undecided", report)
+        for finding in findings:
+            self.assertIn(finding, report)
+        return report
+
+    def test_complete_pair_at_cli_entry_point(self):
+        self.complete()
+        self.complete(view="wide")
+        result = subprocess.run(
+            [sys.executable, "-B", str(TOOLS / "check_soldier_matrix.py"),
+             "--tier", "medium", "--view", "both", *map(str, self.paths)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn("M3R timing matrix for medium/close/flat/idle", result.stdout)
+        self.assertIn("M3R timing matrix for medium/wide/flat/idle", result.stdout)
+        self.assertIn("Common timing candidate capacity: 20 (", result.stdout)
+        self.assertEqual(result.stdout.count("\nTiming candidate capacity: 20 ("), 2)
+
+    def test_missing_view_is_incomplete_and_has_no_candidate(self):
+        self.complete()
+        self.check_both(
+            3, 0, "none", "Timing candidate capacity: 20 (", "Timing candidate capacity: none (",
+            "capsule baseline, missing repeat 1", "Common capacity measurements: incomplete (exit 3)",
+        )
+
+    def test_close_baseline_cannot_substitute_for_wide(self):
+        self.complete()
+        self.complete(view="wide", omit=(("capsule", 1, 2),))
+        self.check_both(3, 0, "none", "capsule baseline, missing repeat 2")
+
+    def test_views_require_matching_configuration(self):
+        self.complete()
+        self.complete(view="wide")
+        for field, filename, old, new in (
+            ("sha", "host.txt", "a" * 40, "b" * 40),
+            ("Model name", "host.txt", "Synthetic test CPU", "Other test CPU"),
+            ("asset_root", "host.txt", "/private/derivatives", "/other/derivatives"),
+            ("adapter and driver", "game.log", "555.01", "556.01"),
+            ("display.vsync", "settings.txt", "vsync = off", "vsync = on"),
+        ):
+            with self.subTest(field=field):
+                originals = {}
+                for out in self.root.glob("walk-soldier-*-medium-wide-*"):
+                    artifact = out / filename
+                    originals[artifact] = artifact.read_text(encoding="utf-8")
+                    artifact.write_text(originals[artifact].replace(old, new), encoding="utf-8")
+                try:
+                    report = self.check_both(2, 0, "none", f"mixed close/wide {field}")
+                    if field != "display.vsync":
+                        self.assertEqual(report.count("\nTiming candidate capacity: 20 ("), 2)
+                finally:
+                    for artifact, original in originals.items():
+                        artifact.write_text(original, encoding="utf-8")
+
+    def test_common_prefix_uses_the_lower_view_and_preserves_budget_failure(self):
+        self.complete()
+        self.complete(view="wide", omit=(("fall", 10, 2),))
+        out = self.capture("fall", 10, 2, view="wide", frame_ms="24.0")
+        self.check_both(
+            4, 5, 5, "Timing candidate capacity: 20 (", "Timing candidate capacity: 5 (",
+            str(out), "OVER BUDGET: frame interval p99", "Common capacity measurements: over budget (exit 4)",
+        )
+
+    def test_common_prefix_below_five_is_not_a_candidate(self):
+        self.complete()
+        self.complete(view="wide", omit=(("fall", 5, 2),))
+        self.check_both(3, 1, "none", "fall 5, missing repeat 2")
+
+    def test_wide_stress_failure_is_reported_without_affecting_common_capacity(self):
+        self.complete((1, 5, 10, 20, 40))
+        self.complete((1, 5, 10, 20, 40), view="wide", omit=(("fall", 40, 2),))
+        out = self.capture("fall", 40, 2, view="wide", walker_exit=7, status="harness-failed")
+        self.check_both(
+            0, 20, 20, "40-rig stress only: within budget", "40-rig stress only: invalid (exit 2)",
+            str(out), "INVALID: walker exit 7",
+        )
+
+    def test_invalid_input_beats_missing_and_over_budget_in_both_view_mode(self):
+        self.complete(omit=(("fall", 5, 2),))
+        self.capture("fall", 5, 2, frame_ms="24.0")
+        self.capture("fall", 10, 2, tier="high", view="wide")
+        self.paths.append(self.root / "bad-trial-name")
+        self.check_both(
+            2, 0, "none", "trial belongs to a different configuration", "bad-trial-name",
+            "expected a walk-soldier trial directory name", "fall 5, missing repeat 2",
+            "OVER BUDGET: frame interval p99",
+        )
 
     def test_complete_primary_matrix_returns_twenty_without_stress_or_acceptance(self):
         self.complete()
