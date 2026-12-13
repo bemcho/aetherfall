@@ -11,7 +11,8 @@ use bevy::{
     prelude::*,
 };
 use gt_anim::{
-    BoneRole, FootCycle, RolePose, Stance, StrideRules, advance_phase, contact_weight, swing_lift,
+    BoneRole, FootCycle, RolePose, Stance, StrideRules, advance_phase, aim_end, contact_weight,
+    solve_leg, swing_lift, turn_joints,
 };
 
 use crate::soldier_formation::SlotPose;
@@ -23,6 +24,8 @@ const RUN_ENTER_MPS: f32 = 2.3;
 const RUN_EXIT_MPS: f32 = 2.1;
 // Deck samples reconstructed from f32 world coordinates can differ at rest.
 const DECK_TRAVEL_TOLERANCE_M: f32 = 0.0005;
+// Roadside's per-sample correction bound, in metres.
+const MAX_FOOT_CORRECTION_M: f32 = 0.18;
 const WALK_STANCE: Stance = Stance {
     start: 0.25,
     end: 0.75,
@@ -121,6 +124,47 @@ pub(crate) fn deck_travel(
     }
 }
 
+/// Freshly sampled thigh, shin and foot poses before any correction. The
+/// composed transforms and the bind-pose ankle height are in slot metres.
+#[derive(Clone, Copy)]
+struct LegPose {
+    in_slot: [Transform; 3],
+    local_rotations: [Quat; 3],
+    sole_height_m: f32,
+}
+
+impl LegPose {
+    fn sole_offset(self) -> Vec3 {
+        self.in_slot[2].rotation * (Vec3::NEG_Y * self.sole_height_m)
+    }
+
+    fn sole(self) -> Vec3 {
+        self.in_slot[2].translation + self.sole_offset()
+    }
+
+    /// Return the three new joint-local rotations. Keep the animated foot
+    /// orientation in slot space so the sole offset survives the leg turns.
+    fn solve_sole(self, target: Vec3) -> Option<[Quat; 3]> {
+        let [thigh, shin, foot] = self.in_slot;
+        let [thigh_local, shin_local, foot_local] = self.local_rotations;
+        let turns = solve_leg(
+            thigh.translation,
+            shin.translation,
+            foot.translation,
+            target - self.sole_offset(),
+            Vec3::Z,
+            MAX_FOOT_CORRECTION_M,
+        )?;
+        let [thigh, shin] = turn_joints(
+            [thigh.rotation, shin.rotation],
+            [thigh_local, shin_local],
+            turns,
+        );
+        let foot = aim_end(turns, foot.rotation, foot_local, foot.rotation);
+        Some([thigh, shin, foot])
+    }
+}
+
 /// One pair of contacts per logical slot, stored in the section's X/Z plane.
 #[derive(Default)]
 pub(crate) struct FootAnchors {
@@ -132,6 +176,28 @@ impl FootAnchors {
     /// Call before sampling a teleported slot, even on the same section.
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Pose the left and right legs in the slot frame. A failed solve leaves
+    /// that leg's fresh animation available to the caller.
+    fn solve(
+        &mut self,
+        support: SectionId,
+        deck_rotation: Quat,
+        slot: &SlotPose,
+        stride: ShellStride,
+        legs: [LegPose; 2],
+        lift_effort: f32,
+    ) -> [Option<[Quat; 3]>; 2] {
+        let targets = self.targets(
+            support,
+            deck_rotation,
+            slot,
+            stride,
+            legs.map(LegPose::sole),
+            lift_effort,
+        );
+        std::array::from_fn(|side| legs[side].solve_sole(targets[side]))
     }
 
     /// Take fresh animated soles in slot-local metres, left then right. Use the
@@ -326,6 +392,146 @@ mod tests {
     }
 
     const SOLES: [Vec3; 2] = [Vec3::new(-0.12, 0.0, 0.07), Vec3::new(0.12, 0.0, -0.07)];
+    const FIXTURE_SOLE_HEIGHT_M: f32 = 0.08;
+
+    #[derive(Clone, Copy)]
+    struct LegFixture {
+        pelvis: Transform,
+        joints: [Transform; 3],
+    }
+
+    impl LegFixture {
+        fn joint_poses(self) -> [Transform; 3] {
+            let [thigh, shin, foot] = self.joints;
+            let thigh = self.pelvis.mul_transform(thigh);
+            let shin = thigh.mul_transform(shin);
+            let foot = shin.mul_transform(foot);
+            [thigh, shin, foot]
+        }
+
+        fn sample(self) -> LegPose {
+            LegPose {
+                in_slot: self.joint_poses(),
+                local_rotations: self.joints.map(|joint| joint.rotation),
+                sole_height_m: FIXTURE_SOLE_HEIGHT_M,
+            }
+        }
+
+        fn posed(mut self, rotations: [Quat; 3]) -> Self {
+            for (joint, rotation) in self.joints.iter_mut().zip(rotations) {
+                assert!(rotation.is_finite() && rotation.is_normalized());
+                joint.rotation = rotation;
+            }
+            self
+        }
+
+        fn sole_world(self, root: &Transform) -> Vec3 {
+            let [_, _, foot] = self.joint_poses();
+            root.mul_transform(foot)
+                .transform_point(Vec3::NEG_Y * FIXTURE_SOLE_HEIGHT_M)
+        }
+    }
+
+    /// Bent, human-size legs with staggered feet. Animate the pelvis, thigh,
+    /// shin and boot so the fixture exercises local rotations and a sole offset.
+    fn leg_fixtures(t: f32) -> [LegFixture; 2] {
+        let pelvis = Transform::from_xyz(0.07 * t, 0.79 + 0.02 * t, 0.0)
+            .with_rotation(Quat::from_rotation_y(0.1 * t));
+        SOLES.map(|sole| LegFixture {
+            pelvis,
+            joints: [
+                Transform::from_xyz(sole.x, 0.0, sole.z)
+                    .with_rotation(Quat::from_rotation_x(0.14 * t)),
+                Transform::from_xyz(0.0, -0.36, 0.18)
+                    .with_rotation(Quat::from_rotation_x(-0.2 * t)),
+                Transform::from_xyz(0.0, -0.35, -0.18)
+                    .with_rotation(Quat::from_rotation_z(sole.x.signum() * 0.15 * t)),
+            ],
+        })
+    }
+
+    #[test]
+    fn soldiers_motion_solved_soles_hold_walk_stance_on_the_moving_deck() {
+        const DRIFT_LIMIT_M: f32 = 0.02;
+        let start = Vec2::new(-0.4, 1.0);
+        let (_, start_slot) = stance_slot(&moving_deck(0.0), start, Vec2::Y);
+        let planted = SOLES.map(|sole| start_slot.local + sole.xz());
+        let mut worst_drift: [f32; 2] = [0.0; 2];
+        let mut worst_animated_drift: [f32; 2] = [0.0; 2];
+
+        // Run each foot through the full-weight part of its walk stance.
+        for (side, phase_offset) in [0.0, 0.5].into_iter().enumerate() {
+            let mut anchors = FootAnchors::default();
+            for frame in 0..=60 {
+                let t = frame as f32 / 60.0;
+                let deck = moving_deck(t);
+                let centre = start + Vec2::Y * (0.06 * t);
+                let (support, slot) = stance_slot(&deck, centre, Vec2::new(0.4 * t, 1.0));
+                let stride = ShellStride {
+                    gait: ShellGait::Walk,
+                    phase: (0.30 + 0.40 * t + phase_offset).rem_euclid(1.0),
+                };
+                let legs = leg_fixtures(t);
+                let rotations = anchors.solve(
+                    SectionId(3),
+                    deck.rotation,
+                    &slot,
+                    stride,
+                    legs.map(LegFixture::sample),
+                    1.0,
+                );
+                let solved = legs[side].posed(rotations[side].expect("reachable stance"));
+                let actual = solved.sole_world(&slot.world);
+                assert!(actual.is_finite(), "side {side}, frame {frame}");
+                // This point comes straight from the original support anchor.
+                // A second application of the deck transform would miss it.
+                let expected = support.world_point(planted[side]);
+                worst_drift[side] = worst_drift[side].max(actual.distance(expected));
+                let animated = legs[side].sole_world(&slot.world);
+                worst_animated_drift[side] =
+                    worst_animated_drift[side].max(animated.distance(expected));
+            }
+        }
+
+        eprintln!("worst stance drift in metres [left, right]: {worst_drift:?}");
+        for (side, drift) in worst_drift.into_iter().enumerate() {
+            assert!(worst_animated_drift[side] > DRIFT_LIMIT_M, "side {side}");
+            assert!(drift <= DRIFT_LIMIT_M, "side {side} drifted {drift} m");
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_unreachable_soles_respect_correction_and_chain_limits() {
+        for leg in leg_fixtures(0.0) {
+            let [thigh, shin, foot] = leg.joint_poses();
+            let upper_length = thigh.translation.distance(shin.translation);
+            let lower_length = shin.translation.distance(foot.translation);
+            let chain_length = upper_length + lower_length;
+            let extension_left = chain_length - thigh.translation.distance(foot.translation);
+            let sole = leg.sole_world(&Transform::IDENTITY);
+
+            // Sideways motion can use the whole correction budget. Downwards
+            // motion reaches the leg's extension limit first.
+            for (direction, advance) in [
+                (Vec3::X, MAX_FOOT_CORRECTION_M),
+                (Vec3::NEG_Y, extension_left),
+            ] {
+                let target = sole + direction * 4.0;
+                let rotations = leg.sample().solve_sole(target).expect("bounded solve");
+                let solved = leg.posed(rotations);
+                let actual = solved.sole_world(&Transform::IDENTITY);
+                assert!(actual.is_finite());
+                near_mm((actual - sole).dot(direction), advance);
+                assert!(actual.distance(sole) <= MAX_FOOT_CORRECTION_M + 0.001);
+                assert!(actual.distance(target) < sole.distance(target));
+
+                let [thigh, shin, foot] = solved.joint_poses();
+                near_mm(thigh.translation.distance(shin.translation), upper_length);
+                near_mm(shin.translation.distance(foot.translation), lower_length);
+                assert!(thigh.translation.distance(foot.translation) < chain_length);
+            }
+        }
+    }
 
     #[test]
     fn soldiers_motion_planted_soles_follow_the_moving_deck_once() {

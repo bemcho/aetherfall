@@ -4,10 +4,15 @@ set -eu
 tree=${PWQ_TREE:-$PWD}
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 tag=rock-preview
+size=1280x720
 out="$tree/target/playtest/walk-$tag"
 log="$out/game.log"
 
+# Sample the startup camera and light before opening any preview or changing light.
 steps='waitlog:Home\sready:30 sleep:1 shot:home-start
+sleep:2 shot:home-start-later
+key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
+key:Escape:0.2 sleep:1 shot:home-resumed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:home-light-dawn
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:home-light-original
@@ -23,7 +28,9 @@ key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-1
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-1
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-2
-key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-2'
+key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-2
+key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-reset
+key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30'
 # F12 is active in battle. Quit from the final Rock City view via Pause.
 steps="$steps
 key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
@@ -33,7 +40,7 @@ sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2"
 started=$(mktemp)
 trap 'rm -f -- "$started"' EXIT
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
-    "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
+    "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" \
     -r 'Home ready' -i "$steps"
 
 # Bevy reports shader and render failures at ERROR. Also catch diagnostics
@@ -71,7 +78,9 @@ Home light night
 Game ready
 Home ready
 Game ready
-Home ready'
+Home ready
+Science Bench opened
+Science Bench closed'
 actual=$(awk -v expected="$expected" '
     BEGIN {
         count = split(expected, lines, "\n")
@@ -87,9 +96,10 @@ if [ "$actual" != "$expected" ]; then
     exit 1
 fi
 
-for shot in home-start home-light-dawn home-light-night home-light-original \
+pause_samples='home-start-later home-pause home-pause-later home-resumed'
+for shot in home-start $pause_samples home-light-dawn home-light-night home-light-original \
     sky-on sky-off home-overview bench-open bench-progress home-closed home-light-night-before-battle \
-    battle-1 home-return-1 battle-2 home-return-2; do
+    battle-1 home-return-1 battle-2 home-return-2 bench-reset; do
     path="$out/$tag-$shot.png"
     if [ ! -f "$path" ] || [ ! -s "$path" ]; then
         printf '%s\n' "Missing Rock City preview screenshot $path" >&2
@@ -97,6 +107,15 @@ for shot in home-start home-light-dawn home-light-night home-light-original \
     fi
     if [ ! "$path" -nt "$started" ]; then
         printf '%s\n' "Stale Rock City preview screenshot $path" >&2
+        exit 1
+    fi
+done
+
+# Keep the timed captures for visual review. The checker compares the original checkpoints.
+for shot in $pause_samples; do
+    path="$out/$tag-$shot.png"
+    if ! geometry=$(identify -regard-warnings -format '%m %wx%h' "$path") || [ "$geometry" != "PNG $size" ]; then
+        printf '%s\n' "Expected $size PNG in $path" >&2
         exit 1
     fi
 done

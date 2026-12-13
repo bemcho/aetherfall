@@ -1,0 +1,178 @@
+#!/bin/sh
+# Standalone grouped DF verify walk for the ordinary Rock City preview.
+set -eu
+
+size=1280x720
+motion_setting='display.reduce_motion = off'
+clean_exit='M019 ordinary Rock City process exited cleanly'
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+check_settings() {
+    [ -f "$settings" ] && [ ! -L "$settings" ] &&
+        grep -Fxq 'display.mode = windowed' "$settings" &&
+        grep -Fxq "display.size = $size" "$settings" &&
+        [ "$(grep '^display\.reduce_motion' "$settings")" = "$motion_setting" ] ||
+        fail "Expected private windowed settings with Reduce Motion off in $settings"
+}
+
+tree=${PWQ_TREE:?Run this adapter in grouped DF verify}
+for path in "$tree" "${PWQ_OUT:-}"; do
+    case "$path" in
+        /*) ;;
+        *) fail 'Expected absolute PWQ_TREE and PWQ_OUT' ;;
+    esac
+done
+[ "${PWQ_GPU_TARGET:-}" = 90 ] && [ -d "$PWQ_OUT" ] && [ "$(pwd -P)" = "$tree" ] ||
+    fail 'Expected grouped DF verify in its pinned checkout'
+base="$tree/target/playtest"
+binary="$base/aetherfall"
+[ ! -L "$tree/target" ] && [ ! -L "$base" ] &&
+    [ -f "$binary" ] && [ -x "$binary" ] && [ ! -L "$binary" ] ||
+    fail "Expected the queued binary at $binary"
+
+if [ "${0##*/}" = launch-rock-motion ]; then
+    out=${AF_ROCK_MOTION_OUT:?Launch must come from the Rock City motion walk}
+    case "$out" in
+        "$base"/walk-rock-motion.*) ;;
+        *) fail 'Invalid Rock City motion walk output directory' ;;
+    esac
+    [ "$0" = "$out/launch-rock-motion" ] && [ "$(realpath -e -- "$out")" = "$out" ] &&
+        [ "${XDG_DATA_HOME:-}" = "$out/data" ] && [ "${XDG_CONFIG_HOME:-}" = "$out/config" ] &&
+        [ "${BEVY_ASSET_ROOT:-}" = "$tree" ] && [ "${XAUTHORITY:-}" = "$out/xauthority" ] ||
+        fail 'Expected the private Rock City walker paths'
+    case ${DISPLAY:-} in
+        :[0-9]*) number=${DISPLAY#:} ;;
+        *) fail 'Expected a private Xvfb display' ;;
+    esac
+    case "$number" in
+        *[!0-9]*) fail 'Expected a private Xvfb display' ;;
+    esac
+    [ "$number" != "${AF_ROCK_MOTION_HOST_DISPLAY:?Missing inherited display guard}" ] &&
+        [ -z "${WAYLAND_DISPLAY+x}${WAYLAND_SOCKET+x}" ] ||
+        fail 'Refusing a host display'
+    [ "$#" -eq 1 ] && [ "$1" = --agent-playtest ] ||
+        fail 'Expected only the standard walker launch flag'
+    for path in "$out/data" "$out/data/aetherfall" "$out/config" "$out/runtime" "$out/cache" "$out/state"; do
+        [ -d "$path" ] && [ ! -L "$path" ] || fail "Expected a private walk directory at $path"
+    done
+    [ -f "$XAUTHORITY" ] && [ ! -L "$XAUTHORITY" ] || fail 'Expected private Xauthority'
+    settings="$out/data/aetherfall/settings.txt"
+    check_settings
+    export XDG_CACHE_HOME="$out/cache" XDG_STATE_HOME="$out/state" XDG_RUNTIME_DIR="$out/runtime"
+    printf '%s\n' "M019 ordinary Rock City launch on $DISPLAY with $settings"
+    # Keep the child in the walker's session and launch with no game arguments.
+    "$binary" || exit "$?"
+    printf '%s\n' "$clean_exit"
+    exit 0
+fi
+
+[ "$#" -eq 0 ] || fail 'The Rock City motion walk takes no arguments'
+script=$(realpath -e -- "$0")
+walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+[ -x "$walk" ] || fail "DF walker unavailable at $walk"
+
+host_display=${DISPLAY:-unset}
+host_display=${host_display##*:}
+export AF_ROCK_MOTION_HOST_DISPLAY="${host_display%%.*}"
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
+export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
+export RUST_LOG='warn,aetherfall=info,gt_playtest=info,winit::platform_impl::linux::x11::window=info'
+umask 077
+
+out=$(mktemp -d "$base/walk-rock-motion.XXXXXX")
+tag=${out##*/walk-}
+settings="$out/data/aetherfall/settings.txt"
+launcher="$out/launch-rock-motion"
+started="$out/.capture-start"
+trap 'rm -f -- "$launcher" "$started"' 0
+mkdir -p -- "${settings%/*}" "$out/config" "$out/runtime" "$out/cache" "$out/state"
+printf '%s\n' 'display.mode = windowed' "display.size = $size" "$motion_setting" > "$settings"
+: > "$out/xauthority"
+install -m 700 -- "$script" "$launcher"
+export AF_ROCK_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"
+printf '%s\n' "Retained Rock City motion evidence at $out"
+
+# Pan to the south limit at the opening zoom so both flues sit above Pause.
+frame='sleep:1 at:1100:600 key:Down:0.6 sleep:1'
+home='shot:home-start sleep:2 shot:home-later'
+pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
+resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later'
+quit='key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
+# Observe the UI-driven exit before walk.sh can send its fallback quit key.
+wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
+: > "$started"
+"$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
+    -i "$frame $home $pause $resume $quit $wait_for_exit" ||
+    fail "Rock City motion walker failed in $out"
+
+log="$out/game.log"
+[ -f "$log" ] && [ ! -L "$log" ] && [ "$log" -nt "$started" ] ||
+    fail "Missing fresh game log at $log"
+if grep -Fq 'reduce motion forced on' "$log"; then
+    fail "Reduce Motion was forced on in $log"
+fi
+markers=$(sed -nE 's/.*(Home ready|Game ready|M019 ordinary Rock City process exited cleanly)$/\1/p' "$log")
+[ "$markers" = "Home ready
+$clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
+if grep -Eq 'Agent playtest quit shortcut| ERROR|panicked at|Settings not saved' "$log"; then
+    fail "Unexpected game or settings log in $log"
+fi
+grep -Eq 'Guessed window scale factor: 1$' "$log" || fail "Expected 1x scale in $log"
+display=$(sed -n 's/^.*Display settings: file=/file=/p' "$log")
+[ "$display" = "file=$settings mode=windowed size=$size window=$size" ] ||
+    fail "Expected isolated windowed $size in $log"
+check_settings
+
+python3 -B - "$tree/tools" "$out" "$tag" "$started" <<'PY'
+import sys
+from pathlib import Path
+
+from PIL import ImageChops
+
+tools, directory, tag, started = sys.argv[1:]
+sys.path.insert(0, tools)
+from check_rock_preview import brass_pixels, decode_png
+
+# Both flues project to about y=230 at the south limit, just above the dialog.
+roofs = (475, 175, 725, 230)
+resume_fill = (530, 312, 750, 343)
+min_visible_pixels = 16
+
+
+def changed_pixels(before, after):
+    red, green, blue = ImageChops.difference(before.crop(roofs), after.crop(roofs)).split()
+    largest_delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    return sum(largest_delta.histogram()[5:])
+
+
+try:
+    last_capture = Path(started).stat().st_mtime_ns
+    for phase, first, second in (
+        ("Home", "home-start", "home-later"),
+        ("Pause", "home-pause", "home-pause-later"),
+        ("Resumed Home", "home-resumed", "home-resumed-later"),
+    ):
+        frames = []
+        for shot in (first, second):
+            path = Path(directory) / f"{tag}-{shot}.png"
+            if path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns <= last_capture:
+                raise ValueError(f"Missing, stale or out-of-order screenshot at {path}")
+            last_capture = path.stat().st_mtime_ns
+            frames.append(decode_png(path))
+        for shot, frame in zip((first, second), frames, strict=True):
+            has_pause = brass_pixels(frame, resume_fill) >= 3410  # Half the sampled fill.
+            if has_pause != (phase == "Pause"):
+                raise ValueError(f"Expected {'visible' if phase == 'Pause' else 'closed'} Pause in {shot}")
+        changed = changed_pixels(*frames)
+        if phase == "Pause" and changed >= min_visible_pixels:
+            raise ValueError(f"Rooftop region changed during settled Pause ({changed} pixels)")
+        if phase != "Pause" and changed < min_visible_pixels:
+            raise ValueError(f"No visible {phase} motion in the rooftop region ({changed} pixels)")
+        print(f"{phase} rooftop region: {changed} changed pixels")
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+PY

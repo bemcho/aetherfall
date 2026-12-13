@@ -4,16 +4,18 @@
     python3 -B tools/check_soldier_matrix.py --tier medium --view close TRIAL_DIR ...
 
 Supply the original walk-soldier-* trial directories, including failed runs.
-Choose one tier, view, surface and hit. The defaults are flat and idle. Supply
-one capsule baseline per repeat (its count label has no effect) and matching
+Choose one tier, surface and hit. The defaults are flat and idle. Supply one
+capsule baseline per repeat (its count label has no effect) and matching
 animation and fall trials at each count. Use repeat numbers 1, 2 and 3. Trials
 can come from separate batches, with only one capture per case and repeat.
 Each repeat needs matching CPU model, architecture and power profile, and a
 native display query that confirms the current resolution is 1920x1080.
+Use --view both for independent close and wide matrices with matching build,
+host, adapter, assets and settings. The common prefix is the lower view prefix.
 
 Exit 2 means invalid evidence or a harness failure, 3 means incomplete, and 4
 means over budget, in that order. Exit 0 means the baseline and every pair
-through 20 are complete and within budget. The 40-rig stress pair has its own
+through 20 pass in each selected view. The 40-rig stress pair has its own
 result and does not affect that exit code or candidate capacity. The tool
 reports a timing candidate. Stock and scale comparison, motion review and
 the natural-battle walk still require separate evidence and review.
@@ -21,6 +23,7 @@ the natural-battle walk still require separate evidence and review.
 
 import argparse
 from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import sys
@@ -34,6 +37,7 @@ STRESS_COUNT = 40
 COUNTS = (*CAPACITY_COUNTS, STRESS_COUNT)
 REPEATS = (1, 2, 3)
 MODES = ("animated", "fall")
+VIEWS = ("close", "wide")
 BASELINE = ("capsule", 0)
 DISPLAY_SIZE = "1920x1080"
 STATUS = {
@@ -48,6 +52,26 @@ DIRECTORY = re.compile(
     r"walk-soldier-([^-]+)-([^-]+)-([^-]+)-([^-]+)-([^-]+)-([^-]+)"
     r"-r([1-3])-o([0-9]+)-(.+)"
 )
+ACCEPTANCE = "M3R acceptance: undecided pending stock and scale, motion and natural-battle review."
+
+
+@dataclass
+class ViewEvidence:
+    trials: dict[tuple[tuple[str, int], int], list[tuple[Path, int]]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+    primary: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    stress: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    input_errors: list[str] = field(default_factory=list)
+    stress_errors: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ViewResult:
+    code: int
+    prefix: int
+    configuration: dict[str, set[str]]
+    lines: list[str]
 
 
 def combine(codes):
@@ -178,47 +202,20 @@ def check_trial(out, label, repeat, order):
     return report, config
 
 
-def check_matrix(paths, tier, view, surface="flat", hit="idle"):
-    lines = [f"M3R timing matrix for {tier}/{view}/{surface}/{hit}"]
-    details = []
-    trials = defaultdict(list)
-    primary = defaultdict(set)
-    stress = defaultdict(set)
-    input_errors = []
-    stress_errors = []
-    for out in sorted(map(Path, paths)):
-        match = DIRECTORY.fullmatch(out.name)
-        if match is None:
-            input_errors.append(f"{out}: expected a walk-soldier trial directory name")
-            continue
-        mode, trial_tier, trial_view, count, trial_surface, trial_hit, repeat, order, _ = match.groups()
-        fields = (mode, trial_tier, trial_view, count, trial_surface, trial_hit)
-        case_errors = stress_errors if count == str(STRESS_COUNT) and mode in MODES else input_errors
-        try:
-            probe.trial_setup("/".join(fields))
-        except probe.EvidenceError as error:
-            case_errors.append(f"{out}: {error}")
-            continue
-        if (trial_tier, trial_view, trial_surface, trial_hit) != (tier, view, surface, hit):
-            case_errors.append(f"{out}: trial belongs to a different configuration")
-            continue
-        case = BASELINE if mode == "capsule" else (mode, int(count))
-        report, config = check_trial(out, ",".join(fields), repeat, order)
-        trials[case, int(repeat)].append((out, report.code))
-        configuration = stress if case[1] == STRESS_COUNT else primary
-        for key, value in config.items():
-            if value:
-                configuration[key].add(value)
-        details += [f"\n{out}", report.render()]
+def candidate_capacity(prefix):
+    candidate = str(prefix) if prefix >= MIN_CAPACITY else "none"
+    return f"{candidate} (minimum {MIN_CAPACITY}, target 10, ceiling 20)"
 
-    lines.append("\nRepeat coverage")
+
+def check_view(evidence: ViewEvidence) -> ViewResult:
+    lines = ["\nRepeat coverage"]
     cases = {}
     for case in [BASELINE, *((mode, n) for n in COUNTS for mode in MODES)]:
         mode, count = case
         name = f"{mode} {count}" if count else "capsule baseline"
         codes = []
         for repeat in REPEATS:
-            runs = trials[case, repeat]
+            runs = evidence.trials.get((case, repeat), [])
             if not runs:
                 lines.append(f"INCOMPLETE: {name}, missing repeat {repeat}")
                 codes.append(probe.EXIT_INCOMPLETE)
@@ -231,12 +228,15 @@ def check_matrix(paths, tier, view, surface="flat", hit="idle"):
         cases[case] = combine(codes)
         lines.append(f"{name} repeats 1–3: {', '.join(RESULT[code] for code in codes)}")
 
-    for key, values in sorted(primary.items()):
+    input_errors = list(evidence.input_errors)
+    for key, values in sorted(evidence.primary.items()):
         if len(values) > 1:
             input_errors.append(f"mixed matrix {key}: {', '.join(sorted(values))}")
     lines.extend(f"INVALID: {error}" for error in input_errors)
+    stress_errors = list(evidence.stress_errors)
     stress_errors.extend(
-        f"mixed {key}" for key, values in sorted(stress.items()) if len(values | primary[key]) > 1
+        f"mixed {key}" for key, values in sorted(evidence.stress.items())
+        if len(values | evidence.primary.get(key, set())) > 1
     )
     lines.extend(f"INVALID: 40-rig stress: {error}" for error in stress_errors)
 
@@ -247,22 +247,78 @@ def check_matrix(paths, tier, view, surface="flat", hit="idle"):
             if any(cases[mode, count] != probe.EXIT_OK for mode in MODES):
                 break
             prefix = count
-    candidate = str(prefix) if prefix >= MIN_CAPACITY else "none"
     lines.append(f"Contiguous measured prefix (rigs): {prefix}")
-    lines.append(f"Timing candidate capacity: {candidate} (minimum {MIN_CAPACITY}, target 10, ceiling 20)")
+    lines.append(f"Timing candidate capacity: {candidate_capacity(prefix)}")
     stress_code = probe.EXIT_INVALID if stress_errors else combine(cases[mode, STRESS_COUNT] for mode in MODES)
     lines.append(f"40-rig stress only: {RESULT[stress_code]} (exit {stress_code})")
     capacity_codes = (cases[mode, n] for n in CAPACITY_COUNTS for mode in MODES)
     code = probe.EXIT_INVALID if input_errors else combine((baseline, *capacity_codes))
     lines.append(f"Capacity measurements: {RESULT[code]} (exit {code})")
-    lines.append("M3R acceptance: undecided pending stock and scale, motion and natural-battle review.")
-    return code, "\n".join([*lines, *details])
+    return ViewResult(code, prefix, evidence.primary, lines)
+
+
+def check_matrix(paths, tier, view, surface="flat", hit="idle"):
+    views = VIEWS if view == "both" else (view,)
+    evidence = {name: ViewEvidence() for name in views}
+    unassigned = ViewEvidence() if view == "both" else evidence[view]
+    details = []
+    for out in sorted(map(Path, paths)):
+        match = DIRECTORY.fullmatch(out.name)
+        if match is None:
+            unassigned.input_errors.append(f"{out}: expected a walk-soldier trial directory name")
+            continue
+        mode, trial_tier, trial_view, count, trial_surface, trial_hit, repeat, order, _ = match.groups()
+        fields = (mode, trial_tier, trial_view, count, trial_surface, trial_hit)
+        view_evidence = evidence.get(trial_view, unassigned)
+        is_stress = count == str(STRESS_COUNT) and mode in MODES
+        case_errors = view_evidence.stress_errors if is_stress else view_evidence.input_errors
+        try:
+            probe.trial_setup("/".join(fields))
+        except probe.EvidenceError as error:
+            case_errors.append(f"{out}: {error}")
+            continue
+        if trial_view not in evidence or (trial_tier, trial_surface, trial_hit) != (tier, surface, hit):
+            case_errors.append(f"{out}: trial belongs to a different configuration")
+            continue
+        case = BASELINE if mode == "capsule" else (mode, int(count))
+        report, config = check_trial(out, ",".join(fields), repeat, order)
+        view_evidence.trials[case, int(repeat)].append((out, report.code))
+        configuration = view_evidence.stress if is_stress else view_evidence.primary
+        for key, value in config.items():
+            if value:
+                configuration[key].add(value)
+        details += [f"\n{out}", report.render()]
+
+    results = {name: check_view(trials) for name, trials in evidence.items()}
+    lines = []
+    if view == "both":
+        close, wide = (results[name] for name in VIEWS)
+        errors = list(unassigned.input_errors)
+        for key in sorted(close.configuration.keys() & wide.configuration.keys()):
+            if close.configuration[key] != wide.configuration[key]:
+                values = close.configuration[key] | wide.configuration[key]
+                errors.append(f"mixed close/wide {key}: {', '.join(sorted(values))}")
+        code = probe.EXIT_INVALID if errors else combine((close.code, wide.code))
+        prefix = 0 if errors else min(close.prefix, wide.prefix)
+        lines.append(f"M3R timing matrix for {tier}/both/{surface}/{hit}")
+        lines.extend(f"INVALID: {error}" for error in errors)
+        lines.extend(f"INVALID: 40-rig stress: {error}" for error in unassigned.stress_errors)
+        lines.append(f"Common contiguous measured prefix (rigs): {prefix}")
+        lines.append(f"Common timing candidate capacity: {candidate_capacity(prefix)}")
+        lines.append(f"Common capacity measurements: {RESULT[code]} (exit {code})\n")
+    else:
+        code = results[view].code
+
+    for name, result in results.items():
+        lines.append(f"M3R timing matrix for {tier}/{name}/{surface}/{hit}")
+        lines.extend(result.lines)
+    return code, "\n".join([*lines, ACCEPTANCE, *details])
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tier", choices=("high", "medium"), required=True)
-    parser.add_argument("--view", choices=("close", "wide"), required=True)
+    parser.add_argument("--view", choices=(*VIEWS, "both"), required=True)
     parser.add_argument("--surface", choices=sorted(probe.TRIAL_SURFACES), default="flat")
     parser.add_argument("--hit", choices=sorted(probe.TRIAL_HITS), default="idle")
     parser.add_argument("trial_dirs", type=Path, nargs="+")

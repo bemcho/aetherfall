@@ -1,24 +1,6 @@
 #!/usr/bin/env python3
 """Summarize one M3R soldier-probe window without selecting a tier or capacity.
 
-Usage: python3 tools/summarize_soldier_probe.py OUT_DIR
-
-OUT_DIR holds one trial: probe.csv, frames.csv, game.log and host.txt, plus
-draw-calls.csv and vram.csv when they were captured. The exit status is the
-first of these that applies:
-
-  2  invalid evidence or harness failure: malformed or nonfinite values, failed
-     consistency checks, a panic, unreadable input, a usage error or any
-     unexpected error
-  3  incomplete: required evidence is absent or was not measured
-  4  measured over budget
-  0  complete and within every threshold
-
-Missing evidence is listed as INCOMPLETE. It is never an acceptance and never an
-over-budget result; over-budget results come only from measured samples. Exit 0
-means this one window is within its thresholds. Choosing a tier or capacity and
-reviewing motion across the repeats stay with the reader.
-
 Frame measurements are checked inside the window. CSV structure, companion
 trace join keys, probe ages, and process-wide VRAM samples are checked outside
 it too.
@@ -35,6 +17,33 @@ EXIT_OK = 0
 EXIT_INVALID = 2
 EXIT_INCOMPLETE = 3
 EXIT_OVER_BUDGET = 4
+
+USAGE = "usage: python3 tools/summarize_soldier_probe.py OUT_DIR"
+HELP = f"""{USAGE}
+
+Summarize one retained M3R soldier-probe measurement window offline.
+  -h, --help  Print this help without reading evidence.
+
+OUT_DIR is one retained walker trial directory, usually
+  target/playtest/walk-soldier-<trial>-r<repeat>-o<order>-<batch>
+in the kept queue output. The directory name uses hyphens in place of the
+trial argument's commas.
+
+A complete summary requires probe.csv, frames.csv, game.log, host.txt and
+adapter-matched VRAM samples in vram.csv. Whole-scene draw counts come from
+draw-calls.csv when present, or the draw_calls column of probe.csv.
+
+Trial exit statuses, in order of precedence:
+  {EXIT_INVALID}  invalid evidence, harness failure or usage error
+  {EXIT_INCOMPLETE}  incomplete evidence or missing measurements
+  {EXIT_OVER_BUDGET}  over budget with valid, complete evidence
+  {EXIT_OK}  complete and within the summary thresholds
+Help exits {EXIT_OK}.
+
+Example from the checkout root, if this retained trial is present:
+  python3 -B tools/summarize_soldier_probe.py \\
+    target/playtest/walk-soldier-fall-medium-close-5-flat-idle-r1-o4-example
+"""
 
 # Measurement window on the probe clock, in seconds: start inclusive, end exclusive.
 WINDOW_START_S = 10.0
@@ -635,9 +644,12 @@ def summarize(out):
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if len(args) != 1:
-        print("usage: python3 tools/summarize_soldier_probe.py OUT_DIR", file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return EXIT_INVALID
     try:
+        if args[0] in ("-h", "--help"):
+            print(HELP, end="", flush=True)
+            return EXIT_OK
         report = summarize(Path(args[0]))
         print(report.render())
         sys.stdout.flush()

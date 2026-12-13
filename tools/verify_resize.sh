@@ -8,8 +8,11 @@ resize_out="$tree/target/playtest/walk-resize"
 resize_settings="$resize_out/data/aetherfall/settings.txt"
 restart_out="$tree/target/playtest/walk-restart"
 restart_settings="$restart_out/data/aetherfall/settings.txt"
+resize_shots=("$resize_out"/resize-{before,after-apply,kept,resumed}.png)
+restart_shots=("$restart_out"/restart-{match,settings}.png)
 
-rm -f "$resize_settings"
+# Clear only the expected captures so a skipped shot cannot reuse old evidence.
+rm -f -- "$resize_settings" "${resize_shots[@]}"
 "$walk" -t resize -c "$tree" -b target/playtest/aetherfall -S 2560x1440 \
   -r 'Game ready' \
   -i 'sleep:2 key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:0.5 shot:before key:Down:0.1 key:Right:0.1 key:Right:0.1 key:Right:0.1 sleep:0.4 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:1 shot:after-apply key:Up:0.1 key:Return:0.1 sleep:0.5 shot:kept key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 shot:resumed' \
@@ -20,6 +23,7 @@ grep -Fxq 'display.size = 1920x1080' "$resize_settings"
 
 mkdir -p "$(dirname "$restart_settings")"
 cp "$resize_settings" "$restart_settings"
+rm -f -- "${restart_shots[@]}"
 "$walk" -t restart -c "$tree" -b target/playtest/aetherfall -S 2560x1440 \
   -r 'Game ready' \
   -i 'sleep:2 shot:match key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:1 shot:settings' \
@@ -28,32 +32,34 @@ cp "$resize_settings" "$restart_settings"
 grep -Fxq 'display.mode = windowed' "$restart_settings"
 grep -Fxq 'display.size = 1920x1080' "$restart_settings"
 
-python3 - "$resize_out" "$restart_out" <<'PY'
-import struct
+python3 - "${resize_shots[@]}" "${restart_shots[@]}" <<'PY'
+from os import SEEK_END
 import sys
 from pathlib import Path
 
+from PIL import Image
 
-def dimensions(path: Path) -> tuple[int, int]:
-    with path.open("rb") as image:
-        header = image.read(24)
-    if header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
-        raise SystemExit(f"{path}: not a PNG image")
-    return struct.unpack(">II", header[16:24])
+PNG_IEND = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
 
+for index, path in enumerate(map(Path, sys.argv[1:])):
+    expected = (1280, 720) if index == 0 else (1920, 1080)
+    try:
+        with path.open("rb") as capture:
+            with Image.open(capture, formats=("PNG",)) as image:
+                width, height = image.size
+                if image.size != expected:
+                    raise SystemExit(f"{path}: expected {expected[0]}x{expected[1]}, got {width}x{height}")
+                image.verify()
 
-resize, restart = map(Path, sys.argv[1:])
-expected = {
-    resize / "resize-before.png": (1280, 720),
-    resize / "resize-after-apply.png": (1920, 1080),
-    resize / "resize-kept.png": (1920, 1080),
-    resize / "resize-resumed.png": (1920, 1080),
-    restart / "restart-match.png": (1920, 1080),
-    restart / "restart-settings.png": (1920, 1080),
-}
-for path, size in expected.items():
-    actual = dimensions(path)
-    print(f"{path}: {actual[0]}x{actual[1]}")
-    if actual != size:
-        raise SystemExit(f"expected {size[0]}x{size[1]}")
+            # Pillow's verify stops before the IEND checksum. Check it, then decode the pixels.
+            capture.seek(-len(PNG_IEND), SEEK_END)
+            if capture.read(len(PNG_IEND)) != PNG_IEND:
+                raise ValueError("missing or damaged IEND chunk")
+            with Image.open(capture, formats=("PNG",)) as image:
+                image.load()
+    except FileNotFoundError:
+        raise SystemExit(f"{path}: missing PNG capture") from None
+    except (OSError, EOFError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise SystemExit(f"{path}: cannot decode PNG ({error})") from None
+    print(f"{path}: {width}x{height}")
 PY

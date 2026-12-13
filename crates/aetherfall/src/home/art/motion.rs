@@ -6,8 +6,9 @@
 
 use std::{array, f64::consts::TAU, time::Duration};
 
-const WORKSHOPS: usize = 2;
-const STEAM_PER_WORKSHOP: usize = 12;
+pub(in crate::home) const WORKSHOPS: usize = 2;
+pub(in crate::home) const STEAM_PER_WORKSHOP: usize = 12;
+pub(in crate::home) const STEAM_MAX_OPACITY: f32 = 0.22;
 const BANNER_HZ: f64 = 0.3;
 const BANNER_HEM_LIMIT_M: f32 = 0.6;
 const FLASH_DURATION: Duration = Duration::from_millis(400);
@@ -85,7 +86,7 @@ fn steam_sample(seconds: f64, workshop: usize, slot: usize) -> SteamSample {
     SteamSample {
         offset_m: [2.4 * age, 11.0 * age, 0.8 * age],
         size_m: 2.0 + 4.0 * age,
-        opacity: 0.22 * (age * (1.0 - age) * 4.0),
+        opacity: STEAM_MAX_OPACITY * (age * (1.0 - age) * 4.0),
     }
 }
 
