@@ -1,0 +1,152 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TAG = "dialogs-720x400-1x"
+KEYBOARD_SHOTS = ("resolution-confirm", "settings", "pause", "quit-cancel-focus", "quit-quit-focus")
+HOVER_SHOTS = ("quit-hover", "cancel-hover")
+
+WALK = r'''#!/usr/bin/env python3
+import json, os, struct, sys, zlib
+from pathlib import Path
+
+args = sys.argv[1:]
+assert len(args) == 12
+options = dict(zip(args[::2], args[1::2]))
+assert options["-b"] == "target/playtest/aetherfall"
+assert options["-S"] == "720x400"
+assert options["-r"] == "Home ready"
+assert os.environ["ROADSIDE_WALK_OUT"] == ""
+assert os.environ["WINIT_X11_SCALE_FACTOR"] == "1"
+assert "winit::platform_impl::linux::x11::window=info" in os.environ["RUST_LOG"]
+
+tree = Path(options["-c"])
+tag = options["-t"]
+hover = tag.endswith("-hover")
+out = tree / "target/playtest" / ("walk-" + tag)
+settings = out / "data/aetherfall/settings.txt"
+start = "720x400" if hover else "700x390"
+assert settings.read_text() == f"display.mode = windowed\ndisplay.size = {start}\n"
+steps = options["-i"].split()
+(out / "steps.json").write_text(json.dumps(steps))
+fault = os.environ.get("DIALOG_FAULT", "")
+scale = 2 if fault == "scale" else 1
+log = f"Guessed window scale factor: {scale}\nAgent playtest quit shortcut: F12\nHome ready\n"
+if fault == "match":
+    log += "Game ready\n"
+for size in (start, "720x400"):
+    path = "some-other-settings.txt" if fault == "settings-path" else settings
+    log += f"Display settings: file={path} mode=windowed size={size} window={size}\n"
+(out / "game.log").write_text(log)
+if fault != "reverted":
+    settings.write_text("display.mode = windowed\ndisplay.size = 720x400\n")
+
+def chunk(name, data):
+    payload = name + data
+    return struct.pack(">I", len(data)) + payload + struct.pack(">I", zlib.crc32(payload))
+
+width = 719 if fault == "dimensions" else 720
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 400, 8, 0, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(bytes((width + 1) * 400))) + chunk(b"IEND", b"")
+for step in steps:
+    if step.startswith("shot:") and not (fault == "missing" and step == "shot:cancel-hover"):
+        (out / f"{tag}-{step[5:]}.png").write_bytes(png)
+sys.exit(23 if fault == "exit" and hover else 0)
+'''
+
+OCR = r'''#!/usr/bin/env python3
+import os, sys
+
+shot = sys.stdin.read().strip()
+shift = int(os.environ.get("DIALOG_SHIFT", "0"))
+def word(text, left, top, width, height):
+    print(5, 1, 1, 1, 1, 1, left + shift * 2, top, width, height, 99, text, sep="\t")
+
+if shot.endswith("quit-quit-focus.png"):
+    word("Cancel", 420, 400, 120, 32)
+elif shot.endswith("quit-cancel-focus.png"):
+    word("Quit", 470, 310, 80, 46)  # Heading above the buttons.
+    if os.environ.get("DIALOG_FAULT") != "ocr":
+        word("Quit", 650, 404, 80, 32)
+else:
+    sys.exit(1)
+'''
+
+
+class DialogWalkTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        scratch = Path(directory.name)
+        self.tree = scratch / "queue checkout"
+        self.directories = self.tree / "target/playtest"
+        factory = scratch / "factory"
+        scripts = scratch / "bin"
+        self.executable(factory / "integrations/roadside/walk/walk.sh", WALK)
+        self.executable(scripts / "convert", '#!/bin/sh\nprintf "%s\\n" "$1"\n')
+        self.executable(scripts / "tesseract", OCR)
+        self.env = dict(os.environ, PWQ_TREE=str(self.tree), DF_FACTORY=str(factory),
+                        PATH=f"{scripts}:{os.environ['PATH']}", ROADSIDE_WALK_OUT=str(scratch / "foreign"))
+
+    @staticmethod
+    def executable(path, script):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(script)
+        path.chmod(0o755)
+
+    def walk(self, **overrides):
+        return subprocess.run(["sh", ROOT / "tools/walk_dialogs.sh"], env=dict(self.env, **overrides),
+                              capture_output=True, text=True, timeout=10)
+
+    def test_isolated_group_retains_every_shot(self):
+        verify = json.loads((ROOT / "pwq.json").read_text())["phases"]["verify"]
+        index = verify["run"].index('sh "$PWQ_TREE/tools/walk_dialogs.sh"')
+        self.assertIn([index, index], verify["walk_groups"])
+        self.assertIn("target/playtest/walk-*/**", verify["keep"])
+        for shift in (0, 36):
+            with self.subTest(shift=shift):
+                result = self.walk(DIALOG_SHIFT=str(shift))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for tag, shots in ((TAG, KEYBOARD_SHOTS), (f"{TAG}-hover", HOVER_SHOTS)):
+                    with self.subTest(tag=tag):
+                        out = self.directories / f"walk-{tag}"
+                        self.assertEqual({p.name for p in out.glob("*.png")},
+                                         {f"{tag}-{shot}.png" for shot in shots})
+                        steps = json.loads((out / "steps.json").read_text())
+                        self.assertEqual([step[5:] for step in steps if step.startswith("shot:")], list(shots))
+                        if tag == TAG:
+                            self.assertEqual(steps[-4:], ["key:Right:0.2", "sleep:0.5",
+                                                          "shot:quit-quit-focus", "key:Return:0.2"])
+                            self.assertIn("key:Up:0.2", steps)
+                            self.assertTrue(any(step.startswith("waitlog:Display") for step in steps))
+                        else:
+                            quit_at, cancel_at = f"at:{345 + shift}:210", f"at:{240 + shift}:208"
+                            self.assertEqual(steps[-9:], [quit_at, "sleep:0.5", "shot:quit-hover",
+                                                          cancel_at, "sleep:0.5", "shot:cancel-hover",
+                                                          quit_at, "sleep:0.3", "click:1"])
+
+    def test_rejects_bad_runtime_evidence(self):
+        for fault, message in (("scale", "Expected 1x scale"), ("match", "Unexpected startup sequence"),
+                               ("settings-path", "Expected isolated windowed"), ("reverted", "to be kept"),
+                               ("dimensions", "Expected fresh PNG"), ("ocr", "Could not locate horizontal")):
+            with self.subTest(fault=fault):
+                result = self.walk(DIALOG_FAULT=fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_rejects_nonzero_exit_and_stale_hover_shot(self):
+        result = self.walk(DIALOG_FAULT="exit")
+        self.assertEqual(result.returncode, 23, result.stderr)
+        # The previous invocation wrote every shot but failed to exit cleanly.
+        result = self.walk(DIALOG_FAULT="missing")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cancel-hover.png", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
