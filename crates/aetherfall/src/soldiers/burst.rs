@@ -268,7 +268,7 @@ impl<'a> Occupancy<'a> {
 mod soldiers_burst {
     use super::{
         Action::{self, Admit, Sleep},
-        BurstLimits, Degradation,
+        BurstLimits, BurstPlan, Degradation,
         Degradation::{ActiveFull, FrozenReplaced, OffscreenRemains, Recycled, ZeroCapacity},
         Phase::{self, Falling, Frozen, Settled},
         Priority::{self, Background, Foreground},
@@ -294,6 +294,180 @@ mod soldiers_burst {
             priority,
             offscreen,
             age,
+        }
+    }
+
+    struct TestPool {
+        active: Vec<Option<Resident>>,
+        frozen: Vec<Option<Resident>>,
+    }
+
+    impl TestPool {
+        fn new(limits: BurstLimits) -> Self {
+            Self {
+                active: vec![None; limits.active],
+                frozen: vec![None; limits.frozen],
+            }
+        }
+
+        fn consume_wave(&mut self, first_id: u32, incoming: &[Priority]) -> BurstPlan {
+            let budget = limits(self.active.len(), self.frozen.len());
+            let mut residents: Vec<_> = self
+                .active
+                .iter()
+                .chain(&self.frozen)
+                .flatten()
+                .copied()
+                .collect();
+            assert!(residents.iter().all(|r| r.id < first_id));
+            let plan = plan_burst(budget, &residents, incoming);
+            residents.reverse();
+            assert_eq!(plan, plan_burst(budget, &residents, incoming));
+
+            for &action in &plan.actions {
+                match action {
+                    Sleep { id } => {
+                        assert!(id < first_id);
+                        let mut contact = take_resident(&mut self.active, id);
+                        assert_eq!(contact.phase, Settled);
+                        contact.phase = Frozen;
+                        fill_slot(&mut self.frozen, contact);
+                    }
+                    Action::Retire { id, reason } => {
+                        assert!(id < first_id);
+                        let slots = if reason == FrozenReplaced {
+                            &mut self.frozen
+                        } else {
+                            &mut self.active
+                        };
+                        take_resident(slots, id);
+                    }
+                    Admit { casualty } => {
+                        let id = first_id + u32::try_from(casualty).unwrap();
+                        let fall = resident(id, Falling, incoming[casualty], false, 0);
+                        fill_slot(&mut self.active, fall);
+                    }
+                    Action::Reject { .. } => {}
+                }
+            }
+            plan
+        }
+
+        fn clear(&mut self) {
+            self.active.fill(None);
+            self.frozen.fill(None);
+        }
+    }
+
+    fn fill_slot(slots: &mut [Option<Resident>], resident: Resident) {
+        let slot = slots
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .unwrap_or_else(|| panic!("no free slot for {resident:?}"));
+        *slot = Some(resident);
+    }
+
+    fn take_resident(slots: &mut [Option<Resident>], id: u32) -> Resident {
+        slots
+            .iter_mut()
+            .find(|slot| slot.is_some_and(|r| r.id == id))
+            .unwrap_or_else(|| panic!("resident {id} has no live slot"))
+            .take()
+            .unwrap()
+    }
+
+    #[test]
+    fn consecutive_mixed_waves_reuse_slots_with_and_without_a_frozen_reserve() {
+        for frozen in [0, 1] {
+            let mut pool = TestPool::new(limits(5, frozen));
+            let first = pool.consume_wave(
+                10,
+                &[
+                    Background, Foreground, Background, Background, Foreground, Background,
+                ],
+            );
+            assert_eq!(
+                first.actions,
+                [
+                    Admit { casualty: 1 },
+                    Admit { casualty: 4 },
+                    Admit { casualty: 0 },
+                    Admit { casualty: 2 },
+                    Admit { casualty: 3 },
+                    reject(5, ActiveFull),
+                ]
+            );
+
+            // Two equally ranked contacts settle offscreen before the next wave.
+            for fall in pool.active.iter_mut().flatten() {
+                if [10, 12].contains(&fall.id) {
+                    fall.phase = Settled;
+                    fall.offscreen = true;
+                }
+            }
+            let second = pool.consume_wave(20, &[Background, Foreground, Background, Foreground]);
+            let first_contact = if frozen == 0 {
+                retire(10, OffscreenRemains)
+            } else {
+                Sleep { id: 10 }
+            };
+            assert_eq!(
+                second.actions,
+                [
+                    first_contact,
+                    Admit { casualty: 1 },
+                    retire(12, OffscreenRemains),
+                    Admit { casualty: 3 },
+                    reject(0, ActiveFull),
+                    reject(2, ActiveFull),
+                ]
+            );
+
+            // A camera move puts the latest admissions in the background. The
+            // remaining background falls (13 and 23) have the same age and visibility.
+            for fall in pool.active.iter_mut().flatten() {
+                if [21, 23].contains(&fall.id) {
+                    fall.priority = Background;
+                }
+                if fall.id == 21 {
+                    fall.phase = Settled;
+                    fall.offscreen = true;
+                }
+            }
+            let third = pool.consume_wave(
+                30,
+                &[Foreground, Background, Foreground, Foreground, Background],
+            );
+            let opening: &[Action] = if frozen == 0 {
+                &[retire(21, OffscreenRemains)]
+            } else {
+                &[retire(10, FrozenReplaced), Sleep { id: 21 }]
+            };
+            assert_eq!(&third.actions[..opening.len()], opening);
+            assert_eq!(
+                &third.actions[opening.len()..],
+                [
+                    Admit { casualty: 0 },
+                    retire(13, Recycled),
+                    Admit { casualty: 2 },
+                    retire(23, Recycled),
+                    Admit { casualty: 3 },
+                    reject(1, ActiveFull),
+                    reject(4, ActiveFull),
+                ]
+            );
+
+            assert!(pool.active.iter().chain(&pool.frozen).all(Option::is_some));
+            pool.clear();
+            assert!(pool.active.iter().chain(&pool.frozen).all(Option::is_none));
+            let focused = pool.consume_wave(40, &[Foreground; 5]);
+            assert_eq!(
+                focused.actions,
+                (0..5)
+                    .map(|casualty| Admit { casualty })
+                    .collect::<Vec<_>>()
+            );
+            assert!(focused.is_clean());
         }
     }
 
