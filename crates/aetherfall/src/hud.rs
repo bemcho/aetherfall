@@ -1569,17 +1569,16 @@ mod tests {
         ] {
             for distance_m in [300.0, crate::camera::MAX_ZOOM_M] {
                 let mut app = vigil_app(&scratch, physical_size, scale_factor);
+                app.world_mut()
+                    .resource_mut::<Selection>()
+                    .0
+                    .push(SquadId(1));
                 app.world_mut().write_message(LookAt {
                     x_m: -75.0,
                     y_m: -15.0,
                     distance_m,
                 });
                 app.update();
-                app.world_mut()
-                    .resource_mut::<Selection>()
-                    .0
-                    .push(SquadId(1));
-                tap(&mut app, KeyCode::KeyF);
 
                 let world = app.world_mut();
                 let mut cameras =
