@@ -187,7 +187,16 @@ struct NewsPill;
 
 /// One row's field chip, tinted with the field's area colour (NEWS 3).
 #[derive(Component)]
-struct NewsFieldChip(Field);
+struct NewsFieldChip(
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "tests find a field's chip by it; the chip is drawn from its fill"
+        )
+    )]
+    Field,
+);
 
 /// One row's root, so its marked descendants stay together (NEWS 3).
 #[derive(Component)]
@@ -1253,7 +1262,10 @@ mod tests {
             }
             physorg_rows += 1;
             let root = row_root(world, open).expect("the row's root");
-            assert_eq!(texts_marked::<NewsRowCredit>(world, root), [credit.clone()]);
+            assert_eq!(
+                texts_marked::<NewsRowCredit>(world, root),
+                std::slice::from_ref(&credit)
+            );
         }
         assert!(physorg_rows > 0, "the World digest has a Phys.org row");
     }
