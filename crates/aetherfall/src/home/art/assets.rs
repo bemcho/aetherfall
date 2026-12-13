@@ -273,6 +273,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::home::art::pilot::PilotKit;
 
     const LFS_POINTER: &str = concat!(
         "version https://git-lfs.github.com/spec/v1\n",
@@ -404,6 +405,46 @@ mod tests {
     }
 
     #[test]
+    fn pilot_preparation_leaves_materials_unchanged_when_a_scene_is_unavailable() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut world = World::new();
+        world.spawn(Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))));
+        let mut scenes = Assets::<WorldAsset>::default();
+        let available = scenes.add(WorldAsset::new(world));
+        let mut kit = test_kit(Vec::new());
+        // Only the last scene that preparation needs is unavailable.
+        for (name, low) in [
+            ("hall_bay", available.clone()),
+            ("tank", scenes.reserve_handle()),
+        ] {
+            kit.models.insert(
+                name,
+                LodPair {
+                    medium: available.clone(),
+                    low,
+                },
+            );
+        }
+        let mut images = Assets::<Image>::default();
+        for &name in TEXTURES {
+            kit.textures.insert(name, images.add(Image::default()));
+        }
+
+        let mut materials = Assets::<StandardMaterial>::default();
+        let fallback_color = Color::srgb(0.2, 0.3, 0.4);
+        let fallback = materials.add(StandardMaterial::from(fallback_color));
+
+        let result = PilotKit::prepare(&kit, &scenes, &mut materials);
+
+        assert_eq!(
+            result.err().as_deref(),
+            Some("Table kit tank Low needs one untransformed primitive")
+        );
+        assert_eq!(materials.len(), 1);
+        assert_eq!(materials.get(&fallback).unwrap().base_color, fallback_color);
+    }
+
+    #[test]
     #[ignore = "requires hydrated Table kit Git LFS objects"]
     fn shipped_table_kit_loads_both_tiers_and_reuses_atlases() {
         let mut app = asset_app(None);
@@ -454,6 +495,36 @@ mod tests {
             };
             assert!(matches!(sampler.address_mode_u, ImageAddressMode::Repeat));
             assert!(matches!(sampler.address_mode_v, ImageAddressMode::Repeat));
+        }
+
+        let scenes = app.world().resource::<Assets<WorldAsset>>();
+        let mut materials = Assets::<StandardMaterial>::default();
+        PilotKit::prepare(&kit, scenes, &mut materials)
+            .unwrap_or_else(|error| panic!("Table kit pilot preparation failed: {error}"));
+
+        assert_eq!(materials.len(), 2);
+        for [base, normal, orm] in [
+            ["masonry_base", "masonry_normal", "masonry_orm"],
+            ["metal_base", "metal_normal", "metal_orm"],
+        ] {
+            let base_texture = Some(&kit.textures[base]);
+            let normal_texture = Some(&kit.textures[normal]);
+            let orm_texture = Some(&kit.textures[orm]);
+            let (_, material) = materials
+                .iter()
+                .find(|(_, material)| material.base_color_texture.as_ref() == base_texture)
+                .unwrap_or_else(|| panic!("no pilot material uses {base} in its base color slot"));
+            assert_eq!(
+                material.normal_map_texture.as_ref(),
+                normal_texture,
+                "{base}"
+            );
+            assert_eq!(material.occlusion_texture.as_ref(), orm_texture, "{base}");
+            assert_eq!(
+                material.metallic_roughness_texture.as_ref(),
+                orm_texture,
+                "{base}"
+            );
         }
     }
 
