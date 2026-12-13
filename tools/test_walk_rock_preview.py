@@ -10,10 +10,13 @@ import tempfile
 import textwrap
 import unittest
 
+from PIL import Image
+
 from test_check_rock_preview import write_preview_frames
 
 
 SCRIPT = Path(__file__).with_name("walk_rock_preview.sh").resolve()
+PAUSE_SAMPLES = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
 LIGHT_MESSAGES = ("Home light dawn", "Home light night", "Home light original")
 LIGHT_SHOTS = ("home-light-dawn", "home-light-night", "home-light-original")
 NIGHT_BEFORE_BATTLE = "home-light-night-before-battle"
@@ -32,8 +35,9 @@ MARKERS = (
     "Game ready", "Home ready", "Game ready", "Home ready",
 )
 SHOTS = (
-    "home-start", *LIGHT_SHOTS, "sky-on", "sky-off", "home-overview", "bench-open", "bench-progress",
-    "home-closed", NIGHT_BEFORE_BATTLE, "battle-1", "home-return-1", "battle-2", "home-return-2",
+    "home-start", *PAUSE_SAMPLES, *LIGHT_SHOTS, "sky-on", "sky-off", "home-overview",
+    "bench-open", "bench-progress", "home-closed", NIGHT_BEFORE_BATTLE, "battle-1",
+    "home-return-1", "battle-2", "home-return-2",
 )
 XSETTINGS_WARNING = (
     "2026-12-13T10:00:00Z  WARN winit::x11::xdisplay: error setting XSETTINGS"
@@ -85,6 +89,12 @@ class RockPreviewWalkTests(unittest.TestCase):
         cls.addClassCleanup(scratch.cleanup)
         cls.frames = Path(scratch.name) / "frames"
         write_preview_frames(cls.frames)
+        # A static pair is valid baseline evidence.
+        startup = cls.frames / "rock-preview-home-start.png"
+        for shot in PAUSE_SAMPLES:
+            shutil.copyfile(startup, cls.frames / f"rock-preview-{shot}.png")
+        Image.new("RGB", (1280, 719)).save(cls.frames / "rock-preview-wrong-size.png")
+        Image.new("RGB", (1280, 720)).save(cls.frames / "rock-preview-wrong-format.png", "JPEG")
 
     def run_walk(
         self, markers=MARKERS, *, extra_log=(), missing=None, empty=None, stale=None, status=0, copies=None,
@@ -129,7 +139,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             return result, args, evidence
 
     def test_ordinary_startup_retains_settled_shots_and_quits_through_pause(self):
-        result, args, evidence = self.run_walk(stale="home-light-night")
+        result, args, evidence = self.run_walk(stale="home-pause-later")
         self.assertEqual(0, result.returncode, result.stderr)
         steps = args[args.index("-i") + 1]
         self.assertEqual([
@@ -141,7 +151,12 @@ class RockPreviewWalkTests(unittest.TestCase):
             pattern = message.replace(" ", r"\s")
             return ["key:F4:0.2", rf"waitlog:^\S+\s+INFO\s+\S+:\s{pattern}$:30"]
 
-        expected = [r"waitlog:Home\sready:30", "sleep:1", "shot:home-start"]
+        expected = [
+            r"waitlog:Home\sready:30", "sleep:1", "shot:home-start",
+            "sleep:2", "shot:home-start-later",
+            "key:Escape:0.2", "sleep:1", "shot:home-pause", "sleep:2", "shot:home-pause-later",
+            "key:Escape:0.2", "sleep:1", "shot:home-resumed",
+        ]
         for message, shot in zip(LIGHT_MESSAGES, LIGHT_SHOTS, strict=True):
             expected += [*light_step(message), "sleep:1", f"shot:{shot}"]
         for key, message, shot in zip(
@@ -252,10 +267,11 @@ class RockPreviewWalkTests(unittest.TestCase):
                 with self.subTest(shot=shot, mode=mode):
                     result, _, _ = self.run_walk(**{mode: shot})
                     self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn("Missing Rock City preview screenshot", result.stderr)
                     self.assertIn(f"rock-preview-{shot}.png", result.stderr)
 
-    def test_rejects_stale_light_and_sky_shots_when_current_capture_is_missing(self):
-        for shot in (*LIGHT_SHOTS, NIGHT_BEFORE_BATTLE, "sky-off"):
+    def test_rejects_stale_shots_when_current_capture_is_missing(self):
+        for shot in ("home-start", *PAUSE_SAMPLES, *LIGHT_SHOTS, NIGHT_BEFORE_BATTLE, "sky-off"):
             with self.subTest(shot=shot):
                 result, _, evidence = self.run_walk(missing=shot, stale=shot)
                 self.assertEqual(1, result.returncode, result.stderr)
@@ -263,6 +279,15 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertGreater(evidence[path], 0)
                 self.assertIn("Stale Rock City preview screenshot", result.stderr)
                 self.assertIn(path, result.stderr)
+
+    def test_rejects_pause_samples_with_wrong_size_or_format(self):
+        for shot in PAUSE_SAMPLES:
+            for source in ("wrong-size", "wrong-format"):
+                with self.subTest(shot=shot, source=source):
+                    result, _, _ = self.run_walk(copies={shot: source})
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn("Expected 1280x720 PNG", result.stderr)
+                    self.assertIn(f"rock-preview-{shot}.png", result.stderr)
 
     def test_propagates_walker_failure_and_retains_log(self):
         result, _, evidence = self.run_walk(status=37)
