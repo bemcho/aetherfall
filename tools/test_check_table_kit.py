@@ -1,0 +1,310 @@
+"""Exercise the Table kit preflight against disposable files."""
+
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import check_table_kit as checker
+
+
+# The Git LFS pointer stored for the medium slab in the shipped kit.
+POINTER = (
+    b"version https://git-lfs.github.com/spec/v1\n"
+    b"oid sha256:22927bc82e8bb3c55304f4341bdb16292185d0fc1f0407fd4cbb499963111bad\n"
+    b"size 45180\n"
+)
+POSITIONS = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+INDICES = struct.pack("<3H", 0, 1, 2)
+
+
+def gltf(module="slab", atlas="masonry"):
+    return {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": module, "mesh": 0, "extras": {"atlas": atlas}}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+             "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"},
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 6},
+        ],
+        "buffers": [{"byteLength": 42}],
+    }
+
+
+def glb(document, binary=POSITIONS + INDICES):
+    body = json.dumps(document).encode("utf-8")
+    body += b" " * (-len(body) % 4)
+    binary += bytes(-len(binary) % 4)
+    return (
+        struct.pack("<4sIII4s", b"glTF", 2, 28 + len(body) + len(binary), len(body), b"JSON")
+        + body + struct.pack("<I4s", len(binary), b"BIN\x00") + binary
+    )
+
+
+def mesh_glb(module, atlas, triangles, *, index_component=5123):
+    document = gltf(module, atlas)
+    primitive = document["meshes"][0]["primitives"][0]
+    primitive["mode"] = 4
+    if index_component is None:
+        del primitive["indices"]
+        document["accessors"].pop()
+        document["bufferViews"].pop()
+        binary = POSITIONS * triangles
+        document["accessors"][0]["count"] = 3 * triangles
+        document["bufferViews"][0]["byteLength"] = len(binary)
+    else:
+        index_format = {5121: "B", 5123: "H", 5125: "I"}[index_component]
+        indices = struct.pack(f"<3{index_format}", 0, 1, 2) * triangles
+        binary = POSITIONS + indices
+        document["accessors"][1].update(count=3 * triangles, componentType=index_component)
+        document["bufferViews"][1]["byteLength"] = len(indices)
+    document["buffers"][0]["byteLength"] = len(binary)
+    return glb(document, binary)
+
+
+class CheckTableKitTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        for directory in (*checker.TIERS, "textures"):
+            (self.root / directory).mkdir()
+        for atlas, modules in checker.ATLAS_MODULES.items():
+            for module in modules:
+                for tier, triangles in (("medium", 10), ("low", 3)):
+                    path = self.root / tier / f"{module}.glb"
+                    path.write_bytes(mesh_glb(module, atlas, triangles))
+            for channel in checker.CHANNELS:
+                # The preflight reads the fixed header only.
+                header = b"\xabKTX 20\xbb\r\n\x1a\n" + bytes(68)
+                (self.root / "textures" / f"{atlas}_{channel}.ktx2").write_bytes(header)
+        self.slab = self.root / "medium/slab.glb"
+
+    def invoke(self):
+        return subprocess.run(
+            [sys.executable, checker.__file__, "--root", self.root],
+            capture_output=True, text=True, check=False,
+        )
+
+    def assert_rejected(self, path, reason):
+        self.assertIn(f"{path}: {reason}", checker.check_kit(self.root))
+
+    def test_complete_inventory_passes(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("30 modules in both LODs, 6 shared KTX2 maps", result.stdout)
+
+    def test_medium_ceiling_for_each_plan_group(self):
+        for module, atlas, ceiling in (
+            ("slab", "masonry", 1200),
+            ("armillary", "metal", 8000),
+            ("workshop", "masonry", 4000),
+            ("cypress", "metal", 1500),
+            ("cliff", "masonry", 3000),
+        ):
+            with self.subTest(module=module):
+                medium = self.root / "medium" / f"{module}.glb"
+                original = medium.read_bytes()
+                medium.write_bytes(mesh_glb(module, atlas, ceiling))
+                self.assertEqual(checker.check_kit(self.root), [])
+                medium.write_bytes(mesh_glb(module, atlas, ceiling + 1))
+                self.assert_rejected(
+                    medium, f"{ceiling + 1} triangles exceed the medium ceiling of {ceiling}",
+                )
+                medium.write_bytes(original)
+
+    def test_low_budget_uses_matching_medium_even_between_integer_boundaries(self):
+        self.slab.write_bytes(mesh_glb("slab", "masonry", 13, index_component=None))
+        low = self.root / "low/slab.glb"
+        low.write_bytes(mesh_glb("slab", "masonry", 3, index_component=None))
+        # A larger medium for a different module must not raise the slab's low limit.
+        (self.root / "medium/arch.glb").write_bytes(mesh_glb("arch", "masonry", 30))
+        self.assertEqual(checker.check_kit(self.root), [])
+        low.write_bytes(mesh_glb("slab", "masonry", 4, index_component=None))
+        self.assert_rejected(low, "4 triangles exceed 30% of medium (13 triangles)")
+
+    def test_all_unsigned_index_types_are_supported(self):
+        for component in (5121, 5123, 5125):
+            with self.subTest(component=component):
+                self.slab.write_bytes(mesh_glb("slab", "masonry", 10, index_component=component))
+                self.assertEqual(checker.check_kit(self.root), [])
+
+    def test_interleaved_positions_can_count_nonindexed_triangles(self):
+        document = gltf()
+        del document["meshes"][0]["primitives"][0]["indices"]
+        document["accessors"].pop()
+        document["bufferViews"].pop()
+        document["accessors"][0].update(count=30, byteOffset=4)
+        document["bufferViews"][0].update(byteOffset=4, byteStride=16, byteLength=480)
+        binary = bytes(4) + struct.pack("<I3fI3fI3f", 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0) * 10
+        document["buffers"][0]["byteLength"] = len(binary)
+        self.slab.write_bytes(glb(document, binary))
+        self.assertEqual(checker.check_kit(self.root), [])
+
+    def test_missing_lod_and_module_missing_from_both_tiers(self):
+        missing = ("low/slab.glb", "medium/armillary.glb", "low/armillary.glb")
+        for name in missing:
+            (self.root / name).unlink()
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+        for name in missing:
+            self.assertIn(f"{self.root / name}: missing required asset", result.stderr)
+
+    def test_missing_and_invalid_shared_textures(self):
+        missing = self.root / "textures/metal_normal.ktx2"
+        invalid = self.root / "textures/masonry_orm.ktx2"
+        missing.unlink()
+        invalid.write_bytes(b"\xabKTX 20\xbb\r\n\x1a\n")
+        self.assert_rejected(missing, "missing required asset")
+        self.assert_rejected(invalid, "expected a KTX2 header")
+
+    def test_reports_lfs_pointers_in_models_and_textures_without_changing_them(self):
+        texture = self.root / "textures/metal_base.ktx2"
+        for path in (self.slab, texture):
+            path.write_bytes(POINTER)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for path in (self.slab, texture):
+            self.assertIn(f"{path}: unhydrated Git LFS pointer", result.stderr)
+            self.assertEqual(path.read_bytes(), POINTER)
+
+    def test_pointer_like_text_is_reported_as_invalid_content(self):
+        self.slab.write_bytes(POINTER.replace(b"sha256", b"sha512"))
+        self.assert_rejected(self.slab, "expected a GLB v2 file")
+
+    def test_rejects_bad_glb_framing(self):
+        valid = glb(gltf())
+        for contents, reason in (
+            (valid[:12], "truncated GLB header"),
+            (valid[:-4], "GLB length does not match file"),
+            (valid[:16] + b"BAD " + valid[20:], "invalid GLB JSON chunk"),
+            (valid[:-48] + b"BAD " + valid[-44:], "invalid GLB BIN chunk"),
+        ):
+            with self.subTest(reason=reason):
+                self.slab.write_bytes(contents)
+                self.assert_rejected(self.slab, reason)
+
+    def test_rejects_invalid_glb_json_without_a_traceback(self):
+        valid = glb(gltf())
+        self.slab.write_bytes(valid[:20] + b"\xff" + valid[21:])
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{self.slab}: invalid GLB JSON", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_rejects_external_resources_and_mismatched_module_metadata(self):
+        for path, key, value, reason in (
+            (("buffers", 0), "uri", "geometry.bin", "unexpected buffer URI in GLB"),
+            ((), "images", [{"uri": "../textures/masonry_base.ktx2"}],
+             "unexpected glTF images in geometry-only module"),
+            (("nodes", 0), "name", "column", "expected node name 'slab'"),
+            (("nodes", 0), "extras", {"atlas": "metal"}, "expected node atlas 'masonry'"),
+        ):
+            with self.subTest(key=key):
+                self.write_glb_with(path, key, value)
+                self.assert_rejected(self.slab, reason)
+
+    def test_rejects_broken_internal_references(self):
+        primitive = ("meshes", 0, "primitives", 0)
+        for path, key, value, reason in (
+            ((), "scene", 1, "invalid scene reference 1"),
+            (("scenes", 0), "nodes", [-1], "invalid scene node reference -1"),
+            (("nodes", 0), "mesh", True, "invalid node mesh reference True"),
+            (primitive, "indices", 2, "invalid primitive indices accessor reference 2"),
+            ((*primitive, "attributes"), "POSITION", "0", "invalid POSITION accessor reference '0'"),
+            (("accessors", 0), "bufferView", 2, "invalid accessor 0 bufferView reference 2"),
+            (("bufferViews", 0), "buffer", 1, "invalid bufferView 0 buffer reference 1"),
+            (("bufferViews", 1), "byteLength", 8, "bufferView 1 extends outside the embedded buffer"),
+        ):
+            with self.subTest(path=path, key=key):
+                self.write_glb_with(path, key, value)
+                self.assert_rejected(self.slab, reason)
+
+    def test_rejects_invalid_topology_and_index_evidence(self):
+        primitive = ("meshes", 0, "primitives", 0)
+        for path, key, value, reason in (
+            (primitive, "mode", 5, "expected TRIANGLES primitive mode"),
+            (primitive, "mode", 4.0, "expected TRIANGLES primitive mode"),
+            (primitive, "indices", None, "invalid primitive indices accessor reference None"),
+            (primitive, "attributes", {}, "missing POSITION attribute"),
+            (("accessors", 1), "count", 2, "TRIANGLES element count must be divisible by 3"),
+            (("accessors", 1), "type", "VEC3", "indices accessor must be an unsigned integer SCALAR"),
+            (("accessors", 1), "componentType", 5126, "indices accessor must be an unsigned integer SCALAR"),
+            (("accessors", 1), "normalized", True, "indices accessor must be unnormalized"),
+            (("accessors", 1), "count", 6, "indices accessor extends outside its bufferView"),
+            (("accessors", 1), "byteOffset", 1, "invalid indices accessor byteOffset or alignment"),
+            (("bufferViews", 1), "byteStride", 4, "invalid indices bufferView byteStride"),
+        ):
+            with self.subTest(path=path, key=key, value=value):
+                self.write_glb_with(path, key, value)
+                self.assertEqual(checker.check_kit(self.root), [f"{self.slab}: {reason}"])
+
+    def test_rejects_invalid_position_evidence_even_with_indices(self):
+        for path, key, value, reason in (
+            (("accessors", 0), "type", "VEC2", "POSITION accessor must be a FLOAT VEC3"),
+            (("accessors", 0), "count", 4, "POSITION accessor extends outside its bufferView"),
+            (("bufferViews", 0), "byteStride", 16, "POSITION accessor extends outside its bufferView"),
+            (("bufferViews", 0), "byteStride", 8, "invalid POSITION bufferView byteStride"),
+            (("bufferViews", 0), "byteStride", None, "invalid POSITION bufferView byteStride"),
+        ):
+            with self.subTest(path=path, key=key, value=value):
+                self.write_glb_with(path, key, value)
+                self.assert_rejected(self.slab, reason)
+
+    def test_rejects_index_values_outside_the_position_accessor(self):
+        for component, code in ((5121, "B"), (5123, "H"), (5125, "I")):
+            document = gltf()
+            accessor = document["accessors"][1]
+            view = document["bufferViews"][1]
+            accessor.update(componentType=component, count=30, byteOffset=4)
+            view["byteOffset"] = len(POSITIONS) + 4
+            triangle = struct.Struct(f"<3{code}")
+            view["byteLength"] = 4 + 10 * triangle.size
+            document["buffers"][0]["byteLength"] = view["byteOffset"] + view["byteLength"]
+            prefix = POSITIONS + b"\xff" * 8 + triangle.pack(0, 1, 2) * 9
+            with self.subTest(component=component):
+                self.slab.write_bytes(glb(document, prefix + triangle.pack(0, 1, 2)))
+                self.assertEqual(checker.check_kit(self.root), [])
+                self.slab.write_bytes(glb(document, prefix + triangle.pack(0, 1, 3)))
+                self.assert_rejected(self.slab, "index value 3 is out of range for 3 POSITION vertices")
+
+    def test_requires_positive_integer_counts_on_both_accessors(self):
+        for index, field in ((0, "POSITION"), (1, "indices")):
+            reason = f"{field} accessor count must be a positive integer"
+            for value in (0, -3, 3.0, True, "3"):
+                with self.subTest(field=field, value=value):
+                    self.write_glb_with(("accessors", index), "count", value)
+                    self.assert_rejected(self.slab, reason)
+            document = gltf()
+            del document["accessors"][index]["count"]
+            self.slab.write_bytes(glb(document))
+            self.assert_rejected(self.slab, reason)
+
+    def test_rejects_incomplete_nonindexed_triangle(self):
+        document = gltf()
+        del document["meshes"][0]["primitives"][0]["indices"]
+        document["accessors"][0]["count"] = 2
+        self.slab.write_bytes(glb(document))
+        self.assert_rejected(self.slab, "TRIANGLES element count must be divisible by 3")
+
+    def write_glb_with(self, path, key, value):
+        document = target = gltf()
+        for part in path:
+            target = target[part]
+        target[key] = value
+        self.slab.write_bytes(glb(document))
+
+
+if __name__ == "__main__":
+    unittest.main()

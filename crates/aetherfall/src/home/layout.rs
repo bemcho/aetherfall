@@ -1,6 +1,6 @@
 //! App data for the Table's grey-box scene and HUD.
 
-use af_home::ids::BenchId;
+use af_home::ids::{BenchId, PlotId};
 use af_sim::ids::{Faction, IslandId};
 use gt_camera::Orbit;
 use serde::Deserialize;
@@ -30,6 +30,10 @@ pub struct TableLayout {
     pub vault: VaultLayout,
     pub watch_stair: WatchStairLayout,
     pub fallow: FallowLayout,
+    pub ring: RingLayout,
+    pub kite: KiteLayout,
+    pub case_offset_m: [i32; 2],
+    pub shelf_box_m: [i32; 3],
     pub use_props: BTreeMap<String, Place>,
     pub event_places: BTreeMap<String, Place>,
 }
@@ -52,9 +56,10 @@ pub enum Place {
     TreeWall,
     CovenantLamp,
     WatchStair,
+    Plot(PlotId),
 }
 
-const REQUIRED_PLACES: [Place; 9] = [
+const REQUIRED_PLACES: [Place; 11] = [
     Place::WeighHouse,
     Place::Cradle,
     Place::TallyWall,
@@ -64,6 +69,8 @@ const REQUIRED_PLACES: [Place; 9] = [
     Place::TreeWall,
     Place::CovenantLamp,
     Place::WatchStair,
+    Place::Plot(PlotId(0)),
+    Place::Plot(PlotId(1)),
 ];
 
 impl Place {
@@ -73,13 +80,19 @@ impl Place {
             Self::Cradle => "cradle",
             Self::TallyWall => "tally_wall",
             Self::Vault => "vault",
-            Self::BenchHall(BenchId(id)) => return format!("bench_hall_{}", u16::from(*id) + 1),
+            Self::BenchHall(BenchId(id)) => return numbered_key("bench_hall", *id),
             Self::TreeWall => "tree_wall",
             Self::CovenantLamp => "covenant_lamp",
             Self::WatchStair => "watch_stair",
+            Self::Plot(PlotId(id)) => return numbered_key("plot", *id),
         }
         .to_owned()
     }
+}
+
+/// Ids count from zero in the sim; the player-facing keys count from one.
+fn numbered_key(prefix: &str, id: u8) -> String {
+    format!("{prefix}_{}", u16::from(id) + 1)
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,6 +169,22 @@ pub struct FallowLayout {
     pub view_distance_m: i32,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RingLayout {
+    pub segments: u16,
+    pub radius_m: i32,
+    pub height_m: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KiteLayout {
+    pub at_m: [i32; 2],
+    pub height_m: i32,
+    pub line_m: i32,
+}
+
 // Doubled metres keep half-metre edges exact for odd box sizes.
 struct Footprint {
     min: [i64; 2],
@@ -193,6 +222,13 @@ impl TableLayout {
             .unwrap_or_else(|| panic!("table.ron: places: missing {}", place.key()))
     }
 
+    /// Where the sealed case stands: Bench 1's hall centre moved by `case_offset_m`.
+    pub fn case_centre_m(&self) -> [i32; 2] {
+        let hall = self.place_box(Place::BenchHall(BenchId(0))).centre_m;
+        let offset = self.case_offset_m;
+        [0, 1].map(|axis| hall[axis].saturating_add(offset[axis]))
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.deck.size_m.iter().any(|&size| size <= 0) {
             return Err(table_error("deck.size_m", "dimensions must be positive"));
@@ -224,7 +260,9 @@ impl TableLayout {
             }
         }
         self.camera.validate(&deck, self.fallow.spot_m)?;
-        self.validate_hud_layout()
+        self.validate_hud_layout()?;
+        self.validate_bench_scene(&deck)?;
+        self.validate_shelf_box()
     }
 
     fn validate_places(&self) -> Result<(), String> {
@@ -296,16 +334,12 @@ impl TableLayout {
     }
 
     fn validate_hud_layout(&self) -> Result<(), String> {
-        for (field, value) in [
+        require_positive(&[
             ("hud.stack_flash_days", i32::from(self.hud.stack_flash_days)),
             ("lamp.segments", i32::from(self.lamp.segments)),
             ("vault.light.range_m", self.vault.light.range_m),
             ("watch_stair.steps", i32::from(self.watch_stair.steps)),
-        ] {
-            if value <= 0 {
-                return Err(table_error(field, "must be positive"));
-            }
-        }
+        ])?;
         let colour = &self.vault.light.colour;
         if !colour
             .strip_prefix('#')
@@ -332,6 +366,49 @@ impl TableLayout {
                 "old-script-found",
             ],
         )
+    }
+
+    fn validate_bench_scene(&self, deck: &Footprint) -> Result<(), String> {
+        require_positive(&[
+            ("ring.segments", i32::from(self.ring.segments)),
+            ("ring.radius_m", self.ring.radius_m),
+            ("ring.height_m", self.ring.height_m),
+            ("kite.height_m", self.kite.height_m),
+            ("kite.line_m", self.kite.line_m),
+        ])?;
+        if !deck.contains_point(self.kite.at_m) {
+            return Err(table_error("kite.at_m", "must lie on the deck"));
+        }
+        if !deck.contains_point(self.case_centre_m()) {
+            return Err(table_error(
+                "case_offset_m",
+                "the sealed case must lie on the deck",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_shelf_box(&self) -> Result<(), String> {
+        if self.shelf_box_m.iter().any(|&size| size <= 0) {
+            return Err(table_error("shelf_box_m", "dimensions must be positive"));
+        }
+        let [width, depth, _] = self.shelf_box_m;
+        let plots = self
+            .places
+            .iter()
+            .filter(|box_| matches!(box_.place, Place::Plot(_)));
+        for plot in plots {
+            let [plot_width, plot_depth, _] = plot.size_m;
+            let plot_footprint = Footprint::centred(plot.centre_m, [plot_width, plot_depth]);
+            let shelf_footprint = Footprint::centred(plot.centre_m, [width, depth]);
+            if !plot_footprint.contains(&shelf_footprint) {
+                return Err(table_error(
+                    "shelf_box_m",
+                    format!("does not fit on {}", plot.place.key()),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn validate_place_map(
@@ -489,6 +566,15 @@ fn validate_zoom(field: &str, distance_m: i32) -> Result<(), String> {
     Ok(())
 }
 
+fn require_positive(fields: &[(&str, i32)]) -> Result<(), String> {
+    for &(field, value) in fields {
+        if value <= 0 {
+            return Err(table_error(field, "must be positive"));
+        }
+    }
+    Ok(())
+}
+
 fn table_error(field: &str, message: impl std::fmt::Display) -> String {
     format!("table.ron: {field}: {message}")
 }
@@ -545,7 +631,7 @@ mod tests {
     #[test]
     fn the_builtin_table_has_one_box_per_place() {
         let table = builtin_table();
-        assert_eq!(table.places.len(), 9);
+        assert_eq!(table.places.len(), 11);
         assert_eq!(
             table.place_box(Place::BenchHall(BenchId(0))).centre_m,
             [-60, 270]
@@ -557,6 +643,31 @@ mod tests {
         assert_eq!(Place::WeighHouse.key(), "weigh_house");
         assert_eq!(Place::BenchHall(BenchId(0)).key(), "bench_hall_1");
         assert_eq!(Place::WatchStair.key(), "watch_stair");
+    }
+
+    #[test]
+    fn plot_keys_are_numbered_from_one() {
+        assert_eq!(Place::Plot(PlotId(0)).key(), "plot_1");
+        assert_eq!(Place::Plot(PlotId(1)).key(), "plot_2");
+        assert_eq!(Place::Plot(PlotId(u8::MAX)).key(), "plot_256");
+        let table = builtin_table();
+        for plot in [PlotId(0), PlotId(1)] {
+            let boxes = table
+                .places
+                .iter()
+                .filter(|box_| box_.place == Place::Plot(plot))
+                .count();
+            assert_eq!(boxes, 1, "{}", Place::Plot(plot).key());
+        }
+    }
+
+    #[test]
+    fn the_two_plots_are_flat_grey_boxes() {
+        let table = builtin_table();
+        let first = table.place_box(Place::Plot(PlotId(0)));
+        let second = table.place_box(Place::Plot(PlotId(1)));
+        assert_eq!((first.centre_m, first.size_m), ([-200, 330], [60, 40, 1])); // V2 L1528
+        assert_eq!((second.centre_m, second.size_m), ([40, 340], [60, 40, 1]));
     }
 
     #[test]
@@ -610,19 +721,42 @@ mod tests {
             parse_table(&duplicate).unwrap_err(),
             "table.ron: places[6].place: duplicate bench_hall_1"
         );
-        let missing: String = TABLE_RON
-            .lines()
-            .filter(|line| !line.contains("BenchHall(1)"))
-            .collect::<Vec<_>>()
-            .join("\n");
         assert_eq!(
-            parse_table(&missing).unwrap_err(),
+            parse_table(&without_lines_containing("BenchHall(1)")).unwrap_err(),
             "table.ron: places: missing bench_hall_2"
         );
         let unknown = TABLE_RON.replace("BenchHall(1)", "BenchHall(2)");
         assert_eq!(
             parse_table(&unknown).unwrap_err(),
             "table.ron: places[6].place: unexpected bench_hall_3"
+        );
+    }
+
+    fn without_lines_containing(needle: &str) -> String {
+        TABLE_RON
+            .lines()
+            .filter(|line| !line.contains(needle))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn both_plots_are_required_and_no_third_is_allowed() {
+        assert_eq!(
+            parse_table(&without_lines_containing("Plot(0)")).unwrap_err(),
+            "table.ron: places: missing plot_1"
+        );
+        assert_eq!(
+            parse_table(&without_lines_containing("Plot(1)")).unwrap_err(),
+            "table.ron: places: missing plot_2"
+        );
+        assert_eq!(
+            parse_table(&TABLE_RON.replace("Plot(1)", "Plot(0)")).unwrap_err(),
+            "table.ron: places[10].place: duplicate plot_1"
+        );
+        assert_eq!(
+            parse_table(&TABLE_RON.replace("Plot(1)", "Plot(2)")).unwrap_err(),
+            "table.ron: places[10].place: unexpected plot_3"
         );
     }
 
@@ -638,7 +772,7 @@ mod tests {
     fn the_camera_starts_on_the_table_at_home_zoom() {
         let camera = builtin_table().camera;
         assert_eq!(camera.bounds_m, [[-600, -400], [600, 400]]);
-        assert_eq!(camera.start_focus_m, [0, 0]);
+        assert_eq!(camera.start_focus_m, [135, 265]); // M10 Task 10, MOCK Main
         assert_eq!(camera.start_distance_m, 900);
         for (original, replacement, field) in [
             ("(600, 400)", "(601, 400)", "camera.bounds_m"),
@@ -648,8 +782,8 @@ mod tests {
                 "camera.bounds_m",
             ),
             (
-                "start_focus_m: (0, 0)",
-                "start_focus_m: (0, 401)",
+                "start_focus_m: (135, 265)",
+                "start_focus_m: (135, 401)",
                 "camera.start_focus_m",
             ),
             (
@@ -824,9 +958,82 @@ mod tests {
     }
 
     #[test]
+    fn the_builtin_table_has_the_m10_scene_numbers() {
+        let table = builtin_table();
+        assert_eq!(table.ring.segments, 20);
+        assert_eq!((table.ring.radius_m, table.ring.height_m), (24, 30));
+        assert_eq!(table.kite.at_m, [260, 400]);
+        assert_eq!((table.kite.height_m, table.kite.line_m), (40, 60));
+        assert_eq!(table.case_offset_m, [0, 30]);
+        assert_eq!(table.case_centre_m(), [-60, 300]);
+        assert_eq!(table.shelf_box_m, [40, 20, 8]);
+    }
+
+    #[test]
+    fn m10_layout_fields_are_required_and_deny_unknown_fields() {
+        for (original, replacement, field) in [
+            (
+                "ring: (segments: 20, radius_m: 24, height_m: 30),",
+                "",
+                "ring",
+            ),
+            (
+                "kite: (at_m: (260, 400), height_m: 40, line_m: 60),",
+                "",
+                "kite",
+            ),
+            ("case_offset_m: (0, 30),", "", "case_offset_m"),
+            ("shelf_box_m: (40, 20, 8),", "", "shelf_box_m"),
+            ("radius_m: 24", "radius: 24", "radius"),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            assert!(error.starts_with("table.ron: (parse):"), "{error}");
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn malformed_m10_values_name_their_field() {
+        for (original, replacement, field) in [
+            ("segments: 20", "segments: 0", "ring.segments"),
+            ("radius_m: 24", "radius_m: 0", "ring.radius_m"),
+            ("height_m: 30", "height_m: 0", "ring.height_m"),
+            ("height_m: 40", "height_m: 0", "kite.height_m"),
+            ("line_m: 60", "line_m: 0", "kite.line_m"),
+            ("at_m: (260, 400)", "at_m: (260, 401)", "kite.at_m"),
+            // Bench 1's hall stands at y 270, so 131 puts the case 1 m past the south rim.
+            (
+                "case_offset_m: (0, 30)",
+                "case_offset_m: (0, 131)",
+                "case_offset_m",
+            ),
+            (
+                "shelf_box_m: (40, 20, 8)",
+                "shelf_box_m: (40, 20, 0)",
+                "shelf_box_m",
+            ),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            assert!(
+                error.starts_with(&format!("table.ron: {field}:")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shelf_box_wider_than_a_plot_names_the_plot() {
+        let wide = TABLE_RON.replacen("shelf_box_m: (40, 20, 8)", "shelf_box_m: (61, 20, 8)", 1);
+        assert_eq!(
+            parse_table(&wide).unwrap_err(),
+            "table.ron: shelf_box_m: does not fit on plot_1"
+        );
+    }
+
+    #[test]
     fn the_table_orbit_uses_layout_start_and_camera_bounds() {
         let orbit = table_orbit(&builtin_table());
-        assert_eq!(orbit.focus, [0.0, 1_600.0, 0.0]);
+        assert_eq!(orbit.focus, [135.0, 1_600.0, 265.0]);
         assert_eq!(orbit.yaw, 0.0);
         assert_eq!(orbit.pitch, 60.0_f32.to_radians());
         assert_eq!(orbit.distance, 900.0);

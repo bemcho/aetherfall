@@ -9,6 +9,7 @@ mod fog;
 pub mod home;
 mod hud;
 mod input;
+pub mod mock_ui;
 mod pause;
 mod pick;
 mod readout;
@@ -26,8 +27,35 @@ pub mod widgets;
 #[path = "soldiers/animation.rs"]
 mod soldier_animation;
 #[cfg(test)]
+#[path = "soldiers/assets.rs"]
+mod soldier_assets;
+#[cfg(test)]
+#[path = "soldiers/burst.rs"]
+mod soldier_burst;
+#[cfg(test)]
+#[path = "soldiers/events.rs"]
+mod soldier_events;
+#[cfg(test)]
+#[path = "soldiers/formation.rs"]
+mod soldier_formation;
+#[cfg(test)]
+#[path = "soldiers/lod.rs"]
+mod soldier_lod;
+#[cfg(test)]
+#[path = "soldier_probe/clock.rs"]
+mod soldier_probe_clock;
+#[cfg(test)]
+#[path = "soldier_probe/config.rs"]
+mod soldier_probe_config;
+#[cfg(test)]
 #[path = "soldiers/proxy.rs"]
 mod soldier_proxy;
+#[cfg(test)]
+#[path = "soldiers/retirement.rs"]
+mod soldier_retirement;
+#[cfg(test)]
+#[path = "soldiers/surfaces.rs"]
+mod soldier_surfaces;
 
 use bevy::prelude::*;
 use gt_camera::OrbitCameraPlugin;
@@ -101,6 +129,14 @@ impl Plugin for AetherfallPlugin {
         let args = &self.args;
         let flags =
             args::parse(args).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        if let Some(board) = flags.mock_board {
+            mock_ui::add_mock_board(app, board)
+                .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+            if flags.agent_playtest {
+                mock_ui::add_agent_quit(app);
+            }
+            return;
+        }
         let game =
             build_match(&flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
         app.init_state::<AppState>()

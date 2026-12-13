@@ -36,17 +36,12 @@ mod tests {
         for split_ms in [[16, 24, 10], [4, 45, 1], [1, 1, 48]] {
             let mut clock = Clock::default();
             let mut physics_steps = 0;
-            let mut match_steps = 0;
-            let mut match_remainder = 0;
             for ms in split_ms.into_iter().cycle().take(60) {
                 let (steps, dropped) = clock.take(Duration::from_millis(ms), true);
                 assert_eq!(dropped, 0);
                 physics_steps += steps;
-                match_remainder += ms;
-                match_steps += match_remainder / 50;
-                match_remainder %= 50;
             }
-            assert_eq!((physics_steps, match_steps, clock.fraction), (120, 20, 0));
+            assert_eq!((physics_steps, clock.fraction), (120, 0));
         }
     }
 
@@ -55,11 +50,19 @@ mod tests {
         let mut clock = Clock::default();
         assert_eq!(clock.take(Duration::from_nanos(8_333_333), true), (0, 0));
         assert_eq!(clock.fraction, 999_999_960);
-        assert!((0.0..1.0).contains(&clock.alpha()));
+        assert!((0.99..1.0).contains(&clock.alpha()));
 
         assert_eq!(clock.take(Duration::from_nanos(1), true), (1, 0));
         assert_eq!(clock.fraction, 80);
-        assert!((0.0..1.0).contains(&clock.alpha()));
+        assert!((0.0..0.000_001).contains(&clock.alpha()));
+    }
+
+    #[test]
+    fn soldiers_probe_drops_steps_only_above_the_cap() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.take(Duration::from_nanos(66_666_667), true), (8, 0));
+        assert_eq!(clock.take(Duration::from_millis(75), true), (8, 1));
+        assert_eq!(clock.take(Duration::ZERO, true), (0, 0));
     }
 
     #[test]

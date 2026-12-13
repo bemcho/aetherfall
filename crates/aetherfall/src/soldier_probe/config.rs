@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use bevy::asset::io::AssetSourceBuilder;
-use bevy::prelude::*;
+use bevy::prelude::{App, AssetApp, Resource};
 
 const ASSETS_ENV: &str = "AETHERFALL_SOLDIER_PROBE_ASSETS";
 const TRACE_ENV: &str = "AETHERFALL_SOLDIER_PROBE_TRACE";
@@ -181,6 +181,7 @@ impl Trial {
 #[cfg(test)]
 mod soldiers_probe_tests {
     use super::*;
+    use bevy::asset::io::AssetSourceBuilders;
 
     #[cfg(not(windows))]
     const PATHS: (&str, &str) = ("/probe/assets", "/probe/probe.csv");
@@ -254,11 +255,37 @@ mod soldiers_probe_tests {
     }
 
     #[test]
-    fn config_checks_the_trial_before_the_environment() {
+    fn config_checks_the_trial_before_requiring_paths() {
+        assert_eq!(Config::parse("capsule").unwrap_err(), invalid("capsule"));
         assert_eq!(
             Config::parse_with("capsule", None, None).unwrap_err(),
             invalid("capsule")
         );
+    }
+
+    #[test]
+    fn config_registers_the_probe_asset_source() {
+        let (assets, trace) = PATHS;
+        let config = config(Some(assets), Some(trace)).unwrap();
+        let mut app = App::new();
+
+        config.register_source(&mut app);
+
+        let mut sources = app.world_mut().resource_mut::<AssetSourceBuilders>();
+        assert!(sources.get_mut("soldier-probe").is_some());
+    }
+
+    #[test]
+    fn tiers_keep_their_models_and_scales() {
+        assert_eq!(Tier::Stock.model(), "soldier-probe://soldier_rigged.glb");
+        assert!((Tier::Stock.scale() - 1.84).abs() <= f32::EPSILON);
+        for (tier, model) in [
+            (Tier::High, "soldier-probe://probe-80000.glb"),
+            (Tier::Medium, "soldier-probe://probe-6000.glb"),
+        ] {
+            assert_eq!(tier.model(), model);
+            assert!((tier.scale() * 0.977_325 - 1.65).abs() <= f32::EPSILON);
+        }
     }
 
     #[test]
@@ -302,6 +329,36 @@ mod soldiers_probe_tests {
                 hit: Hit::Rear,
             })
         );
+    }
+
+    #[test]
+    fn trial_accepts_the_other_counts_and_surface_controls() {
+        for (text, capacity, surface, hit) in [
+            (
+                "fall,high,wide,5,lean,stride",
+                5,
+                Surface::Lean,
+                Hit::Stride,
+            ),
+            (
+                "fall,medium,close,10,rim,offcentre",
+                10,
+                Surface::Rim,
+                Hit::OffCentre,
+            ),
+            (
+                "fall,high,fixture,1,disappearing,idle",
+                1,
+                Surface::Disappearing,
+                Hit::Idle,
+            ),
+        ] {
+            let trial = Trial::parse(text).unwrap();
+            assert_eq!(
+                (trial.capacity, trial.surface, trial.hit),
+                (capacity, surface, hit)
+            );
+        }
     }
 
     #[test]
