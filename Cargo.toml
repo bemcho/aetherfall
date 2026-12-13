@@ -15,7 +15,7 @@ ron = "0.12"
 sha2 = "0.10"
 libm = "=0.2.16"
 png = "0.18"
-af_sim ={ path = "crates/af_sim" }
+af_sim = { path = "crates/af_sim" }
 af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
 gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "ad66bbb26f40a281a22212af0a4a399d5eb23105" }
