@@ -12,6 +12,7 @@ from check_rock_preview import SIZE, SKY, check_walk
 
 # Fixture geometry comes from the ordinary walk captures.
 BENCH_TRACK_X = (45, 266)
+PAUSE_SHOTS = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
 
 
 def shot_path(directory, shot):
@@ -39,6 +40,22 @@ def write_preview_frames(directory):
     ImageDraw.Draw(restored).rectangle((500, 300, 555, 355), fill=(210, 210, 210))
     for shot in ("home-light-original", "home-closed", "home-return-1", "home-return-2"):
         save(shot, restored)
+
+    save("home-start-later", startup)
+    paused = startup.point(lambda value: value // 2)
+    draw = ImageDraw.Draw(paused)
+    draw.rounded_rectangle((380, 231, 899, 488), radius=8, fill=(30, 39, 49))
+    draw.text((405, 262), "Paused", fill="white")
+    for top, label, fill in (
+        (306, "Resume", (222, 179, 78)),
+        (364, "Settings", (39, 48, 59)),
+        (420, "Quit", (39, 48, 59)),
+    ):
+        draw.rounded_rectangle((405, top, 874, top + 43), radius=6, fill=fill)
+        draw.text((426, top + 16), label, fill="black" if label == "Resume" else "white")
+    save("home-pause", paused)
+    save("home-pause-later", paused.point(lambda value: value + 3))
+    save("home-resumed", restored)
 
     sky = startup.copy()
     ImageDraw.Draw(sky).rectangle((1010, 500, 1279, 719), fill=(68, 87, 108))
@@ -110,6 +127,62 @@ class RockPreviewPixelTests(unittest.TestCase):
             self.assertIn(label, report)
         for hall in (1, 2):
             self.assertIn(f"F5 Bench {hall} progress (bench-open -> bench-progress): 114 -> 222 brass pixels", report)
+
+    def test_accepts_legacy_walk_without_pause_samples(self):
+        for shot in PAUSE_SHOTS:
+            shot_path(self.frames, shot).unlink()
+        report = "\n".join(check_walk(self.frames))
+        self.assertIn("F9 restores Home 2", report)
+        self.assertNotIn("Escape", report)
+
+    def test_accepts_pause_sequence_with_still_home_and_resume_drift(self):
+        report = "\n".join(check_walk(self.frames))
+        for label in (
+            "home-start -> home-start-later", "Escape opens Pause",
+            "home-pause -> home-pause-later", "Escape restores Home (home-start -> home-resumed)",
+        ):
+            self.assertIn(label, report)
+
+    def test_rejects_scrim_without_pause_overlay(self):
+        with Image.open(shot_path(self.frames, "home-start")) as home:
+            scrim_only = home.point(lambda value: value // 2)
+        for shot in ("home-pause", "home-pause-later"):
+            scrim_only.save(shot_path(self.frames, shot))
+        with self.assertRaisesRegex(ValueError, "Escape opens Pause"):
+            check_walk(self.frames)
+
+    def test_rejects_local_movement_behind_settled_pause_overlay(self):
+        path = shot_path(self.frames, "home-pause-later")
+        with Image.open(path) as paused:
+            ImageDraw.Draw(paused).rectangle((316, 269, 345, 298), fill=(120, 120, 120))
+            paused.save(path)
+        with self.assertRaisesRegex(ValueError, "Pause stays stable"):
+            check_walk(self.frames)
+
+    def test_rejects_failed_resume(self):
+        for source in ("home-pause-later", "home-light-night"):
+            with self.subTest(source=source):
+                shutil.copyfile(shot_path(self.frames, source), shot_path(self.frames, "home-resumed"))
+                with self.assertRaisesRegex(ValueError, "Escape restores Home"):
+                    check_walk(self.frames)
+
+    def test_rejects_incomplete_pause_samples(self):
+        for shot in PAUSE_SHOTS:
+            with self.subTest(shot=shot):
+                path = shot_path(self.frames, shot)
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, rf"rock-preview-{shot}\.png"):
+                    check_walk(self.frames)
+                shutil.copyfile(shot_path(self.valid, shot), path)
+
+    def test_rejects_invalid_pause_samples(self):
+        path = shot_path(self.frames, "home-pause-later")
+        path.write_bytes(b"not a PNG")
+        with self.assertRaisesRegex(ValueError, r"rock-preview-home-pause-later\.png: cannot decode PNG"):
+            check_walk(self.frames)
+        Image.new("RGB", (1280, 719)).save(path)
+        with self.assertRaisesRegex(ValueError, r"rock-preview-home-pause-later\.png: expected 1280x720 PNG"):
+            check_walk(self.frames)
 
     def test_rejects_duplicate_frames_at_visible_changes(self):
         cases = (
