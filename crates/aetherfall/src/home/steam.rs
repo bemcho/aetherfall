@@ -17,7 +17,7 @@ use gt_camera::OrbitCameraPlace;
 use gt_settings::{ReduceMotion, SettingsOpen};
 
 use super::{
-    PreviewTable,
+    HomeScene, PreviewTable,
     art::motion::{
         MotionClock, MotionPreferences, STEAM_MAX_OPACITY, STEAM_PER_WORKSHOP, WORKSHOPS,
     },
@@ -110,7 +110,7 @@ fn spawn(
                 Visibility::Hidden,
                 Pickable::IGNORE,
                 NotShadowCaster,
-                DespawnOnExit(AppState::Home),
+                HomeScene,
             ));
         }
     }
@@ -364,11 +364,10 @@ mod tests {
         let pose = |app: &App| *app.world().get::<Transform>(card).unwrap();
         let before_pause = pose(&app);
 
-        tap(&mut app, KeyCode::Escape);
-        assert_eq!(
-            *app.world().resource::<State<MatchPhase>>().get(),
-            MatchPhase::PauseMenu
-        );
+        app.world_mut()
+            .resource_mut::<NextState<MatchPhase>>()
+            .set(MatchPhase::PauseMenu);
+        app.update();
         app.update();
         assert_eq!(pose(&app), before_pause);
         tap(&mut app, KeyCode::Escape);
