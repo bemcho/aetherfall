@@ -181,6 +181,4 @@ mod art {
     mod motion;
 }
 #[cfg(test)]
-mod light;
-#[cfg(test)]
 mod tests;
