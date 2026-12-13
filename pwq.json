@@ -3,7 +3,7 @@
   "parallel_builds": true,
   "phases": {
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings"]},
-    "test": {"run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; else cargo test --workspace \"$@\"; fi"]},
+    "test": {"run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; else cargo test --workspace \"$@\"; fi"]},
     "gate": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]},
     "build": {
       "run": ["cargo build --profile playtest -p aetherfall", "cargo build --profile playtest -p af_headless"],
@@ -14,7 +14,7 @@
       "mem_gb": 12,
       "gpu_target": 90,
       "walk_slots": 4,
-      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35]],
+      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35], [36, 36], [37, 37], [38, 38], [39, 39]],
       "run": [
         "sh tools/walk_vigil.sh \"$@\"",
         "bash tools/verify_resize.sh",
@@ -51,7 +51,11 @@
         "grep -Fq 'Sim 900: CountdownStarted { section: SectionId(13), by: Some(West) }' \"$PWQ_TREE/target/playtest/walk-tide-fall-under/game.log\"",
         "sh \"$PWQ_TREE/tools/walk_firefight.sh\" \"$@\"",
         "sh \"$PWQ_TREE/tools/walk_rock_preview.sh\"",
-        "sh \"$PWQ_TREE/tools/walk_dialogs.sh\""
+        "sh \"$PWQ_TREE/tools/walk_dialogs.sh\"",
+        "sh \"$PWQ_TREE/tools/walk_firefight.sh\" --contact-zoom 200 \"$@\"",
+        "sh \"$PWQ_TREE/tools/walk_firefight.sh\" --contact-zoom 1500 \"$@\"",
+        "sh \"$PWQ_TREE/tools/walk_firefight.sh\" --offscreen-ping \"$@\"",
+        "sh \"$PWQ_TREE/tools/walk_retained_fonts.sh\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     }

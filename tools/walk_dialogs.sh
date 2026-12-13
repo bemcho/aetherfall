@@ -64,25 +64,94 @@ focused_button() {
                 y = int(top + h / 2)
                 first = left
                 past_last = left + w
+                first_row = top
+                past_last_row = top + h
                 count++
             }
         }
         END {
             if (count != 1) exit 1
-            print x, y, first, past_last
+            print x, y, first, past_last, first_row, past_last_row
         }'
 }
 
+check_button_elevation() {
+    python3 - "$1" "$2" <<'PY' || fail "Expected raised brass bevel in $1"
+from statistics import median
+import subprocess
+import sys
+
+path, bounds = sys.argv[1:]
+_, _, left, right, top, bottom = map(int, bounds.split())
+# Use the middle half of the button to stay clear of rounded corners.
+inset = (right - left) // 4
+width = right - left - 2 * inset
+first_row = top - 2
+height = bottom + 3 - first_row
+rgb = subprocess.check_output([
+    "convert", path, "-colorspace", "sRGB",
+    "-crop", f"{width}x{height}+{left + inset}+{first_row}",
+    "-depth", "8", "rgb:-",
+])
+if len(rgb) != 3 * width * height:
+    sys.exit(1)
+
+
+def row(y):
+    offset = (y - first_row) * width * 3
+    pixels = rgb[offset:offset + width * 3]
+    return zip(pixels[::3], pixels[1::3], pixels[2::3])
+
+
+def luma(red, green, blue):
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def bevel(edge, inboard, direction):
+    fill = median(luma(*pixel) for y in inboard for pixel in row(y))
+    # Allow for rasterization and the darker bevel falling outside the brass
+    # mask. Stop before the separate focus outline, which has a 3 px offset.
+    for y in range(edge - 2, edge + 3):
+        # Require warm pixels with visible contrast across two thirds of the strip.
+        hits = sum(
+            red - green >= 12 and green - blue >= 24
+            and direction * (luma(red, green, blue) - fill) >= 18
+            for red, green, blue in row(y)
+        )
+        if hits * 3 >= width * 2:
+            return True
+    return False
+
+
+# Board 11 lights the upper brass edge and darkens the lower one. Requiring
+# both directions distinguishes the bevel from a uniform border or fill ramp.
+sys.exit(not (bevel(top, range(top + 4, top + 8), 1)
+              and bevel(bottom, range(bottom - 8, bottom - 4), -1)))
+PY
+}
+
 quit_targets() {
-    cancel=$(focused_button "$1") || return 1
-    quit=$(focused_button "$2") || return 1
-    printf '%s\n' "$cancel" "$quit" | awk '
+    printf '%s\n' "$1" "$2" | awk '
         NR == 1 { cx = $1; cy = $2; right = $4 }
         NR == 2 && $3 >= right && $2 >= cy - 8 && $2 <= cy + 8 {
             printf "at:%d:%d at:%d:%d\n", $1, $2, cx, cy
             found = 1
         }
         END { if (!found) exit 1 }'
+}
+
+check_hover_focus() {
+    focus=$(focused_button "$1") || fail "Expected one brass focus button in $1"
+    IFS=' ' read -r hover_x hover_y _ <<EOF
+$focus
+EOF
+    keyboard_y=${2##*:}
+    delta_y=$((hover_y - keyboard_y))
+    # Hover can lift the face 2 px. Allow one more vertical pixel for rounding.
+    if [ "at:$hover_x" != "${2%:*}" ] || [ "$delta_y" -lt -3 ] || [ "$delta_y" -gt 3 ]; then
+        fail "Expected brass focus near $2 in $1, found at:$hover_x:$hover_y"
+    fi
+    check_button_elevation "$1" "$focus"
 }
 
 open_pause='key:Escape:0.2 sleep:0.5'
@@ -98,8 +167,15 @@ key:Escape:0.2 sleep:0.5 key:Escape:0.2 sleep:0.5 $open_pause shot:pause
 $open_quit shot:quit-cancel-focus key:Right:0.2 sleep:0.5 shot:quit-quit-focus
 key:Return:0.2" resolution-confirm settings pause quit-cancel-focus quit-quit-focus
 
-points=$(quit_targets "$out/$keyboard-quit-cancel-focus.png" "$out/$keyboard-quit-quit-focus.png") \
-    || fail "Could not locate distinct horizontal Cancel and Quit focus buttons in $out"
+cancel_shot="$out/$keyboard-quit-cancel-focus.png"
+quit_shot="$out/$keyboard-quit-quit-focus.png"
+if ! cancel_focus=$(focused_button "$cancel_shot") ||
+    ! quit_focus=$(focused_button "$quit_shot") ||
+    ! points=$(quit_targets "$cancel_focus" "$quit_focus"); then
+    fail "Could not locate distinct horizontal Cancel and Quit focus buttons in $out"
+fi
+check_button_elevation "$cancel_shot" "$cancel_focus"
+check_button_elevation "$quit_shot" "$quit_focus"
 quit_at=${points% *}
 cancel_at=${points#* }
 
@@ -108,4 +184,7 @@ capture "$keyboard-hover" "$size" "sleep:1 resize:roadside:${size%x*}:${size#*x}
 $quit_at sleep:0.5 shot:quit-hover $cancel_at sleep:0.5 shot:cancel-hover
 $quit_at sleep:0.3 click:1" quit-hover cancel-hover
 
-printf '%s\n' 'Captured 720x400 1x dialog evidence from two clean Home exits.'
+check_hover_focus "$out/$keyboard-hover-quit-hover.png" "$quit_at"
+check_hover_focus "$out/$keyboard-hover-cancel-hover.png" "$cancel_at"
+
+printf '%s\n' 'Verified 720x400 1x dialog evidence and raised Cancel and Quit on keyboard and hover from two clean Home exits.'

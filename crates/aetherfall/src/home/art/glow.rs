@@ -28,6 +28,9 @@ struct GlowMaterials {
     teal: Handle<StandardMaterial>,
 }
 
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::home) struct UpdateGlow;
+
 pub(crate) fn glow_strength(daylight_pm: u32) -> f32 {
     let daylight =
         (daylight_pm.clamp(NIGHT_PM, DAY_PM) - NIGHT_PM) as f32 / (DAY_PM - NIGHT_PM) as f32;
@@ -36,7 +39,10 @@ pub(crate) fn glow_strength(daylight_pm: u32) -> f32 {
 
 pub(crate) fn add_glow(app: &mut App) {
     // Apply this frame's daylight before Bevy publishes the material changes.
-    app.add_systems(PostUpdate, update_glow.before(AssetEventSystems));
+    app.add_systems(
+        PostUpdate,
+        update_glow.in_set(UpdateGlow).before(AssetEventSystems),
+    );
 }
 
 fn update_glow(
@@ -55,6 +61,7 @@ fn update_glow(
     let strength = glow_strength(light.daylight_pm);
     let amber = emission(AMBER, strength);
     let teal = emission(TEAL, strength);
+    // Keep two shared handles across Home visits so re-entry only rebinds them.
     let shared = shared.get_or_insert_with(|| GlowMaterials {
         amber: materials.add(insert_material(amber)),
         teal: materials.add(insert_material(teal)),

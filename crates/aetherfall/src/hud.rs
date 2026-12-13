@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use af_sim::{
-    IslandId, Pos3, SectionId, SimEvent, SquadId, TICK_HZ, Target, Tick, map::SectionState, tide,
+    Cover, IslandId, Pos3, SectionId, SimEvent, Squad, SquadId, TICK_HZ, Target, Tick,
+    map::SectionState, tide,
 };
 use bevy::{
     camera::{CameraUpdateSystems, visibility::VisibilitySystems},
@@ -345,63 +346,34 @@ fn sync_readouts(
         visibility.set_if_neq(Visibility::Inherited);
         anchor.0 = transform.translation;
         existing.push(squad.id);
-        let unit = sim.data().unit(squad.unit);
-        let state = readout::readout(
-            squad,
-            unit,
-            sim.cover(squad.id),
-            &sim.data().balance.suppression,
-        );
+        let paint = ReadoutPaint::new(&game, squad);
         for (segment, mut node, mut color) in &mut views.segments {
             if segment.0 == squad.id {
-                let part = (state.health * f32::from(unit.soldiers) - f32::from(segment.1))
-                    .clamp(0.0, 1.0);
-                node.width = Val::Px(READOUT_SEGMENT_WIDTH * part);
-                color.0 = if squad.seat == game.human {
-                    UiTheme::OWN_HEALTH
-                } else {
-                    UiTheme::ENEMY_HEALTH
-                };
+                node.width = paint.segment_width(segment.1);
+                color.0 = paint.health_color;
             }
         }
         for (fill, mut node, mut color) in &mut views.suppression {
             if fill.0 == squad.id {
-                node.width = Val::Percent(state.suppression * 100.0);
-                color.0 = if state.pinned {
-                    UiTheme::PINNED
-                } else {
-                    UiTheme::WARNING
-                };
+                node.width = paint.suppression_width;
+                color.0 = paint.suppression_color;
             }
         }
         for (label, mut node) in &mut views.pinned_labels {
             if label.0 == squad.id {
-                node.display = if state.pinned {
-                    Display::Flex
-                } else {
-                    Display::None
-                };
+                node.display = paint.pinned_display;
             }
         }
         for (label_id, mut node, mut label, mut ink) in &mut views.cover_labels {
             if label_id.0 != squad.id {
                 continue;
             }
-            let value = match state.cover {
-                af_sim::Cover::None => "",
-                af_sim::Cover::Low => text::COVER_LOW,
-                af_sim::Cover::High => text::COVER_HIGH,
-            };
-            node.display = if value.is_empty() {
-                Display::None
-            } else {
-                Display::Flex
-            };
-            label.0 = value.to_owned();
+            node.display = paint.cover_display();
+            label.0 = paint.cover_text.to_owned();
             ink.0 = UiTheme::SECONDARY_TEXT;
         }
     }
-    for (_, view, _) in &views.squads {
+    for (_, view, transform) in &views.squads {
         let Some(squad) = sim.squad(view.0) else {
             continue;
         };
@@ -410,13 +382,83 @@ fn sync_readouts(
         {
             commands.spawn(readout_bundle(
                 squad.id,
+                transform.translation,
+                ReadoutPaint::new(&game, squad),
                 theme.font(UiFont::Mono, UiTheme::HUD_SMALL_PX),
             ));
         }
     }
 }
 
-fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
+struct ReadoutPaint {
+    health_segments: f32,
+    health_color: Color,
+    suppression_width: Val,
+    suppression_color: Color,
+    pinned_display: Display,
+    cover_text: &'static str,
+}
+
+impl ReadoutPaint {
+    fn new(game: &Match, squad: &Squad) -> Self {
+        let sim = &game.sim;
+        let unit = sim.data().unit(squad.unit);
+        let state = readout::readout(
+            squad,
+            unit,
+            sim.cover(squad.id),
+            &sim.data().balance.suppression,
+        );
+        let (pinned_display, suppression_color) = if state.pinned {
+            (Display::Flex, UiTheme::PINNED)
+        } else {
+            (Display::None, UiTheme::WARNING)
+        };
+        Self {
+            health_segments: state.health * f32::from(unit.soldiers),
+            health_color: if squad.seat == game.human {
+                UiTheme::OWN_HEALTH
+            } else {
+                UiTheme::ENEMY_HEALTH
+            },
+            suppression_width: Val::Percent(state.suppression * 100.0),
+            suppression_color,
+            pinned_display,
+            cover_text: match state.cover {
+                Cover::None => "",
+                Cover::Low => text::COVER_LOW,
+                Cover::High => text::COVER_HIGH,
+            },
+        }
+    }
+
+    fn segment_width(&self, index: u8) -> Val {
+        let part = (self.health_segments - f32::from(index)).clamp(0.0, 1.0);
+        Val::Px(READOUT_SEGMENT_WIDTH * part)
+    }
+
+    fn cover_display(&self) -> Display {
+        if self.cover_text.is_empty() {
+            Display::None
+        } else {
+            Display::Flex
+        }
+    }
+}
+
+fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont) -> impl Bundle {
+    let segment = |index| {
+        (
+            ReadoutSegment(id, index),
+            Node {
+                width: paint.segment_width(index),
+                height: Val::Px(5.0),
+                ..default()
+            },
+            BackgroundColor(paint.health_color),
+            Pickable::IGNORE,
+        )
+    };
     let mut pinned_font = mono.clone();
     pinned_font.font_size = FontSize::Px(9.0);
     let mut suppression_track = Node {
@@ -433,7 +475,7 @@ fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
     );
     (
         ReadoutView(id),
-        OverlayAnchor(Vec3::ZERO),
+        OverlayAnchor(anchor),
         hud_chip(Node {
             position_type: PositionType::Absolute,
             width: Val::Px(READOUT_ROOT_WIDTH),
@@ -455,7 +497,7 @@ fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
                 TextColor(UiTheme::PINNED),
                 Pickable::IGNORE,
                 Node {
-                    display: Display::None,
+                    display: paint.pinned_display,
                     ..default()
                 }
             ),
@@ -468,13 +510,7 @@ fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
                     ..default()
                 },
                 Pickable::IGNORE,
-                children![
-                    (ReadoutSegment(id, 0), health_segment()),
-                    (ReadoutSegment(id, 1), health_segment()),
-                    (ReadoutSegment(id, 2), health_segment()),
-                    (ReadoutSegment(id, 3), health_segment()),
-                    (ReadoutSegment(id, 4), health_segment())
-                ]
+                children![segment(0), segment(1), segment(2), segment(3), segment(4)]
             ),
             (
                 suppression_track,
@@ -483,11 +519,11 @@ fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
                 children![(
                     SuppressionFill(id),
                     Node {
-                        width: Val::Px(0.0),
+                        width: paint.suppression_width,
                         height: Val::Percent(100.0),
                         ..default()
                     },
-                    BackgroundColor(UiTheme::WARNING),
+                    BackgroundColor(paint.suppression_color),
                     Pickable::IGNORE
                 )]
             ),
@@ -499,26 +535,15 @@ fn readout_bundle(id: SquadId, mono: TextFont) -> impl Bundle {
                     top: Val::Px(9.0),
                     width: Val::Px(10.0),
                     height: Val::Px(10.0),
+                    display: paint.cover_display(),
                     ..default()
                 },
-                Text::new(""),
+                Text::new(paint.cover_text),
                 mono,
                 TextColor(UiTheme::SECONDARY_TEXT),
                 Pickable::IGNORE
             )
         ],
-    )
-}
-
-fn health_segment() -> impl Bundle {
-    (
-        Node {
-            width: Val::Px(READOUT_SEGMENT_WIDTH),
-            height: Val::Px(5.0),
-            ..default()
-        },
-        BackgroundColor(UiTheme::OWN_HEALTH),
-        Pickable::IGNORE,
     )
 }
 
@@ -1519,7 +1544,11 @@ mod tests {
         }
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.update();
+        set_test_viewport(&mut app, physical_size, scale_factor);
+        app
+    }
 
+    fn set_test_viewport(app: &mut App, physical_size: UVec2, scale_factor: f32) {
         let world = app.world_mut();
         let (mut camera, projection) = world
             .query_filtered::<(&mut Camera, &Projection), With<Camera3d>>()
@@ -1536,7 +1565,6 @@ mod tests {
             physical_size,
             scale_factor,
         });
-        app
     }
 
     fn vigil_labels_app(scratch: &Scratch, display_scale: f32) -> App {
@@ -1917,6 +1945,161 @@ mod tests {
         assert!(text_of::<FloodBadge>(&mut app).is_empty());
     }
 
+    fn readout_ids(app: &mut App) -> Vec<SquadId> {
+        let world = app.world_mut();
+        let mut query = world.query::<&ReadoutView>();
+        let mut ids = query.iter(world).map(|view| view.0).collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+
+    #[test]
+    fn a_newly_visible_squad_projects_its_current_readout_on_the_reveal_frame() {
+        let scratch = Scratch::new("first-frame-readout");
+        let mut app = game_app(&scratch, &["--scenario", SKELETON_SCENARIO]);
+        let (own, enemy, hidden) = (SquadId(1), SquadId(2), SquadId(3));
+        let dest = |col, row| Dest {
+            island: IslandId(1),
+            layer: Layer::Deck,
+            cell: Cell { col, row },
+        };
+        let initial_sim_position = {
+            let mut data = GameData::builtin();
+            let bulwark = data.unit_named("Bulwark Squad").unwrap();
+            let fire_rate = data.balance.combat.accumulator_full;
+            let weapon = &mut data.units[usize::from(bulwark.0)].weapon;
+            // Make the first volley take out a full health segment and pin the enemy in cover.
+            weapon.fire_rate_pm = fire_rate;
+            weapon.set_s = 0;
+            weapon.damage = 80;
+            weapon.suppression = 3_600;
+            let mut game = app.world_mut().resource_mut::<Match>();
+            game.log.setup.scenario.squads = [
+                (Seat::West, "Bulwark Squad", 20),
+                (Seat::East, "Tideline Skirmishers", 7),
+                (Seat::East, "Tideline Skirmishers", 67),
+            ]
+            .map(|(seat, unit, col)| SquadSpawn {
+                seat,
+                unit: unit.to_owned(),
+                at: dest(col, 30),
+            })
+            .to_vec();
+            game.log.data_hash = data.hash();
+            game.sim = Sim::new(data, &game.log.setup).unwrap();
+            game.log.push(Command {
+                tick: 0,
+                seat: Seat::East,
+                action: Action::Move {
+                    squads: vec![enemy],
+                    to: dest(7, 31),
+                    attack: false,
+                },
+            });
+            assert!(!game.sim.sees(Seat::West, enemy));
+            to_world(game.sim.world_pos(game.sim.squad(enemy).unwrap()))
+        };
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        assert_eq!(readout_ids(&mut app), [own]);
+        let before = {
+            let world = app.world_mut();
+            let mut squads = world.query::<(&SquadView, &Transform)>();
+            squads
+                .iter(world)
+                .find(|(view, _)| view.0 == enemy)
+                .unwrap()
+                .1
+                .translation
+        };
+
+        set_test_viewport(&mut app, UVec2::new(1_280, 720), 1.0);
+        app.world_mut().write_message(LookAt {
+            x_m: -291.0,
+            y_m: 0.0,
+            distance_m: 300.0,
+        });
+        // One 50 ms simulation tick and a half tick of interpolation in the same frame.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            75,
+        )));
+        app.update();
+        assert_eq!(readout_ids(&mut app), [own, enemy]);
+
+        let world = app.world_mut();
+        let sim = &world.resource::<Match>().sim;
+        assert_eq!(sim.tick(), 1);
+        assert!(sim.sees(Seat::West, enemy));
+        assert!(!sim.sees(Seat::West, hidden));
+        let squad = sim.squad(enemy).unwrap();
+        assert_eq!(sim.cover(enemy), Cover::High);
+        assert_eq!(squad.hp, 410_000);
+        assert_eq!(squad.suppression, 63_000);
+        let travel = to_world(sim.world_pos(squad)) - initial_sim_position;
+        assert!(travel.length() > 0.1);
+        let expected_anchor = before + travel * 0.5;
+
+        let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
+        let (camera, eye) = cameras.single(world).unwrap();
+        let projected = camera.world_to_viewport(eye, expected_anchor).unwrap();
+        let mut readouts = world.query::<(&ReadoutView, &OverlayAnchor, &Node, &Visibility)>();
+        for (view, anchor, node, visibility) in readouts.iter(world) {
+            assert_eq!(*visibility, Visibility::Inherited);
+            if view.0 == enemy {
+                assert!(anchor.0.abs_diff_eq(expected_anchor, 0.001));
+                let (Val::Px(left), Val::Px(top)) = (node.left, node.top) else {
+                    panic!("the enemy readout should have a projected position");
+                };
+                let expected_position = projected + Vec2::new(0.0, readout_top_offset(1.0));
+                assert!(Vec2::new(left, top).abs_diff_eq(expected_position, 0.01));
+            }
+        }
+
+        let mut segments = world.query::<(&ReadoutSegment, &Node, &BackgroundColor)>();
+        let segments: BTreeMap<_, _> = segments
+            .iter(world)
+            .map(|(segment, node, color)| ((segment.0, segment.1), (node.width, color.0)))
+            .collect();
+        assert_eq!(segments.len(), 10);
+        for (index, fraction) in (0..5).zip([1.0, 1.0, 1.0, 80.0 / 110.0, 0.0]) {
+            assert_eq!(
+                segments[&(own, index)],
+                (Val::Px(READOUT_SEGMENT_WIDTH), UiTheme::OWN_HEALTH),
+            );
+            let (Val::Px(width), color) = segments[&(enemy, index)] else {
+                panic!("expected a health segment width in pixels");
+            };
+            assert!((width - READOUT_SEGMENT_WIDTH * fraction).abs() < 0.001);
+            assert_eq!(color, UiTheme::ENEMY_HEALTH);
+        }
+
+        let mut cover = world.query::<(&CoverLabel, &Node, &Text)>();
+        let (_, node, label) = cover
+            .iter(world)
+            .find(|(label, ..)| label.0 == enemy)
+            .unwrap();
+        assert_eq!(node.display, Display::Flex);
+        assert_eq!(label.0, text::COVER_HIGH);
+        let mut pinned = world.query::<(&PinnedLabel, &Node, &Text)>();
+        let (_, node, label) = pinned
+            .iter(world)
+            .find(|(label, ..)| label.0 == enemy)
+            .unwrap();
+        assert_eq!(node.display, Display::Flex);
+        assert_eq!(label.0, text::PINNED);
+        let mut fills = world.query::<(&SuppressionFill, &Node, &BackgroundColor)>();
+        let (_, node, color) = fills
+            .iter(world)
+            .find(|(fill, ..)| fill.0 == enemy)
+            .unwrap();
+        let Val::Percent(width) = node.width else {
+            panic!("expected a suppression fill percentage");
+        };
+        assert!((width - 63.0).abs() < 0.001);
+        assert_eq!(color.0, UiTheme::PINNED);
+        assert_ignores_pointer::<ReadoutView>(&mut app);
+    }
+
     #[test]
     fn hidden_squads_have_no_readout() {
         let scratch = Scratch::new("firefight-readouts");
@@ -1926,14 +2109,8 @@ mod tests {
         app.world_mut().resource_mut::<Match>().sim.step(&[]);
         app.update();
 
-        let mut ids = {
-            let world = app.world_mut();
-            let mut query = world.query::<&ReadoutView>();
-            query.iter(world).map(|view| view.0).collect::<Vec<_>>()
-        };
-        ids.sort_unstable();
         assert_eq!(
-            ids,
+            readout_ids(&mut app),
             [
                 SquadId(1),
                 SquadId(2),

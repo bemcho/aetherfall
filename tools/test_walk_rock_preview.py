@@ -9,8 +9,13 @@ import tempfile
 import textwrap
 import unittest
 
+from test_check_rock_preview import write_preview_frames
+
 
 SCRIPT = Path(__file__).with_name("walk_rock_preview.sh").resolve()
+LIGHT_MESSAGES = ("Home light dawn", "Home light night", "Home light original")
+LIGHT_SHOTS = ("home-light-dawn", "home-light-night", "home-light-original")
+NIGHT_BEFORE_BATTLE = "home-light-night-before-battle"
 PREVIEW_MESSAGES = (
     "Home sky enabled",
     "Home sky disabled",
@@ -21,12 +26,13 @@ PREVIEW_MESSAGES = (
     "Science Bench closed",
 )
 MARKERS = (
-    "Agent playtest quit shortcut: F12", "Home ready", *PREVIEW_MESSAGES,
+    "Agent playtest quit shortcut: F12", "Home ready", *LIGHT_MESSAGES, *PREVIEW_MESSAGES,
+    "Home light dawn", "Home light night",
     "Game ready", "Home ready", "Game ready", "Home ready",
 )
 SHOTS = (
-    "home-start", "sky-on", "home-overview", "bench-open", "bench-progress",
-    "home-closed", "battle-1", "home-return-1", "battle-2", "home-return-2",
+    "home-start", *LIGHT_SHOTS, "sky-on", "home-overview", "bench-open", "bench-progress",
+    "home-closed", NIGHT_BEFORE_BATTLE, "battle-1", "home-return-1", "battle-2", "home-return-2",
 )
 XSETTINGS_WARNING = (
     "2026-12-13T10:00:00Z  WARN winit::x11::xdisplay: error setting XSETTINGS"
@@ -37,6 +43,7 @@ STUB = r"""
     import os
     from pathlib import Path
     import re
+    import shutil
     import sys
 
     args = sys.argv[1:]
@@ -62,12 +69,25 @@ STUB = r"""
             name = step[len("shot:"):]
             path = out / f"{tag}-{name}.png"
             if name != fixture["missing"]:
-                path.write_bytes(b"" if name == fixture["empty"] else b"stub screenshot")
+                if name == fixture["empty"]:
+                    path.write_bytes(b"")
+                else:
+                    source = fixture["copies"].get(name, name)
+                    shutil.copyfile(Path(fixture["frames"]) / f"{tag}-{source}.png", path)
 """
 
 
 class RockPreviewWalkTests(unittest.TestCase):
-    def run_walk(self, markers=MARKERS, *, extra_log=(), missing=None, empty=None, status=0):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.frames = Path(scratch.name) / "frames"
+        write_preview_frames(cls.frames)
+
+    def run_walk(
+        self, markers=MARKERS, *, extra_log=(), missing=None, empty=None, stale=None, status=0, copies=None,
+    ):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             tree = root / "queue snapshot"
@@ -83,7 +103,14 @@ class RockPreviewWalkTests(unittest.TestCase):
             fixture.write_text(json.dumps({
                 "log": [XSETTINGS_WARNING, *marker_lines, *extra_log],
                 "missing": missing, "empty": empty, "status": status,
+                "frames": str(self.frames), "copies": copies or {},
             }))
+            out = tree / "target/playtest/walk-rock-preview"
+            if stale:
+                out.mkdir(parents=True)
+                old_shot = out / f"rock-preview-{stale}.png"
+                old_shot.write_bytes(b"previous walk screenshot")
+                os.utime(old_shot, (1, 1))
             env = {
                 **os.environ,
                 "DF_FACTORY": str(root / "stub factory"),
@@ -96,13 +123,12 @@ class RockPreviewWalkTests(unittest.TestCase):
             )
             args = json.loads(fixture.with_name("args.json").read_text())
             self.assertEqual(str(tree), args[args.index("-c") + 1])
-            out = tree / "target/playtest/walk-rock-preview"
             evidence = {path.name: path.stat().st_size for path in out.iterdir()}
             self.assertFalse((root / "other walk").exists())
             return result, args, evidence
 
     def test_ordinary_startup_retains_settled_shots_and_quits_through_pause(self):
-        result, args, evidence = self.run_walk()
+        result, args, evidence = self.run_walk(stale="home-light-night")
         self.assertEqual(0, result.returncode, result.stderr)
         steps = args[args.index("-i") + 1]
         self.assertEqual([
@@ -110,7 +136,13 @@ class RockPreviewWalkTests(unittest.TestCase):
             "-b", "target/playtest/aetherfall", "-S", "1280x720", "-r", "Home ready", "-i", steps,
         ], args)
 
+        def light_step(message):
+            pattern = message.replace(" ", r"\s")
+            return ["key:F4:0.2", rf"waitlog:^\S+\s+INFO\s+\S+:\s{pattern}$:30"]
+
         expected = [r"waitlog:Home\sready:30", "sleep:1", "shot:home-start"]
+        for message, shot in zip(LIGHT_MESSAGES, LIGHT_SHOTS, strict=True):
+            expected += [*light_step(message), "sleep:1", f"shot:{shot}"]
         for key, message, shot in zip(
             ("F6", "F6", "F7", "F7", "F8", "F5", "F8"), PREVIEW_MESSAGES,
             ("sky-on", None, "home-overview", None, "bench-open", "bench-progress", "home-closed"),
@@ -120,6 +152,10 @@ class RockPreviewWalkTests(unittest.TestCase):
             expected += [f"key:{key}:0.2", rf"waitlog:(?:^|:\s){pattern}$:30"]
             if shot:
                 expected += ["sleep:1", f"shot:{shot}"]
+        expected += [
+            *light_step("Home light dawn"), *light_step("Home light night"),
+            "sleep:1", f"shot:{NIGHT_BEFORE_BATTLE}",
+        ]
         for number in (1, 2):
             expected += [
                 "key:F9:0.2", r"waitlog:Game\sready:30", "sleep:1", f"shot:battle-{number}",
@@ -132,13 +168,24 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertEqual(expected, steps.split())
         self.assertEqual({"game.log", *(f"rock-preview-{name}.png" for name in SHOTS)}, evidence.keys())
         self.assertTrue(all(size > 0 for size in evidence.values()))
-        self.assertEqual(list(MARKERS), result.stdout.splitlines()[:-1])
+        self.assertEqual(list(MARKERS), result.stdout.splitlines()[-len(MARKERS) - 1:-1])
+        self.assertIn("Rock City pixels: F9 restores Home 2", result.stdout)
         self.assertIn("completed two round trips and exited cleanly", result.stdout)
 
+    def test_fresh_duplicate_pixels_fail_the_walk_after_all_checkpoints(self):
+        result, _, evidence = self.run_walk(copies={"bench-progress": "bench-open"})
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertGreater(evidence["rock-preview-home-return-2.png"], 0)
+        self.assertIn("Rock City pixels: F5 Bench 1 progress", result.stderr)
+        self.assertNotIn("exited cleanly", result.stdout)
+
     def test_missing_and_reordered_preview_messages_fail_live_waits(self):
+        overview = MARKERS.index("Home overview opened")
         cases = {
             "missing advance": tuple(message for message in MARKERS if message != "Science Bench advanced"),
-            "close before open": (*MARKERS[:4], MARKERS[5], MARKERS[4], *MARKERS[6:]),
+            "close before open": (
+                *MARKERS[:overview], MARKERS[overview + 1], MARKERS[overview], *MARKERS[overview + 2:],
+            ),
         }
         for name, markers in cases.items():
             with self.subTest(name=name):
@@ -147,8 +194,32 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertIn("stub waitlog missed", result.stderr)
                 self.assertNotIn("rock-preview-battle-1.png", evidence)
 
+    def test_light_waits_require_each_new_exact_info_marker(self):
+        # A previous night marker or a lookalike cannot satisfy the wait before battle.
+        night_before_battle = MARKERS.index("Game ready") - 1
+        warning = "2026-12-13T10:00:02Z  WARN aetherfall::preview: Home light night"
+        cases = {
+            "missing original": (MARKERS.index("Home light original"), (), (), "home-light-original"),
+            "missing second night": (night_before_battle, (), (), NIGHT_BEFORE_BATTLE),
+            "extra words": (night_before_battle, ("Home light night again",), (), NIGHT_BEFORE_BATTLE),
+            "wrong level": (night_before_battle, (), (warning,), NIGHT_BEFORE_BATTLE),
+        }
+        for name, (index, replacement, extra_log, shot) in cases.items():
+            with self.subTest(name=name):
+                markers = (*MARKERS[:index], *replacement, *MARKERS[index + 1:])
+                result, _, evidence = self.run_walk(markers, extra_log=extra_log)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("stub waitlog missed", result.stderr)
+                self.assertNotIn(f"rock-preview-{shot}.png", evidence)
+                self.assertNotIn("rock-preview-battle-1.png", evidence)
+
     def test_full_log_rejects_duplicate_switches_and_missing_quit_marker(self):
-        for markers in (MARKERS[1:], *(MARKERS + (message,) for message in PREVIEW_MESSAGES)):
+        first_night = MARKERS.index("Home light night")
+        for markers in (
+            MARKERS[1:],
+            (*MARKERS[:first_night], "Home light night", *MARKERS[first_night:]),
+            *(MARKERS + (message,) for message in (*LIGHT_MESSAGES, *PREVIEW_MESSAGES)),
+        ):
             with self.subTest(markers=markers):
                 result, _, _ = self.run_walk(markers)
                 self.assertEqual(1, result.returncode, result.stderr)
@@ -175,6 +246,16 @@ class RockPreviewWalkTests(unittest.TestCase):
                     result, _, _ = self.run_walk(**{mode: shot})
                     self.assertEqual(1, result.returncode, result.stderr)
                     self.assertIn(f"rock-preview-{shot}.png", result.stderr)
+
+    def test_rejects_stale_light_shots_when_current_capture_is_missing(self):
+        for shot in (*LIGHT_SHOTS, NIGHT_BEFORE_BATTLE):
+            with self.subTest(shot=shot):
+                result, _, evidence = self.run_walk(missing=shot, stale=shot)
+                self.assertEqual(1, result.returncode, result.stderr)
+                path = f"rock-preview-{shot}.png"
+                self.assertGreater(evidence[path], 0)
+                self.assertIn("Stale Rock City preview screenshot", result.stderr)
+                self.assertIn(path, result.stderr)
 
     def test_propagates_walker_failure_and_retains_log(self):
         result, _, evidence = self.run_walk(status=37)

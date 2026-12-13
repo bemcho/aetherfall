@@ -1,22 +1,42 @@
 #!/bin/sh
 # M3 acceptance walk. pwq verify supplies the existing playtest binaries.
 # For tracer review, queue this script with --contact-zoom 200 or --contact-zoom 1500.
+# For the HUD edge ping, use --offscreen-ping.
 set -eu
 export LC_ALL=C
 
 tag=firefight
 contact_zoom=
-contact_look_tick=0
-if [ "${1:-}" = --contact-zoom ]; then
-    case ${2:-} in
-        200|1500) contact_zoom=$2 ;;
-        *) printf 'firefight: --contact-zoom requires 200 or 1500 metres\n' >&2; exit 2 ;;
-    esac
-    shift 2
-    tag="firefight-${contact_zoom}m"
-    # Leave the 260 m view in place through selection, recall and attack-move.
-    contact_look_tick=320
-fi
+offscreen_ping=0
+look_tick=0
+speed=2
+hold_delay=8
+late_delay=24
+case ${1:-} in
+    --contact-zoom)
+        case ${2:-} in
+            200|1500) contact_zoom=$2 ;;
+            *) printf 'firefight: --contact-zoom requires 200 or 1500 metres\n' >&2; exit 2 ;;
+        esac
+        shift 2
+        tag="firefight-${contact_zoom}m"
+        # Leave the 260 m view in place through selection, recall and attack-move.
+        look_tick=320
+        look_view="-291 0 $contact_zoom"
+        ;;
+    --offscreen-ping)
+        shift
+        tag=firefight-ping
+        offscreen_ping=1
+        speed=1
+        hold_delay=16
+        # At 20 Hz the late wait adds about 640 ticks after Hold near tick 600.
+        late_delay=32
+        # Look at the West home deck, 309 m west of the Bellwether fight.
+        look_tick=245
+        look_view='-600 0 200'
+        ;;
+esac
 
 tree=${PWQ_TREE:?run this walk through pwq verify}
 cd "$tree"
@@ -39,6 +59,9 @@ artifacts="game.log frames.csv firefight.log firefight.hashes
 if [ -n "$contact_zoom" ]; then
     artifacts="$artifacts $tag-tracers.png"
 fi
+if [ "$offscreen_ping" -eq 1 ]; then
+    artifacts="$artifacts $tag-ping.png"
+fi
 rm -f -- "$out/data/aetherfall/settings.txt"
 for artifact in $artifacts; do
     rm -f -- "$out/$artifact"
@@ -54,30 +77,43 @@ steps='
     waitlog:Box\sselected\s0\ssquads:15
     key:1:0.2 waitlog:Selected\s4\ssquads:15 shot:recalled
     at:640:360 sleep:0.2 key:a:0.2 shot:attack_mode
-    drag:1:0:0:0.2 sleep:1 shot:advancing
+'
+if [ "$offscreen_ping" -eq 1 ]; then
+    # Pace the click from the mortar volley at 199. The 1.55 s wait, button
+    # hold and input overhead target about tick 235; the first hit followed
+    # the move by 20 ticks in the retained runs. At 1x each tick is 50 ms.
+    # Capture on the HUD event, then take a second shot while the marker blinks.
+    steps="$steps"'    waitlog:Sim\s199\x3a\sVolleyFired:20 sleep:1.55
+    drag:1:0:0:0.2 shot:advancing
+    waitlog:Ping\x3a\sunder\sattack\sSquad\(SquadId\([1-4]\)\)$:45 shot:ping
+    sleep:0.2 shot:contact
+'
+else
+    steps="$steps"'    drag:1:0:0:0.2 sleep:1 shot:advancing
     waitlog:Ping\x3a\sunder\sattack:45 shot:contact
 '
+fi
 if [ -n "$contact_zoom" ]; then
     # Give the look time to reach the camera, then catch a volley at ticks 330–399.
     steps="$steps"'    waitlog:Sim\s3[3-9][0-9]\x3a\sVolleyFired:15 shot:tracers
 '
 fi
-steps="$steps"'    sleep:8 key:h:0.2 sleep:0.5 shot:holding
+steps="$steps    sleep:$hold_delay key:h:0.2 sleep:0.5 shot:holding
     waitlog:Sim\s[0-9]+\x3a\sSquadLost.*cause\x3a\sCombat:90
-    sleep:24 shot:late
-'
+    sleep:$late_delay shot:late
+"
 
 # East's two waves are tick-scripted. West acts through the window.
 first_wave='Move(squads:[6,7],to:(island:1,layer:Deck,cell:(col:44,row:37)),attack:true)'
 second_wave='Move(squads:[5,8],to:(island:1,layer:Deck,cell:(col:40,row:37)),attack:true)'
 script="0 look -291 0 260; 100 cmd east $first_wave"
-if [ -n "$contact_zoom" ]; then
-    script="$script; $contact_look_tick look -291 0 $contact_zoom"
+if [ "$look_tick" -gt 0 ]; then
+    script="$script; $look_tick look $look_view"
 fi
 script="$script; 900 cmd east $second_wave"
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed 2 \
+    -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed "$speed" \
     --scenario "$scenario" --record "$out/firefight.log" --script "$script"
 
 for artifact in $artifacts; do
@@ -100,6 +136,23 @@ require_match '(^|:[^ ]* )Agent playtest quit shortcut: F12$' "$out/game.log" 'q
 require_match '(^|:[^ ]* )Sim [0-9]+: VolleyFired \{' "$out/game.log" 'volley'
 require_match '(^|:[^ ]* )Sim [0-9]+: SquadLost \{.*cause: Combat \}$' "$out/game.log" 'combat loss'
 require_match '(^|:[^ ]* )Ping: under attack ' "$out/game.log" 'under-attack ping'
+
+# The simulation and HUD log separately. Compare the first hit and first ping
+# by target so either log line can be written first in the same frame.
+if [ "$offscreen_ping" -eq 1 ] && ! awk -v look_tick="$look_tick" '
+    !target && /(^|:[^ ]* )Sim [0-9]+: UnderAttack \{ seat: West, what: Squad\(SquadId\([1-4]\)\) \}$/ {
+        match($0, /Sim [0-9]+:/)
+        incoming_tick = substr($0, RSTART + 4) + 0
+        target = $(NF - 1)
+    }
+    !ping && /(^|:[^ ]* )Ping: under attack Squad\(SquadId\([1-4]\)\)$/ {
+        ping = $NF
+    }
+    END { exit !(incoming_tick > look_tick && ping == target) }
+' "$out/game.log"; then
+    printf 'firefight: expected first incoming fire after the off-screen look at tick %s and a ping for the same West squad in %s\n' "$look_tick" "$out/game.log" >&2
+    exit 1
+fi
 
 # The initial box select also logs "Selected 4 squads". Recall must follow the
 # empty box and cannot be supplied by another box selection.
@@ -153,7 +206,7 @@ replay_until=$(awk -F, '
 # West uses only the window inputs. East uses only the two staged commands,
 # stamped one tick after the script times. Their order relative to West can vary.
 if ! awk -F, -v first="$first_wave" -v second="$second_wave" -v until="$replay_until" \
-    -v look_tick="$contact_look_tick" '
+    -v look_tick="$look_tick" -v offscreen_ping="$offscreen_ping" '
     /^\(tick:/ {
         tick = substr($1, 7) + 0
         if ($1 !~ /^\(tick:[1-9][0-9]*$/ || tick < last_tick) bad = 1
@@ -174,12 +227,15 @@ if ! awk -F, -v first="$first_wave" -v second="$second_wave" -v until="$replay_u
     }
     END {
         if (look_tick && move_tick > look_tick) exit 1
+        if (offscreen_ping && move_tick == look_tick) exit 1
         exit !(west == 2 && east == 2 && !bad && last_tick < until)
     }
 ' "$out/firefight.log"; then
     printf 'firefight: expected West deck-centre attack-move then Hold and both scripted East waves covered by the frame trace in %s\n' "$out/firefight.log" >&2
     if [ -n "$contact_zoom" ]; then
-        printf 'firefight: the attack-move must be stamped by the contact look at tick %s\n' "$contact_look_tick" >&2
+        printf 'firefight: the attack-move must be stamped by the contact look at tick %s\n' "$look_tick" >&2
+    elif [ "$offscreen_ping" -eq 1 ]; then
+        printf 'firefight: the attack-move must be stamped before the off-screen look at tick %s\n' "$look_tick" >&2
     fi
     exit 1
 fi

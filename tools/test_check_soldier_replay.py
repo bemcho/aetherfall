@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).with_name("check_soldier_replay.py")
+SCRIPT = Path(__file__).with_name("check_soldier_replay.py").resolve()
 FIXTURE = (
     SCRIPT.parent.parent / "crates/af_sim/tests/fixtures/plateau_firefight.hashes"
 )
@@ -43,6 +43,7 @@ class CheckSoldierReplayTests(unittest.TestCase):
             args.extend(["--end-tick", end])
         return subprocess.run(
             [*args, str(self.reference), *map(str, captures)],
+            cwd=self.directory,
             capture_output=True,
             text=True,
             check=False,
@@ -65,6 +66,37 @@ class CheckSoldierReplayTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("90 checkpoints", result.stdout)
         self.assertIn("tick 3600", result.stdout)
+
+    def test_accepts_separate_files_with_identical_bytes(self):
+        self.reference = FIXTURE
+        captures = []
+        for mode in ("full", "animated", "capsule"):
+            capture = self.directory / f"{mode}.hashes"
+            capture.write_bytes(FIXTURE.read_bytes())
+            captures.append(capture)
+        result = self.check_replay(*captures, end="3600")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("3 captures (90 checkpoints through tick 3600", result.stdout)
+
+    def test_rejects_the_real_fixture_reused_for_all_captures(self):
+        self.reference = FIXTURE
+        self.assert_rejected(
+            self.check_replay(FIXTURE, FIXTURE, FIXTURE, end="3600"),
+            f"{FIXTURE}: reuses the same file as {FIXTURE}",
+        )
+
+    def test_rejects_aliases_of_the_reference_or_another_capture(self):
+        capture = self.write("full.hashes", hashes(HASH_LINES[:3]))
+        for original, earlier_captures in ((self.reference, ()), (capture, (capture,))):
+            symlink = original.with_suffix(".symlink.csv")
+            symlink.symlink_to(original.name)
+            hardlink = original.with_suffix(".hardlink.hashes")
+            hardlink.hardlink_to(original)
+            for alias in (original, original.name, symlink, hardlink):
+                with self.subTest(original=original.name, alias=alias):
+                    result = self.check_replay(*earlier_captures, alias)
+                    self.assert_rejected(result, f"{alias}: reuses the same file as {original}")
+                    self.assertEqual(1, result.returncode)
 
     def test_frame_trace_accepts_consistent_repeats_and_non_checkpoints(self):
         capture = self.write(

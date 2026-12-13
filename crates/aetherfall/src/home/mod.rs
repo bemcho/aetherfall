@@ -1,7 +1,14 @@
 //! Temporary Rock City and battle preview.
 
+mod art {
+    pub(super) mod glow;
+    #[cfg(test)]
+    mod motion;
+}
 pub mod layout;
+mod light;
 mod preview;
+mod preview_light;
 mod scene;
 pub mod text;
 mod views;
@@ -24,9 +31,6 @@ mod input;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod kite;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
-mod light;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod pick;
@@ -54,7 +58,7 @@ use crate::{
 
 use self::{layout::TableLayout, scene::FactionMarks, text::HomeText};
 
-const TO_BATTLE: &str = "F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 // Leave the top row to the battle clock and tide status.
 const BATTLE_HINT_TOP_PX: f32 = 52.0;
@@ -80,6 +84,8 @@ pub(crate) fn add_preview(app: &mut App) {
             .run_if(settings_closed()),
     );
     preview::add(app);
+    preview_light::add(app);
+    art::glow::add_glow(app);
 }
 
 fn spawn_home(
@@ -89,6 +95,7 @@ fn spawn_home(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let sun = DirectionalLight::default();
     commands.spawn((
         Camera3d::default(),
         Camera {
@@ -102,11 +109,13 @@ fn spawn_home(
         }),
         OrbitCamera(layout::table_orbit(&table.layout)),
         camera::controls(false),
+        preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
         DespawnOnExit(AppState::Home),
     ));
     commands.spawn((
-        DirectionalLight::default(),
+        sun,
         Transform::from_xyz(-3.0, 5.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+        preview_light::PreviewSun,
         DespawnOnExit(AppState::Home),
     ));
     let marks = FactionMarks {
@@ -181,10 +190,5 @@ fn toggle_preview(
     }
 }
 
-#[cfg(test)]
-mod art {
-    mod glow;
-    mod motion;
-}
 #[cfg(test)]
 mod tests;

@@ -93,6 +93,11 @@ impl DeckSlab {
         (height.is_finite() && local.abs().cmple(half).all()).then_some(height)
     }
 
+    /// Identify a reported top contact only within this slab's finite footprint.
+    pub(crate) fn top_section_at(&self, x: f32, z: f32) -> Option<SectionId> {
+        self.top_height(x, z).map(|_| self.section)
+    }
+
     fn projection_roundoff(&self) -> f32 {
         if self.rotation == Quat::IDENTITY {
             return 0.0;
@@ -172,7 +177,7 @@ mod tests {
     use crate::{
         convert::{lean_rad, metres},
         pick::DeckSurface,
-        soldier_retirement::{Action, Ending, Phase, Retirement, Signals, Support},
+        soldier_retirement::{Action, Decision, Ending, Phase, Retirement, Signals},
     };
 
     // The Sink's north and south sections: 150 by 76 m and 150 by 74 m, flush at z = 206 m, with
@@ -477,6 +482,21 @@ mod tests {
         assert!(slabs_in_reach([fallen, north], &at_old_height).is_empty());
         assert_eq!(slabs_in_reach([fallen, north], &at_new_height), [fallen]);
 
+        // The lowered, tilted plate still supplies a finite contact but cannot admit rest.
+        let contact = fallen.top_section_at(75.0, 250.0);
+        assert_eq!(contact, Some(section.id));
+        let rest_time = Duration::from_millis(600);
+        let decision = Retirement::default().advance(Signals {
+            elapsed: rest_time,
+            supported_rest: rest_time,
+            contact,
+            sections: &[falling],
+            paused: false,
+            immersed: false,
+        });
+        assert_eq!(decision.phase, Phase::Active);
+        assert_eq!(decision.action, Action::None);
+
         let removed = DeckSlab::for_section(island, &gone, &root);
         assert!(removed.is_none());
         let remaining: Vec<_> = [Some(north), removed].into_iter().flatten().collect();
@@ -487,33 +507,132 @@ mod tests {
                 .all(|deck| deck.top_height(0.0, 243.0).is_none())
         );
         assert_eq!(remaining[0].top_height(0.0, 150.0), Some(340.0));
+    }
+
+    #[test]
+    fn soldiers_surfaces_a_rim_miss_blocks_freeze_on_a_leaning_slab() {
+        let sim = match_start();
+        let stable = leaning(&sim, SOUTH);
+        let (x, z) = (75.0, 250.0);
+        let rim = stable.top_section_at(x, z);
+        let beyond_rim = stable.top_section_at(x + 0.01, z);
+        assert_eq!(rim, Some(stable.section));
+        assert_eq!(beyond_rim, None);
+        assert!(stable.top_height(x, z).unwrap() < 340.0);
 
         let mut retirement = Retirement::default();
         let rest_time = Duration::from_millis(600);
-        let mut signals = Signals {
-            elapsed: rest_time,
-            supported_rest: rest_time,
-            support: Support::Stable,
+        let interval = Duration::from_millis(1);
+        let just_short = rest_time - interval;
+        let signals = Signals {
+            elapsed: just_short,
+            supported_rest: just_short,
+            contact: rim,
+            sections: sim.sections(),
             paused: false,
             immersed: false,
         };
-        assert_eq!(retirement.advance(signals).action, Action::Freeze);
-        signals.elapsed = Duration::from_millis(50);
-        signals.supported_rest = Duration::ZERO;
-        for (slab, phase, opacity) in [
-            (Some(fallen), Phase::Frozen, 1.0),
-            (removed, Phase::Gone(Ending::SupportLost), 0.0),
-        ] {
-            signals.support = if slab.is_some() {
-                Support::Descending
-            } else {
-                Support::Absent
-            };
-            let decision = retirement.advance(signals);
-            assert_eq!(decision.phase, phase);
-            assert_eq!(decision.opacity, opacity);
-            assert_eq!(decision.action, Action::None);
-        }
+        assert_eq!(retirement.advance(signals).phase, Phase::Active);
+
+        let decision = retirement.advance(Signals {
+            elapsed: interval,
+            supported_rest: rest_time,
+            contact: beyond_rim,
+            ..signals
+        });
+        assert_eq!(decision.phase, Phase::Active);
+        assert_eq!(decision.action, Action::None);
+
+        let decision = retirement.advance(Signals {
+            elapsed: rest_time,
+            supported_rest: rest_time,
+            ..signals
+        });
+        assert_eq!(decision.phase, Phase::Frozen);
+        assert_eq!(decision.action, Action::Freeze(stable.section));
+    }
+
+    #[test]
+    fn soldiers_surfaces_frozen_anchor_survives_culling_but_not_removal_while_paused() {
+        let sim = match_start();
+        let north = sim.sections()[NORTH];
+        let south = sim.sections()[SOUTH];
+        let island = &sim.islands()[usize::from(south.island.0)];
+        let south_deck = at_rest(&sim, SOUTH);
+        let north_slab = section_slab(island, &north);
+        let mut north_root = rest_root(&north_slab);
+        north_root.translation.z += 2.0;
+        let north_deck = DeckSlab::for_section(island, &north, &north_root).unwrap();
+        let (x, z) = (0.0, 207.0);
+        assert_eq!(south_deck.top_height(x, z), Some(340.0));
+        assert_eq!(north_deck.top_height(x, z), Some(340.0));
+
+        let mut retirement = Retirement::default();
+        let rest_time = Duration::from_millis(600);
+        let stable_sections = [north, south];
+        let decision = retirement.advance(Signals {
+            elapsed: rest_time,
+            supported_rest: rest_time,
+            contact: south_deck.top_section_at(x, z),
+            sections: &stable_sections,
+            paused: false,
+            immersed: false,
+        });
+        assert_eq!(decision.phase, Phase::Frozen);
+        assert_eq!(decision.action, Action::Freeze(south.id));
+
+        let alt = 3_100_000;
+        let descending = Section {
+            state: SectionState::Falling { alt, speed: 1_000 },
+            ..south
+        };
+        let mut root = rest_root(&section_slab(island, &south));
+        root.translation.y = metres(alt);
+        root.rotation = Quat::from_rotation_x(lean_rad(south.half, 1, 3_000));
+        let lowered = DeckSlab::for_section(island, &descending, &root).unwrap();
+        assert_eq!(lowered.top_section_at(x, z), Some(south.id));
+        let reach = sweep([x, 341.0, z], [x, 339.0, z], 0.5);
+        let nearby = slabs_in_reach([lowered, north_deck], &reach);
+        assert_eq!(nearby, [north_deck]);
+
+        let descending_sections = [north, descending];
+        let paused = Signals {
+            elapsed: Duration::from_secs(3),
+            supported_rest: Duration::ZERO,
+            contact: nearby[0].top_section_at(x, z),
+            sections: &descending_sections,
+            paused: true,
+            immersed: false,
+        };
+        assert_eq!(paused.contact, Some(north.id));
+        assert_eq!(
+            retirement.advance(paused),
+            Decision {
+                phase: Phase::Frozen,
+                opacity: 1.0,
+                action: Action::None,
+            }
+        );
+
+        let gone = Section {
+            state: SectionState::Gone,
+            ..south
+        };
+        assert!(DeckSlab::for_section(island, &gone, &root).is_none());
+        let removed_sections = [north, gone];
+        let removed = retirement.advance(Signals {
+            sections: &removed_sections,
+            ..paused
+        });
+        assert_eq!(
+            removed,
+            Decision {
+                phase: Phase::Gone(Ending::SupportLost),
+                opacity: 0.0,
+                action: Action::None,
+            }
+        );
+        assert_eq!(retirement.advance(paused), removed);
     }
 
     #[test]
