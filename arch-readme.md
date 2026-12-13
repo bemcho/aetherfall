@@ -1,7 +1,6 @@
 # Aetherfall architecture
 
-See the [player guide](README.md) for launch instructions and controls, and
-[AGENTS.md](AGENTS.md) for the repository workflow.
+See the [player guide](README.md) for launch instructions and controls.
 
 ## Workspace
 
@@ -76,16 +75,9 @@ advanced the simulation. Both start emitting after the first step.
 
 Use the [headless replay example](README.md#headless-replay) to compare a log
 with its expected hashes. The CLI reports a layout mismatch or the first
-differing tick. After an intentional layout change, bump the version and
-regenerate the fixtures from the repository root using the headless binary
-that [`pwq build`](#checks-and-playtests) retained for the updated source.
-
-```sh
-"$OUT/target/playtest/af-headless" rerecord --all
-```
-
-Here `OUT` is the build job's `out` path. Commit layout changes and refreshed
-fixtures in the dedicated layout commit described in [AGENTS.md](AGENTS.md).
+differing tick. When the hashed state layout changes, bump the layout
+version and regenerate the golden hashes from the existing logs. Keep the
+version change and its refreshed fixtures in one commit.
 
 ## Windowed app
 
@@ -125,7 +117,7 @@ held tick without advancing the clock. Home rules and table layout live under
 [Rock City](crates/aetherfall/src/home/mod.rs) mounts the
 [Home and Science Bench previews](crates/aetherfall/src/home/preview.rs)
 and the [news panel](crates/aetherfall/src/home/news_panel.rs).
-The Home HUD also has modules for the [purse and board](crates/aetherfall/src/home/hud.rs)
+The full Home HUD is currently compiled only for tests. Its modules cover the [purse and board](crates/aetherfall/src/home/hud.rs)
 and for [selection panels and alerts](crates/aetherfall/src/home/hud_alerts.rs).
 
 Card tags and pricing data live under [`data/cards/`](data/cards), and the
@@ -149,15 +141,6 @@ The [headless CLI tests](crates/af_headless/tests) cover replay, hash verificati
 and exit codes. The [boundary guards](crates/af_sim/tests/guards.rs) check
 source and dependency restrictions for the simulations and offline tools.
 
-[`pwq.json`](pwq.json) defines the Dark Factory queue phases. Submit from a
-clean, committed checkout. On task branches use `pwq check` for rustfmt and
-Clippy. The integration workflow runs `build`, `test`, `gate` and `verify`.
-The build retains `aetherfall` and `af-headless` under `target/playtest/`.
-See [Run a retained playtest build](README.md#run-a-retained-playtest-build)
-for finding that output.
-
-The `verify` phase depends on a build and runs scripted walks. For example,
-the Skeleton walk exercises selection, camera movement, orders and replay.
-The Tide Fall walks check the staged fall and flood, including an underside
-view with faded rock. Use the job's `out` path from `pwq status JOB_ID` to
-find retained logs, frame traces and screenshots under `target/playtest/walk-*/`.
+The [Rock City walk](tools/walk_rock_preview.sh) exercises lighting, sky,
+the Home panels and the return from battle. The [firefight walk](tools/walk_firefight.sh)
+checks squad selection and orders in Plateau Firefight.

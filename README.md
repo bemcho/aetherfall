@@ -57,28 +57,11 @@ Omit `--speed 8` for normal speed. `--fade-rock` reveals the supports through
 the island decks and rock. By itself, `--skip-menu` opens battle with no
 starting squads.
 
-### Run a retained playtest build
-
-If you use Dark Factory's `pwq`, submit `pwq build` from a clean, committed
-integration checkout. Set `JOB` to the returned job ID, run
-`pwq wait "$JOB"`, and read the `out` path from `pwq status "$JOB"`. Set
-`OUT` to that path. From the repository root at the build's revision, run one
-of the commands below. The explicit asset root lets the executable find
-`assets/`.
-
-```sh
-BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall"
-BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall" --scenario data/scenarios/skeleton.ron
-BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall" \
-  --scenario data/scenarios/sink_flood_and_fall.ron --speed 8 --fade-rock
-```
-
 ### Settings
 
 On Linux, the default settings file is `$XDG_DATA_HOME/aetherfall/settings.txt`
 when `XDG_DATA_HOME` is absolute. Otherwise it is
-`~/.local/share/aetherfall/settings.txt`. Cargo and retained-binary launches share
-that file. Pass the same `--settings FILE` each time to keep a separate file
+`~/.local/share/aetherfall/settings.txt`. Pass the same `--settings FILE` each time to keep a separate file
 across launches. This command keeps preview settings in the build directory.
 
 ```sh
@@ -121,6 +104,7 @@ position and Focus and follow. Shift + right drag is a fixed gesture.
 | `--skip-menu` | Start directly in battle. |
 | `--agent-playtest` | Force reduced motion and enable F12 to quit in battle. |
 | `--trace-frames FILE` | Write one CSV row per match frame. This flag starts directly in battle. |
+| `--no-sound` | Disable ambience and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |
 | `--allow-slow-gpu` | Bypass the slow-GPU startup check. |
 | `--target-fps N` | Set the GPU quality governor's frame-rate target. |
@@ -139,9 +123,8 @@ cargo run -p af_headless -- replay "$LOG" --hashes "${LOG%.log}.hashes"
 For a recording made with custom battle data, pass the same `--data DIR` to
 the replay. See [Determinism](arch-readme.md#determinism) for fixture maintenance.
 
-## Contributing
+## Further reading
 
-See the [architecture guide](arch-readme.md) for a source map and
-[AGENTS.md](AGENTS.md) for the repository workflow.
+See the [architecture guide](arch-readme.md) for the workspace layout, simulation rules and replay format.
 
 Aetherfall is released under the [MIT licence](LICENSE).
