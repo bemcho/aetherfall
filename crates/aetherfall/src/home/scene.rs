@@ -304,7 +304,7 @@ fn mesh_box(
     mesh: &Handle<Mesh>,
     material: &Handle<StandardMaterial>,
     transform: Transform,
-) -> impl Bundle {
+) -> impl Bundle + use<> {
     (
         Mesh3d(mesh.clone()),
         MeshMaterial3d(material.clone()),
