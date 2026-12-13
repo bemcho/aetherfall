@@ -1,6 +1,8 @@
 //! The science news digest without Bevy or a network: the feed list, its numbers and its rules.
 #![deny(clippy::float_arithmetic)]
+pub mod date;
 pub mod feeds;
+pub mod parse;
 
 pub use feeds::{
     Credit, Feed, FetchRules, ItemFilter, KeywordRules, NewsConfig, SelectRules, Source, SourceSet,

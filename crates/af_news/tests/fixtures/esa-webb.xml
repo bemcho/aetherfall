@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Fixture space telescope news</title>
+    <link>https://esawebb.org/news/</link>
+    <description>Invented items in the shape of a release feed. No real headline is used.</description>
+    <language>en</language>
+    <item>
+      <title>Science Release: A dusty ring around a young star</title>
+      <link>https://esawebb.org/news/weic-fixture-31/</link>
+      <description>Invented fixture text that is never shown.</description>
+      <enclosure url="https://esawebb.org/media/fixture-31.jpg" length="0" type="image/jpeg"/>
+      <pubDate>Thu, 10 Dec 2026 10:00:00 +0100</pubDate>
+      <guid isPermaLink="false">weic-fixture-31</guid>
+    </item>
+    <item>
+      <title>Science Release: Two galaxies in a slow embrace</title>
+      <link>https://esawebb.org/news/weic-fixture-32/</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Mon, 07 Dec 2026 10:00:00 +0100</pubDate>
+      <guid isPermaLink="false">weic-fixture-32</guid>
+    </item>
+    <item>
+      <title>Une bague de poussière autour d'une jeune étoile</title>
+      <link>https://esawebb.org/news/weic-fixture-33/</link>
+      <description>Invented fixture text that is never shown.</description>
+      <dc:language>fr</dc:language>
+      <pubDate>Fri, 04 Dec 2026 10:00:00 +0100</pubDate>
+      <guid isPermaLink="false">weic-fixture-33</guid>
+    </item>
+  </channel>
+</rss>

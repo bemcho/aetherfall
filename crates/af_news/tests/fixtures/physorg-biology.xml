@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Fixture news: biology</title>
+    <link>https://phys.org/biology-news/</link>
+    <description>Invented items in the shape of a category feed. No real headline is used.</description>
+    <language>en-us</language>
+    <item>
+      <title>Moss that counts the days of winter</title>
+      <link>https://phys.org/news/2026-12-fixture-15.html</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Wed, 09 Dec 2026 12:30:00 +0000</pubDate>
+      <guid isPermaLink="false">fixture-15</guid>
+    </item>
+    <item>
+      <title>A reef's night shift, recorded</title>
+      <link>https://phys.org/news/2026-12-fixture-16.html</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Sun, 06 Dec 2026 19:05:00 +0000</pubDate>
+      <guid isPermaLink="false">fixture-16</guid>
+    </item>
+    <item>
+      <title>Seeds that wait for the right rain</title>
+      <link>https://phys.org/news/2026-12-fixture-17.html</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Wed, 02 Dec 2026 10:10:00 +0000</pubDate>
+      <guid isPermaLink="false">fixture-17</guid>
+    </item>
+  </channel>
+</rss>

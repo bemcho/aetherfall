@@ -5,7 +5,13 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "af-news"
+path = "src/bin/af-news.rs"
+
 [dependencies]
 af_cards.workspace = true
+quick-xml.workspace = true
 ron.workspace = true
 serde.workspace = true
+url.workspace = true

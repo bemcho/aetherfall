@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Fixture research centre news</title>
+    <link>https://joint-research-centre.ec.europa.eu/jrc-news-and-updates_en</link>
+    <description>Invented items in the shape of a news feed. No real headline is used. The channel states no language.</description>
+    <item>
+      <title>Bridge monitoring with cheap sensors on three crossings</title>
+      <link>https://joint-research-centre.ec.europa.eu/jrc-news-and-updates/fixture-46_en</link>
+      <description>Invented fixture text that is never shown.</description>
+      <dc:language>en</dc:language>
+      <pubDate>Wed, 09 Dec 2026 08:00:00 +0100</pubDate>
+      <guid isPermaLink="false">jrc-fixture-46</guid>
+    </item>
+    <item>
+      <title>Earth observation shows a greener spring</title>
+      <link>https://joint-research-centre.ec.europa.eu/jrc-news-and-updates/fixture-47_en</link>
+      <description>Invented fixture text that is never shown.</description>
+      <dc:language>en</dc:language>
+      <pubDate>Tue, 08 Dec 2026 08:00:00 +0100</pubDate>
+      <guid isPermaLink="false">jrc-fixture-47</guid>
+    </item>
+    <item>
+      <title>Machine learning reads thousands of old survey sheets</title>
+      <link>https://joint-research-centre.ec.europa.eu/jrc-news-and-updates/fixture-48_en</link>
+      <description>Invented fixture text that is never shown.</description>
+      <dc:language>en</dc:language>
+      <pubDate>Mon, 07 Dec 2026 08:00:00 +0100</pubDate>
+      <guid isPermaLink="false">jrc-fixture-48</guid>
+    </item>
+    <item>
+      <title>Biodiversity data gets a shared home</title>
+      <link>https://joint-research-centre.ec.europa.eu/jrc-news-and-updates/fixture-49_en</link>
+      <description>A story whose only field match is one the feed may not give.</description>
+      <dc:language>en</dc:language>
+      <pubDate>Sun, 06 Dec 2026 08:00:00 +0100</pubDate>
+      <guid isPermaLink="false">jrc-fixture-49</guid>
+    </item>
+    <item>
+      <title>Earth observation for winter harvest planning</title>
+      <link>https://joint-research-centre.ec.europa.eu/jrc-news-and-updates/fixture-50_en</link>
+      <description>An item that carries no language metadata at all.</description>
+      <pubDate>Sat, 05 Dec 2026 08:00:00 +0100</pubDate>
+      <guid isPermaLink="false">jrc-fixture-50</guid>
+    </item>
+    <item>
+      <title>Open day at the laboratory: register now</title>
+      <link>https://joint-research-centre.ec.europa.eu/events/fixture-51_en</link>
+      <description>An event page, not research news.</description>
+      <dc:language>en</dc:language>
+      <pubDate>Fri, 04 Dec 2026 08:00:00 +0100</pubDate>
+      <guid isPermaLink="false">jrc-fixture-51</guid>
+    </item>
+  </channel>
+</rss>

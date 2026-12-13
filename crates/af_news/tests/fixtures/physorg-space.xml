@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Fixture news: space</title>
+    <link>https://phys.org/space-news/</link>
+    <description>Invented items in the shape of a category feed. No real headline is used.</description>
+    <language>en-us</language>
+    <item>
+      <title>Dust that rings a distant world</title>
+      <link>https://phys.org/news/2026-12-fixture-18.html</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Thu, 10 Dec 2026 05:45:00 +0000</pubDate>
+      <guid isPermaLink="false">fixture-18</guid>
+    </item>
+    <item>
+      <title>Rain gauges on the ocean floor</title>
+      <link>https://phys.org/news/2026-12-fixture-19.html</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Tue, 08 Dec 2026 21:15:00 +0000</pubDate>
+      <guid isPermaLink="false">fixture-19</guid>
+    </item>
+    <item>
+      <title>A comet's tail, measured twice</title>
+      <link>https://phys.org/news/2026-12-fixture-20.html</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Tue, 01 Dec 2026 08:00:00 +0000</pubDate>
+      <guid isPermaLink="false">fixture-20</guid>
+    </item>
+  </channel>
+</rss>

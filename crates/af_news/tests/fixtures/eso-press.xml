@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Fixture observatory press releases</title>
+    <link>https://www.eso.org/public/news/</link>
+    <description>Invented items in the shape of a press release feed. No real headline is used.</description>
+    <language>en</language>
+    <item>
+      <title>Ice on Europa’s crust</title>
+      <link>https://www.eso.org/public/news/eso-fixture-28/</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Wed, 09 Dec 2026 12:00:00 +0100</pubDate>
+      <guid isPermaLink="false">eso-fixture-28</guid>
+    </item>
+    <item>
+      <title>A young star that blinks every few days</title>
+      <link>https://www.eso.org/public/news/eso-fixture-29/</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Sat, 05 Dec 2026 12:00:00 +0100</pubDate>
+      <guid isPermaLink="false">eso-fixture-29</guid>
+    </item>
+    <item>
+      <title>Observing time on offer for the next period</title>
+      <link>https://www.eso.org/public/announcements/ann-fixture-30/</link>
+      <description>An announcement, not a press release.</description>
+      <pubDate>Tue, 01 Dec 2026 12:00:00 +0100</pubDate>
+      <guid isPermaLink="false">ann-fixture-30</guid>
+    </item>
+  </channel>
+</rss>
