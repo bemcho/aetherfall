@@ -117,8 +117,8 @@ if fault == "stale-log":
     os.utime(log, (1, 1))
 
 unrelated = {
-    "banner-only": (730, 173),
-    "waterfall-only": (910, 173),
+    "banner-only": (730, 132),
+    "waterfall-only": (960, 173),
     "overlay-only": (620, 38),
 }
 still_plume = {
@@ -148,11 +148,26 @@ for step in options["-i"].split():
     image = Image.new("RGB", size, "#161c25")
     draw = ImageDraw.Draw(image)
     moved = later and moves[phase] and fault not in unrelated
-    for plume, x in enumerate((620, 841)):
-        y = 174 if moved and (phase, plume) != still_plume else 186
-        draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
-        if paused and later and fault == "split-pause-motion":
-            draw.rectangle((x, 174, x + 3, 175), fill="#a0a9b0")
+    if fault == "clipped-plumes":
+        # Recreate the retained walk's faint rising puffs at the closer zoom.
+        for x in (604, 887):
+            if moved:
+                draw.ellipse((x + 14, 115, x + 24, 124), fill="#202630")
+                draw.ellipse((x + 6, 137, x + 13, 147), fill="#202630")
+            else:
+                draw.ellipse((x + 9, 123, x + 17, 132), fill="#202630")
+                draw.ellipse((x + 1, 142, x + 7, 150), fill="#202630")
+        if moved:
+            draw.ellipse((605, 152, 613, 155), fill="#202630")
+            # Only the tip of the resumed right plume crosses into the old crop.
+            right_tail = 870 if phase == "home" else 877
+            draw.ellipse((right_tail, 155, right_tail + 7, 159), fill="#202630")
+    else:
+        for plume, x in enumerate((614, 880)):
+            y = 145 if moved and (phase, plume) != still_plume else 169
+            draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
+            if paused and later and fault == "split-pause-motion":
+                draw.rectangle((x, 145, x + 3, 146), fill="#a0a9b0")
     other_regions = (unrelated[fault],) if fault in unrelated else unrelated.values()
     for x, y in other_regions:
         y += 12 if later else 0
@@ -245,6 +260,12 @@ class RockMotionWalkTests(unittest.TestCase):
         result, out = self.walk()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((out / "binary-ran").is_file())
+
+    def test_accepts_plumes_above_and_right_of_the_old_crops(self):
+        result, _ = self.walk("clipped-plumes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Pause rooftop plumes: [0, 0] changed pixels", result.stdout)
+        self.assertIn("Resumed Home rooftop plumes:", result.stdout)
 
     def test_rejects_nonordinary_launch_and_missing_exit(self):
         for fault, message, binary_ran in (

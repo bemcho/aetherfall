@@ -313,7 +313,7 @@ mod tests {
         );
         assert_eq!(clears_roof, [true; WORKSHOPS]);
 
-        // Match the walk: hold Down for 1 s at 970 m, then scroll in twice.
+        // Match the walk's Down hold at 970 m, which reaches the south pan limit.
         key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
         for _ in 0..20 {
             app.update();
@@ -324,24 +324,29 @@ mod tests {
             orbit.single(app.world()).unwrap().0.focus,
             [0.0, 1600.0, 400.0]
         );
+        // The X11 walker sends a press and a release per notch. Winit reports
+        // a scroll line for each event, so scroll:2 delivers four lines.
         for _ in 0..2 {
-            app.world_mut().write_message(MouseWheel {
-                unit: MouseScrollUnit::Line,
-                x: 0.0,
-                y: 1.0,
-                window: Entity::PLACEHOLDER,
-                phase: TouchPhase::Moved,
-            });
+            for _ in 0..2 {
+                app.world_mut().write_message(MouseWheel {
+                    unit: MouseScrollUnit::Line,
+                    x: 0.0,
+                    y: 1.0,
+                    window: Entity::PLACEHOLDER,
+                    phase: TouchPhase::Moved,
+                });
+            }
             app.update();
         }
         let framed = orbit.single(app.world()).unwrap().0;
         assert_eq!(framed.focus, [0.0, 1600.0, 400.0]);
-        assert!((framed.distance - 785.7).abs() < 0.01);
+        assert!((framed.distance - 636.417).abs() < 0.01);
 
-        // Keep in sync with walk_rock_motion.sh. Both crops end above settled Pause.
+        // Match walk_rock_motion.sh. The crops leave a few pixels around the cards
+        // and exclude the central banner area, HUD and settled Pause.
         let crops = [
-            (Vec2::new(604.0, 152.0), Vec2::new(644.0, 219.0)),
-            (Vec2::new(821.0, 152.0), Vec2::new(878.0, 219.0)),
+            (Vec2::new(597.0, 104.0), Vec2::new(644.0, 188.0)),
+            (Vec2::new(861.0, 104.0), Vec2::new(933.0, 188.0)),
         ];
         // Four seconds at 50 ms per update cover every card's lifetime.
         for frame in 0..80 {
