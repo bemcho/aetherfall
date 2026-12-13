@@ -14,6 +14,12 @@ pub mod text;
 mod views;
 
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "the Library and the leads card mount these in M16 Tasks 11 and 12; compiled for test evidence"
+)]
+mod browser;
+#[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod driver;
 #[cfg(test)]
@@ -34,6 +40,12 @@ mod kite;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod pick;
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "the Library and the leads card mount these in M16 Tasks 11 and 12; compiled for test evidence"
+)]
+mod reading;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod refusal;

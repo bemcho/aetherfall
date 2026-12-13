@@ -24,6 +24,9 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("measures.hearth", &[]),
     ("measures.guard", &[]),
     ("measures.accord", &[]),
+    ("measures.learning", &[]),
+    ("measures.share", &[]),
+    ("measures.ground", &[]),
     ("cause.shelf", &[]),
     ("cause.use_say", &["use"]),
     ("cause.use_button", &["use"]),
@@ -140,6 +143,27 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tree_wall.close", &[]),
     ("shelf.placed", &["day"]),
     ("shelf.built", &[]),
+    // M16 Task 10's reading strings (V3 L6058 to L6064, MOCK Library).
+    ("real_science", &[]),
+    ("primer_label", &[]),
+    ("fiction_label", &[]),
+    ("in_aetherfall", &[]),
+    ("not_yet_weighed", &[]),
+    ("explained_by", &[]),
+    ("status_preprint", &[]),
+    ("status_reviewed", &[]),
+    ("status_established", &[]),
+    ("heading_known", &[]),
+    ("heading_found", &[]),
+    ("heading_matters", &[]),
+    ("heading_terms", &[]),
+    ("show_original_abstract", &[]),
+    ("hide_original_abstract", &[]),
+    ("heading_arxiv_id", &[]),
+    ("heading_paper_licence", &[]),
+    ("unknown_licence", &[]),
+    ("and_others", &[]),
+    ("opens_in_browser", &[]),
 ];
 const HUD_LISTS: &[(&str, usize)] = &[
     ("starting_discoveries", 12),
@@ -437,13 +461,24 @@ pub fn holders_line(holders: &[Faction], player: Option<Faction>, t: &HomeText) 
 /// A board measure's name: "Hearth", "Guard", "Accord". Learning, Share and Ground are constants,
 /// not numbers on the board (R41), so the board never asks for theirs.
 pub fn measure_name(measure: Measure, t: &HomeText) -> &str {
+    match measure {
+        Measure::Hearth | Measure::Guard | Measure::Accord => measure_word(measure, t),
+        Measure::Learning | Measure::Share | Measure::Ground => {
+            panic!("{measure:?} is not a board measure")
+        }
+    }
+}
+
+/// A measure's name wherever a card states what its use changes, the board's three and the
+/// constants a use may still set: "Hearth", "Ground".
+pub fn measure_word(measure: Measure, t: &HomeText) -> &str {
     t.line(match measure {
         Measure::Hearth => "measures.hearth",
         Measure::Guard => "measures.guard",
         Measure::Accord => "measures.accord",
-        Measure::Learning | Measure::Share | Measure::Ground => {
-            panic!("{measure:?} is not a board measure")
-        }
+        Measure::Learning => "measures.learning",
+        Measure::Share => "measures.share",
+        Measure::Ground => "measures.ground",
     })
 }
 
