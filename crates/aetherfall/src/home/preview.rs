@@ -188,10 +188,14 @@ fn spawn(
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: margin,
-                right: margin,
-                top: Val::Px(PREVIEW_TOP_PX),
-                bottom: px(8),
+                width: percent(100),
+                height: percent(100),
+                padding: UiRect {
+                    left: margin,
+                    right: margin,
+                    top: Val::Px(PREVIEW_TOP_PX),
+                    bottom: px(8),
+                },
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Start,
                 ..default()
@@ -444,13 +448,18 @@ mod tests {
 
     use super::*;
     use bevy::{
-        camera::{CameraPlugin, RenderTargetInfo},
+        asset::AssetEventSystems,
+        camera::{CameraPlugin, CameraUpdateSystems, RenderTarget, visibility::update_frusta},
         image::{ImagePlugin, TextureAtlasPlugin},
         input::ButtonState,
         mesh::MeshPlugin,
         picking::DefaultPickingPlugins,
+        render::{camera::camera_system, texture::ManualTextureViews},
         text::{FontSource, TextLayoutInfo, TextPlugin},
-        ui::{IsDefaultUiCamera, UiGlobalTransform, UiPlugin, UiScale},
+        ui::{
+            ComputedUiRenderTargetInfo, ComputedUiTargetCamera, IsDefaultUiCamera,
+            UiGlobalTransform, UiPlugin, UiScale,
+        },
         ui_widgets::Button,
         window::ExitCondition,
     };
@@ -494,7 +503,7 @@ mod tests {
         }
     }
 
-    fn layout_app(scratch: &Scratch) -> App {
+    fn layout_app(scratch: &Scratch, size: UVec2) -> (App, Entity) {
         let mut app = launch_app_with(scratch, &[], |app| {
             app.add_plugins((
                 WindowPlugin {
@@ -510,7 +519,19 @@ mod tests {
                 UiPlugin,
                 DefaultPickingPlugins,
             ));
+            // Run Bevy's render-side camera update before UI target propagation, without a GPU.
+            app.init_resource::<ManualTextureViews>().add_systems(
+                PostUpdate,
+                camera_system
+                    .in_set(CameraUpdateSystems)
+                    .before(AssetEventSystems)
+                    .before(update_frusta),
+            );
         });
+        let camera = app
+            .world_mut()
+            .spawn((Camera2d, RenderTarget::None { size }, IsDefaultUiCamera))
+            .id();
         app.update();
         // Make the theme fonts available to the layout schedule without waiting for asset I/O.
         let world = app.world_mut();
@@ -525,39 +546,53 @@ mod tests {
                 panic!("expected a bundled font for {role:?}");
             };
             let path = assets.join(font.path().unwrap().path());
-            let bytes = std::fs::read(path).expect("bundled theme font");
             world
                 .resource_mut::<Assets<Font>>()
-                .insert(font.id(), Font::from_bytes(bytes))
+                .get_or_insert_with(font.id(), || {
+                    let bytes = std::fs::read(&path)
+                        .unwrap_or_else(|error| panic!("reading font {}: {error}", path.display()));
+                    Font::from_bytes(bytes)
+                })
                 .unwrap();
         }
-        app
+        (app, camera)
     }
 
-    fn bounds(world: &World, entity: Entity) -> Rect {
+    fn bounds(world: &World, entity: Entity, context: &str) -> Rect {
         let size = world.get::<ComputedNode>(entity).unwrap().size();
         let centre = world.get::<UiGlobalTransform>(entity).unwrap().translation;
-        assert!(size.cmpgt(Vec2::ZERO).all(), "empty UI node {entity}");
+        assert!(
+            size.cmpgt(Vec2::ZERO).all(),
+            "{context}, node {entity} has size {size:?}, parent {:?}, text {:?}, target {:?}",
+            world.get::<ChildOf>(entity).map(ChildOf::parent),
+            world.get::<Text>(entity).map(|text| text.0.as_str()),
+            world.get::<ComputedUiRenderTargetInfo>(entity),
+        );
         Rect::from_center_size(centre, size)
     }
 
-    fn assert_fits(world: &World, entity: Entity, available: Rect) {
-        let bounds = bounds(world, entity);
+    fn assert_fits(world: &World, entity: Entity, available: Rect, context: &str) {
+        let bounds = bounds(world, entity, context);
         let rounding = Vec2::ONE;
         assert!(
             bounds.min.cmpge(available.min - rounding).all()
                 && bounds.max.cmple(available.max + rounding).all(),
-            "{entity}: {bounds:?} exceeds {available:?}"
+            "{context}, node {entity} bounds {bounds:?} exceed {available:?}"
         );
         assert_eq!(world.get::<Pickable>(entity), Some(&Pickable::IGNORE));
         assert!(world.get::<Button>(entity).is_none());
         if let Some(text) = world.get::<Text>(entity) {
             let layout = world.get::<TextLayoutInfo>(entity).unwrap();
-            assert!(!layout.glyphs.is_empty(), "{}", text.0);
+            assert!(
+                !layout.glyphs.is_empty(),
+                "{context}, node {entity} has no glyphs for {:?}",
+                text.0,
+            );
             assert!(
                 layout.size.cmple(bounds.size() + rounding).all(),
-                "{}",
-                text.0
+                "{context}, node {entity} text {:?} measures {:?} within {bounds:?}",
+                text.0,
+                layout.size,
             );
         }
         if let Some(children) = world.get::<Children>(entity) {
@@ -565,7 +600,7 @@ mod tests {
             let content =
                 Rect::from_corners(bounds.min + inset.min_inset, bounds.max - inset.max_inset);
             for &child in children {
-                assert_fits(world, child, content);
+                assert_fits(world, child, content, context);
             }
         }
     }
@@ -578,7 +613,7 @@ mod tests {
         [left, right]
     }
 
-    fn assert_progress(world: &World, cards: [Entity; 2], fraction: f32) {
+    fn assert_progress(world: &World, cards: [Entity; 2], fraction: f32, context: &str) {
         for card in cards {
             let track = world.get::<Children>(card).unwrap()[2];
             let fill = world.get::<Children>(track).unwrap()[0];
@@ -587,47 +622,77 @@ mod tests {
                 .unwrap()
                 .content_box()
                 .width();
-            assert!((bounds(world, fill).width() - track_width * fraction).abs() <= 1.0);
+            let actual = bounds(world, fill, context).width();
+            let expected = track_width * fraction;
+            assert!(
+                (actual - expected).abs() <= 1.0,
+                "{context}, track {track} fill is {actual}px, expected {expected}px",
+            );
         }
     }
 
     #[test]
     fn preview_surfaces_keep_text_and_raised_cards_inside_the_viewport() {
         let scratch = Scratch::new("rock-city-preview-layout");
-        let mut app = layout_app(&scratch);
         let cases = [
             (UVec2::new(1280, 720), 1.0),
             (UVec2::new(1280, 720), 2.0),
             (UVec2::new(640, 360), 1.5),
             (UVec2::new(720, 400), 2.0),
         ];
-        let camera = app
-            .world_mut()
-            .spawn((Camera::default(), IsDefaultUiCamera))
-            .id();
-        for (panel, key) in [(Panel::Home, KeyCode::F7), (Panel::Science, KeyCode::F8)] {
-            tap(&mut app, key);
-            assert_panel(&app, Some(panel));
-            let (_, root) = session(&app).open.unwrap();
-            for (size, scale) in cases {
+        let (mut app, camera) = layout_app(&scratch, cases[0].0);
+        for (panel, shortcut) in [(Panel::Home, KeyCode::F7), (Panel::Science, KeyCode::F8)] {
+            key(&mut app, shortcut, ButtonState::Pressed);
+            for (index, (size, scale)) in cases.into_iter().enumerate() {
                 app.insert_resource(UiScale(scale));
-                app.world_mut()
-                    .get_mut::<Camera>(camera)
-                    .unwrap()
-                    .computed
-                    .target_info = Some(RenderTargetInfo {
-                    physical_size: size,
-                    scale_factor: 1.0,
-                });
+                *app.world_mut().get_mut::<RenderTarget>(camera).unwrap() =
+                    RenderTarget::None { size };
                 app.update();
+                if index == 0 {
+                    key(&mut app, shortcut, ButtonState::Released);
+                }
+                assert_panel(&app, Some(panel));
+                let (_, root) = session(&app).open.unwrap();
                 let world = app.world();
+                let context = format!("{panel:?} at {size} physical pixels, UI scale {scale}");
+                let viewport = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+                assert_eq!(
+                    world
+                        .get::<Camera>(camera)
+                        .unwrap()
+                        .physical_viewport_size(),
+                    Some(size),
+                    "{context}, camera {camera} viewport",
+                );
+                assert_eq!(
+                    world.get::<ComputedUiTargetCamera>(root).unwrap().get(),
+                    Some(camera),
+                    "{context}, root {root} camera",
+                );
+                let target = world.get::<ComputedUiRenderTargetInfo>(root).unwrap();
+                assert_eq!(
+                    (target.physical_size(), target.scale_factor()),
+                    (size, scale),
+                    "{context}, root {root} target",
+                );
+                assert_eq!(
+                    bounds(world, root, &context),
+                    viewport,
+                    "{context}, root {root}"
+                );
                 let surface = world.get::<Children>(root).unwrap()[0];
                 assert!(world.get::<WorldAnchorExclusion>(surface).is_some());
-                assert_fits(world, root, Rect::from_corners(Vec2::ZERO, size.as_vec2()));
+                assert_fits(world, root, viewport, &context);
                 let cards = preview_cards(world, surface);
-                let [left, right] = cards.map(|card| bounds(world, card));
-                assert!(right.min.x > left.max.x);
-                assert!((left.width() - right.width()).abs() <= 1.0);
+                let [left, right] = cards.map(|card| bounds(world, card, &context));
+                assert!(
+                    right.min.x > left.max.x,
+                    "{context}, cards {left:?} and {right:?} overlap"
+                );
+                assert!(
+                    (left.width() - right.width()).abs() <= 1.0,
+                    "{context}, cards {left:?} and {right:?} differ in width",
+                );
                 for raised in [surface, cards[0], cards[1]] {
                     assert_eq!(world.get::<BoxShadow>(raised).unwrap().len(), 2);
                     assert!(world.get::<BorderGradient>(raised).is_some());
@@ -642,7 +707,7 @@ mod tests {
                     );
                 }
                 if panel == Panel::Science {
-                    assert_progress(world, cards, 0.1);
+                    assert_progress(world, cards, 0.1, &context);
                 }
             }
         }
@@ -650,7 +715,12 @@ mod tests {
         let world = app.world();
         let (_, root) = session(&app).open.unwrap();
         let surface = world.get::<Children>(root).unwrap()[0];
-        assert_progress(world, preview_cards(world, surface), 0.2);
+        assert_progress(
+            world,
+            preview_cards(world, surface),
+            0.2,
+            "Science after F5",
+        );
     }
 
     #[test]
