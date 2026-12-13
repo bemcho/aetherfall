@@ -428,18 +428,43 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, table: &PreviewTable,
         for hall in views::hall_lines(sim, &table.text, PROGRESS_SCALE) {
             let place = Place::BenchHall(hall.bench);
             let title = table.text.line(&format!("places.{}", place.key()));
-            let status = hall
-                .line
-                .split_once(": ")
-                .map_or(hall.line.as_str(), |(_, status)| status);
-            let (status, progress) = if hall.case && status == "idle" {
-                ("Long Count proved", PROGRESS_SCALE)
+            if let Some(completed) = completed_job(sim, hall.bench, &table.text) {
+                card(cards, theme, title, completed, Some(PROGRESS_SCALE));
             } else {
-                (status, hall.ring_lit)
-            };
-            card(cards, theme, title, status, Some(progress));
+                let status = hall
+                    .line
+                    .split_once(": ")
+                    .map_or(hall.line.as_str(), |(_, status)| status);
+                card(cards, theme, title, status, Some(hall.ring_lit));
+            }
         }
     });
+}
+
+fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Option<String> {
+    let ledger = sim.ledger();
+    let bench = ledger.benches[usize::from(bench.0)];
+    if bench.project.is_some() || bench.away.is_some() {
+        return None;
+    }
+
+    let data = sim.data();
+    let research = &data.jobs.long_count;
+    if bench.id.0 == research.bench
+        && ledger.discoveries.get(&research.discovery) == Some(&DiscoveryState::Proved)
+    {
+        let entry = data
+            .entry(&research.discovery)
+            .expect("validated research row");
+        return Some(format!("{} proved", entry.name));
+    }
+
+    // The preview never assigns nets manually. Every credited round comes from the fixed bench.
+    let nets = &data.jobs.mending_nets;
+    if bench.id.0 == nets.fixed_bench && ledger.nets_rounds > 0 {
+        return Some(format!("{} complete", labels.line("jobs.mending_nets")));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -447,6 +472,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use af_home::ledger::Job;
     use bevy::{
         asset::AssetEventSystems,
         camera::{CameraPlugin, CameraUpdateSystems, RenderTarget, visibility::update_frusta},
@@ -613,8 +639,8 @@ mod tests {
         [left, right]
     }
 
-    fn assert_progress(world: &World, cards: [Entity; 2], fraction: f32, context: &str) {
-        for card in cards {
+    fn assert_progress(world: &World, cards: [Entity; 2], fractions: [f32; 2], context: &str) {
+        for (card, fraction) in cards.into_iter().zip(fractions) {
             let track = world.get::<Children>(card).unwrap()[2];
             let fill = world.get::<Children>(track).unwrap()[0];
             let track_width = world
@@ -622,7 +648,7 @@ mod tests {
                 .unwrap()
                 .content_box()
                 .width();
-            let actual = bounds(world, fill, context).width();
+            let actual = world.get::<ComputedNode>(fill).unwrap().size().x;
             let expected = track_width * fraction;
             assert!(
                 (actual - expected).abs() <= 1.0,
@@ -707,7 +733,7 @@ mod tests {
                     );
                 }
                 if panel == Panel::Science {
-                    assert_progress(world, cards, 0.1, &context);
+                    assert_progress(world, cards, [0.1; 2], &context);
                 }
             }
         }
@@ -718,8 +744,103 @@ mod tests {
         assert_progress(
             world,
             preview_cards(world, surface),
-            0.2,
+            [0.2; 2],
             "Science after F5",
+        );
+    }
+
+    fn assert_science_cards(app: &App, details: [&str; 2], fractions: [f32; 2], context: &str) {
+        assert_panel(app, Some(Panel::Science));
+        let world = app.world();
+        let (_, root) = session(app).open.unwrap();
+        let surface = world.get::<Children>(root).unwrap()[0];
+        let cards = preview_cards(world, surface);
+        for (card, detail) in cards.into_iter().zip(details) {
+            let label = world.get::<Children>(card).unwrap()[1];
+            assert_eq!(world.get::<Text>(label).unwrap().0, detail, "{context}");
+        }
+        assert_progress(world, cards, fractions, context);
+    }
+
+    #[test]
+    fn science_cards_show_completed_jobs_after_advancing_at_narrow_size() {
+        let scratch = Scratch::new("rock-city-preview-completed");
+        let size = UVec2::new(720, 400);
+        let (mut app, _) = layout_app(&scratch, size);
+        app.insert_resource(UiScale(2.0));
+        tap(&mut app, KeyCode::F8);
+        assert_science_cards(
+            &app,
+            ["Long Count 1 / 10", "Mending nets 1 / 10"],
+            [0.1; 2],
+            "first open",
+        );
+
+        for _ in 2..10 {
+            tap(&mut app, KeyCode::F5);
+        }
+        assert_science_cards(
+            &app,
+            ["Long Count 9 / 10", "Mending nets 9 / 10"],
+            [0.9; 2],
+            "before the first completions",
+        );
+        tap(&mut app, KeyCode::F5);
+        let ledger = session(&app).sim.as_ref().unwrap().ledger();
+        assert_eq!(ledger.day, 11);
+        assert_eq!(ledger.discoveries["PLA-2c"], DiscoveryState::Proved);
+        assert!(ledger.benches[0].project.is_none());
+        assert_eq!(ledger.nets_rounds, 1);
+        let nets = &ledger.projects[&ledger.benches[1].project.unwrap()];
+        assert_eq!(nets.job, Job::MendingNets);
+        assert_eq!(nets.done, 0);
+        assert_science_cards(
+            &app,
+            ["Long Count proved", "Mending nets 0 / 10"],
+            [1.0, 0.0],
+            "first nets round replaced by ongoing work",
+        );
+
+        for _ in 11..21 {
+            tap(&mut app, KeyCode::F5);
+        }
+        let sim = session(&app).sim.as_ref().unwrap();
+        let ledger = sim.ledger();
+        assert_eq!(ledger.day, 21);
+        assert_eq!(ledger.nets_rounds, 2);
+        assert!(ledger.benches.iter().all(|bench| bench.project.is_none()));
+        let tick = sim.tick();
+        let completed = ["Long Count proved", "Mending nets complete"];
+        assert_science_cards(
+            &app,
+            completed,
+            [1.0; 2],
+            "both benches idle after completion",
+        );
+
+        tap(&mut app, KeyCode::F7);
+        assert_panel(&app, Some(Panel::Home));
+        tap(&mut app, KeyCode::F8);
+        assert_eq!(session(&app).sim.as_ref().unwrap().tick(), tick);
+        assert_science_cards(&app, completed, [1.0; 2], "after switching back to Science");
+        tap(&mut app, KeyCode::F5);
+        assert_eq!(
+            session(&app).sim.as_ref().unwrap().tick(),
+            tick + TICKS_PER_DAY
+        );
+        assert_science_cards(
+            &app,
+            completed,
+            [1.0; 2],
+            "a day later with both benches idle",
+        );
+
+        let (_, root) = session(&app).open.unwrap();
+        assert_fits(
+            app.world(),
+            root,
+            Rect::from_corners(Vec2::ZERO, size.as_vec2()),
+            "completed Science at 720x400 and UI scale 2",
         );
     }
 
@@ -854,7 +975,10 @@ mod tests {
         tap(&mut app, KeyCode::F8);
         tap(&mut app, KeyCode::F5);
         assert_eq!(session(&app).sim.as_ref().unwrap().state_hash(), held_hash);
-        assert_text(&mut app, &["F5 · Advance held"]);
+        assert_text(
+            &mut app,
+            &["F5 · Advance held", "idle", "Mending nets 0 / 10"],
+        );
 
         let mut last_day = seed();
         let end = month_end(&last_day);
