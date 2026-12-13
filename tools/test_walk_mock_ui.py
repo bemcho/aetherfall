@@ -83,6 +83,8 @@ class MockWalkTests(unittest.TestCase):
         self.comparator_exit = 0
         self.comparator_results = {}
         self.write_diff = True
+        self.finish_walk = lambda out: None
+        self.finish_comparison = lambda out: None
 
     def add_reference(self, board, state):
         stem = f"{board}-{state}"
@@ -148,11 +150,13 @@ class MockWalkTests(unittest.TestCase):
                     }},
                 })
             self.env = env
+            self.finish_walk(out)
             return subprocess.CompletedProcess(command, 0)
         labels = compare_options(command)
         Path(labels["--report"]).write_bytes(b"synthetic report")
         if self.write_diff:
             Path(labels["--diff"]).write_bytes(b"synthetic diff")
+        self.finish_comparison(kwargs["cwd"])
         label = labels["--label"]
         code, verdict = self.comparator_results.get(
             label, (self.comparator_exit, self.comparator_output),
@@ -301,6 +305,109 @@ class MockWalkTests(unittest.TestCase):
         self.assertEqual(self.invoke(), 1)
         self.assertNotEqual(first, self.env["ROADSIDE_WALK_OUT"])
         self.assertEqual(len(self.commands), 3)
+
+    def previous_capture(self):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(self.invoke(), 0)
+        return Path(self.env["ROADSIDE_WALK_OUT"])
+
+    def assert_rejects_stale_capture(self, previous, command_count, diagnostic):
+        def contents():
+            return {path.name: path.read_bytes() for path in previous.iterdir()}
+
+        original = contents()
+        self.commands.clear()
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+            result = self.invoke()
+        self.assertEqual(contents(), original)
+        self.assertEqual(result, 1)
+        self.assertEqual(len(self.commands), command_count)
+        self.assertIn(diagnostic, stderr.getvalue())
+        self.assertNotIn("UI PASS", stdout.getvalue())
+        out = Path(self.env["ROADSIDE_WALK_OUT"])
+        if out.resolve() != previous:
+            self.assertFalse((out / "verdict.txt").exists())
+
+    def test_rejects_redirected_capture_directory(self):
+        previous = self.previous_capture()
+
+        def redirect(out):
+            out.rename(out.with_name("discarded"))
+            out.symlink_to(previous, target_is_directory=True)
+
+        for stage, command_count in (("finish_walk", 1), ("finish_comparison", 2)):
+            with self.subTest(stage=stage), patch.object(self, stage, redirect):
+                self.assert_rejects_stale_capture(previous, command_count, "capture")
+
+    def test_rejects_redirected_run_directory(self):
+        previous = self.previous_capture()
+
+        def redirect(out):
+            run = out.parent
+            run.rename(run.with_name(run.name + "-discarded"))
+            run.symlink_to(previous.parent, target_is_directory=True)
+
+        self.finish_walk = redirect
+        self.assert_rejects_stale_capture(previous, 1, "output directory")
+
+    def test_rejects_linked_walker_evidence(self):
+        previous = self.previous_capture()
+        for name in ("mock-1-default.png", "1-default.observed.json", "game.log"):
+            for link in (Path.symlink_to, Path.hardlink_to):
+                with self.subTest(name=name, link=link.__name__):
+                    def replace(out):
+                        path = out / name
+                        path.unlink()
+                        link(path, previous / name)
+
+                    self.finish_walk = replace
+                    self.assert_rejects_stale_capture(previous, 1, name)
+
+    def test_rejects_linked_normalized_observation_destination(self):
+        previous = self.previous_capture()
+
+        def link_observation(out):
+            (out / "1-default.actual.json").symlink_to(previous / "1-default.observed.json")
+
+        self.finish_walk = link_observation
+        self.assert_rejects_stale_capture(previous, 1, "1-default.actual.json")
+
+    def test_rejects_preexisting_diff_or_report_before_comparison(self):
+        previous = self.previous_capture()
+        for name in ("diff.png", "report.json"):
+            (previous / name).write_bytes(b"previous comparison evidence")
+            for kind in ("file", "symlink", "dangling symlink"):
+                with self.subTest(name=name, kind=kind):
+                    def precreate(out):
+                        path = out / name
+                        if kind == "file":
+                            path.write_bytes(b"stale evidence")
+                        else:
+                            target = name if kind == "symlink" else "does-not-exist"
+                            path.symlink_to(previous / target)
+
+                    self.finish_walk = precreate
+                    self.assert_rejects_stale_capture(previous, 1, name)
+
+    def test_rejects_linked_diff_or_report_even_with_comparator_pass(self):
+        previous = self.previous_capture()
+        for name in ("diff.png", "report.json"):
+            with self.subTest(name=name):
+                def replace(out):
+                    path = out / name
+                    path.unlink()
+                    path.symlink_to(previous / name)
+
+                self.finish_comparison = replace
+                self.assert_rejects_stale_capture(previous, 2, name)
+
+    def test_pinned_inputs_can_use_symlinks(self):
+        for path in (self.comparator, self.references / "manifest.json",
+                     self.references / "1-default.png", self.references / "1-default.json",
+                     self.painting):
+            target = path.rename(path.with_name(path.name + ".pinned"))
+            path.symlink_to(target)
+        self.assertEqual(self.invoke(), 0)
 
     def test_wrong_observed_state_stops_before_comparison(self):
         self.observed_state = "hover"
