@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fmt::Write as _,
     fs::{self, OpenOptions},
     io::{self, Write as _},
@@ -22,11 +23,14 @@ use bevy::{
     window::PrimaryWindow,
 };
 
-use super::{MockControl, MockRegion, MockStyleRole, readiness::MockReadiness};
+use super::{MockBoardVariant, MockControl, MockRegion, MockStyleRole, readiness::MockReadiness};
+
+const DEFAULT_VARIANT: &str = "default";
 
 #[derive(Resource)]
 pub(super) struct Observed {
     path: PathBuf,
+    requested: OsString,
     status: Status,
 }
 
@@ -37,9 +41,10 @@ enum Status {
 }
 
 impl Observed {
-    pub(super) fn new(path: PathBuf) -> Self {
+    pub(super) fn new(path: PathBuf, requested: OsString) -> Self {
         Self {
             path,
+            requested,
             status: Status::Waiting(None),
         }
     }
@@ -55,15 +60,24 @@ impl Observed {
             error!("Could not invalidate {}: {error}", self.path.display());
         }
         self.status = Status::Failed;
-        error!("Mock observation failed board={board} state=default: {reason}");
+        error!("Mock observation failed board={board}: {reason}");
     }
 }
 
-pub(super) fn configure(app: &mut App) {
+pub(super) fn configure(app: &mut App, board: u8) {
     if !app.world().contains_resource::<Observed>()
         && let Some(path) = std::env::var_os("AETHERFALL_MOCK_OBSERVED")
     {
-        app.insert_resource(Observed::new(path.into()));
+        let requested = std::env::var_os("AETHERFALL_MOCK_REQUESTED_STATE")
+            .unwrap_or_else(|| DEFAULT_VARIANT.into());
+        app.insert_resource(Observed::new(path.into(), requested));
+    }
+    if let Some(mut observed) = app.world_mut().get_resource_mut::<Observed>()
+        && let Err(error) = fs::remove_file(&observed.path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        let reason = format!("could not clear {}: {error}", observed.path.display());
+        observed.fail(board, reason);
     }
 }
 
@@ -117,7 +131,7 @@ pub(super) struct Scene<'w, 's> {
 }
 
 impl Scene<'_, '_> {
-    fn sample(&mut self, board: u8) -> Result<Option<String>, String> {
+    fn sample(&mut self, board: u8, variant: &str) -> Result<Option<String>, String> {
         let (Ok(window), Ok((camera_entity, camera))) =
             (self.windows.single(), self.cameras.single())
         else {
@@ -126,13 +140,13 @@ impl Scene<'_, '_> {
         let Some(viewport) = camera.physical_viewport_size() else {
             return Ok(None);
         };
-        let Some(pointer) = window.physical_cursor_position() else {
-            return Ok(None);
-        };
-        // The walker parks in the last physical pixel after Mock ready.
+        let pointer = window.physical_cursor_position();
+        let is_default = variant == DEFAULT_VARIANT;
+        // Default shots require a parked pointer. Variant inputs may move it onto a control.
         if viewport.min_element() == 0
             || viewport != window.resolution.physical_size()
-            || pointer.floor() != viewport.as_vec2() - Vec2::ONE
+            || (is_default
+                && pointer.is_none_or(|pointer| pointer.floor() != viewport.as_vec2() - Vec2::ONE))
         {
             return Ok(None);
         }
@@ -183,13 +197,23 @@ impl Scene<'_, '_> {
                 semantics.push(("style_role", quote(role.0)));
             }
             if let Ok((disabled, pressed, selected, checked, hovered)) = self.controls.get(entity) {
-                let under_pointer = node.contains_point(*transform, pointer)
-                    && clip.is_none_or(|clip| clip.contains_point(pointer));
-                if under_pointer || pressed || hovered.is_some_and(Hovered::get) {
+                let hovered = hovered.is_some_and(Hovered::get);
+                if is_default
+                    && (pressed
+                        || hovered
+                        || pointer.is_some_and(|pointer| {
+                            node.contains_point(*transform, pointer)
+                                && clip.is_none_or(|clip| clip.contains_point(pointer))
+                        }))
+                {
                     return Ok(None);
                 }
                 let state = if disabled {
                     "disabled"
+                } else if pressed {
+                    "pressed"
+                } else if hovered {
+                    "hovered"
                 } else if selected {
                     "selected"
                 } else if checked {
@@ -245,8 +269,10 @@ impl Scene<'_, '_> {
 
         let regions = object(measured);
         Ok(Some(format!(
-            "{{\"board\":{board},\"state\":\"default\",\"viewport\":[{},{}],\"regions\":{regions}}}\n",
-            viewport.x, viewport.y
+            "{{\"board\":{board},\"state\":{},\"viewport\":[{},{}],\"regions\":{regions}}}\n",
+            quote(variant),
+            viewport.x,
+            viewport.y
         )))
     }
 }
@@ -254,6 +280,7 @@ impl Scene<'_, '_> {
 pub(super) fn export(
     mut observed: ResMut<Observed>,
     readiness: Res<MockReadiness>,
+    variant: Option<Res<MockBoardVariant>>,
     mut scene: Scene,
 ) {
     if !observed.active() {
@@ -261,8 +288,9 @@ pub(super) fn export(
     }
 
     let board = readiness.board;
-    let sample = if readiness.stable {
-        scene.sample(board)
+    let variant = variant.map_or(DEFAULT_VARIANT, |actual| actual.0);
+    let sample = if readiness.stable && observed.requested.as_os_str() == OsStr::new(variant) {
+        scene.sample(board, variant)
     } else {
         Ok(None)
     };
@@ -277,13 +305,13 @@ pub(super) fn export(
         (Status::Published(published), sample) if sample.as_ref() != Some(published) => {
             // The walker reads the sidecar after the shot. Withdraw it if the
             // board stops matching the sample during that capture window.
-            observed.fail(board, "default capture state changed after publication");
+            observed.fail(board, "capture state changed after publication");
         }
         (Status::Waiting(Some(previous)), Some(metadata)) if previous == &metadata => {
             match publish(&observed.path, &metadata) {
                 Ok(()) => {
                     observed.status = Status::Published(metadata);
-                    info!("Mock observed board={board} state=default");
+                    info!("Mock observed board={board} state={variant}");
                 }
                 Err(error) => {
                     let reason = format!("{}: {error}", observed.path.display());

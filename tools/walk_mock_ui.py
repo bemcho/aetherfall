@@ -14,12 +14,14 @@ Mock host contract:
   inert and its --agent-playtest enabling F12. Log "Mock ready board=N"
   after assets and layout settle. Resolve private assets read-only from
   AETHERFALL_MOCK_ASSET_DIR.
-  At the stable capture state, atomically write AETHERFALL_MOCK_OBSERVED
-  with board, state, viewport and independently observed regions keyed by
-  stable ID, each with bounds, clipped and semantics. For the default shot,
-  wait for the off-control pointer before publishing. Log
-  "Mock observed board=N state=S" after publishing and hold the layout
-  through capture. The walk supplies the PNG hash to U002.
+  AETHERFALL_MOCK_REQUESTED_STATE is a wait condition for the host. When
+  two consecutive observations of the board's actual state match it and
+  each other, atomically write AETHERFALL_MOCK_OBSERVED with board, state,
+  viewport and regions keyed by stable ID, each with bounds, clipped and
+  semantics. For the default shot, wait for the off-control pointer before
+  publishing. Log "Mock observed board=N state=S" after publishing and
+  invalidate the sidecar if the observation changes. The walk supplies the
+  PNG hash to U002.
 
 For a single shot, use --board with optional --state and --inputs. Give
 each variant the walker actions that reach it from the default screen.
@@ -188,6 +190,8 @@ def check_game_log(path, ready, observed):
     ).splitlines()]
     for marker in (ready, observed, "Agent playtest quit shortcut: F12"):
         require(any(line.endswith(marker) for line in messages), f"{path}: missing {marker}")
+    failure = next((line for line in messages if "Mock observation failed board=" in line), None)
+    require(failure is None, f"{path}: {failure}")
     require(not any(line.endswith("Game ready") for line in messages), f"{path}: entered Match")
 
 
@@ -250,6 +254,7 @@ def walk(args):
                XDG_DATA_HOME=str(run_dir / "xdg"),
                AETHERFALL_MOCK_ASSET_DIR=str(args.assets.resolve()),
                AETHERFALL_MOCK_OBSERVED=str(observed_path),
+               AETHERFALL_MOCK_REQUESTED_STATE=args.state,
                RUST_LOG="warn,aetherfall=info,gt_playtest=info")
     ready = f"Mock ready board={args.board}"
     observed_message = f"Mock observed {label}"

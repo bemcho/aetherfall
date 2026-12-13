@@ -50,7 +50,7 @@ struct BoardAssets<'w> {
 }
 
 pub(super) fn add(app: &mut App, board: u8) {
-    observed::configure(app);
+    observed::configure(app, board);
     app.insert_resource(MockReadiness {
         board,
         previous: None,
