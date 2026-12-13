@@ -2,6 +2,7 @@
 
 mod deck;
 mod outcrop;
+mod pylon;
 
 use af_sim::{
     AnchorId, Faction, IslandId, IslandKind, OutcropId, PillarId, Seat, SectionId, Sim,
@@ -28,8 +29,6 @@ const ROCK_INSET_M: f32 = 2.0;
 const ROCK_COLOR: Color = Color::srgb(0.22, 0.23, 0.24);
 
 // Pylons stand on the deck in their holder's faction colour.
-const PYLON_RADIUS_M: f32 = 2.0;
-const PYLON_HEIGHT_M: f32 = 14.0;
 pub(crate) const IRONCROWN_PYLON: Color = Color::srgb(0.88, 0.56, 0.25);
 pub(crate) const TIDEWARDEN_PYLON: Color = Color::srgb(0.24, 0.75, 0.77);
 const NEUTRAL_PYLON: Color = Color::srgb(0.55, 0.55, 0.55);
@@ -231,7 +230,7 @@ fn spawn_parts(
     roots: &[Entity],
 ) {
     let underside_drop = sim.data().balance.fall.underside_drop_m as f32;
-    let pylon_mesh = meshes.add(Cylinder::new(PYLON_RADIUS_M, PYLON_HEIGHT_M));
+    let pylon_mesh = meshes.add(pylon::mesh());
     let core_mesh = meshes.add(Cuboid::from_length(CORE_SIZE_M));
     // The top rim meets the deck, where a cap would overlap the deck surface.
     let pillar_mesh = meshes.add(
@@ -266,7 +265,7 @@ fn spawn_parts(
             PylonView(anchor.id),
             Mesh3d(pylon_mesh.clone()),
             MeshMaterial3d(pylon_material.clone()),
-            Transform::from_xyz(x, PYLON_HEIGHT_M / 2.0, z),
+            Transform::from_xyz(x, pylon::HEIGHT_M / 2.0, z),
         ));
         commands.spawn((
             ChildOf(root),
@@ -494,6 +493,61 @@ mod tests {
     }
 
     #[test]
+    fn pylons_share_one_mesh_and_keep_their_footings_on_the_deck_as_it_leans() {
+        let scratch = Scratch::new("strait-pylon-footings");
+        let scenario = scratch.0.join("lean.ron");
+        // Lose one of Bellwether's north pillars to tilt the deck under its Pylon.
+        let hits = (100..=820)
+            .step_by(80)
+            .map(|tick| format!("(tick: {tick}, target: Pillar(4), hp: 160, by: West),"))
+            .collect::<String>();
+        std::fs::write(&scenario, format!("(hits: [{hits}])")).unwrap();
+        let mut app = game_app(&scratch, &["--scenario", scenario.to_str().unwrap()]);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::ZERO,
+        ));
+        app.update();
+        let sim = &mut app.world_mut().resource_mut::<Match>().sim;
+        while sim.tick() < 901 {
+            sim.step(&[]);
+        }
+        app.update();
+
+        let world = app.world_mut();
+        let mut query =
+            world.query_filtered::<(&ChildOf, &GlobalTransform, &Mesh3d), With<PylonView>>();
+        let mut pylons = query.iter(world).peekable();
+        let (_, _, first_mesh) = pylons.peek().unwrap();
+        let shared = first_mesh.0.id();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mesh = meshes.get(shared).unwrap();
+        let base_y = mesh.get_aabb().unwrap().min().y;
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let mut saw_lean = false;
+        for (parent, global, handle) in pylons {
+            assert_eq!(handle.0.id(), shared);
+            let deck = deck_child(world, parent.parent());
+            let deck_pose = world.get::<GlobalTransform>(deck).unwrap();
+            let deck_mesh = meshes.get(&world.get::<Mesh3d>(deck).unwrap().0).unwrap();
+            let bounds = deck_mesh.get_aabb().unwrap();
+            let to_deck = deck_pose.affine().inverse() * global.affine();
+            for &point in positions.iter().filter(|point| point[1] == base_y) {
+                let foot = to_deck.transform_point3(Vec3::from_array(point));
+                assert!((foot.y - bounds.max().y).abs() < 0.001);
+                assert!((bounds.min().x..=bounds.max().x).contains(&foot.x));
+                assert!((bounds.min().z..=bounds.max().z).contains(&foot.z));
+            }
+            let up = deck_pose.affine().transform_vector3(Vec3::Y);
+            saw_lean |= !up.abs_diff_eq(Vec3::Y, 0.001);
+        }
+        assert!(saw_lean, "the test must include a Pylon on a leaning deck");
+    }
+
+    #[test]
     fn outcrop_meshes_fill_their_footprints_and_follow_the_owning_section() {
         let scratch = Scratch::new("strait-outcrop-meshes");
         let scenario = concat!(
@@ -640,21 +694,31 @@ mod tests {
     }
 
     #[test]
-    fn pylons_use_their_holders_faction_colours_or_neutral_grey() {
+    fn pylons_share_materials_by_holder_faction_with_a_separate_neutral_material() {
         let scratch = Scratch::new("strait-pylon-colours");
         let scenario = scratch.0.join("holders.ron");
         // Bellwether's Pylons are held by opposing factions, while Vigil's is unheld.
         std::fs::write(&scenario, "(holders: [(4, West), (5, East)])").unwrap();
         let mut app = scene_app(&scratch, &["--scenario", scenario.to_str().unwrap()]);
         let world = app.world_mut();
-        let mut pylons = world.query::<(Entity, &PylonView)>();
-        for (id, expected) in [
-            (AnchorId(4), IRONCROWN_PYLON),
-            (AnchorId(5), TIDEWARDEN_PYLON),
-            (AnchorId(6), NEUTRAL_PYLON),
+        let mut pylons = world.query::<(&PylonView, &MeshMaterial3d<StandardMaterial>)>();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        for (ids, expected) in [
+            ([0, 4], IRONCROWN_PYLON),
+            ([5, 10], TIDEWARDEN_PYLON),
+            ([6, 7], NEUTRAL_PYLON),
         ] {
-            let (entity, _) = pylons.iter(world).find(|(_, view)| view.0 == id).unwrap();
-            assert_eq!(material(world, entity).base_color, expected, "Pylon {id:?}");
+            let [first, second] = ids.map(|id| {
+                let (_, material) = pylons
+                    .iter(world)
+                    .find(|(view, _)| view.0 == AnchorId(id))
+                    .unwrap();
+                material.0.id()
+            });
+            assert_eq!(first, second, "Pylons {ids:?}");
+            let paint = materials.get(first).unwrap();
+            assert_eq!(paint.base_color, expected, "Pylons {ids:?}");
+            assert_eq!(paint.alpha_mode, AlphaMode::Opaque);
         }
     }
 
