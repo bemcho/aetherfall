@@ -2185,6 +2185,108 @@ mod tests {
     }
 
     #[test]
+    fn pylon_clicks_route_by_holder_and_stamp_orders_at_tick_plus_one() {
+        let scratch = Scratch::new("input-pylon-orders");
+        let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
+        app.update();
+        let squad_pixel = app.world().resource::<OnScreenSquads>().0[0].at;
+        cursor(&mut app, window, Some(squad_pixel));
+        click(&mut app, MouseButton::Left);
+        assert_eq!(selection(&app), &[FIRST]);
+
+        for holder in [None, Some(Seat::West), Some(Seat::East)] {
+            let sim = &game(&app).sim;
+            let anchor = sim.anchors().iter().find(|a| a.holder == holder).unwrap();
+            let cells = anchor.pylon_cells;
+            let grid = sim.grid(anchor.island, Layer::Deck);
+            let far_corner = Cell {
+                col: cells.min.col + cells.cols - 1,
+                row: cells.min.row + cells.rows - 1,
+            };
+            // Click away from the listed anchor position to check the exact move destination.
+            let to = Dest {
+                island: anchor.island,
+                layer: Layer::Deck,
+                cell: if grid.cell_at(anchor.pos) == Some(far_corner) {
+                    cells.min
+                } else {
+                    far_corner
+                },
+            };
+            let island = &sim.islands()[usize::from(to.island.0)];
+            let local = grid.centre(to.cell);
+            let world_pos = Vec3::new(
+                metres(island.centre.x + local.x),
+                metres(island.deck_alt),
+                metres(island.centre.y + local.y),
+            );
+            let approach = SimAction::Move {
+                squads: vec![FIRST],
+                to,
+                attack: false,
+            };
+            let attack = SimAction::Attack {
+                squads: vec![FIRST],
+                target: Target::Pylon(anchor.id),
+            };
+            let (right, left) = match holder {
+                None => (Some(approach), Some(attack)),
+                Some(Seat::West) => (Some(approach), None),
+                Some(Seat::East) => (Some(attack.clone()), Some(attack)),
+            };
+
+            look_at(&mut app, world_pos.x, 300.0);
+            let world = app.world_mut();
+            let (camera, eye) = world
+                .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+                .single(world)
+                .unwrap();
+            let pixel = camera.world_to_viewport(eye, world_pos).unwrap();
+            cursor(&mut app, window, Some(pixel));
+
+            for (button, expected) in [(MouseButton::Right, right), (MouseButton::Left, left)] {
+                let current = tick(&app);
+                let logged = game(&app).log.commands.len();
+                if button == MouseButton::Left {
+                    tap(&mut app, KeyCode::KeyA);
+                    assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::AttackMove);
+                    assert!(game(&app).outbox.is_empty());
+                }
+                click(&mut app, button);
+                let hit = app.world().resource::<Pointer>().deck.unwrap();
+                assert_eq!(hit.island, to.island);
+                let grid = game(&app).sim.grid(to.island, to.layer);
+                assert_eq!(grid.cell_at(to_pos2(hit.local)), Some(to.cell));
+                assert_eq!(selection(&app), &[FIRST]);
+                assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+                assert_eq!(tick(&app), current);
+                assert_eq!(game(&app).log.commands.len(), logged);
+                assert_eq!(
+                    game(&app).outbox.as_slice(),
+                    expected.as_slice(),
+                    "{holder:?}, {button:?}"
+                );
+
+                app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+                app.update();
+                freeze_clock(&mut app);
+                assert_eq!(tick(&app), current + 1);
+                assert!(game(&app).outbox.is_empty());
+                let stamped = expected.map(|action| Command {
+                    tick: current + 1,
+                    seat: Seat::West,
+                    action,
+                });
+                assert_eq!(
+                    &game(&app).log.commands[logged..],
+                    stamped.as_slice(),
+                    "{holder:?}, {button:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn control_and_a_digit_store_a_group_and_the_digit_recalls_it() {
         let scratch = Scratch::new("input-control-groups");
         let path = write_scenario(&scratch, &two_bulwarks());
