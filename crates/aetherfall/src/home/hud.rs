@@ -381,36 +381,28 @@ fn update_hud_state(
 }
 
 /// The purse's four text lines, one query each.
-type PurseLines<'w, 's> = ParamSet<
-    'w,
-    's,
-    (
-        Query<'w, 's, &'static mut Text, With<PurseAether>>,
-        Query<'w, 's, &'static mut Text, With<PurseIncome>>,
-        Query<'w, 's, &'static mut Text, With<PurseHeadroom>>,
-        Query<'w, 's, &'static mut Text, With<PurseBenches>>,
-    ),
->;
+type PurseLines = (
+    Query<'static, 'static, &'static mut Text, With<PurseAether>>,
+    Query<'static, 'static, &'static mut Text, With<PurseIncome>>,
+    Query<'static, 'static, &'static mut Text, With<PurseHeadroom>>,
+    Query<'static, 'static, &'static mut Text, With<PurseBenches>>,
+);
 
 /// The board's value texts with their ink, and its cause lines.
-type BoardRows<'w, 's> = ParamSet<
-    'w,
-    's,
-    (
-        Query<
-            'w,
-            's,
-            (
-                &'static BoardValue,
-                &'static mut Text,
-                &'static mut TextColor,
-            ),
-        >,
-        Query<'w, 's, (&'static BoardCause, &'static mut Text)>,
-    ),
->;
+type BoardRows = (
+    Query<
+        'static,
+        'static,
+        (
+            &'static BoardValue,
+            &'static mut Text,
+            &'static mut TextColor,
+        ),
+    >,
+    Query<'static, 'static, (&'static BoardCause, &'static mut Text)>,
+);
 
-fn sync_purse(state: Res<HudState>, mut lines: PurseLines) {
+fn sync_purse(state: Res<HudState>, mut lines: ParamSet<PurseLines>) {
     let Some(model) = state.0.as_ref() else {
         return;
     };
@@ -421,7 +413,7 @@ fn sync_purse(state: Res<HudState>, mut lines: PurseLines) {
     sync_text(&purse.benches, &mut lines.p3());
 }
 
-fn sync_board(state: Res<HudState>, mut rows: BoardRows) {
+fn sync_board(state: Res<HudState>, mut rows: ParamSet<BoardRows>) {
     let Some(model) = state.0.as_ref() else {
         return;
     };
