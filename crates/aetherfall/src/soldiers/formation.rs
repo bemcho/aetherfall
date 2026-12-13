@@ -1,5 +1,7 @@
 //! Support-local formation geometry for a Hand's five visual slots.
 
+use std::time::Duration;
+
 use af_sim::SectionId;
 use bevy::{
     math::{Quat, Vec2, Vec3},
@@ -7,6 +9,7 @@ use bevy::{
 };
 
 const CORNER_OFFSET_M: f32 = 0.60;
+const REGROUP_DURATION: Duration = Duration::from_millis(180);
 // Slot zero is the centre. Spend slots from the end without reflowing survivors.
 const SLOT_OFFSETS: [Vec2; 5] = [
     Vec2::ZERO,
@@ -32,6 +35,14 @@ pub(crate) struct FormationSample {
     pub local: Vec2,
 }
 
+impl FormationSample {
+    fn previous_on_support(self, previous: Option<Self>) -> Option<Vec2> {
+        previous
+            .filter(|sample| sample.section == self.section)
+            .map(|sample| sample.local)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SlotPose {
     /// Nominal sole origin in support space, before individual foot placement.
@@ -45,6 +56,89 @@ pub(crate) struct FormationPose {
     pub slots: [SlotPose; SLOT_OFFSETS.len()],
     /// Accepted support-local displacement for one completed simulation tick.
     pub travel: Vec2,
+}
+
+struct FormationLayout {
+    centre: Vec2,
+    spread: Vec2,
+    full_spread: Vec2,
+    travel: Vec2,
+}
+
+/// A Hand's visual regrouping history in section-local metres.
+#[derive(Default)]
+pub(crate) struct FormationRegroup {
+    section: Option<SectionId>,
+    axes: [RegroupAxis; 2],
+}
+
+#[derive(Default)]
+struct RegroupAxis {
+    compressed: f32,
+    remaining: Duration,
+}
+
+impl RegroupAxis {
+    fn at_limit(spread: f32) -> Self {
+        Self {
+            compressed: spread,
+            remaining: REGROUP_DURATION,
+        }
+    }
+
+    fn advance(&mut self, limit: f32, full: f32, elapsed: Duration) -> f32 {
+        // Ease out from the last constraint; repeated frames consume time on
+        // the same curve. Contact with the current limit anchors a new curve.
+        self.remaining = self.remaining.saturating_sub(elapsed);
+        let fraction = self.remaining.as_secs_f32() / REGROUP_DURATION.as_secs_f32();
+        let spread = self.compressed + (full - self.compressed) * (1.0 - fraction * fraction);
+        if spread >= limit || self.remaining.is_zero() {
+            *self = Self::at_limit(limit);
+            return limit;
+        }
+        spread
+    }
+}
+
+impl FormationRegroup {
+    /// Sample against the current rendered support. Pass `None` for `current`
+    /// while concealed or unavailable, and for `previous` after a sample gap
+    /// or teleport (including within the same section).
+    /// Use zero elapsed time during pause. Only corner spacing uses this clock.
+    pub(crate) fn sample_slots(
+        &mut self,
+        support: &SupportPose,
+        previous: Option<FormationSample>,
+        current: Option<FormationSample>,
+        alpha: f32,
+        resting_facing: Vec2,
+        elapsed: Duration,
+    ) -> Option<FormationPose> {
+        let Some(current) = current else {
+            *self = Self::default();
+            return None;
+        };
+        let previous_local = current.previous_on_support(previous);
+        let Some(mut layout) = support.layout(
+            previous_local.unwrap_or(current.local),
+            current.local,
+            alpha,
+        ) else {
+            *self = Self::default();
+            return None;
+        };
+
+        if self.section != Some(current.section) || previous_local.is_none() {
+            self.section = Some(current.section);
+            self.axes = layout.spread.to_array().map(RegroupAxis::at_limit);
+        } else {
+            layout.spread = Vec2::new(
+                self.axes[0].advance(layout.spread.x, layout.full_spread.x, elapsed),
+                self.axes[1].advance(layout.spread.y, layout.full_spread.y, elapsed),
+            );
+        }
+        Some(support.pose_slots(layout, resting_facing))
+    }
 }
 
 impl SupportPose {
@@ -81,10 +175,9 @@ impl SupportPose {
         alpha: f32,
         resting_facing: Vec2,
     ) -> Option<FormationPose> {
-        let previous = match previous {
-            Some(previous) if previous.section == current.section && !teleported => previous.local,
-            _ => current.local,
-        };
+        let previous = current
+            .previous_on_support(previous.filter(|_| !teleported))
+            .unwrap_or(current.local);
         self.place_slots(previous, current.local, alpha, resting_facing)
     }
 
@@ -97,6 +190,11 @@ impl SupportPose {
         alpha: f32,
         resting_facing: Vec2,
     ) -> Option<FormationPose> {
+        let layout = self.layout(previous, current, alpha)?;
+        Some(self.pose_slots(layout, resting_facing))
+    }
+
+    fn layout(&self, previous: Vec2, current: Vec2, alpha: f32) -> Option<FormationLayout> {
         if !previous.is_finite() || !current.is_finite() || !alpha.is_finite() {
             return None;
         }
@@ -107,12 +205,25 @@ impl SupportPose {
 
         // Compress each axis independently. Within half a corner offset of the
         // rim, inset the visual centre enough to keep both rows distinct.
-        let max_spread = self.half.min(Vec2::splat(CORNER_OFFSET_M));
-        let centre_limit = self.half - max_spread * 0.5;
+        let full_spread = self.half.min(Vec2::splat(CORNER_OFFSET_M));
+        let centre_limit = self.half - full_spread * 0.5;
         let centre = centre.clamp(-centre_limit, centre_limit);
-        let spread = (self.half - centre.abs()).min(max_spread);
+        let spread = (self.half - centre.abs()).min(full_spread);
+        Some(FormationLayout {
+            centre,
+            spread,
+            full_spread,
+            travel: current - previous,
+        })
+    }
 
-        let travel = current - previous;
+    fn pose_slots(&self, layout: FormationLayout, resting_facing: Vec2) -> FormationPose {
+        let FormationLayout {
+            centre,
+            spread,
+            travel,
+            ..
+        } = layout;
         let facing = travel
             .try_normalize()
             .or_else(|| resting_facing.try_normalize())
@@ -125,7 +236,7 @@ impl SupportPose {
                 Transform::from_translation(self.world_point(local)).with_rotation(rotation);
             SlotPose { local, world }
         });
-        Some(FormationPose { slots, travel })
+        FormationPose { slots, travel }
     }
 }
 
@@ -323,6 +434,213 @@ mod tests {
                 assert_eq!(formation.travel, Vec2::ZERO);
                 assert_interior_formation(&formation, &deck, current.local, Vec3::NEG_Z);
             }
+        }
+    }
+
+    fn sample(local: Vec2) -> FormationSample {
+        FormationSample {
+            section: SectionId(3),
+            local,
+        }
+    }
+
+    fn regroup_at(
+        regroup: &mut FormationRegroup,
+        support: &SupportPose,
+        sample: FormationSample,
+        millis: u64,
+    ) -> FormationPose {
+        regroup
+            .sample_slots(
+                support,
+                Some(sample),
+                Some(sample),
+                1.0,
+                Vec2::Y,
+                Duration::from_millis(millis),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn soldiers_motion_regroups_repeatedly_with_stable_slots_and_accepted_travel() {
+        let support = flat(Vec2::ONE);
+        let mut regroup = FormationRegroup::default();
+        let interior = sample(Vec2::ZERO);
+        let open = still(&support, interior.local);
+        assert_eq!(
+            regroup_at(&mut regroup, &support, interior, 0).slots,
+            open.slots
+        );
+
+        for corner in SLOT_OFFSETS.into_iter().skip(1) {
+            let rim = sample(corner);
+            let compressed = regroup_at(&mut regroup, &support, rim, 90);
+            assert_eq!(compressed.slots, still(&support, corner).slots);
+
+            let target = support
+                .sample_slots(Some(rim), interior, false, 0.75, Vec2::Y)
+                .unwrap();
+            let mut last_spread = compressed.slots[4].local.x - compressed.slots[0].local.x;
+            for frame in 1..=8 {
+                let pose = regroup
+                    .sample_slots(
+                        &support,
+                        Some(rim),
+                        Some(interior),
+                        0.75,
+                        Vec2::Y,
+                        Duration::from_millis(30),
+                    )
+                    .unwrap();
+                assert_distinct_and_supported(&support, &pose);
+                assert_eq!(pose.travel, -corner);
+                assert_eq!(pose.slots[0], target.slots[0]);
+                let spread = pose.slots[4].local.x - pose.slots[0].local.x;
+                if frame < 6 {
+                    assert!(spread > last_spread && spread < CORNER_OFFSET_M);
+                } else {
+                    assert_eq!(pose.slots, target.slots);
+                }
+                for (slot, direction) in pose.slots.into_iter().zip(SLOT_OFFSETS) {
+                    let expected = target.slots[0].local + direction * spread;
+                    assert!(slot.local.abs_diff_eq(expected, 1e-6));
+                    assert_eq!(slot.world.rotation, target.slots[0].world.rotation);
+                }
+                last_spread = spread;
+            }
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_regroups_narrow_faces_independently_on_each_axis() {
+        let support = flat(Vec2::new(0.2, 1.0));
+        let mut regroup = FormationRegroup::default();
+        let corner = sample(Vec2::new(0.2, -1.0));
+        let rim = sample(Vec2::new(0.2, 0.0));
+        let interior = sample(Vec2::ZERO);
+        let compressed = regroup_at(&mut regroup, &support, corner, 0);
+        assert_eq!(compressed.slots, still(&support, corner.local).slots);
+
+        let along_rim = regroup_at(&mut regroup, &support, rim, 60);
+        assert_distinct_and_supported(&support, &along_rim);
+        let open_rim = still(&support, rim.local);
+        assert_eq!(along_rim.slots[4].local.x, open_rim.slots[4].local.x);
+        assert!(along_rim.slots[4].local.y > 0.3 && along_rim.slots[4].local.y < 0.6);
+
+        let leaving_rim = regroup_at(&mut regroup, &support, interior, 60);
+        assert_distinct_and_supported(&support, &leaving_rim);
+        assert!(leaving_rim.slots[4].local.x > 0.1 && leaving_rim.slots[4].local.x < 0.2);
+        assert!(leaving_rim.slots[4].local.y > along_rim.slots[4].local.y);
+
+        let returning_to_corner = regroup_at(&mut regroup, &support, corner, 0);
+        assert_eq!(returning_to_corner.slots, compressed.slots);
+    }
+
+    #[test]
+    fn soldiers_motion_regroup_uses_elapsed_time_and_holds_during_pause() {
+        let support = flat(Vec2::ONE);
+        let rim = sample(Vec2::ONE);
+        let interior = sample(Vec2::ZERO);
+        let open = still(&support, interior.local);
+        let mut baseline = FormationRegroup::default();
+        let compressed = regroup_at(&mut baseline, &support, rim, 0);
+        let rim_spread = compressed.slots[4].local - compressed.slots[0].local;
+        let held = regroup_at(&mut baseline, &support, interior, 0);
+        assert_eq!(held.slots[4].local, rim_spread);
+        let partly_open = regroup_at(&mut baseline, &support, interior, 90);
+        let resumed_baseline = regroup_at(&mut baseline, &support, interior, 30);
+        let expected = rim_spread.lerp(open.slots[4].local, 0.75);
+        assert!(partly_open.slots[4].local.abs_diff_eq(expected, 1e-6));
+
+        for steps in [&[30, 30, 30][..], &[10; 9], &[17, 3, 44, 26]] {
+            let mut regroup = FormationRegroup::default();
+            regroup_at(&mut regroup, &support, rim, 0);
+            for &millis in steps {
+                regroup_at(&mut regroup, &support, interior, millis);
+            }
+            for _ in 0..10 {
+                assert_eq!(
+                    regroup_at(&mut regroup, &support, interior, 0).slots,
+                    partly_open.slots
+                );
+            }
+            let resumed = regroup_at(&mut regroup, &support, interior, 30);
+            assert_eq!(resumed.slots, resumed_baseline.slots);
+            assert_eq!(
+                regroup_at(&mut regroup, &support, interior, 60).slots,
+                open.slots
+            );
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_regroup_projects_a_moving_deck_at_its_current_pose() {
+        let support = flat(Vec2::ONE);
+        let deck = Transform::from_xyz(8.0, -7.0, 2.0)
+            .with_rotation(Quat::from_rotation_x(3.0_f32.to_radians()));
+        let moved = SupportPose::new(&deck, Vec2::ONE).unwrap();
+        let mut regroup = FormationRegroup::default();
+        let interior = sample(Vec2::ZERO);
+        regroup_at(&mut regroup, &support, sample(Vec2::ONE), 0);
+        let before = regroup_at(&mut regroup, &support, interior, 60);
+        let after = regroup_at(&mut regroup, &moved, interior, 0);
+
+        assert_eq!(after.travel, Vec2::ZERO);
+        for (old, new) in before.slots.into_iter().zip(after.slots) {
+            assert_eq!(old.local, new.local);
+            assert!(
+                new.world
+                    .translation
+                    .abs_diff_eq(deck.transform_point(old.world.translation), 1e-6)
+            );
+            assert_eq!(new.world.rotation, deck.rotation);
+        }
+        let resumed = regroup_at(&mut regroup, &moved, interior, 30);
+        assert!(resumed.slots[4].local.x > after.slots[4].local.x);
+        assert_ne!(resumed.slots, still(&moved, interior.local).slots);
+    }
+
+    #[test]
+    fn soldiers_motion_regroup_discards_history_at_discontinuities() {
+        let support = flat(Vec2::ONE);
+        let rim = sample(Vec2::ONE);
+        let interior = sample(Vec2::ZERO);
+        let other_section = FormationSample {
+            section: SectionId(4),
+            ..interior
+        };
+        let open = still(&support, interior.local);
+
+        for (previous, current, conceal) in [
+            (None, interior, false), // Teleport on the same section starts a new sample pair.
+            (Some(rim), other_section, false),
+            (Some(other_section), other_section, false), // Both samples are on a new support.
+            (Some(interior), interior, true), // Reveal after a new visible pair was captured.
+        ] {
+            let mut regroup = FormationRegroup::default();
+            regroup_at(&mut regroup, &support, rim, 0);
+            let partial = regroup_at(&mut regroup, &support, interior, 30);
+            assert_ne!(partial.slots, open.slots);
+            if conceal {
+                assert!(
+                    regroup
+                        .sample_slots(&support, Some(interior), None, 1.0, Vec2::Y, Duration::ZERO)
+                        .is_none()
+                );
+            }
+            let pose = regroup
+                .sample_slots(
+                    &support,
+                    previous,
+                    Some(current),
+                    0.0,
+                    Vec2::Y,
+                    Duration::ZERO,
+                )
+                .unwrap();
+            assert_eq!(pose.slots, open.slots);
+            assert_eq!(pose.travel, Vec2::ZERO);
         }
     }
 }
