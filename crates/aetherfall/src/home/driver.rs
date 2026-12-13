@@ -124,45 +124,45 @@ impl HomeGame {
                 event: event.clone(),
             });
         }
-        let sim = &self.sim;
-        if sim.tick() > tick && sim.tick().is_multiple_of(sim.data().clock.hash_every_ticks) {
-            info!("Home {} hash {:016x}", sim.tick(), sim.state_hash());
+        if let Some(line) = home_hash_line(&self.sim, tick) {
+            info!("{line}");
         }
     }
 }
 
+fn home_hash_line(sim: &HomeSim, before: HomeTick) -> Option<String> {
+    let tick = sim.tick();
+    (tick > before && tick.is_multiple_of(sim.data().clock.hash_every_ticks))
+        .then(|| format!("Home {tick} hash {:016x}", sim.state_hash()))
+}
+
+fn home_event_line(tick: HomeTick, event: &HomeEvent) -> String {
+    format!("Home {tick}: {event:?}")
+}
+
 fn log_home_events(mut events: MessageReader<HomeEventMsg>) {
     for HomeEventMsg { tick, event } in events.read() {
-        info!("Home {tick}: {event:?}");
+        info!("{}", home_event_line(*tick, event));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        io::{self, Write},
-        sync::{Arc, Mutex},
-    };
+    use std::fs;
 
     use af_home::{
         command::{HomeRefusal, Prompt},
         rate::FIXED_STEPS_PER_HOME_TICK,
         trace::run_log,
     };
-    use bevy::{
-        ecs::schedule::SingleThreadedExecutor,
-        input_focus::InputFocus,
-        log::{tracing, tracing_subscriber},
-        time::TimeUpdateStrategy,
-    };
+    use bevy::{input_focus::InputFocus, time::TimeUpdateStrategy};
     use gt_settings::SettingsOpen;
 
     use super::*;
     use crate::{
         args,
         driver::{self as battle, build_match},
-        home::add_home,
+        home::{add_home, input::fast_speed_lock_line},
         tests::{FRAME, Scratch, base_app, tap},
         ui_theme::add_ui_theme,
     };
@@ -273,11 +273,10 @@ mod tests {
         let scratch = Scratch::new("home-speed-locked");
         let mut app = home_app(&scratch, &[]);
         begin(&mut app);
-        let log = capture_log(&mut app, Update, |app| tap(app, KeyCode::Equal));
-        assert!(
-            log.lines()
-                .map(str::trim)
-                .any(|line| line == "Home speed: 3x is locked until day 16")
+        tap(&mut app, KeyCode::Equal);
+        assert_eq!(
+            fast_speed_lock_line(&game(&app).sim).as_deref(),
+            Some("Home speed: 3x is locked until day 16")
         );
         assert_eq!(game(&app).speed, HomeSpeed::One);
     }
@@ -340,17 +339,44 @@ mod tests {
         let scratch = Scratch::new("home-held-action");
         let mut app = home_app(&scratch, &[]);
         reach_tick(&mut app, 1);
+        let mut events = app
+            .world()
+            .resource::<Messages<HomeEventMsg>>()
+            .get_cursor_current();
         enqueue(&mut app, HomeAction::Dismiss(Prompt::Say));
-        let log = capture_log(&mut app, Update, |app| frames(app, 20));
+        let mut lines = Vec::new();
+        for _ in 0..20 {
+            app.update();
+            lines.extend(
+                events
+                    .read(app.world().resource::<Messages<HomeEventMsg>>())
+                    .map(|message| home_event_line(message.tick, &message.event)),
+            );
+        }
         assert_eq!(game(&app).sim.tick(), 1);
-        assert_eq!(game(&app).log.commands.len(), 1);
         assert_eq!(
-            log.lines()
-                .map(str::trim)
-                .filter(|line| *line == "Home 1: Refused { reason: Blocked }")
-                .count(),
-            1
+            game(&app).log.commands,
+            [HomeCommand {
+                tick: 1,
+                action: HomeAction::Dismiss(Prompt::Say),
+            }]
         );
+        assert_eq!(lines, ["Home 1: Refused { reason: Blocked }"]);
+    }
+
+    #[derive(Resource)]
+    struct HomeHashLines {
+        previous_tick: HomeTick,
+        lines: Vec<String>,
+    }
+
+    fn collect_home_hash_lines(game: Res<HomeGame>, mut trace: ResMut<HomeHashLines>) {
+        let before = trace.previous_tick;
+        let tick = game.sim.tick();
+        // The built-in 1x and 3x rates advance at most one Home tick per fixed step.
+        assert!(tick == before || tick == before + 1);
+        trace.lines.extend(home_hash_line(&game.sim, before));
+        trace.previous_tick = tick;
     }
 
     #[test]
@@ -359,56 +385,61 @@ mod tests {
         let mut normal = home_app(&scratch, &["--home-debug"]);
         let mut switched = home_app(&scratch, &["--home-debug"]);
         let mut accelerated = home_app(&scratch, &["--home-debug", "--speed", "16"]);
+        for app in [&mut normal, &mut switched, &mut accelerated] {
+            let previous_tick = game(app).sim.tick();
+            // An accelerated frame can run several fixed steps.
+            app.insert_resource(HomeHashLines {
+                previous_tick,
+                lines: Vec::new(),
+            })
+            .add_systems(
+                FixedUpdate,
+                collect_home_hash_lines.after(HomeSystems::Step),
+            );
+        }
         begin(&mut normal);
         begin(&mut switched);
         // Use a single fixed step per frame for Begin and the exact endpoint.
         accelerated.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 16));
         begin(&mut accelerated);
 
-        let normal_log = capture_log(&mut normal, FixedUpdate, |app| reach_tick(app, 240));
-        let switched_log = capture_log(&mut switched, FixedUpdate, |app| {
-            tap(app, KeyCode::Equal);
-            frames(app, 60);
-            tap(app, KeyCode::Space);
-            let paused_at = game(app).sim.tick();
-            frames(app, 40);
-            assert_eq!(game(app).sim.tick(), paused_at);
-            tap(app, KeyCode::Minus);
-            assert_eq!(game(app).speed, HomeSpeed::One);
-            app.insert_resource(SettingsOpen);
-            let settings_at = game(app).sim.tick();
-            frames(app, 40);
-            assert_eq!(game(app).sim.tick(), settings_at);
-            app.world_mut().remove_resource::<SettingsOpen>();
-            reach_tick(app, 240);
-        });
-        let accelerated_log = capture_log(&mut accelerated, FixedUpdate, |app| {
-            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
-            frames(app, 74);
-            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 16));
-            reach_tick(app, 240);
-        });
+        reach_tick(&mut normal, 240);
+
+        tap(&mut switched, KeyCode::Equal);
+        assert_eq!(game(&switched).speed, HomeSpeed::Three);
+        frames(&mut switched, 60);
+        tap(&mut switched, KeyCode::Space);
+        assert_eq!(game(&switched).speed, HomeSpeed::Paused);
+        let paused_at = game(&switched).sim.tick();
+        frames(&mut switched, 40);
+        assert_eq!(game(&switched).sim.tick(), paused_at);
+        tap(&mut switched, KeyCode::Minus);
+        assert_eq!(game(&switched).speed, HomeSpeed::One);
+        switched.insert_resource(SettingsOpen);
+        let settings_at = game(&switched).sim.tick();
+        frames(&mut switched, 40);
+        assert_eq!(game(&switched).sim.tick(), settings_at);
+        switched.world_mut().remove_resource::<SettingsOpen>();
+        reach_tick(&mut switched, 240);
+
+        accelerated.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        frames(&mut accelerated, 74);
+        accelerated.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 16));
+        reach_tick(&mut accelerated, 240);
 
         let expected = run_log(game(&normal).sim.data().clone(), &game(&normal).log, 240);
         assert_eq!(expected.len(), 4);
-        for (live_log, app) in [
-            (normal_log, &normal),
-            (switched_log, &switched),
-            (accelerated_log, &accelerated),
-        ] {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|line| {
+                let (tick, hash) = line.split_once(' ').unwrap();
+                format!("Home {tick} hash {hash}")
+            })
+            .collect();
+        for app in [&normal, &switched, &accelerated] {
             assert_eq!(game(app).log.commands, game(&normal).log.commands);
             assert_eq!(game(app).sim.state_hash(), game(&normal).sim.state_hash());
-            assert_eq!(
-                live_log
-                    .lines()
-                    .map(str::trim)
-                    .filter_map(|line| {
-                        let (tick, hash) = line.strip_prefix("Home ")?.split_once(" hash ")?;
-                        Some(format!("{tick} {hash}"))
-                    })
-                    .collect::<Vec<_>>(),
-                expected
-            );
+            assert_eq!(app.world().resource::<HomeHashLines>().lines, expected);
         }
     }
 
@@ -496,42 +527,5 @@ mod tests {
             error.contains("text.ron") && error.contains("places.cradle"),
             "{error}"
         );
-    }
-
-    #[derive(Clone, Default)]
-    struct TestLog(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for TestLog {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().write(bytes)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn capture_log(
-        app: &mut App,
-        schedule: impl bevy::ecs::schedule::ScheduleLabel,
-        run: impl FnOnce(&mut App),
-    ) -> String {
-        // The subscriber is thread-local. Run the observed systems on this thread.
-        app.edit_schedule(schedule, |schedule| {
-            schedule.set_executor(SingleThreadedExecutor::new());
-        });
-        let output = TestLog::default();
-        let subscriber = tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_target(false)
-            .with_level(false)
-            .with_writer({
-                let output = output.clone();
-                move || output.clone()
-            })
-            .finish();
-        tracing::subscriber::with_default(subscriber, || run(app));
-        String::from_utf8(std::mem::take(&mut *output.0.lock().unwrap())).unwrap()
     }
 }
