@@ -6,6 +6,7 @@
         trust_others: 50, others_count: 4,            // V2 L1537 ("the other four held at 50")
         accord_lowest: 5,                             // V2 L504; owner call F11 (Accord as the five lowest)
     ),
+    clamp: (min: 0, max: 100), // V2 L495 (each measure), L506 (each Trust value)
     board_fixed: (lift_lp: 144000, load_lp: 131000, headroom_lp: 200), // V2 L1520, L1192
     pattern_check: (
         kit_vp_limit_pm: 50, // V2 L719

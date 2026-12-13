@@ -38,6 +38,7 @@ pub struct HomeData {
     pub clock: ClockRules,
     pub calendar: CalendarRules,
     pub start: StartRules,
+    pub clamp: ClampRules,
     pub income: IncomeRules,
     pub jobs: JobRules,
     pub shelf: ShelfRules,
@@ -83,6 +84,13 @@ pub struct StartRules {
     pub others_count: u8,
     pub accord_lowest: u8,
 }
+/// The inclusive range every measure and every Trust value stays in.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClampRules {
+    pub min: i32,
+    pub max: i32,
+}
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardFixedRules {
@@ -124,14 +132,18 @@ impl StartRules {
         }
         Ok(())
     }
-    /// The Accord on day 1 is the rule's Accord, not a second copy of it.
-    fn check_accord(&self) -> Result<(), HomeDataError> {
-        let rule = measures::accord(
-            &self.trust(),
+    /// The Accord the rule gives `trust`; the other factions stay at `trust_others`.
+    pub fn accord_of(&self, trust: &PerFaction<i32>) -> i32 {
+        measures::accord(
+            trust,
             self.trust_others,
             self.others_count,
             self.accord_lowest,
-        );
+        )
+    }
+    /// The Accord on day 1 is the rule's Accord, not a second copy of it.
+    fn check_accord(&self) -> Result<(), HomeDataError> {
+        let rule = self.accord_of(&self.trust());
         if self.accord != rule {
             return Err(HomeDataError::new(
                 "start.accord",
@@ -140,6 +152,18 @@ impl StartRules {
                     self.accord, self.accord_lowest
                 ),
             ));
+        }
+        Ok(())
+    }
+}
+impl ClampRules {
+    /// `value` held within `min..=max`.
+    pub fn limit(&self, value: i32) -> i32 {
+        value.clamp(self.min, self.max)
+    }
+    fn validate(&self) -> Result<(), HomeDataError> {
+        if self.min > self.max {
+            return Err(HomeDataError::new("clamp.min", "must not exceed max"));
         }
         Ok(())
     }
@@ -249,6 +273,7 @@ impl HomeData {
         data.clock.validate()?;
         data.calendar.validate(data.clock.month_days)?;
         data.start.validate()?;
+        data.clamp.validate()?;
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
         data.validate_tree()?;
         data.validate_jobs()?;
@@ -464,6 +489,18 @@ mod tests {
             ),
             (144_000, 131_000, 200)
         );
+    }
+    #[test]
+    fn the_clamp_is_v2s_zero_to_one_hundred() {
+        let d = HomeData::builtin().unwrap();
+        assert_eq!((d.clamp.min, d.clamp.max), (0, 100)); // V2 L495, L506
+    }
+    #[test]
+    fn a_clamp_whose_min_exceeds_its_max_is_refused() {
+        let text = HOME_RON.replace("clamp: (min: 0, max: 100)", "clamp: (min: 101, max: 100)");
+        let e = HomeData::parse(&text).unwrap_err();
+        assert_eq!(e.file, "home.ron");
+        assert_eq!(e.field, "clamp.min");
     }
     #[test]
     fn a_start_accord_that_is_not_the_rules_accord_is_refused() {
