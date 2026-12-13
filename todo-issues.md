@@ -1,5 +1,13 @@
 # Open issues
 
+## Firefight inventory overlooks the second off-screen ping still
+
+During B030 on 13 December 2026, runs 51dccd892c2f42fa9903009b332d2753
+and b5332eb3ff1847dda1262e35afb365ee captured the blink off in the ping
+still and on in firefight-ping-contact.png. tools/check_firefight_evidence.py
+only lists the first shot. Inventory the companion too and direct reviewers
+to compare both. Keep existing required capture checks intact.
+
 ## The 3 degree section lean is too subtle at walk zoom
 
 - **What and how it shows:** The 3 degree lean of a section that lost a pillar is
