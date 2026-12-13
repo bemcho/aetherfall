@@ -326,12 +326,16 @@ pub fn shown_for(cache: &Cache, today: u32, set: SourceSet, config: &NewsConfig)
     digest_for(&revalidated, today, set, config)
 }
 
-/// Whether an item's feed still allows its link and the browser command would open it.
+/// Whether an item still belongs to its feed (so its source has a credit row), that feed still
+/// allows its link, and the browser command would open it. An older or edited cache that fails
+/// any of these drops the item instead of breaking the panel.
 fn link_still_opens(item: &NewsItem, config: &NewsConfig) -> bool {
     let Some(feed) = config.feed(&item.feed) else {
         return false;
     };
-    checked_link(feed, &item.link, config).is_some()
+    item.source == feed.source
+        && config.credits.contains_key(&item.source)
+        && checked_link(feed, &item.link, config).is_some()
         && browser_command(&item.link, LINK_CHECK_OS).is_ok()
 }
 
@@ -913,7 +917,8 @@ mod tests {
             assert!(is_printable_ascii(label), "{label}");
         }
         for row in &view.rows {
-            for line in [&row.chip, &row.source, &row.date, &row.headline] {
+            // Headlines stay as the feed wrote them, typographic punctuation included (NEWS 5.2).
+            for line in [&row.chip, &row.source, &row.date] {
                 assert!(is_printable_ascii(line), "{line}");
             }
             assert!(row.link.starts_with("https://"), "{}", row.link);
