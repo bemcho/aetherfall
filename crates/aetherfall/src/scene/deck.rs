@@ -47,8 +47,8 @@ pub(super) fn request_atlas(
             .with_settings(|settings: &mut ImageLoaderSettings| {
                 settings.is_srgb = true;
                 settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                    // Coarser levels combine the atlas swatches.
-                    lod_max_clamp: 4.0,
+                    // Match Home's sampler on this shared path whichever scene loads it first.
+                    lod_max_clamp: 5.0,
                     ..ImageSamplerDescriptor::linear()
                 });
             })
@@ -245,9 +245,114 @@ impl Plate {
 
 #[cfg(test)]
 mod tests {
-    use bevy::mesh::VertexAttributeValues;
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use bevy::{
+        asset::{AssetApp, AssetPlugin},
+        image::ImageLoader,
+        mesh::VertexAttributeValues,
+        render::render_resource::TextureFormat,
+    };
 
     use super::*;
+
+    #[test]
+    fn battle_atlas_matches_home_and_keeps_mip_five_samples_inside_the_paving_cell() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin {
+                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
+                ..default()
+            },
+        ))
+        .init_asset::<Image>()
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC));
+        app.finish();
+        app.cleanup();
+
+        let server = app.world().resource::<AssetServer>();
+        let unsupported = CompressedImageFormatSupport(CompressedImageFormats::NONE);
+        assert!(request_atlas(Some(server), Some(&unsupported)).is_none());
+        let bc = CompressedImageFormatSupport(CompressedImageFormats::BC);
+        let handle = request_atlas(Some(server), Some(&bc)).expect("BC atlas request");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.update();
+            let server = app.world().resource::<AssetServer>();
+            match server.get_load_state(handle.id()) {
+                Some(LoadState::Loaded) => break,
+                Some(LoadState::Failed(error)) => panic!("loading the deck atlas failed: {error}"),
+                _ => {}
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out loading the deck atlas"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        let image = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(&handle)
+            .unwrap();
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Bc7RgbaUnormSrgb
+        );
+        let ImageSampler::Descriptor(sampler) = &image.sampler else {
+            panic!("the battle atlas needs an explicit sampler");
+        };
+        assert_eq!(
+            *sampler,
+            ImageSamplerDescriptor {
+                lod_max_clamp: 5.0,
+                ..ImageSamplerDescriptor::linear()
+            }
+        );
+        assert!(image.texture_descriptor.mip_level_count > 5);
+        let atlas_size = image.size_f32();
+        assert_eq!(atlas_size, Vec2::splat(ATLAS_SIZE));
+
+        // Bilinear sampling can touch a neighbouring cell within half a mip texel.
+        // Measure the safe region in base-level texels, starting with paving's 512 px cell.
+        let margin = Vec2::splat(2.0_f32.powf(sampler.lod_max_clamp) * 0.5);
+        let safe = Rect::from_corners(
+            Vec2::new(1024.0, 0.0) + margin,
+            Vec2::new(1536.0, 512.0) - margin,
+        );
+        for half in [Half::North, Half::South] {
+            // The wide plates include staggered rows clipped at both ends. The
+            // narrow custom plate also clips the perimeter course width.
+            for [width, depth] in [
+                [260.0, 130.0],
+                [150.0, 76.0],
+                [150.0, 74.0],
+                [60.0, 30.0],
+                [2.0, 4.0],
+            ] {
+                let mesh = mesh([width, 4.0, depth], half);
+                let Some(VertexAttributeValues::Float32x2(uvs)) =
+                    mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+                else {
+                    panic!("deck UVs should have two channels");
+                };
+                // This rectangle is convex, so checking every vertex also covers
+                // interpolation within faces, joint shoulders, sides and bottom.
+                for (vertex, uv) in uvs.iter().enumerate() {
+                    let texel = Vec2::from_array(*uv) * atlas_size;
+                    assert!(
+                        safe.contains(texel),
+                        "{half:?} {width}x{depth} vertex {vertex} samples outside paving at {texel:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn fitted_stones_cover_the_original_top_with_outward_winding() {
