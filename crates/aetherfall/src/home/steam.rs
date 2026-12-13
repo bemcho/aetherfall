@@ -1,10 +1,12 @@
-//! Soft roof steam for the ordinary Rock City preview.
+//! Roof steam and hanging cloth for the ordinary Rock City preview.
+
+mod banners;
 
 use std::array;
 
 use af_home::ids::BenchId;
 use bevy::{
-    asset::RenderAssetUsages,
+    asset::{AssetEventSystems, RenderAssetUsages},
     camera::visibility::VisibilitySystems,
     ecs::system::SystemParam,
     image::ImageSampler,
@@ -39,6 +41,7 @@ const PREVIEW_CARD_SCALE: f32 = 3.5;
 #[derive(Resource)]
 struct SteamPool {
     clock: MotionClock,
+    banners: banners::Banners,
     mesh: Handle<Mesh>,
     mask: Handle<Image>,
     materials: [Handle<StandardMaterial>; OPACITY_LEVELS],
@@ -67,6 +70,7 @@ pub(super) fn add(app: &mut App) {
             PostUpdate,
             animate
                 .after(OrbitCameraPlace)
+                .before(AssetEventSystems)
                 .before(TransformSystems::Propagate)
                 .before(VisibilitySystems::VisibilityPropagate)
                 .run_if(in_state(AppState::Home)),
@@ -80,6 +84,8 @@ fn spawn(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let banners =
+        banners::Banners::spawn(&mut commands, &preview.layout, &mut meshes, &mut materials);
     let mesh = meshes.add(Rectangle::new(1.0, 1.0));
     let mask = images.add(soft_mask());
     let materials = array::from_fn(|level| {
@@ -116,6 +122,7 @@ fn spawn(
     }
     commands.insert_resource(SteamPool {
         clock: MotionClock::default(),
+        banners,
         mesh,
         mask,
         materials,
@@ -149,6 +156,7 @@ fn soft_mask() -> Image {
 fn animate(
     timing: SteamTiming,
     mut pool: ResMut<SteamPool>,
+    mut meshes: ResMut<Assets<Mesh>>,
     camera: Single<&Transform, (With<PreviewLight>, Without<SteamCard>)>,
     mut cards: Query<(
         &SteamCard,
@@ -168,6 +176,7 @@ fn animate(
             flashes_enabled: false,
         },
     );
+    pool.banners.pose(&mut meshes, motion.banner_hem_m);
 
     for (card, mut transform, mut visibility, mut material) in &mut cards {
         let sample = motion.steam[card.workshop][card.slot];
@@ -198,6 +207,7 @@ fn release_assets(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    pool.banners.release(&mut meshes, &mut materials);
     for material in &pool.materials {
         materials.remove(material.id());
     }
