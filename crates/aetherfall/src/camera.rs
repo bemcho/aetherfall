@@ -533,7 +533,10 @@ mod tests {
         let args = [
             "aetherfall",
             "--scenario",
-            "data/scenarios/plateau_firefight.ron",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../data/scenarios/plateau_firefight.ron"
+            ),
         ]
         .map(str::to_owned);
         let game = crate::driver::build_match(&crate::args::parse(&args).unwrap()).unwrap();
