@@ -1099,7 +1099,9 @@ fn sync_text<C: Component>(line: &str, labels: &mut Query<&mut Text, With<C>>) {
     }
 }
 
-fn write_text(text: &mut Text, line: &str) {
+/// Compares through `Deref` and writes only on a difference, so an unchanged label is not
+/// flagged `Changed<Text>` and re-measured every frame.
+fn write_text(text: &mut Mut<Text>, line: &str) {
     if text.0 != line {
         line.clone_into(&mut text.0);
     }

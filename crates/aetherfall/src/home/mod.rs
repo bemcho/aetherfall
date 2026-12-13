@@ -115,9 +115,6 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
             .run_if(pause_closed)
             .run_if(settings_closed()),
     );
-    // The Home driver mounts at R007; until then the HUD that reads its state is test-built.
-    #[cfg(test)]
-    hud::add_hud(app);
     preview::add(app);
     preview_light::add(app);
     art::glow::add_glow(app);
