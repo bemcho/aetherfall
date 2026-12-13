@@ -4,6 +4,8 @@ use crate::{
     ledger::{HomeState, Job, Project},
     time::{DUSK_TICK, Day, day_of, tick_of_day},
 };
+use af_cards::use_row::Area;
+use af_sim::ids::Faction;
 use std::cmp::Ordering;
 
 /// One day of the Docket and the pegs standing on it (HOME 3.13).
@@ -24,6 +26,19 @@ pub enum PegMark {
     Trial { bench: BenchId },
     NetsPay { bench: BenchId },
     ShelfReady { plot: PlotId },
+}
+
+/// What the covenant stack and lamp draw (HOME 3.13, Addition A3).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct CovenantView {
+    pub discovery: String,
+    pub use_id: String,
+    pub area: Area,
+    pub first_holders: Vec<Faction>,
+    pub player_holds: bool,
+    pub rings_left: u16,
+    pub segments: u16,
+    pub shorten: bool,
 }
 
 /// The day the clock reads. The Ledger day is stamped by the dawn step, so at a
@@ -78,6 +93,11 @@ pub fn trial_day(state: &HomeState, _data: &HomeData, project: ProjectId) -> Opt
     let left = after.saturating_sub(project.done);
     let dawn = next_dusk(state) + u32::from(left);
     Day::try_from(dawn).ok()
+}
+
+/// `None` until M13 adds the covenant field to the Ledger and reads it here.
+pub fn covenant_view(_state: &HomeState, _data: &HomeData) -> Option<CovenantView> {
+    None
 }
 
 /// Empty until M12 adds the Weighing and M13 the covenant and lamp fields.
@@ -161,12 +181,6 @@ mod tests {
         testkit::*,
         time::{BenchDays, dawn_of, dusk_of},
     };
-    fn snapshot(sim: &HomeSim) -> HomeState {
-        HomeState {
-            tick: sim.tick(),
-            ledger: sim.ledger().clone(),
-        }
-    }
     fn started() -> HomeSim {
         let mut sim = home();
         start_day1(&mut sim);
@@ -234,7 +248,7 @@ mod tests {
     }
     /// A Ready a use job on Bench 1, begun on `day` before its dusk.
     fn ready_on(data: &HomeData, day: Day) -> (HomeState, ProjectId) {
-        let mut state = snapshot(&home());
+        let mut state = state_of(&home());
         state.tick = dawn_of(day) + 1;
         state.ledger.day = day;
         let job = Job::ReadyUse {
@@ -275,7 +289,7 @@ mod tests {
         );
 
         let sim = &sim;
-        let state = snapshot(sim);
+        let state = state_of(sim);
         let hash = sim.state_hash();
         let expected = sim.docket();
         assert_eq!(expected.len(), 45);
@@ -286,7 +300,7 @@ mod tests {
         edited[4].marks.clear();
 
         assert_eq!(sim.docket(), expected);
-        assert_eq!(snapshot(sim), state);
+        assert_eq!(state_of(sim), state);
         assert_eq!(sim.state_hash(), hash);
         assert_eq!(sim.events(), events.as_slice());
     }
@@ -316,7 +330,7 @@ mod tests {
         ] {
             run_to_tick(&mut sim, tick);
             assert_eq!(sim.ledger().projects[&lc].done, done, "tick {tick}");
-            let state = snapshot(&sim);
+            let state = state_of(&sim);
             assert_eq!(projected_end(&state, sim.data(), lc), Some(10));
         }
     }
@@ -325,18 +339,18 @@ mod tests {
         let mut sim = started();
         let lc = long_count(&sim);
         let nets = sim.ledger().benches[1].project.unwrap();
-        assert_eq!(trial_day(&snapshot(&sim), sim.data(), nets), None);
+        assert_eq!(trial_day(&state_of(&sim), sim.data(), nets), None);
         for tick in [dusk_of(4), dusk_of(4) + 1, dawn_of(5)] {
             run_to_tick(&mut sim, tick);
             assert!(!sim.ledger().projects[&lc].trial_fired, "tick {tick}");
             assert_eq!(
-                trial_day(&snapshot(&sim), sim.data(), lc),
+                trial_day(&state_of(&sim), sim.data(), lc),
                 Some(5),
                 "tick {tick}"
             );
         }
         assert!(act_nothing(&mut sim).contains(&HomeEvent::TrialHeld { project: lc }));
-        assert_eq!(trial_day(&snapshot(&sim), sim.data(), lc), None);
+        assert_eq!(trial_day(&state_of(&sim), sim.data(), lc), None);
         assert_eq!(sim.docket()[4].marks, [PegMark::Today]);
     }
     #[test]
@@ -347,7 +361,7 @@ mod tests {
         run_to_dawn(&mut sim, 2);
         let events = act(&mut sim, HomeAction::Stop { bench: BenchId(0) });
         assert_eq!(refusal(&events), None);
-        let state = snapshot(&sim);
+        let state = state_of(&sim);
         let data = sim.data();
         assert_eq!(projected_end(&state, data, lc), None);
         assert_eq!(trial_day(&state, data, lc), None);
@@ -371,7 +385,7 @@ mod tests {
     fn a_project_on_an_away_bench_has_no_projected_day() {
         let sim = started();
         let lc = long_count(&sim);
-        let mut state = snapshot(&sim);
+        let mut state = state_of(&sim);
         state.ledger.benches[0].away = Some(Away {
             back_on: 4,
             reason: AwayReason::Nursing,
@@ -402,7 +416,7 @@ mod tests {
     fn a_day_lists_its_marks_by_kind_then_bench() {
         // The dawn tick of day 5, before its step: everything lands on day 5.
         let sim = home();
-        let mut state = snapshot(&sim);
+        let mut state = state_of(&sim);
         state.tick = dawn_of(5);
         state.ledger.day = 4;
         let long_count_job = Job::Research {
@@ -430,7 +444,7 @@ mod tests {
     #[test]
     fn bench_1_comes_before_bench_2_and_ask_a_question_is_a_job_done_peg() {
         let sim = home();
-        let mut state = snapshot(&sim);
+        let mut state = state_of(&sim);
         let long_count_job = Job::Research {
             discovery: "PLA-2c".into(),
         };
@@ -477,8 +491,19 @@ mod tests {
         assert_eq!(sim.docket(), at_dawn);
     }
     #[test]
-    fn later_marks_are_empty_in_m11() {
+    fn the_seams_are_empty_in_m11() {
         let sim = home();
-        assert!(later_marks(&snapshot(&sim), sim.data()).is_empty());
+        assert_eq!(sim.covenant_view(), None);
+        assert!(later_marks(&state_of(&sim), sim.data()).is_empty());
+    }
+    #[test]
+    fn a_state_survives_the_testkit_round_trip() {
+        let mut sim = started();
+        run_to_dawn(&mut sim, 3);
+        let given = state_of(&sim);
+        assert_ne!(given, state_of(&home()));
+        let rebuilt = from_state(sim.data().clone(), sim.setup().clone(), given.clone());
+        assert_eq!(state_of(&rebuilt), given);
+        assert_eq!(rebuilt.state_hash(), sim.state_hash());
     }
 }

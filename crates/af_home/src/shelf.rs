@@ -3,9 +3,11 @@ use crate::{
     data::HomeData,
     ids::PlotId,
     ledger::{HomeState, Shelf},
+    measures::{self, Cause},
     purse,
     time::Day,
 };
+use af_cards::use_row::Measure;
 use af_sim::fixed::aether;
 pub fn last_place_day(data: &HomeData) -> Day {
     data.clock.month_days - data.shelf.appears_after_days + 1
@@ -49,17 +51,39 @@ pub(crate) fn place(
     Ok(())
 }
 pub(crate) fn appear_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    for plot in build_due_shelves(state, data) {
+        events.push(HomeEvent::ShelfBuilt { plot });
+        measures::change(
+            state,
+            data,
+            events,
+            Measure::Hearth,
+            data.shelf.hearth,
+            Cause::Shelf { plot },
+        );
+    }
+}
+/// Marks every shelf whose delay has passed as built and names its plot.
+fn build_due_shelves(state: &mut HomeState, data: &HomeData) -> Vec<PlotId> {
+    let day = state.ledger.day;
+    let mut plots = vec![];
     for shelf in &mut state.ledger.shelves {
-        if !shelf.built && state.ledger.day >= shelf.placed_day + data.shelf.appears_after_days {
+        if !shelf.built && day >= shelf.placed_day + data.shelf.appears_after_days {
             shelf.built = true;
-            events.push(HomeEvent::ShelfBuilt { plot: shelf.plot });
+            plots.push(shelf.plot);
         }
     }
+    plots
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{command::HomeAction, testkit::*, time::dawn_of};
+    use crate::{
+        command::HomeAction,
+        measures::{CauseLine, cause_of},
+        testkit::*,
+        time::dawn_of,
+    };
     fn place_action(id: u8) -> HomeAction {
         HomeAction::PlaceShelf { plot: PlotId(id) }
     }
@@ -76,6 +100,26 @@ mod tests {
         let ev = act_nothing(&mut sim); // dawn of day 5 = placed_day 1 + 4
         assert!(ev.contains(&HomeEvent::ShelfBuilt { plot: PlotId(0) }));
         assert!(sim.ledger().shelves[0].built);
+    }
+
+    #[test]
+    fn a_shelf_placed_on_day_one_raises_hearth_by_one_at_the_dawn_of_day_five() {
+        // R60, V2 L1528
+        let mut sim = home();
+        start_day1(&mut sim);
+        act(&mut sim, place_action(0));
+        run_to_dawn(&mut sim, 5);
+        assert_eq!(sim.ledger().measures.hearth, 55);
+        let events = act_nothing(&mut sim); // dawn of day 5 = placed_day 1 + 4
+        let line = CauseLine {
+            day: 5,
+            measure: Measure::Hearth,
+            delta: 1,
+            cause: Cause::Shelf { plot: PlotId(0) },
+        };
+        assert_eq!(sim.ledger().measures.hearth, 56);
+        assert_eq!(cause_of(sim.ledger(), Measure::Hearth), Some(&line));
+        assert!(events.contains(&HomeEvent::MeasureMoved(line)));
     }
 
     #[test]
