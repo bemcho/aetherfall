@@ -219,12 +219,11 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 
 ### [M9](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m9-home-skeleton.md) · 1 Home HUD
 
-- [ ] **[agent2]** **R009 Drive Home at 4 Hz.** `home/driver.rs`, `home/input.rs`. `pwq test` → speed keys and save path. M9 T8 · 1 Home HUD. M.
 - [ ] **[agent2]** **R010 Use the current camera interface for Home bounds.** `home/layout.rs`, `camera.rs`. `pwq test` → Table clamps with the existing camera. Battle-clamp switch and restoration proof are deferred with R012–R014. M9 T9 · 1 Home HUD. M.
 - [ ] **[agent2]** **R011 Stage grey Table with clock and daylight.** `home/{scene,light,hud}.rs`. `pwq test` → day/night date changes. M9 T10 · 1 Home HUD. M.
 - [ ] **[agent2]** **R012 Start and return via MatchRequest.** `home/mod.rs`, `flow.rs`. `pwq test` → return restores Home. M9 T11 · 1 Home HUD. M. Serial, B adapter. Coordinate with Agent 4 when the battle interface is ready.
 - [ ] **[agent2]** **R013 Travel with F9.** `home/travel.rs`. `pwq test` → three-second fades. M9 T12 · 1 Home HUD. M. Further F9 battle handover and fade work requires the live transition. Retain the existing preview and its receipts.
-- [ ] **[agent2]** **R014 Deliver the Home portion of the skeleton.** `pwq.json`. `pwq verify` → home-skeleton from ordinary startup, Home entry and exit, date and daylight, pan and zoom, and Home record/replay parity. M9 T13 · 1 Home HUD. M. Serial, needs: R009, R010, R011. The planned live Home–Match–Home round trip, camera restoration and battle transition evidence are tracked with R012–R013.
+- [ ] **[agent2]** **R014 Deliver the Home portion of the skeleton.** `pwq.json`. `pwq verify` → home-skeleton from ordinary startup, Home entry and exit, date and daylight, pan and zoom, and Home record/replay parity. M9 T13 · 1 Home HUD. M. Serial, needs: R010, R011. The planned live Home–Match–Home round trip, camera restoration and battle transition evidence are tracked with R012–R013.
 
 ### [M10](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m10-ledger-benches-shelf.md) · 1 Home HUD
 
@@ -253,7 +252,6 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
-- [ ] **[agent2]** **R052 Provide the shared outcome data contract, then add Tender ledger and commands.** First expose the architecture §3.13 `pub enum EndReason { CommandCore, Surrender, Timeout }` at `af_sim::outcome::EndReason`, in that order, with serde `Serialize` and `Deserialize` and `Hash`. This first step is the enum and its export only. Battle outcome logic and resolution remain with B075. Then wire the Tender ledger and commands in `af_home/ledger.rs`. `pwq test` → layout replay. M12 T1 · 3 Tender. M. Serial, layout.
 - [ ] **[agent2]** **R053 Define and interpret Home reports.** `af_home/weighing.rs`, `af_home/testkit.rs`. Use the shared R052 enum in `WeighingReport` and deterministic Home report fixtures for `result_name`, `notes_earned` and `result_lines`. `pwq test` → Home verdicts. The real match adapter is tracked below. M12 T2 · 3 Tender. M.
 - [ ] **[agent2]** **R054 Offer three Tender effects.** `af_home/tender.rs`. `pwq test` → slice_effect options from Home state and deterministic report fixtures where needed. M12 T3 · 3 Tender. M.
 - [ ] **[agent2]** **R055 File Tender.** `af_home/tender.rs`. `pwq test` → Keepers, rival and peg in deterministic Home cases. M12 T4 · 3 Tender. M.

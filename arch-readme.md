@@ -114,6 +114,9 @@ version change and its refreshed fixtures in one commit.
 held tick without advancing the clock. Home rules and table layout live under
 [`data/home/`](data/home).
 
+The Weighing has its [report and verdict types](crates/af_home/src/weighing.rs).
+Tender filing and the Call go in the [Tender module](crates/af_home/src/tender.rs).
+
 The [Home driver](crates/aetherfall/src/home/driver.rs) advances the shared
 `HomeGame` at 4 Hz at normal speed and suspends the clock during battle. Both
 Rock City panels read that game, and F5 advances it by up to one day. The
