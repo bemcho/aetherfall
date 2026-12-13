@@ -9,6 +9,8 @@ import tempfile
 import textwrap
 import unittest
 
+from test_check_rock_preview import write_preview_frames
+
 
 SCRIPT = Path(__file__).with_name("walk_rock_preview.sh").resolve()
 LIGHT_MESSAGES = ("Home light dawn", "Home light night", "Home light original")
@@ -41,6 +43,7 @@ STUB = r"""
     import os
     from pathlib import Path
     import re
+    import shutil
     import sys
 
     args = sys.argv[1:]
@@ -66,13 +69,24 @@ STUB = r"""
             name = step[len("shot:"):]
             path = out / f"{tag}-{name}.png"
             if name != fixture["missing"]:
-                path.write_bytes(b"" if name == fixture["empty"] else b"stub screenshot")
+                if name == fixture["empty"]:
+                    path.write_bytes(b"")
+                else:
+                    source = fixture["copies"].get(name, name)
+                    shutil.copyfile(Path(fixture["frames"]) / f"{tag}-{source}.png", path)
 """
 
 
 class RockPreviewWalkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.frames = Path(scratch.name) / "frames"
+        write_preview_frames(cls.frames)
+
     def run_walk(
-        self, markers=MARKERS, *, extra_log=(), missing=None, empty=None, stale=None, status=0,
+        self, markers=MARKERS, *, extra_log=(), missing=None, empty=None, stale=None, status=0, copies=None,
     ):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
@@ -89,6 +103,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             fixture.write_text(json.dumps({
                 "log": [XSETTINGS_WARNING, *marker_lines, *extra_log],
                 "missing": missing, "empty": empty, "status": status,
+                "frames": str(self.frames), "copies": copies or {},
             }))
             out = tree / "target/playtest/walk-rock-preview"
             if stale:
@@ -153,8 +168,16 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertEqual(expected, steps.split())
         self.assertEqual({"game.log", *(f"rock-preview-{name}.png" for name in SHOTS)}, evidence.keys())
         self.assertTrue(all(size > 0 for size in evidence.values()))
-        self.assertEqual(list(MARKERS), result.stdout.splitlines()[:-1])
+        self.assertEqual(list(MARKERS), result.stdout.splitlines()[-len(MARKERS) - 1:-1])
+        self.assertIn("Rock City pixels: F9 restores Home 2", result.stdout)
         self.assertIn("completed two round trips and exited cleanly", result.stdout)
+
+    def test_fresh_duplicate_pixels_fail_the_walk_after_all_checkpoints(self):
+        result, _, evidence = self.run_walk(copies={"bench-progress": "bench-open"})
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertGreater(evidence["rock-preview-home-return-2.png"], 0)
+        self.assertIn("Rock City pixels: F5 Bench 1 progress", result.stderr)
+        self.assertNotIn("exited cleanly", result.stdout)
 
     def test_missing_and_reordered_preview_messages_fail_live_waits(self):
         overview = MARKERS.index("Home overview opened")

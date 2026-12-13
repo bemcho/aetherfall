@@ -1,0 +1,117 @@
+"""Check decoded screenshots from one 1280x720 ordinary Rock City walk."""
+
+import argparse
+from pathlib import Path
+
+from PIL import Image, ImageChops
+
+
+SIZE = (1280, 720)
+SHOTS = (
+    "home-start", "home-light-dawn", "home-light-night", "home-light-original",
+    "sky-on", "home-overview", "bench-open", "bench-progress", "home-closed",
+    "home-light-night-before-battle", "battle-1", "home-return-1", "battle-2", "home-return-2",
+)
+
+# Regions of the ordinary startup camera and overlay at 1280x720.
+TABLE = (300, 60, 950, 460)
+SKY = (1024, 520, 1248, 704)
+BENCH = (16, 48, 416, 182)
+BENCH_BARS = ((36, 151, 140, 167), (222, 151, 326, 167))
+
+# Ignore small RGB drift and allow sparse moving detail in restored views.
+CHANNEL_DELTA = 12
+MIN_CHANGED = 25.0
+MAX_RESTORED = 2.0
+MAX_PROGRESS_PANEL_CHANGE = 5.0
+MIN_BRASS_GAIN = 32  # About four columns of an eight-pixel-high fill.
+
+
+def decode_png(path):
+    try:
+        with Image.open(path, formats=("PNG",)) as image:
+            if image.size != SIZE:
+                width, height = image.size
+                raise ValueError(f"{path}: expected 1280x720 PNG, got {width}x{height}")
+            image.verify()
+        with Image.open(path, formats=("PNG",)) as image:
+            return image.convert("RGB")
+    except (OSError, SyntaxError, Image.DecompressionBombError) as error:
+        raise ValueError(f"{path}: cannot decode PNG ({error})") from error
+
+
+def changed_percent(before, after, region=None):
+    if region is not None:
+        before, after = before.crop(region), after.crop(region)
+    red, green, blue = ImageChops.difference(before, after).split()
+    largest_delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    changed = sum(largest_delta.histogram()[CHANNEL_DELTA:])
+    return 100 * changed / (before.width * before.height)
+
+
+def brass_pixels(image, region):
+    # The preview uses the brass accent for the fill and slate for the track.
+    channels = [channel.tobytes() for channel in image.crop(region).split()]
+    return sum(
+        red >= 120 and red - green >= 20 and green - blue >= 25
+        for red, green, blue in zip(*channels, strict=True)
+    )
+
+
+def check_walk(directory):
+    frames = {shot: decode_png(directory / f"rock-preview-{shot}.png") for shot in SHOTS}
+
+    def compare(before, after, label, *, region=None, minimum=0.0, maximum=100.0):
+        changed = changed_percent(frames[before], frames[after], region)
+        result = f"{label} ({before} -> {after}): {changed:.2f}% changed"
+        if not minimum <= changed <= maximum:
+            raise ValueError(f"{result}, expected {minimum:g}% to {maximum:g}%")
+        return result
+
+    report = [
+        compare("home-start", "home-light-dawn", "F4 dawn on Table", region=TABLE, minimum=MIN_CHANGED),
+        compare("home-light-dawn", "home-light-night", "F4 night on Table", region=TABLE, minimum=MIN_CHANGED),
+        compare("home-start", "home-light-night", "F4 night versus startup", region=TABLE, minimum=MIN_CHANGED),
+        compare("home-start", "home-light-original", "F4 reset", maximum=MAX_RESTORED),
+        compare("home-light-original", "sky-on", "F6 sky", region=SKY, minimum=MIN_CHANGED),
+        compare("home-light-original", "bench-open", "F8 Bench opening", region=BENCH, minimum=MIN_CHANGED),
+        compare(
+            "bench-open", "bench-progress", "F5 Bench panel stays open",
+            region=BENCH, maximum=MAX_PROGRESS_PANEL_CHANGE,
+        ),
+    ]
+    for hall, region in enumerate(BENCH_BARS, 1):
+        before = brass_pixels(frames["bench-open"], region)
+        after = brass_pixels(frames["bench-progress"], region)
+        result = f"F5 Bench {hall} progress (bench-open -> bench-progress): {before} -> {after} brass pixels"
+        if after - before < MIN_BRASS_GAIN:
+            raise ValueError(f"{result}, expected a gain of at least {MIN_BRASS_GAIN}")
+        report.append(result)
+
+    report.extend([
+        compare("home-start", "home-closed", "F8 after closing Bench", maximum=MAX_RESTORED),
+        compare(
+            "home-light-night", "home-light-night-before-battle", "F4 night before battle",
+            region=TABLE, maximum=MAX_RESTORED,
+        ),
+    ])
+    for number in (1, 2):
+        home = f"home-return-{number}"
+        report.append(compare(f"battle-{number}", home, f"F9 leaves battle {number}", minimum=MIN_CHANGED))
+        report.append(compare("home-start", home, f"F9 restores Home {number}", maximum=MAX_RESTORED))
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    try:
+        for line in check_walk(args.directory):
+            print(f"Rock City pixels: {line}")
+    except ValueError as error:
+        parser.exit(1, f"Rock City pixels: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

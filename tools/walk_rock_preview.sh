@@ -101,4 +101,6 @@ for shot in home-start home-light-dawn home-light-night home-light-original \
     fi
 done
 
+python3 "$(dirname "$0")/check_rock_preview.py" "$out"
+
 printf '%s\n' "$actual" 'Rock City preview completed two round trips and exited cleanly.'
