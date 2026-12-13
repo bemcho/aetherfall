@@ -48,6 +48,43 @@ Home ready' ] || fail "Unexpected startup sequence in $log"
     done
 }
 
+focused_button() {
+    # Mask the brass gradient in sRGB. Require one dense, button-sized region
+    # so the thin focus outline and small scene highlights do not count.
+    components=$(convert "$1" -colorspace sRGB \
+        -fx 'r >= 0.60 && r-g >= 0.06 && g-b >= 0.15 ? 1 : 0' \
+        -depth 8 -colorspace gray -define connected-components:verbose=true \
+        -connected-components 8 null:) || return 1
+    printf '%s\n' "$components" | awk '
+        $5 == "gray(255)" && $2 ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/ {
+            split($2, box, /[x+]/)
+            w = box[1]; h = box[2]; left = box[3]; top = box[4]
+            if (w >= 44 && h >= 35 && h <= 55 && $4 >= 0.65 * w * h) {
+                x = int(left + w / 2)
+                y = int(top + h / 2)
+                first = left
+                past_last = left + w
+                count++
+            }
+        }
+        END {
+            if (count != 1) exit 1
+            print x, y, first, past_last
+        }'
+}
+
+quit_targets() {
+    cancel=$(focused_button "$1") || return 1
+    quit=$(focused_button "$2") || return 1
+    printf '%s\n' "$cancel" "$quit" | awk '
+        NR == 1 { cx = $1; cy = $2; right = $4 }
+        NR == 2 && $3 >= right && $2 >= cy - 8 && $2 <= cy + 8 {
+            printf "at:%d:%d at:%d:%d\n", $1, $2, cx, cy
+            found = 1
+        }
+        END { if (!found) exit 1 }'
+}
+
 open_pause='key:Escape:0.2 sleep:0.5'
 open_quit='key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.5'
 
@@ -61,35 +98,8 @@ key:Escape:0.2 sleep:0.5 key:Escape:0.2 sleep:0.5 $open_pause shot:pause
 $open_quit shot:quit-cancel-focus key:Right:0.2 sleep:0.5 shot:quit-quit-focus
 key:Return:0.2" resolution-confirm settings pause quit-cancel-focus quit-quit-focus
 
-read_labels() {
-    # Enlarge glyphs and isolate local contrast for the small button labels.
-    convert "$1" -resize 200% -colorspace gray -lat 55x55+10% png:- |
-        tesseract stdin stdout -l eng --psm 11 tsv
-}
-
-# Read each label from the shot where it is idle. Match the horizontal row to
-# distinguish the Quit button from the dialog heading. Halve OCR coordinates.
-cancel_labels=$(read_labels "$out/$keyboard-quit-quit-focus.png")
-quit_labels=$(read_labels "$out/$keyboard-quit-cancel-focus.png")
-points=$(printf '%s\n' "$cancel_labels" separator "$quit_labels" | awk -F '\t' '
-    $0 == "separator" { right = 1 }
-    $1 == 5 && !right && $12 == "Cancel" {
-        cx = int(($7 + $9 / 2) / 2)
-        cy = int(($8 + $10 / 2) / 2)
-        cancel_count++
-    }
-    $1 == 5 && right && $12 == "Quit" {
-        x = int(($7 + $9 / 2) / 2)
-        y = int(($8 + $10 / 2) / 2)
-        if (x > cx && y >= cy - 8 && y <= cy + 8) {
-            qx = x; qy = y; quit_count++
-        }
-    }
-    END {
-        if (cancel_count != 1 || quit_count != 1) exit 1
-        printf "at:%d:%d at:%d:%d\n", qx, qy, cx, cy
-    }
-') || fail "Could not locate horizontal Cancel and Quit labels in $out"
+points=$(quit_targets "$out/$keyboard-quit-cancel-focus.png" "$out/$keyboard-quit-quit-focus.png") \
+    || fail "Could not locate distinct horizontal Cancel and Quit focus buttons in $out"
 quit_at=${points% *}
 cancel_at=${points#* }
 

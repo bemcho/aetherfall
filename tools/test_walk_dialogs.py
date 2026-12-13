@@ -50,31 +50,41 @@ def chunk(name, data):
     payload = name + data
     return struct.pack(">I", len(data)) + payload + struct.pack(">I", zlib.crc32(payload))
 
-width = 719 if fault == "dimensions" else 720
-png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 400, 8, 0, 0, 0, 0))
-png += chunk(b"IDAT", zlib.compress(bytes((width + 1) * 400))) + chunk(b"IEND", b"")
+def screenshot(shot):
+    width = 719 if fault == "dimensions" else 720
+    rows = [bytearray(1 + width * 3) for _ in range(400)]
+
+    def rect(x, y, w, h, color):
+        for row in rows[y:y+h]:
+            row[1+x*3:1+(x+w)*3] = bytes(color) * w
+
+    def button(x, y, w):
+        rect(x-5, y-5, w+10, 54, (234, 208, 148))  # Focus outline.
+        rect(x-3, y-3, w+6, 50, (25, 30, 38))
+        rect(x, y, w, 44, (214, 169, 71))        # Brass face.
+        rect(x+10, y+15, w-20, 10, (27, 33, 40))  # Ink across the center.
+
+    shift = int(os.environ.get("DIALOG_SHIFT", "0"))
+    cancel, quit, y = 418 + shift, 522 + shift, 202 - shift
+    if shot.endswith("-focus"):
+        rect(240, 156, 80, 20, (231, 221, 193))  # Light title.
+        if shot == "quit-cancel-focus":
+            button(quit if fault == "swapped" else cancel, y, 92)
+        elif fault != "no-gold":
+            left = {"swapped": cancel, "same": cancel, "overlap": cancel + 40}.get(fault, quit)
+            button(left, y + (16 if fault == "off-row" else 0), 72)
+            if fault == "ambiguous":
+                button(140, y, 72)
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 400, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
 for step in steps:
     if step.startswith("shot:") and not (fault == "missing" and step == "shot:cancel-hover"):
-        (out / f"{tag}-{step[5:]}.png").write_bytes(png)
+        shot = step[5:]
+        (out / f"{tag}-{shot}.png").write_bytes(screenshot(shot))
 sys.exit(23 if fault == "exit" and hover else 0)
-'''
-
-OCR = r'''#!/usr/bin/env python3
-import os, sys
-
-shot = sys.stdin.read().strip()
-shift = int(os.environ.get("DIALOG_SHIFT", "0"))
-def word(text, left, top, width, height):
-    print(5, 1, 1, 1, 1, 1, left + shift * 2, top, width, height, 99, text, sep="\t")
-
-if shot.endswith("quit-quit-focus.png"):
-    word("Cancel", 420, 400, 120, 32)
-elif shot.endswith("quit-cancel-focus.png"):
-    word("Quit", 470, 310, 80, 46)  # Heading above the buttons.
-    if os.environ.get("DIALOG_FAULT") != "ocr":
-        word("Quit", 650, 404, 80, 32)
-else:
-    sys.exit(1)
 '''
 
 
@@ -86,12 +96,9 @@ class DialogWalkTests(unittest.TestCase):
         self.tree = scratch / "queue checkout"
         self.directories = self.tree / "target/playtest"
         factory = scratch / "factory"
-        scripts = scratch / "bin"
         self.executable(factory / "integrations/roadside/walk/walk.sh", WALK)
-        self.executable(scripts / "convert", '#!/bin/sh\nprintf "%s\\n" "$1"\n')
-        self.executable(scripts / "tesseract", OCR)
         self.env = dict(os.environ, PWQ_TREE=str(self.tree), DF_FACTORY=str(factory),
-                        PATH=f"{scripts}:{os.environ['PATH']}", ROADSIDE_WALK_OUT=str(scratch / "foreign"))
+                        ROADSIDE_WALK_OUT=str(scratch / "foreign"))
 
     @staticmethod
     def executable(path, script):
@@ -125,7 +132,8 @@ class DialogWalkTests(unittest.TestCase):
                             self.assertIn("key:Up:0.2", steps)
                             self.assertTrue(any(step.startswith("waitlog:Display") for step in steps))
                         else:
-                            quit_at, cancel_at = f"at:{345 + shift}:210", f"at:{240 + shift}:208"
+                            quit_at = f"at:{558 + shift}:{224 - shift}"
+                            cancel_at = f"at:{464 + shift}:{224 - shift}"
                             self.assertEqual(steps[-9:], [quit_at, "sleep:0.5", "shot:quit-hover",
                                                           cancel_at, "sleep:0.5", "shot:cancel-hover",
                                                           quit_at, "sleep:0.3", "click:1"])
@@ -133,11 +141,19 @@ class DialogWalkTests(unittest.TestCase):
     def test_rejects_bad_runtime_evidence(self):
         for fault, message in (("scale", "Expected 1x scale"), ("match", "Unexpected startup sequence"),
                                ("settings-path", "Expected isolated windowed"), ("reverted", "to be kept"),
-                               ("dimensions", "Expected fresh PNG"), ("ocr", "Could not locate horizontal")):
+                               ("dimensions", "Expected fresh PNG")):
             with self.subTest(fault=fault):
                 result = self.walk(DIALOG_FAULT=fault)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+
+    def test_requires_distinct_buttons_in_horizontal_order(self):
+        for fault in ("no-gold", "ambiguous", "swapped", "same", "overlap", "off-row"):
+            with self.subTest(fault=fault):
+                result = self.walk(DIALOG_FAULT=fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Could not locate distinct horizontal Cancel and Quit focus buttons", result.stderr)
+                self.assertFalse((self.directories / f"walk-{TAG}-hover").exists())
 
     def test_rejects_nonzero_exit_and_stale_hover_shot(self):
         result = self.walk(DIALOG_FAULT="exit")
