@@ -28,7 +28,7 @@ impl SlotEnvelope {
 #[derive(Component)]
 pub(crate) struct SquadPick {
     pub id: SquadId,
-    /// The interpolated Hand origin used for the camera-distance tie-break.
+    /// The interpolated Hand origin for the footprint and camera-distance tie-break.
     pub anchor: Vec3,
     /// Stable formation order. Spent slots and detached rigs are absent.
     pub slots: [Option<SlotEnvelope>; 5],
@@ -38,6 +38,44 @@ pub(crate) struct SquadPick {
 }
 
 impl SquadPick {
+    /// Radius in metres about `anchor` in the plane of the rendered support.
+    /// `None` leaves sizing to the caller's existing fallback when the glyph
+    /// replaces the slots or the full living footprint cannot be measured.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "live selection-ring sync is pending")
+    )]
+    pub(crate) fn footprint_radius(&self, support_normal: Vec3) -> Option<f32> {
+        if self.glyph.is_some() || !self.anchor.is_finite() {
+            return None;
+        }
+        let normal = support_normal.try_normalize()?;
+        let mut radius_squared = 0.0_f32;
+        for slot in self.slots.iter().flatten() {
+            if !slot.is_valid()
+                || !slot.pose.rotation.is_normalized()
+                || slot.pose.scale.abs().min_element() == 0.0
+            {
+                return None;
+            }
+            // The projected base is convex. A circle covering its four
+            // corners covers the whole boot footprint.
+            for x in [slot.min.x, slot.max.x] {
+                for z in [slot.min.z, slot.max.z] {
+                    let offset =
+                        slot.pose.transform_point(Vec3::new(x, slot.min.y, z)) - self.anchor;
+                    // A cross product with the unit normal gives the in-plane length.
+                    let distance_squared = offset.cross(normal).length_squared();
+                    if !distance_squared.is_finite() {
+                        return None;
+                    }
+                    radius_squared = radius_squared.max(distance_squared);
+                }
+            }
+        }
+        (radius_squared > 0.0).then(|| radius_squared.sqrt())
+    }
+
     /// The caller applies visibility and island eligibility and supplies ground
     /// distance only where the existing picker permits ground reach.
     pub(crate) fn candidate(
@@ -290,10 +328,108 @@ mod tests {
     }
 
     #[test]
+    fn soldiers_camera_footprint_encloses_outside_boots_on_rotated_and_leaning_decks() {
+        let offsets = [
+            Vec3::ZERO,
+            Vec3::new(-0.6, 0.0, -0.6),
+            Vec3::new(0.6, 0.0, -0.6),
+            Vec3::new(-0.6, 0.0, 0.6),
+            Vec3::new(0.6, 0.0, 0.6),
+        ];
+        for lean in [0.0, 3.0_f32.to_radians()] {
+            let deck = Transform::from_xyz(8.0, 12.0, -10.0)
+                .with_rotation(Quat::from_rotation_y(0.7) * Quat::from_rotation_x(lean));
+            let centre = Vec3::new(2.0, 0.0, -1.0);
+            let hand = SquadPick {
+                id: HAND,
+                anchor: deck.transform_point(centre),
+                slots: offsets.map(|offset| {
+                    let sole = deck.transform_point(centre + offset + Vec3::Y * 0.4);
+                    Some(shell(
+                        Transform::from_translation(sole).with_rotation(deck.rotation),
+                    ))
+                }),
+                glyph: None,
+            };
+
+            let radius = hand.footprint_radius(deck.rotation * Vec3::Y).unwrap();
+            let outer_boot = 0.85_f32.hypot(0.85);
+            assert!((radius - outer_boot).abs() < 1e-5, "{lean} rad: {radius}");
+        }
+    }
+
+    #[test]
+    fn soldiers_camera_footprint_uses_transformed_bases_and_shrinks_after_a_loss() {
+        let mut hand = single(HAND, Transform::IDENTITY);
+        let tilt = std::f32::consts::FRAC_PI_6;
+        hand.slots[4] = Some(SlotEnvelope {
+            pose: Transform::from_xyz(2.0, 0.0, 0.6)
+                .with_rotation(Quat::from_rotation_z(-tilt))
+                .with_scale(Vec3::new(2.0, 1.5, 3.0)),
+            min: Vec3::new(-0.5, 0.2, -0.1),
+            max: Vec3::new(0.25, 1.65, 0.3),
+        });
+        // The negative Z rotation mixes scaled base X and Y, while Z only
+        // receives the slot's scale and translation.
+        let far_x = 2.0 + (0.25 * 2.0) * tilt.cos() + (0.2 * 1.5) * tilt.sin();
+        let far_z = 0.6 + 0.3 * 3.0;
+        let expected = far_x.hypot(far_z);
+        let radius = hand.footprint_radius(Vec3::Y).unwrap();
+        assert!((radius - expected).abs() < 1e-5, "{radius} vs {expected}");
+
+        hand.slots[4] = None;
+        let radius = hand.footprint_radius(Vec3::Y).unwrap();
+        assert!((radius - 0.25_f32.hypot(0.25)).abs() < 1e-5);
+
+        hand.slots[0] = None;
+        assert_eq!(hand.footprint_radius(Vec3::Y), None);
+    }
+
+    #[test]
+    fn soldiers_camera_footprint_falls_back_when_a_living_base_is_invalid() {
+        let mut hand = single(HAND, Transform::IDENTITY);
+        for normal in [
+            Vec3::ZERO,
+            Vec3::splat(f32::NAN),
+            Vec3::splat(f32::INFINITY),
+        ] {
+            assert_eq!(hand.footprint_radius(normal), None);
+        }
+        hand.anchor = Vec3::splat(f32::NAN);
+        assert_eq!(hand.footprint_radius(Vec3::Y), None);
+        hand.anchor = Vec3::ZERO;
+
+        let valid = shell(Transform::IDENTITY);
+        for invalid in [
+            SlotEnvelope {
+                min: valid.max,
+                ..valid
+            },
+            SlotEnvelope {
+                max: Vec3::splat(f32::INFINITY),
+                ..valid
+            },
+            shell(Transform::from_xyz(f32::NAN, 0.0, 0.0)),
+            shell(Transform::from_scale(Vec3::new(0.0, 1.0, 1.0))),
+            shell(Transform::from_rotation(Quat::from_xyzw(
+                0.0, 0.0, 0.0, 0.0,
+            ))),
+            shell(Transform::from_xyz(f32::MAX, 0.0, 0.0)),
+        ] {
+            hand.slots[4] = Some(invalid);
+            assert_eq!(hand.footprint_radius(Vec3::Y), None);
+        }
+    }
+
+    #[test]
     fn soldiers_camera_glyph_uses_its_logical_bounds_and_existing_slack() {
         let eye = GlobalTransform::IDENTITY;
         let bounds = Rect::new(200.0, 100.0, 237.0, 115.0);
-        let hand = glyph(bounds);
+        let mut hand = glyph(bounds);
+        assert_eq!(hand.footprint_radius(Vec3::Y), None);
+        // The visible glyph takes precedence even if cached slot poses remain.
+        hand.slots[0] = Some(shell(Transform::from_translation(hand.anchor)));
+        assert_eq!(hand.footprint_radius(Vec3::Y), None);
         let edge = Vec2::new(bounds.max.x, bounds.center().y);
 
         for scale in [1.0, 2.0] {
