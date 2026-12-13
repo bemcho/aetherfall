@@ -686,7 +686,7 @@ fn key_corner_um(
     (centre_um.0 - across_um, centre_um.1 + along_um)
 }
 
-/// The samples of the field, other than the table's, whose centres `covers` selects.
+/// The samples of the field, other than those outside the Tally, whose centres `covers` selects.
 fn samples_covered(
     field: &HeightField,
     step_um: i32,
@@ -736,9 +736,9 @@ fn stamp_key(field: &mut HeightField, outline_um: &[(i32, i32)], data: &StepA) {
     });
     let is_crown = |&at: &usize| matches!(field.region[at], Region::Crown { .. });
     let crown_heights = under.iter().copied().filter(is_crown).map(|at| field.z[at]);
-    let Some(highest) = crown_heights.max() else {
-        return;
-    };
+    let highest = crown_heights
+        .max()
+        .expect("the key sits on the crown's centre line, wider than the seam");
     let top = highest + z_units(data.braid.key_raise_um, data);
     for at in under {
         field.z[at] = top;
