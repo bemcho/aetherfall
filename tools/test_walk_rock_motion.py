@@ -1,0 +1,261 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+TOOLS = Path(__file__).resolve().parent
+SHOTS = ("home-start", "home-later", "home-pause", "home-pause-later",
+         "home-resumed", "home-resumed-later")
+OWNER_SETTINGS = "display.mode = fullscreen\ndisplay.reduce_motion = on\n"
+
+BINARY = r'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+assert sys.argv[1:] == []
+out = Path(os.environ["AF_ROCK_MOTION_OUT"])
+assert os.environ["DISPLAY"] == ":124"
+assert "WAYLAND_DISPLAY" not in os.environ and "WAYLAND_SOCKET" not in os.environ
+assert Path(os.environ["BEVY_ASSET_ROOT"]) == Path.cwd()
+assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
+assert Path(os.environ["XDG_RUNTIME_DIR"]) == out / "runtime"
+for name in ("data", "config", "cache", "state"):
+    assert Path(os.environ[f"XDG_{name.upper()}_HOME"]) == out / name
+settings = out / "data/aetherfall/settings.txt"
+assert settings.read_text() == (
+    "display.mode = windowed\ndisplay.size = 1280x720\ndisplay.reduce_motion = off\n"
+)
+(out / "binary-ran").touch()
+fault = os.environ.get("MOTION_FAULT")
+print("Guessed window scale factor: 1")
+print("Home ready" if fault != "match" else "Game ready")
+logged = "/owner/settings.txt" if fault == "settings-log" else settings
+print(f"Display settings: file={logged} mode=windowed size=1280x720 window=1280x720")
+if fault == "forced":
+    print("ui_feedback: reduce motion forced on")
+if fault == "agent-log":
+    print("Agent playtest quit shortcut: F12")
+if fault == "settings-after":
+    settings.write_text(settings.read_text().replace(" = off", " = on"))
+sys.exit(23 if fault == "binary-exit" else 0)
+'''
+
+WALKER = r'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from PIL import Image, ImageDraw
+
+args = sys.argv[1:]
+assert len(args) == 12
+options = dict(zip(args[::2], args[1::2], strict=True))
+assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
+assert options["-S"] == "1280x720" and options["-r"] == "Home ready"
+tree = Path(options["-c"])
+assert tree == Path.cwd() == Path(os.environ["PWQ_TREE"])
+tag = options["-t"]
+assert tag.startswith("rock-motion.")
+out = tree / "target/playtest" / ("walk-" + tag)
+assert out == Path(os.environ["AF_ROCK_MOTION_OUT"])
+assert Path(options["-b"]) == out / "launch-rock-motion"
+assert os.environ["ROADSIDE_WALK_OUT"] == ""
+assert os.environ["WINIT_X11_SCALE_FACTOR"] == "1"
+for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+    assert key not in os.environ
+assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
+
+before, timeline = options["-i"].split("shot:home-start", 1)
+assert "key:Down" in before and "scroll:" in before
+# All framing is in the prelude. Each pair waits two seconds with no input.
+assert timeline.split() == r"""
+    sleep:2 shot:home-later
+    key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
+    key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later
+    key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2
+    sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2
+    waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15
+""".split()
+
+fault = os.environ.get("MOTION_FAULT")
+if fault == "walker-exit":
+    sys.exit(22)
+env = dict(os.environ, DISPLAY=":9" if fault == "host-display" else ":124",
+           BEVY_ASSET_ROOT=str(tree), XDG_DATA_HOME=str(out / "data"),
+           XDG_CONFIG_HOME=str(out / "config"))
+if fault == "owner-data":
+    env["XDG_DATA_HOME"] = os.environ["FAKE_OWNER"]
+if fault == "linked-config":
+    config = out / "config"
+    config.rmdir()
+    config.symlink_to(os.environ["FAKE_OWNER"], target_is_directory=True)
+launch = [options["-b"], "--agent-playtest"]
+if fault == "extra-args":
+    launch.append("--reduce-motion")
+
+log = out / "game.log"
+with log.open("w") as stream:
+    result = subprocess.run(launch, env=env, stdout=stream)
+if result.returncode:
+    sys.exit(result.returncode)
+if fault == "no-clean-exit":
+    log.write_text(log.read_text().replace("M019 ordinary Rock City process exited cleanly\n", ""))
+if fault == "stale-log":
+    os.utime(log, (1, 1))
+
+for step in options["-i"].split():
+    if not step.startswith("shot:"):
+        continue
+    name = step[5:]
+    shot = out / f"{tag}-{name}.png"
+    if name == "home-resumed-later":
+        if fault == "missing":
+            continue
+        if fault == "invalid":
+            shot.write_text("not a PNG")
+            continue
+    paused = "pause" in name
+    later = name.endswith("-later")
+    moves = {
+        "home": fault != "frozen-home",
+        "home-pause": fault == "moving-pause",
+        "home-resumed": fault != "frozen-resume",
+    }
+    phase = "home-pause" if paused else "home-resumed" if "resumed" in name else "home"
+    size = (1279, 720) if name == "home-start" and fault == "size" else (1280, 720)
+    image = Image.new("RGB", size, "#161c25")
+    draw = ImageDraw.Draw(image)
+    y = 136 if later and moves[phase] else 146
+    for x in (385, 710):
+        draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
+    if (paused and fault != "missing-pause") or (phase == "home-resumed" and fault == "stuck-pause"):
+        draw.rectangle((405, 305, 875, 350), fill="#e5c064")
+    image.save(shot)
+    if name == "home-later":
+        if fault == "stale":
+            os.utime(shot, (1, 1))
+        if fault == "out-of-order":
+            previous = out / f"{tag}-home-start.png"
+            timestamp = previous.stat().st_mtime_ns
+            os.utime(shot, ns=(timestamp, timestamp))
+        if fault == "linked-shot":
+            copy = shot.with_suffix(".old")
+            shot.rename(copy)
+            shot.symlink_to(copy)
+    time.sleep(0.002)
+'''
+
+
+class RockMotionWalkTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        self.tree = root / "queue checkout"
+        self.base = self.tree / "target/playtest"
+        self.owner = root / "owner"
+        self.owner_settings = self.owner / "aetherfall/settings.txt"
+        self.owner_settings.parent.mkdir(parents=True)
+        self.owner_settings.write_text(OWNER_SETTINGS)
+        self.owner_initial = self.owner_settings.stat()
+        job = root / "job output"
+        job.mkdir()
+        factory = root / "factory"
+        (self.tree / "tools").mkdir(parents=True)
+        shutil.copyfile(TOOLS / "check_rock_preview.py", self.tree / "tools/check_rock_preview.py")
+        self.write_executable(factory / "integrations/roadside/walk/walk.sh", WALKER)
+        self.write_executable(self.base / "aetherfall", BINARY)
+        self.env = dict(os.environ, PWQ_TREE=str(self.tree), PWQ_OUT=str(job),
+                        PWQ_GPU_TARGET="90", DF_FACTORY=str(factory), FAKE_OWNER=str(self.owner),
+                        DISPLAY="host:9.0", WAYLAND_DISPLAY="wayland-0", WAYLAND_SOCKET="3",
+                        ROADSIDE_WALK_OUT=str(self.owner), XDG_RUNTIME_DIR=str(self.owner))
+        for name in ("DATA", "CONFIG", "CACHE", "STATE"):
+            self.env[f"XDG_{name}_HOME"] = str(self.owner)
+
+    @staticmethod
+    def write_executable(path, content):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        path.chmod(0o700)
+
+    def walk(self, fault=""):
+        before = set(self.base.glob("walk-rock-motion.*"))
+        result = subprocess.run(
+            ["sh", str(TOOLS / "walk_rock_motion.sh")], cwd=self.tree,
+            env=dict(self.env, MOTION_FAULT=fault), capture_output=True, text=True, timeout=15,
+        )
+        after = set(self.base.glob("walk-rock-motion.*"))
+        self.assertEqual(len(after - before), 1, result.stderr)
+        out = (after - before).pop()
+        self.assertFalse((out / "launch-rock-motion").exists())
+        self.assertFalse((out / ".capture-start").exists())
+        owner_stat = self.owner_settings.stat()
+        self.assertEqual(owner_stat.st_atime_ns, self.owner_initial.st_atime_ns)
+        self.assertEqual(owner_stat.st_mtime_ns, self.owner_initial.st_mtime_ns)
+        return result, out
+
+    def test_retains_fresh_evidence_in_separate_walk_directories(self):
+        for _ in range(2):
+            result, out = self.walk()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            tag = out.name.removeprefix("walk-")
+            self.assertEqual({path.name for path in out.glob("*.png")},
+                             {f"{tag}-{shot}.png" for shot in SHOTS})
+            self.assertTrue((out / "binary-ran").is_file())
+            self.assertIn("Pause rooftop region: 0 changed pixels", result.stdout)
+            self.assertIn("M019 ordinary Rock City process exited cleanly",
+                          (out / "game.log").read_text())
+
+    def test_rejects_nonordinary_launch_and_missing_exit(self):
+        for fault, message, binary_ran in (
+            ("host-display", "Refusing a host display", False),
+            ("owner-data", "Expected the private Rock City walker paths", False),
+            ("linked-config", "Expected a private walk directory", False),
+            ("extra-args", "Expected only the standard walker launch flag", False),
+            ("walker-exit", "Rock City motion walker failed", False),
+            ("binary-exit", "Rock City motion walker failed", True),
+            ("match", "Expected ordinary Home startup and clean exit", True),
+            ("no-clean-exit", "Expected ordinary Home startup and clean exit", True),
+            ("forced", "Reduce Motion was forced on", True),
+            ("agent-log", "Unexpected game or settings log", True),
+            ("settings-log", "Expected isolated windowed 1280x720", True),
+            ("settings-after", "Expected private windowed settings with Reduce Motion off", True),
+            ("stale-log", "Missing fresh game log", True),
+        ):
+            with self.subTest(fault=fault):
+                result, out = self.walk(fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual((out / "binary-ran").exists(), binary_ran)
+                if fault == "binary-exit":
+                    self.assertNotIn("process exited cleanly", (out / "game.log").read_text())
+
+    def test_rejects_bad_screenshots(self):
+        for fault, message in (
+            ("missing", "Missing, stale or out-of-order screenshot"),
+            ("stale", "Missing, stale or out-of-order screenshot"),
+            ("out-of-order", "Missing, stale or out-of-order screenshot"),
+            ("linked-shot", "Missing, stale or out-of-order screenshot"),
+            ("invalid", "cannot decode PNG"),
+            ("size", "expected 1280x720 PNG"),
+            ("missing-pause", "Expected visible Pause"),
+            ("stuck-pause", "Expected closed Pause"),
+            ("moving-pause", "Rooftop region changed during settled Pause"),
+            ("frozen-home", "No visible Home motion"),
+            ("frozen-resume", "No visible Resumed Home motion"),
+        ):
+            with self.subTest(fault=fault):
+                result, _ = self.walk(fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
