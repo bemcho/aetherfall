@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG = "dialogs-720x400-1x"
 KEYBOARD_SHOTS = ("resolution-confirm", "settings", "pause", "quit-cancel-focus", "quit-quit-focus")
 HOVER_SHOTS = ("quit-hover", "cancel-hover")
+CAPTURE_ROOT = os.environ.get("DIALOG_CAPTURE_ROOT")
 
 WALK = r'''#!/usr/bin/env python3
 import json, os, struct, sys, zlib
@@ -61,7 +62,21 @@ def screenshot(shot):
     def button(x, y, w):
         rect(x-5, y-5, w+10, 54, (234, 208, 148))  # Focus outline.
         rect(x-3, y-3, w+6, 50, (25, 30, 38))
-        rect(x, y, w, 44, (214, 169, 71))        # Brass face.
+        surface = fault.removeprefix(f"{shot}-")
+        for dy in range(44):
+            shade = 0 if surface in ("flat", "uniform-border") else dy
+            rect(x, y+dy, w, 1, (229-shade, 192-shade, 100-shade))
+        if surface == "uniform-border":
+            # Simulate the dark lower line of a flat, uniformly outlined face.
+            border = (156, 109, 46)
+            rect(x, y, w, 1, border)
+            rect(x, y+43, w, 1, border)
+            rect(x, y, 1, 44, border)
+            rect(x+w-1, y, 1, 44, border)
+        elif surface != "flat":
+            rect(x, y, w, 1, (250, 227, 159))
+            if surface != "no-bottom-bevel":
+                rect(x, y+43, w, 1, (156, 109, 46))
         rect(x+10, y+15, w-20, 10, (27, 33, 40))  # Ink across the center.
 
     shift = int(os.environ.get("DIALOG_SHIFT", "0"))
@@ -96,10 +111,13 @@ def screenshot(shot):
             + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 400, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
 
+captures = os.environ.get("DIALOG_CAPTURE_ROOT")
 for step in steps:
     if step.startswith("shot:") and not (fault == "missing" and step == "shot:cancel-hover"):
         shot = step[5:]
-        (out / f"{tag}-{shot}.png").write_bytes(screenshot(shot))
+        image = out / f"{tag}-{shot}.png"
+        image.write_bytes((Path(captures) / out.name / image.name).read_bytes()
+                          if captures else screenshot(shot))
 sys.exit(23 if fault == "exit" and hover else 0)
 '''
 
@@ -114,7 +132,7 @@ class DialogWalkTests(unittest.TestCase):
         factory = scratch / "factory"
         self.executable(factory / "integrations/roadside/walk/walk.sh", WALK)
         self.env = dict(os.environ, PWQ_TREE=str(self.tree), DF_FACTORY=str(factory),
-                        ROADSIDE_WALK_OUT=str(scratch / "foreign"))
+                        ROADSIDE_WALK_OUT=str(scratch / "foreign"), DIALOG_CAPTURE_ROOT="")
 
     @staticmethod
     def executable(path, script):
@@ -192,6 +210,28 @@ class DialogWalkTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
                     self.assertIn(f"-{shot}.png", result.stderr)
+
+    def test_requires_brass_elevation_in_each_focus_and_hover_shot(self):
+        for shot in (*KEYBOARD_SHOTS[-2:], *HOVER_SHOTS):
+            with self.subTest(shot=shot):
+                result = self.walk(DIALOG_FAULT=f"{shot}-flat")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Expected raised brass bevel", result.stderr)
+                self.assertIn(f"-{shot}.png", result.stderr)
+
+    def test_rejects_a_uniform_border_or_missing_lower_bevel(self):
+        for surface in ("uniform-border", "no-bottom-bevel"):
+            with self.subTest(surface=surface):
+                result = self.walk(DIALOG_FAULT=f"quit-hover-{surface}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Expected raised brass bevel", result.stderr)
+                self.assertIn("-quit-hover.png", result.stderr)
+
+    @unittest.skipUnless(CAPTURE_ROOT, "set DIALOG_CAPTURE_ROOT to a retained playtest directory")
+    def test_retained_captures(self):
+        result = self.walk(DIALOG_CAPTURE_ROOT=CAPTURE_ROOT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("raised Cancel and Quit on keyboard and hover", result.stdout)
 
     def test_rejects_nonzero_exit_and_stale_hover_shot(self):
         result = self.walk(DIALOG_FAULT="exit")
