@@ -3,14 +3,14 @@
 use std::collections::BTreeMap;
 
 use af_sim::{
-    Cover, IslandId, Pos3, SectionId, SimEvent, Squad, SquadId, TICK_HZ, Target, Tick,
-    map::SectionState, tide,
+    Cover, IslandId, Layer, Place, Pos3, SectionId, SimEvent, Squad, SquadId, TICK_HZ, Target,
+    Tick, map::SectionState, tide,
 };
 use bevy::{
     camera::{CameraUpdateSystems, visibility::VisibilitySystems},
     ecs::system::SystemParam,
     prelude::*,
-    text::FontSize,
+    text::{FontSize, LineHeight},
     transform::TransformSystems,
     ui::{UiScale, UiSystems},
 };
@@ -31,7 +31,7 @@ const HUD_INSET_PX: f32 = 8.0;
 const HUD_STRIP_PADDING: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(5.0));
 const WORLD_BADGE_PADDING: UiRect = UiRect::axes(Val::Px(5.0), Val::Px(2.0));
 const READOUT_WIDTH: f32 = 40.0;
-const READOUT_ROOT_WIDTH: f32 = 52.0;
+const READOUT_ROOT_WIDTH: f32 = 64.0;
 // Reserve enough room for the chip with the Pinned line showing.
 const READOUT_ROOT_HEIGHT: f32 = 31.0;
 const READOUT_SEGMENT_GAP: f32 = 1.0;
@@ -76,6 +76,9 @@ struct PinnedLabel(SquadId);
 
 #[derive(Component)]
 struct CoverLabel(SquadId);
+
+#[derive(Component)]
+struct LivingLabel(u8);
 
 #[derive(Component)]
 struct OverlayAnchor(Vec3);
@@ -158,15 +161,14 @@ type EdgeHudChips<'w, 's> = Query<
     Without<WorldText>,
 >;
 
-type SquadReadoutQuery<'w, 's> =
-    Query<'w, 's, (Entity, &'static crate::sync::SquadView, &'static Transform)>;
+type SquadReadoutQuery<'w, 's> = Query<'w, 's, (&'static SquadView, &'static Transform)>;
 type ReadoutRootQuery<'w, 's> = Query<
     'w,
     's,
     (
         Entity,
         &'static ReadoutView,
-        &'static mut Visibility,
+        &'static Children,
         &'static mut OverlayAnchor,
     ),
 >;
@@ -211,18 +213,15 @@ type PinnedLabelQuery<'w, 's> = Query<
 type CoverLabelQuery<'w, 's> = Query<
     'w,
     's,
-    (
-        &'static CoverLabel,
-        &'static mut Node,
-        &'static mut Text,
-        &'static mut TextColor,
-    ),
+    (&'static CoverLabel, &'static mut Node, &'static mut Text),
     (
         Without<ReadoutSegment>,
         Without<SuppressionFill>,
         Without<PinnedLabel>,
     ),
 >;
+type LivingLabelQuery<'w, 's> =
+    Query<'w, 's, (&'static mut LivingLabel, &'static mut Text), Without<CoverLabel>>;
 type ReadoutOverlayQuery<'w, 's> = Query<
     'w,
     's,
@@ -264,6 +263,7 @@ struct ReadoutViews<'w, 's> {
     suppression: SuppressionQuery<'w, 's>,
     pinned_labels: PinnedLabelQuery<'w, 's>,
     cover_labels: CoverLabelQuery<'w, 's>,
+    living_labels: LivingLabelQuery<'w, 's>,
 }
 
 #[derive(SystemParam)]
@@ -330,26 +330,27 @@ fn sync_readouts(
     theme: Res<UiTheme>,
     mut views: ReadoutViews,
 ) {
-    let sim = &game.sim;
     let mut existing = Vec::new();
-    for (entity, view, mut visibility, mut anchor) in &mut views.roots {
-        let Some(squad) = sim.squad(view.0) else {
+    for (entity, view, children, mut anchor) in &mut views.roots {
+        let Some(squad) = deck_readout_squad(&game, view.0) else {
             commands.entity(entity).despawn();
             continue;
         };
-        if squad.seat != game.human && !sim.sees(game.human, squad.id) {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        let Some((_, _, transform)) = views.squads.iter().find(|(_, view, _)| view.0 == squad.id)
-        else {
+        let Some((_, transform)) = views.squads.iter().find(|(view, _)| view.0 == squad.id) else {
             commands.entity(entity).despawn();
             continue;
         };
-        visibility.set_if_neq(Visibility::Inherited);
         anchor.0 = transform.translation;
         existing.push(squad.id);
         let paint = ReadoutPaint::new(&game, squad);
+        for child in children.iter() {
+            if let Ok((mut count, mut label)) = views.living_labels.get_mut(child)
+                && count.0 != paint.living
+            {
+                count.0 = paint.living;
+                label.0 = paint.living.to_string();
+            }
+        }
         for (segment, mut node, mut color) in &mut views.segments {
             if segment.0 == squad.id {
                 node.width = paint.segment_width(segment.1);
@@ -367,22 +368,21 @@ fn sync_readouts(
                 node.display = paint.pinned_display;
             }
         }
-        for (label_id, mut node, mut label, mut ink) in &mut views.cover_labels {
+        for (label_id, mut node, mut label) in &mut views.cover_labels {
             if label_id.0 != squad.id {
                 continue;
             }
             node.display = paint.cover_display();
-            label.0 = paint.cover_text.to_owned();
-            ink.0 = UiTheme::SECONDARY_TEXT;
+            if label.0 != paint.cover_text {
+                label.0 = paint.cover_text.to_owned();
+            }
         }
     }
-    for (_, view, transform) in &views.squads {
-        let Some(squad) = sim.squad(view.0) else {
+    for (view, transform) in &views.squads {
+        let Some(squad) = deck_readout_squad(&game, view.0) else {
             continue;
         };
-        if (squad.seat == game.human || sim.sees(game.human, squad.id))
-            && !existing.contains(&squad.id)
-        {
+        if !existing.contains(&squad.id) {
             commands.spawn(readout_bundle(
                 squad.id,
                 transform.translation,
@@ -393,7 +393,21 @@ fn sync_readouts(
     }
 }
 
+fn deck_readout_squad(game: &Match, id: SquadId) -> Option<&Squad> {
+    let squad = game.sim.squad(id)?;
+    // The battle presents the Deck layer until the Underside view lands.
+    (matches!(
+        squad.place,
+        Place::Ground {
+            layer: Layer::Deck,
+            ..
+        }
+    ) && game.sim.sees(game.human, id))
+    .then_some(squad)
+}
+
 struct ReadoutPaint {
+    living: u8,
     health_segments: f32,
     health_color: Color,
     suppression_width: Val,
@@ -418,6 +432,7 @@ impl ReadoutPaint {
             (Display::None, UiTheme::WARNING)
         };
         Self {
+            living: squad.living(unit),
             health_segments: state.health * f32::from(unit.soldiers),
             health_color: if squad.seat == game.human {
                 UiTheme::OWN_HEALTH
@@ -484,7 +499,10 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
             width: Val::Px(READOUT_ROOT_WIDTH),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
-            padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
+            padding: UiRect {
+                right: Val::Px(16.0),
+                ..UiRect::axes(Val::Px(4.0), Val::Px(2.0))
+            },
             row_gap: Val::Px(2.0),
             ..default()
         }),
@@ -529,6 +547,20 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
                     BackgroundColor(paint.suppression_color),
                     Pickable::IGNORE
                 )]
+            ),
+            (
+                LivingLabel(paint.living),
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(4.0),
+                    bottom: Val::Px(2.0),
+                    ..default()
+                },
+                Text::new(paint.living.to_string()),
+                mono.clone(),
+                LineHeight::Px(12.0),
+                TextColor(UiTheme::PRIMARY_TEXT),
+                Pickable::IGNORE
             ),
             (
                 CoverLabel(id),
@@ -1763,11 +1795,11 @@ mod tests {
         let physical_centre =
             (Vec2::new(ndc.x, -ndc.y) + Vec2::ONE) * 0.5 * VIGIL_PHYSICAL_SIZE.as_vec2();
         let centre = physical_centre / VIGIL_DISPLAY_SCALE;
-        // The 2× render uses a 32 px marker and reserves 104 × 62 px for a pinned readout.
+        // The 2× render uses a 32 px marker and reserves 128 × 62 px for a pinned readout.
         let marker = Rect::from_center_size(centre, Vec2::splat(32.0) / VIGIL_DISPLAY_SCALE);
         let readout = Rect::from_corners(
-            centre - Vec2::X * (52.0 / VIGIL_DISPLAY_SCALE),
-            centre + Vec2::new(52.0, 62.0) / VIGIL_DISPLAY_SCALE,
+            centre - Vec2::X * (64.0 / VIGIL_DISPLAY_SCALE),
+            centre + Vec2::new(64.0, 62.0) / VIGIL_DISPLAY_SCALE,
         );
         for (name, bounds) in [("marker", marker), ("readout", readout)] {
             assert!(
@@ -1974,6 +2006,144 @@ mod tests {
         ids
     }
 
+    fn living_label(world: &World, readout: Entity) -> Entity {
+        world
+            .get::<Children>(readout)
+            .unwrap()
+            .iter()
+            .find(|&child| world.get::<LivingLabel>(child).is_some())
+            .unwrap()
+    }
+
+    #[test]
+    fn bulwark_count_includes_a_soldier_with_a_subpixel_health_segment() {
+        let scratch = Scratch::new("readout-subpixel-health");
+        let app = game_app(&scratch, &["--scenario", SKELETON_SCENARIO]);
+        let game = app.world().resource::<Match>();
+        let mut squad = game.sim.squad(SquadId(1)).unwrap().clone();
+        for (hp, last_segment, expected) in [(560_001, 4, "5"), (560_000, 4, "4"), (1, 0, "1")] {
+            squad.hp = hp;
+            let paint = ReadoutPaint::new(game, &squad);
+            let Val::Px(width) = paint.segment_width(last_segment) else {
+                panic!("expected a health segment width in pixels");
+            };
+            if hp == 560_000 {
+                assert_eq!(width, 0.0);
+            } else {
+                assert!(width > 0.0 && width < 1.0);
+            }
+            let mut world = World::new();
+            let root = world
+                .spawn(readout_bundle(
+                    squad.id,
+                    Vec3::ZERO,
+                    paint,
+                    TextFont::default(),
+                ))
+                .id();
+            assert_eq!(
+                world.get::<Text>(living_label(&world, root)).unwrap().0,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn visible_bulwark_count_updates_in_place_and_is_removed_with_the_squad() {
+        const FIRST_FLOOD: Tick = 3_351;
+        let scratch = Scratch::new("readout-flood-losses");
+        let mut app = game_app(&scratch, &[]);
+        let id = SquadId(1);
+        let look = {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            game.log.setup.scenario = af_sim::trace::Scenario {
+                start_tick: FIRST_FLOOD,
+                squads: [Layer::Deck, Layer::Underside]
+                    .map(|layer| SquadSpawn {
+                        seat: Seat::West,
+                        unit: "Bulwark Squad".to_owned(),
+                        at: Dest {
+                            island: IslandId(6),
+                            layer,
+                            cell: Cell { col: 5, row: 12 },
+                        },
+                    })
+                    .into(),
+                ..default()
+            };
+            let mut data = GameData::builtin();
+            // Flooding costs the Bulwark one 140 HP soldier per step.
+            data.balance.tide.flood_hp_per_s = 2_800;
+            game.log.data_hash = data.hash();
+            game.sim = Sim::new(data, &game.log.setup).unwrap();
+            let at = to_world(game.sim.world_pos(game.sim.squad(id).unwrap()));
+            LookAt {
+                x_m: at.x,
+                y_m: at.z,
+                distance_m: 200.0,
+            }
+        };
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        set_test_viewport(&mut app, UVec2::new(720, 400), 1.0);
+        app.world_mut().write_message(look);
+        app.update();
+
+        // Only the Deck squad has a marker, even though both squads belong to the human.
+        assert_eq!(readout_ids(&mut app), [id]);
+        let root = {
+            let world = app.world_mut();
+            world
+                .query_filtered::<Entity, With<ReadoutView>>()
+                .single(world)
+                .unwrap()
+        };
+        let label = living_label(app.world(), root);
+        assert_eq!(
+            app.world().get::<Visibility>(root),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(app.world().get::<Text>(label).unwrap().0, "5");
+        assert_text_style::<LivingLabel>(&mut app, UiFont::Mono, 13.0, UiTheme::PRIMARY_TEXT);
+        assert_ignores_pointer::<ReadoutView>(&mut app);
+
+        let text_change_tick = |world: &World| {
+            world
+                .entity(label)
+                .get_ref::<Text>()
+                .unwrap()
+                .last_changed()
+        };
+        let initial_text_tick = text_change_tick(app.world());
+        app.world_mut().write_message(LookAt {
+            x_m: -700.0,
+            ..look
+        });
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(root),
+            Some(&Visibility::Hidden)
+        );
+        app.world_mut().write_message(look);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(root),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(text_change_tick(app.world()), initial_text_tick);
+
+        for (offset, hp, expected) in [(1, 560_000, "4"), (4, 140_000, "1")] {
+            advance(&mut app, FIRST_FLOOD + offset);
+            let world = app.world();
+            assert_eq!(world.resource::<Match>().sim.squad(id).unwrap().hp, hp);
+            assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Inherited));
+            assert_eq!(world.get::<Text>(label).unwrap().0, expected);
+        }
+        advance(&mut app, FIRST_FLOOD + 6);
+        assert!(readout_ids(&mut app).is_empty());
+        assert!(app.world().get_entity(label).is_err());
+    }
+
     #[test]
     fn a_newly_visible_squad_projects_its_current_readout_on_the_reveal_frame() {
         let scratch = Scratch::new("first-frame-readout");
@@ -2023,6 +2193,7 @@ mod tests {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.update();
         assert_eq!(readout_ids(&mut app), [own]);
+        assert_eq!(text_of::<LivingLabel>(&mut app), ["5"]);
         let before = {
             let world = app.world_mut();
             let mut squads = world.query::<(&SquadView, &Transform)>();
@@ -2063,9 +2234,15 @@ mod tests {
         let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
         let (camera, eye) = cameras.single(world).unwrap();
         let projected = camera.world_to_viewport(eye, expected_anchor).unwrap();
-        let mut readouts = world.query::<(&ReadoutView, &OverlayAnchor, &Node, &Visibility)>();
-        for (view, anchor, node, visibility) in readouts.iter(world) {
+        let mut readouts =
+            world.query::<(Entity, &ReadoutView, &OverlayAnchor, &Node, &Visibility)>();
+        for (root, view, anchor, node, visibility) in readouts.iter(world) {
             assert_eq!(*visibility, Visibility::Inherited);
+            let expected = if view.0 == enemy { "4" } else { "5" };
+            assert_eq!(
+                world.get::<Text>(living_label(world, root)).unwrap().0,
+                expected
+            );
             if view.0 == enemy {
                 assert!(anchor.0.abs_diff_eq(expected_anchor, 0.001));
                 let (Val::Px(left), Val::Px(top)) = (node.left, node.top) else {
@@ -2119,6 +2296,14 @@ mod tests {
         assert!((width - 63.0).abs() < 0.001);
         assert_eq!(color.0, UiTheme::PINNED);
         assert_ignores_pointer::<ReadoutView>(&mut app);
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Results);
+        app.update();
+        assert!(readout_ids(&mut app).is_empty());
+        assert!(text_of::<LivingLabel>(&mut app).is_empty());
     }
 
     #[test]
@@ -2153,7 +2338,7 @@ mod tests {
         let mut readouts = world.query_filtered::<Entity, With<ReadoutView>>();
         for entity in readouts.iter(world) {
             let node = assert_surface(world, entity, Elevation::Chip.spec());
-            assert_eq!(node.width, Val::Px(52.0));
+            assert_eq!(node.width, Val::Px(64.0));
             assert_eq!(node.height, Val::Auto);
             assert_eq!(node.position_type, PositionType::Absolute);
         }
