@@ -494,7 +494,7 @@ impl Glyphs {
         let unknown = self
             .areas
             .keys()
-            .map(|key| key.0)
+            .copied()
             .find(|area| !DRAWN_AREAS.contains(area));
         refuse_any(unknown, DataError::UnknownArea)
     }
@@ -517,7 +517,7 @@ impl Glyphs {
         }
         for (area, glyph) in &self.areas {
             check_strokes(glyph, SYMBOL_GRID)
-                .map_err(refuse_drawing(format!("area glyph {:?}", area.0)))?;
+                .map_err(refuse_drawing(format!("area glyph {area:?}")))?;
         }
         for key in &self.keys {
             check_polygon(&key.points, KEY_GRID)
