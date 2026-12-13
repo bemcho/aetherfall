@@ -100,7 +100,8 @@ install -m 700 -- "$script" "$launcher"
 export AF_ROCK_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"
 printf '%s\n' "Retained Rock City motion evidence at $out"
 
-# Pan to the south limit at 970 m, then zoom to 785.7 m to clear Pause.
+# Pan to the south limit at 970 m. Each X11 wheel notch produces a winit line
+# for its press and another for its release, so scroll:2 zooms to 636.417 m.
 frame='sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1'
 home='shot:home-start sleep:2 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
@@ -141,9 +142,9 @@ tools, directory, tag, started = sys.argv[1:]
 sys.path.insert(0, tools)
 from check_rock_preview import brass_pixels, decode_png
 
-# At this framing both plumes span y=155..216. Settled Pause starts at y=231.
-# Match the two crops in the steam projection test.
-plumes = ((604, 152, 644, 219), (821, 152, 878, 219))
+# Match the steam projection test. Allow a few pixels around each plume while
+# excluding the central banner area, HUD and settled Pause (starts at y=231).
+plumes = ((597, 104, 644, 188), (861, 104, 933, 188))
 resume_fill = (530, 312, 750, 343)
 min_visible_pixels = 16
 
