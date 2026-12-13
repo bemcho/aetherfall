@@ -17,14 +17,8 @@ use gt_settings::settings_closed;
 
 use crate::AppState;
 
+pub(crate) use super::HomeSystems;
 pub use af_home::rate::{HomeRate, HomeSpeed};
-
-#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum HomeSystems {
-    Input,
-    Step,
-    Sync,
-}
 
 #[derive(Resource)]
 pub struct HomeGame {

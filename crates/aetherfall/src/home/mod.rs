@@ -1,4 +1,4 @@
-//! Temporary Rock City and battle preview.
+//! Home entry and the Rock City preview.
 
 mod art {
     pub(super) mod glow;
@@ -19,10 +19,10 @@ mod views;
 )]
 mod browser;
 #[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+#[allow(dead_code, reason = "the live Home clock mounts in M9 Task 8")]
 mod driver;
 #[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+#[allow(dead_code, reason = "the live Home HUD mounts in M9 Task 10")]
 mod hud;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
@@ -34,7 +34,7 @@ mod hud_format;
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod hud_model;
 #[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+#[allow(dead_code, reason = "the live Home clock keys mount in M9 Task 8")]
 mod input;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
@@ -51,7 +51,10 @@ mod news_panel;
 pub(crate) use news_panel::TestNewsCache;
 pub(crate) use news_panel::no_news_panel;
 #[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+#[allow(
+    dead_code,
+    reason = "the Home pick systems wait for interactive place views"
+)]
 mod pick;
 #[cfg(test)]
 #[allow(
@@ -71,7 +74,7 @@ mod tree_wall;
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod watch;
 
-use bevy::prelude::*;
+use bevy::{input::keyboard::KeyboardInput, prelude::*};
 use gt_camera::OrbitCamera;
 use gt_settings::{Actions, SettingsSystems, settings_closed};
 
@@ -101,7 +104,20 @@ struct PreviewTable {
     text: HomeText,
 }
 
-pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HomeSystems {
+    Input,
+    Step,
+    Sync,
+}
+
+/// A scene root that despawns with its descendants when Home exits.
+#[derive(Component)]
+#[require(DespawnOnExit<AppState> = DespawnOnExit(AppState::Home))]
+pub struct HomeScene;
+
+/// Registers the Table scene and the schedules used by Home systems.
+pub fn add_home(app: &mut App, flags: &Flags) {
     let text = HomeText::builtin().unwrap_or_else(|error| panic!("{error}"));
     add_news_settings(app, text.clone());
     news_panel::add_news(app, flags);
@@ -109,15 +125,40 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
         layout: layout::builtin_table(),
         text,
     })
-    .add_systems(OnEnter(AppState::Home), (spawn_home, spawn_hint))
-    .add_systems(OnEnter(AppState::Match), spawn_hint)
-    .add_systems(
-        PreUpdate,
-        toggle_preview
-            .after(SettingsSystems::Actions)
-            .run_if(pause_closed)
-            .run_if(settings_closed()),
+    .add_systems(OnEnter(AppState::Home), spawn_home)
+    .configure_sets(
+        FixedUpdate,
+        HomeSystems::Step.run_if(in_state(AppState::Home)),
+    )
+    .configure_sets(
+        Update,
+        (HomeSystems::Input, HomeSystems::Sync)
+            .chain()
+            .run_if(in_state(AppState::Home)),
     );
+    if flags.agent_playtest {
+        app.add_systems(
+            Update,
+            agent_quit_outside_match.run_if(
+                in_state(AppState::Home)
+                    .or_else(in_state(AppState::Menu))
+                    .or_else(in_state(AppState::Results)),
+            ),
+        );
+    }
+}
+
+pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
+    add_home(app, flags);
+    app.add_systems(OnEnter(AppState::Home), spawn_hint)
+        .add_systems(OnEnter(AppState::Match), spawn_hint)
+        .add_systems(
+            PreUpdate,
+            toggle_preview
+                .after(SettingsSystems::Actions)
+                .run_if(pause_closed)
+                .run_if(settings_closed()),
+        );
     preview::add(app);
     preview_light::add(app);
     art::glow::add_glow(app);
@@ -153,13 +194,13 @@ fn spawn_home(
         OrbitCamera(layout::table_orbit(&table.layout)),
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
-        DespawnOnExit(AppState::Home),
+        HomeScene,
     ));
     commands.spawn((
         sun,
         Transform::from_xyz(-3.0, 5.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
         preview_light::PreviewSun,
-        DespawnOnExit(AppState::Home),
+        HomeScene,
     ));
     let marks = FactionMarks {
         ironcrown: IRONCROWN_PYLON,
@@ -174,7 +215,7 @@ fn spawn_home(
         &mut meshes,
         &mut materials,
     ) {
-        commands.entity(root).insert(DespawnOnExit(AppState::Home));
+        commands.entity(root).insert(HomeScene);
     }
     info!("Home ready");
 }
@@ -197,7 +238,7 @@ fn spawn_hint(mut commands: Commands, state: Res<State<AppState>>, theme: Res<Ui
         node.top = Val::Px(BATTLE_HINT_TOP_PX);
         TO_ROCK_CITY
     };
-    commands.spawn((
+    let mut hint = commands.spawn((
         widgets::chip_at(
             node,
             widgets::label(
@@ -214,8 +255,24 @@ fn spawn_hint(mut commands: Commands, state: Res<State<AppState>>, theme: Res<Ui
         ),
         WorldAnchorExclusion,
         GlobalZIndex(1),
-        DespawnOnExit(state),
     ));
+    if state == AppState::Home {
+        hint.insert(HomeScene);
+    } else {
+        hint.insert(DespawnOnExit(state));
+    }
+}
+
+fn agent_quit_outside_match(
+    mut keyboard: MessageReader<KeyboardInput>,
+    mut exits: MessageWriter<AppExit>,
+) {
+    if keyboard
+        .read()
+        .any(|key| key.key_code == KeyCode::F12 && key.state.is_pressed() && !key.repeat)
+    {
+        exits.write(AppExit::Success);
+    }
 }
 
 fn toggle_preview(

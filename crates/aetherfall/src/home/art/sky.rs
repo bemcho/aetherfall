@@ -323,7 +323,7 @@ fn spawn_sky(
         .spawn((
             Name::new("Table sky"),
             SkyRoot,
-            DespawnOnExit(AppState::Home),
+            crate::home::HomeScene,
             Transform::IDENTITY,
             Visibility::Hidden,
         ))
