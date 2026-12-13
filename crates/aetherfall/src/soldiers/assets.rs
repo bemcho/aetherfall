@@ -7,7 +7,7 @@ use bevy::{
     animation::{AnimatedBy, graph::AnimationNodeIndex},
     asset::{LoadState, RecursiveDependencyLoadState},
     gltf::Gltf,
-    mesh::skinning::SkinnedMesh,
+    mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     prelude::*,
     world_serialization::{
         WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceReady, WorldInstanceSpawner,
@@ -365,6 +365,15 @@ impl ShellRig {
             .as_slice()
             .try_into()
             .map_err(|_| ShellRigError::Skin)?;
+        // Bevy pairs each joint with its inverse bind matrix by index.
+        let inverse_bindposes = world
+            .get_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .and_then(|assets| assets.get(&skin.inverse_bindposes))
+            .ok_or(ShellRigError::Skin)?;
+        if inverse_bindposes.len() != joints.len() || !inverse_bindposes.iter().all(Mat4::is_finite)
+        {
+            return Err(ShellRigError::Skin);
+        }
         for ((joint, name), parent) in joints.into_iter().zip(JOINTS).zip(JOINT_PARENTS) {
             let expected_parent = parent.map_or(player, |index| joints[index]);
             if world.get::<Name>(joint).map(Name::as_str) != Some(name)
@@ -396,7 +405,7 @@ mod tests {
         },
         gltf::GltfPlugin,
         image::{CompressedImageFormats, ImageLoader},
-        mesh::{MeshPlugin, skinning::SkinnedMeshInverseBindposes},
+        mesh::MeshPlugin,
         world_serialization::WorldSerializationPlugin,
     };
 
@@ -703,7 +712,7 @@ mod tests {
     }
 
     #[test]
-    fn soldiers_assets_rejects_mismatched_skins_and_binds_matching_retry_once() {
+    fn soldiers_assets_rejects_invalid_skins_and_binds_valid_retry_once() {
         let dir = Dir::default();
         insert_rig(&dir, "shell.gltf", &CLIPS, &JOINTS);
         let mut app = shell_app(&dir, Some(("shell.gltf", "missing.glb")));
@@ -752,28 +761,67 @@ mod tests {
         different_handle.inverse_bindposes = app
             .world_mut()
             .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
-            .add(SkinnedMeshInverseBindposes::from(matrices));
+            .add(SkinnedMeshInverseBindposes::from(matrices.clone()));
         let mut reordered = original.clone();
         reordered.joints.swap(0, 1);
 
-        for (case, skin) in [
-            ("joint order", reordered),
-            ("inverse bind handle", different_handle),
-        ] {
-            app.world_mut().entity_mut(second).insert(skin);
-            let result = bind(&mut app, ShellTier::High, root, &ready);
+        let assert_skin_error = |app: &mut App, case: &str| {
+            let result = bind(app, ShellTier::High, root, &ready);
             assert!(matches!(result, Err(ShellRigError::Skin)), "{case}");
             let world = app.world();
             let observed = world.resource::<Observed>();
             assert!(observed.graph_inserts.is_empty(), "{case}");
             assert!(observed.transition_inserts.is_empty(), "{case}");
-            assert!(world.get::<AnimationGraphHandle>(player).is_none());
-            assert!(world.get::<AnimationTransitions>(player).is_none());
+            assert!(
+                world.get::<AnimationGraphHandle>(player).is_none(),
+                "{case}"
+            );
+            assert!(
+                world.get::<AnimationTransitions>(player).is_none(),
+                "{case}"
+            );
+        };
+        for (case, skin) in [
+            ("joint order", reordered),
+            ("inverse bind handle", different_handle),
+        ] {
+            app.world_mut().entity_mut(second).insert(skin);
+            assert_skin_error(&mut app, case);
         }
 
-        // Restore the original skin and retry the same ready event.
+        // Keep both primitives on the original shared handle while changing its contents.
         let expected_joints = original.joints.clone();
+        let bindposes_id = original.inverse_bindposes.id();
         app.world_mut().entity_mut(second).insert(original);
+        let valid_bindposes = app
+            .world_mut()
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .remove(bindposes_id)
+            .unwrap();
+        assert_skin_error(&mut app, "missing inverse bind asset");
+
+        let short = matrices[..matrices.len() - 1].to_vec();
+        let mut long = matrices.clone();
+        long.push(Mat4::IDENTITY);
+        let mut nonfinite = matrices;
+        nonfinite[0] = Mat4::NAN;
+        for (case, matrices) in [
+            ("too few inverse bind matrices", short),
+            ("too many inverse bind matrices", long),
+            ("nonfinite inverse bind matrix", nonfinite),
+        ] {
+            app.world_mut()
+                .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+                .insert(bindposes_id, matrices.into())
+                .unwrap();
+            assert_skin_error(&mut app, case);
+        }
+
+        // Restore the loaded asset and retry the same ready event.
+        app.world_mut()
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .insert(bindposes_id, valid_bindposes)
+            .unwrap();
         let rig = bind(&mut app, ShellTier::High, root, &ready).unwrap();
         assert_eq!(rig.player, player);
         assert_eq!(rig.joints.as_slice(), expected_joints.as_slice());
