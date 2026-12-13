@@ -379,9 +379,21 @@ fn drift_layers(
     }
 }
 
+type PrepassCameras<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Camera,
+        &'static Projection,
+        Has<DepthPrepass>,
+    ),
+    With<Camera3d>,
+>;
+
 fn sync_depth_prepass(
     mut commands: Commands,
-    cameras: Query<(Entity, &Camera, &Projection, Has<DepthPrepass>), With<Camera3d>>,
+    cameras: PrepassCameras,
     owned: Query<Entity, With<SkyDepthPrepass>>,
 ) {
     let mut active = cameras.iter().filter(|(_, camera, _, _)| camera.is_active);
@@ -421,13 +433,17 @@ fn backdrop_pose(camera: &Transform, lens: &PerspectiveProjection) -> Transform 
     }
 }
 
+type Backdrops<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut Transform,
+    (With<StormBackdrop>, Without<Parallax>, Without<Camera3d>),
+>;
+
 fn frame_sky(
     cameras: Query<(&Camera, &Projection, &Transform), With<Camera3d>>,
     mut roots: Query<&mut Visibility, With<SkyRoot>>,
-    mut backdrops: Query<
-        &mut Transform,
-        (With<StormBackdrop>, Without<Parallax>, Without<Camera3d>),
-    >,
+    mut backdrops: Backdrops,
     mut layers: Query<(&Parallax, &mut Transform), Without<Camera3d>>,
 ) {
     let mut active = cameras.iter().filter(|(camera, _, _)| camera.is_active);
@@ -457,8 +473,33 @@ mod tests {
 
     use crate::{
         camera::{FAR_M, STRATEGY_NEAR_M},
-        home::layout::{Place, builtin_table, table_orbit},
+        home::{
+            PreviewTable, TO_BATTLE, TO_ROCK_CITY,
+            layout::{Place, builtin_table, table_orbit},
+            tests::{assert_view, count},
+        },
+        tests::{Scratch, launch_app_with, tap},
     };
+
+    fn launch_sky_preview(scratch: &Scratch) -> App {
+        launch_app_with(scratch, &[], |app| {
+            add_sky(app);
+            app.add_systems(
+                OnEnter(AppState::Home),
+                |mut commands: Commands,
+                 mut meshes: ResMut<Assets<Mesh>>,
+                 mut materials: ResMut<Assets<SkyMaterial>>,
+                 table: Res<PreviewTable>| {
+                    spawn_sky(
+                        &mut commands,
+                        &mut meshes,
+                        &mut materials,
+                        table.layout.deck.top_alt_m as f32,
+                    );
+                },
+            );
+        })
+    }
 
     #[test]
     fn storm_quad_covers_corner_rays_inside_far_clip() {
@@ -514,36 +555,111 @@ mod tests {
         }
     }
 
-    #[test]
-    fn layers_share_the_home_cleanup_root() {
-        let mut app = App::new();
-        app.add_plugins(StatesPlugin).insert_state(AppState::Home);
-        let world = app.world_mut();
-        world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<SkyMaterial>>();
-        world
-            .run_system_once(
-                |mut commands: Commands,
-                 mut meshes: ResMut<Assets<Mesh>>,
-                 mut materials: ResMut<Assets<SkyMaterial>>| {
-                    spawn_sky(&mut commands, &mut meshes, &mut materials, 1_600.0);
-                },
-            )
-            .unwrap();
-
+    fn layer_counts(world: &mut World) -> [usize; 4] {
         let mut meshes = world.query::<&MeshMaterial3d<SkyMaterial>>();
         let assets = world.resource::<Assets<SkyMaterial>>();
         let mut kinds = [0; 4];
         for handle in meshes.iter(world) {
             kinds[assets.get(&handle.0).unwrap().kind as usize] += 1;
         }
-        assert_eq!(kinds, [1, 4, 2, 2]);
+        kinds
+    }
 
+    fn preview_camera(world: &mut World) -> Entity {
         world
-            .resource_mut::<NextState<AppState>>()
-            .set(AppState::Match);
-        world.try_run_schedule(StateTransition).unwrap();
-        assert_eq!(world.entities().count_spawned(), 0);
+            .query_filtered::<Entity, With<Camera3d>>()
+            .single(world)
+            .unwrap()
+    }
+
+    fn assert_home_sky(app: &mut App) -> Entity {
+        assert_view(app, AppState::Home, Some(TO_BATTLE));
+        let world = app.world_mut();
+        assert_eq!(count::<SkyRoot>(world), 1);
+        assert_eq!(count::<Parallax>(world), 6);
+        assert_eq!(layer_counts(world), [1, 4, 2, 2]);
+        let camera = preview_camera(world);
+        assert_eq!(
+            world.entity(camera).contains::<SkyDepthPrepass>(),
+            DEPTH_PREPASS_TEXTURE_SUPPORTED
+        );
+        camera
+    }
+
+    #[test]
+    fn sky_layers_and_cameras_are_recreated_once_per_f9_round_trip() {
+        let scratch = Scratch::new("sky-preview-round-trips");
+        let mut app = launch_sky_preview(&scratch);
+        app.update();
+        let mut home_camera = assert_home_sky(&mut app);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::F9);
+            assert_view(&mut app, AppState::Match, Some(TO_ROCK_CITY));
+            let world = app.world_mut();
+            assert!(world.get_entity(home_camera).is_err());
+            assert_eq!(count::<SkyRoot>(world), 0);
+            assert_eq!(count::<Parallax>(world), 0);
+            assert_eq!(layer_counts(world), [0; 4]);
+            assert_eq!(count::<SkyDepthPrepass>(world), 0);
+            let battle_camera = preview_camera(world);
+
+            tap(&mut app, KeyCode::F9);
+            home_camera = assert_home_sky(&mut app);
+            assert!(app.world().get_entity(battle_camera).is_err());
+        }
+    }
+
+    fn drift_phases(world: &mut World) -> Vec<f32> {
+        let mut layers = world.query_filtered::<&MeshMaterial3d<SkyMaterial>, With<Drift>>();
+        let materials = world.resource::<Assets<SkyMaterial>>();
+        let phases: Vec<_> = layers
+            .iter(world)
+            .map(|handle| materials.get(&handle.0).unwrap().layer.phase)
+            .collect();
+        assert_eq!(phases.len(), 4);
+        phases
+    }
+
+    #[test]
+    fn reduced_motion_freezes_clouds_and_waterfalls_until_motion_resumes() {
+        let scratch = Scratch::new("sky-preview-reduced-motion");
+        let mut app = launch_sky_preview(&scratch);
+        app.update();
+        let initial = drift_phases(app.world_mut());
+
+        app.update();
+        let moving = drift_phases(app.world_mut());
+        assert!(
+            moving
+                .iter()
+                .zip(initial)
+                .all(|(&phase, before)| phase > before)
+        );
+
+        for preference in [
+            ReduceMotion {
+                setting: true,
+                ..default()
+            },
+            ReduceMotion {
+                forced: true,
+                ..default()
+            },
+        ] {
+            app.insert_resource(preference);
+            app.update();
+            assert_eq!(drift_phases(app.world_mut()), moving);
+        }
+
+        app.insert_resource(ReduceMotion::default());
+        app.update();
+        let resumed = drift_phases(app.world_mut());
+        assert!(
+            resumed
+                .iter()
+                .zip(moving)
+                .all(|(&phase, before)| phase > before)
+        );
     }
 
     fn test_camera(active: bool) -> impl Bundle {
@@ -558,11 +674,18 @@ mod tests {
 
     #[test]
     fn sky_adds_depth_prepass_to_the_one_active_camera_and_releases_it() {
-        let mut world = World::new();
-        let active = world.spawn(test_camera(true)).id();
-        let idle = world.spawn(test_camera(false)).id();
+        if !DEPTH_PREPASS_TEXTURE_SUPPORTED {
+            return;
+        }
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin))
+            .insert_state(AppState::Home);
+        add_sky(&mut app);
+        let active = app.world_mut().spawn(test_camera(true)).id();
+        let idle = app.world_mut().spawn(test_camera(false)).id();
 
-        world.run_system_once(sync_depth_prepass).unwrap();
+        app.update();
+        let world = app.world_mut();
         assert!(world.entity(active).contains::<DepthPrepass>());
         assert!(world.entity(active).contains::<SkyDepthPrepass>());
         assert!(!world.entity(idle).contains::<DepthPrepass>());
@@ -570,13 +693,20 @@ mod tests {
         // Move the sky's prepass with the active camera before exiting Home.
         world.get_mut::<Camera>(active).unwrap().is_active = false;
         world.get_mut::<Camera>(idle).unwrap().is_active = true;
-        world.run_system_once(sync_depth_prepass).unwrap();
+        app.update();
+        let world = app.world_mut();
         assert!(!world.entity(active).contains::<DepthPrepass>());
         assert!(!world.entity(active).contains::<SkyDepthPrepass>());
         assert!(world.entity(idle).contains::<DepthPrepass>());
-        world.run_system_once(release_depth_prepass).unwrap();
-        assert!(!world.entity(idle).contains::<DepthPrepass>());
-        assert!(!world.entity(idle).contains::<SkyDepthPrepass>());
+        assert!(world.entity(idle).contains::<SkyDepthPrepass>());
+
+        world
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Match);
+        app.update();
+        let camera = app.world().entity(idle);
+        assert!(!camera.contains::<DepthPrepass>());
+        assert!(!camera.contains::<SkyDepthPrepass>());
     }
 
     #[test]
