@@ -1,7 +1,7 @@
 //! Choosing the digest's rows: the items worth showing today, one per field where it can be, two
 //! rows a field at most, eight in all. A pure function of the cached items and the day (NEWS 5).
 
-use crate::feeds::SelectRules;
+use crate::feeds::{SelectRules, Source};
 use crate::parse::{NewsItem, is_plain_text};
 use crate::tags::lowercase_words;
 use af_cards::use_row::Field;
@@ -56,31 +56,33 @@ fn first_pick_key(item: &NewsItem) -> (u8, Reverse<u32>, &str) {
     )
 }
 
-/// Preference, newest, link, field, headline, feed id and first sentence, compared in that order.
-type GroupRank<'a> = (
-    u8,
-    Reverse<u32>,
-    &'a str,
-    Field,
-    &'a str,
-    &'a str,
-    Option<&'a str>,
-);
+/// The rank that keeps one item of a duplicate group. The fields compare in declaration order:
+/// the first-pick order (preference, newest, link), then every other field of the item, so two
+/// distinct items with one link resolve the same way in any input order (NEWS 5.1).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct GroupRank<'a> {
+    preference: u8,
+    newest: Reverse<u32>,
+    link: &'a str,
+    source: Source,
+    field: Field,
+    title: &'a str,
+    feed: &'a str,
+    first_sentence: Option<&'a str>,
+}
 
-/// The order that keeps one item of a duplicate group: the first-pick order, then every other
-/// field the digest shows, so two items with one link still resolve the same way in any input
-/// order (NEWS 5.1).
 fn best_of_group_key(item: &NewsItem) -> GroupRank<'_> {
     let (preference, newest, link) = first_pick_key(item);
-    (
+    GroupRank {
         preference,
         newest,
         link,
-        item.field,
-        item.title.as_str(),
-        item.feed.as_str(),
-        item.first_sentence.as_deref(),
-    )
+        source: item.source,
+        field: item.field,
+        title: item.title.as_str(),
+        feed: item.feed.as_str(),
+        first_sentence: item.first_sentence.as_deref(),
+    }
 }
 
 /// The order that fills the rows: newest first, then the preferred source. With the link bytes
@@ -269,7 +271,7 @@ fn newest_first(candidates: &[NewsItem]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::feeds::{Source, SourceSet, builtin_config};
+    use crate::feeds::{SourceSet, builtin_config};
 
     /// 2026-12-11, the day a digest is asked for.
     const T: u32 = 20_798;
