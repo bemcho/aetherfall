@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Fixture research results news</title>
+    <link>https://cordis.europa.eu/</link>
+    <description>Invented items in the shape of a search feed. No real headline is used.</description>
+    <language>en</language>
+    <item>
+      <title>Biodiversity counts get a new pair of eyes</title>
+      <link>https://cordis.europa.eu/article/id/42-fixture/en</link>
+      <description>Invented fixture text that is never shown.</description>
+      <pubDate>Thu, 10 Dec 2026 11:00:00 +0100</pubDate>
+      <guid isPermaLink="false">cordis-fixture-42</guid>
+    </item>
+    <item>
+      <title>Los censos de biodiversidad estrenan nuevos ojos</title>
+      <link>https://cordis.europa.eu/article/id/43-fixture/es</link>
+      <description>Invented fixture text that is never shown.</description>
+      <dc:language>es</dc:language>
+      <pubDate>Wed, 09 Dec 2026 11:00:00 +0100</pubDate>
+      <guid isPermaLink="false">cordis-fixture-43</guid>
+    </item>
+    <item>
+      <title>Project record: a sensor network for orchards</title>
+      <link>https://cordis.europa.eu/project/id/44-fixture</link>
+      <description>A project page, not a news article.</description>
+      <pubDate>Tue, 08 Dec 2026 11:00:00 +0100</pubDate>
+      <guid isPermaLink="false">cordis-fixture-44</guid>
+    </item>
+    <item>
+      <title>A new office opens in the project hall</title>
+      <link>https://cordis.europa.eu/article/id/45-fixture/en</link>
+      <description>An article that no field keyword matches.</description>
+      <pubDate>Mon, 07 Dec 2026 11:00:00 +0100</pubDate>
+      <guid isPermaLink="false">cordis-fixture-45</guid>
+    </item>
+  </channel>
+</rss>
