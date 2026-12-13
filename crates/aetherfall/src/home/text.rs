@@ -1,10 +1,14 @@
 //! Player-facing Home copy and clock labels.
 
-use af_cards::use_row::Object;
+use af_cards::{
+    tree::TreeEntry,
+    use_row::{Area, Field, Measure, Object},
+};
 use af_home::{
     data::{CalendarRules, HomeData},
     docket::PegMark,
     ids::BenchId,
+    ledger::{Away, AwayReason, Job},
     measures::{BuildFrom, Cause, CauseLine, TrustReason},
     rate::HomeSpeed,
     time::{Day, DayPhase},
@@ -15,7 +19,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 const TEXT_RON: &str = include_str!("../../../../data/home/text.ron");
 
-// Required keys (M10 Tasks 10 to 12, M11 Task 6) and the fields their callers substitute.
+// Required keys (M10 Tasks 10 to 12, M11 Tasks 6 and 7) and the fields their callers substitute.
 const HUD_LINES: &[(&str, &[&str])] = &[
     ("measures.hearth", &[]),
     ("measures.guard", &[]),
@@ -41,17 +45,25 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("pegs.job_done", &["n"]),
     ("pegs.nets_pay", &["aether"]),
     ("pegs.shelf_ready", &[]),
+    ("areas.war", &[]),
+    ("areas.science", &[]),
+    ("areas.planet", &[]),
+    ("areas.people", &[]),
+    ("areas.horizon", &[]),
+    ("areas.common", &[]),
     ("stack.title", &[]),
     ("stack.you", &[]),
     ("stack.shorten", &[]),
     ("stack.days_left", &["n"]),
     ("stack.day_left", &[]),
+    ("stack.holder_you", &["faction"]),
     ("jobs.ask_question", &[]),
     ("jobs.mending_nets", &[]),
     ("jobs.ready_use", &[]),
     ("hall.working", &["bench", "job", "done", "needed"]),
     ("hall.paused", &["bench", "job", "done", "needed"]),
     ("hall.idle", &["bench"]),
+    ("bench_view.title", &["n"]),
     ("bench_view.idle", &[]),
     ("bench_view.paused", &[]),
     ("bench_view.proved_at", &["d"]),
@@ -353,7 +365,7 @@ fn use_words(use_id: &str, from: BuildFrom, t: &HomeText, data: &HomeData) -> St
 }
 
 /// The name a built Use goes by in the tree: "Season Board", "Fallow Trim".
-fn use_object_name<'a>(use_id: &str, data: &'a HomeData) -> &'a str {
+pub fn use_object_name<'a>(use_id: &str, data: &'a HomeData) -> &'a str {
     let row = data
         .use_row(use_id)
         .unwrap_or_else(|| panic!("tree: {use_id}: no such use"));
@@ -386,17 +398,128 @@ fn trust_words(faction: Faction, reason: TrustReason, t: &HomeText) -> String {
     words.replace("{faction}", faction_name(faction, t))
 }
 
-fn faction_name(faction: Faction, t: &HomeText) -> &str {
-    t.line(match faction {
-        Faction::Tidewardens => "faction_cards.tidewardens.name",
-        Faction::Ironcrown => "faction_cards.ironcrown.name",
+fn faction_card_key(faction: Faction) -> &'static str {
+    match faction {
+        Faction::Tidewardens => "faction_cards.tidewardens",
+        Faction::Ironcrown => "faction_cards.ironcrown",
+    }
+}
+
+/// A faction's name: "Tidewardens", "Ironcrown".
+pub fn faction_name(faction: Faction, t: &HomeText) -> &str {
+    t.line(&format!("{}.name", faction_card_key(faction)))
+}
+
+/// The five lines of a faction's card, each "<label>: <value>": field, method, blind spot,
+/// favours, wary of.
+pub fn faction_card_lines(faction: Faction, t: &HomeText) -> [String; 5] {
+    let card = faction_card_key(faction);
+    ["field", "method", "blind_spot", "favours", "wary_of"].map(|part| {
+        let label = t.line(&format!("faction_cards.labels.{part}"));
+        format!("{label}: {}", t.line(&format!("{card}.{part}")))
     })
+}
+
+/// The first holders of a covenant, the player's own marked: "Tidewardens (you), Ironcrown".
+pub fn holders_line(holders: &[Faction], player: Option<Faction>, t: &HomeText) -> String {
+    let holder_words = |holder: Faction| {
+        let name = faction_name(holder, t);
+        if Some(holder) == player {
+            t.line("stack.holder_you").replace("{faction}", name)
+        } else {
+            name.to_owned()
+        }
+    };
+    let words: Vec<String> = holders.iter().copied().map(holder_words).collect();
+    words.join(", ")
+}
+
+/// A board measure's name: "Hearth", "Guard", "Accord". Learning, Share and Ground are constants,
+/// not numbers on the board (R41), so the board never asks for theirs.
+pub fn measure_name(measure: Measure, t: &HomeText) -> &str {
+    t.line(match measure {
+        Measure::Hearth => "measures.hearth",
+        Measure::Guard => "measures.guard",
+        Measure::Accord => "measures.accord",
+        Measure::Learning | Measure::Share | Measure::Ground => {
+            panic!("{measure:?} is not a board measure")
+        }
+    })
+}
+
+/// An area's name: "War", "Planet".
+pub fn area_name(area: Area, t: &HomeText) -> &str {
+    t.line(match area {
+        Area::War => "areas.war",
+        Area::Science => "areas.science",
+        Area::Planet => "areas.planet",
+        Area::People => "areas.people",
+        Area::Horizon => "areas.horizon",
+        Area::Common => "areas.common",
+    })
+}
+
+/// A field's name in the tree: "Planetary science", "Engineering". The five ring fields are the
+/// Tree wall's, in ring order; Planetary science is the Tidewardens' own.
+pub fn field_name(field: Field, t: &HomeText) -> &str {
+    t.line(match field {
+        Field::ENG => "tree_wall.fields.0",
+        Field::MAT => "tree_wall.fields.1",
+        Field::PHY => "tree_wall.fields.2",
+        Field::COM => "tree_wall.fields.3",
+        Field::BIO => "tree_wall.fields.4",
+        Field::PLA => "faction_cards.tidewardens.field",
+    })
+}
+
+/// The Bench panel's title: "Bench 1".
+pub fn bench_title(bench: BenchId, t: &HomeText) -> String {
+    bench_words(t, "bench_view.title", bench)
+}
+
+/// Where an away Bench is and until when: "Away (nursing) until day 14".
+pub fn away_line(away: &Away, t: &HomeText) -> String {
+    let words = t.line(match away.reason {
+        AwayReason::Nursing => "away.nursing",
+        AwayReason::MendingTear => "away.mending_tear",
+        AwayReason::LanternNets => "away.lantern_nets",
+    });
+    words.replace("{d}", &away.back_on.to_string())
+}
+
+/// When a job ends: "Proved at dusk, day 10" for Research, "Done at dusk, day 10" for the rest.
+pub fn due_line(job: &Job, day: Day, t: &HomeText) -> String {
+    let words = t.line(match job {
+        Job::Research { .. } => "bench_view.proved_at",
+        Job::MendingNets | Job::ReadyUse { .. } | Job::AskQuestion => "bench_view.done_at",
+    });
+    words.replace("{d}", &day.to_string())
+}
+
+/// The Research job's detail, `aether_paid` in whole Aether:
+/// "Planetary science, tier 2. 200 Aether, paid, holding 20 LP".
+pub fn research_detail(entry: &TreeEntry, aether_paid: i64, t: &HomeText) -> String {
+    let held_lp = entry
+        .cost
+        .expect("a researched discovery has a cost")
+        .headroom_lp;
+    t.line("bench_view.research_detail")
+        .replace("{field}", field_name(entry.field, t))
+        .replace("{tier}", &entry.tier.to_string())
+        .replace("{aether}", &aether_paid.to_string())
+        .replace("{lp}", &held_lp.to_string())
+}
+
+/// The Mending nets job's detail: "Pays 60 Aether when done".
+pub fn nets_detail(t: &HomeText, data: &HomeData) -> String {
+    let aether = data.jobs.mending_nets.pays_aether.to_string();
+    t.line("bench_view.nets_detail")
+        .replace("{aether}", &aether)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use af_cards::use_row::Measure;
     use af_home::ids::PlotId;
 
     fn caused(measure: Measure, delta: i32, day: Day, cause: Cause) -> CauseLine {
@@ -896,6 +1019,118 @@ mod tests {
             cause_line(&caused(Measure::Guard, -1, 24, ended), &text, &data),
             "Mist-net tear: over -1, day 24"
         );
+    }
+
+    #[test]
+    fn areas_fields_and_board_measures_read_their_names() {
+        let text = HomeText::builtin().unwrap();
+        let areas = [
+            (Area::War, "War"),
+            (Area::Science, "Science"),
+            (Area::Planet, "Planet"),
+            (Area::People, "People"),
+            (Area::Horizon, "Horizon"),
+            (Area::Common, "Common"),
+        ];
+        for (area, name) in areas {
+            assert_eq!(area_name(area, &text), name);
+        }
+        let fields = [
+            (Field::ENG, "Engineering"),
+            (Field::MAT, "Materials"),
+            (Field::PHY, "Physics"),
+            (Field::COM, "Computation"),
+            (Field::BIO, "Biology"),
+            (Field::PLA, "Planetary science"),
+        ];
+        for (field, name) in fields {
+            assert_eq!(field_name(field, &text), name);
+        }
+        let board = [
+            (Measure::Hearth, "Hearth"),
+            (Measure::Guard, "Guard"),
+            (Measure::Accord, "Accord"),
+        ];
+        for (measure, name) in board {
+            assert_eq!(measure_name(measure, &text), name);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "Learning is not a board measure")]
+    fn a_constant_measure_has_no_name_on_the_board() {
+        measure_name(Measure::Learning, &HomeText::builtin().unwrap());
+    }
+
+    #[test]
+    fn faction_cards_and_holders_read_as_the_board_shows_them() {
+        let text = HomeText::builtin().unwrap();
+        assert_eq!(faction_name(Faction::Tidewardens, &text), "Tidewardens");
+        assert_eq!(
+            faction_card_lines(Faction::Ironcrown, &text),
+            [
+                "Field: Engineering",
+                "Method: build it, load it until it fails, write down the number",
+                "Blind spot: every problem is solved by adding",
+                "Favours: War",
+                "Wary of: Horizon",
+            ]
+        );
+        let holders = [Faction::Tidewardens, Faction::Ironcrown];
+        let you = Some(Faction::Tidewardens);
+        assert_eq!(
+            holders_line(&holders, you, &text),
+            "Tidewardens (you), Ironcrown"
+        );
+        assert_eq!(
+            holders_line(&holders, None, &text),
+            "Tidewardens, Ironcrown"
+        );
+        assert_eq!(holders_line(&[], you, &text), "");
+    }
+
+    #[test]
+    fn bench_words_name_the_bench_the_reason_and_the_day() {
+        let text = HomeText::builtin().unwrap();
+        assert_eq!(bench_title(BenchId(0), &text), "Bench 1");
+        assert_eq!(bench_title(BenchId(1), &text), "Bench 2");
+        let away = |reason| Away {
+            back_on: 14,
+            reason,
+            pay_on_return: 0,
+        };
+        assert_eq!(
+            away_line(&away(AwayReason::Nursing), &text),
+            "Away (nursing) until day 14"
+        );
+        assert_eq!(
+            away_line(&away(AwayReason::MendingTear), &text),
+            "Away (mending the net) until day 14"
+        );
+        assert_eq!(
+            away_line(&away(AwayReason::LanternNets), &text),
+            "Away (at the rim nets) until day 14"
+        );
+        let research = Job::Research {
+            discovery: "PLA-2c".to_owned(),
+        };
+        assert_eq!(due_line(&research, 10, &text), "Proved at dusk, day 10");
+        assert_eq!(
+            due_line(&Job::MendingNets, 10, &text),
+            "Done at dusk, day 10"
+        );
+    }
+
+    #[test]
+    fn the_job_details_fill_in_long_counts_and_the_nets_figures() {
+        let text = HomeText::builtin().unwrap();
+        let data = HomeData::builtin().unwrap();
+        let long_count = data.entry("PLA-2c").unwrap();
+        assert_eq!(
+            research_detail(long_count, 200, &text),
+            "Planetary science, tier 2. 200 Aether, paid, holding 20 LP"
+        );
+        assert_eq!(nets_detail(&text, &data), "Pays 60 Aether when done");
     }
 
     #[test]
