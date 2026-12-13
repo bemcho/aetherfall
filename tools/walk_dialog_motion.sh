@@ -115,7 +115,7 @@ capture() {
         trap 'rm -f -- "$launcher"' 0
         export AF_DIALOG_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"
         "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" \
-            -r 'Home ready' -i "$steps $wait_for_exit"
+            -r 'Home ready' -i "$wait_for_surface $steps $wait_for_exit"
     ) || {
         status=$?
         printf '%s\n' "Motion walker failed ($status) in $out" >&2
@@ -143,11 +143,15 @@ $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
     done
 }
 
-open_quit='sleep:1 at:0:0 key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.5'
+# The masonry marker confirms the atlas is loaded. Render preparation and
+# the first visible frame can follow several seconds later under GPU load.
+wait_for_surface='waitlog:Rock\sCity\smasonry\ssurface\sready$:30'
+motion_settle='sleep:1'
+open_quit="sleep:5 at:0:0 key:Escape:0.2 $motion_settle key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:2"
 # Require process exit inside the input script, before walk.sh's fallback key.
 wait_for_exit='waitlog:^U025\sordinary\sprocess\sexited\scleanly$:15'
 prepare keyboard
-capture "$open_quit shot:quit-cancel-focus key:Right:0.2 sleep:0.5 shot:quit-quit-focus key:Return:0.2" \
+capture "$open_quit shot:quit-cancel-focus key:Right:0.2 $motion_settle shot:quit-quit-focus key:Return:0.2" \
     quit-cancel-focus quit-quit-focus
 cancel_shot="$out/$tag-quit-cancel-focus.png"
 quit_shot="$out/$tag-quit-quit-focus.png"
@@ -163,8 +167,8 @@ cancel_at=${points#* }
 
 prepare pointer
 # Anchor the window to the private screen before using the keyboard shot centers.
-capture "resize:roadside:720:400 $open_quit $quit_at sleep:0.5 shot:quit-hover
-$cancel_at sleep:0.5 shot:cancel-hover $quit_at sleep:0.5 click:1" quit-hover cancel-hover
+capture "resize:roadside:720:400 $open_quit $quit_at $motion_settle shot:quit-hover
+$cancel_at $motion_settle shot:cancel-hover $quit_at $motion_settle click:1" quit-hover cancel-hover
 check_hover_focus "$out/$tag-quit-hover.png" "$quit_at"
 check_hover_focus "$out/$tag-cancel-hover.png" "$cancel_at"
 printf '%s\n' 'Verified settled raised brass choices and ordinary keyboard and pointer Quit exits with Reduce motion off.'
