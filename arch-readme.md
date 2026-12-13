@@ -145,3 +145,10 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_home/tests/golden.rs` records and verifies the home clock fixture, events and final state.
 - `crates/af_headless/src/homes.rs` runs, verifies and re-records home logs.
 - `crates/af_headless/tests/home.rs` exercises the three home commands through the binary.
+
+## Tally
+
+- `crates/af_tally/src/lib.rs` declares the offline Tally generator's modules and holds `GENERATOR_VERSION`.
+- `crates/af_tally/src/data.rs` loads and validates the Step A rules and the drawn glyphs.
+- `data/tally/step_a_v1.ron` holds every Step A number with its addendum line, architect's call or owner call.
+- `data/tally/glyphs_v1.ron` holds the stroke data of the letters, kind and area glyphs and seam keys.

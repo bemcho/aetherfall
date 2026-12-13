@@ -7,6 +7,7 @@ pub mod docket;
 pub mod ids;
 pub mod jobs;
 pub mod ledger;
+pub mod measures;
 pub mod pattern_book;
 pub mod purse;
 pub mod rate;

@@ -1,6 +1,7 @@
 use crate::{
     command::Prompt,
-    ids::{BenchId, PlotId, ProjectId},
+    ids::{BenchId, PerFaction, PlotId, ProjectId},
+    measures::{CauseLine, Measures},
     time::{BenchDays, Day, HomeTick},
 };
 use af_sim::fixed::Aether60;
@@ -24,6 +25,11 @@ pub struct Ledger {
     pub shelves: Vec<Shelf>,
     pub readied: BTreeSet<String>,
     pub nets_rounds: u16,
+    // M11. Hashed in this order, after the fields above.
+    pub measures: Measures,
+    pub start_measures: Measures,
+    pub trust: PerFaction<i32>,
+    pub causes: Vec<CauseLine>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum DiscoveryState {
