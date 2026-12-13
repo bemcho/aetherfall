@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use af_cards::{pack::write_card, testkit::fixture_cards};
+use af_cards::{card::Card, pack::write_card, testkit::fixture_cards};
 
 pub fn temp_workshop() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -38,34 +38,40 @@ pub fn temp_workshop() -> PathBuf {
         let stem = card.id.replace(':', "_");
         fs::write(cards.join(format!("{stem}.ron")), write_card(&card)).unwrap();
         fs::write(cards.join(format!("{stem}.notes.md")), "state: approved\n").unwrap();
-
-        let real = card.real.as_ref().unwrap();
-        let fields = [
-            card.id.as_str(),
-            &card.prov.source,
-            &real.title,
-            &real.authors.join("; "),
-            &real.author_count.to_string(),
-            real.byline.as_deref().unwrap_or_default(),
-            &real.year.to_string(),
-            real.abstract_text.as_deref().unwrap_or_default(),
-            card.prov.paper_licence_url.as_deref().unwrap_or_default(),
-            "PLA",
-        ];
-        for (index, field) in fields.into_iter().enumerate() {
-            if index != 0 {
-                tsv.push('\t');
-            }
-            if field.contains(['\t', '\r', '\n', '"']) {
-                tsv.push('"');
-                tsv.push_str(&field.replace('"', "\"\""));
-                tsv.push('"');
-            } else {
-                tsv.push_str(field);
-            }
-        }
-        tsv.push('\n');
+        tsv.push_str(&candidate_row(&card));
     }
     fs::write(candidates.join("fixture.tsv"), tsv).unwrap();
     root
+}
+
+/// The line of the workshop's candidates table that agrees with `card`.
+pub fn candidate_row(card: &Card) -> String {
+    let real = card.real.as_ref().unwrap();
+    let fields = [
+        card.id.as_str(),
+        &card.prov.source,
+        &real.title,
+        &real.authors.join("; "),
+        &real.author_count.to_string(),
+        real.byline.as_deref().unwrap_or_default(),
+        &real.year.to_string(),
+        real.abstract_text.as_deref().unwrap_or_default(),
+        card.prov.paper_licence_url.as_deref().unwrap_or_default(),
+        "PLA",
+    ];
+    let mut row = String::new();
+    for (index, field) in fields.into_iter().enumerate() {
+        if index != 0 {
+            row.push('\t');
+        }
+        if field.contains(['\t', '\r', '\n', '"']) {
+            row.push('"');
+            row.push_str(&field.replace('"', "\"\""));
+            row.push('"');
+        } else {
+            row.push_str(field);
+        }
+    }
+    row.push('\n');
+    row
 }
