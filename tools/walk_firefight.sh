@@ -1,12 +1,27 @@
 #!/bin/sh
 # M3 acceptance walk. pwq verify supplies the existing playtest binaries.
+# For tracer review, queue this script with --contact-zoom 200 or --contact-zoom 1500.
 set -eu
 export LC_ALL=C
+
+tag=firefight
+contact_zoom=
+contact_look_tick=0
+if [ "${1:-}" = --contact-zoom ]; then
+    case ${2:-} in
+        200|1500) contact_zoom=$2 ;;
+        *) printf 'firefight: --contact-zoom requires 200 or 1500 metres\n' >&2; exit 2 ;;
+    esac
+    shift 2
+    tag="firefight-${contact_zoom}m"
+    # Leave the 260 m view in place through selection, recall and attack-move.
+    contact_look_tick=320
+fi
 
 tree=${PWQ_TREE:?run this walk through pwq verify}
 cd "$tree"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
-out="$tree/target/playtest/walk-firefight"
+out="$tree/target/playtest/walk-$tag"
 scenario=data/scenarios/plateau_firefight.ron
 fixture=crates/af_sim/tests/fixtures/plateau_firefight
 for file in "$scenario" "$fixture.log" "$fixture.hashes"; do
@@ -16,11 +31,14 @@ for file in "$scenario" "$fixture.log" "$fixture.hashes"; do
     fi
 done
 
-# Keep the queue's fixed output path, but require evidence from this invocation.
-artifacts='game.log frames.csv firefight.log firefight.hashes
-    firefight-start.png firefight-selected.png firefight-recalled.png
-    firefight-attack_mode.png firefight-advancing.png firefight-contact.png
-    firefight-holding.png firefight-late.png'
+# Use the queue's output for this tag and require fresh evidence for every shot.
+artifacts="game.log frames.csv firefight.log firefight.hashes
+    $tag-start.png $tag-selected.png $tag-recalled.png
+    $tag-attack_mode.png $tag-advancing.png $tag-contact.png
+    $tag-holding.png $tag-late.png"
+if [ -n "$contact_zoom" ]; then
+    artifacts="$artifacts $tag-tracers.png"
+fi
 rm -f -- "$out/data/aetherfall/settings.txt"
 for artifact in $artifacts; do
     rm -f -- "$out/$artifact"
@@ -38,7 +56,13 @@ steps='
     at:640:360 sleep:0.2 key:a:0.2 shot:attack_mode
     drag:1:0:0:0.2 sleep:1 shot:advancing
     waitlog:Ping\x3a\sunder\sattack:45 shot:contact
-    sleep:8 key:h:0.2 sleep:0.5 shot:holding
+'
+if [ -n "$contact_zoom" ]; then
+    # Give the look time to reach the camera, then catch a volley at ticks 330–399.
+    steps="$steps"'    waitlog:Sim\s3[3-9][0-9]\x3a\sVolleyFired:15 shot:tracers
+'
+fi
+steps="$steps"'    sleep:8 key:h:0.2 sleep:0.5 shot:holding
     waitlog:Sim\s[0-9]+\x3a\sSquadLost.*cause\x3a\sCombat:90
     sleep:24 shot:late
 '
@@ -46,11 +70,15 @@ steps='
 # East's two waves are tick-scripted. West acts through the window.
 first_wave='Move(squads:[6,7],to:(island:1,layer:Deck,cell:(col:44,row:37)),attack:true)'
 second_wave='Move(squads:[5,8],to:(island:1,layer:Deck,cell:(col:40,row:37)),attack:true)'
-opponent="0 look -291 0 260; 100 cmd east $first_wave; 900 cmd east $second_wave"
+script="0 look -291 0 260; 100 cmd east $first_wave"
+if [ -n "$contact_zoom" ]; then
+    script="$script; $contact_look_tick look -291 0 $contact_zoom"
+fi
+script="$script; 900 cmd east $second_wave"
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
-    "$walk" -t firefight -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
+    "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
     -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed 2 \
-    --scenario "$scenario" --record "$out/firefight.log" --script "$opponent"
+    --scenario "$scenario" --record "$out/firefight.log" --script "$script"
 
 for artifact in $artifacts; do
     if [ ! -f "$out/$artifact" ] || [ ! -s "$out/$artifact" ]; then
@@ -124,7 +152,8 @@ replay_until=$(awk -F, '
 
 # West uses only the window inputs. East uses only the two staged commands,
 # stamped one tick after the script times. Their order relative to West can vary.
-if ! awk -F, -v first="$first_wave" -v second="$second_wave" -v until="$replay_until" '
+if ! awk -F, -v first="$first_wave" -v second="$second_wave" -v until="$replay_until" \
+    -v look_tick="$contact_look_tick" '
     /^\(tick:/ {
         tick = substr($1, 7) + 0
         if ($1 !~ /^\(tick:[1-9][0-9]*$/ || tick < last_tick) bad = 1
@@ -143,9 +172,15 @@ if ! awk -F, -v first="$first_wave" -v second="$second_wave" -v until="$replay_u
         }
         bad = 1
     }
-    END { exit !(west == 2 && east == 2 && !bad && last_tick < until) }
+    END {
+        if (look_tick && move_tick > look_tick) exit 1
+        exit !(west == 2 && east == 2 && !bad && last_tick < until)
+    }
 ' "$out/firefight.log"; then
     printf 'firefight: expected West deck-centre attack-move then Hold and both scripted East waves covered by the frame trace in %s\n' "$out/firefight.log" >&2
+    if [ -n "$contact_zoom" ]; then
+        printf 'firefight: the attack-move must be stamped by the contact look at tick %s\n' "$contact_look_tick" >&2
+    fi
     exit 1
 fi
 

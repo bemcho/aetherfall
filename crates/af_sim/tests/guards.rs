@@ -9,6 +9,44 @@ const PURE_CRATES: [&str; 6] = [
     "af_home",
     "af_packsmith",
 ];
+const TALLY_CRATE: &str = "af_tally";
+/// The only `af_tally` files that may name a float type: the shape files. M21 adds `mesh.rs`,
+/// `bake.rs` and `stl.rs` when it creates them.
+const TALLY_FLOAT_FILES: [&str; 5] = [
+    "outline.rs",
+    "height.rs",
+    "crown.rs",
+    "render.rs",
+    "distance.rs",
+];
+/// Float methods that call the platform's maths library, which differs between machines. Each
+/// has a `libm::` function of the same name.
+const STD_FLOAT_METHODS: [&str; 24] = [
+    ".sin(",
+    ".cos(",
+    ".tan(",
+    ".asin(",
+    ".acos(",
+    ".atan(",
+    ".atan2(",
+    ".sin_cos(",
+    ".exp(",
+    ".exp2(",
+    ".ln(",
+    ".log(",
+    ".log2(",
+    ".log10(",
+    ".powf(",
+    ".powi(",
+    ".sqrt(",
+    ".cbrt(",
+    ".hypot(",
+    ".mul_add(",
+    ".round(",
+    ".floor(",
+    ".ceil(",
+    ".trunc(",
+];
 
 fn crates_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
@@ -26,13 +64,21 @@ fn rust_sources(dir: &Path, sources: &mut Vec<(PathBuf, String)>) {
     }
 }
 
-/// Every Rust source file in the pure crates' source directories.
-fn pure_sources() -> Vec<(PathBuf, String)> {
+/// Every Rust source file in the source directories of the named crates.
+fn sources_of(names: &[&str]) -> Vec<(PathBuf, String)> {
     let mut sources = Vec::new();
-    for name in PURE_CRATES {
+    for name in names {
         rust_sources(&crates_dir().join(name).join("src"), &mut sources);
     }
     sources
+}
+
+fn pure_sources() -> Vec<(PathBuf, String)> {
+    sources_of(&PURE_CRATES)
+}
+
+fn tally_sources() -> Vec<(PathBuf, String)> {
+    sources_of(&[TALLY_CRATE])
 }
 
 fn assert_lines_clean(path: &Path, text: &str, forbidden: impl Fn(&str) -> bool) {
@@ -41,19 +87,56 @@ fn assert_lines_clean(path: &Path, text: &str, forbidden: impl Fn(&str) -> bool)
     }
 }
 
+fn names_a_float_type(line: &str) -> bool {
+    line.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| matches!(word, "f32" | "f64"))
+}
+
+fn calls_a_std_float_method(line: &str) -> bool {
+    STD_FLOAT_METHODS.iter().any(|&call| line.contains(call))
+}
+
+fn is_tally_float_file(path: &Path) -> bool {
+    let file = path.file_name().and_then(|name| name.to_str());
+    file.is_some_and(|file| TALLY_FLOAT_FILES.contains(&file))
+}
+
 #[test]
 fn the_pure_crates_have_no_floats() {
     for (path, source) in pure_sources() {
-        assert_lines_clean(&path, &source, |line| {
-            line.split(|c: char| !c.is_alphanumeric() && c != '_')
-                .any(|word| matches!(word, "f32" | "f64"))
-        });
+        assert_lines_clean(&path, &source, names_a_float_type);
     }
 }
 
 #[test]
+fn af_tally_floats_only_in_shape_files() {
+    for (path, source) in tally_sources() {
+        if !is_tally_float_file(&path) {
+            assert_lines_clean(&path, &source, names_a_float_type);
+        }
+    }
+}
+
+#[test]
+fn af_tally_float_functions_go_through_libm() {
+    for (path, source) in tally_sources() {
+        assert_lines_clean(&path, &source, calls_a_std_float_method);
+    }
+}
+
+#[test]
+fn the_libm_guard_flags_float_methods_and_not_integer_ones() {
+    assert!(calls_a_std_float_method("let y = x.sin();"));
+    assert!(calls_a_std_float_method("let r = (a * a + b * b).sqrt();"));
+    assert!(!calls_a_std_float_method("let y = libm::sin(x);"));
+    assert!(!calls_a_std_float_method(
+        "let r = n.isqrt() + 2_u32.pow(3);"
+    ));
+}
+
+#[test]
 fn the_pure_crates_have_no_hash_collections() {
-    for (path, source) in pure_sources() {
+    for (path, source) in pure_sources().into_iter().chain(tally_sources()) {
         assert_lines_clean(&path, &source, |line| {
             line.contains("HashMap") || line.contains("HashSet")
         });
@@ -62,7 +145,7 @@ fn the_pure_crates_have_no_hash_collections() {
 
 #[test]
 fn the_pure_crates_do_not_name_bevy() {
-    for name in PURE_CRATES {
+    for name in PURE_CRATES.into_iter().chain([TALLY_CRATE]) {
         let path = crates_dir().join(name).join("Cargo.toml");
         assert_lines_clean(&path, &fs::read_to_string(&path).unwrap(), |line| {
             line.contains("bevy") || line.contains("gt_")

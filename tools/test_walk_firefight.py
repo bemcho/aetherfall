@@ -45,11 +45,18 @@ WALKER = """
 
     args = sys.argv[1:]
     tag = args[args.index("-t") + 1]
+    steps = args[args.index("-i") + 1].split()
     out = Path(os.environ.get("ROADSIDE_WALK_OUT") or Path.cwd() / f"target/playtest/walk-{tag}")
     Path(os.environ["WALK_CALL"]).write_text(json.dumps(args))
     out.mkdir(parents=True, exist_ok=True)
     for path in Path(os.environ["CAPTURE"]).iterdir():
-        shutil.copyfile(path, out / path.name)
+        name = path.name
+        if path.suffix == ".png":
+            shot = path.stem.removeprefix("firefight-")
+            if f"shot:{shot}" not in steps:
+                continue
+            name = f"{tag}-{shot}.png"
+        shutil.copyfile(path, out / name)
     sys.exit(int(os.environ.get("WALK_STATUS", "0")))
 """
 
@@ -142,10 +149,11 @@ class FirefightWalkTests(unittest.TestCase):
         self.assertIn(diagnostic, result.stderr)
         self.assertFalse(self.replay_calls.exists())
 
-    def expected_replays(self):
+    def expected_replays(self, out=None):
+        out = self.out if out is None else out
         return [
-            ["replay", str(self.out / "firefight.log"), "--hashes",
-             str(self.out / "firefight.hashes"), "--until", "1960"],
+            ["replay", str(out / "firefight.log"), "--hashes",
+             str(out / "firefight.hashes"), "--until", "1960"],
             ["replay", str(FIXTURE.with_suffix(".log")), "--hashes",
              str(FIXTURE.with_suffix(".hashes")), "--until", "3600"],
         ]
@@ -188,6 +196,70 @@ class FirefightWalkTests(unittest.TestCase):
         )
         self.assertFalse(self.foreign_out.exists())
         self.assertEqual(self.expected_replays(), self.read_replays())
+
+    def test_contact_zooms_keep_distinct_shots_and_replay_pairs(self):
+        result = self.run_walk("-T", "60")
+        self.assertEqual(0, result.returncode, result.stderr)
+        default_args = json.loads(self.walk_call.read_text())
+        expected_replays = self.expected_replays()
+        retained = {self.out / "firefight-contact.png": b"offline capture\n"}
+
+        first, move, hold, second = COMMANDS
+        self.write_commands((first, move.replace("tick:396", "tick:232"), hold, second))
+        for zoom in ("200", "1500"):
+            with self.subTest(zoom=zoom):
+                tag = f"firefight-{zoom}m"
+                out = self.out.parent / f"walk-{tag}"
+                shot = f"offline {zoom} m capture\n".encode()
+                (self.capture / "firefight-tracers.png").write_bytes(shot)
+                result = self.run_walk("--contact-zoom", zoom, "-T", "60")
+                self.assertEqual(0, result.returncode, result.stderr)
+                args = json.loads(self.walk_call.read_text())
+                self.assertEqual(tag, args[1])
+                self.assertEqual(default_args[2:12], args[2:12])
+                steps = default_args[12].split()
+                after_contact = steps.index("shot:contact") + 1
+                steps[after_contact:after_contact] = [
+                    r"waitlog:Sim\s3[3-9][0-9]\x3a\sVolleyFired:15", "shot:tracers",
+                ]
+                self.assertEqual(steps, args[12].split())
+                self.assertEqual(default_args[13:-3], args[13:-3])
+                self.assertEqual([str(out / "firefight.log"), "--script",
+                                  f"0 look -291 0 260; 100 cmd east {FIRST_WAVE}; "
+                                  f"320 look -291 0 {zoom}; 900 cmd east {SECOND_WAVE}"], args[-3:])
+                self.assertEqual({f"{tag}-{name}.png" for name in (*SHOTS, "tracers")},
+                                 {path.name for path in out.glob("*.png")})
+                expected_replays.extend(self.expected_replays(out))
+                retained[out / f"{tag}-tracers.png"] = shot
+
+        self.assertEqual(expected_replays, self.read_replays())
+        for path, content in retained.items():
+            self.assertEqual(content, path.read_bytes())
+
+    def test_contact_zoom_requires_attack_move_before_the_look(self):
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline capture\n")
+        result = self.run_walk("--contact-zoom", "200")  # The stand-in orders at tick 396.
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("attack-move must be stamped by the contact look at tick 320", result.stderr)
+        self.assertFalse(self.replay_calls.exists())
+
+    def test_contact_zoom_requires_a_fresh_tracer_shot(self):
+        out = self.out.parent / "walk-firefight-1500m"
+        out.mkdir()
+        (out / "firefight-1500m-tracers.png").write_bytes(b"stale capture\n")
+        result = self.run_walk("--contact-zoom", "1500")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("missing or empty evidence: " + str(out / "firefight-1500m-tracers.png"),
+                      result.stderr)
+        self.assertFalse(self.replay_calls.exists())
+
+    def test_contact_zoom_rejects_missing_or_unsupported_distance(self):
+        for value in ((), ("260",)):
+            with self.subTest(value=value):
+                result = self.run_walk("--contact-zoom", *value)
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertIn("--contact-zoom requires 200 or 1500 metres", result.stderr)
+                self.assertFalse(self.walk_call.exists())
 
     def test_second_wave_can_precede_hold_by_surviving_squads(self):
         first, move, hold, second = COMMANDS

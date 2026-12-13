@@ -1,0 +1,68 @@
+// The drawn content of the Tally generator, version 1 (ADD L658): stroke data, no font.
+// A glyph is at most four strokes; a stroke is a list of grid points (x, y), and each segment runs
+// along a grid line or a diagonal. Letters are drawn on a 4 x 6 grid (x 0 to 3, y 0 to 5);
+// kind and area glyphs on a 5 x 5 grid. A key is a polygon on the 0.25 mm grid of its 4 x 3 mm box
+// (x 0 to 16, y 0 to 12), listed in ADD L688's order for the seam key's shape index.
+// Until the first player-facing release an edit here re-pins the v1 rasters in its own commit.
+(
+    letters: {
+        '0': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '1': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '2': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '3': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '4': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '5': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '6': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '7': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '8': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        '9': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'A': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'B': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'C': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'D': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'E': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'F': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'G': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'H': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'I': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'J': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'K': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'L': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'M': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'N': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'O': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'P': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'Q': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'R': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'S': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'T': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'U': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'V': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'W': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'X': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'Y': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+        'Z': (strokes: [[(0, 0), (0, 5)]]), // placeholder, drawn in Task 5
+    },
+    kinds: {
+        Book: (strokes: [[(2, 0), (2, 4)]]),  // placeholder, drawn in Task 5
+        Pylon: (strokes: [[(2, 0), (2, 4)]]), // placeholder, drawn in Task 5
+        Braid: (strokes: [[(2, 0), (2, 4)]]), // placeholder, drawn in Task 5
+    },
+    areas: {
+        War: (strokes: [[(2, 0), (2, 4)]]),     // placeholder, drawn in Task 5
+        Science: (strokes: [[(2, 0), (2, 4)]]), // placeholder, drawn in Task 5
+        Planet: (strokes: [[(2, 0), (2, 4)]]),  // placeholder, drawn in Task 5
+        People: (strokes: [[(2, 0), (2, 4)]]),  // placeholder, drawn in Task 5
+        Horizon: (strokes: [[(2, 0), (2, 4)]]), // placeholder, drawn in Task 5
+    },
+    keys: [
+        (name: "dovetail", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),        // placeholder, drawn in Task 8
+        (name: "bowtie", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),          // placeholder, drawn in Task 8
+        (name: "round pin", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),       // placeholder, drawn in Task 8
+        (name: "square pin", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),      // placeholder, drawn in Task 8
+        (name: "double dovetail", points: [(7, 0), (9, 0), (9, 12), (7, 12)]), // placeholder, drawn in Task 8
+        (name: "chevron", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),        // placeholder, drawn in Task 8
+        (name: "ring", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),           // placeholder, drawn in Task 8
+        (name: "bar", points: [(7, 0), (9, 0), (9, 12), (7, 12)]),            // placeholder, drawn in Task 8
+    ],
+)

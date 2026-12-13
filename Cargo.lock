@@ -103,6 +103,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "aetherfall"
 version = "0.1.0"
 dependencies = [
+ "af_cards",
  "af_home",
  "af_sim",
  "bevy",
@@ -126,6 +127,7 @@ name = "af_cards"
 version = "0.1.0"
 dependencies = [
  "af_cards",
+ "af_sim",
  "ron",
  "serde",
  "sha2",
@@ -164,6 +166,18 @@ dependencies = [
 name = "af_sim"
 version = "0.1.0"
 dependencies = [
+ "ron",
+ "serde",
+]
+
+[[package]]
+name = "af_tally"
+version = "0.1.0"
+dependencies = [
+ "af_cards",
+ "af_sim",
+ "libm",
+ "png",
  "ron",
  "serde",
 ]
