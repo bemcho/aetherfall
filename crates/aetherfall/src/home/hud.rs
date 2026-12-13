@@ -20,6 +20,7 @@ use super::{
     text::{HomeText, clock_line, measure_name},
 };
 use crate::{
+    AppState,
     ui_theme::{UiFont, UiTheme},
     widgets::{self, Corner},
 };
