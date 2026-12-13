@@ -1,9 +1,10 @@
 //! The grey-box Table and its world-anchored labels.
 
 use af_sim::ids::Faction;
-use bevy::prelude::*;
+use bevy::{light::NotShadowCaster, prelude::*};
 
 use super::{
+    art::glow::GlowInsert,
     layout::{Place, TableLayout, segment_pose},
     text::HomeText,
 };
@@ -18,6 +19,8 @@ const WINDOW_GREY: Color = Color::srgb(0.45, 0.45, 0.45);
 const STAIR_GREY: Color = Color::srgb(0.42, 0.42, 0.42);
 const SILHOUETTE_GREY: Color = Color::srgb(0.19, 0.19, 0.19);
 const STAIR_STRIP_HEIGHT_M: f32 = 1.0;
+// The central window at (60 m east, 160 m south) in the opening view.
+const PREVIEW_AMBER_WINDOW: u8 = 25;
 
 pub(crate) const WATCH_STAIR_STEPS: u8 = 4;
 
@@ -147,11 +150,14 @@ pub(crate) fn spawn_table(
                     }
                 });
         } else {
-            commands.spawn((
+            let mut building = commands.spawn((
                 ChildOf(geometry),
                 PlaceView(place.place),
                 mesh_box(&cube, &place_material, grounded_box(foot, size)),
             ));
+            if place.place == Place::CovenantLamp {
+                building.with_child(glow_insert(&cube, GlowInsert::Teal, 0.18, 0.40));
+            }
         }
         commands.spawn((
             ChildOf(labels),
@@ -169,7 +175,7 @@ pub(crate) fn spawn_table(
     let window_size = box_size(table.window_box_size_m);
     for (index, &centre) in table.window_boxes.iter().enumerate() {
         let index = u8::try_from(index).expect("window box index fits in u8");
-        commands.spawn((
+        let mut window = commands.spawn((
             ChildOf(geometry),
             WindowBox(index),
             mesh_box(
@@ -178,6 +184,9 @@ pub(crate) fn spawn_table(
                 grounded_box(map_point(centre, deck_top), window_size),
             ),
         ));
+        if index == PREVIEW_AMBER_WINDOW {
+            window.with_child(glow_insert(&cube, GlowInsert::Amber, 0.0, 0.60));
+        }
     }
 
     let stair_material = materials.add(STAIR_GREY);
@@ -244,6 +253,23 @@ fn box_size([width, depth, height]: [i32; 3]) -> Vec3 {
 
 fn grounded_box(foot: Vec3, size: Vec3) -> Transform {
     Transform::from_translation(foot + Vec3::Y * size.y * 0.5).with_scale(size)
+}
+
+fn glow_insert(
+    mesh: &Handle<Mesh>,
+    colour: GlowInsert,
+    height: f32,
+    face_height: f32,
+) -> impl Bundle {
+    // Parent cubes supply scale. Keep the insert inset on the south face below the label.
+    (
+        colour,
+        Mesh3d(mesh.clone()),
+        Transform::from_xyz(0.0, height, 0.51).with_scale(Vec3::new(0.8, face_height, 0.04)),
+        Visibility::Hidden,
+        Pickable::IGNORE,
+        NotShadowCaster,
+    )
 }
 
 fn mesh_box(

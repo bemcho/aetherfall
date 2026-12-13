@@ -2,20 +2,18 @@
 
 use std::time::Duration;
 
+use af_sim::{
+    SectionId,
+    map::{Section, SectionState},
+};
+
 const SUPPORTED_REST: Duration = Duration::from_millis(600);
 const FROZEN_HOLD: Duration = Duration::from_secs(2);
 const FADE: Duration = Duration::from_millis(350);
 const MAX_ACTIVE_AGE: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Support {
-    Stable,
-    Descending,
-    Absent,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Signals {
+pub(crate) struct Signals<'a> {
     /// Match time since the previous update.
     pub(crate) elapsed: Duration,
     pub(crate) paused: bool,
@@ -23,10 +21,18 @@ pub(crate) struct Signals {
     /// The caller starts a fresh window when stable contact is interrupted or changes support.
     /// Supply zero until `RestWindow::observe` admits a sample on the current stable support.
     pub(crate) supported_rest: Duration,
-    /// For an active fall, the current contact. For frozen remains, the original anchor.
-    pub(crate) support: Support,
+    /// Section of the current finite top contact, used while the fall is active.
+    pub(crate) contact: Option<SectionId>,
+    /// Authoritative match sections, including those outside the collision sweep.
+    pub(crate) sections: &'a [Section],
     /// Whether the current rendered tide covers the fall.
     pub(crate) immersed: bool,
+}
+
+impl Signals<'_> {
+    fn section(&self, id: SectionId) -> Option<&Section> {
+        self.sections.iter().find(|section| section.id == id)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +57,7 @@ pub(crate) enum Phase {
 pub(crate) enum Action {
     None,
     /// Retain the final pose relative to its support, then tear down the physical fall.
-    Freeze,
+    Freeze(SectionId),
     /// Tear down the physical fall. While expiring, retain its last pose for the fade.
     Teardown,
 }
@@ -67,7 +73,7 @@ pub(crate) struct Decision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Active(Duration),
-    Frozen(Duration),
+    Frozen { anchor: SectionId, age: Duration },
     Expiring(Duration),
     Gone(Ending),
 }
@@ -91,7 +97,7 @@ impl Retirement {
     }
 
     /// Immersion and lost anchors apply immediately. Pause holds the clocks.
-    pub(crate) fn advance(&mut self, signals: Signals) -> Decision {
+    pub(crate) fn advance(&mut self, signals: Signals<'_>) -> Decision {
         let action = match self.state {
             State::Gone(_) => Action::None,
             state if signals.immersed => {
@@ -102,14 +108,18 @@ impl Retirement {
                     Action::None
                 }
             }
-            State::Frozen(_) if signals.support == Support::Absent => {
+            State::Frozen { anchor, .. }
+                if signals
+                    .section(anchor)
+                    .is_none_or(|section| section.state == SectionState::Gone) =>
+            {
                 self.state = State::Gone(Ending::SupportLost);
                 Action::None
             }
             _ if signals.paused => Action::None,
             State::Active(age) => self.advance_active(age, signals),
-            State::Frozen(age) => {
-                self.set_frozen(age.saturating_add(signals.elapsed));
+            State::Frozen { anchor, age } => {
+                self.set_frozen(anchor, age.saturating_add(signals.elapsed));
                 Action::None
             }
             State::Expiring(age) => {
@@ -119,8 +129,8 @@ impl Retirement {
         };
         let (phase, opacity) = match self.state {
             State::Active(_) => (Phase::Active, 1.0),
-            State::Frozen(age) if age < FROZEN_HOLD => (Phase::Frozen, 1.0),
-            State::Frozen(age) => (Phase::Fading, fade_opacity(age - FROZEN_HOLD)),
+            State::Frozen { age, .. } if age < FROZEN_HOLD => (Phase::Frozen, 1.0),
+            State::Frozen { age, .. } => (Phase::Fading, fade_opacity(age - FROZEN_HOLD)),
             State::Expiring(age) => (Phase::Expiring, fade_opacity(age)),
             State::Gone(ending) => (Phase::Gone(ending), 0.0),
         };
@@ -131,16 +141,17 @@ impl Retirement {
         }
     }
 
-    fn advance_active(&mut self, age: Duration, signals: Signals) -> Action {
+    fn advance_active(&mut self, age: Duration, signals: Signals<'_>) -> Action {
         let until_expiry = MAX_ACTIVE_AGE - age;
-        if signals.support == Support::Stable
-            && let Some(since_ready) = signals.supported_rest.checked_sub(SUPPORTED_REST)
+        if let Some(since_ready) = signals.supported_rest.checked_sub(SUPPORTED_REST)
+            && let Some(anchor) = signals.contact
+            && signals.section(anchor).is_some_and(Section::attached)
         {
             // The supplied window locates the freeze within this interval. At a tie, freeze.
             let until_freeze = signals.elapsed.saturating_sub(since_ready);
             if until_freeze <= until_expiry {
-                self.set_frozen(signals.elapsed - until_freeze);
-                return Action::Freeze;
+                self.set_frozen(anchor, signals.elapsed - until_freeze);
+                return Action::Freeze(anchor);
             }
         }
         if signals.elapsed >= until_expiry {
@@ -152,11 +163,11 @@ impl Retirement {
         }
     }
 
-    fn set_frozen(&mut self, age: Duration) {
+    fn set_frozen(&mut self, anchor: SectionId, age: Duration) {
         self.state = if age >= FROZEN_HOLD + FADE {
             State::Gone(Ending::Faded)
         } else {
-            State::Frozen(age)
+            State::Frozen { anchor, age }
         };
     }
 
@@ -175,26 +186,48 @@ fn fade_opacity(age: Duration) -> f32 {
 
 #[cfg(test)]
 mod soldiers_retirement {
+    use af_sim::{Cell, CellRect, Half, IslandId, SectionRole};
+
     use super::*;
+
+    const ANCHOR: Section = Section {
+        id: SectionId(1),
+        island: IslandId(0),
+        half: Half::South,
+        role: SectionRole::Plain,
+        cells: CellRect {
+            min: Cell { col: 0, row: 0 },
+            cols: 1,
+            rows: 1,
+        },
+        state: SectionState::Stable,
+        fall_refused: false,
+        countdown_by: None,
+    };
+    const DESCENDING: Section = Section {
+        state: SectionState::Falling { alt: 1, speed: 1 },
+        ..ANCHOR
+    };
 
     const fn ms(value: u64) -> Duration {
         Duration::from_millis(value)
     }
 
-    fn falling(elapsed: Duration) -> Signals {
+    fn falling(elapsed: Duration) -> Signals<'static> {
         Signals {
             elapsed,
             paused: false,
             supported_rest: Duration::ZERO,
-            support: Support::Absent,
+            contact: None,
+            sections: &[ANCHOR],
             immersed: false,
         }
     }
 
-    fn supported(elapsed: Duration, rest: Duration) -> Signals {
+    fn supported(elapsed: Duration, rest: Duration) -> Signals<'static> {
         Signals {
             supported_rest: rest,
-            support: Support::Stable,
+            contact: Some(ANCHOR.id),
             ..falling(elapsed)
         }
     }
@@ -203,7 +236,7 @@ mod soldiers_retirement {
         let mut fall = Retirement::default();
         assert_eq!(
             fall.advance(supported(ms(600), ms(600))).action,
-            Action::Freeze
+            Action::Freeze(ANCHOR.id)
         );
         fall
     }
@@ -223,16 +256,17 @@ mod soldiers_retirement {
 
         let decision = fall.advance(supported(ms(1), ms(600)));
         assert_eq!(decision.phase, Phase::Frozen);
-        assert_eq!(decision.action, Action::Freeze);
+        assert_eq!(decision.action, Action::Freeze(ANCHOR.id));
         assert_eq!(fall.advance(supported(ms(1), ms(601))).action, Action::None);
     }
 
     #[test]
     fn descending_or_absent_support_blocks_freeze_even_with_a_ready_window() {
-        for support in [Support::Descending, Support::Absent] {
+        for (contact, sections) in [(Some(ANCHOR.id), &[DESCENDING][..]), (None, &[ANCHOR][..])] {
             let mut fall = Retirement::default();
             let decision = fall.advance(Signals {
-                support,
+                contact,
+                sections,
                 ..supported(ms(1_000), ms(1_000))
             });
             assert_eq!(decision.phase, Phase::Active);
@@ -243,7 +277,7 @@ mod soldiers_retirement {
             );
             assert_eq!(
                 fall.advance(supported(ms(1), ms(600))).action,
-                Action::Freeze
+                Action::Freeze(ANCHOR.id)
             );
         }
     }
@@ -255,7 +289,7 @@ mod soldiers_retirement {
         assert_eq!((decision.phase, decision.opacity), (Phase::Frozen, 1.0));
 
         let decision = fall.advance(Signals {
-            support: Support::Descending,
+            sections: &[DESCENDING],
             ..falling(ms(1))
         });
         assert_eq!((decision.phase, decision.opacity), (Phase::Fading, 1.0));
@@ -323,6 +357,7 @@ mod soldiers_retirement {
             fall.advance(supported(held, Duration::ZERO));
             let decision = fall.advance(Signals {
                 paused: true,
+                sections: &[],
                 ..falling(Duration::ZERO)
             });
             assert_eq!(decision.phase, Phase::Gone(Ending::SupportLost));
@@ -350,7 +385,10 @@ mod soldiers_retirement {
 
     #[test]
     fn rest_beats_expiry_at_a_tie_but_later_rest_cannot_freeze() {
-        for (rest, action) in [(ms(601), Action::Freeze), (ms(600), Action::Teardown)] {
+        for (rest, action) in [
+            (ms(601), Action::Freeze(ANCHOR.id)),
+            (ms(600), Action::Teardown),
+        ] {
             let mut fall = Retirement::default();
             fall.advance(falling(ms(11_401)));
             assert_eq!(fall.advance(supported(ms(600), rest)).action, action);
@@ -383,7 +421,10 @@ mod soldiers_retirement {
         let mut fading = frozen();
         fading.advance(supported(ms(2_100), Duration::ZERO));
         let mut gone = frozen();
-        gone.advance(falling(Duration::ZERO));
+        gone.advance(Signals {
+            sections: &[],
+            ..falling(Duration::ZERO)
+        });
 
         for mut used in [fall, expiring, frozen(), fading, gone] {
             used.reset();

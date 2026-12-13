@@ -6,40 +6,80 @@ conditions and pass criteria. Measured results belong in the retained job output
 
 ## Commands and integration status
 
-The protocol branch contains this document. The config and clock are standalone
-Rust pieces. The summary and walk are standalone tools in their respective B031
-worktrees. The probe feature, app flag and `pwq` selector in `2509a5f` are reference
-wiring awaiting integration. Dark Factory owns the integrated build, checks and
-live runs. The measurement gate follows the M3 combat, fog, golden fixtures and
-walk baseline.
-
-In a checkout containing the summary tool, summarize one existing trial offline
-with `python3 tools/summarize_soldier_probe.py OUT_DIR`. Its fixture suite runs
-with `python3 -m unittest discover -s tools -p 'test_summarize_soldier_probe.py'`.
-In the walk tool's checkout, `bash tools/walk_soldier_probe.sh --help` displays
-the arguments without starting a trial. A real walk needs `PWQ_TREE` pointing to
-the committed snapshot, its probe-enabled playtest binary and summary script,
-and the existing Dark Factory Roadside walker. `DF_FACTORY` can point at the
-Dark Factory checkout.
-
-Once the probe-enabled build and verify selector are wired and retained on
-integration, the planned queue command has this form. This example covers the
-three flat idle fixtures only. Wait for the job and inspect its retained output.
+Run the offline tools from the root of this checkout. The summary and matrix
+checker read retained trial directories and print their reports to stdout.
+The walker has a help command that exits without starting a trial.
 
 ```bash
-"$PWQ" -C "$INTEGRATION_TREE" verify --single 'M3R stock and scaled idle fixtures' -- \
-  --soldier-probe native "$DISPLAY" "$DERIVATIVE_DIR" "$STOCK_DIR" 3 \
-  fall,stock,fixture,1,flat,idle fall,high,fixture,1,flat,idle fall,medium,fixture,1,flat,idle
+python3 -B tools/check_soldier_matrix.py --help
+bash tools/walk_soldier_probe.sh --help
 ```
 
-Use absolute queue-readable directories. The private B032 exports are
-`probe-80000.glb` and `probe-6000.glb`. The stock fixture uses the hydrated
-Roadside `soldier_rigged.glb`. Check queue disk and cached dependencies before
-the first probe build. The plan requires an explicit app-only exception for the
-native Avian trial before building. In agent playtest mode the planned app
-accepts `--soldier-probe TRIAL`. Its config reads the absolute
-`AETHERFALL_SOLDIER_PROBE_ASSETS` source and `AETHERFALL_SOLDIER_PROBE_TRACE` CSV
-path. The walk sets both for each trial.
+### Offline summary and matrix check
+
+Set `EVIDENCE_DIR` to the absolute path of a retained `target/playtest` directory.
+Replace the example trial name with an existing directory to summarize one window.
+Running the summarizer with zero arguments prints usage and exits `2`. Its
+single-argument interface treats `--help` as a directory path.
+
+```bash
+python3 -B tools/summarize_soldier_probe.py \
+  "$EVIDENCE_DIR/walk-soldier-fall-medium-close-5-flat-idle-r1-o4-example"
+```
+
+The matrix checker re-summarizes the raw files and checks the retained walker
+status, settings and host metadata. Pass original `walk-soldier-*` trial
+directories, including failed or partial captures. Select one `--tier` (`high`
+or `medium`) and one `--view` (`close` or `wide`). The defaults are
+`--surface flat --hit idle`. Use separate invocations for other configurations
+and review stock and fixture evidence separately.
+
+For each repeat `1`, `2` and `3`, supply one capsule baseline (its count label
+is ignored) and one animated and one fall capture at each of `1`, `5`, `10` and
+`20` rigs. Include the `40`-rig pairs for the stress report when available.
+Match by repeat number across cases. Batch and order may differ. A second capture
+for the same case and repeat is invalid, even across batches. Captures must agree
+on build SHA, asset root, adapter and driver, CPU model and architecture, power
+profile, and display and settings metadata. Native captures must show the current
+display at 1920 × 1080 and request fullscreen with VSync off.
+
+This Bash example collects retained medium, close, flat, idle trials from one
+directory. `nullglob` drops unmatched patterns so the checker can report missing
+repeats. At least one trial directory is required. To use several evidence roots,
+pass the matching trial paths from each root to the same invocation.
+
+```bash
+shopt -s nullglob
+python3 -B tools/check_soldier_matrix.py --tier medium --view close \
+  "$EVIDENCE_DIR"/walk-soldier-capsule-medium-close-{1,5,10,20,40}-flat-idle-r[123]-o[0-9]* \
+  "$EVIDENCE_DIR"/walk-soldier-{animated,fall}-medium-close-{1,5,10,20,40}-flat-idle-r[123]-o[0-9]*
+```
+
+Run the focused Python suites with synthetic evidence from the checkout root.
+
+```bash
+python3 -B -m unittest discover -s tools -p 'test_summarize_soldier_probe.py'
+python3 -B -m unittest discover -s tools -p 'test_check_soldier_matrix.py'
+```
+
+### Live trial prerequisites
+
+M3 combat, fog, golden fixtures and the firefight walk must pass before the M3R
+measurement gate. This checkout contains the probe config and clock pieces and
+the walker. The live probe feature, app flag `--soldier-probe` and `pwq` verify
+selector are unavailable. Avian remains excluded under project rules. The M3R
+plan requires an explicit native app-only exception before any Avian trial
+build. Dark Factory owns branch checks and runs builds, tests and playtests on
+integration. B031 live trials and the capacity decision remain pending.
+
+A future live walk needs `PWQ_TREE` pointing to the committed snapshot with a
+probe-enabled playtest binary and summary script, plus the Dark Factory
+Roadside walker (`DF_FACTORY` can override its checkout). Check queue disk and
+cached dependencies before the first probe build. Use absolute queue-readable
+asset directories containing the private B032 exports `probe-80000.glb` and
+`probe-6000.glb`, and the hydrated Roadside `soldier_rigged.glb` for stock. The
+walker supplies `AETHERFALL_SOLDIER_PROBE_ASSETS` and
+`AETHERFALL_SOLDIER_PROBE_TRACE` for each trial.
 
 ## Trial matrix
 
@@ -116,7 +156,7 @@ in the report.
 | `frames.csv` and `probe.csv` | Require consecutive `frame_index` values in the window. Join by that index and check `elapsed_s` and `tick` agree. Use `frame_ms` for frame intervals and `pose_ms + solver_ms` for probe CPU work. `sim_ms` measures match simulation. Retain the active, ready and visible rig counts, occupancy, step drops, gap, penetration, spin, rest and sleep diagnostics. |
 | `fixture.csv` and the fixture log | Per-step part transforms relative to the starting position, mass, principal inertia, support, rest and sleep, plus collider and joint definitions in the log. Review against the stock trace and separate motion evidence. |
 | GPU and scene counters | Use fresh asynchronous `gpu_ms` samples for at least 90% of window frames. Keep main-camera CPU-visible triangles for every frame and GPU clipper output samples. Clipper output counts post-clipping primitives across sampled passes. Exact whole-scene draw counts require a backend counter. If supplied separately, place `draw-calls.csv` with `frame_index,draw_calls` beside `probe.csv` and rerun the summary. |
-| `vram.csv` and `vram.log` | Process-wide NVIDIA sampler output when available. The summary requires at least 30 usable samples for one index matching the game adapter. Report peak used and minimum headroom or mark VRAM missing. |
+| `vram.csv` and `vram.log` | NVIDIA GPU memory sampler output when available. The summary requires at least 30 usable samples for one index matching the game adapter. Report peak used and minimum headroom or mark VRAM missing. |
 | `summary.txt` | Nearest-rank p50, p95 and p99 with sample counts for frame intervals, pose plus solver CPU, and GPU time. Keep the worst interval following a synchronized activation, peak scene counters, occupancy and every finding. |
 
 ## Limits and result codes
@@ -131,12 +171,13 @@ Apply the proposed M3R limits to each repeat individually.
 | Whole-scene draws | Peak < 1,500 |
 | Whole-scene visible triangles | Peak ≤ 2,000,000 |
 
-The summary and walk use the first applicable code in this order.
+The summary, walk and matrix checker use the first applicable code in this order.
 
 1. **`2` · Invalid or harness failed.** Includes invalid inputs, unreadable or
    malformed evidence, nonfinite measurements, failed trace or clock checks,
-   software rendering, a panic, a failed walker and unknown errors. A failed
-   walker takes priority over any verdict from its partial summary.
+   software rendering, a panic, a failed walker and unknown errors. The walk
+   and matrix checker give a retained harness failure priority over the
+   verdict from a partial summary.
 2. **`3` · Incomplete.** Required evidence is absent or unmeasured, such as a
    missing trace, no rows in the measurement window, insufficient fresh GPU or
    adapter-matched VRAM samples, missing whole-scene counters, an Xvfb-only
@@ -146,24 +187,35 @@ The summary and walk use the first applicable code in this order.
 3. **`4` · Over budget.** Valid, complete evidence exceeds at least one measured
    limit.
 4. **`0` · Complete within the tool's thresholds.** The summary covers one
-   window and the walk aggregates all requested trials and rounds. Read all
-   trial statuses. A successful one-round diagnostic still needs the other
-   repeats and the plan's separate motion and natural-battle evidence.
+   window and the walk aggregates all requested trials and rounds. For the
+   matrix checker, all three capsule baselines and all animated and fall
+   repeats through `20` must pass.
+
+The matrix checker prints `40-rig stress only` with its own status code. That
+status affects neither the checker's process exit nor its timing candidate. The
+walk's aggregate includes every requested trial, including stress trials. Read
+the individual trial statuses and the matrix's separate stress result.
 
 ## Capacity decision
 
-Choose the largest passing capacity through 20 for which every smaller tested
-count also passes. Aim for 10 and require at least 5 for one focused Hand.
-Forty is a stress case. Keep the highest visibly beneficial tier and solver
-settings that pass together. Review handoff jumps, unsupported sleep,
-tunnelling and entity growth independently of the counters. If five fail,
+The matrix checker reports a timing candidate from the contiguous passing
+counts through 20 after the capsule baseline passes. It reports `none` below
+5. A higher passing count cannot bridge a failed or missing lower count. A
+candidate can appear alongside a nonzero matrix exit when a higher count fails
+or is incomplete.
+
+For the eventual capacity decision, aim for 10 and require at least 5 for one
+focused Hand. Keep the highest visibly beneficial tier and solver settings that
+pass together. Review handoff jumps, unsupported sleep, tunnelling and entity
+growth independently of the counters. If five fail,
 profile first, reduce distant rig and shadow work, then compare 60 Hz with six
 substeps or 120 Hz with four against the same edge and slow-motion checks and
 repeat the matrix.
 
 Capacity stays undecided while the live wiring, hydrated assets, hardware floor,
-complete counters, three uncapped repeats per case or required motion and battle
-evidence are missing. If five still fail after profiling and retest, or the
-required evidence is unavailable, retain the failed and missing rows. Bring the
-available measurements and unresolved costs to the owner before Task 2. Repeat
-the matrix on final assets in Task 7 after the Task 1 decision.
+complete counters, three uncapped repeats per case, stock and scale comparison,
+motion review or natural-battle evidence are missing. If five still fail after
+profiling and retest, or the required evidence is unavailable, retain the failed
+and missing rows. Bring the available measurements and unresolved costs to the
+owner before Task 2. Repeat the matrix on final assets in Task 7 after the Task 1
+decision.

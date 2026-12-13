@@ -8,6 +8,9 @@ out="$tree/target/playtest/walk-$tag"
 log="$out/game.log"
 
 steps='waitlog:Home\sready:30 sleep:1 shot:home-start
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:home-light-dawn
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:home-light-original
 key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1 shot:sky-on
 key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30
 key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sopened$:30 sleep:1 shot:home-overview
@@ -15,6 +18,8 @@ key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sclosed$:30
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-open
 key:F5:0.2 waitlog:(?:^|:\s)Science\sBench\sadvanced$:30 sleep:1 shot:bench-progress
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30 sleep:1 shot:home-closed
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night-before-battle
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-1
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-1
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-2
@@ -24,6 +29,9 @@ steps="$steps
 key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
 sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2"
 
+# A reused output directory can still contain screenshots from a prior run.
+started=$(mktemp)
+trap 'rm -f -- "$started"' EXIT
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
     -r 'Home ready' -i "$steps"
@@ -48,6 +56,9 @@ fi
 # Compare all occurrences, including any duplicates the live waits skipped.
 expected='Agent playtest quit shortcut: F12
 Home ready
+Home light dawn
+Home light night
+Home light original
 Home sky enabled
 Home sky disabled
 Home overview opened
@@ -55,6 +66,8 @@ Home overview closed
 Science Bench opened
 Science Bench advanced
 Science Bench closed
+Home light dawn
+Home light night
 Game ready
 Home ready
 Game ready
@@ -74,13 +87,20 @@ if [ "$actual" != "$expected" ]; then
     exit 1
 fi
 
-for shot in home-start sky-on home-overview bench-open bench-progress home-closed \
+for shot in home-start home-light-dawn home-light-night home-light-original \
+    sky-on home-overview bench-open bench-progress home-closed home-light-night-before-battle \
     battle-1 home-return-1 battle-2 home-return-2; do
     path="$out/$tag-$shot.png"
     if [ ! -f "$path" ] || [ ! -s "$path" ]; then
         printf '%s\n' "Missing Rock City preview screenshot $path" >&2
         exit 1
     fi
+    if [ ! "$path" -nt "$started" ]; then
+        printf '%s\n' "Stale Rock City preview screenshot $path" >&2
+        exit 1
+    fi
 done
+
+python3 "$(dirname "$0")/check_rock_preview.py" "$out"
 
 printf '%s\n' "$actual" 'Rock City preview completed two round trips and exited cleanly.'

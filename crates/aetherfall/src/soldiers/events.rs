@@ -6,11 +6,14 @@ use af_sim::{
     IslandId, Layer, LossCause, Place, Pos3, Seat, SectionId, Sim, SimEvent, Squad, SquadId,
     Target, Tick, map::section_of,
 };
+use bevy::prelude::{Message, Resource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HandSample {
+    #[allow(dead_code, reason = "sampled owner for the rig handoff")]
     pub(crate) seat: Seat,
     pub(crate) place: Place,
+    #[allow(dead_code, reason = "sampled support for the rig handoff")]
     pub(crate) section: Option<SectionId>,
     pub(crate) at: Pos3,
     pub(crate) living: u8,
@@ -75,13 +78,16 @@ impl StepSample {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ShellFall {
     pub(crate) squad: SquadId,
+    #[allow(dead_code, reason = "the rig handoff uses the stable visual slot")]
     pub(crate) slot: u8,
     pub(crate) before: HandSample,
     /// Absent for direct removal. The pre-step sample then supplies place and support.
     pub(crate) after: Option<HandSample>,
     /// Pooled damage can have mixed or unknown causes.
+    #[allow(dead_code, reason = "impact cause for the rig handoff")]
     pub(crate) cause: Option<LossCause>,
     /// World position of the last authorized targeting volley, when attribution is safe.
+    #[allow(dead_code, reason = "impact direction for the rig handoff")]
     pub(crate) impact_from: Option<Pos3>,
 }
 
@@ -89,10 +95,12 @@ pub(crate) struct ShellFall {
 pub(crate) enum Casualty {
     ShellFall(ShellFall),
     /// Cancel detached effects and callbacks that the view has already taken from the kernel.
+    #[allow(dead_code, reason = "the rig handoff consumes cancellation messages")]
     Concealed {
         squad: SquadId,
     },
-    /// Internal view retirement. This also covers concealed removals.
+    /// Retire a Hand that was visible just before its removal.
+    #[allow(dead_code, reason = "the rig handoff consumes retirement messages")]
     SquadLost {
         squad: SquadId,
         seat: Seat,
@@ -100,14 +108,16 @@ pub(crate) enum Casualty {
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// A viewer-filtered batch from a completed step with losses or concealment.
+#[derive(Message, Debug, PartialEq, Eq)]
 pub(crate) struct StepLosses {
     /// Starting tick, as in SimEventMsg.
+    #[allow(dead_code, reason = "the rig handoff consumes the source tick")]
     pub(crate) tick: Tick,
     pub(crate) changes: Vec<Casualty>,
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub(crate) struct CasualtyEvents {
     last_completed: Option<Tick>,
     pending: Vec<StepLosses>,
@@ -134,22 +144,20 @@ impl CasualtyEvents {
                     let Some(&hand) = before.hands.get(&squad) else {
                         continue;
                     };
-                    if after.hands.contains_key(&squad) || !removed.insert(squad) {
+                    if !hand.visible || after.hands.contains_key(&squad) || !removed.insert(squad) {
                         continue;
                     }
-                    if hand.visible {
-                        spend_slots(
-                            &mut changes,
-                            ShellFall {
-                                squad,
-                                slot: 0,
-                                before: hand,
-                                after: None,
-                                cause: Some(cause),
-                                impact_from: None,
-                            },
-                        );
-                    }
+                    spend_slots(
+                        &mut changes,
+                        ShellFall {
+                            squad,
+                            slot: 0,
+                            before: hand,
+                            after: None,
+                            cause: Some(cause),
+                            impact_from: None,
+                        },
+                    );
                     changes.push(Casualty::SquadLost { squad, seat, cause });
                 }
                 SimEvent::VolleyFired {
@@ -863,7 +871,7 @@ mod soldiers_events {
     }
 
     #[test]
-    fn a_hidden_loss_spends_no_visible_slots_but_retires_the_hand_once() {
+    fn a_hidden_loss_publishes_neither_falls_nor_retirement() {
         let hidden = hand(Seat::East, 5, false);
         let before = sample(1, &[(ENEMY, hidden)]);
         let damaged = sample(
@@ -883,16 +891,7 @@ mod soldiers_events {
             &sample(3, &[]),
             &[loss(ENEMY, Seat::East, LossCause::Fall)],
         );
-        let batches: Vec<_> = accounting.drain().collect();
-        assert_eq!(batches.len(), 1);
-        assert_eq!(
-            batches[0].changes,
-            [Casualty::SquadLost {
-                squad: ENEMY,
-                seat: Seat::East,
-                cause: LossCause::Fall
-            }]
-        );
+        assert_eq!(accounting.drain().count(), 0);
     }
 
     #[test]

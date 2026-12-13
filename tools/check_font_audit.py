@@ -1,4 +1,4 @@
-"""Summarize shaped font runs from the skeleton walk's game.log."""
+"""Summarize shaped font runs from a retained game.log."""
 
 import argparse
 from collections import Counter
@@ -6,21 +6,25 @@ from pathlib import Path
 import re
 
 
-# The skeleton opens Settings, which exercises all four UiTheme faces.
 # font_audit.rs identifies these bundled files at face index zero.
-SKELETON_FACES = {
+BUNDLED_FACES = {
     ("Space Grotesk", 600, 0): "heading",
     ("Inter", 400, 0): "body",
     ("Inter", 500, 0): "body-medium",
     ("IBM Plex Mono", 500, 0): "mono",
 }
+RETAINED_ROLES = {"body", "mono"}
 ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
-RUN_POSITION = r"entity=\S+ line=[0-9]+ run=[0-9]+ "
-BUNDLED = re.compile(RUN_POSITION + r'face="([^"]+)" weight=([0-9]+) index=([0-9]+)')
-FALLBACK = re.compile(RUN_POSITION + r"face=unknown-fallback blob=([0-9]+) index=([0-9]+)")
+RUN_MARKER = re.compile(r"\bFont audit run\b")
+# The largest fields are 64-bit integers, which need at most 20 digits.
+DECIMAL = r"(?:0|[1-9][0-9]{0,19})"
+ENTITY = rf"{DECIMAL}v{DECIMAL}"
+RUN_POSITION = rf" entity={ENTITY} line={DECIMAL} run={DECIMAL} "
+BUNDLED = re.compile(RUN_POSITION + rf'face="([^"]+)" weight=({DECIMAL}) index=({DECIMAL})')
+FALLBACK = re.compile(RUN_POSITION + rf"face=unknown-fallback blob=({DECIMAL}) index=({DECIMAL})")
 
 
-def summarize(log):
+def summarize(log, *, retained=False):
     bundled = Counter()
     fallbacks = Counter()
     malformed = 0
@@ -28,10 +32,11 @@ def summarize(log):
     try:
         with log.open(encoding="utf-8", errors="replace") as lines:
             for line in lines:
-                _, marker, record = ANSI_COLOR.sub("", line).partition("Font audit run ")
-                if not marker:
+                line = ANSI_COLOR.sub("", line.rstrip("\n"))
+                marker = RUN_MARKER.search(line)
+                if marker is None:
                     continue
-                record = record.strip()
+                record = line[marker.end():]
                 if match := BUNDLED.fullmatch(record):
                     family, weight, index = match.groups()
                     bundled[family, int(weight), int(index)] += 1
@@ -43,16 +48,19 @@ def summarize(log):
     except OSError as error:
         read_error = error.strerror
 
-    missing = SKELETON_FACES.keys() - bundled.keys()
-    unexpected = bundled.keys() - SKELETON_FACES.keys()
+    # The skeleton opens Settings. The examples only need fonts used by the Match HUD.
+    required = {face for face, role in BUNDLED_FACES.items() if not retained or role in RETAINED_ROLES}
+    missing = required - bundled.keys()
+    unexpected = bundled.keys() - BUNDLED_FACES.keys()
     coverage = "incomplete" if missing else "complete"
     fallback = "observed" if fallbacks else "none-observed"
     if not bundled and not fallbacks:
         coverage = "absent"
         fallback = "unassessed"
 
+    title = "Retained example" if retained else "Skeleton"
     report = [
-        f"Skeleton font audit coverage={coverage} fallback={fallback}",
+        f"{title} font audit coverage={coverage} fallback={fallback}",
         f"Source {log}",
     ]
     if read_error:
@@ -60,8 +68,11 @@ def summarize(log):
     elif coverage == "absent":
         report.append("No shaped-run evidence in game.log")
 
-    for (family, weight, index), role in SKELETON_FACES.items():
-        runs = bundled[family, weight, index]
+    for face, role in BUNDLED_FACES.items():
+        runs = bundled[face]
+        if not runs and face not in required:
+            continue
+        family, weight, index = face
         status = "OBSERVED" if runs else "MISSING"
         report.append(f'{status} {role} face="{family}" weight={weight} index={index} runs={runs}')
     for family, weight, index in sorted(unexpected):
@@ -72,7 +83,8 @@ def summarize(log):
     if malformed:
         report.append(f"MALFORMED audit records={malformed}")
 
-    report.append("Board 11 font evidence remains pending from its own walks.")
+    if not retained:
+        report.append("Board 11 font evidence remains pending from its own walks.")
     failed = bool(missing or fallbacks or unexpected or malformed or read_error)
     return "\n".join(report) + "\n", failed
 
@@ -81,9 +93,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game_log", type=Path)
     parser.add_argument("--report", type=Path, help="also write the summary to this file")
+    parser.add_argument(
+        "--retained", action="store_true",
+        help="require body and mono for a retained launch example (default: all four skeleton roles)",
+    )
     args = parser.parse_args()
 
-    report, failed = summarize(args.game_log)
+    report, failed = summarize(args.game_log, retained=args.retained)
     print(report, end="")
     if args.report:
         try:

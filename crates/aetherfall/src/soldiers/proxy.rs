@@ -1,4 +1,4 @@
-//! Selection geometry for the living slots of one Hand.
+//! Selection geometry for one Hand's living slots or far glyph.
 
 use af_sim::SquadId;
 use bevy::prelude::*;
@@ -31,6 +31,9 @@ pub(crate) struct SquadPick {
     pub anchor: Vec3,
     /// Stable formation order. Spent slots and detached rigs are absent.
     pub slots: [Option<SlotEnvelope>; 5],
+    /// Bounds of the visible far glyph in logical target pixels, when used in
+    /// place of the slots. The caller supplies the rendered rectangle.
+    pub glyph: Option<Rect>,
 }
 
 impl SquadPick {
@@ -44,21 +47,49 @@ impl SquadPick {
         deck: Option<(Ray3d, DeckHit)>,
         ground_squared: Option<f32>,
     ) -> Option<Candidate> {
-        let mut slots = self
-            .slots
-            .iter()
-            .flatten()
-            .filter(|slot| slot.is_valid())
-            .peekable();
-        if !self.anchor.is_finite() || slots.peek().is_none() {
+        if !self.anchor.is_finite() {
             return None;
         }
+        let gap = if let Some(glyph) = self.glyph {
+            if !glyph.min.is_finite() || !glyph.max.is_finite() || glyph.is_empty() {
+                return None;
+            }
+            Self::glyph_gap_squared(glyph, camera, cursor)
+        } else {
+            let mut slots = self
+                .slots
+                .iter()
+                .flatten()
+                .filter(|slot| slot.is_valid())
+                .peekable();
+            slots.peek()?;
+            Self::screen_gap_squared(slots, camera, eye, cursor, deck)
+        };
         Some(Candidate {
             id: self.id,
-            screen: Self::screen_gap_squared(slots, camera, eye, cursor, deck)
-                .map(|gap| (gap, eye.translation().distance_squared(self.anchor))),
+            screen: gap.map(|gap| (gap, eye.translation().distance_squared(self.anchor))),
             ground_squared,
         })
+    }
+
+    fn glyph_gap_squared(glyph: Rect, camera: &Camera, cursor: Vec2) -> Option<f32> {
+        let viewport = camera.logical_viewport_rect()?;
+        if !viewport.min.is_finite() || !viewport.max.is_finite() || !viewport.contains(cursor) {
+            return None;
+        }
+        let visible = glyph.intersect(viewport);
+        if visible.is_empty() {
+            return None;
+        }
+        outline_distance_squared(
+            cursor,
+            &mut [
+                visible.min,
+                Vec2::new(visible.min.x, visible.max.y),
+                visible.max,
+                Vec2::new(visible.max.x, visible.min.y),
+            ],
+        )
     }
 
     fn screen_gap_squared<'a>(
@@ -185,7 +216,7 @@ fn clip_face(face: &[ClipPoint], distance: impl Fn(ClipPoint) -> f32) -> Vec<Cli
 #[cfg(test)]
 mod tests {
     use af_sim::IslandId;
-    use bevy::camera::{CameraProjection, RenderTargetInfo};
+    use bevy::camera::{CameraProjection, RenderTargetInfo, Viewport};
 
     use super::*;
     use crate::{
@@ -225,6 +256,122 @@ mod tests {
             id,
             anchor: pose.translation,
             slots: [Some(shell(pose)), None, None, None, None],
+            glyph: None,
+        }
+    }
+
+    fn glyph(bounds: Rect) -> SquadPick {
+        SquadPick {
+            id: HAND,
+            anchor: Vec3::new(0.0, 0.0, -300.0),
+            slots: [None; 5],
+            glyph: Some(bounds),
+        }
+    }
+
+    #[test]
+    fn soldiers_camera_glyph_uses_its_logical_bounds_and_existing_slack() {
+        let eye = GlobalTransform::IDENTITY;
+        let bounds = Rect::new(200.0, 100.0, 237.0, 115.0);
+        let hand = glyph(bounds);
+        let edge = Vec2::new(bounds.max.x, bounds.center().y);
+
+        for scale in [1.0, 2.0] {
+            let camera = camera(scale);
+            for (cursor, gap, expected) in [
+                (bounds.center(), 0.0, Some(HAND)),
+                (edge, 0.0, Some(HAND)),
+                (edge + Vec2::X * 10.0, 100.0, Some(HAND)),
+                (edge + Vec2::X * 10.25, 10.25_f32.powi(2), None),
+            ] {
+                let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
+                assert_eq!(candidate.screen.unwrap().0, gap);
+                assert_eq!(
+                    pick(std::iter::once(candidate)),
+                    expected,
+                    "{scale}x at {cursor}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn soldiers_camera_glyph_clips_to_the_logical_viewport() {
+        let eye = GlobalTransform::IDENTITY;
+        let across = glyph(Rect::new(25.0, 50.0, 60.0, 70.0));
+        let clipped = glyph(Rect::new(25.0, 50.0, 40.0, 70.0));
+
+        for scale in [1.0, 2.0] {
+            let mut camera = camera(scale);
+            camera.viewport = Some(Viewport {
+                physical_position: UVec2::new(40, 24) * scale as u32,
+                physical_size: UVec2::new(400, 240) * scale as u32,
+                ..default()
+            });
+            for (hand, x, ground_squared, expected) in [
+                (&across, 40.0, None, Some(HAND)),
+                (&across, 39.0, None, None),
+                (&clipped, 41.0, None, None),
+                (&clipped, 41.0, Some(9.0), Some(HAND)),
+                (&clipped, 41.0, Some(9.1), None),
+            ] {
+                let candidates = hand
+                    .candidate(&camera, &eye, Vec2::new(x, 60.0), None, ground_squared)
+                    .into_iter();
+                assert_eq!(pick(candidates), expected, "{scale}x at x={x}");
+            }
+        }
+    }
+
+    #[test]
+    fn soldiers_camera_invalid_glyph_bounds_cannot_create_a_candidate() {
+        let eye = GlobalTransform::IDENTITY;
+        let max = Vec2::new(237.0, 115.0);
+
+        for scale in [1.0, 2.0] {
+            let camera = camera(scale);
+            for min in [
+                Vec2::new(238.0, 100.0),
+                Vec2::new(200.0, 115.0),
+                Vec2::new(f32::NAN, 100.0),
+                Vec2::new(200.0, f32::NEG_INFINITY),
+            ] {
+                let hand = glyph(Rect { min, max });
+                let candidate = hand.candidate(&camera, &eye, max, None, Some(0.0));
+                assert!(candidate.is_none(), "{scale}x with minimum {min}");
+                assert_eq!(pick(candidate.into_iter()), None);
+            }
+        }
+    }
+
+    #[test]
+    fn soldiers_camera_overlapping_glyphs_use_hand_distance_then_id() {
+        let eye = GlobalTransform::IDENTITY;
+        let cursor = Vec2::new(211.0, 108.0);
+        let mut farther = glyph(Rect::new(200.0, 100.0, 237.0, 115.0));
+        farther.anchor.z = -400.0;
+        let other_id = SquadId(8);
+        let nearer = SquadPick {
+            id: other_id,
+            ..glyph(Rect::new(209.0, 105.0, 249.0, 122.0))
+        };
+
+        for scale in [1.0, 2.0] {
+            let camera = camera(scale);
+            let candidate = |hand: &SquadPick| hand.candidate(&camera, &eye, cursor, None, None);
+            let tied = SquadPick {
+                id: HAND,
+                anchor: nearer.anchor,
+                ..farther
+            };
+            assert_eq!(
+                pick([&farther, &nearer].into_iter().filter_map(candidate)),
+                Some(other_id)
+            );
+            assert_eq!(
+                pick([&nearer, &tied].into_iter().filter_map(candidate)),
+                Some(HAND)
+            );
         }
     }
 
@@ -248,6 +395,7 @@ mod tests {
                         .with_rotation(support.rotation),
                 ))
             }),
+            glyph: None,
         };
 
         for scale in [1.0, 2.0] {
