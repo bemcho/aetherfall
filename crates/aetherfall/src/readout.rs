@@ -46,10 +46,12 @@ impl PingLog {
 }
 
 pub fn clamp_to_view(at: [f32; 2], view: [f32; 2], margin: f32) -> [f32; 2] {
-    [
-        at[0].clamp(margin, view[0] - margin),
-        at[1].clamp(margin, view[1] - margin),
-    ]
+    std::array::from_fn(|axis| {
+        let extent = view[axis];
+        // Center the ping on any axis that cannot fit both insets.
+        let inset = margin.min(extent * 0.5);
+        at[axis].clamp(inset, extent - inset)
+    })
 }
 
 #[cfg(test)]
@@ -130,5 +132,13 @@ mod tests {
             clamp_to_view([640.0, 360.0], [1280.0, 720.0], 12.0),
             [640.0, 360.0]
         );
+    }
+
+    #[test]
+    fn a_ping_is_centered_on_axes_too_small_for_two_insets() {
+        let point = [-50.0, 900.0];
+        assert_eq!(clamp_to_view(point, [16.0, 720.0], 12.0), [8.0, 708.0]);
+        assert_eq!(clamp_to_view(point, [1280.0, 16.0], 12.0), [12.0, 8.0]);
+        assert_eq!(clamp_to_view(point, [24.0, 24.0], 12.0), [12.0, 12.0]);
     }
 }
