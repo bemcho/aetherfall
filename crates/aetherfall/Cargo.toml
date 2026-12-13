@@ -12,6 +12,7 @@ af_news = { workspace = true }
 af_sim = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
+rustls = { workspace = true }
 ureq = { workspace = true }
 gt_playtest = { workspace = true }
 gt_settings = { workspace = true }

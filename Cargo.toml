@@ -17,7 +17,9 @@ libm = "=0.2.16"
 png = "0.18"
 quick-xml = "0.41"
 url = "2"
-ureq = "3"
+# HTTPS through rustls with the ring provider: no C crypto library to build (owner 2026-12-13).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 af_sim = { path = "crates/af_sim" }
 af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }

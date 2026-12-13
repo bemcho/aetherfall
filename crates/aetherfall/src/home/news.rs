@@ -13,6 +13,7 @@ use af_news::{Feed, FetchRules, NewsConfig, Source, SourceSet};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The `gt_settings` game value of the digest's on/off switch, stored as `game.news_from_web`.
@@ -268,6 +269,7 @@ pub fn user_agent() -> String {
 pub fn http_agent(rules: &FetchRules) -> ureq::Agent {
     let name = user_agent();
     ureq::Agent::config_builder()
+        .tls_config(tls_with_ring())
         .https_only(true)
         .max_redirects(REDIRECT_LIMIT)
         .timeout_global(Some(Duration::from_millis(u64::from(rules.timeout_ms))))
@@ -275,6 +277,14 @@ pub fn http_agent(rules: &FetchRules) -> ureq::Agent {
         .http_status_as_error(false)
         .build()
         .new_agent()
+}
+
+/// TLS through rustls with the ring provider, so no C crypto library is built (owner 2026-12-13).
+fn tls_with_ring() -> ureq::tls::TlsConfig {
+    let ring = Arc::new(rustls::crypto::ring::default_provider());
+    ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(ring)
+        .build()
 }
 
 /// The one network call: the body of `url`, at most `max_feed_bytes`, or why it could not be
