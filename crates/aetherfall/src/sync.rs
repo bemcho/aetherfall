@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
 
 use af_sim::{
-    CELL_LEN, IslandId, Layer, Len, Place, Pos2, Pos3, Seat, Sim, Speed, SquadId, Tick,
+    CELL_LEN, Faction, IslandId, Layer, Len, Place, Pos2, Pos3, Seat, Sim, Speed, SquadId, Tick,
     map::{Section, SectionState, section_of},
     tide,
 };
@@ -26,14 +26,13 @@ use crate::{
     fog::{self, Viewer},
     input::Selection,
     pick::{DeckSurface, ray_to_deck},
-    scene::{DropLineView, SectionView, TidePlaneView},
+    scene::{DropLineView, IRONCROWN_PYLON, SectionView, TIDEWARDEN_PYLON, TidePlaneView},
     soldier_events::{CasualtyEvents, StepLosses, StepSample},
 };
 
 const CAPSULE_RADIUS_M: f32 = 1.5;
 const CAPSULE_LENGTH_M: f32 = 3.0;
 const CAPSULE_LIFT_M: f32 = CAPSULE_RADIUS_M + CAPSULE_LENGTH_M / 2.0;
-const CAPSULE_COLOR: Color = Color::srgb(0.91, 0.86, 0.68);
 const RING_LIFT_M: f32 = 0.05;
 const RING_COLOR: Color = Color::srgb(0.54, 0.96, 0.76);
 const RING_INNER_RADIUS_M: f32 = 2.4;
@@ -114,7 +113,8 @@ struct BeforeStep {
 struct SquadAssets {
     compact_color: Color,
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    ironcrown: Handle<StandardMaterial>,
+    tidewardens: Handle<StandardMaterial>,
     ring: Handle<Mesh>,
     ring_material: Handle<StandardMaterial>,
 }
@@ -220,7 +220,8 @@ fn prepare_views(
             RING_COLOR
         },
         mesh: meshes.add(Capsule3d::new(CAPSULE_RADIUS_M, CAPSULE_LENGTH_M)),
-        material: materials.add(CAPSULE_COLOR),
+        ironcrown: materials.add(IRONCROWN_PYLON),
+        tidewardens: materials.add(TIDEWARDEN_PYLON),
         ring: meshes.add(Annulus::new(RING_INNER_RADIUS_M, RING_OUTER_RADIUS_M)),
         ring_material: materials.add(StandardMaterial {
             base_color: RING_COLOR,
@@ -481,6 +482,7 @@ fn publish_casualties(
 
 fn sync_squad_views(
     mut commands: Commands,
+    game: Res<Match>,
     positions: Res<TickPositions>,
     assets: Res<SquadAssets>,
     selection: Res<Selection>,
@@ -498,14 +500,20 @@ fn sync_squad_views(
     }
     existing.sort_unstable();
     for &id in positions.now.keys() {
-        if existing.binary_search(&id).is_err() {
+        if existing.binary_search(&id).is_err()
+            && let Some(squad) = game.sim.squad(id)
+        {
+            let material = match game.sim.player(squad.seat).faction {
+                Faction::Ironcrown => &assets.ironcrown,
+                Faction::Tidewardens => &assets.tidewardens,
+            };
             commands
                 .spawn((
                     DespawnOnExit(AppState::Match),
                     SquadView(id),
                     Visibility::Hidden,
                     Mesh3d(assets.mesh.clone()),
-                    MeshMaterial3d(assets.material.clone()),
+                    MeshMaterial3d(material.clone()),
                 ))
                 .with_child((
                     SelectionRing,
@@ -916,6 +924,92 @@ mod tests {
             .find(|(view, _)| view.0 == SquadId(id))
             .unwrap()
             .1
+    }
+
+    fn squad_materials(app: &mut App) -> BTreeMap<SquadId, AssetId<StandardMaterial>> {
+        let world = app.world_mut();
+        world
+            .query::<(&SquadView, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(world)
+            .map(|(view, material)| (view.0, material.0.id()))
+            .collect()
+    }
+
+    #[test]
+    fn squad_materials_are_shared_by_faction_and_keep_their_tint_when_sight_changes() {
+        use Visibility::{Hidden, Inherited};
+
+        let scratch = Scratch::new("squad-material-seat-switch");
+        let scenario = sight_scenario(&scratch);
+        let mut app = app(&scratch, &["--scenario", scenario.to_str().unwrap()]);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+
+        assert_eq!(squad_visibility(&mut app, 1), Inherited);
+        assert_eq!(squad_visibility(&mut app, 2), Inherited);
+        let original = squad_materials(&mut app);
+        let ironcrown = original[&SquadId(1)];
+        let tidewardens = original[&SquadId(2)];
+        assert_ne!(ironcrown, tidewardens);
+        assert_eq!(original[&SquadId(5)], ironcrown);
+        for id in [3, 4] {
+            assert_eq!(original[&SquadId(id)], tidewardens);
+        }
+        let materials = app.world().resource::<Assets<StandardMaterial>>();
+        assert_eq!(
+            materials.get(ironcrown).unwrap().base_color,
+            IRONCROWN_PYLON
+        );
+        assert_eq!(
+            materials.get(tidewardens).unwrap().base_color,
+            TIDEWARDEN_PYLON,
+        );
+
+        let tick = app.world().resource::<Match>().sim.tick();
+        for (seat, fourth, fifth) in [
+            (Seat::West, Hidden, Inherited),
+            (Seat::East, Inherited, Hidden),
+            (Seat::West, Hidden, Inherited),
+        ] {
+            app.world_mut().resource_mut::<Match>().human = seat;
+            app.update();
+            assert_eq!(app.world().resource::<Match>().sim.tick(), tick);
+            assert_eq!(squad_visibility(&mut app, 4), fourth);
+            assert_eq!(squad_visibility(&mut app, 5), fifth);
+            assert_eq!(squad_materials(&mut app), original);
+        }
+    }
+
+    #[test]
+    fn squad_capsules_spawn_in_the_owners_faction_colors_with_reversed_factions() {
+        let scratch = Scratch::new("squad-material-spawn-owner");
+        let mut app = game_app(&scratch, &["--scenario", FALL_SCENARIO]);
+        let mut data = GameData::builtin();
+        // Reverse the home factions while leaving the scenario's seats and unit types in place.
+        for island in &mut data.map.islands {
+            island.faction = match island.home_of {
+                Some(Seat::West) => Some(Faction::Tidewardens),
+                Some(Seat::East) => Some(Faction::Ironcrown),
+                None => None,
+            };
+        }
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            game.sim = Sim::new(data, &game.log.setup).unwrap();
+            game.human = Seat::East;
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+
+        assert_eq!(squad_visibility(&mut app, 1), Visibility::Hidden);
+        assert_eq!(squad_visibility(&mut app, 2), Visibility::Inherited);
+        let squads = squad_materials(&mut app);
+        let materials = app.world().resource::<Assets<StandardMaterial>>();
+        for (id, color) in [(1, TIDEWARDEN_PYLON), (2, IRONCROWN_PYLON)] {
+            assert_eq!(
+                materials.get(squads[&SquadId(id)]).unwrap().base_color,
+                color
+            );
+        }
     }
 
     fn fog_alpha(app: &mut App, island: IslandId, col: usize, row: usize) -> u8 {
