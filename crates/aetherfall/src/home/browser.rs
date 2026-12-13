@@ -4,6 +4,10 @@ use std::process::Command;
 
 /// The desktops the game ships to; each opens a URL with one program of its own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "MacOs is the platform's name and M16 Task 10's binding variant"
+)]
 pub enum Os {
     Linux,
     MacOs,
