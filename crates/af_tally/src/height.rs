@@ -2,8 +2,9 @@
 //! back-tread text (ADD 5.2, 5.3; M19 Task 5).
 //!
 //! Every length is a whole number of µm and every height a whole number of 10 µm. The floats of
-//! `libm` stay inside `outline`, which hands back rounded positions.
+//! `libm` stay inside `outline` and `crown`, which hand back rounded positions and heights.
 
+use crate::crown::{self, CrownInput, CrownPoint};
 use crate::data::{Glyphs, KindGlyph, StepA, StepRules};
 use crate::glyph::{
     LETTER_GRID, SYMBOL_GRID, SampleGrid, Slot, back_line, centre_offsets_um, corner_frame,
@@ -22,6 +23,8 @@ const QUARTER_TURN_MDEG: i32 = 90_000;
 const PIP_ROW_REACH_MDEG: i32 = 30_000;
 /// The hue step is the eighth individual parameter (plan D12).
 const HUE_STEP: usize = IOTA_COUNT - 1;
+/// Only a Braid scales the depth of its relief (Task 8); every other Tally keeps it whole.
+const WHOLE_DEPTH_PM: i32 = PER_MILLE;
 /// Seen from the front, a glyph stands upright: along the viewer's right, up toward the back.
 const UPRIGHT: Frame = Frame {
     origin_um: (0, 0),
@@ -52,7 +55,7 @@ pub fn crown_s_pm(tier: u8, steps: &StepRules) -> i32 {
     steps.first_riser_pm - steps.riser_inset_pm * (i32::from(tier) - 1)
 }
 
-/// The raster of a Tally: plinth, items on it, then the opening and closing.
+/// The raster of a Tally: plinth with its crown, items on it, then the opening and closing.
 ///
 /// `_owner` is for the Braid's parents, whose castings come from the owner (Task 8).
 pub fn build_tally(
@@ -78,7 +81,7 @@ pub fn build_tally(
         kind: spec.kind,
         halves: vec![HalfInfo {
             field: spec.field,
-            count_shown: true,
+            count_shown: crown::count_shown(&stage.crown_input(), data),
         }],
         hue_step: casting.iota[HUE_STEP],
         serial: casting.serial.clone(),
@@ -122,7 +125,19 @@ impl<'a> Stage<'a> {
         rho_um - cut_um
     }
 
-    // The plinth: tread, risers and the flat crown (steps 1 to 3 of the plan).
+    /// What the crown's pattern is made from: the card's field, tag and tier, and the casting.
+    fn crown_input(&self) -> CrownInput<'a> {
+        CrownInput {
+            field: self.spec.field,
+            k: self.spec.primary_k,
+            tier: self.spec.tier,
+            card_id: &self.spec.card_id,
+            iota: self.casting.iota,
+            seed: &self.casting.seed,
+        }
+    }
+
+    // The plinth: tread, risers and the crown on the top step (steps 1 to 3 of the plan).
 
     fn plinth(&self) -> HeightField {
         let px = self.data.size.raster_px;
@@ -148,17 +163,38 @@ impl<'a> Stage<'a> {
         }
         let rho_um = self.rho_um(theta_mdeg);
         let edge_um = self.edge_um(theta_mdeg, rho_um);
-        (r_um <= edge_um).then(|| self.plinth_level(r_um, rho_um, edge_um))
+        (r_um <= edge_um).then(|| self.plinth_level((x_um, y_um), r_um, rho_um, edge_um))
     }
 
-    fn plinth_level(&self, r_um: i32, rho_um: i32, edge_um: i32) -> (i32, Region) {
+    /// The height and region at the point `at_um`, `r_um` from the centre where the outline is
+    /// `rho_um` out and the kind's edge `edge_um`.
+    fn plinth_level(
+        &self,
+        at_um: (i32, i32),
+        r_um: i32,
+        rho_um: i32,
+        edge_um: i32,
+    ) -> (i32, Region) {
         let steps = &self.data.steps;
         let risers = self.risers_over(r_um * PER_MILLE / rho_um);
-        let height_um = steps.tread_z_um + risers * steps.riser_um;
-        (
-            z_units(height_um, self.data),
-            self.plinth_region(risers, r_um, edge_um),
-        )
+        let floor = z_units(steps.tread_z_um + risers * steps.riser_um, self.data);
+        if risers == i32::from(self.spec.tier) {
+            let relief = self.crown_relief(at_um, rho_um);
+            let region = Region::Crown {
+                half: Half::Whole,
+                high: relief.high,
+            };
+            return (floor + relief.height_10um, region);
+        }
+        (floor, self.plinth_region(risers, r_um, edge_um))
+    }
+
+    /// What the crown stands above its floor at `at_um`, where the outline is `rho_um` out.
+    fn crown_relief(&self, at_um: (i32, i32), rho_um: i32) -> crown::Relief {
+        let input = self.crown_input();
+        let crown_radius_um = rho_um * crown_s_pm(self.spec.tier, &self.data.steps) / PER_MILLE;
+        let point = CrownPoint::new(at_um.0, at_um.1, crown_radius_um, &input, self.data);
+        crown::relief(&input, &point, WHOLE_DEPTH_PM, self.data)
     }
 
     /// The risers a point at `s_pm` of the way out stands above.
@@ -168,13 +204,9 @@ impl<'a> Stage<'a> {
         standing.count() as i32
     }
 
+    /// The region of a sample below the crown.
     fn plinth_region(&self, risers: i32, r_um: i32, edge_um: i32) -> Region {
-        if risers == i32::from(self.spec.tier) {
-            Region::Crown {
-                half: Half::Whole,
-                high: false,
-            }
-        } else if risers > 0 {
+        if risers > 0 {
             Region::Step
         } else if self.glows_at(r_um, edge_um) {
             Region::EdgeGlow
@@ -450,6 +482,8 @@ mod tests {
     const FIRST_STEP: i32 = 600;
     /// ρ of the circle, whose points sit at plain multiples of 25 mm.
     const CIRCLE_UM: i32 = 25_000;
+    /// The floor of a tier 3 crown: the tread plus three risers of 2.0 mm.
+    const CROWN_FLOOR: i32 = 1_000;
 
     fn plain(field: Field, tier: u8, kind: TallyKind) -> TallySpec {
         let name = format!("{field:?}").to_lowercase();
@@ -479,6 +513,46 @@ mod tests {
         tally.raster.z[index_at_um(&tally.raster, at_um, STEP_UM)]
     }
 
+    /// A crown sample with no relief within 0.4 mm of it (the closing's reach), which the filters
+    /// leave at the crown floor when there is no dome.
+    fn bare_crown_sample(tally: &Tally, spec: &TallySpec, casting: &Casting) -> usize {
+        let data = StepA::builtin();
+        let input = CrownInput {
+            field: spec.field,
+            k: spec.primary_k,
+            tier: spec.tier,
+            card_id: &spec.card_id,
+            iota: casting.iota,
+            seed: &casting.seed,
+        };
+        let crown_edge_pm = crown_s_pm(spec.tier, &data.steps);
+        let pattern_at = |x_um: i32, y_um: i32| {
+            let (theta_mdeg, _) = outline::polar_um(x_um, y_um);
+            let rho_um = outline::rho_um(spec.field, theta_mdeg, &data.outline);
+            let radius_um = rho_um * crown_edge_pm / PER_MILLE;
+            let point = CrownPoint::new(x_um, y_um, radius_um, &input, &data);
+            crown::pattern(&input, &point, &data).f_pm
+        };
+        let raster = &tally.raster;
+        let grid = SampleGrid::of(raster, STEP_UM);
+        let width = raster.width as usize;
+        let is_bare = |at: usize| {
+            let (x_um, y_um) = grid.centre_um((at % width) as u32, (at / width) as u32);
+            let window = -4..=4;
+            window.clone().all(|dy| {
+                let row_um = y_um + dy * STEP_UM;
+                window
+                    .clone()
+                    .all(|dx| pattern_at(x_um + dx * STEP_UM, row_um) == 0)
+            })
+        };
+        let in_crown = |&at: &usize| matches!(raster.region[at], Region::Crown { .. });
+        (0..raster.z.len())
+            .filter(in_crown)
+            .find(|&at| is_bare(at))
+            .expect("a crown sample with bare surroundings")
+    }
+
     #[test]
     fn a_tier_3_real_tally_has_its_steps_at_the_addendum_heights() {
         let spec = plain(Field::PHY, 3, TallyKind::Real);
@@ -488,13 +562,31 @@ mod tests {
         assert_eq!(at_s_pm(800), 400);
         assert_eq!(at_s_pm(650), 600);
         assert_eq!(at_s_pm(550), 800);
-        assert_eq!(at_s_pm(400), 1_000); // the crown floor, 4 + 2 · 3 mm
         let crown_heights = t.raster.z.iter().zip(&t.raster.region);
         let highest = crown_heights
             .filter(|(_, region)| matches!(region, Region::Crown { .. }))
             .map(|(&z, _)| z)
             .max();
-        assert_eq!(highest, Some(1_000));
+        assert!(
+            highest > Some(CROWN_FLOOR),
+            "the relief stands on the floor"
+        );
+
+        // The floor reads 4 + 2 · 3 mm where the pattern is zero: three spokes, no dome.
+        let spec = TallySpec {
+            primary_k: 1,
+            ..plain(Field::ENG, 3, TallyKind::Real)
+        };
+        let mut casting = cast_for("test:eng-3");
+        casting.iota[5] = 0;
+        let t = build(&spec, &casting);
+        let bare = bare_crown_sample(&t, &spec, &casting);
+        let low_crown = Region::Crown {
+            half: Half::Whole,
+            high: false,
+        };
+        let found = (t.raster.z[bare], t.raster.region[bare]);
+        assert_eq!(found, (CROWN_FLOOR, low_crown));
     }
 
     #[test]

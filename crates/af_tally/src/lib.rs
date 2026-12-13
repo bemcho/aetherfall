@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! The offline Tally generator: one shape definition, evaluated as an integer height field.
 
+pub mod crown;
 pub mod data;
 pub mod glyph;
 pub mod height;

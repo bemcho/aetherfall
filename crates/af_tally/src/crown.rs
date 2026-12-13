@@ -1,0 +1,930 @@
+//! The crown: the relief that stands on the top step of a Tally (ADD 5.3; M19 Task 6).
+//!
+//! A family's pattern is a share `f` from 0 to 1,000 per-mille over the crown. Positions are whole
+//! µm and angles whole millidegrees; floats come only from `libm`, and every float result is
+//! rounded to an integer before it is stored or compared.
+
+use crate::data::StepA;
+use crate::height::crown_s_pm;
+use crate::outline;
+use crate::seed::{IOTA_COUNT, TallySeed, species};
+use af_cards::use_row::Field;
+use std::f64::consts::PI;
+
+const PER_MILLE: i32 = 1_000;
+const FULL_TURN_MDEG: i32 = 360_000;
+const HALF_TURN_MDEG: i32 = FULL_TURN_MDEG / 2;
+const QUARTER_TURN_MDEG: i32 = FULL_TURN_MDEG / 4;
+/// π in millionths: the integer stand-in for the rim's length (plan Task 6, step 3).
+const PI_MILLIONTHS: i64 = 3_141_593;
+const MILLION: i64 = 1_000_000;
+const MILLIONTHS: f64 = 1_000_000.0;
+const THOUSANDTHS: f64 = 1_000.0;
+/// The individual parameters every family shares: ι4 sets the depth, ι5 the dome and ι6 the turn
+/// (ADD L662, L668).
+const DEPTH_IOTA: usize = 4;
+const DOME_IOTA: usize = 5;
+const TURN_IOTA: usize = 6;
+/// What the families Task 7 adds stand as until then.
+const FLAT_PATTERN: Pattern = Pattern {
+    f_pm: 0,
+    shown: true,
+};
+
+/// A sample of the crown seen in the crown's own frame: the outline's frame turned back by the
+/// crown's turn, ι6 · 45° (ADD L668). `u_pm` and `crown_radius_um` belong to the sample's place
+/// on the outline and are not turned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CrownPoint {
+    /// How far out the sample lies: 0 at the centre, 1,000 at the crown's edge, whatever the
+    /// outline (ADD L666).
+    pub u_pm: i32,
+    pub phi_mdeg: i32,
+    pub x_um: i32,
+    pub y_um: i32,
+    /// Where the crown's edge lies along the ray through the sample.
+    pub crown_radius_um: i32,
+}
+
+impl CrownPoint {
+    /// The sample at (`x_um`, `y_um`) of a crown whose edge lies `crown_radius_um` out that way.
+    pub fn new(
+        x_um: i32,
+        y_um: i32,
+        crown_radius_um: i32,
+        input: &CrownInput,
+        data: &StepA,
+    ) -> CrownPoint {
+        let turn_mdeg = turn_mdeg(input, data);
+        let (theta_mdeg, r_um) = outline::polar_um(x_um, y_um);
+        let (x_um, y_um) = turned_back_um((x_um, y_um), turn_mdeg);
+        CrownPoint {
+            u_pm: r_um * PER_MILLE / crown_radius_um,
+            phi_mdeg: (theta_mdeg - turn_mdeg).rem_euclid(FULL_TURN_MDEG),
+            x_um,
+            y_um,
+            crown_radius_um,
+        }
+    }
+}
+
+/// What a crown is made from: the card's field, its primary tag's count and its tier, the species
+/// of the card and the individual parameters of the casting.
+#[derive(Clone, Copy, Debug)]
+pub struct CrownInput<'a> {
+    pub field: Field,
+    /// The tag's position in its field's row: 1 to 5 real, 6 the relic tag (ADD L668).
+    pub k: u8,
+    pub tier: u8,
+    pub card_id: &'a str,
+    pub iota: [u8; IOTA_COUNT],
+    pub seed: &'a TallySeed,
+}
+
+/// The pattern at a sample: `f_pm` from 0 to 1,000, and whether the crown shows the primary tag's
+/// count or its family's smallest form stands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pattern {
+    pub f_pm: i32,
+    pub shown: bool,
+}
+
+/// What the crown stands above its floor at a sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Relief {
+    pub height_10um: i32,
+    /// The pattern is at least `relief.high_pm` here (plan D10).
+    pub high: bool,
+}
+
+/// The most features at a 3 mm pitch that fit across the crown: ⌊50 mm · s_T / 3 mm⌋ (ADD L664).
+pub fn readable_across(tier: u8, data: &StepA) -> u32 {
+    let pitch_um = i64::from(data.relief.count_pitch_um);
+    (crown_diameter_um(tier, data) / pitch_um) as u32
+}
+
+/// The most that fit round the rim: ⌊π · 50 mm · s_T / 3 mm⌋ (ADD L664).
+pub fn readable_around(tier: u8, data: &StepA) -> u32 {
+    let pitch_um = i64::from(data.relief.count_pitch_um);
+    let rim_um = crown_diameter_um(tier, data) * PI_MILLIONTHS / MILLION;
+    (rim_um / pitch_um) as u32
+}
+
+fn crown_diameter_um(tier: u8, data: &StepA) -> i64 {
+    let reference_um = i64::from(data.size.reference_um);
+    reference_um * i64::from(crown_s_pm(tier, &data.steps)) / i64::from(PER_MILLE)
+}
+
+/// `count` while it fits within `limit`, else the family's `smallest` form, which says so.
+pub fn count_or_smallest(count: u32, smallest: u32, limit: u32) -> (u32, bool) {
+    if count <= limit {
+        (count, true)
+    } else {
+        (smallest, false)
+    }
+}
+
+/// The family's pattern at `p`.
+pub fn pattern(input: &CrownInput, p: &CrownPoint, data: &StepA) -> Pattern {
+    match input.field {
+        Field::PLA => pla_pattern(input, p, data),
+        Field::ENG => eng_pattern(input, p, data),
+        Field::PHY => phy_pattern(input, p, data),
+        Field::MAT | Field::COM | Field::BIO => FLAT_PATTERN,
+    }
+}
+
+/// Whether the crown shows the primary tag's count; if not, the family's smallest form stands
+/// and the tag glyph alone carries the tag (ADD L664).
+pub fn count_shown(input: &CrownInput, data: &StepA) -> bool {
+    match input.field {
+        Field::PLA => pla_bands(input, data).1,
+        Field::ENG => eng_spokes(input, data).1,
+        Field::PHY => phy_waves(input, data).shown,
+        Field::MAT | Field::COM | Field::BIO => FLAT_PATTERN.shown,
+    }
+}
+
+/// The relief at `p`: depth, dome and pattern, scaled in depth by `depth_scale_pm` (the Braid's;
+/// 1,000 for every other Tally).
+pub fn relief(input: &CrownInput, p: &CrownPoint, depth_scale_pm: i32, data: &StepA) -> Relief {
+    let f_pm = pattern(input, p, data).f_pm;
+    Relief {
+        height_10um: relief_10um(f_pm, p.u_pm, &input.iota, depth_scale_pm, data),
+        high: f_pm >= data.relief.high_pm,
+    }
+}
+
+/// `D · f` plus the dome, in units of 10 µm (ADD L662; plan D4). The depth is
+/// D = 1.6 + 0.13 ι4 mm; the dome is the parabola `0.14 ι5 mm · (1 − u²)`.
+pub fn relief_10um(
+    f_pm: i32,
+    u_pm: i32,
+    iota: &[u8; IOTA_COUNT],
+    depth_scale_pm: i32,
+    data: &StepA,
+) -> i32 {
+    let rules = &data.relief;
+    let depth_um = rules.depth_base_um + rules.depth_per_iota_um * i32::from(iota[DEPTH_IOTA]);
+    let dome_um = rules.dome_per_iota_um * i32::from(iota[DOME_IOTA]);
+    let u_pm = u_pm.clamp(0, PER_MILLE);
+    let ridge = i64::from(depth_um) * i64::from(depth_scale_pm) * i64::from(f_pm);
+    let dome = i64::from(dome_um) * i64::from(PER_MILLE * PER_MILLE - u_pm * u_pm);
+    // Both products are in µm · 10^6.
+    let unit = i64::from(data.filters.round_to_um) * MILLION;
+    ((ridge + dome + unit / 2) / unit) as i32
+}
+
+fn turn_mdeg(input: &CrownInput, data: &StepA) -> i32 {
+    i32::from(input.iota[TURN_IOTA]) * data.relief.turn_per_iota_mdeg
+}
+
+/// The point as the crown sees it once the crown is turned by `turn_mdeg` counter-clockwise.
+fn turned_back_um((x_um, y_um): (i32, i32), turn_mdeg: i32) -> (i32, i32) {
+    let angle = outline::rad(turn_mdeg);
+    let (cos, sin) = (libm::cos(angle), libm::sin(angle));
+    let (x, y) = (f64::from(x_um), f64::from(y_um));
+    (rounded(x * cos + y * sin), rounded(y * cos - x * sin))
+}
+
+fn rounded(value: f64) -> i32 {
+    libm::round(value) as i32
+}
+
+/// `value · numerator / denominator`, truncated, in 64 bits.
+fn scaled(value: i32, numerator: i32, denominator: i32) -> i32 {
+    (i64::from(value) * i64::from(numerator) / i64::from(denominator)) as i32
+}
+
+/// A count in the Step A rules as a number to calculate with.
+fn count_of(rule: u32) -> i32 {
+    i32::try_from(rule).expect("a count in the Step A rules is small")
+}
+
+/// Species parameter σ`index` of the card: the same for every player (ADD L668).
+fn sigma(input: &CrownInput, index: u32) -> i32 {
+    i32::from(species(input.card_id, index))
+}
+
+/// `ridge(d)` of ADD L666 in per-mille: 1,000 within `width − 2e` of a centre line, falling to 0
+/// over the next `2e` on either side, `e` being the ridge edge.
+fn ridge_pm(distance_um: i32, width_um: i32, data: &StepA) -> i32 {
+    let edge_um = i64::from(data.relief.ridge_edge_um);
+    let reach_um = i64::from(width_um) / 2 + edge_um - i64::from(distance_um).abs();
+    (reach_um * i64::from(PER_MILLE) / (2 * edge_um)).clamp(0, i64::from(PER_MILLE)) as i32
+}
+
+/// The length of the arc `angle_mdeg` wide at `radius_um` from the centre.
+fn arc_um(radius_um: i32, angle_mdeg: i32) -> i32 {
+    let turn = MILLION * i64::from(HALF_TURN_MDEG);
+    (i64::from(radius_um) * i64::from(angle_mdeg) * PI_MILLIONTHS / turn) as i32
+}
+
+/// How far the sample lies from the crown's centre.
+fn distance_from_centre_um(p: &CrownPoint) -> i32 {
+    scaled(p.crown_radius_um, p.u_pm, PER_MILLE)
+}
+
+/// The signed distance of `angle_mdeg` from the nearest multiple of `period_mdeg`.
+fn offset_from_multiple_mdeg(angle_mdeg: i32, period_mdeg: i32) -> i32 {
+    (angle_mdeg + period_mdeg / 2).rem_euclid(period_mdeg) - period_mdeg / 2
+}
+
+fn length_um(dx_um: i64, dy_um: i64) -> i32 {
+    (dx_um * dx_um + dy_um * dy_um).isqrt() as i32
+}
+
+/// The distance from `point` to the segment `start` to `end`.
+fn distance_to_segment_um(point: (i32, i32), (start, end): ((i32, i32), (i32, i32))) -> i32 {
+    let along = (i64::from(end.0 - start.0), i64::from(end.1 - start.1));
+    let reach = (i64::from(point.0 - start.0), i64::from(point.1 - start.1));
+    let span = along.0 * along.0 + along.1 * along.1;
+    let at = (reach.0 * along.0 + reach.1 * along.1).clamp(0, span);
+    let nearest = (along.0 * at / span.max(1), along.1 * at / span.max(1));
+    length_um(reach.0 - nearest.0, reach.1 - nearest.1)
+}
+
+// Planetary science: the banded globe (ADD L677).
+
+/// The crown's half-axes along x (its width) and along y (its long axis, front to back).
+struct Extent {
+    half_width_um: i32,
+    half_length_um: i32,
+}
+
+/// The crown's radius along `theta_mdeg` of the plain outline.
+fn crown_radius_um(field: Field, theta_mdeg: i32, tier: u8, data: &StepA) -> i32 {
+    let rho_um = outline::rho_um(field, theta_mdeg, &data.outline);
+    rho_um * crown_s_pm(tier, &data.steps) / PER_MILLE
+}
+
+fn pla_extent(tier: u8, data: &StepA) -> Extent {
+    let along = |theta_mdeg| crown_radius_um(Field::PLA, theta_mdeg, tier, data);
+    Extent {
+        half_width_um: along(0),
+        half_length_um: along(QUARTER_TURN_MDEG),
+    }
+}
+
+/// The bands the crown shows (b = k + 2 across the long axis) and whether that is the tag's
+/// count.
+fn pla_bands(input: &CrownInput, data: &StepA) -> (u32, bool) {
+    let rules = &data.crowns.pla;
+    let wanted = u32::from(input.k) + rules.bands_from_k;
+    let limit = readable_across(input.tier, data);
+    count_or_smallest(wanted, rules.smallest_bands, limit)
+}
+
+fn pla_pattern(input: &CrownInput, p: &CrownPoint, data: &StepA) -> Pattern {
+    let (bands, shown) = pla_bands(input, data);
+    let extent = pla_extent(input.tier, data);
+    let wave_um = band_wave_um(input, p.x_um, 2 * extent.half_width_um, data);
+    let banded_pm = band_pm(bands, p.y_um - wave_um, extent.half_length_um, data);
+    let vortex = Vortex::of(input, &extent, data);
+    Pattern {
+        f_pm: vortex.value_pm(p, banded_pm, data),
+        shown,
+    }
+}
+
+/// How far the band boundaries are displaced in y at `x_um`: 0.15 ι0 mm of one wave across the
+/// crown's width, started at 45° ι1.
+fn band_wave_um(input: &CrownInput, x_um: i32, width_um: i32, data: &StepA) -> i32 {
+    let rules = &data.crowns.pla;
+    let amplitude_um = rules.wave_per_iota_um * i32::from(input.iota[0]);
+    let start_mdeg = rules.wave_phase_per_iota_mdeg * i32::from(input.iota[1]);
+    let turns_mdeg = i64::from(x_um) * i64::from(FULL_TURN_MDEG) / i64::from(width_um);
+    let angle_mdeg = (turns_mdeg % i64::from(FULL_TURN_MDEG)) as i32 + start_mdeg;
+    rounded(f64::from(amplitude_um) * libm::sin(outline::rad(angle_mdeg)))
+}
+
+/// The value of the band holding `y_um`: the front band is the lowest, then they alternate.
+fn band_pm(bands: u32, y_um: i32, half_length_um: i32, data: &StepA) -> i32 {
+    let rules = &data.crowns.pla;
+    let from_front = i64::from(y_um + half_length_um) * i64::from(bands);
+    let band = from_front.div_euclid(2 * i64::from(half_length_um));
+    if band.clamp(0, i64::from(bands) - 1) % 2 == 0 {
+        rules.band_low_pm
+    } else {
+        rules.band_high_pm
+    }
+}
+
+/// The oval vortex with its ring and its spiral (plan D9). It is wider than it is high, like the
+/// bands it sits in.
+struct Vortex {
+    centre_um: (i32, i32),
+    half_width_um: i32,
+    half_height_um: i32,
+    turns: i32,
+}
+
+/// Where a point lies against a vortex.
+struct VortexPlace {
+    /// The distance from the centre.
+    reach_um: i32,
+    /// The distance from the centre once the oval is squeezed into a circle as wide as it is
+    /// high: the outline lies at the half-height.
+    ring_um: i32,
+    /// The angle round the centre in that squeezed frame.
+    angle_mdeg: i32,
+}
+
+impl Vortex {
+    fn of(input: &CrownInput, extent: &Extent, data: &StepA) -> Vortex {
+        let rules = &data.crowns.pla;
+        let iota = |index: usize| i32::from(input.iota[index]);
+        let size_pm = rules.vortex_base_pm + rules.vortex_per_sigma_pm * sigma(input, 0);
+        let half_height_um = scaled(extent.half_length_um, size_pm, PER_MILLE);
+        let last_place = count_of(rules.vortex_places) - 1;
+        // Place `index` of the 8: −0.5 to +0.5 of the half-axis in even steps.
+        let place_pm = |index: i32| rules.vortex_span_pm * (2 * index - last_place) / last_place;
+        Vortex {
+            centre_um: (
+                scaled(extent.half_width_um, place_pm(iota(2)), PER_MILLE),
+                scaled(extent.half_length_um, place_pm(iota(3)), PER_MILLE),
+            ),
+            half_width_um: scaled(half_height_um, rules.vortex_aspect_pm, PER_MILLE),
+            half_height_um,
+            turns: 1 + sigma(input, 1) % count_of(rules.spiral_turn_choices),
+        }
+    }
+
+    fn place_of(&self, p: &CrownPoint) -> VortexPlace {
+        let dx_um = p.x_um - self.centre_um.0;
+        let dy_um = p.y_um - self.centre_um.1;
+        let squeezed_um = scaled(dx_um, self.half_height_um, self.half_width_um);
+        let (angle_mdeg, ring_um) = outline::polar_um(squeezed_um, dy_um);
+        VortexPlace {
+            reach_um: length_um(dx_um.into(), dy_um.into()),
+            ring_um,
+            angle_mdeg,
+        }
+    }
+
+    /// The pattern at `p`, where the bands alone give `outside_pm`: inside the oval a flat value
+    /// with the spiral on it, and a ridge along the outline either side.
+    fn value_pm(&self, p: &CrownPoint, outside_pm: i32, data: &StepA) -> i32 {
+        let place = self.place_of(p);
+        let width_um = data.relief.ridge_width_um;
+        let outline_pm = ridge_pm(self.distance_to_outline_um(&place), width_um, data);
+        if place.ring_um > self.half_height_um {
+            return outside_pm.max(outline_pm);
+        }
+        let inside_pm = data.crowns.pla.vortex_inside_pm;
+        inside_pm
+            .max(outline_pm)
+            .max(self.spiral_pm(&place, width_um, data))
+    }
+
+    /// The distance along the ray from the centre to the outline, which stands `half_height_um`
+    /// out in the squeezed frame.
+    fn distance_to_outline_um(&self, place: &VortexPlace) -> i32 {
+        if place.ring_um == 0 {
+            return self.half_height_um;
+        }
+        let gap_um = (place.ring_um - self.half_height_um).abs();
+        scaled(place.reach_um, gap_um, place.ring_um)
+    }
+
+    /// The Archimedean spiral of `turns` turns from the centre to the outline: its arms stand at
+    /// `out · turns = angle / 360° + m`, `out` being how far out of the oval's radius a point is.
+    fn spiral_pm(&self, place: &VortexPlace, width_um: i32, data: &StepA) -> i32 {
+        let out_pm = scaled(PER_MILLE, place.ring_um, self.half_height_um);
+        let angle_pm = scaled(PER_MILLE, place.angle_mdeg, FULL_TURN_MDEG);
+        let phase_pm = out_pm * self.turns - angle_pm;
+        let arm = (phase_pm + PER_MILLE / 2).div_euclid(PER_MILLE);
+        let beside_pm = phase_pm - arm.clamp(0, self.turns - 1) * PER_MILLE;
+        let distance_um = scaled(beside_pm, place.reach_um, out_pm.max(1) * self.turns);
+        ridge_pm(distance_um, width_um, data)
+    }
+}
+
+// Engineering: the truss wheel (ADD L672).
+
+/// The spokes the crown shows (n = k + 2) and whether that is the tag's count.
+fn eng_spokes(input: &CrownInput, data: &StepA) -> (u32, bool) {
+    let rules = &data.crowns.eng;
+    let wanted = u32::from(input.k) + rules.spokes_from_k;
+    let limit = readable_around(input.tier, data);
+    count_or_smallest(wanted, rules.smallest_spokes, limit)
+}
+
+fn eng_pattern(input: &CrownInput, p: &CrownPoint, data: &StepA) -> Pattern {
+    let wheel = Wheel::of(input, data);
+    let f_pm = wheel
+        .hub_pm(p)
+        .max(wheel.rim_pm(p))
+        .max(wheel.spoke_pm(p))
+        .max(wheel.chord_pm(p));
+    Pattern {
+        f_pm,
+        shown: wheel.shown,
+    }
+}
+
+/// A truss wheel: what one crown's parameters make of its hub, spokes, chords, rim and teeth.
+struct Wheel<'a> {
+    data: &'a StepA,
+    tier: u8,
+    turn_mdeg: i32,
+    spokes: i32,
+    shown: bool,
+    hub_edge_pm: i32,
+    rim_edge_pm: i32,
+    /// How far a spoke has turned by the rim.
+    rim_twist_mdeg: i32,
+    /// How much wider a spoke is at the hub than at the rim.
+    hub_taper_um: i32,
+    teeth: i32,
+    has_chords: bool,
+}
+
+impl<'a> Wheel<'a> {
+    fn of(input: &CrownInput, data: &'a StepA) -> Wheel<'a> {
+        let rules = &data.crowns.eng;
+        let iota = |index: usize| i32::from(input.iota[index]);
+        let (spokes, shown) = eng_spokes(input, data);
+        let per_spoke = rules.teeth_per_spoke[(sigma(input, 1) % 2) as usize];
+        let limit = readable_around(input.tier, data);
+        let (teeth, _) = count_or_smallest(spokes * per_spoke, 0, limit);
+        Wheel {
+            data,
+            tier: input.tier,
+            turn_mdeg: turn_mdeg(input, data),
+            spokes: count_of(spokes),
+            shown,
+            hub_edge_pm: rules.hub_base_pm + rules.hub_per_iota_pm * iota(0),
+            rim_edge_pm: PER_MILLE - (rules.rim_base_pm + rules.rim_per_iota_pm * iota(2)),
+            rim_twist_mdeg: rules.twist_per_iota_mdeg * iota(1),
+            hub_taper_um: rules.taper_per_iota_um * iota(3),
+            teeth: count_of(teeth),
+            has_chords: sigma(input, 0) % 2 == 1,
+        }
+    }
+
+    fn sector_mdeg(&self) -> i32 {
+        FULL_TURN_MDEG / self.spokes
+    }
+
+    /// The twist of the spokes at `u_pm`: it grows outward.
+    fn twist_mdeg(&self, u_pm: i32) -> i32 {
+        scaled(self.rim_twist_mdeg, u_pm, PER_MILLE)
+    }
+
+    /// The angle of `p` as the spokes see it: a multiple of a sector on a spoke.
+    fn untwisted_mdeg(&self, p: &CrownPoint) -> i32 {
+        p.phi_mdeg - self.twist_mdeg(p.u_pm)
+    }
+
+    fn hub_pm(&self, p: &CrownPoint) -> i32 {
+        if p.u_pm < self.hub_edge_pm {
+            PER_MILLE
+        } else {
+            0
+        }
+    }
+
+    fn rim_pm(&self, p: &CrownPoint) -> i32 {
+        if p.u_pm <= self.rim_edge_pm {
+            0
+        } else if self.in_tooth_gap(p) {
+            self.data.crowns.eng.tooth_low_pm
+        } else {
+            PER_MILLE
+        }
+    }
+
+    /// Teeth and gaps each take half the tooth pitch, a tooth standing on each spoke.
+    fn in_tooth_gap(&self, p: &CrownPoint) -> bool {
+        if self.teeth == 0 {
+            return false;
+        }
+        let pitch_mdeg = FULL_TURN_MDEG / self.teeth;
+        let from_tooth_mdeg = offset_from_multiple_mdeg(self.untwisted_mdeg(p), pitch_mdeg);
+        from_tooth_mdeg.abs() > pitch_mdeg / 4
+    }
+
+    /// The spokes: ridges 1.4 mm wide at the rim and wider toward the hub.
+    fn spoke_pm(&self, p: &CrownPoint) -> i32 {
+        let beside_mdeg = offset_from_multiple_mdeg(self.untwisted_mdeg(p), self.sector_mdeg());
+        let beside_um = arc_um(distance_from_centre_um(p), beside_mdeg);
+        let taper_um = scaled(self.hub_taper_um, PER_MILLE - p.u_pm, PER_MILLE);
+        let width_um = self.data.relief.ridge_width_um + taper_um;
+        ridge_pm(beside_um, width_um, self.data)
+    }
+
+    /// With σ0 odd, a ridge from each spoke at `chord_inner_pm` to the next spoke at the rim's
+    /// inner edge.
+    fn chord_pm(&self, p: &CrownPoint) -> i32 {
+        if !self.has_chords {
+            return 0;
+        }
+        let sector = self.untwisted_mdeg(p).rem_euclid(FULL_TURN_MDEG) / self.sector_mdeg();
+        let at = (p.x_um, p.y_um);
+        let nearest_um = (sector - 1..=sector + 1)
+            .map(|from_spoke| distance_to_segment_um(at, self.chord_um(from_spoke)))
+            .fold(i32::MAX, i32::min);
+        ridge_pm(nearest_um, self.data.relief.ridge_width_um, self.data)
+    }
+
+    fn chord_um(&self, from_spoke: i32) -> ((i32, i32), (i32, i32)) {
+        let inner_pm = self.data.crowns.eng.chord_inner_pm;
+        (
+            self.spoke_point_um(from_spoke, inner_pm),
+            self.spoke_point_um(from_spoke + 1, self.rim_edge_pm),
+        )
+    }
+
+    /// The centre line of spoke number `spoke` at `u_pm`, in the crown's frame.
+    fn spoke_point_um(&self, spoke: i32, u_pm: i32) -> (i32, i32) {
+        let phi_mdeg = spoke * self.sector_mdeg() + self.twist_mdeg(u_pm);
+        let outline_mdeg = phi_mdeg + self.turn_mdeg;
+        let radius_um = crown_radius_um(Field::ENG, outline_mdeg, self.tier, self.data);
+        outline::unit_um(phi_mdeg, scaled(radius_um, u_pm, PER_MILLE))
+    }
+}
+
+// Physics: the Chladni figure (ADD L674).
+
+/// The half waves of the figure, and whether they are the tag's.
+struct Waves {
+    n: u32,
+    m: u32,
+    shown: bool,
+}
+
+/// (n, m) = (k, k + 2 + σ0 mod 2), shown only while m half waves fit at 3 mm; else (1, 2).
+fn phy_waves(input: &CrownInput, data: &StepA) -> Waves {
+    let rules = &data.crowns.phy;
+    let k = u32::from(input.k);
+    let wanted = k + rules.m_from_k + (sigma(input, 0) % 2) as u32;
+    let limit = readable_across(input.tier, data);
+    let (m, shown) = count_or_smallest(wanted, rules.fallback.1, limit);
+    let n = if shown { k } else { rules.fallback.0 };
+    Waves { n, m, shown }
+}
+
+fn phy_pattern(input: &CrownInput, p: &CrownPoint, data: &StepA) -> Pattern {
+    let rules = &data.crowns.phy;
+    let waves = phy_waves(input, data);
+    let iota = |index: usize| i32::from(input.iota[index]);
+    let plate = Plate {
+        n: waves.n,
+        m: waves.m,
+        sign: if iota(0) % 2 == 0 { 1 } else { -1 },
+        zoom_pm: rules.zoom_base_pm + rules.zoom_per_iota_pm * iota(1),
+        shift_steps: iota(3),
+        phase_steps: count_of(rules.phase_steps),
+        radius_um: p.crown_radius_um,
+    };
+    let width_um = rules.ridge_base_um + rules.ridge_per_iota_um * iota(2);
+    let distance_um = plate.distance_to_nodal_line_um(p.x_um, p.y_um);
+    Pattern {
+        f_pm: ridge_pm(distance_um, width_um, data),
+        shown: waves.shown,
+    }
+}
+
+/// The cosine and sine of one phase.
+struct Wave {
+    cos: f64,
+    sin: f64,
+}
+
+impl Wave {
+    fn at(phase_mdeg: i32) -> Wave {
+        let angle = outline::rad(phase_mdeg);
+        Wave {
+            cos: libm::cos(angle),
+            sin: libm::sin(angle),
+        }
+    }
+}
+
+/// The plate of one crown: where `g = cos(nπX)cos(mπY) − σ cos(mπX)cos(nπY)` vanishes, X and Y
+/// being the crown's x and y over its radius, zoomed, and X slid by `shift_steps` of the
+/// `phase_steps` in a half wave.
+struct Plate {
+    n: u32,
+    m: u32,
+    /// σ of ADD L674: +1 or −1.
+    sign: i32,
+    zoom_pm: i32,
+    shift_steps: i32,
+    phase_steps: i32,
+    radius_um: i32,
+}
+
+impl Plate {
+    /// The phase of `waves` half waves at `along_um` from the centre: π · waves · zoom · along
+    /// over the radius.
+    fn phase_mdeg(&self, waves: u32, along_um: i32) -> i32 {
+        let half_turn = i64::from(HALF_TURN_MDEG);
+        let scale = i64::from(PER_MILLE) * i64::from(self.radius_um);
+        let phase = half_turn * i64::from(waves) * i64::from(along_um) * i64::from(self.zoom_pm);
+        within_turn(phase / scale)
+    }
+
+    /// X slid by `shift_steps / phase_steps` of a half wave of the n waves, as a phase of
+    /// `waves` half waves.
+    fn slide_mdeg(&self, waves: u32) -> i32 {
+        let half_turn = i64::from(HALF_TURN_MDEG);
+        let slide = half_turn * i64::from(waves) * i64::from(self.shift_steps);
+        within_turn(slide / (i64::from(self.phase_steps) * i64::from(self.n)))
+    }
+
+    fn wave_across(&self, waves: u32, x_um: i32) -> Wave {
+        Wave::at(self.phase_mdeg(waves, x_um) + self.slide_mdeg(waves))
+    }
+
+    fn wave_along(&self, waves: u32, y_um: i32) -> Wave {
+        Wave::at(self.phase_mdeg(waves, y_um))
+    }
+
+    /// `|g| / |∇g|`, the first-order distance to the nodal line, from the analytic gradient.
+    fn distance_to_nodal_line_um(&self, x_um: i32, y_um: i32) -> i32 {
+        let (nx, mx) = (
+            self.wave_across(self.n, x_um),
+            self.wave_across(self.m, x_um),
+        );
+        let (ny, my) = (self.wave_along(self.n, y_um), self.wave_along(self.m, y_um));
+        let (n, m, sign) = (f64::from(self.n), f64::from(self.m), f64::from(self.sign));
+        let height = nx.cos * my.cos - sign * mx.cos * ny.cos;
+        let slope_x = PI * (sign * m * mx.sin * ny.cos - n * nx.sin * my.cos);
+        let slope_y = PI * (sign * n * mx.cos * ny.sin - m * nx.cos * my.sin);
+        let steepness = libm::sqrt(slope_x * slope_x + slope_y * slope_y);
+        self.distance_um(
+            rounded(height * MILLIONTHS),
+            rounded(steepness * THOUSANDTHS),
+        )
+    }
+
+    /// `|g| · radius / (steepness · zoom)` in µm, from g in millionths and the steepness (per
+    /// unit of X) in thousandths. Where the gradient vanishes the line is far off.
+    fn distance_um(&self, height_micro: i32, steepness_milli: i32) -> i32 {
+        if steepness_milli == 0 {
+            return i32::MAX;
+        }
+        let height = i64::from(height_micro).abs() * i64::from(self.radius_um);
+        let distance = height / (i64::from(steepness_milli) * i64::from(self.zoom_pm));
+        i32::try_from(distance).unwrap_or(i32::MAX)
+    }
+}
+
+fn within_turn(phase_mdeg: i64) -> i32 {
+    (phase_mdeg % i64::from(FULL_TURN_MDEG)) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::Glyphs;
+    use crate::height::{Tally, build_tally};
+    use crate::raster::Region;
+    use crate::seed::Casting;
+    use crate::spec::{TallyKind, TallySpec};
+    use crate::testkit::{cast_for, index_at_um, owner};
+    use af_cards::use_row::Area;
+
+    const STEP_UM: i32 = 100;
+    /// The floor of a tier 3 crown: 4 mm of tread and three risers of 2 mm.
+    const TIER_3_FLOOR: i32 = 1_000;
+
+    fn spec_of(card_id: &str, field: Field, tier: u8, k: u8) -> TallySpec {
+        TallySpec {
+            card_id: card_id.to_string(),
+            kind: TallyKind::Real,
+            field,
+            tier,
+            primary_k: k,
+            second_k: None,
+            areas: Some([Area::Science, Area::Planet, Area::People]),
+            braid: None,
+        }
+    }
+
+    fn input_of<'a>(spec: &'a TallySpec, casting: &'a Casting) -> CrownInput<'a> {
+        CrownInput {
+            field: spec.field,
+            k: spec.primary_k,
+            tier: spec.tier,
+            card_id: &spec.card_id,
+            iota: casting.iota,
+            seed: &casting.seed,
+        }
+    }
+
+    fn build(spec: &TallySpec, casting: &Casting) -> Tally {
+        build_tally(
+            spec,
+            casting,
+            &owner(),
+            &StepA::builtin(),
+            &Glyphs::builtin(),
+        )
+    }
+
+    /// The first card of a family whose species parameter σ`index` is `wanted`.
+    fn card_with_sigma(family: &str, index: u32, wanted: u8) -> String {
+        (0..)
+            .map(|number| format!("test:{family}-{number}"))
+            .find(|id| species(id, index) == wanted)
+            .expect("some card id has every species value")
+    }
+
+    #[test]
+    fn the_count_limits_per_tier() {
+        let d = StepA::builtin();
+        let across: Vec<u32> = (1..=5).map(|tier| readable_across(tier, &d)).collect();
+        assert_eq!(across, [11, 10, 8, 7, 5]);
+        let around: Vec<u32> = (2..=4).map(|tier| readable_around(tier, &d)).collect();
+        assert_eq!(around, [31, 27, 22]);
+    }
+
+    #[test]
+    fn a_count_above_the_tier_limit_falls_back_to_the_smallest_form() {
+        // PLA, the relic tag (k 6) at tier 4: 8 bands against a limit of 7.
+        assert_eq!(count_or_smallest(8, 3, 7), (3, false));
+        // PLA k 3 at tier 3.
+        assert_eq!(count_or_smallest(5, 3, 8), (5, true));
+        let shown_by = |tier: u8, k: u8| {
+            let spec = spec_of("test:pla-limit", Field::PLA, tier, k);
+            build(&spec, &cast_for(&spec.card_id)).halves[0].count_shown
+        };
+        assert!(!shown_by(4, 6));
+        assert!(shown_by(3, 3));
+    }
+
+    #[test]
+    fn pla_tier_3_k_3_shows_five_bands_after_filtering() {
+        // σ0 = 0 makes the vortex smallest and ι2 = 7 puts its centre half a half-width to the
+        // right, so its left edge stands 0.8 mm right of the column x = 0 and no band of that
+        // column is covered. No wave (ι0 = 0), depth 1.6 mm (ι4 = 0) and no dome (ι5 = 0) leave
+        // each band exactly 0.4 or 0.8 of 1.6 mm high.
+        let id = card_with_sigma("pla", 0, 0);
+        let spec = spec_of(&id, Field::PLA, 3, 3);
+        let casting = Casting {
+            iota: [0, 0, 7, 0, 0, 0, 0, 0],
+            ..cast_for(&id)
+        };
+        let raster = build(&spec, &casting).raster;
+        // The sample column at x = −50 µm, from the front to the back of the crown.
+        let column: Vec<(i32, bool)> = (0..raster.height)
+            .rev()
+            .map(|row| raster.index(249, row))
+            .filter_map(|at| match raster.region[at] {
+                Region::Crown { high, .. } => Some((raster.z[at] - TIER_3_FLOOR, high)),
+                _ => None,
+            })
+            .collect();
+        let changes = column.windows(2).filter(|pair| pair[0].1 != pair[1].1);
+        assert_eq!(changes.count() + 1, 5);
+        for (height, high) in column {
+            assert_eq!(height, if high { 128 } else { 64 });
+        }
+    }
+
+    /// Whether the crown sample at each half degree round the circle u = 0.6 is high.
+    fn high_round_the_middle(tally: &Tally, tier: u8) -> Vec<bool> {
+        let data = StepA::builtin();
+        let s_pm = crown_s_pm(tier, &data.steps);
+        (0..720)
+            .map(|step| {
+                let theta_mdeg = step * 500;
+                let rho_um = outline::rho_um(Field::ENG, theta_mdeg, &data.outline);
+                let radius_um = scaled(scaled(rho_um, s_pm, PER_MILLE), 600, PER_MILLE);
+                let at_um = outline::unit_um(theta_mdeg, radius_um);
+                let at = index_at_um(&tally.raster, at_um, STEP_UM);
+                matches!(tally.raster.region[at], Region::Crown { high: true, .. })
+            })
+            .collect()
+    }
+
+    /// The runs of `true` going once round the circle.
+    fn runs_round(high: &[bool]) -> usize {
+        let count = high.len();
+        (0..count)
+            .filter(|&at| high[at] && !high[(at + count - 1) % count])
+            .count()
+    }
+
+    #[test]
+    fn eng_k_4_shows_six_spokes_around_the_middle_of_the_crown() {
+        // With σ0 odd a chord also crosses the circle between two spokes (plan D9); those runs
+        // are not spokes, so such a crown shows the six spokes among more runs.
+        for sigma_0 in [0, 1] {
+            let id = card_with_sigma("eng", 0, sigma_0);
+            let casting = cast_for(&id);
+            let t = build(&spec_of(&id, Field::ENG, 2, 4), &casting);
+            let high = high_round_the_middle(&t, 2);
+            // Spoke j at u = 0.6 stands at j · 60° + 3° ι1 (the twist) + 45° ι6 (the turn).
+            let (twist, turn) = (usize::from(casting.iota[1]), usize::from(casting.iota[6]));
+            let spoke_step = |spoke: usize| (120 * spoke + 6 * twist + 90 * turn) % 720;
+            assert!(
+                (0..6).all(|spoke| high[spoke_step(spoke)]),
+                "σ0 = {sigma_0}"
+            );
+            let runs = runs_round(&high);
+            if sigma_0 == 0 {
+                assert_eq!(runs, 6);
+            } else {
+                assert!(runs >= 6, "{runs} runs");
+            }
+        }
+    }
+
+    #[test]
+    fn phy_falls_back_to_1_2_when_m_half_waves_do_not_fit() {
+        let data = StepA::builtin();
+        let spec = spec_of("test:phy-waves", Field::PHY, 5, 4);
+        let casting = cast_for(&spec.card_id);
+        let input = input_of(&spec, &casting);
+        let waves = phy_waves(&input, &data); // m = 6 or 7 against readable_across(5) = 5
+        assert_eq!((waves.n, waves.m, waves.shown), (1, 2, false));
+        assert!(!count_shown(&input, &data));
+
+        let spec = spec_of("test:phy-waves", Field::PHY, 2, 2);
+        let input = input_of(&spec, &casting);
+        let waves = phy_waves(&input, &data);
+        assert_eq!(waves.n, 2);
+        assert!([4, 5].contains(&waves.m), "m = {}", waves.m);
+        assert!(waves.shown && count_shown(&input, &data));
+    }
+
+    #[test]
+    fn the_crown_turns_by_iota_6() {
+        // ι3 = 3 slides the figure along x, which breaks the quarter-turn symmetry that the
+        // nodal lines of this family otherwise have, so that the turn can be seen.
+        let spec = spec_of("test:phy-turn", Field::PHY, 3, 3);
+        let casting_turned_by = |turn: u8| {
+            let mut iota = cast_for(&spec.card_id).iota;
+            (iota[3], iota[6]) = (3, turn);
+            // No mark: its beads would stand differently against the turned crown's filters.
+            Casting {
+                iota,
+                mark: 0,
+                ..cast_for(&spec.card_id)
+            }
+        };
+        let upright = build(&spec, &casting_turned_by(0)).raster;
+        let turned = build(&spec, &casting_turned_by(2)).raster;
+        let last = turned.width - 1;
+        let (mut crown, mut differing, mut unturned_differing) = (0, 0, 0);
+        for row in 0..turned.height {
+            for col in 0..turned.width {
+                let at = turned.index(col, row);
+                if !matches!(turned.region[at], Region::Crown { .. }) {
+                    continue;
+                }
+                crown += 1;
+                // A quarter turn counter-clockwise takes (last − row, col) to (col, row).
+                let from = upright.index(last - row, col);
+                differing += usize::from(upright.z[from] != turned.z[at]);
+                unturned_differing += usize::from(upright.z[at] != turned.z[at]);
+            }
+        }
+        assert!(crown > 0);
+        assert!(differing * 50 <= crown, "{differing} of {crown} differ");
+        assert!(unturned_differing * 50 > crown, "the turn changed nothing");
+    }
+
+    #[test]
+    fn a_crown_point_is_seen_in_the_frame_turned_back_by_iota_6() {
+        let spec = spec_of("test:phy-point", Field::PHY, 2, 3);
+        let data = StepA::builtin();
+        let mut casting = cast_for(&spec.card_id);
+        let seen = |casting: &Casting| {
+            let input = input_of(&spec, casting);
+            let p = CrownPoint::new(0, -10_000, 20_000, &input, &data);
+            (p.u_pm, p.phi_mdeg, p.x_um, p.y_um)
+        };
+        casting.iota[TURN_IOTA] = 0;
+        assert_eq!(seen(&casting), (500, 270_000, 0, -10_000));
+        // Turned a quarter, the front is the crown's left.
+        casting.iota[TURN_IOTA] = 2;
+        assert_eq!(seen(&casting), (500, 180_000, -10_000, 0));
+    }
+
+    #[test]
+    fn a_ridge_is_full_on_its_top_and_half_at_its_edge() {
+        let d = StepA::builtin();
+        let width_um = d.relief.ridge_width_um;
+        let edge_um = d.relief.ridge_edge_um;
+        let ridge_at = |distance_um: i32| ridge_pm(distance_um, width_um, &d);
+        assert_eq!(ridge_at(0), 1_000);
+        assert_eq!(ridge_at(width_um / 2), 500);
+        assert_eq!(ridge_at(-width_um / 2), 500);
+        assert_eq!(ridge_at(width_um / 2 + edge_um), 0);
+    }
+
+    #[test]
+    fn relief_depth_and_dome_follow_iota_4_and_5() {
+        let d = StepA::builtin();
+        let relief_at = |u_pm: i32, iota: [u8; 8]| relief_10um(1_000, u_pm, &iota, 1_000, &d);
+        // D = 1.6 mm, no dome at the edge.
+        assert_eq!(relief_at(1_000, [0, 0, 0, 0, 0, 0, 0, 0]), 160);
+        // D = 1.6 + 0.91 mm, dome 0.98 mm at the centre.
+        assert_eq!(relief_at(0, [0, 0, 0, 0, 7, 7, 0, 0]), 251 + 98);
+    }
+}
