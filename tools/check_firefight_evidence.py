@@ -33,7 +33,8 @@ REVIEW_CHECKLIST = (
     "Use selected, recalled, attack_mode, advancing and holding to review box "
     "selection, group recall, the A hint, attack-move and Hold. Live checks for "
     "double-click and right-click on an enemy are still needed.",
-    "Inspect the dedicated ping still, when available, for the HUD edge marker. "
+    "Inspect firefight-ping-ping.png for the HUD edge marker and compare it with "
+    "the optional firefight-ping-contact.png. The marker may appear in only one frame. "
     "Confirm in live play that the attacked squad is off-screen and the player notices "
     "the under-attack ping.",
     "Use advancing and contact as context for the attack-move halt. Check in "
@@ -76,15 +77,15 @@ def capture_status(path):
     return "PRESENT"
 
 
-def inventory_captures(playtest_dir, tag, labels):
+def inventory_captures(playtest_dir, tag, labels, *, optional_labels=()):
     walk_dir = playtest_dir / f"walk-{tag}"
     print(f"M3 T13 retained captures in {walk_dir}")
     present = 0
-    for label in labels:
+    for label in labels + optional_labels:
         path = walk_dir / f"{tag}-{label}.png"
         status = capture_status(path)
         print(f"  {status}  {path.name}")
-        present += status == "PRESENT"
+        present += status == "PRESENT" and label in labels
     return present
 
 
@@ -111,7 +112,9 @@ def main():
     zoom_present = sum(
         inventory_captures(playtest_dir, tag, ZOOM_CAPTURES) for tag in ZOOM_TAGS
     )
-    ping_present = inventory_captures(playtest_dir, "firefight-ping", ("ping",))
+    ping_present = inventory_captures(
+        playtest_dir, "firefight-ping", ("ping",), optional_labels=("contact",)
+    )
 
     complete = present == len(CAPTURES)
     summary = "complete" if complete else "incomplete"
