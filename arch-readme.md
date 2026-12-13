@@ -145,6 +145,7 @@ AC49 admits hover entries and visible keyboard focus moves once per 45 ms across
 - `crates/af_home/tests/golden.rs` records and verifies the home clock fixture, events and final state.
 - `crates/af_headless/src/homes.rs` runs, verifies and re-records home logs.
 - `crates/af_headless/tests/home.rs` exercises the three home commands through the binary.
+- `crates/aetherfall/src/home/hud_alerts.rs` draws the Home HUD's selection panel and alerts bar (M11 T10): the Bench panel with its bench-days bar, "Stop (S)" and "Fly to hall", the Weigh House board with its fixed numbers, measures, faction cards and twelve discoveries, the place panels, and the alert buttons that `HomeAlerts` (Tab) cycles and a click takes and flies from. The panel is rebuilt when the kind of selection changes and the bar when the alert list does; every line it writes is one filtered query per marker.
 
 ## Tally
 

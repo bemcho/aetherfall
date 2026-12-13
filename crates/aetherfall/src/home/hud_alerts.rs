@@ -1,0 +1,938 @@
+//! The selection panel (M11 T10, R35), whose Weigh House board is the Table's own board, and the
+//! alerts bar that Tab cycles and a click flies from.
+//!
+//! The panel is built for the kind of selection it shows and rebuilt when that kind changes; its
+//! lines are written from the model, one filtered query per marker. The bar is rebuilt whenever
+//! the alert list changes, because `widgets::button` writes an alert's words as its face.
+
+use af_cards::use_row::Measure;
+use af_home::{
+    command::{HomeAction, HomeEvent},
+    time::{HomeTick, day_of},
+};
+use bevy::{prelude::*, ui_widgets::Activate};
+use gt_settings::{Actions, settings_closed};
+
+use super::{
+    PreviewTable,
+    driver::{HomeEventMsg, HomeGame, HomeSystems},
+    hud::{
+        BOARD_MEASURES, BoardCause, BoardValue, HomeHud, HudState, fly, sync_board, sync_text,
+        update_hud_state, write_text,
+    },
+    hud_model::{Alert, Alerts, BenchView, CARD_FACTIONS, SelectionView, alert_for},
+    layout::Place,
+    text::{HomeText, faction_name, measure_name},
+};
+use crate::{
+    Action, AppState,
+    driver::LookAt,
+    pause::pause_closed,
+    ui_theme::{UiFont, UiTheme},
+    widgets::{self, Corner},
+};
+
+// Look values (owner decision 2026-12-11): the panel holds the research detail line's sixty
+// characters without wrapping, its bar is as wide as the covenant stack's, and its gap is tight so
+// the Weigh House board's thirty lines still stand on a 720 px screen.
+const PANEL_WIDTH_PX: f32 = 420.0;
+const PANEL_GAP_PX: f32 = 3.0;
+const BENCH_BAR_PX: f32 = 160.0;
+
+/// The board's fixed numbers: lift, load and headroom (V2 L1520).
+const BOARD_FIXED_LINES: u8 = 3;
+/// The five lines of a faction's card: field, method, blind spot, favours, wary of.
+const CARD_LINES: u8 = 5;
+
+/// The alerts the bar lists, newest first: app state only, never saved (HOME A12).
+#[derive(Resource, Default)]
+pub struct HomeAlerts(pub Alerts);
+
+/// One alert's click target; its index counts from the newest alert.
+#[derive(Component)]
+pub struct AlertButton(pub usize);
+
+/// The words one alert's button shows, numbered as `AlertButton`.
+#[derive(Component)]
+pub struct AlertText(pub usize);
+
+/// The selection panel's title.
+#[derive(Component)]
+pub struct SelTitle;
+
+/// The Bench a Bench selection shows.
+#[derive(Component)]
+pub struct SelFaction;
+
+/// The job a Bench works.
+#[derive(Component)]
+pub struct SelJob;
+
+/// What that job costs or pays.
+#[derive(Component)]
+pub struct SelDetail;
+
+/// A Bench's bench-days: done of needed.
+#[derive(Component)]
+pub struct SelBenchDays;
+
+/// When a Bench's job ends, or why it does not.
+#[derive(Component)]
+pub struct SelDue;
+
+/// The selection panel's "Stop (S)".
+#[derive(Component)]
+pub struct StopButton;
+
+/// The selection panel's "Fly to hall".
+#[derive(Component)]
+pub struct FlyToButton;
+
+/// One of the board's three fixed numbers.
+#[derive(Component)]
+pub struct BoardFixedLine(pub u8);
+
+/// One line of a faction's card, by card and line.
+#[derive(Component)]
+pub struct FactionCardText(pub u8, pub u8);
+
+/// One of the Tidewardens' starting discoveries.
+#[derive(Component)]
+pub struct StartingDiscovery(pub u8);
+
+/// One line of a selected place, or of the Weigh House's lines area.
+#[derive(Component)]
+pub struct PlaceLine(pub u8);
+
+/// The body the panel was built for; a change of it rebuilds the panel.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum SelectionBody {
+    Bench,
+    WeighHouse,
+    Place,
+}
+
+impl SelectionBody {
+    fn of(view: &SelectionView) -> Self {
+        match view {
+            SelectionView::Bench(_) => Self::Bench,
+            SelectionView::WeighHouse(_) => Self::WeighHouse,
+            SelectionView::Place { .. } => Self::Place,
+        }
+    }
+}
+
+/// A Bench's progress bar; its fill is the bar's only child.
+#[derive(Component)]
+struct BenchBar;
+
+/// The alerts bar's surface.
+#[derive(Component)]
+struct AlertsBar;
+
+/// Register the selection panel, the alerts bar and the Tab key that cycles the alerts.
+pub(crate) fn add(app: &mut App) {
+    app.init_resource::<HomeAlerts>()
+        .add_systems(
+            Update,
+            (
+                collect_alerts.run_if(resource_exists::<HomeGame>),
+                sync_alerts_bar.after(collect_alerts),
+                sync_selection_panel
+                    .after(update_hud_state)
+                    .before(sync_board),
+                sync_sel_title.after(sync_selection_panel),
+                sync_sel_faction.after(sync_selection_panel),
+                sync_bench_lines.after(sync_selection_panel),
+                sync_bench_bar.after(sync_selection_panel),
+                sync_stop_button.after(sync_selection_panel),
+                sync_board_lines.after(sync_selection_panel),
+                sync_place_lines.after(sync_selection_panel),
+            )
+                .in_set(HomeSystems::Sync)
+                .run_if(in_state(AppState::Home)),
+        )
+        .add_systems(
+            Update,
+            tab_alerts
+                .run_if(in_state(AppState::Home))
+                .run_if(pause_closed)
+                .run_if(settings_closed()),
+        );
+}
+
+/// Fill the alert list from the frame's events, one home step at a time: a step's events decide
+/// where its alerts stand.
+fn collect_alerts(
+    mut events: MessageReader<HomeEventMsg>,
+    game: Res<HomeGame>,
+    look: Res<PreviewTable>,
+    mut alerts: ResMut<HomeAlerts>,
+) {
+    let messages: Vec<HomeEventMsg> = events.read().cloned().collect();
+    let mut raised = Vec::new();
+    for step in messages.chunk_by(|left, right| left.tick == right.tick) {
+        step_alerts(step[0].tick, step, &game, &look, &mut raised);
+    }
+    for alert in raised {
+        info!("Home alert {}: {}", alert.kind.name(), alert.text);
+        alerts.0.push(alert);
+    }
+}
+
+fn step_alerts(
+    tick: HomeTick,
+    step: &[HomeEventMsg],
+    game: &HomeGame,
+    look: &PreviewTable,
+    raised: &mut Vec<Alert>,
+) {
+    let day = day_of(tick);
+    let events: Vec<HomeEvent> = step.iter().map(|msg| msg.event.clone()).collect();
+    for event in &events {
+        let found = alert_for(
+            event,
+            &events,
+            day,
+            game.sim.ledger(),
+            game.sim.data(),
+            &look.text,
+            &look.layout,
+        );
+        if let Some(alert) = found {
+            raised.push(alert);
+        }
+    }
+}
+
+/// Tab shows the next alert and flies to it, leaving the alert in the list.
+fn tab_alerts(
+    actions: Res<Actions<Action>>,
+    mut alerts: ResMut<HomeAlerts>,
+    look: Res<PreviewTable>,
+    mut looks: MessageWriter<LookAt>,
+) {
+    if !actions.just_pressed(Action::HomeAlerts) {
+        return;
+    }
+    let Some(place) = alerts.0.next().and_then(|alert| alert.place) else {
+        return;
+    };
+    fly(&look.layout, place, &mut looks);
+}
+
+/// A click takes its alert off the list and flies to it.
+fn on_alert_click(
+    activate: On<Activate>,
+    buttons: Query<&AlertButton>,
+    mut alerts: ResMut<HomeAlerts>,
+    look: Res<PreviewTable>,
+    mut looks: MessageWriter<LookAt>,
+) {
+    let Ok(button) = buttons.get(activate.entity) else {
+        return;
+    };
+    let Some(alert) = alerts.0.take(button.0) else {
+        return;
+    };
+    if let Some(place) = alert.place {
+        fly(&look.layout, place, &mut looks);
+    }
+}
+
+/// Spawn the bar with one button per alert, or drop it when no alert is left.
+fn sync_alerts_bar(
+    mut commands: Commands,
+    theme: Res<UiTheme>,
+    alerts: Res<HomeAlerts>,
+    bars: Query<Entity, With<AlertsBar>>,
+    texts: Query<&AlertText>,
+) {
+    let list = alerts.0.list();
+    let built = !bars.is_empty();
+    let wanted = !list.is_empty();
+    if !alerts.is_changed() && built == wanted && texts.iter().count() == list.len() {
+        return;
+    }
+    for bar in &bars {
+        commands.entity(bar).despawn();
+    }
+    if !wanted {
+        return;
+    }
+    commands
+        .spawn((
+            HomeHud,
+            DespawnOnExit(AppState::Home),
+            AlertsBar,
+            widgets::panel(Corner::AboveStrip),
+        ))
+        .with_children(|bar| {
+            for (index, alert) in list.iter().enumerate() {
+                bar.spawn((
+                    HomeHud,
+                    widgets::button(&theme, alert.text.clone(), AlertButton(index)),
+                    AlertText(index),
+                ))
+                .observe(on_alert_click);
+            }
+        });
+}
+
+/// Build the panel for the kind of selection on screen, and rebuild it when that kind changes.
+fn sync_selection_panel(
+    mut commands: Commands,
+    theme: Res<UiTheme>,
+    state: Res<HudState>,
+    look: Res<PreviewTable>,
+    panels: Query<(Entity, &SelectionBody)>,
+) {
+    let wanted = state
+        .0
+        .as_ref()
+        .and_then(|model| model.selection.as_ref())
+        .map(SelectionBody::of);
+    let built = panels.iter().next().map(|(_, body)| *body);
+    if built == wanted {
+        return;
+    }
+    for (panel, _) in &panels {
+        commands.entity(panel).despawn();
+    }
+    let Some(body) = wanted else {
+        return;
+    };
+    let root = commands
+        .spawn((
+            HomeHud,
+            DespawnOnExit(AppState::Home),
+            body,
+            widgets::panel_at(panel_node()),
+        ))
+        .id();
+    commands.entity(root).with_children(|panel| match body {
+        SelectionBody::Bench => spawn_bench_body(panel, &theme, &look.text),
+        SelectionBody::WeighHouse => spawn_weigh_house_body(panel, &theme, &look.text),
+        SelectionBody::Place => spawn_place_body(panel, &theme, &look.text),
+    });
+}
+
+/// The panel's place: the bottom right corner, growing upward, with its own width and gap.
+fn panel_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        right: Val::Px(widgets::PANEL_MARGIN_PX),
+        bottom: Val::Px(widgets::PANEL_MARGIN_PX),
+        width: Val::Px(PANEL_WIDTH_PX),
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(PANEL_GAP_PX),
+        padding: UiRect::all(Val::Px(widgets::PANEL_PAD_PX)),
+        ..default()
+    }
+}
+
+/// A line the sync writes: empty at spawn and marked, so only its own query touches it.
+fn model_line<M: Component>(
+    theme: &UiTheme,
+    marker: M,
+    px: f32,
+    role: UiFont,
+    ink: Color,
+) -> impl Bundle {
+    (HomeHud, marker, widgets::label(theme, "", px, role, ink))
+}
+
+/// A line whose words are settled at spawn.
+fn fixed_line(theme: &UiTheme, words: impl Into<String>, role: UiFont, ink: Color) -> impl Bundle {
+    (
+        HomeHud,
+        widgets::label(theme, words, widgets::SMALL_TEXT_PX, role, ink),
+    )
+}
+
+fn spawn_bench_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &HomeText) {
+    let secondary = UiTheme::SECONDARY_TEXT;
+    panel.spawn(model_line(
+        theme,
+        SelTitle,
+        widgets::TEXT_PX,
+        UiFont::Heading,
+        UiTheme::PRIMARY_TEXT,
+    ));
+    panel.spawn(model_line(
+        theme,
+        SelFaction,
+        widgets::SMALL_TEXT_PX,
+        UiFont::BodyMedium,
+        secondary,
+    ));
+    panel.spawn(model_line(
+        theme,
+        SelJob,
+        widgets::SMALL_TEXT_PX,
+        UiFont::Body,
+        UiTheme::PRIMARY_TEXT,
+    ));
+    panel.spawn(model_line(
+        theme,
+        SelDetail,
+        widgets::SMALL_TEXT_PX,
+        UiFont::Body,
+        secondary,
+    ));
+    panel.spawn((
+        HomeHud,
+        widgets::row(),
+        children![
+            fixed_line(
+                theme,
+                text.line("bench_view.days_label"),
+                UiFont::BodyMedium,
+                secondary
+            ),
+            model_line(
+                theme,
+                SelBenchDays,
+                widgets::SMALL_TEXT_PX,
+                UiFont::Mono,
+                UiTheme::PRIMARY_TEXT
+            ),
+        ],
+    ));
+    panel.spawn((
+        HomeHud,
+        BenchBar,
+        widgets::bar(0, BENCH_BAR_PX, UiTheme::ACCENT),
+    ));
+    panel.spawn(model_line(
+        theme,
+        SelDue,
+        widgets::SMALL_TEXT_PX,
+        UiFont::Body,
+        secondary,
+    ));
+    panel
+        .spawn((HomeHud, widgets::row()))
+        .with_children(|buttons| {
+            buttons
+                .spawn((
+                    HomeHud,
+                    widgets::button(theme, text.line("bench_view.stop"), StopButton),
+                ))
+                .observe(on_stop);
+            buttons
+                .spawn((
+                    HomeHud,
+                    widgets::button(theme, text.line("bench_view.fly_to"), FlyToButton),
+                ))
+                .observe(on_fly_to_hall);
+        });
+}
+
+fn spawn_weigh_house_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &HomeText) {
+    let secondary = UiTheme::SECONDARY_TEXT;
+    panel.spawn(model_line(
+        theme,
+        SelTitle,
+        widgets::TEXT_PX,
+        UiFont::Heading,
+        UiTheme::PRIMARY_TEXT,
+    ));
+    for line in 0..BOARD_FIXED_LINES {
+        panel.spawn(model_line(
+            theme,
+            BoardFixedLine(line),
+            widgets::SMALL_TEXT_PX,
+            UiFont::Mono,
+            UiTheme::PRIMARY_TEXT,
+        ));
+    }
+    for measure in BOARD_MEASURES {
+        spawn_board_row(panel, theme, text, measure);
+    }
+    panel
+        .spawn((HomeHud, widgets::column()))
+        .with_children(|lines| spawn_lines(lines, theme, text));
+    for card in [0_u8, 1] {
+        spawn_faction_card(panel, theme, text, card);
+    }
+    panel.spawn(fixed_line(
+        theme,
+        text.line("board.discoveries"),
+        UiFont::BodyMedium,
+        secondary,
+    ));
+    let discoveries = u8::try_from(text.list("starting_discoveries").len())
+        .expect("the starting discoveries fit a u8");
+    for index in 0..discoveries {
+        panel.spawn(model_line(
+            theme,
+            StartingDiscovery(index),
+            widgets::SMALL_TEXT_PX,
+            UiFont::Body,
+            secondary,
+        ));
+    }
+}
+
+/// One measure on the Weigh House board, filled by the board's own sync.
+fn spawn_board_row(
+    panel: &mut ChildSpawnerCommands,
+    theme: &UiTheme,
+    text: &HomeText,
+    measure: Measure,
+) {
+    panel.spawn((
+        HomeHud,
+        widgets::column(),
+        children![
+            (
+                HomeHud,
+                widgets::row(),
+                children![
+                    fixed_line(
+                        theme,
+                        measure_name(measure, text),
+                        UiFont::BodyMedium,
+                        UiTheme::SECONDARY_TEXT
+                    ),
+                    model_line(
+                        theme,
+                        BoardValue(measure),
+                        widgets::TEXT_PX,
+                        UiFont::Mono,
+                        UiTheme::PRIMARY_TEXT
+                    ),
+                ],
+            ),
+            model_line(
+                theme,
+                BoardCause(measure),
+                widgets::SMALL_TEXT_PX,
+                UiFont::Body,
+                UiTheme::SECONDARY_TEXT
+            ),
+        ],
+    ));
+}
+
+fn spawn_faction_card(
+    panel: &mut ChildSpawnerCommands,
+    theme: &UiTheme,
+    text: &HomeText,
+    card: u8,
+) {
+    let faction = CARD_FACTIONS[usize::from(card)];
+    panel
+        .spawn((HomeHud, widgets::column()))
+        .with_children(|body| {
+            body.spawn(fixed_line(
+                theme,
+                faction_name(faction, text),
+                UiFont::BodyMedium,
+                UiTheme::PRIMARY_TEXT,
+            ));
+            for line in 0..CARD_LINES {
+                body.spawn(model_line(
+                    theme,
+                    FactionCardText(card, line),
+                    widgets::SMALL_TEXT_PX,
+                    UiFont::Body,
+                    UiTheme::SECONDARY_TEXT,
+                ));
+            }
+        });
+}
+
+fn spawn_place_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &HomeText) {
+    panel.spawn(model_line(
+        theme,
+        SelTitle,
+        widgets::TEXT_PX,
+        UiFont::Heading,
+        UiTheme::PRIMARY_TEXT,
+    ));
+    panel
+        .spawn((HomeHud, widgets::column()))
+        .with_children(|lines| spawn_lines(lines, theme, text));
+}
+
+/// The lines area: the Tally Wall's Nine Falls, or a place's one line.
+fn spawn_lines(lines: &mut ChildSpawnerCommands, theme: &UiTheme, text: &HomeText) {
+    for index in 0..line_slots(text) {
+        lines.spawn(model_line(
+            theme,
+            PlaceLine(index),
+            widgets::SMALL_TEXT_PX,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ));
+    }
+}
+
+/// How many lines a lines area holds: the Tally Wall's Nine Falls is the longest (V2 L5558).
+fn line_slots(text: &HomeText) -> u8 {
+    u8::try_from(text.list("nine_falls").len()).expect("the Nine Falls fit a u8")
+}
+
+/// Stop the selected Bench's job.
+fn on_stop(_activate: On<Activate>, state: Res<HudState>, mut game: ResMut<HomeGame>) {
+    let Some(view) = bench_view(&state) else {
+        return;
+    };
+    if view.can_stop {
+        game.outbox.push(HomeAction::Stop { bench: view.bench });
+    }
+}
+
+/// Fly to the selected Bench's hall.
+fn on_fly_to_hall(
+    _activate: On<Activate>,
+    state: Res<HudState>,
+    look: Res<PreviewTable>,
+    mut looks: MessageWriter<LookAt>,
+) {
+    let Some(view) = bench_view(&state) else {
+        return;
+    };
+    fly(&look.layout, Place::BenchHall(view.bench), &mut looks);
+}
+
+fn bench_view(state: &HudState) -> Option<&BenchView> {
+    match state.0.as_ref()?.selection.as_ref()? {
+        SelectionView::Bench(view) => Some(view),
+        SelectionView::WeighHouse(_) | SelectionView::Place { .. } => None,
+    }
+}
+
+fn sync_sel_title(
+    state: Res<HudState>,
+    look: Res<PreviewTable>,
+    mut titles: Query<&mut Text, With<SelTitle>>,
+) {
+    let words = match state.0.as_ref().and_then(|model| model.selection.as_ref()) {
+        Some(SelectionView::Bench(view)) => view.title.as_str(),
+        Some(SelectionView::WeighHouse(_)) => look.text.line("board.weigh_house"),
+        Some(SelectionView::Place { title, .. }) => title.as_str(),
+        None => "",
+    };
+    sync_text(words, &mut titles);
+}
+
+fn sync_sel_faction(state: Res<HudState>, mut factions: Query<&mut Text, With<SelFaction>>) {
+    let words = match state.0.as_ref().and_then(|model| model.selection.as_ref()) {
+        Some(SelectionView::Bench(view)) => view.faction.as_str(),
+        Some(SelectionView::WeighHouse(_) | SelectionView::Place { .. }) | None => "",
+    };
+    sync_text(words, &mut factions);
+}
+
+/// The Bench panel's four lines, one filtered query each.
+type BenchLines = (
+    Query<'static, 'static, &'static mut Text, With<SelJob>>,
+    Query<'static, 'static, &'static mut Text, With<SelDetail>>,
+    Query<'static, 'static, &'static mut Text, With<SelBenchDays>>,
+    Query<'static, 'static, &'static mut Text, With<SelDue>>,
+);
+
+fn sync_bench_lines(state: Res<HudState>, mut lines: ParamSet<BenchLines>) {
+    let words = bench_view(&state).map_or(("", "", "", ""), |view| {
+        (
+            view.job.as_str(),
+            view.detail.as_str(),
+            view.days.as_str(),
+            view.due.as_str(),
+        )
+    });
+    sync_text(words.0, &mut lines.p0());
+    sync_text(words.1, &mut lines.p1());
+    sync_text(words.2, &mut lines.p2());
+    sync_text(words.3, &mut lines.p3());
+}
+
+fn sync_bench_bar(
+    state: Res<HudState>,
+    tracks: Query<&Children, With<BenchBar>>,
+    mut nodes: Query<&mut Node>,
+) {
+    let Some(view) = bench_view(&state) else {
+        return;
+    };
+    let width = Val::Px(widgets::bar_width(view.done_pm, BENCH_BAR_PX));
+    for children in &tracks {
+        let Some(fill) = children.first().copied() else {
+            continue;
+        };
+        if let Ok(mut node) = nodes.get_mut(fill)
+            && node.width != width
+        {
+            node.width = width;
+        }
+    }
+}
+
+/// An away or paused Bench has no job to stop.
+fn sync_stop_button(state: Res<HudState>, mut buttons: Query<&mut Visibility, With<StopButton>>) {
+    let target = match bench_view(&state) {
+        Some(view) if view.can_stop => Visibility::Inherited,
+        _ => Visibility::Hidden,
+    };
+    for mut visibility in &mut buttons {
+        if *visibility != target {
+            *visibility = target;
+        }
+    }
+}
+
+/// The Weigh House board's fixed numbers, faction cards and discoveries, one query each.
+type BoardLines = (
+    Query<'static, 'static, (&'static BoardFixedLine, &'static mut Text)>,
+    Query<'static, 'static, (&'static FactionCardText, &'static mut Text)>,
+    Query<'static, 'static, (&'static StartingDiscovery, &'static mut Text)>,
+);
+
+fn sync_board_lines(state: Res<HudState>, mut lines: ParamSet<BoardLines>) {
+    let Some(SelectionView::WeighHouse(board)) =
+        state.0.as_ref().and_then(|model| model.selection.as_ref())
+    else {
+        return;
+    };
+    for (marked, mut text) in lines.p0().iter_mut() {
+        if let Some(words) = board.fixed.get(usize::from(marked.0)) {
+            write_text(&mut text, words);
+        }
+    }
+    for (marked, mut text) in lines.p1().iter_mut() {
+        let words = board
+            .factions
+            .get(usize::from(marked.0))
+            .and_then(|card| card.lines.get(usize::from(marked.1)));
+        if let Some(words) = words {
+            write_text(&mut text, words);
+        }
+    }
+    for (marked, mut text) in lines.p2().iter_mut() {
+        if let Some(words) = board.discoveries.get(usize::from(marked.0)) {
+            write_text(&mut text, words);
+        }
+    }
+}
+
+fn sync_place_lines(state: Res<HudState>, mut labels: Query<(&PlaceLine, &mut Text)>) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    let shown: &[String] = match model.selection.as_ref() {
+        Some(SelectionView::WeighHouse(board)) => board.lines.as_slice(),
+        Some(SelectionView::Place { lines, .. }) => lines.as_slice(),
+        Some(SelectionView::Bench(_)) | None => &[],
+    };
+    for (marked, mut text) in &mut labels {
+        let words = shown.get(usize::from(marked.0)).map_or("", String::as_str);
+        write_text(&mut text, words);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use af_home::{
+        command::HomeEvent,
+        ids::{BenchId, PlotId},
+        testkit::{Staged, staged},
+    };
+    use bevy::{ecs::message::MessageCursor, input::ButtonState};
+
+    use super::*;
+    use crate::{
+        home::{
+            home_app_with,
+            hud::{fly_line, fly_to},
+            layout::builtin_table,
+            pick::HomeSelection,
+            texts,
+        },
+        tests::key,
+    };
+
+    fn at(index: u8) -> HomeSelection {
+        HomeSelection {
+            benches: vec![BenchId(index)],
+            place: Some(Place::BenchHall(BenchId(index))),
+        }
+    }
+
+    fn selecting(which: Staged, selection: HomeSelection) -> App {
+        let mut app = home_app_with(staged(which));
+        *app.world_mut().resource_mut::<HomeSelection>() = selection;
+        app.update();
+        app.update();
+        app
+    }
+
+    fn single<C: Component>(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<C>>()
+            .single(world)
+            .unwrap_or_else(|_| panic!("the screen shows one {}", std::any::type_name::<C>()))
+    }
+
+    fn count<C: Component>(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<C>>()
+            .iter(world)
+            .count()
+    }
+
+    fn board_line(app: &mut App, index: u8) -> String {
+        let world = app.world_mut();
+        world
+            .query::<(&BoardFixedLine, &Text)>()
+            .iter(world)
+            .find_map(|(line, text)| (line.0 == index).then(|| text.0.clone()))
+            .unwrap_or_default()
+    }
+
+    fn card_line(app: &mut App, card: u8, line: u8) -> String {
+        let world = app.world_mut();
+        world
+            .query::<(&FactionCardText, &Text)>()
+            .iter(world)
+            .find_map(|(marked, text)| {
+                (marked.0 == card && marked.1 == line).then(|| text.0.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    /// The looks sent since `cursor` was taken, in order.
+    fn looks_since(app: &mut App, mut cursor: MessageCursor<LookAt>) -> Vec<LookAt> {
+        cursor
+            .read(app.world().resource::<Messages<LookAt>>())
+            .copied()
+            .collect()
+    }
+
+    fn new_cursor(app: &App) -> MessageCursor<LookAt> {
+        app.world()
+            .resource::<Messages<LookAt>>()
+            .get_cursor_current()
+    }
+
+    fn expected_look(place: Place) -> [f32; 3] {
+        as_meters(fly_to(&builtin_table(), place))
+    }
+
+    fn as_meters(look: LookAt) -> [f32; 3] {
+        [look.x_m, look.y_m, look.distance_m]
+    }
+
+    #[test]
+    fn selecting_bench_one_shows_its_job_and_bench_days() {
+        let mut app = selecting(Staged::ShelfDayEight, at(0));
+        assert_eq!(texts::<SelTitle>(&mut app), ["Bench 1"]);
+        assert_eq!(texts::<SelFaction>(&mut app), ["Tidewardens"]);
+        assert_eq!(texts::<SelJob>(&mut app), ["Long Count"]);
+        assert_eq!(texts::<SelBenchDays>(&mut app), ["7 / 10"]);
+        assert_eq!(texts::<SelDue>(&mut app), ["Proved at dusk, day 10"]);
+    }
+
+    #[test]
+    fn an_away_bench_hides_the_stop_button() {
+        let mut app = selecting(Staged::EditedBoard, at(1));
+        let stop = single::<StopButton>(&mut app);
+        assert_eq!(
+            app.world().get::<Visibility>(stop),
+            Some(&Visibility::Hidden)
+        );
+    }
+
+    #[test]
+    fn stop_pushes_one_stop_action() {
+        let mut app = selecting(Staged::ShelfDayEight, at(0));
+        let stop = single::<StopButton>(&mut app);
+        assert_eq!(
+            app.world().get::<Visibility>(stop).copied(),
+            Some(Visibility::Inherited)
+        );
+
+        app.world_mut().trigger(Activate { entity: stop });
+        assert_eq!(
+            app.world().resource::<HomeGame>().outbox,
+            [HomeAction::Stop { bench: BenchId(0) }]
+        );
+    }
+
+    #[test]
+    fn fly_to_hall_sends_one_look_and_no_action() {
+        let mut app = selecting(Staged::ShelfDayEight, at(0));
+        let button = single::<FlyToButton>(&mut app);
+        let cursor = new_cursor(&app);
+
+        app.world_mut().trigger(Activate { entity: button });
+
+        let place = Place::BenchHall(BenchId(0));
+        assert_eq!(fly_line(place), "Home fly to bench_hall_1");
+        let looks = looks_since(&mut app, cursor);
+        assert_eq!(looks.len(), 1);
+        assert_eq!(as_meters(looks[0]), expected_look(place));
+        assert!(app.world().resource::<HomeGame>().outbox.is_empty());
+    }
+
+    #[test]
+    fn the_weigh_house_selection_shows_the_board() {
+        let mut app = selecting(
+            Staged::ShelfDayEight,
+            HomeSelection {
+                benches: vec![],
+                place: Some(Place::WeighHouse),
+            },
+        );
+        assert_eq!(texts::<SelTitle>(&mut app), ["Weigh House board"]);
+        let mut fixed = Vec::new();
+        for index in 0..BOARD_FIXED_LINES {
+            fixed.push(board_line(&mut app, index));
+        }
+        assert_eq!(fixed, ["Lift 144,000", "Load 131,000", "Headroom 200"]);
+        assert_eq!(count::<StartingDiscovery>(&mut app), 12);
+        assert_eq!(card_line(&mut app, 0, 0), "Field: Planetary science");
+        assert_eq!(count::<StopButton>(&mut app), 0);
+    }
+
+    #[test]
+    fn tab_flies_to_the_newest_alert_and_a_click_removes_it() {
+        let mut app = home_app_with(staged(Staged::ShelfDayEight));
+        app.update();
+        let tick = app.world().resource::<HomeGame>().sim.tick();
+        app.world_mut().write_message(HomeEventMsg {
+            tick,
+            event: HomeEvent::ShelfBuilt { plot: PlotId(0) },
+        });
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<HomeAlerts>().0.list().len(), 1);
+        assert_eq!(count::<AlertButton>(&mut app), 1);
+
+        let place = Place::Plot(PlotId(0));
+        let cursor = new_cursor(&app);
+        key(&mut app, KeyCode::Tab, ButtonState::Pressed);
+        app.update();
+        key(&mut app, KeyCode::Tab, ButtonState::Released);
+        let looks = looks_since(&mut app, cursor);
+        assert_eq!(looks.len(), 1);
+        assert_eq!(as_meters(looks[0]), expected_look(place));
+        assert_eq!(fly_line(place), "Home fly to plot_1");
+        assert_eq!(app.world().resource::<HomeAlerts>().0.list().len(), 1);
+
+        let button = single::<AlertButton>(&mut app);
+        let cursor = new_cursor(&app);
+        app.world_mut().trigger(Activate { entity: button });
+        assert!(app.world().resource::<HomeAlerts>().0.list().is_empty());
+        let looks = looks_since(&mut app, cursor);
+        assert_eq!(looks.len(), 1);
+        assert_eq!(as_meters(looks[0]), expected_look(place));
+
+        app.update();
+        assert_eq!(count::<AlertButton>(&mut app), 0);
+    }
+}

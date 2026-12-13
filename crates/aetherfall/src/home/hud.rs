@@ -21,6 +21,7 @@ use bevy::{
 use super::{
     PreviewTable,
     driver::{HomeGame, HomeSystems},
+    hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, hud_model},
     layout::{Place, TableLayout},
     pick::HomeSelection,
@@ -36,7 +37,7 @@ use crate::{
     widgets::{self, Corner},
 };
 
-const BOARD_MEASURES: [Measure; 3] = [Measure::Hearth, Measure::Guard, Measure::Accord];
+pub(super) const BOARD_MEASURES: [Measure; 3] = [Measure::Hearth, Measure::Guard, Measure::Accord];
 
 // Placeholder spacing; M18's card replaces it.
 const CARD_PAD_PX: f32 = 24.0;
@@ -150,6 +151,12 @@ pub fn fly_to(layout: &TableLayout, place: Place) -> LookAt {
 /// The log line for one fly-to stop: `Home fly to covenant_lamp`.
 pub fn fly_line(place: Place) -> String {
     format!("Home fly to {}", place.key())
+}
+
+/// Send the view to `place` and log the stop: every fly-to says where it went.
+pub(super) fn fly(layout: &TableLayout, place: Place, looks: &mut MessageWriter<LookAt>) {
+    info!("{}", fly_line(place));
+    looks.write(fly_to(layout, place));
 }
 
 /// The Aether in the purse.
@@ -295,7 +302,8 @@ pub fn enter_begins(
     keys.just_pressed(KeyCode::Enter) && dismiss_start_card(prompts, outbox)
 }
 
-/// Register the HUD's model, its purse, board, Docket and stack panels, and the fly-to queue.
+/// Register the HUD's model, its purse, board, Docket and stack panels, the fly-to queue, and the
+/// selection panel and alerts bar that `hud_alerts` draws.
 pub(crate) fn add_hud(app: &mut App) {
     app.init_resource::<HudState>()
         .init_resource::<FlyQueue>()
@@ -321,6 +329,7 @@ pub(crate) fn add_hud(app: &mut App) {
                 .in_set(HomeSystems::Sync)
                 .run_if(in_state(AppState::Home)),
         );
+    hud_alerts::add(app);
 }
 
 fn spawn_hud(mut commands: Commands, theme: Res<UiTheme>, look: Res<PreviewTable>) {
@@ -696,7 +705,7 @@ fn stack_row_bundle(theme: &UiTheme) -> impl Bundle {
     )
 }
 
-fn update_hud_state(
+pub(super) fn update_hud_state(
     game: Res<HomeGame>,
     selection: Res<HomeSelection>,
     look: Res<PreviewTable>,
@@ -738,7 +747,7 @@ fn sync_purse(state: Res<HudState>, mut lines: ParamSet<PurseLines>) {
     sync_text(&purse.benches, &mut lines.p3());
 }
 
-fn sync_board(state: Res<HudState>, mut rows: ParamSet<BoardRows>) {
+pub(super) fn sync_board(state: Res<HudState>, mut rows: ParamSet<BoardRows>) {
     let Some(model) = state.0.as_ref() else {
         return;
     };
@@ -1069,8 +1078,7 @@ fn advance_fly_queue(
     } else {
         FLY_HOLD_MS
     };
-    info!("{}", fly_line(stop));
-    looks.write(fly_to(&look.layout, stop));
+    fly(&look.layout, stop, &mut looks);
 }
 
 fn frame_ms(delta: Duration) -> u32 {
@@ -1088,7 +1096,7 @@ fn area_ink(area: Area) -> Color {
     }
 }
 
-fn sync_text<C: Component>(line: &str, labels: &mut Query<&mut Text, With<C>>) {
+pub(super) fn sync_text<C: Component>(line: &str, labels: &mut Query<&mut Text, With<C>>) {
     for mut label in labels.iter_mut() {
         write_text(&mut label, line);
     }
@@ -1096,7 +1104,7 @@ fn sync_text<C: Component>(line: &str, labels: &mut Query<&mut Text, With<C>>) {
 
 /// Compares through `Deref` and writes only on a difference, so an unchanged label is not
 /// flagged `Changed<Text>` and re-measured every frame.
-fn write_text(text: &mut Mut<Text>, line: &str) {
+pub(super) fn write_text(text: &mut Mut<Text>, line: &str) {
     if text.0 != line {
         line.clone_into(&mut text.0);
     }
