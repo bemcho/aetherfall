@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use af_sim::{IslandId, LossCause, Place, Pos3, Seat, SectionId, SimEvent, SquadId, Target, Tick};
+use af_sim::{
+    IslandId, Layer, LossCause, Place, Pos3, Seat, SectionId, Sim, SimEvent, Squad, SquadId,
+    Target, Tick, map::section_of,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HandSample {
@@ -16,12 +19,57 @@ pub(crate) struct HandSample {
     pub(crate) flood_immune: bool,
 }
 
+impl HandSample {
+    fn from_sim(sim: &Sim, squad: &Squad, viewer: Seat, active_layer: Layer) -> Self {
+        let Place::Ground { island, layer, pos } = squad.place else {
+            unreachable!("Sim supports ground squads until M5");
+        };
+        let unit = sim.data().unit(squad.unit);
+        // A detached section still supports the Hand until the next step removes it.
+        let section = sim
+            .grid(island, layer)
+            .cell_at(pos)
+            .map(|cell| section_of(&sim.islands()[usize::from(island.0)], cell));
+        Self {
+            seat: squad.seat,
+            place: squad.place,
+            section,
+            at: sim.world_pos(squad),
+            living: squad.living(unit),
+            visible: layer == active_layer && sim.sees(viewer, squad.id),
+            flood_immune: unit.flood_immune,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct StepSample {
     pub(crate) tick: Tick,
     /// Include concealed Hands and Hands at zero HP. The key is stable across steps.
     pub(crate) hands: BTreeMap<SquadId, HandSample>,
     pub(crate) flooded_islands: BTreeSet<IslandId>,
+}
+
+impl StepSample {
+    /// Read a snapshot on either side of `Sim::step` for the given view.
+    pub(crate) fn from_sim(sim: &Sim, viewer: Seat, active_layer: Layer) -> Self {
+        Self {
+            tick: sim.tick(),
+            hands: sim
+                .squads()
+                .map(|squad| {
+                    let hand = HandSample::from_sim(sim, squad, viewer, active_layer);
+                    (squad.id, hand)
+                })
+                .collect(),
+            flooded_islands: sim
+                .islands()
+                .iter()
+                .filter(|island| island.flooded)
+                .map(|island| island.id)
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,12 +255,21 @@ fn spend_slots(changes: &mut Vec<Casualty>, fall: ShellFall) {
 #[cfg(test)]
 mod soldiers_events {
     use super::*;
-    use af_sim::{Layer, Order, Pos2, Squad, data::GameData};
+    use af_sim::{Order, Pos2, data::GameData, metres, trace::CommandLog};
 
     const FRIEND: SquadId = SquadId(1);
     const ENEMY: SquadId = SquadId(2);
     const OTHER: SquadId = SquadId(3);
     const ISLAND: IslandId = IslandId(1);
+    const PLATEAU_FIREFIGHT: &str =
+        include_str!("../../../af_sim/tests/fixtures/plateau_firefight.log");
+    const SINK_FLOOD: &str = include_str!("../../../af_sim/tests/fixtures/sink_flood_and_fall.log");
+
+    fn replay_fixture(fixture: &str) -> (Sim, CommandLog) {
+        let log = CommandLog::from_text(fixture).unwrap();
+        let sim = Sim::new(GameData::builtin(), &log.setup).unwrap();
+        (sim, log)
+    }
 
     fn hand(seat: Seat, living: u8, visible: bool) -> HandSample {
         HandSample {
@@ -258,6 +315,158 @@ mod soldiers_events {
 
     fn slots(batch: &StepLosses) -> Vec<(SquadId, u8)> {
         falls(batch).map(|fall| (fall.squad, fall.slot)).collect()
+    }
+
+    #[test]
+    fn firefight_samples_keep_concealed_hands_and_respect_the_active_layer() {
+        let (mut sim, log) = replay_fixture(PLATEAU_FIREFIGHT);
+        let salvage = SquadId(7);
+        let owner = StepSample::from_sim(&sim, Seat::East, Layer::Deck);
+        let observer = StepSample::from_sim(&sim, Seat::West, Layer::Deck);
+        let hand = HandSample {
+            seat: Seat::East,
+            place: Place::Ground {
+                island: ISLAND,
+                layer: Layer::Deck,
+                pos: Pos2 {
+                    x: metres(34),
+                    y: metres(6),
+                },
+            },
+            section: Some(SectionId(3)),
+            at: Pos3 {
+                x: metres(-257),
+                y: metres(6),
+                alt: metres(420),
+            },
+            living: 5,
+            visible: true,
+            flood_immune: true,
+        };
+        assert_eq!(owner.tick, 0);
+        assert_eq!(owner.hands[&salvage], hand);
+        assert_eq!(observer.hands.len(), 8);
+        assert_eq!(
+            observer.hands[&salvage],
+            HandSample {
+                visible: false,
+                ..hand
+            }
+        );
+
+        sim.step(log.for_tick(sim.tick()));
+        let revealed = StepSample::from_sim(&sim, Seat::West, Layer::Deck);
+        assert_eq!(revealed.tick, 1);
+        assert_eq!(revealed.hands[&salvage], hand);
+        assert!(!revealed.hands[&SquadId(8)].visible);
+        for seat in Seat::BOTH {
+            let underside = StepSample::from_sim(&sim, seat, Layer::Underside);
+            assert_eq!(underside.hands.len(), 8);
+            assert!(underside.hands.values().all(|hand| !hand.visible));
+        }
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(&observer, &revealed, sim.events());
+        assert_eq!(accounting.drain().count(), 0);
+    }
+
+    #[test]
+    fn firefight_spends_each_slot_once_before_retiring_the_zero_hp_hand() {
+        let (mut sim, log) = replay_fixture(PLATEAU_FIREFIGHT);
+        let salvage = SquadId(7);
+        let mut accounting = CasualtyEvents::default();
+        let mut before = StepSample::from_sim(&sim, Seat::East, Layer::Deck);
+        while sim.tick() < 271 {
+            sim.step(log.for_tick(sim.tick()));
+            let after = StepSample::from_sim(&sim, Seat::East, Layer::Deck);
+            accounting.capture(&before, &after, sim.events());
+            before = after;
+        }
+        assert_eq!(before.hands[&salvage].living, 1);
+
+        sim.step(log.for_tick(sim.tick()));
+        let zero = StepSample::from_sim(&sim, Seat::East, Layer::Deck);
+        assert_eq!(zero.hands[&salvage].living, 0);
+        assert!(zero.hands[&salvage].visible);
+        accounting.capture(&before, &zero, sim.events());
+        accounting.capture(&before, &zero, sim.events());
+
+        sim.step(log.for_tick(sim.tick()));
+        let removed = StepSample::from_sim(&sim, Seat::East, Layer::Deck);
+        assert!(!removed.hands.contains_key(&salvage));
+        accounting.capture(&zero, &removed, sim.events());
+        accounting.capture(&zero, &removed, sim.events());
+
+        let batches: Vec<_> = accounting.drain().collect();
+        let spent: Vec<_> = batches
+            .iter()
+            .flat_map(|batch| falls(batch).map(move |fall| (batch.tick, fall)))
+            .filter(|(_, fall)| fall.squad == salvage)
+            .collect();
+        assert_eq!(
+            spent.iter().map(|(_, fall)| fall.slot).collect::<Vec<_>>(),
+            [4, 3, 2, 1, 0]
+        );
+        assert_eq!(spent[4].0, 271);
+        assert_eq!(spent[4].1.cause, Some(LossCause::Combat));
+        assert_eq!(
+            batches
+                .iter()
+                .flat_map(|batch| batch
+                    .changes
+                    .iter()
+                    .map(move |change| (batch.tick, *change)))
+                .filter(|(_, change)| {
+                    matches!(change, Casualty::SquadLost { squad, .. } if *squad == salvage)
+                })
+                .collect::<Vec<_>>(),
+            [(
+                272,
+                Casualty::SquadLost {
+                    squad: salvage,
+                    seat: Seat::East,
+                    cause: LossCause::Combat,
+                },
+            )]
+        );
+    }
+
+    #[test]
+    fn sink_flood_samples_only_spend_visible_nonimmune_slots() {
+        let (mut sim, log) = replay_fixture(SINK_FLOOD);
+        let sink = IslandId(6);
+        while sim.tick() < 3_351 {
+            sim.step(log.for_tick(sim.tick()));
+        }
+        let mut before = Seat::BOTH.map(|seat| StepSample::from_sim(&sim, seat, Layer::Deck));
+        let [mut west, mut east] = Seat::BOTH.map(|_| CasualtyEvents::default());
+        assert!(!before[0].flooded_islands.contains(&sink));
+        assert!(before[0].hands[&FRIEND].visible);
+        assert!(!before[0].hands[&FRIEND].flood_immune);
+        assert!(!before[1].hands[&FRIEND].visible);
+        assert!(before[1].hands[&ENEMY].flood_immune);
+
+        while sim.tick() <= 4_450 {
+            let tick = sim.tick();
+            sim.step(log.for_tick(tick));
+            let after = Seat::BOTH.map(|seat| StepSample::from_sim(&sim, seat, Layer::Deck));
+            assert_eq!(after[0].flooded_islands.contains(&sink), tick < 4_450);
+            west.capture(&before[0], &after[0], sim.events());
+            east.capture(&before[1], &after[1], sim.events());
+            before = after;
+        }
+
+        assert_eq!(before[1].hands[&FRIEND].living, 2);
+        assert_eq!(before[1].hands[&ENEMY].living, 5);
+        assert_eq!(east.drain().count(), 0);
+        let batches: Vec<_> = west.drain().collect();
+        let spent: Vec<_> = batches.iter().flat_map(falls).collect();
+        assert_eq!(
+            spent
+                .iter()
+                .map(|fall| (fall.squad, fall.slot, fall.cause, fall.impact_from))
+                .collect::<Vec<_>>(),
+            [4, 3, 2].map(|slot| (FRIEND, slot, Some(LossCause::Flood), None))
+        );
     }
 
     #[test]
