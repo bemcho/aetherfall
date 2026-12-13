@@ -280,6 +280,10 @@ pub fn http_agent(rules: &FetchRules) -> ureq::Agent {
 }
 
 /// TLS through rustls with the ring provider, so no C crypto library is built (owner 2026-12-13).
+#[expect(
+    deprecated,
+    reason = "ring lacks post-quantum key exchange; public feed reads do not need it, and ring avoids the C crypto build (owner 2026-12-13)"
+)]
 fn tls_with_ring() -> ureq::tls::TlsConfig {
     let ring = Arc::new(rustls::crypto::ring::default_provider());
     ureq::tls::TlsConfig::builder()
