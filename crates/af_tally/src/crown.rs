@@ -203,7 +203,9 @@ fn relief_depth_um(iota: &[u8; IOTA_COUNT], data: &StepA) -> i32 {
     rules.depth_base_um + rules.depth_per_iota_um * i32::from(iota[DEPTH_IOTA])
 }
 
-fn turn_mdeg(input: &CrownInput, data: &StepA) -> i32 {
+/// How far the crown is turned counter-clockwise: ι6 · 45° (ADD L668). The contact sheet's key
+/// lists it for each casting.
+pub fn turn_mdeg(input: &CrownInput, data: &StepA) -> i32 {
     iota_of(input, TURN_IOTA) * data.relief.turn_per_iota_mdeg
 }
 
