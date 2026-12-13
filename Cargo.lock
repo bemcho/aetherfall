@@ -170,6 +170,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "af_tally"
+version = "0.1.0"
+dependencies = [
+ "af_cards",
+ "af_sim",
+ "libm",
+ "png",
+ "ron",
+ "serde",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
