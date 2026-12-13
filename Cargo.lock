@@ -126,6 +126,7 @@ name = "af_cards"
 version = "0.1.0"
 dependencies = [
  "af_cards",
+ "af_sim",
  "ron",
  "serde",
  "sha2",
