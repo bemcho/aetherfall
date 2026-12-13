@@ -75,6 +75,22 @@ def screenshot(shot):
             button(left, y + (16 if fault == "off-row" else 0), 72)
             if fault == "ambiguous":
                 button(140, y, 72)
+    elif shot.endswith("-hover"):
+        target = shot.removesuffix("-hover")
+        other = "cancel" if target == "quit" else "quit"
+        shown = {
+            "hover-stuck-cancel": ("cancel",),
+            "hover-stuck-quit": ("quit",),
+            "hover-swapped": (other,),
+            f"{shot}-no-gold": (),
+            f"{shot}-ambiguous": (target, other),
+        }.get(fault, (target,))
+        buttons = {"cancel": (cancel, 92), "quit": (quit, 72)}
+        lift = 4 if fault == f"{shot}-off-row" else 3
+        x_shift = int(fault == f"{shot}-off-column")
+        for name in shown:
+            left, button_width = buttons[name]
+            button(left + x_shift, y - lift, button_width)
 
     return (b"\x89PNG\r\n\x1a\n"
             + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 400, 8, 2, 0, 0, 0))
@@ -154,6 +170,28 @@ class DialogWalkTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Could not locate distinct horizontal Cancel and Quit focus buttons", result.stderr)
                 self.assertFalse((self.directories / f"walk-{TAG}-hover").exists())
+
+    def test_hover_focus_must_move_between_keyboard_targets(self):
+        for fault, shot in (("hover-stuck-cancel", "quit-hover"),
+                            ("hover-stuck-quit", "cancel-hover"),
+                            ("hover-swapped", "quit-hover")):
+            with self.subTest(fault=fault):
+                result = self.walk(DIALOG_FAULT=fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Expected brass focus near", result.stderr)
+                self.assertIn(f"-{shot}.png", result.stderr)
+
+    def test_each_hover_shot_needs_one_brass_face_at_its_target(self):
+        for shot in HOVER_SHOTS:
+            for fault, message in (("no-gold", "Expected one brass focus button"),
+                                   ("ambiguous", "Expected one brass focus button"),
+                                   ("off-row", "Expected brass focus near"),
+                                   ("off-column", "Expected brass focus near")):
+                with self.subTest(shot=shot, fault=fault):
+                    result = self.walk(DIALOG_FAULT=f"{shot}-{fault}")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+                    self.assertIn(f"-{shot}.png", result.stderr)
 
     def test_rejects_nonzero_exit_and_stale_hover_shot(self):
         result = self.walk(DIALOG_FAULT="exit")

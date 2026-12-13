@@ -85,6 +85,19 @@ quit_targets() {
         END { if (!found) exit 1 }'
 }
 
+check_hover_focus() {
+    focus=$(focused_button "$1") || fail "Expected one brass focus button in $1"
+    IFS=' ' read -r hover_x hover_y _ <<EOF
+$focus
+EOF
+    keyboard_y=${2##*:}
+    delta_y=$((hover_y - keyboard_y))
+    # Hover can lift the face 2 px. Allow one more vertical pixel for rounding.
+    if [ "at:$hover_x" != "${2%:*}" ] || [ "$delta_y" -lt -3 ] || [ "$delta_y" -gt 3 ]; then
+        fail "Expected brass focus near $2 in $1, found at:$hover_x:$hover_y"
+    fi
+}
+
 open_pause='key:Escape:0.2 sleep:0.5'
 open_quit='key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.5'
 
@@ -108,4 +121,7 @@ capture "$keyboard-hover" "$size" "sleep:1 resize:roadside:${size%x*}:${size#*x}
 $quit_at sleep:0.5 shot:quit-hover $cancel_at sleep:0.5 shot:cancel-hover
 $quit_at sleep:0.3 click:1" quit-hover cancel-hover
 
-printf '%s\n' 'Captured 720x400 1x dialog evidence from two clean Home exits.'
+check_hover_focus "$out/$keyboard-hover-quit-hover.png" "$quit_at"
+check_hover_focus "$out/$keyboard-hover-cancel-hover.png" "$cancel_at"
+
+printf '%s\n' 'Verified 720x400 1x dialog evidence and both hover targets from two clean Home exits.'
