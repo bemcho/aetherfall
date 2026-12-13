@@ -66,8 +66,8 @@ pub(super) fn finish_atlas(
     for (entity, pending, material) in &decks {
         match server.get_load_state(pending.0.id()) {
             Some(LoadState::Loaded) => {
-                if let Some(material) = materials.get_mut(&material.0) {
-                    apply_atlas(material, pending.0.clone());
+                if let Some(mut material) = materials.get_mut(&material.0) {
+                    apply_atlas(&mut material, pending.0.clone());
                 }
             }
             Some(LoadState::Failed(_)) => {}
