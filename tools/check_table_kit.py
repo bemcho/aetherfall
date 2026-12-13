@@ -32,7 +32,7 @@ MEDIUM_TRIANGLE_CEILINGS = {
     for module in modules.split()
 }
 LOW_TRIANGLE_PERCENT = 30
-INDEX_COMPONENT_BYTES = {5121: 1, 5123: 2, 5125: 4}
+INDEX_COMPONENT_FORMATS = {5121: "<B", 5123: "<H", 5125: "<I"}
 CHANNELS = ("base", "normal", "orm")
 KTX2_MAGIC = b"\xabKTX 20\xbb\r\n\x1a\n"
 KTX2_HEADER_SIZE = 80
@@ -91,7 +91,7 @@ def reference(entries, index, field):
     return entries[index]
 
 
-def geometry_count(accessor, views, field):
+def geometry_span(accessor, views, field):
     component = accessor.get("componentType")
     is_position = field == "POSITION"
     if is_position:
@@ -103,19 +103,20 @@ def geometry_count(accessor, views, field):
     else:
         require(
             accessor.get("type") == "SCALAR" and type(component) is int
-            and component in INDEX_COMPONENT_BYTES,
+            and component in INDEX_COMPONENT_FORMATS,
             "indices accessor must be an unsigned integer SCALAR",
         )
-        component_size = element_size = INDEX_COMPONENT_BYTES[component]
+        component_size = element_size = struct.calcsize(INDEX_COMPONENT_FORMATS[component])
     require(accessor.get("normalized", False) is False, f"{field} accessor must be unnormalized")
 
     count = accessor.get("count")
     require(type(count) is int and count > 0, f"{field} accessor count must be a positive integer")
     view = views[accessor["bufferView"]]
+    view_offset = view.get("byteOffset", 0)
     offset = accessor.get("byteOffset", 0)
     require(
         type(offset) is int and offset >= 0 and offset % component_size == 0
-        and (view.get("byteOffset", 0) + offset) % component_size == 0,
+        and (view_offset + offset) % component_size == 0,
         f"invalid {field} accessor byteOffset or alignment",
     )
     stride = view.get("byteStride", element_size)
@@ -129,7 +130,7 @@ def geometry_count(accessor, views, field):
         offset + (count - 1) * stride + element_size <= view["byteLength"],
         f"{field} accessor extends outside its bufferView",
     )
-    return count
+    return count, view_offset + offset
 
 
 def check_glb(stream, module, atlas):
@@ -190,11 +191,21 @@ def check_glb(stream, module, atlas):
             f"bufferView {index} extends outside the embedded buffer",
         )
 
-    elements = geometry_count(accessors[attributes["POSITION"]], views, "POSITION")
+    vertex_count, _ = geometry_span(accessors[attributes["POSITION"]], views, "POSITION")
+    elements = vertex_count
     # Indexed primitives can reuse vertices, so only their index count sets the budget.
     if "indices" in primitive:
         indices = reference(accessors, primitive["indices"], "primitive indices accessor")
-        elements = geometry_count(indices, views, "indices")
+        elements, index_offset = geometry_span(indices, views, "indices")
+        index_format = INDEX_COMPONENT_FORMATS[indices["componentType"]]
+        index_bytes = elements * struct.calcsize(index_format)
+        # read_glb leaves the stream at the start of the BIN payload.
+        stream.seek(index_offset, os.SEEK_CUR)
+        payload = stream.read(index_bytes)
+        require(len(payload) == index_bytes, "truncated indices accessor data")
+        for (index,) in struct.iter_unpack(index_format, payload):
+            if index >= vertex_count:
+                raise ValueError(f"index value {index} is out of range for {vertex_count} POSITION vertices")
     require(elements % 3 == 0, "TRIANGLES element count must be divisible by 3")
     return elements // 3
 

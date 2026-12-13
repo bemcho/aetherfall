@@ -262,6 +262,23 @@ class CheckTableKitTests(unittest.TestCase):
                 self.write_glb_with(path, key, value)
                 self.assert_rejected(self.slab, reason)
 
+    def test_rejects_index_values_outside_the_position_accessor(self):
+        for component, code in ((5121, "B"), (5123, "H"), (5125, "I")):
+            document = gltf()
+            accessor = document["accessors"][1]
+            view = document["bufferViews"][1]
+            accessor.update(componentType=component, count=30, byteOffset=4)
+            view["byteOffset"] = len(POSITIONS) + 4
+            triangle = struct.Struct(f"<3{code}")
+            view["byteLength"] = 4 + 10 * triangle.size
+            document["buffers"][0]["byteLength"] = view["byteOffset"] + view["byteLength"]
+            prefix = POSITIONS + b"\xff" * 8 + triangle.pack(0, 1, 2) * 9
+            with self.subTest(component=component):
+                self.slab.write_bytes(glb(document, prefix + triangle.pack(0, 1, 2)))
+                self.assertEqual(checker.check_kit(self.root), [])
+                self.slab.write_bytes(glb(document, prefix + triangle.pack(0, 1, 3)))
+                self.assert_rejected(self.slab, "index value 3 is out of range for 3 POSITION vertices")
+
     def test_requires_positive_integer_counts_on_both_accessors(self):
         for index, field in ((0, "POSITION"), (1, "indices")):
             reason = f"{field} accessor count must be a positive integer"
