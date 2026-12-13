@@ -1,4 +1,4 @@
-"""Check the local M9A Table kit inventory and GLB references offline."""
+"""Check the local M9A Table kit inventory, GLB references and triangle budgets offline."""
 
 import argparse
 import json
@@ -19,6 +19,20 @@ ATLAS_MODULES = {
     ).split(),
     "metal": "dome armillary compass banner pipe elbow cistern tank gear flue rooflight cypress".split(),
 }
+# M9A Table art plan, "Kit, rights and cost": medium triangles per instance.
+MEDIUM_TRIANGLE_CEILINGS = {
+    module: ceiling
+    for ceiling, modules in (
+        (1200, "slab parapet corner arcade stair plaza_tile column arch"),
+        (8000, "hall_bay drum dome armillary compass banner"),
+        (4000, "pipe elbow cistern tank workshop gear flue rooflight"),
+        (1500, "planter cypress post window door wall_panel"),
+        (3000, "cliff rock_spur"),
+    )
+    for module in modules.split()
+}
+LOW_TRIANGLE_PERCENT = 30
+INDEX_COMPONENT_FORMATS = {5121: "<B", 5123: "<H", 5125: "<I"}
 CHANNELS = ("base", "normal", "orm")
 KTX2_MAGIC = b"\xabKTX 20\xbb\r\n\x1a\n"
 KTX2_HEADER_SIZE = 80
@@ -77,6 +91,48 @@ def reference(entries, index, field):
     return entries[index]
 
 
+def geometry_span(accessor, views, field):
+    component = accessor.get("componentType")
+    is_position = field == "POSITION"
+    if is_position:
+        require(
+            accessor.get("type") == "VEC3" and type(component) is int and component == 5126,
+            "POSITION accessor must be a FLOAT VEC3",
+        )
+        component_size, element_size = 4, 12
+    else:
+        require(
+            accessor.get("type") == "SCALAR" and type(component) is int
+            and component in INDEX_COMPONENT_FORMATS,
+            "indices accessor must be an unsigned integer SCALAR",
+        )
+        component_size = element_size = struct.calcsize(INDEX_COMPONENT_FORMATS[component])
+    require(accessor.get("normalized", False) is False, f"{field} accessor must be unnormalized")
+
+    count = accessor.get("count")
+    require(type(count) is int and count > 0, f"{field} accessor count must be a positive integer")
+    view = views[accessor["bufferView"]]
+    view_offset = view.get("byteOffset", 0)
+    offset = accessor.get("byteOffset", 0)
+    require(
+        type(offset) is int and offset >= 0 and offset % component_size == 0
+        and (view_offset + offset) % component_size == 0,
+        f"invalid {field} accessor byteOffset or alignment",
+    )
+    stride = view.get("byteStride", element_size)
+    require(
+        "byteStride" not in view or (
+            is_position and type(stride) is int and element_size <= stride <= 252 and stride % 4 == 0
+        ),
+        f"invalid {field} bufferView byteStride",
+    )
+    require(
+        offset + (count - 1) * stride + element_size <= view["byteLength"],
+        f"{field} accessor extends outside its bufferView",
+    )
+    return count, view_offset + offset
+
+
 def check_glb(stream, module, atlas):
     document, binary_size = read_glb(stream)
     # Table materials are bound to shared maps by the app. Geometry is embedded.
@@ -105,10 +161,11 @@ def check_glb(stream, module, atlas):
     require(len(primitives) == 1, "expected one mesh primitive")
     primitive = primitives[0]
     require("material" not in primitive, "unexpected primitive material reference")
+    mode = primitive.get("mode", 4)  # glTF defaults to TRIANGLES.
+    require(type(mode) is int and mode == 4, "expected TRIANGLES primitive mode")
     attributes = primitive.get("attributes")
     require(isinstance(attributes, dict) and "POSITION" in attributes, "missing POSITION attribute")
     accessors = objects(document, "accessors")
-    reference(accessors, primitive.get("indices"), "primitive indices accessor")
     for name, index in attributes.items():
         reference(accessors, index, f"{name} accessor")
 
@@ -134,20 +191,37 @@ def check_glb(stream, module, atlas):
             f"bufferView {index} extends outside the embedded buffer",
         )
 
+    vertex_count, _ = geometry_span(accessors[attributes["POSITION"]], views, "POSITION")
+    elements = vertex_count
+    # Indexed primitives can reuse vertices, so only their index count sets the budget.
+    if "indices" in primitive:
+        indices = reference(accessors, primitive["indices"], "primitive indices accessor")
+        elements, index_offset = geometry_span(indices, views, "indices")
+        index_format = INDEX_COMPONENT_FORMATS[indices["componentType"]]
+        index_bytes = elements * struct.calcsize(index_format)
+        # read_glb leaves the stream at the start of the BIN payload.
+        stream.seek(index_offset, os.SEEK_CUR)
+        payload = stream.read(index_bytes)
+        require(len(payload) == index_bytes, "truncated indices accessor data")
+        for (index,) in struct.iter_unpack(index_format, payload):
+            if index >= vertex_count:
+                raise ValueError(f"index value {index} is out of range for {vertex_count} POSITION vertices")
+    require(elements % 3 == 0, "TRIANGLES element count must be divisible by 3")
+    return elements // 3
+
 
 def check_asset(path, inspect, *args):
     try:
         with path.open("rb") as stream:
             prefix = stream.read(LFS_POINTER_LIMIT)
             if len(prefix) < LFS_POINTER_LIMIT and LFS_POINTER.fullmatch(prefix):
-                return f"{path}: unhydrated Git LFS pointer"
+                return None, f"{path}: unhydrated Git LFS pointer"
             stream.seek(0)
-            inspect(stream, *args)
+            return inspect(stream, *args), None
     except FileNotFoundError:
-        return f"{path}: missing required asset"
+        return None, f"{path}: missing required asset"
     except (OSError, ValueError) as error:
-        return f"{path}: {error}"
-    return None
+        return None, f"{path}: {error}"
 
 
 def check_ktx2(stream):
@@ -162,12 +236,30 @@ def check_kit(root):
     problems = []
     for atlas, modules in ATLAS_MODULES.items():
         for module in modules:
+            filename = f"{module}.glb"
+            counts = {}
             for tier in TIERS:
-                problem = check_asset(root / tier / f"{module}.glb", check_glb, module, atlas)
+                path = root / tier / filename
+                count, problem = check_asset(path, check_glb, module, atlas)
                 if problem:
                     problems.append(problem)
+                else:
+                    counts[tier] = count
+
+            medium, low = counts.get("medium"), counts.get("low")
+            ceiling = MEDIUM_TRIANGLE_CEILINGS[module]
+            if medium is not None and medium > ceiling:
+                problems.append(
+                    f"{root / 'medium' / filename}: {medium} triangles exceed "
+                    f"the medium ceiling of {ceiling}"
+                )
+            if medium is not None and low is not None and low * 100 > medium * LOW_TRIANGLE_PERCENT:
+                problems.append(
+                    f"{root / 'low' / filename}: {low} triangles exceed "
+                    f"{LOW_TRIANGLE_PERCENT}% of medium ({medium} triangles)"
+                )
         for channel in CHANNELS:
-            problem = check_asset(root / "textures" / f"{atlas}_{channel}.ktx2", check_ktx2)
+            _, problem = check_asset(root / "textures" / f"{atlas}_{channel}.ktx2", check_ktx2)
             if problem:
                 problems.append(problem)
     return problems
