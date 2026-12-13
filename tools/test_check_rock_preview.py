@@ -10,6 +10,10 @@ from PIL import Image, ImageDraw
 from check_rock_preview import SIZE, SKY, check_walk
 
 
+# Fixture geometry comes from the ordinary walk captures.
+BENCH_TRACK_X = (45, 266)
+
+
 def shot_path(directory, shot):
     return directory / f"rock-preview-{shot}.png"
 
@@ -45,32 +49,37 @@ def write_preview_frames(directory):
     ImageDraw.Draw(sky_off).rectangle((left, top, left + 19, top + 19), fill=(68, 87, 108))
     save("sky-off", sky_off)
 
-    # Give both panels the same chrome and card fills. Only the content differs.
-    panel = startup.copy()
-    draw = ImageDraw.Draw(panel)
-    draw.rounded_rectangle((16, 48, 415, 181), radius=8, fill=(30, 39, 49), outline=(79, 91, 103))
-    for left, right in ((29, 205), (215, 402)):
-        draw.rounded_rectangle((left, 125, right, 174), radius=6, fill=(39, 48, 59), outline=(79, 91, 103))
+    # Both panels use the same chrome and card fills. Home adds an income row.
+    def preview_panel(bottom, card_top, card_bottom):
+        panel = startup.copy()
+        draw = ImageDraw.Draw(panel)
+        draw.rounded_rectangle((16, 48, 479, bottom), radius=8, fill=(30, 39, 49), outline=(79, 91, 103))
+        for left, right in ((32, 241), (254, 462)):
+            draw.rounded_rectangle(
+                (left, card_top, right, card_bottom), radius=6, fill=(39, 48, 59), outline=(79, 91, 103),
+            )
+        return panel
 
-    overview = panel.copy()
+    overview = preview_panel(228, 148, 211)
     draw = ImageDraw.Draw(overview)
     draw.text((32, 68), "Home overview", fill="white")
-    draw.text((32, 114), "125 Aether · Income +15 / day", fill="white")
-    draw.text((40, 133), "Shelves · 0/2 built", fill="white")
-    draw.text((40, 152), "ready on day 5", fill="white")
-    draw.text((226, 133), "Discoveries", fill="white")
-    draw.text((226, 152), "0 proved · 1 running", fill="white")
+    draw.text((32, 127), "125 Aether · Income +15 / day", fill="white")
+    draw.text((44, 163), "Shelves · 0/2 built", fill="white")
+    draw.text((44, 184), "ready on day 5", fill="white")
+    draw.text((265, 163), "Discoveries", fill="white")
+    draw.text((265, 184), "0 proved · 1 running", fill="white")
     save("home-overview", overview)
 
-    for shot, fill_width in (("bench-open", 10), ("bench-progress", 19)):
-        bench = panel.copy()
+    for shot, completed, fill_width in (("bench-open", 1, 19), ("bench-progress", 2, 37)):
+        bench = preview_panel(215, 123, 198)
         draw = ImageDraw.Draw(bench)
         draw.text((32, 68), "Science Bench", fill="white")
-        for x, hall, project in ((40, 1, "Long Count"), (226, 2, "Mending nets")):
-            draw.text((x, 129), f"Bench {hall} hall", fill="white")
-            draw.text((x, 141), project, fill="white")
-            draw.rectangle((x, 155, x + 95, 162), fill=(70, 81, 93))
-            draw.rectangle((x, 155, x + fill_width - 1, 162), fill=(200, 155, 60))
+        draw.text((32, 102), f"Year 340, Month 1, day {completed + 1}", fill="white")
+        for hall, (x, project) in enumerate(zip(BENCH_TRACK_X, ("Long Count", "Mending nets"), strict=True), 1):
+            draw.text((x, 138), f"Bench {hall} hall", fill="white")
+            draw.text((x, 160), f"{project} {completed} / 10", fill="white")
+            draw.rectangle((x, 179, x + 185, 186), fill=(70, 81, 93))
+            draw.rectangle((x, 180, x + fill_width - 1, 185), fill=(200, 155, 60))
         save(shot, bench)
 
     battle = Image.new("RGB", SIZE, (90, 116, 128))
@@ -96,9 +105,11 @@ class RockPreviewPixelTests(unittest.TestCase):
         report = "\n".join(check_walk(self.frames))
         for label in (
             "F4 reset", "F6 sky (", "F6 restores sky", "F7 Home opening", "F7 Home differs from F8 Bench",
-            "F5 Bench 1 progress", "F5 Bench 2 progress", "F9 restores Home 1", "F9 restores Home 2",
+            "F9 restores Home 1", "F9 restores Home 2",
         ):
             self.assertIn(label, report)
+        for hall in (1, 2):
+            self.assertIn(f"F5 Bench {hall} progress (bench-open -> bench-progress): 114 -> 222 brass pixels", report)
 
     def test_rejects_duplicate_frames_at_visible_changes(self):
         cases = (
@@ -111,6 +122,7 @@ class RockPreviewPixelTests(unittest.TestCase):
             ("bench-progress", "home-overview", "F7 Home differs from F8 Bench"),
             ("home-light-original", "bench-open", "F8 Bench opening"),
             ("bench-open", "bench-progress", "F5 Bench 1 progress"),
+            ("home-closed", "bench-progress", "F5 Bench panel stays open"),
             ("home-start", "home-light-night-before-battle", "F4 night before battle"),
         )
         for source, shot, label in cases:
@@ -163,14 +175,27 @@ class RockPreviewPixelTests(unittest.TestCase):
                     check_walk(self.frames)
                 shutil.copyfile(shot_path(self.valid, shot), path)
 
-    def test_rejects_progress_when_only_one_bar_grows(self):
+    def restore_bench_tracks(self, *halls):
         path = shot_path(self.frames, "bench-progress")
-        with Image.open(shot_path(self.frames, "bench-open")) as opened, Image.open(path) as progress:
-            region = (222, 151, 326, 167)
-            progress.paste(opened.crop(region), region)
-            progress.save(path)
-        with self.assertRaisesRegex(ValueError, "F5 Bench 2 progress"):
+        with Image.open(shot_path(self.frames, "bench-open")) as opened:
+            with Image.open(shot_path(self.valid, "bench-progress")) as progress:
+                for hall in halls:
+                    x = BENCH_TRACK_X[hall - 1]
+                    region = (x, 179, x + 186, 187)
+                    progress.paste(opened.crop(region), region)
+                progress.save(path)
+
+    def test_rejects_text_only_progress(self):
+        self.restore_bench_tracks(1, 2)
+        with self.assertRaisesRegex(ValueError, "F5 Bench 1 progress.*114 -> 114 brass pixels"):
             check_walk(self.frames)
+
+    def test_rejects_progress_when_only_one_bar_grows(self):
+        for stalled_hall in (1, 2):
+            with self.subTest(stalled_hall=stalled_hall):
+                self.restore_bench_tracks(stalled_hall)
+                with self.assertRaisesRegex(ValueError, f"F5 Bench {stalled_hall} progress.*114 -> 114 brass pixels"):
+                    check_walk(self.frames)
 
     def test_rejects_corrupt_frames_including_a_truncated_png(self):
         for shot, content in (
