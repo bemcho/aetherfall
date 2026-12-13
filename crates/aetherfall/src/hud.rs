@@ -1264,7 +1264,9 @@ mod tests {
     use crate::driver::LookAt;
     use crate::pause::MatchPhase;
     use crate::sync::SelectionRing;
-    use crate::tests::{FRAME, SKELETON_SCENARIO, Scratch, game_app, launch_app_with, tap};
+    use crate::tests::{
+        FRAME, SKELETON_SCENARIO, Scratch, game_app, launch_app_with, sight_scenario, tap,
+    };
 
     const FALL_SCENARIO: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -2166,6 +2168,114 @@ mod tests {
                 },
             );
             assert_eq!(node.height, Val::Px(5.0));
+        }
+    }
+
+    const VOLLEY_OWN: SquadId = SquadId(1);
+    const VOLLEY_VISIBLE_ENEMY: SquadId = SquadId(2);
+    const VOLLEY_HIDDEN_ENEMY: SquadId = SquadId(4);
+
+    fn squad_volley_app(scratch: &Scratch) -> App {
+        let scenario = sight_scenario(scratch);
+        let mut app = game_app(scratch, &["--scenario", scenario.to_str().unwrap()]);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+        advance(&mut app, 1);
+        // Keep the sight snapshot fixed while the HUD clock advances, so only injected volleys count.
+        app.world_mut()
+            .resource_mut::<Time<Fixed>>()
+            .set_timestep(Duration::from_secs(1));
+
+        let game = app.world().resource::<Match>();
+        assert_eq!(game.sim.squad(VOLLEY_OWN).unwrap().seat, game.human);
+        for id in [VOLLEY_VISIBLE_ENEMY, VOLLEY_HIDDEN_ENEMY] {
+            assert_eq!(game.sim.squad(id).unwrap().seat, game.human.other());
+        }
+        assert!(game.sim.sees(game.human, VOLLEY_VISIBLE_ENEMY));
+        assert!(!game.sim.sees(game.human, VOLLEY_HIDDEN_ENEMY));
+        app
+    }
+
+    fn write_squad_volley(app: &mut App, squad: SquadId, target: SquadId) {
+        let world = app.world_mut();
+        let tick = world.resource::<Match>().sim.tick();
+        world.write_message(SimEventMsg {
+            tick,
+            event: SimEvent::VolleyFired {
+                squad,
+                target: Target::Squad(target),
+            },
+            // Let the message reach the HUD's own checks on both endpoints.
+            known_to_human: true,
+        });
+    }
+
+    #[test]
+    fn visible_squad_volleys_trace_in_the_shooters_colours_for_150_ms() {
+        let scratch = Scratch::new("squad-tracer-lifetime");
+        let mut app = squad_volley_app(&scratch);
+        let [own, enemy] = {
+            let sim = &app.world().resource::<Match>().sim;
+            [VOLLEY_OWN, VOLLEY_VISIBLE_ENEMY]
+                .map(|id| to_world(sim.world_pos(sim.squad(id).unwrap())))
+        };
+
+        write_squad_volley(&mut app, VOLLEY_OWN, VOLLEY_VISIBLE_ENEMY);
+        write_squad_volley(&mut app, VOLLEY_VISIBLE_ENEMY, VOLLEY_OWN);
+        app.update();
+
+        let entities = {
+            let world = app.world_mut();
+            let mut tracers = world.query::<(Entity, &TracerView, &BackgroundColor)>();
+            assert_eq!(tracers.iter(world).count(), 2);
+            [
+                (own, enemy, UiTheme::OWN_HEALTH),
+                (enemy, own, UiTheme::ENEMY_HEALTH),
+            ]
+            .map(|(from, to, ink)| {
+                let (entity, tracer, colour) = tracers
+                    .iter(world)
+                    .find(|(_, tracer, _)| tracer.from == from)
+                    .expect("a tracer starts at the shooter's world position");
+                assert_eq!(tracer.to, to);
+                assert_eq!(colour.0, ink);
+                entity
+            })
+        };
+
+        let lifetime = Duration::from_millis(150);
+        let before_expiry = Duration::from_micros(1);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(lifetime - before_expiry));
+        app.update();
+        for entity in entities {
+            assert!(app.world().get::<TracerView>(entity).is_some());
+        }
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(before_expiry));
+        app.update();
+        for entity in entities {
+            assert!(app.world().get_entity(entity).is_err());
+        }
+    }
+
+    #[test]
+    fn squad_volleys_hide_unseen_shooters_and_targets() {
+        let scratch = Scratch::new("squad-tracer-fog");
+        let mut app = squad_volley_app(&scratch);
+
+        for (shooter, target) in [
+            (VOLLEY_HIDDEN_ENEMY, VOLLEY_OWN),
+            (VOLLEY_OWN, VOLLEY_HIDDEN_ENEMY),
+        ] {
+            write_squad_volley(&mut app, shooter, target);
+            app.update();
+
+            let world = app.world_mut();
+            assert_eq!(
+                world.query::<&TracerView>().iter(world).count(),
+                0,
+                "the volley from {shooter:?} to {target:?} exposed a hidden endpoint",
+            );
         }
     }
 
