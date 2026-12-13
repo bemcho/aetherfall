@@ -1,3 +1,4 @@
+use crate::tags::lowercase_words;
 use af_cards::use_row::Field;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,6 +115,9 @@ pub struct FetchRules {
     pub max_feed_bytes: u32,
 }
 
+/// What the tagger reads for the feeds with no fixed field: phrases per field, and phrases that
+/// rule a headline out. A phrase matches as whole words in any ASCII case; punctuation only
+/// separates words.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeywordRules {
@@ -207,13 +211,17 @@ fn require_positive(numbers: &[(&str, u32)]) -> Result<(), ConfigError> {
     Ok(())
 }
 
-fn has_duplicates<T: PartialEq>(items: &[T]) -> bool {
+fn first_repeat<T: PartialEq>(items: &[T]) -> Option<&T> {
     for (index, item) in items.iter().enumerate() {
         if items[..index].contains(item) {
-            return true;
+            return Some(item);
         }
     }
-    false
+    None
+}
+
+fn has_duplicates<T: PartialEq>(items: &[T]) -> bool {
+    first_repeat(items).is_some()
 }
 
 fn is_host_byte(byte: u8) -> bool {
@@ -289,6 +297,30 @@ impl Credit {
     }
 }
 
+/// Every phrase has a word, and no two phrases are the same words.
+fn check_phrases(path: &str, phrases: &[String]) -> Result<(), ConfigError> {
+    let words = phrases.iter().map(String::as_str).map(lowercase_words);
+    let wordings: Vec<Vec<String>> = words.collect();
+    if let Some(index) = wordings.iter().position(Vec::is_empty) {
+        let problem = format!("holds `{}`, which has no word", phrases[index]);
+        return Err(bad_setting(path, &problem));
+    }
+    if let Some(repeated) = first_repeat(&wordings) {
+        let problem = format!("lists `{}` twice", repeated.join(" "));
+        return Err(bad_setting(path, &problem));
+    }
+    Ok(())
+}
+
+impl KeywordRules {
+    fn validate(&self) -> Result<(), ConfigError> {
+        for (field, phrases) in &self.fields {
+            check_phrases(&format!("keywords.fields.{field:?}"), phrases)?;
+        }
+        check_phrases("keywords.exclude", &self.exclude)
+    }
+}
+
 impl Feed {
     fn error(&self, field: &'static str, problem: impl Into<String>) -> ConfigError {
         ConfigError::Feed {
@@ -296,6 +328,11 @@ impl Feed {
             field,
             problem: problem.into(),
         }
+    }
+
+    /// An active feed with no fixed field: the tagger gives each of its items a field.
+    fn is_keyword_tagged(&self) -> bool {
+        !self.needs_written_permission && self.field.is_none()
     }
 
     fn is_active_in(&self, set: SourceSet) -> bool {
@@ -356,7 +393,7 @@ impl Feed {
     }
 
     fn check_keyword_fields(&self) -> Result<(), ConfigError> {
-        let keyword_tagged = !self.needs_written_permission && self.field.is_none();
+        let keyword_tagged = self.is_keyword_tagged();
         if keyword_tagged && self.keyword_fields.is_empty() {
             return Err(self.error("keyword_fields", "is empty: the feed has no fixed field"));
         }
@@ -376,7 +413,8 @@ impl NewsConfig {
         self.fetch.validate()?;
         self.validate_counts()?;
         self.validate_tracking()?;
-        self.validate_feeds()
+        self.validate_feeds()?;
+        self.validate_keywords()
     }
 
     fn validate_counts(&self) -> Result<(), ConfigError> {
@@ -405,6 +443,26 @@ impl NewsConfig {
             }
             feed.validate()?;
             self.validate_credit(feed)?;
+        }
+        Ok(())
+    }
+
+    fn validate_keywords(&self) -> Result<(), ConfigError> {
+        self.keywords.validate()?;
+        let feeds = self.feeds.iter();
+        for feed in feeds.filter(|feed| feed.is_keyword_tagged()) {
+            self.check_keywords_cover(feed)?;
+        }
+        Ok(())
+    }
+
+    /// Each field a keyword-tagged feed may give has a phrase that can give it.
+    fn check_keywords_cover(&self, feed: &Feed) -> Result<(), ConfigError> {
+        for field in &feed.keyword_fields {
+            if self.keywords.fields.get(field).is_none_or(Vec::is_empty) {
+                let problem = format!("{field:?} has no keyword phrase");
+                return Err(feed.error("keyword_fields", problem));
+            }
         }
         Ok(())
     }
@@ -441,11 +499,16 @@ mod tests {
         feeds.map(|row| row.id.as_str()).collect()
     }
 
-    fn reject(field: &str, change: impl FnOnce(&mut NewsConfig), id: &str) {
+    fn reject(field: &str, change: impl FnOnce(&mut NewsConfig), named: &str) {
         let mut cfg = builtin_config().unwrap();
         change(&mut cfg);
         let err = parse_config(&ron::to_string(&cfg).unwrap()).unwrap_err();
-        assert!(err.contains(field) && err.contains(id), "{err}");
+        assert!(err.contains(field) && err.contains(named), "{err}");
+    }
+
+    fn add_phrase(config: &mut NewsConfig, field: Field, phrase: &str) {
+        let phrases = config.keywords.fields.get_mut(&field).unwrap();
+        phrases.push(phrase.to_string());
     }
 
     #[test]
@@ -536,6 +599,50 @@ mod tests {
                 c.credits.insert(Source::Esa, credit);
             },
             "esa-space-science",
+        );
+    }
+
+    #[test]
+    fn the_feed_list_refuses_a_field_a_tagged_feed_has_no_phrase_for() {
+        reject(
+            "keyword_fields",
+            |c| {
+                c.keywords.fields.remove(&Field::BIO);
+            },
+            "horizon",
+        );
+        reject(
+            "keyword_fields",
+            |c| c.keywords.fields.get_mut(&Field::MAT).unwrap().clear(),
+            "horizon",
+        );
+    }
+
+    #[test]
+    fn the_feed_list_refuses_a_keyword_phrase_without_a_word() {
+        reject(
+            "keywords.fields.MAT",
+            |c| add_phrase(c, Field::MAT, "--"),
+            "has no word",
+        );
+        reject(
+            "keywords.exclude",
+            |c| c.keywords.exclude.push(" ".into()),
+            "has no word",
+        );
+    }
+
+    #[test]
+    fn the_feed_list_refuses_a_keyword_phrase_listed_twice() {
+        reject(
+            "keywords.fields.PHY",
+            |c| add_phrase(c, Field::PHY, "Quantum-Optics"),
+            "quantum optics",
+        );
+        reject(
+            "keywords.exclude",
+            |c| c.keywords.exclude.push("STAFF".into()),
+            "staff",
         );
     }
 
@@ -636,6 +743,13 @@ mod tests {
     fn an_unknown_field_in_the_data_is_refused_and_named() {
         let extra =
             BUILTIN_FEEDS.replacen("items_per_feed: 30,", "items_per_feed: 30, extra: 1,", 1);
+        let err = parse_config(&extra).unwrap_err();
+        assert!(err.contains("extra"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_field_in_the_keywords_is_refused_and_named() {
+        let extra = BUILTIN_FEEDS.replacen("exclude: [", "extra: 1, exclude: [", 1);
         let err = parse_config(&extra).unwrap_err();
         assert!(err.contains("extra"), "{err}");
     }

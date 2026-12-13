@@ -59,5 +59,22 @@ NewsConfig(
         Cordis: Credit(row: "CORDIS, (c) European Union, CC BY 4.0", footer: "CORDIS, (c) European Union, CC BY 4.0", licence_url: Some("https://cordis.europa.eu/about/legal")),
         Jrc: Credit(row: "European Commission, Joint Research Centre (CC BY 4.0)", footer: "European Commission, Joint Research Centre (CC BY 4.0)", licence_url: Some("https://commission.europa.eu/legal-notice_en")),
     },
-    keywords: KeywordRules(fields: {}, exclude: []),
+    // The tagger (M22 Task 2) reads these for Horizon, CORDIS and JRC, whose feeds have no fixed field.
+    // A phrase matches as whole words in any ASCII case; punctuation only separates words (NEWS 4).
+    keywords: KeywordRules(
+        fields: {
+            ENG: ["engineering", "bridge monitoring", "energy storage"],              // M22 Task 2 Step 3 phrases
+            MAT: ["materials science", "perovskite", "perovskites"],                  // M22 Task 2 Step 3 phrases; plural added (agent choice)
+            PHY: ["quantum optics", "particle physics"],                              // M22 Task 2 Step 3 phrases
+            COM: ["machine learning", "artificial intelligence", "supercomputing", "supercomputer", "supercomputers"], // M22 Task 2 Step 3 phrases; singular and plural added (agent choice)
+            BIO: ["biodiversity", "genomics", "genomic"],                             // M22 Task 2 Step 3 phrases; adjective added (agent choice)
+            PLA: ["earth observation", "climate", "planetary science"],               // M22 Task 2 Step 3 phrases
+        },
+        exclude: [
+            "staff", "vacancy", "vacancies", "recruitment",                           // NEWS 4: drop staff items
+            "webinar", "save the date", "networking event", "info day", "open day",   // NEWS 4: drop events
+            "tender", "tenders", "procurement",                                       // NEWS 4: drop procurement
+            "newsletter",                                                             // NEWS 4: drop newsletters
+        ],
+    ),
 )
