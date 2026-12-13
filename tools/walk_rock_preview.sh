@@ -31,7 +31,7 @@ at:60:80 sleep:0.2 drag:1:1160:600:0.6 waitlog:^\S+\s+INFO\s+\S+:\sBox\sselected
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-1
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-2
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-2
-key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-reset
+key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-return
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30'
 # F12 is active in battle. Quit from the final Rock City view via Pause.
 steps="$steps
@@ -102,7 +102,7 @@ fi
 pause_samples='home-start-later home-pause home-pause-later home-resumed'
 for shot in home-start $pause_samples home-light-dawn home-light-night home-light-original \
     sky-on sky-off home-overview bench-open bench-progress home-closed home-light-night-before-battle \
-    battle-1 battle-1-selected home-return-1 battle-2 home-return-2 bench-reset; do
+    battle-1 battle-1-selected home-return-1 battle-2 home-return-2 bench-return; do
     path="$out/$tag-$shot.png"
     if [ ! -f "$path" ] || [ ! -s "$path" ]; then
         printf '%s\n' "Missing Rock City preview screenshot $path" >&2
