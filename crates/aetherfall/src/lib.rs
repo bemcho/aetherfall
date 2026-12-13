@@ -9,6 +9,7 @@ mod fog;
 pub mod home;
 mod hud;
 mod input;
+pub mod mock_ui;
 mod pause;
 mod pick;
 mod readout;
@@ -128,6 +129,14 @@ impl Plugin for AetherfallPlugin {
         let args = &self.args;
         let flags =
             args::parse(args).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        if let Some(board) = flags.mock_board {
+            mock_ui::add_mock_board(app, board)
+                .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+            if flags.agent_playtest {
+                mock_ui::add_agent_quit(app);
+            }
+            return;
+        }
         let game =
             build_match(&flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
         app.init_state::<AppState>()
