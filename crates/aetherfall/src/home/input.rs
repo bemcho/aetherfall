@@ -1,5 +1,6 @@
 //! Home's speed controls.
 
+use af_home::sim::HomeSim;
 use bevy::prelude::*;
 use gt_hud::keys_on_world;
 use gt_settings::{Actions, settings_closed};
@@ -36,15 +37,21 @@ fn read_home_keys(
     } else if actions.just_pressed(Action::HomeSlower) {
         set_speed(&mut game, &mut previous, HomeSpeed::One);
     } else if actions.just_pressed(Action::HomeFaster) {
-        if game.sim.fast_allowed() {
-            set_speed(&mut game, &mut previous, HomeSpeed::Three);
+        if let Some(line) = fast_speed_lock_line(&game.sim) {
+            info!("{line}");
         } else {
-            info!(
-                "Home speed: 3x is locked until day {}",
-                game.sim.data().clock.fast_from_day
-            );
+            set_speed(&mut game, &mut previous, HomeSpeed::Three);
         }
     }
+}
+
+pub(super) fn fast_speed_lock_line(sim: &HomeSim) -> Option<String> {
+    (!sim.fast_allowed()).then(|| {
+        format!(
+            "Home speed: 3x is locked until day {}",
+            sim.data().clock.fast_from_day
+        )
+    })
 }
 
 fn toggle_pause(game: &mut HomeGame, previous: &mut PreviousSpeed) {
