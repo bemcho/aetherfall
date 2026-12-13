@@ -4,7 +4,11 @@ use af_home::ids::{BenchId, PlotId};
 use af_sim::ids::{Faction, IslandId};
 use gt_camera::Orbit;
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+};
 
 use crate::{camera, pick::DeckRect};
 
@@ -12,6 +16,32 @@ const TABLE_RON: &str = include_str!("../../../../data/home/table.ron");
 // Home zoom range (V2 L1324, M9 Task 7).
 const MIN_TABLE_ZOOM_M: i32 = 200;
 const MAX_TABLE_ZOOM_M: i32 = 1_500;
+
+#[derive(Debug)]
+pub enum TableLayoutError {
+    Parse(ron::error::SpannedError),
+    InvalidField { field: String, message: String },
+}
+
+impl fmt::Display for TableLayoutError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(source) => write!(formatter, "table.ron: (parse): {source}"),
+            Self::InvalidField { field, message } => {
+                write!(formatter, "table.ron: {field}: {message}")
+            }
+        }
+    }
+}
+
+impl Error for TableLayoutError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Parse(source) => Some(source),
+            Self::InvalidField { .. } => None,
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,7 +259,7 @@ impl TableLayout {
         [0, 1].map(|axis| hall[axis].saturating_add(offset[axis]))
     }
 
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self) -> Result<(), TableLayoutError> {
         if self.deck.size_m.iter().any(|&size| size <= 0) {
             return Err(table_error("deck.size_m", "dimensions must be positive"));
         }
@@ -247,14 +277,14 @@ impl TableLayout {
             for (end, point) in segment.iter().enumerate() {
                 if !deck.contains_point(*point) {
                     return Err(table_error(
-                        &format!("stair_segments[{index}][{end}]"),
+                        format!("stair_segments[{index}][{end}]"),
                         "endpoint is outside the deck",
                     ));
                 }
             }
             if segment[0] == segment[1] {
                 return Err(table_error(
-                    &format!("stair_segments[{index}]"),
+                    format!("stair_segments[{index}]"),
                     "endpoints must be distinct",
                 ));
             }
@@ -265,19 +295,19 @@ impl TableLayout {
         self.validate_shelf_box()
     }
 
-    fn validate_places(&self) -> Result<(), String> {
+    fn validate_places(&self) -> Result<(), TableLayoutError> {
         let mut seen = BTreeSet::new();
         for (index, box_) in self.places.iter().enumerate() {
             let place = box_.place;
             if !REQUIRED_PLACES.contains(&place) {
                 return Err(table_error(
-                    &format!("places[{index}].place"),
+                    format!("places[{index}].place"),
                     format!("unexpected {}", place.key()),
                 ));
             }
             if !seen.insert(place) {
                 return Err(table_error(
-                    &format!("places[{index}].place"),
+                    format!("places[{index}].place"),
                     format!("duplicate {}", place.key()),
                 ));
             }
@@ -290,7 +320,7 @@ impl TableLayout {
         Ok(())
     }
 
-    fn validate_boxes(&self, deck: &Footprint) -> Result<(), String> {
+    fn validate_boxes(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
         if self.window_box_size_m.iter().any(|&size| size <= 0) {
             return Err(table_error(
                 "window_box_size_m",
@@ -317,23 +347,23 @@ impl TableLayout {
         for (field, centre, [width, depth, height]) in places.chain(windows) {
             if width <= 0 || depth <= 0 || height <= 0 {
                 return Err(table_error(
-                    &format!("{field}.size_m"),
+                    format!("{field}.size_m"),
                     "dimensions must be positive",
                 ));
             }
             let footprint = Footprint::centred(centre, [width, depth]);
             if !deck.contains(&footprint) {
-                return Err(table_error(&field, "footprint extends outside the deck"));
+                return Err(table_error(field, "footprint extends outside the deck"));
             }
             if let Some((other, _)) = checked.iter().find(|(_, other)| footprint.overlaps(other)) {
-                return Err(table_error(&field, format!("overlaps {other}")));
+                return Err(table_error(field, format!("overlaps {other}")));
             }
             checked.push((field, footprint));
         }
         Ok(())
     }
 
-    fn validate_hud_layout(&self) -> Result<(), String> {
+    fn validate_hud_layout(&self) -> Result<(), TableLayoutError> {
         require_positive(&[
             ("hud.stack_flash_days", i32::from(self.hud.stack_flash_days)),
             ("lamp.segments", i32::from(self.lamp.segments)),
@@ -368,7 +398,7 @@ impl TableLayout {
         )
     }
 
-    fn validate_bench_scene(&self, deck: &Footprint) -> Result<(), String> {
+    fn validate_bench_scene(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
         require_positive(&[
             ("ring.segments", i32::from(self.ring.segments)),
             ("ring.radius_m", self.ring.radius_m),
@@ -388,7 +418,7 @@ impl TableLayout {
         Ok(())
     }
 
-    fn validate_shelf_box(&self) -> Result<(), String> {
+    fn validate_shelf_box(&self) -> Result<(), TableLayoutError> {
         if self.shelf_box_m.iter().any(|&size| size <= 0) {
             return Err(table_error("shelf_box_m", "dimensions must be positive"));
         }
@@ -416,7 +446,7 @@ impl TableLayout {
         field: &str,
         anchors: &BTreeMap<String, Place>,
         required: &[&str],
-    ) -> Result<(), String> {
+    ) -> Result<(), TableLayoutError> {
         for &id in required {
             if !anchors.contains_key(id) {
                 return Err(table_error(field, format!("missing {id}")));
@@ -428,7 +458,7 @@ impl TableLayout {
             }
             if !self.places.iter().any(|box_| box_.place == *place) {
                 return Err(table_error(
-                    &format!("{field}[{id}]"),
+                    format!("{field}[{id}]"),
                     format!("unknown place {}", place.key()),
                 ));
             }
@@ -438,7 +468,7 @@ impl TableLayout {
 }
 
 impl TallyWallLayout {
-    fn validate(&self, slab: &PlaceBox, deck_alt_m: i32) -> Result<(), String> {
+    fn validate(&self, slab: &PlaceBox, deck_alt_m: i32) -> Result<(), TableLayoutError> {
         let field = "tally_wall.name_points";
         if self.name_points.len() != 9 {
             return Err(table_error(field, "expected nine name points"));
@@ -454,7 +484,7 @@ impl TallyWallLayout {
                 || !(bottom..=top).contains(&i64::from(alt))
             {
                 return Err(table_error(
-                    &format!("{field}[{index}]"),
+                    format!("{field}[{index}]"),
                     "point must lie on the slab's south face",
                 ));
             }
@@ -478,7 +508,7 @@ impl TallyWallLayout {
 }
 
 impl FallowLayout {
-    fn validate(&self, watch_stair: &PlaceBox) -> Result<(), String> {
+    fn validate(&self, watch_stair: &PlaceBox) -> Result<(), TableLayoutError> {
         if self.spot_m[0] <= watch_stair.centre_m[0] {
             return Err(table_error(
                 "fallow.spot_m",
@@ -495,13 +525,13 @@ impl FallowLayout {
         for (index, &offset) in self.island_offsets_m.iter().enumerate() {
             if !offsets.insert(offset) {
                 return Err(table_error(
-                    &format!("fallow.island_offsets_m[{index}]"),
+                    format!("fallow.island_offsets_m[{index}]"),
                     "duplicate island offset",
                 ));
             }
             if (0..2).any(|axis| self.spot_m[axis].checked_add(offset[axis]).is_none()) {
                 return Err(table_error(
-                    &format!("fallow.island_offsets_m[{index}]"),
+                    format!("fallow.island_offsets_m[{index}]"),
                     "island centre exceeds the coordinate range",
                 ));
             }
@@ -523,16 +553,18 @@ impl TableCamera {
             .map(|corner| corner.map(|metres| metres as f32))
     }
 
-    fn validate(&self, deck: &Footprint, fallow_spot_m: [i32; 2]) -> Result<(), String> {
+    fn validate(&self, deck: &Footprint, fallow_spot_m: [i32; 2]) -> Result<(), TableLayoutError> {
         let [min_m, max_m] = self.bounds_m;
-        if (0..2).any(|axis| min_m[axis] > max_m[axis])
-            || !deck.contains_point(min_m)
-            || !deck.contains_point(max_m)
-        {
-            return Err(table_error(
-                "camera.bounds_m",
-                "bounds must be ordered and lie on the deck",
-            ));
+        if (0..2).any(|axis| min_m[axis] > max_m[axis]) {
+            return Err(table_error("camera.bounds_m", "bounds must be ordered"));
+        }
+        for (index, corner) in self.bounds_m.into_iter().enumerate() {
+            if !deck.contains_point(corner) {
+                return Err(table_error(
+                    format!("camera.bounds_m[{index}]"),
+                    "corner is outside the deck",
+                ));
+            }
         }
         if !(0..2).all(|axis| (min_m[axis]..=max_m[axis]).contains(&self.start_focus_m[axis])) {
             return Err(table_error(
@@ -556,7 +588,7 @@ impl TableCamera {
     }
 }
 
-fn validate_zoom(field: &str, distance_m: i32) -> Result<(), String> {
+fn validate_zoom(field: &str, distance_m: i32) -> Result<(), TableLayoutError> {
     if !(MIN_TABLE_ZOOM_M..=MAX_TABLE_ZOOM_M).contains(&distance_m) {
         return Err(table_error(
             field,
@@ -566,7 +598,7 @@ fn validate_zoom(field: &str, distance_m: i32) -> Result<(), String> {
     Ok(())
 }
 
-fn require_positive(fields: &[(&str, i32)]) -> Result<(), String> {
+fn require_positive(fields: &[(&str, i32)]) -> Result<(), TableLayoutError> {
     for &(field, value) in fields {
         if value <= 0 {
             return Err(table_error(field, "must be positive"));
@@ -575,12 +607,15 @@ fn require_positive(fields: &[(&str, i32)]) -> Result<(), String> {
     Ok(())
 }
 
-fn table_error(field: &str, message: impl std::fmt::Display) -> String {
-    format!("table.ron: {field}: {message}")
+fn table_error(field: impl Into<String>, message: impl Into<String>) -> TableLayoutError {
+    TableLayoutError::InvalidField {
+        field: field.into(),
+        message: message.into(),
+    }
 }
 
-pub fn parse_table(text: &str) -> Result<TableLayout, String> {
-    let table: TableLayout = ron::from_str(text).map_err(|error| table_error("(parse)", error))?;
+pub fn parse_table(text: &str) -> Result<TableLayout, TableLayoutError> {
+    let table: TableLayout = ron::from_str(text).map_err(TableLayoutError::Parse)?;
     table.validate()?;
     Ok(table)
 }
@@ -618,11 +653,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_builtin_table_has_the_planned_deck_and_scene_counts() {
+    fn the_builtin_table_is_1200_by_800_at_1600_m() {
         let table = builtin_table();
         assert_eq!(table.deck.size_m, [1_200, 800]); // V2 L1519
         assert_eq!(table.deck.top_alt_m, 1_600); // V2 L442
         assert_eq!(table.deck.thickness_m, 40);
+    }
+
+    #[test]
+    fn the_builtin_table_has_40_window_boxes_12_segments_and_6_silhouettes() {
+        let table = builtin_table();
         assert_eq!(table.window_boxes.len(), 40); // V2 L1519
         assert_eq!(table.stair_segments.len(), 12); // V2 L1519
         assert_eq!(table.silhouettes.len(), 6); // V2 L462
@@ -632,6 +672,16 @@ mod tests {
     fn the_builtin_table_has_one_box_per_place() {
         let table = builtin_table();
         assert_eq!(table.places.len(), 11);
+        for place in REQUIRED_PLACES {
+            assert_eq!(
+                table
+                    .places
+                    .iter()
+                    .filter(|box_| box_.place == place)
+                    .count(),
+                1
+            );
+        }
         assert_eq!(
             table.place_box(Place::BenchHall(BenchId(0))).centre_m,
             [-60, 270]
@@ -640,8 +690,13 @@ mod tests {
             table.place_box(Place::BenchHall(BenchId(1))).centre_m,
             [150, 270]
         );
+    }
+
+    #[test]
+    fn place_keys_number_halls_from_1() {
         assert_eq!(Place::WeighHouse.key(), "weigh_house");
         assert_eq!(Place::BenchHall(BenchId(0)).key(), "bench_hall_1");
+        assert_eq!(Place::BenchHall(BenchId(1)).key(), "bench_hall_2");
         assert_eq!(Place::WatchStair.key(), "watch_stair");
     }
 
@@ -671,16 +726,38 @@ mod tests {
     }
 
     #[test]
-    fn misplaced_anchors_name_their_index() {
+    fn every_box_and_segment_end_is_on_the_deck_and_no_boxes_overlap() {
+        let table = builtin_table();
+        let deck = Footprint::centred([0, 0], table.deck.size_m);
+        table.validate_boxes(&deck).unwrap();
+        for (index, segment) in table.stair_segments.iter().enumerate() {
+            for (end, point) in segment.iter().enumerate() {
+                assert!(
+                    deck.contains_point(*point),
+                    "stair_segments[{index}][{end}]"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_off_the_table_is_refused_naming_it() {
         for (original, replacement, field) in [
             ("(-180, -370)", "(700, -370)", "window_boxes[3]"),
+            ("(-180, -370)", "(595, -370)", "window_boxes[3]"),
             // The centre is on the deck but the footprint crosses the east rim.
             ("(520, -250)", "(561, -250)", "places[8]"),
             ("(420, 20)", "(601, 20)", "stair_segments[11][1]"),
         ] {
             let error = parse_table(&TABLE_RON.replace(original, replacement)).unwrap_err();
             assert!(
-                error.starts_with(&format!("table.ron: {field}:")),
+                matches!(&error, TableLayoutError::InvalidField { field: name, .. } if name == field),
+                "{error}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .starts_with(&format!("table.ron: {field}:")),
                 "{error}"
             );
         }
@@ -699,7 +776,10 @@ mod tests {
             ),
         ] {
             let error = parse_table(&TABLE_RON.replace(original, replacement)).unwrap_err();
-            assert_eq!(error, format!("table.ron: {later}: overlaps {earlier}"));
+            assert_eq!(
+                error.to_string(),
+                format!("table.ron: {later}: overlaps {earlier}")
+            );
         }
     }
 
@@ -718,16 +798,18 @@ mod tests {
     fn duplicate_missing_and_unknown_places_are_refused() {
         let duplicate = TABLE_RON.replace("BenchHall(1)", "BenchHall(0)");
         assert_eq!(
-            parse_table(&duplicate).unwrap_err(),
+            parse_table(&duplicate).unwrap_err().to_string(),
             "table.ron: places[6].place: duplicate bench_hall_1"
         );
         assert_eq!(
-            parse_table(&without_lines_containing("BenchHall(1)")).unwrap_err(),
+            parse_table(&without_lines_containing("BenchHall(1)"))
+                .unwrap_err()
+                .to_string(),
             "table.ron: places: missing bench_hall_2"
         );
         let unknown = TABLE_RON.replace("BenchHall(1)", "BenchHall(2)");
         assert_eq!(
-            parse_table(&unknown).unwrap_err(),
+            parse_table(&unknown).unwrap_err().to_string(),
             "table.ron: places[6].place: unexpected bench_hall_3"
         );
     }
@@ -743,39 +825,56 @@ mod tests {
     #[test]
     fn both_plots_are_required_and_no_third_is_allowed() {
         assert_eq!(
-            parse_table(&without_lines_containing("Plot(0)")).unwrap_err(),
+            parse_table(&without_lines_containing("Plot(0)"))
+                .unwrap_err()
+                .to_string(),
             "table.ron: places: missing plot_1"
         );
         assert_eq!(
-            parse_table(&without_lines_containing("Plot(1)")).unwrap_err(),
+            parse_table(&without_lines_containing("Plot(1)"))
+                .unwrap_err()
+                .to_string(),
             "table.ron: places: missing plot_2"
         );
         assert_eq!(
-            parse_table(&TABLE_RON.replace("Plot(1)", "Plot(0)")).unwrap_err(),
+            parse_table(&TABLE_RON.replace("Plot(1)", "Plot(0)"))
+                .unwrap_err()
+                .to_string(),
             "table.ron: places[10].place: duplicate plot_1"
         );
         assert_eq!(
-            parse_table(&TABLE_RON.replace("Plot(1)", "Plot(2)")).unwrap_err(),
+            parse_table(&TABLE_RON.replace("Plot(1)", "Plot(2)"))
+                .unwrap_err()
+                .to_string(),
             "table.ron: places[10].place: unexpected plot_3"
         );
     }
 
     #[test]
-    fn an_unknown_table_field_is_refused() {
+    fn an_unknown_key_in_table_ron_is_refused() {
         let error =
             parse_table(&TABLE_RON.replace("thickness_m: 40", "thickness: 40")).unwrap_err();
-        assert!(error.starts_with("table.ron: (parse):"), "{error}");
-        assert!(error.contains("thickness"), "{error}");
+        assert!(
+            matches!(
+                &error,
+                TableLayoutError::Parse(source)
+                    if matches!(&source.code, ron::Error::NoSuchStructField { found, .. } if found == "thickness")
+            ),
+            "{error}"
+        );
+        let message = error.to_string();
+        assert!(message.starts_with("table.ron: (parse):"), "{error}");
+        assert!(message.contains("thickness"), "{error}");
     }
 
     #[test]
-    fn the_camera_starts_on_the_table_at_home_zoom() {
+    fn the_camera_start_is_inside_its_bounds_and_its_zoom_range() {
         let camera = builtin_table().camera;
         assert_eq!(camera.bounds_m, [[-600, -400], [600, 400]]);
         assert_eq!(camera.start_focus_m, [135, 265]); // M10 Task 10, MOCK Main
         assert_eq!(camera.start_distance_m, 900);
         for (original, replacement, field) in [
-            ("(600, 400)", "(601, 400)", "camera.bounds_m"),
+            ("(600, 400)", "(601, 400)", "camera.bounds_m[1]"),
             (
                 "((-600, -400), (600, 400))",
                 "((600, 400), (-600, -400))",
@@ -786,6 +885,7 @@ mod tests {
                 "start_focus_m: (135, 401)",
                 "camera.start_focus_m",
             ),
+            ("(600, 400)", "(600, 250)", "camera.start_focus_m"),
             (
                 "start_distance_m: 900",
                 "start_distance_m: 199",
@@ -799,7 +899,9 @@ mod tests {
         ] {
             let error = parse_table(&TABLE_RON.replace(original, replacement)).unwrap_err();
             assert!(
-                error.starts_with(&format!("table.ron: {field}:")),
+                error
+                    .to_string()
+                    .starts_with(&format!("table.ron: {field}:")),
                 "{error}"
             );
         }
@@ -862,7 +964,9 @@ mod tests {
                 "watch_bounds_m",
             ),
         ] {
-            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1))
+                .unwrap_err()
+                .to_string();
             assert!(error.starts_with("table.ron: (parse):"), "{error}");
             assert!(error.contains(field), "{error}");
         }
@@ -918,7 +1022,9 @@ mod tests {
         ] {
             let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
             assert!(
-                error.starts_with(&format!("table.ron: {field}:")),
+                error
+                    .to_string()
+                    .starts_with(&format!("table.ron: {field}:")),
                 "{error}"
             );
         }
@@ -953,7 +1059,7 @@ mod tests {
             ),
         ] {
             let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
-            assert_eq!(error, format!("table.ron: {field}: {reason}"));
+            assert_eq!(error.to_string(), format!("table.ron: {field}: {reason}"));
         }
     }
 
@@ -986,7 +1092,9 @@ mod tests {
             ("shelf_box_m: (40, 20, 8),", "", "shelf_box_m"),
             ("radius_m: 24", "radius: 24", "radius"),
         ] {
-            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1))
+                .unwrap_err()
+                .to_string();
             assert!(error.starts_with("table.ron: (parse):"), "{error}");
             assert!(error.contains(field), "{error}");
         }
@@ -1015,7 +1123,9 @@ mod tests {
         ] {
             let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
             assert!(
-                error.starts_with(&format!("table.ron: {field}:")),
+                error
+                    .to_string()
+                    .starts_with(&format!("table.ron: {field}:")),
                 "{error}"
             );
         }
@@ -1025,7 +1135,7 @@ mod tests {
     fn a_shelf_box_wider_than_a_plot_names_the_plot() {
         let wide = TABLE_RON.replacen("shelf_box_m: (40, 20, 8)", "shelf_box_m: (61, 20, 8)", 1);
         assert_eq!(
-            parse_table(&wide).unwrap_err(),
+            parse_table(&wide).unwrap_err().to_string(),
             "table.ron: shelf_box_m: does not fit on plot_1"
         );
     }
