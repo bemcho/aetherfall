@@ -3,12 +3,14 @@
 
 pub mod crown;
 pub mod data;
+pub mod distance;
 pub mod glyph;
 pub mod height;
 pub mod outline;
 pub mod raster;
 pub mod render;
 pub mod seed;
+pub mod sheet;
 pub mod spec;
 #[cfg(test)]
 mod testkit;
