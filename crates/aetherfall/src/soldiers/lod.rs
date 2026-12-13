@@ -86,6 +86,12 @@ impl SkinUsage {
             LodTier::Marker => Self::default(),
         }
     }
+
+    fn charge(&mut self, tier: LodTier, count: u32) {
+        let add = Self::for_tier(tier, count);
+        self.high = self.high.saturating_add(add.high);
+        self.medium = self.medium.saturating_add(add.medium);
+    }
 }
 
 /// Measured render limits and triangle costs per skin of the chosen assets.
@@ -135,12 +141,23 @@ impl SkinBudget {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct HandCandidate {
+pub(super) struct PendingSwap<'a> {
+    pub(super) tier: LodTier,
+    /// Readiness by stable slot index for the current request. Discard reports
+    /// from cancelled requests, even if a later request uses the same tier.
+    pub(super) ready_slots: &'a [bool],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HandCandidate<'a> {
     pub(super) squad: SquadId,
     pub(super) selected: bool,
     pub(super) living: u8,
     pub(super) height_px: f32,
     pub(super) previous_preference: LodTier,
+    pub(super) visible: LodTier,
+    /// One reservation for the whole living Hand, including slots still loading.
+    pub(super) pending: Option<PendingSwap<'a>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +165,47 @@ pub(super) struct HandLod {
     pub(super) squad: SquadId,
     /// Feed this tier back into hysteresis next frame, including after budget demotion.
     pub(super) preferred: LodTier,
+    /// Steady-state target, which can wait for overlap capacity or readiness.
     pub(super) allocated: LodTier,
+    /// Publish this tier for all living slots together.
+    pub(super) visible: LodTier,
+    /// Keep a matching request or start a new one. Release any prior request
+    /// that differs, or promote it if it became visible.
+    pub(super) pending: Option<LodTier>,
+}
+
+impl HandLod {
+    fn from_allocation(hand: HandCandidate<'_>, preferred: LodTier, allocated: LodTier) -> Self {
+        let matching = hand.pending.filter(|swap| swap.tier == allocated);
+        // Casualties spend slots from the end. Only surviving slots can block a swap.
+        let all_ready = matching
+            .and_then(|swap| swap.ready_slots.get(..usize::from(hand.living)))
+            .is_some_and(|slots| slots.iter().all(|&ready| ready));
+        let visible = if allocated == LodTier::Marker || all_ready {
+            allocated
+        } else {
+            hand.visible
+        };
+        Self {
+            squad: hand.squad,
+            preferred,
+            allocated,
+            visible,
+            pending: matching
+                .filter(|_| allocated != visible)
+                .map(|swap| swap.tier),
+        }
+    }
+
+    fn request_swap(&mut self, budget: SkinBudget, used: &mut SkinUsage, count: u32) {
+        if self.pending.is_none()
+            && self.allocated != self.visible
+            && let Some(next) = budget.try_allocate(*used, self.allocated, count)
+        {
+            *used = next;
+            self.pending = Some(self.allocated);
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -161,16 +218,20 @@ pub(super) struct LodPlan {
     pub(super) foreground_reserve: SkinUsage,
 }
 
-/// Plan one target tier per visible, onscreen Hand (one candidate per SquadId).
-/// `occupied` covers skins outside those targets, including in-flight swap overlap
-/// and remains that cannot yet retire. Supply evictable remains separately, oldest
-/// first, with a stable age tie-break. Confirm actual occupancy before any spawn.
+/// Plan one target and transition per onscreen Hand (one candidate per SquadId).
+/// `occupied` counts skins outside these candidates. Each candidate supplies its
+/// own living visible and pending skins. These existing reservations must fit the
+/// budget together. Pass detached skins through `occupied` or `evictable_remains`,
+/// depending on the retirement policy. Supply evictable remains oldest first,
+/// with a stable age tie-break.
+/// Apply visibility changes, cancellations, lost-slot cleanup and remain
+/// evictions before admitting new requests. Confirm actual occupancy at spawn.
 pub(super) fn select_hands(
     budget: SkinBudget,
     occupied: SkinUsage,
     evictable_remains: &[LodTier],
     focused: Option<SquadId>,
-    candidates: &[HandCandidate],
+    candidates: &[HandCandidate<'_>],
 ) -> LodPlan {
     let mut ranked = candidates.to_vec();
     ranked.sort_unstable_by(|a, b| {
@@ -183,15 +244,11 @@ pub(super) fn select_hands(
 
     let mut used = occupied;
     let mut hands = Vec::with_capacity(ranked.len());
-    let mut ranked = ranked.into_iter().peekable();
-    let mut allocate_hand = |hand: HandCandidate, used: &mut SkinUsage| {
+    let mut priority = ranked.iter().copied().peekable();
+    let mut allocate_hand = |hand: HandCandidate<'_>, used: &mut SkinUsage| {
         let preferred = hand.previous_preference.at_height(hand.height_px);
         let allocated = budget.allocate_best(used, preferred, u32::from(hand.living));
-        hands.push(HandLod {
-            squad: hand.squad,
-            preferred,
-            allocated,
-        });
+        hands.push(HandLod::from_allocation(hand, preferred, allocated));
         allocated
     };
 
@@ -199,17 +256,37 @@ pub(super) fn select_hands(
     // admitting the background, or keep room for one future focus at the best fit.
     let mut reserve_tier = LodTier::High;
     let mut reserve_count = FOREGROUND_SLOTS;
-    if let Some(hand) = ranked.next_if(|hand| Some(hand.squad) == focused) {
+    if let Some(hand) = priority.next_if(|hand| Some(hand.squad) == focused) {
         let allocated = allocate_hand(hand, &mut used);
         if allocated != LodTier::Marker {
             reserve_tier = allocated;
             reserve_count = FOREGROUND_SLOTS.saturating_sub(u32::from(hand.living));
         }
     }
+    budget.allocate_best(&mut used, reserve_tier, reserve_count);
+    for hand in priority {
+        allocate_hand(hand, &mut used);
+    }
+
+    // Targets use steady-state costs. Before starting any swaps, count the
+    // visible tier and surviving reservations that will actually occupy slots.
+    let mut used = occupied;
+    for (hand, decision) in ranked.iter().zip(&hands) {
+        let count = u32::from(hand.living);
+        used.charge(decision.visible, count);
+        if let Some(tier) = decision.pending {
+            used.charge(tier, count);
+        }
+    }
+
+    let mut priority = ranked.iter().zip(&mut hands).peekable();
+    if let Some((hand, decision)) = priority.next_if(|(hand, _)| Some(hand.squad) == focused) {
+        decision.request_swap(budget, &mut used, u32::from(hand.living));
+    }
     let reserve_tier = budget.allocate_best(&mut used, reserve_tier, reserve_count);
     let foreground_reserve = SkinUsage::for_tier(reserve_tier, reserve_count);
-    for hand in ranked {
-        allocate_hand(hand, &mut used);
+    for (hand, decision) in priority {
+        decision.request_swap(budget, &mut used, u32::from(hand.living));
     }
 
     let mut evict_oldest = evictable_remains.len();
@@ -269,13 +346,15 @@ mod tests {
         }
     }
 
-    fn hand(id: u32, px: f32) -> HandCandidate {
+    fn hand(id: u32, px: f32) -> HandCandidate<'static> {
         HandCandidate {
             squad: SquadId(id),
             selected: false,
             living: 5,
             height_px: px,
             previous_preference: LodTier::Marker,
+            visible: LodTier::Marker,
+            pending: None,
         }
     }
 
@@ -461,6 +540,165 @@ mod tests {
                 }
                 assert_eq!(represented, [high_hands, medium_hands]);
             }
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_swap_follows_zoom_reversals_and_releases_at_marker() {
+        use LodTier::{High, Marker, Medium};
+
+        let budget = budget(5, 5, 430_000);
+        let mut candidate = hand(1, 100.0);
+        let mut visible = Medium;
+        let mut pending = None;
+        let waiting: &[bool] = &[];
+        let partial = [true, false, false, false, false];
+        let ready = [true; 5];
+        for (height, readiness, expected_visible, expected_pending) in [
+            (160.0, waiting, Medium, Some(High)),
+            (145.0, partial.as_slice(), Medium, Some(High)),
+            (129.0, ready.as_slice(), Medium, None),
+            (145.0, waiting, Medium, None),
+            (160.0, waiting, Medium, Some(High)),
+            (145.0, waiting, Medium, Some(High)),
+            (145.0, ready.as_slice(), High, None),
+            (129.0, waiting, High, Some(Medium)),
+            (12.0, ready.as_slice(), Marker, None),
+            (15.0, waiting, Marker, None),
+            (18.0, waiting, Marker, Some(Medium)),
+            (15.0, partial.as_slice(), Marker, Some(Medium)),
+            (15.0, ready.as_slice(), Medium, None),
+        ] {
+            candidate.height_px = height;
+            let plan = select_hands(
+                budget,
+                SkinUsage::default(),
+                &[],
+                Some(candidate.squad),
+                &[HandCandidate {
+                    visible,
+                    pending: pending.map(|tier| PendingSwap {
+                        tier,
+                        ready_slots: readiness,
+                    }),
+                    ..candidate
+                }],
+            );
+            let decision = plan.hands[0];
+            assert_eq!(decision.visible, expected_visible, "at {height} px");
+            assert_eq!(decision.pending, expected_pending, "at {height} px");
+            candidate.previous_preference = decision.preferred;
+            visible = decision.visible;
+            pending = decision.pending;
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_swap_checks_surviving_slots_and_leaves_detached_skins_charged() {
+        use LodTier::{High, Marker, Medium};
+
+        let budget = budget(5, 5, 430_000);
+        let mut focused = HandCandidate {
+            visible: Medium,
+            previous_preference: High,
+            ..hand(1, 145.0)
+        };
+        let background = HandCandidate {
+            living: 3,
+            ..hand(2, 100.0)
+        };
+        for (living, ready_slots, expected_visible, expected_pending) in [
+            (5, &[true, true, false, true, true], Medium, Some(High)),
+            (4, &[true, true, false, true, true], Medium, Some(High)),
+            (3, &[true, true, true, false, false], High, None),
+        ] {
+            focused.living = living;
+            let occupied = SkinUsage::for_tier(Medium, u32::from(5 - living));
+            let plan = select_hands(
+                budget,
+                occupied,
+                &[Medium],
+                Some(focused.squad),
+                &[
+                    HandCandidate {
+                        pending: Some(PendingSwap {
+                            tier: High,
+                            ready_slots,
+                        }),
+                        ..focused
+                    },
+                    background,
+                ],
+            );
+            assert_eq!(plan.hands[0].visible, expected_visible);
+            assert_eq!(plan.hands[0].pending, expected_pending);
+            assert_eq!(plan.hands[1].visible, Marker);
+            assert_eq!(plan.hands[1].allocated, Medium);
+            assert_eq!(
+                plan.hands[1].pending,
+                (expected_visible == High).then_some(Medium)
+            );
+            assert_eq!(
+                plan.foreground_reserve,
+                SkinUsage::for_tier(High, u32::from(5 - living))
+            );
+            assert_eq!(plan.evict_oldest, 1);
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_swap_admits_only_whole_hands_within_overlap_budget() {
+        use LodTier::{High, Marker, Medium};
+
+        let candidates = [
+            HandCandidate {
+                visible: Medium,
+                pending: Some(PendingSwap {
+                    tier: High,
+                    ready_slots: &[true, false, false, false, false],
+                }),
+                ..hand(1, 160.0)
+            },
+            hand(2, 100.0),
+        ];
+        for (budget, expected_pending) in [
+            (budget(5, 9, 460_000), None),
+            (budget(5, 10, 454_000), None),
+            (budget(5, 10, 460_000), Some(Medium)),
+        ] {
+            let plan = select_hands(
+                budget,
+                SkinUsage::default(),
+                &[Medium],
+                Some(SquadId(1)),
+                &candidates,
+            );
+            let [focused, background] = plan.hands.as_slice() else {
+                panic!("expected one decision for each Hand");
+            };
+            assert_eq!(focused.visible, Medium);
+            assert_eq!(focused.pending, Some(High));
+            assert_eq!(background.allocated, Medium);
+            assert_eq!(background.visible, Marker);
+            assert_eq!(background.pending, expected_pending);
+            assert_eq!(plan.evict_oldest, usize::from(expected_pending.is_some()));
+
+            let plan = select_hands(
+                budget,
+                SkinUsage::default(),
+                &[Medium],
+                Some(SquadId(1)),
+                &[
+                    HandCandidate {
+                        height_px: 12.0,
+                        previous_preference: High,
+                        ..candidates[0]
+                    },
+                    candidates[1],
+                ],
+            );
+            assert_eq!(plan.hands[1].pending, Some(Medium));
+            assert_eq!(plan.evict_oldest, 0);
         }
     }
 }
