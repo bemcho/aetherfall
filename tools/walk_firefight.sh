@@ -90,13 +90,18 @@ if [ "$offscreen_ping" -eq 1 ]; then
 '
 else
     steps="$steps"'    drag:1:0:0:0.2 sleep:1 shot:advancing
-    waitlog:Ping\x3a\sunder\sattack:45 shot:contact
+    waitlog:Ping\x3a\sunder\sattack:45
 '
-fi
-if [ -n "$contact_zoom" ]; then
-    # Give the look time to reach the camera, then catch a volley at ticks 330–399.
-    steps="$steps"'    waitlog:Sim\s3[3-9][0-9]\x3a\sVolleyFired:15 shot:tracers
+    if [ -n "$contact_zoom" ]; then
+        # Leave at least ten ticks for the tick 320 look to reach the camera.
+        # Use a later volley window so contact and tracers are separate captures.
+        steps="$steps"'    waitlog:Sim\s3[3-5][0-9]\x3a\sUnderAttack\s\{\sseat\x3a\sWest,:15 shot:contact
+    waitlog:Sim\s3[7-9][0-9]\x3a\sVolleyFired:15 shot:tracers
 '
+    else
+        steps="$steps"'    shot:contact
+'
+    fi
 fi
 steps="$steps    sleep:$hold_delay key:h:0.2 sleep:0.5 shot:holding
     waitlog:Sim\s[0-9]+\x3a\sSquadLost.*cause\x3a\sCombat:90

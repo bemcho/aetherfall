@@ -35,12 +35,15 @@ MESSAGES = (
     "Sim 455: SquadLost { squad: SquadId(6), seat: East, cause: Combat }",
 )
 FIRST_INCOMING = "Sim 255: UnderAttack { seat: West, what: Squad(SquadId(2)) }"
+ZOOM_CONTACT = "Sim 334: UnderAttack { seat: West, what: Squad(SquadId(3)) }"
+ZOOM_VOLLEY = "Sim 334: VolleyFired { squad: SquadId(6), target: Squad(SquadId(3)) }"
 FRAME_TRACE = "frame_index,elapsed_s,tick,seen\n0,0.0,0,0\n1,0.07,2,2\n1923,49.29,1971,0\n"
 
 WALKER = """
     import json
     import os
     from pathlib import Path
+    import re
     import shutil
     import sys
 
@@ -49,8 +52,17 @@ WALKER = """
     steps = args[args.index("-i") + 1].split()
     out = Path(os.environ.get("ROADSIDE_WALK_OUT") or Path.cwd() / f"target/playtest/walk-{tag}")
     Path(os.environ["WALK_CALL"]).write_text(json.dumps(args))
+    capture = Path(os.environ["CAPTURE"])
+    if os.environ.get("WALK_CHECK_LOG") == "1":
+        # Like waitlog, consume the staged log up through each matching line.
+        lines = iter((capture / "game.log").read_text().splitlines())
+        for step in steps:
+            if step.startswith("waitlog:"):
+                pattern = re.compile(step.removeprefix("waitlog:").rsplit(":", 1)[0])
+                if not any(pattern.search(line) for line in lines):
+                    sys.exit(f"stub waitlog could not match {step}")
     out.mkdir(parents=True, exist_ok=True)
-    for path in Path(os.environ["CAPTURE"]).iterdir():
+    for path in capture.iterdir():
         name = path.name
         if path.suffix == ".png":
             shot = path.stem.removeprefix("firefight-")
@@ -120,6 +132,7 @@ class FirefightWalkTests(unittest.TestCase):
             "WALK_CALL": str(self.walk_call),
             "REPLAY_CALLS": str(self.replay_calls),
             "WALK_STATUS": "0",
+            "WALK_CHECK_LOG": "0",
             "FAIL_REPLAY": "",
         }
 
@@ -151,6 +164,12 @@ class FirefightWalkTests(unittest.TestCase):
         incoming = FIRST_INCOMING.replace("255", str(move_tick + 20))
         self.write_messages((*MESSAGES[:7], incoming, *MESSAGES[7:]))
         (self.capture / "firefight-ping.png").write_bytes(b"offline ping capture\n")
+
+    def stage_zoom_capture(self, *events):
+        first, move, hold, second = COMMANDS
+        self.write_commands((first, move.replace("tick:396", "tick:232"), hold, second))
+        self.write_messages((*MESSAGES[:7], FIRST_INCOMING, MESSAGES[7],
+                             ZOOM_CONTACT.replace("334", "314"), *events, MESSAGES[8]))
 
     def assert_rejected_before_replay(self, diagnostic, *args):
         result = self.run_walk(*args)
@@ -213,23 +232,26 @@ class FirefightWalkTests(unittest.TestCase):
         expected_replays = self.expected_replays()
         retained = {self.out / "firefight-contact.png": b"offline capture\n"}
 
-        first, move, hold, second = COMMANDS
-        self.write_commands((first, move.replace("tick:396", "tick:232"), hold, second))
+        self.stage_zoom_capture(ZOOM_VOLLEY, ZOOM_CONTACT, ZOOM_VOLLEY.replace("334", "374"))
         for zoom in ("200", "1500"):
             with self.subTest(zoom=zoom):
                 tag = f"firefight-{zoom}m"
                 out = self.out.parent / f"walk-{tag}"
-                shot = f"offline {zoom} m capture\n".encode()
-                (self.capture / "firefight-tracers.png").write_bytes(shot)
-                result = self.run_walk("--contact-zoom", zoom, "-T", "60")
+                for name in ("contact", "tracers"):
+                    shot = f"offline {zoom} m {name} capture\n".encode()
+                    (self.capture / f"firefight-{name}.png").write_bytes(shot)
+                    retained[out / f"{tag}-{name}.png"] = shot
+                result = self.run_walk("--contact-zoom", zoom, "-T", "60", WALK_CHECK_LOG="1")
                 self.assertEqual(0, result.returncode, result.stderr)
                 args = json.loads(self.walk_call.read_text())
                 self.assertEqual(tag, args[1])
                 self.assertEqual(default_args[2:12], args[2:12])
                 steps = default_args[12].split()
-                after_contact = steps.index("shot:contact") + 1
-                steps[after_contact:after_contact] = [
-                    r"waitlog:Sim\s3[3-9][0-9]\x3a\sVolleyFired:15", "shot:tracers",
+                contact = steps.index("shot:contact")
+                steps[contact:contact + 1] = [
+                    r"waitlog:Sim\s3[3-5][0-9]\x3a\sUnderAttack\s\{\sseat\x3a\sWest,:15",
+                    "shot:contact",
+                    r"waitlog:Sim\s3[7-9][0-9]\x3a\sVolleyFired:15", "shot:tracers",
                 ]
                 self.assertEqual(steps, args[12].split())
                 self.assertEqual(default_args[13:-3], args[13:-3])
@@ -239,11 +261,26 @@ class FirefightWalkTests(unittest.TestCase):
                 self.assertEqual({f"{tag}-{name}.png" for name in (*SHOTS, "tracers")},
                                  {path.name for path in out.glob("*.png")})
                 expected_replays.extend(self.expected_replays(out))
-                retained[out / f"{tag}-tracers.png"] = shot
 
         self.assertEqual(expected_replays, self.read_replays())
         for path, content in retained.items():
             self.assertEqual(content, path.read_bytes())
+
+    def test_contact_zooms_require_post_look_incoming_fire_and_a_later_volley(self):
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline tracer capture\n")
+        for zoom in ("200", "1500"):
+            for events, missing in (
+                ((ZOOM_CONTACT.replace("334", "320"), ZOOM_VOLLEY,
+                  ZOOM_VOLLEY.replace("334", "374")), "UnderAttack"),
+                ((ZOOM_VOLLEY, ZOOM_CONTACT, ZOOM_VOLLEY.replace("334", "354")), "VolleyFired"),
+            ):
+                with self.subTest(zoom=zoom, missing=missing):
+                    self.stage_zoom_capture(*events)
+                    result = self.run_walk("--contact-zoom", zoom, WALK_CHECK_LOG="1")
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn("stub waitlog could not match", result.stderr)
+                    self.assertIn(missing, result.stderr)
+                    self.assertFalse(self.replay_calls.exists())
 
     def test_contact_zoom_requires_attack_move_before_the_look(self):
         (self.capture / "firefight-tracers.png").write_bytes(b"offline capture\n")
