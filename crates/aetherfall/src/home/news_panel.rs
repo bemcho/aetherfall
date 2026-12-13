@@ -990,9 +990,15 @@ mod tests {
         std::fs::write(scratch.0.join(SETTINGS_FILE), settings).expect("a staged settings file");
         let mut app = base_app(scratch, args);
         add_ui_theme(&mut app);
-        app.insert_state(AppState::Home);
+        app.insert_state(AppState::Loading);
         app.insert_resource(HomeText::builtin().expect("the home text"));
         add_news(&mut app, &flags_for(args));
+        // Bevy runs the first state's OnEnter before PreStartup installs the theme, so the app
+        // starts loading and enters Home on the next frame, as the game does.
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Home);
         app.update();
         app
     }
