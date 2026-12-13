@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Capture and compare one Aetherfall mock board/state from pwq verify.
+"""Capture and compare Aetherfall mock board states from pwq verify.
 
 Use the reviewed U001 references/ directory and its manifest SHA-256, the
 matching private art/render root, and the reviewed U002 compare.py and its
-SHA-256. List each accepted board/state explicitly in integration's verify
-commands. The built binary comes from PWQ_TREE/target/playtest/aetherfall.
+SHA-256. List each requested board/state explicitly with repeatable
+--shot BOARD STATE INPUTS options, in capture order. Pass INPUTS as one
+quoted argument, using '' for the default state. The whole batch is
+checked before launch. The built binary comes from
+PWQ_TREE/target/playtest/aetherfall.
 
 Mock host contract:
   --mock-board N selects the isolated host, with the walker's --continue
@@ -18,15 +21,17 @@ Mock host contract:
   "Mock observed board=N state=S" after publishing and hold the layout
   through capture. The walk supplies the PNG hash to U002.
 
-For a variant, pass --state and the walker --inputs that reach it from the
-default screen. The helper moves the pointer off controls before the inputs
-and owns the wait and final shot. Every invocation keeps a fresh set of
-artifacts under target/playtest/walk-mock-N/.
+For a single shot, use --board with optional --state and --inputs. Give
+each variant the walker actions that reach it from the default screen.
+The helper moves the pointer off controls before the inputs and owns the
+final wait and shot. Each shot keeps a fresh set of artifacts under
+target/playtest/walk-mock-N/.
 """
 
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -36,6 +41,7 @@ import tempfile
 
 
 VIEWPORT = [1600, 900]
+BOARDS = range(1, 12)
 THRESHOLDS = {"bounds_px": 1, "channel_delta": 12, "changed_fraction": 0.01}
 BINARY = Path("target/playtest/aetherfall")
 ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
@@ -110,7 +116,7 @@ def reference_regions(metadata):
     return regions
 
 
-def load_reference(args, stem):
+def load_manifest(args):
     manifest_path = args.references / "manifest.json"
     manifest_bytes = pinned_bytes(manifest_path, args.manifest_sha256)
     manifest = read_object(manifest_bytes, manifest_path)
@@ -121,10 +127,25 @@ def load_reference(args, stem):
         and manifest.get("color_space") == "sRGB",
         f"{manifest_path}: expected a U001 schema 1 manifest for unscaled 1600x900 sRGB",
     )
-    captures = manifest.get("captures")
-    require(isinstance(captures, dict), f"{manifest_path}: expected a captures object")
-    capture = captures.get(stem)
-    require(isinstance(capture, dict), f"{manifest_path}: no capture for {stem}")
+    require(isinstance(manifest.get("captures"), dict),
+            f"{manifest_path}: expected a captures object")
+    assets = manifest["assets"]
+    require(isinstance(assets, dict) and assets, f"{manifest_path}: empty asset list")
+    for name, expected in assets.items():
+        relative = Path(name)
+        require(
+            relative.parts and not relative.is_absolute() and ".." not in relative.parts,
+            f"{manifest_path}: invalid asset path {name!r}",
+        )
+        path = args.assets / relative
+        require(file_digest(path) == expected, f"{path}: SHA-256 mismatch")
+    return manifest, manifest_bytes
+
+
+def load_reference(args, manifest):
+    stem = f"{args.board}-{args.state}"
+    capture = manifest["captures"].get(stem)
+    require(isinstance(capture, dict), f"{args.references / 'manifest.json'}: no capture for {stem}")
     png = pinned_bytes(args.references / f"{stem}.png", capture["png_sha256"])
     metadata_path = args.references / f"{stem}.json"
     metadata_bytes = pinned_bytes(metadata_path, capture["json_sha256"])
@@ -141,21 +162,11 @@ def load_reference(args, stem):
         "changed_fraction": metadata.get("max_changed_fraction"),
     }
     require(thresholds == THRESHOLDS, f"{metadata_path}: threshold budget changed")
-    assets = manifest["assets"]
-    require(isinstance(assets, dict) and assets, f"{manifest_path}: empty asset list")
-    for name, expected in assets.items():
-        relative = Path(name)
-        require(
-            relative.parts and not relative.is_absolute() and ".." not in relative.parts,
-            f"{manifest_path}: invalid asset path {name!r}",
-        )
-        path = args.assets / relative
-        require(file_digest(path) == expected, f"{path}: SHA-256 mismatch")
     comparison = {
         "viewport": VIEWPORT, "png_sha256": capture["png_sha256"],
         "thresholds": thresholds, "regions": reference_regions(metadata),
     }
-    return png, metadata_bytes, manifest_bytes, comparison
+    return png, metadata_bytes, comparison
 
 
 def check_game_log(path, ready, observed):
@@ -186,7 +197,7 @@ def compare_capture(comparator, out, paths, label):
     print(f"UI PASS {label}", flush=True)
 
 
-def walk(args):
+def walk_environment(args):
     require(os.environ.get("PWQ_TREE"), "run this helper through pwq verify (PWQ_TREE is unset)")
     tree = Path(os.environ["PWQ_TREE"]).resolve()
     for executable in (args.walker, tree / BINARY):
@@ -195,10 +206,16 @@ def walk(args):
     comparator = args.comparator.resolve()
     require(file_digest(comparator) == args.comparator_sha256,
             f"{comparator}: SHA-256 mismatch")
+    return tree, comparator
+
+
+def walk(args):
+    tree, comparator = walk_environment(args)
+    manifest, manifest_bytes = load_manifest(args)
     tag = f"mock-{args.board}"
     stem = f"{args.board}-{args.state}"
     label = f"board={args.board} state={args.state}"
-    png, original, manifest, regions = load_reference(args, stem)
+    png, original, regions = load_reference(args, manifest)
 
     board_dir = tree / BINARY.parent / f"walk-{tag}"
     board_dir.mkdir(parents=True, exist_ok=True)
@@ -233,7 +250,7 @@ def walk(args):
     }
     paths["reference"].write_bytes(png)
     (out / f"{stem}.reference.json").write_bytes(original)
-    (out / "manifest.json").write_bytes(manifest)
+    (out / "manifest.json").write_bytes(manifest_bytes)
     (out / "comparator.sha256").write_text(args.comparator_sha256 + "\n", encoding="utf-8")
     write_json(paths["regions"], regions)
     check_game_log(out / "game.log", ready, observed_message)
@@ -251,13 +268,89 @@ def walk(args):
     compare_capture(comparator, out, paths, label)
 
 
+def validate_shot(state, inputs):
+    require(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", state),
+            "state must be a walker shot name (lowercase letters, digits, _ or -)")
+    steps = inputs.split()
+    require(bool(steps) == (state != "default"), "provide inputs for a named variant only")
+    require(all(not step.startswith("shot:") for step in steps),
+            "the helper owns the shot; omit shot: steps from inputs")
+
+
+def nonnegative_seconds(value):
+    seconds = float(value)
+    require(math.isfinite(seconds) and seconds >= 0, "expected finite nonnegative seconds")
+    return seconds
+
+
+def positive_int(value):
+    require(int(value) > 0, "expected a positive integer")
+
+
+# The walker forwards these actions to xinput.py, which opens an X display.
+# Check their arguments here so a malformed late shot cannot start the batch.
+INPUT_ARGUMENTS = {
+    "at": (int, int), "move": (int, int), "scroll": (int,),
+    "click": (positive_int,), "drag": (positive_int, int, int, nonnegative_seconds),
+    "key": (str, nonnegative_seconds), "down": (str,), "up": (str,),
+    "sleep": (nonnegative_seconds,), "center": (str,),
+    "center-id": (lambda value: int(value, 0),),
+    "resize": (str, positive_int, positive_int),
+    "resize-id": (lambda value: int(value, 0), positive_int, positive_int),
+}
+
+
+def validate_batch_inputs(inputs):
+    for step in inputs.split():
+        try:
+            require("\0" not in step, "input contains a NUL byte")
+            operation, _, payload = step.partition(":")
+            if operation == "waitlog":
+                # Match the walker's last-colon timeout syntax.
+                pattern, separator, seconds = payload.rpartition(":")
+                if not separator:
+                    pattern, seconds = payload, "30"
+                require(pattern, "expected a waitlog pattern")
+                require(nonnegative_seconds(seconds) > 0, "expected a positive timeout")
+                re.compile(pattern)
+                continue
+            fields = INPUT_ARGUMENTS.get(operation)
+            values = payload.split(":")
+            require(fields and len(fields) == len(values) and all(values),
+                    "expected a walker action with its arguments")
+            for convert, value in zip(fields, values):
+                convert(value)
+        except (ValueError, re.error, OverflowError) as error:
+            raise ValueError(f"invalid walker input {step!r}: {error}") from error
+
+
+def batch_shots(args):
+    seen = set()
+    shots = []
+    for index, (board_text, state, inputs) in enumerate(args.shot, start=1):
+        try:
+            board = int(board_text)
+            require(board in BOARDS, "board must be in 1..11")
+            require((board, state) not in seen, "duplicate board/state")
+            validate_shot(state, inputs)
+            validate_batch_inputs(inputs)
+        except ValueError as error:
+            raise ValueError(f"--shot {index} ({board_text} {state}): {error}") from error
+        seen.add((board, state))
+        shots.append(argparse.Namespace(**dict(vars(args), board=board, state=state, inputs=inputs)))
+    return shots
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--board", required=True, type=int, choices=range(1, 12))
-    parser.add_argument("--state", default="default")
-    parser.add_argument("--inputs", default="", help="walker actions for one variant")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--board", type=int, choices=BOARDS)
+    selection.add_argument("--shot", action="append", nargs=3, metavar=("BOARD", "STATE", "INPUTS"),
+                           help="repeat in capture order; give default shots empty INPUTS")
+    parser.add_argument("--state", help="state for --board (default: default)")
+    parser.add_argument("--inputs", help="walker actions for a --board variant")
     parser.add_argument("--references", required=True, type=Path)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--assets", required=True, type=Path)
@@ -268,14 +361,26 @@ def main(argv=None):
     parser.add_argument("--walker", type=Path,
                         default=factory / "integrations/roadside/walk/walk.sh")
     args = parser.parse_args(argv)
-    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", args.state):
-        parser.error("--state must be a walker shot name (lowercase letters, digits, _ or -)")
-    if bool(args.inputs.split()) != (args.state != "default"):
-        parser.error("provide --inputs for a named variant only")
-    if any(step.startswith("shot:") for step in args.inputs.split()):
-        parser.error("the helper owns the shot; omit shot: steps from --inputs")
     try:
-        walk(args)
+        if args.shot:
+            require(args.state is None and args.inputs is None, "--state and --inputs require --board")
+            shots = batch_shots(args)
+        else:
+            args.state = "default" if args.state is None else args.state
+            args.inputs = "" if args.inputs is None else args.inputs
+            validate_shot(args.state, args.inputs)
+            shots = [args]
+    except ValueError as error:
+        parser.error(str(error))
+    try:
+        if args.shot:
+            # Validate every reference before launch. walk() rechecks the pins at use.
+            walk_environment(args)
+            manifest, _ = load_manifest(args)
+            for shot in shots:
+                load_reference(shot, manifest)
+        for shot in shots:
+            walk(shot)
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
         print(f"walk_mock_ui: {error}", file=sys.stderr)
         return 1
