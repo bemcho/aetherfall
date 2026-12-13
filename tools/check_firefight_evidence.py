@@ -27,8 +27,9 @@ REVIEW_CHECKLIST = (
     "Use selected, recalled, attack_mode, advancing and holding to review box "
     "selection, group recall, the A hint, attack-move and Hold. Live checks for "
     "double-click and right-click on an enemy are still needed.",
-    "Check in play whether the player notices the under-attack ping with the attacked "
-    "squad off-screen. Contact follows the ping log. A staged off-screen attack is missing.",
+    "Inspect the dedicated ping still, when available, for the HUD edge marker. "
+    "Confirm in live play that the attacked squad is off-screen and the player notices "
+    "the under-attack ping.",
     "Use advancing and contact as context for the attack-move halt. Check in "
     "motion that squads settle into separate cells without visible jitter. "
     "Holding is a still after the explicit H order.",
@@ -73,6 +74,10 @@ def main():
         "--require-zoom", action="store_true",
         help="also require contact and tracers frames from both dedicated zoom walks",
     )
+    parser.add_argument(
+        "--require-ping", action="store_true",
+        help="also require the ping still from the dedicated off-screen ping walk",
+    )
     args = parser.parse_args()
     playtest_dir = args.job_dir / "out/target/playtest"
 
@@ -80,6 +85,7 @@ def main():
     zoom_present = sum(
         inventory_captures(playtest_dir, tag, ZOOM_CAPTURES) for tag in ZOOM_TAGS
     )
+    ping_present = inventory_captures(playtest_dir, "firefight-ping", ("ping",))
 
     complete = present == len(CAPTURES)
     summary = "complete" if complete else "incomplete"
@@ -92,11 +98,22 @@ def main():
         f"Zoom capture inventory {zoom_summary} "
         f"({zoom_present}/{zoom_total} zoom stills present, {zoom_requirement})."
     )
+    ping_summary = "complete" if ping_present else "incomplete"
+    ping_requirement = "required" if args.require_ping else "optional"
+    print(
+        f"Ping capture inventory {ping_summary} "
+        f"({ping_present}/1 ping stills present, {ping_requirement})."
+    )
     print("Inventory checks for nonempty regular files only.")
     print("Human review pending for all T13 checks in stills and live play.")
     for number, item in enumerate(REVIEW_CHECKLIST, start=1):
         print(f"  {number}. {item}")
-    return 0 if complete and (not args.require_zoom or zoom_complete) else 1
+    all_required_present = (
+        complete
+        and (not args.require_zoom or zoom_complete)
+        and (not args.require_ping or ping_present)
+    )
+    return 0 if all_required_present else 1
 
 
 if __name__ == "__main__":
