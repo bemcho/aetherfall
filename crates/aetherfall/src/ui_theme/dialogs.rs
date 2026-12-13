@@ -80,11 +80,22 @@ pub(super) fn add(app: &mut App) {
     .add_systems(PostUpdate, forget_cleared_holds.before(UiSystems::Prepare));
 }
 
+type PanelParts<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Node,
+        Has<DialogTitle>,
+        Has<DialogHint>,
+        Has<Children>,
+    ),
+>;
+
 fn finish_layout(
     defaults: Res<DialogDefaults>,
     styles: Query<&DialogStyle>,
     panels: Query<(&ChildOf, &Children), Added<DialogPanel>>,
-    mut nodes: Query<(&mut Node, Has<DialogTitle>, Has<DialogHint>, Has<Children>)>,
+    mut nodes: PanelParts,
     mut commands: Commands,
 ) {
     for (parent, parts) in &panels {
