@@ -35,7 +35,6 @@ MESSAGES = (
     "Sim 455: SquadLost { squad: SquadId(6), seat: East, cause: Combat }",
 )
 FIRST_INCOMING = "Sim 255: UnderAttack { seat: West, what: Squad(SquadId(2)) }"
-PING_MESSAGES = (*MESSAGES[:7], FIRST_INCOMING, *MESSAGES[7:])
 FRAME_TRACE = "frame_index,elapsed_s,tick,seen\n0,0.0,0,0\n1,0.07,2,2\n1923,49.29,1971,0\n"
 
 WALKER = """
@@ -149,7 +148,8 @@ class FirefightWalkTests(unittest.TestCase):
     def stage_ping_capture(self, move_tick=235):
         first, move, hold, second = COMMANDS
         self.write_commands((first, move.replace("tick:396", f"tick:{move_tick}"), hold, second))
-        self.write_messages(PING_MESSAGES)
+        incoming = FIRST_INCOMING.replace("255", str(move_tick + 20))
+        self.write_messages((*MESSAGES[:7], incoming, *MESSAGES[7:]))
         (self.capture / "firefight-ping.png").write_bytes(b"offline ping capture\n")
 
     def assert_rejected_before_replay(self, diagnostic, *args):
@@ -284,13 +284,18 @@ class FirefightWalkTests(unittest.TestCase):
         steps = default_args[12].split()
         order = steps.index("drag:1:0:0:0.2")
         contact = steps.index("shot:contact")
-        steps[order + 1:contact + 1] = [
+        steps[order:contact + 1] = [
+            r"waitlog:Sim\s199\x3a\sVolleyFired:20", "sleep:1.55", steps[order],
             "shot:advancing",
             r"waitlog:Ping\x3a\sunder\sattack\sSquad\(SquadId\([1-4]\)\)$:45",
             "shot:ping", "sleep:0.2", "shot:contact",
         ]
+        steps[steps.index("sleep:8")] = "sleep:16"
+        steps[steps.index("sleep:24")] = "sleep:32"
         self.assertEqual(steps, args[12].split())
-        self.assertEqual(default_args[13:-3], args[13:-3])
+        args_before_record = default_args[13:-3]
+        args_before_record[args_before_record.index("--speed") + 1] = "1"
+        self.assertEqual(args_before_record, args[13:-3])
         self.assertEqual(
             [str(self.ping_out / "firefight.log"), "--script",
              f"0 look -291 0 260; 100 cmd east {FIRST_WAVE}; "
@@ -310,12 +315,27 @@ class FirefightWalkTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(self.expected_replays(self.ping_out), self.read_replays())
 
-    def test_offscreen_ping_requires_attack_move_before_look(self):
+    def test_offscreen_ping_accepts_timing_variation_within_the_contact_window(self):
+        for move_tick in (230, 235, 240):
+            with self.subTest(move_tick=move_tick):
+                self.stage_ping_capture(move_tick)
+                result = self.run_walk("--offscreen-ping")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(self.expected_replays(self.ping_out), self.read_replays())
+                self.replay_calls.unlink()
+
+    def test_offscreen_ping_rejects_attack_move_at_or_after_look(self):
         for move_tick in (245, 246):
             with self.subTest(move_tick=move_tick):
                 self.stage_ping_capture(move_tick)
                 self.assert_rejected_before_replay("attack-move must be stamped before the off-screen look",
                                                    "--offscreen-ping")
+
+    def test_offscreen_ping_requires_a_trace_through_the_second_wave(self):
+        self.stage_ping_capture()
+        (self.capture / "frames.csv").write_text(FRAME_TRACE.replace(",1971,", ",919,"))
+        self.assert_rejected_before_replay("both scripted East waves covered by the frame trace",
+                                           "--offscreen-ping")
 
     def test_offscreen_ping_requires_first_hit_after_look_and_matching_ping(self):
         self.stage_ping_capture()

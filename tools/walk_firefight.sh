@@ -9,6 +9,9 @@ tag=firefight
 contact_zoom=
 offscreen_ping=0
 look_tick=0
+speed=2
+hold_delay=8
+late_delay=24
 case ${1:-} in
     --contact-zoom)
         case ${2:-} in
@@ -25,7 +28,10 @@ case ${1:-} in
         shift
         tag=firefight-ping
         offscreen_ping=1
-        # The retained walk ordered at tick 235 and took its first hit at 255.
+        speed=1
+        hold_delay=16
+        # At 20 Hz the late wait adds about 640 ticks after Hold near tick 600.
+        late_delay=32
         # Look at the West home deck, 309 m west of the Bellwether fight.
         look_tick=245
         look_view='-600 0 200'
@@ -73,8 +79,12 @@ steps='
     at:640:360 sleep:0.2 key:a:0.2 shot:attack_mode
 '
 if [ "$offscreen_ping" -eq 1 ]; then
+    # Pace the click from the mortar volley at 199. The 1.55 s wait, button
+    # hold and input overhead target about tick 235; the first hit followed
+    # the move by 20 ticks in the retained runs. At 1x each tick is 50 ms.
     # Capture on the HUD event, then take a second shot while the marker blinks.
-    steps="$steps"'    drag:1:0:0:0.2 shot:advancing
+    steps="$steps"'    waitlog:Sim\s199\x3a\sVolleyFired:20 sleep:1.55
+    drag:1:0:0:0.2 shot:advancing
     waitlog:Ping\x3a\sunder\sattack\sSquad\(SquadId\([1-4]\)\)$:45 shot:ping
     sleep:0.2 shot:contact
 '
@@ -88,10 +98,10 @@ if [ -n "$contact_zoom" ]; then
     steps="$steps"'    waitlog:Sim\s3[3-9][0-9]\x3a\sVolleyFired:15 shot:tracers
 '
 fi
-steps="$steps"'    sleep:8 key:h:0.2 sleep:0.5 shot:holding
+steps="$steps    sleep:$hold_delay key:h:0.2 sleep:0.5 shot:holding
     waitlog:Sim\s[0-9]+\x3a\sSquadLost.*cause\x3a\sCombat:90
-    sleep:24 shot:late
-'
+    sleep:$late_delay shot:late
+"
 
 # East's two waves are tick-scripted. West acts through the window.
 first_wave='Move(squads:[6,7],to:(island:1,layer:Deck,cell:(col:44,row:37)),attack:true)'
@@ -103,7 +113,7 @@ fi
 script="$script; 900 cmd east $second_wave"
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed 2 \
+    -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed "$speed" \
     --scenario "$scenario" --record "$out/firefight.log" --script "$script"
 
 for artifact in $artifacts; do
