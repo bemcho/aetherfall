@@ -640,12 +640,17 @@ mod tests {
         key(&mut app, KeyCode::F6, ButtonState::Released);
         app.update();
         assert_sky(&mut app, false);
-        assert!(app.world().contains_resource::<SettingsOpen>());
         tap(&mut app, KeyCode::F6);
         assert_sky(&mut app, false);
 
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        assert!(app.world().contains_resource::<SettingsOpen>());
+        tap(&mut app, KeyCode::F6);
+        assert_sky(&mut app, false);
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().contains_resource::<SettingsOpen>());
+        tap(&mut app, KeyCode::Escape);
 
         tap(&mut app, KeyCode::F6);
         assert_sky(&mut app, true);

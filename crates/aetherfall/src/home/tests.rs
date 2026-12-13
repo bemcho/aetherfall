@@ -560,10 +560,11 @@ fn f4_requires_a_fresh_unmodified_press_outside_modals() {
         assert_eq!(lighting(&mut app), original);
     }
 
-    app.world_mut()
-        .resource_mut::<NextState<MatchPhase>>()
-        .set(MatchPhase::PauseMenu);
-    app.update();
+    chord(&mut app, &[KeyCode::Escape, KeyCode::F4]);
+    assert_eq!(
+        *app.world().resource::<State<MatchPhase>>().get(),
+        MatchPhase::PauseMenu
+    );
     tap(&mut app, KeyCode::F4);
     assert_eq!(lighting(&mut app), original);
     chord(&mut app, &[KeyCode::Escape, KeyCode::F4]);
@@ -640,21 +641,33 @@ fn f9_cleans_up_preview_light_and_each_home_visit_starts_at_original() {
 }
 
 #[test]
-fn escape_opens_the_settings_at_home() {
-    let scratch = Scratch::new("home-escape-settings");
+fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
+    let scratch = Scratch::new("preview-pause-settings-quit");
     let mut app = launch_app_with(&scratch, &[], |_| {});
     app.update();
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(
+        *app.world().resource::<State<MatchPhase>>().get(),
+        MatchPhase::PauseMenu
+    );
+    assert!(!app.world().contains_resource::<SettingsOpen>());
+    tap(&mut app, KeyCode::F9);
     assert_eq!(scene(&app), AppState::Home);
 
-    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
-    app.update();
-    assert_eq!(app.world().resource::<Messages<OpenSettings>>().len(), 1);
+    tap(&mut app, KeyCode::ArrowDown);
+    tap(&mut app, KeyCode::Enter);
     assert!(app.world().contains_resource::<SettingsOpen>());
-    key(&mut app, KeyCode::Escape, ButtonState::Released);
-    app.update();
-
     tap(&mut app, KeyCode::F9);
     assert_eq!(scene(&app), AppState::Home);
     tap(&mut app, KeyCode::Escape);
     assert!(!app.world().contains_resource::<SettingsOpen>());
+    tap(&mut app, KeyCode::ArrowDown);
+    tap(&mut app, KeyCode::Enter);
+    assert_eq!(
+        *app.world().resource::<State<MatchPhase>>().get(),
+        MatchPhase::ConfirmQuit
+    );
+    tap(&mut app, KeyCode::ArrowRight);
+    tap(&mut app, KeyCode::Enter);
+    assert_eq!(app.should_exit(), Some(AppExit::Success));
 }

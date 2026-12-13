@@ -364,10 +364,11 @@ mod tests {
         let pose = |app: &App| *app.world().get::<Transform>(card).unwrap();
         let before_pause = pose(&app);
 
-        app.world_mut()
-            .resource_mut::<NextState<MatchPhase>>()
-            .set(MatchPhase::PauseMenu);
-        app.update();
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            *app.world().resource::<State<MatchPhase>>().get(),
+            MatchPhase::PauseMenu
+        );
         app.update();
         assert_eq!(pose(&app), before_pause);
         tap(&mut app, KeyCode::Escape);

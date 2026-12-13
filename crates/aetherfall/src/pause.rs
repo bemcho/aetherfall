@@ -71,14 +71,10 @@ pub(crate) fn add_pause(app: &mut App) {
         .add_systems(
             PreUpdate,
             (
+                // Escape opens Pause at Home to preserve Rock City's Quit route.
                 open_pause
-                    .run_if(in_state(AppState::Match))
+                    .run_if(state_exists::<MatchPhase>)
                     .run_if(settings_closed()),
-                open_home_settings
-                    .run_if(in_state(AppState::Home))
-                    .run_if(settings_closed())
-                    .run_if(not(any_with_component::<Dialog>))
-                    .run_if(crate::home::no_news_panel),
                 open_requested_settings.run_if(crate::home::no_news_panel),
             )
                 .after(SettingsSystems::Actions),
@@ -113,12 +109,6 @@ pub(crate) fn pause_closed(phase: Option<Res<State<MatchPhase>>>) -> bool {
 }
 
 type OtherDialogs<'w, 's> = Query<'w, 's, (), (With<Dialog>, Without<PauseDialog>)>;
-
-fn open_home_settings(actions: Res<Actions<Action>>, mut open: MessageWriter<OpenSettings>) {
-    if actions.just_pressed(Action::Pause) {
-        open.write(OpenSettings);
-    }
-}
 
 fn open_pause(
     actions: Res<Actions<Action>>,

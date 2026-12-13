@@ -1545,7 +1545,7 @@ mod tests {
         );
     }
 
-    /// Esc closes the panel first. With the panel closed, another Esc opens Settings.
+    /// Esc closes the panel first. With the panel closed, another Esc opens Pause.
     ///
     /// The app is the real Home route (`launch_app_with`), so the pause and Settings plugins it
     /// uses are the ones the player has (M22 Task 8, HARCH 3.26).
@@ -1564,7 +1564,11 @@ mod tests {
         assert!(!pause_menu_open(&app), "the panel's Esc did not pause");
 
         tap(&mut app, KeyCode::Escape);
-        assert!(settings_open(&app), "Esc opens Settings with no panel");
+        assert_eq!(
+            phase(&app),
+            MatchPhase::PauseMenu,
+            "Esc pauses with no panel"
+        );
     }
 
     #[test]
