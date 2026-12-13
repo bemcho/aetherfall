@@ -109,6 +109,35 @@ class CheckSoldierReplayTests(unittest.TestCase):
         result = self.check_replay(capture)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_frame_traces_reject_a_shared_non_checkpoint_mismatch(self):
+        checkpoints = [(40, FIRST), (80, SECOND), (120, THIRD)]
+        full = self.write("full.csv", frames(*checkpoints))
+        animated = self.write("animated.csv", frames((39, FIRST), *checkpoints))
+        capsule = self.write("capsule.csv", frames((39, SECOND), *checkpoints))
+        for earlier_captures in ((), (full,)):
+            with self.subTest(earlier_captures=earlier_captures):
+                result = self.check_replay(*earlier_captures, animated, capsule)
+                self.assert_rejected(
+                    result, str(animated), str(capsule), "hash mismatch at tick 39", FIRST, SECOND
+                )
+                self.assertEqual(1, result.returncode)
+
+    def test_frame_traces_accept_different_sampling_with_matching_shared_ticks(self):
+        full = self.write(
+            "full.csv",
+            frames((39, FIRST), (40, FIRST), (76, SECOND), (80, SECOND), (120, THIRD)),
+        )
+        animated = self.write("animated.hashes", hashes(HASH_LINES[:3]))
+        capsule = self.write(
+            "capsule.csv",
+            frames(
+                (40, FIRST), (75, FIRST), (76, SECOND), (76, SECOND), (80, SECOND), (120, THIRD)
+            ),
+        )
+        result = self.check_replay(full, animated, capsule)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("3 captures (3 checkpoints through tick 120", result.stdout)
+
     def test_one_changed_hex_digit_fails_even_when_final_hash_matches(self):
         changed = ("0" if SECOND[0] != "0" else "1") + SECOND[1:]
         first = self.write("full.hashes", hashes(HASH_LINES[:3]))
