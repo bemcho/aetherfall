@@ -26,8 +26,29 @@ pub mod widgets;
 #[path = "soldiers/animation.rs"]
 mod soldier_animation;
 #[cfg(test)]
+#[path = "soldiers/assets.rs"]
+mod soldier_assets;
+#[cfg(test)]
+#[path = "soldiers/burst.rs"]
+mod soldier_burst;
+#[cfg(test)]
+#[path = "soldiers/events.rs"]
+mod soldier_events;
+#[cfg(test)]
+#[path = "soldiers/formation.rs"]
+mod soldier_formation;
+#[cfg(test)]
+#[path = "soldiers/lod.rs"]
+mod soldier_lod;
+#[cfg(test)]
 #[path = "soldiers/proxy.rs"]
 mod soldier_proxy;
+#[cfg(test)]
+#[path = "soldiers/retirement.rs"]
+mod soldier_retirement;
+#[cfg(test)]
+#[path = "soldiers/surfaces.rs"]
+mod soldier_surfaces;
 
 use bevy::prelude::*;
 use gt_camera::OrbitCameraPlugin;
