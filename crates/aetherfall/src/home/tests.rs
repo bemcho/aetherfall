@@ -1,19 +1,27 @@
 use af_home::ids::PlotId;
 use bevy::audio::{AudioSource, PlaybackMode, PlaybackSettings};
-use bevy::prelude::*;
-use gt_settings::SettingsOpen;
+use bevy::{
+    input::{
+        ButtonState,
+        keyboard::{Key, KeyboardInput},
+    },
+    prelude::*,
+};
+use gt_settings::{OpenSettings, SettingsOpen};
 
 use super::{
     BATTLE_HINT_TOP_PX, TO_BATTLE, TO_ROCK_CITY,
     layout::Place,
+    light::daylight_look,
+    preview_light::{PreviewLight, PreviewSun},
     scene::{PlaceLabel, TableDeck},
 };
 use crate::{
-    AppState,
+    AppState, camera,
     driver::Match,
     pause::MatchPhase,
     scene::TidePlaneView,
-    tests::{SKELETON_SCENARIO, Scratch, launch_app_with, tap},
+    tests::{SKELETON_SCENARIO, Scratch, key, launch_app_with, tap},
     widgets::{CHIP_PADDING, PANEL_MARGIN_PX, WorldAnchor, WorldAnchorExclusion},
 };
 
@@ -175,6 +183,157 @@ fn repeated_f9_round_trips_keep_one_view_and_suspend_the_same_battle() {
         assert_view(&mut app, AppState::Home, Some(TO_BATTLE));
         assert_eq!(tick(&app), before_home);
         assert_eq!(audio_loops(app.world_mut()), 1);
+    }
+}
+
+fn lighting(app: &mut App) -> (u32, Color) {
+    let world = app.world_mut();
+    let camera = world.query::<&Camera>().single(world).unwrap();
+    let ClearColorConfig::Custom(sky) = camera.clear_color else {
+        panic!("the preview and battle cameras each have their own sky colour");
+    };
+    let sun = world.query::<&DirectionalLight>().single(world).unwrap();
+    (sun.illuminance.to_bits(), sky)
+}
+
+fn original_lighting() -> (u32, Color) {
+    (
+        DirectionalLight::default().illuminance.to_bits(),
+        camera::SKY,
+    )
+}
+
+fn chord(app: &mut App, keys: &[KeyCode]) {
+    for &code in keys {
+        key(app, code, ButtonState::Pressed);
+    }
+    app.update();
+    for &code in keys {
+        key(app, code, ButtonState::Released);
+    }
+    app.update();
+}
+
+#[test]
+fn f4_cycles_fixed_light_samples_from_the_original_look() {
+    use af_home::time::{DUSK_TICK, TICKS_PER_DAY};
+
+    let scratch = Scratch::new("preview-light-cycle");
+    let global_clear = Color::srgb(0.7, 0.6, 0.5);
+    let mut app = launch_app_with(&scratch, &[], |app| {
+        app.insert_resource(ClearColor(global_clear));
+    });
+    app.update();
+    let original = original_lighting();
+    assert_eq!(lighting(&mut app), original);
+
+    let sample = |tick| {
+        let (illuminance, sky) = daylight_look(tick, f32::from_bits(original.0), original.1);
+        (illuminance.to_bits(), sky)
+    };
+    let dawn = sample(TICKS_PER_DAY / 8);
+    let night = sample(DUSK_TICK + super::light::DUSK_FADE_TICKS);
+    assert!(night.0 < dawn.0 && dawn.0 < original.0);
+    assert_ne!(dawn.1, original.1);
+    assert_ne!(night.1, dawn.1);
+    for _ in 0..2 {
+        for expected in [dawn, night, original] {
+            tap(&mut app, KeyCode::F4);
+            assert_eq!(lighting(&mut app), expected);
+            assert_eq!(app.world().resource::<ClearColor>().0, global_clear);
+        }
+    }
+}
+
+#[test]
+fn f4_requires_a_fresh_unmodified_press_outside_modals() {
+    let scratch = Scratch::new("preview-light-guards");
+    let mut app = launch_app_with(&scratch, &[], |_| {});
+    app.update();
+    let original = original_lighting();
+    for modifier in [
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+        KeyCode::ControlLeft,
+        KeyCode::ShiftRight,
+        KeyCode::SuperLeft,
+    ] {
+        chord(&mut app, &[modifier, KeyCode::F4]);
+        assert_eq!(lighting(&mut app), original);
+    }
+
+    chord(&mut app, &[KeyCode::Escape, KeyCode::F4]);
+    assert_eq!(
+        *app.world().resource::<State<MatchPhase>>().get(),
+        MatchPhase::PauseMenu
+    );
+    tap(&mut app, KeyCode::F4);
+    assert_eq!(lighting(&mut app), original);
+    chord(&mut app, &[KeyCode::Escape, KeyCode::F4]);
+    assert_eq!(
+        *app.world().resource::<State<MatchPhase>>().get(),
+        MatchPhase::Running
+    );
+    assert_eq!(lighting(&mut app), original);
+
+    app.world_mut().write_message(OpenSettings);
+    tap(&mut app, KeyCode::F4);
+    assert!(app.world().contains_resource::<SettingsOpen>());
+    assert_eq!(lighting(&mut app), original);
+    tap(&mut app, KeyCode::F4);
+    assert_eq!(lighting(&mut app), original);
+    chord(&mut app, &[KeyCode::Escape, KeyCode::F4]);
+    assert!(!app.world().contains_resource::<SettingsOpen>());
+    assert_eq!(lighting(&mut app), original);
+
+    let repeat = KeyboardInput {
+        key_code: KeyCode::F4,
+        logical_key: Key::Dead(None),
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: true,
+        window: Entity::PLACEHOLDER,
+    };
+    app.world_mut().write_message(repeat.clone());
+    app.update();
+    assert_eq!(lighting(&mut app), original);
+    key(&mut app, KeyCode::F4, ButtonState::Released);
+    app.update();
+
+    key(&mut app, KeyCode::F4, ButtonState::Pressed);
+    app.update();
+    let dawn = lighting(&mut app);
+    assert_ne!(dawn, original);
+    app.update();
+    app.world_mut().write_message(repeat);
+    app.update();
+    assert_eq!(lighting(&mut app), dawn);
+}
+
+#[test]
+fn f9_cleans_up_preview_light_and_each_home_visit_starts_at_original() {
+    let scratch = Scratch::new("preview-light-round-trips");
+    let mut app = launch_app_with(&scratch, &[], |_| {});
+    app.update();
+    let original = original_lighting();
+
+    for _ in 0..2 {
+        tap(&mut app, KeyCode::F4);
+        tap(&mut app, KeyCode::F4);
+        assert_ne!(lighting(&mut app), original);
+
+        chord(&mut app, &[KeyCode::F4, KeyCode::F9]);
+        assert_eq!(scene(&app), AppState::Match);
+        assert_eq!(count::<PreviewLight>(app.world_mut()), 0);
+        assert_eq!(count::<PreviewSun>(app.world_mut()), 0);
+        tap(&mut app, KeyCode::F4);
+        assert_eq!(lighting(&mut app), original);
+
+        chord(&mut app, &[KeyCode::F4, KeyCode::F9]);
+        assert_eq!(scene(&app), AppState::Home);
+        assert_eq!(count::<PreviewLight>(app.world_mut()), 1);
+        assert_eq!(count::<PreviewSun>(app.world_mut()), 1);
+        assert_eq!(lighting(&mut app), original);
     }
 }
 

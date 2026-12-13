@@ -47,9 +47,9 @@ BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall"
 
 The Home overview and Science Bench are read-only panels backed by a seeded,
 in-memory Home simulation. Closing or switching panels keeps progress during
-the same visit. Leaving Rock City or restarting clears preview progress and
-resets the sky to off. The preview uses no campaign save. See
-[Preview keys](#preview-keys).
+the same visit. Leaving Rock City or restarting clears preview progress,
+restores the original lighting and resets the sky to off. The preview uses no
+campaign save. See [Preview keys](#preview-keys).
 
 ### Battle scenarios
 
@@ -145,6 +145,7 @@ Settings closed.
 
 | Input | Action |
 |---|---|
+| Plain F4 | Cycle Dawn, Night and Original lighting in Rock City. Starts at Original. These samples leave the preview clock at its current tick. |
 | F5 | Advance up to one day while either panel is open. Stops at a simulation hold or the end of the month. |
 | F6 | Toggle the sky and cloud sea. Starts off. |
 | F7 | Open or close the Home overview. |
