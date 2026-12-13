@@ -33,11 +33,12 @@ MARKERS = (
     "Agent playtest quit shortcut: F12", "Home ready", *LIGHT_MESSAGES, *PREVIEW_MESSAGES,
     "Home light dawn", "Home light night",
     "Game ready", "Home ready", "Game ready", "Home ready",
+    "Science Bench opened", "Science Bench closed",
 )
 SHOTS = (
     "home-start", *PAUSE_SAMPLES, *LIGHT_SHOTS, "sky-on", "sky-off", "home-overview",
     "bench-open", "bench-progress", "home-closed", NIGHT_BEFORE_BATTLE, "battle-1",
-    "home-return-1", "battle-2", "home-return-2",
+    "home-return-1", "battle-2", "home-return-2", "bench-reset",
 )
 XSETTINGS_WARNING = (
     "2026-12-13T10:00:00Z  WARN winit::x11::xdisplay: error setting XSETTINGS"
@@ -89,10 +90,6 @@ class RockPreviewWalkTests(unittest.TestCase):
         cls.addClassCleanup(scratch.cleanup)
         cls.frames = Path(scratch.name) / "frames"
         write_preview_frames(cls.frames)
-        # A static pair is valid baseline evidence.
-        startup = cls.frames / "rock-preview-home-start.png"
-        for shot in PAUSE_SAMPLES:
-            shutil.copyfile(startup, cls.frames / f"rock-preview-{shot}.png")
         Image.new("RGB", (1280, 719)).save(cls.frames / "rock-preview-wrong-size.png")
         Image.new("RGB", (1280, 720)).save(cls.frames / "rock-preview-wrong-format.png", "JPEG")
 
@@ -178,6 +175,8 @@ class RockPreviewWalkTests(unittest.TestCase):
                 "key:F9:0.2", r"waitlog:Home\sready:30", "sleep:1", f"shot:home-return-{number}",
             ]
         expected += [
+            "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sopened$:30", "sleep:1", "shot:bench-reset",
+            "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sclosed$:30",
             "key:Escape:0.2", "sleep:0.5", "key:Down:0.2", "sleep:0.3", "key:Down:0.2",
             "sleep:0.3", "key:Return:0.2", "sleep:0.5", "key:Right:0.2", "sleep:0.3", "key:Return:0.2",
         ]
@@ -187,12 +186,15 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertEqual(list(MARKERS), result.stdout.splitlines()[-len(MARKERS) - 1:-1])
         self.assertIn("Rock City pixels: F6 restores sky", result.stdout)
         self.assertIn("Rock City pixels: F9 restores Home 2", result.stdout)
+        self.assertIn("Rock City pixels: F9 Bench 1 reset", result.stdout)
+        self.assertIn("Rock City pixels: F9 Bench 2 reset", result.stdout)
         self.assertIn("completed two round trips and exited cleanly", result.stdout)
 
     def test_fresh_duplicate_pixels_fail_the_walk_after_all_checkpoints(self):
         for shot, source, label in (
             ("sky-off", "sky-on", "F6 restores sky"),
             ("bench-progress", "bench-open", "F5 Bench 1 progress"),
+            ("bench-reset", "bench-progress", "F9 Bench 1 reset"),
         ):
             with self.subTest(shot=shot):
                 result, _, evidence = self.run_walk(copies={shot: source})
@@ -215,6 +217,18 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn("stub waitlog missed", result.stderr)
                 self.assertNotIn("rock-preview-battle-1.png", evidence)
+
+    def test_reset_requires_open_then_close_after_second_return(self):
+        before_reset = MARKERS[:-2]
+        opened, closed = MARKERS[-2:]
+        cases = (((closed,), False), ((opened,), True), ((closed, opened), True))
+        for reset_markers, captured in cases:
+            with self.subTest(reset_markers=reset_markers):
+                result, _, evidence = self.run_walk((*before_reset, *reset_markers))
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("stub waitlog missed", result.stderr)
+                self.assertIn("rock-preview-home-return-2.png", evidence)
+                self.assertEqual(captured, "rock-preview-bench-reset.png" in evidence)
 
     def test_light_waits_require_each_new_exact_info_marker(self):
         # A previous night marker or a lookalike cannot satisfy the wait before battle.
@@ -271,7 +285,7 @@ class RockPreviewWalkTests(unittest.TestCase):
                     self.assertIn(f"rock-preview-{shot}.png", result.stderr)
 
     def test_rejects_stale_shots_when_current_capture_is_missing(self):
-        for shot in ("home-start", *PAUSE_SAMPLES, *LIGHT_SHOTS, NIGHT_BEFORE_BATTLE, "sky-off"):
+        for shot in ("home-start", *PAUSE_SAMPLES, *LIGHT_SHOTS, NIGHT_BEFORE_BATTLE, "sky-off", "bench-reset"):
             with self.subTest(shot=shot):
                 result, _, evidence = self.run_walk(missing=shot, stale=shot)
                 self.assertEqual(1, result.returncode, result.stderr)
