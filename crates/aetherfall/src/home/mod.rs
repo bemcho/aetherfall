@@ -44,6 +44,8 @@ mod news;
 mod news_fetch;
 mod news_panel;
 
+#[cfg(test)]
+pub(crate) use news_panel::TestNewsCache;
 pub(crate) use news_panel::no_news_panel;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]

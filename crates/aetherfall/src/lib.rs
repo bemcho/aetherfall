@@ -403,6 +403,7 @@ pub(crate) mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>()
+            .insert_resource(home::TestNewsCache(scratch.0.join("news-cache.ron")))
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         app
     }

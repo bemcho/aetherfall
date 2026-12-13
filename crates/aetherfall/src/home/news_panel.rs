@@ -225,19 +225,28 @@ struct NewsUi<'w, 's> {
 /// Mounts the digest on the tree wall. `feeds.ron` is read here, as `build_home` reads its data:
 /// a broken file stops the game before a window opens (NEWS 4).
 pub fn add_news(app: &mut App, flags: &Flags) {
-    add_news_with_cache(app, flags, default_cache_file());
+    let cache_path = cache_file(app.world());
+    add_news_with_cache(app, flags, cache_path);
 }
 
 #[cfg(not(test))]
-fn default_cache_file() -> PathBuf {
+fn cache_file(_world: &World) -> PathBuf {
     news::default_cache_path()
 }
 
-/// A whole-app test starts with no digest, whatever the developer's own
-/// cache holds: the empty path reads as a missing file (NEWS 6, plan Step 1's scratch rule).
+/// A test's own digest cache: the shared app harness names one in the test's scratch folder, so
+/// no test reads the developer's cache (plan Step 1, NEWS 6).
 #[cfg(test)]
-fn default_cache_file() -> PathBuf {
-    PathBuf::new()
+#[derive(Resource)]
+pub(crate) struct TestNewsCache(pub PathBuf);
+
+/// An app test reads only the cache its harness named; with none it starts with no digest (the
+/// empty path reads as a missing file).
+#[cfg(test)]
+fn cache_file(world: &World) -> PathBuf {
+    world
+        .get_resource::<TestNewsCache>()
+        .map_or_else(PathBuf::new, |file| file.0.clone())
 }
 
 fn add_news_with_cache(app: &mut App, flags: &Flags, cache_path: PathBuf) {
