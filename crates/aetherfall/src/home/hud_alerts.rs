@@ -32,9 +32,9 @@ use crate::{
     widgets::{self, Corner},
 };
 
-// Look values (owner decision 2026-12-11): the panel holds the research detail line's sixty
-// characters without wrapping, its bar is as wide as the covenant stack's, and its gap is tight so
-// the Weigh House board's thirty lines still stand on a 720 px screen.
+// Look values, chosen here and not yet confirmed by the owner: the panel is wide enough for the
+// research detail line without wrapping, and its row gap is tight because the Weigh House body is
+// long.
 const PANEL_WIDTH_PX: f32 = 420.0;
 const PANEL_GAP_PX: f32 = 3.0;
 const BENCH_BAR_PX: f32 = 160.0;
@@ -246,14 +246,18 @@ fn sync_alerts_bar(
     theme: Res<UiTheme>,
     alerts: Res<HomeAlerts>,
     bars: Query<Entity, With<AlertsBar>>,
-    texts: Query<&AlertText>,
+    mut shown: Local<Vec<Alert>>,
 ) {
+    // Keyed on the list, not the resource: Tab moves the cursor through `ResMut`, and a rebuild
+    // then would drop the buttons' hover and focus.
     let list = alerts.0.list();
     let built = !bars.is_empty();
     let wanted = !list.is_empty();
-    if !alerts.is_changed() && built == wanted && texts.iter().count() == list.len() {
+    if built == wanted && shown.as_slice() == list {
         return;
     }
+    shown.clear();
+    shown.extend_from_slice(list);
     for bar in &bars {
         commands.entity(bar).despawn();
     }
