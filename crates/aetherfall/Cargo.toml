@@ -19,6 +19,7 @@ gt_hud = { workspace = true }
 gt_synth = { workspace = true }
 
 [dev-dependencies]
+af_home = { workspace = true, features = ["testkit"] }
 gt_anim = { workspace = true }
 
 [features]
