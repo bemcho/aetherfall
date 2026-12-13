@@ -12,6 +12,31 @@
         kit_vp_limit_pm: 50, // V2 L719
         targets: [(target: "Engineer", units: ["Shieldline Engineers", "Salvage Crew"])], // V2 L5137, L5472
     ),
+    tender: (
+        finder: Tidewardens,      // V2 L1535 the player is the Tidewarden Steward
+        rival: Ironcrown,         // V2 L1541
+        keepers_by_day: 11,       // V2 L1540
+        keepers_area: Planet,     // V2 L1540
+        rival_day: 11,            // V2 L1541, L1566
+        rival_names: People,      // V2 L1541
+        rival_if_people: Science, // V2 L1541
+        weighing_day: 15,         // V2 L1542, L1568, L1836 for a day-10 Tender; a later Tender keeps day 15 (owner call O-late)
+        impostors_from_day: 11,   // V2 L1566, L1312
+    ),
+    weighing: (
+        match_seed: 1,           // V1 standard start, V2 L6288; ARCH 3.16 default seed
+        ground: "Cinder Strait", // V2 L1542
+        hands_lost_causes: ["Flood", "Fall", "Swallow", "SpanLost"], // V2 L748, L6290; HA H16
+        notes_taking_part: 2,    // V2 L809, L6291
+        notes_win: 1,            // V2 L809, L6291
+        close_ratio_x: 2,        // V2 L584 "at least half"
+        home_fields: [(Tidewardens, PLA), (Ironcrown, ENG)], // V2 L601, L606, L809, L6291
+    ),
+    free_use: (
+        button_aether: 100,    // V2 L1550
+        later_gain_divisor: 2, // V2 L1550; owner call F6
+    ),
+    mark: (slice_marks: ["Open Almanac"]), // V2 L1547
     income: (glean_per_day_aether: 15), // V2 L1536, L1455
     shelf: (aether: 90, appears_after_days: 4, hearth: 1, plots: 2), // V2 L1528
     jobs: (
