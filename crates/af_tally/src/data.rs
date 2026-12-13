@@ -680,7 +680,7 @@ impl fmt::Display for DataError {
             Self::KeyCount { found } => write!(f, "{found} key shapes, expected {KEY_SHAPES}"),
             Self::SerialAlphabet { count, distinct } => write!(
                 f,
-                "serial alphabet has {count} symbols ({distinct} distinct); need 2, 4, 8... distinct"
+                "serial alphabet has {count} symbols ({distinct} distinct); need 2, 4, 8..."
             ),
             Self::SerialWidth { chars, bits } => write!(
                 f,
