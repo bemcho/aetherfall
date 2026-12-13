@@ -13,6 +13,8 @@ bevy = { version = "0.20.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
 sha2 = "0.10"
+libm = "=0.2.16"
+png = "0.18"
 af_sim = { path = "crates/af_sim" }
 af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
@@ -49,6 +51,9 @@ codegen-units = 16
 [profile.dev.package.af_sim]
 opt-level = 3
 codegen-units = 16
+
+[profile.dev.package.af_tally]
+opt-level = 3
 
 # Preserve the previous incremental test profile for the app and simulation.
 [profile.test.package.aetherfall]

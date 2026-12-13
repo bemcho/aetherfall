@@ -1,0 +1,227 @@
+// The Tally generator, version 1, Step A: every number of the shape.
+// ADD L<n> is a line of the addendum (specs/2026-12-10-aetherfall-volume-3-addendum-combining-findings.md).
+// architect's call (M19 D<n>) is a decision of the M19 plan where ADD is silent; owner call C<n> is the owner's.
+// Until the first player-facing release an edit here re-pins the v1 rasters in its own commit.
+(
+    version: 1, // ADD L717; owner call C20
+    size: (
+        reference_um: 50000, // ADD L592
+        raster_step_um: 100, // ADD L679, L726
+        raster_px: 500,      // ADD L726
+    ),
+    outline: (
+        max_radius_um: 25000,          // ADD L631; owner call C13
+        eng_half_width_um: 21000,      // ADD L635; owner call C13
+        eng_chamfer_um: 7000,          // ADD L635; owner call C13
+        mat_flat_side_at_mdeg: 270000, // ADD L636, L642 (the front); owner call C13
+        com_cell_um: 5000,             // ADD L638; owner call C13
+        com_reach_um: 23000,           // ADD L638; owner call C13
+        bio_base_pm: 840,              // ADD L639; owner call C13
+        bio_lobe_pm: 160,              // ADD L639; owner call C13
+        bio_lobes: 5,                  // ADD L639; owner call C13
+        bio_lobe_at_mdeg: 270000,      // ADD L639; owner call C13
+        pla_half_x_um: 16700,          // ADD L640; owner call C13
+        pla_half_y_um: 25000,          // ADD L640; owner call C13
+    ),
+    kind_edge: (
+        scallops: 24,           // ADD L608, L625; owner call C13
+        scallop_depth_um: 1200, // ADD L608; owner call C13
+        notch_width_um: 4000,   // ADD L608, L626; owner call C13
+        notch_depth_um: 2000,   // architect's call (M19 D2)
+        notch_at_mdeg: 90000,   // ADD L608 (at the back), L654 (the back is 90 degrees); owner call C13
+        knurl_notches: 36,      // ADD L608, L627; owner call C13
+        knurl_width_um: 1200,   // ADD L608; owner call C13
+        knurl_depth_um: 800,    // ADD L608; owner call C13
+        glow_band_um: 600,      // architect's call (M19 D10)
+    ),
+    steps: (
+        tread_z_um: 4000,     // ADD L662; owner call C13
+        riser_um: 2000,       // ADD L611, L662; owner call C13
+        first_riser_pm: 700,  // ADD L646, L662; owner call C13
+        riser_inset_pm: 90,   // ADD L611, L662; owner call C13
+        tread_centre_pm: 850, // ADD L646; owner call C13
+    ),
+    relief: (
+        depth_base_um: 1600,       // ADD L662
+        depth_per_iota_um: 130,    // ADD L662
+        dome_per_iota_um: 140,     // ADD L662
+        count_pitch_um: 3000,      // ADD L664
+        ridge_width_um: 1400,      // ADD L666
+        ridge_edge_um: 350,        // ADD L666
+        turn_per_iota_mdeg: 45000, // ADD L668
+        high_pm: 500,              // architect's call (M19 D10)
+    ),
+    placement: (
+        primary_tag_mdeg: 212000,             // ADD L650
+        seats_mdeg: (248000, 270000, 292000), // ADD L651
+        second_tag_mdeg: 328000,              // ADD L652
+        parent_glyphs_mdeg: (160000, 20000),  // ADD L610, L653
+        back_centre_mdeg: 90000,              // ADD L654
+    ),
+    seats: (
+        diameter_um: 6000,     // ADD L614
+        recess_um: 600,        // ADD L614
+        glyph_box_um: 4400,    // architect's call (M19 D7)
+        glyph_stroke_um: 1200, // ADD L658, L746
+    ),
+    pips: (
+        diameter_um: 1200, // ADD L752
+        raise_um: 800,     // ADD L613
+        pitch_um: 2200,    // architect's call (M19 D5)
+    ),
+    text: (
+        letter_um: 4000,          // ADD L656, L748
+        stroke_um: 900,           // ADD L656, L748
+        advance_um: 2800,         // ADD L656
+        min_advance_um: 2500,     // ADD L656
+        full_line_um: 56000,      // ADD L656
+        engrave_um: 600,          // ADD L616, L748
+        kind_glyph_advances: 2,   // architect's call (M19 D8)
+        parent_glyph_um: 4000,    // ADD L610
+    ),
+    mark: (
+        places: 8,            // ADD L617; owner call C11
+        spacing_mdeg: 45000,  // ADD L617; owner call C11
+        first_mdeg: 22500,    // architect's call (M19 D6); owner call C11
+        on_tread_pm: 655,     // architect's call (M19 D6); owner call C11
+        bead_um: 1600,        // ADD L617; owner call C11
+        bead_raise_um: 800,   // architect's call (M19 D6); owner call C11
+    ),
+    serial: (
+        shift: 24, // ADD L702; owner call C15
+        chars: 8,  // ADD L702; owner call C15
+        alphabet: "0123456789ABCDEFGHJKMNPQRSTVWXYZ", // ADD L702 (Crockford's base-32); owner call C15
+    ),
+    braid: (
+        blend_mdeg: 8000,              // ADD L683
+        seam_width_um: 1200,           // ADD L687
+        seam_depth_um: 800,            // ADD L687
+        key_along_um: 4000,            // ADD L688
+        key_across_um: 3000,           // ADD L688
+        key_raise_um: 800,             // ADD L688
+        key_places: 8,                 // ADD L688
+        bevel_per_iota_mdeg: 5000,     // ADD L688
+        depth_scale_base_pm: 800,      // ADD L688
+        depth_scale_per_iota_pm: 25,   // ADD L688
+        gen_seam_spacing_mdeg: 15000,  // architect's call (M19 D11)
+    ),
+    crowns: (
+        pla: (
+            bands_from_k: 2,                   // ADD L677
+            smallest_bands: 3,                 // ADD L664, L677
+            band_low_pm: 400,                  // ADD L677
+            band_high_pm: 800,                 // ADD L677
+            vortex_base_pm: 180,               // ADD L677
+            vortex_per_sigma_pm: 20,           // ADD L677
+            vortex_aspect_pm: 1500,            // architect's call (M19 D9)
+            vortex_inside_pm: 600,             // architect's call (M19 D9)
+            vortex_places: 8,                  // ADD L677
+            vortex_span_pm: 500,               // architect's call (M19 D9)
+            spiral_turn_choices: 2,            // architect's call (M19 D9)
+            wave_per_iota_um: 150,             // ADD L677
+            wave_phase_per_iota_mdeg: 45000,   // ADD L677
+        ),
+        eng: (
+            spokes_from_k: 2,                  // ADD L672
+            smallest_spokes: 3,                // ADD L664, L672
+            hub_base_pm: 160,                  // ADD L672
+            hub_per_iota_pm: 30,               // ADD L672
+            twist_per_iota_mdeg: 5000,         // ADD L672
+            rim_base_pm: 100,                  // ADD L672
+            rim_per_iota_pm: 10,               // ADD L672
+            taper_per_iota_um: 100,            // architect's call (M19 D9)
+            teeth_per_spoke: (2, 3),           // ADD L672
+            tooth_low_pm: 500,                 // architect's call (M19 D9)
+            chord_inner_pm: 500,               // architect's call (M19 D9)
+        ),
+        phy: (
+            m_from_k: 2,            // ADD L674
+            fallback: (1, 2),       // ADD L674
+            zoom_base_pm: 1000,     // ADD L674
+            zoom_per_iota_pm: 50,   // ADD L674
+            ridge_base_um: 1400,    // ADD L674
+            ridge_per_iota_um: 100, // ADD L674
+            phase_steps: 8,         // ADD L674
+        ),
+        mat: (
+            faces_from_k: 5,                   // ADD L673
+            smallest_faces: 6,                 // ADD L664, L673
+            jitter_max_mdeg: 8000,             // ADD L673
+            jitter_species_from: 8,            // architect's call (M19 D9)
+            tilt_base_mdeg: 18000,             // ADD L673
+            tilt_per_iota_mdeg: 2500,          // ADD L673
+            table_base_pm: 150,                // ADD L673
+            table_per_iota_pm: 30,             // ADD L673
+            apex_dir_per_iota_mdeg: 45000,     // ADD L673
+            apex_shift_per_iota_um: 400,       // ADD L673
+        ),
+        com: (
+            cell_um: 1400,                              // ADD L675
+            pitch_um: 2200,                             // ADD L675
+            rules: (30, 45, 73, 90, 105, 110, 150, 182), // ADD L675
+            corner_per_iota_um: 100,                    // ADD L675
+            offset_steps: 8,                            // architect's call (M19 D9)
+        ),
+        bio: (
+            golden_mdeg: 137508,      // ADD L676
+            dot_um: 1800,             // ADD L676
+            spacing_base_um: 2600,    // ADD L676
+            spacing_per_iota_um: 50,  // ADD L676
+            arms: 8,                  // ADD L676
+            arms_from_k: 1,           // ADD L676
+            smallest_arms: 2,         // ADD L664, L676
+            arm_stride: 3,            // architect's call (M19 D9)
+            low_dot_pm: 600,          // architect's call (M19 D9)
+            boss_base_um: 1000,       // architect's call (M19 D9)
+            boss_per_iota_um: 200,    // architect's call (M19 D9)
+        ),
+    ),
+    filters: (
+        opening_radius_um: 600,    // ADD L679
+        closing_radius_um: 400,    // ADD L679
+        round_to_um: 10,           // ADD L679
+        settle_tolerance_um: 20,   // ADD L754
+    ),
+    materials: (
+        plinth: (
+            real: (rgb: (230, 225, 214), roughness_pm: 700),                     // ADD L762: #E6E1D6, roughness 0.7
+            relic_story: (rgb: (46, 52, 64), roughness_pm: 600),                 // ADD L762: #2E3440, roughness 0.6
+            edge_glow: (58, 123, 213),                                           // ADD L762: #3A7BD5
+            braid: (rgb: (156, 122, 60), metallic_pm: 800, roughness_pm: 450),   // ADD L762: #9C7A3C, metallic 0.8, roughness 0.45
+            braid_seam_key: (rgb: (176, 141, 87), metallic_pm: 1000, roughness_pm: 300), // ADD L762: #B08D57, metallic 1.0, roughness 0.3
+        ),
+        inlay: (
+            real_braid: (242, 230, 201), // ADD L764: lamp white #F2E6C9
+            relic_story: (58, 123, 213), // ADD L764: anchor blue, the edge glow's #3A7BD5
+        ),
+        crown: (
+            eng: (rgb: (140, 145, 150), metallic_pm: 1000, roughness_pm: 350), // ADD L770: #8C9196, metallic 1.0, roughness 0.35
+            mat: (rgb: (217, 210, 195), roughness_pm: 550),                    // ADD L771: #D9D2C3, roughness 0.55
+            phy: (rgb: (27, 31, 42), roughness_pm: 120),                       // ADD L772: #1B1F2A, roughness 0.12
+            com: (
+                surface: (rgb: (43, 47, 58), metallic_pm: 900, roughness_pm: 400), // ADD L773: #2B2F3A, metallic 0.9, roughness 0.4
+                gap_emissive: (242, 230, 201),                                     // ADD L773: lamp white, #F2E6C9 as L764
+            ),
+            bio: (rgb: (201, 138, 43), roughness_pm: 300),                     // ADD L774: #C98A2B, roughness 0.3
+            pla: (
+                tones: ((138, 127, 114), (184, 174, 158)), // ADD L775: #8A7F72 and #B8AE9E
+                roughness_pm: 800,                         // ADD L775
+            ),
+        ),
+        print: (rgb: (154, 154, 154), roughness_pm: 900), // ADD L779: #9A9A9A, roughness 0.9
+        hue_max_mdeg: 6000, // ADD L766
+        hue_steps: 8,       // ADD L766
+    ),
+    view: (
+        elevation_mdeg: 55000,      // ADD L785
+        key_azimuth_mdeg: 135000,   // ADD L785 (upper left); the angle is architect's call (M19 D13)
+        key_elevation_mdeg: 45000,  // ADD L785; architect's call (M19 D13)
+        fill_azimuth_mdeg: 0,       // ADD L785 (from the right)
+        fill_elevation_mdeg: 30000, // architect's call (M19 D13)
+        background: (27, 33, 40),   // architect's call (M19 D13)
+    ),
+    sheet: (
+        sizes_px: (64, 128, 512), // ADD L932; L786 (the 64 px icon)
+        grid_columns: 6,          // ADD L932 (6 fields)
+    ),
+)
