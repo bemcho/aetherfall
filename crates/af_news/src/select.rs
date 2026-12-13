@@ -56,8 +56,35 @@ fn first_pick_key(item: &NewsItem) -> (u8, Reverse<u32>, &str) {
     )
 }
 
-/// The order that resolves a duplicate and fills the rows: newest first, then the preferred
-/// source. With the link bytes it is a total order over distinct items.
+/// Preference, newest, link, field, headline, feed id and first sentence, compared in that order.
+type GroupRank<'a> = (
+    u8,
+    Reverse<u32>,
+    &'a str,
+    Field,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+);
+
+/// The order that keeps one item of a duplicate group: the first-pick order, then every other
+/// field the digest shows, so two items with one link still resolve the same way in any input
+/// order (NEWS 5.1).
+fn best_of_group_key(item: &NewsItem) -> GroupRank<'_> {
+    let (preference, newest, link) = first_pick_key(item);
+    (
+        preference,
+        newest,
+        link,
+        item.field,
+        item.title.as_str(),
+        item.feed.as_str(),
+        item.first_sentence.as_deref(),
+    )
+}
+
+/// The order that fills the rows: newest first, then the preferred source. With the link bytes
+/// it is a total order over the de-duplicated items, whose links differ.
 fn newest_key(item: &NewsItem) -> (Reverse<u32>, u8, &str) {
     (
         Reverse(item.day),
@@ -125,7 +152,7 @@ fn representatives_of(items: &[NewsItem]) -> BTreeSet<usize> {
         let group = groups.root(index);
         let better = best
             .get(&group)
-            .is_none_or(|&current| first_pick_key(item) < first_pick_key(&items[current]));
+            .is_none_or(|&current| best_of_group_key(item) < best_of_group_key(&items[current]));
         if better {
             best.insert(group, index);
         }
@@ -646,6 +673,29 @@ mod tests {
         assert_eq!(digest.rows.len(), 8);
         let days: Vec<u32> = digest.rows.iter().map(|row| row.day).collect();
         assert!(days.windows(2).all(|pair| pair[0] >= pair[1]), "{days:?}");
+    }
+
+    #[test]
+    fn one_link_in_two_feeds_resolves_the_same_in_either_order() {
+        let link = "https://phys.org/news/2026-12-shared-1.html";
+        let engineering = item(
+            Field::ENG,
+            Source::PhysOrg,
+            T,
+            "Bridge sensors listen",
+            link,
+        );
+        let materials = item(
+            Field::MAT,
+            Source::PhysOrg,
+            T,
+            "A lattice that listens",
+            link,
+        );
+        let forwards = select(&[engineering.clone(), materials.clone()], T, &rules());
+        let backwards = select(&[materials, engineering], T, &rules());
+        assert_eq!(forwards.rows.len(), 1);
+        assert_eq!(forwards, backwards);
     }
 
     #[test]
