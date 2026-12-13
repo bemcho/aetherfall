@@ -32,8 +32,9 @@ use crate::{
 
 const OPACITY_LEVELS: usize = 16;
 const MASK_SIZE: u32 = 32;
-// The preview opens at 900 m. Enlarge the plume's card samples for that view.
-const PREVIEW_SCALE: f32 = 2.0;
+// At the 900 m opening view the plume must rise clear of the hall label.
+const PREVIEW_OFFSET_SCALE: Vec3 = Vec3::new(8.0, 6.0, 2.0);
+const PREVIEW_CARD_SCALE: f32 = 3.5;
 
 #[derive(Resource)]
 struct SteamPool {
@@ -177,11 +178,11 @@ fn animate(
             continue;
         }
 
-        let position = card.anchor + PREVIEW_SCALE * Vec3::from_array(sample.offset_m);
+        let position = card.anchor + PREVIEW_OFFSET_SCALE * Vec3::from_array(sample.offset_m);
         transform.set_if_neq(
             Transform::from_translation(position)
                 .with_rotation(camera.rotation)
-                .with_scale(Vec3::splat(PREVIEW_SCALE * sample.size_m)),
+                .with_scale(Vec3::splat(PREVIEW_CARD_SCALE * sample.size_m)),
         );
         if material.0 != pool.materials[level] {
             material.0 = pool.materials[level].clone();
@@ -207,7 +208,7 @@ fn release_assets(
 
 #[cfg(test)]
 mod tests {
-    use bevy::input::ButtonState;
+    use bevy::{camera::CameraProjection, input::ButtonState};
     use gt_settings::{OpenSettings, SetReduceMotion};
 
     use super::*;
@@ -240,6 +241,62 @@ mod tests {
             world.resource::<Assets<Image>>().len(),
             world.resource::<Assets<StandardMaterial>>().len(),
         ]
+    }
+
+    fn assert_plumes_project_in(world: &mut World, min: Vec2, max: Vec2) {
+        let (camera, projection) = world
+            .query_filtered::<(&Transform, &Projection), With<PreviewLight>>()
+            .single(world)
+            .unwrap();
+        let view_from_world = camera.compute_affine().inverse();
+        let Projection::Perspective(mut lens) = projection.clone() else {
+            panic!("the Home camera uses perspective");
+        };
+        let viewport = Vec2::new(1280.0, 720.0);
+        lens.update(viewport.x, viewport.y);
+        let clip_from_view = lens.get_clip_from_view();
+        let screen = |position| {
+            let ndc = clip_from_view.project_point3(view_from_world.transform_point3(position));
+            (Vec2::new(ndc.x, -ndc.y) + Vec2::ONE) * viewport * 0.5
+        };
+
+        let mut clears_roof = [false; WORKSHOPS];
+        for (card, pose, visibility) in world
+            .query::<(&SteamCard, &Transform, &Visibility)>()
+            .iter(world)
+        {
+            if *visibility == Visibility::Hidden {
+                continue;
+            }
+            let centre = screen(pose.translation);
+            assert!(
+                centre.cmpge(min).all() && centre.cmplt(max).all(),
+                "{centre:?}"
+            );
+            clears_roof[card.workshop] |= screen(card.anchor).y - centre.y > 20.0;
+        }
+        assert_eq!(clears_roof, [true; WORKSHOPS]);
+    }
+
+    #[test]
+    fn both_plumes_clear_the_roofs_at_startup_and_in_the_walk_crop() {
+        let scratch = Scratch::new("preview-steam-projection");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        assert_plumes_project_in(app.world_mut(), Vec2::ZERO, Vec2::new(1280.0, 720.0));
+
+        // The walk holds Down for 0.6 s at the opening zoom.
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Pressed);
+        for _ in 0..12 {
+            app.update();
+        }
+        key(&mut app, KeyCode::ArrowDown, ButtonState::Released);
+        app.update();
+        assert_plumes_project_in(
+            app.world_mut(),
+            Vec2::new(475.0, 175.0),
+            Vec2::new(725.0, 230.0),
+        );
     }
 
     #[test]
@@ -354,7 +411,7 @@ mod tests {
         key(&mut app, KeyCode::Escape, ButtonState::Released);
         app.update();
         let rise = pose(&app).translation.y - before_settings.translation.y;
-        assert!((0.25..0.55).contains(&rise));
+        assert!((1.1..1.3).contains(&rise));
     }
 
     #[test]

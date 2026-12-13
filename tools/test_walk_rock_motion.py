@@ -73,7 +73,7 @@ for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME",
 assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 
 before, timeline = options["-i"].split("shot:home-start", 1)
-assert "key:Down" in before and "scroll:" in before
+assert before.split() == "sleep:1 at:1100:600 key:Down:0.6 sleep:1".split()
 # All framing is in the prelude. Each pair waits two seconds with no input.
 assert timeline.split() == r"""
     sleep:2 shot:home-later
@@ -132,8 +132,10 @@ for step in options["-i"].split():
     size = (1279, 720) if name == "home-start" and fault == "size" else (1280, 720)
     image = Image.new("RGB", size, "#161c25")
     draw = ImageDraw.Draw(image)
-    y = 136 if later and moves[phase] else 146
-    for x in (385, 710):
+    y = 196 if later and moves[phase] else 206
+    if fault == "motion-outside-roofs":
+        y -= 100
+    for x in (490, 685):
         draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
     if (paused and fault != "missing-pause") or (phase == "home-resumed" and fault == "stuck-pause"):
         draw.rectangle((405, 305, 875, 350), fill="#e5c064")
@@ -249,6 +251,7 @@ class RockMotionWalkTests(unittest.TestCase):
             ("stuck-pause", "Expected closed Pause"),
             ("moving-pause", "Rooftop region changed during settled Pause"),
             ("frozen-home", "No visible Home motion"),
+            ("motion-outside-roofs", "No visible Home motion"),
             ("frozen-resume", "No visible Resumed Home motion"),
         ):
             with self.subTest(fault=fault):
