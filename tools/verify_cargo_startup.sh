@@ -65,6 +65,7 @@ if [[ ! -x $launcher ]]; then
   exit 2
 fi
 
+# Refuse a reused evidence directory so no previous capture can satisfy this run.
 mkdir -- "$out"
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET BEVY_ASSET_ROOT
 
@@ -83,6 +84,28 @@ print(f"{width}x{height}")
 PY
 }
 
+settings_panel_visible() {
+  # At the forced 1x scale, the Display tab, focused Mode row and Apply button
+  # give the centered Settings panel three brass faces. The Home Pause menu
+  # only highlights one row. Use the same brass mask as the dialog walk.
+  convert "$1" -gravity center -crop 600x480+0+0 +repage -colorspace sRGB \
+    -fx 'r >= 0.60 && r-g >= 0.06 && g-b >= 0.15 ? 1 : 0' \
+    -depth 8 -colorspace gray -define connected-components:verbose=true \
+    -connected-components 8 null: | awk '
+      $5 == "gray(255)" && $2 ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/ {
+        split($2, box, /[x+]/)
+        w = box[1]; h = box[2]; left = box[3]; top = box[4]
+        if (h < 28 || h > 58 || $4 < 0.65 * w * h) next
+        if (w >= 75 && w <= 110 && left <= 65 && top < 125) tab_top = top
+        if (w >= 480 && left <= 65) rows_at[++rows] = top
+      }
+      END {
+        if (tab_top == "" || rows != 2) exit 1
+        first = rows_at[1] < rows_at[2] ? rows_at[1] : rows_at[2]
+        if (first <= tab_top) exit 1
+      }'
+}
+
 fail() {
   printf 'CARGO STARTUP FAIL form=%s: %s\n' "$1" "$2" | tee -a "$out/summary.txt" >&2
 }
@@ -92,16 +115,20 @@ probe() {
   local form=$1 case_dir="$out/$1"
   local log="$case_dir/game.log" settings="$case_dir/data/aetherfall/settings.txt"
   local walk_log="$out/$form.walk.log"
-  local shot="$case_dir/cargo-$form-startup.png"
+  local startup_shot="$case_dir/cargo-$form-startup.png"
+  local settings_shot="$case_dir/cargo-$form-settings.png"
   local display="Display settings: file=$settings mode=windowed size=$expected window=$expected"
-  local traces line dims
+  local traces line shot dims
+  local steps='sleep:2 shot:startup key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:1 shot:settings'
+  steps+=' key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 key:F9:0.2 waitlog:Game\sready:30'
 
   # Before launching the game, walk.sh reads a scratch-save seed from its incoming
   # data home. Point that read inside the job as well. -S always creates a new Xvfb.
-  # Capture ordinary Home startup, then enter battle so the walker can quit with F12.
+  # Capture ordinary Home and its Settings before editing anything. Return through
+  # Pause to Home, then enter battle so the walker can quit with F12.
   if ! XDG_DATA_HOME="$out" XAUTHORITY=/dev/null PWQ_GPU_TARGET= ROADSIDE_WALK_OUT="$case_dir" \
     "$walk" -t "cargo-$form" -c "$tree" -b "$launcher" -S 2560x1440 \
-      -r 'Home ready' -i 'sleep:2 shot:startup key:F9:0.2 waitlog:Game\sready:30' \
+      -r 'Home ready' -i "$steps" \
       -- --launch "$form" --no-sound 2>&1 | tee "$walk_log"; then
     # A virtual workspace may reject bare cargo run before a game starts.
     if [[ $form == root && -s $case_dir/launch.txt ]] &&
@@ -112,7 +139,7 @@ probe() {
         "$log" | tee -a "$out/summary.txt"
       return
     fi
-    fail "$form" "Cargo startup or F12 shutdown failed; see $walk_log and $log"
+    fail "$form" "Cargo launch, Settings walk or F12 shutdown failed; see $walk_log and $log"
     if [[ -f $log ]]; then tail -n 40 "$log" >&2; fi
     return 1
   fi
@@ -141,13 +168,19 @@ probe() {
     fail "$form" "the saved display values were lost from $settings"
     return 1
   fi
-  dims=$(png_size "$shot") || dims='missing or not a PNG'
-  if [[ $dims != "$expected" ]]; then
-    fail "$form" "the client window screenshot $shot is $dims, expected $expected"
+  for shot in "$startup_shot" "$settings_shot"; do
+    dims=$(png_size "$shot") || dims='missing or not a PNG'
+    if [[ $dims != "$expected" ]]; then
+      fail "$form" "the client window screenshot $shot is $dims, expected $expected"
+      return 1
+    fi
+  done
+  if ! settings_panel_visible "$settings_shot"; then
+    fail "$form" "the Settings Display panel was not detected in $settings_shot"
     return 1
   fi
-  printf 'CARGO STARTUP PASS form=%s: saved windowed %s applied, window and screenshot %s, F12 shutdown exited cleanly, saved mode and size retained\n' \
-    "$form" "$expected" "$dims" | tee -a "$out/summary.txt"
+  printf 'CARGO STARTUP PASS form=%s: saved windowed %s applied, Home and Settings captured at %s, F12 shutdown exited cleanly, saved mode and size retained\n' \
+    "$form" "$expected" "$expected" | tee -a "$out/summary.txt"
 }
 
 printf 'Cargo startup probe evidence: %s\n' "$out"
