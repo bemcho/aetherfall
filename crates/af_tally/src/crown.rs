@@ -842,7 +842,7 @@ impl RuleGrid {
         RuleGrid {
             side: count_of(side),
             rows: rows.take(side as usize).collect(),
-            mirrored: input.k % 2 == 0,
+            mirrored: input.k.is_multiple_of(2),
             shift_um: scaled(rules.pitch_um, iota(1), count_of(rules.offset_steps)),
             corner_um: rules.corner_per_iota_um * iota(0),
             cell_um: rules.cell_um,
@@ -1368,7 +1368,7 @@ mod tests {
         let rules = &data.crowns.com.rules;
         for k in [3_u8, 4] {
             let mut rows = com_rows("test:com-2", k);
-            if k % 2 == 0 {
+            if k.is_multiple_of(2) {
                 // An even k shows the grid mirrored; the automaton runs on the unmirrored one.
                 rows.iter_mut().for_each(|row| row.reverse());
             }
