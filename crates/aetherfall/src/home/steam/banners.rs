@@ -78,10 +78,8 @@ impl Banners {
             else {
                 unreachable!("banner mesh has three-component positions");
             };
-            for (drop, row) in DROP
-                .into_iter()
-                .zip(positions.chunks_exact_mut(ACROSS.len()))
-            {
+            let (rows, _) = positions.as_chunks_mut::<{ ACROSS.len() }>();
+            for (drop, row) in DROP.into_iter().zip(rows) {
                 for position in row {
                     position[2] = cloth_depth(drop, hem);
                 }
@@ -315,7 +313,8 @@ mod tests {
                 *app.world().get::<Visibility>(id).unwrap(),
                 Visibility::Inherited
             );
-            for (row, drop) in cloth.chunks_exact(ACROSS.len()).zip(DROP) {
+            let (rows, _) = cloth.as_chunks::<{ ACROSS.len() }>();
+            for (row, drop) in rows.iter().zip(DROP) {
                 assert!(row.iter().all(|vertex| vertex[2] == REST_HEM_M * drop));
             }
         }
