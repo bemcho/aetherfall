@@ -19,8 +19,8 @@ PAUSE_SHOTS = ("home-start-later", "home-pause", "home-pause-later", "home-resum
 TABLE = (300, 60, 950, 460)
 SKY = (1024, 520, 1248, 704)
 BENCH = (16, 48, 480, 216)  # preview.rs panel, 464 px wide
-# Crop the 8 px tracks at the bottom of the cards, below the project labels.
-BENCH_BARS = ((44, 179, 231, 187), (265, 179, 452, 187))
+# Crop the 8 px tracks below the brass days-left captions.
+BENCH_BARS = ((44, 199, 231, 207), (265, 199, 452, 207))
 # Sample the shared body area below the key hint, titles and date row.
 PANEL_BODY = (32, 118, 464, 213)
 # The centered Pause dialog opens with Resume focused. Sample inside its brass face.

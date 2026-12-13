@@ -7,11 +7,15 @@ import unittest
 
 from PIL import Image, ImageDraw
 
-from check_rock_preview import SIZE, SKY, check_walk
+from check_rock_preview import MIN_BRASS_GAIN, SIZE, SKY, brass_pixels, check_walk
 
 
 # Fixture geometry comes from the ordinary walk captures.
 BENCH_TRACK_X = (45, 266)
+BENCH_TRACK_TOP, BENCH_TRACK_BOTTOM = 199, 207
+BENCH_CAPTION_TOP = 179
+CARD_FILL = (39, 48, 59)
+BRASS = (200, 155, 60)
 PAUSE_SHOTS = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
 
 
@@ -73,7 +77,7 @@ def write_preview_frames(directory):
         draw.rounded_rectangle((16, 48, 479, bottom), radius=8, fill=(30, 39, 49), outline=(79, 91, 103))
         for left, right in ((32, 241), (254, 462)):
             draw.rounded_rectangle(
-                (left, card_top, right, card_bottom), radius=6, fill=(39, 48, 59), outline=(79, 91, 103),
+                (left, card_top, right, card_bottom), radius=6, fill=CARD_FILL, outline=(79, 91, 103),
             )
         return panel
 
@@ -88,15 +92,20 @@ def write_preview_frames(directory):
     save("home-overview", overview)
 
     for shot, completed, fill_width in (("bench-open", 1, 19), ("bench-progress", 2, 37), ("bench-reset", 1, 19)):
-        bench = preview_panel(215, 123, 198)
+        bench = preview_panel(235, 123, 218)
         draw = ImageDraw.Draw(bench)
         draw.text((32, 68), "Science Bench", fill="white")
         draw.text((32, 102), f"Year 340, Month 1, day {completed + 1}", fill="white")
         for hall, (x, project) in enumerate(zip(BENCH_TRACK_X, ("Long Count", "Mending nets"), strict=True), 1):
             draw.text((x, 138), f"Bench {hall} hall", fill="white")
             draw.text((x, 160), f"{project} {completed} / 10", fill="white")
-            draw.rectangle((x, 179, x + 185, 186), fill=(70, 81, 93))
-            draw.rectangle((x, 180, x + fill_width - 1, 185), fill=(200, 155, 60))
+            draw.text((x, BENCH_CAPTION_TOP), f"{10 - completed} days left", fill=BRASS)
+            draw.rounded_rectangle(
+                (x, BENCH_TRACK_TOP, x + 185, BENCH_TRACK_BOTTOM - 1), radius=4, fill=(70, 81, 93),
+            )
+            draw.rounded_rectangle(
+                (x, BENCH_TRACK_TOP + 1, x + fill_width - 1, BENCH_TRACK_BOTTOM - 2), radius=1, fill=BRASS,
+            )
         if shot == "bench-reset":
             # Move enough background to fail a full-frame restoration comparison.
             draw.rectangle((500, 300, 750, 430), fill=(210, 210, 210))
@@ -129,9 +138,9 @@ class RockPreviewPixelTests(unittest.TestCase):
         ):
             self.assertIn(label, report)
         for hall in (1, 2):
-            self.assertIn(f"F5 Bench {hall} progress (bench-open -> bench-progress): 114 -> 222 brass pixels", report)
+            self.assertIn(f"F5 Bench {hall} progress (bench-open -> bench-progress): 110 -> 218 brass pixels", report)
             self.assertIn(
-                f"F9 Bench {hall} reset (bench-open -> bench-progress -> bench-reset): 114 -> 222 -> 114 brass pixels",
+                f"F9 Bench {hall} reset (bench-open -> bench-progress -> bench-reset): 110 -> 218 -> 110 brass pixels",
                 report,
             )
 
@@ -262,27 +271,40 @@ class RockPreviewPixelTests(unittest.TestCase):
         ):
             for hall in halls:
                 x = BENCH_TRACK_X[hall - 1]
-                region = (x, 179, x + 186, 187)
+                region = (x, BENCH_TRACK_TOP, x + 186, BENCH_TRACK_BOTTOM)
                 frame.paste(reference.crop(region), region)
             frame.save(shot_path(self.frames, target))
 
     def test_rejects_text_only_progress(self):
         self.copy_bench_tracks("bench-open", "bench-progress", 1, 2)
-        with self.assertRaisesRegex(ValueError, "F5 Bench 1 progress.*114 -> 114 brass pixels"):
+        with self.assertRaisesRegex(ValueError, "F5 Bench 1 progress.*110 -> 110 brass pixels"):
             check_walk(self.frames)
 
-    def test_rejects_progress_when_only_one_bar_grows(self):
+    def test_rejects_caption_gain_when_either_track_stalls(self):
         for stalled_hall in (1, 2):
             with self.subTest(stalled_hall=stalled_hall):
                 self.copy_bench_tracks("bench-open", "bench-progress", stalled_hall)
-                with self.assertRaisesRegex(ValueError, f"F5 Bench {stalled_hall} progress.*114 -> 114 brass pixels"):
+                x = BENCH_TRACK_X[stalled_hall - 1]
+                # The caption appears in bench-progress and would pass the gain check in the old crop.
+                with (
+                    Image.open(shot_path(self.valid, "bench-open")) as before,
+                    Image.open(shot_path(self.frames, "bench-progress")) as after,
+                ):
+                    ImageDraw.Draw(before).rectangle(
+                        (x, BENCH_CAPTION_TOP, x + 185, BENCH_TRACK_TOP - 1), fill=CARD_FILL,
+                    )
+                    before.save(shot_path(self.frames, "bench-open"))
+                    old_crop = (x - 1, 179, x + 186, 187)
+                    caption_gain = brass_pixels(after, old_crop) - brass_pixels(before, old_crop)
+                    self.assertGreaterEqual(caption_gain, MIN_BRASS_GAIN)
+                with self.assertRaisesRegex(ValueError, f"F5 Bench {stalled_hall} progress.*110 -> 110 brass pixels"):
                     check_walk(self.frames)
 
     def test_rejects_reset_when_either_bar_retains_progress(self):
         for hall in (1, 2):
             with self.subTest(hall=hall):
                 self.copy_bench_tracks("bench-progress", "bench-reset", hall)
-                with self.assertRaisesRegex(ValueError, f"F9 Bench {hall} reset.*114 -> 222 -> 222 brass pixels"):
+                with self.assertRaisesRegex(ValueError, f"F9 Bench {hall} reset.*110 -> 218 -> 218 brass pixels"):
                     check_walk(self.frames)
 
     def test_rejects_empty_reset_panel(self):
@@ -290,12 +312,12 @@ class RockPreviewPixelTests(unittest.TestCase):
         with Image.open(shot_path(self.valid, "bench-reset")) as reset:
             ImageDraw.Draw(reset).rectangle((32, 118, 463, 212), fill=(30, 39, 49))
             reset.save(path)
-        with self.assertRaisesRegex(ValueError, "F9 Bench 1 reset.*114 -> 222 -> 0 brass pixels"):
+        with self.assertRaisesRegex(ValueError, "F9 Bench 1 reset.*110 -> 218 -> 0 brass pixels"):
             check_walk(self.frames)
 
         # A pair of reset tracks in the empty panel is still incomplete evidence.
         with Image.open(shot_path(self.valid, "bench-reset")) as original, Image.open(path) as empty:
-            region = (44, 179, 452, 187)
+            region = (44, BENCH_TRACK_TOP, 452, BENCH_TRACK_BOTTOM)
             empty.paste(original.crop(region), region)
             empty.save(path)
         with self.assertRaisesRegex(ValueError, "F8 restores Bench panel"):
@@ -306,9 +328,11 @@ class RockPreviewPixelTests(unittest.TestCase):
         for shot in ("bench-open", "bench-reset"):
             path = shot_path(self.frames, shot)
             with Image.open(shot_path(self.valid, shot)) as frame:
-                ImageDraw.Draw(frame).rectangle((x, 179, x + 185, 186), fill=(70, 81, 93))
+                ImageDraw.Draw(frame).rectangle(
+                    (x, BENCH_TRACK_TOP, x + 185, BENCH_TRACK_BOTTOM - 1), fill=(70, 81, 93),
+                )
                 frame.save(path)
-        with self.assertRaisesRegex(ValueError, "F9 Bench 1 reset.*0 -> 222 -> 0 brass pixels"):
+        with self.assertRaisesRegex(ValueError, "F9 Bench 1 reset.*0 -> 218 -> 0 brass pixels"):
             check_walk(self.frames)
 
     def test_rejects_corrupt_frames_including_a_truncated_png(self):
