@@ -13,10 +13,9 @@ mod scene;
 pub mod text;
 mod views;
 
-#[cfg(test)]
 #[allow(
     dead_code,
-    reason = "the Library and the leads card mount these in M16 Tasks 11 and 12; compiled for test evidence"
+    reason = "the Library and the leads card mount these in M16 Tasks 11 and 12; news.rs is compiled now and imports browser_command"
 )]
 mod browser;
 #[cfg(test)]
@@ -37,6 +36,11 @@ mod input;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod kite;
+#[allow(
+    dead_code,
+    reason = "the news panel mounts the fetch and the view in M22 Task 8; the Settings rows ship now"
+)]
+mod news;
 #[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod pick;
@@ -82,9 +86,11 @@ struct PreviewTable {
 }
 
 pub(crate) fn add_preview(app: &mut App) {
+    let text = HomeText::builtin().unwrap_or_else(|error| panic!("{error}"));
+    add_news_settings(app, text.clone());
     app.insert_resource(PreviewTable {
         layout: layout::builtin_table(),
-        text: HomeText::builtin().unwrap_or_else(|error| panic!("{error}")),
+        text,
     })
     .add_systems(OnEnter(AppState::Home), (spawn_home, spawn_hint))
     .add_systems(OnEnter(AppState::Match), spawn_hint)
@@ -98,6 +104,13 @@ pub(crate) fn add_preview(app: &mut App) {
     preview::add(app);
     preview_light::add(app);
     art::glow::add_glow(app);
+}
+
+/// Shares the loaded Home text and registers the news digest's Settings rows on startup, so the
+/// rows are in place before any Settings screen opens (M22 Task 7).
+pub(crate) fn add_news_settings(app: &mut App, text: HomeText) {
+    app.insert_resource(text)
+        .add_systems(Startup, news::register_news_settings);
 }
 
 fn spawn_home(
