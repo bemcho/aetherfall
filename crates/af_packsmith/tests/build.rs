@@ -546,13 +546,13 @@ fn key_faults(pristine: &Value) -> Vec<Fault> {
     let mut faults = Vec::new();
     for object in ["", "/check_result", "/retraction"] {
         let keys = pristine.pointer(object).unwrap().as_object().unwrap();
-        for key in keys.keys().cloned() {
+        for key in keys.keys() {
             faults.push(Fault::damaging(
                 pristine,
                 format!("{object}/{key} removed"),
                 KEYS_REFUSAL,
                 move |sidecar| {
-                    object_at(sidecar, object).remove(&key);
+                    object_at(sidecar, object).remove(key);
                 },
             ));
         }
