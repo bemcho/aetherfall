@@ -233,11 +233,23 @@ pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<Sim
 mod tests {
     use super::*;
     use crate::{
-        Action, Cell, Command, Dest, IslandId, LossCause, Seat, SectionRole, Sim, SquadId,
+        Action, Cell, Command, Dest, IslandId, LossCause, Seat, SectionRole, Sim, SquadId, Tick,
         data::DamageType,
         map::Anchor,
-        testkit::{BELLWETHER, LOWBELL, run, staged, staged_with, volleys},
+        testkit::{BELLWETHER, LOWBELL, Staged, run, staged, staged_with, volleys},
     };
+
+    const OPEN_DECK_DUEL: [Staged<'static>; 2] = [
+        (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37),
+        (
+            Seat::East,
+            "Tideline Skirmishers",
+            BELLWETHER,
+            Layer::Deck,
+            25,
+            37,
+        ),
+    ];
 
     fn weapon(damage: i32, kind: DamageType) -> WeaponDef {
         let mut rifle = GameData::builtin().units.remove(0).weapon;
@@ -289,6 +301,53 @@ mod tests {
             let mut gun = weapon(1, kind);
             gun.suppression = power;
             assert_eq!(suppression_gain(rules, &gun, cover), expected);
+        }
+    }
+
+    fn assert_high_cover_suppression(attacker: &str, through: Tick, expected: MilliHp) {
+        // (7, 30) is immediately east of Bellwether's north-west outcrop.
+        let (mut sim, ids) = staged(&[
+            (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 7, 30),
+            (Seat::East, attacker, BELLWETHER, Layer::Deck, 22, 30),
+        ]);
+        let bulwark = ids[0];
+        assert_eq!(sim.cover(bulwark), Cover::High);
+
+        run(&mut sim, &[], through);
+        assert_eq!(
+            sim.squad(bulwark).unwrap().suppression,
+            expected,
+            "after tick {through} against {attacker}"
+        );
+    }
+
+    #[test]
+    fn high_cover_cuts_tideline_suppression() {
+        assert_high_cover_suppression("Tideline Skirmishers", 118, 8_700);
+    }
+
+    #[test]
+    fn high_cover_cuts_stormlance_suppression() {
+        assert_high_cover_suppression("Stormlance Team", 138, 9_000);
+    }
+
+    #[test]
+    fn tideline_is_first_pinned_at_tick_143_in_the_open_deck_duel() {
+        let (mut sim, ids) = staged(&OPEN_DECK_DUEL);
+        assert_eq!([sim.cover(ids[0]), sim.cover(ids[1])], [Cover::None; 2]);
+
+        for tick in sim.tick()..=143 {
+            sim.step(&[]);
+            let rules = &sim.data().balance.suppression;
+            let bulwark = sim.squad(ids[0]).unwrap();
+            let tideline = sim.squad(ids[1]).unwrap();
+            assert_eq!(
+                [bulwark.pinned(rules), tideline.pinned(rules)],
+                [false, tick == 143],
+                "after tick {tick}, Bulwark suppression {}, Tideline suppression {}",
+                bulwark.suppression,
+                tideline.suppression
+            );
         }
     }
 
@@ -564,17 +623,7 @@ mod tests {
     }
 
     fn duel(reverse_ids: bool) -> (Sim, [SquadId; 2]) {
-        let mut squads = [
-            (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37),
-            (
-                Seat::East,
-                "Tideline Skirmishers",
-                BELLWETHER,
-                Layer::Deck,
-                25,
-                37,
-            ),
-        ];
+        let mut squads = OPEN_DECK_DUEL;
         let mut data = GameData::builtin();
         for unit in &mut data.units {
             unit.weapon.suppression = 0; // Isolate volley timing and damage from suppression.
