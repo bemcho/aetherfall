@@ -226,7 +226,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     let first_scene = if flags.battle_requested {
         AppState::Match
     } else {
-        home::add_preview(app);
+        home::add_preview(app, &flags);
         AetherfallPlugin::add_home_sky(app);
         AppState::Home
     };
