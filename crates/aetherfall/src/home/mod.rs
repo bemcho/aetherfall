@@ -34,6 +34,12 @@ mod kite;
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod light;
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "the news panel mounts these in M22 Task 8; compiled for test evidence"
+)]
+mod news;
+#[cfg(test)]
 #[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod pick;
 #[cfg(test)]

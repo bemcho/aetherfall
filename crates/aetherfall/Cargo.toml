@@ -8,9 +8,11 @@ publish.workspace = true
 bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav", "vorbis"] }
 af_cards = { workspace = true }
 af_home = { workspace = true }
+af_news = { workspace = true }
 af_sim = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
+ureq = { workspace = true }
 gt_playtest = { workspace = true }
 gt_settings = { workspace = true }
 gt_camera = { workspace = true }
