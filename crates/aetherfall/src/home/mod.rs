@@ -2,14 +2,14 @@
 
 mod art {
     pub(super) mod glow;
-    #[cfg(test)]
-    mod motion;
+    pub(super) mod motion;
 }
 pub mod layout;
 mod light;
 mod preview;
 mod preview_light;
 mod scene;
+mod steam;
 pub mod text;
 mod views;
 
@@ -104,6 +104,7 @@ pub(crate) fn add_preview(app: &mut App) {
     preview::add(app);
     preview_light::add(app);
     art::glow::add_glow(app);
+    steam::add(app);
 }
 
 /// Shares the loaded Home text and registers the news digest's Settings rows on startup, so the
