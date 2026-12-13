@@ -14,6 +14,7 @@ use af_home::{
     time::{Day, DayPhase},
 };
 use af_sim::ids::Faction;
+use bevy::prelude::Resource;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -181,7 +182,9 @@ pub struct TextEntry {
     pub source: String,
 }
 
-#[derive(Debug)]
+/// The Home copy, loaded once and shared: screens read its lines, and the Settings rows built on
+/// startup name themselves from it.
+#[derive(Clone, Debug, Resource)]
 pub struct HomeText {
     entries: BTreeMap<String, TextEntry>,
 }
