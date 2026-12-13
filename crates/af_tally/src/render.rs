@@ -12,8 +12,8 @@ use crate::raster::{Half, HeightField, Region};
 use crate::spec::TallyKind;
 use af_cards::use_row::Field;
 
-const BYTES_PER_PIXEL: usize = 4;
-const OPAQUE: u8 = u8::MAX;
+pub(crate) const BYTES_PER_PIXEL: usize = 4;
+pub(crate) const OPAQUE: u8 = u8::MAX;
 const TRANSPARENT: Pixel = [0; BYTES_PER_PIXEL];
 const PER_MILLE: f64 = 1_000.0;
 const BYTE_MAX: f64 = 255.0;
@@ -23,7 +23,7 @@ const FRONT_WALL_NORMAL: Vec3 = [0.0, -1.0, 0.0];
 const HALF_LISTED: &str = "a Tally lists the field of every half its crown shows";
 
 type Vec3 = [f64; 3];
-type Pixel = [u8; BYTES_PER_PIXEL];
+pub(crate) type Pixel = [u8; BYTES_PER_PIXEL];
 
 /// Straight (not premultiplied) 8-bit RGBA, row by row from the top.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +48,7 @@ impl Image {
         as_pixel(&self.rgba[at..at + BYTES_PER_PIXEL])
     }
 
-    fn pixels(&self) -> impl Iterator<Item = Pixel> + '_ {
+    pub(crate) fn pixels(&self) -> impl Iterator<Item = Pixel> + '_ {
         self.rgba.as_chunks::<BYTES_PER_PIXEL>().0.iter().copied()
     }
 }

@@ -4,9 +4,8 @@
 //! Floats appear only in the sRGB to Oklab conversion. They come from `libm`, and each pixel's
 //! difference is rounded to a whole number at once, so a distance is the same on every machine.
 
-use crate::render::Image;
+use crate::render::{Image, Pixel};
 
-const BYTES_PER_PIXEL: usize = 4;
 /// A pixel is part of the silhouette from half opacity on: the resampled edge of a token is a
 /// blend of its colour and nothing.
 const OPAQUE_FROM: u8 = 128;
@@ -34,7 +33,6 @@ const CONE_TO_LAB: [[f64; 3]; 3] = [
     [0.025_904_037_1, 0.782_771_766_2, -0.808_675_766_0],
 ];
 
-type Pixel = [u8; BYTES_PER_PIXEL];
 type Lab = [f64; 3];
 
 /// ADD L851: silhouette plus Oklab. Nothing is judged here; Task 11's protocol sets the
@@ -55,7 +53,7 @@ pub fn distance(a: &Image, b: &Image) -> Distance {
         "distance compares two non-empty images of one size"
     );
     let (mut in_one, mut in_both, mut colour_sum) = (0_u64, 0_u64, 0_u64);
-    for (pixel_a, pixel_b) in pixels(a).zip(pixels(b)) {
+    for (pixel_a, pixel_b) in a.pixels().zip(b.pixels()) {
         match (is_opaque(pixel_a), is_opaque(pixel_b)) {
             (true, true) => {
                 in_both += 1;
@@ -78,10 +76,6 @@ pub fn distance(a: &Image, b: &Image) -> Distance {
 
 fn narrow(value: u64) -> u32 {
     u32::try_from(value).expect("a per-mille share or a mean difference fits 32 bits")
-}
-
-fn pixels(image: &Image) -> impl Iterator<Item = Pixel> + '_ {
-    image.rgba.as_chunks::<BYTES_PER_PIXEL>().0.iter().copied()
 }
 
 fn is_opaque([_, _, _, alpha]: Pixel) -> bool {

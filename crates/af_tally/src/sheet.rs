@@ -10,7 +10,7 @@ use crate::data::{Glyphs, Rgb, StepA};
 use crate::distance::{Distance, distance};
 use crate::height::{Tally, build_tally};
 use crate::raster::raster_hash;
-use crate::render::{Image, Look, over_background, render, resample};
+use crate::render::{BYTES_PER_PIXEL, Image, Look, OPAQUE, over_background, render, resample};
 use crate::seed::{Casting, LedgerId, Owner, ProfileKey, cast};
 use crate::spec::{Parent, TallyKind, TallySpec};
 use af_cards::hash::HashValue::Str;
@@ -47,8 +47,6 @@ const MIN_BRAIDS: usize = 2;
 const BRAID_COMPARISON_TIER: u8 = 3;
 /// Space round and between the tiles of a grid, in pixels.
 const GUTTER_PX: u32 = 8;
-const RGBA_BYTES: usize = 4;
-const OPAQUE: u8 = u8::MAX;
 const MDEG_PER_DEGREE: i32 = 1_000;
 
 /// The golden set (A12): the six fields, in field order, by tiers 1 to 5 and kinds Real and Relic.
@@ -198,12 +196,23 @@ impl SheetCards {
         self.reals.iter().find(is_comparison)
     }
 
+    /// The first name a second card of the reals, kinds and Braids already has.
+    fn duplicate_name(&self) -> Option<&str> {
+        let mut seen = BTreeSet::new();
+        self.all()
+            .map(|card| card.name.as_str())
+            .find(|name| !seen.insert(*name))
+    }
+
     fn check(&self) -> Result<(), String> {
         if let Some(card) = self.all().find(|card| card.name != card.spec.card_id) {
             return Err(format!(
                 "sheet card {:?} has a spec with card_id {:?}",
                 card.name, card.spec.card_id
             ));
+        }
+        if let Some(name) = self.duplicate_name() {
+            return Err(format!("sheet card {name:?} is listed more than once"));
         }
         for name in once(&self.castings_of).chain(&self.print_preview) {
             if self.card(name).is_none() {
@@ -218,6 +227,9 @@ impl SheetCards {
                 self.keys.len(),
                 self.braids.len()
             ));
+        }
+        if self.print_preview.is_empty() {
+            return Err("print_preview is empty: a sheet previews at least one card".to_string());
         }
         if self.reals.is_empty() || !self.reals.len().is_multiple_of(self.real_fields()) {
             return Err("the reals must hold the same number of tiers for every field".to_string());
@@ -521,10 +533,10 @@ fn blank(width: u32, height: u32, (red, green, blue): Rgb) -> Image {
 }
 
 fn paste(canvas: &mut Image, tile: &Image, left: u32, top: u32) {
-    let row_bytes = tile.width as usize * RGBA_BYTES;
+    let row_bytes = tile.width as usize * BYTES_PER_PIXEL;
     for row in 0..tile.height as usize {
         let from = row * row_bytes;
-        let to = ((top as usize + row) * canvas.width as usize + left as usize) * RGBA_BYTES;
+        let to = ((top as usize + row) * canvas.width as usize + left as usize) * BYTES_PER_PIXEL;
         canvas.rgba[to..to + row_bytes].copy_from_slice(&tile.rgba[from..from + row_bytes]);
     }
 }
@@ -662,12 +674,21 @@ fn remove_existing(path: &Path) -> Result<(), String> {
     removal.map_err(|error| io_error("remove", path, &error))
 }
 
-/// Moves what the partial folder holds into `out`, replacing an earlier sheet's file of the same
-/// name, then removes the partial folder.
+fn entries_of(folder: &Path) -> Result<Vec<fs::DirEntry>, String> {
+    let failed = |error: std::io::Error| io_error("read", folder, &error);
+    let entries = fs::read_dir(folder).map_err(failed)?;
+    entries.map(|entry| entry.map_err(failed)).collect()
+}
+
+/// Moves each file and folder of the partial folder into `out`, then removes the partial folder.
+/// An entry replaces whatever `out` holds under its name (the `tokens` folder as a whole) and
+/// nothing else in `out` is touched. The partial folder is listed before the first move.
+///
+/// A failure while publishing leaves a mix of the two sheets: the entries moved so far are the new
+/// sheet's, the entry that failed may be missing, and the rest are still the previous sheet's. The
+/// partial folder is kept with what was not moved.
 fn publish(partial: &Path, out: &Path) -> Result<(), String> {
-    let entries = fs::read_dir(partial).map_err(|error| io_error("read", partial, &error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| io_error("read", partial, &error))?;
+    for entry in entries_of(partial)? {
         let target = out.join(entry.file_name());
         remove_existing(&target)?;
         fs::rename(entry.path(), &target).map_err(|error| io_error("move", &target, &error))?;
@@ -676,7 +697,9 @@ fn publish(partial: &Path, out: &Path) -> Result<(), String> {
 }
 
 /// Writes the sheet into `out` (created if need be). Everything is written into `out/.partial`
-/// first and moved into place at the end, so a failed run leaves the previous sheet whole.
+/// first, so a failure before publishing leaves the previous sheet whole (a half-written partial
+/// folder stays, and the next run removes it). Publishing then replaces only this sheet's own
+/// names in `out` and leaves every other file there alone; see `publish` for a failure inside it.
 pub fn write_sheet(
     cards: &SheetCards,
     data: &StepA,
@@ -1366,6 +1389,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cards_file_with_no_print_preview_is_refused() {
+        let text = BUILTIN_CARDS.replace(
+            "print_preview: [\"sheet:pla-3\", \"sheet:braid-rr\"]",
+            "print_preview: []",
+        );
+        let error = load_sheet_cards(&text).unwrap_err();
+        assert!(error.contains("print_preview"), "{error}");
+    }
+
+    #[test]
+    fn a_cards_file_that_lists_a_card_twice_is_refused() {
+        let text = BUILTIN_CARDS.replace(
+            "name: \"sheet:eng-3\", spec: (card_id: \"sheet:eng-3\"",
+            "name: \"sheet:eng-2\", spec: (card_id: \"sheet:eng-2\"",
+        );
+        let error = load_sheet_cards(&text).unwrap_err();
+        assert!(error.contains("sheet:eng-2"), "{error}");
+    }
+
+    #[test]
     fn the_six_castings_have_six_serials() {
         let (cards, cells) = cast_builtin();
         let castings = &cells[cards.all().count()..];
@@ -1530,9 +1573,16 @@ mod tests {
         let temp = TempPath::new("second_sheet");
         let (cards, data, glyphs) = (builtin_sheet_cards(), StepA::builtin(), Glyphs::builtin());
         let first = write_sheet(&cards, &data, &glyphs, temp.path()).unwrap();
+        let key = temp.path().join("key.txt");
+        let reals = temp.path().join(sized_file("reals", icon_px(&data)));
+        let (key_before, reals_before) = (fs::read_to_string(&key).unwrap(), png_size(&reals));
+        fs::write(&key, "stale").unwrap();
+        fs::write(&reals, "stale").unwrap();
         let again = write_sheet(&cards, &data, &glyphs, temp.path()).unwrap();
         assert_eq!(first.hashes, again.hashes);
         assert!(again.files.iter().all(|path| path.is_file()));
+        assert_eq!(fs::read_to_string(&key).unwrap(), key_before);
+        assert_eq!(png_size(&reals), reals_before);
     }
 
     #[test]
