@@ -927,42 +927,34 @@ fn sync_docket_days(
 }
 
 /// The stack row's six labels; each carries exactly one of the column markers.
-type StackLines<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static mut Text,
-        Option<&'static StackArea>,
-        Option<&'static StackName>,
-        Option<&'static StackDays>,
-        Option<&'static StackHolders>,
-        Option<&'static StackYou>,
-        Option<&'static StackRider>,
-    ),
->;
+/// The stack row's six text columns, one filtered query each, so no other text is touched.
+type StackLines = (
+    Query<'static, 'static, &'static mut Text, With<StackArea>>,
+    Query<'static, 'static, &'static mut Text, With<StackName>>,
+    Query<'static, 'static, &'static mut Text, With<StackDays>>,
+    Query<'static, 'static, &'static mut Text, With<StackHolders>>,
+    Query<'static, 'static, &'static mut Text, With<StackYou>>,
+    Query<'static, 'static, &'static mut Text, With<StackRider>>,
+);
 
-fn sync_stack_lines(state: Res<HudState>, mut lines: StackLines) {
+fn sync_stack_lines(state: Res<HudState>, mut lines: ParamSet<StackLines>) {
     let row = state.0.as_ref().and_then(|model| model.stack.as_ref());
-    for (mut text, area, name, days, holders, you, rider) in &mut lines {
-        let value = row.map_or("", |row| {
-            if area.is_some() {
-                row.area_name.as_str()
-            } else if name.is_some() {
-                row.name.as_str()
-            } else if days.is_some() {
-                row.days.as_str()
-            } else if holders.is_some() {
-                row.holders.as_str()
-            } else if you.is_some() {
-                row.you.as_str()
-            } else if rider.is_some() {
-                row.rider.as_str()
-            } else {
-                ""
-            }
-        });
-        write_text(&mut text, value);
-    }
+    let (area, name, days, holders, you, rider) = row.map_or(("", "", "", "", "", ""), |row| {
+        (
+            row.area_name.as_str(),
+            row.name.as_str(),
+            row.days.as_str(),
+            row.holders.as_str(),
+            row.you.as_str(),
+            row.rider.as_str(),
+        )
+    });
+    sync_text(area, &mut lines.p0());
+    sync_text(name, &mut lines.p1());
+    sync_text(days, &mut lines.p2());
+    sync_text(holders, &mut lines.p3());
+    sync_text(you, &mut lines.p4());
+    sync_text(rider, &mut lines.p5());
 }
 
 fn sync_stack_bar(
