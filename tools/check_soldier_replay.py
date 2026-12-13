@@ -21,6 +21,7 @@ Pass --start-tick and --cadence for a different recorded setup.
 The reference and per-mode --record companions use `layout N` followed by
 one `<tick> <16 hex digits>` row per checkpoint. Hash text must match exactly.
 Replay with --record pointed at a fresh log path for each mode.
+Each input must be a separate file. Aliases of the same file are rejected.
 
 A capture with a .csv suffix may use the game's --trace-frames output.
 The tick and state_hash columns supply the hashes, and the other columns
@@ -36,6 +37,7 @@ import argparse
 import csv
 import re
 from itertools import zip_longest
+from os import fstat
 from pathlib import Path
 
 
@@ -101,9 +103,15 @@ def frame_checkpoints(source, start, end, cadence):
             yield tick, hash_text
 
 
-def read_capture(path, start, end, cadence, expected_layout=None):
+def read_capture(path, start, end, cadence, *, seen_files, expected_layout=None):
     try:
         with path.open(encoding="utf-8", newline="") as source:
+            metadata = fstat(source.fileno())
+            identity = (metadata.st_dev, metadata.st_ino)
+            if identity in seen_files:
+                raise ValueError(f"reuses the same file as {seen_files[identity]}")
+            seen_files[identity] = path
+
             if expected_layout is not None and path.suffix == ".csv":
                 layout = expected_layout
                 rows = frame_checkpoints(source, start, end, cadence)
@@ -147,10 +155,11 @@ def main():
         parser.error("--end-tick must follow --start-tick and be a multiple of --cadence")
 
     window = (args.start_tick, args.end_tick, args.cadence)
+    seen_files = {}
     try:
-        layout, reference = read_capture(args.reference, *window)
+        layout, reference = read_capture(args.reference, *window, seen_files=seen_files)
         for path in args.capture:
-            _, capture = read_capture(path, *window, expected_layout=layout)
+            _, capture = read_capture(path, *window, seen_files=seen_files, expected_layout=layout)
             for (tick, expected), (_, actual) in zip(reference, capture, strict=True):
                 if actual != expected:
                     raise ValueError(
