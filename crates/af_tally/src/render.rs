@@ -107,7 +107,7 @@ fn blend(over: u8, under: u8, alpha: u8) -> u8 {
     let (over, under, alpha) = (u32::from(over), u32::from(under), u32::from(alpha));
     let full = u32::from(OPAQUE);
     let mixed = (over * alpha + under * (full - alpha) + full / 2) / full;
-    u8::try_from(mixed).unwrap_or(OPAQUE)
+    u8::try_from(mixed).expect("a rounded weighted mean of two bytes is a byte")
 }
 
 /// For each of `to` destination pixels along an axis of `from` source pixels: the source pixels
@@ -156,7 +156,7 @@ fn mean_byte(sum: u64, count: u64) -> u8 {
     if count == 0 {
         return 0;
     }
-    u8::try_from((2 * sum + count) / (2 * count)).unwrap_or(u8::MAX)
+    u8::try_from((2 * sum + count) / (2 * count)).expect("a rounded mean of bytes is a byte")
 }
 
 /// One render: the terrain, the camera, the lights and the colours it is drawn with.
