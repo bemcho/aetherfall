@@ -16,6 +16,7 @@ pub mod hash;
 pub mod ids;
 pub mod map;
 mod movement;
+pub mod outcome;
 pub mod sim;
 pub mod squad;
 #[cfg(any(test, feature = "testkit"))]

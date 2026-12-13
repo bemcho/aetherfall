@@ -99,6 +99,8 @@ fn insert_material(emissive: LinearRgba) -> StandardMaterial {
 
 #[cfg(test)]
 mod tests {
+    use bevy::asset::{AssetEvent, AssetPlugin};
+
     use super::*;
     use crate::home::light::daylight_pm;
 
@@ -224,6 +226,105 @@ mod tests {
                 world.get::<DirectionalLight>(sunlight).unwrap().illuminance,
                 12_000.0
             );
+        }
+    }
+
+    #[test]
+    fn table_art_glow_reuses_materials_with_current_daylight_on_reentry() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>();
+        add_glow(&mut app);
+
+        let windows = [(0, LinearRgba::rgb(4.0, 2.6, 1.2)), (39, LinearRgba::BLACK)].map(
+            |(index, emissive)| {
+                let world = app.world_mut();
+                let handle = world
+                    .resource_mut::<Assets<StandardMaterial>>()
+                    .add(insert_material(emissive));
+                let id = handle.id();
+                let entity = world
+                    .spawn((WindowBox(index), GlowInsert::Amber, MeshMaterial3d(handle)))
+                    .id();
+                (entity, id, emissive)
+            },
+        );
+        app.update();
+        let mut events = app
+            .world()
+            .resource::<Messages<AssetEvent<StandardMaterial>>>()
+            .get_cursor_current();
+        let material_binding = |world: &World, entity: Entity| {
+            let material = world
+                .entity(entity)
+                .get_ref::<MeshMaterial3d<StandardMaterial>>()
+                .unwrap();
+            (material.0.id(), material.last_changed())
+        };
+
+        let mut shared_ids = None;
+        for (tick, strength) in [(100, 0.35), (220, 1.0), (100, 0.35)] {
+            let world = app.world_mut();
+            let inserts =
+                [GlowInsert::Amber, GlowInsert::Teal].map(|insert| world.spawn(insert).id());
+            world.insert_resource(TableLight {
+                daylight_pm: daylight_pm(tick),
+            });
+            app.update();
+
+            let world = app.world();
+            let bindings = inserts.map(|entity| material_binding(world, entity));
+            let ids = bindings.map(|(id, _)| id);
+            let reentry = shared_ids.is_some();
+            assert_eq!(ids, *shared_ids.get_or_insert(ids));
+            assert_ne!(ids[0], ids[1]);
+
+            let materials = world.resource::<Assets<StandardMaterial>>();
+            assert_eq!(materials.len(), windows.len() + 2);
+            for (id, tint) in ids.into_iter().zip([AMBER, TEAL]) {
+                assert_eq!(
+                    materials.get(id).unwrap().emissive,
+                    emission(tint, strength)
+                );
+            }
+            for (entity, id, emissive) in windows {
+                assert_eq!(material_binding(world, entity).0, id);
+                assert_eq!(materials.get(id).unwrap().emissive, emissive);
+            }
+
+            // Publish both material changes in the first frame of the visit.
+            let changes: Vec<_> = events.read(world.resource()).collect();
+            assert_eq!(changes.len(), ids.len(), "tick {tick}: {changes:?}");
+            for id in ids {
+                assert!(changes.iter().any(|event| if reentry {
+                    event.is_modified(id)
+                } else {
+                    event.is_added(id)
+                }));
+            }
+
+            for _ in 0..2 {
+                app.update();
+                let world = app.world();
+                assert_eq!(
+                    inserts.map(|entity| material_binding(world, entity)),
+                    bindings
+                );
+                assert_eq!(events.read(world.resource()).count(), 0);
+            }
+
+            let world = app.world_mut();
+            for entity in inserts {
+                assert!(world.despawn(entity));
+            }
+            assert!(world.remove_resource::<TableLight>().is_some());
+            app.update();
+            let world = app.world();
+            assert_eq!(
+                world.resource::<Assets<StandardMaterial>>().len(),
+                windows.len() + 2
+            );
+            assert_eq!(events.read(world.resource()).count(), 0);
         }
     }
 }
