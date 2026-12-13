@@ -6,7 +6,10 @@
 use crate::GENERATOR_VERSION;
 use af_cards::use_row::Area;
 use serde::Deserialize;
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 const STEP_A_FILE: &str = "data/tally/step_a_v1.ron";
 const STEP_A_RON: &str = include_str!("../../../data/tally/step_a_v1.ron");
@@ -402,10 +405,33 @@ impl StepA {
 
     fn parse(text: &str) -> Result<StepA, DataError> {
         let rules: StepA = ron::from_str(text).map_err(DataError::unreadable)?;
-        match rules.version {
-            GENERATOR_VERSION => Ok(rules),
-            found => Err(DataError::WrongVersion { found }),
+        if rules.version != GENERATOR_VERSION {
+            return Err(DataError::WrongVersion {
+                found: rules.version,
+            });
         }
+        rules.serial.check()?;
+        Ok(rules)
+    }
+}
+
+impl SerialRules {
+    /// A serial reads `chars` groups of `log2(alphabet length)` bits from the shifted lane, so
+    /// the alphabet must have a power-of-two count of distinct symbols and the groups must fit.
+    fn check(&self) -> Result<(), DataError> {
+        let symbols: BTreeSet<char> = self.alphabet.chars().collect();
+        let count = self.alphabet.chars().count();
+        if count < 2 || !count.is_power_of_two() || symbols.len() != count {
+            return Err(DataError::SerialAlphabet {
+                count,
+                distinct: symbols.len(),
+            });
+        }
+        let bits = u64::from(self.shift) + u64::from(self.chars) * u64::from(count.ilog2());
+        if bits > u64::from(u64::BITS) {
+            return Err(DataError::SerialWidth { bits });
+        }
+        Ok(())
     }
 }
 
@@ -611,6 +637,8 @@ enum DataError {
     MissingArea(Area),
     UnknownArea(Area),
     KeyCount { found: usize },
+    SerialAlphabet { count: usize, distinct: usize },
+    SerialWidth { bits: u64 },
     Drawing { glyph: String, fault: DrawingFault },
 }
 
@@ -633,6 +661,11 @@ impl fmt::Display for DataError {
             Self::MissingArea(area) => write!(f, "area glyph {area:?} is missing"),
             Self::UnknownArea(area) => write!(f, "area glyph {area:?} is not drawn"),
             Self::KeyCount { found } => write!(f, "{found} key shapes, expected {KEY_SHAPES}"),
+            Self::SerialAlphabet { count, distinct } => write!(
+                f,
+                "serial alphabet has {count} symbols ({distinct} distinct); need 2^n distinct"
+            ),
+            Self::SerialWidth { bits } => write!(f, "serial needs {bits} bits of a 64-bit lane"),
             Self::Drawing { glyph, fault } => write!(f, "{glyph}: {fault}"),
         }
     }
@@ -731,6 +764,27 @@ mod tests {
         let text = STEP_A_RON.replacen("riser_um", "riser_mm", 1);
         let err = StepA::from_text(&text).unwrap_err();
         assert!(err.contains("riser_mm"), "{err}");
+    }
+
+    #[test]
+    fn a_serial_alphabet_that_is_not_a_power_of_two_is_refused() {
+        let text = STEP_A_RON.replacen("WXYZ\"", "WXYZU\"", 1);
+        let err = StepA::from_text(&text).unwrap_err();
+        assert!(err.contains("serial alphabet has 33 symbols"), "{err}");
+    }
+
+    #[test]
+    fn a_serial_alphabet_with_a_repeated_symbol_is_refused() {
+        let text = STEP_A_RON.replacen("WXYZ\"", "WXYY\"", 1);
+        let err = StepA::from_text(&text).unwrap_err();
+        assert!(err.contains("(31 distinct)"), "{err}");
+    }
+
+    #[test]
+    fn a_serial_wider_than_the_lane_is_refused() {
+        let text = STEP_A_RON.replacen("chars: 8,", "chars: 9,", 1);
+        let err = StepA::from_text(&text).unwrap_err();
+        assert!(err.contains("serial needs 69 bits"), "{err}");
     }
 
     #[test]
