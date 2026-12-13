@@ -285,6 +285,9 @@ struct EdgeHudViews<'w, 's> {
 pub fn add_hud(app: &mut App) {
     app.init_resource::<PingLog>()
         .add_systems(OnEnter(AppState::Match), spawn_hud)
+        .add_systems(OnExit(AppState::Match), |mut log: ResMut<PingLog>| {
+            *log = PingLog::default();
+        })
         .add_systems(
             Update,
             (
@@ -1259,8 +1262,9 @@ mod tests {
 
     use super::*;
     use crate::driver::LookAt;
+    use crate::pause::MatchPhase;
     use crate::sync::SelectionRing;
-    use crate::tests::{SKELETON_SCENARIO, Scratch, game_app, tap};
+    use crate::tests::{FRAME, SKELETON_SCENARIO, Scratch, game_app, launch_app_with, tap};
 
     const FALL_SCENARIO: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -2339,6 +2343,109 @@ mod tests {
             app.update();
             assert_eq!(app.world().get::<Visibility>(ping), Some(&visibility));
         }
+    }
+
+    #[test]
+    fn ping_cooldown_resets_on_f9_round_trip_and_survives_pause() {
+        let scratch = Scratch::new("ping-round-trip");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        assert_eq!(
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Home
+        );
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Match
+        );
+
+        // The ordinary launch has no squads, so use two human-held Pylons.
+        let game = app.world().resource::<Match>();
+        let mut held = game
+            .sim
+            .anchors()
+            .iter()
+            .filter(|anchor| anchor.holder == Some(game.human));
+        let target = Target::Pylon(held.next().unwrap().id);
+        let other_target = Target::Pylon(held.next().unwrap().id);
+        let attack = |app: &mut App, what, known_to_human| {
+            let world = app.world_mut();
+            let game = world.resource::<Match>();
+            world.write_message(SimEventMsg {
+                tick: game.sim.tick(),
+                event: SimEvent::UnderAttack {
+                    seat: game.human,
+                    what,
+                },
+                known_to_human,
+            });
+            app.update();
+        };
+        let pings = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query::<(Entity, &PingView)>()
+                .iter(world)
+                .map(|(entity, view)| (entity, view.0))
+                .collect::<Vec<_>>()
+        };
+
+        attack(&mut app, target, true);
+        let [(old_ping, old_target)]: [_; 1] =
+            pings(&mut app).try_into().expect("one initial ping");
+        assert_eq!(old_target, target);
+
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Home
+        );
+        assert!(app.world().resource::<Time<Virtual>>().elapsed_secs() < readout::PING_SHOWN_S);
+        assert!(app.world().get_entity(old_ping).is_err());
+        assert!(pings(&mut app).is_empty());
+
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Match
+        );
+        attack(&mut app, target, false);
+        assert!(pings(&mut app).is_empty());
+        attack(&mut app, target, true);
+        let [(_, new_target)]: [_; 1] = pings(&mut app).try_into().expect("one ping on reentry");
+        assert_eq!(new_target, target);
+
+        // Let the new marker expire so only the cooldown can suppress another one.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            250,
+        )));
+        for _ in 0..13 {
+            app.update();
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        assert!(pings(&mut app).is_empty());
+        attack(&mut app, target, true);
+        assert!(pings(&mut app).is_empty());
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            app.world().resource::<State<MatchPhase>>().get(),
+            &MatchPhase::PauseMenu
+        );
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            app.world().resource::<State<MatchPhase>>().get(),
+            &MatchPhase::Running
+        );
+        attack(&mut app, target, true);
+        assert!(pings(&mut app).is_empty());
+        attack(&mut app, other_target, true);
+        let [(_, fresh_target)]: [_; 1] = pings(&mut app)
+            .try_into()
+            .expect("one ping for the other target");
+        assert_eq!(fresh_target, other_target);
+        assert!(app.world().resource::<Time<Virtual>>().elapsed_secs() < readout::PING_REPEAT_S);
     }
 
     #[test]
