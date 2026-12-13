@@ -111,11 +111,6 @@ impl NewsState {
     }
 }
 
-/// The digest's cache file: the player's own beside the home save, unless the app was given one,
-/// which is how an app test keeps clear of the developer's cache (NEWS 6).
-#[derive(Resource)]
-pub struct NewsCacheFile(pub PathBuf);
-
 /// Whether a link click opens the browser; an agent playtest only logs it (M22-A8).
 #[derive(Resource)]
 struct NewsPlaytest(bool);
@@ -230,11 +225,19 @@ struct NewsUi<'w, 's> {
 /// Mounts the digest on the tree wall. `feeds.ron` is read here, as `build_home` reads its data:
 /// a broken file stops the game before a window opens (NEWS 4).
 pub fn add_news(app: &mut App, flags: &Flags) {
-    let cache_path = app
-        .world()
-        .get_resource::<NewsCacheFile>()
-        .map_or_else(news::default_cache_path, |file| file.0.clone());
-    add_news_with_cache(app, flags, cache_path);
+    add_news_with_cache(app, flags, default_cache_file());
+}
+
+#[cfg(not(test))]
+fn default_cache_file() -> PathBuf {
+    news::default_cache_path()
+}
+
+/// A whole-app test starts with no digest, whatever the developer's own
+/// cache holds: the empty path reads as a missing file (NEWS 6, plan Step 1's scratch rule).
+#[cfg(test)]
+fn default_cache_file() -> PathBuf {
+    PathBuf::new()
 }
 
 fn add_news_with_cache(app: &mut App, flags: &Flags, cache_path: PathBuf) {
@@ -1745,7 +1748,7 @@ mod tests {
     #[test]
     fn under_agent_playtest_no_fetch_starts() {
         let scratch = panel_scratch("playtest-fetch");
-        let mut app = panel_app(&scratch, "", &["--agent-playtest"]);
+        let app = panel_app(&scratch, "", &["--agent-playtest"]);
         assert_eq!(
             fetch_requests(&app),
             1,
