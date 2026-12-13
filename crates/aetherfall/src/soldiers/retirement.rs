@@ -1,4 +1,4 @@
-//! Retirement decisions and timing for one visual fall.
+//! Retirement timing and retained root poses for one visual fall.
 
 use std::time::Duration;
 
@@ -6,6 +6,7 @@ use af_sim::{
     SectionId,
     map::{Section, SectionState},
 };
+use bevy::{math::Vec3, prelude::Transform};
 
 const SUPPORTED_REST: Duration = Duration::from_millis(600);
 const FROZEN_HOLD: Duration = Duration::from_secs(2);
@@ -113,15 +114,18 @@ enum State {
     Gone(Ending),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Retirement {
     state: State,
+    /// Support-local while frozen or fading, world-space while expiring.
+    retained_root: Option<Transform>,
 }
 
 impl Default for Retirement {
     fn default() -> Self {
         Self {
             state: State::Active(Duration::ZERO),
+            retained_root: None,
         }
     }
 }
@@ -129,6 +133,45 @@ impl Default for Retirement {
 impl Retirement {
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Advance retirement and capture the final world root before physical teardown.
+    /// Supply the identified, unscaled world root of the rendered support at capture.
+    pub(crate) fn advance_with_root(
+        &mut self,
+        signals: Signals<'_>,
+        world_root: Transform,
+        support: Option<(SectionId, &Transform)>,
+    ) -> Decision {
+        let decision = self.advance(signals);
+        match (decision.phase, decision.action) {
+            (Phase::Frozen | Phase::Fading, Action::Freeze(anchor)) => {
+                self.retained_root = support_root(anchor, support).map(|deck| {
+                    let inverse = deck.rotation.inverse();
+                    Transform {
+                        translation: inverse * (world_root.translation - deck.translation),
+                        rotation: inverse * world_root.rotation,
+                        scale: world_root.scale,
+                    }
+                });
+            }
+            (Phase::Expiring, Action::Teardown) => self.retained_root = Some(world_root),
+            _ => {}
+        }
+        decision
+    }
+
+    /// Project the stored root using the current rendered section root. A missing
+    /// pose sample suppresses projection until the anchor is available again.
+    pub(crate) fn root_pose(&self, support: Option<(SectionId, &Transform)>) -> Option<Transform> {
+        let root = self.retained_root?;
+        match self.state {
+            State::Frozen { anchor, .. } => {
+                Some(support_root(anchor, support)?.mul_transform(root))
+            }
+            State::Expiring(_) => Some(root),
+            _ => None,
+        }
     }
 
     /// Immersion and lost anchors apply immediately. Pause holds the clocks.
@@ -167,7 +210,10 @@ impl Retirement {
             State::Frozen { age, .. } if age < FROZEN_HOLD => (Phase::Frozen, 1.0),
             State::Frozen { age, .. } => (Phase::Fading, fade_opacity(age - FROZEN_HOLD)),
             State::Expiring(age) => (Phase::Expiring, fade_opacity(age)),
-            State::Gone(ending) => (Phase::Gone(ending), 0.0),
+            State::Gone(ending) => {
+                self.retained_root = None;
+                (Phase::Gone(ending), 0.0)
+            }
         };
         Decision {
             phase,
@@ -215,13 +261,25 @@ impl Retirement {
     }
 }
 
+fn support_root(anchor: SectionId, support: Option<(SectionId, &Transform)>) -> Option<&Transform> {
+    let (section, root) = support?;
+    (section == anchor
+        && root.translation.is_finite()
+        && root.rotation.is_normalized()
+        && root.scale == Vec3::ONE)
+        .then_some(root)
+}
+
 fn fade_opacity(age: Duration) -> f32 {
     (FADE - age).as_secs_f32() / FADE.as_secs_f32()
 }
 
 #[cfg(test)]
 mod soldiers_retirement {
+    use std::f32::consts::FRAC_PI_2;
+
     use af_sim::{Cell, CellRect, Half, IslandId, SectionRole};
+    use bevy::math::Quat;
 
     use super::*;
 
@@ -241,6 +299,10 @@ mod soldiers_retirement {
     };
     const DESCENDING: Section = Section {
         state: SectionState::Falling { alt: 1, speed: 1 },
+        ..ANCHOR
+    };
+    const NEIGHBOUR: Section = Section {
+        id: SectionId(2),
         ..ANCHOR
     };
 
@@ -427,6 +489,171 @@ mod soldiers_retirement {
         assert_eq!(decision.phase, Phase::Gone(Ending::Faded));
         assert_eq!(decision.opacity, 0.0);
         assert_eq!(decision.action, Action::None);
+    }
+
+    #[test]
+    fn freeze_preserves_the_world_root_and_follows_the_same_support_through_fade() {
+        let mut fall = Retirement::default();
+        let deck =
+            Transform::from_xyz(7.0, 11.0, 20.0).with_rotation(Quat::from_rotation_y(FRAC_PI_2));
+        let local_rotation = Quat::from_rotation_x(0.35);
+        let scale = Vec3::splat(1.25);
+        let world_root = Transform::from_xyz(10.0, 12.0, 18.0)
+            .with_rotation(deck.rotation * local_rotation)
+            .with_scale(scale);
+        let anchor = Some((ANCHOR.id, &deck));
+        let decision = fall.advance_with_root(supported(ms(600), ms(600)), world_root, anchor);
+        assert_eq!(
+            (decision.phase, decision.action),
+            (Phase::Frozen, Action::Freeze(ANCHOR.id))
+        );
+        assert_root(fall.root_pose(anchor), world_root);
+
+        let moved =
+            Transform::from_xyz(15.0, 8.0, 7.0).with_rotation(Quat::from_rotation_z(FRAC_PI_2));
+        let descending = Signals {
+            contact: Some(NEIGHBOUR.id),
+            sections: &[DESCENDING, NEIGHBOUR],
+            ..falling(ms(1_000))
+        };
+        let anchor = Some((ANCHOR.id, &moved));
+        let decision = fall.advance_with_root(descending, Transform::IDENTITY, anchor);
+        assert_eq!(
+            (decision.phase, decision.action),
+            (Phase::Frozen, Action::None)
+        );
+        assert_root(
+            fall.root_pose(anchor),
+            Transform::from_xyz(14.0, 10.0, 10.0)
+                .with_rotation(moved.rotation * local_rotation)
+                .with_scale(scale),
+        );
+
+        let moved =
+            Transform::from_xyz(9.0, 5.0, 4.0).with_rotation(Quat::from_rotation_x(-FRAC_PI_2));
+        let anchor = Some((ANCHOR.id, &moved));
+        let decision = fall.advance(Signals {
+            elapsed: ms(1_175),
+            ..descending
+        });
+        assert_eq!(
+            (decision.phase, decision.opacity, decision.action),
+            (Phase::Fading, 0.5, Action::None)
+        );
+        let expected = Transform::from_xyz(11.0, 8.0, 3.0)
+            .with_rotation(moved.rotation * local_rotation)
+            .with_scale(scale);
+        assert_root(fall.root_pose(anchor), expected);
+        assert_root(fall.root_pose(anchor), expected);
+
+        let decision = fall.advance(Signals {
+            elapsed: ms(175),
+            ..descending
+        });
+        assert_eq!(decision.phase, Phase::Gone(Ending::Faded));
+        assert_eq!(fall.root_pose(anchor), None);
+        assert_eq!(fall.retained_root, None);
+    }
+
+    fn assert_root(actual: Option<Transform>, expected: Transform) {
+        let actual = actual.unwrap();
+        assert!(
+            actual.translation.abs_diff_eq(expected.translation, 1e-5),
+            "{actual:?} != {expected:?}"
+        );
+        assert!(actual.rotation.dot(expected.rotation).abs() > 0.999_999);
+        assert_eq!(actual.scale, expected.scale);
+    }
+
+    #[test]
+    fn invalid_support_samples_cannot_capture_or_reconstruct_a_root() {
+        let deck = Transform::IDENTITY;
+        let anchor = Some((ANCHOR.id, &deck));
+        let neighbour = Some((NEIGHBOUR.id, &deck));
+        let scaled_deck = deck.with_scale(Vec3::splat(2.0));
+        let scaled_anchor = Some((ANCHOR.id, &scaled_deck));
+        let world_root = Transform::from_xyz(1.0, 2.0, 3.0);
+        for invalid in [None, neighbour, scaled_anchor] {
+            let mut fall = Retirement::default();
+            let decision = fall.advance_with_root(supported(ms(600), ms(600)), world_root, invalid);
+            assert_eq!(decision.action, Action::Freeze(ANCHOR.id));
+            assert_eq!(fall.root_pose(anchor), None);
+
+            let decision = fall.advance_with_root(falling(ms(1)), world_root, anchor);
+            assert_eq!(decision.action, Action::None);
+            assert_eq!(fall.root_pose(anchor), None);
+        }
+
+        let mut fall = Retirement::default();
+        fall.advance_with_root(supported(ms(600), ms(600)), world_root, anchor);
+        for invalid in [None, neighbour, scaled_anchor] {
+            assert_eq!(fall.root_pose(invalid), None);
+        }
+        assert_eq!(fall.root_pose(anchor), Some(world_root));
+    }
+
+    #[test]
+    fn support_removal_and_reset_release_the_captured_root() {
+        let deck = Transform::IDENTITY;
+        let anchor = Some((ANCHOR.id, &deck));
+        let world_root = Transform::from_xyz(1.0, 2.0, 3.0);
+        let mut fall = Retirement::default();
+        fall.advance_with_root(supported(ms(600), ms(600)), world_root, anchor);
+        assert_eq!(fall.root_pose(anchor), Some(world_root));
+        let mut reset = fall;
+        reset.reset();
+        assert_eq!(reset, Retirement::default());
+        assert_eq!(reset.root_pose(anchor), None);
+
+        let gone = Section {
+            state: SectionState::Gone,
+            ..ANCHOR
+        };
+        let decision = fall.advance(Signals {
+            paused: true,
+            sections: &[gone, NEIGHBOUR],
+            ..falling(Duration::ZERO)
+        });
+        assert_eq!(decision.phase, Phase::Gone(Ending::SupportLost));
+        assert_eq!(fall.root_pose(anchor), None);
+        assert_eq!(fall.retained_root, None);
+    }
+
+    #[test]
+    fn timeout_retains_the_last_world_root_through_fade() {
+        let mut fall = Retirement::default();
+        let world_root = Transform::from_xyz(1.0, 2.0, 3.0)
+            .with_rotation(Quat::from_rotation_y(0.7))
+            .with_scale(Vec3::splat(1.25));
+        let deck = Transform::from_xyz(4.0, 5.0, 6.0);
+        let anchor = Some((ANCHOR.id, &deck));
+        let decision = fall.advance_with_root(falling(ms(12_000)), world_root, anchor);
+        assert_eq!(
+            (decision.phase, decision.action),
+            (Phase::Expiring, Action::Teardown)
+        );
+        assert_eq!(fall.root_pose(anchor), Some(world_root));
+
+        let moved = Transform::from_xyz(15.0, 8.0, 7.0).with_rotation(Quat::from_rotation_z(0.5));
+        let decision = fall.advance_with_root(
+            Signals {
+                sections: &[],
+                ..falling(ms(175))
+            },
+            Transform::IDENTITY,
+            None,
+        );
+        assert_eq!(
+            (decision.phase, decision.opacity, decision.action),
+            (Phase::Expiring, 0.5, Action::None)
+        );
+        assert_eq!(fall.root_pose(Some((ANCHOR.id, &moved))), Some(world_root));
+        assert_eq!(fall.root_pose(None), Some(world_root));
+
+        let decision = fall.advance(falling(ms(175)));
+        assert_eq!(decision.phase, Phase::Gone(Ending::Faded));
+        assert_eq!(fall.root_pose(None), None);
+        assert_eq!(fall.retained_root, None);
     }
 
     #[test]
