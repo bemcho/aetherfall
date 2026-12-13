@@ -112,7 +112,7 @@ pub fn label(
 }
 
 pub fn bar(fraction_pm: PerMille, width_px: f32, colour: Color) -> impl Bundle {
-    let filled = width_px * fraction_pm.clamp(0, 1000) as f32 / 1000.0;
+    let filled = bar_width(fraction_pm, width_px);
     let segment = |width, colour| {
         (
             Node {
@@ -129,6 +129,11 @@ pub fn bar(fraction_pm: PerMille, width_px: f32, colour: Color) -> impl Bundle {
         segment(width_px, UiTheme::PANEL_BORDER),
         children![segment(filled, colour)],
     )
+}
+
+/// A bar's filled width at `fraction_pm`, clamped between empty and full.
+pub fn bar_width(fraction_pm: PerMille, width_px: f32) -> f32 {
+    width_px * fraction_pm.clamp(0, 1000) as f32 / 1000.0
 }
 
 #[derive(Component, Default)]
