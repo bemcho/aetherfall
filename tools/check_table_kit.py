@@ -1,7 +1,8 @@
-"""Check the local M9A Table kit inventory, GLB references and triangle budgets offline."""
+"""Check the local M9A Table kit inventory, GLB references, budgets and pilot bounds offline."""
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -9,7 +10,29 @@ import struct
 import sys
 
 
-KIT_ROOT = Path(__file__).resolve().parents[1] / "assets/models/table"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+KIT_ROOT = REPO_ROOT / "assets/models/table"
+TABLE_ART = REPO_ROOT / "data/home/table_art.ron"
+PILOT_MODULES = ("hall_bay", "tank")
+# Both shipped tiers match the authored extrema exactly. Allow just over one
+# float32 step (3.8 micrometres) at the largest measured coordinate, 44 m.
+PILOT_TOLERANCE_M = 5e-6
+POSITION = struct.Struct("<3f")
+IDENTITY_TRS = {
+    "translation": (0, 0, 0),
+    "rotation": (0, 0, 0, 1),
+    "scale": (1, 1, 1),
+}
+IDENTITY_MATRIX = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+
+# Only the pilot rows in the authored module catalogue are needed here.
+RON_NUMBER = r"([-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)"
+RON_VEC3 = rf"\(\s*{RON_NUMBER}\s*,\s*{RON_NUMBER}\s*,\s*{RON_NUMBER}\s*,?\s*\)"
+PILOT_ROW = re.compile(
+    rf"\(\s*id\s*:\s*(\w+)\s*,\s*atlas\s*:\s*\w+\s*,"
+    rf"\s*bounds_m\s*:\s*\(\s*{RON_VEC3}\s*,\s*{RON_VEC3}\s*,?\s*\)\s*,"
+    rf"\s*pivot_m\s*:\s*{RON_VEC3}\s*,?\s*\)"
+)
 TIERS = ("medium", "low")
 # The fixed M9A Task 3 inventory keeps a module missing from both tiers detectable.
 ATLAS_MODULES = {
@@ -47,6 +70,35 @@ LFS_POINTER = re.compile(
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def read_pilot_bounds(path):
+    try:
+        source = re.sub(r"//[^\n]*|/\*.*?\*/", " ", path.read_text(encoding="utf-8"), flags=re.S)
+        catalogue = re.search(r"\bmodules\s*:\s*\[([^]]*)\]", source)
+        require(catalogue is not None, "missing Table art module catalogue")
+    except (OSError, ValueError) as error:
+        return {}, [f"{path}: {error}"]
+
+    rows = catalogue[1]
+    matches = {match[1]: match.groups()[1:] for match in PILOT_ROW.finditer(rows)}
+    bounds = {}
+    problems = []
+    for module in PILOT_MODULES:
+        try:
+            ids = re.findall(rf"\bid\s*:\s*{module}\b", rows)
+            require(len(ids) == 1 and module in matches, "expected one pilot row with bounds_m and pivot_m")
+            values = tuple(map(float, matches[module]))
+            lower, upper, pivot = values[:3], values[3:6], values[6:]
+            require(
+                all(map(math.isfinite, lower + upper)) and all(a < b for a, b in zip(lower, upper)),
+                f"bounds_m must be finite and ordered (got {(lower, upper)})",
+            )
+            bounds[module] = lower, upper
+            require(pivot == (0, 0, 0), f"pivot_m must be (0, 0, 0) for the pilot (got {pivot})")
+        except ValueError as error:
+            problems.append(f"{path}: {module}: {error}")
+    return bounds, problems
 
 
 def read_glb(stream):
@@ -99,7 +151,7 @@ def geometry_span(accessor, views, field):
             accessor.get("type") == "VEC3" and type(component) is int and component == 5126,
             "POSITION accessor must be a FLOAT VEC3",
         )
-        component_size, element_size = 4, 12
+        component_size, element_size = 4, POSITION.size
     else:
         require(
             accessor.get("type") == "SCALAR" and type(component) is int
@@ -130,11 +182,85 @@ def geometry_span(accessor, views, field):
         offset + (count - 1) * stride + element_size <= view["byteLength"],
         f"{field} accessor extends outside its bufferView",
     )
-    return count, view_offset + offset
+    return count, view_offset + offset, stride
 
 
-def check_glb(stream, module, atlas):
+def vertex_bounds(vertices):
+    axes = tuple(zip(*vertices))
+    return tuple(map(min, axes)), tuple(map(max, axes))
+
+
+def points_close(left, right):
+    return all(math.isclose(a, b, rel_tol=0, abs_tol=PILOT_TOLERANCE_M) for a, b in zip(left, right))
+
+
+def check_pilot_transform(node):
+    require(
+        "matrix" not in node or not IDENTITY_TRS.keys() & node.keys(),
+        "pilot node matrix and TRS cannot be combined",
+    )
+    for field, identity in (*IDENTITY_TRS.items(), ("matrix", IDENTITY_MATRIX)):
+        if field not in node:
+            continue
+        value = node[field]
+        require(
+            isinstance(value, list) and all(type(component) in (int, float) for component in value)
+            and (tuple(value) == identity or (field == "rotation" and tuple(value) == (0, 0, 0, -1))),
+            f"pilot node {field} must be identity (got {value!r})",
+        )
+
+
+def check_pilot_positions(stream, position, count, stride, used_vertices, authored_bounds):
+    size = (count - 1) * stride + POSITION.size
+    payload = stream.read(size)
+    require(len(payload) == size, "truncated POSITION accessor data")
+    vertices = [POSITION.unpack_from(payload, offset) for offset in range(0, size, stride)]
+    for index, vertex in enumerate(vertices):
+        require(all(map(math.isfinite, vertex)), f"nonfinite POSITION vertex {index}: {vertex}")
+    measured = vertex_bounds(vertices)
+    for field, corner in zip(("min", "max"), measured):
+        declared = position.get(field)
+        message = f"POSITION {field} must contain three finite FLOAT values (got {declared!r})"
+        require(
+            isinstance(declared, list) and len(declared) == 3
+            and all(type(value) in (int, float) for value in declared),
+            message,
+        )
+        try:
+            rounded = POSITION.unpack(POSITION.pack(*declared))
+        except (OverflowError, struct.error) as error:
+            raise ValueError(message) from error
+        require(all(map(math.isfinite, rounded)), message)
+        require(
+            rounded == corner,
+            f"POSITION {field} {declared} disagrees with measured glTF XYZ {corner}",
+        )
+
+    # Match the app's home/art/layout.rs: glTF and Bevy XYZ are east, up, south.
+    bounds = tuple((east, south, up) for east, up, south in measured)
+    if authored_bounds is not None:
+        require(
+            all(points_close(a, b) for a, b in zip(bounds, authored_bounds)),
+            f"measured bounds_m {bounds} disagree with authored {authored_bounds} "
+            f"(east, south, up metres, tolerance {PILOT_TOLERANCE_M:g} m)",
+        )
+    if used_vertices is not None and len(used_vertices) != count:
+        rendered = vertex_bounds(vertices[index] for index in used_vertices)
+        require(
+            all(points_close(a, b) for a, b in zip(rendered, measured)),
+            f"indexed mesh bounds {rendered} disagree with POSITION bounds {measured} (glTF XYZ metres)",
+        )
+    lower, upper = bounds
+    base_centre = ((lower[0] + upper[0]) / 2, (lower[1] + upper[1]) / 2, lower[2])
+    require(
+        points_close(base_centre, (0, 0, 0)),
+        f"pilot pivot is shifted: measured base centre {base_centre} (east, south, up metres)",
+    )
+
+
+def check_glb(stream, module, atlas, authored_bounds=None):
     document, binary_size = read_glb(stream)
+    binary_start = stream.tell()
     # Table materials are bound to shared maps by the app. Geometry is embedded.
     unsupported = (
         "images", "textures", "materials", "skins", "cameras", "animations",
@@ -191,22 +317,32 @@ def check_glb(stream, module, atlas):
             f"bufferView {index} extends outside the embedded buffer",
         )
 
-    vertex_count, _ = geometry_span(accessors[attributes["POSITION"]], views, "POSITION")
+    position = accessors[attributes["POSITION"]]
+    vertex_count, position_offset, position_stride = geometry_span(position, views, "POSITION")
     elements = vertex_count
+    is_pilot = module in PILOT_MODULES
+    used_vertices = None
     # Indexed primitives can reuse vertices, so only their index count sets the budget.
     if "indices" in primitive:
         indices = reference(accessors, primitive["indices"], "primitive indices accessor")
-        elements, index_offset = geometry_span(indices, views, "indices")
+        elements, index_offset, _ = geometry_span(indices, views, "indices")
         index_format = INDEX_COMPONENT_FORMATS[indices["componentType"]]
         index_bytes = elements * struct.calcsize(index_format)
-        # read_glb leaves the stream at the start of the BIN payload.
-        stream.seek(index_offset, os.SEEK_CUR)
+        stream.seek(binary_start + index_offset)
         payload = stream.read(index_bytes)
         require(len(payload) == index_bytes, "truncated indices accessor data")
+        used_vertices = set() if is_pilot else None
         for (index,) in struct.iter_unpack(index_format, payload):
             if index >= vertex_count:
                 raise ValueError(f"index value {index} is out of range for {vertex_count} POSITION vertices")
+            if used_vertices is not None:
+                used_vertices.add(index)
     require(elements % 3 == 0, "TRIANGLES element count must be divisible by 3")
+    if is_pilot:
+        check_pilot_transform(node)
+        require("targets" not in primitive, "unexpected pilot morph targets")
+        stream.seek(binary_start + position_offset)
+        check_pilot_positions(stream, position, vertex_count, position_stride, used_vertices, authored_bounds)
     return elements // 3
 
 
@@ -232,15 +368,15 @@ def check_ktx2(stream):
     )
 
 
-def check_kit(root):
-    problems = []
+def check_kit(root, table_art=TABLE_ART):
+    pilot_bounds, problems = read_pilot_bounds(table_art)
     for atlas, modules in ATLAS_MODULES.items():
         for module in modules:
             filename = f"{module}.glb"
             counts = {}
             for tier in TIERS:
                 path = root / tier / filename
-                count, problem = check_asset(path, check_glb, module, atlas)
+                count, problem = check_asset(path, check_glb, module, atlas, pilot_bounds.get(module))
                 if problem:
                     problems.append(problem)
                 else:

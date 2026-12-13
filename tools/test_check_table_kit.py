@@ -19,6 +19,10 @@ POINTER = (
 )
 POSITIONS = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
 INDICES = struct.pack("<3H", 0, 1, 2)
+PILOT_EXTREMA = {
+    "hall_bay": ((-18, 0, -15), (18, 33, 15)),
+    "tank": ((-14, 0, -14), (14, 44, 14)),
+}
 
 
 def gltf(module="slab", atlas="masonry"):
@@ -52,24 +56,33 @@ def glb(document, binary=POSITIONS + INDICES):
 
 
 def mesh_glb(module, atlas, triangles, *, index_component=5123):
+    return glb(*mesh_data(module, atlas, triangles, index_component=index_component))
+
+
+def mesh_data(module, atlas, triangles, *, index_component=5123):
     document = gltf(module, atlas)
     primitive = document["meshes"][0]["primitives"][0]
     primitive["mode"] = 4
+    positions = POSITIONS
+    if module in PILOT_EXTREMA:
+        lower, upper = PILOT_EXTREMA[module]
+        positions = struct.pack("<9f", *lower, *upper, lower[0], upper[1], lower[2])
+        document["accessors"][0].update(min=lower, max=upper)
     if index_component is None:
         del primitive["indices"]
         document["accessors"].pop()
         document["bufferViews"].pop()
-        binary = POSITIONS * triangles
+        binary = positions * triangles
         document["accessors"][0]["count"] = 3 * triangles
         document["bufferViews"][0]["byteLength"] = len(binary)
     else:
         index_format = {5121: "B", 5123: "H", 5125: "I"}[index_component]
         indices = struct.pack(f"<3{index_format}", 0, 1, 2) * triangles
-        binary = POSITIONS + indices
+        binary = positions + indices
         document["accessors"][1].update(count=3 * triangles, componentType=index_component)
         document["bufferViews"][1]["byteLength"] = len(indices)
     document["buffers"][0]["byteLength"] = len(binary)
-    return glb(document, binary)
+    return document, binary
 
 
 class CheckTableKitTests(unittest.TestCase):
@@ -103,6 +116,118 @@ class CheckTableKitTests(unittest.TestCase):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("30 modules in both LODs, 6 shared KTX2 maps", result.stdout)
+
+    def test_pilot_reads_interleaved_positions_and_accepts_explicit_identity(self):
+        path = self.root / "medium/hall_bay.glb"
+        document, binary = mesh_data("hall_bay", "masonry", 10)
+        document["accessors"][0]["byteOffset"] = 4
+        document["bufferViews"][0].update(byteOffset=4, byteStride=16, byteLength=48)
+        positions = bytes(4) + b"".join(bytes(4) + binary[i:i + 12] for i in range(0, 36, 12))
+        document["bufferViews"][1]["byteOffset"] = len(positions)
+        binary = positions + binary[36:]
+        document["buffers"][0]["byteLength"] = len(binary)
+        document["nodes"][0].update(translation=[0, 0, 0], rotation=[0, 0, 0, -1], scale=[1, 1, 1])
+        path.write_bytes(glb(document, binary))
+
+        matrix_doc, matrix_binary = mesh_data("tank", "metal", 3, index_component=None)
+        matrix_doc["nodes"][0]["matrix"] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        (self.root / "low/tank.glb").write_bytes(glb(matrix_doc, matrix_binary))
+        self.assertEqual(checker.check_kit(self.root), [])
+
+    def test_pilot_rejects_stale_or_malformed_declared_extrema(self):
+        path = self.root / "medium/tank.glb"
+        for value, reason in (
+            ([14, 43, 14], "POSITION max [14, 43, 14] disagrees with measured glTF XYZ (14.0, 44.0, 14.0)"),
+            ([14, float("inf"), 14], "POSITION max must contain three finite FLOAT values (got [14, inf, 14])"),
+            ([14, 44], "POSITION max must contain three finite FLOAT values (got [14, 44])"),
+            (None, "POSITION max must contain three finite FLOAT values (got None)"),
+        ):
+            with self.subTest(value=value):
+                document, binary = mesh_data("tank", "metal", 10)
+                if value is None:
+                    del document["accessors"][0]["max"]
+                else:
+                    document["accessors"][0]["max"] = value
+                path.write_bytes(glb(document, binary))
+                self.assert_rejected(path, reason)
+
+    def test_pilot_rejects_nonfinite_position_data(self):
+        path = self.root / "low/tank.glb"
+        document, binary = mesh_data("tank", "metal", 3)
+        for value in (float("nan"), float("inf")):
+            with self.subTest(value=value):
+                path.write_bytes(glb(document, struct.pack("<f", value) + binary[4:]))
+                self.assert_rejected(path, f"nonfinite POSITION vertex 0: ({value}, 0.0, -14.0)")
+
+    def test_pilot_rejects_shifted_low_vertices_with_fresh_metadata(self):
+        path = self.root / "low/hall_bay.glb"
+        document, binary = mesh_data("hall_bay", "masonry", 3)
+        shifted = [struct.pack("<3f", x, y, z + 1) for x, y, z in struct.iter_unpack("<3f", binary[:36])]
+        document["accessors"][0].update(min=[-18, 0, -14], max=[18, 33, 16])
+        path.write_bytes(glb(document, b"".join(shifted) + binary[36:]))
+        self.assert_rejected(
+            path,
+            "measured bounds_m ((-18.0, -14.0, 0.0), (18.0, 16.0, 33.0)) "
+            "disagree with authored ((-18.0, -15.0, 0.0), (18.0, 15.0, 33.0)) "
+            "(east, south, up metres, tolerance 5e-06 m)",
+        )
+        table_art = self.root / "table_art.ron"
+        source = checker.TABLE_ART.read_text(encoding="utf-8")
+        table_art.write_text(
+            source.replace("(-18, -15, 0), (18, 15, 33)", "(-18, -14, 0), (18, 16, 33)"),
+            encoding="utf-8",
+        )
+        self.assertIn(
+            f"{path}: pilot pivot is shifted: measured base centre (0.0, 1.0, 0.0) (east, south, up metres)",
+            checker.check_kit(self.root, table_art),
+        )
+
+    def test_pilot_rejects_bounds_that_depend_on_unused_vertices(self):
+        path = self.root / "low/tank.glb"
+        document, binary = mesh_data("tank", "metal", 3)
+        path.write_bytes(glb(document, binary[:36] + struct.pack("<9H", *([0, 2, 0] * 3))))
+        self.assert_rejected(
+            path,
+            "indexed mesh bounds ((-14.0, 0.0, -14.0), (-14.0, 44.0, -14.0)) "
+            "disagree with POSITION bounds ((-14.0, 0.0, -14.0), (14.0, 44.0, 14.0)) (glTF XYZ metres)",
+        )
+
+    def test_pilot_rejects_node_transforms_that_move_the_mesh(self):
+        path = self.root / "low/hall_bay.glb"
+        for field, value in (
+            ("translation", [0, 0.01, 0]),
+            ("rotation", [0, 1, 0, 0]),
+            ("scale", [1, 2, 1]),
+            ("matrix", [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1]),
+        ):
+            with self.subTest(field=field):
+                document, binary = mesh_data("hall_bay", "masonry", 3)
+                document["nodes"][0][field] = value
+                path.write_bytes(glb(document, binary))
+                self.assert_rejected(path, f"pilot node {field} must be identity (got {value!r})")
+
+    def test_pilot_rejects_shifted_authored_pivot(self):
+        table_art = self.root / "table_art.ron"
+        source = checker.TABLE_ART.read_text(encoding="utf-8")
+        table_art.write_text(source.replace("pivot_m: (0, 0, 0)", "pivot_m: (1, 0, 0)", 1), encoding="utf-8")
+        self.assertEqual(
+            checker.check_kit(self.root, table_art),
+            [f"{table_art}: hall_bay: pivot_m must be (0, 0, 0) for the pilot (got (1.0, 0.0, 0.0))"],
+        )
+
+    def test_pilot_missing_catalogue_row_does_not_skip_other_checks(self):
+        table_art = self.root / "table_art.ron"
+        source = checker.TABLE_ART.read_text(encoding="utf-8")
+        table_art.write_text(source.replace("(id: hall_bay", "// (id: hall_bay"), encoding="utf-8")
+        tank = self.root / "low/tank.glb"
+        tank.write_bytes(POINTER)
+        self.assertEqual(
+            checker.check_kit(self.root, table_art),
+            [
+                f"{table_art}: hall_bay: expected one pilot row with bounds_m and pivot_m",
+                f"{tank}: unhydrated Git LFS pointer",
+            ],
+        )
 
     def test_medium_ceiling_for_each_plan_group(self):
         for module, atlas, ceiling in (
