@@ -52,9 +52,9 @@ pub enum Region {
 }
 
 impl Region {
-    /// The byte [`raster_hash`] folds in: Outside 0, Tread 1, Step 2, Crown 3 to 8 (3 + 2 * half
-    /// + high, the halves numbered Whole, Left, Right), Inlay 9, Seat 10, Seam 11, Key 12,
-    /// EdgeGlow 13. A pinned raster hash depends on every one of these numbers.
+    /// The byte [`raster_hash`] folds in: Outside 0, Tread 1, Step 2,
+    /// Crown 3 to 8 (`3 + 2 * half + high`, the halves numbered Whole, Left, Right), Inlay 9,
+    /// Seat 10, Seam 11, Key 12, EdgeGlow 13. A pinned raster hash depends on every one of these numbers.
     fn code(self) -> u8 {
         match self {
             Region::Outside => 0,
