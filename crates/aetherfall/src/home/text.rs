@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 const TEXT_RON: &str = include_str!("../../../../data/home/text.ron");
 
-// M11 Task 6's required keys and the fields their HUD callers substitute.
+// Required keys (M10 Tasks 10 to 12, M11 Task 6) and the fields their callers substitute.
 const HUD_LINES: &[(&str, &[&str])] = &[
     ("measures.hearth", &[]),
     ("measures.guard", &[]),
@@ -42,6 +42,11 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("stack.days_left", &["n"]),
     ("stack.day_left", &[]),
     ("jobs.ask_question", &[]),
+    ("jobs.mending_nets", &[]),
+    ("jobs.ready_use", &[]),
+    ("hall.working", &["bench", "job", "done", "needed"]),
+    ("hall.paused", &["bench", "job", "done", "needed"]),
+    ("hall.idle", &["bench"]),
     ("bench_view.idle", &[]),
     ("bench_view.paused", &[]),
     ("bench_view.proved_at", &["d"]),
@@ -102,8 +107,28 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("place_lines.watch_stair", &[]),
     ("place_lines.plot_1", &[]),
     ("place_lines.plot_2", &[]),
+    ("tree_wall.title", &[]),
+    ("tree_wall.hint", &[]),
+    ("tree_wall.pla_header", &[]),
+    ("tree_wall.tier1", &[]),
+    ("tree_wall.tier2", &["aether", "days"]),
+    ("tree_wall.held", &[]),
+    ("tree_wall.open", &[]),
+    ("tree_wall.running", &["bench", "done", "needed"]),
+    ("tree_wall.paused", &["done", "needed"]),
+    ("tree_wall.proved", &[]),
+    ("tree_wall.locked", &[]),
+    ("tree_wall.no_areas", &[]),
+    ("tree_wall.target", &["bench"]),
+    ("tree_wall.close", &[]),
+    ("shelf.placed", &["day"]),
+    ("shelf.built", &[]),
 ];
-const HUD_LISTS: &[(&str, usize)] = &[("starting_discoveries", 12), ("nine_falls", 9)];
+const HUD_LISTS: &[(&str, usize)] = &[
+    ("starting_discoveries", 12),
+    ("nine_falls", 9),
+    ("tree_wall.fields", 5),
+];
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -314,6 +339,11 @@ mod tests {
             "starting_discoveries.5",
             "nine_falls.8",
             "place_lines.plot_2",
+            "jobs.mending_nets",
+            "hall.idle",
+            "tree_wall.target",
+            "tree_wall.fields.4",
+            "shelf.placed",
         ] {
             let prefix = format!("{key:?}:");
             let incomplete: String = TEXT_RON
@@ -352,6 +382,24 @@ mod tests {
                 "1 day left {n}",
                 "stack.day_left",
                 "unexpected placeholder \"n\"",
+            ),
+            (
+                "Bench {bench}: idle",
+                "Bench: idle",
+                "hall.idle",
+                "missing placeholder \"bench\"",
+            ),
+            (
+                "{days} bench-days",
+                "{day} bench-days",
+                "tree_wall.tier2",
+                "unexpected placeholder \"day\"",
+            ),
+            (
+                "ready on day {day}",
+                "ready on day {date}",
+                "shelf.placed",
+                "unexpected placeholder \"date\"",
             ),
         ] {
             let invalid = TEXT_RON.replacen(original, edited, 1);
@@ -426,6 +474,117 @@ mod tests {
                 "Ember Shelf",
             ]
         );
+    }
+
+    fn filled(text: &HomeText, key: &str, fields: &[(&str, &str)]) -> String {
+        let mut line = text.line(key).to_owned();
+        for (name, value) in fields {
+            line = line.replace(&format!("{{{name}}}"), value);
+        }
+        line
+    }
+
+    #[test]
+    fn the_hall_labels_fill_in_as_mock_main_writes_them() {
+        let text = HomeText::builtin().unwrap();
+        let hall = |key: &str, bench: &str, job: &str, done: &str| {
+            let fields = [
+                ("bench", bench),
+                ("job", job),
+                ("done", done),
+                ("needed", "10"),
+            ];
+            filled(&text, key, &fields)
+        };
+        assert_eq!(
+            hall("hall.working", "1", "Long Count", "3"),
+            "Bench 1: Long Count 3 / 10"
+        );
+        assert_eq!(
+            hall("hall.working", "2", text.line("jobs.mending_nets"), "6"),
+            "Bench 2: Mending nets 6 / 10"
+        );
+        assert_eq!(
+            hall("hall.paused", "1", "Long Count", "3"),
+            "Bench 1: paused, Long Count 3 / 10"
+        );
+        assert_eq!(
+            filled(&text, "hall.idle", &[("bench", "1")]),
+            "Bench 1: idle"
+        );
+        assert_eq!(text.line("jobs.ready_use"), "Ready a use");
+    }
+
+    #[test]
+    fn the_tree_wall_names_five_dim_fields_in_ring_order() {
+        let text = HomeText::builtin().unwrap();
+        assert_eq!(
+            text.list("tree_wall.fields"),
+            [
+                "Engineering",
+                "Materials",
+                "Physics",
+                "Computation",
+                "Biology",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tree_wall_lines_fill_in_with_long_counts_figures() {
+        let text = HomeText::builtin().unwrap();
+        let figures = [("aether", "200"), ("days", "10")];
+        let progress = [("bench", "1"), ("done", "3"), ("needed", "10")];
+        assert_eq!(
+            filled(&text, "tree_wall.tier2", &figures),
+            "Tier 2 - an open card costs 200 Aether, 10 bench-days"
+        );
+        assert_eq!(
+            filled(&text, "tree_wall.running", &progress),
+            "Running - Bench 1, 3 of 10"
+        );
+        assert_eq!(
+            filled(&text, "tree_wall.paused", &progress),
+            "Running - paused, 3 of 10"
+        );
+        assert_eq!(
+            filled(&text, "tree_wall.target", &progress),
+            "Bench 1 - Bench hall 1"
+        );
+    }
+
+    #[test]
+    fn the_shelf_lines_name_the_ready_day_and_the_built_shelf() {
+        let text = HomeText::builtin().unwrap();
+        assert_eq!(
+            filled(&text, "shelf.placed", &[("day", "5")]),
+            "Garden shelf: ready on day 5"
+        );
+        assert_eq!(text.line("shelf.built"), "Garden shelf");
+    }
+
+    #[test]
+    fn m10_names_from_the_specs_are_final_and_mock_wording_is_draft() {
+        let text = HomeText::builtin().unwrap();
+        for key in [
+            "jobs.mending_nets",
+            "jobs.ready_use",
+            "tree_wall.fields.0",
+            "tree_wall.fields.4",
+        ] {
+            assert!(!text.entry(key).draft, "{key}");
+        }
+        for key in [
+            "places.plot_1",
+            "places.plot_2",
+            "hall.working",
+            "tree_wall.title",
+            "tree_wall.target",
+            "shelf.placed",
+            "shelf.built",
+        ] {
+            assert!(text.entry(key).draft, "{key}");
+        }
     }
 
     #[test]
