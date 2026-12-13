@@ -225,6 +225,7 @@ mod tests {
     use bevy::animation::transition::{advance_transitions, expire_completed_transitions};
 
     use super::*;
+    use crate::soldier_formation::SupportPose;
 
     fn near(actual: f32, expected: f32) {
         assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
@@ -310,6 +311,68 @@ mod tests {
             stride.advance(stopped, facing, interval, 0.92);
             assert_eq!(stride.gait(), ShellGait::Idle);
             assert_eq!(stride.phase(), phase);
+        }
+    }
+
+    #[test]
+    fn soldiers_motion_formation_slots_stride_only_for_local_walk() {
+        let start = Vec2::new(-0.4, 1.0);
+        let walk = Vec2::Y * 0.15;
+        let end = start + walk;
+        let facing = Vec2::Y;
+        let interval = Duration::from_millis(100);
+        let sample = |time, previous, current| {
+            let deck = moving_deck(time);
+            let formation = SupportPose::new(&deck, Vec2::splat(4.0))
+                .unwrap()
+                .place_slots(previous, current, 1.0, facing)
+                .unwrap();
+            (GlobalTransform::from(deck), formation)
+        };
+
+        let (mut from_deck, mut from) = sample(0.0, start, start);
+        let mut strides: [_; 5] = std::array::from_fn(ShellStride::new);
+        for (index, slot) in from.slots.iter().enumerate() {
+            assert!(
+                from.slots[..index]
+                    .iter()
+                    .all(|other| other.local != slot.local)
+            );
+        }
+
+        for (time, previous, current, expected_travel, expected_gait) in [
+            (0.25, start, start, Vec2::ZERO, ShellGait::Idle),
+            (0.5, start, end, walk, ShellGait::Walk),
+            (0.75, end, end, Vec2::ZERO, ShellGait::Idle),
+            (1.0, end, end, Vec2::ZERO, ShellGait::Idle),
+        ] {
+            let (to_deck, to) = sample(time, previous, current);
+            assert!(to.travel.abs_diff_eq(expected_travel, 1e-3));
+
+            for (index, stride) in strides.iter_mut().enumerate() {
+                let before = from.slots[index].world.translation;
+                let after = to.slots[index].world.translation;
+                let world_delta = after - before;
+                assert!(world_delta.y < -1.0 && world_delta.xz().length() > 0.2);
+
+                let travel = deck_travel(before, &from_deck, after, &to_deck);
+                assert!(
+                    travel.abs_diff_eq(expected_travel, 1e-3),
+                    "slot {index} at deck sample {time}: {travel} != {expected_travel}"
+                );
+
+                let phase = stride.phase();
+                stride.advance(travel, facing, interval, 1.0);
+                assert_eq!(stride.gait(), expected_gait, "slot {index} at {time}");
+                if expected_gait == ShellGait::Walk {
+                    // This 0.15 m step covers one tenth of the 1.5 m walk cycle.
+                    near_mm(stride.phase(), phase + 0.1);
+                } else {
+                    assert_eq!(travel, Vec2::ZERO, "slot {index} at {time}");
+                    assert_eq!(stride.phase(), phase, "slot {index} at {time}");
+                }
+            }
+            (from_deck, from) = (to_deck, to);
         }
     }
 
