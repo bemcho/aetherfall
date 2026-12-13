@@ -249,11 +249,8 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD · Use existing widgets for Home · T1 battle migration under M011
 
-- [ ] **[agent2]** **R041 Extend ledger and rules.** `af_home/ledger.rs`. `pwq test` → layout replay. M11 T2 · 1 Home HUD. M. Serial, layout.
-- [ ] **[agent2]** **R042 Apply clamped measures.** `af_home/measures.rs`. `pwq test` → cause lines, Trust, Accord and Hearth. M11 T3 · 1 Home HUD. M.
-- [ ] **[agent2]** **R044 Stage four board states.** `af_home/testkit.rs`, `data/home/saves/`. `pwq test` → walk log replay. M11 T5 · 1 Home HUD. M.
 - [ ] **[agent2]** **R050 Connect places and Watch Stair.** `home/scene.rs`, `home/watch.rs`. `pwq test` → V and nine names. M11 T11 · 1 Home HUD. M. needs: R010, R011. Use the Home layout, scene roots, lamp view, camera and focus interfaces. Verify that releasing V restores the Table view and bounds. Defer the live Match boundary proof with R012.
-- [ ] **[agent2]** **R051 Accept T4.** `pwq.json`. `pwq verify` → home-board on the actual live board and staged ledger cases. M11 T12 · 1 Home HUD. M. Serial, milestone proof. needs: R044, R050.
+- [ ] **[agent2]** **R051 Accept T4.** `pwq.json`. `pwq verify` → home-board on the actual live board and staged ledger cases. M11 T12 · 1 Home HUD. M. Serial, milestone proof. needs: R050.
 
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
