@@ -41,6 +41,12 @@ mod soldier_formation;
 #[path = "soldiers/lod.rs"]
 mod soldier_lod;
 #[cfg(test)]
+#[path = "soldier_probe/clock.rs"]
+mod soldier_probe_clock;
+#[cfg(test)]
+#[path = "soldier_probe/config.rs"]
+mod soldier_probe_config;
+#[cfg(test)]
 #[path = "soldiers/proxy.rs"]
 mod soldier_proxy;
 #[cfg(test)]
