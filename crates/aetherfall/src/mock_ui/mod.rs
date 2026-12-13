@@ -11,6 +11,7 @@ use bevy::{
 use gt_playtest::AgentPlaytestPlugin;
 use gt_settings::{ReduceMotion, ScreenStyle};
 
+mod observed;
 mod readiness;
 pub mod views;
 
@@ -29,6 +30,14 @@ struct TestBoardRenderers(&'static [(u8, BoardRenderer)]);
 /// A stable identifier for an actionable node on a mock board.
 #[derive(Component)]
 pub struct MockControl(pub &'static str);
+
+/// A stable identifier for a node measured in a mock capture.
+#[derive(Component)]
+pub struct MockRegion(pub &'static str);
+
+/// The style role chosen by the board builder when applying a node's style.
+#[derive(Component)]
+pub struct MockStyleRole(pub &'static str);
 
 #[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum MockState {
@@ -108,11 +117,17 @@ mod tests {
         image::TextureAtlasLayout,
         input::InputPlugin,
         state::app::StatesPlugin,
-        text::{FontCx, FontLoader},
-        ui::{
-            UiSystems, ui_layout_system, ui_surface::UiSurface, update::propagate_ui_target_cameras,
+        text::{
+            FontAtlasSet, FontCx, FontLoader, LayoutCx, ScaleCx, TextPipeline,
+            detect_text_needs_rerender, load_font_assets_into_font_collection,
         },
-        window::WindowEvent,
+        ui::{
+            ComputedUiTargetCamera, UiSystems, ui_layout_system,
+            ui_surface::UiSurface,
+            update::propagate_ui_target_cameras,
+            widget::{measure_text_system, text_system},
+        },
+        window::{PrimaryWindow, WindowEvent},
     };
     use gt_settings::Settings;
 
@@ -167,7 +182,11 @@ mod tests {
     fn register_probe_board(app: &mut App) {
         app.add_systems(Startup, |mut commands: Commands| {
             let panel = commands
-                .spawn((probe_node(0.0), BackgroundColor(Color::WHITE)))
+                .spawn((
+                    probe_node(0.0),
+                    BackgroundColor(Color::WHITE),
+                    MockControl("probe"),
+                ))
                 .id();
             commands.insert_resource(ProbeBoardStarted(panel));
         })
@@ -182,16 +201,24 @@ mod tests {
         )
         .init_resource::<UiSurface>()
         .init_resource::<FontCx>()
+        .init_resource::<FontAtlasSet>()
+        .init_resource::<LayoutCx>()
+        .init_resource::<ScaleCx>()
+        .init_resource::<TextPipeline>()
         .init_resource::<RemSize>()
-        .add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(
-            PostUpdate,
+        .add_plugins((
+            HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate),
+            HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate),
         ))
         .configure_sets(
             PostUpdate,
             (
                 UiSystems::Prepare,
+                PropagateSet::<ComputedUiTargetCamera>::default(),
                 PropagateSet::<ComputedUiRenderTargetInfo>::default(),
+                UiSystems::Content,
                 UiSystems::Layout,
+                UiSystems::PostLayout,
             )
                 .chain(),
         )
@@ -199,7 +226,15 @@ mod tests {
             PostUpdate,
             (
                 propagate_ui_target_cameras.in_set(UiSystems::Prepare),
+                (
+                    load_font_assets_into_font_collection,
+                    detect_text_needs_rerender,
+                    measure_text_system,
+                )
+                    .chain()
+                    .in_set(UiSystems::Content),
                 ui_layout_system.in_set(UiSystems::Layout),
+                text_system.in_set(UiSystems::PostLayout),
             ),
         );
     }
@@ -227,6 +262,10 @@ mod tests {
     }
 
     fn boot_mock(scratch: &Scratch, agent_playtest: bool) -> App {
+        boot_probe(scratch, agent_playtest, None)
+    }
+
+    fn boot_probe(scratch: &Scratch, agent_playtest: bool, sidecar: Option<PathBuf>) -> App {
         let settings = scratch.0.join("settings.txt");
         let mut args = [
             GAME_ID,
@@ -242,6 +281,9 @@ mod tests {
             args.push("--agent-playtest".into());
         }
         let mut app = App::new();
+        if let Some(path) = sidecar {
+            app.insert_resource(observed::Observed::new(path));
+        }
         app.add_plugins((
             MinimalPlugins,
             StatesPlugin,
@@ -257,6 +299,107 @@ mod tests {
         .add_plugins(AetherfallPlugin::from_args(args));
         app.update();
         app
+    }
+
+    fn park_pointer(app: &mut App) {
+        let mut window = fixed_window();
+        window.set_cursor_position(Some(Vec2::new(1599.0, 899.0)));
+        app.world_mut().spawn((window, PrimaryWindow));
+    }
+
+    #[test]
+    fn mock_observation_uses_parked_stable_layout_and_rendered_text() {
+        let scratch = Scratch::new("mock-observed");
+        let sidecar = scratch.0.join("1-default.observed.json");
+        let mut app = boot_probe(&scratch, false, Some(sidecar.clone()));
+        let panel = app.world().resource::<ProbeBoardStarted>().0;
+        let world = app.world_mut();
+        let font = world.resource_mut::<Assets<Font>>().add(Font::from_bytes(
+            include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").into(),
+        ));
+        world
+            .entity_mut(panel)
+            .insert((
+                Text::new("Probe "),
+                TextFont::default().with_font(font.clone()),
+                TextColor(Color::srgb_u8(11, 22, 33)),
+                MockStyleRole("probe-label"),
+            ))
+            .with_child((
+                TextSpan::new("\"live\""),
+                TextFont::default().with_font(font),
+                TextColor(Color::srgb_u8(11, 22, 33)),
+            ));
+
+        probe_width(&mut app, 120.0);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(mock_ready(&app));
+        assert!(!sidecar.exists());
+
+        park_pointer(&mut app);
+        app.update();
+        assert!(!sidecar.exists());
+        probe_width(&mut app, 128.0);
+        app.world_mut().get_mut::<Node>(panel).unwrap().left = Val::Px(-8.0);
+        for _ in 0..2 {
+            app.update();
+            assert!(!sidecar.exists());
+        }
+        app.update();
+        let json = std::fs::read_to_string(&sidecar).unwrap();
+        assert!(json.contains(r#""board":1,"state":"default","viewport":[1600,900]"#));
+        assert!(json.contains(
+            r#""frame":{"bounds":[0,0,1600,900],"clipped":[0,0,1600,900],"semantics":{}}"#
+        ));
+        assert!(json.contains(r#""probe":{"bounds":[-8,0,128,40],"clipped":[0,0,120,40]"#));
+        assert!(json.contains(r#""style_role":"probe-label","state":"default""#));
+        assert!(json.contains(r#""text":"Probe \"live\"","line_boxes":[["#));
+        assert!(
+            json.contains(r#""font":{"family":"Inter","weight":400},"rgba":[11, 22, 33, 255]"#)
+        );
+        app.update();
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), json);
+
+        probe_width(&mut app, 140.0);
+        app.update();
+        assert!(!sidecar.exists());
+        assert!(!app.world().resource::<observed::Observed>().active());
+    }
+
+    #[test]
+    fn mock_observation_rejects_duplicate_ids() {
+        let scratch = Scratch::new("mock-observed-duplicate");
+        let sidecar = scratch.0.join("1-default.observed.json");
+        let mut app = boot_probe(&scratch, false, Some(sidecar.clone()));
+        probe_width(&mut app, 120.0);
+        app.world_mut()
+            .spawn((probe_node(80.0), MockRegion("probe")));
+        park_pointer(&mut app);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(mock_ready(&app));
+        assert!(!app.world().resource::<observed::Observed>().active());
+        assert!(!sidecar.exists());
+    }
+
+    #[test]
+    fn mock_observation_write_failure_leaves_no_temporary_sidecar() {
+        let scratch = Scratch::new("mock-observed-failure");
+        let sidecar = scratch.0.join("1-default.observed.json");
+        std::fs::create_dir(&sidecar).unwrap();
+        let mut app = boot_probe(&scratch, false, Some(sidecar.clone()));
+        probe_width(&mut app, 120.0);
+        park_pointer(&mut app);
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(mock_ready(&app));
+        assert!(!app.world().resource::<observed::Observed>().active());
+        assert!(sidecar.is_dir());
+        assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 1);
     }
 
     #[test]
