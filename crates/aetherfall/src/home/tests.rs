@@ -1,14 +1,20 @@
+use std::time::Duration;
+
 use af_home::ids::PlotId;
+use af_sim::{Action, Seat};
 use bevy::audio::{AudioSource, PlaybackMode, PlaybackSettings};
 use bevy::{
-    camera::visibility::VisibilityPlugin,
+    camera::{CameraProjection, RenderTargetInfo, visibility::VisibilityPlugin},
     input::{
         ButtonState,
         keyboard::{Key, KeyboardInput},
     },
     mesh::skinning::SkinnedMeshInverseBindposes,
     prelude::*,
+    time::TimeUpdateStrategy,
+    window::{PrimaryWindow, WindowResolution},
 };
+use gt_camera::OrbitCamera;
 use gt_settings::{OpenSettings, SettingsOpen};
 
 use super::{
@@ -22,9 +28,11 @@ use super::{
 use crate::{
     AppState, camera,
     driver::Match,
+    input::{OnScreenSquads, Selection},
     pause::MatchPhase,
     scene::TidePlaneView,
-    tests::{SKELETON_SCENARIO, Scratch, key, launch_app_with, tap},
+    sync::{FogView, SquadView},
+    tests::{FRAME, SKELETON_SCENARIO, Scratch, key, launch_app_with, mouse, tap},
     widgets::{CHIP_PADDING, PANEL_MARGIN_PX, WorldAnchor, WorldAnchorExclusion},
 };
 
@@ -118,37 +126,162 @@ fn audio_loops(world: &mut World) -> usize {
 }
 
 #[test]
-fn ordinary_launch_goes_directly_to_rock_city() {
+fn ordinary_launch_waits_in_rock_city_then_opens_and_resumes_a_playable_firefight() {
     let scratch = Scratch::new("ordinary-home-launch");
     for flags in [&[][..], &["--agent-playtest"]] {
         let mut app = launch_app_with(&scratch, flags, |_| {});
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    focused: true,
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
         assert_eq!(scene(&app), AppState::Loading);
-        let initial_tick = tick(&app);
+        let initial = battle_snapshot(&app);
         app.update();
         assert_view(&mut app, AppState::Home, Some(TO_BATTLE));
         for _ in 0..3 {
             app.update();
         }
-        assert_eq!(tick(&app), initial_tick);
+        assert_eq!(battle_snapshot(&app), initial);
+
+        tap(&mut app, KeyCode::F9);
+        assert_view(&mut app, AppState::Match, Some(TO_ROCK_CITY));
+        assert!(tick(&app) > initial.0);
+        let world = app.world_mut();
+        let fog_count = count::<FogView>(world);
+        let mut views = world.query::<(&SquadView, &Visibility)>();
+        let game = world.resource::<Match>();
+        assert_eq!(game.human, Seat::West);
+        assert_eq!(
+            Seat::BOTH.map(|seat| game.sim.squads().filter(|squad| squad.seat == seat).count()),
+            [4, 4],
+        );
+        assert_eq!(fog_count, game.sim.islands().len());
+        assert_eq!(views.iter(world).count(), 8);
+        assert!(views.iter(world).any(|(view, visibility)| {
+            game.sim.squad(view.0).unwrap().seat != game.human && *visibility == Visibility::Hidden
+        }));
+        for (view, visibility) in views.iter(world) {
+            assert_eq!(
+                *visibility,
+                if game.sim.sees(game.human, view.0) {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                },
+            );
+        }
+        assert!(game.log.commands.is_empty());
+        assert!(game.outbox.is_empty());
+
+        set_headless_viewport(world, window);
+        app.update();
+        let projected = &app.world().resource::<OnScreenSquads>().0;
+        assert_eq!(
+            projected.len(),
+            4,
+            "the opening view frames all friendly squads"
+        );
+        let (squad, pixel) = (projected[0].squad, projected[0].at);
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_physical_cursor_position(Some(pixel.as_dvec2()));
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        app.update();
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        app.update();
+        assert_eq!(app.world().resource::<Selection>().0, [squad]);
+        tap(&mut app, KeyCode::KeyH);
+        app.update();
+        let game = app.world().resource::<Match>();
+        let [command] = game.log.commands.as_slice() else {
+            panic!("expected one player order");
+        };
+        assert_eq!(command.seat, game.human);
+        assert_eq!(
+            command.action,
+            Action::Hold {
+                squads: vec![squad]
+            }
+        );
+        let log = game.log.to_text();
+
+        let paused = battle_snapshot(&app);
+        tap(&mut app, KeyCode::F9);
+        assert_view(&mut app, AppState::Home, Some(TO_BATTLE));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(battle_snapshot(&app), paused);
+
+        // Inspect reentry before the fixed clock advances the battle again.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        tap(&mut app, KeyCode::F9);
+        assert_view(&mut app, AppState::Match, Some(TO_ROCK_CITY));
+        assert_eq!(battle_snapshot(&app), paused);
+        assert_eq!(app.world().resource::<Match>().log.to_text(), log);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
+        assert!(tick(&app) > paused.0);
+        if flags.contains(&"--agent-playtest") {
+            tap(&mut app, KeyCode::F12);
+            assert_eq!(app.should_exit(), Some(AppExit::Success));
+        }
     }
+}
+
+fn battle_snapshot(app: &App) -> (af_sim::Tick, u64) {
+    let sim = &app.world().resource::<Match>().sim;
+    (sim.tick(), sim.state_hash())
+}
+
+fn set_headless_viewport(world: &mut World, window: Entity) {
+    // The headless harness has no render plugin to populate the camera's viewport.
+    let size = UVec2::new(1_280, 720);
+    world.get_mut::<Window>(window).unwrap().resolution =
+        WindowResolution::new(size.x, size.y).with_scale_factor_override(1.0);
+    let (mut camera, projection) = world
+        .query_filtered::<(&mut Camera, &Projection), With<OrbitCamera>>()
+        .single_mut(world)
+        .unwrap();
+    let Projection::Perspective(projection) = projection else {
+        panic!("expected a perspective orbit camera");
+    };
+    let mut projection = projection.clone();
+    projection.update(size.x as f32, size.y as f32);
+    camera.computed.clip_from_view = projection.get_clip_from_view();
+    camera.computed.target_info = Some(RenderTargetInfo {
+        physical_size: size,
+        scale_factor: 1.0,
+    });
 }
 
 #[test]
 fn explicit_battle_launches_keep_their_path() {
+    const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data");
     const REPLAY: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../af_sim/tests/fixtures/skeleton_walk.log"
     );
     let scratch = Scratch::new("explicit-battle-launches");
     let trace = scratch.0.join("frames.csv");
-    for flags in [
-        &["--scenario", SKELETON_SCENARIO][..],
-        &["--replay", REPLAY],
-        &["--script", "0 look 0 0 300"],
-        &["--script", ""],
-        &["--skip-menu"],
-        &["--skip-menu", "--agent-playtest"],
-        &["--trace-frames", trace.to_str().unwrap()],
+    let record = scratch.0.join("battle.log");
+    for (flags, squads) in [
+        (&["--scenario", SKELETON_SCENARIO][..], 1),
+        (&["--replay", REPLAY][..], 1),
+        (&["--script", "0 look 0 0 300"][..], 0),
+        (&["--script", ""][..], 0),
+        (&["--data", DATA][..], 0),
+        (&["--record", record.to_str().unwrap()][..], 0),
+        (&["--skip-menu"][..], 0),
+        (&["--skip-menu", "--agent-playtest"][..], 0),
+        (&["--trace-frames", trace.to_str().unwrap()][..], 0),
     ] {
         let mut app = launch_app_with(&scratch, flags, |_| {});
         let initial_tick = tick(&app);
@@ -156,6 +289,11 @@ fn explicit_battle_launches_keep_their_path() {
         assert_view(&mut app, AppState::Match, None);
         tap(&mut app, KeyCode::F9);
         assert_view(&mut app, AppState::Match, None);
+        assert_eq!(
+            app.world().resource::<Match>().sim.squads().count(),
+            squads,
+            "{flags:?}"
+        );
         assert!(tick(&app) > initial_tick, "{flags:?}");
         if flags.contains(&"--agent-playtest") {
             tap(&mut app, KeyCode::F12);
