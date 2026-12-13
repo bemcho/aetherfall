@@ -1,5 +1,12 @@
 (
-    start: (aether: 400), // V2 L1536
+    start: (
+        aether: 400,                                  // V2 L1536
+        hearth: 55, guard: 60, accord: 50,            // V2 L1537, Frame 4 L495-504
+        trust_tidewardens: 50, trust_ironcrown: 50,   // V2 L1537, L506
+        trust_others: 50, others_count: 4,            // V2 L1537 ("the other four held at 50")
+        accord_lowest: 5,                             // V2 L504; owner call F11 (Accord as the five lowest)
+    ),
+    board_fixed: (lift_lp: 144000, load_lp: 131000, headroom_lp: 200), // V2 L1520, L1192
     pattern_check: (
         kit_vp_limit_pm: 50, // V2 L719
         targets: [(target: "Engineer", units: ["Shieldline Engineers", "Salvage Crew"])], // V2 L5137, L5472

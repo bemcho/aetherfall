@@ -1,4 +1,8 @@
-use crate::time::Day;
+use crate::{
+    ids::PerFaction,
+    measures::{self, Measures},
+    time::Day,
+};
 use af_cards::{
     pattern::{PatternKind, PatternRow, parse_patterns},
     tree::{TreeEntry, parse_tree},
@@ -37,6 +41,7 @@ pub struct HomeData {
     pub income: IncomeRules,
     pub jobs: JobRules,
     pub shelf: ShelfRules,
+    pub board_fixed: BoardFixedRules,
     pub pattern_check: PatternCheckRules,
     #[serde(default)]
     pub tree: Vec<TreeEntry>,
@@ -69,11 +74,75 @@ pub struct CalendarDate {
 #[serde(deny_unknown_fields)]
 pub struct StartRules {
     pub aether: i32,
+    pub hearth: i32,
+    pub guard: i32,
+    pub accord: i32,
+    pub trust_tidewardens: i32,
+    pub trust_ironcrown: i32,
+    pub trust_others: i32,
+    pub others_count: u8,
+    pub accord_lowest: u8,
+}
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardFixedRules {
+    pub lift_lp: i32,
+    pub load_lp: i32,
+    pub headroom_lp: i32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IncomeRules {
     pub glean_per_day_aether: i32,
+}
+impl StartRules {
+    pub fn measures(&self) -> Measures {
+        Measures {
+            hearth: self.hearth,
+            guard: self.guard,
+            accord: self.accord,
+        }
+    }
+    pub fn trust(&self) -> PerFaction<i32> {
+        PerFaction {
+            tidewardens: self.trust_tidewardens,
+            ironcrown: self.trust_ironcrown,
+        }
+    }
+    fn validate(&self) -> Result<(), HomeDataError> {
+        self.check_accord_lowest()?;
+        self.check_accord()
+    }
+    fn check_accord_lowest(&self) -> Result<(), HomeDataError> {
+        let values = measures::trust_values(&self.trust(), self.trust_others, self.others_count);
+        let count = values.len();
+        if !(1..=count).contains(&usize::from(self.accord_lowest)) {
+            return Err(HomeDataError::new(
+                "start.accord_lowest",
+                format!("expected 1 to {count}, the Trust values Accord averages"),
+            ));
+        }
+        Ok(())
+    }
+    /// The Accord on day 1 is the rule's Accord, not a second copy of it.
+    fn check_accord(&self) -> Result<(), HomeDataError> {
+        let rule = measures::accord(
+            &self.trust(),
+            self.trust_others,
+            self.others_count,
+            self.accord_lowest,
+        );
+        if self.accord != rule {
+            return Err(HomeDataError::new(
+                "start.accord",
+                format!(
+                    "{} is not the Accord {rule} of the {} lowest Trust values",
+                    self.accord, self.accord_lowest
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 impl CalendarRules {
     pub fn date_of(&self, day: Day) -> CalendarDate {
@@ -179,6 +248,7 @@ impl HomeData {
             ron::from_str(home_ron).map_err(|e| HomeDataError::new("(parse)", e))?;
         data.clock.validate()?;
         data.calendar.validate(data.clock.month_days)?;
+        data.start.validate()?;
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
         data.validate_tree()?;
         data.validate_jobs()?;
@@ -382,6 +452,35 @@ mod tests {
             Some("Open Almanac")
         );
         assert_eq!(d.entry("PLA-2c").unwrap().name, "Long Count");
+    }
+    #[test]
+    fn the_board_fixed_numbers_are_v2s() {
+        let d = HomeData::builtin().unwrap();
+        assert_eq!(
+            (
+                d.board_fixed.lift_lp,
+                d.board_fixed.load_lp,
+                d.board_fixed.headroom_lp
+            ),
+            (144_000, 131_000, 200)
+        );
+    }
+    #[test]
+    fn a_start_accord_that_is_not_the_rules_accord_is_refused() {
+        let text = HOME_RON.replace("accord: 50,", "accord: 51,");
+        let e = HomeData::parse(&text).unwrap_err();
+        assert_eq!(e.file, "home.ron");
+        assert_eq!(e.field, "start.accord");
+        assert!(e.message.contains("51") && e.message.contains("50"));
+    }
+    #[test]
+    fn an_accord_lowest_beyond_the_tracked_trust_values_is_refused() {
+        for bad in ["accord_lowest: 0,", "accord_lowest: 7,"] {
+            let text = HOME_RON.replace("accord_lowest: 5,", bad);
+            let e = HomeData::parse(&text).unwrap_err();
+            assert_eq!(e.file, "home.ron");
+            assert_eq!(e.field, "start.accord_lowest");
+        }
     }
     fn load_tree(text: &str) -> Result<HomeData, HomeDataError> {
         let dir = std::env::temp_dir().join(format!(

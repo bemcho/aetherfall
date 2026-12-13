@@ -35,6 +35,7 @@ pub struct HomeSim {
 }
 impl HomeSim {
     pub fn new(data: HomeData, setup: &HomeSetup) -> Result<Self, HomeSetupError> {
+        let measures = data.start.measures();
         let ledger = Ledger {
             day: 1,
             fast_unlocked: setup.fast_from_start,
@@ -62,6 +63,10 @@ impl HomeSim {
             shelves: vec![],
             readied: Default::default(),
             nets_rounds: 0,
+            measures,
+            start_measures: measures,
+            trust: data.start.trust(),
+            causes: vec![],
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state))
@@ -222,11 +227,13 @@ mod tests {
     use super::*;
     use crate::{
         ids::{PlotId, ProjectId},
-        testkit::{dismiss_start_card, run_to_tick},
+        measures::{Cause, CauseLine},
+        testkit::{self, dismiss_start_card, run_to_tick},
         time::DUSK_TICK,
     };
     use HomeEvent::*;
     use Prompt::*;
+    use af_cards::use_row::Measure;
     use af_sim::fixed::aether;
     fn home(fast_from_start: bool) -> HomeSim {
         HomeSim::new(
@@ -266,6 +273,44 @@ mod tests {
         );
         assert!(sim.ledger().prompts.is_empty());
         assert!(!sim.blocked());
+    }
+    #[test]
+    fn a_new_home_starts_at_hearth_55_guard_60_accord_50_and_trust_50() {
+        let sim = testkit::home();
+        let l = sim.ledger();
+        assert_eq!(
+            (l.measures.hearth, l.measures.guard, l.measures.accord),
+            (55, 60, 50)
+        );
+        assert_eq!(l.start_measures, l.measures);
+        assert_eq!((l.trust.tidewardens, l.trust.ironcrown), (50, 50));
+        assert!(l.causes.is_empty());
+    }
+    fn a_cause_line() -> CauseLine {
+        CauseLine {
+            day: 1,
+            measure: Measure::Hearth,
+            delta: 1,
+            cause: Cause::Echo,
+        }
+    }
+    fn state_hash_after(edit: impl FnOnce(&mut Ledger)) -> u64 {
+        let mut sim = home(false);
+        edit(&mut sim.state_mut().ledger);
+        sim.state_hash()
+    }
+    #[test]
+    fn every_m11_ledger_field_is_in_the_state_hash() {
+        let unchanged = state_hash_after(|_| {});
+        let changed = [
+            state_hash_after(|l| l.measures.hearth += 1),
+            state_hash_after(|l| l.start_measures.guard += 1),
+            state_hash_after(|l| l.trust.ironcrown += 1),
+            state_hash_after(|l| l.causes.push(a_cause_line())),
+        ];
+        for hash in changed {
+            assert_ne!(hash, unchanged);
+        }
     }
     #[test]
     fn the_start_card_opens_on_day_1_and_holds_the_clock_until_dismissed() {
