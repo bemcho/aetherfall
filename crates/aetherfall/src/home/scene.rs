@@ -1,5 +1,6 @@
 //! The grey-box Table and its world-anchored labels.
 
+use af_home::ids::BenchId;
 use af_sim::ids::Faction;
 use bevy::{light::NotShadowCaster, prelude::*};
 
@@ -241,6 +242,14 @@ pub(crate) fn spawn_table(
     }
 
     [geometry, labels]
+}
+
+pub(super) fn bench_roof_anchor(table: &TableLayout, bench: BenchId) -> Vec3 {
+    let hall = table.place_box(Place::BenchHall(bench));
+    let size = box_size(hall.size_m);
+    let foot = map_point(hall.centre_m, table.deck.top_alt_m as f32);
+    // Keep the steam source inside the roof and away from the centred label.
+    foot + Vec3::new(size.x * 0.35, size.y, -size.z * 0.35)
 }
 
 fn map_point([x, south]: [i32; 2], altitude: f32) -> Vec3 {

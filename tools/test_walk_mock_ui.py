@@ -1,9 +1,12 @@
 """Offline tests for the U003 walk contract."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -14,6 +17,11 @@ import walk_mock_ui
 
 PNG = b"synthetic screenshot bytes"
 FRAME = {"x": 0, "y": 0, "width": 1600, "height": 900}
+BATCH = (
+    "--shot", "2", "default", "",
+    "--shot", "1", "default", "",
+    "--shot", "2", "day16", "at:32:45 click:1",
+)
 
 
 def digest(data):
@@ -58,12 +66,14 @@ class MockWalkTests(unittest.TestCase):
             "captures": {},
         }
         self.add_reference(1, "default")
+        self.add_reference(2, "default")
         self.add_reference(2, "day16")
         self.configure_manifest()
         env = patch.dict(os.environ, {"PWQ_TREE": str(self.root)})
         env.start()
         self.addCleanup(env.stop)
         self.commands = []
+        self.walk_envs = []
         self.walk_log = (
             "Mock ready board={board}\nAgent playtest quit shortcut: F12\n"
             "Mock observed board={board} state={state}\n"
@@ -72,7 +82,10 @@ class MockWalkTests(unittest.TestCase):
         self.observed_state = None
         self.comparator_output = None
         self.comparator_exit = 0
+        self.comparator_results = {}
         self.write_diff = True
+        self.finish_walk = lambda out: None
+        self.finish_comparison = lambda out: None
 
     def add_reference(self, board, state):
         stem = f"{board}-{state}"
@@ -102,19 +115,26 @@ class MockWalkTests(unittest.TestCase):
         self.manifest_digest = write_json(self.references / "manifest.json", self.manifest)
 
     def invoke(self, board=1, *options):
+        return self.invoke_cli("--board", str(board), *options)
+
+    def invoke_cli(self, *options, omit=()):
+        shared = {
+            "--references": self.references, "--manifest-sha256": self.manifest_digest,
+            "--assets": self.assets, "--comparator": self.comparator,
+            "--comparator-sha256": digest(b"# synthetic comparator"), "--walker": self.walker,
+        }
+        argv = [*options]
+        for flag, value in shared.items():
+            if flag not in omit:
+                argv.extend([flag, str(value)])
         with patch.object(walk_mock_ui.subprocess, "run", side_effect=self.run_command):
-            return walk_mock_ui.main([
-                "--board", str(board), "--references", str(self.references),
-                "--manifest-sha256", self.manifest_digest, "--assets", str(self.assets),
-                "--comparator", str(self.comparator),
-                "--comparator-sha256", digest(b"# synthetic comparator"),
-                "--walker", str(self.walker), *options,
-            ])
+            return walk_mock_ui.main(argv)
 
     def run_command(self, command, **kwargs):
         self.commands.append(command)
         if command[0] == str(self.walker):
             env = kwargs["env"]
+            self.walk_envs.append(env)
             out = Path(env["ROADSIDE_WALK_OUT"])
             out.mkdir()
             board = command[-1]
@@ -131,15 +151,20 @@ class MockWalkTests(unittest.TestCase):
                     }},
                 })
             self.env = env
+            self.finish_walk(out)
             return subprocess.CompletedProcess(command, 0)
         labels = compare_options(command)
         Path(labels["--report"]).write_bytes(b"synthetic report")
         if self.write_diff:
             Path(labels["--diff"]).write_bytes(b"synthetic diff")
-        verdict = self.comparator_output
+        self.finish_comparison(kwargs["cwd"])
+        label = labels["--label"]
+        code, verdict = self.comparator_results.get(
+            label, (self.comparator_exit, self.comparator_output),
+        )
         if verdict is None:
-            verdict = f"UI PASS {labels['--label']}\n"
-        return subprocess.CompletedProcess(command, self.comparator_exit, verdict)
+            verdict = f"UI PASS {label}\n"
+        return subprocess.CompletedProcess(command, code, verdict)
 
     def test_default_walk_uses_fixed_display_and_keeps_independent_evidence(self):
         self.assertEqual(self.invoke(), 0)
@@ -151,6 +176,7 @@ class MockWalkTests(unittest.TestCase):
         self.assertEqual(walk[walk.index("-i") + 1].split()[0], "at:1599:899")
         self.assertEqual(self.env["WINIT_X11_SCALE_FACTOR"], "1")
         self.assertEqual(self.env["AETHERFALL_MOCK_ASSET_DIR"], str(self.assets))
+        self.assertEqual(self.env["AETHERFALL_MOCK_REQUESTED_STATE"], "default")
         paths = compare_options(compare)
         expected = json.loads(Path(paths["--regions"]).read_text())
         actual = json.loads(Path(paths["--observed"]).read_text())
@@ -170,13 +196,107 @@ class MockWalkTests(unittest.TestCase):
                          (self.references / "1-default.json").read_bytes())
 
     def test_variant_waits_for_observation_after_inputs(self):
-        self.assertEqual(self.invoke(2, "--state", "day16", "--inputs", "at:32:45 click:1"), 0)
+        request = "AETHERFALL_MOCK_REQUESTED_STATE"
+        with patch.dict(os.environ, {request: "inherited"}):
+            self.assertEqual(self.invoke(2, "--state", "day16", "--inputs", "at:32:45 click:1"), 0)
+            self.assertEqual(os.environ[request], "inherited")
         args = self.commands[0]
+        self.assertEqual(args[-3:], ["--", "--mock-board", "2"])
+        self.assertEqual(args[args.index("-r") + 1], "Mock ready board=2")
+        self.assertEqual(self.env[request], "day16")
         steps = args[args.index("-i") + 1].split()
         self.assertEqual(steps[:3], ["at:1599:899", "at:32:45", "click:1"])
-        self.assertIn("state=day16", steps[-2])
+        wait_pattern, timeout = steps[-2].removeprefix("waitlog:").rsplit(":", 1)
+        self.assertEqual(timeout, "30")
+        self.assertIsNotNone(re.fullmatch(wait_pattern, "Mock observed board=2 state=day16"))
+        for marker in ("Mock observed board=1 state=day16", "Mock observed board=2 state=day160",
+                       "Mock observed board=2 state=default"):
+            self.assertIsNone(re.fullmatch(wait_pattern, marker))
         self.assertEqual(steps[-1], "shot:day16")
         self.assertEqual(self.commands[1][-1], "board=2 state=day16")
+
+    def test_batch_runs_each_requested_shot_in_order_with_isolated_evidence(self):
+        stdout = StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(self.invoke_cli(*BATCH), 0)
+        labels = ["board=2 state=default", "board=1 state=default", "board=2 state=day16"]
+        self.assertEqual([cmd[-1] for cmd in self.commands[1::2]], labels)
+        self.assertEqual([cmd[-1] for cmd in self.commands[::2]], ["2", "1", "2"])
+        self.assertEqual(
+            [line for line in stdout.getvalue().splitlines() if line.startswith("UI PASS ")],
+            [f"UI PASS {label}" for label in labels],
+        )
+        variant = self.commands[-2]
+        self.assertEqual(variant[variant.index("-i") + 1].split()[1:3], ["at:32:45", "click:1"])
+        for key in ("ROADSIDE_WALK_OUT", "XDG_DATA_HOME", "AETHERFALL_MOCK_OBSERVED"):
+            self.assertEqual(len({env[key] for env in self.walk_envs}), 3)
+        self.assertEqual([env["AETHERFALL_MOCK_REQUESTED_STATE"] for env in self.walk_envs],
+                         ["default", "default", "day16"])
+        for env, label in zip(self.walk_envs, labels, strict=True):
+            out = Path(env["ROADSIDE_WALK_OUT"])
+            self.assertEqual((out / "verdict.txt").read_text(), f"UI PASS {label}\n")
+            self.assertEqual((out / "manifest.json").read_bytes(),
+                             (self.references / "manifest.json").read_bytes())
+            self.assertEqual((out / "comparator.sha256").read_text().strip(),
+                             digest(self.comparator.read_bytes()))
+
+    def test_batch_rejects_empty_conflicting_and_malformed_shots_before_launch(self):
+        first = BATCH[:4]
+        for options in (
+            (), ("--shot",), (*first, "--board", "1"), (*first, "--state", "default"),
+            (*first, "--inputs", ""), (*first, "--shot", "02", "default", ""),
+            (*first, "--shot", "12", "default", ""),
+            (*first, "--shot", "two", "default", ""),
+            (*first, "--shot", "2", "../day16", "click:1"),
+            (*first, "--shot", "1", "default", "click:1"),
+            (*first, "--shot", "2", "day16", " "),
+            (*first, "--shot", "2", "day16", "click:1 shot:extra"),
+            (*first, "--shot", "2", "day16", "bogus:1"),
+            (*first, "--shot", "2", "day16", "at:32:oops"),
+            (*first, "--shot", "2", "day16", "click:1:extra"),
+            (*first, "--shot", "2", "day16", "sleep:nan"),
+            (*first, "--shot", "2", "day16", "waitlog:[:30"),
+        ):
+            with self.subTest(options=options), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke_cli(*options)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertEqual(self.commands, [])
+
+    def test_batch_rejects_missing_or_changed_pins_before_launch(self):
+        for flag in ("--manifest-sha256", "--comparator-sha256"):
+            with self.subTest(flag=flag), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke_cli(*BATCH, omit=(flag,))
+                self.assertEqual(failure.exception.code, 2)
+                self.assertEqual(self.commands, [])
+        for path in (self.comparator, self.references / "manifest.json",
+                     self.references / "2-day16.png", self.references / "2-day16.json"):
+            with self.subTest(path=path), redirect_stderr(StringIO()):
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n")
+                self.assertEqual(self.invoke_cli(*BATCH), 1)
+                self.assertEqual(self.commands, [])
+                path.write_bytes(original)
+
+    def test_batch_rejects_unknown_late_reference_before_launch(self):
+        with redirect_stderr(StringIO()) as stderr:
+            self.assertEqual(self.invoke_cli(*BATCH, "--shot", "1", "hover", "at:32:45"), 1)
+        self.assertIn("no capture for 1-hover", stderr.getvalue())
+        self.assertEqual(self.commands, [])
+
+    def test_batch_fails_on_late_failure_or_duplicate_verdict(self):
+        label = "board=2 state=day16"
+        for code, verdict in ((1, f"UI FAIL {label}\n"), (0, f"UI PASS {label}\n" * 2)):
+            with self.subTest(verdict=verdict), redirect_stderr(StringIO()):
+                self.commands.clear()
+                self.comparator_results[label] = (code, verdict)
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(self.invoke_cli(*BATCH), 1)
+                self.assertEqual(len(self.commands), 6)
+                self.assertEqual(self.commands[-1][-1], label)
+                self.assertNotIn(f"UI PASS {label}", stdout.getvalue())
+                self.assertEqual((Path(self.env["ROADSIDE_WALK_OUT"]) / "verdict.txt").read_text(), verdict)
 
     def test_bad_pins_and_changed_assets_stop_before_launch(self):
         for path in (self.references / "manifest.json", self.comparator,
@@ -201,9 +321,119 @@ class MockWalkTests(unittest.TestCase):
         self.assertNotEqual(first, self.env["ROADSIDE_WALK_OUT"])
         self.assertEqual(len(self.commands), 3)
 
+    def previous_capture(self):
+        with redirect_stdout(StringIO()):
+            self.assertEqual(self.invoke(), 0)
+        return Path(self.env["ROADSIDE_WALK_OUT"])
+
+    def assert_rejects_stale_capture(self, previous, command_count, diagnostic):
+        def contents():
+            return {path.name: path.read_bytes() for path in previous.iterdir()}
+
+        original = contents()
+        self.commands.clear()
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+            result = self.invoke()
+        self.assertEqual(contents(), original)
+        self.assertEqual(result, 1)
+        self.assertEqual(len(self.commands), command_count)
+        self.assertIn(diagnostic, stderr.getvalue())
+        self.assertNotIn("UI PASS", stdout.getvalue())
+        out = Path(self.env["ROADSIDE_WALK_OUT"])
+        if out.resolve() != previous:
+            self.assertFalse((out / "verdict.txt").exists())
+
+    def test_rejects_redirected_capture_directory(self):
+        previous = self.previous_capture()
+
+        def redirect(out):
+            out.rename(out.with_name("discarded"))
+            out.symlink_to(previous, target_is_directory=True)
+
+        for stage, command_count in (("finish_walk", 1), ("finish_comparison", 2)):
+            with self.subTest(stage=stage), patch.object(self, stage, redirect):
+                self.assert_rejects_stale_capture(previous, command_count, "capture")
+
+    def test_rejects_redirected_run_directory(self):
+        previous = self.previous_capture()
+
+        def redirect(out):
+            run = out.parent
+            run.rename(run.with_name(run.name + "-discarded"))
+            run.symlink_to(previous.parent, target_is_directory=True)
+
+        self.finish_walk = redirect
+        self.assert_rejects_stale_capture(previous, 1, "output directory")
+
+    def test_rejects_linked_walker_evidence(self):
+        previous = self.previous_capture()
+        for name in ("mock-1-default.png", "1-default.observed.json", "game.log"):
+            for link in (Path.symlink_to, Path.hardlink_to):
+                with self.subTest(name=name, link=link.__name__):
+                    def replace(out):
+                        path = out / name
+                        path.unlink()
+                        link(path, previous / name)
+
+                    self.finish_walk = replace
+                    self.assert_rejects_stale_capture(previous, 1, name)
+
+    def test_rejects_linked_normalized_observation_destination(self):
+        previous = self.previous_capture()
+
+        def link_observation(out):
+            (out / "1-default.actual.json").symlink_to(previous / "1-default.observed.json")
+
+        self.finish_walk = link_observation
+        self.assert_rejects_stale_capture(previous, 1, "1-default.actual.json")
+
+    def test_rejects_preexisting_diff_or_report_before_comparison(self):
+        previous = self.previous_capture()
+        for name in ("diff.png", "report.json"):
+            (previous / name).write_bytes(b"previous comparison evidence")
+            for kind in ("file", "symlink", "dangling symlink"):
+                with self.subTest(name=name, kind=kind):
+                    def precreate(out):
+                        path = out / name
+                        if kind == "file":
+                            path.write_bytes(b"stale evidence")
+                        else:
+                            target = name if kind == "symlink" else "does-not-exist"
+                            path.symlink_to(previous / target)
+
+                    self.finish_walk = precreate
+                    self.assert_rejects_stale_capture(previous, 1, name)
+
+    def test_rejects_linked_diff_or_report_even_with_comparator_pass(self):
+        previous = self.previous_capture()
+        for name in ("diff.png", "report.json"):
+            with self.subTest(name=name):
+                def replace(out):
+                    path = out / name
+                    path.unlink()
+                    path.symlink_to(previous / name)
+
+                self.finish_comparison = replace
+                self.assert_rejects_stale_capture(previous, 2, name)
+
+    def test_pinned_inputs_can_use_symlinks(self):
+        for path in (self.comparator, self.references / "manifest.json",
+                     self.references / "1-default.png", self.references / "1-default.json",
+                     self.painting):
+            target = path.rename(path.with_name(path.name + ".pinned"))
+            path.symlink_to(target)
+        self.assertEqual(self.invoke(), 0)
+
     def test_wrong_observed_state_stops_before_comparison(self):
-        self.observed_state = "hover"
-        self.assertEqual(self.invoke(), 1)
+        self.observed_state = "default"
+        self.assertEqual(self.invoke(2, "--state", "day16", "--inputs", "click:1"), 1)
+        self.assertEqual(len(self.commands), 1)
+
+    def test_invalidated_observation_stops_before_comparison_even_if_sidecar_remains(self):
+        self.walk_log += "Mock observation failed board=1: capture state changed after publication\n"
+        with redirect_stderr(StringIO()) as stderr:
+            self.assertEqual(self.invoke(), 1)
+        self.assertIn("capture state changed after publication", stderr.getvalue())
         self.assertEqual(len(self.commands), 1)
 
     def test_wrong_or_missing_markers_stop_before_comparison(self):

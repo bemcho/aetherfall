@@ -11,17 +11,26 @@ SHOTS = (
     "home-start", "home-light-dawn", "home-light-night", "home-light-original",
     "sky-on", "sky-off", "home-overview", "bench-open", "bench-progress", "home-closed",
     "home-light-night-before-battle", "battle-1", "home-return-1", "battle-2", "home-return-2",
+    "bench-reset",
 )
+PAUSE_SHOTS = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
 
 # Regions of the ordinary startup camera and overlay at 1280x720.
 TABLE = (300, 60, 950, 460)
 SKY = (1024, 520, 1248, 704)
-BENCH = (16, 48, 416, 182)
-BENCH_BARS = ((36, 151, 140, 167), (222, 151, 326, 167))
+BENCH = (16, 48, 480, 216)  # preview.rs panel, 464 px wide
+# Crop the 8 px tracks at the bottom of the cards, below the project labels.
+BENCH_BARS = ((44, 179, 231, 187), (265, 179, 452, 187))
+# Sample the shared body area below the key hint, titles and date row.
+PANEL_BODY = (32, 118, 464, 213)
+# The centered Pause dialog opens with Resume focused. Sample inside its brass face.
+PAUSE_RESUME_FACE = (500, 314, 780, 342)
+MIN_RESUME_BRASS = 5_880  # 75% of the sampled face.
 
 # Ignore small RGB drift and allow sparse moving detail in restored views.
 CHANNEL_DELTA = 12
 MIN_CHANGED = 25.0
+MIN_PANEL_BODY_DIFFERENCE = 8.0  # Home and Bench share most of their slate surface.
 MAX_RESTORED = 2.0
 MAX_PROGRESS_PANEL_CHANGE = 5.0
 MIN_BRASS_GAIN = 32  # About four columns of an eight-pixel-high fill.
@@ -60,6 +69,11 @@ def brass_pixels(image, region):
 
 def check_walk(directory):
     frames = {shot: decode_png(directory / f"rock-preview-{shot}.png") for shot in SHOTS}
+    pause_paths = {shot: directory / f"rock-preview-{shot}.png" for shot in PAUSE_SHOTS}
+    # Older walks have none of the timed samples. Once one is present, require all four.
+    has_pause_samples = any(path.exists() or path.is_symlink() for path in pause_paths.values())
+    if has_pause_samples:
+        frames.update({shot: decode_png(path) for shot, path in pause_paths.items()})
 
     def compare(before, after, label, *, region=None, minimum=0.0, maximum=100.0):
         changed = changed_percent(frames[before], frames[after], region)
@@ -75,7 +89,12 @@ def check_walk(directory):
         compare("home-start", "home-light-original", "F4 reset", maximum=MAX_RESTORED),
         compare("home-light-original", "sky-on", "F6 sky", region=SKY, minimum=MIN_CHANGED),
         compare("home-light-original", "sky-off", "F6 restores sky", region=SKY, maximum=MAX_RESTORED),
+        compare("sky-off", "home-overview", "F7 Home opening", region=PANEL_BODY, minimum=MIN_CHANGED),
         compare("home-light-original", "bench-open", "F8 Bench opening", region=BENCH, minimum=MIN_CHANGED),
+        compare(
+            "home-overview", "bench-open", "F7 Home differs from F8 Bench",
+            region=PANEL_BODY, minimum=MIN_PANEL_BODY_DIFFERENCE,
+        ),
         compare(
             "bench-open", "bench-progress", "F5 Bench panel stays open",
             region=BENCH, maximum=MAX_PROGRESS_PANEL_CHANGE,
@@ -89,6 +108,16 @@ def check_walk(directory):
             raise ValueError(f"{result}, expected a gain of at least {MIN_BRASS_GAIN}")
         report.append(result)
 
+        reset = brass_pixels(frames["bench-reset"], region)
+        result = (
+            f"F9 Bench {hall} reset (bench-open -> bench-progress -> bench-reset): "
+            f"{before} -> {after} -> {reset} brass pixels"
+        )
+        # F5 already proved the advanced fill differs from the original.
+        if not 0 < reset == before:
+            raise ValueError(f"{result}, expected a visible fill matching bench-open")
+        report.append(result)
+
     report.extend([
         compare("home-start", "home-closed", "F8 after closing Bench", maximum=MAX_RESTORED),
         compare(
@@ -100,6 +129,23 @@ def check_walk(directory):
         home = f"home-return-{number}"
         report.append(compare(f"battle-{number}", home, f"F9 leaves battle {number}", minimum=MIN_CHANGED))
         report.append(compare("home-start", home, f"F9 restores Home {number}", maximum=MAX_RESTORED))
+
+    # Check the panel body so motion in the rest of Rock City cannot mask the result.
+    report.append(compare(
+        "bench-open", "bench-reset", "F8 restores Bench panel", region=PANEL_BODY, maximum=MAX_RESTORED,
+    ))
+
+    if has_pause_samples:
+        report.append(compare("home-start", "home-start-later", "Home before Pause", maximum=MAX_RESTORED))
+        before = brass_pixels(frames["home-start-later"], PAUSE_RESUME_FACE)
+        opened = brass_pixels(frames["home-pause"], PAUSE_RESUME_FACE)
+        result = f"Escape opens Pause (home-start-later -> home-pause): {before} -> {opened} Resume-face brass pixels"
+        if not before < MIN_RESUME_BRASS <= opened:
+            raise ValueError(f"{result}, expected to reach at least {MIN_RESUME_BRASS} from below")
+        report.append(result)
+        # Compare the entire settled frame so a fixed menu cannot hide changes in the visible Table.
+        report.append(compare("home-pause", "home-pause-later", "Pause stays stable", maximum=0.0))
+        report.append(compare("home-start", "home-resumed", "Escape restores Home", maximum=MAX_RESTORED))
     return report
 
 

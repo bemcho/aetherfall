@@ -47,9 +47,10 @@ BEVY_ASSET_ROOT="$PWD" "$OUT/target/playtest/aetherfall"
 
 The Home overview and Science Bench are read-only panels backed by a seeded,
 in-memory Home simulation. Closing or switching panels keeps progress during
-the same visit. Leaving Rock City or restarting clears preview progress,
-restores the original lighting and resets the sky to off. The preview uses no
-campaign save. See [Preview keys](#preview-keys).
+the same visit. Leaving Rock City or restarting clears Home panel progress,
+restores the original lighting and resets the sky to off. The battle preview
+has its own in-memory session. Both previews run without a campaign save.
+See [Preview keys](#preview-keys).
 
 ### Battle scenarios
 
@@ -133,6 +134,7 @@ cargo run -p af_headless -- rerecord --all
 | Shift + right drag | Turn and tilt the camera. Tilt ranges from 5° above level to 35° down up close, and 35°–80° down at strategy distance. Hold either Shift when pressing the button. Release the button to free the cursor. This control cannot yet be rebound. |
 | F | Focus and follow the selected squad. Pan to release. Rebind in Settings → Controls. |
 | S | Stop the selected squad. |
+| H | Order the selected squad to hold position. |
 | Arrow keys, screen edge, or middle-mouse drag | Pan the camera. In battle, edge pan switches off within 25 m and throughout agent playtests. |
 | Mouse wheel | Zoom from 5 to 1,500 m. The view lowers to eye level as you zoom in. |
 | Escape | Open or close Pause in Rock City or battle. The pause menu offers Resume, Settings and Quit. Escape returns from Settings or the quit question to the pause menu. |
@@ -141,7 +143,7 @@ cargo run -p af_headless -- rerecord --all
 ### Preview keys
 
 These shortcuts are available on an ordinary Rock City launch with Pause and
-Settings closed.
+Settings closed, including under `--agent-playtest`.
 
 | Input | Action |
 |---|---|
@@ -150,7 +152,12 @@ Settings closed.
 | F6 | Toggle the sky and cloud sea. Starts off. |
 | F7 | Open or close the Home overview. |
 | F8 | Open or close the Science Bench. |
-| F9 | Switch between Rock City and the same Cinder Strait battle. The battle has no squads, and its simulation waits while you are in Rock City. |
+| F9 | Open the Plateau Firefight over Bellwether. Press again to return to Rock City and suspend the battle. The next F9 resumes the same battle. |
+
+Plateau Firefight starts with four squads per side. You control the Ironcrown
+squads with the usual battle controls and fog of war. The Tidewardens use the
+simulation's normal idle behaviour. Explicit battle launches retain their own
+setup. For example, `--skip-menu` by itself opens an empty battle directly.
 
 ## Contributing
 

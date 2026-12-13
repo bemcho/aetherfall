@@ -6,7 +6,12 @@ use af_sim::{
     IslandId, Layer, LossCause, Place, Pos3, Seat, SectionId, Sim, SimEvent, Squad, SquadId,
     Target, Tick, map::section_of,
 };
+#[cfg(test)]
+use bevy::math::Vec3;
 use bevy::prelude::{Message, Resource};
+
+#[cfg(test)]
+use crate::{convert::to_world, soldier_assets::SHELL_SCALE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HandSample {
@@ -89,6 +94,24 @@ pub(crate) struct ShellFall {
     /// World position of the last authorized targeting volley, when attribution is safe.
     #[allow(dead_code, reason = "impact direction for the rig handoff")]
     pub(crate) impact_from: Option<Pos3>,
+}
+
+// Keep the proposed kick test-only pending B031's capacity decision.
+#[cfg(test)]
+impl ShellFall {
+    /// World-space velocity change in m/s along the sampled, authorized volley.
+    fn impact_velocity_change(&self) -> Vec3 {
+        let (Some(LossCause::Combat), Some(origin), Some(target)) =
+            (self.cause, self.impact_from, self.after)
+        else {
+            return Vec3::ZERO;
+        };
+
+        const ROADSIDE_MODEL_SCALE: f32 = 1.84;
+        let height_ratio = SHELL_SCALE / ROADSIDE_MODEL_SCALE;
+        let travel = to_world(target.at) - to_world(origin);
+        travel.normalize_or_zero() * (2.0 * height_ratio.sqrt())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,6 +292,8 @@ mod soldiers_events {
     const ENEMY: SquadId = SquadId(2);
     const OTHER: SquadId = SquadId(3);
     const ISLAND: IslandId = IslandId(1);
+    // M3R's 2 × √s for a 1.65 m Shell and a 0.977325 m bind height at Roadside scale 1.84.
+    const EXPECTED_KICK_MPS: f32 = 1.915_77;
     const PLATEAU_FIREFIGHT: &str =
         include_str!("../../../af_sim/tests/fixtures/plateau_firefight.log");
     const SINK_FLOOD: &str = include_str!("../../../af_sim/tests/fixtures/sink_flood_and_fall.log");
@@ -391,12 +416,24 @@ mod soldiers_events {
         }
         assert_eq!(before.hands[&salvage].living, 1);
 
+        let west_before = StepSample::from_sim(&sim, Seat::West, Layer::Deck);
         sim.step(log.for_tick(sim.tick()));
         let zero = StepSample::from_sim(&sim, Seat::East, Layer::Deck);
         assert_eq!(zero.hands[&salvage].living, 0);
         assert!(zero.hands[&salvage].visible);
         accounting.capture(&before, &zero, sim.events());
         accounting.capture(&before, &zero, sim.events());
+
+        let west_zero = StepSample::from_sim(&sim, Seat::West, Layer::Deck);
+        let mut west = CasualtyEvents::default();
+        west.capture(&west_before, &west_zero, sim.events());
+        let batch = west.drain().next().unwrap();
+        let kick = falls(&batch)
+            .find(|fall| fall.squad == salvage)
+            .unwrap()
+            .impact_velocity_change();
+        assert!(kick.is_finite());
+        assert!((kick.length() - EXPECTED_KICK_MPS).abs() < 0.000_01);
 
         sim.step(log.for_tick(sim.tick()));
         let removed = StepSample::from_sim(&sim, Seat::East, Layer::Deck);
@@ -468,6 +505,11 @@ mod soldiers_events {
         assert_eq!(east.drain().count(), 0);
         let batches: Vec<_> = west.drain().collect();
         let spent: Vec<_> = batches.iter().flat_map(falls).collect();
+        assert!(
+            spent
+                .iter()
+                .all(|fall| fall.impact_velocity_change() == Vec3::ZERO)
+        );
         assert_eq!(
             spent
                 .iter()
@@ -652,26 +694,32 @@ mod soldiers_events {
         let target = hand(Seat::West, 5, true);
         let first = HandSample {
             at: Pos3 {
-                x: 20,
+                x: metres(20),
                 ..Pos3::default()
             },
             ..hand(Seat::East, 5, true)
         };
         let last = HandSample {
             at: Pos3 {
-                x: 40,
+                x: metres(40),
                 ..Pos3::default()
             },
             ..first
         };
         let moved = HandSample {
             at: Pos3 {
-                x: 45,
-                ..Pos3::default()
+                x: metres(45),
+                y: metres(-10),
+                alt: metres(100),
             },
             ..last
         };
         let after = HandSample {
+            at: Pos3 {
+                x: metres(42),
+                y: metres(-6),
+                alt: metres(88),
+            },
             living: 2,
             ..target
         };
@@ -687,18 +735,50 @@ mod soldiers_events {
         );
         let batch = accounting.drain().next().unwrap();
         assert_eq!(slots(&batch), [(FRIEND, 4), (FRIEND, 3), (FRIEND, 2)]);
+        // In Bevy, altitude is Y and the simulation's Y is Z.
+        let expected = Vec3::new(-3.0, -12.0, 4.0) * (EXPECTED_KICK_MPS / 13.0);
         for fall in falls(&batch) {
             assert_eq!(fall.before, target);
             assert_eq!(fall.after, Some(after));
             assert_eq!(fall.cause, Some(LossCause::Combat));
             assert_eq!(fall.impact_from, Some(moved.at));
+            assert!(
+                fall.impact_velocity_change()
+                    .abs_diff_eq(expected, 0.000_01)
+            );
         }
+    }
+
+    #[test]
+    fn an_authorized_volley_at_the_same_position_has_no_kick() {
+        let target = hand(Seat::West, 5, true);
+        let shooter = hand(Seat::East, 5, true);
+        let hurt = HandSample {
+            living: 4,
+            ..target
+        };
+        let mut accounting = CasualtyEvents::default();
+        accounting.capture(
+            &sample(0, &[(FRIEND, target), (ENEMY, shooter)]),
+            &sample(1, &[(FRIEND, hurt), (ENEMY, shooter)]),
+            &[volley(ENEMY, FRIEND)],
+        );
+        let batch = accounting.drain().next().unwrap();
+        let fall = falls(&batch).next().unwrap();
+        assert_eq!(fall.impact_from, Some(target.at));
+        assert_eq!(fall.impact_velocity_change(), Vec3::ZERO);
     }
 
     #[test]
     fn a_concealed_new_or_missing_shooter_vetoes_direction_in_either_volley_order() {
         let target = hand(Seat::West, 5, true);
-        let visible = hand(Seat::East, 5, true);
+        let visible = HandSample {
+            at: Pos3 {
+                x: metres(20),
+                ..Pos3::default()
+            },
+            ..hand(Seat::East, 5, true)
+        };
         let hidden = HandSample {
             visible: false,
             ..visible
@@ -735,7 +815,9 @@ mod soldiers_events {
                 accounting.capture(&before, &after, &volleys);
                 let batch = accounting.drain().next().unwrap();
                 assert_eq!(slots(&batch), [(FRIEND, 4)]);
-                assert_eq!(falls(&batch).next().unwrap().impact_from, None);
+                let fall = falls(&batch).next().unwrap();
+                assert_eq!(fall.impact_from, None);
+                assert_eq!(fall.impact_velocity_change(), Vec3::ZERO);
             }
         }
     }
@@ -754,6 +836,9 @@ mod soldiers_events {
         accounting.capture(&before, &after, &[]);
         let batch = accounting.drain().next().unwrap();
         assert_eq!(slots(&batch), [(FRIEND, 4)]);
+        let fall = falls(&batch).next().unwrap();
+        assert_eq!(fall.cause, None);
+        assert_eq!(fall.impact_velocity_change(), Vec3::ZERO);
         accounting.capture(&after, &after, &stale);
         accounting.capture(&before, &after, &stale);
         accounting.capture(&after, &later, &[]);
@@ -959,6 +1044,7 @@ mod soldiers_events {
                 assert_eq!(fall.after, None);
                 assert_eq!(fall.cause, Some(cause));
                 assert_eq!(fall.impact_from, None);
+                assert_eq!(fall.impact_velocity_change(), Vec3::ZERO);
             }
             assert_eq!(batch.changes.len(), usize::from(living) + 1);
             assert_eq!(
@@ -1015,7 +1101,13 @@ mod soldiers_events {
     #[test]
     fn pooled_flood_damage_falls_at_zero_and_mixed_damage_has_no_kick() {
         let target = hand(Seat::West, 1, true);
-        let shooter = hand(Seat::East, 5, true);
+        let shooter = HandSample {
+            at: Pos3 {
+                x: metres(20),
+                ..Pos3::default()
+            },
+            ..hand(Seat::East, 5, true)
+        };
         for (immune, fired, expected, directional) in [
             (false, false, Some(LossCause::Flood), false),
             (false, true, None, false),
@@ -1048,6 +1140,11 @@ mod soldiers_events {
             let fall = falls(&batch).next().unwrap();
             assert_eq!(fall.cause, expected);
             assert_eq!(fall.impact_from, directional.then_some(shooter.at));
+            if directional {
+                assert!(fall.impact_velocity_change().x < 0.0);
+            } else {
+                assert_eq!(fall.impact_velocity_change(), Vec3::ZERO);
+            }
             if !fired {
                 accounting.capture(
                     &after,

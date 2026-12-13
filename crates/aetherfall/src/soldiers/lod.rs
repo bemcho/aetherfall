@@ -10,7 +10,7 @@ const HIGH_ENTER_PX: f32 = 160.0;
 const HIGH_KEEP_PX: f32 = 130.0;
 const MEDIUM_ENTER_PX: f32 = 18.0;
 const MEDIUM_KEEP_PX: f32 = 13.0;
-const FOREGROUND_SLOTS: u32 = 5;
+const HAND_SLOTS: u8 = 5;
 
 /// Project the nominal standing sole and crown on the rendered support pose.
 /// Use the shared standing height and apply Hand visibility and viewport culling separately.
@@ -140,12 +140,85 @@ impl SkinBudget {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct PendingSwap<'a> {
-    pub(super) tier: LodTier,
-    /// Readiness by stable slot index for the current request. Discard reports
-    /// from cancelled requests, even if a later request uses the same tier.
-    pub(super) ready_slots: &'a [bool],
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SwapRequestId {
+    squad: SquadId,
+    generation: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct PendingSwap {
+    request: SwapRequestId,
+    tier: LodTier,
+    living: u8,
+    ready_slots: [bool; HAND_SLOTS as usize],
+}
+
+impl PendingSwap {
+    fn all_ready(&self, living: u8) -> bool {
+        // Casualties spend slots from the end. Only surviving slots can block a swap.
+        self.ready_slots
+            .get(..usize::from(living))
+            .is_some_and(|slots| slots.iter().all(|&ready| ready))
+    }
+}
+
+/// Keep one tracker for the lifetime of the Hand view, including marker frames.
+#[derive(Default)]
+pub(super) struct SwapReadiness {
+    generation: u64,
+    pending: Option<PendingSwap>,
+}
+
+impl SwapReadiness {
+    pub(super) fn pending(&self) -> Option<&PendingSwap> {
+        self.pending.as_ref()
+    }
+
+    /// Apply a planned reservation. Capture the returned ID in each slot's
+    /// callback when starting a new request. An unchanged request keeps its ID.
+    pub(super) fn apply(&mut self, decision: HandLod, living: u8) -> Option<SwapRequestId> {
+        let Some(tier) = decision.pending else {
+            self.pending = None;
+            return None;
+        };
+        if let Some(swap) = &mut self.pending
+            && swap.request.squad == decision.squad
+            && swap.tier == tier
+        {
+            swap.living = living;
+            return None;
+        }
+
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .expect("LOD request ID exhausted");
+        let request = SwapRequestId {
+            squad: decision.squad,
+            generation: self.generation,
+        };
+        self.pending = Some(PendingSwap {
+            request,
+            tier,
+            living,
+            ready_slots: [false; HAND_SLOTS as usize],
+        });
+        Some(request)
+    }
+
+    /// Accept a completion for a living slot at most once per request.
+    pub(super) fn report_ready(&mut self, request: SwapRequestId, slot: u8) -> bool {
+        let Some(swap) = self.pending.as_mut() else {
+            return false;
+        };
+        if swap.request != request || slot >= swap.living {
+            return false;
+        }
+        swap.ready_slots
+            .get_mut(usize::from(slot))
+            .is_some_and(|ready| !std::mem::replace(ready, true))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -157,7 +230,7 @@ pub(super) struct HandCandidate<'a> {
     pub(super) previous_preference: LodTier,
     pub(super) visible: LodTier,
     /// One reservation for the whole living Hand, including slots still loading.
-    pub(super) pending: Option<PendingSwap<'a>>,
+    pub(super) pending: Option<&'a PendingSwap>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,11 +249,10 @@ pub(super) struct HandLod {
 
 impl HandLod {
     fn from_allocation(hand: HandCandidate<'_>, preferred: LodTier, allocated: LodTier) -> Self {
-        let matching = hand.pending.filter(|swap| swap.tier == allocated);
-        // Casualties spend slots from the end. Only surviving slots can block a swap.
-        let all_ready = matching
-            .and_then(|swap| swap.ready_slots.get(..usize::from(hand.living)))
-            .is_some_and(|slots| slots.iter().all(|&ready| ready));
+        let matching = hand
+            .pending
+            .filter(|swap| swap.request.squad == hand.squad && swap.tier == allocated);
+        let all_ready = matching.is_some_and(|swap| swap.all_ready(hand.living));
         let visible = if allocated == LodTier::Marker || all_ready {
             allocated
         } else {
@@ -255,12 +327,12 @@ pub(super) fn select_hands(
     // The focused Hand spends its share first. Reserve any unused share before
     // admitting the background, or keep room for one future focus at the best fit.
     let mut reserve_tier = LodTier::High;
-    let mut reserve_count = FOREGROUND_SLOTS;
+    let mut reserve_count = u32::from(HAND_SLOTS);
     if let Some(hand) = priority.next_if(|hand| Some(hand.squad) == focused) {
         let allocated = allocate_hand(hand, &mut used);
         if allocated != LodTier::Marker {
             reserve_tier = allocated;
-            reserve_count = FOREGROUND_SLOTS.saturating_sub(u32::from(hand.living));
+            reserve_count = u32::from(HAND_SLOTS.saturating_sub(hand.living));
         }
     }
     budget.allocate_best(&mut used, reserve_tier, reserve_count);
@@ -356,6 +428,27 @@ mod tests {
             visible: LodTier::Marker,
             pending: None,
         }
+    }
+
+    fn advance_focused_hand(
+        budget: SkinBudget,
+        candidate: &mut HandCandidate<'_>,
+        readiness: &mut SwapReadiness,
+    ) -> (HandLod, Option<SwapRequestId>) {
+        let decision = select_hands(
+            budget,
+            SkinUsage::default(),
+            &[],
+            Some(candidate.squad),
+            &[HandCandidate {
+                pending: readiness.pending(),
+                ..*candidate
+            }],
+        )
+        .hands[0];
+        candidate.previous_preference = decision.preferred;
+        candidate.visible = decision.visible;
+        (decision, readiness.apply(decision, candidate.living))
     }
 
     #[test]
@@ -544,53 +637,95 @@ mod tests {
     }
 
     #[test]
-    fn soldiers_motion_swap_follows_zoom_reversals_and_releases_at_marker() {
+    fn soldiers_motion_swap_ignores_late_callbacks_after_a_zoom_reversal() {
+        use LodTier::{High, Medium};
+
+        let budget = budget(5, 5, 430_000);
+        let mut candidate = HandCandidate {
+            visible: Medium,
+            ..hand(1, 160.0)
+        };
+        let mut readiness = SwapReadiness::default();
+        let (decision, request) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!(decision.pending, Some(High));
+        let cancelled = request.unwrap();
+        assert!(readiness.report_ready(cancelled, 0));
+
+        candidate.height_px = 145.0;
+        let (decision, request) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!((decision.visible, decision.pending), (Medium, Some(High)));
+        assert_eq!(request, None);
+
+        candidate.height_px = 129.0;
+        let (decision, _) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!((decision.visible, decision.pending), (Medium, None));
+        assert!(!readiness.report_ready(cancelled, 1));
+
+        candidate.height_px = 145.0;
+        let (decision, _) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!(decision.pending, None);
+
+        candidate.height_px = 160.0;
+        let (_, request) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        let fresh = request.unwrap();
+        assert_ne!(fresh, cancelled);
+        for slot in 0..HAND_SLOTS {
+            assert!(!readiness.report_ready(cancelled, slot));
+        }
+        assert!(!readiness.report_ready(fresh, HAND_SLOTS));
+        for slot in (1..HAND_SLOTS).rev() {
+            assert!(readiness.report_ready(fresh, slot));
+            assert!(!readiness.report_ready(fresh, slot));
+        }
+        let (decision, request) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!((decision.visible, decision.pending), (Medium, Some(High)));
+        assert_eq!(request, None);
+
+        assert!(readiness.report_ready(fresh, 0));
+        let (decision, _) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!((decision.visible, decision.pending), (High, None));
+        assert!(!readiness.report_ready(fresh, 0));
+    }
+
+    #[test]
+    fn soldiers_motion_swap_releases_the_request_at_marker() {
         use LodTier::{High, Marker, Medium};
 
         let budget = budget(5, 5, 430_000);
-        let mut candidate = hand(1, 100.0);
-        let mut visible = Medium;
-        let mut pending = None;
-        let waiting: &[bool] = &[];
-        let partial = [true, false, false, false, false];
-        let ready = [true; 5];
-        for (height, readiness, expected_visible, expected_pending) in [
-            (160.0, waiting, Medium, Some(High)),
-            (145.0, partial.as_slice(), Medium, Some(High)),
-            (129.0, ready.as_slice(), Medium, None),
-            (145.0, waiting, Medium, None),
-            (160.0, waiting, Medium, Some(High)),
-            (145.0, waiting, Medium, Some(High)),
-            (145.0, ready.as_slice(), High, None),
-            (129.0, waiting, High, Some(Medium)),
-            (12.0, ready.as_slice(), Marker, None),
-            (15.0, waiting, Marker, None),
-            (18.0, waiting, Marker, Some(Medium)),
-            (15.0, partial.as_slice(), Marker, Some(Medium)),
-            (15.0, ready.as_slice(), Medium, None),
-        ] {
-            candidate.height_px = height;
-            let plan = select_hands(
-                budget,
-                SkinUsage::default(),
-                &[],
-                Some(candidate.squad),
-                &[HandCandidate {
-                    visible,
-                    pending: pending.map(|tier| PendingSwap {
-                        tier,
-                        ready_slots: readiness,
-                    }),
-                    ..candidate
-                }],
-            );
-            let decision = plan.hands[0];
-            assert_eq!(decision.visible, expected_visible, "at {height} px");
-            assert_eq!(decision.pending, expected_pending, "at {height} px");
-            candidate.previous_preference = decision.preferred;
-            visible = decision.visible;
-            pending = decision.pending;
+        let mut candidate = HandCandidate {
+            visible: High,
+            previous_preference: High,
+            ..hand(1, 129.0)
+        };
+        let mut readiness = SwapReadiness::default();
+        let (decision, request) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!((decision.visible, decision.pending), (High, Some(Medium)));
+        let cancelled = request.unwrap();
+        for slot in 0..HAND_SLOTS {
+            assert!(readiness.report_ready(cancelled, slot));
         }
+
+        candidate.height_px = 12.0;
+        let (decision, _) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!((decision.visible, decision.pending), (Marker, None));
+        assert!(readiness.pending().is_none());
+
+        candidate.height_px = 15.0;
+        let (decision, _) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!((decision.visible, decision.pending), (Marker, None));
+
+        candidate.height_px = 18.0;
+        let (decision, request) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!((decision.visible, decision.pending), (Marker, Some(Medium)));
+        let fresh = request.unwrap();
+        assert!(!readiness.report_ready(cancelled, 0));
+        for slot in 0..HAND_SLOTS {
+            assert!(readiness.report_ready(fresh, slot));
+        }
+
+        candidate.height_px = 15.0;
+        let (decision, _) = advance_focused_hand(budget, &mut candidate, &mut readiness);
+        assert_eq!((decision.visible, decision.pending), (Medium, None));
     }
 
     #[test]
@@ -607,10 +742,16 @@ mod tests {
             living: 3,
             ..hand(2, 100.0)
         };
-        for (living, ready_slots, expected_visible, expected_pending) in [
-            (5, &[true, true, false, true, true], Medium, Some(High)),
-            (4, &[true, true, false, true, true], Medium, Some(High)),
-            (3, &[true, true, true, false, false], High, None),
+        let mut readiness = SwapReadiness::default();
+        let (_, request) = advance_focused_hand(budget, &mut focused, &mut readiness);
+        let request = request.unwrap();
+        for slot in 0..3 {
+            assert!(readiness.report_ready(request, slot));
+        }
+        for (living, expected_visible, expected_pending) in [
+            (5, Medium, Some(High)),
+            (4, Medium, Some(High)),
+            (3, High, None),
         ] {
             focused.living = living;
             let occupied = SkinUsage::for_tier(Medium, u32::from(5 - living));
@@ -621,10 +762,7 @@ mod tests {
                 Some(focused.squad),
                 &[
                     HandCandidate {
-                        pending: Some(PendingSwap {
-                            tier: High,
-                            ready_slots,
-                        }),
+                        pending: readiness.pending(),
                         ..focused
                     },
                     background,
@@ -643,6 +781,8 @@ mod tests {
                 SkinUsage::for_tier(High, u32::from(5 - living))
             );
             assert_eq!(plan.evict_oldest, 1);
+            assert_eq!(readiness.apply(plan.hands[0], living), None);
+            assert!(!readiness.report_ready(request, living));
         }
     }
 
@@ -650,14 +790,18 @@ mod tests {
     fn soldiers_motion_swap_admits_only_whole_hands_within_overlap_budget() {
         use LodTier::{High, Marker, Medium};
 
+        let mut focused = HandCandidate {
+            visible: Medium,
+            ..hand(1, 160.0)
+        };
+        let mut readiness = SwapReadiness::default();
+        let (_, request) =
+            advance_focused_hand(budget(5, 5, 430_000), &mut focused, &mut readiness);
+        assert!(readiness.report_ready(request.unwrap(), 0));
         let candidates = [
             HandCandidate {
-                visible: Medium,
-                pending: Some(PendingSwap {
-                    tier: High,
-                    ready_slots: &[true, false, false, false, false],
-                }),
-                ..hand(1, 160.0)
+                pending: readiness.pending(),
+                ..focused
             },
             hand(2, 100.0),
         ];

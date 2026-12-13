@@ -8,9 +8,10 @@ conditions and pass criteria. Measured results belong in the retained job output
 
 Run the offline tools from the root of this checkout. The summary and matrix
 checker read retained trial directories and print their reports to stdout.
-The walker has a help command that exits without starting a trial.
+The help commands exit without reading trial evidence or starting a trial.
 
 ```bash
+python3 -B tools/summarize_soldier_probe.py --help
 python3 -B tools/check_soldier_matrix.py --help
 bash tools/walk_soldier_probe.sh --help
 ```
@@ -19,8 +20,9 @@ bash tools/walk_soldier_probe.sh --help
 
 Set `EVIDENCE_DIR` to the absolute path of a retained `target/playtest` directory.
 Replace the example trial name with an existing directory to summarize one window.
-Running the summarizer with zero arguments prints usage and exits `2`. Its
-single-argument interface treats `--help` as a directory path.
+Run the summarizer with `-h` or `--help` on its own for usage, required files,
+and exit statuses. Help prints to stdout and exits `0`. Running the summarizer
+with zero arguments prints usage to stderr and exits `2`.
 
 ```bash
 python3 -B tools/summarize_soldier_probe.py \
@@ -30,18 +32,21 @@ python3 -B tools/summarize_soldier_probe.py \
 The matrix checker re-summarizes the raw files and checks the retained walker
 status, settings and host metadata. Pass original `walk-soldier-*` trial
 directories, including failed or partial captures. Select one `--tier` (`high`
-or `medium`) and one `--view` (`close` or `wide`). The defaults are
-`--surface flat --hit idle`. Use separate invocations for other configurations
-and review stock and fixture evidence separately.
+or `medium`) and choose `--view close`, `--view wide` or `--view both`.
+The defaults are `--surface flat --hit idle`. Use separate invocations for other
+configurations and review stock and fixture evidence separately.
 
-For each repeat `1`, `2` and `3`, supply one capsule baseline (its count label
-is ignored) and one animated and one fall capture at each of `1`, `5`, `10` and
-`20` rigs. Include the `40`-rig pairs for the stress report when available.
+For each selected view and each repeat `1`, `2` and `3`, supply one capsule
+baseline (its count label is ignored) and one animated and one fall capture at
+each of `1`, `5`, `10` and `20` rigs. Include the `40`-rig pairs for the stress
+report when available. With `--view both`, close and wide each need their own
+baselines and repeats.
 Match by repeat number across cases. Batch and order may differ. A second capture
-for the same case and repeat is invalid, even across batches. Captures must agree
-on build SHA, asset root, adapter and driver, CPU model and architecture, power
-profile, and display and settings metadata. Native captures must show the current
-display at 1920 × 1080 and request fullscreen with VSync off.
+for the same view, case and repeat is invalid, even across batches. Primary
+captures must agree within and across selected views on recorded build SHA,
+asset root, adapter and driver, CPU model and architecture, power profile, and
+display and settings metadata. Native captures must show the current display at
+1920 × 1080 and request fullscreen with VSync off.
 
 This Bash example collects retained medium, close, flat, idle trials from one
 directory. `nullglob` drops unmatched patterns so the checker can report missing
@@ -53,6 +58,15 @@ shopt -s nullglob
 python3 -B tools/check_soldier_matrix.py --tier medium --view close \
   "$EVIDENCE_DIR"/walk-soldier-capsule-medium-close-{1,5,10,20,40}-flat-idle-r[123]-o[0-9]* \
   "$EVIDENCE_DIR"/walk-soldier-{animated,fall}-medium-close-{1,5,10,20,40}-flat-idle-r[123]-o[0-9]*
+```
+
+To check both views for the same tier, surface and hit, include both sets of
+retained directories. A missing view appears as missing baselines and repeats.
+
+```bash
+shopt -s nullglob
+python3 -B tools/check_soldier_matrix.py --tier medium --view both \
+  "$EVIDENCE_DIR"/walk-soldier-{capsule,animated,fall}-medium-{close,wide}-{1,5,10,20,40}-flat-idle-r[123]-o[0-9]*
 ```
 
 Run the focused Python suites with synthetic evidence from the checkout root.
@@ -189,12 +203,13 @@ The summary, walk and matrix checker use the first applicable code in this order
 4. **`0` · Complete within the tool's thresholds.** The summary covers one
    window and the walk aggregates all requested trials and rounds. For the
    matrix checker, all three capsule baselines and all animated and fall
-   repeats through `20` must pass.
+   repeats through `20` must pass in each selected view, with compatible
+   metadata across views.
 
-The matrix checker prints `40-rig stress only` with its own status code. That
-status affects neither the checker's process exit nor its timing candidate. The
-walk's aggregate includes every requested trial, including stress trials. Read
-the individual trial statuses and the matrix's separate stress result.
+The matrix checker prints `40-rig stress only` with its own status code for each
+selected view. That status affects neither the checker's process exit nor its
+timing candidate. The walk's aggregate includes every requested trial, including
+stress trials. Read the individual trial statuses and the matrix's stress results.
 
 ## Capacity decision
 
@@ -203,6 +218,12 @@ counts through 20 after the capsule baseline passes. It reports `none` below
 5. A higher passing count cannot bridge a failed or missing lower count. A
 candidate can appear alongside a nonzero matrix exit when a higher count fails
 or is incomplete.
+
+With `--view both`, the checker reports each view's prefix and timing candidate
+plus their common result. The common prefix is the lower of the two, and the
+same minimum of 5 applies. Incompatible close and wide metadata invalidate the
+common result and clear its candidate. The process exit uses the same precedence
+across both views, with invalid input first.
 
 For the eventual capacity decision, aim for 10 and require at least 5 for one
 focused Hand. Keep the highest visibly beneficial tier and solver settings that

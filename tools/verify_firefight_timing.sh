@@ -3,8 +3,9 @@
 set -euo pipefail
 
 status=0
+# Keep the test name in libtest output even when Cargo runs quietly.
 output=$(cargo test -p af_sim --release --test plateau_firefight -- \
-  --ignored --nocapture --exact twenty_a_side_step_time) || status=$?
+  --ignored --nocapture --format=pretty --exact twenty_a_side_step_time) || status=$?
 printf '%s\n' "$output"
 if ((status != 0)); then
   exit "$status"

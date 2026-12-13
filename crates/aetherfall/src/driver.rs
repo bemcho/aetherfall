@@ -20,9 +20,13 @@ use gt_settings::settings_closed;
 use crate::{
     AppState, MatchSystems,
     args::Flags,
+    convert::metres,
     pause::pause_closed,
     script::{ScriptAct, ScriptEvent},
 };
+
+const PREVIEW_SCENARIO_PATH: &str = "data/scenarios/plateau_firefight.ron";
+const PREVIEW_SCENARIO: &str = include_str!("../../../data/scenarios/plateau_firefight.ron");
 
 #[derive(Resource)]
 pub struct Match {
@@ -96,6 +100,35 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         );
+    if !flags.battle_requested {
+        app.add_systems(OnEnter(AppState::Match), frame_preview_battle);
+    }
+}
+
+fn frame_preview_battle(game: Res<Match>, mut looks: MessageWriter<LookAt>) {
+    let Some(spawn) = game
+        .log
+        .setup
+        .scenario
+        .squads
+        .iter()
+        .find(|spawn| spawn.seat == game.human)
+    else {
+        return;
+    };
+    let Some(island) = game
+        .sim
+        .islands()
+        .iter()
+        .find(|island| island.id == spawn.at.island)
+    else {
+        return;
+    };
+    looks.write(LookAt {
+        x_m: metres(island.centre.x),
+        y_m: metres(island.centre.y),
+        distance_m: 260.0,
+    });
 }
 
 fn step_match(
@@ -307,6 +340,11 @@ fn build_match_with_warning(flags: &Flags) -> Result<(Match, Option<&'static str
                     .map_err(|error| format!("{}: {error}", path.display()))?;
                 (path.display().to_string(), scenario)
             }
+            None if !flags.battle_requested => {
+                let scenario = ron::from_str::<Scenario>(PREVIEW_SCENARIO)
+                    .map_err(|error| format!("{PREVIEW_SCENARIO_PATH}: {error}"))?;
+                (PREVIEW_SCENARIO_PATH.to_owned(), scenario)
+            }
             None => ("--scenario".to_owned(), Scenario::default()),
         };
         let setup = MatchSetup {
@@ -496,8 +534,8 @@ mod tests {
     }
 
     #[test]
-    fn a_match_without_a_scenario_has_seven_decks_and_no_squads() {
-        let game = build_match(&flags(&[])).unwrap();
+    fn a_direct_match_without_a_scenario_has_seven_decks_and_no_squads() {
+        let game = build_match(&flags(&["--skip-menu"])).unwrap();
         assert_eq!(game.sim.islands().len(), 7);
         assert_eq!(game.sim.squads().count(), 0);
     }

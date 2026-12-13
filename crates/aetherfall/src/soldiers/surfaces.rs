@@ -10,7 +10,7 @@ use af_sim::{
     map::{Island, Section, SectionState},
 };
 use bevy::{
-    math::{Quat, Vec3, Vec3Swizzles},
+    math::{Quat, Vec2, Vec3, Vec3Swizzles},
     prelude::Transform,
 };
 
@@ -27,6 +27,49 @@ pub(crate) struct DeckSlab {
     rotation: Quat,
     /// Half extents of the plate along its own axes: width, thickness, depth.
     half: Vec3,
+}
+
+/// A match's current deck geometry, shared by every active fall and frozen pose.
+#[derive(Default)]
+pub(crate) struct DeckSlabRegistry {
+    slabs: BTreeMap<SectionId, DeckSlab>,
+}
+
+impl DeckSlabRegistry {
+    /// Replace the snapshot with the current unscaled section roots. Missing,
+    /// gone and invalid sections drop out. The first valid slab for an ID wins.
+    pub(crate) fn refresh<'a>(
+        &mut self,
+        poses: impl IntoIterator<Item = (&'a Island, &'a Section, &'a Transform)>,
+    ) {
+        self.slabs =
+            unique_slabs(poses.into_iter().filter_map(|(island, section, root)| {
+                DeckSlab::for_section(island, section, root)
+            }));
+    }
+
+    /// Resolve a frozen pose's original support even outside every active sweep.
+    pub(crate) fn get(&self, section: SectionId) -> Option<&DeckSlab> {
+        self.slabs.get(&section)
+    }
+
+    /// Return one proxy slab per section reached by any active fall, in ID order.
+    pub(crate) fn slabs_in_reach(&self, reaches: &[SweptReach]) -> Vec<DeckSlab> {
+        self.slabs
+            .values()
+            .filter(|slab| {
+                reaches
+                    .iter()
+                    .any(|reach| reach.is_valid() && reach.touches(slab))
+            })
+            .copied()
+            .collect()
+    }
+
+    /// Drop all supports on match reset.
+    pub(crate) fn clear(&mut self) {
+        self.slabs.clear();
+    }
 }
 
 /// A world-space segment with a conservative margin in the slab's local axes.
@@ -77,6 +120,42 @@ impl DeckSlab {
         Transform::from_translation(centre).with_rotation(self.rotation)
     }
 
+    /// Average world-space velocity (m/s) over two consecutive rendered slab poses.
+    /// `local_slot` is the current sole position on the slab and `accepted_travel`
+    /// is its accepted displacement over the same interval, both in slab X/Z metres.
+    /// Pass `Some(Vec2::ZERO)` for a stationary slot and `None` when a teleport or
+    /// other discontinuity invalidates the interval. Use world poses before any
+    /// camera-relative projection. Invalid intervals and support changes yield zero.
+    pub(crate) fn inherited_velocity_at(
+        &self,
+        previous: &Self,
+        local_slot: Vec2,
+        accepted_travel: Option<Vec2>,
+        seconds: f32,
+    ) -> Vec3 {
+        let Some(travel) = accepted_travel else {
+            return Vec3::ZERO;
+        };
+        if self.section != previous.section || !seconds.is_finite() || seconds <= 0.0 {
+            return Vec3::ZERO;
+        }
+
+        let slot = Vec3::new(local_slot.x, 0.0, local_slot.y);
+        let travel = Vec3::new(travel.x, 0.0, travel.y);
+        // Difference the two world positions in parts to keep small local
+        // displacements from rounding away at a large world origin. The previous
+        // offset is the current local slot minus travel, rotated by the old pose.
+        let translation = self.origin - previous.origin;
+        let rotation = self.rotation * slot - previous.rotation * slot;
+        let displacement = translation + rotation + previous.rotation * travel;
+        let velocity = displacement / seconds;
+        if velocity.is_finite() {
+            velocity
+        } else {
+            Vec3::ZERO
+        }
+    }
+
     /// Intersect a world vertical line with the finite, upward-facing top.
     pub(crate) fn top_height(&self, x: f32, z: f32) -> Option<f32> {
         // Use the same local ray projection as DeckSurface::height_at.
@@ -109,6 +188,13 @@ impl DeckSlab {
 }
 
 impl SweptReach {
+    fn is_valid(&self) -> bool {
+        self.from.is_finite()
+            && self.to.is_finite()
+            && self.margin.is_finite()
+            && self.margin >= 0.0
+    }
+
     fn touches(&self, slab: &DeckSlab) -> bool {
         // Clip the whole segment against the solid in its local frame. Both
         // endpoints can lie outside when a fast sweep crosses the plate.
@@ -127,22 +213,22 @@ pub(crate) fn slabs_in_reach(
     candidates: impl IntoIterator<Item = DeckSlab>,
     reach: &SweptReach,
 ) -> Vec<DeckSlab> {
-    if !(reach.from.is_finite()
-        && reach.to.is_finite()
-        && reach.margin.is_finite()
-        && reach.margin >= 0.0)
-    {
+    if !reach.is_valid() {
         return Vec::new();
     }
 
+    unique_slabs(candidates)
+        .into_values()
+        .filter(|slab| reach.touches(slab))
+        .collect()
+}
+
+fn unique_slabs(candidates: impl IntoIterator<Item = DeckSlab>) -> BTreeMap<SectionId, DeckSlab> {
     let mut unique = BTreeMap::new();
     for slab in candidates {
         unique.entry(slab.section).or_insert(slab);
     }
     unique
-        .into_values()
-        .filter(|slab| reach.touches(slab))
-        .collect()
 }
 
 // Slab method: clip the segment's parameter span against each axis pair.
@@ -166,18 +252,16 @@ fn clip_axis(start: f32, delta: f32, lo: f32, hi: f32, span: &mut (f32, f32)) ->
 mod tests {
     use std::time::Duration;
 
-    use af_sim::{
-        Sim,
-        data::GameData,
-        trace::{MatchSetup, Scenario},
-    };
-    use bevy::math::Vec2;
-
     use super::*;
     use crate::{
         convert::{lean_rad, metres},
         pick::DeckSurface,
         soldier_retirement::{Action, Decision, Ending, Phase, Retirement, Signals},
+    };
+    use af_sim::{
+        Sim,
+        data::GameData,
+        trace::{MatchSetup, Scenario},
     };
 
     // The Sink's north and south sections: 150 by 76 m and 150 by 74 m, flush at z = 206 m, with
@@ -249,6 +333,102 @@ mod tests {
         let half = deck.half_extents();
         [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
             .map(|(x, z)| pose.transform_point(Vec3::new(x * half.x, half.y, z * half.z)))
+    }
+
+    #[test]
+    fn soldiers_surfaces_stationary_slot_inherits_translation_and_offset_turn() {
+        let previous = at_rest(&match_start(), SOUTH);
+        let current = DeckSlab {
+            origin: previous.origin + Vec3::new(3.0, -2.0, 1.0),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            ..previous
+        };
+        let stationary = Some(Vec2::ZERO);
+        let offset = Vec2::new(4.0, 2.0);
+
+        assert_eq!(
+            previous.inherited_velocity_at(&previous, offset, stationary, 0.5),
+            Vec3::ZERO
+        );
+        assert_eq!(
+            current.inherited_velocity_at(&previous, Vec2::ZERO, stationary, 0.5),
+            Vec3::new(6.0, -4.0, 2.0)
+        );
+        // The quarter turn takes local (4, 2) to world offset (2, 0, -4).
+        let offset_velocity = current.inherited_velocity_at(&previous, offset, stationary, 0.5);
+        assert!(offset_velocity.abs_diff_eq(Vec3::new(2.0, -4.0, -10.0), 1e-5));
+    }
+
+    #[test]
+    fn soldiers_surfaces_moving_slot_inherits_accepted_travel_once() {
+        let previous = at_rest(&match_start(), SOUTH);
+        let current = DeckSlab {
+            origin: previous.origin + Vec3::new(3.0, -2.0, 1.0),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            ..previous
+        };
+        let offset = Vec2::new(4.0, 2.0);
+        let travel = Some(Vec2::new(1.0, -1.0));
+
+        // The previous offset was (3, 0, 3) and the turned offset is (2, 0, -4).
+        let combined = current.inherited_velocity_at(&previous, offset, travel, 0.5);
+        assert!(combined.abs_diff_eq(Vec3::new(4.0, -4.0, -12.0), 1e-5));
+
+        // On an already turned deck, only the step contributes to velocity.
+        let local_only = current.inherited_velocity_at(&current, offset, travel, 0.5);
+        assert!(local_only.abs_diff_eq(Vec3::new(-2.0, 0.0, -2.0), 1e-5));
+    }
+
+    #[test]
+    fn soldiers_surfaces_inheritance_rejects_invalid_duration_or_nonfinite_motion() {
+        let deck = at_rest(&match_start(), SOUTH);
+        let offset = Vec2::new(4.0, 2.0);
+        let travel = Some(Vec2::new(8.0, 0.0));
+        for seconds in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::MIN_POSITIVE] {
+            assert_eq!(
+                deck.inherited_velocity_at(&deck, offset, travel, seconds),
+                Vec3::ZERO,
+                "duration: {seconds}"
+            );
+        }
+        for (offset, travel) in [
+            (Vec2::NAN, travel),
+            (offset, Some(Vec2::splat(f32::INFINITY))),
+        ] {
+            assert_eq!(
+                deck.inherited_velocity_at(&deck, offset, travel, 0.5),
+                Vec3::ZERO
+            );
+        }
+    }
+
+    #[test]
+    fn soldiers_surfaces_inheritance_resets_on_support_change_and_discontinuity() {
+        let sim = match_start();
+        let (north, south) = (at_rest(&sim, NORTH), at_rest(&sim, SOUTH));
+        let offset = Vec2::new(4.0, 2.0);
+        let travel = Some(Vec2::X * 0.25);
+        assert_eq!(
+            south.inherited_velocity_at(&north, offset, travel, 0.05),
+            Vec3::ZERO
+        );
+
+        let relocated = DeckSlab {
+            origin: south.origin + Vec3::splat(1_000.0),
+            ..south
+        };
+        assert_eq!(
+            relocated.inherited_velocity_at(&south, offset, None, 0.05),
+            Vec3::ZERO
+        );
+        let descended = DeckSlab {
+            origin: relocated.origin - Vec3::Y * 0.25,
+            ..relocated
+        };
+        assert_eq!(
+            descended.inherited_velocity_at(&relocated, offset, travel, 0.05),
+            Vec3::new(5.0, -5.0, 0.0)
+        );
     }
 
     #[test]
@@ -453,6 +633,93 @@ mod tests {
     }
 
     #[test]
+    fn soldiers_surfaces_registry_unions_overlapping_sweeps_in_section_order() {
+        let sim = match_start();
+        let (north, south) = (&sim.sections()[NORTH], &sim.sections()[SOUTH]);
+        let island = &sim.islands()[usize::from(south.island.0)];
+        let north_root = rest_root(&section_slab(island, north));
+        let south_root = rest_root(&section_slab(island, south));
+        let duplicate_root = south_root.with_translation(south_root.translation + Vec3::Y * 10.0);
+        let mut registry = DeckSlabRegistry::default();
+        registry.refresh([
+            (island, south, &south_root),
+            (island, north, &north_root),
+            (island, south, &duplicate_root),
+        ]);
+
+        let north_only = sweep([0.0, 342.0, 150.0], [0.0, 338.0, 150.0], 0.0);
+        let south_only = sweep([0.0, 342.0, 250.0], [0.0, 338.0, 250.0], 0.0);
+        let seam = sweep([0.0, 343.0, 206.0], [0.0, 337.0, 206.0], 0.5);
+        let expected = [at_rest(&sim, NORTH), at_rest(&sim, SOUTH)];
+        assert_eq!(registry.slabs_in_reach(&[south_only, north_only]), expected);
+        assert_eq!(
+            registry.slabs_in_reach(&[north_only, seam, south_only, seam]),
+            expected
+        );
+
+        let over_duplicate = sweep([0.0, 351.0, 250.0], [0.0, 349.0, 250.0], 0.0);
+        let past_rim = sweep([76.0, 342.0, 206.0], [76.0, 338.0, 206.0], 0.5);
+        let invalid = SweptReach {
+            margin: f32::NAN,
+            ..seam
+        };
+        assert!(
+            registry
+                .slabs_in_reach(&[over_duplicate, past_rim, invalid])
+                .is_empty()
+        );
+        assert!(registry.slabs_in_reach(&[]).is_empty());
+        assert_eq!(registry.slabs_in_reach(&[invalid, seam]), expected);
+        assert_eq!(registry.get(south.id), Some(&expected[1]));
+    }
+
+    #[test]
+    fn soldiers_surfaces_registry_replaces_previous_snapshot_and_clears_on_reset() {
+        let sim = match_start();
+        let (north, south) = (&sim.sections()[NORTH], &sim.sections()[SOUTH]);
+        let island = &sim.islands()[usize::from(south.island.0)];
+        let north_root = rest_root(&section_slab(island, north));
+        let south_root = rest_root(&section_slab(island, south));
+        let mut registry = DeckSlabRegistry::default();
+        registry.refresh([(island, north, &north_root), (island, south, &south_root)]);
+        let north_reach = sweep([0.0, 341.0, 150.0], [0.0, 339.0, 150.0], 0.0);
+        let south_reach = sweep([0.0, 341.0, 250.0], [0.0, 339.0, 250.0], 0.0);
+        assert_eq!(registry.slabs_in_reach(&[north_reach]).len(), 1);
+
+        // A missing root and an invalid current pose both remove prior entries.
+        let invalid_root = south_root.with_translation(Vec3::NAN);
+        registry.refresh([(island, south, &invalid_root)]);
+        assert_eq!(registry.get(north.id), None);
+        assert_eq!(registry.get(south.id), None);
+        assert!(
+            registry
+                .slabs_in_reach(&[north_reach, south_reach])
+                .is_empty()
+        );
+
+        registry.refresh([(island, north, &north_root), (island, south, &south_root)]);
+        registry.clear();
+        assert_eq!(registry.get(north.id), None);
+        assert_eq!(registry.get(south.id), None);
+        assert!(
+            registry
+                .slabs_in_reach(&[north_reach, south_reach])
+                .is_empty()
+        );
+
+        // In the next match this ID can refer to a section at a different pose.
+        let next_root = south_root.with_translation(south_root.translation + Vec3::Y * 10.0);
+        registry.refresh([(island, south, &next_root)]);
+        let next_slab = DeckSlab::for_section(island, south, &next_root).unwrap();
+        assert_eq!(registry.get(south.id), Some(&next_slab));
+        assert!(
+            registry
+                .slabs_in_reach(&[north_reach, south_reach])
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn soldiers_surfaces_a_falling_plate_follows_its_pose_then_leaves_reach_when_gone() {
         let sim = match_start();
         let section = sim.sections()[SOUTH];
@@ -559,11 +826,16 @@ mod tests {
         let south = sim.sections()[SOUTH];
         let island = &sim.islands()[usize::from(south.island.0)];
         let south_deck = at_rest(&sim, SOUTH);
+        let south_root = rest_root(&section_slab(island, &south));
         let north_slab = section_slab(island, &north);
         let mut north_root = rest_root(&north_slab);
         north_root.translation.z += 2.0;
         let north_deck = DeckSlab::for_section(island, &north, &north_root).unwrap();
         let (x, z) = (0.0, 207.0);
+        let reach = sweep([x, 341.0, z], [x, 339.0, z], 0.5);
+        let mut registry = DeckSlabRegistry::default();
+        registry.refresh([(island, &north, &north_root), (island, &south, &south_root)]);
+        assert_eq!(registry.slabs_in_reach(&[reach]), [north_deck, south_deck]);
         assert_eq!(south_deck.top_height(x, z), Some(340.0));
         assert_eq!(north_deck.top_height(x, z), Some(340.0));
 
@@ -591,9 +863,12 @@ mod tests {
         root.rotation = Quat::from_rotation_x(lean_rad(south.half, 1, 3_000));
         let lowered = DeckSlab::for_section(island, &descending, &root).unwrap();
         assert_eq!(lowered.top_section_at(x, z), Some(south.id));
-        let reach = sweep([x, 341.0, z], [x, 339.0, z], 0.5);
-        let nearby = slabs_in_reach([lowered, north_deck], &reach);
+        registry.refresh([(island, &north, &north_root), (island, &descending, &root)]);
+        let nearby = registry.slabs_in_reach(&[reach]);
         assert_eq!(nearby, [north_deck]);
+        assert_eq!(registry.get(south.id), Some(&lowered));
+        let down = sweep([x, 315.0, z], [x, 305.0, z], 0.0);
+        assert_eq!(registry.slabs_in_reach(&[down]), [lowered]);
 
         let descending_sections = [north, descending];
         let paused = Signals {
@@ -618,7 +893,9 @@ mod tests {
             state: SectionState::Gone,
             ..south
         };
-        assert!(DeckSlab::for_section(island, &gone, &root).is_none());
+        registry.refresh([(island, &north, &north_root), (island, &gone, &root)]);
+        assert_eq!(registry.get(south.id), None);
+        assert_eq!(registry.slabs_in_reach(&[reach, down]), [north_deck]);
         let removed_sections = [north, gone];
         let removed = retirement.advance(Signals {
             sections: &removed_sections,

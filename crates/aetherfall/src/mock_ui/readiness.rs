@@ -1,15 +1,19 @@
 use bevy::{
+    ecs::system::SystemParam,
     image::TextureAtlasLayout,
     prelude::*,
     text::{FontSource, TextElement},
     ui::ComputedStackIndex,
 };
 
+use super::observed::{self, Observed};
+
 #[derive(Resource)]
 pub(super) struct MockReadiness {
-    board: u8,
+    pub(super) board: u8,
     previous: Option<Vec<NodeGeometry>>,
     ready: bool,
+    pub(super) stable: bool,
 }
 
 #[derive(PartialEq)]
@@ -38,13 +42,26 @@ type BoardNodes<'w, 's> = Query<
     ),
 >;
 
+#[derive(SystemParam)]
+struct BoardAssets<'w> {
+    fonts: Res<'w, Assets<Font>>,
+    images: Res<'w, Assets<Image>>,
+    atlases: Res<'w, Assets<TextureAtlasLayout>>,
+}
+
 pub(super) fn add(app: &mut App, board: u8) {
+    observed::configure(app, board);
     app.insert_resource(MockReadiness {
         board,
         previous: None,
         ready: false,
-    })
-    .add_systems(Last, check_readiness);
+        stable: false,
+    });
+    if app.world().contains_resource::<Observed>() {
+        app.add_systems(Last, (check_readiness, observed::export).chain());
+    } else {
+        app.add_systems(Last, check_readiness);
+    }
 }
 
 impl MockReadiness {
@@ -56,16 +73,20 @@ impl MockReadiness {
 
 fn check_readiness(
     mut readiness: ResMut<MockReadiness>,
+    observer: Option<Res<Observed>>,
     nodes: BoardNodes,
     mut text: TextUiReader,
     inline_images: Query<&InlineImage>,
-    fonts: Res<Assets<Font>>,
-    images: Res<Assets<Image>>,
-    atlases: Res<Assets<TextureAtlasLayout>>,
+    BoardAssets {
+        fonts,
+        images,
+        atlases,
+    }: BoardAssets,
 ) {
-    if readiness.ready {
+    if readiness.ready && !observer.as_ref().is_some_and(|observer| observer.active()) {
         return;
     }
+    readiness.stable = false;
 
     // Last samples layout, clipping and stack order after PostUpdate has finished.
     let mut geometry = Vec::new();
@@ -119,11 +140,13 @@ fn check_readiness(
 
     geometry.sort_unstable_by_key(|node| node.entity);
     let current = (!geometry.is_empty()).then_some(geometry);
-    if current.is_some() && current == readiness.previous {
+    readiness.stable = current.is_some() && current == readiness.previous;
+    readiness.previous = current;
+    if readiness.stable && !readiness.ready {
         readiness.ready = true;
-        readiness.previous = None;
         info!("Mock ready board={}", readiness.board);
-    } else {
-        readiness.previous = current;
+        if observer.is_none() {
+            readiness.previous = None;
+        }
     }
 }

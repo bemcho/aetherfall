@@ -958,12 +958,38 @@ class CommandLineTests(ProbeCase):
         self.assertNotIn("within thresholds", out)
 
     def test_usage_errors_are_invalid(self):
-        for args in ([], ["a", "b"]):
+        for args in ([], ["a", "b"], ["--help", "a"]):
             with self.subTest(args=args):
                 code, out, err = self.run_main(args)
                 self.assertEqual(code, 2)
                 self.assertEqual(out, "")
                 self.assertIn("usage:", err)
+
+    def test_help_skips_evidence_reads(self):
+        for flag in ("-h", "--help"):
+            with self.subTest(flag=flag), mock.patch.object(tool, "summarize") as summarize:
+                code, _, _ = self.run_main([flag])
+                summarize.assert_not_called()
+                self.assertEqual(code, 0)
+
+    def test_script_help_describes_retained_trials(self):
+        for flag in ("-h", "--help"):
+            with self.subTest(flag=flag):
+                done = subprocess.run(
+                    [sys.executable, "-I", str(SCRIPT), flag],
+                    capture_output=True, text=True, timeout=120, check=False,
+                )
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(done.stderr, "")
+                for detail in (
+                    "usage:", "-h, --help",
+                    "target/playtest/walk-soldier-<trial>-r<repeat>-o<order>-<batch>",
+                    "probe.csv", "frames.csv", "game.log", "host.txt", "vram.csv",
+                    "draw-calls.csv", "draw_calls",
+                    "2  invalid", "3  incomplete", "4  over budget", "0  complete",
+                    "target/playtest/walk-soldier-fall-medium-close-5-flat-idle-r1-o4-example",
+                ):
+                    self.assertIn(detail, done.stdout)
 
     def test_a_failure_outside_the_checks_is_invalid(self):
         with mock.patch.object(tool, "summarize", side_effect=RuntimeError("boom")):
