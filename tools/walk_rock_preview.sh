@@ -8,6 +8,13 @@ out="$tree/target/playtest/walk-$tag"
 log="$out/game.log"
 
 steps='waitlog:Home\sready:30 sleep:1 shot:home-start
+key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1 shot:sky-on
+key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30
+key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sopened$:30 sleep:1 shot:home-overview
+key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sclosed$:30
+key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-open
+key:F5:0.2 waitlog:(?:^|:\s)Science\sBench\sadvanced$:30 sleep:1 shot:bench-progress
+key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30 sleep:1 shot:home-closed
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-1
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-1
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-2
@@ -21,21 +28,56 @@ ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
     -r 'Home ready' -i "$steps"
 
+# Bevy reports shader and render failures at ERROR. Also catch diagnostics
+# printed outside tracing or logged as recoverable shader/pipeline failures.
+if ! awk '
+    { line = tolower($0) }
+    /(^|[[:space:]])ERROR([[:space:]]|:)/ ||
+    line ~ /panicked at|wgpu (error|validation error)|shadererror|rendererror/ ||
+    line ~ /(shader|render(er| pipeline)?)[^:]* (error|failed|failure)/ ||
+    line ~ /(error (processing|compiling|loading)|failed to (process|compile|load)) shader/ {
+        print
+        failed = 1
+    }
+    END { exit failed }
+' "$log" >&2; then
+    printf '%s\n' "Rock City preview game errors in $log" >&2
+    exit 1
+fi
+
+# Compare all occurrences, including any duplicates the live waits skipped.
 expected='Agent playtest quit shortcut: F12
 Home ready
+Home sky enabled
+Home sky disabled
+Home overview opened
+Home overview closed
+Science Bench opened
+Science Bench advanced
+Science Bench closed
 Game ready
 Home ready
 Game ready
 Home ready'
-actual=$(sed -nE 's/.*(Agent playtest quit shortcut: F12|Home ready|Game ready)$/\1/p' "$log")
+actual=$(awk -v expected="$expected" '
+    BEGIN {
+        count = split(expected, lines, "\n")
+        for (i = 1; i <= count; i++) markers[lines[i]] = 1
+    }
+    {
+        sub(/^[^[:space:]]+[[:space:]]+INFO[[:space:]]+[^[:space:]]+: /, "")
+        if ($0 in markers) print
+    }
+' "$log")
 if [ "$actual" != "$expected" ]; then
     printf '%s\n' "Unexpected Rock City preview log sequence in $log" "$actual" >&2
     exit 1
 fi
 
-for shot in home-start battle-1 home-return-1 battle-2 home-return-2; do
+for shot in home-start sky-on home-overview bench-open bench-progress home-closed \
+    battle-1 home-return-1 battle-2 home-return-2; do
     path="$out/$tag-$shot.png"
-    if [ ! -s "$path" ]; then
+    if [ ! -f "$path" ] || [ ! -s "$path" ]; then
         printf '%s\n' "Missing Rock City preview screenshot $path" >&2
         exit 1
     fi
