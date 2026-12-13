@@ -336,16 +336,14 @@ impl ShellRig {
             .get_resource::<WorldInstanceSpawner>()
             .filter(|spawner| spawner.instance_is_ready(ready.instance_id))
             .ok_or(ShellRigError::StaleInstance)?;
-        Self::resolve(world, spawner.iter_instance_entities(ready.instance_id))
+        let instance_entities: Vec<_> = spawner.iter_instance_entities(ready.instance_id).collect();
+        Self::resolve(world, &instance_entities)
     }
 
-    fn resolve(
-        world: &World,
-        entities: impl Iterator<Item = Entity>,
-    ) -> Result<Self, ShellRigError> {
+    fn resolve(world: &World, instance_entities: &[Entity]) -> Result<Self, ShellRigError> {
         let mut player = None;
         let mut skin: Option<&SkinnedMesh> = None;
-        for entity in entities {
+        for &entity in instance_entities {
             if world.get::<AnimationPlayer>(entity).is_some() && player.replace(entity).is_some() {
                 return Err(ShellRigError::Player);
             }
@@ -376,7 +374,8 @@ impl ShellRig {
         }
         for ((joint, name), parent) in joints.into_iter().zip(JOINTS).zip(JOINT_PARENTS) {
             let expected_parent = parent.map_or(player, |index| joints[index]);
-            if world.get::<Name>(joint).map(Name::as_str) != Some(name)
+            if !instance_entities.contains(&joint)
+                || world.get::<Name>(joint).map(Name::as_str) != Some(name)
                 || world.get::<ChildOf>(joint).map(ChildOf::parent) != Some(expected_parent)
                 || world.get::<AnimatedBy>(joint).map(|owner| owner.0) != Some(player)
             {
@@ -765,9 +764,9 @@ mod tests {
         let mut reordered = original.clone();
         reordered.joints.swap(0, 1);
 
-        let assert_skin_error = |app: &mut App, case: &str| {
+        let assert_rejected = |app: &mut App, case: &str, error: ShellRigError| {
             let result = bind(app, ShellTier::High, root, &ready);
-            assert!(matches!(result, Err(ShellRigError::Skin)), "{case}");
+            assert_eq!(result.err(), Some(error), "{case}");
             let world = app.world();
             let observed = world.resource::<Observed>();
             assert!(observed.graph_inserts.is_empty(), "{case}");
@@ -786,19 +785,18 @@ mod tests {
             ("inverse bind handle", different_handle),
         ] {
             app.world_mut().entity_mut(second).insert(skin);
-            assert_skin_error(&mut app, case);
+            assert_rejected(&mut app, case, ShellRigError::Skin);
         }
 
         // Keep both primitives on the original shared handle while changing its contents.
-        let expected_joints = original.joints.clone();
         let bindposes_id = original.inverse_bindposes.id();
-        app.world_mut().entity_mut(second).insert(original);
+        app.world_mut().entity_mut(second).insert(original.clone());
         let valid_bindposes = app
             .world_mut()
             .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
             .remove(bindposes_id)
             .unwrap();
-        assert_skin_error(&mut app, "missing inverse bind asset");
+        assert_rejected(&mut app, "missing inverse bind asset", ShellRigError::Skin);
 
         let short = matrices[..matrices.len() - 1].to_vec();
         let mut long = matrices.clone();
@@ -814,17 +812,41 @@ mod tests {
                 .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
                 .insert(bindposes_id, matrices.into())
                 .unwrap();
-            assert_skin_error(&mut app, case);
+            assert_rejected(&mut app, case, ShellRigError::Skin);
         }
 
-        // Restore the loaded asset and retry the same ready event.
         app.world_mut()
             .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
             .insert(bindposes_id, valid_bindposes)
             .unwrap();
+
+        // The extra head matches the rig links but was spawned outside the scene instance.
+        let foreign_head = app
+            .world_mut()
+            .spawn((
+                Name::new("head"),
+                ChildOf(original.joints[3]),
+                AnimatedBy(player),
+            ))
+            .id();
+        let mut foreign_skin = original.clone();
+        foreign_skin.joints[4] = foreign_head;
+        for primitive in [first, second] {
+            app.world_mut()
+                .entity_mut(primitive)
+                .insert(foreign_skin.clone());
+        }
+        assert_rejected(&mut app, "foreign head", ShellRigError::Joint("head"));
+
+        // Restore the shared skin and retry the same ready event.
+        for primitive in [first, second] {
+            app.world_mut()
+                .entity_mut(primitive)
+                .insert(original.clone());
+        }
         let rig = bind(&mut app, ShellTier::High, root, &ready).unwrap();
         assert_eq!(rig.player, player);
-        assert_eq!(rig.joints.as_slice(), expected_joints.as_slice());
+        assert_eq!(rig.joints.as_slice(), original.joints.as_slice());
         let world = app.world();
         let observed = world.resource::<Observed>();
         assert_eq!(observed.graph_inserts, [player]);
