@@ -159,6 +159,8 @@ fn clip_axis(start: f32, delta: f32, lo: f32, hi: f32, span: &mut (f32, f32)) ->
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use af_sim::{
         Sim,
         data::GameData,
@@ -170,6 +172,7 @@ mod tests {
     use crate::{
         convert::{lean_rad, metres},
         pick::DeckSurface,
+        soldier_retirement::{Action, Ending, Phase, Retirement, Signals, Support},
     };
 
     // The Sink's north and south sections: 150 by 76 m and 150 by 74 m, flush at z = 206 m, with
@@ -484,6 +487,33 @@ mod tests {
                 .all(|deck| deck.top_height(0.0, 243.0).is_none())
         );
         assert_eq!(remaining[0].top_height(0.0, 150.0), Some(340.0));
+
+        let mut retirement = Retirement::default();
+        let rest_time = Duration::from_millis(600);
+        let mut signals = Signals {
+            elapsed: rest_time,
+            supported_rest: rest_time,
+            support: Support::Stable,
+            paused: false,
+            immersed: false,
+        };
+        assert_eq!(retirement.advance(signals).action, Action::Freeze);
+        signals.elapsed = Duration::from_millis(50);
+        signals.supported_rest = Duration::ZERO;
+        for (slab, phase, opacity) in [
+            (Some(fallen), Phase::Frozen, 1.0),
+            (removed, Phase::Gone(Ending::SupportLost), 0.0),
+        ] {
+            signals.support = if slab.is_some() {
+                Support::Descending
+            } else {
+                Support::Absent
+            };
+            let decision = retirement.advance(signals);
+            assert_eq!(decision.phase, phase);
+            assert_eq!(decision.opacity, opacity);
+            assert_eq!(decision.action, Action::None);
+        }
     }
 
     #[test]

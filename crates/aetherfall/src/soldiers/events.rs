@@ -765,27 +765,24 @@ mod soldiers_events {
     }
 
     #[test]
-    fn section_detachment_alone_does_not_spend_slots() {
+    fn section_detachment_spends_no_slots_and_removal_spends_them_once() {
         let hand = hand(Seat::West, 5, true);
+        let section = hand.section.unwrap();
         let mut accounting = CasualtyEvents::default();
         let before = sample(3, &[(FRIEND, hand)]);
         let detached = sample(4, &[(FRIEND, hand)]);
-        accounting.capture(
-            &before,
-            &detached,
-            &[SimEvent::SectionDetached {
-                section: hand.section.unwrap(),
-            }],
-        );
+        accounting.capture(&before, &detached, &[SimEvent::SectionDetached { section }]);
         assert_eq!(accounting.drain().count(), 0);
-        accounting.capture(
-            &detached,
-            &sample(5, &[]),
-            &[loss(FRIEND, Seat::West, LossCause::Fall)],
-        );
-        let batch = accounting.drain().next().unwrap();
+        let gone = sample(5, &[]);
+        let lost = loss(FRIEND, Seat::West, LossCause::Fall);
+        let events = [lost, SimEvent::SectionGone { section }, lost];
+        accounting.capture(&detached, &gone, &events);
+        accounting.capture(&detached, &gone, &events);
+        let batches: Vec<_> = accounting.drain().collect();
+        assert_eq!(batches.len(), 1);
+        let batch = &batches[0];
         assert_eq!(
-            slots(&batch),
+            slots(batch),
             [
                 (FRIEND, 4),
                 (FRIEND, 3),
@@ -794,6 +791,17 @@ mod soldiers_events {
                 (FRIEND, 0)
             ]
         );
+        assert_eq!(batch.changes.len(), 6);
+        assert_eq!(
+            batch.changes.last(),
+            Some(&Casualty::SquadLost {
+                squad: FRIEND,
+                seat: Seat::West,
+                cause: LossCause::Fall,
+            })
+        );
+        accounting.capture(&detached, &gone, &events);
+        assert_eq!(accounting.drain().count(), 0);
     }
 
     #[test]

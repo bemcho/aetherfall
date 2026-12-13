@@ -233,6 +233,7 @@ mod tests {
     use bevy::math::UVec2;
 
     use super::*;
+    use crate::soldier_assets::SHELL_HEIGHT_M;
 
     fn camera(width: u32, height: u32, scale_factor: f32) -> Camera {
         let mut camera = Camera::default();
@@ -255,7 +256,7 @@ mod tests {
             camera,
             &GlobalTransform::IDENTITY,
             foot,
-            foot + Vec3::Y * 1.65,
+            foot + Vec3::Y * SHELL_HEIGHT_M,
         )
     }
 
