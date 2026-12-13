@@ -1,17 +1,19 @@
 //! Match camera orbit, pan and zoom.
 
-use af_sim::{IslandId, SquadId};
+use af_sim::{IslandId, Place, SquadId};
 use bevy::camera::RenderTarget;
+use bevy::ecs::system::SystemParam;
 use bevy::input::common_conditions::input_just_released;
+use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowRef};
 use gt_camera::{
     DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraFloor, OrbitCameraMouse,
-    OrbitCameraPan, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys,
+    OrbitCameraPan, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys, edge_direction,
 };
 use gt_settings::{Actions, Dialog, settings_closed};
 
-use crate::driver::LookAt;
+use crate::driver::{LookAt, Match};
 use crate::input::{MouseGestures, Selection};
 use crate::pause::pause_closed;
 use crate::pick::{DeckRect, DeckSurface, nearest_deck};
@@ -30,6 +32,11 @@ const CLOSE_PITCH_DEG: f32 = 12.0;
 const CLOSE_MIN_PITCH_DEG: f32 = -5.0;
 const CLOSE_MAX_PITCH_DEG: f32 = 35.0;
 const CLOSE_FOCUS_HEIGHT_M: f32 = 3.0;
+const FOLLOW_DISTANCE_M: f32 = 8.0;
+const FOLLOW_PITCH_DEG: f32 = 20.0;
+const FOLLOW_HEIGHT_M: f32 = 0.825;
+// sync::position_squads puts the capsule centre 3 m above its local support point.
+const CAPSULE_VIEW_LIFT_M: f32 = 3.0;
 const CLEARANCE_M: f32 = 0.6;
 const EDGE_PX: f32 = 8.0;
 const WHEEL_FACTOR: f32 = 0.9;
@@ -239,7 +246,12 @@ pub(crate) struct FixedFocusAltitude(pub(crate) f32);
 #[derive(Component)]
 struct ViewState {
     distance: f32,
-    following: Option<SquadId>,
+    following: Option<FollowTarget>,
+}
+
+struct FollowTarget {
+    id: SquadId,
+    selection: Vec<SquadId>,
 }
 
 impl Default for ViewState {
@@ -251,14 +263,25 @@ impl Default for ViewState {
     }
 }
 
+#[derive(SystemParam)]
+struct FollowInput<'w, 's> {
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    buttons: Res<'w, ButtonInput<MouseButton>>,
+    motion: Res<'w, AccumulatedMouseMotion>,
+    mouse: Res<'w, MouseGestures>,
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+}
+
 fn move_focus(
     actions: Res<Actions<Action>>,
     selection: Res<Selection>,
+    game: Option<Res<Match>>,
     squads: Query<(&SquadView, &Transform)>,
-    mut cameras: Query<(&mut OrbitCamera, &OrbitView, &mut ViewState)>,
+    mut cameras: Query<(&mut OrbitCamera, &OrbitControls, &mut ViewState)>,
     mut pending: ResMut<PendingLook>,
+    input: FollowInput,
 ) {
-    let Ok((mut camera, view, mut state)) = cameras.single_mut() else {
+    let Ok((mut camera, controls, mut state)) = cameras.single_mut() else {
         return;
     };
     if let Some(look) = pending.0.take() {
@@ -267,29 +290,83 @@ fn move_focus(
         camera.0.distance = look.distance_m;
         return;
     }
-    // Pan has already run. The rig still holds last frame's displayed focus.
-    if actions.just_pressed(Action::Follow) {
-        state.following = selection.0.first().copied();
-    } else if camera.0.focus != view.focus() {
-        state.following = None;
+    let window = input.windows.single().ok();
+    let toggle = actions.just_pressed(Action::Follow)
+        && !input.mouse.focus_lost
+        && window.is_none_or(|window| window.focused);
+    if !toggle && state.following.is_none() {
+        return;
     }
-    let Some(id) = state.following else { return };
+    // Even a pan clamped by the map bounds releases follow.
+    if pan_requested(controls, &input, window) {
+        state.following = None;
+        return;
+    }
+
+    let Some(game) = game else {
+        state.following = None;
+        return;
+    };
+    let friendly = |id| game.sim.squad(id).filter(|squad| squad.seat == game.human);
+    let target = match &state.following {
+        Some(target) if !toggle && target.selection == selection.0 => Some(target.id),
+        None if toggle => selection
+            .0
+            .iter()
+            .copied()
+            .filter(|&id| friendly(id).is_some())
+            .min(),
+        _ => None,
+    };
+    let Some(id) = target.filter(|&id| {
+        friendly(id).is_some_and(|squad| matches!(squad.place, Place::Ground { .. }))
+    }) else {
+        state.following = None;
+        return;
+    };
     let Some((_, squad)) = squads.iter().find(|(view, _)| view.0 == id) else {
         state.following = None;
         return;
     };
-    if !selection.0.contains(&id) {
-        state.following = None;
-        return;
-    }
-    camera.0.focus[0] = squad.translation.x;
-    camera.0.focus[2] = squad.translation.z;
-    if actions.just_pressed(Action::Follow) {
+    let feet = squad.transform_point(Vec3::NEG_Y * CAPSULE_VIEW_LIFT_M);
+    camera.0.focus = (feet + Vec3::Y * FOLLOW_HEIGHT_M).to_array();
+    if state.following.is_none() {
+        state.following = Some(FollowTarget {
+            id,
+            selection: selection.0.clone(),
+        });
+        camera.0.distance = FOLLOW_DISTANCE_M;
+        camera.0.pitch = FOLLOW_PITCH_DEG.to_radians();
         info!("Following squad {} at {:.1} m", id.0, camera.0.distance);
     }
 }
 
-// Smoothstep in wheel space. A drag keeps its pitch until distance changes.
+fn pan_requested(controls: &OrbitControls, input: &FollowInput, window: Option<&Window>) -> bool {
+    let dragging = controls.drag_pan == DragPan::Ground
+        && controls
+            .pan_button
+            .is_some_and(|button| input.buttons.pressed(button));
+    if dragging && input.motion.delta != Vec2::ZERO {
+        return true;
+    }
+    let from_keys = controls.pan_keys.map_or(Vec2::ZERO, |pan| {
+        let axis = |positive, negative| {
+            f32::from(input.keys.pressed(positive) as i8 - input.keys.pressed(negative) as i8)
+        };
+        Vec2::new(axis(pan.right, pan.left), axis(pan.forward, pan.back))
+    });
+    let from_edge = controls
+        .edge_pan
+        .filter(|_| !dragging)
+        .zip(window.filter(|window| window.focused))
+        .map_or(Vec2::ZERO, |(margin, window)| {
+            let cursor = window.cursor_position().map(|at| at.to_array());
+            Vec2::from_array(edge_direction(cursor, window.size().to_array(), margin))
+        });
+    from_keys + from_edge != Vec2::ZERO
+}
+
+// Smoothstep in wheel space for free focus height, pitch limits and the near plane.
 pub(crate) fn strategy_weight(distance: f32) -> f32 {
     let t =
         ((distance / MIN_ZOOM_M).ln() / (STRATEGY_DISTANCE_M / MIN_ZOOM_M).ln()).clamp(0.0, 1.0);
@@ -323,18 +400,24 @@ fn constrain_view(
                 let angle = |close: f32, far: f32| (close + (far - close) * weight).to_radians();
                 orbit.min_pitch = angle(CLOSE_MIN_PITCH_DEG, MIN_PITCH_DEG);
                 orbit.max_pitch = angle(CLOSE_MAX_PITCH_DEG, MAX_PITCH_DEG);
-                orbit.pitch = angle(CLOSE_PITCH_DEG, PITCH_DEG);
+                orbit.pitch = if state.following.is_some() {
+                    orbit.pitch.clamp(orbit.min_pitch, orbit.max_pitch)
+                } else {
+                    angle(CLOSE_PITCH_DEG, PITCH_DEG)
+                };
                 state.distance = orbit.distance;
                 if let Projection::Perspective(lens) = &mut *projection {
                     lens.near = crate::convert::mix(NEAR_M, STRATEGY_NEAR_M, weight);
                 }
             }
-            let height = surface_height(&surfaces, x, z).or_else(|| {
-                let decks = &decks.as_ref()?.all;
-                (!decks.is_empty()).then(|| nearest_deck(x, z, decks).alt)
-            });
-            if let Some(deck) = height {
-                orbit.focus[1] = deck + CLOSE_FOCUS_HEIGHT_M * (1.0 - weight);
+            if state.following.is_none() {
+                let height = surface_height(&surfaces, x, z).or_else(|| {
+                    let decks = &decks.as_ref()?.all;
+                    (!decks.is_empty()).then(|| nearest_deck(x, z, decks).alt)
+                });
+                if let Some(deck) = height {
+                    orbit.focus[1] = deck + CLOSE_FOCUS_HEIGHT_M * (1.0 - weight);
+                }
             }
         }
         if orbit != camera.0 {
@@ -442,6 +525,34 @@ mod tests {
         app.update();
         app.update();
         key(app, code, ButtonState::Released);
+        app.update();
+    }
+
+    fn follow_app(scratch: &Scratch) -> App {
+        let mut app = app(scratch, IslandId(0));
+        let args = [
+            "aetherfall",
+            "--scenario",
+            "data/scenarios/plateau_firefight.ron",
+        ]
+        .map(str::to_owned);
+        let game = crate::driver::build_match(&crate::args::parse(&args).unwrap()).unwrap();
+        app.insert_resource(game);
+        app
+    }
+
+    fn spawn_squad_view(app: &mut App, id: SquadId, x: f32) -> Entity {
+        app.world_mut()
+            .spawn((SquadView(id), Transform::from_xyz(x, 463.0, 0.0)))
+            .id()
+    }
+
+    fn move_squad_view(app: &mut App, squad: Entity, x: f32) {
+        app.world_mut()
+            .get_mut::<Transform>(squad)
+            .unwrap()
+            .translation
+            .x = x;
         app.update();
     }
 
@@ -903,34 +1014,185 @@ mod tests {
     }
 
     #[test]
+    fn follow_toggles_the_lowest_friendly_and_keeps_wheel_and_orbit_attached() {
+        let scratch = Scratch::new("camera-follow-toggle");
+        let mut app = follow_app(&scratch);
+        app.world_mut().resource_mut::<Match>().human = af_sim::Seat::East;
+        let (enemy, first, second) = (SquadId(1), SquadId(5), SquadId(6));
+        spawn_squad_view(&mut app, enemy, -570.0);
+        spawn_squad_view(&mut app, second, -560.0);
+        let squad = spawn_squad_view(&mut app, first, -580.0);
+        let support = Transform::from_xyz(-580.0, 430.0, 6.0)
+            .with_rotation(Quat::from_rotation_x(3_f32.to_radians()));
+        *app.world_mut().get_mut::<Transform>(squad).unwrap() =
+            support.mul_transform(Transform::from_xyz(0.0, 3.0, 0.0));
+
+        shift_right_drag(&mut app, Vec2::new(60.0, 0.0));
+        let before = orbit(&mut app);
+        app.insert_resource(Selection(vec![enemy, second, first]));
+        tap(&mut app, KeyCode::KeyF);
+        let followed = orbit(&mut app);
+        assert_eq!(followed.yaw, before.yaw);
+        assert_eq!(followed.distance, 8.0);
+        assert_eq!(followed.pitch, 20_f32.to_radians());
+        let expected = support.translation + Vec3::Y * 0.825;
+        assert!(Vec3::from_array(followed.focus).abs_diff_eq(expected, 0.0001));
+
+        shift_right_drag(&mut app, Vec2::new(30.0, 10.0));
+        let turned = orbit(&mut app);
+        assert_ne!(turned.yaw, followed.yaw);
+        assert_ne!(turned.pitch, followed.pitch);
+        wheel(&mut app, 1.0);
+        let zoomed = orbit(&mut app);
+        assert!(zoomed.distance < followed.distance);
+        assert_eq!(zoomed.pitch, turned.pitch);
+        move_squad_view(&mut app, squad, -550.0);
+        assert_eq!(orbit(&mut app).focus[0], -550.0);
+
+        tap(&mut app, KeyCode::KeyF);
+        move_squad_view(&mut app, squad, -520.0);
+        assert_eq!(orbit(&mut app).focus[0], -550.0);
+        assert_eq!(orbit(&mut app).distance, zoomed.distance);
+    }
+
+    #[test]
     fn follow_tracks_the_view_until_pan_or_loss() {
         let scratch = Scratch::new("camera-follow");
-        let mut app = app(&scratch, IslandId(0));
-        let id = af_sim::SquadId(1);
-        app.insert_resource(Selection(vec![id]));
-        let spawn = |app: &mut App, x| {
-            app.world_mut()
-                .spawn((SquadView(id), Transform::from_xyz(x, 463.0, 0.0)))
-                .id()
-        };
-        let squad = spawn(&mut app, -580.0);
+        let mut app = follow_app(&scratch);
+        let (first, second) = (SquadId(1), SquadId(2));
+        app.insert_resource(Selection(vec![first, second]));
+        let squad = spawn_squad_view(&mut app, first, -580.0);
+        spawn_squad_view(&mut app, second, -570.0);
         tap(&mut app, KeyCode::KeyF);
         assert_eq!(orbit(&mut app).focus[0], -580.0);
-        app.world_mut()
-            .get_mut::<Transform>(squad)
-            .unwrap()
-            .translation
-            .x = -550.0;
-        app.update();
+        move_squad_view(&mut app, squad, -550.0);
         assert_eq!(orbit(&mut app).focus[0], -550.0);
         hold_key(&mut app, KeyCode::ArrowRight);
-        assert!(orbit(&mut app).focus[0] > -550.0);
+        let panned = orbit(&mut app);
+        assert!(panned.focus[0] > -550.0);
+        move_squad_view(&mut app, squad, -530.0);
+        assert_eq!(orbit(&mut app).focus[0], panned.focus[0]);
         tap(&mut app, KeyCode::KeyF);
         app.world_mut().despawn(squad);
         app.update();
-        spawn(&mut app, -500.0);
+        spawn_squad_view(&mut app, first, -500.0);
         app.update();
-        assert_eq!(orbit(&mut app).focus[0], -550.0);
+        assert_eq!(orbit(&mut app).focus[0], -530.0);
+    }
+
+    #[test]
+    fn selection_changes_and_scripted_looks_release_follow_without_retargeting() {
+        let scratch = Scratch::new("camera-follow-release");
+        let mut app = follow_app(&scratch);
+        let (first, second) = (SquadId(1), SquadId(2));
+        let squad = spawn_squad_view(&mut app, first, -580.0);
+        spawn_squad_view(&mut app, second, -540.0);
+        app.insert_resource(Selection(vec![first]));
+        tap(&mut app, KeyCode::KeyF);
+        app.world_mut().resource_mut::<Selection>().0 = vec![first];
+        move_squad_view(&mut app, squad, -570.0);
+        assert_eq!(orbit(&mut app).focus[0], -570.0);
+
+        app.world_mut().resource_mut::<Selection>().0.push(second);
+        move_squad_view(&mut app, squad, -560.0);
+        assert_eq!(orbit(&mut app).focus[0], -570.0);
+
+        tap(&mut app, KeyCode::KeyF);
+        assert_eq!(orbit(&mut app).focus[0], -560.0);
+        app.world_mut().write_message(LookAt {
+            x_m: 0.0,
+            y_m: 205.0,
+            distance_m: 300.0,
+        });
+        move_squad_view(&mut app, squad, -550.0);
+        app.update();
+        assert_eq!(orbit(&mut app).focus, [0.0, 340.0, 205.0]);
+        assert_eq!(orbit(&mut app).distance, 300.0);
+    }
+
+    #[test]
+    fn panning_at_the_map_limit_releases_follow() {
+        let scratch = Scratch::new("camera-follow-bounds");
+        let mut app = follow_app(&scratch);
+        let id = SquadId(1);
+        let squad = spawn_squad_view(&mut app, id, 800.0);
+        app.insert_resource(Selection(vec![id]));
+        tap(&mut app, KeyCode::KeyF);
+        assert_eq!(orbit(&mut app).focus, [760.0, 460.825, 0.0]);
+
+        mouse(&mut app, MouseButton::Middle, ButtonState::Pressed);
+        app.world_mut().write_message(MouseMotion {
+            delta: Vec2::new(-40.0, 0.0),
+        });
+        app.update();
+        mouse(&mut app, MouseButton::Middle, ButtonState::Released);
+        move_squad_view(&mut app, squad, 730.0);
+        assert_eq!(orbit(&mut app).focus[0], 760.0);
+    }
+
+    #[test]
+    fn edge_pan_releases_follow_outside_close_view() {
+        let scratch = Scratch::new("camera-follow-edge");
+        let mut app = follow_app(&scratch);
+        let id = SquadId(1);
+        let squad = spawn_squad_view(&mut app, id, -580.0);
+        app.insert_resource(Selection(vec![id]));
+        let mut window = Window {
+            focused: true,
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(1.0, 100.0)));
+        tap(&mut app, KeyCode::KeyF);
+        let window = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.update();
+        assert_eq!(orbit(&mut app).focus[0], -580.0);
+
+        wheel(&mut app, -20.0);
+        let panned = orbit(&mut app);
+        assert!(panned.distance > CLOSE_VIEW_M);
+        assert!(panned.focus[0] < -580.0);
+        app.world_mut().despawn(window);
+        move_squad_view(&mut app, squad, -550.0);
+        assert_eq!(orbit(&mut app).focus[0], panned.focus[0]);
+    }
+
+    #[test]
+    fn follow_ignores_empty_and_hostile_selections_and_guarded_input() {
+        let scratch = Scratch::new("camera-follow-guards");
+        let mut app = follow_app(&scratch);
+        let start = orbit(&mut app);
+        let (friendly, enemy) = (SquadId(1), SquadId(5));
+        spawn_squad_view(&mut app, friendly, -580.0);
+        spawn_squad_view(&mut app, enemy, -550.0);
+        for selection in [Vec::new(), vec![enemy]] {
+            app.insert_resource(Selection(selection));
+            tap(&mut app, KeyCode::KeyF);
+            assert_eq!(orbit(&mut app), start);
+        }
+
+        app.insert_resource(Selection(vec![friendly]));
+        let dialog = app.world_mut().spawn(Dialog::default()).id();
+        tap(&mut app, KeyCode::KeyF);
+        assert_eq!(orbit(&mut app), start);
+        app.world_mut().despawn(dialog);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        tap(&mut app, KeyCode::KeyF);
+        assert_eq!(orbit(&mut app), start);
+
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        assert!(app.world().contains_resource::<SettingsOpen>());
+        tap(&mut app, KeyCode::KeyF);
+        assert_eq!(orbit(&mut app), start);
+        tap(&mut app, KeyCode::Escape);
+
+        tap(&mut app, KeyCode::KeyF);
+        assert_eq!(orbit(&mut app).focus[0], -580.0);
     }
 
     #[test]
