@@ -1,6 +1,7 @@
 //! The initial section, part, tide and lighting views for the match.
 
 mod deck;
+mod outcrop;
 
 use af_sim::{
     AnchorId, Faction, IslandId, IslandKind, OutcropId, PillarId, Seat, SectionId, Sim,
@@ -39,8 +40,6 @@ const CORE_COLOR: Color = Color::srgb(1.0, 0.69, 0.30);
 const PILLAR_RADIUS_M: f32 = 2.0;
 const PILLAR_COLOR: Color = Color::srgb(0.76, 0.76, 0.70);
 
-// Low outcrops follow their simulation cell rectangles.
-const OUTCROP_HEIGHT_M: f32 = 2.5;
 const OUTCROP_COLOR: Color = Color::srgb(0.32, 0.34, 0.34);
 
 // The translucent plane spans Cinder Strait at the simulated tide altitude.
@@ -296,13 +295,12 @@ fn spawn_parts(
         commands.spawn((
             ChildOf(root),
             OutcropView(outcrop.id),
-            Mesh3d(meshes.add(Cuboid::new(
+            Mesh3d(meshes.add(outcrop::mesh(
                 convert::metres(size.x),
-                OUTCROP_HEIGHT_M,
                 convert::metres(size.y),
             ))),
             MeshMaterial3d(outcrop_material.clone()),
-            Transform::from_xyz(x, OUTCROP_HEIGHT_M / 2.0, z),
+            Transform::from_xyz(x, 0.0, z),
         ));
     }
 }
@@ -493,13 +491,75 @@ mod tests {
             sim.pillars()[usize::from(id.0)].section
         });
         assert_parents::<RockView>(world, |view, _| view.0);
-        assert_parents::<OutcropView>(world, |OutcropView(id), sim| {
-            let outcrop = &sim.outcrops()[usize::from(id.0)];
-            section_of(
-                &sim.islands()[usize::from(outcrop.island.0)],
-                outcrop.cells.min,
-            )
-        });
+    }
+
+    #[test]
+    fn outcrop_meshes_fill_their_footprints_and_follow_the_owning_section() {
+        let scratch = Scratch::new("strait-outcrop-meshes");
+        let scenario = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/scenarios/sink_flood_and_fall.ron"
+        );
+        let mut app = game_app(&scratch, &["--scenario", scenario]);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::ZERO,
+        ));
+        app.update();
+        // Vigil's south section leans after its first pillar is lost on tick 900.
+        {
+            let sim = &mut app.world_mut().resource_mut::<Match>().sim;
+            while sim.tick() < 901 {
+                sim.step(&[]);
+            }
+        }
+        app.update();
+
+        let world = app.world_mut();
+        let mut query = world.query::<(
+            &OutcropView,
+            &ChildOf,
+            &Transform,
+            &GlobalTransform,
+            &Mesh3d,
+        )>();
+        let sim = &world.resource::<Match>().sim;
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mut views = query.iter(world).collect::<Vec<_>>();
+        views.sort_by_key(|(view, ..)| view.0);
+        assert_eq!(views.len(), sim.outcrops().len());
+        let mut saw_lean = false;
+        for ((view, parent, local, global, handle), rock) in views.into_iter().zip(sim.outcrops()) {
+            assert_eq!(view.0, rock.id);
+            let island = &sim.islands()[usize::from(rock.island.0)];
+            let section_id = section_of(island, rock.cells.min);
+            let section = &sim.sections()[usize::from(section_id.0)];
+            let parent = parent.parent();
+            assert_eq!(world.get::<SectionView>(parent).unwrap().0, section_id);
+            let (centre, size) = convert::cell_footprint(island, rock.cells);
+            let [x, z] = convert::part_offset(island, section, centre);
+            assert_eq!(local.translation, Vec3::new(x, 0.0, z));
+            let bounds = meshes.get(&handle.0).unwrap().get_aabb().unwrap();
+            assert_eq!(
+                [
+                    bounds.min().y,
+                    bounds.max().y,
+                    2.0 * bounds.half_extents.x,
+                    2.0 * bounds.half_extents.z
+                ],
+                [0.0, 2.5, convert::metres(size.x), convert::metres(size.y)],
+            );
+
+            let support = world.get::<GlobalTransform>(parent).unwrap();
+            let foot = support.transform_point(local.translation);
+            let up = support.transform_point(local.translation + Vec3::Y) - foot;
+            assert!(global.translation().abs_diff_eq(foot, 0.001));
+            assert!((global.transform_point(Vec3::Y) - foot).abs_diff_eq(up, 0.001));
+            saw_lean |= !up.abs_diff_eq(Vec3::Y, 0.001);
+        }
+        assert!(
+            saw_lean,
+            "the test should include an outcrop on a leaning section"
+        );
     }
 
     #[test]
