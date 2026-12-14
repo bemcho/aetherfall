@@ -26,6 +26,7 @@ pub enum HomeAction {
     RecordWeighing(WeighingReport),
     StartWeighing,
     BuildUse { use_id: String },
+    CloseMonth,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -62,6 +63,7 @@ pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
         HomeAction::GoToWeighing => *prompt == Prompt::Call,
         HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => *prompt == Prompt::AwaitResult,
         HomeAction::BuildUse { .. } => *prompt == Prompt::FreeUse,
+        HomeAction::CloseMonth => *prompt == Prompt::Close,
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
@@ -162,6 +164,7 @@ pub enum HomeEvent {
         left: u16,
     },
     LampOut,
-    // M14: the Echo (HA 3.14).
+    // M14: the Echo and the close (HA 3.14).
     EchoFired,
+    MonthClosed,
 }
