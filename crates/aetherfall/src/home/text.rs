@@ -6,20 +6,22 @@ use af_cards::{
 };
 use af_home::{
     command::HomeAction,
-    covenant::{SliceEffect, slice_effect},
+    covenant::{SliceEffect, UseButton, slice_effect, tables_in_effect},
     data::{CalendarRules, HomeData, WeighRules},
     docket::PegMark,
     ids::BenchId,
-    jobs::JobChoice,
-    ledger::{Away, AwayReason, Bench, Covenant, Job, Ledger, Rider, TallyLine, Weighing},
+    jobs::{self, JobChoice},
+    ledger::{
+        Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Rider, TallyLine, Weighing,
+    },
     measures::{BuildFrom, Cause, CauseLine, TrustReason},
     rate::HomeSpeed,
     sim::HomeSim,
     tender::TenderOption,
-    time::{Day, DayPhase},
+    time::{BenchDays, Day, DayPhase},
     weighing::{ResultName, WeighingReport, aether_home, dissent_to},
 };
-use af_sim::ids::Faction;
+use af_sim::{fixed::Aether60, ids::Faction};
 use bevy::prelude::Resource;
 use serde::Deserialize;
 use std::{
@@ -29,7 +31,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{covenant_scene::tally_text, views::hall_lines};
+use super::{covenant_scene::tally_text, hud_format::whole_aether, views::hall_lines};
 
 const TEXT_RON: &str = include_str!("../../../../data/home/text.ron");
 
@@ -275,6 +277,21 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("bench_panel.notes.mending_nets", &["aether"]),
     ("bench_panel.notes.ready_use", &["aether"]),
     ("bench_panel.notes.ask_question", &[]),
+    // M14 Task 9's Ready a use rows, free-use panel and lamp-out plate (HA 4.7).
+    ("ready_use_title", &["use"]),
+    ("ready_use_meta", &["n"]),
+    ("free_use_title", &[]),
+    ("free_use_note", &[]),
+    ("free_use_later", &[]),
+    ("free_use_build", &["use"]),
+    ("free_use_free", &[]),
+    ("free_use_price", &["n"]),
+    ("free_use_short", &[]),
+    ("free_use_aether", &["delta"]),
+    ("free_use_no_measure", &[]),
+    ("no_mark", &[]),
+    ("tables_effect", &[]),
+    ("lamp_out_plate", &[]),
 ];
 const HUD_LISTS: &[(&str, usize)] = &[
     ("starting_discoveries", 12),
@@ -1241,13 +1258,30 @@ pub enum Pick {
 }
 
 /// One Bench on the panel: its hall line, whether it was the fixed nets Bench, and its picks with
-/// their labels, the default first.
+/// their words, the default first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BenchRow {
     pub bench: BenchId,
     pub now: String,
     pub was_fixed: bool,
-    pub options: Vec<(Pick, String)>,
+    pub options: Vec<(Pick, PickWords)>,
+}
+
+/// A pick's label, and the line under it where the pick has one: a Ready a use row's bench-days
+/// (MOCK SayCard).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickWords {
+    pub label: String,
+    pub meta: Option<String>,
+}
+
+impl PickWords {
+    fn one_line(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            meta: None,
+        }
+    }
 }
 
 impl BenchRow {
@@ -1289,11 +1323,11 @@ fn bench_row(sim: &HomeSim, bench: &Bench, now: &str, t: &HomeText) -> BenchRow 
     let data = sim.data();
     let keep = bench
         .project
-        .map(|_| (Pick::Keep, t.line("bench_panel.keep").to_owned()));
-    let idle = (Pick::Idle, t.line("bench_panel.idle").to_owned());
+        .map(|_| (Pick::Keep, PickWords::one_line(t.line("bench_panel.keep"))));
+    let idle = (Pick::Idle, PickWords::one_line(t.line("bench_panel.idle")));
     let jobs = sim.offers(bench.id).into_iter().map(|job| {
-        let label = offered_job_name(&job, data, t);
-        (Pick::Job(job), label)
+        let words = offered_job_words(sim, &job, t);
+        (Pick::Job(job), words)
     });
     let nets = &data.jobs.mending_nets;
     BenchRow {
@@ -1311,18 +1345,103 @@ pub fn was_fixed_line(data: &HomeData, t: &HomeText) -> String {
         .replace("{day}", &data.jobs.mending_nets.fixed_to_day.to_string())
 }
 
-/// An offered job's label: "Mending nets", "Ready a use: Fallow Trim".
-fn offered_job_name(job: &JobChoice, data: &HomeData, t: &HomeText) -> String {
+/// An offered job's words: "Mending nets"; "Ready a use: Fallow Trim" over its bench-days.
+fn offered_job_words(sim: &HomeSim, job: &JobChoice, t: &HomeText) -> PickWords {
+    let data = sim.data();
     match job {
-        JobChoice::Research { discovery } => discovery_name(discovery, data).to_owned(),
-        JobChoice::MendingNets => t.line("jobs.mending_nets").to_owned(),
-        JobChoice::ReadyUse { use_id } => format!(
-            "{}: {}",
-            t.line("jobs.ready_use"),
-            use_object_name(use_id, data)
-        ),
-        JobChoice::AskQuestion { .. } => t.line("jobs.ask_question").to_owned(),
+        JobChoice::Research { discovery } => PickWords::one_line(discovery_name(discovery, data)),
+        JobChoice::MendingNets => PickWords::one_line(t.line("jobs.mending_nets")),
+        JobChoice::ReadyUse { use_id } => {
+            let needed = ready_use_needed(sim, use_id);
+            let [label, meta] = ready_use_lines(use_object_name(use_id, data), needed, t);
+            PickWords {
+                label,
+                meta: Some(meta),
+            }
+        }
+        JobChoice::AskQuestion { .. } => PickWords::one_line(t.line("jobs.ask_question")),
     }
+}
+
+/// The bench-days readying `use_id` takes if it starts now: fewer while Season Tables stands
+/// (V2 L1546, L1569).
+fn ready_use_needed(sim: &HomeSim, use_id: &str) -> BenchDays {
+    let state = HomeState {
+        tick: sim.tick(),
+        ledger: sim.ledger().clone(),
+    };
+    let job = Job::ReadyUse {
+        use_id: use_id.to_owned(),
+    };
+    jobs::needed(sim.data(), &job, tables_in_effect(&state, sim.data()))
+}
+
+/// A Ready a use row's two lines (MOCK SayCard): "Ready a use: Fallow Trim" and "5 bench-days,
+/// banked against the locked use".
+pub fn ready_use_lines(use_name: &str, needed: BenchDays, text: &HomeText) -> [String; 2] {
+    [
+        text.line("ready_use_title").replace("{use}", use_name),
+        text.line("ready_use_meta")
+            .replace("{n}", &needed.to_string()),
+    ]
+}
+
+/// A free-use button's words (V2 L1550, L1578): its title, its price, what it moves and whether
+/// the purse can pay for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UseButtonText {
+    pub title: String,
+    pub price: String,
+    pub effect: String,
+    pub affordable: bool,
+}
+
+/// "Build Season Board", "free (readied)" or "100 Aether", and "Hearth +1, Guard -1, Aether +3 a
+/// day. No Mark."; a button never sets a Mark (V2 L2026).
+pub fn use_button_lines(
+    b: &UseButton,
+    use_name: &str,
+    purse: Aether60,
+    text: &HomeText,
+) -> UseButtonText {
+    let price = if b.readied {
+        text.line("free_use_free").to_owned()
+    } else {
+        text.line("free_use_price")
+            .replace("{n}", &whole_aether(b.price).to_string())
+    };
+    UseButtonText {
+        title: text.line("free_use_build").replace("{use}", use_name),
+        price,
+        effect: button_effect_line(&b.effect, text),
+        affordable: purse >= b.price,
+    }
+}
+
+/// The measures and Aether a button build moves, or that it moves none; then the Bench jobs' cut
+/// where it makes one; then "No Mark.".
+fn button_effect_line(effect: &SliceEffect, text: &HomeText) -> String {
+    let mut moves: Vec<String> = effect
+        .measures
+        .iter()
+        .map(|&(measure, change)| format!("{} {change:+}", measure_word(measure, text)))
+        .collect();
+    if effect.glean_per_day != 0 {
+        let delta = format!("{:+}", effect.glean_per_day);
+        moves.push(text.line("free_use_aether").replace("{delta}", &delta));
+    }
+    let moved = if moves.is_empty() {
+        text.line("free_use_no_measure").to_owned()
+    } else {
+        format!("{}.", moves.join(", "))
+    };
+    let cut = effect.bench_cut.then(|| text.line("tables_effect"));
+    [moved.as_str()]
+        .into_iter()
+        .chain(cut)
+        .chain([text.line("no_mark")])
+        .collect::<Vec<&str>>()
+        .join(" ")
 }
 
 /// One note per kind of job offered on either row, in the order the rows offer them.
@@ -1411,6 +1530,7 @@ mod tests {
         ids::PlotId,
         testkit,
     };
+    use af_sim::fixed::aether;
 
     fn caused(measure: Measure, delta: i32, day: Day, cause: Cause) -> CauseLine {
         CauseLine {
@@ -2446,12 +2566,15 @@ mod tests {
             "(was fixed on Mending nets to day 15)"
         );
         let labels = |row: &BenchRow| -> Vec<String> {
-            row.options.iter().map(|(_, label)| label.clone()).collect()
+            row.options
+                .iter()
+                .map(|(_, words)| words.label.clone())
+                .collect()
         };
         let offered: Vec<String> = sim
             .offers(BenchId(0))
             .iter()
-            .map(|job| offered_job_name(job, sim.data(), &text))
+            .map(|job| offered_job_words(&sim, job, &text).label)
             .collect();
         assert_eq!(
             labels(&p.rows[0]),
@@ -2476,7 +2599,11 @@ mod tests {
             .into_iter()
             .chain(&p.notes)
             .chain(p.rows.iter().flat_map(|row| {
-                std::iter::once(&row.now).chain(row.options.iter().map(|(_, label)| label))
+                std::iter::once(&row.now).chain(
+                    row.options
+                        .iter()
+                        .flat_map(|(_, words)| std::iter::once(&words.label).chain(&words.meta)),
+                )
             }))
         {
             assert!(is_printable_ascii(words), "{words:?}");
@@ -2491,7 +2618,10 @@ mod tests {
             bench: BenchId(0),
             now: String::new(),
             was_fixed: false,
-            options: vec![(Pick::Idle, String::new()), (Pick::Job(job), String::new())],
+            options: vec![
+                (Pick::Idle, PickWords::default()),
+                (Pick::Job(job), PickWords::default()),
+            ],
         };
         let nets_only = [row(JobChoice::MendingNets), row(JobChoice::MendingNets)];
         assert_eq!(job_notes(&nets_only, &data, &text).len(), 1);
@@ -2500,6 +2630,138 @@ mod tests {
         };
         let with_ready = [row(JobChoice::MendingNets), row(ready)];
         assert!(job_notes(&with_ready, &data, &text)[1].starts_with("A readied use is free"));
+    }
+
+    #[test]
+    fn ready_rows_read_as_the_say_card_mockup() {
+        let t = HomeText::builtin().unwrap();
+        assert_eq!(
+            ready_use_lines("Fallow Trim", 5, &t),
+            [
+                "Ready a use: Fallow Trim",
+                "5 bench-days, banked against the locked use"
+            ]
+        );
+        assert_eq!(
+            ready_use_lines("Season Board", 4, &t)[1],
+            "4 bench-days, banked against the locked use"
+        );
+    }
+
+    #[test]
+    fn the_bench_panel_shows_a_ready_offer_with_its_bench_days() {
+        let sim = loaded_after_say();
+        let p = bench_panel(&sim, &HomeText::builtin().unwrap());
+        let ready = Pick::Job(JobChoice::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
+        });
+        let words = p.rows[0]
+            .options
+            .iter()
+            .find_map(|(pick, words)| (*pick == ready).then_some(words))
+            .expect("Bench 1 is offered Fallow Trim after the Say");
+        // Season Board stands, not Season Tables: the full length (V2 L1539, L1546).
+        let needed = sim.data().jobs.ready_use.bench_days;
+        assert_eq!(needed, 5);
+        assert_eq!(words.label, "Ready a use: Fallow Trim");
+        assert_eq!(
+            words.meta.as_deref(),
+            Some("5 bench-days, banked against the locked use")
+        );
+    }
+
+    #[test]
+    fn button_lines_show_price_effect_and_no_mark() {
+        let t = HomeText::builtin().unwrap();
+        let board = UseButton {
+            use_id: "PLA-2c.People".into(),
+            price: aether(0),
+            readied: true,
+            effect: SliceEffect {
+                measures: vec![(Measure::Hearth, 1), (Measure::Guard, -1)],
+                glean_per_day: 3,
+                bench_cut: false,
+            },
+        };
+        let l = use_button_lines(&board, "Season Board", aether(0), &t);
+        assert_eq!(
+            (
+                l.title.as_str(),
+                l.price.as_str(),
+                l.effect.as_str(),
+                l.affordable
+            ),
+            (
+                "Build Season Board",
+                "free (readied)",
+                "Hearth +1, Guard -1, Aether +3 a day. No Mark.",
+                true
+            )
+        );
+        let trim = UseButton {
+            use_id: "PLA-2c.Planet".into(),
+            price: aether(100),
+            readied: false,
+            effect: SliceEffect {
+                measures: vec![(Measure::Guard, 1), (Measure::Hearth, -1)],
+                glean_per_day: -2,
+                bench_cut: false,
+            },
+        };
+        let short = use_button_lines(&trim, "Fallow Trim", aether(100) - 1, &t);
+        assert!(!short.affordable);
+        assert_eq!(short.price, "100 Aether");
+        assert_eq!(
+            short.effect,
+            "Guard +1, Hearth -1, Aether -2 a day. No Mark."
+        );
+        assert!(use_button_lines(&trim, "Fallow Trim", aether(100), &t).affordable);
+    }
+
+    #[test]
+    fn a_season_tables_button_moves_no_measure_and_cuts_the_bench_jobs() {
+        let t = HomeText::builtin().unwrap();
+        let tables = UseButton {
+            use_id: "PLA-2c.Science".into(),
+            price: aether(100),
+            readied: false,
+            effect: SliceEffect {
+                measures: vec![],
+                glean_per_day: 0,
+                bench_cut: true,
+            },
+        };
+        assert_eq!(
+            use_button_lines(&tables, "Season Tables", aether(100), &t).effect,
+            "No measure moves. Every Bench job takes 20% fewer bench-days. No Mark."
+        );
+    }
+
+    #[test]
+    fn the_buttons_of_the_staged_close_read_in_tree_order() {
+        let sim = staged_save("free_use_d46");
+        let t = HomeText::builtin().unwrap();
+        let purse = sim.ledger().aether;
+        let lines: Vec<UseButtonText> = sim
+            .buttons()
+            .iter()
+            .map(|b| use_button_lines(b, use_object_name(&b.use_id, sim.data()), purse, &t))
+            .collect();
+        let shown: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|l| (l.title.as_str(), l.price.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Build Season Board", "free (readied)"),
+                ("Build Fallow Trim", "100 Aether")
+            ]
+        );
+        assert!(lines.iter().all(|l| l.affordable));
+        for words in lines.iter().flat_map(|l| [&l.title, &l.price, &l.effect]) {
+            assert!(is_printable_ascii(words), "{words:?}");
+        }
     }
 
     #[test]
