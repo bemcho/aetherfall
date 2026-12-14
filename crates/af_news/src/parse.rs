@@ -23,10 +23,10 @@ const TEX_AND_MARKUP: [char; 4] = ['$', '\\', '<', '>'];
 const FORBIDDEN_LINK_BYTES: [u8; 9] = *b"\"<>\\^`{|}";
 
 // What marks an item of the European feeds as eligible, read from its article path. Read from
-// the feeds' shapes; to confirm against the live feeds (plan Task 3, step 6).
+// the feeds' shapes; CORDIS confirmed against the live feed of 2026-12-13 (plan Task 3, step 6).
 const ESO_RELEASE_PATH: &str = "/public/news/";
 const HORIZON_ARTICLE_PATH: &str = "/horizon-magazine/";
-const CORDIS_ARTICLE_PATH: &str = "/article/id/";
+const CORDIS_ARTICLE_PATH: &str = "/article/rcn/";
 const JRC_RESEARCH_PATH: &str = "/jrc-news-and-updates/";
 
 /// One headline of a feed, ready to show: plain text, a checked link and a whole day.
@@ -1088,7 +1088,7 @@ mod tests {
             [(
                 Field::BIO,
                 "Biodiversity counts get a new pair of eyes",
-                "https://cordis.europa.eu/article/id/42-fixture/en"
+                "https://cordis.europa.eu/article/rcn/42-fixture/en"
             )]
         );
         let jrc = parse_fixture("jrc", JRC);
