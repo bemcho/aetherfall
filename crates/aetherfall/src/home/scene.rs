@@ -145,18 +145,24 @@ pub(crate) fn spawn_table(
                         let x = -size.x * 0.5 + (f32::from(step) + 0.5) * step_width;
                         let height = size.y * f32::from(WATCH_STAIR_STEPS - step)
                             / f32::from(WATCH_STAIR_STEPS);
-                        stair.spawn(mesh_box(
-                            &cube,
+                        stair.spawn(ashlar_box(
+                            meshes,
                             &place_material,
                             grounded_box(Vec3::X * x, Vec3::new(step_width, height, size.z)),
                         ));
                     }
                 });
+        } else if matches!(place.place, Place::Plot(_)) {
+            commands.spawn((
+                ChildOf(geometry),
+                PlaceView(place.place),
+                mesh_box(&cube, &place_material, grounded_box(foot, size)),
+            ));
         } else {
             let mut building = commands.spawn((
                 ChildOf(geometry),
                 PlaceView(place.place),
-                mesh_box(&cube, &place_material, grounded_box(foot, size)),
+                ashlar_box(meshes, &place_material, grounded_box(foot, size)),
             ));
             if place.place == Place::CovenantLamp {
                 building.with_child(glow_insert(&cube, GlowInsert::Teal, 0.18, 0.40));
@@ -268,6 +274,15 @@ fn grounded_box(foot: Vec3, size: Vec3) -> Transform {
     Transform::from_translation(foot + Vec3::Y * size.y * 0.5).with_scale(size)
 }
 
+fn ashlar_box(
+    meshes: &mut Assets<Mesh>,
+    material: &Handle<StandardMaterial>,
+    transform: Transform,
+) -> impl Bundle {
+    let mesh = meshes.add(Surface::Ashlar.mesh(Vec3::ONE, transform.scale));
+    (Surface::Ashlar, mesh_box(&mesh, material, transform))
+}
+
 fn glow_insert(
     mesh: &Handle<Mesh>,
     colour: GlowInsert,
@@ -289,7 +304,7 @@ fn mesh_box(
     mesh: &Handle<Mesh>,
     material: &Handle<StandardMaterial>,
     transform: Transform,
-) -> impl Bundle {
+) -> impl Bundle + use<> {
     (
         Mesh3d(mesh.clone()),
         MeshMaterial3d(material.clone()),
@@ -461,6 +476,49 @@ mod tests {
     }
 
     #[test]
+    fn building_proxies_keep_their_footprints_and_grey_fallback() {
+        let scratch = Scratch::new("table-stonefronts");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        let mut labels = world.query::<(&PlaceLabel, &WorldAnchor)>();
+        for (entity, view, transform) in world
+            .query::<(Entity, &PlaceView, &Transform)>()
+            .iter(world)
+        {
+            if view.0 == Place::WatchStair {
+                assert!(world.get::<Mesh3d>(entity).is_none());
+                assert!(world.get::<Surface>(entity).is_none());
+                continue;
+            }
+            let place = table.place_box(view.0);
+            let [x, south] = place.centre_m;
+            let [width, depth, height] = place.size_m;
+            let size = Vec3::new(width as f32, height as f32, depth as f32);
+            assert_eq!(transform.scale, size);
+            assert_eq!(transform.rotation, Quat::IDENTITY);
+            assert_eq!(
+                transform.translation,
+                Vec3::new(
+                    x as f32,
+                    table.deck.top_alt_m as f32 + size.y * 0.5,
+                    south as f32
+                )
+            );
+            if matches!(view.0, Place::Plot(_)) {
+                assert!(world.get::<Surface>(entity).is_none());
+            } else {
+                assert_ashlar_proxy(world, entity);
+                let anchor = labels
+                    .iter(world)
+                    .find_map(|(label, anchor)| (label.0 == view.0).then_some(anchor.0))
+                    .unwrap();
+                assert_eq!(anchor, transform.translation + Vec3::Y * size.y * 0.5);
+            }
+        }
+    }
+
+    #[test]
     fn the_watch_stair_fills_its_footprint_with_four_eastward_steps() {
         let scratch = Scratch::new("table-watch-stair");
         let mut app = table_app(&scratch);
@@ -473,10 +531,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(foot.translation, Vec3::new(520.0, 1_600.0, -250.0));
+        assert_eq!(foot.rotation, Quat::IDENTITY);
+        assert_eq!(foot.scale, Vec3::ONE);
         assert_eq!(children.len(), 4);
         let mut steps = Vec::new();
         for &entity in children {
-            assert!(world.get::<Mesh3d>(entity).is_some());
+            assert_ashlar_proxy(world, entity);
             steps.push(world.get::<Transform>(entity).unwrap());
         }
         steps.sort_by(|a, b| a.translation.x.total_cmp(&b.translation.x));
@@ -486,8 +546,35 @@ mod tests {
                 .zip([(-30.0, 30.0), (-10.0, 22.5), (10.0, 15.0), (30.0, 7.5)])
         {
             assert_eq!(step.translation, Vec3::new(x, height * 0.5, 0.0));
+            assert_eq!(step.rotation, Quat::IDENTITY);
             assert_eq!(step.scale, Vec3::new(20.0, height, 60.0));
         }
+        let label = world
+            .query::<(&PlaceLabel, &WorldAnchor)>()
+            .iter(world)
+            .find_map(|(label, anchor)| (label.0 == Place::WatchStair).then_some(anchor.0))
+            .unwrap();
+        assert_eq!(label, Vec3::new(520.0, 1_630.0, -250.0));
+    }
+
+    fn assert_ashlar_proxy(world: &World, entity: Entity) {
+        assert!(matches!(
+            world.get::<Surface>(entity),
+            Some(Surface::Ashlar)
+        ));
+        let mesh = world.get::<Mesh3d>(entity).unwrap();
+        let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+        let bounds = mesh.get_aabb().unwrap();
+        assert_eq!(Vec3::from(bounds.center), Vec3::ZERO);
+        assert_eq!(Vec3::from(bounds.half_extents), Vec3::splat(0.5));
+
+        let material = world
+            .get::<MeshMaterial3d<StandardMaterial>>(entity)
+            .unwrap();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let material = materials.get(&material.0).unwrap();
+        assert_eq!(material.base_color, PLACE_GREY);
+        assert!(material.base_color_texture.is_none());
     }
 
     #[test]
