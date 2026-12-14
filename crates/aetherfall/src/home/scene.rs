@@ -1,5 +1,7 @@
 //! The Table preview and its world-anchored labels, the sealed case, the covenant use props with
-//! their ribbons and the notice board (M13 Task 12), and the Tally Wall's line (M13 Task 13).
+//! their ribbons and the notice board (M13 Task 12), the Tally Wall's line (M13 Task 13), and the
+//! places of M11 Task 11: the Tally Wall names, the lit Vault, the Covenant lamp, the Watch Stair
+//! steps and the Fallow islands.
 
 use std::time::Duration;
 
@@ -10,20 +12,21 @@ use af_home::{
     ledger::{DiscoveryState, Ledger},
 };
 use af_sim::ids::Faction;
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{color::Srgba, light::NotShadowCaster, prelude::*};
 
 use super::{
     HomeScene, HomeSystems,
     art::{glow::GlowInsert, surface::Surface},
     covenant_scene::{PropKind, PropView, TallyText, notice_board, props, tally_text},
     driver::{HomeEventMsg, HomeGame, HomeLook},
-    hud::area_ink,
-    layout::{Place, TableLayout, segment_pose},
+    hud::{HudState, area_ink, update_hud_state},
+    layout::{Place, TableLayout, VaultLightLayout, segment_pose},
     pick::HomeSelection,
     text::HomeText,
     views::case_at_vault,
 };
 use crate::{
+    AppState,
     ui_feedback::{ReduceMotion, Tween},
     ui_theme::{UiFont, UiTheme},
     widgets::{self, WorldAnchor},
@@ -40,7 +43,17 @@ const STAIR_STRIP_HEIGHT_M: f32 = 1.0;
 // The central window at (60 m east, 160 m south) in the opening view.
 const PREVIEW_AMBER_WINDOW: u8 = 25;
 
-pub(crate) const WATCH_STAIR_STEPS: u8 = 4;
+// The Vault (R20): its light hangs over the roof, and its door is inset half its depth in the south
+// face, narrower than the sealed case that stands there so their sides never share a plane.
+const VAULT_LIGHT_ABOVE_M: f32 = 10.0;
+const VAULT_DOOR_M: Vec3 = Vec3::new(10.0, 14.0, 1.0);
+// The Covenant lamp (R23): its segments stack on the post's roof, one every 0.8 m.
+const LAMP_SEGMENT_M: Vec3 = Vec3::new(4.0, 0.6, 4.0);
+const LAMP_SEGMENT_PITCH_M: f32 = 0.8;
+const LAMP_SEGMENT_DARK: Color = Color::srgb(0.24, 0.24, 0.24);
+// The Fallow islands (R24) glow a pale sea-green so the Watch Stair view finds them at dusk.
+const FALLOW_ISLAND_GREY: Color = Color::srgb(0.40, 0.46, 0.46);
+const FALLOW_GLOW: Color = Color::srgb(0.20, 0.45, 0.42);
 
 // The sealed case (V2 L1492): a grey-box chest in a muted brass, sized to read beside a hall.
 const CASE_BRASS: Color = Color::srgb(0.55, 0.45, 0.26);
@@ -117,6 +130,44 @@ pub struct SilhouetteLabel(
     #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
 );
 
+/// One of the Nine Falls cut on the Tally Wall, by its `nine_falls` index, top first (R19).
+#[derive(Component)]
+pub struct TallyName(
+    #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
+);
+
+/// The Vault's warm light (R20, `vault.light`).
+#[derive(Component)]
+pub struct VaultLight;
+
+/// The door box on the Vault's south face (R20).
+#[derive(Component)]
+pub struct VaultDoor;
+
+/// The Covenant lamp's post: the lamp's place box (R23).
+#[derive(Component)]
+pub struct LampPost;
+
+/// One of the lamp's segments, counted up from the post; lit while below `HudState.lamp.lit`.
+#[derive(Component)]
+pub struct LampSegment(pub u16);
+
+/// The world-anchored plate under the lamp, showing `HudState.lamp.plate`.
+#[derive(Component)]
+pub struct LampPlate;
+
+/// One of the Watch Stair's steps, west first (R24).
+#[derive(Component)]
+pub struct WatchStep(
+    #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
+);
+
+/// One of the seven Fallow islands the Watch Stair looks out on (R24, V2 L1527).
+#[derive(Component)]
+pub struct FallowIsland(
+    #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
+);
+
 /// Semantic label colours supplied by the faction text data.
 pub(crate) struct FactionMarks {
     pub ironcrown: Color,
@@ -183,6 +234,7 @@ pub(crate) fn spawn_table(
         let foot = map_point(place.centre_m, deck_top);
         let size = box_size(place.size_m);
         if place.place == Place::WatchStair {
+            let steps = table.watch_stair.steps;
             commands
                 .spawn((
                     ChildOf(geometry),
@@ -191,15 +243,17 @@ pub(crate) fn spawn_table(
                     Visibility::Inherited,
                 ))
                 .with_children(|stair| {
-                    let step_width = size.x / f32::from(WATCH_STAIR_STEPS);
-                    for step in 0..WATCH_STAIR_STEPS {
+                    let step_width = size.x / f32::from(steps);
+                    for step in 0..steps {
                         let x = -size.x * 0.5 + (f32::from(step) + 0.5) * step_width;
-                        let height = size.y * f32::from(WATCH_STAIR_STEPS - step)
-                            / f32::from(WATCH_STAIR_STEPS);
-                        stair.spawn(mesh_box(
-                            &cube,
-                            &place_material,
-                            grounded_box(Vec3::X * x, Vec3::new(step_width, height, size.z)),
+                        let height = size.y * f32::from(steps - step) / f32::from(steps);
+                        stair.spawn((
+                            WatchStep(step),
+                            mesh_box(
+                                &cube,
+                                &place_material,
+                                grounded_box(Vec3::X * x, Vec3::new(step_width, height, size.z)),
+                            ),
                         ));
                     }
                 });
@@ -213,13 +267,24 @@ pub(crate) fn spawn_table(
                 mesh_box(&cube, &hall_material, grounded_box(foot, size)),
             ));
         } else {
+            // The Vault owns its lit material (R20); the other places share the grey.
+            let material = if place.place == Place::Vault {
+                materials.add(vault_material(&table.vault.light))
+            } else {
+                place_material.clone()
+            };
             let mut building = commands.spawn((
                 ChildOf(geometry),
                 PlaceView(place.place),
-                mesh_box(&cube, &place_material, grounded_box(foot, size)),
+                mesh_box(&cube, &material, grounded_box(foot, size)),
             ));
             if place.place == Place::CovenantLamp {
-                building.with_child(glow_insert(&cube, GlowInsert::Teal, 0.18, 0.40));
+                building.insert(LampPost).with_child(glow_insert(
+                    &cube,
+                    GlowInsert::Teal,
+                    0.18,
+                    0.40,
+                ));
             }
         }
         commands.spawn((
@@ -305,7 +370,140 @@ pub(crate) fn spawn_table(
         ));
     }
 
+    spawn_tally_names(commands, labels, table, text, theme);
+    let mut fittings = Fittings {
+        commands,
+        materials,
+        geometry,
+        cube: &cube,
+        table,
+    };
+    fittings.spawn_vault_fittings();
+    fittings.spawn_lamp_segments();
+    fittings.spawn_fallow_islands();
+
     [geometry, labels]
+}
+
+/// The nine names on the Tally Wall's south face, in `nine_falls` order, top first (R19).
+fn spawn_tally_names(
+    commands: &mut Commands,
+    labels: Entity,
+    table: &TableLayout,
+    text: &HomeText,
+    theme: &UiTheme,
+) {
+    let names = text.list("nine_falls");
+    for (index, (name, &[x, south, altitude])) in names
+        .into_iter()
+        .zip(&table.tally_wall.name_points)
+        .enumerate()
+    {
+        let index = u8::try_from(index).expect("the Nine Falls fit in u8");
+        commands.spawn((
+            ChildOf(labels),
+            TallyName(index),
+            label_at(
+                map_point([x, south], altitude as f32),
+                theme,
+                name,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ));
+    }
+}
+
+/// What the Table's fixed fittings share while `spawn_table` builds them.
+struct Fittings<'a, 'w, 's> {
+    commands: &'a mut Commands<'w, 's>,
+    materials: &'a mut Assets<StandardMaterial>,
+    geometry: Entity,
+    cube: &'a Handle<Mesh>,
+    table: &'a TableLayout,
+}
+
+impl Fittings<'_, '_, '_> {
+    fn deck_point(&self, at_m: [i32; 2]) -> Vec3 {
+        map_point(at_m, self.table.deck.top_alt_m as f32)
+    }
+
+    /// The Vault's light over its roof and the door in its south face (R20).
+    fn spawn_vault_fittings(&mut self) {
+        let vault = self.table.place_box(Place::Vault);
+        let foot = self.deck_point(vault.centre_m);
+        let size = box_size(vault.size_m);
+        let light = &self.table.vault.light;
+        self.commands.spawn((
+            ChildOf(self.geometry),
+            VaultLight,
+            PointLight {
+                color: vault_colour(light),
+                range: light.range_m as f32,
+                ..default()
+            },
+            Transform::from_translation(foot + Vec3::Y * (size.y + VAULT_LIGHT_ABOVE_M)),
+        ));
+        let door = self.materials.add(SILHOUETTE_GREY);
+        let south_face = foot + Vec3::Z * size.z * 0.5;
+        self.commands.spawn((
+            ChildOf(self.geometry),
+            VaultDoor,
+            mesh_box(self.cube, &door, grounded_box(south_face, VAULT_DOOR_M)),
+        ));
+    }
+
+    /// The lamp's segments stacked on its post, each with its own material so each can light
+    /// alone (R23, `lamp.segments`).
+    fn spawn_lamp_segments(&mut self) {
+        let post = self.table.place_box(Place::CovenantLamp);
+        let roof = self.deck_point(post.centre_m) + Vec3::Y * box_size(post.size_m).y;
+        for index in 0..self.table.lamp.segments {
+            let material = self.materials.add(LAMP_SEGMENT_DARK);
+            let foot = roof + Vec3::Y * f32::from(index) * LAMP_SEGMENT_PITCH_M;
+            self.commands.spawn((
+                ChildOf(self.geometry),
+                LampSegment(index),
+                mesh_box(self.cube, &material, grounded_box(foot, LAMP_SEGMENT_M)),
+            ));
+        }
+    }
+
+    /// The seven lit Fallow islands at `fallow.spot_m` plus their offsets (R24, V2 L1527).
+    fn spawn_fallow_islands(&mut self) {
+        let fallow = &self.table.fallow;
+        let size = box_size(fallow.island_size_m);
+        let material = self.materials.add(StandardMaterial {
+            base_color: FALLOW_ISLAND_GREY,
+            emissive: FALLOW_GLOW.to_linear(),
+            ..default()
+        });
+        let [spot_x, spot_south] = fallow.spot_m;
+        for (index, &[east, south]) in fallow.island_offsets_m.iter().enumerate() {
+            let index = u8::try_from(index).expect("Fallow island index fits in u8");
+            let foot = self.deck_point([spot_x + east, spot_south + south]);
+            self.commands.spawn((
+                ChildOf(self.geometry),
+                FallowIsland(index),
+                mesh_box(self.cube, &material, grounded_box(foot, size)),
+            ));
+        }
+    }
+}
+
+/// The Vault's light colour; `table.ron` validates it as `#RRGGBB`.
+fn vault_colour(light: &VaultLightLayout) -> Color {
+    Srgba::hex(&light.colour)
+        .expect("table.ron validates vault.light.colour as #RRGGBB")
+        .into()
+}
+
+/// The Vault's box glows in its light's colour (R20).
+fn vault_material(light: &VaultLightLayout) -> StandardMaterial {
+    StandardMaterial {
+        base_color: PLACE_GREY,
+        emissive: vault_colour(light).to_linear(),
+        ..default()
+    }
 }
 
 /// The sealed case Long Count's proof leaves on the Table; its place follows the ledger.
@@ -518,7 +716,8 @@ impl PropsOnTable {
 
 /// Shows the built uses' props, their ribbons, the notice board and the Tally Wall's line from
 /// the ledger in `HomeSystems::Sync`: on entering Home, and again whenever a build, a Mark, a new
-/// day, the lamp or the Say changes what they show.
+/// day, the lamp or the Say changes what they show. In live Home play the Covenant lamp's
+/// segments and plate follow the HUD's read model too.
 fn add_covenant_props(app: &mut App) {
     app.add_systems(
         Update,
@@ -528,7 +727,90 @@ fn add_covenant_props(app: &mut App) {
         )
             .in_set(HomeSystems::Sync)
             .run_if(resource_exists::<HomeGame>),
+    )
+    .add_systems(
+        OnEnter(AppState::Home),
+        spawn_lamp_plate.run_if(resource_exists::<HudState>),
+    )
+    .add_systems(
+        Update,
+        (light_lamp_segments, show_lamp_plate)
+            .after(update_hud_state)
+            .in_set(HomeSystems::Sync)
+            .run_if(resource_exists::<HudState>),
     );
+}
+
+/// Lights each lamp segment below `HudState.lamp.lit` in the covenant area's colour (R23).
+fn light_lamp_segments(
+    hud: Res<HudState>,
+    segments: Query<(&LampSegment, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(model) = &hud.0 else {
+        return;
+    };
+    let lit_ink = model
+        .stack
+        .as_ref()
+        .map_or(UiTheme::NEUTRAL, |row| area_ink(row.area))
+        .to_linear();
+    for (segment, material) in &segments {
+        let emissive = if segment.0 < model.lamp.lit {
+            lit_ink
+        } else {
+            LinearRgba::BLACK
+        };
+        // AssetMut marks a change only when written, so an unchanged segment stays quiet.
+        if let Some(mut current) = materials.get_mut(&material.0)
+            && current.emissive != emissive
+        {
+            current.emissive = emissive;
+        }
+    }
+}
+
+/// The plate hangs under the lamp post's south face; its words come from `HudState` each frame.
+fn spawn_lamp_plate(mut commands: Commands, look: Res<HomeLook>, theme: Res<UiTheme>) {
+    let post = look.table.place_box(Place::CovenantLamp);
+    let south_face = map_point(post.centre_m, look.table.deck.top_alt_m as f32)
+        + Vec3::Z * box_size(post.size_m).z * 0.5;
+    commands.spawn((
+        LampPlate,
+        HomeScene,
+        WorldAnchor(south_face),
+        UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+        widgets::chip_at(
+            Node {
+                position_type: PositionType::Absolute,
+                ..default()
+            },
+            widgets::label(
+                &theme,
+                "",
+                widgets::SMALL_TEXT_PX,
+                UiFont::BodyMedium,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ),
+    ));
+}
+
+fn show_lamp_plate(
+    hud: Res<HudState>,
+    plates: Query<&Children, With<LampPlate>>,
+    mut texts: Query<&mut Text>,
+) {
+    let Some(model) = &hud.0 else {
+        return;
+    };
+    for children in &plates {
+        if let Ok(mut text) = texts.get_mut(children[0])
+            && text.0 != model.lamp.plate
+        {
+            text.0.clone_from(&model.lamp.plate);
+        }
+    }
 }
 
 /// The Tally Wall's line for the Weighing (V2 L2073, R86), hung under the nine names: the head,
@@ -939,6 +1221,7 @@ mod tests {
     use super::super::{
         covenant_scene::say_homes::{after_the_say, staged_save},
         home_app_mounting,
+        hud_model::hud_model,
         layout::builtin_table,
     };
     use super::*;
@@ -1106,6 +1389,155 @@ mod tests {
         {
             assert_eq!(step.translation, Vec3::new(x, height * 0.5, 0.0));
             assert_eq!(step.scale, Vec3::new(20.0, height, 60.0));
+        }
+    }
+
+    #[test]
+    fn the_tally_wall_carries_the_nine_falls_in_order() {
+        // R19, V2 L5558 to L5570: top first, at table.ron's name points.
+        let scratch = Scratch::new("table-tally-names");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        let mut names: Vec<(u8, Vec3, String)> = world
+            .query::<(&TallyName, &WorldAnchor, &Children)>()
+            .iter(world)
+            .map(|(name, anchor, children)| {
+                let text = world.get::<Text>(children[0]).unwrap().0.clone();
+                (name.0, anchor.0, text)
+            })
+            .collect();
+        names.sort_by_key(|(index, ..)| *index);
+        let text = HomeText::builtin().unwrap();
+        let expected: Vec<(u8, Vec3, String)> = text
+            .list("nine_falls")
+            .into_iter()
+            .zip(&table.tally_wall.name_points)
+            .enumerate()
+            .map(|(index, (name, &[x, south, altitude]))| {
+                let point = Vec3::new(x as f32, altitude as f32, south as f32);
+                (u8::try_from(index).unwrap(), point, name.to_owned())
+            })
+            .collect();
+        assert_eq!(expected.len(), 9);
+        assert_eq!(expected[0].2, "Highforge");
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn the_vault_is_lit_and_has_a_door() {
+        // R20: an emissive box, a PointLight in vault.light's colour and range, a south door.
+        let scratch = Scratch::new("table-vault");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        let lights: Vec<PointLight> = world
+            .query_filtered::<&PointLight, With<VaultLight>>()
+            .iter(world)
+            .cloned()
+            .collect();
+        assert_eq!(lights.len(), 1);
+        assert_eq!(lights[0].color, vault_colour(&table.vault.light));
+        assert_eq!(lights[0].range, table.vault.light.range_m as f32);
+        let door = world
+            .query_filtered::<&Transform, With<VaultDoor>>()
+            .single(world)
+            .unwrap();
+        let vault = table.place_box(Place::Vault);
+        let [x, south] = vault.centre_m;
+        let south_face = south as f32 + vault.size_m[1] as f32 * 0.5;
+        assert_eq!(door.translation.x, x as f32);
+        assert_eq!(door.translation.z, south_face);
+        let material = world
+            .query::<(&PlaceView, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(world)
+            .find_map(|(view, material)| (view.0 == Place::Vault).then(|| material.0.clone()))
+            .unwrap();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        assert_ne!(
+            materials.get(&material).unwrap().emissive,
+            LinearRgba::BLACK
+        );
+    }
+
+    #[test]
+    fn the_lamp_has_30_segments_lit_from_the_hud_state() {
+        // R23, V2 L1526: segments below HudState.lamp.lit glow; the rest stay dark.
+        let scratch = Scratch::new("table-lamp");
+        let mut app = table_app(&scratch);
+        let mut model = hud_model(
+            &staged(Staged::ShelfDayEight),
+            &HomeText::builtin().unwrap(),
+            &builtin_table(),
+            &HomeSelection::default(),
+        );
+        model.lamp.lit = 15;
+        app.insert_resource(HudState(Some(model)))
+            .add_systems(Update, light_lamp_segments);
+        app.update();
+        assert_eq!(count::<LampPost>(&mut app), 1);
+        assert_eq!(lit_segments(&mut app), (0..15).collect::<Vec<u16>>());
+
+        {
+            let mut hud = app.world_mut().resource_mut::<HudState>();
+            hud.0.as_mut().unwrap().lamp.lit = 0;
+        }
+        app.update();
+        assert_eq!(lit_segments(&mut app), Vec::<u16>::new());
+    }
+
+    /// Every lamp segment's index, checked to be 30, and the lit ones returned in order.
+    fn lit_segments(app: &mut App) -> Vec<u16> {
+        let world = app.world_mut();
+        let segments: Vec<(u16, Handle<StandardMaterial>)> = world
+            .query::<(&LampSegment, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(world)
+            .map(|(segment, material)| (segment.0, material.0.clone()))
+            .collect();
+        assert_eq!(segments.len(), usize::from(builtin_table().lamp.segments));
+        assert_eq!(segments.len(), 30);
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let mut lit: Vec<u16> = segments
+            .into_iter()
+            .filter(|(_, material)| materials.get(material).unwrap().emissive != LinearRgba::BLACK)
+            .map(|(index, _)| index)
+            .collect();
+        lit.sort_unstable();
+        lit
+    }
+
+    #[test]
+    fn the_watch_stair_has_its_table_ron_steps_and_seven_lit_islands() {
+        // R24, V2 L1527: the steps come from table.ron; the islands sit at the Fallow spot.
+        let scratch = Scratch::new("table-watch-fallow");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        assert_indices(
+            world.query::<&WatchStep>().iter(world).map(|step| step.0),
+            table.watch_stair.steps,
+        );
+        assert_eq!(table.watch_stair.steps, 4);
+        let mut islands: Vec<(u8, Vec3, Handle<StandardMaterial>)> = world
+            .query::<(&FallowIsland, &Transform, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(world)
+            .map(|(island, pose, material)| (island.0, pose.translation, material.0.clone()))
+            .collect();
+        islands.sort_by_key(|(index, ..)| *index);
+        assert_eq!(islands.len(), 7);
+        let [spot_x, spot_south] = table.fallow.spot_m;
+        let size = box_size(table.fallow.island_size_m);
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        for ((_, centre, material), &[east, south]) in
+            islands.iter().zip(&table.fallow.island_offsets_m)
+        {
+            let foot = Vec3::new(
+                (spot_x + east) as f32,
+                table.deck.top_alt_m as f32,
+                (spot_south + south) as f32,
+            );
+            assert_eq!(*centre, foot + Vec3::Y * size.y * 0.5);
+            assert_ne!(materials.get(material).unwrap().emissive, LinearRgba::BLACK);
         }
     }
 

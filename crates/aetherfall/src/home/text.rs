@@ -261,6 +261,10 @@ const HUD_LINES: &[(&str, &[&str])] = &[
         &["date", "discovery", "result", "first", "second"],
     ),
     ("tally.tender", &["faction", "area", "use"]),
+    // M13 Task 13's plate under a lit Covenant lamp (V2 L1925).
+    ("lamp_plate.discovery", &["id", "discovery", "area", "use"]),
+    ("lamp_plate.say", &["faction"]),
+    ("lamp_plate.holders", &["factions"]),
     // M13 Task 11's day-16 Bench panel (MOCK SayCard, "Both Benches are free"; V2 L1569).
     ("bench_panel.title", &[]),
     ("bench_panel.hint", &[]),

@@ -54,8 +54,6 @@ mod refusal;
     reason = "the drag rules wait for the M10 app work; the news slot node ships with M22 Task 8"
 )]
 mod tree_wall;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod watch;
 
 use bevy::{input::keyboard::KeyboardInput, prelude::*};
@@ -125,6 +123,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     views::add_hall_views(app);
     kite::add_kite(app);
     input::add_input(app);
+    watch::add_watch(app);
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);
