@@ -317,7 +317,7 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ### [M22](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m22-news-digest.md) · 2 Tree wall
 
-- [ ] **[agent2]** **R107 Confirm the live RSS and Atom feeds.** `af_news/parse.rs`. `pwq test` → retain date and fixture coverage, plus the separate live feed smoke. M22 T3 · 2 Tree wall. M. Verify the configured endpoints, HTTPS hosts, article path allowlists and English language markers, and record the results. The parser, date handling, fixtures and CLI landed in `f4216ea` via `41efe2b`.
+- [ ] **[agent2]** **R107 Rerun the feed parse offline and close the release checkpoints.** `af_news`. `af-news parse` → the 2026-12-13 and 2026-12-14 live captures in `/home/bemcho/.local/state/dark-factory/r107-smoke.RzI1CpTM` parse with the integration-kept `target/playtest/af-news`. M22 T3 · 2 Tree wall. M. Before shipping, confirm the Horizon commercial headline-and-link terms and the Hacker News (Y Combinator) title-and-link terms, and record both results (NEWS spec §10 items 1 and 8).
 - [ ] **[agent2]** **R113 Accept digest.** `pwq.json`. `pwq verify` → home-news and home-news-europe with credits. M22 T9 · 2 Tree wall. M. Serial, after M16 before M17.
 
 ### [M17](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m17-town-life-events.md) · 1 Home HUD
