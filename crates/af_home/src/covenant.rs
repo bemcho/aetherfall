@@ -99,7 +99,8 @@ pub struct TrustMove {
     pub reason: TrustReason,
 }
 
-/// Within each group of Say moves, Tidewardens comes before Ironcrown.
+/// Within each group of Say moves, and among the kept-covenant moves, Tidewardens comes before
+/// Ironcrown.
 const SAY_FACTION_ORDER: [Faction; 2] = [Faction::Tidewardens, Faction::Ironcrown];
 
 /// The Trust moves of the Say, in the order they apply (the order is binding, as the hash depends
@@ -456,9 +457,16 @@ fn lit_covenant(state: &mut HomeState) -> Option<&mut Covenant> {
         .filter(|covenant| !covenant.out)
 }
 
-/// Puts the lamp out: the only code that sets `Covenant::out` (HA 3.9). M14 adds the Long
-/// Count's `Free`, the kept-covenant Trust and the `FreeUse` prompt.
-pub(crate) fn lamp_out(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+/// Puts the lamp out, then frees the discovery, pays the kept-covenant Trust and opens the free
+/// use, in that order (HA 3.9). The only code that sets `Covenant::out`.
+pub(crate) fn lamp_out(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    put_out_the_lamp(state, events);
+    free_the_discovery(state);
+    pay_kept_covenant_trust(state, data, events);
+    open_free_use(state, events);
+}
+
+fn put_out_the_lamp(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
     let covenant = state
         .ledger
         .covenant
@@ -466,6 +474,48 @@ pub(crate) fn lamp_out(state: &mut HomeState, _data: &HomeData, events: &mut Vec
         .expect("only a covenant's lamp goes out");
     covenant.out = true;
     events.push(HomeEvent::LampOut);
+}
+
+/// The covenanted discovery is free to all once its lamp is out (V2 L1668, L1999).
+fn free_the_discovery(state: &mut HomeState) {
+    let discovery = say_covenant(state).discovery.clone();
+    state
+        .ledger
+        .discoveries
+        .insert(discovery, DiscoveryState::Free);
+}
+
+/// A covenant decided by a Weighing and never breached pays each faction that did not hold it
+/// first, Tidewardens before Ironcrown (V2 L1975, L1995; H26; owner call F2).
+fn pay_kept_covenant_trust(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let payees = kept_covenant_payees(say_covenant(state));
+    let delta = data.trust.kept_covenant;
+    for faction in payees {
+        measures::move_trust(
+            state,
+            data,
+            events,
+            faction,
+            delta,
+            TrustReason::KeptCovenant,
+        );
+    }
+}
+
+fn kept_covenant_payees(covenant: &Covenant) -> Vec<Faction> {
+    if !covenant.weighed || covenant.breached {
+        return vec![];
+    }
+    SAY_FACTION_ORDER
+        .into_iter()
+        .filter(|faction| !covenant.first_holders.contains(faction))
+        .collect()
+}
+
+/// The free-use buttons open with the lamp out; the prompt does not stop the clock (H23).
+fn open_free_use(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
+    state.ledger.prompts.push(Prompt::FreeUse);
+    events.push(HomeEvent::PromptOpened(Prompt::FreeUse));
 }
 
 /// `say_at_dawn`'s guard has checked that the Weighing and its report are recorded.
@@ -523,7 +573,7 @@ pub(crate) fn state_with_built(built: &[(&str, BuildFrom)]) -> HomeState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ids::BenchId, testkit, weighing::result_name};
+    use crate::{ids::BenchId, sim::HomeSim, testkit, weighing::result_name};
     use Faction::{Ironcrown as Ir, Tidewardens as Tw};
     use Measure::{Guard, Hearth};
     use TrustReason::*;
@@ -941,10 +991,8 @@ mod tests {
         burn_at_dawn(&mut s, &d, &mut ev);
         let c = s.ledger.covenant.unwrap();
         assert_eq!((c.rings_left, c.out), (0, true));
-        assert_eq!(
-            ev,
-            vec![HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]
-        );
+        // lamp_out's own events (M14) follow the burn.
+        assert!(ev.starts_with(&[HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]));
     }
 
     #[test]
@@ -955,10 +1003,8 @@ mod tests {
         burn_at_dawn(&mut s, &d, &mut ev);
         let c = s.ledger.covenant.unwrap();
         assert_eq!((c.rings_left, c.out), (0, true));
-        assert_eq!(
-            ev,
-            vec![HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]
-        );
+        // lamp_out's own events (M14) follow the burn.
+        assert!(ev.starts_with(&[HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]));
     }
 
     #[test]
@@ -970,5 +1016,121 @@ mod tests {
         burn_at_dawn(&mut s, &d, &mut ev);
         let c = s.ledger.covenant.unwrap();
         assert_eq!((c.rings_left, c.out, ev.len()), (0, true, 0));
+    }
+
+    /// Runs `sim` to the dawn of `day` and returns the events of that dawn step.
+    fn dawn_step_of(sim: &mut HomeSim, day: crate::time::Day) -> Vec<HomeEvent> {
+        testkit::run_to_dawn(sim, day);
+        testkit::act_nothing(sim)
+    }
+
+    /// A Science Say the Tidewardens win close: Shorten, so the lamp goes out at the dawn of 31.
+    fn science_won_close_by_the_tidewardens() -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::Science, testkit::close(Tw));
+        sim
+    }
+
+    fn moves_trust(events: &[HomeEvent]) -> bool {
+        events
+            .iter()
+            .any(|e| matches!(e, HomeEvent::TrustMoved { .. }))
+    }
+
+    #[test]
+    fn the_last_ring_burns_at_the_dawn_of_31_with_shorten_and_46_without() {
+        let mut a = science_won_close_by_the_tidewardens();
+        testkit::run_to_dawn(&mut a, 31);
+        assert_eq!(a.ledger().covenant.as_ref().unwrap().rings_left, 1);
+        let ev = testkit::act_nothing(&mut a); // the dawn step of day 31
+        assert!(ev.contains(&HomeEvent::LampOut));
+        assert!(a.ledger().covenant.as_ref().unwrap().out);
+        let mut b = testkit::home();
+        testkit::to_covenant(&mut b, Area::Science, testkit::carried(Tw));
+        testkit::run_to_dawn(&mut b, 46);
+        assert!(!b.ledger().covenant.as_ref().unwrap().out);
+        assert_eq!(b.ledger().covenant.as_ref().unwrap().rings_left, 1);
+        let ev = testkit::act_nothing(&mut b); // the dawn step of day 46
+        assert!(ev.contains(&HomeEvent::LampOut));
+    }
+
+    #[test]
+    fn lamp_out_makes_long_count_free_and_opens_the_free_use_prompt() {
+        let mut sim = science_won_close_by_the_tidewardens();
+        let ev = dawn_step_of(&mut sim, 31);
+        assert_eq!(sim.ledger().discoveries["PLA-2c"], DiscoveryState::Free);
+        assert!(sim.ledger().prompts.contains(&Prompt::FreeUse));
+        assert!(ev.contains(&HomeEvent::PromptOpened(Prompt::FreeUse)));
+        assert!(!sim.blocked());
+    }
+
+    #[test]
+    fn lamp_out_puts_out_pays_then_opens_in_that_order() {
+        let mut sim = science_won_close_by_the_tidewardens();
+        let ev = dawn_step_of(&mut sim, 31);
+        let at = |wanted: &HomeEvent| ev.iter().position(|e| e == wanted).unwrap();
+        let paid = HomeEvent::TrustMoved {
+            faction: Ir,
+            delta: 1,
+        };
+        assert!(at(&HomeEvent::LampOut) < at(&paid));
+        assert!(at(&paid) < at(&HomeEvent::PromptOpened(Prompt::FreeUse)));
+    }
+
+    #[test]
+    fn a_tidewarden_say_pays_ironcrown_one_trust_at_lamp_out_once() {
+        // Ironcrown took the Rider (Trust +0 at the Say) and did not hold the covenant first.
+        let mut sim = science_won_close_by_the_tidewardens();
+        testkit::run_to_dawn(&mut sim, 31);
+        let trust_before = sim.ledger().trust;
+        testkit::act_nothing(&mut sim); // the dawn step of day 31
+        assert_eq!(trust_before.ironcrown + 1, sim.ledger().trust.ironcrown); // V2 L1975; F2
+        assert_eq!(trust_before.tidewardens, sim.ledger().trust.tidewardens);
+        testkit::run_to_dawn(&mut sim, 46); // and not again
+        assert_eq!(trust_before.ironcrown + 1, sim.ledger().trust.ironcrown);
+    }
+
+    #[test]
+    fn an_ironcrown_say_pays_no_kept_covenant_trust() {
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::People, testkit::close(Ir));
+        assert_eq!(
+            sim.ledger().covenant.as_ref().unwrap().first_holders,
+            [Ir, Tw]
+        );
+        let ev = dawn_step_of(&mut sim, 31);
+        assert!(ev.contains(&HomeEvent::LampOut));
+        assert!(!moves_trust(&ev));
+    }
+
+    #[test]
+    fn a_draw_lamp_out_pays_no_trust() {
+        // A draw adopts the player's Tender (Science, filed by to_gate) with Shorten; weighed is
+        // false (H25); Science queues no Echo.
+        let mut sim = testkit::home();
+        let draw = testkit::report(
+            None,
+            af_sim::outcome::EndReason::Timeout,
+            (450, 450),
+            (3, 2),
+            (2, 3),
+            (250, 300),
+        );
+        testkit::to_covenant(&mut sim, Area::Science, draw);
+        let ev = dawn_step_of(&mut sim, 31);
+        assert!(!moves_trust(&ev));
+        assert!(ev.contains(&HomeEvent::LampOut));
+    }
+
+    #[test]
+    fn a_breached_covenant_pays_no_kept_covenant_trust() {
+        let mut covenant = science_won_close_by_the_tidewardens()
+            .ledger()
+            .covenant
+            .clone()
+            .unwrap();
+        assert_eq!(kept_covenant_payees(&covenant), [Ir]);
+        covenant.breached = true;
+        assert!(kept_covenant_payees(&covenant).is_empty());
     }
 }
