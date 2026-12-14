@@ -84,10 +84,24 @@ fn steam_sample(seconds: f64, workshop: usize, slot: usize) -> SteamSample {
     let age = (seconds / lifetime_s + stagger).fract() as f32;
     // Both ends are transparent so a slot can return to the flue without popping.
     SteamSample {
-        offset_m: [2.4 * age, 11.0 * age, 0.8 * age],
+        offset_m: steam_offset(age, workshop, slot),
         size_m: 2.0 + 4.0 * age,
         opacity: STEAM_MAX_OPACITY * (age * (1.0 - age) * 4.0),
     }
+}
+
+fn steam_offset(age: f32, workshop: usize, slot: usize) -> [f32; 3] {
+    let phase = TAU as f32 * (0.5 * age + 0.37 * slot as f32 + 0.125 * workshop as f32);
+    let (curl_x, curl_z) = phase.sin_cos();
+    let wind = 0.76 * age;
+    // Both flues share the wind at the roof. The slot curl and flue lean grow with height.
+    let spread = age * age;
+    let flue_lean = 0.04 * (2.0 * workshop as f32 - 1.0);
+    [
+        2.4 * (wind + spread * (0.18 * curl_x + flue_lean)),
+        11.0 * age,
+        0.8 * (wind + spread * 0.18 * curl_z),
+    ]
 }
 
 fn flash_opacity(elapsed: Duration) -> f32 {
@@ -208,16 +222,84 @@ mod tests {
     }
 
     #[test]
+    fn table_art_steam_paths_curve_as_the_cards_rise() {
+        for workshop in 0..WORKSHOPS {
+            for slot in 0..STEAM_PER_WORKSHOP {
+                let [low, middle, high] =
+                    [0.25, 0.5, 0.75].map(|age| steam_offset(age, workshop, slot));
+                let x = middle[0] - (low[0] + high[0]) * 0.5;
+                let z = middle[2] - (low[2] + high[2]) * 0.5;
+                assert!(x.hypot(z) > 0.01, "workshop {workshop}, slot {slot}");
+            }
+        }
+    }
+
+    #[test]
+    fn table_art_steam_spreads_within_the_original_downwind_envelope() {
+        for workshop in 0..WORKSHOPS {
+            let width = |age| {
+                let mut min = steam_offset(age, workshop, 0)[0];
+                let mut max = min;
+                for slot in 1..STEAM_PER_WORKSHOP {
+                    let x = steam_offset(age, workshop, slot)[0];
+                    min = min.min(x);
+                    max = max.max(x);
+                }
+                max - min
+            };
+            assert!(width(0.05) < 0.003);
+            assert!(width(0.75) > 0.4);
+
+            for slot in 0..STEAM_PER_WORKSHOP {
+                let mut previous = [0.0; 3];
+                for step in 0..=100 {
+                    let age = step as f32 / 100.0;
+                    let offset = steam_offset(age, workshop, slot);
+                    assert!((previous[0]..=2.4 * age).contains(&offset[0]));
+                    assert!((previous[2]..=0.8 * age).contains(&offset[2]));
+                    previous = offset;
+                }
+            }
+        }
+        assert_ne!(steam_offset(0.75, 0, 0), steam_offset(0.75, 1, 0));
+    }
+
+    #[test]
+    fn table_art_steam_samples_repeat_at_the_same_elapsed_time() {
+        let mut clock = MotionClock::default();
+        let earlier = clock.advance(Duration::from_millis(193), false, FULL_MOTION);
+        let later = clock.advance(Duration::from_millis(2_710), false, FULL_MOTION);
+        let direct =
+            MotionClock::default().advance(Duration::from_millis(2_903), false, FULL_MOTION);
+        assert_ne!(earlier.steam, later.steam);
+        assert_eq!(later.steam, direct.steam);
+    }
+
+    #[test]
     fn table_art_steam_slots_recycle_at_their_lifetime_bounds() {
-        let near_end = steam_sample(1.99, 0, 0);
-        assert!(near_end.offset_m[1] > 10.9);
-        assert!(near_end.opacity < 0.01);
-        assert_eq!(steam_sample(2.0, 0, 0), steam_sample(0.0, 0, 0));
+        let end = steam_sample(2.0, 0, 0);
+        assert_eq!(end, steam_sample(0.0, 0, 0));
+        assert_eq!(end.opacity, 0.0);
+        assert_eq!(end.offset_m, [0.0; 3]);
 
         let last = STEAM_PER_WORKSHOP - 1;
         let start = steam_sample(0.0, 1, last);
         assert_ne!(steam_sample(2.0, 1, last), start);
         assert_eq!(steam_sample(4.0, 1, last), start);
+
+        for workshop in 0..WORKSHOPS {
+            for slot in 0..STEAM_PER_WORKSHOP {
+                let lifetime = 2.0 + 2.0 * slot as f64 / last as f64;
+                let stagger =
+                    (slot * WORKSHOPS + workshop) as f64 / (STEAM_PER_WORKSHOP * WORKSHOPS) as f64;
+                let wrap = lifetime * (1.0 - stagger);
+                let before = steam_sample(wrap - 0.001, workshop, slot);
+                let after = steam_sample(wrap + 0.001, workshop, slot);
+                assert!(before.offset_m[1] > 10.99 && before.opacity < 0.001);
+                assert!(after.offset_m.iter().all(|offset| offset.abs() < 0.01));
+                assert!(after.opacity < 0.001);
+            }
+        }
     }
 
     #[test]
