@@ -648,7 +648,8 @@ pub fn alert_for(
         | HomeEvent::MarkSet { .. }
         | HomeEvent::AetherBanked { .. }
         | HomeEvent::RingBurned { .. }
-        | HomeEvent::LampOut => None,
+        | HomeEvent::LampOut
+        | HomeEvent::MonthClosed => None,
     }
 }
 
@@ -1291,6 +1292,7 @@ mod tests {
         });
         assert_eq!(alert(&moved, &[]), None);
         assert_eq!(alert(&HomeEvent::DayBegan { day: 9 }, &[]), None);
+        assert_eq!(alert(&HomeEvent::MonthClosed, &[]), None);
     }
 
     #[test]
