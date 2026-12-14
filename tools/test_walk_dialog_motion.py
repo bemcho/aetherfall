@@ -8,7 +8,20 @@ import unittest
 
 
 TOOLS = Path(__file__).resolve().parent
+HOME_SURFACE_WAIT = (
+    r"waitlog:Rock\sCity\s(?:masonry\ssurface\sready|surfaces\susing\sgrey\sfallback\swithout\sBC\ssupport)$:30"
+)
 EXIT_WAIT = r"waitlog:^U025\sordinary\sprocess\sexited\scleanly$:15"
+OPEN_QUIT = [
+    "sleep:5",
+    "at:0:0",
+    "key:Escape:0.2",
+    "sleep:1",
+    "key:Down:0.2",
+    "key:Down:0.2",
+    "key:Return:0.2",
+    "sleep:2",
+]
 
 BINARY = r'''#!/usr/bin/env python3
 import json
@@ -33,6 +46,13 @@ print("Guessed window scale factor:", 2 if fault == "scale" else 1)
 print("Home ready" if fault != "match" else "Game ready")
 path = "/outside/settings.txt" if fault == "settings-log" else settings
 print(f"Display settings: file={path} mode=windowed size=720x400 window=720x400")
+route = "pointer" if out.name.startswith("walk-dialog-motion-pointer.") else "keyboard"
+if fault == "no-bc":
+    print(" INFO aetherfall::home::art::surface: Rock City surfaces using grey fallback without BC support")
+else:
+    if fault != f"no-surface-{route}":
+        print(" INFO aetherfall::home::art::surface: Rock City masonry surface ready")
+    print(" INFO aetherfall::home::art::surface: Rock City metal surface ready")
 if fault == "agent-log":
     print("Agent playtest quit shortcut: F12")
 if fault == "forced-motion":
@@ -48,6 +68,7 @@ WALKER = r'''#!/usr/bin/env python3
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -105,6 +126,12 @@ if fault == "no-clean-exit":
 # Paint button faces at shifted positions so the pointer steps must derive
 # their coordinates from the first two screenshots.
 for step in steps:
+    if step.startswith("waitlog:") and step != steps[-1]:
+        # Model the startup wait without sleeping or requiring an X server.
+        pattern, seconds = step[len("waitlog:"):].rsplit(":", 1)
+        assert 0 < float(seconds) <= 30
+        if not re.search(pattern, log.read_text(), re.MULTILINE):
+            sys.exit(f"waitlog timed out waiting for {pattern}")
     if not step.startswith("shot:"):
         continue
     name = step[5:]
@@ -176,19 +203,62 @@ class DialogMotionWalkTests(unittest.TestCase):
         keyboard, = self.outputs("keyboard")
         pointer, = self.outputs("pointer")
         keyboard_steps = json.loads((keyboard / "steps.json").read_text())
-        self.assertEqual(keyboard_steps[-7:], ["sleep:0.5", "shot:quit-cancel-focus", "key:Right:0.2",
-                             "sleep:0.5", "shot:quit-quit-focus", "key:Return:0.2", EXIT_WAIT])
+        self.assertEqual(keyboard_steps, [
+            HOME_SURFACE_WAIT,
+            *OPEN_QUIT,
+            "shot:quit-cancel-focus",
+            "key:Right:0.2",
+            "sleep:1",
+            "shot:quit-quit-focus",
+            "key:Return:0.2",
+            EXIT_WAIT,
+        ])
         pointer_steps = json.loads((pointer / "steps.json").read_text())
-        self.assertEqual(pointer_steps[0], "resize:roadside:720:400")
-        self.assertEqual(pointer_steps[-10:], ["at:513:228", "sleep:0.5", "shot:quit-hover",
-                         "at:419:228", "sleep:0.5", "shot:cancel-hover", "at:513:228", "sleep:0.5",
-                         "click:1", EXIT_WAIT])
+        self.assertEqual(pointer_steps, [
+            HOME_SURFACE_WAIT,
+            "resize:roadside:720:400",
+            *OPEN_QUIT,
+            "at:513:228",
+            "sleep:1",
+            "shot:quit-hover",
+            "at:419:228",
+            "sleep:1",
+            "shot:cancel-hover",
+            "at:513:228",
+            "sleep:1",
+            "click:1",
+            EXIT_WAIT,
+        ])
         for out in (keyboard, pointer):
             self.assertIn(str(out), result.stdout)
             self.assertEqual(len(list(out.glob("*.png"))), 2)
             self.assertEqual(json.loads((out / "binary-argv.json").read_text()), [str(self.binary)])
             self.assertFalse((out / "launch-dialog-motion").exists())
         self.assertEqual(self.owner_settings.read_text(), "display.reduce_motion = on\n")
+
+    def test_non_bc_fallback_runs_both_quit_routes(self):
+        result = self.walk(MOTION_FAULT="no-bc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ordinary keyboard and pointer Quit exits", result.stdout)
+        for route in ("keyboard", "pointer"):
+            out, = self.outputs(route)
+            log = (out / "game.log").read_text()
+            self.assertIn("Rock City surfaces using grey fallback without BC support", log)
+            self.assertNotIn("surface ready", log)
+            self.assertEqual(len(list(out.glob("*.png"))), 2)
+
+    def test_missing_masonry_readiness_stops_each_route_before_capture(self):
+        for route in ("keyboard", "pointer"):
+            with self.subTest(route=route):
+                previous = self.outputs(route)
+                result = self.walk(MOTION_FAULT=f"no-surface-{route}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("waitlog timed out", result.stderr)
+                self.assertIn("Motion walker failed", result.stderr)
+                out, = self.outputs(route) - previous
+                self.assertIn("Rock City metal surface ready", (out / "game.log").read_text())
+                self.assertFalse(list(out.glob("*.png")))
+                self.assertFalse((out / "launch-dialog-motion").exists())
 
     def test_requires_grouped_queue_context_and_exact_binary(self):
         for kwargs in ({"PWQ_TREE": None}, {"PWQ_OUT": "relative"}, {"PWQ_GPU_TARGET": ""},
