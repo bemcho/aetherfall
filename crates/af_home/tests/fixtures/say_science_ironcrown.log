@@ -1,0 +1,8 @@
+aetherfall-home-log 1 data=b42f8c89b628920d pack=none
+(age_seed:1,fast_from_start:false)
+(tick:1,action:Dismiss(StartCard))
+(tick:1,action:Assign(bench:0,job:Research(discovery:"PLA-2c")))
+(tick:2341,action:FileTender(area:Science))
+(tick:3361,action:GoToWeighing)
+(tick:3600,action:RecordWeighing((winner:Some(Ironcrown),reason:CommandCore,end_tick:10,standing:(tidewardens:450,ironcrown:1050),anchors_destroyed:(tidewardens:5,ironcrown:3),hands_lost:(tidewardens:4,ironcrown:1),aether_at_bell:(tidewardens:250,ironcrown:500))))
+(tick:3601,action:Dismiss(Say))

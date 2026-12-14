@@ -1,13 +1,17 @@
 //! The Covenant: what a built use does in the slice's terms.
 
 use crate::{
-    data::{FreeUseRules, HomeData, TrustRules},
-    ledger::{BuiltUse, HomeState, Rider},
-    measures::{BuildFrom, TrustReason},
-    weighing::ResultName,
+    command::{HomeEvent, Prompt},
+    data::{CovenantRules, FreeUseRules, HomeData, MarkRules, TrustRules, WeighRules},
+    ledger::{
+        BuiltUse, Covenant, DiscoveryState, EchoState, HomeState, Ledger, Rider, TallyLine,
+        Weighing,
+    },
+    measures::{self, BuildFrom, Cause, TrustReason},
+    weighing::{ResultName, WeighingReport, aether_home, dissent_to, notes_earned},
 };
 use af_cards::use_row::{Area, Effect, Measure, Use};
-use af_sim::ids::Faction;
+use af_sim::{fixed::aether, ids::Faction};
 
 /// What a use row moves in the slice (V2 L3420 to L3426, C8): Hearth and Guard changes, the
 /// Aether gleaned per day and whether the Bench jobs take their `tables` lengths.
@@ -178,6 +182,330 @@ fn trust_move(faction: Faction, delta: i32, reason: TrustReason) -> TrustMove {
     }
 }
 
+/// The Say holder and the named area: the winner's Tender, or the finder's (index 0) on a draw
+/// (R75, C19).
+pub fn say_area(w: &Weighing) -> (Faction, Area) {
+    let winner = w.report.as_ref().and_then(|report| report.winner);
+    let tender = w
+        .tenders
+        .iter()
+        .find(|tender| Some(tender.faction) == winner)
+        .unwrap_or(&w.tenders[0]);
+    (tender.faction, tender.area)
+}
+
+/// One step of the Say. Each reads what it needs from the ledger, so no step passes values on.
+type SayStep = fn(&mut HomeState, &HomeData, &mut Vec<HomeEvent>);
+
+/// The Say in V2 14.2's order (V2 L1569, R77, R78). The order is binding: the hash and the
+/// events depend on it (HA 3.9).
+pub(crate) const SAY_STEPS: &[SayStep] = &[
+    read_say,
+    build_say_use,
+    move_board,
+    set_mark,
+    write_tally,
+    move_say_trust,
+    bank_hold,
+    free_benches,
+    unlock_fast,
+    open_say,
+];
+
+/// Runs the Say at the dawn after the Weighing, once its report is recorded. The covenant it
+/// writes keeps it from running again, whatever is reloaded or re-sent.
+pub(crate) fn say_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    if !say_is_due(state, data) {
+        return;
+    }
+    for step in SAY_STEPS {
+        step(state, data, events);
+    }
+}
+
+fn say_is_due(state: &HomeState, data: &HomeData) -> bool {
+    let ledger = &state.ledger;
+    ledger.day == data.tender.weighing_day + 1
+        && ledger
+            .weighing
+            .as_ref()
+            .is_some_and(|weighing| weighing.report.is_some())
+        && ledger.covenant.is_none()
+}
+
+fn read_say(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let (_, area) = say_area(say_weighing(state));
+    let holder = say_report(state).winner;
+    events.push(HomeEvent::SayRead { holder, area });
+}
+
+/// Builds the named use, covenants the discovery and lights the lamp (R74, R75, R67, H25).
+fn build_say_use(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let covenant = covenant_begun_today(state, data);
+    let use_id = covenant.use_id.clone();
+    state.ledger.built.push(BuiltUse {
+        use_id: use_id.clone(),
+        from: BuildFrom::Say,
+        day: covenant.day_begun,
+    });
+    state
+        .ledger
+        .discoveries
+        .insert(covenant.discovery.clone(), DiscoveryState::Covenanted);
+    state.ledger.covenant = Some(covenant);
+    events.push(HomeEvent::UseBuilt {
+        use_id,
+        from: BuildFrom::Say,
+    });
+}
+
+/// The covenant the Say begins today, its lamp lit with every ring (V2 14.2's fourth item).
+fn covenant_begun_today(state: &HomeState, data: &HomeData) -> Covenant {
+    let weighing = say_weighing(state);
+    let result = say_result(state);
+    let (holder, area) = say_area(weighing);
+    let discovery = weighing.tenders[0].discovery.clone();
+    let rider = say_rider(result, &data.covenant);
+    let length_days = lamp_length(rider, &data.covenant);
+    Covenant {
+        use_id: say_use_id(data, &discovery, area),
+        discovery,
+        area,
+        say_holder: holder,
+        first_holders: first_holders(holder, data.tender.finder),
+        day_begun: state.ledger.day,
+        length_days,
+        rider,
+        breached: false,
+        weighed: result != ResultName::Unweighed,
+        rings_left: length_days,
+        out: false,
+    }
+}
+
+/// Shorten rides a Weighed close and a draw whoever lost; otherwise the data's default (R74, R75).
+fn say_rider(result: ResultName, rules: &CovenantRules) -> Option<Rider> {
+    match result {
+        ResultName::WeighedClose | ResultName::Unweighed => Some(Rider::Shorten),
+        _ => rules.default_rider,
+    }
+}
+
+fn lamp_length(rider: Option<Rider>, rules: &CovenantRules) -> u16 {
+    match rider {
+        Some(Rider::Shorten) => rules.shorten_days,
+        None => rules.length_days,
+    }
+}
+
+/// The holder, and the finder too when the rival holds the Say (R67, V2 L1545).
+fn first_holders(holder: Faction, finder: Faction) -> Vec<Faction> {
+    if holder == finder {
+        vec![holder]
+    } else {
+        vec![holder, finder]
+    }
+}
+
+/// Loading validates the tree (HA 4.1) and a Tender names one of its uses, so a missing row is a
+/// broken ledger.
+fn say_use_id(data: &HomeData, discovery: &str, area: Area) -> String {
+    data.entry(discovery)
+        .and_then(|entry| entry.uses.iter().find(|row| row.area == area))
+        .map(|row| row.id.clone())
+        .unwrap_or_else(|| panic!("{discovery} has no use for {area:?}"))
+}
+
+/// The covenant use moves the board in full on covenant day 1 (R80).
+fn move_board(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let use_id = say_covenant(state).use_id.clone();
+    let effect = slice_effect(covenant_row(state, data), BuildFrom::Say, &data.free_use);
+    for (measure, delta) in effect.measures {
+        let cause = Cause::Use {
+            use_id: use_id.clone(),
+            from: BuildFrom::Say,
+        };
+        measures::change(state, data, events, measure, delta, cause);
+    }
+}
+
+/// Sets the use's Mark when the slice keeps it, and queues the Echo for its Mark (R84).
+fn set_mark(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let Some(mark) = slice_mark(covenant_row(state, data), &data.mark) else {
+        return;
+    };
+    if mark == data.echo.mark {
+        state.ledger.echo = EchoState::Queued { day: data.echo.day };
+    }
+    state.ledger.marks.insert(mark.clone());
+    events.push(HomeEvent::MarkSet { mark });
+}
+
+fn slice_mark(row: &Use, rules: &MarkRules) -> Option<String> {
+    row.mark
+        .clone()
+        .filter(|mark| rules.slice_marks.contains(mark))
+}
+
+/// The Tally line, the Dissent and the Notes; none raises an event.
+fn write_tally(state: &mut HomeState, data: &HomeData, _events: &mut Vec<HomeEvent>) {
+    let line = tally_line(state);
+    let report = say_report(state).clone();
+    let ledger = &mut state.ledger;
+    ledger.tally_line = Some(line);
+    add_dissent(ledger, &report, &data.weighing);
+    add_notes(ledger, &report, &data.weighing);
+}
+
+fn tally_line(state: &HomeState) -> TallyLine {
+    let weighing = say_weighing(state);
+    let report = say_report(state);
+    TallyLine {
+        day: weighing.day,
+        discovery: weighing.tenders[0].discovery.clone(),
+        tenders: weighing.tenders.clone(),
+        result: say_result(state),
+        standing: report.standing,
+        say_holder: report.winner,
+    }
+}
+
+fn add_dissent(ledger: &mut Ledger, report: &WeighingReport, rules: &WeighRules) {
+    if let Some(faction) = dissent_to(report, rules) {
+        ledger
+            .dissents
+            .set(faction, ledger.dissents.get(faction) + 1);
+    }
+}
+
+fn add_notes(ledger: &mut Ledger, report: &WeighingReport, rules: &WeighRules) {
+    for &(faction, field) in &rules.home_fields {
+        *ledger.notes.entry((faction, field)).or_default() += notes_earned(report, faction, rules);
+    }
+}
+
+/// The covenant's rider decides the loser's move, so a default Shorten reads as a Weighed close.
+fn move_say_trust(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let covenant = say_covenant(state);
+    let moves = say_trust_moves(
+        say_result(state),
+        say_report(state).winner,
+        covenant.area,
+        covenant.rider,
+        &data.trust,
+    );
+    for trust_move in moves {
+        let TrustMove {
+            faction,
+            delta,
+            reason,
+        } = trust_move;
+        measures::move_trust(state, data, events, faction, delta, reason);
+    }
+}
+
+/// Banks the Aether the finder carries home, win or lose (R79).
+fn bank_hold(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let carried = aether_home(say_report(state), data.tender.finder, &data.weighing);
+    let banked = aether(carried.into());
+    state.ledger.aether += banked;
+    events.push(HomeEvent::AetherBanked { aether: banked });
+}
+
+/// Both Benches may take a new job from today (V2 L1569). A running job is kept (H6): the event
+/// means free to reassign, not idle.
+fn free_benches(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+    for bench in &state.ledger.benches {
+        events.push(HomeEvent::BenchFree { bench: bench.id });
+    }
+}
+
+/// 3x from day 16 (R10; owner call F12).
+fn unlock_fast(state: &mut HomeState, _data: &HomeData, _events: &mut Vec<HomeEvent>) {
+    state.ledger.fast_unlocked = true;
+}
+
+fn open_say(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+    state.ledger.prompts.push(Prompt::Say);
+    events.push(HomeEvent::PromptOpened(Prompt::Say));
+}
+
+/// Burns one ring of a lit lamp at each dawn from `burn_from_day`; the last ring puts it out
+/// (C7; HA 3.15, dawn item 5).
+pub(crate) fn burn_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    if state.ledger.day < data.covenant.burn_from_day {
+        return;
+    }
+    let Some(lamp) = lit_covenant(state) else {
+        return;
+    };
+    lamp.rings_left -= 1;
+    let left = lamp.rings_left;
+    events.push(HomeEvent::RingBurned { left });
+    if left == 0 {
+        lamp_out(state, data, events);
+    }
+}
+
+/// The covenant whose lamp still burns. A lit lamp has a ring left: `lamp_out` runs at zero.
+fn lit_covenant(state: &mut HomeState) -> Option<&mut Covenant> {
+    state
+        .ledger
+        .covenant
+        .as_mut()
+        .filter(|covenant| !covenant.out)
+}
+
+/// Puts the lamp out: the only code that sets `Covenant::out` (HA 3.9). M14 adds the Long
+/// Count's `Free`, the kept-covenant Trust and the `FreeUse` prompt.
+pub(crate) fn lamp_out(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let covenant = state
+        .ledger
+        .covenant
+        .as_mut()
+        .expect("only a covenant's lamp goes out");
+    covenant.out = true;
+    events.push(HomeEvent::LampOut);
+}
+
+/// `say_at_dawn`'s guard has checked that the Weighing and its report are recorded.
+fn say_weighing(state: &HomeState) -> &Weighing {
+    state
+        .ledger
+        .weighing
+        .as_ref()
+        .expect("the Say runs only after a recorded Weighing")
+}
+
+fn say_report(state: &HomeState) -> &WeighingReport {
+    say_weighing(state)
+        .report
+        .as_ref()
+        .expect("the Say runs only after a recorded report")
+}
+
+/// Recording the report names its result in the same command (M12).
+fn say_result(state: &HomeState) -> ResultName {
+    say_weighing(state)
+        .result
+        .expect("a recorded report has its result")
+}
+
+/// `build_say_use` writes the covenant before any step that reads it.
+fn say_covenant(state: &HomeState) -> &Covenant {
+    state
+        .ledger
+        .covenant
+        .as_ref()
+        .expect("the Say has begun the covenant")
+}
+
+fn covenant_row<'a>(state: &HomeState, data: &'a HomeData) -> &'a Use {
+    let use_id = &say_covenant(state).use_id;
+    data.use_row(use_id)
+        .unwrap_or_else(|| panic!("covenant use {use_id} is not in the tree"))
+}
+
 /// A fresh home whose ledger lists `built` as built on day 16.
 #[cfg(test)]
 pub(crate) fn state_with_built(built: &[(&str, BuildFrom)]) -> HomeState {
@@ -195,9 +523,11 @@ pub(crate) fn state_with_built(built: &[(&str, BuildFrom)]) -> HomeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ids::BenchId, testkit, weighing::result_name};
     use Faction::{Ironcrown as Ir, Tidewardens as Tw};
     use Measure::{Guard, Hearth};
     use TrustReason::*;
+    use af_cards::use_row::Field;
 
     fn row(id: &str) -> Use {
         HomeData::builtin().unwrap().use_row(id).unwrap().clone()
@@ -356,6 +686,221 @@ mod tests {
         );
     }
 
+    /// A home at the gate with `area` filed, standing on day 16 with `report` and its result
+    /// written into the Weighing, and nothing of the Say run yet.
+    fn gate_state(area: Area, report: WeighingReport) -> (HomeState, HomeData) {
+        let mut sim = testkit::home();
+        testkit::to_gate(&mut sim, area);
+        let data = sim.data().clone();
+        let mut state = testkit::state_of(&sim);
+        state.ledger.day = 16;
+        let weighing = state.ledger.weighing.as_mut().unwrap();
+        weighing.result = Some(result_name(&report, &data.weighing));
+        weighing.report = Some(report);
+        (state, data)
+    }
+
+    /// Runs the first `n` steps of the Say and returns their events.
+    fn run_steps(state: &mut HomeState, data: &HomeData, n: usize) -> Vec<HomeEvent> {
+        let mut events = vec![];
+        for step in &SAY_STEPS[..n] {
+            step(state, data, &mut events);
+        }
+        events
+    }
+
+    /// Runs step `n` (counted from 1) alone, on a state that has run the steps before it.
+    fn run_step(state: &mut HomeState, data: &HomeData, n: usize) -> Vec<HomeEvent> {
+        let mut events = vec![];
+        SAY_STEPS[n - 1](state, data, &mut events);
+        events
+    }
+
+    /// Runs the steps before step `n` (counted from 1), then returns the events of step `n` alone.
+    fn events_of_step(state: &mut HomeState, data: &HomeData, n: usize) -> Vec<HomeEvent> {
+        run_steps(state, data, n - 1);
+        run_step(state, data, n)
+    }
+
+    #[test]
+    fn read_say_names_the_winners_area_or_the_finders_on_a_draw() {
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        assert_eq!(
+            run_steps(&mut s, &d, 1),
+            vec![HomeEvent::SayRead {
+                holder: Some(Tw),
+                area: Area::People
+            }]
+        );
+        let (mut s, d) = gate_state(Area::Planet, testkit::report_d());
+        assert_eq!(
+            run_steps(&mut s, &d, 1),
+            vec![HomeEvent::SayRead {
+                holder: None,
+                area: Area::Planet
+            }]
+        );
+    }
+
+    #[test]
+    fn build_say_use_writes_the_covenant_and_covenants_long_count() {
+        // Ironcrown wins naming Science (the rival's answer to People, V2 L1541).
+        let (mut s, d) = gate_state(Area::People, testkit::report_b());
+        run_steps(&mut s, &d, 2);
+        let c = s.ledger.covenant.clone().unwrap();
+        assert_eq!(
+            (
+                c.use_id.as_str(),
+                c.say_holder,
+                c.first_holders.clone(),
+                c.day_begun,
+                c.rings_left,
+                c.rider
+            ),
+            ("PLA-2c.Science", Ir, vec![Ir, Tw], 16, 30, None)
+        );
+        assert_eq!(
+            s.ledger.built,
+            vec![BuiltUse {
+                use_id: "PLA-2c.Science".into(),
+                from: BuildFrom::Say,
+                day: 16
+            }]
+        );
+        assert_eq!(s.ledger.discoveries["PLA-2c"], DiscoveryState::Covenanted);
+    }
+
+    #[test]
+    fn move_board_applies_the_slice_lines_in_order() {
+        // V2 L1546
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        let ev = run_steps(&mut s, &d, 3);
+        assert_eq!(
+            (s.ledger.measures.hearth, s.ledger.measures.guard),
+            (58, 59)
+        );
+        assert_eq!(
+            ev.iter()
+                .filter(|e| matches!(e, HomeEvent::MeasureMoved(_)))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn set_mark_queues_the_echo_only_for_open_almanac() {
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        let ev = events_of_step(&mut s, &d, 4);
+        assert_eq!(
+            ev,
+            vec![HomeEvent::MarkSet {
+                mark: "Open Almanac".into()
+            }]
+        );
+        assert!(s.ledger.marks.contains("Open Almanac"));
+        assert_eq!(s.ledger.echo, EchoState::Queued { day: 35 });
+
+        // Planet's row carries "Storm Watch", which the slice does not keep (R84).
+        let (mut s, d) = gate_state(Area::Planet, testkit::report_a());
+        assert!(events_of_step(&mut s, &d, 4).is_empty());
+        assert!(s.ledger.marks.is_empty());
+        assert_eq!(s.ledger.echo, EchoState::NotQueued);
+    }
+
+    #[test]
+    fn write_tally_records_the_dissent_the_notes_and_the_line() {
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        assert!(events_of_step(&mut s, &d, 5).is_empty());
+        let l = &s.ledger;
+        assert_eq!((l.dissents.tidewardens, l.dissents.ironcrown), (0, 1));
+        assert_eq!(
+            (l.notes[&(Tw, Field::PLA)], l.notes[&(Ir, Field::ENG)]),
+            (3, 2)
+        );
+        let line = l.tally_line.clone().unwrap();
+        assert_eq!((line.day, line.say_holder), (15, Some(Tw)));
+    }
+
+    #[test]
+    fn move_say_trust_applies_say_trust_moves_in_order() {
+        let (mut s, d) = gate_state(Area::Planet, testkit::report_a());
+        let ev = events_of_step(&mut s, &d, 6);
+        assert_eq!(
+            (s.ledger.trust.tidewardens, s.ledger.trust.ironcrown),
+            (53, 49)
+        );
+        let trust_moves: Vec<_> = ev
+            .into_iter()
+            .filter(|e| matches!(e, HomeEvent::TrustMoved { .. }))
+            .collect();
+        assert_eq!(
+            trust_moves,
+            [(Tw, 1), (Ir, -1), (Tw, 2)]
+                .map(|(faction, delta)| HomeEvent::TrustMoved { faction, delta })
+        );
+    }
+
+    #[test]
+    fn bank_hold_banks_the_players_hold() {
+        // Report A rings the bell with 410: capped at 300 (V2 L2052).
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        run_steps(&mut s, &d, 6);
+        let before = s.ledger.aether;
+        let ev = run_step(&mut s, &d, 7);
+        assert_eq!(s.ledger.aether - before, aether(300));
+        assert_eq!(
+            ev,
+            vec![HomeEvent::AetherBanked {
+                aether: aether(300)
+            }]
+        );
+    }
+
+    #[test]
+    fn free_benches_raises_bench_free_for_both_and_keeps_bench_2s_round() {
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        let round = s.ledger.benches[1].project;
+        assert!(round.is_some(), "Bench 2 runs a nets round at the gate");
+        let ev = events_of_step(&mut s, &d, 8);
+        assert_eq!(
+            ev,
+            [BenchId(0), BenchId(1)].map(|bench| HomeEvent::BenchFree { bench })
+        );
+        assert_eq!(s.ledger.benches[1].project, round);
+    }
+
+    #[test]
+    fn unlock_fast_and_open_say_end_the_say() {
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        let ev = run_steps(&mut s, &d, SAY_STEPS.len());
+        assert_eq!(SAY_STEPS.len(), 10);
+        assert!(s.ledger.fast_unlocked);
+        assert_eq!(s.ledger.prompts.last(), Some(&Prompt::Say));
+        assert_eq!(ev.last(), Some(&HomeEvent::PromptOpened(Prompt::Say)));
+    }
+
+    #[test]
+    fn the_say_waits_for_its_day_and_its_report_and_runs_once() {
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        s.ledger.day = 15;
+        let mut ev = vec![];
+        say_at_dawn(&mut s, &d, &mut ev);
+        assert!(ev.is_empty() && s.ledger.covenant.is_none());
+
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        s.ledger.weighing.as_mut().unwrap().report = None;
+        say_at_dawn(&mut s, &d, &mut ev);
+        assert!(ev.is_empty() && s.ledger.covenant.is_none());
+
+        let (mut s, d) = gate_state(Area::People, testkit::report_a());
+        say_at_dawn(&mut s, &d, &mut ev);
+        let once = s.clone();
+        ev.clear();
+        say_at_dawn(&mut s, &d, &mut ev);
+        assert!(ev.is_empty());
+        assert_eq!(s, once);
+    }
+
     #[test]
     fn the_wary_and_war_rows_come_from_data() {
         // Not reachable in the slice; proves the table is read, not hard-coded.
@@ -367,5 +912,63 @@ mod tests {
             say_trust_moves(ResultName::Unweighed, None, Area::War, None, &rules()),
             vec![moved(Ir, 2, AreaFavoured)]
         );
+    }
+
+    /// A home after People's Say whose lamp has `rings` left on `day`. A state, not a sim, so
+    /// later milestones' blocking events (day 19 on) cannot stop the tests.
+    fn lit(rings: u16, day: crate::time::Day) -> HomeState {
+        let (mut state, data) = gate_state(Area::People, testkit::report_a());
+        say_at_dawn(&mut state, &data, &mut vec![]);
+        state.ledger.covenant.as_mut().unwrap().rings_left = rings;
+        state.ledger.day = day;
+        state
+    }
+
+    #[test]
+    fn no_ring_burns_on_day_16() {
+        let d = HomeData::builtin().unwrap();
+        let mut s = lit(30, 16);
+        let mut ev = vec![];
+        burn_at_dawn(&mut s, &d, &mut ev);
+        assert_eq!((s.ledger.covenant.unwrap().rings_left, ev.len()), (30, 0));
+    }
+
+    #[test]
+    fn a_shortened_lamp_goes_out_at_the_dawn_of_day_31() {
+        let d = HomeData::builtin().unwrap();
+        let mut s = lit(1, 31);
+        let mut ev = vec![];
+        burn_at_dawn(&mut s, &d, &mut ev);
+        let c = s.ledger.covenant.unwrap();
+        assert_eq!((c.rings_left, c.out), (0, true));
+        assert_eq!(
+            ev,
+            vec![HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]
+        );
+    }
+
+    #[test]
+    fn a_full_lamp_burns_its_last_ring_at_the_dawn_of_day_46() {
+        let d = HomeData::builtin().unwrap();
+        let mut s = lit(1, 46);
+        let mut ev = vec![];
+        burn_at_dawn(&mut s, &d, &mut ev);
+        let c = s.ledger.covenant.unwrap();
+        assert_eq!((c.rings_left, c.out), (0, true));
+        assert_eq!(
+            ev,
+            vec![HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]
+        );
+    }
+
+    #[test]
+    fn an_out_lamp_burns_nothing() {
+        let d = HomeData::builtin().unwrap();
+        let mut s = lit(0, 47);
+        s.ledger.covenant.as_mut().unwrap().out = true;
+        let mut ev = vec![];
+        burn_at_dawn(&mut s, &d, &mut ev);
+        let c = s.ledger.covenant.unwrap();
+        assert_eq!((c.rings_left, c.out, ev.len()), (0, true, 0));
     }
 }

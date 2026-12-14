@@ -1,10 +1,12 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
+    covenant,
     data::HomeData,
     docket::{self, CovenantView, DocketDay},
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
+    save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
     weighing,
@@ -79,9 +81,29 @@ impl HomeSim {
             dissents: Default::default(),
             notes: Default::default(),
             tally_line: None,
+            closed: false,
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state))
+    }
+
+    /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
+    /// Refuses a save of another format or game, or one made with other home data (H48).
+    pub fn from_save(data: HomeData, save: SaveFile) -> Result<Self, HomeSetupError> {
+        save.check_loadable(data.hash())
+            .map_err(|message| HomeSetupError { message })?;
+        Ok(Self::from_state(data, save.setup, save.state))
+    }
+
+    /// The save file of this home as it stands now (HA 3.16).
+    pub fn save(&self) -> SaveFile {
+        SaveFile {
+            format: SAVE_FORMAT,
+            game: SAVE_GAME.into(),
+            data_hash: self.data.hash(),
+            setup: self.setup.clone(),
+            state: self.state.clone(),
+        }
     }
 
     /// A sim standing at `state`, with no events yet.
@@ -177,6 +199,8 @@ impl HomeSim {
         tender::keepers_at_dawn(&mut self.state, &self.data, &mut self.events);
         tender::rival_at_dawn(&mut self.state, &self.data, &mut self.events);
         weighing::call_at_dawn(&mut self.state, &mut self.events);
+        covenant::say_at_dawn(&mut self.state, &self.data, &mut self.events);
+        covenant::burn_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
         jobs::offers(&self.state, &self.data, bench)

@@ -2,7 +2,7 @@ use crate::{
     ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
     ledger::Job,
-    measures::CauseLine,
+    measures::{BuildFrom, CauseLine},
     time::{Day, HomeTick},
     weighing::{ResultName, WeighingReport},
 };
@@ -141,4 +141,23 @@ pub enum HomeEvent {
     WeighingRecorded {
         result: ResultName,
     },
+    // M13: the Say (HA 3.14).
+    SayRead {
+        holder: Option<Faction>,
+        area: Area,
+    },
+    UseBuilt {
+        use_id: String,
+        from: BuildFrom,
+    },
+    MarkSet {
+        mark: String,
+    },
+    AetherBanked {
+        aether: af_sim::fixed::Aether60,
+    },
+    RingBurned {
+        left: u16,
+    },
+    LampOut,
 }

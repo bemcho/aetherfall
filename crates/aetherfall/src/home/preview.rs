@@ -637,6 +637,8 @@ mod tests {
 
     /// Answers the Call and the Weighing gate with a drawn report, as the trip to the match
     /// will (M12 Tasks 11 and 13). Until then the preview holds at the Call (M12 Task 5).
+    /// The Say then runs at the dawn of day 16 and its card holds the clock (M13 Task 5); it is
+    /// dismissed as the Say card's button will (M13 Task 10), so the month runs on.
     fn weigh_at_the_call(sim: &mut HomeSim) {
         run_to_block(sim, TICKS_PER_DAY * 15);
         assert!(
@@ -648,6 +650,12 @@ mod tests {
         run_to_block(sim, TICKS_PER_DAY);
         let draw = testkit::report(None, EndReason::Timeout, (600, 600), (0, 0), (0, 0), (0, 0));
         accept(sim, HomeAction::RecordWeighing(draw));
+        assert!(
+            sim.ledger().prompts.contains(&Prompt::Say),
+            "no Say at tick {}",
+            sim.tick()
+        );
+        accept(sim, HomeAction::Dismiss(Prompt::Say));
     }
 
     fn accept(sim: &mut HomeSim, action: HomeAction) {

@@ -143,6 +143,7 @@ dependencies = [
  "af_home",
  "af_sim",
  "ron",
+ "serde",
 ]
 
 [[package]]
@@ -150,6 +151,7 @@ name = "af_home"
 version = "0.1.0"
 dependencies = [
  "af_cards",
+ "af_home",
  "af_sim",
  "ron",
  "serde",

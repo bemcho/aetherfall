@@ -16,3 +16,4 @@ ron.workspace = true
 
 [dev-dependencies]
 af_cards = { workspace = true, features = ["testkit"] }
+af_home = { path = ".", features = ["testkit"] }

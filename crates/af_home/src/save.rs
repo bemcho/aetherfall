@@ -1,6 +1,106 @@
-//! Resolves the Home save location without touching the filesystem.
+//! The one Home save file (HA 3.16): its RON text, its atomic write and its read, beside
+//! M9's save location, which is resolved without touching the filesystem.
 
-use std::{ffi::OsString, path::PathBuf};
+use crate::{ledger::HomeState, sim::HomeSetup};
+use ron::ser::PrettyConfig;
+use serde::{Deserialize, Serialize};
+use std::{
+    ffi::OsString,
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+/// Stays 1 through the slice: there are no released saves, and staged saves regenerate.
+pub const SAVE_FORMAT: u32 = 1;
+pub const SAVE_GAME: &str = "aetherfall-home";
+
+/// A home at one tick: the state, not the commands that led to it (HA 3.16).
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveFile {
+    pub format: u32,
+    pub game: String,
+    pub data_hash: u64,
+    pub setup: HomeSetup,
+    pub state: HomeState,
+}
+
+impl SaveFile {
+    /// Why a game with rules hashing to `data_hash` cannot load this save, if it cannot.
+    pub(crate) fn check_loadable(&self, data_hash: u64) -> Result<(), String> {
+        if self.format != SAVE_FORMAT {
+            return Err(format!(
+                "save format {}, this game reads {SAVE_FORMAT}",
+                self.format
+            ));
+        }
+        if self.game != SAVE_GAME {
+            return Err(format!(
+                "save of game {}, this game is {SAVE_GAME}",
+                self.game
+            ));
+        }
+        if self.data_hash != data_hash {
+            return Err(format!(
+                "save made with data {:016x}, this game has {data_hash:016x}",
+                self.data_hash
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The save as pretty RON with a final newline; the same save always gives the same text.
+pub fn save_text(save: &SaveFile) -> String {
+    let text = ron::ser::to_string_pretty(save, PrettyConfig::default())
+        .expect("a home save serializes to RON");
+    text + "\n"
+}
+
+/// Writes `text` to `<file name>.tmp` beside `path`, syncs it and renames it over `path`, so the
+/// file holds the old text or the new, never part of one. Creates the folder first.
+pub fn write_save_text(path: &Path, text: &str) -> Result<(), String> {
+    let fail = |step: &str, error: std::io::Error| {
+        format!("could not write save {}: {step}: {error}", path.display())
+    };
+    if let Some(folder) = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(folder).map_err(|e| fail("create folder", e))?;
+    }
+    let temporary = temporary_path(path)?;
+    write_synced(&temporary, text).map_err(|e| fail("write temporary file", e))?;
+    std::fs::rename(&temporary, path).map_err(|e| fail("rename temporary file", e))
+}
+
+/// `save.ron` gives `save.ron.tmp` (HA 3.16), not `gt_save`'s `save.tmp`.
+fn temporary_path(path: &Path) -> Result<PathBuf, String> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| format!("could not write save {}: no file name", path.display()))?
+        .to_os_string();
+    name.push(".tmp");
+    Ok(path.with_file_name(name))
+}
+
+fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
+pub fn write_save(path: &Path, save: &SaveFile) -> Result<(), String> {
+    write_save_text(path, &save_text(save))
+}
+
+/// Reads and parses the save at `path`; every error names the path.
+pub fn read_save(path: &Path) -> Result<SaveFile, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("could not read save {}: {e}", path.display()))?;
+    ron::from_str(&text).map_err(|e| format!("could not parse save {}: {e}", path.display()))
+}
 
 pub fn save_path_from(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     let data_home = var("XDG_DATA_HOME")

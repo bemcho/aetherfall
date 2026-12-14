@@ -637,7 +637,13 @@ pub fn alert_for(
         | HomeEvent::TrustMoved { .. }
         | HomeEvent::TenderFiled { .. }
         | HomeEvent::Called
-        | HomeEvent::WeighingRecorded { .. } => None,
+        | HomeEvent::WeighingRecorded { .. }
+        | HomeEvent::SayRead { .. }
+        | HomeEvent::UseBuilt { .. }
+        | HomeEvent::MarkSet { .. }
+        | HomeEvent::AetherBanked { .. }
+        | HomeEvent::RingBurned { .. }
+        | HomeEvent::LampOut => None,
     }
 }
 
