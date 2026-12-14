@@ -44,6 +44,58 @@ pub fn report(
     }
 }
 
+// The four reports of M13's Say matrix (plan Task 8, HA 3.19), defined once so every M13
+// test reads the same values. They are explicit test reports: never use them on a live path
+// in place of a real match's report (todo-new.md, "M12 deferred battle scope").
+
+/// Report A: a Tidewarden win at the Command Core.
+pub fn report_a() -> WeighingReport {
+    report(
+        Some(Faction::Tidewardens),
+        EndReason::CommandCore,
+        (1050, 450),
+        (3, 2),
+        (2, 3),
+        (410, 380),
+    )
+}
+
+/// Report B: an Ironcrown win at the Command Core; the Tidewardens destroyed 5 anchors.
+pub fn report_b() -> WeighingReport {
+    report(
+        Some(Faction::Ironcrown),
+        EndReason::CommandCore,
+        (450, 1050),
+        (5, 3),
+        (4, 1),
+        (250, 500),
+    )
+}
+
+/// Report C: an Ironcrown win on Timeout with the Tidewardens above half, a Weighed close.
+pub fn report_c() -> WeighingReport {
+    report(
+        Some(Faction::Ironcrown),
+        EndReason::Timeout,
+        (600, 1050),
+        (2, 4),
+        (1, 1),
+        (300, 300),
+    )
+}
+
+/// Report D: a draw on Timeout.
+pub fn report_d() -> WeighingReport {
+    report(
+        None,
+        EndReason::Timeout,
+        (900, 900),
+        (4, 4),
+        (0, 0),
+        (120, 90),
+    )
+}
+
 fn per_faction<T>((tidewardens, ironcrown): (T, T)) -> PerFaction<T> {
     PerFaction {
         tidewardens,
