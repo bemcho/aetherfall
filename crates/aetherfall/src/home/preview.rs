@@ -343,7 +343,7 @@ fn card_row() -> impl Bundle {
 
 struct BenchProgress {
     filled: u16,
-    fill_color: Color,
+    tint: Color,
     caption: Option<String>,
 }
 
@@ -383,7 +383,7 @@ fn card(
             );
             if let Some(BenchProgress {
                 filled,
-                fill_color,
+                tint,
                 caption,
             }) = progress
             {
@@ -404,10 +404,10 @@ fn card(
                             caption,
                             widgets::SMALL_TEXT_PX,
                             UiFont::Mono,
-                            UiTheme::ACCENT,
+                            tint,
                         );
                     }
-                    progress.spawn(progress_track(filled, fill_color));
+                    progress.spawn(progress_track(filled, tint));
                 });
             }
         });
@@ -492,8 +492,13 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, them
             let place = Place::BenchHall(hall.bench);
             let title = look.text.line(&format!("places.{}", place.key()));
             let completed = completed_job(sim, hall.bench, &look.text);
-            let (detail, filled, fill_color, caption) = if let Some(completed) = &completed {
-                (completed.as_str(), PROGRESS_SCALE, UiTheme::SUCCESS, None)
+            let (detail, filled, tint, caption) = if let Some(completed) = &completed {
+                (
+                    completed.as_str(),
+                    PROGRESS_SCALE,
+                    UiTheme::SUCCESS,
+                    Some("100%".into()),
+                )
             } else {
                 let status = hall
                     .line
@@ -504,7 +509,7 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, them
             };
             let progress = BenchProgress {
                 filled,
-                fill_color,
+                tint,
                 caption,
             };
             card(cards, theme, title, detail, Some(progress));
@@ -885,7 +890,7 @@ mod tests {
         details: [&str; 2],
         captions: [Option<&str>; 2],
         fractions: [f32; 2],
-        fill_colors: [Color; 2],
+        tints: [Color; 2],
         context: &str,
     ) {
         assert_panel(app, Some(Panel::Science));
@@ -914,12 +919,19 @@ mod tests {
                     panic!("{context}, expected a progress caption");
                 };
                 assert_eq!(world.get::<Text>(label).unwrap().0, expected, "{context}");
-                let glyphs = &world.get::<TextLayoutInfo>(label).unwrap().glyphs;
+                assert_eq!(
+                    world.get::<TextColor>(label).unwrap().0,
+                    tints[index],
+                    "{context}, caption {expected:?} tint",
+                );
+                let layout = world.get::<TextLayoutInfo>(label).unwrap();
+                let caption_bounds = bounds(world, label, context);
                 assert!(
-                    !glyphs.is_empty() && glyphs.iter().all(|glyph| glyph.line_index == 0),
+                    !layout.glyphs.is_empty()
+                        && layout.glyphs.iter().all(|glyph| glyph.line_index == 0)
+                        && layout.size.cmple(caption_bounds.size() + Vec2::ONE).all(),
                     "{context}, caption {expected:?} does not fit on one line",
                 );
-                let caption_bounds = bounds(world, label, context);
                 assert!(
                     bounds(world, children[1], context).max.y < caption_bounds.min.y
                         && caption_bounds.max.y < track_bounds.min.y,
@@ -931,7 +943,7 @@ mod tests {
             let fill = world.get::<Children>(track).unwrap()[0];
             assert_eq!(
                 world.get::<BackgroundColor>(fill).unwrap().0,
-                fill_colors[index],
+                tints[index],
                 "{context}, {} fill color",
                 details[index],
             );
@@ -1019,7 +1031,7 @@ mod tests {
     fn science_cards_show_completed_jobs_after_advancing_at_narrow_size() {
         let scratch = Scratch::new("rock-city-preview-completed");
         let size = UVec2::new(720, 400);
-        let (mut app, _) = layout_app(&scratch, size);
+        let (mut app, camera) = layout_app(&scratch, size);
         app.insert_resource(UiScale(2.0));
         tap(&mut app, KeyCode::F8);
         assert_science_cards(
@@ -1055,7 +1067,7 @@ mod tests {
         assert_science_cards(
             &app,
             ["Long Count proved", "Mending nets 0 / 10"],
-            [None, Some("10 days left")],
+            [Some("100%"), Some("10 days left")],
             [1.0, 0.0],
             [UiTheme::SUCCESS, UiTheme::ACCENT],
             "first nets round replaced by ongoing work",
@@ -1070,7 +1082,7 @@ mod tests {
         assert_science_cards(
             &app,
             ["Long Count proved", "Mending nets 1 / 10"],
-            [None, Some("9 days left")],
+            [Some("100%"), Some("9 days left")],
             [1.0, 0.1],
             [UiTheme::SUCCESS, UiTheme::ACCENT],
             "reopened with one completed and one active job",
@@ -1098,44 +1110,48 @@ mod tests {
         assert!(ledger.benches.iter().all(|bench| bench.project.is_none()));
         let tick = sim.tick();
         let completed = ["Long Count proved", "Mending nets complete"];
+        let captions = [Some("100%"); 2];
         assert_science_cards(
             &app,
             completed,
-            [None; 2],
+            captions,
             [1.0; 2],
             [UiTheme::SUCCESS; 2],
             "both benches idle after completion",
         );
 
-        tap(&mut app, KeyCode::F7);
-        assert_panel(&app, Some(Panel::Home));
-        tap(&mut app, KeyCode::F8);
-        assert_eq!(home_sim(&app).tick(), tick);
-        assert_science_cards(
-            &app,
-            completed,
-            [None; 2],
-            [1.0; 2],
-            [UiTheme::SUCCESS; 2],
-            "after switching back to Science",
-        );
+        for (size, scale) in [(size, 2.0), (UVec2::new(640, 360), 1.5)] {
+            tap(&mut app, KeyCode::F7);
+            assert_panel(&app, Some(Panel::Home));
+            app.insert_resource(UiScale(scale));
+            *app.world_mut().get_mut::<RenderTarget>(camera).unwrap() = RenderTarget::None { size };
+            tap(&mut app, KeyCode::F8);
+            assert_eq!(home_sim(&app).tick(), tick);
+            let context = format!("completed Science after reopening at {size}, UI scale {scale}");
+            assert_science_cards(
+                &app,
+                completed,
+                captions,
+                [1.0; 2],
+                [UiTheme::SUCCESS; 2],
+                &context,
+            );
+            assert_fits(
+                app.world(),
+                session(&app).open.unwrap().1,
+                Rect::from_corners(Vec2::ZERO, size.as_vec2()),
+                &context,
+            );
+        }
         tap(&mut app, KeyCode::F5);
         assert_eq!(home_sim(&app).tick(), tick + TICKS_PER_DAY);
         assert_science_cards(
             &app,
             completed,
-            [None; 2],
+            captions,
             [1.0; 2],
             [UiTheme::SUCCESS; 2],
             "a day later with both benches idle",
-        );
-
-        let (_, root) = session(&app).open.unwrap();
-        assert_fits(
-            app.world(),
-            root,
-            Rect::from_corners(Vec2::ZERO, size.as_vec2()),
-            "completed Science at 720x400 and UI scale 2",
         );
     }
 
