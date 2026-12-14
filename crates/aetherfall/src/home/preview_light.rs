@@ -109,9 +109,11 @@ pub(super) fn add(app: &mut App) {
     }
 }
 
+type PreviewWithoutAmbient = (With<PreviewLight>, Without<AmbientLight>);
+
 fn clear_removed_preview_ambient(
     mut commands: Commands,
-    cameras: Extract<Query<&RenderEntity, (With<PreviewLight>, Without<AmbientLight>)>>,
+    cameras: Extract<Query<&RenderEntity, PreviewWithoutAmbient>>,
     render_overrides: Query<(), With<AmbientLight>>,
 ) {
     // Bevy 0.20.1 copies present overrides during extraction and leaves removed copies behind.
