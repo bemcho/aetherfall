@@ -61,17 +61,11 @@ pub fn offers(state: &HomeState, data: &HomeData, bench: BenchId) -> Vec<JobChoi
 /// the tree row's use order (H7). A paused Ready project is offered again, so it resumes.
 fn ready_use_offers(state: &HomeState, data: &HomeData) -> Vec<JobChoice> {
     let ledger = &state.ledger;
-    let Some(covenant) = &ledger.covenant else {
-        return vec![];
-    };
     if ledger.day < data.jobs.ready_use.from_day {
         return vec![];
     }
-    data.entry(&covenant.discovery)
-        .expect("validated covenant discovery")
-        .uses
-        .iter()
-        .filter(|row| row.id != covenant.use_id && is_open_to_ready(ledger, &row.id))
+    covenant::locked_uses(state, data)
+        .filter(|row| is_open_to_ready(ledger, &row.id))
         .map(|row| JobChoice::ReadyUse {
             use_id: row.id.clone(),
         })

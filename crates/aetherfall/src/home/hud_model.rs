@@ -3,7 +3,9 @@
 //! nothing else.
 
 use super::{
-    hud_format::{benches_line, headroom_line, income_line, purse_aether, thousands, whole_aether},
+    hud_format::{
+        benches_line, headroom_line, income_line, purse_aether, signed, thousands, whole_aether,
+    },
     layout::{Place, TableLayout},
     pick::HomeSelection,
     text::{
@@ -524,6 +526,7 @@ pub enum AlertKind {
     ProjectDone,
     BenchFree,
     ShelfBuilt,
+    Echo,
 }
 
 impl AlertKind {
@@ -534,6 +537,7 @@ impl AlertKind {
             Self::ProjectDone => "project_done",
             Self::BenchFree => "bench_free",
             Self::ShelfBuilt => "shelf_built",
+            Self::Echo => "echo",
         }
     }
 }
@@ -626,6 +630,7 @@ pub fn alert_for(
             place: Some(Place::Plot(*plot)),
             day,
         }),
+        HomeEvent::EchoFired => Some(echo_alert(day, data, text)),
         // Each milestone that appends a `HomeEvent` variant adds its arm here (HOME 3.14).
         HomeEvent::Refused { .. }
         | HomeEvent::DayBegan { .. }
@@ -644,6 +649,23 @@ pub fn alert_for(
         | HomeEvent::AetherBanked { .. }
         | HomeEvent::RingBurned { .. }
         | HomeEvent::LampOut => None,
+    }
+}
+
+/// The Echo's alert at the Weigh-house: the measure and change of `data.echo` (V2 L1548). It
+/// stands for `Prompt::Echo` too, which opens only with it, so the Echo gives one alert.
+fn echo_alert(day: Day, data: &HomeData, text: &HomeText) -> Alert {
+    let echo = &data.echo;
+    let words = text
+        .line("alerts.echo")
+        .replace("{measure}", measure_name(echo.measure, text))
+        .replace("{delta}", &signed(echo.delta.into()))
+        .replace("{d}", &day.to_string());
+    Alert {
+        kind: AlertKind::Echo,
+        text: words,
+        place: Some(Place::WeighHouse),
+        day,
     }
 }
 
@@ -683,7 +705,8 @@ fn prompt_parts<'a>(
         Prompt::Call => ("call", Some(Place::Cradle), None),
         Prompt::AwaitResult => ("await_result", Some(Place::Cradle), None),
         Prompt::Say => ("say", Some(Place::WeighHouse), None),
-        Prompt::Echo => ("echo", Some(Place::WeighHouse), None),
+        // The Echo's own alert stands for its prompt (`echo_alert`).
+        Prompt::Echo => return None,
         Prompt::Close => ("close", Some(Place::WeighHouse), None),
         Prompt::FreeUse => ("free_use", Some(Place::CovenantLamp), None),
         Prompt::Event { id } => ("event", Some(event_place(id, layout)), Some(id.as_str())),
@@ -1288,5 +1311,40 @@ mod tests {
 
         let later = alert_for(&done, &[], 11, ledger, &data, &text, &layout).expect("an alert");
         assert_eq!(later.text, "Mending nets done, day 11");
+    }
+
+    #[test]
+    fn the_echo_gives_one_echo_alert_at_the_weigh_house() {
+        // M14 Task 5: the step echo_at_dawn raises at the dawn of day 35.
+        let sim = home();
+        let data = HomeData::builtin().unwrap();
+        let text = HomeText::builtin().unwrap();
+        let layout = builtin_table();
+        let ledger = sim.ledger();
+        let opened = HomeEvent::PromptOpened(Prompt::Echo);
+        let step = [
+            HomeEvent::MeasureMoved(CauseLine {
+                day: 35,
+                measure: Measure::Hearth,
+                delta: 1,
+                cause: Cause::Echo,
+            }),
+            HomeEvent::EchoFired,
+            opened.clone(),
+        ];
+        let alert = |event: &HomeEvent| alert_for(event, &step, 35, ledger, &data, &text, &layout);
+
+        let echo = alert(&HomeEvent::EchoFired).expect("the Echo tells the player");
+        assert_eq!(
+            (echo.kind, echo.place, echo.day, echo.text.as_str()),
+            (
+                AlertKind::Echo,
+                Some(Place::WeighHouse),
+                35,
+                "The Echo: Hearth +1, day 35"
+            )
+        );
+        assert!(alert(&opened).is_none());
+        assert_eq!(step.iter().filter_map(alert).count(), 1);
     }
 }
