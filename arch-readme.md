@@ -130,6 +130,15 @@ resume, Minus to 1× and Equal to 3× once unlocked. The driver resolves the
 held tick, and `--home-replay FILE` replays them and pauses at the last hashed
 tick when a companion `.hashes` file is present.
 
+Use the integration build's `af-headless` from its checkout to maintain Home fixtures.
+`home-replay LOG --hashes FILE` verifies a fixture and prints both data hashes if
+its log was recorded with different data.
+`home-rerecord LOG --until TICK` creates or replaces the companion `.hashes`.
+Choose a positive, reachable tick at the loaded data's hash cadence.
+`home-rerecord --all` keeps the final hash tick of each existing pair and also
+regenerates staged saves. Rerecording refreshes a stale `data=` header after
+writing the generated output and preserves the log's other bytes.
+
 [Rock City](crates/aetherfall/src/home/mod.rs) mounts the
 [Home and Science Bench previews](crates/aetherfall/src/home/preview.rs)
 and the [news panel](crates/aetherfall/src/home/news_panel.rs).
