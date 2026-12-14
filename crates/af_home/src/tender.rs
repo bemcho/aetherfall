@@ -1,4 +1,4 @@
-//! Tender filing, the Keepers' Tender, the scripted rival and the Call.
+//! Tender filing, the Keepers' Tender and the scripted rival; the Call is in `weighing`.
 
 use crate::{
     command::{HomeEvent, HomeRefusal, Prompt},
@@ -408,7 +408,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the Call (Task 5)"]
     fn a_tender_filed_at_the_dusk_of_day_fourteen_is_still_weighed_on_day_fifteen() {
         let mut s = long_count_from_the_dawn_of(5); // proved at dusk_of(14)
         run_to_tick(&mut s, dusk_of(14) + 1);
