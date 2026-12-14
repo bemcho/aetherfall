@@ -72,6 +72,13 @@ impl HomeSim {
             tenders: vec![],
             weighing: None,
             weighing_starts: 0,
+            covenant: None,
+            built: vec![],
+            marks: Default::default(),
+            echo: Default::default(),
+            dissents: Default::default(),
+            notes: Default::default(),
+            tally_line: None,
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state))
