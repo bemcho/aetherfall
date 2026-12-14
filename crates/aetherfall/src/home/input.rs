@@ -1,4 +1,4 @@
-//! Home's speed controls.
+//! Home's speed controls and the start card's Enter key.
 
 use af_home::sim::HomeSim;
 use bevy::prelude::*;
@@ -7,7 +7,10 @@ use gt_settings::{Actions, settings_closed};
 
 use crate::{Action, pause::pause_closed};
 
-use super::driver::{HomeGame, HomeSpeed, HomeSystems};
+use super::{
+    driver::{HomeGame, HomeSpeed, HomeSystems},
+    hud::enter_begins,
+};
 
 #[derive(Resource)]
 struct PreviousSpeed(HomeSpeed);
@@ -22,6 +25,23 @@ pub(crate) fn add_input(app: &mut App) {
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         );
+}
+
+/// Enter presses the start card's Begin, the default button of the topmost card (HA 3.26 Keys).
+pub(crate) fn add_begin_key(app: &mut App) {
+    app.add_systems(
+        Update,
+        press_begin_on_enter
+            .in_set(HomeSystems::Input)
+            .run_if(keys_on_world())
+            .run_if(pause_closed)
+            .run_if(settings_closed()),
+    );
+}
+
+fn press_begin_on_enter(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<HomeGame>) {
+    let game = &mut *game;
+    enter_begins(&keys, &game.sim.ledger().prompts, &mut game.outbox);
 }
 
 fn read_home_keys(

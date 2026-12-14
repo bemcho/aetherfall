@@ -1,8 +1,8 @@
 //! The Home clock line, the start-card placeholder (M9 T10, R011), the purse and board (M11 T8),
 //! and the Docket strip and Covenant stack (M11 T9).
 //!
-//! The parent supplies the Home scene marker and schedules the HUD. The driver
-//! supplies the simulation, speed and action outbox.
+//! The driver supplies the simulation, speed and action outbox; `add_hud` mounts the whole HUD
+//! for live Home play.
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -14,12 +14,13 @@ use af_home::{
     time::Day,
 };
 use bevy::{
+    picking::events::PointerClick,
     prelude::*,
     ui_widgets::{Activate, Button},
 };
 
 use super::{
-    HomeLook,
+    HomeLook, HomeScene,
     driver::{HomeGame, HomeSystems},
     hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, hud_model},
@@ -302,16 +303,20 @@ pub fn enter_begins(
     keys.just_pressed(KeyCode::Enter) && dismiss_start_card(prompts, outbox)
 }
 
-/// Register the HUD's model, its purse, board, Docket and stack panels, the fly-to queue, and the
-/// selection panel and alerts bar that `hud_alerts` draws.
+/// Register the date line and the start-card placeholder, the HUD's model, its purse, board,
+/// Docket and stack panels, the fly-to queue, and the selection panel and alerts bar that
+/// `hud_alerts` draws.
 pub(crate) fn add_hud(app: &mut App) {
     app.init_resource::<HudState>()
         .init_resource::<FlyQueue>()
+        .init_resource::<HomeSelection>()
         .add_message::<LookAt>()
-        .add_systems(OnEnter(AppState::Home), spawn_hud)
+        .add_systems(OnEnter(AppState::Home), (spawn_date_line, spawn_hud))
         .add_systems(
             Update,
             (
+                sync_date_line,
+                sync_start_card_panel,
                 update_hud_state.run_if(resource_exists::<HomeGame>),
                 sync_purse.after(update_hud_state),
                 sync_board.after(update_hud_state),
@@ -330,6 +335,50 @@ pub(crate) fn add_hud(app: &mut App) {
                 .run_if(in_state(AppState::Home)),
         );
     hud_alerts::add(app);
+}
+
+fn spawn_date_line(
+    mut commands: Commands,
+    theme: Res<UiTheme>,
+    look: Res<HomeLook>,
+    game: Res<HomeGame>,
+) {
+    let line = clock_text(&look.text, &game.sim, game.speed);
+    commands.spawn((HomeScene, date_panel(&theme, line)));
+}
+
+fn sync_date_line(
+    look: Res<HomeLook>,
+    game: Res<HomeGame>,
+    mut dates: Query<&mut Text, With<DateText>>,
+) {
+    sync_date_text(&clock_text(&look.text, &game.sim, game.speed), &mut dates);
+}
+
+fn sync_start_card_panel(
+    mut commands: Commands,
+    theme: Res<UiTheme>,
+    look: Res<HomeLook>,
+    game: Res<HomeGame>,
+    cards: Query<Entity, With<StartCardPlaceholder>>,
+) {
+    let prompts = &game.sim.ledger().prompts;
+    if let Some(begin) = sync_start_card(
+        &mut commands,
+        &theme,
+        &look.text,
+        prompts,
+        &cards,
+        HomeScene,
+    ) {
+        commands.entity(begin).observe(begin_on_click);
+    }
+}
+
+/// The click shares Enter's guard on the live prompts and the outbox.
+fn begin_on_click(_click: On<PointerClick>, mut game: ResMut<HomeGame>) {
+    let game = &mut *game;
+    dismiss_start_card(&game.sim.ledger().prompts, &mut game.outbox);
 }
 
 fn spawn_hud(mut commands: Commands, theme: Res<UiTheme>, look: Res<HomeLook>) {
@@ -1126,6 +1175,7 @@ mod tests {
     use af_sim::ids::Faction;
     use bevy::{
         camera::NormalizedRenderTarget,
+        input::ButtonState,
         picking::{
             backend::HitData,
             events::{Pointer, PointerClick},
@@ -1140,9 +1190,9 @@ mod tests {
     use crate::{
         home::{
             home_app_with, hud_format::whole_aether, hud_model::stack_row_of,
-            layout::builtin_table, texts,
+            layout::builtin_table, live_home_app, texts,
         },
-        tests::{FRAME, Scratch, base_app},
+        tests::{FRAME, Scratch, base_app, key},
         ui_theme::{CONTROL_LABEL_PADDING, add_ui_theme},
     };
 
@@ -1306,7 +1356,7 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_turns_at_tick_240_and_uses_the_paused_label() {
+    fn the_clock_turns_to_day_2_after_240_home_ticks_and_reads_paused_when_paused() {
         let text = HomeText::builtin().unwrap();
         let mut home = TestHome::new();
         assert_eq!(
@@ -1484,7 +1534,7 @@ mod tests {
             .query_filtered::<Entity, With<HomeHud>>()
             .iter(world)
             .collect();
-        assert!(marked.len() > 4, "the four surfaces have nodes");
+        assert!(marked.len() > 5, "the five surfaces have nodes");
 
         let mut roots: Vec<Entity> = marked
             .iter()
@@ -1494,8 +1544,8 @@ mod tests {
         roots.sort_unstable();
         assert_eq!(
             roots.len(),
-            4,
-            "the purse, the board, the Docket and the stack"
+            5,
+            "the date line, the purse, the board, the Docket and the stack"
         );
 
         let mut stack = roots;
@@ -1525,7 +1575,7 @@ mod tests {
         assert_eq!(
             seen,
             marked.len(),
-            "every HUD node hangs under the four surfaces"
+            "every HUD node hangs under the five surfaces"
         );
     }
 
@@ -1693,5 +1743,105 @@ mod tests {
         let world = app.world_mut();
         let mut all = world.query::<&Text>();
         assert!(all.iter(world).any(|text| text.0 == "Covenants"));
+    }
+
+    fn live_game(app: &App) -> &HomeGame {
+        app.world().resource::<HomeGame>()
+    }
+
+    fn update_until(app: &mut App, reached: impl Fn(&HomeGame) -> bool) {
+        for _ in 0..200 {
+            if reached(live_game(app)) {
+                return;
+            }
+            app.update();
+        }
+        panic!(
+            "the Home clock stopped at tick {}",
+            live_game(app).sim.tick()
+        );
+    }
+
+    fn count<C: Component>(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world.query_filtered::<(), With<C>>().iter(world).count()
+    }
+
+    fn begin_button(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<PlaceholderBegin>>()
+            .single(world)
+            .unwrap()
+    }
+
+    fn press_enter_once(app: &mut App) {
+        key(app, KeyCode::Enter, ButtonState::Released);
+        key(app, KeyCode::Enter, ButtonState::Pressed);
+        app.update();
+    }
+
+    fn dismissed_at_tick_1() -> [HomeCommand; 1] {
+        [HomeCommand {
+            tick: 1,
+            action: HomeAction::Dismiss(Prompt::StartCard),
+        }]
+    }
+
+    #[test]
+    fn the_clock_reads_year_340_month_1_day_1_dawn_1x_at_the_start() {
+        let scratch = Scratch::new("home-hud-live-clock");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        assert_eq!(
+            texts::<DateText>(&mut app),
+            ["Year 340, Month 1, day 1, Dawn, 1x"]
+        );
+    }
+
+    #[test]
+    fn the_start_card_placeholder_shows_on_day_1_and_begin_dismisses_it() {
+        let scratch = Scratch::new("home-hud-live-card");
+        let mut app = live_home_app(&scratch, |_| {});
+        assert_eq!(count::<StartCardPlaceholder>(&mut app), 0);
+        update_until(&mut app, |game| game.sim.tick() == 1);
+        app.update();
+        assert_eq!(count::<StartCardPlaceholder>(&mut app), 1);
+
+        let begin = begin_button(&mut app);
+        click(&mut app, begin);
+        update_until(&mut app, |game| game.sim.tick() > 1);
+        app.update();
+        assert_eq!(count::<StartCardPlaceholder>(&mut app), 0);
+        assert_eq!(live_game(&app).log.commands, dismissed_at_tick_1());
+    }
+
+    #[test]
+    fn enter_presses_begin_once() {
+        let dismiss = HomeAction::Dismiss(Prompt::StartCard);
+        let scratch = Scratch::new("home-hud-live-enter");
+        let mut app = live_home_app(&scratch, |_| {});
+        update_until(&mut app, |game| game.sim.tick() == 1);
+        app.update();
+        let begin = begin_button(&mut app);
+
+        press_enter_once(&mut app);
+        assert_eq!(
+            live_game(&app).outbox.as_slice(),
+            std::slice::from_ref(&dismiss)
+        );
+        click(&mut app, begin);
+        assert_eq!(
+            live_game(&app).outbox.as_slice(),
+            std::slice::from_ref(&dismiss)
+        );
+        press_enter_once(&mut app);
+
+        update_until(&mut app, |game| game.sim.tick() > 1);
+        press_enter_once(&mut app);
+        app.update();
+        assert!(live_game(&app).outbox.is_empty());
+        assert_eq!(live_game(&app).log.commands, dismissed_at_tick_1());
+        assert!(live_game(&app).sim.ledger().prompts.is_empty());
     }
 }

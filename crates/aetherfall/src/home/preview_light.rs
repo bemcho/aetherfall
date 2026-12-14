@@ -45,13 +45,18 @@ impl PreviewLight {
             sky,
         }
     }
+
+    /// The sun's illuminance and the sky this visit started with.
+    pub(super) fn original(&self) -> (f32, Color) {
+        (self.illuminance, self.sky)
+    }
 }
 
 #[derive(Component)]
 pub(super) struct PreviewSun;
 
+/// The Table glow's daylight input for each Home visit.
 pub(super) fn add(app: &mut App) {
-    // Let Update finish routing Settings requests before acting on the shortcut.
     app.add_systems(OnEnter(AppState::Home), |mut commands: Commands| {
         commands.insert_resource(TableLight {
             daylight_pm: daylight_pm(DAWN_TICKS),
@@ -59,8 +64,13 @@ pub(super) fn add(app: &mut App) {
     })
     .add_systems(OnExit(AppState::Home), |mut commands: Commands| {
         commands.remove_resource::<TableLight>();
-    })
-    .add_systems(
+    });
+}
+
+/// F4's fixed dawn and night samples. Rock City only: in live Home play the clock owns the light.
+pub(super) fn add_samples(app: &mut App) {
+    // Let Update finish routing Settings requests before acting on the shortcut.
+    app.add_systems(
         PostUpdate,
         cycle_light
             .before(UpdateGlow)
