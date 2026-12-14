@@ -18,10 +18,12 @@ use gt_camera::OrbitCamera;
 use gt_settings::{OpenSettings, SettingsOpen};
 
 use super::{
-    BATTLE_HINT_TOP_PX, HomeScene, HomeSystems, TO_BATTLE, TO_ROCK_CITY,
+    BELOW_TOP_ROW_PX, HomeScene, HomeSystems, LIVE_TO_BATTLE, TO_BATTLE, TO_ROCK_CITY,
     art::glow::{GlowInsert, TableLight},
+    driver::{HomeGame, HomeSpeed},
     layout::Place,
     light::daylight_look,
+    live_home_app,
     preview_light::{PreviewLight, PreviewSun},
     scene::{PlaceLabel, PlaceView, TableDeck, WindowBox},
 };
@@ -83,7 +85,7 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     let hints = texts
         .iter(world)
         .map(|text| text.0.as_str())
-        .filter(|text| [TO_BATTLE, TO_ROCK_CITY].contains(text));
+        .filter(|text| [TO_BATTLE, LIVE_TO_BATTLE, TO_ROCK_CITY].contains(text));
     assert!(hints.eq(hint));
     assert_preview_chip(world, state, hint);
     assert!(audio_loops(world) <= 1);
@@ -99,13 +101,12 @@ fn assert_preview_chip(world: &mut World, state: AppState, hint: Option<&str>) {
     let node = surface.get::<Node>().unwrap();
     let margin = Val::Px(PANEL_MARGIN_PX);
     assert_eq!(node.position_type, PositionType::Absolute);
-    if state == AppState::Home {
-        assert_eq!((node.left, node.top), (margin, margin));
-    } else {
-        assert_eq!(
-            (node.right, node.top),
-            (margin, Val::Px(BATTLE_HINT_TOP_PX))
-        );
+    match (state, hint) {
+        (AppState::Home, TO_BATTLE) => assert_eq!((node.left, node.top), (margin, margin)),
+        (AppState::Home, LIVE_TO_BATTLE) => {
+            assert_eq!((node.right, node.bottom), (margin, margin));
+        }
+        _ => assert_eq!((node.right, node.top), (margin, Val::Px(BELOW_TOP_ROW_PX))),
     }
     assert_eq!(node.padding, CHIP_PADDING);
     assert_eq!(surface.get::<BoxShadow>().unwrap().len(), 2);
@@ -273,7 +274,7 @@ fn the_home_flag_goes_from_loading_to_home() {
         let mut app = launch_app_with(&scratch, flags, |_| {});
         assert_eq!(scene(&app), AppState::Loading);
         app.update();
-        assert_view(&mut app, AppState::Home, Some(TO_BATTLE));
+        assert_view(&mut app, AppState::Home, Some(LIVE_TO_BATTLE));
     }
 }
 
@@ -670,4 +671,90 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     tap(&mut app, KeyCode::ArrowRight);
     tap(&mut app, KeyCode::Enter);
     assert_eq!(app.should_exit(), Some(AppExit::Success));
+}
+
+/// Puts the live Home sim at `tick` of day 1, past the start card, with the clock paused there.
+fn set_home_tick(app: &mut App, tick: af_home::time::HomeTick) {
+    let mut sim = af_home::testkit::home();
+    af_home::testkit::start_day1(&mut sim);
+    af_home::testkit::run_to_tick(&mut sim, tick);
+    let mut game = app.world_mut().resource_mut::<HomeGame>();
+    game.sim = sim;
+    game.speed = HomeSpeed::Paused;
+    app.update();
+}
+
+#[test]
+fn leaving_home_despawns_the_table() {
+    let scratch = Scratch::new("home-table-despawn");
+    let mut app = live_home_app(&scratch, |_| {});
+    assert_eq!(count::<TableDeck>(app.world_mut()), 1);
+    assert!(count::<PlaceView>(app.world_mut()) > 0);
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Menu);
+    app.update();
+    assert_eq!(scene(&app), AppState::Menu);
+    let world = app.world_mut();
+    assert_eq!(count::<HomeScene>(world), 0);
+    assert_eq!(count::<TableDeck>(world), 0);
+    assert_eq!(count::<PlaceView>(world), 0);
+    assert_eq!(count::<WindowBox>(world), 0);
+    assert_eq!(count::<PlaceLabel>(world), 0);
+}
+
+#[test]
+fn night_is_darker_than_work_on_the_table() {
+    let scratch = Scratch::new("home-light-night");
+    let mut app = live_home_app(&scratch, add_headless_visibility);
+    set_home_tick(&mut app, 100);
+    let (work_illuminance, work_sky) = lighting(&mut app);
+    let (original_illuminance, original_sky) = original_lighting();
+    let (illuminance, sky) = daylight_look(100, f32::from_bits(original_illuminance), original_sky);
+    assert_eq!((work_illuminance, work_sky), (illuminance.to_bits(), sky));
+    assert_eq!(app.world().resource::<TableLight>().daylight_pm, 1_000);
+
+    set_home_tick(&mut app, 200);
+    let (night_illuminance, night_sky) = lighting(&mut app);
+    assert!(f32::from_bits(night_illuminance) < f32::from_bits(work_illuminance));
+    assert_ne!(night_sky, work_sky);
+    assert_eq!(
+        app.world().resource::<TableLight>().daylight_pm,
+        super::light::NIGHT_PM
+    );
+    assert_glow(&mut app, true, 1.0);
+}
+
+#[test]
+fn leaving_home_restores_the_battle_light_and_clear_colour() {
+    let scratch = Scratch::new("home-light-restore");
+    let global_clear = Color::srgb(0.7, 0.6, 0.5);
+    let mut app = live_home_app(&scratch, |app| {
+        app.init_asset::<AudioSource>()
+            .insert_resource(ClearColor(global_clear));
+    });
+    tap(&mut app, KeyCode::F9);
+    assert_eq!(scene(&app), AppState::Match);
+    let battle = lighting(&mut app);
+
+    tap(&mut app, KeyCode::F9);
+    assert_eq!(scene(&app), AppState::Home);
+    set_home_tick(&mut app, 200);
+    assert_ne!(lighting(&mut app), battle);
+    assert_eq!(app.world().resource::<ClearColor>().0, global_clear);
+
+    tap(&mut app, KeyCode::F9);
+    assert_eq!(scene(&app), AppState::Match);
+    assert_eq!(lighting(&mut app), battle);
+    assert_eq!(app.world().resource::<ClearColor>().0, global_clear);
+}
+
+#[test]
+fn f4_leaves_the_clock_driven_light_alone_in_live_home_play() {
+    let scratch = Scratch::new("home-light-f4-live");
+    let mut app = live_home_app(&scratch, |_| {});
+    set_home_tick(&mut app, 100);
+    let work = lighting(&mut app);
+    tap(&mut app, KeyCode::F4);
+    assert_eq!(lighting(&mut app), work);
 }

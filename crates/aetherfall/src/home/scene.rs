@@ -364,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_spawns_each_feature_and_its_label() {
+    fn the_table_has_its_deck_eleven_places_forty_window_boxes_twelve_strips_and_six_silhouettes() {
         let scratch = Scratch::new("table-scene");
         let mut app = table_app(&scratch);
         let world = app.world_mut();
@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn the_deck_spans_1200_by_800_at_1600_m() {
+    fn the_deck_top_is_at_1600_m_and_spans_1200_by_800() {
         let scratch = Scratch::new("table-deck");
         let mut app = table_app(&scratch);
         let world = app.world_mut();
