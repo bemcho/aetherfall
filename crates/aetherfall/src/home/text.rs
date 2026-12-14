@@ -97,7 +97,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("alerts.prompt.say", &["d"]),
     ("alerts.prompt.event", &["event", "d"]),
     ("alerts.prompt.leads", &["d"]),
-    ("alerts.prompt.echo", &["d"]),
+    ("alerts.echo", &["measure", "delta", "d"]),
     ("alerts.prompt.free_use", &["d"]),
     ("alerts.prompt.close", &["d"]),
     ("faction_cards.tidewardens.name", &[]),
