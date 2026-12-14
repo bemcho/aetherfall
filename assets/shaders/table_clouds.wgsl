@@ -107,16 +107,47 @@ fn island_card(uv: vec2<f32>) -> vec4<f32> {
     let x = uv.x * 2.0 - 1.0;
     let lip = island_lip(uv.x, seed);
     let keel = mix(-0.26, 0.26, hash21(vec2<f32>(seed, 2.0)));
-    let bottom = 0.92 - 0.63 * abs(x - keel) + (lip.strata - 0.5) * 0.09;
+    let rim_end = lip.top + 0.073;
+    let shoulder = 0.92 - 0.63 * abs(x - keel) + (lip.strata - 0.5) * 0.09;
+
+    // Broad ledges hold their depth across a column, then break at its right edge.
+    let offset = seed * 0.61;
+    let columns = uv.x * 8.0 + offset + (lip.ridge - 0.5) * 0.55;
+    let column = floor(columns);
+    let bevel = smoothstep(0.64, 0.92, fract(columns));
+    let ledge_x = (column + 0.5 + bevel - offset) * 0.25 - 1.0;
+    let fracture = mix(
+        hash21(vec2<f32>(column, seed)),
+        hash21(vec2<f32>(column + 1.0, seed)),
+        bevel,
+    );
+    let ledge = 0.84 - 0.60 * smoothstep(0.08, 1.08, abs(ledge_x - keel))
+        + (fracture - 0.5) * 0.20 + (lip.strata - 0.5) * 0.055;
+    // Keep the original thin shoulders where the lip meets the cutout.
+    let bottom = mix(
+        shoulder,
+        clamp(ledge, rim_end, 0.965),
+        smoothstep(rim_end, rim_end + 0.12, shoulder),
+    );
     if abs(x) > 0.95 || uv.y < lip.top || uv.y > bottom {
         discard;
     }
-    let rock = mix(
-        vec3<f32>(0.045, 0.048, 0.057),
-        vec3<f32>(0.089, 0.084, 0.076),
-        smoothstep(0.22, 0.68, fbm(uv * vec2<f32>(26.0, 5.0) + vec2<f32>(seed))),
+
+    let weathering = value_noise(uv * vec2<f32>(17.0, 6.0) + vec2<f32>(seed));
+    let face = fract(columns + (uv.y - bottom) * 0.46);
+    let cleft = 1.0 - smoothstep(0.05, 0.36, min(face, 1.0 - face));
+    let hanging = smoothstep(0.05, 0.32, uv.y - lip.top);
+    let stone = mix(
+        vec3<f32>(0.051, 0.055, 0.068),
+        vec3<f32>(0.082, 0.080, 0.075),
+        weathering,
     );
-    let rim = 1.0 - smoothstep(lip.top + 0.025, lip.top + 0.073, uv.y);
+    let shade = hanging * (0.26 + 0.67 * cleft);
+    let right_facet = smoothstep(0.54, 0.72, face) * (1.0 - smoothstep(0.83, 0.98, face));
+    let warm = right_facet * mix(0.25, 0.85, fracture) * (1.0 - 0.55 * hanging);
+    let rock = mix(stone, vec3<f32>(0.026, 0.031, 0.043), shade)
+        + warm * vec3<f32>(0.046, 0.025, 0.009);
+    let rim = 1.0 - smoothstep(lip.top + 0.025, rim_end, uv.y);
     let grass = vec3<f32>(0.105, 0.121, 0.104) * (0.65 + 0.47 * lip.ridge);
     return vec4<f32>(mix(mix(rock, grass, rim), HAZE_BLUE, layer.haze), 1.0);
 }
