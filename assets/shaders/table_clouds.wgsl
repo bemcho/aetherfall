@@ -81,12 +81,32 @@ fn fbm(p: vec2<f32>) -> f32 {
 fn storm_plate(uv: vec2<f32>) -> vec4<f32> {
     let bank = fbm(uv * vec2<f32>(6.2, 9.8) + vec2<f32>(6.0, 12.0));
     let turbulence = fbm(uv * vec2<f32>(11.0, 18.0) + vec2<f32>(16.0, 3.0));
-    let horizon = smoothstep(0.26, 0.9, uv.y);
-    let slate = mix(STORM_BLUE * 0.48, HAZE_BLUE * 0.92, horizon * 0.42 + bank * 0.52);
     let gap = length((uv - vec2<f32>(0.33, 0.17)) * vec2<f32>(2.7, 3.8));
-    let warm = (1.0 - smoothstep(0.07, 0.81, gap + (bank - 0.45) * 0.45))
-        * smoothstep(0.30, 0.66, 1.0 - turbulence);
-    return vec4<f32>(slate + warm * vec3<f32>(0.28, 0.16, 0.076), 1.0);
+    let gap_light = 1.0 - smoothstep(0.07, 0.81, gap + (bank - 0.45) * 0.45);
+    let warm = gap_light * smoothstep(0.30, 0.66, 1.0 - turbulence);
+    var slate = STORM_BLUE * mix(0.49, 1.15, bank) + warm * vec3<f32>(0.28, 0.16, 0.076);
+    let rim_tint = mix(vec3<f32>(0.018, 0.024, 0.034), vec3<f32>(0.046, 0.043, 0.039), gap_light);
+
+    // UV y increases downwards. Each soft crest covers the sky and banks behind it.
+    let swell = bank - 0.5;
+    let billows = turbulence - 0.5;
+    let far_depth = uv.y - (0.20 + 0.13 * uv.x) + 0.26 * swell + 0.09 * billows;
+    let far_rim = 1.0 - smoothstep(0.015, 0.10, far_depth);
+    let far_slate = mix(STORM_BLUE * 1.15, HAZE_BLUE * 0.82, bank) + far_rim * rim_tint;
+    slate = mix(slate, far_slate, smoothstep(-0.04, 0.045, far_depth));
+
+    let middle_depth = uv.y - (0.36 - 0.09 * uv.x) + 0.17 * swell - 0.19 * billows;
+    let middle_rim = 1.0 - smoothstep(0.020, 0.13, middle_depth);
+    let middle_slate = mix(STORM_BLUE * 0.82, HAZE_BLUE * 0.68, bank) + middle_rim * rim_tint;
+    slate = mix(slate, middle_slate, smoothstep(-0.03, 0.055, middle_depth));
+
+    let across = uv.x - 0.42;
+    let front_depth = uv.y - (0.67 + 0.13 * uv.x - 0.68 * across * across)
+        + 0.28 * swell + 0.08 * billows;
+    let front_rim = 1.0 - smoothstep(0.025, 0.16, front_depth);
+    let front_slate = STORM_BLUE * mix(0.42, 0.84, bank) + front_rim * rim_tint * 0.35;
+    slate = mix(slate, front_slate, smoothstep(-0.04, 0.07, front_depth));
+    return vec4<f32>(slate, 1.0);
 }
 
 struct IslandLip {
