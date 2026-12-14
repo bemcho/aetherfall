@@ -414,7 +414,8 @@ mod tests {
         }));
         assert_eq!(day_sixteen_begins(&ev), 1);
         assert_eq!((s.tick(), s.ledger().day), (dawn_of(16) + 1, 16));
-        assert_eq!(s.ledger().discoveries["PLA-2c"], DiscoveryState::Weighed);
+        // M13: the Say follows the gate in the same dawn step and covenants the discovery.
+        assert_eq!(s.ledger().discoveries["PLA-2c"], DiscoveryState::Covenanted);
         let weighing = s.ledger().weighing.as_ref().unwrap();
         assert_eq!(weighing.result, Some(ResultName::Weighed));
         assert_eq!(weighing.report, Some(a_weighed_report()));
