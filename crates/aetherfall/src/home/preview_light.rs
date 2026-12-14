@@ -47,8 +47,8 @@ const NIGHT_SKY_FILL: AmbientLight = AmbientLight {
 
 enum Mode {
     Original,
-    Dawn,
-    Night,
+    Dawn { original_clear: ClearColorConfig },
+    Night { original_clear: ClearColorConfig },
 }
 
 struct SunLook {
@@ -215,30 +215,35 @@ fn cycle_light(
             sun.shadow_maps_enabled = true;
             look.original_ambient = ambient.cloned();
             (
-                Mode::Dawn,
+                Mode::Dawn {
+                    original_clear: camera.clear_color,
+                },
                 Some(DAWN_TICKS / 2),
                 "Home light dawn",
                 Some(DAWN_SKY_FILL),
             )
         }
-        Mode::Dawn => {
+        Mode::Dawn { original_clear } => {
             if let Some(original) = look.original_shadows.take() {
                 sun.shadow_maps_enabled = original.enabled;
                 *cascades = original.cascades;
             }
             (
-                Mode::Night,
+                Mode::Night { original_clear },
                 Some(DUSK_TICK + DUSK_FADE_TICKS),
                 "Home light night",
                 Some(NIGHT_SKY_FILL),
             )
         }
-        Mode::Night => (
-            Mode::Original,
-            None,
-            "Home light original",
-            look.original_ambient.take(),
-        ),
+        Mode::Night { original_clear } => {
+            camera.clear_color = original_clear;
+            (
+                Mode::Original,
+                None,
+                "Home light original",
+                look.original_ambient.take(),
+            )
+        }
     };
     let mut camera_commands = commands.entity(camera_entity);
     if let Some(sky_fill) = sky_fill {
@@ -246,18 +251,21 @@ fn cycle_light(
     } else {
         camera_commands.remove::<AmbientLight>();
     }
-    let (illuminance, sky) = sample.map_or((look.illuminance, look.sky), |tick| {
-        daylight_look(tick, look.illuminance, look.sky)
-    });
+    let illuminance = if let Some(tick) = sample {
+        let (illuminance, sky) = daylight_look(tick, look.illuminance, look.sky);
+        camera.clear_color = ClearColorConfig::Custom(sky);
+        illuminance
+    } else {
+        look.illuminance
+    };
     let (transform, color) = match mode {
         Mode::Original => (transform, color),
-        Mode::Dawn => (dawn_sun(transform, camera_transform), DAWN_TINT),
-        Mode::Night => (transform, NIGHT_TINT),
+        Mode::Dawn { .. } => (dawn_sun(transform, camera_transform), DAWN_TINT),
+        Mode::Night { .. } => (transform, NIGHT_TINT),
     };
     *sun_transform = transform;
     sun.color = color;
     sun.illuminance = illuminance;
-    camera.clear_color = ClearColorConfig::Custom(sky);
     table_light.daylight_pm = daylight_pm(sample.unwrap_or(DAWN_TICKS));
     let visibility = if sample.is_some() {
         Visibility::Inherited
@@ -451,6 +459,50 @@ mod tests {
             app.update();
             tap(&mut app, KeyCode::F4);
             tap(&mut app, KeyCode::F4);
+        }
+    }
+
+    #[test]
+    fn f4_restores_the_camera_clear_config_captured_for_each_cycle() {
+        let scratch = Scratch::new("preview-clear-color-cycles");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let camera = preview_camera(app.world_mut());
+        let look = app.world().get::<PreviewLight>(camera).unwrap();
+        let sample_skies = [DAWN_TICKS / 2, DUSK_TICK + DUSK_FADE_TICKS]
+            .map(|tick| daylight_look(tick, look.illuminance, look.sky).1);
+        let clear_color = |app: &App| app.world().get::<Camera>(camera).unwrap().clear_color;
+
+        for original in [
+            ClearColorConfig::None,
+            ClearColorConfig::Default,
+            ClearColorConfig::Custom(Color::linear_rgba(0.23, 0.63, 0.43, 0.8)),
+        ] {
+            app.world_mut()
+                .get_mut::<Camera>(camera)
+                .unwrap()
+                .clear_color = original;
+
+            for _ in 0..2 {
+                for expected in sample_skies {
+                    tap(&mut app, KeyCode::F4);
+                    let ClearColorConfig::Custom(sky) = clear_color(&app) else {
+                        panic!("expected a custom sky during the lighting sample");
+                    };
+                    assert_eq!(sky, expected);
+                }
+
+                tap(&mut app, KeyCode::F4);
+                let actual = clear_color(&app);
+                match (actual, original) {
+                    (ClearColorConfig::None, ClearColorConfig::None)
+                    | (ClearColorConfig::Default, ClearColorConfig::Default) => {}
+                    (ClearColorConfig::Custom(actual), ClearColorConfig::Custom(expected)) => {
+                        assert_eq!(actual, expected);
+                    }
+                    _ => panic!("expected {original:?}, got {actual:?}"),
+                }
+            }
         }
     }
 
