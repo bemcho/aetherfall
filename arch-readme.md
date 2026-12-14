@@ -130,6 +130,15 @@ resume, Minus to 1× and Equal to 3× once unlocked. The driver resolves the
 held tick, and `--home-replay FILE` replays them and pauses at the last hashed
 tick when a companion `.hashes` file is present.
 
+Use the integration build's `af-headless` from its checkout to maintain Home fixtures.
+`home-replay LOG --hashes FILE` verifies a fixture and prints both data hashes if
+its log was recorded with different data.
+`home-rerecord LOG --until TICK` creates or replaces the companion `.hashes`.
+Choose a positive, reachable tick at the loaded data's hash cadence.
+`home-rerecord --all` keeps the final hash tick of each existing pair and also
+regenerates staged saves. Rerecording refreshes a stale `data=` header after
+writing the generated output and preserves the log's other bytes.
+
 [Rock City](crates/aetherfall/src/home/mod.rs) mounts the
 [Home and Science Bench previews](crates/aetherfall/src/home/preview.rs)
 and the [news panel](crates/aetherfall/src/home/news_panel.rs).
@@ -161,6 +170,13 @@ and exit codes. The [boundary guards](crates/af_sim/tests/guards.rs) check
 source and dependency restrictions for the simulations and offline tools.
 The [Tally deliverable tests](crates/af_tally/tests/deliverable.rs) check the contact-sheet CLI and pinned raster hashes. The [judging protocol](playtest/tally-sheet.md) and [results record](playtest/tally-sheet-results.md) cover the owner's Cut 0 review.
 
+The [Home skeleton walk](tools/walk_home_skeleton.sh) launches live Home with
+`--home --new --home-debug` from ordinary startup. It shoots the start card,
+the Table, pan, zoom, night, day 2, pause and resume. It requires the
+`Home <tick> hash` lines the window logs to match an `af-headless home-run` of
+the same setup and its one Begin command. It also replays `home_clock_days`
+through `af-headless home-replay`. The Home-Match round trip is not part of
+this walk.
 The [Rock City walk](tools/walk_rock_preview.sh) exercises lighting, sky,
 the Home panels and the return from battle. The [firefight walk](tools/walk_firefight.sh)
 checks squad selection and orders in Plateau Firefight.

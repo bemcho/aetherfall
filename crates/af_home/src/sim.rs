@@ -7,6 +7,7 @@ use crate::{
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
+    summary::{self, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
     weighing,
@@ -117,9 +118,8 @@ impl HomeSim {
     }
 
     pub fn step(&mut self, commands: &[HomeCommand]) {
-        self.begin_step();
-        self.apply_commands(commands);
-        if self.blocked() {
+        self.apply_held(commands);
+        if self.clock_stopped() {
             return;
         }
         if tick_of_day(self.tick()) == 0 {
@@ -136,14 +136,18 @@ impl HomeSim {
     /// Clears the previous events and applies commands stamped with the current
     /// tick without advancing the clock or running dawn and dusk rules.
     pub fn apply_held(&mut self, commands: &[HomeCommand]) {
-        self.begin_step();
+        self.events.clear();
+        // A closed Month takes no command and never moves again (HA 3.15 step 1).
+        if self.ledger().closed {
+            return;
+        }
+        weighing::open_gate(&mut self.state, &mut self.events);
         self.apply_commands(commands);
     }
 
-    fn begin_step(&mut self) {
-        self.events.clear();
-        // M14 Task 6 checks Ledger::closed here, after clearing events.
-        weighing::open_gate(&mut self.state, &mut self.events);
+    /// A blocking prompt holds the clock; a closed Month stops it for good (HA 3.15 steps 1, 3).
+    fn clock_stopped(&self) -> bool {
+        self.ledger().closed || self.blocked()
     }
 
     fn apply_commands(&mut self, commands: &[HomeCommand]) {
@@ -185,6 +189,7 @@ impl HomeSim {
             HomeAction::BuildUse { use_id } => {
                 covenant::build_use(&mut self.state, &self.data, &mut self.events, use_id)?
             }
+            HomeAction::CloseMonth => covenant::close_month(&mut self.state, &mut self.events),
         }
         Ok(())
     }
@@ -206,17 +211,22 @@ impl HomeSim {
         weighing::call_at_dawn(&mut self.state, &mut self.events);
         covenant::say_at_dawn(&mut self.state, &self.data, &mut self.events);
         covenant::burn_at_dawn(&mut self.state, &self.data, &mut self.events);
+        covenant::close_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
         jobs::offers(&self.state, &self.data, bench)
     }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
+        if self.ledger().closed {
+            return Err(HomeRefusal::MonthClosed);
+        }
         match action {
             // A button build answers the free-use prompt yet keeps its own refusals (HA 3.9).
             HomeAction::BuildUse { use_id } => {
                 self.check_not_held(action)?;
                 covenant::check_build_use(&self.state, &self.data, use_id)
             }
+            HomeAction::CloseMonth => covenant::check_close(&self.state),
             _ if self.answers_an_open_prompt(action) => Ok(()),
             _ if self.blocked() => Err(HomeRefusal::Blocked),
             HomeAction::PlaceShelf { plot } => {
@@ -245,6 +255,11 @@ impl HomeSim {
     /// The free-use buttons; empty until the lamp is out (HA 3.9).
     pub fn buttons(&self) -> Vec<UseButton> {
         covenant::buttons(&self.state, &self.data)
+    }
+
+    /// The Month's summary; `None` until "Close the Month" is pressed (HA 3.12).
+    pub fn summary(&self) -> Option<Summary> {
+        summary::summary(&self.state, &self.data)
     }
 
     pub fn income_per_day(&self) -> af_sim::fixed::Aether60 {
