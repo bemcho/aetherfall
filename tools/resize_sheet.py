@@ -32,6 +32,9 @@ CAPTURES = (
 )
 PNG_IEND = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
 CROP_LABEL_WIDTH = 300
+# Include pixels on both sides of each edge of the old 1280x720 viewport.
+INSET_BOX = (1040, 560, 1520, 880)
+INSET_LABEL_HEIGHT = LABEL_HEIGHT + 22
 
 
 def playtest_directory(path):
@@ -79,9 +82,10 @@ def resolution_crop(frame, path, override):
     return frame.crop(box), tuple(box)
 
 
-def draw_sheet(playtest, overrides):
+def draw_sheet(playtest, overrides, *, include_inset=False):
     previews = []
     crops = []
+    inset_crops = []
     for label, path, expected, stage in CAPTURES:
         frame = read_capture(playtest / path, expected)
         preview = ImageOps.contain(frame, (PREVIEW_WIDTH, PREVIEW_HEIGHT), Image.Resampling.LANCZOS)
@@ -91,6 +95,8 @@ def draw_sheet(playtest, overrides):
             row, box = resolution_crop(frame, path, override)
             source = "Manual crop" if override else "Default crop"
             crops.append((label, f"{source}  {', '.join(map(str, box))}", row))
+        elif include_inset:
+            inset_crops.append((label, path, frame.crop(INSET_BOX)))
 
     tile_height = LABEL_HEIGHT + PREVIEW_HEIGHT
     grid_height = 3 * tile_height + 2 * GAP
@@ -99,6 +105,12 @@ def draw_sheet(playtest, overrides):
     crop_height = sum(max(LABEL_HEIGHT, row.height) + GAP for _, _, row in crops)
     width = 2 * MARGIN + max(2 * PREVIEW_WIDTH + GAP, crop_width)
     height = crop_header + HEADER_HEIGHT + crop_height + MARGIN
+    inset_header = height
+    if inset_crops:
+        inset_width = sum(crop.width for _, _, crop in inset_crops) + (len(inset_crops) - 1) * GAP
+        inset_height = max(crop.height for _, _, crop in inset_crops)
+        width = max(width, 2 * MARGIN + inset_width)
+        height += HEADER_HEIGHT + INSET_LABEL_HEIGHT + inset_height + MARGIN
     sheet = Image.new("RGBA", (width, height), BACKGROUND)
     draw = ImageDraw.Draw(sheet)
     header_font = ImageFont.load_default(size=34)
@@ -131,6 +143,28 @@ def draw_sheet(playtest, overrides):
         draw.text((MARGIN, y + 32), caption, font=detail_font, fill=DETAIL)
         sheet.paste(row, (MARGIN + CROP_LABEL_WIDTH, y))
         y += max(LABEL_HEIGHT, row.height) + GAP
+
+    if inset_crops:
+        draw.text(
+            (MARGIN, inset_header + 12),
+            "Former viewport corner (1280, 720) · native pixels (1:1)",
+            font=title_font,
+            fill=TEXT,
+        )
+        draw.text(
+            (MARGIN, inset_header + 43),
+            "Inspect the center of each crop. Coordinates start at the upper left and exclude the right and bottom bounds.",
+            font=detail_font,
+            fill=DETAIL,
+        )
+        y = inset_header + HEADER_HEIGHT
+        x = MARGIN
+        for label, path, crop in inset_crops:
+            draw.text((x, y + 3), label, font=title_font, fill=TEXT)
+            draw.text((x, y + 32), path, font=detail_font, fill=DETAIL)
+            draw.text((x, y + 52), f"Source box {INSET_BOX}", font=detail_font, fill=DETAIL)
+            sheet.paste(crop, (x, y + INSET_LABEL_HEIGHT))
+            x += crop.width + GAP
     return sheet
 
 
@@ -148,6 +182,11 @@ def main(argv=None):
     )
     parser.add_argument("verify_output", type=Path, help="retained verify job, out, or playtest path")
     parser.add_argument("--output", type=Path, required=True, help="path for a new PNG (must not exist)")
+    parser.add_argument(
+        "--inset-crops",
+        action="store_true",
+        help="compare native pixel crops around (1280, 720) in After Apply, Resumed and Cold restart",
+    )
     stages = ("before", "kept", "restart")
     for stage in stages:
         parser.add_argument(
@@ -161,7 +200,7 @@ def main(argv=None):
     try:
         playtest = playtest_directory(args.verify_output)
         overrides = {stage: getattr(args, f"{stage}_crop") for stage in stages}
-        sheet = draw_sheet(playtest, overrides)
+        sheet = draw_sheet(playtest, overrides, include_inset=args.inset_crops)
         with args.output.open("xb") as output:
             sheet.save(output, format="PNG")
     except (OSError, ValueError) as error:
