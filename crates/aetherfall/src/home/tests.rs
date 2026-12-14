@@ -64,8 +64,16 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     assert_eq!(count::<HomeScene>(world) > 0, home);
     assert_eq!(count::<TableDeck>(world), usize::from(home));
     assert_eq!(count::<TidePlaneView>(world), usize::from(!home));
-    // The Table has eleven place labels, including both Garden shelf plots, and six district labels.
-    assert_eq!(count::<WorldAnchor>(world), if home { 17 } else { 0 });
+    // The Table has eleven place labels, including both Garden shelf plots, six district labels
+    // and a live label over each of the two Bench halls.
+    const PLACE_LABELS: usize = 11;
+    const DISTRICT_LABELS: usize = 6;
+    const HALL_LABELS: usize = 2;
+    let table_labels = PLACE_LABELS + DISTRICT_LABELS + HALL_LABELS;
+    assert_eq!(
+        count::<WorldAnchor>(world),
+        if home { table_labels } else { 0 }
+    );
     if home {
         let mut plots: Vec<_> = world
             .query_filtered::<&PlaceLabel, With<WorldAnchor>>()
