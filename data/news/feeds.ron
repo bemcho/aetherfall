@@ -1,7 +1,12 @@
 // The news digest's feeds and numbers (NEWS 4, 5, 6). App data, in no hash (HARCH 4.1).
 // R107 (Task 3 Step 6) checked every enabled feed once against the live feeds on 2026-12-13 (one HTTPS GET each,
 // no redirect followed). A feed still marked "to confirm" has no live evidence for its URL or link hosts yet; the
-// reason is on its line. Before shipping: Horizon commercial-use and attribution confirmation (NEWS 10 item 1).
+// reason is on its line. Before shipping: Horizon commercial-use and attribution confirmation (NEWS 10 item 1) and
+// the Hacker News terms check (NEWS 10 item 8).
+// Owner decision 2026-12-14 (NEWS 4): Phys.org computer sciences is removed (it 301s to techxplore.com) and Hacker
+// News takes its place as the World set's last-resort source. Phys.org engineering is disabled: its techxplore.com
+// redirect target returned 404 on 2026-12-14. The file has no disabled state for a feed that needs no written
+// permission, so the row is removed.
 NewsConfig(
     select: SelectRules(
         stale_days: 30,      // NEWS 5.1: absolute expiry, even offline
@@ -21,15 +26,13 @@ NewsConfig(
     tracking_keys: ["WT.mc_id"],      // NEWS 6
     tracking_prefixes: ["pk_", "utm_"], // NEWS 6
     feeds: [
-        Feed(id: "physorg-engineering", url: "https://phys.org/rss-feed/technology-news/engineering/", link_hosts: ["phys.org"], field: Some(ENG), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial), // to confirm: 301 to https://techxplore.com/rss-feed/engineering-news/, not fetched; its link host would be techxplore.com
         Feed(id: "arxiv-physics-app-ph", url: "https://rss.arxiv.org/rss/physics.app-ph", link_hosts: ["arxiv.org"], field: Some(ENG), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "arxiv-eess-sy", url: "https://rss.arxiv.org/rss/eess.SY", link_hosts: ["arxiv.org"], field: Some(ENG), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
-        Feed(id: "physorg-materials", url: "https://phys.org/rss-feed/nanotech-news/nano-materials/", link_hosts: ["phys.org"], field: Some(MAT), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial), // to confirm: 301 to http://phys.org/rss-feed/physics-news/nanotechnology/ (plain http, refused by the https-only fetch), not fetched
+        Feed(id: "physorg-materials", url: "https://phys.org/rss-feed/physics-news/nanotechnology/", link_hosts: ["phys.org"], field: Some(MAT), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial), // R107 fetch 2026-12-14: 200, en-us, 30 items, every item link on phys.org/news/ (the old nano-materials URL 301s here over plain http)
         Feed(id: "arxiv-cond-mat-mtrl-sci", url: "https://rss.arxiv.org/rss/cond-mat.mtrl-sci", link_hosts: ["arxiv.org"], field: Some(MAT), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "physorg-physics", url: "https://phys.org/rss-feed/physics-news/", link_hosts: ["phys.org"], field: Some(PHY), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "arxiv-physics-gen-ph", url: "https://rss.arxiv.org/rss/physics.gen-ph", link_hosts: ["arxiv.org"], field: Some(PHY), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "arxiv-quant-ph", url: "https://rss.arxiv.org/rss/quant-ph", link_hosts: ["arxiv.org"], field: Some(PHY), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
-        Feed(id: "physorg-computer-sciences", url: "https://phys.org/rss-feed/technology-news/computer-sciences/", link_hosts: ["phys.org"], field: Some(COM), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial), // to confirm: 301 to https://techxplore.com/rss-feed/computer-sciences-news/, not fetched; its link host would be techxplore.com
         Feed(id: "arxiv-cs-ai", url: "https://rss.arxiv.org/rss/cs.AI", link_hosts: ["arxiv.org"], field: Some(COM), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "arxiv-cs-ds", url: "https://rss.arxiv.org/rss/cs.DS", link_hosts: ["arxiv.org"], field: Some(COM), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "physorg-biology", url: "https://phys.org/rss-feed/biology-news/", link_hosts: ["phys.org"], field: Some(BIO), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
@@ -38,7 +41,8 @@ NewsConfig(
         Feed(id: "physorg-earth", url: "https://phys.org/rss-feed/earth-news/", link_hosts: ["phys.org"], field: Some(PLA), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "arxiv-astro-ph-ep", url: "https://rss.arxiv.org/rss/astro-ph.EP", link_hosts: ["arxiv.org"], field: Some(PLA), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "arxiv-physics-ao-ph", url: "https://rss.arxiv.org/rss/physics.ao-ph", link_hosts: ["arxiv.org"], field: Some(PLA), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
-        Feed(id: "nasa-science", url: "https://science.nasa.gov/feed/", link_hosts: ["science.nasa.gov"], field: Some(PLA), source: Nasa, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial), // to confirm: 200, but the root <rss> tag joins two xmlns attributes without whitespace (strict XML fails at line 8 column 45); 6 of 10 items link to www.nasa.gov, which is not in link_hosts and stays out until the owner decides
+        Feed(id: "nasa-science", url: "https://science.nasa.gov/feed/", link_hosts: ["science.nasa.gov"], field: Some(PLA), source: Nasa, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial), // host decided (owner 2026-12-14): only science.nasa.gov links are kept. Still unproven: a parse rerun on the live feed, whose root <rss> tag joined two xmlns attributes without whitespace (strict XML failed at line 8 column 45 on 2026-12-13)
+        Feed(id: "hackernews", url: "https://news.ycombinator.com/rss", link_hosts: ["news.ycombinator.com"], field: None, source: HackerNews, sets: [World], keyword_fields: [ENG, MAT, PHY, COM, BIO, PLA], needs_written_permission: false, english_endpoint: true, filter: Editorial), // NEWS 4 (owner 2026-12-14): the World fallback, rows open the discussion page; english_endpoint: the feed has no language marker and the site is English-only. To confirm: no live capture yet, and Y Combinator's terms for titles with a discussion link in a sold game (NEWS 10 item 8)
         Feed(id: "eso-press", url: "https://www.eso.org/public/news/feed/", link_hosts: ["www.eso.org"], field: Some(PLA), source: Eso, sets: [Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: EsoRelease),
         Feed(id: "esa-webb", url: "https://esawebb.org/news/feed/", link_hosts: ["esawebb.org"], field: Some(PLA), source: EsaWebb, sets: [Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "esa-hubble", url: "https://esahubble.org/news/feed/", link_hosts: ["esahubble.org"], field: Some(PLA), source: EsaHubble, sets: [Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial), // newest item 2026-10-29: a sparse feed is healthy (plan Task 3 Step 6)
@@ -60,16 +64,23 @@ NewsConfig(
         Horizon: Credit(row: "Horizon, the EU Research and Innovation Magazine (CC BY 4.0)", footer: "Horizon, the EU Research and Innovation Magazine (CC BY 4.0)", licence_url: Some("https://projects.research-and-innovation.ec.europa.eu/en/horizon-magazine/republish-our-stories")),
         Cordis: Credit(row: "CORDIS, (c) European Union, CC BY 4.0", footer: "CORDIS, (c) European Union, CC BY 4.0", licence_url: Some("https://cordis.europa.eu/about/legal")),
         Jrc: Credit(row: "European Commission, Joint Research Centre (CC BY 4.0)", footer: "European Commission, Joint Research Centre (CC BY 4.0)", licence_url: Some("https://commission.europa.eu/legal-notice_en")),
+        HackerNews: Credit(row: "Headlines: Hacker News", footer: "Headlines: Hacker News", licence_url: None),
     },
-    // The tagger (M22 Task 2) reads these for Horizon, CORDIS and JRC, whose feeds have no fixed field.
+    // The tagger (M22 Task 2) reads these for Horizon, CORDIS, JRC and Hacker News, whose feeds have no fixed field.
     // A phrase matches as whole words in any ASCII case; punctuation only separates words (NEWS 4).
     keywords: KeywordRules(
         fields: {
             ENG: ["engineering", "bridge monitoring", "energy storage"],              // M22 Task 2 Step 3 phrases
-            MAT: ["materials science", "perovskite", "perovskites"],                  // M22 Task 2 Step 3 phrases; plural added (agent choice)
-            PHY: ["quantum optics", "particle physics"],                              // M22 Task 2 Step 3 phrases
-            COM: ["machine learning", "artificial intelligence", "supercomputing", "supercomputer", "supercomputers"], // M22 Task 2 Step 3 phrases; singular and plural added (agent choice)
-            BIO: ["biodiversity", "genomics", "genomic"],                             // M22 Task 2 Step 3 phrases; adjective added (agent choice)
+            MAT: ["materials science", "perovskite", "perovskites",                   // M22 Task 2 Step 3 phrases; plural added (agent choice)
+                  "graphene", "metamaterial", "metamaterials", "superconductor", "superconductors", "superconductivity"], // R107: Hacker News coverage of a thin field
+            PHY: ["quantum optics", "particle physics",                               // M22 Task 2 Step 3 phrases
+                  "physics", "physicists", "quantum mechanics", "quantum entanglement", "particle accelerator"], // R107: Hacker News coverage of a thin field
+            COM: ["machine learning", "artificial intelligence", "supercomputing", "supercomputer", "supercomputers", // M22 Task 2 Step 3 phrases; singular and plural added (agent choice)
+                  "compiler", "compilers", "algorithm", "algorithms", "programming language", "programming languages",
+                  "operating system", "operating systems", "cryptography", "neural network", "neural networks",
+                  "large language model", "large language models"],                  // R107: Hacker News replaces Phys.org computer sciences
+            BIO: ["biodiversity", "genomics", "genomic",                              // M22 Task 2 Step 3 phrases; adjective added (agent choice)
+                  "biology", "biologists", "dna", "protein", "proteins", "gene editing"], // R107: Hacker News coverage of a thin field
             PLA: ["earth observation", "climate", "planetary science"],               // M22 Task 2 Step 3 phrases
         },
         exclude: [
@@ -77,6 +88,7 @@ NewsConfig(
             "webinar", "save the date", "networking event", "info day", "open day",   // NEWS 4: drop events
             "tender", "tenders", "procurement",                                       // NEWS 4: drop procurement
             "newsletter",                                                             // NEWS 4: drop newsletters
+            "is hiring",                                                              // NEWS 4: drop staff items (Hacker News job posts)
         ],
     ),
 )
