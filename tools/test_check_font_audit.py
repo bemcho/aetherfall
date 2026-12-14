@@ -16,6 +16,9 @@ COMPLETE = (
     'Font audit run entity=3v0 line=0 run=0 face="IBM Plex Mono" weight=500 index=0\n'
     'Font audit run entity=4v0 line=0 run=0 face="Inter" weight=500 index=0\n'
 )
+HOME_READY = "2026-12-13T10:00:00Z  INFO aetherfall::home: Home ready\n"
+GAME_READY = "2026-12-13T10:00:01Z  INFO gt_playtest::plugin: Game ready\n"
+FALLBACK = "Font audit run entity=7v0 line=0 run=0 face=unknown-fallback blob=31 index=0\n"
 
 
 class FontAuditTests(unittest.TestCase):
@@ -25,12 +28,14 @@ class FontAuditTests(unittest.TestCase):
         self.log = Path(scratch.name) / "game.log"
         self.report = self.log.with_name("font-audit.txt")
 
-    def audit(self, log=None, *, retained=False):
+    def audit(self, log=None, *, retained=False, home=False):
         if log is not None:
             self.log.write_text(log, encoding="utf-8")
         command = [sys.executable, str(SCRIPT), str(self.log), "--report", str(self.report)]
         if retained:
             command.append("--retained")
+        if home:
+            command.append("--home")
         result = subprocess.run(
             command,
             capture_output=True,
@@ -98,13 +103,59 @@ class FontAuditTests(unittest.TestCase):
         self.assertIn("FALLBACK face=unknown-fallback blob=29 index=2 runs=2", result.stdout)
 
     def test_fallback_alone_is_evidence_with_incomplete_coverage(self):
-        result = self.audit(
-            "Font audit run entity=7v0 line=0 run=0 face=unknown-fallback blob=31 index=0\n"
-        )
+        result = self.audit(FALLBACK)
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("coverage=incomplete fallback=observed", result.stdout)
         self.assertIn("FALLBACK face=unknown-fallback blob=31 index=0 runs=1", result.stdout)
+        self.assertEqual(result.stdout.count("MISSING "), 4)
+
+    def test_home_reports_only_first_pre_battle_interval_and_allows_missing_roles(self):
+        heading, body, second_body, mono, medium = COMPLETE.splitlines(keepends=True)
+        lookalike = "2026-12-13T10:00:00Z  INFO gt_playtest::plugin: Game ready soon\n"
+        result = self.audit(
+            body + HOME_READY + lookalike + second_body
+            + "\x1b[32m" + GAME_READY.rstrip("\n") + "\x1b[0m\n"
+            + heading + FALLBACK + HOME_READY + mono + medium + GAME_READY,
+            home=True,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Rock City startup font audit coverage=incomplete fallback=none-observed", result.stdout)
+        self.assertIn('OBSERVED body face="Inter" weight=400 index=0 runs=2', result.stdout)
+        self.assertIn('MISSING heading face="Space Grotesk" weight=600 index=0 runs=0', result.stdout)
+        self.assertIn('MISSING body-medium face="Inter" weight=500 index=0 runs=0', result.stdout)
+        self.assertIn('MISSING mono face="IBM Plex Mono" weight=500 index=0 runs=0', result.stdout)
+        self.assertNotIn("FALLBACK ", result.stdout)
+        self.assertIn("once per process", result.stdout)
+        self.assertIn("Board 11 font evidence remains pending", result.stdout)
+
+    def test_home_requires_match_boundary_and_prior_home_entry(self):
+        for log, message in (
+            (HOME_READY + COMPLETE + FALLBACK, "Missing first Game ready boundary"),
+            (COMPLETE + GAME_READY + HOME_READY, "Missing Home ready before first Game ready boundary"),
+        ):
+            with self.subTest(message=message):
+                result = self.audit(log, home=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("coverage=absent fallback=unassessed", result.stdout)
+                self.assertIn(message, result.stdout)
+                self.assertNotIn("OBSERVED ", result.stdout)
+                self.assertNotIn("FALLBACK ", result.stdout)
+
+    def test_home_fails_on_fallback_before_match(self):
+        result = self.audit(HOME_READY + COMPLETE + FALLBACK + GAME_READY, home=True)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("coverage=complete fallback=observed", result.stdout)
+        self.assertIn("FALLBACK face=unknown-fallback blob=31 index=0 runs=1", result.stdout)
+
+    def test_home_fails_when_all_shaped_evidence_is_in_battle(self):
+        result = self.audit(HOME_READY + GAME_READY + COMPLETE + FALLBACK, home=True)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("coverage=absent fallback=unassessed", result.stdout)
+        self.assertIn("No shaped-run evidence in game.log", result.stdout)
         self.assertEqual(result.stdout.count("MISSING "), 4)
 
     def test_absent_evidence_covers_missing_empty_and_unrelated_logs(self):
@@ -139,9 +190,12 @@ class FontAuditTests(unittest.TestCase):
             'Font audit run entity=6v0 line=0 run=0 face="Inter" weight=400 index=' + "9" * 5000,
             "Font audit run entity=6v0 line=0 run=0 face=unknown-fallback index=0",
         ):
-            for retained in (False, True):
-                with self.subTest(record=record[:100], retained=retained):
-                    result = self.audit(COMPLETE + record + "\n", retained=retained)
+            for mode in ({}, {"retained": True}, {"home": True}):
+                with self.subTest(record=record[:100], mode=mode):
+                    log = COMPLETE + record + "\n"
+                    if mode.get("home"):
+                        log = HOME_READY + log + GAME_READY
+                    result = self.audit(log, **mode)
                     self.assertEqual(result.returncode, 1)
                     self.assertIn("MALFORMED audit records=1", result.stdout)
 

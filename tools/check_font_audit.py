@@ -16,6 +16,8 @@ BUNDLED_FACES = {
 RETAINED_ROLES = {"body", "mono"}
 ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 RUN_MARKER = re.compile(r"\bFont audit run\b")
+HOME_READY = re.compile(r"(?:\S+\s+INFO\s+aetherfall::home:\s+)?Home ready")
+MATCH_READY = re.compile(r"(?:\S+\s+INFO\s+gt_playtest::plugin:\s+)?Game ready")
 # The largest fields are 64-bit integers, which need at most 20 digits.
 DECIMAL = r"(?:0|[1-9][0-9]{0,19})"
 ENTITY = rf"{DECIMAL}v{DECIMAL}"
@@ -24,15 +26,23 @@ BUNDLED = re.compile(RUN_POSITION + rf'face="([^"]+)" weight=({DECIMAL}) index=(
 FALLBACK = re.compile(RUN_POSITION + rf"face=unknown-fallback blob=({DECIMAL}) index=({DECIMAL})")
 
 
-def summarize(log, *, retained=False):
+def summarize(log, *, retained=False, home=False):
     bundled = Counter()
     fallbacks = Counter()
     malformed = 0
     read_error = None
+    home_ready = match_ready = False
     try:
         with log.open(encoding="utf-8", errors="replace") as lines:
             for line in lines:
                 line = ANSI_COLOR.sub("", line.rstrip("\n"))
+                if home:
+                    # Match logs readiness on entry, before Last audits its shaped text.
+                    if MATCH_READY.fullmatch(line):
+                        match_ready = True
+                        break
+                    if HOME_READY.fullmatch(line):
+                        home_ready = True
                 marker = RUN_MARKER.search(line)
                 if marker is None:
                     continue
@@ -48,7 +58,18 @@ def summarize(log, *, retained=False):
     except OSError as error:
         read_error = error.strerror
 
-    # The skeleton opens Settings. The examples only need fonts used by the Match HUD.
+    boundary_error = None
+    if home and not read_error:
+        if not match_ready:
+            boundary_error = "Missing first Game ready boundary"
+        elif not home_ready:
+            boundary_error = "Missing Home ready before first Game ready boundary"
+    if home and (boundary_error or read_error):
+        bundled.clear()
+        fallbacks.clear()
+        malformed = 0
+
+    # Retained examples require Match HUD roles. Home reports gaps among all four roles.
     required = {face for face, role in BUNDLED_FACES.items() if not retained or role in RETAINED_ROLES}
     missing = required - bundled.keys()
     unexpected = bundled.keys() - BUNDLED_FACES.keys()
@@ -58,13 +79,21 @@ def summarize(log, *, retained=False):
         coverage = "absent"
         fallback = "unassessed"
 
-    title = "Retained example" if retained else "Skeleton"
+    title = "Rock City startup" if home else "Retained example" if retained else "Skeleton"
     report = [
         f"{title} font audit coverage={coverage} fallback={fallback}",
         f"Source {log}",
     ]
+    if home:
+        report.extend((
+            "Scope runs from process startup up to the first Game ready marker.",
+            "Counts are cumulative across startup and preview activity. The runtime logs each "
+            "entity, line, run, font blob and face index combination once per process.",
+        ))
     if read_error:
         report.append(f"Cannot read game.log ({read_error})")
+    elif boundary_error:
+        report.append(f"{boundary_error} in game.log. Home evidence could not be established.")
     elif coverage == "absent":
         report.append("No shaped-run evidence in game.log")
 
@@ -85,7 +114,10 @@ def summarize(log, *, retained=False):
 
     if not retained:
         report.append("Board 11 font evidence remains pending from its own walks.")
-    failed = bool(missing or fallbacks or unexpected or malformed or read_error)
+    failed = bool(
+        (missing and not home) or coverage == "absent"
+        or fallbacks or unexpected or malformed or read_error or boundary_error
+    )
     return "\n".join(report) + "\n", failed
 
 
@@ -93,13 +125,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game_log", type=Path)
     parser.add_argument("--report", type=Path, help="also write the summary to this file")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--retained", action="store_true",
         help="require body and mono for a retained launch example (default: all four skeleton roles)",
     )
+    mode.add_argument(
+        "--home", action="store_true",
+        help="report ordinary Rock City startup through the pre-battle previews; allow missing roles",
+    )
     args = parser.parse_args()
 
-    report, failed = summarize(args.game_log, retained=args.retained)
+    report, failed = summarize(args.game_log, retained=args.retained, home=args.home)
     print(report, end="")
     if args.report:
         try:
