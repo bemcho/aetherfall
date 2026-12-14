@@ -72,6 +72,34 @@ def mesh_glb(module, atlas, triangles, *, index_component=5123):
     return glb(document, binary)
 
 
+def atlas_ktx2(channel, *, with_metadata=True):
+    # Build the on-disk layout independently of the checker. The payloads are
+    # placeholders because the preflight inspects metadata without decoding.
+    vk_format, model, transfer, sample_count = {
+        "base": (146, 134, 2, 1),
+        "normal": (141, 132, 1, 2),
+        "orm": (145, 134, 1, 1),
+    }[channel]
+    dfd_offset = 80 + 12 * 24
+    block_size = 24 + 16 * sample_count
+    dfd = struct.pack("<IIHH4B4B", 4 + block_size, 0, 2, block_size,
+                      model, 1, transfer, 0, 3, 3, 0, 0)
+    dfd += bytes((16,)) + bytes(7 + 16 * sample_count)
+    kvd = struct.pack("<I", 7) + b"test\0x\0\0" if with_metadata else b""
+    kvd_offset = dfd_offset + len(dfd)
+    header = struct.pack(
+        "<12s13I2Q", b"\xabKTX 20\xbb\r\n\x1a\n", vk_format, 1, 2048, 2048, 0, 0, 1, 12, 2,
+        dfd_offset, len(dfd), kvd_offset if kvd else 0, len(kvd), 0, 0,
+    )
+    payload_start = kvd_offset + len(kvd)
+    index = bytearray()
+    for level in range(12):
+        offset = payload_start + 3 * (11 - level)
+        blocks_per_side = max(1, 512 >> level)
+        index.extend(struct.pack("<3Q", offset, 3, 16 * blocks_per_side**2))
+    return header + index + dfd + kvd + b"mip" * 12
+
+
 class CheckTableKitTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -85,9 +113,8 @@ class CheckTableKitTests(unittest.TestCase):
                     path = self.root / tier / f"{module}.glb"
                     path.write_bytes(mesh_glb(module, atlas, triangles))
             for channel in checker.CHANNELS:
-                # The preflight reads the fixed header only.
-                header = b"\xabKTX 20\xbb\r\n\x1a\n" + bytes(68)
-                (self.root / "textures" / f"{atlas}_{channel}.ktx2").write_bytes(header)
+                path = self.root / "textures" / f"{atlas}_{channel}.ktx2"
+                path.write_bytes(atlas_ktx2(channel, with_metadata=atlas == "masonry"))
         self.slab = self.root / "medium/slab.glb"
 
     def invoke(self):
@@ -168,6 +195,121 @@ class CheckTableKitTests(unittest.TestCase):
         invalid.write_bytes(b"\xabKTX 20\xbb\r\n\x1a\n")
         self.assert_rejected(missing, "missing required asset")
         self.assert_rejected(invalid, "expected a KTX2 header")
+
+    def test_rejects_wrong_atlas_dimensions_shape_and_mip_count(self):
+        path = self.root / "textures/masonry_base.ktx2"
+        original = path.read_bytes()
+        for offset, value, reason in (
+            (20, 0, "expected KTX2 dimensions 2048x2048, got 0x2048"),
+            (24, 1024, "expected KTX2 dimensions 2048x2048, got 2048x1024"),
+            (28, 1, "expected a single 2D KTX2 image"),
+            (32, 1, "expected a single 2D KTX2 image"),
+            (36, 6, "expected a single 2D KTX2 image"),
+            (16, 2, "expected KTX2 typeSize 1 for block compression"),
+            (40, 0, "expected 12 KTX2 mip levels, got 0"),
+            (40, 11, "expected 12 KTX2 mip levels, got 11"),
+            (40, 2**32 - 1, "expected 12 KTX2 mip levels, got 4294967295"),
+            (44, 0, "expected KTX2 Zstd supercompression"),
+        ):
+            with self.subTest(offset=offset, value=value):
+                mutated = bytearray(original)
+                struct.pack_into("<I", mutated, offset, value)
+                path.write_bytes(mutated)
+                self.assert_rejected(path, reason)
+
+    def test_rejects_texture_formats_and_transfer_functions_for_wrong_channels(self):
+        for channel, expected_format, wrong_format, wrong_transfer, label in (
+            ("base", 146, 145, 1, "BC7 sRGB"),
+            ("normal", 141, 145, 2, "BC5 linear"),
+            ("orm", 145, 146, 2, "BC7 linear"),
+        ):
+            path = self.root / "textures" / f"metal_{channel}.ktx2"
+            original = path.read_bytes()
+            dfd_offset, = struct.unpack_from("<I", original, 48)
+            with self.subTest(channel=channel):
+                mutated = bytearray(original)
+                struct.pack_into("<I", mutated, 12, wrong_format)
+                path.write_bytes(mutated)
+                self.assert_rejected(
+                    path, f"expected {label} for {channel} (vkFormat {expected_format}), "
+                    f"got {wrong_format}",
+                )
+                for offset, value in ((12, 0), (14, wrong_transfer)):
+                    mutated = bytearray(original)
+                    mutated[dfd_offset + offset] = value
+                    path.write_bytes(mutated)
+                    self.assert_rejected(
+                        path, f"expected {label} color model and transfer function "
+                        f"in KTX2 descriptor for {channel}",
+                    )
+                path.write_bytes(original)
+
+    def test_rejects_malformed_texture_metadata(self):
+        path = self.root / "textures/masonry_normal.ktx2"
+        original = path.read_bytes()
+        dfd_offset, dfd_size, kvd_offset = struct.unpack_from("<3I", original, 48)
+        for offset, value, reason in (
+            (48, 80, "invalid KTX2 data format descriptor range"),
+            (52, 4, "invalid KTX2 data format descriptor range"),
+            (52, len(original), "invalid KTX2 data format descriptor range"),
+            (dfd_offset, dfd_size - 4, "invalid KTX2 basic data format descriptor"),
+            (56, kvd_offset - 4, "invalid KTX2 key/value data range"),
+            (60, len(original), "invalid KTX2 key/value data range"),
+            (64, 1, "unexpected KTX2 supercompression global data"),
+        ):
+            with self.subTest(offset=offset, value=value):
+                mutated = bytearray(original)
+                struct.pack_into("<I", mutated, offset, value)
+                path.write_bytes(mutated)
+                self.assert_rejected(path, reason)
+
+    def test_rejects_partial_dfd_sample_records(self):
+        for channel, block_sizes in (("base", (25, 39)), ("normal", (41, 55))):
+            path = self.root / "textures" / f"masonry_{channel}.ktx2"
+            original = path.read_bytes()
+            dfd_offset, = struct.unpack_from("<I", original, 48)
+            for block_size in block_sizes:
+                with self.subTest(channel=channel, block_size=block_size):
+                    mutated = bytearray(original)
+                    struct.pack_into("<H", mutated, dfd_offset + 10, block_size)
+                    path.write_bytes(mutated)
+                    self.assert_rejected(
+                        path, "KTX2 basic data format descriptor has a partial sample record",
+                    )
+            path.write_bytes(original)
+
+    def test_rejects_truncated_atlas_index_without_a_traceback(self):
+        path = self.root / "textures/metal_orm.ktx2"
+        path.write_bytes(path.read_bytes()[:80 + 12 * 24 - 1])
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, f"{path}: truncated KTX2 level index\n")
+
+    def test_rejects_invalid_mip_ranges_and_lengths(self):
+        path = self.root / "textures/masonry_orm.ktx2"
+        original = path.read_bytes()
+        base_offset, = struct.unpack_from("<Q", original, 80)
+        kvd_offset, = struct.unpack_from("<I", original, 56)
+        bad_range = "has an empty or out-of-bounds byte range"
+        for level, field, value, reason in (
+            (0, 0, 80, bad_range),
+            (0, 0, kvd_offset, bad_range),
+            (0, 0, len(original), bad_range),
+            (0, 0, 2**64 - 1, bad_range),
+            (0, 8, 0, bad_range),
+            (0, 8, 2**64 - 1, bad_range),
+            (1, 0, base_offset - 1, "overlaps or is out of order"),
+            (11, 0, base_offset, "overlaps or is out of order"),
+            (11, 16, 0, "has an invalid uncompressed byte length"),
+        ):
+            with self.subTest(level=level, field=field, value=value):
+                mutated = bytearray(original)
+                struct.pack_into("<Q", mutated, 80 + level * 24 + field, value)
+                path.write_bytes(mutated)
+                self.assert_rejected(path, f"KTX2 mip {level} {reason}")
+        path.write_bytes(original[:-1])
+        self.assert_rejected(path, f"KTX2 mip 0 {bad_range}")
 
     def test_reports_lfs_pointers_in_models_and_textures_without_changing_them(self):
         texture = self.root / "textures/metal_base.ktx2"

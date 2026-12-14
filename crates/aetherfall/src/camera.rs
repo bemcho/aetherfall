@@ -666,25 +666,28 @@ mod tests {
     }
 
     #[test]
-    fn the_table_view_starts_over_its_centre_at_60_degrees_facing_north() {
+    fn the_table_view_starts_at_the_shipped_frame_facing_north() {
         let scratch = Scratch::new("camera-table-start");
         let mut app = home_app(&scratch);
         let start = table_orbit(&builtin_table());
-        assert_eq!(start.focus, [135.0, 1_600.0, 265.0]);
-        assert_eq!(start.distance, 900.0);
+        let expected_focus = [0.0, 1_600.0, 200.0];
+        let expected_distance = 970.0;
+        let expected_pitch = 60.0_f32.to_radians();
+        assert_eq!(start.focus, expected_focus);
+        assert_eq!(start.distance, expected_distance);
         assert_eq!(start.yaw, 0.0);
-        assert_eq!(start.pitch, 60.0_f32.to_radians());
+        assert_eq!(start.pitch, expected_pitch);
         assert_eq!(orbit(&mut app), start);
 
-        let (sin, cos) = start.pitch.sin_cos();
+        let (sin, cos) = expected_pitch.sin_cos();
         let world = app.world_mut();
         let eye = world
             .query_filtered::<&Transform, With<OrbitCamera>>()
             .single(world)
             .unwrap()
             .translation;
-        let offset = eye - Vec3::from_array(start.focus);
-        assert!(offset.abs_diff_eq(900.0 * Vec3::new(0.0, sin, cos), 1e-3));
+        let offset = eye - Vec3::from_array(expected_focus);
+        assert!(offset.abs_diff_eq(expected_distance * Vec3::new(0.0, sin, cos), 1e-3));
     }
 
     #[test]

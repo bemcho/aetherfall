@@ -4,6 +4,7 @@ set -eu
 
 size=1280x720
 motion_setting='display.reduce_motion = off'
+visual_ready='M019 Rock City Table visible'
 clean_exit='M019 ordinary Rock City process exited cleanly'
 
 fail() {
@@ -64,6 +65,34 @@ if [ "${0##*/}" = launch-rock-motion ]; then
     check_settings
     export XDG_CACHE_HOME="$out/cache" XDG_STATE_HOME="$out/state" XDG_RUNTIME_DIR="$out/runtime"
     printf '%s\n' "M019 ordinary Rock City launch on $DISPLAY with $settings"
+
+    # The walker publishes watch.jpg atomically from the same private window as
+    # the timed PNGs. Its waitlog step bounds this probe and stops the walk on a
+    # blank window. The probe exits as soon as the Table is visible.
+    python3 -B - "$out/watch.jpg" "$visual_ready" <<'PY' &
+import sys
+import time
+
+from PIL import Image
+
+preview, marker = sys.argv[1:]
+while True:
+    try:
+        with Image.open(preview, formats=("JPEG",)) as frame:
+            width, height = frame.size
+            # Sample the starting Table between the HUD and the foreground.
+            # A broad swath of geometry passes even with grey fallback surfaces.
+            table = frame.crop((width // 4, height // 5, 3 * width // 4, 3 * height // 5))
+            lit_pixels = sum(table.convert("L").histogram()[64:])
+            if lit_pixels * 20 >= table.width * table.height:  # At least 5% of the crop.
+                print(marker)
+                break
+    except FileNotFoundError:
+        pass  # The walker starts publishing after Home ready and X11 discovery.
+    time.sleep(0.25)
+PY
+    probe=$!
+    trap 'kill "$probe" 2>/dev/null || true; wait "$probe" 2>/dev/null || true' 0
     # Keep the child in the walker's session and launch with no game arguments.
     "$binary" || exit "$?"
     printf '%s\n' "$clean_exit"
@@ -78,7 +107,11 @@ walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integration
 host_display=${DISPLAY:-unset}
 host_display=${host_display##*:}
 export AF_ROCK_MOTION_HOST_DISPLAY="${host_display%%.*}"
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
+# Grouped GPU admission reads the queue's budget ledger from this state home.
+if [ -z "${DF_RESOURCE_GROUP:-}" ] || [ -z "${XDG_STATE_HOME:-}" ]; then
+    unset XDG_STATE_HOME
+fi
 export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info,winit::platform_impl::linux::x11::window=info'
 umask 077
@@ -96,8 +129,10 @@ install -m 700 -- "$script" "$launcher"
 export AF_ROCK_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"
 printf '%s\n' "Retained Rock City motion evidence at $out"
 
-# Pan to the south limit at the opening zoom so both flues sit above Pause.
-frame='sleep:1 at:1100:600 key:Down:0.6 sleep:1'
+# Pan to the south limit at 970 m. Each X11 wheel notch produces a winit line
+# for its press and another for its release, so scroll:2 zooms to 636.417 m.
+wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
+frame='sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1'
 home='shot:home-start sleep:2 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
 resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later'
@@ -105,8 +140,8 @@ quit='key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 : > "$started"
-"$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
-    -i "$frame $home $pause $resume $quit $wait_for_exit" ||
+"$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
+    -i "$wait_for_table $frame $home $pause $resume $quit $wait_for_exit" ||
     fail "Rock City motion walker failed in $out"
 
 log="$out/game.log"
@@ -115,8 +150,9 @@ log="$out/game.log"
 if grep -Fq 'reduce motion forced on' "$log"; then
     fail "Reduce Motion was forced on in $log"
 fi
-markers=$(sed -nE 's/.*(Home ready|Game ready|M019 ordinary Rock City process exited cleanly)$/\1/p' "$log")
+markers=$(sed -nE 's/.*(Home ready|Game ready|M019 Rock City Table visible|M019 ordinary Rock City process exited cleanly)$/\1/p' "$log")
 [ "$markers" = "Home ready
+$visual_ready
 $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
 if grep -Eq 'Agent playtest quit shortcut| ERROR|panicked at|Settings not saved' "$log"; then
     fail "Unexpected game or settings log in $log"
@@ -137,14 +173,15 @@ tools, directory, tag, started = sys.argv[1:]
 sys.path.insert(0, tools)
 from check_rock_preview import brass_pixels, decode_png
 
-# Both flues project to about y=230 at the south limit, just above the dialog.
-roofs = (475, 175, 725, 230)
+# Match the steam projection test. Allow a few pixels around each plume while
+# excluding the central banner area, HUD and settled Pause (starts at y=231).
+plumes = ((597, 104, 644, 188), (861, 104, 933, 188))
 resume_fill = (530, 312, 750, 343)
 min_visible_pixels = 16
 
 
-def changed_pixels(before, after):
-    red, green, blue = ImageChops.difference(before.crop(roofs), after.crop(roofs)).split()
+def changed_pixels(before, after, crop):
+    red, green, blue = ImageChops.difference(before.crop(crop), after.crop(crop)).split()
     largest_delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
     return sum(largest_delta.histogram()[5:])
 
@@ -162,17 +199,21 @@ try:
             if path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns <= last_capture:
                 raise ValueError(f"Missing, stale or out-of-order screenshot at {path}")
             last_capture = path.stat().st_mtime_ns
-            frames.append(decode_png(path))
+            frame = decode_png(path)
+            if frame.getbbox() is None:
+                raise ValueError(f"Blank Rock City motion screenshot at {path}")
+            frames.append(frame)
         for shot, frame in zip((first, second), frames, strict=True):
             has_pause = brass_pixels(frame, resume_fill) >= 3410  # Half the sampled fill.
             if has_pause != (phase == "Pause"):
                 raise ValueError(f"Expected {'visible' if phase == 'Pause' else 'closed'} Pause in {shot}")
-        changed = changed_pixels(*frames)
-        if phase == "Pause" and changed >= min_visible_pixels:
-            raise ValueError(f"Rooftop region changed during settled Pause ({changed} pixels)")
-        if phase != "Pause" and changed < min_visible_pixels:
-            raise ValueError(f"No visible {phase} motion in the rooftop region ({changed} pixels)")
-        print(f"{phase} rooftop region: {changed} changed pixels")
+        changed = [changed_pixels(*frames, crop) for crop in plumes]
+        if phase == "Pause":
+            if sum(changed) >= min_visible_pixels:
+                raise ValueError(f"Rooftop region changed during settled Pause ({changed} pixels per plume)")
+        elif min(changed) < min_visible_pixels:
+            raise ValueError(f"No visible {phase} motion in both rooftop plumes ({changed} pixels per plume)")
+        print(f"{phase} rooftop plumes: {changed} changed pixels per plume")
 except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY

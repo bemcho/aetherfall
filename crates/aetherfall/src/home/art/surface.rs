@@ -164,9 +164,17 @@ fn apply_surfaces(
     images: Res<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut atlases: Local<Option<[Atlas; 2]>>,
+    mut logged_fallback: Local<bool>,
     mut surfaces: Query<(&Surface, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
-    if !support.is_some_and(|support| support.0.contains(CompressedImageFormats::BC)) {
+    let Some(support) = support else {
+        return;
+    };
+    if !support.0.contains(CompressedImageFormats::BC) {
+        if !*logged_fallback {
+            info!("Rock City surfaces using grey fallback without BC support");
+            *logged_fallback = true;
+        }
         return;
     }
     let [masonry, metal] = atlases.get_or_insert_with(|| {

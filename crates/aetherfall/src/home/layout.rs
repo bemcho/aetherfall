@@ -664,6 +664,11 @@ pub fn segment_pose(a: [i32; 2], b: [i32; 2]) -> ([f32; 2], f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    use bevy::{
+        camera::CameraProjection,
+        prelude::{PerspectiveProjection, Transform, Vec2, Vec3},
+    };
+
     use super::*;
 
     #[test]
@@ -885,8 +890,9 @@ mod tests {
     fn the_camera_start_is_inside_its_bounds_and_its_zoom_range() {
         let camera = builtin_table().camera;
         assert_eq!(camera.bounds_m, [[-600, -400], [600, 400]]);
-        assert_eq!(camera.start_focus_m, [135, 265]); // M10 Task 10, MOCK Main
-        assert_eq!(camera.start_distance_m, 900);
+        assert_eq!(camera.start_focus_m, [0, 200]);
+        assert_eq!(camera.start_distance_m, 970);
+        assert!(parse_table(&TABLE_RON.replace("(600, 400)", "(600, 200)")).is_ok());
         for (original, replacement, field) in [
             ("(600, 400)", "(601, 400)", "camera.bounds_m[1]"),
             (
@@ -895,18 +901,18 @@ mod tests {
                 "camera.bounds_m",
             ),
             (
-                "start_focus_m: (135, 265)",
-                "start_focus_m: (135, 401)",
+                "start_focus_m: (0, 200)",
+                "start_focus_m: (0, 401)",
                 "camera.start_focus_m",
             ),
-            ("(600, 400)", "(600, 250)", "camera.start_focus_m"),
+            ("(600, 400)", "(600, 199)", "camera.start_focus_m"),
             (
-                "start_distance_m: 900",
+                "start_distance_m: 970",
                 "start_distance_m: 199",
                 "camera.start_distance_m",
             ),
             (
-                "start_distance_m: 900",
+                "start_distance_m: 970",
                 "start_distance_m: 1501",
                 "camera.start_distance_m",
             ),
@@ -1156,7 +1162,10 @@ mod tests {
 
     #[test]
     fn the_table_orbit_uses_layout_start_and_camera_bounds() {
-        let orbit = table_orbit(&builtin_table());
+        let mut table = builtin_table();
+        table.camera.start_focus_m = [135, 265];
+        table.camera.start_distance_m = 900;
+        let orbit = table_orbit(&table);
         assert_eq!(orbit.focus, [135.0, 1_600.0, 265.0]);
         assert_eq!(orbit.yaw, 0.0);
         assert_eq!(orbit.pitch, 60.0_f32.to_radians());
@@ -1164,6 +1173,103 @@ mod tests {
         assert_eq!(orbit.min_distance, 200.0);
         assert_eq!(orbit.max_distance, 1_500.0);
         assert_eq!(orbit.focus_bounds, Some([[-600.0, -400.0], [600.0, 400.0]]));
+    }
+
+    fn table_art_frame(table: &TableLayout) -> Vec<Vec2> {
+        let orbit = table_orbit(table);
+        let camera_pose =
+            Transform::from_translation(orbit.eye().into()).looking_at(orbit.focus.into(), Vec3::Y);
+        let view_from_world = camera_pose.compute_affine().inverse();
+        let mut lens = PerspectiveProjection {
+            near: camera::STRATEGY_NEAR_M,
+            far: camera::FAR_M,
+            ..Default::default()
+        };
+        lens.update(1920.0, 1080.0);
+        let clip_from_view = lens.get_clip_from_view();
+        let project = |position| {
+            let view = view_from_world.transform_point3(position);
+            assert!((lens.near..=lens.far).contains(&-view.z), "{position:?}");
+            let ndc = clip_from_view.project_point3(view);
+            (Vec2::new(ndc.x, -ndc.y) + Vec2::ONE) * 0.5
+        };
+
+        let [half_width, half_depth] = table.deck.size_m.map(|metres| metres as f32 * 0.5);
+        let top = table.deck.top_alt_m as f32;
+        let bottom = top - table.deck.thickness_m as f32;
+        let mut frame = Vec::new();
+        for z in [-half_depth, half_depth] {
+            for y in [top, bottom] {
+                for x in [-half_width, half_width] {
+                    frame.push(project(Vec3::new(x, y, z)));
+                }
+            }
+        }
+        for place in REQUIRED_PLACES {
+            if !matches!(place, Place::Plot(_)) {
+                let [x, z] = table.place_box(place).centre_m;
+                frame.push(project(Vec3::new(x as f32, top, z as f32)));
+            }
+        }
+        let hall = table.place_box(Place::WeighHouse);
+        let [x, z] = hall.centre_m;
+        // The grey-box hall apex is the centre of its roof.
+        frame.push(project(Vec3::new(
+            x as f32,
+            top + hall.size_m[2] as f32,
+            z as f32,
+        )));
+        frame
+    }
+
+    #[test]
+    fn table_art_frame_fits_the_shipped_deck_landmarks_and_hall_apex() {
+        let frame = table_art_frame(&builtin_table());
+        let expected = [
+            [0.17921, 0.00612], // Far deck, top left.
+            [0.82079, 0.00612],
+            [0.18773, 0.03774],
+            [0.81227, 0.03774],
+            [0.03173, 0.74032], // Near deck, top left.
+            [0.96827, 0.74032],
+            [0.04966, 0.75780],
+            [0.95034, 0.75780],
+            [0.52469, 0.25291], // Nine footprint centres in REQUIRED_PLACES order.
+            [0.71239, 0.33155],
+            [0.38360, 0.34070],
+            [0.26537, 0.53284],
+            [0.45643, 0.57826],
+            [0.60893, 0.57826],
+            [0.73711, 0.55531],
+            [0.41972, 0.40731],
+            [0.79546, 0.10634],
+            [0.52549, 0.22221], // Grey-box hall apex.
+        ];
+        assert_eq!(frame.len(), expected.len());
+        for (index, (&point, expected)) in frame.iter().zip(expected).enumerate() {
+            let margin = if (4..8).contains(&index) { 0.03 } else { 0.0 };
+            assert!(
+                point.cmpge(Vec2::splat(margin)).all()
+                    && point.cmple(Vec2::splat(1.0 - margin)).all(),
+                "point {index} at {point:?} needs a margin of {margin}"
+            );
+            let expected = Vec2::from_array(expected);
+            assert!(
+                point.abs_diff_eq(expected, 0.0001),
+                "point {index} at {point:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn table_art_frame_preserves_the_clipped_m9_baseline() {
+        let mut table = builtin_table();
+        table.camera.start_focus_m = [0, 0];
+        table.camera.start_distance_m = 900;
+        let frame = table_art_frame(&table);
+        let (near_left, near_right) = (frame[4], frame[5]);
+        assert!(near_left.x < 0.0 && near_left.y > 1.0, "{near_left:?}");
+        assert!(near_right.x > 1.0 && near_right.y > 1.0, "{near_right:?}");
     }
 
     #[test]
