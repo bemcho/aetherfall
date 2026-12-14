@@ -52,6 +52,7 @@ pub struct HomeData {
     pub trust: TrustRules,
     pub covenant: CovenantRules,
     pub echo: EchoRules,
+    pub aims: AimRules,
     #[serde(default)]
     pub tree: Vec<TreeEntry>,
     #[serde(default)]
@@ -602,6 +603,8 @@ pub struct TrustRules {
     pub set_down_both: i32,
     pub favours: Vec<(Faction, Area)>,
     pub wary: Vec<(Faction, Area)>,
+    /// Paid at lamp-out to each faction that did not hold the use first (V2 L1975).
+    pub kept_covenant: i32,
 }
 
 /// The covenant lamp: its length, the Shorten rider's length and the dawn its rings start burning.
@@ -648,6 +651,15 @@ impl EchoRules {
         }
         Ok(())
     }
+}
+
+/// The three Aims of the Month's summary: the end values to reach (V2 L1552).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimRules {
+    pub hearth: i32,
+    pub guard: i32,
+    pub purse_aether: i32,
 }
 
 #[cfg(test)]
@@ -908,6 +920,16 @@ mod tests {
             ),
             (300, 4, 480)
         );
+    }
+
+    #[test]
+    fn home_data_holds_the_aims_and_the_kept_covenant_trust() {
+        let d = HomeData::builtin().unwrap();
+        assert_eq!(d.trust.kept_covenant, 1); // V2 L1975, owner call F2
+        assert_eq!(
+            (d.aims.hearth, d.aims.guard, d.aims.purse_aether),
+            (58, 60, 300)
+        ); // V2 L1552
     }
 
     #[test]

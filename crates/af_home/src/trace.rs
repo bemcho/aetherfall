@@ -8,7 +8,7 @@ use af_sim::trace::hash_line;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt::Write as _;
 
-pub const HOME_LAYOUT_VERSION: u32 = 5;
+pub const HOME_LAYOUT_VERSION: u32 = 6;
 const PREFIX: &str = "aetherfall-home-log 1 data=";
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct HomeLog {
@@ -107,7 +107,8 @@ pub fn replay_steps(
     until: HomeTick,
     mut observe: impl FnMut(HomeTick, &HomeSim),
 ) {
-    while sim.tick() < until {
+    // A closed Month's tick never moves again (M14).
+    while sim.tick() < until && !sim.ledger().closed {
         let before = sim.tick();
         let commands = log.for_tick(before);
         if sim.blocked() && commands.is_empty() {
