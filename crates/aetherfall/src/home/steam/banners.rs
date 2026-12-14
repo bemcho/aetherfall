@@ -15,6 +15,8 @@ use crate::{
 
 // Extra vertices on both sides of the gold trim keep its edge narrow.
 const ACROSS: [f32; 7] = [-0.5, -0.40, -0.37, 0.0, 0.37, 0.40, 0.5];
+// Shallow valleys inside the trim frame a broad ridge. Keep both outer edges straight.
+const FOLD_M: [f32; ACROSS.len()] = [0.0, -0.10, -0.10, 0.22, -0.10, -0.10, 0.0];
 const DROP: [f32; 10] = [0.0, 0.06, 0.09, 0.25, 0.45, 0.65, 0.82, 0.92, 0.95, 1.0];
 const REST_HEM_M: f32 = 2.5;
 
@@ -80,8 +82,8 @@ impl Banners {
             };
             let (rows, _) = positions.as_chunks_mut::<{ ACROSS.len() }>();
             for (drop, row) in DROP.into_iter().zip(rows) {
-                for position in row {
-                    position[2] = cloth_depth(drop, hem);
+                for (position, fold) in row.iter_mut().zip(FOLD_M) {
+                    position[2] = cloth_depth(drop, fold, hem);
                 }
             }
             mesh.compute_area_weighted_normals();
@@ -101,22 +103,24 @@ impl Banners {
     }
 }
 
-fn cloth_depth(drop: f32, hem: f32) -> f32 {
-    // Ease the motion from zero along the pinned top edge to the full hem offset.
-    REST_HEM_M * drop + hem * drop * drop
+fn cloth_depth(drop: f32, fold: f32, hem: f32) -> f32 {
+    // Ease folds out of the pin and back to the hem, independently of sway.
+    let taper = 4.0 * drop * (1.0 - drop);
+    let rest = REST_HEM_M * drop + fold * taper * taper;
+    rest + hem * drop * drop
 }
 
 fn cloth_mesh(width: f32, length: f32) -> Mesh {
     let positions: Vec<_> = DROP
         .into_iter()
         .flat_map(|drop| {
-            ACROSS.map(|across| {
+            ACROSS.into_iter().zip(FOLD_M).map(move |(across, fold)| {
                 // The centre hangs lower than the corners of the hem.
                 let point = 1.0 - 0.18 * across.abs();
                 [
                     width * across,
                     -length * drop * point,
-                    cloth_depth(drop, 0.0),
+                    cloth_depth(drop, fold, 0.0),
                 ]
             })
         })
@@ -205,6 +209,32 @@ mod tests {
             .map(|vertices| vertices.last().unwrap()[2] - REST_HEM_M)
     }
 
+    fn rest_depths() -> Vec<f32> {
+        let mesh = cloth_mesh(18.0, 29.6);
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("expected cloth positions");
+        };
+        positions.iter().map(|vertex| vertex[2]).collect()
+    }
+
+    #[test]
+    fn resting_folds_leave_the_pin_hem_and_side_edges_straight() {
+        let depths = rest_depths();
+        assert_eq!(depths.len(), DROP.len() * ACROSS.len());
+        for (row, drop) in depths.chunks_exact(ACROSS.len()).zip(DROP) {
+            let baseline = REST_HEM_M * drop;
+            assert_eq!(row[0], baseline);
+            assert_eq!(row[ACROSS.len() - 1], baseline);
+            if drop == 0.0 || drop == 1.0 {
+                assert!(row.iter().all(|&depth| depth == baseline));
+            } else {
+                assert!(row[2] < baseline && row[3] > baseline && row[4] < baseline);
+            }
+        }
+    }
+
     #[test]
     fn preview_banners_flank_the_loaded_weigh_house_south_face() {
         let scratch = Scratch::new("preview-banner-mounts");
@@ -252,6 +282,7 @@ mod tests {
         app.update();
         let ids: [Entity; 2] = banner_ids(app.world_mut()).try_into().unwrap();
         let initial = vertices(app.world(), ids);
+        let rest = rest_depths();
         let [left, right] = hem_offsets(&initial);
         assert!((left.hypot(right) - 0.6).abs() < 0.000_001);
 
@@ -262,8 +293,16 @@ mod tests {
             let sample = vertices(app.world(), ids);
             for (cloth, first) in sample.iter().zip(&initial) {
                 assert_eq!(cloth[..ACROSS.len()], first[..ACROSS.len()]);
-                for (vertex, start) in cloth.iter().zip(first) {
+                let bottom = &cloth[cloth.len() - ACROSS.len()..];
+                assert!(bottom.iter().all(|vertex| vertex[2] == bottom[0][2]));
+                let hem = bottom[0][2] - REST_HEM_M;
+                for (i, (vertex, start)) in cloth.iter().zip(first).enumerate() {
                     assert_eq!(vertex[..2], start[..2]);
+                    let drop = DROP[i / ACROSS.len()];
+                    let displacement = vertex[2] - rest[i];
+                    assert!((displacement - hem * drop * drop).abs() < 1e-6);
+                    assert!(displacement.abs() <= 0.600_001);
+                    assert!(vertex[2] >= 0.0);
                 }
             }
             let [now_left, now_right] = hem_offsets(&sample);
@@ -308,15 +347,18 @@ mod tests {
 
         app.world_mut().write_message(SetReduceMotion(true));
         app.update();
+        let rest = rest_depths();
         for (cloth, id) in pose(&app).into_iter().zip(ids) {
             assert_eq!(
                 *app.world().get::<Visibility>(id).unwrap(),
                 Visibility::Inherited
             );
-            let (rows, _) = cloth.as_chunks::<{ ACROSS.len() }>();
-            for (row, drop) in rows.iter().zip(DROP) {
-                assert!(row.iter().all(|vertex| vertex[2] == REST_HEM_M * drop));
-            }
+            assert!(
+                cloth
+                    .iter()
+                    .map(|vertex| vertex[2])
+                    .eq(rest.iter().copied())
+            );
         }
         app.world_mut().write_message(SetReduceMotion(false));
         app.update();
