@@ -2,6 +2,7 @@
 
 mod deck;
 mod outcrop;
+mod pillar;
 mod pylon;
 
 use af_sim::{
@@ -36,7 +37,6 @@ const NEUTRAL_PYLON: Color = Color::srgb(0.55, 0.55, 0.55);
 // Warm Cores rest on the Underside floor between pale pillars.
 const CORE_SIZE_M: f32 = 4.0;
 const CORE_COLOR: Color = Color::srgb(1.0, 0.69, 0.30);
-const PILLAR_RADIUS_M: f32 = 2.0;
 const PILLAR_COLOR: Color = Color::srgb(0.76, 0.76, 0.70);
 
 const OUTCROP_COLOR: Color = Color::srgb(0.32, 0.34, 0.34);
@@ -232,13 +232,7 @@ fn spawn_parts(
     let underside_drop = sim.data().balance.fall.underside_drop_m as f32;
     let pylon_mesh = meshes.add(pylon::mesh());
     let core_mesh = meshes.add(Cuboid::from_length(CORE_SIZE_M));
-    // The top rim meets the deck, where a cap would overlap the deck surface.
-    let pillar_mesh = meshes.add(
-        Cylinder::new(PILLAR_RADIUS_M, underside_drop)
-            .mesh()
-            .without_caps()
-            .build(),
-    );
+    let pillar_mesh = meshes.add(pillar::mesh(underside_drop));
     let ironcrown = materials.add(IRONCROWN_PYLON);
     let tidewardens = materials.add(TIDEWARDEN_PYLON);
     let neutral = materials.add(NEUTRAL_PYLON);
@@ -642,6 +636,59 @@ mod tests {
                 "pillars should have only side vertices"
             );
         }
+    }
+
+    #[test]
+    fn pillars_share_one_mesh_and_stay_aligned_to_their_sections_after_lean() {
+        let scratch = Scratch::new("strait-pillar-alignment");
+        let scenario = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/scenarios/sink_flood_and_fall.ron"
+        );
+        let mut app = game_app(&scratch, &["--scenario", scenario]);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::ZERO,
+        ));
+        app.update();
+        {
+            let sim = &mut app.world_mut().resource_mut::<Match>().sim;
+            while sim.tick() < 901 {
+                sim.step(&[]);
+            }
+        }
+        app.update();
+
+        let world = app.world_mut();
+        let mut query = world.query::<(&PillarView, &ChildOf, &GlobalTransform, &Mesh3d)>();
+        let mut pillars = query.iter(world).peekable();
+        let (_, _, _, first_mesh) = pillars.peek().unwrap();
+        let shared = first_mesh.0.id();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let bounds = meshes.get(shared).unwrap().get_aabb().unwrap();
+        let sim = &world.resource::<Match>().sim;
+        let floor_y = -(sim.data().balance.fall.underside_drop_m as f32);
+        let mut saw_lean = false;
+        for (PillarView(id), parent, global, handle) in pillars {
+            assert_eq!(handle.0.id(), shared);
+            let pillar = &sim.pillars()[usize::from(id.0)];
+            let section = &sim.sections()[usize::from(pillar.section.0)];
+            let island = &sim.islands()[usize::from(section.island.0)];
+            let [x, z] = convert::part_offset(island, section, pillar.pos);
+            let parent = parent.parent();
+            assert_eq!(world.get::<SectionView>(parent).unwrap().0, section.id);
+            let support = world.get::<GlobalTransform>(parent).unwrap();
+            for (rim_y, support_y) in [(bounds.min().y, floor_y), (bounds.max().y, 0.0)] {
+                let rim = global.transform_point(Vec3::Y * rim_y);
+                let expected = support.transform_point(Vec3::new(x, support_y, z));
+                assert!(rim.abs_diff_eq(expected, 0.001));
+            }
+            let up = support.affine().transform_vector3(Vec3::Y);
+            saw_lean |= !up.abs_diff_eq(Vec3::Y, 0.001);
+        }
+        assert!(
+            saw_lean,
+            "the test must include a pillar on a leaning section"
+        );
     }
 
     #[test]
