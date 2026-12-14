@@ -330,9 +330,15 @@ fn home_systems_run_in_order_and_stop_on_exit() {
 #[test]
 fn f12_quits_at_home_only_under_agent_playtest() {
     let scratch = Scratch::new("home-agent-quit");
+    // Quitting from live Home writes the save (M13 Task 9): keep it in the scratch folder.
+    let save = scratch.0.join("home-save.ron");
+    let save = save.to_str().unwrap();
     for (flags, exits) in [
-        (&["--home", "--new"][..], 0),
-        (&["--agent-playtest", "--home", "--new"][..], 1),
+        (&["--home", "--new", "--home-save", save][..], 0),
+        (
+            &["--agent-playtest", "--home", "--new", "--home-save", save][..],
+            1,
+        ),
         (&["--agent-playtest"][..], 1),
     ] {
         let mut app = launch_app_with(&scratch, flags, |_| {});

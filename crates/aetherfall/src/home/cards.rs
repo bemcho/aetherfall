@@ -17,6 +17,11 @@
 //! "Later" puts the panel aside until a fly to the Covenant lamp, which the free-use alert's click
 //! and Tab make, shows it again.
 //!
+//! The card a gate save opens on (M13 Task 9; HA 3.26 "A quit during the match"): while the gate
+//! waits for the Weighing's result, "The Weighing was not finished" offers "Go to the Cradle",
+//! which counts a new start of the Weighing (`StartWeighing`). The trip to the match that follows
+//! (`MatchRequest::weighing` and `Travel`) is M12's live remainder (R062, R064), not built yet.
+//!
 //! Enter presses the default button of the topmost open card (HA 3.26 Keys).
 
 use af_cards::use_row::Area;
@@ -82,8 +87,9 @@ const BENCH_HEADING_PX: f32 = 14.0;
 const OPTION_HEIGHT_PX: f32 = 48.0;
 const OPTION_PAD: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(6.0));
 const OPTION_LINE_GAP_PX: f32 = 2.0;
-// The free-use panel has no mockup: it takes Board 11's dialog width.
+// The free-use panel and the gate card have no mockup: they take Board 11's dialog width.
 const FREE_USE_PANEL_WIDTH_PX: f32 = 520.0;
+const GATE_CARD_WIDTH_PX: f32 = 520.0;
 // Above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
 
@@ -172,11 +178,33 @@ struct LaterButton;
 #[derive(Resource, Default)]
 struct FreeUseLater(bool);
 
+/// "The Weighing was not finished": it shows when Home opens on a gate save, until the player goes
+/// to the Cradle or the result is in.
+#[derive(Component)]
+pub struct WeighingNotFinishedCard;
+
+#[derive(Component)]
+struct GoToTheCradleButton;
+
+/// Whether Home opened on a save made while the gate waited for the result, and the player has not
+/// yet gone back to the Cradle. Only then is the Weighing unfinished; in live play the player who
+/// just went to the Weighing sees no card (HA 3.26).
+#[derive(Resource, Default)]
+pub(crate) struct LoadedAtTheGate(bool);
+
+impl LoadedAtTheGate {
+    /// A Month loaded as `sim` opens on the card when it was saved at the gate.
+    pub(crate) fn opened_on(sim: &HomeSim) -> Self {
+        Self(gate_open(sim))
+    }
+}
+
 pub fn add_cards(app: &mut App) {
     // The free-use panel reads the flies the alerts make; the HUD registers them in live play.
     app.add_message::<OpenTenderCard>()
         .add_message::<LookAt>()
         .init_resource::<FreeUseLater>()
+        .init_resource::<LoadedAtTheGate>()
         .add_systems(
             Update,
             press_the_default_button_on_enter
@@ -211,6 +239,8 @@ pub fn add_cards(app: &mut App) {
                 show_the_free_use_panel_again,
                 forget_later_once_the_free_use_closes,
                 show_the_free_use_panel,
+                close_the_gate_card_once_the_result_is_in,
+                open_the_gate_card,
             )
                 .chain()
                 .in_set(HomeSystems::Sync)
@@ -716,6 +746,83 @@ fn spawn_cantor_box(
             UiTheme::PRIMARY_TEXT,
         ),
     )));
+}
+
+fn gate_open(sim: &HomeSim) -> bool {
+    sim.ledger().prompts.contains(&Prompt::AwaitResult)
+}
+
+/// The card opens on a loaded gate save while the gate still waits, until the player has chosen to
+/// go to the Cradle.
+fn open_the_gate_card(
+    mut commands: Commands,
+    cards: Query<(), With<WeighingNotFinishedCard>>,
+    at_the_gate: Res<LoadedAtTheGate>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    if !cards.is_empty() || !at_the_gate.0 || !gate_open(&game.sim) {
+        return;
+    }
+    spawn_gate_card(&mut commands, &theme, &look.text);
+}
+
+fn close_the_gate_card_once_the_result_is_in(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    cards: Query<Entity, With<WeighingNotFinishedCard>>,
+    mut at_the_gate: ResMut<LoadedAtTheGate>,
+) {
+    if gate_open(&game.sim) {
+        return;
+    }
+    if at_the_gate.0 {
+        at_the_gate.0 = false;
+    }
+    for card in &cards {
+        commands.entity(card).despawn();
+    }
+}
+
+/// "Go to the Cradle" counts a new start of the Weighing; a paused Home applies it at once.
+fn go_to_the_cradle(
+    _activate: On<Activate>,
+    mut commands: Commands,
+    cards: Query<Entity, With<WeighingNotFinishedCard>>,
+    mut game: ResMut<HomeGame>,
+    mut at_the_gate: ResMut<LoadedAtTheGate>,
+) {
+    game.outbox.push(HomeAction::StartWeighing);
+    at_the_gate.0 = false;
+    for card in &cards {
+        commands.entity(card).despawn();
+    }
+}
+
+fn spawn_gate_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    let card = spawn_card_root(commands, GATE_CARD_WIDTH_PX, WeighingNotFinishedCard);
+    commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            text.line("weighing_not_finished.title"),
+            TITLE_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    commands
+        .spawn((
+            ChildOf(card),
+            widgets::button(
+                theme,
+                text.line("weighing_not_finished.button"),
+                GoToTheCradleButton,
+            ),
+            DefaultButton,
+        ))
+        .observe(go_to_the_cradle);
 }
 
 fn tender_prompt_open(sim: &HomeSim) -> bool {

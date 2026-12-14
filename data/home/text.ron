@@ -340,4 +340,10 @@
     "no_mark": (text: "No Mark.", source: "V2 L2026"),
     "tables_effect": (text: "Every Bench job takes 20% fewer bench-days.", source: "V2 L1546"),
     "lamp_out_plate": (text: "Out", draft: true, source: "M14 Task 9"),
+
+    // M13 Task 9: the save's alerts and the card a gate save opens on (HA 3.16, 3.26).
+    "save.failed": (text: "The Table could not be saved: {error}", draft: true, source: "M13"),
+    "save.set_aside": (text: "Your save could not be read and was kept as {bad}. A new Month has begun.", draft: true, source: "M13"),
+    "weighing_not_finished.title": (text: "The Weighing was not finished", draft: true, source: "M13"),
+    "weighing_not_finished.button": (text: "Go to the Cradle", draft: true, source: "M13"),
 }
