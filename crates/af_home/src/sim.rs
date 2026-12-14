@@ -1,6 +1,6 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
-    covenant,
+    covenant::{self, UseButton},
     data::HomeData,
     docket::{self, CovenantView, DocketDay},
     ids::BenchId,
@@ -182,6 +182,9 @@ impl HomeSim {
                 &mut self.events,
                 report.clone(),
             )?,
+            HomeAction::BuildUse { use_id } => {
+                covenant::build_use(&mut self.state, &self.data, &mut self.events, use_id)?
+            }
         }
         Ok(())
     }
@@ -207,7 +210,12 @@ impl HomeSim {
     }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
         match action {
-            _ if self.ledger().prompts.iter().any(|p| answers(action, p)) => Ok(()),
+            // A button build answers the free-use prompt yet keeps its own refusals (HA 3.9).
+            HomeAction::BuildUse { use_id } => {
+                self.check_not_held(action)?;
+                covenant::check_build_use(&self.state, &self.data, use_id)
+            }
+            _ if self.answers_an_open_prompt(action) => Ok(()),
             _ if self.blocked() => Err(HomeRefusal::Blocked),
             HomeAction::PlaceShelf { plot } => {
                 crate::shelf::check_place(&self.state, &self.data, *plot)
@@ -221,6 +229,20 @@ impl HomeSim {
             HomeAction::GoToWeighing => Err(HomeRefusal::NotCalled),
             HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => Err(HomeRefusal::NoGate),
         }
+    }
+    fn answers_an_open_prompt(&self, action: &HomeAction) -> bool {
+        self.ledger().prompts.iter().any(|p| answers(action, p))
+    }
+    /// While a blocking prompt holds the clock, only an action that answers an open prompt passes.
+    fn check_not_held(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
+        if self.blocked() && !self.answers_an_open_prompt(action) {
+            return Err(HomeRefusal::Blocked);
+        }
+        Ok(())
+    }
+    /// The free-use buttons; empty until the lamp is out (HA 3.9).
+    pub fn buttons(&self) -> Vec<UseButton> {
+        covenant::buttons(&self.state, &self.data)
     }
 
     pub fn income_per_day(&self) -> af_sim::fixed::Aether60 {
