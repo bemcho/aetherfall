@@ -9,6 +9,7 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 SHOTS = ("home-start", "home-later", "home-pause", "home-pause-later",
          "home-resumed", "home-resumed-later")
+REDUCED_SHOTS = ("home-reduced-start", "home-reduced-later")
 OWNER_SETTINGS = "display.mode = fullscreen\ndisplay.reduce_motion = on\n"
 
 BINARY = r'''#!/usr/bin/env python3
@@ -16,7 +17,7 @@ import os
 from pathlib import Path
 import sys
 
-assert sys.argv[1:] == []
+assert sys.argv[1:] in ([], ["--agent-playtest"])
 out = Path(os.environ["AF_ROCK_MOTION_OUT"])
 assert os.environ["DISPLAY"] == ":124"
 assert "WAYLAND_DISPLAY" not in os.environ and "WAYLAND_SOCKET" not in os.environ
@@ -26,21 +27,28 @@ assert Path(os.environ["XDG_RUNTIME_DIR"]) == out / "runtime"
 for name in ("data", "config", "cache", "state"):
     assert Path(os.environ[f"XDG_{name.upper()}_HOME"]) == out / name
 settings = out / "data/aetherfall/settings.txt"
+motion = settings.read_text().split("display.reduce_motion = ", 1)[1].strip()
+assert motion in ("on", "off")
 assert settings.read_text() == (
-    "display.mode = windowed\ndisplay.size = 1280x720\ndisplay.reduce_motion = off\n"
+    f"display.mode = windowed\ndisplay.size = 1280x720\ndisplay.reduce_motion = {motion}\n"
 )
-(out / "binary-ran").touch()
 fault = os.environ.get("MOTION_FAULT")
+forced = "--agent-playtest" in sys.argv[1:] or fault == "forced"
+effective = "on" if forced else motion
+(out / "binary-ran").write_text(effective)
 print("Guessed window scale factor: 1")
 print("Home ready" if fault != "match" else "Game ready")
 logged = "/owner/settings.txt" if fault == "settings-log" else settings
 print(f"Display settings: file={logged} mode=windowed size=1280x720 window=1280x720")
-if fault == "forced":
+if forced:
     print("ui_feedback: reduce motion forced on")
 if fault == "agent-log":
     print("Agent playtest quit shortcut: F12")
+if fault == "settings-warning":
+    print("WARN gt_settings: settings: display.reduce_motion = on: not a switch; ignored")
 if fault == "settings-after":
-    settings.write_text(settings.read_text().replace(" = off", " = on"))
+    other = "off" if motion == "on" else "on"
+    settings.write_text(settings.read_text().replace(f" = {motion}", f" = {other}"))
 if fault == "binary-exit":
     sys.exit(23)
 if fault in {"delayed-startup", "persistent-black"}:
@@ -53,6 +61,7 @@ sys.stdin.read(1)  # Keep the fake game in its launch session until the walker q
 WALKER = r'''#!/usr/bin/env python3
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -68,7 +77,8 @@ assert options["-S"] == "1280x720" and options["-r"] == "Home ready"
 tree = Path(options["-c"])
 assert tree == Path.cwd() == Path(os.environ["PWQ_TREE"])
 tag = options["-t"]
-assert tag.startswith("rock-motion.")
+assert tag.startswith(("rock-motion.", "rock-motion-reduced."))
+reduced = tag.startswith("rock-motion-reduced.")
 out = tree / "target/playtest" / ("walk-" + tag)
 assert out == Path(os.environ["AF_ROCK_MOTION_OUT"])
 assert Path(options["-b"]) == out / "launch-rock-motion"
@@ -85,25 +95,28 @@ else:
     assert "XDG_STATE_HOME" not in os.environ
 assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 
-before, timeline = options["-i"].split("shot:home-start", 1)
-assert before.split() == r"""
+frame = r"""
     waitlog:^M019\sRock\sCity\sTable\svisible$:30
     sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1
-""".split()
+"""
 # All framing is in the prelude. Each pair waits two seconds with no input.
-assert timeline.split() == r"""
-    sleep:2 shot:home-later
+captures = "shot:home-reduced-start sleep:2 shot:home-reduced-later" if reduced else """
+    shot:home-start sleep:2 shot:home-later
     key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
     key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later
+"""
+quit = r"""
     key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2
     sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2
     waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15
-""".split()
+"""
+assert options["-i"].split() == (frame + captures + quit).split()
 
-fault = os.environ.get("MOTION_FAULT")
+motion = "on" if reduced else "off"
+fault = os.environ.get("MOTION_FAULT") if os.environ["MOTION_FAULT_MODE"] == motion else ""
 if fault == "walker-exit":
     sys.exit(22)
-env = dict(os.environ, DISPLAY=":9" if fault == "host-display" else ":124",
+env = dict(os.environ, MOTION_FAULT=fault, DISPLAY=":9" if fault == "host-display" else ":124",
            BEVY_ASSET_ROOT=str(tree), XDG_DATA_HOME=str(out / "data"),
            XDG_CONFIG_HOME=str(out / "config"))
 if fault == "owner-data":
@@ -115,6 +128,12 @@ if fault == "linked-config":
 launch = [options["-b"], "--agent-playtest"]
 if fault == "extra-args":
     launch.append("--reduce-motion")
+if fault == "wrong-preference":
+    settings = out / "data/aetherfall/settings.txt"
+    other = "off" if reduced else "on"
+    settings.write_text(settings.read_text().replace(f" = {motion}", f" = {other}"))
+if fault.startswith("reused-off-"):
+    earlier = max(out.parent.glob("walk-rock-motion.*"), key=lambda path: path.stat().st_mtime_ns)
 
 log = out / "game.log"
 marker = "M019 Rock City Table visible\n"
@@ -154,6 +173,8 @@ with log.open("w") as stream, subprocess.Popen(
         assert not wait_for(lambda: marker in log.read_text(), 0.3)
     if fault == "persistent-black":
         publish_watch("black")
+    elif fault == "reused-off-watch":
+        shutil.copy2(earlier / "watch.jpg", out / "watch.jpg")
     else:
         publish_watch("#929292")  # The non-BC grey Table is enough to start the walk.
     # Model the walker's bounded waitlog without spending 30 seconds in the fixture.
@@ -163,10 +184,15 @@ if process.returncode:
     sys.exit(process.returncode)
 if not visible:
     sys.exit("waitlog timed out waiting for the Rock City Table to become visible")
+reduced_motion = (out / "binary-ran").read_text() == "on" and fault != "ignored-preference"
 if fault == "no-clean-exit":
     log.write_text(log.read_text().replace("M019 ordinary Rock City process exited cleanly\n", ""))
 if fault == "stale-log":
     os.utime(log, (1, 1))
+if fault == "reused-off-log":
+    shutil.copy2(earlier / "game.log", log)
+if fault == "marker-order":
+    log.write_text(marker + log.read_text().replace(marker, ""))
 
 unrelated = {
     "banner-only": (730, 132),
@@ -176,13 +202,16 @@ unrelated = {
 still_plume = {
     "one-plume-home": ("home", 1),
     "one-plume-resume": ("home-resumed", 0),
+    "left-plume-reduced": ("home", 1),
+    "right-plume-reduced": ("home", 0),
 }.get(fault)
+first, second = ("home-reduced-start", "home-reduced-later") if reduced else ("home-start", "home-later")
 for step in options["-i"].split():
     if not step.startswith("shot:"):
         continue
     name = step[5:]
     shot = out / f"{tag}-{name}.png"
-    if name == "home-resumed-later":
+    if name in ("home-resumed-later", "home-reduced-later"):
         if fault == "missing":
             continue
         if fault == "invalid":
@@ -196,13 +225,14 @@ for step in options["-i"].split():
         "home-resumed": fault != "frozen-resume",
     }
     phase = "home-pause" if paused else "home-resumed" if "resumed" in name else "home"
-    size = (1279, 720) if name == "home-start" and fault == "size" else (1280, 720)
-    if fault == "blank-home-later" and name == "home-later":
+    size = (1279, 720) if name == first and fault == "size" else (1280, 720)
+    if fault == "blank-home-later" and name == second:
         Image.new("RGB", size, "black").save(shot)
         continue
     image = Image.new("RGB", size, "#161c25")
     draw = ImageDraw.Draw(image)
-    moved = later and moves[phase] and fault not in unrelated
+    plume_fault = fault in ("left-plume-reduced", "right-plume-reduced")
+    moved = later and moves[phase] and (not reduced_motion or plume_fault) and fault not in unrelated
     if fault == "clipped-plumes":
         # Recreate the retained walk's faint rising puffs at the closer zoom.
         for x in (604, 887):
@@ -227,20 +257,26 @@ for step in options["-i"].split():
     for x, y in other_regions:
         y += 12 if later else 0
         draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
-    if (paused and fault != "missing-pause") or (phase == "home-resumed" and fault == "stuck-pause"):
+    show_pause = (paused and fault != "missing-pause") or (phase == "home-resumed" and fault == "stuck-pause")
+    if show_pause or fault == "paused-reduced":
         draw.rectangle((405, 305, 875, 350), fill="#e5c064")
     image.save(shot)
-    if name == "home-later":
+    if name == second:
         if fault == "stale":
             os.utime(shot, (1, 1))
         if fault == "out-of-order":
-            previous = out / f"{tag}-home-start.png"
+            previous = out / f"{tag}-{first}.png"
             timestamp = previous.stat().st_mtime_ns
             os.utime(shot, ns=(timestamp, timestamp))
         if fault == "linked-shot":
             copy = shot.with_suffix(".old")
             shot.rename(copy)
             shot.symlink_to(copy)
+        if fault == "reused-off-frame":
+            shutil.copy2(next(earlier.glob("rock-motion.*-home-start.png")), shot)
+        if fault == "truncated":
+            png = shot.read_bytes()
+            shot.write_bytes(png[:len(png) // 2])
     time.sleep(0.002)
 '''
 
@@ -279,65 +315,86 @@ class RockMotionWalkTests(unittest.TestCase):
         path.write_text(content)
         path.chmod(0o700)
 
-    def walk(self, fault=""):
-        before = set(self.base.glob("walk-rock-motion.*"))
+    def walk(self, fault="", *, fault_mode="off"):
+        before = set(self.base.glob("walk-rock-motion*.*"))
         result = subprocess.run(
             ["sh", str(TOOLS / "walk_rock_motion.sh")], cwd=self.tree,
-            env=dict(self.env, MOTION_FAULT=fault), capture_output=True, text=True, timeout=15,
+            env=dict(self.env, MOTION_FAULT=fault, MOTION_FAULT_MODE=fault_mode),
+            capture_output=True, text=True, timeout=15,
         )
-        after = set(self.base.glob("walk-rock-motion.*"))
-        self.assertEqual(len(after - before), 1, result.stderr)
-        out = (after - before).pop()
-        self.assertFalse((out / "launch-rock-motion").exists())
-        self.assertFalse((out / ".capture-start").exists())
+        outputs = {}
+        for out in set(self.base.glob("walk-rock-motion*.*")) - before:
+            mode = "on" if out.name.startswith("walk-rock-motion-reduced.") else "off"
+            self.assertNotIn(mode, outputs)
+            outputs[mode] = out
+            self.assertFalse((out / "launch-rock-motion").exists())
+            self.assertFalse((out / ".capture-start").exists())
+        expected = {"off", "on"} if result.returncode == 0 or fault_mode == "on" else {"off"}
+        self.assertEqual(set(outputs), expected, result.stderr)
         owner_stat = self.owner_settings.stat()
         self.assertEqual(owner_stat.st_atime_ns, self.owner_initial.st_atime_ns)
         self.assertEqual(owner_stat.st_mtime_ns, self.owner_initial.st_mtime_ns)
-        return result, out
+        return result, outputs
 
     def test_retains_fresh_evidence_in_separate_walk_directories(self):
         for _ in range(2):
-            result, out = self.walk()
+            result, outputs = self.walk()
             self.assertEqual(result.returncode, 0, result.stderr)
-            tag = out.name.removeprefix("walk-")
-            self.assertEqual({path.name for path in out.glob("*.png")},
-                             {f"{tag}-{shot}.png" for shot in SHOTS})
-            self.assertTrue((out / "binary-ran").is_file())
+            for mode, shots in (("off", SHOTS), ("on", REDUCED_SHOTS)):
+                out = outputs[mode]
+                tag = out.name.removeprefix("walk-")
+                self.assertEqual({path.name for path in out.glob("*.png")},
+                                 {f"{tag}-{shot}.png" for shot in shots})
+                self.assertTrue((out / "watch.jpg").is_file())
+                self.assertEqual((out / "binary-ran").read_text(), mode)
+                settings = out / "data/aetherfall/settings.txt"
+                self.assertIn(f"display.reduce_motion = {mode}\n", settings.read_text())
+                log = (out / "game.log").read_text()
+                self.assertIn(f"Display settings: file={settings} ", log)
+                markers = ("Home ready", "M019 Rock City Table visible",
+                           "M019 ordinary Rock City process exited cleanly")
+                self.assertEqual([line for line in log.splitlines() if line in markers], list(markers))
+                self.assertNotIn("surface ready", log)
+            self.assertIn("Home rooftop plumes: [160, 160] changed pixels", result.stdout)
             self.assertIn("Pause rooftop plumes: [0, 0] changed pixels", result.stdout)
-            log = (out / "game.log").read_text()
-            self.assertIn("M019 Rock City Table visible", log)
-            self.assertNotIn("surface ready", log)
-            self.assertIn("M019 ordinary Rock City process exited cleanly", log)
+            self.assertIn("Resumed Home rooftop plumes: [160, 160] changed pixels", result.stdout)
+            self.assertIn("Reduced Home rooftop plumes: [0, 0] changed pixels", result.stdout)
 
     def test_waits_for_a_rendered_table_after_black_startup_frames(self):
-        result, out = self.walk("delayed-startup")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Rock City metal surface ready\nM019 Rock City Table visible\n",
-                      (out / "game.log").read_text())
-        self.assertIn("Home rooftop plumes: [160, 160] changed pixels per plume",
-                      result.stdout.splitlines())
-        self.assertIn("Pause rooftop plumes: [0, 0] changed pixels per plume",
-                      result.stdout.splitlines())
-        self.assertIn("Resumed Home rooftop plumes: [160, 160] changed pixels per plume",
-                      result.stdout.splitlines())
+        for mode in ("off", "on"):
+            with self.subTest(mode=mode):
+                result, outputs = self.walk("delayed-startup", fault_mode=mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Rock City metal surface ready\nM019 Rock City Table visible\n",
+                              (outputs[mode] / "game.log").read_text())
+                for evidence in ("Home rooftop plumes: [160, 160]", "Pause rooftop plumes: [0, 0]",
+                                 "Resumed Home rooftop plumes: [160, 160]", "Reduced Home rooftop plumes: [0, 0]"):
+                    self.assertIn(f"{evidence} changed pixels per plume", result.stdout.splitlines())
 
     def test_persistent_black_fails_before_taking_motion_samples(self):
-        result, out = self.walk("persistent-black")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("waitlog timed out waiting for the Rock City Table", result.stderr)
-        log = (out / "game.log").read_text()
-        self.assertIn("Rock City metal surface ready", log)
-        self.assertNotIn("M019 Rock City Table visible", log)
-        self.assertFalse(list(out.glob("*.png")))
+        for mode, fault in (("off", "persistent-black"), ("on", "persistent-black"),
+                            ("on", "reused-off-watch")):
+            with self.subTest(mode=mode, fault=fault):
+                result, outputs = self.walk(fault, fault_mode=mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("waitlog timed out waiting for the Rock City Table", result.stderr)
+                out = outputs[mode]
+                log = (out / "game.log").read_text()
+                self.assertIn("Home ready", log)
+                if fault == "persistent-black":
+                    self.assertIn("Rock City metal surface ready", log)
+                self.assertNotIn("M019 Rock City Table visible", log)
+                self.assertFalse(list(out.glob("*.png")))
 
     def test_grouped_walker_keeps_queue_state_and_game_uses_private_state(self):
         queue_state = self.owner.with_name("queue state")
         queue_state.mkdir()
         self.env.update(DF_RESOURCE_GROUP="rock-motion-fixture", XDG_STATE_HOME=str(queue_state),
                         FAKE_QUEUE_STATE=str(queue_state))
-        result, out = self.walk()
+        result, outputs = self.walk()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((out / "binary-ran").is_file())
+        for out in outputs.values():
+            self.assertTrue((out / "binary-ran").is_file())
 
     def test_accepts_plumes_above_and_right_of_the_old_crops(self):
         result, _ = self.walk("clipped-plumes")
@@ -346,7 +403,7 @@ class RockMotionWalkTests(unittest.TestCase):
         self.assertIn("Resumed Home rooftop plumes:", result.stdout)
 
     def test_rejects_nonordinary_launch_and_missing_exit(self):
-        for fault, message, binary_ran in (
+        cases = (
             ("host-display", "Refusing a host display", False),
             ("owner-data", "Expected the private Rock City walker paths", False),
             ("linked-config", "Expected a private walk directory", False),
@@ -355,29 +412,73 @@ class RockMotionWalkTests(unittest.TestCase):
             ("binary-exit", "Rock City motion walker failed", True),
             ("match", "Expected ordinary Home startup and clean exit", True),
             ("no-clean-exit", "Expected ordinary Home startup and clean exit", True),
+            ("marker-order", "Expected ordinary Home startup and clean exit", True),
             ("forced", "Reduce Motion was forced on", True),
             ("agent-log", "Unexpected game or settings log", True),
             ("settings-log", "Expected isolated windowed 1280x720", True),
-            ("settings-after", "Expected private windowed settings with Reduce Motion off", True),
+            ("settings-after", "Expected private windowed settings with Reduce Motion {mode}", True),
+            ("settings-warning", "Unexpected game or settings log", True),
             ("stale-log", "Missing fresh game log", True),
+        )
+        for mode in ("off", "on"):
+            for fault, message, binary_ran in cases:
+                with self.subTest(mode=mode, fault=fault):
+                    result, outputs = self.walk(fault, fault_mode=mode)
+                    out = outputs[mode]
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message.format(mode=mode), result.stderr)
+                    self.assertEqual((out / "binary-ran").exists(), binary_ran)
+                    if fault == "binary-exit":
+                        self.assertNotIn("process exited cleanly", (out / "game.log").read_text())
+
+    def test_rejects_wrong_private_preference(self):
+        for mode in ("off", "on"):
+            with self.subTest(mode=mode):
+                result, outputs = self.walk("wrong-preference", fault_mode=mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"Expected private windowed settings with Reduce Motion {mode}", result.stderr)
+                self.assertFalse((outputs[mode] / "binary-ran").exists())
+
+    def test_rejects_steam_motion_with_reduce_motion_on(self):
+        for fault, counts in (("left-plume-reduced", "[160, 0]"),
+                              ("right-plume-reduced", "[0, 160]"),
+                              ("ignored-preference", "[160, 160]")):
+            with self.subTest(fault=fault):
+                result, _ = self.walk(fault, fault_mode="on")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"Rooftop region changed during Home with Reduce Motion on ({counts}", result.stderr)
+
+    def test_rejects_bad_reduced_walk_evidence(self):
+        for fault, message in (
+            ("reused-off-log", "Missing fresh game log"),
+            ("reused-off-frame", "Missing, stale or out-of-order screenshot"),
+            ("paused-reduced", "Expected closed Pause"),
         ):
             with self.subTest(fault=fault):
-                result, out = self.walk(fault)
+                result, _ = self.walk(fault, fault_mode="on")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
-                self.assertEqual((out / "binary-ran").exists(), binary_ran)
-                if fault == "binary-exit":
-                    self.assertNotIn("process exited cleanly", (out / "game.log").read_text())
 
     def test_rejects_bad_screenshots(self):
-        for fault, message in (
+        cases = (
             ("missing", "Missing, stale or out-of-order screenshot"),
             ("stale", "Missing, stale or out-of-order screenshot"),
             ("out-of-order", "Missing, stale or out-of-order screenshot"),
             ("linked-shot", "Missing, stale or out-of-order screenshot"),
             ("invalid", "cannot decode PNG"),
+            ("truncated", "cannot decode PNG"),
             ("size", "expected 1280x720 PNG"),
             ("blank-home-later", "Blank Rock City motion screenshot"),
+        )
+        for mode in ("off", "on"):
+            for fault, message in cases:
+                with self.subTest(mode=mode, fault=fault):
+                    result, _ = self.walk(fault, fault_mode=mode)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+
+    def test_rejects_bad_pause_and_motion_with_reduce_motion_off(self):
+        for fault, message in (
             ("missing-pause", "Expected visible Pause"),
             ("stuck-pause", "Expected closed Pause"),
             ("moving-pause", "Rooftop region changed during settled Pause"),
