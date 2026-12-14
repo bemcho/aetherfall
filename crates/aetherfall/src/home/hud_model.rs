@@ -3,6 +3,7 @@
 //! nothing else.
 
 use super::{
+    covenant_scene::board_lines,
     hud_format::{
         benches_line, headroom_line, income_line, purse_aether, signed, thousands, whole_aether,
     },
@@ -48,6 +49,8 @@ pub struct HudModel {
     pub stack: Option<StackRow>,
     pub lamp: LampView,
     pub selection: Option<SelectionView>,
+    /// The lines under the board's three measures, from the set Marks (M13 Task 12).
+    pub board_lines: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +177,7 @@ pub fn hud_model(
             .map(|view| stack_row_of(view, data, text, layout)),
         lamp: lamp_view(covenant.as_ref(), data, text, layout),
         selection: selection_view(sim, text, selection),
+        board_lines: board_lines(sim.ledger(), text),
     }
 }
 
@@ -475,7 +479,7 @@ fn weigh_house_selection(sim: &HomeSim, text: &HomeText) -> SelectionView {
             headroom_line(fixed.headroom_lp, None),
         ],
         measures: board_rows(sim, text),
-        lines: Vec::new(),
+        lines: board_lines(sim.ledger(), text),
         factions: CARD_FACTIONS.map(|faction| faction_card(faction, text)),
         discoveries: owned_list("starting_discoveries", text),
     })
@@ -747,7 +751,7 @@ fn completed_bench(step: &[HomeEvent], project: ProjectId) -> Option<BenchId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::layout::builtin_table;
+    use crate::home::{covenant_scene::say_homes::after_the_say, layout::builtin_table};
     use af_home::{
         command::HomeAction,
         ids::{PlotId, ProjectId},
@@ -1028,6 +1032,25 @@ mod tests {
         assert_eq!(board.discoveries.len(), 12);
         assert_eq!(board.discoveries[0], "The Count");
         assert_eq!(board.discoveries[11], "The Link");
+    }
+
+    #[test]
+    fn the_board_and_the_weigh_house_show_tide_tables_posted_after_a_people_say() {
+        // R28, V2 L1547
+        let posted = vec!["Tide tables: posted".to_owned()];
+        let m = model_of(
+            &after_the_say("say_people_tidewardens"),
+            &at(Place::WeighHouse),
+        );
+        assert_eq!(m.board_lines, posted);
+        assert_eq!(weigh_house_board(m).lines, posted);
+
+        let m = model_of(
+            &after_the_say("say_planet_tidewardens"),
+            &at(Place::WeighHouse),
+        );
+        assert!(m.board_lines.is_empty());
+        assert!(weigh_house_board(m).lines.is_empty());
     }
 
     #[test]

@@ -1,7 +1,9 @@
-//! The Table preview and its world-anchored labels.
+//! The Table preview and its world-anchored labels, the sealed case, and the covenant use props
+//! with their ribbons and the notice board (M13 Task 12).
 
 use std::time::Duration;
 
+use af_cards::use_row::Area;
 use af_home::{
     command::HomeEvent,
     ids::BenchId,
@@ -13,7 +15,9 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use super::{
     HomeScene, HomeSystems,
     art::{glow::GlowInsert, surface::Surface},
+    covenant_scene::{PropKind, PropView, notice_board, props},
     driver::{HomeEventMsg, HomeGame, HomeLook},
+    hud::area_ink,
     layout::{Place, TableLayout, segment_pose},
     pick::HomeSelection,
     text::HomeText,
@@ -43,6 +47,25 @@ const CASE_BRASS: Color = Color::srgb(0.55, 0.45, 0.26);
 const CASE_SIZE_M: Vec3 = Vec3::new(12.0, 8.0, 8.0);
 // M12 Task 9: a filed Tender carries the case from Bench 1's hall to the Vault door in 2 s.
 const CASE_MOVE: Duration = Duration::from_secs(2);
+
+// Grey-box look values for the covenant use props (M13 Task 12; MOCK Main). The Season Board is
+// sized to its day-tiles: six to a row, each 3 m square on a 4 m pitch, inside a 2 m margin.
+const SEASON_TILE_COLUMNS: u8 = 6;
+const SEASON_TILE_M: Vec3 = Vec3::new(3.0, 3.0, 0.4);
+const SEASON_TILE_PITCH_M: f32 = 4.0;
+const SEASON_BOARD_MARGIN_M: f32 = 2.0;
+const SEASON_BOARD_DEPTH_M: f32 = 3.0;
+const SEASON_BOARD_SLATE: Color = Color::srgb(0.30, 0.30, 0.32);
+const SEASON_TILE_GREY: Color = Color::srgb(0.46, 0.46, 0.46);
+// Tree B's "tiles that flip" (V2 L3424): a flipped tile is drawn in a lighter shade.
+const SEASON_TILE_FLIPPED: Color = Color::srgb(0.84, 0.84, 0.80);
+const NOTICE_BOARD_M: Vec3 = Vec3::new(12.0, 10.0, 2.0);
+const NOTICE_BOARD_WOOD: Color = Color::srgb(0.50, 0.38, 0.24);
+// The ribbon flies from a pole over its prop, clear of the hall and Watch Stair roofs.
+const RIBBON_POLE_M: Vec3 = Vec3::new(0.8, 40.0, 0.8);
+const RIBBON_FLAG_M: Vec3 = Vec3::new(10.0, 4.0, 0.6);
+// A prop's label stands above the hall ring's label (a 24 m hall roof, the ring 30 m over it).
+const PROP_LABEL_ALT_M: f32 = 70.0;
 
 #[derive(Component)]
 pub struct TableDeck;
@@ -337,6 +360,7 @@ pub(super) fn on_the_case_at_the_hall(table: &TableLayout, (east, south): (f32, 
 }
 
 /// Places the sealed case from the ledger in `HomeSystems::Sync`, and moves it after a filing.
+/// The covenant use props are mounted here too, beside the other ledger-placed Table props.
 pub(super) fn add_sealed_case(app: &mut App) {
     app.add_systems(
         Update,
@@ -345,6 +369,7 @@ pub(super) fn add_sealed_case(app: &mut App) {
             .in_set(HomeSystems::Sync)
             .run_if(resource_exists::<HomeGame>),
     );
+    add_covenant_props(app);
 }
 
 type Cases<'w, 's> =
@@ -452,6 +477,277 @@ fn move_sealed_case(
     }
 }
 
+/// A built use's prop on the Table (V2 L1546, R28).
+#[derive(Component)]
+pub struct UseProp;
+
+/// The covenant use's ribbon, in its area's colour, while the lamp burns (V2 L1928, R28).
+#[derive(Component)]
+pub struct Ribbon;
+
+/// The Open Almanac notice board (V2 L1547).
+#[derive(Component)]
+pub struct NoticeBoard;
+
+/// A prop's world label: the Season Tables line or the Fallow Trim's number.
+#[derive(Component)]
+pub struct PropLabel;
+
+/// The root of the covenant props, holding what they show; rebuilt when the ledger changes it.
+#[derive(Component, Default, PartialEq)]
+struct PropsOnTable {
+    props: Vec<PropView>,
+    notice_board: bool,
+}
+
+impl PropsOnTable {
+    fn of(game: &HomeGame, look: &HomeLook) -> Self {
+        let ledger = game.sim.ledger();
+        Self {
+            props: props(ledger, &look.table, &look.text),
+            notice_board: notice_board(ledger, game.sim.data()),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.props.is_empty() && !self.notice_board
+    }
+}
+
+/// Shows the built uses' props, their ribbons and the notice board from the ledger in
+/// `HomeSystems::Sync`: on entering Home, and again whenever a build, a Mark, a new day or the
+/// lamp changes what they show.
+fn add_covenant_props(app: &mut App) {
+    app.add_systems(
+        Update,
+        (clear_stale_props, spawn_missing_props)
+            .chain()
+            .in_set(HomeSystems::Sync)
+            .run_if(resource_exists::<HomeGame>),
+    );
+}
+
+fn clear_stale_props(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    shown: Query<(Entity, &PropsOnTable)>,
+    labels: Query<Entity, With<PropLabel>>,
+) {
+    let wanted = PropsOnTable::of(&game, &look);
+    let stale: Vec<Entity> = shown
+        .iter()
+        .filter(|(_, props)| **props != wanted)
+        .map(|(root, _)| root)
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    for entity in stale.into_iter().chain(&labels) {
+        commands.entity(entity).despawn();
+    }
+}
+
+fn spawn_missing_props(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    shown: Query<(), With<PropsOnTable>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let wanted = PropsOnTable::of(&game, &look);
+    if !shown.is_empty() || wanted.is_empty() {
+        return;
+    }
+    let mut kit = PropKit {
+        commands: &mut commands,
+        materials: &mut materials,
+        cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        look: &look,
+        theme: &theme,
+    };
+    kit.spawn_props(wanted);
+}
+
+/// What the covenant prop spawners share.
+struct PropKit<'a, 'w, 's> {
+    commands: &'a mut Commands<'w, 's>,
+    materials: &'a mut Assets<StandardMaterial>,
+    cube: Handle<Mesh>,
+    look: &'a HomeLook,
+    theme: &'a UiTheme,
+}
+
+impl PropKit<'_, '_, '_> {
+    fn spawn_props(&mut self, shown: PropsOnTable) {
+        let root = self
+            .commands
+            .spawn((HomeScene, Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        for prop in &shown.props {
+            self.spawn_use_prop(root, prop);
+        }
+        if shown.notice_board {
+            self.spawn_notice_board(root);
+        }
+        self.commands.entity(root).insert(shown);
+    }
+
+    fn deck_point(&self, at_m: [i32; 2]) -> Vec3 {
+        map_point(at_m, self.look.table.deck.top_alt_m as f32)
+    }
+
+    fn spawn_use_prop(&mut self, root: Entity, prop: &PropView) {
+        let foot = self.deck_point(prop.at_m);
+        let entity = self
+            .commands
+            .spawn((
+                UseProp,
+                ChildOf(root),
+                Transform::from_translation(foot),
+                Visibility::Inherited,
+            ))
+            .id();
+        match &prop.kind {
+            PropKind::SeasonBoard { tiles, flipped } => {
+                self.spawn_season_board(entity, *tiles, *flipped);
+            }
+            PropKind::FallowTrim { raised, step_m } => {
+                self.spawn_raised_islands(entity, foot, *raised, *step_m);
+                let number = self
+                    .look
+                    .text
+                    .line("trim_number")
+                    .replace("{n}", &raised.to_string());
+                self.spawn_label(foot, &number);
+            }
+            PropKind::SeasonTables { line } => self.spawn_label(foot, line),
+        }
+        if let Some(area) = prop.ribbon {
+            self.spawn_ribbon(entity, area);
+        }
+    }
+
+    /// The board, its first `flipped` day-tiles lighter, on its south face (V2 L3424).
+    fn spawn_season_board(&mut self, prop: Entity, tiles: u8, flipped: u8) {
+        let columns = tiles.min(SEASON_TILE_COLUMNS);
+        let rows = tiles.div_ceil(SEASON_TILE_COLUMNS);
+        let board = Vec3::new(
+            f32::from(columns) * SEASON_TILE_PITCH_M + SEASON_BOARD_MARGIN_M,
+            f32::from(rows) * SEASON_TILE_PITCH_M + SEASON_BOARD_MARGIN_M,
+            SEASON_BOARD_DEPTH_M,
+        );
+        let slate = self.materials.add(SEASON_BOARD_SLATE);
+        self.commands.spawn((
+            ChildOf(prop),
+            mesh_box(&self.cube, &slate, grounded_box(Vec3::ZERO, board)),
+        ));
+        let unflipped = self.materials.add(SEASON_TILE_GREY);
+        let lighter = self.materials.add(SEASON_TILE_FLIPPED);
+        for tile in 0..tiles {
+            let material = if tile < flipped { &lighter } else { &unflipped };
+            let column = f32::from(tile % SEASON_TILE_COLUMNS);
+            let row = f32::from(tile / SEASON_TILE_COLUMNS);
+            let centre = Vec3::new(
+                (column - f32::from(columns.saturating_sub(1)) * 0.5) * SEASON_TILE_PITCH_M,
+                board.y - SEASON_BOARD_MARGIN_M * 0.5 - (row + 0.5) * SEASON_TILE_PITCH_M,
+                (board.z + SEASON_TILE_M.z) * 0.5,
+            );
+            self.commands.spawn((
+                ChildOf(prop),
+                mesh_box(
+                    &self.cube,
+                    material,
+                    Transform::from_translation(centre).with_scale(SEASON_TILE_M),
+                ),
+            ));
+        }
+    }
+
+    /// The first `raised` Fallow island impostors, standing `step_m` above the deck (V2 L1546).
+    fn spawn_raised_islands(&mut self, prop: Entity, foot: Vec3, raised: u8, step_m: u32) {
+        let fallow = &self.look.table.fallow;
+        let size = box_size(fallow.island_size_m);
+        let lift = Vec3::Y * step_m as f32;
+        let islands: Vec<Vec3> = fallow
+            .island_offsets_m
+            .iter()
+            .take(usize::from(raised))
+            .map(|&[east, south]| {
+                let [x, z] = fallow.spot_m;
+                self.deck_point([x + east, z + south]) + lift - foot
+            })
+            .collect();
+        let grey = self.materials.add(PLACE_GREY);
+        for centre in islands {
+            self.commands.spawn((
+                ChildOf(prop),
+                mesh_box(&self.cube, &grey, grounded_box(centre, size)),
+            ));
+        }
+    }
+
+    /// A pole with a flag in the area's UiTheme colour (owner call V2 16.1 #5).
+    fn spawn_ribbon(&mut self, prop: Entity, area: Area) {
+        let pole = self.materials.add(STAIR_GREY);
+        let flag = self.materials.add(StandardMaterial {
+            base_color: area_ink(area),
+            unlit: true,
+            ..default()
+        });
+        let flag_centre = Vec3::new(
+            RIBBON_FLAG_M.x * 0.5,
+            RIBBON_POLE_M.y - RIBBON_FLAG_M.y * 0.5,
+            0.0,
+        );
+        self.commands.spawn((
+            Ribbon,
+            ChildOf(prop),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            children![
+                mesh_box(&self.cube, &pole, grounded_box(Vec3::ZERO, RIBBON_POLE_M)),
+                mesh_box(
+                    &self.cube,
+                    &flag,
+                    Transform::from_translation(flag_centre).with_scale(RIBBON_FLAG_M),
+                ),
+            ],
+        ));
+    }
+
+    fn spawn_notice_board(&mut self, root: Entity) {
+        let foot = self.deck_point(self.look.table.notice_board.at);
+        let wood = self.materials.add(NOTICE_BOARD_WOOD);
+        self.commands.spawn((
+            NoticeBoard,
+            ChildOf(root),
+            Transform::from_translation(foot),
+            Visibility::Inherited,
+            children![mesh_box(
+                &self.cube,
+                &wood,
+                grounded_box(Vec3::ZERO, NOTICE_BOARD_M)
+            )],
+        ));
+    }
+
+    fn spawn_label(&mut self, foot: Vec3, line: &str) {
+        self.commands.spawn((
+            PropLabel,
+            HomeScene,
+            label_at(
+                foot + Vec3::Y * PROP_LABEL_ALT_M,
+                self.theme,
+                line,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ));
+    }
+}
+
 /// Draws each selected Bench's hall in the selection colour and the others in place grey.
 pub(super) fn show_selected_halls(
     selection: Res<HomeSelection>,
@@ -544,9 +840,17 @@ pub(super) fn label_at(point: Vec3, theme: &UiTheme, text: &str, colour: Color) 
 
 #[cfg(test)]
 mod tests {
+    use af_home::{
+        sim::HomeSim,
+        testkit::{Staged, from_state, staged, state_of},
+    };
     use bevy::{camera::primitives::MeshAabb, text::FontSize};
 
-    use super::super::layout::builtin_table;
+    use super::super::{
+        covenant_scene::say_homes::{after_the_say, staged_save},
+        home_app_mounting,
+        layout::builtin_table,
+    };
     use super::*;
     use crate::{
         tests::{Scratch, base_app},
@@ -779,5 +1083,95 @@ mod tests {
             Val2::percent(-50.0, -100.0)
         );
         assert_eq!(label.get::<Visibility>(), Some(&Visibility::Hidden));
+    }
+
+    /// Home standing at `sim`, the clock paused, with the Table's ledger-placed props mounted.
+    fn props_app(sim: HomeSim) -> App {
+        let mut app = home_app_mounting(sim, add_sealed_case);
+        app.update();
+        app
+    }
+
+    fn count<C: Component>(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world.query_filtered::<(), With<C>>().iter(world).count()
+    }
+
+    /// The ribbons hanging directly from a use prop.
+    fn prop_ribbons(app: &mut App) -> usize {
+        let mut props = app.world_mut().query_filtered::<&Children, With<UseProp>>();
+        let world = app.world();
+        props
+            .iter(world)
+            .flat_map(|children| children.iter())
+            .filter(|&child| world.get::<Ribbon>(child).is_some())
+            .count()
+    }
+
+    fn prop_label_lines(app: &mut App) -> Vec<String> {
+        let mut labels = app
+            .world_mut()
+            .query_filtered::<&Children, With<PropLabel>>();
+        let world = app.world();
+        labels
+            .iter(world)
+            .flat_map(|children| children.iter())
+            .filter_map(|child| world.get::<Text>(child).map(|text| text.0.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn the_say_spawns_one_prop_with_a_ribbon() {
+        let mut app = props_app(staged_save("say_people_win"));
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(prop_ribbons(&mut app), 1);
+        assert_eq!(count::<NoticeBoard>(&mut app), 1);
+        assert!(
+            prop_label_lines(&mut app).is_empty(),
+            "the board has no label"
+        );
+    }
+
+    #[test]
+    fn a_home_before_the_say_has_no_props_and_no_notice_board() {
+        let mut app = props_app(staged(Staged::ShelfDayEight));
+        assert_eq!(count::<UseProp>(&mut app), 0);
+        assert_eq!(count::<NoticeBoard>(&mut app), 0);
+        assert_eq!(count::<PropLabel>(&mut app), 0);
+    }
+
+    #[test]
+    fn the_ribbon_comes_off_the_standing_prop_when_the_lamp_goes_out() {
+        let mut app = props_app(staged_save("say_people_win"));
+        {
+            let mut game = app.world_mut().resource_mut::<HomeGame>();
+            let mut state = state_of(&game.sim);
+            state.ledger.covenant.as_mut().unwrap().out = true;
+            let (data, setup) = (game.sim.data().clone(), game.sim.setup().clone());
+            game.sim = from_state(data, setup, state);
+        }
+        app.update();
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(prop_ribbons(&mut app), 0);
+        assert_eq!(count::<NoticeBoard>(&mut app), 1);
+    }
+
+    #[test]
+    fn the_planet_say_numbers_its_trim_on_the_watch_stair() {
+        let mut app = props_app(after_the_say("say_planet_tidewardens"));
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(prop_ribbons(&mut app), 1);
+        assert_eq!(count::<NoticeBoard>(&mut app), 0);
+        assert_eq!(prop_label_lines(&mut app), ["Relics trimmed this Month: 3"]);
+    }
+
+    #[test]
+    fn the_science_say_hangs_its_tables_line_over_bench_1() {
+        let mut app = props_app(after_the_say("say_science_tidewardens"));
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(
+            prop_label_lines(&mut app),
+            ["Count House tables: Planetary research 20% faster"]
+        );
     }
 }

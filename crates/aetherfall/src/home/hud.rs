@@ -184,6 +184,14 @@ pub struct BoardValue(pub Measure);
 #[derive(Component)]
 pub struct BoardCause(pub Measure);
 
+/// The column of lines under the board's three measures (M13 Task 12).
+#[derive(Component)]
+struct BoardLines;
+
+/// One line under the board's measures, from a set Mark: "Tide tables: posted" (V2 L1547).
+#[derive(Component)]
+pub struct BoardLine;
+
 /// The centred start-card panel.
 #[derive(Component)]
 pub struct StartCardPlaceholder;
@@ -325,6 +333,7 @@ pub(crate) fn add_hud(app: &mut App) {
                 update_hud_state.run_if(resource_exists::<HomeGame>),
                 sync_purse.after(update_hud_state),
                 sync_board.after(update_hud_state),
+                sync_board_lines.after(update_hud_state),
                 spawn_docket_rows.after(update_hud_state),
                 sync_docket_labels.after(spawn_docket_rows),
                 sync_docket_inks.after(spawn_docket_rows),
@@ -501,6 +510,7 @@ fn spawn_board(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
     for measure in BOARD_MEASURES {
         spawn_measure_row(commands, theme, text, board, measure);
     }
+    commands.spawn((HomeHud, BoardLines, widgets::column(), ChildOf(board)));
 }
 
 fn spawn_measure_row(
@@ -825,6 +835,47 @@ pub(super) fn sync_board(state: Res<HudState>, mut rows: ParamSet<BoardRows>) {
     }
 }
 
+/// Draws the model's board lines under the three measures, respawning them only when they change.
+fn sync_board_lines(
+    mut commands: Commands,
+    state: Res<HudState>,
+    theme: Res<UiTheme>,
+    columns: Query<(Entity, Option<&Children>), With<BoardLines>>,
+    shown_lines: Query<&Text, With<BoardLine>>,
+) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    for (column, children) in &columns {
+        let shown = children
+            .into_iter()
+            .flat_map(|children| children.iter())
+            .filter_map(|line| shown_lines.get(line).ok())
+            .map(|text| text.0.as_str());
+        if shown.eq(model.board_lines.iter().map(String::as_str)) {
+            continue;
+        }
+        commands
+            .entity(column)
+            .despawn_children()
+            .with_children(|rows| {
+                for line in &model.board_lines {
+                    rows.spawn((
+                        HomeHud,
+                        BoardLine,
+                        widgets::label(
+                            &theme,
+                            line,
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::PRIMARY_TEXT,
+                        ),
+                    ));
+                }
+            });
+    }
+}
+
 fn arrow_colour(arrow: Arrow) -> Color {
     match arrow {
         Arrow::Up => UiTheme::SUCCESS,
@@ -1139,7 +1190,9 @@ fn frame_ms(delta: Duration) -> u32 {
     u32::try_from(delta.as_millis()).unwrap_or(u32::MAX)
 }
 
-fn area_ink(area: Area) -> Color {
+/// An area's UiTheme colour (owner call V2 16.1 #5): the stack row's swatch and the use
+/// prop's ribbon.
+pub(super) fn area_ink(area: Area) -> Color {
     match area {
         Area::War => UiTheme::WAR,
         Area::Science => UiTheme::SCIENCE,
@@ -1507,6 +1560,21 @@ mod tests {
         );
         assert_eq!(texts::<BoardValue>(&mut app).len(), 3); // R41: three measures only
         assert!(texts::<BoardCause>(&mut app).contains(&"Garden shelf +1, day 5".to_string()));
+    }
+
+    #[test]
+    fn the_board_has_no_line_under_its_measures_before_a_mark() {
+        let mut app = home_app_with(staged(Staged::ShelfDayEight));
+        app.update();
+        assert!(texts::<BoardLine>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn the_board_draws_tide_tables_posted_under_its_measures_after_a_people_say() {
+        let mut app = home_app_with(staged(Staged::SayPeople));
+        app.update();
+        assert_eq!(texts::<BoardLine>(&mut app), ["Tide tables: posted"]);
+        assert_eq!(texts::<BoardValue>(&mut app).len(), 3);
     }
 
     #[test]
