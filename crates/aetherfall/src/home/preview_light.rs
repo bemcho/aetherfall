@@ -4,6 +4,7 @@ use af_home::time::DUSK_TICK;
 use bevy::{
     camera::visibility::VisibilitySystems,
     input::keyboard::KeyboardInput,
+    light::{CascadeShadowConfig, CascadeShadowConfigBuilder},
     prelude::*,
     render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
     transform::TransformSystems,
@@ -55,6 +56,11 @@ struct SunLook {
     color: Color,
 }
 
+struct SunShadows {
+    enabled: bool,
+    cascades: CascadeShadowConfig,
+}
+
 /// The Home camera owns the original look for this visit.
 #[derive(Component)]
 pub(super) struct PreviewLight {
@@ -62,6 +68,7 @@ pub(super) struct PreviewLight {
     illuminance: f32,
     sky: Color,
     original_sun: Option<SunLook>,
+    original_shadows: Option<SunShadows>,
     original_ambient: Option<AmbientLight>,
 }
 
@@ -72,6 +79,7 @@ impl PreviewLight {
             illuminance,
             sky,
             original_sun: None,
+            original_shadows: None,
             original_ambient: None,
         }
     }
@@ -146,12 +154,23 @@ type PreviewCameras<'w, 's> = Query<
     Without<PreviewSun>,
 >;
 
+type PreviewSuns<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut DirectionalLight,
+        &'static mut Transform,
+        &'static mut CascadeShadowConfig,
+    ),
+    With<PreviewSun>,
+>;
+
 fn cycle_light(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     actions: Res<Actions<Action>>,
     mut cameras: PreviewCameras,
-    mut suns: Query<(&mut DirectionalLight, &mut Transform), With<PreviewSun>>,
+    mut suns: PreviewSuns,
     mut table_light: ResMut<TableLight>,
     mut inserts: Query<&mut Visibility, (With<GlowInsert>, Without<WindowBox>)>,
 ) {
@@ -167,7 +186,7 @@ fn cycle_light(
     }
     let (
         Ok((camera_entity, mut camera, camera_transform, mut look, ambient)),
-        Ok((mut sun, mut sun_transform)),
+        Ok((mut sun, mut sun_transform, mut cascades)),
     ) = (cameras.single_mut(), suns.single_mut())
     else {
         return;
@@ -179,6 +198,20 @@ fn cycle_light(
     });
     let (mode, sample, message, sky_fill) = match look.mode {
         Mode::Original => {
+            // The deck's back edge is about 1,270 m from the camera in view depth at the 970 m opening orbit.
+            // At 1,500 m zoom, the 60° pitch projects up to 400 m of the 800 m deck into view depth.
+            let dawn_cascades = CascadeShadowConfigBuilder {
+                num_cascades: 2,
+                first_cascade_far_bound: 1_300.0,
+                maximum_distance: 2_000.0,
+                ..default()
+            }
+            .build();
+            look.original_shadows = Some(SunShadows {
+                enabled: sun.shadow_maps_enabled,
+                cascades: std::mem::replace(&mut *cascades, dawn_cascades),
+            });
+            sun.shadow_maps_enabled = true;
             look.original_ambient = ambient.cloned();
             (
                 Mode::Dawn,
@@ -187,12 +220,18 @@ fn cycle_light(
                 Some(DAWN_SKY_FILL),
             )
         }
-        Mode::Dawn => (
-            Mode::Night,
-            Some(DUSK_TICK + DUSK_FADE_TICKS),
-            "Home light night",
-            Some(NIGHT_SKY_FILL),
-        ),
+        Mode::Dawn => {
+            if let Some(original) = look.original_shadows.take() {
+                sun.shadow_maps_enabled = original.enabled;
+                *cascades = original.cascades;
+            }
+            (
+                Mode::Night,
+                Some(DUSK_TICK + DUSK_FADE_TICKS),
+                "Home light night",
+                Some(NIGHT_SKY_FILL),
+            )
+        }
         Mode::Night => (
             Mode::Original,
             None,
@@ -244,7 +283,10 @@ fn dawn_sun(sun: Transform, camera: &Transform) -> Transform {
 mod tests {
     use std::f32::consts::FRAC_PI_2;
 
-    use bevy::{ecs::system::RunSystemOnce, input::ButtonState, render::MainWorld};
+    use bevy::{
+        ecs::system::RunSystemOnce, input::ButtonState, light::DirectionalLightShadowMap,
+        render::MainWorld,
+    };
     use gt_camera::OrbitCamera;
 
     use super::*;
@@ -281,6 +323,37 @@ mod tests {
     fn set_baseline(world: &mut World, sun: Entity, transform: Transform, color: Color) {
         *world.get_mut::<Transform>(sun).unwrap() = transform;
         world.get_mut::<DirectionalLight>(sun).unwrap().color = color;
+    }
+
+    fn shadow_maps_enabled(world: &World, sun: Entity) -> bool {
+        world
+            .get::<DirectionalLight>(sun)
+            .unwrap()
+            .shadow_maps_enabled
+    }
+
+    fn cascades(world: &World, sun: Entity) -> &CascadeShadowConfig {
+        world.get::<CascadeShadowConfig>(sun).unwrap()
+    }
+
+    fn assert_cascades_eq(actual: &CascadeShadowConfig, expected: &CascadeShadowConfig) {
+        assert_eq!(actual.bounds, expected.bounds);
+        assert_eq!(
+            actual.minimum_distance.to_bits(),
+            expected.minimum_distance.to_bits()
+        );
+        assert_eq!(
+            actual.overlap_proportion.to_bits(),
+            expected.overlap_proportion.to_bits()
+        );
+    }
+
+    fn shadow_options(light: &DirectionalLight) -> (bool, u32, u32) {
+        (
+            light.contact_shadows_enabled,
+            light.shadow_depth_bias.to_bits(),
+            light.shadow_normal_bias.to_bits(),
+        )
     }
 
     #[test]
@@ -433,9 +506,60 @@ mod tests {
     }
 
     #[test]
+    fn f4_dawn_restores_default_and_overridden_shadows_over_repeated_cycles() {
+        let scratch = Scratch::new("preview-shadow-cycles");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+
+        for enabled in [false, true] {
+            if enabled {
+                app.world_mut().entity_mut(sun).insert(CascadeShadowConfig {
+                    bounds: vec![40.0, 110.0, 550.0],
+                    minimum_distance: 3.25,
+                    overlap_proportion: 0.125,
+                });
+                let mut light = app.world_mut().get_mut::<DirectionalLight>(sun).unwrap();
+                light.shadow_maps_enabled = true;
+                light.contact_shadows_enabled = true;
+                light.shadow_depth_bias = 0.875;
+                light.shadow_normal_bias = 2.25;
+            }
+            let original = cascades(app.world(), sun).clone();
+            let options = shadow_options(app.world().get::<DirectionalLight>(sun).unwrap());
+            assert_eq!(shadow_maps_enabled(app.world(), sun), enabled);
+
+            for _ in 0..2 {
+                tap(&mut app, KeyCode::F4);
+                assert!(shadow_maps_enabled(app.world(), sun));
+                let bounds = &cascades(app.world(), sun).bounds;
+                assert_eq!(bounds.len(), 2);
+                assert!((bounds[0] - 1_300.0).abs() < 0.01);
+                assert!((bounds[1] - 2_000.0).abs() < 0.01);
+                assert_eq!(
+                    shadow_options(app.world().get::<DirectionalLight>(sun).unwrap()),
+                    options
+                );
+
+                for _ in 0..2 {
+                    tap(&mut app, KeyCode::F4);
+                    assert_eq!(shadow_maps_enabled(app.world(), sun), enabled);
+                    assert_cascades_eq(cascades(app.world(), sun), &original);
+                    assert_eq!(
+                        shadow_options(app.world().get::<DirectionalLight>(sun).unwrap()),
+                        options
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn f4_only_changes_the_marked_sun() {
         let scratch = Scratch::new("preview-sun-isolation");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &[], |app| {
+            app.insert_resource(DirectionalLightShadowMap { size: 1024 });
+        });
         app.update();
         let sun = preview_sun(app.world_mut());
         let unrelated = app
@@ -451,16 +575,23 @@ mod tests {
             .id();
         let original = lighting(app.world(), sun);
         let unrelated_look = lighting(app.world(), unrelated);
+        let unrelated_cascades = cascades(app.world(), unrelated).clone();
 
         for expected in [false, false, true] {
             tap(&mut app, KeyCode::F4);
             assert_eq!(lighting(app.world(), unrelated), unrelated_look);
             assert_eq!(lighting(app.world(), sun) == original, expected);
+            assert!(!shadow_maps_enabled(app.world(), unrelated));
+            assert_cascades_eq(cascades(app.world(), unrelated), &unrelated_cascades);
+            assert_eq!(
+                app.world().resource::<DirectionalLightShadowMap>().size,
+                1024
+            );
         }
     }
 
     #[test]
-    fn home_reentry_captures_a_fresh_baseline_after_leaving_at_night() {
+    fn home_reentry_captures_a_fresh_baseline_after_leaving_at_dawn() {
         let scratch = Scratch::new("preview-sun-reentry");
         let mut app = launch_app_with(&scratch, &[], |_| {});
         app.update();
@@ -470,7 +601,16 @@ mod tests {
             .entity_mut(first_camera)
             .insert(AmbientLight::default());
         let startup = lighting(app.world(), first);
+        let startup_cascades = cascades(app.world(), first).clone();
         set_baseline(app.world_mut(), first, Transform::IDENTITY, Color::BLACK);
+        app.world_mut()
+            .get_mut::<DirectionalLight>(first)
+            .unwrap()
+            .shadow_maps_enabled = true;
+        app.world_mut()
+            .get_mut::<CascadeShadowConfig>(first)
+            .unwrap()
+            .minimum_distance = 2.0;
         tap(&mut app, KeyCode::F4);
         tap(&mut app, KeyCode::F4);
         assert_eq!(
@@ -479,6 +619,10 @@ mod tests {
                 .map(ambient_values),
             Some(ambient_values(&NIGHT_SKY_FILL))
         );
+        tap(&mut app, KeyCode::F4);
+        tap(&mut app, KeyCode::F4);
+        assert_eq!(lighting(app.world(), first).1, DAWN_TINT);
+        assert!(shadow_maps_enabled(app.world(), first));
         tap(&mut app, KeyCode::F9);
         assert!(app.world().get_entity(first).is_err());
         assert!(app.world().get_entity(first_camera).is_err());
@@ -488,6 +632,8 @@ mod tests {
             .single(world)
             .unwrap();
         let battle_look = lighting(world, battle_sun);
+        let battle_shadows = shadow_maps_enabled(world, battle_sun);
+        let battle_cascades = cascades(world, battle_sun).clone();
         let battle_camera = world
             .query_filtered::<Entity, With<Camera3d>>()
             .single(world)
@@ -495,6 +641,8 @@ mod tests {
         assert!(world.get::<AmbientLight>(battle_camera).is_none());
         tap(&mut app, KeyCode::F4);
         assert_eq!(lighting(app.world(), battle_sun), battle_look);
+        assert_eq!(shadow_maps_enabled(app.world(), battle_sun), battle_shadows);
+        assert_cascades_eq(cascades(app.world(), battle_sun), &battle_cascades);
         assert!(app.world().get::<AmbientLight>(battle_camera).is_none());
 
         tap(&mut app, KeyCode::F9);
@@ -502,15 +650,22 @@ mod tests {
         let second_camera = preview_camera(app.world_mut());
         assert!(app.world().get::<AmbientLight>(second_camera).is_none());
         assert_eq!(lighting(app.world(), second), startup);
+        assert!(!shadow_maps_enabled(app.world(), second));
+        assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
         let transform = Transform::from_rotation(Quat::from_rotation_z(0.6));
         let color = Color::srgb(0.3, 0.6, 0.7);
         set_baseline(app.world_mut(), second, transform, color);
         let original = lighting(app.world(), second);
         tap(&mut app, KeyCode::F4);
         assert_eq!(lighting(app.world(), second).1, DAWN_TINT);
+        assert!(shadow_maps_enabled(app.world(), second));
         tap(&mut app, KeyCode::F4);
+        assert!(!shadow_maps_enabled(app.world(), second));
+        assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
         tap(&mut app, KeyCode::F4);
         assert_eq!(lighting(app.world(), second), original);
+        assert!(!shadow_maps_enabled(app.world(), second));
+        assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
         assert!(app.world().get::<AmbientLight>(second_camera).is_none());
     }
 }
