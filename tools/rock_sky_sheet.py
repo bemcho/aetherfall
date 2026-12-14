@@ -14,7 +14,8 @@ from resize_sheet import read_capture
 
 WALK = "walk-rock-sky."
 WIDE_ORIGINAL = "zoom-1500-sky-on"
-# Match the shot names in walk_rock_sky.sh. The lighting row reuses the wide sky-on frame.
+WIDE_TIMED = "zoom-1500-sky-on-timed"
+# Match walk_rock_sky.sh. The lighting and motion rows reuse the wide sky-on frame.
 GROUPS = (
     ("1500 m · F6 sky comparison", (
         ("Sky off", "zoom-1500-sky-off"),
@@ -31,6 +32,10 @@ GROUPS = (
         ("Dawn", "zoom-1500-sky-on-light-dawn"),
         ("Night", "zoom-1500-sky-on-light-night"),
         ("Original restored", "zoom-1500-sky-on-light-original-restored"),
+    )),
+    ("1500 m · F6 sky on, same camera · water and cloud drift", (
+        ("Original · first capture", WIDE_ORIGINAL),
+        ("Original · after 3 s wait", WIDE_TIMED),
     )),
 )
 
@@ -71,11 +76,14 @@ def read_previews(directory, tag):
         path = directory / f"{tag}-{shot}.png"
         if path.is_symlink():
             raise ValueError(f"{path}: expected a regular PNG capture")
+        if shot == WIDE_TIMED and not path.exists():
+            continue  # Older nine-shot walks have no timed capture.
         frame = read_capture(path, SIZE).convert("RGB")
-        # The walk checks the six F6 frames. Lighting samples may match each other or Original.
+        # Match the walk checks. Lighting and timed captures may match Original.
         if "-light-" not in shot:
             if all(low == high for low, high in frame.getextrema()):
                 raise ValueError(f"{path}: blank Rock City sky screenshot")
+        if "-light-" not in shot and shot != WIDE_TIMED:
             digest = sha256(frame.tobytes()).digest()
             if digest in seen:
                 raise ValueError(f"duplicate Rock City sky screenshots at {seen[digest]} and {path}")
@@ -108,6 +116,9 @@ def draw_sheet(tag, previews):
         label_y = y + GROUP_HEADING
         for column, (label, shot) in enumerate(group):
             x = MARGIN + column * (PREVIEW[0] + GAP)
+            if shot not in previews:
+                draw.text((x, label_y), "Timed evidence absent", font=detail, fill=DETAIL)
+                continue
             draw.text((x, label_y), label, font=detail, fill=TEXT)
             draw.text((x, label_y + 22), f"{shot}.png", font=detail, fill=DETAIL)
             sheet.paste(previews[shot], (x, label_y + LABELS))

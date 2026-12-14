@@ -11,11 +11,14 @@ import unittest
 
 
 TOOLS = Path(__file__).resolve().parent
+TIMED_SHOT = "zoom-1500-sky-on-timed"
+NIGHT_SHOT = "zoom-1500-sky-on-light-night"
 SHOTS = (
     "zoom-1500-sky-off",
     "zoom-1500-sky-on",
+    TIMED_SHOT,
     "zoom-1500-sky-on-light-dawn",
-    "zoom-1500-sky-on-light-night",
+    NIGHT_SHOT,
     "zoom-1500-sky-on-light-original-restored",
     "zoom-1500-sky-on-panned",
     "zoom-200-sky-off",
@@ -26,7 +29,7 @@ STEPS = r"""
 waitlog:(?:^|:\s)Agent\splaytest\squit\sshortcut:\sF12$:30 waitlog:(?:^|:\s)Home\sready$:30
 at:640:360 sleep:2 scroll:-36 sleep:1
 shot:zoom-1500-sky-off key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1
-shot:zoom-1500-sky-on
+shot:zoom-1500-sky-on sleep:3 shot:zoom-1500-sky-on-timed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:zoom-1500-sky-on-light-dawn
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:zoom-1500-sky-on-light-night
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:zoom-1500-sky-on-light-original-restored
@@ -92,22 +95,28 @@ def png_chunk(kind, data):
 
 def capture(name, index):
     path = out / f"{tag}-{name}.png"
-    night = name == "zoom-1500-sky-on-light-night"
-    if night and mode == "missing":
+    target = "zoom-1500-sky-on-timed" if mode.startswith("timed-") else "zoom-1500-sky-on-light-night"
+    fault = mode.removeprefix("timed-") if name == target else ""
+    if fault == "missing":
         return
-    # All four lighting samples can have the same pixels and still be fresh.
-    color = 2 if name.startswith("zoom-1500-sky-on-light-") else index
-    with Image.new("RGB", (1280, 720)) as frame:
-        frame.putpixel((10, 10), (1 if mode == "duplicate" else color, 200, 30))
+    if fault == "symlink":
+        path.symlink_to(f"{tag}-zoom-1500-sky-on.png")
+        return
+    # Lighting samples and a timed repeat can match the baseline.
+    color = 2 if name.startswith("zoom-1500-sky-on-light-") or fault == "identical" else index
+    size = (640, 360) if fault == "wrong-size" else (1280, 720)
+    with Image.new("RGB", size) as frame:
+        if fault != "blank":
+            frame.putpixel((10, 10), (1 if mode == "duplicate" else color, 200, 30))
         frame.save(path)
-    if night and mode == "undecodable":
+    if fault == "undecodable":
         # Valid chunk CRCs with an empty pixel stream. Pillow verify() passes.
         header = struct.pack(">IIBBBBB", 1280, 720, 8, 2, 0, 0, 0)
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header)
                          + png_chunk(b"IDAT", zlib.compress(b"")) + png_chunk(b"IEND", b""))
         with Image.open(path) as frame:
             frame.verify()
-    newer(path, 0 if night and mode == "stale" else index)
+    newer(path, index - 1 if fault == "stale" else index)
 
 
 save_receipt()
@@ -214,9 +223,9 @@ class RockSkyWalkTest(unittest.TestCase):
 
     def test_missing_stale_undecodable_and_reused_frames_fail(self):
         for mode, diagnostic, shot in (
-            ("missing", "Missing regular evidence file", SHOTS[3]),
-            ("stale", "Stale or out-of-order evidence file", SHOTS[3]),
-            ("undecodable", "cannot decode PNG", SHOTS[3]),
+            ("missing", "Missing regular evidence file", NIGHT_SHOT),
+            ("stale", "Stale or out-of-order evidence file", NIGHT_SHOT),
+            ("undecodable", "cannot decode PNG", NIGHT_SHOT),
             ("duplicate", "Duplicate Rock City sky screenshots", SHOTS[1]),
         ):
             with self.subTest(mode=mode):
@@ -224,6 +233,31 @@ class RockSkyWalkTest(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
                 self.assertIn(f"{shot}.png", run.stderr)
+
+    def test_requires_fresh_regular_nonblank_timed_png_at_walk_size(self):
+        for fault, diagnostic in (
+            ("missing", "Missing regular evidence file"),
+            ("symlink", "Missing regular evidence file"),
+            ("stale", "Stale or out-of-order evidence file"),
+            ("undecodable", "cannot decode PNG"),
+            ("wrong-size", "expected 1280x720 PNG, got 640x360"),
+            ("blank", "Blank Rock City sky screenshot"),
+        ):
+            with self.subTest(fault=fault):
+                run = self.run_walk(f"timed-{fault}")
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
+                self.assertIn(f"{TIMED_SHOT}.png", run.stderr)
+
+    def test_accepts_fresh_timed_capture_identical_to_first(self):
+        run = self.run_walk("timed-identical")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        out, = self.base.glob("walk-rock-sky.*")
+        tag = out.name.removeprefix("walk-")
+        self.assertEqual(
+            (out / f"{tag}-{TIMED_SHOT}.png").read_bytes(),
+            (out / f"{tag}-zoom-1500-sky-on.png").read_bytes(),
+        )
 
     def test_missing_night_marker_stops_before_its_capture_and_pan(self):
         run = self.run_walk("light-timeout")
@@ -233,7 +267,7 @@ class RockSkyWalkTest(unittest.TestCase):
         tag = out.name.removeprefix("walk-")
         self.assertEqual(
             {path.name for path in out.glob("*.png")},
-            {f"{tag}-{shot}.png" for shot in SHOTS[:3]},
+            {f"{tag}-{shot}.png" for shot in SHOTS[:4]},
         )
 
     def test_failed_second_activation_stops_before_close_sky_on_shot(self):

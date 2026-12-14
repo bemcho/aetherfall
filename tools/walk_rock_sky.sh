@@ -1,6 +1,13 @@
 #!/bin/sh
 # Opt in from grouped DF integration verify with sh tools/walk_rock_sky.sh.
-# Review the nine retained PNGs in target/playtest/walk-rock-sky.*/.
+# Review the ten retained PNGs in target/playtest/walk-rock-sky.*/.
+# Use rock_sky_sheet.py to compare zoom-1500-sky-on and zoom-1500-sky-on-timed.
+# Both use F6 sky on and Original daylight, with a 3 s scripted wait and
+# no camera input between them. The elapsed capture time includes capture
+# overhead. Confirm Table and island landmarks align, then track water
+# streaks below the island lips and cloud features below the rim. Use the
+# full-size PNGs for fine features. Leave motion unverified if details
+# cannot be tracked. Pixel differences alone cannot establish motion.
 # For the lighting comparison, use the unpanned zoom-1500-sky-on shot as
 # Original, followed by Dawn, Night and restored Original. With the sky on,
 # compare landmark alignment, sky and cloud colour, and visibility of the
@@ -56,10 +63,11 @@ sky_off='key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30'
 
 # Keep edge pan inactive. At the Home wheel factor of 0.9, 20 lines
 # traverse 200–1500 m. Send 36 notches per sweep to reach each hard stop.
-# Cycle the lighting at the wide framing before panning east. At 1500 m
-# push north and east to the focus limits before zooming in, then pan west.
+# Capture the timed pair before cycling the lighting and panning east.
+# At 1500 m push north and east to the focus limits before zooming in, then pan west.
 steps="$ready at:640:360 sleep:2 scroll:-36 sleep:1
 shot:zoom-1500-sky-off $sky_on shot:zoom-1500-sky-on
+sleep:3 shot:zoom-1500-sky-on-timed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:zoom-1500-sky-on-light-dawn
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:zoom-1500-sky-on-light-night
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:zoom-1500-sky-on-light-original-restored
@@ -132,15 +140,19 @@ try:
     for step in steps.split():
         if not step.startswith("shot:"):
             continue
-        path = directory / f"{tag}-{step[5:]}.png"
+        shot = step[5:]
+        path = directory / f"{tag}-{shot}.png"
         last_capture = fresh_file(path, last_capture)
         frame = decode_png(path)
         # Lighting samples may match the baseline or each other. Review them visually.
-        if step.startswith("shot:zoom-1500-sky-on-light-"):
+        if shot.startswith("zoom-1500-sky-on-light-"):
             continue
         if all(low == high for low, high in frame.getextrema()):
             raise ValueError(f"Blank Rock City sky screenshot at {path}")
-        # Reject reused images. Pixel differences cannot establish parallax.
+        # A fresh timed capture may have the same pixels as the first frame.
+        if shot == "zoom-1500-sky-on-timed":
+            continue
+        # Reject reused F6 comparison images. Parallax requires visual review.
         digest = hashlib.sha256(frame.tobytes()).digest()
         if digest in seen:
             raise ValueError(f"Duplicate Rock City sky screenshots at {seen[digest]} and {path}")
@@ -150,5 +162,6 @@ except (OSError, ValueError) as error:
 PY
 
 printf '%s\n' 'Rock City sky captured at requested 1500 m and 200 m clamps, then exited cleanly via F12.' \
+    'Inspect falling water and drifting clouds in the unpanned 1500 m Original pair with a 3 s wait.' \
     'Compare the fixed wide sky-on frames at Original, Dawn, Night and restored Original by eye.' \
     'Camera framing, relative island motion, falls, fog and the east approach require rendered review.'
