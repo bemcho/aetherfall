@@ -517,3 +517,20 @@ fn golden_say_close_shorten() {
 fn golden_say_draw() {
     golden_say("say_draw");
 }
+/// One hash line every 60 ticks up to the dusk of day 46 (10,800 / 60).
+const FREE_USE_HASH_LINES: usize = 180;
+/// Replays `free_use_close` (recorded by `free_use_close::record_free_use`) to the Month's close.
+#[test]
+fn golden_free_use_close() {
+    let log = HomeLog::from_text(&fixture("free_use_close.log")).unwrap();
+    let (layout, lines) = read_fixture(&fixture("free_use_close.hashes")).unwrap();
+    assert_eq!(
+        layout, HOME_LAYOUT_VERSION,
+        "home state layout changed: run `af-headless home-rerecord --all` in its own commit"
+    );
+    assert_eq!(lines.len(), FREE_USE_HASH_LINES);
+    assert_lines_match(
+        &lines,
+        &run_log(HomeData::builtin().unwrap(), &log, dusk_of(46)),
+    );
+}
