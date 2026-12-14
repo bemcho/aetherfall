@@ -170,7 +170,13 @@ fn island_card(uv: vec2<f32>) -> vec4<f32> {
         + warm * vec3<f32>(0.046, 0.025, 0.009);
     let rim = 1.0 - smoothstep(lip.top + 0.025, rim_end, uv.y);
     let grass = vec3<f32>(0.105, 0.121, 0.104) * (0.65 + 0.47 * lip.ridge);
-    return vec4<f32>(mix(mix(rock, grass, rim), HAZE_BLUE, layer.haze), 1.0);
+
+    // UV y increases downwards. Weathering softens the mist above the lower ledges.
+    let mist_y = uv.y + (weathering - 0.5) * 0.06;
+    let mist = smoothstep(rim_end, rim_end + 0.40, mist_y);
+    let rock_haze = mix(0.65, 1.18, mist);
+    let haze = layer.haze * mix(rock_haze, 1.0, rim);
+    return vec4<f32>(mix(mix(rock, grass, rim), HAZE_BLUE, haze), 1.0);
 }
 
 fn waterfall_strip(uv: vec2<f32>) -> vec4<f32> {
