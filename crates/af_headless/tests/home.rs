@@ -187,7 +187,6 @@ fn home_run_summary_says_month_not_closed_before_the_close() {
     assert_eq!(summary_after_run_line(&out), ["summary: month not closed"]);
 }
 #[test]
-#[ignore = "R088b records free_use_close"]
 fn home_run_summary_appends_the_month_summary_once_closed() {
     let log = repo_file("crates/af_home/tests/fixtures/free_use_close.log");
     let (out, _) = check(
@@ -217,7 +216,6 @@ fn home_run_summary_appends_the_month_summary_once_closed() {
     );
 }
 #[test]
-#[ignore = "R088b records free_use_close"]
 fn home_run_summary_says_month_not_closed_at_the_close_prompt() {
     let log = repo_file("data/home/saves/free_use_d46.log");
     let (out, _) = check(
