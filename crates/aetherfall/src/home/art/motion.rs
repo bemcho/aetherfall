@@ -6,6 +6,8 @@
 
 use std::{array, f64::consts::TAU, time::Duration};
 
+use crate::AetherfallPlugin;
+
 pub(in crate::home) const WORKSHOPS: usize = 2;
 pub(in crate::home) const STEAM_PER_WORKSHOP: usize = 12;
 pub(in crate::home) const STEAM_MAX_OPACITY: f32 = 0.22;
@@ -70,7 +72,7 @@ impl MotionClock {
             banner_hem_m: [phase.sin() as f32, phase.cos() as f32]
                 .map(|wave| wave * BANNER_HEM_LIMIT_M),
             flash_opacity: if preferences.flashes_enabled {
-                flash_opacity(self.elapsed)
+                AetherfallPlugin::flash_opacity(self.elapsed)
             } else {
                 0.0
             },
@@ -130,19 +132,22 @@ fn steam_offset(age: f32, workshop: usize, slot: usize) -> [f32; 3] {
     ]
 }
 
-fn flash_opacity(elapsed: Duration) -> f32 {
-    let Some(seconds_since_first) = elapsed.as_secs().checked_sub(FLASH_FIRST_S) else {
-        return 0.0;
-    };
+impl AetherfallPlugin {
+    /// Samples the Home flash schedule from both sky module registrations.
+    pub(crate) fn flash_opacity(elapsed: Duration) -> f32 {
+        let Some(seconds_since_first) = elapsed.as_secs().checked_sub(FLASH_FIRST_S) else {
+            return 0.0;
+        };
 
-    let age = elapsed.subsec_nanos();
-    if FLASH_STARTS_S.contains(&(seconds_since_first % FLASH_CYCLE_S))
-        && age < FLASH_DURATION.subsec_nanos()
-    {
-        let progress = age as f32 / FLASH_DURATION.subsec_nanos() as f32;
-        return progress * (1.0 - progress);
+        let age = elapsed.subsec_nanos();
+        if FLASH_STARTS_S.contains(&(seconds_since_first % FLASH_CYCLE_S))
+            && age < FLASH_DURATION.subsec_nanos()
+        {
+            let progress = age as f32 / FLASH_DURATION.subsec_nanos() as f32;
+            return progress * (1.0 - progress);
+        }
+        0.0
     }
-    0.0
 }
 
 #[cfg(test)]

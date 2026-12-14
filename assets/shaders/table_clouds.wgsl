@@ -18,6 +18,7 @@ struct SkyUniform {
     haze: f32,
     waterfall_uv: vec4<f32>,
     daylight: f32,
+    flash_opacity: f32,
 }
 
 // Prefix of Bevy's view uniform through world_position.
@@ -78,6 +79,46 @@ fn fbm(p: vec2<f32>) -> f32 {
     return sum;
 }
 
+fn segment_distance(p: vec2<f32>, start: vec2<f32>, end: vec2<f32>) -> f32 {
+    let edge = end - start;
+    let along = clamp(dot(p - start, edge) / dot(edge, edge), 0.0, 1.0);
+    return length(p - (start + along * edge));
+}
+
+fn lightning_mask(uv: vec2<f32>) -> f32 {
+    // A trunk and two thinner forks in the upper right storm bank.
+    let p = (uv - vec2<f32>(0.77, 0.12)) * vec2<f32>(1.6, 1.0);
+    if abs(p.x) > 0.08 || p.y < -0.02 || p.y > 0.15 {
+        return 0.0;
+    }
+
+    let crown = vec2<f32>(0.008, 0.0);
+    let upper_bend = vec2<f32>(-0.017, 0.038);
+    let split = vec2<f32>(-0.006, 0.063);
+    let lower_bend = vec2<f32>(-0.032, 0.087);
+    let tip = vec2<f32>(-0.034, 0.128);
+    let trunk = min(
+        min(segment_distance(p, crown, upper_bend), segment_distance(p, upper_bend, split)),
+        min(segment_distance(p, split, lower_bend), segment_distance(p, lower_bend, tip)),
+    );
+
+    let left_bend = vec2<f32>(-0.043, 0.051);
+    let right_bend = vec2<f32>(0.026, 0.078);
+    let left = min(
+        segment_distance(p, upper_bend, left_bend),
+        segment_distance(p, left_bend, vec2<f32>(-0.064, 0.077)),
+    );
+    let right = min(
+        segment_distance(p, split, right_bend),
+        segment_distance(p, right_bend, vec2<f32>(0.049, 0.107)),
+    );
+
+    let forks = min(left, right);
+    let core = max(1.0 - smoothstep(0.0007, 0.0026, trunk), 0.65 * (1.0 - smoothstep(0.00035, 0.0018, forks)));
+    let glow = 1.0 - smoothstep(0.0015, 0.009, min(trunk, forks));
+    return mix(glow, core, 0.82);
+}
+
 fn storm_plate(uv: vec2<f32>) -> vec4<f32> {
     let bank = fbm(uv * vec2<f32>(6.2, 9.8) + vec2<f32>(6.0, 12.0));
     let turbulence = fbm(uv * vec2<f32>(11.0, 18.0) + vec2<f32>(16.0, 3.0));
@@ -106,6 +147,10 @@ fn storm_plate(uv: vec2<f32>) -> vec4<f32> {
     let front_rim = 1.0 - smoothstep(0.025, 0.16, front_depth);
     let front_slate = STORM_BLUE * mix(0.42, 0.84, bank) + front_rim * rim_tint * 0.35;
     slate = mix(slate, front_slate, smoothstep(-0.04, 0.07, front_depth));
+    if layer.flash_opacity > 0.0 {
+        let mask = lightning_mask(uv) * layer.flash_opacity;
+        slate = mix(slate, vec3<f32>(0.31, 0.40, 0.54), mask);
+    }
     return vec4<f32>(slate, 1.0);
 }
 
