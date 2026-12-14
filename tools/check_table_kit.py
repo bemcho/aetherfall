@@ -1,4 +1,4 @@
-"""Check the local M9A Table kit inventory, GLB references, budgets and pilot bounds offline."""
+"""Check Table kit inventory, GLB geometry, pilot bounds, budgets and KTX2 atlas metadata offline."""
 
 import argparse
 import json
@@ -56,9 +56,23 @@ MEDIUM_TRIANGLE_CEILINGS = {
 }
 LOW_TRIANGLE_PERCENT = 30
 INDEX_COMPONENT_FORMATS = {5121: "<B", 5123: "<H", 5125: "<I"}
-CHANNELS = ("base", "normal", "orm")
+# M9A Task 3 specifies full mip chains for two 2048-square Zstd atlases.
+ATLAS_SIZE = 2048
+ATLAS_MIP_COUNT = ATLAS_SIZE.bit_length()
+# Channel: (Vulkan format, DFD color model, DFD transfer function, label).
+CHANNELS = {
+    "base": (146, 134, 2, "BC7 sRGB"),
+    "normal": (141, 132, 1, "BC5 linear"),
+    "orm": (145, 134, 1, "BC7 linear"),
+}
 KTX2_MAGIC = b"\xabKTX 20\xbb\r\n\x1a\n"
-KTX2_HEADER_SIZE = 80
+# KTX2 §2 and §3.9 define the fixed header and the three u64 fields per mip.
+KTX2_HEADER = struct.Struct("<12s13I2Q")
+KTX2_LEVEL = struct.Struct("<3Q")
+# Total size and the fixed fields of the basic Data Format Descriptor, before samples.
+KTX2_DFD_PREFIX = struct.Struct("<IIHHBxBx4s8s")
+KTX2_DFD_SAMPLE_SIZE = 16
+KTX2_ZSTD = 2
 LFS_POINTER_LIMIT = 1024
 LFS_POINTER = re.compile(
     rb"version https://git-lfs\.github\.com/spec/v1\r?\n"
@@ -360,12 +374,89 @@ def check_asset(path, inspect, *args):
         return None, f"{path}: {error}"
 
 
-def check_ktx2(stream):
-    header = stream.read(KTX2_HEADER_SIZE)
+def check_ktx2(stream, channel):
+    header = stream.read(KTX2_HEADER.size)
     require(
-        len(header) == KTX2_HEADER_SIZE and header.startswith(KTX2_MAGIC),
+        len(header) == KTX2_HEADER.size and header.startswith(KTX2_MAGIC),
         "expected a KTX2 header",
     )
+    (
+        _, vk_format, type_size, width, height, depth, layers, faces, mip_count, scheme,
+        dfd_offset, dfd_size, kvd_offset, kvd_size, sgd_offset, sgd_size,
+    ) = KTX2_HEADER.unpack(header)
+    expected_format, expected_model, expected_transfer, label = CHANNELS[channel]
+    require(
+        vk_format == expected_format,
+        f"expected {label} for {channel} (vkFormat {expected_format}), got {vk_format}",
+    )
+    require(
+        (width, height) == (ATLAS_SIZE, ATLAS_SIZE),
+        f"expected KTX2 dimensions {ATLAS_SIZE}x{ATLAS_SIZE}, got {width}x{height}",
+    )
+    require((depth, layers, faces) == (0, 0, 1), "expected a single 2D KTX2 image")
+    require(type_size == 1, "expected KTX2 typeSize 1 for block compression")
+    require(
+        mip_count == ATLAS_MIP_COUNT,
+        f"expected {ATLAS_MIP_COUNT} KTX2 mip levels, got {mip_count}",
+    )
+    require(scheme == KTX2_ZSTD, "expected KTX2 Zstd supercompression")
+    require(sgd_offset == sgd_size == 0, "unexpected KTX2 supercompression global data")
+
+    index_size = mip_count * KTX2_LEVEL.size
+    index = stream.read(index_size)
+    require(len(index) == index_size, "truncated KTX2 level index")
+    file_size = os.fstat(stream.fileno()).st_size
+    dfd_end = dfd_offset + dfd_size
+    require(
+        dfd_offset == KTX2_HEADER.size + index_size
+        and dfd_size >= KTX2_DFD_PREFIX.size and dfd_end <= file_size,
+        "invalid KTX2 data format descriptor range",
+    )
+    dfd = stream.read(KTX2_DFD_PREFIX.size)
+    require(len(dfd) == KTX2_DFD_PREFIX.size, "truncated KTX2 data format descriptor")
+    total_size, vendor_and_type, version, block_size, model, transfer, dimensions, planes = (
+        KTX2_DFD_PREFIX.unpack(dfd)
+    )
+    basic_header_size = KTX2_DFD_PREFIX.size - 4  # Exclude the total size field.
+    require(
+        total_size == dfd_size and vendor_and_type == 0 and version == 2
+        and basic_header_size <= block_size <= dfd_size - 4,
+        "invalid KTX2 basic data format descriptor",
+    )
+    require(
+        (block_size - basic_header_size) % KTX2_DFD_SAMPLE_SIZE == 0,
+        "KTX2 basic data format descriptor has a partial sample record",
+    )
+    require(
+        (model, transfer) == (expected_model, expected_transfer),
+        f"expected {label} color model and transfer function in KTX2 descriptor for {channel}",
+    )
+    require(
+        dimensions == bytes((3, 3, 0, 0)) and planes == bytes((16,)) + bytes(7),
+        "expected 4x4 KTX2 blocks of 16 bytes",
+    )
+
+    require(
+        (kvd_offset == kvd_size == 0)
+        or (kvd_size > 0 and kvd_offset == dfd_end and kvd_offset + kvd_size <= file_size),
+        "invalid KTX2 key/value data range",
+    )
+    payload_start = dfd_end + kvd_size
+    previous_offset = file_size
+    # The index starts at the largest mip, while the payload starts at the smallest.
+    for level, (offset, length, uncompressed_size) in enumerate(KTX2_LEVEL.iter_unpack(index)):
+        end = offset + length
+        require(
+            payload_start <= offset < end <= file_size,
+            f"KTX2 mip {level} has an empty or out-of-bounds byte range",
+        )
+        require(end <= previous_offset, f"KTX2 mip {level} overlaps or is out of order")
+        blocks_per_side = ((ATLAS_SIZE >> level) + 3) // 4
+        require(
+            uncompressed_size == blocks_per_side**2 * 16,
+            f"KTX2 mip {level} has an invalid uncompressed byte length",
+        )
+        previous_offset = offset
 
 
 def check_kit(root, table_art=TABLE_ART):
@@ -395,7 +486,8 @@ def check_kit(root, table_art=TABLE_ART):
                     f"{LOW_TRIANGLE_PERCENT}% of medium ({medium} triangles)"
                 )
         for channel in CHANNELS:
-            _, problem = check_asset(root / "textures" / f"{atlas}_{channel}.ktx2", check_ktx2)
+            path = root / "textures" / f"{atlas}_{channel}.ktx2"
+            _, problem = check_asset(path, check_ktx2, channel)
             if problem:
                 problems.append(problem)
     return problems
