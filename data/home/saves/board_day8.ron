@@ -1,0 +1,109 @@
+(
+    format: 1,
+    game: "aetherfall-home",
+    data_hash: 17913353065842155842,
+    setup: (
+        age_seed: 1,
+        fast_from_start: false,
+    ),
+    state: (
+        tick: 1800,
+        ledger: (
+            day: 8,
+            fast_unlocked: false,
+            prompts: [],
+            aether: 12900,
+            discoveries: {
+                "PLA-1a": Free,
+                "PLA-1b": Free,
+                "PLA-1c": Free,
+                "PLA-2a": Free,
+                "PLA-2b": Free,
+                "PLA-2c": Running,
+                "PLA-2d": Open,
+            },
+            benches: ((
+                id: 0,
+                project: Some(2),
+                away: None,
+            ), (
+                id: 1,
+                project: Some(1),
+                away: None,
+            )),
+            projects: {
+                1: (
+                    id: 1,
+                    job: MendingNets,
+                    bench: Some(1),
+                    done: 7,
+                    needed: 10,
+                    trial_after: None,
+                    trial_fired: false,
+                    aether_paid: 0,
+                    started_day: 1,
+                ),
+                2: (
+                    id: 2,
+                    job: Research(
+                        discovery: "PLA-2c",
+                    ),
+                    bench: Some(0),
+                    done: 7,
+                    needed: 10,
+                    trial_after: Some(4),
+                    trial_fired: true,
+                    aether_paid: 12000,
+                    started_day: 1,
+                ),
+            },
+            next_project: 3,
+            shelves: [
+                (
+                    plot: 0,
+                    placed_day: 1,
+                    built: true,
+                ),
+            ],
+            readied: [],
+            nets_rounds: 0,
+            measures: (
+                hearth: 56,
+                guard: 60,
+                accord: 50,
+            ),
+            start_measures: (
+                hearth: 55,
+                guard: 60,
+                accord: 50,
+            ),
+            trust: (
+                tidewardens: 50,
+                ironcrown: 50,
+            ),
+            causes: [
+                (
+                    day: 5,
+                    measure: Hearth,
+                    delta: 1,
+                    cause: Shelf(
+                        plot: 0,
+                    ),
+                ),
+            ],
+            tenders: [],
+            weighing: None,
+            weighing_starts: 0,
+            covenant: None,
+            built: [],
+            marks: [],
+            echo: NotQueued,
+            dissents: (
+                tidewardens: 0,
+                ironcrown: 0,
+            ),
+            notes: {},
+            tally_line: None,
+        ),
+    ),
+)
