@@ -6,11 +6,11 @@ use crate::{
     ledger::{Away, AwayReason, HomeState, Ledger},
     measures::{BuildFrom, Cause, CauseLine, Measures, TrustReason},
     sim::{HomeSetup, HomeSim},
-    time::{Day, HomeTick, dawn_of},
-    trace::HomeLog,
+    time::{Day, HomeTick, TICKS_PER_DAY, dawn_of, dusk_of},
+    trace::{HomeLog, run_to_block},
     weighing::WeighingReport,
 };
-use af_cards::use_row::Measure;
+use af_cards::use_row::{Area, Measure};
 use af_sim::{ids::Faction, outcome::EndReason};
 
 /// A finished match with the given outcome and Standing, and zero report counters.
@@ -20,18 +20,57 @@ pub fn weighing_report(
     tidewardens_standing: i32,
     ironcrown_standing: i32,
 ) -> WeighingReport {
+    let standing = (tidewardens_standing, ironcrown_standing);
+    report(winner, reason, standing, (0, 0), (0, 0), (0, 0))
+}
+
+/// A finished match's report; each pair is (Tidewardens, Ironcrown) (HA 3.19).
+pub fn report(
+    winner: Option<Faction>,
+    reason: EndReason,
+    standing: (i32, i32),
+    anchors: (u16, u16),
+    hands: (u16, u16),
+    bell: (i32, i32),
+) -> WeighingReport {
     WeighingReport {
         winner,
         reason,
         end_tick: 10,
-        standing: PerFaction {
-            tidewardens: tidewardens_standing,
-            ironcrown: ironcrown_standing,
-        },
-        anchors_destroyed: PerFaction::default(),
-        hands_lost: PerFaction::default(),
-        aether_at_bell: PerFaction::default(),
+        standing: per_faction(standing),
+        anchors_destroyed: per_faction(anchors),
+        hands_lost: per_faction(hands),
+        aether_at_bell: per_faction(bell),
     }
+}
+
+fn per_faction<T>((tidewardens, ironcrown): (T, T)) -> PerFaction<T> {
+    PerFaction {
+        tidewardens,
+        ironcrown,
+    }
+}
+
+/// A home held at the Weighing gate: Long Count proved and `area` filed at the dusk of day 10,
+/// the Call answered on day 15 and the clock stopped at the dawn of day 16 (HA 3.19).
+pub fn to_gate(sim: &mut HomeSim, area: Area) {
+    start_day1(sim);
+    run_to_tick(sim, dusk_of(10) + 1);
+    act_accepted(sim, HomeAction::FileTender { area });
+    run_to_block(sim, TICKS_PER_DAY * 5);
+    act_accepted(sim, HomeAction::GoToWeighing);
+    run_to_block(sim, TICKS_PER_DAY);
+    assert_eq!(
+        sim.ledger().prompts,
+        [Prompt::AwaitResult],
+        "not at the gate"
+    );
+}
+
+fn act_accepted(sim: &mut HomeSim, action: HomeAction) {
+    let tick = sim.tick();
+    let refused = refusal(&act(sim, action.clone()));
+    assert_eq!(refused, None, "{action:?} was refused at tick {tick}");
 }
 
 /// A Tidewarden timeout win with different storm losses for the two factions.
