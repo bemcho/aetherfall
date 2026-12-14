@@ -6,6 +6,7 @@ mod art {
     pub(super) mod surface;
 }
 pub mod cards;
+pub mod covenant_scene;
 pub mod layout;
 mod light;
 mod preview;
