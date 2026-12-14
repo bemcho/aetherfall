@@ -311,12 +311,17 @@ pub(crate) fn add_hud(app: &mut App) {
         .init_resource::<FlyQueue>()
         .init_resource::<HomeSelection>()
         .add_message::<LookAt>()
-        .add_systems(OnEnter(AppState::Home), (spawn_date_line, spawn_hud))
+        .add_systems(
+            OnEnter(AppState::Home),
+            (
+                spawn_date_line.run_if(resource_exists::<HomeGame>),
+                spawn_hud,
+            ),
+        )
         .add_systems(
             Update,
             (
-                sync_date_line,
-                sync_start_card_panel,
+                (sync_date_line, sync_start_card_panel).run_if(resource_exists::<HomeGame>),
                 update_hud_state.run_if(resource_exists::<HomeGame>),
                 sync_purse.after(update_hud_state),
                 sync_board.after(update_hud_state),
