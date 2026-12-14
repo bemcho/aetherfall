@@ -1227,8 +1227,8 @@ mod tests {
         docket::CovenantView,
         rate::{FIXED_STEPS_PER_HOME_TICK, HomeRate},
         sim::HomeSetup,
-        testkit::{Staged, staged},
-        time::{TICKS_PER_DAY, dusk_of},
+        testkit::{Staged, act, refusal, run_to_tick, staged},
+        time::{TICKS_PER_DAY, dawn_of, dusk_of},
     };
     use af_sim::ids::Faction;
     use bevy::{
@@ -1247,8 +1247,9 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            driver::HomeEventMsg, home_app_with, hud_format::whole_aether, hud_model::stack_row_of,
-            layout::builtin_table, live_home_app, texts,
+            covenant_scene::say_homes::staged_save, driver::HomeEventMsg, home_app_with,
+            hud_format::whole_aether, hud_model::stack_row_of, layout::builtin_table,
+            live_home_app, texts,
         },
         tests::{FRAME, Scratch, base_app, key},
         ui_theme::{CONTROL_LABEL_PADDING, add_ui_theme},
@@ -1578,6 +1579,34 @@ mod tests {
     }
 
     #[test]
+    fn the_stack_row_and_lamp_follow_the_ledger_each_dawn() {
+        // R23, R36: People's Say won, dismissed, then one ring burns at the dawn of day 17.
+        let mut sim = staged_save("say_people_win");
+        assert_eq!(
+            refusal(&act(&mut sim, HomeAction::Dismiss(Prompt::Say))),
+            None
+        );
+        let mut app = home_app_with(sim);
+        app.update();
+        assert_eq!(texts::<StackDays>(&mut app), ["30 days left"]);
+        assert_eq!(lamp_lit(&app), 30);
+
+        run_to_tick(
+            &mut app.world_mut().resource_mut::<HomeGame>().sim,
+            dawn_of(17) + 1,
+        );
+        app.update();
+        assert_eq!(texts::<StackDays>(&mut app), ["29 days left"]);
+        assert_eq!(lamp_lit(&app), 29);
+    }
+
+    /// The lamp's lit segments as the HUD model hands them to the lamp.
+    fn lamp_lit(app: &App) -> u16 {
+        let model = app.world().resource::<HudState>().0.as_ref();
+        model.expect("Home has a HUD model").lamp.lit
+    }
+
+    #[test]
     fn the_purse_follows_the_sim_after_a_dusk() {
         let mut app = home_app_with(staged(Staged::DayOneWork));
         app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
@@ -1691,6 +1720,7 @@ mod tests {
             rings_left,
             segments: 30,
             shorten: false,
+            say_holder: Faction::Tidewardens,
         }
     }
 

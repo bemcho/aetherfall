@@ -352,7 +352,7 @@ fn lamp_view(
         Some(view) => LampView {
             lit: view.rings_left,
             segments: view.segments,
-            plate: covenant_name(view, data),
+            plate: lamp_plate(view, data, text),
         },
         None => LampView {
             lit: 0,
@@ -360,6 +360,25 @@ fn lamp_view(
             plate: text.line("places.covenant_lamp").to_owned(),
         },
     }
+}
+
+/// The plate under a lit lamp (V2 L1925), three lines: "PLA-2c Long Count, Science: Season
+/// Tables", "Say: Ironcrown" and "First holders: Ironcrown, Tidewardens". The first holders' seals
+/// are their names in words, never a colour alone (HA section 8).
+fn lamp_plate(view: &CovenantView, data: &HomeData, text: &HomeText) -> String {
+    let named = text
+        .line("lamp_plate.discovery")
+        .replace("{id}", &view.discovery)
+        .replace("{discovery}", &tree_entry(data, &view.discovery).name)
+        .replace("{area}", area_name(view.area, text))
+        .replace("{use}", use_object_name(&view.use_id, data));
+    let say = text
+        .line("lamp_plate.say")
+        .replace("{faction}", faction_name(view.say_holder, text));
+    let holders = text
+        .line("lamp_plate.holders")
+        .replace("{factions}", &holders_line(&view.first_holders, None, text));
+    [named, say, holders].join("\n")
 }
 
 /// A place decides the panel when one is selected; else the first Bench of a box selection.
@@ -751,7 +770,10 @@ fn completed_bench(step: &[HomeEvent], project: ProjectId) -> Option<BenchId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::{covenant_scene::say_homes::after_the_say, layout::builtin_table};
+    use crate::home::{
+        covenant_scene::say_homes::{after_the_say, at_the_say},
+        layout::builtin_table,
+    };
     use af_home::{
         command::HomeAction,
         ids::{PlotId, ProjectId},
@@ -1099,6 +1121,7 @@ mod tests {
             rings_left,
             segments: 30,
             shorten: false,
+            say_holder: Faction::Tidewardens,
         }
     }
 
@@ -1158,7 +1181,23 @@ mod tests {
         let view = covenant(24);
         let lamp = lamp_view(Some(&view), &data, &text, &builtin_table());
         assert_eq!((lamp.lit, lamp.segments), (24, 30));
-        assert_eq!(lamp.plate, "Long Count: Season Board");
+        assert_eq!(
+            lamp.plate,
+            "PLA-2c Long Count, People: Season Board\nSay: Tidewardens\nFirst holders: Tidewardens"
+        );
+    }
+
+    #[test]
+    fn the_lamp_plate_names_the_say_holder_and_the_first_holders() {
+        // R23, V2 L1925: People named, Ironcrown carried it, so the use is Science's.
+        let m = model_of(
+            &at_the_say("say_people_ironcrown"),
+            &HomeSelection::default(),
+        );
+        assert_eq!(
+            m.lamp.plate,
+            "PLA-2c Long Count, Science: Season Tables\nSay: Ironcrown\nFirst holders: Ironcrown, Tidewardens"
+        );
     }
 
     #[test]
