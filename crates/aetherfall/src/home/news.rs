@@ -980,8 +980,8 @@ mod tests {
         }) {
             assert_eq!(row.source, config.credits[&Source::HackerNews].row);
         }
-        assert_eq!(view.footer[0], ARXIV_FOOTER);
-        assert_eq!(view.footer[1], PHYSORG_FOOTER);
+        assert_eq!(view.footer[0], PHYSORG_FOOTER);
+        assert_eq!(view.footer[1], ARXIV_FOOTER);
         assert_eq!(
             view.footer.last().map(String::as_str),
             Some(HACKER_NEWS_FOOTER)
@@ -1044,10 +1044,12 @@ mod tests {
             .rows
             .iter()
             .any(|row| row.source == Source::Nasa);
-        assert_eq!(world.footer[0], ARXIV_FOOTER);
-        assert_eq!(world.footer[1], PHYSORG_FOOTER);
-        assert_eq!(world.footer.contains(&NASA_FOOTER.to_string()), nasa_shown);
-        assert!(world.footer.contains(&HACKER_NEWS_FOOTER.to_string()));
+        let mut expected = vec![PHYSORG_FOOTER.to_string(), ARXIV_FOOTER.to_string()];
+        if nasa_shown {
+            expected.push(NASA_FOOTER.to_string());
+        }
+        expected.push(HACKER_NEWS_FOOTER.to_string());
+        assert_eq!(world.footer, expected);
         for credit in EUROPE_FOOTERS {
             assert!(!world.footer.iter().any(|line| line == credit), "{credit}");
         }
@@ -1076,7 +1078,7 @@ mod tests {
 
         let both_shown = shown_for(&world_cache, T, SourceSet::Both, &config).expect("a digest");
         let both = news_view(&both_shown, SourceSet::Both, &config, &text);
-        let mut expected = vec![ARXIV_FOOTER.to_string(), PHYSORG_FOOTER.to_string()];
+        let mut expected = vec![PHYSORG_FOOTER.to_string(), ARXIV_FOOTER.to_string()];
         if nasa_shown {
             expected.push(NASA_FOOTER.to_string());
         }

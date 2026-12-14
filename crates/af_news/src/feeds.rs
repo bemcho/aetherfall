@@ -44,6 +44,12 @@ impl Source {
             Self::HackerNews => 5,
         }
     }
+
+    /// A last-resort source: its items fill rows only after every other eligible item has been
+    /// offered (NEWS 4, owner decision 2026-12-14).
+    pub fn is_fallback(self) -> bool {
+        self == Self::HackerNews
+    }
 }
 
 /// The player's choice of sources. A feed lists only `World` or `Europe`; `Both` is their union.
@@ -502,8 +508,27 @@ mod tests {
         Field::PLA,
     ];
 
-    /// The first feed of the file, which the refusal tests break.
-    const FIRST_FEED: &str = "arxiv-physics-app-ph";
+    /// The id of the file's first feed, which the refusal tests break.
+    fn first_feed_id() -> String {
+        builtin_config().unwrap().feeds[0].id.clone()
+    }
+
+    /// The keyword-tagged feed that validation names first when `field` loses its phrases: the
+    /// first in file order that may give `field`.
+    fn first_tagged_feed_giving(field: Field) -> String {
+        let config = builtin_config().unwrap();
+        let mut tagged = config.feeds.iter().filter(|feed| feed.is_keyword_tagged());
+        let giving = tagged.find(|feed| feed.keyword_fields.contains(&field));
+        giving.expect("a tagged feed gives the field").id.clone()
+    }
+
+    /// Refuses the list once `change` leaves `field` without a phrase, naming the first tagged
+    /// feed that may give it, its `keyword_fields` and the field.
+    fn reject_uncovered_field(field: Field, change: impl FnOnce(&mut NewsConfig)) {
+        let problem = format!("keyword_fields: {field:?} has no keyword phrase");
+        let feed = format!("feed `{}`", first_tagged_feed_giving(field));
+        reject(&problem, change, &feed);
+    }
 
     fn has_feed(config: &NewsConfig, field: Field, source: Source) -> bool {
         let mut feeds = config.feeds.iter();
@@ -561,7 +586,7 @@ mod tests {
 
     #[test]
     fn the_feed_list_refuses_bad_feeds() {
-        let id = FIRST_FEED;
+        let id = &first_feed_id();
         reject(
             "url",
             |c| c.feeds[0].url = "http://rss.arxiv.org/".into(),
@@ -598,7 +623,8 @@ mod tests {
         reject(
             "credits",
             |c| {
-                c.credits.remove(&Source::Arxiv);
+                let source = c.feeds[0].source;
+                c.credits.remove(&source);
             },
             id,
         );
@@ -608,7 +634,7 @@ mod tests {
 
     #[test]
     fn the_feed_list_refuses_a_union_set_and_a_credited_gated_source() {
-        let id = FIRST_FEED;
+        let id = &first_feed_id();
         reject("sets", |c| c.feeds[0].sets = vec![SourceSet::Both], id);
         reject(
             "credits",
@@ -622,18 +648,12 @@ mod tests {
 
     #[test]
     fn the_feed_list_refuses_a_field_a_tagged_feed_has_no_phrase_for() {
-        reject(
-            "keyword_fields",
-            |c| {
-                c.keywords.fields.remove(&Field::BIO);
-            },
-            "horizon",
-        );
-        reject(
-            "keyword_fields",
-            |c| c.keywords.fields.get_mut(&Field::MAT).unwrap().clear(),
-            "horizon",
-        );
+        reject_uncovered_field(Field::BIO, |c| {
+            c.keywords.fields.remove(&Field::BIO);
+        });
+        reject_uncovered_field(Field::MAT, |c| {
+            c.keywords.fields.get_mut(&Field::MAT).unwrap().clear();
+        });
     }
 
     #[test]

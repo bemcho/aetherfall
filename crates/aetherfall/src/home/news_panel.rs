@@ -1206,10 +1206,10 @@ mod tests {
         credits
     }
 
-    /// Both's footer in feed-file order: arXiv and Phys.org, Hacker News (always credited while
+    /// Both's footer in feed-file order: Phys.org, arXiv, Hacker News (always credited while
     /// active), then the six European sources.
     fn both_footer_credits_without_nasa() -> Vec<String> {
-        let world = [ARXIV_FOOTER, PHYSORG_FOOTER, HACKER_NEWS_FOOTER];
+        let world = [PHYSORG_FOOTER, ARXIV_FOOTER, HACKER_NEWS_FOOTER];
         let mut credits = Vec::from(world.map(str::to_string));
         credits.extend(EUROPE_FOOTERS.map(str::to_string));
         credits
