@@ -2,7 +2,7 @@ use super::{RunError, fixture_logs, load_hashes, recorded_end};
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
-    save::write_save,
+    save::{write_save, write_save_text},
     sim::HomeSim,
     time::{Day, HomeTick, TICKS_PER_DAY, dawn_of},
     trace::{
@@ -16,7 +16,7 @@ use std::{collections::BTreeMap, fmt, fmt::Write as _, fs, path::Path};
 
 const FIXTURES: &str = "crates/af_home/tests/fixtures";
 const SAVES: &str = "data/home/saves";
-pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--save-to FILE]\n       af-headless home-replay LOG [--hashes FILE] [--data DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]";
+pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--save-to FILE]\n       af-headless home-replay LOG [--hashes FILE] [--data DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]\n       af-headless home-rerecord LOG --until TICK";
 
 pub fn run_home(sub: &str, args: &[String]) -> Result<String, RunError> {
     match sub {
@@ -46,7 +46,7 @@ fn options<'a>(args: &'a [String], allowed: &[&str]) -> Result<BTreeMap<&'a str,
     Ok(values)
 }
 
-fn load(path: &Path, dir: Option<&str>) -> Result<(HomeData, HomeLog), String> {
+fn load(path: &Path, dir: Option<&str>) -> Result<(HomeData, HomeLog, String), String> {
     let data = match dir {
         Some(dir) => HomeData::from_dir(Path::new(dir)),
         None => HomeData::builtin(),
@@ -60,10 +60,16 @@ fn load(path: &Path, dir: Option<&str>) -> Result<(HomeData, HomeLog), String> {
             path.display()
         ));
     }
-    if log.data_hash != data.hash() {
-        eprintln!("warning: the home log was recorded with other data");
+    Ok((data, log, text))
+}
+
+fn warn_other_data(log: &HomeLog, loaded: u64) {
+    if log.data_hash != loaded {
+        eprintln!(
+            "warning: the home log was recorded with other data (log {:016x}, loaded {loaded:016x})",
+            log.data_hash
+        );
     }
-    Ok((data, log))
 }
 
 fn end_of_day(day: Day) -> HomeTick {
@@ -297,7 +303,8 @@ fn file_error(path: &Path, error: impl fmt::Display) -> HomeRunError {
 
 fn run_home_run(args: &[String]) -> Result<String, HomeRunError> {
     let request = parse_home_run(args)?;
-    let (data, log) = load(request.log, request.data_dir).map_err(HomeRunError::File)?;
+    let (data, log, _) = load(request.log, request.data_dir).map_err(HomeRunError::File)?;
+    warn_other_data(&log, data.hash());
     let gate = match request.report {
         Some(path) => GateSource::Report(load_report(path)?),
         None => GateSource::None,
@@ -420,7 +427,8 @@ fn replay(args: &[String]) -> Result<String, RunError> {
         .filter(|(p, _)| !p.starts_with("--"))
         .ok_or_else(|| USAGE.to_owned())?;
     let opts = options(args, &["--data", "--hashes"])?;
-    let (data, log) = load(Path::new(path), opts.get("--data").copied())?;
+    let (data, log, _) = load(Path::new(path), opts.get("--data").copied())?;
+    warn_other_data(&log, data.hash());
     let Some(hashes) = opts.get("--hashes") else {
         let until = end_of_day(data.clock.month_days);
         return Ok(print_hashes(data, &log, until));
@@ -455,13 +463,18 @@ fn replay_end(path: &Path, lines: &[String]) -> Result<HomeTick, String> {
             path.display()
         )
     })?;
+    validate_replay_tick(path, tick)?;
+    Ok(tick)
+}
+
+fn validate_replay_tick(path: &Path, tick: HomeTick) -> Result<(), String> {
     if tick >= HomeTick::from(Day::MAX) * TICKS_PER_DAY {
         return Err(format!(
             "{}: tick exceeds the home calendar",
             path.display()
         ));
     }
-    Ok(tick)
+    Ok(())
 }
 
 /// The parsed `home-rerecord` arguments; `saves: None` is the default saves folder.
@@ -483,6 +496,11 @@ fn parse_rerecord(args: &[String]) -> Result<RerecordArgs<'_>, String> {
 }
 
 fn rerecord(args: &[String]) -> Result<String, String> {
+    if let [path, flags @ ..] = args
+        && !path.starts_with("--")
+    {
+        return rerecord_one(Path::new(path), flags);
+    }
     let request = parse_rerecord(args)?;
     let mut out = rerecord_fixtures(request.fixtures)?;
     match request.saves {
@@ -493,6 +511,23 @@ fn rerecord(args: &[String]) -> Result<String, String> {
         None => eprintln!("home rerecord: no {SAVES} folder here; no saves written"),
     }
     Ok(out)
+}
+
+fn rerecord_one(path: &Path, flags: &[String]) -> Result<String, String> {
+    if path.extension().is_none_or(|ext| ext != "log") {
+        return Err(format!("{}: expected a .log file", path.display()));
+    }
+    let opts = options(flags, &["--until"])?;
+    let until = opts
+        .get("--until")
+        .ok_or_else(|| USAGE.to_owned())?
+        .parse::<HomeTick>()
+        .map_err(|_| "--until must be a positive home tick".to_owned())?;
+    if until == 0 {
+        return Err("--until must be a positive home tick".into());
+    }
+    validate_replay_tick(path, until)?;
+    rerecord_fixture(path, &path.with_extension("hashes"), until)
 }
 
 fn rerecord_fixtures(dir: &Path) -> Result<String, String> {
@@ -514,25 +549,46 @@ fn rerecord_fixtures(dir: &Path) -> Result<String, String> {
         }
         let (_, old) = load_hashes(&hashes)?;
         let until = replay_end(&hashes, &old)?;
-        let (data, log) = load(&path, None)?;
-        let lines = run_log(data, &log, until);
-        if recorded_end(&lines) != Some(until) {
-            return Err(format!(
-                "{}: no home hash at the recorded end tick {until}, keeping existing hashes",
-                path.display()
-            ));
-        }
-        fs::write(&hashes, home_hashes_text(&lines))
-            .map_err(|e| format!("{}: {e}", hashes.display()))?;
-        writeln!(
-            out,
-            "home rerecorded {}: {} lines, layout {HOME_LAYOUT_VERSION}",
-            file_stem(&path),
-            lines.len()
-        )
-        .unwrap();
+        out += &rerecord_fixture(&path, &hashes, until)?;
     }
     Ok(out)
+}
+
+fn rerecord_fixture(path: &Path, hashes: &Path, until: HomeTick) -> Result<String, String> {
+    let (data, log, text) = load(path, None)?;
+    let data_hash = data.hash();
+    let hash_every = data.clock.hash_every_ticks;
+    if !until.is_multiple_of(hash_every) {
+        return Err(format!(
+            "{}: tick {until} is not a hash tick (every {hash_every} ticks)",
+            path.display()
+        ));
+    }
+    let lines = run_log(data, &log, until);
+    if recorded_end(&lines) != Some(until) {
+        return Err(format!(
+            "{}: no home hash at the requested end tick {until}, keeping existing files",
+            path.display()
+        ));
+    }
+    write_save_text(hashes, &home_hashes_text(&lines))?;
+    refresh_data_header(path, text, log.data_hash, data_hash)?;
+    Ok(format!(
+        "home rerecorded {}: {} lines, layout {HOME_LAYOUT_VERSION}\n",
+        file_stem(path),
+        lines.len()
+    ))
+}
+
+fn refresh_data_header(path: &Path, mut text: String, old: u64, loaded: u64) -> Result<(), String> {
+    if old != loaded {
+        // HomeLog::from_text already validated that the first line has this exact header format.
+        let key = " data=";
+        let start = text.find(key).expect("validated Home log header") + key.len();
+        text.replace_range(start..start + 16, &format!("{loaded:016x}"));
+        write_save_text(path, &text)?;
+    }
+    Ok(())
 }
 
 fn file_stem(path: &Path) -> std::borrow::Cow<'_, str> {
@@ -621,11 +677,13 @@ fn rerecord_saves(dir: &Path) -> Result<String, String> {
 }
 
 fn rerecord_save(log_path: &Path) -> Result<String, String> {
-    let (data, log) = load(log_path, None)?;
+    let (data, log, text) = load(log_path, None)?;
+    let data_hash = data.hash();
     let stop = staged_stop(log_path, &data)?;
     match staged_sim(data, &log, stop) {
         Ok(sim) => {
             write_save(&log_path.with_extension("ron"), &sim.save())?;
+            refresh_data_header(log_path, text, log.data_hash, data_hash)?;
             Ok(format!(
                 "home rerecorded save {}: tick {}, hash {:016x}\n",
                 file_stem(log_path),
@@ -952,8 +1010,15 @@ mod tests {
         ] {
             fs::copy(repo_save(name), saves.join(name)).unwrap();
         }
+        let say_log_path = saves.join("say_people_win.log");
+        let mut say_log = HomeLog::from_text(&fs::read_to_string(&say_log_path).unwrap()).unwrap();
+        say_log.data_hash = 0;
+        fs::write(&say_log_path, say_log.to_text()).unwrap();
+
         let out = rerecord_into(&fixtures, &saves).unwrap();
         let say = loaded(&saves.join("say_people_win.ron"));
+        say_log.data_hash = say.data().hash();
+        assert_eq!(fs::read_to_string(say_log_path).unwrap(), say_log.to_text());
         assert_eq!(say.tick(), 3_601);
         assert!(say.ledger().prompts.contains(&Prompt::Say));
         let board = loaded(&saves.join("board_day8.ron"));
@@ -976,13 +1041,18 @@ mod tests {
     fn rerecord_skips_a_log_it_cannot_stage() {
         let fixtures = ScratchDir::new("skip-fixtures");
         let saves = ScratchDir::new("skip-saves");
-        fs::write(saves.join("bad.log"), start_card_dismissed_at(50).to_text()).unwrap();
+        let log_path = saves.join("bad.log");
+        let mut log = start_card_dismissed_at(50);
+        log.data_hash = 0;
+        let original = log.to_text();
+        fs::write(&log_path, &original).unwrap();
         let out = rerecord_into(&fixtures, &saves).unwrap();
         assert_eq!(
             out,
             "home rerecord: bad.log is blocked at tick 1 with its next command at tick 50; no save written\n"
         );
         assert!(!saves.join("bad.ron").exists());
+        assert_eq!(fs::read_to_string(log_path).unwrap(), original);
     }
     #[test]
     fn home_run_save_to_writes_a_loadable_save() {
