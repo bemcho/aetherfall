@@ -1,4 +1,4 @@
-//! Tender filing, the Keepers' Tender, the scripted rival and the Call.
+//! Tender filing, the Keepers' Tender and the scripted rival; the Call is in `weighing`.
 
 use crate::{
     command::{HomeEvent, HomeRefusal, Prompt},
