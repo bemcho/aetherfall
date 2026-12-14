@@ -74,6 +74,9 @@
     "stack.days_left": (text: "{n} days left", source: "V2 L1935 to L1946"),
     "stack.day_left": (text: "1 day left", source: "V2 L1935 to L1946"),
     "stack.holder_you": (text: "{faction} (you)", draft: true, source: "V2 L1942; M11 Task 7, the player's own holder"),
+    "lamp_plate.discovery": (text: "{id} {discovery}, {area}: {use}", draft: true, source: "V2 L1925; M13 Task 13, the plate's discovery and use"),
+    "lamp_plate.say": (text: "Say: {faction}", draft: true, source: "V2 L1925; M13 Task 13, the plate's Say-holder"),
+    "lamp_plate.holders": (text: "First holders: {factions}", draft: true, source: "V2 L1925; M13 Task 13, the first holders' seals in words (HA section 8)"),
 
     "jobs.ask_question": (text: "Ask a question", source: "V3 ch. 11, L6054"),
     "jobs.mending_nets": (text: "Mending nets", source: "V2 L1539"),

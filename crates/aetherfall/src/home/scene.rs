@@ -1,5 +1,5 @@
-//! The Table preview and its world-anchored labels, the sealed case, and the covenant use props
-//! with their ribbons and the notice board (M13 Task 12).
+//! The Table preview and its world-anchored labels, the sealed case, the covenant use props with
+//! their ribbons and the notice board (M13 Task 12), and the Tally Wall's line (M13 Task 13).
 
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use super::{
     HomeScene, HomeSystems,
     art::{glow::GlowInsert, surface::Surface},
-    covenant_scene::{PropKind, PropView, notice_board, props},
+    covenant_scene::{PropKind, PropView, TallyText, notice_board, props, tally_text},
     driver::{HomeEventMsg, HomeGame, HomeLook},
     hud::area_ink,
     layout::{Place, TableLayout, segment_pose},
@@ -66,6 +66,8 @@ const RIBBON_POLE_M: Vec3 = Vec3::new(0.8, 40.0, 0.8);
 const RIBBON_FLAG_M: Vec3 = Vec3::new(10.0, 4.0, 0.6);
 // A prop's label stands above the hall ring's label (a 24 m hall roof, the ring 30 m over it).
 const PROP_LABEL_ALT_M: f32 = 70.0;
+// The losing Tender is cut in shallower letters (V2 L2073, R86): drawn at half alpha.
+const SHALLOW_LETTERS_ALPHA: f32 = 0.5;
 
 #[derive(Component)]
 pub struct TableDeck;
@@ -514,17 +516,105 @@ impl PropsOnTable {
     }
 }
 
-/// Shows the built uses' props, their ribbons and the notice board from the ledger in
-/// `HomeSystems::Sync`: on entering Home, and again whenever a build, a Mark, a new day or the
-/// lamp changes what they show.
+/// Shows the built uses' props, their ribbons, the notice board and the Tally Wall's line from
+/// the ledger in `HomeSystems::Sync`: on entering Home, and again whenever a build, a Mark, a new
+/// day, the lamp or the Say changes what they show.
 fn add_covenant_props(app: &mut App) {
     app.add_systems(
         Update,
-        (clear_stale_props, spawn_missing_props)
-            .chain()
+        (
+            (clear_stale_props, spawn_missing_props).chain(),
+            show_tally_line,
+        )
             .in_set(HomeSystems::Sync)
             .run_if(resource_exists::<HomeGame>),
     );
+}
+
+/// The Tally Wall's line for the Weighing (V2 L2073, R86), hung under the nine names: the head,
+/// the Say holder's Tender, then the other's. It holds the words it shows.
+#[derive(Component)]
+pub struct TallyWallLine(TallyText);
+
+/// Cuts the ledger's Tally line on the Tally Wall, and recuts it when the line changes.
+fn show_tally_line(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    shown: Query<(Entity, &TallyWallLine)>,
+) {
+    let wanted = game
+        .sim
+        .ledger()
+        .tally_line
+        .as_ref()
+        .map(|line| tally_text(line, game.sim.data(), &look.text));
+    if shown
+        .iter()
+        .any(|(_, line)| Some(&line.0) == wanted.as_ref())
+    {
+        return;
+    }
+    for (stale, _) in &shown {
+        commands.entity(stale).despawn();
+    }
+    if let Some(tally) = wanted {
+        commands.spawn(tally_line_at(under_the_names(&look.table), &theme, tally));
+    }
+}
+
+/// The foot of the last of the nine names: the line hangs from it, top edge first.
+fn under_the_names(table: &TableLayout) -> Vec3 {
+    let [x, south, altitude] = *table
+        .tally_wall
+        .name_points
+        .last()
+        .expect("table.ron holds the nine Tally Wall names");
+    map_point([x, south], altitude as f32)
+}
+
+/// Three Mono lines on one chip, as MOCK SayCard cuts them; the losing Tender is shallower.
+fn tally_line_at(point: Vec3, theme: &UiTheme, tally: TallyText) -> impl Bundle {
+    let lost_ink = if tally.lost_shallow {
+        UiTheme::PRIMARY_TEXT.with_alpha(SHALLOW_LETTERS_ALPHA)
+    } else {
+        UiTheme::PRIMARY_TEXT
+    };
+    let next_line = |words: &str, ink: Color| {
+        (
+            TextSpan::new(format!("\n{words}")),
+            theme.font(UiFont::Mono, widgets::SMALL_TEXT_PX),
+            TextColor(ink),
+            Pickable::IGNORE,
+        )
+    };
+    let cut = (
+        widgets::label(
+            theme,
+            tally.head.clone(),
+            widgets::SMALL_TEXT_PX,
+            UiFont::Mono,
+            UiTheme::PRIMARY_TEXT,
+        ),
+        children![
+            next_line(&tally.held, UiTheme::PRIMARY_TEXT),
+            next_line(&tally.lost, lost_ink),
+        ],
+    );
+    (
+        HomeScene,
+        WorldAnchor(point),
+        UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+        widgets::chip_at(
+            Node {
+                position_type: PositionType::Absolute,
+                ..default()
+            },
+            cut,
+        ),
+        TallyWallLine(tally),
+    )
 }
 
 fn clear_stale_props(
@@ -1138,6 +1228,47 @@ mod tests {
         assert_eq!(count::<UseProp>(&mut app), 0);
         assert_eq!(count::<NoticeBoard>(&mut app), 0);
         assert_eq!(count::<PropLabel>(&mut app), 0);
+        assert_eq!(count::<TallyWallLine>(&mut app), 0);
+    }
+
+    #[test]
+    fn the_tally_wall_shows_one_line_after_the_say() {
+        // R86, V2 L2073: under the nine names, the losing Tender cut in shallower letters.
+        let mut app = props_app(staged_save("say_people_win"));
+        let world = app.world_mut();
+        let mut lines = world.query_filtered::<(&WorldAnchor, &Children), With<TallyWallLine>>();
+        let (anchor, children) = lines.single(world).unwrap();
+        let (anchor, cut) = (anchor.0, children[0]);
+        let [x, south, altitude] = builtin_table().tally_wall.name_points[8];
+        assert_eq!(anchor, Vec3::new(x as f32, altitude as f32, south as f32));
+        assert_eq!(
+            world.get::<Text>(cut).unwrap().0,
+            "Year 340, Month 1, day 15: Long Count, Carried, 1,050 to 450"
+        );
+        let next_lines: Vec<(String, Color)> = world
+            .get::<Children>(cut)
+            .unwrap()
+            .iter()
+            .map(|span| {
+                (
+                    world.get::<TextSpan>(span).unwrap().0.clone(),
+                    world.get::<TextColor>(span).unwrap().0,
+                )
+            })
+            .collect();
+        assert_eq!(
+            next_lines,
+            [
+                (
+                    "\nTidewardens: People, Season Board".to_owned(),
+                    UiTheme::PRIMARY_TEXT
+                ),
+                (
+                    "\nIroncrown: Science, Season Tables".to_owned(),
+                    UiTheme::PRIMARY_TEXT.with_alpha(SHALLOW_LETTERS_ALPHA)
+                ),
+            ]
+        );
     }
 
     #[test]
