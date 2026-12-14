@@ -221,10 +221,14 @@ pub(crate) fn complete_at_dusk(
         });
         match p.job {
             Job::Research { discovery } => {
+                let proves_long_count = discovery == data.jobs.long_count.discovery;
                 state
                     .ledger
                     .discoveries
                     .insert(discovery, DiscoveryState::Proved);
+                if proves_long_count {
+                    crate::tender::open_at_proof(state, data, events);
+                }
             }
             Job::MendingNets => {
                 let nets = &data.jobs.mending_nets;
