@@ -100,9 +100,13 @@ pub fn covenant_view(_state: &HomeState, _data: &HomeData) -> Option<CovenantVie
     None
 }
 
-/// Empty until M12 adds the Weighing and M13 the covenant and lamp fields.
-pub(crate) fn later_marks(_state: &HomeState, _data: &HomeData) -> Vec<(Day, PegMark)> {
-    vec![]
+/// The Weighing peg on `weighing_day` from the moment the finder's Tender is filed (R64);
+/// M13 adds the covenant and lamp marks.
+pub(crate) fn later_marks(state: &HomeState, data: &HomeData) -> Vec<(Day, PegMark)> {
+    crate::tender::finders_tender(state, data)
+        .map(|_| (data.tender.weighing_day, PegMark::Weighing))
+        .into_iter()
+        .collect()
 }
 
 /// Days 1 through `month_days`. Within a day the marks run Past or
@@ -495,6 +499,21 @@ mod tests {
         let sim = home();
         assert_eq!(sim.covenant_view(), None);
         assert!(later_marks(&state_of(&sim), sim.data()).is_empty());
+    }
+    #[test]
+    fn the_weighing_peg_hangs_on_day_fifteen_only_once_the_finder_has_filed() {
+        let mut sim = started();
+        run_to_tick(&mut sim, dusk_of(10) + 1); // Long Count proved, nothing filed
+        let weighing_days = |sim: &HomeSim| -> Vec<Day> {
+            pegs(&sim.docket())
+                .into_iter()
+                .filter(|(_, mark)| *mark == PegMark::Weighing)
+                .map(|(day, _)| day)
+                .collect()
+        };
+        assert!(weighing_days(&sim).is_empty());
+        act(&mut sim, HomeAction::FileTender { area: Area::People });
+        assert_eq!(weighing_days(&sim), [15]); // R64
     }
     #[test]
     fn a_state_survives_the_testkit_round_trip() {
