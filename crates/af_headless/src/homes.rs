@@ -942,7 +942,6 @@ mod tests {
         assert_eq!(reason, "is blocked at tick 1 before its stop tick 1800");
     }
     #[test]
-    #[ignore = "R074b records the say_* fixtures"]
     fn rerecord_writes_a_staged_save_from_its_log() {
         let fixtures = ScratchDir::new("write-fixtures");
         let saves = ScratchDir::new("write-saves");
@@ -986,7 +985,6 @@ mod tests {
         assert!(!saves.join("bad.ron").exists());
     }
     #[test]
-    #[ignore = "R074b records the say_* fixtures"]
     fn home_run_save_to_writes_a_loadable_save() {
         let dir = ScratchDir::new("save-to-draw");
         let path = dir.join("d.ron");
