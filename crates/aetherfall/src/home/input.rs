@@ -393,12 +393,48 @@ mod tests {
     use super::*;
     use crate::{
         home::{
+            covenant_scene::say_homes::staged_save,
+            home_app_with,
             layout::builtin_table,
             live_home_app,
             scene::{CaseSpot, HallView, PLACE_GREY, SELECTED_HALL, case_point},
         },
-        tests::{Scratch, key, launch_app_with, mouse},
+        tests::{Scratch, key, launch_app_with, mouse, tap},
     };
+
+    /// Home loaded from the staged save `name` at 1x, with the speed keys read.
+    fn speed_app(name: &str) -> App {
+        let mut app = home_app_with(staged_save(name));
+        // `open_tender_card_on_click` writes it; `add_cards` registers it in the game.
+        app.add_message::<OpenTenderCard>();
+        add_input(&mut app);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        app.update();
+        app
+    }
+
+    fn speed(app: &App) -> HomeSpeed {
+        app.world().resource::<HomeGame>().speed
+    }
+
+    /// M9's `=` rule is unchanged: refused until `fast_allowed()`, which the Say makes true (R10).
+    #[test]
+    fn three_x_is_refused_on_day_15_and_accepted_after_the_say() {
+        let mut gate = speed_app("gate_planet");
+        assert_eq!(gate.world().resource::<HomeGame>().sim.ledger().day, 15);
+        tap(&mut gate, KeyCode::Equal);
+        assert_eq!(speed(&gate), HomeSpeed::One);
+
+        let mut said = speed_app("say_people_win");
+        said.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::Dismiss(Prompt::Say));
+        said.update();
+        assert!(said.world().resource::<HomeGame>().sim.fast_allowed());
+        tap(&mut said, KeyCode::Equal);
+        assert_eq!(speed(&said), HomeSpeed::Three);
+    }
 
     const LONG_COUNT_LOG: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
