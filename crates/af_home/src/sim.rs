@@ -7,6 +7,7 @@ use crate::{
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
+    summary::{self, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
     weighing,
@@ -254,6 +255,11 @@ impl HomeSim {
     /// The free-use buttons; empty until the lamp is out (HA 3.9).
     pub fn buttons(&self) -> Vec<UseButton> {
         covenant::buttons(&self.state, &self.data)
+    }
+
+    /// The Month's summary; `None` until "Close the Month" is pressed (HA 3.12).
+    pub fn summary(&self) -> Option<Summary> {
+        summary::summary(&self.state, &self.data)
     }
 
     pub fn income_per_day(&self) -> af_sim::fixed::Aether60 {
