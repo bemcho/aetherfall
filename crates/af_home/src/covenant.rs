@@ -1796,4 +1796,14 @@ mod tests {
         assert_eq!(again.buttons(), sim.buttons());
         assert!(again.blocked());
     }
+
+    #[test]
+    fn a_closed_save_reloads_to_the_same_summary() {
+        // Review Focus 5
+        let sim = closed();
+        assert!(sim.summary().is_some());
+        let again = HomeSim::from_save(HomeData::builtin().unwrap(), sim.save()).unwrap();
+        assert_eq!(again.state_hash(), sim.state_hash());
+        assert_eq!(again.summary(), sim.summary());
+    }
 }
