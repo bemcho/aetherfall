@@ -123,6 +123,12 @@ cargo run -p af_headless -- replay "$LOG" --hashes "${LOG%.log}.hashes"
 For a recording made with custom battle data, pass the same `--data DIR` to
 the replay. See [Determinism](arch-readme.md#determinism) for fixture maintenance.
 
+## Tally contact sheet
+
+From the repository root, run `cargo run -p af_tally --bin af-tally -- sheet`
+to generate the offline Tally contact sheet in `target/tally-sheet`. Follow the
+[judging protocol](playtest/tally-sheet.md) to review the sheet.
+
 ## Further reading
 
 See the [architecture guide](arch-readme.md) for the workspace layout, simulation rules and replay format.
