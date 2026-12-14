@@ -8,9 +8,42 @@ use crate::{
     sim::{HomeSetup, HomeSim},
     time::{Day, HomeTick, dawn_of},
     trace::HomeLog,
+    weighing::WeighingReport,
 };
 use af_cards::use_row::Measure;
-use af_sim::ids::Faction;
+use af_sim::{ids::Faction, outcome::EndReason};
+
+/// A finished match with the given outcome and Standing, and zero report counters.
+pub fn weighing_report(
+    winner: Option<Faction>,
+    reason: EndReason,
+    tidewardens_standing: i32,
+    ironcrown_standing: i32,
+) -> WeighingReport {
+    WeighingReport {
+        winner,
+        reason,
+        end_tick: 10,
+        standing: PerFaction {
+            tidewardens: tidewardens_standing,
+            ironcrown: ironcrown_standing,
+        },
+        anchors_destroyed: PerFaction::default(),
+        hands_lost: PerFaction::default(),
+        aether_at_bell: PerFaction::default(),
+    }
+}
+
+/// A Tidewarden timeout win with different storm losses for the two factions.
+pub fn weighing_report_with_storm_losses() -> WeighingReport {
+    WeighingReport {
+        hands_lost: PerFaction {
+            tidewardens: 2,
+            ironcrown: 3,
+        },
+        ..weighing_report(Some(Faction::Tidewardens), EndReason::Timeout, 1050, 450)
+    }
+}
 
 pub fn home() -> HomeSim {
     home_with(
