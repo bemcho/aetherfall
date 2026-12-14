@@ -38,8 +38,6 @@ use crate::{
     ui_feedback::{FrameModal, settings_closed_at_frame_start},
 };
 
-use super::motion::flash_opacity;
-
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
 const DAY_PM: u32 = 1_000;
 const CLIFF_DEPTH_M: f32 = 220.0;
@@ -526,7 +524,7 @@ fn sync_storm_flash(
             if !paused && !backdrop.is_added() {
                 backdrop.flash_elapsed = backdrop.flash_elapsed.saturating_add(time.delta());
             }
-            flash_opacity(backdrop.flash_elapsed)
+            AetherfallPlugin::flash_opacity(backdrop.flash_elapsed)
         };
         if let Some(mut material) = materials.get_mut(&handle.0)
             && material.layer.flash_opacity != opacity
