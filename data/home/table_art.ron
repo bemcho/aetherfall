@@ -9,8 +9,8 @@
         // The modeled door faces south at zero yaw.
         (id: "weigh_house_pilot", module: hall_bay, anchor: Place(WeighHouse),
             offset_m: (0, 0, 0), yaw_deg: 0, scale: 1),
-        // The tank top meets the underside of the slab near the south rim.
+        // A pipe spans the gap to the slab so the tank's lower portion clears the south rim.
         (id: "hanging_tank_pilot", module: tank, anchor: Underside,
-            offset_m: (-270, 380, -44), yaw_deg: 0, scale: 1),
+            offset_m: (-270, 380, -74), yaw_deg: 0, scale: 1),
     ],
 )
