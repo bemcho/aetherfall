@@ -446,7 +446,7 @@ fn home(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, theme: 
     let proved = ledger
         .discoveries
         .values()
-        .filter(|&&state| state == DiscoveryState::Proved)
+        .filter(|state| state.is_proved_before_free())
         .count();
     let running = ledger
         .discoveries
@@ -535,7 +535,10 @@ fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Opti
     let data = sim.data();
     let research = &data.jobs.long_count;
     if bench.id.0 == research.bench
-        && ledger.discoveries.get(&research.discovery) == Some(&DiscoveryState::Proved)
+        && ledger
+            .discoveries
+            .get(&research.discovery)
+            .is_some_and(|state| state.is_proved_before_free())
     {
         let entry = data
             .entry(&research.discovery)
@@ -903,7 +906,8 @@ mod tests {
         tap(&mut app, KeyCode::F5);
         let ledger = home_sim(&app).ledger();
         assert_eq!(ledger.day, 11);
-        assert_eq!(ledger.discoveries["PLA-2c"], DiscoveryState::Proved);
+        // At the dawn of day 11 the Keepers and the rival file (V2 L1540, R62-R65).
+        assert_eq!(ledger.discoveries["PLA-2c"], DiscoveryState::Docketed);
         assert!(ledger.benches[0].project.is_none());
         assert_eq!(ledger.nets_rounds, 1);
         let nets = &ledger.projects[&ledger.benches[1].project.unwrap()];
