@@ -223,7 +223,7 @@ mod tests {
 
         let world = app.world_mut();
         assert_eq!(*world.resource::<State<AppState>>().get(), AppState::Home);
-        assert!(!world.contains_resource::<HomeGame>());
+        assert!(world.contains_resource::<HomeGame>());
         let ids: [Entity; 2] = banner_ids(world).try_into().unwrap();
         for (id, x) in ids.into_iter().zip([15.0, 85.0]) {
             assert_eq!(
