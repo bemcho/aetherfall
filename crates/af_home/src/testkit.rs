@@ -7,11 +7,11 @@ use crate::{
     measures::{BuildFrom, Cause, CauseLine, Measures, TrustReason},
     sim::{HomeSetup, HomeSim},
     time::{Day, HomeTick, TICKS_PER_DAY, dawn_of, dusk_of},
-    trace::{HomeLog, run_to_block},
+    trace::{HomeLog, replay_steps, run_to_block},
     weighing::WeighingReport,
 };
 use af_cards::use_row::{Area, Measure};
-use af_sim::{ids::Faction, outcome::EndReason};
+use af_sim::{fixed::Aether60, ids::Faction, outcome::EndReason};
 
 /// A finished match with the given outcome and Standing, and zero report counters.
 pub fn weighing_report(
@@ -96,6 +96,31 @@ pub fn report_d() -> WeighingReport {
     )
 }
 
+/// A win at the Command Core for `winner`: Carried (HA 3.19).
+pub fn carried(winner: Faction) -> WeighingReport {
+    report(
+        Some(winner),
+        EndReason::CommandCore,
+        (1050, 450),
+        (3, 2),
+        (2, 3),
+        (250, 300),
+    )
+}
+
+/// A win on Timeout for `winner` with the loser at half the winner's Standing: Weighed close
+/// (450 x 2 >= 900; HA 3.19).
+pub fn close(winner: Faction) -> WeighingReport {
+    report(
+        Some(winner),
+        EndReason::Timeout,
+        (900, 450),
+        (3, 2),
+        (2, 3),
+        (410, 200),
+    )
+}
+
 fn per_faction<T>((tidewardens, ironcrown): (T, T)) -> PerFaction<T> {
     PerFaction {
         tidewardens,
@@ -129,6 +154,56 @@ pub fn to_gate_logged(sim: &mut HomeSim, area: Area, log: &mut HomeLog) {
         [Prompt::AwaitResult],
         "not at the gate"
     );
+}
+
+/// A home on day 16 with a covenant: `to_gate` for `area`, the match recorded as `report` and
+/// the Say dismissed, so the clock runs again (HA 3.19).
+pub fn to_covenant(sim: &mut HomeSim, area: Area, report: WeighingReport) {
+    to_gate(sim, area);
+    act_accepted(sim, HomeAction::RecordWeighing(report));
+    act_accepted(sim, HomeAction::Dismiss(Prompt::Say));
+}
+
+/// Runs with no commands until the clock stops, and panics unless "Close the Month" is open.
+pub fn run_to_close(sim: &mut HomeSim) {
+    let close_dawn = dawn_of(sim.data().clock.month_days + 1);
+    run_to_block(sim, close_dawn.saturating_sub(sim.tick()) + 1);
+    assert!(
+        sim.ledger().prompts.contains(&Prompt::Close),
+        "home blocked at tick {} before the close: {:?}",
+        sim.tick(),
+        sim.ledger().prompts
+    );
+}
+
+/// The same home with `aether` in the purse, reloaded through its save (HA 3.19).
+pub fn with_purse(sim: &HomeSim, aether: Aether60) -> HomeSim {
+    let mut save = sim.save();
+    save.state.ledger.aether = aether;
+    HomeSim::from_save(sim.data().clone(), save).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Replays `log` on the builtin data as `run_log` does, keeping each event with the tick of the
+/// step that raised it (HA 3.19).
+pub fn replay_events(log: &HomeLog, until: HomeTick) -> (HomeSim, Vec<(HomeTick, HomeEvent)>) {
+    let mut sim = home_with(HomeData::builtin().unwrap(), log.setup.clone());
+    let mut events = vec![];
+    replay_steps(&mut sim, log, until, |before, sim| {
+        events.extend(sim.events().iter().map(|event| (before, event.clone())));
+    });
+    (sim, events)
+}
+
+/// Whether the step at `tick` raised `event`.
+pub fn at(events: &[(HomeTick, HomeEvent)], tick: HomeTick, event: &HomeEvent) -> bool {
+    events.contains(&(tick, event.clone()))
+}
+
+/// Steps `action` at the current tick and asserts it was accepted.
+fn act_accepted(sim: &mut HomeSim, action: HomeAction) {
+    let tick = sim.tick();
+    let refused = refusal(&act(sim, action.clone()));
+    assert_eq!(refused, None, "{action:?} was refused at tick {tick}");
 }
 
 /// Steps `action` at the current tick, asserts it was accepted and pushes it on `log`.
@@ -560,6 +635,43 @@ mod tests {
             assert_eq!(hashes.last(), Some(&staged_hash), "{which:?}");
         }
         assert_eq!(staged_log(Staged::EditedBoard), None);
+    }
+
+    #[test]
+    fn to_covenant_returns_on_day_16_with_a_covenant_and_the_clock_running() {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::Science, carried(Faction::Tidewardens));
+        assert_eq!(sim.day(), 16);
+        assert!(!sim.blocked());
+        let covenant = sim
+            .ledger()
+            .covenant
+            .as_ref()
+            .expect("the Say made a covenant");
+        assert_eq!(covenant.use_id, "PLA-2c.Science");
+    }
+
+    #[test]
+    fn with_purse_sets_only_the_purse() {
+        let sim = home();
+        let other = with_purse(&sim, aether(100));
+        assert_eq!(other.ledger().aether, aether(100));
+        assert_eq!(other.tick(), sim.tick());
+    }
+
+    #[test]
+    fn replay_events_of_a_logged_run_reaches_the_same_state() {
+        let mut sim = home();
+        let mut log = HomeLog::new(sim.data().hash(), None, sim.setup().clone());
+        to_gate_logged(&mut sim, Area::Science, &mut log); // ends blocked at the gate
+        // The gate opens inside the held step at its own tick, so the replay may run one tick
+        // past it; replay_steps stops there because a held step does not move the tick.
+        let (again, events) = replay_events(&log, sim.tick() + 1);
+        assert_eq!(
+            (again.tick(), again.state_hash()),
+            (sim.tick(), sim.state_hash())
+        );
+        assert!(at(&events, 0, &HomeEvent::DayBegan { day: 1 }));
     }
 
     #[test]
