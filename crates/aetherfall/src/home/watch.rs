@@ -87,14 +87,15 @@ impl WatchView {
 }
 
 /// Mounts V on the Table camera, and lands Home's looks on the Table's orbit. V is a view, not a
-/// `HomeAction`: it works while the clock is paused, while replaying and with a card open.
+/// `HomeAction`: it works while the clock is paused, while replaying and with a card open, so it
+/// runs ahead of `HomeSystems::Input`, which the driver turns off during a replay.
 pub(crate) fn add_watch(app: &mut App) {
     app.init_resource::<WatchView>()
         .add_message::<LookAt>()
         .add_systems(
             Update,
             hold_watch_stair
-                .in_set(HomeSystems::Input)
+                .before(HomeSystems::Input)
                 .run_if(in_state(AppState::Home))
                 .run_if(resource_exists::<CameraBounds>),
         )
@@ -230,6 +231,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
+            driver::HomeReplay,
             home_app_mounting,
             hud::{FLY_HOLD_MS, add_hud},
             layout::{builtin_table, table_orbit},
@@ -419,7 +421,8 @@ mod tests {
 
     #[test]
     fn releasing_v_restores_the_table_view_and_bounds_in_any_state() {
-        // Review Focus 5: the clock paused, a blocking prompt open, and a fly-to pending.
+        // Review Focus 5: the clock paused, a blocking prompt open, a fly-to pending, and a
+        // replay running (R31), which turns off HomeSystems::Input.
         let paused = watch_app(staged(Staged::ShelfDayEight));
         let start_card = home();
         assert!(start_card.ledger().prompts.contains(&Prompt::StartCard));
@@ -430,9 +433,11 @@ mod tests {
             queue.stops.push_back(Place::WeighHouse);
             queue.next_in_ms = FLY_HOLD_MS;
         }
+        let mut replaying = watch_app(staged(Staged::ShelfDayEight));
+        replaying.insert_resource(HomeReplay { until: None });
         let table = CameraBounds::table(&builtin_table());
 
-        for mut app in [paused, with_card, flying] {
+        for mut app in [paused, with_card, flying, replaying] {
             let before = orbit(&mut app);
             let cursor = new_cursor(&app);
             v(&mut app, ButtonState::Pressed);
