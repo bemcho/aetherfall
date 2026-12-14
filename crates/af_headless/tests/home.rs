@@ -76,6 +76,12 @@ fn changed_hashes() -> String {
     text.replace_range(start..start + 1, digit);
     text
 }
+fn stale_data_header(text: &str) -> String {
+    let mut stale = text.to_owned();
+    let start = stale.find("data=").unwrap() + 5;
+    stale.replace_range(start..start + 16, "0000000000000000");
+    stale
+}
 fn expect_summary(stdout: &str, prefix: &str) {
     let hash = stdout.trim_end().strip_prefix(prefix).unwrap();
     assert_eq!(hash.len(), 16);
@@ -147,10 +153,7 @@ fn home_run_of_a_log_that_never_dismisses_the_start_card_stops_at_tick_1() {
 #[test]
 fn home_run_of_a_log_with_other_data_warns_and_runs() {
     let dir = Scratch::new();
-    let mut text = read("log");
-    let start = text.find("data=").unwrap() + 5;
-    text.replace_range(start..start + 16, "0000000000000000");
-    let log = dir.write("log", &text);
+    let log = dir.write("log", &stale_data_header(&read("log")));
     let (out, err) = check(run(&log).args(["--until-day", "1", "--print", "hashes"]), 0);
     assert!(err.contains("warning: the home log was recorded with other data"));
     assert_eq!(
@@ -164,9 +167,10 @@ fn home_run_summary_reads_the_end_of_the_month() {
     expect_summary(&out, "home run: tick 10800, day 46, Dawn, hash ");
 }
 #[test]
-fn home_rerecord_rewrites_the_hashes_from_the_log() {
+fn home_rerecord_all_rewrites_the_hashes_and_refreshes_the_header() {
     let dir = Scratch::new();
-    dir.write("log", &read("log"));
+    let expected_log = read("log");
+    let log = dir.write("log", &stale_data_header(&expected_log));
     let hashes = dir.write(
         "hashes",
         &changed_hashes().replace(&format!("layout {HOME_LAYOUT_VERSION}"), "layout 0"),
@@ -182,6 +186,57 @@ fn home_rerecord_rewrites_the_hashes_from_the_log() {
         format!("home rerecorded copy: 12 lines, layout {HOME_LAYOUT_VERSION}\n")
     );
     assert_eq!(fs::read_to_string(hashes).unwrap(), read("hashes"));
+    assert_eq!(fs::read_to_string(log).unwrap(), expected_log);
+}
+#[test]
+fn home_rerecord_one_creates_the_first_hashes_and_changes_only_the_data_header() {
+    let dir = Scratch::new();
+    // Keep CRLF and an unterminated final command to catch regeneration of the log body.
+    let original = read("log").trim_end().replace('\n', "\r\n");
+    let log = dir.write("log", &stale_data_header(&original));
+    let hashes = log.with_extension("hashes");
+    assert!(!hashes.exists());
+
+    let (out, _) = check(cli("home-rerecord").arg(&log).args(["--until", "120"]), 0);
+    assert_eq!(
+        out,
+        format!("home rerecorded copy: 2 lines, layout {HOME_LAYOUT_VERSION}\n")
+    );
+    let expected_hashes = read("hashes")
+        .lines()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert_eq!(fs::read_to_string(&hashes).unwrap(), expected_hashes);
+    assert_eq!(fs::read_to_string(&log).unwrap(), original);
+    let (_, warning) = check(cli("home-replay").arg(&log).arg("--hashes").arg(&hashes), 0);
+    assert!(warning.is_empty());
+}
+#[test]
+fn home_rerecord_one_rejects_an_invalid_end_without_creating_hashes() {
+    let dir = Scratch::new();
+    let original = stale_data_header(&read("log"));
+    let log = dir.write("log", &original);
+    for (tick, message) in [
+        ("0", "positive home tick"),
+        ("61", "not a hash tick"),
+        ("4294967295", "exceeds the home calendar"),
+    ] {
+        let (_, err) = check(cli("home-rerecord").arg(&log).args(["--until", tick]), 2);
+        assert!(err.contains(message), "{err}");
+        assert!(!log.with_extension("hashes").exists());
+        assert_eq!(fs::read_to_string(&log).unwrap(), original);
+    }
+}
+#[test]
+fn home_rerecord_keeps_the_header_when_the_hashes_cannot_be_written() {
+    let dir = Scratch::new();
+    let original = stale_data_header(&read("log"));
+    let log = dir.write("log", &original);
+    fs::create_dir(log.with_extension("hashes")).unwrap();
+    check(cli("home-rerecord").arg(&log).args(["--until", "120"]), 2);
+    assert_eq!(fs::read_to_string(log).unwrap(), original);
 }
 #[test]
 fn a_missing_log_exits_2_naming_it() {
@@ -224,7 +279,17 @@ fn home_replay_without_hashes_uses_the_supplied_data() {
             .arg(&dir.0),
         0,
     );
-    assert!(err.contains("other data"));
+    let logged = af_home::trace::HomeLog::from_text(&read("log"))
+        .unwrap()
+        .data_hash;
+    let loaded = af_home::data::HomeData::from_dir(&dir.0).unwrap().hash();
+    assert_ne!(logged, loaded);
+    assert_eq!(
+        err.trim_end(),
+        format!(
+            "warning: the home log was recorded with other data (log {logged:016x}, loaded {loaded:016x})"
+        )
+    );
     assert_eq!(out.lines().count(), 60);
     assert!(out.lines().last().unwrap().starts_with("3600 "));
 }
@@ -232,10 +297,8 @@ fn home_replay_without_hashes_uses_the_supplied_data() {
 #[test]
 fn home_rerecord_preserves_the_fixture_when_a_block_prevents_reaching_its_end() {
     let dir = Scratch::new();
-    dir.write(
-        "log",
-        &read("log").lines().take(2).collect::<Vec<_>>().join("\n"),
-    );
+    let original = stale_data_header(&read("log").lines().take(2).collect::<Vec<_>>().join("\n"));
+    let log = dir.write("log", &original);
     let hashes = dir.write("hashes", &read("hashes"));
     let (_, err) = check(
         cli("home-rerecord")
@@ -245,6 +308,7 @@ fn home_rerecord_preserves_the_fixture_when_a_block_prevents_reaching_its_end() 
     );
     assert!(err.contains("720"));
     assert_eq!(fs::read_to_string(hashes).unwrap(), read("hashes"));
+    assert_eq!(fs::read_to_string(log).unwrap(), original);
 }
 
 #[test]
