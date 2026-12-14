@@ -439,6 +439,12 @@ mod tests {
         table.place_box(Place::BenchHall(BenchId(bench))).centre_m
     }
 
+    /// The screen point of the centre of Bench `bench`'s hall.
+    fn hall_screen_point(app: &mut App, bench: u8) -> Vec2 {
+        let centre = hall_centre(app, bench);
+        screen_point(app, centre)
+    }
+
     fn move_cursor(app: &mut App, window: Entity, at: Vec2) {
         app.world_mut()
             .get_mut::<Window>(window)
@@ -496,7 +502,7 @@ mod tests {
     fn a_click_on_bench_1s_hall_selects_bench_1() {
         let scratch = Scratch::new("home-click-bench-1");
         let (mut app, window) = viewed_live_home(&scratch);
-        let hall = screen_point(&mut app, hall_centre(&app, 0));
+        let hall = hall_screen_point(&mut app, 0);
         let (camera, eye, _) = home_camera(app.world_mut());
         let table = &app.world().resource::<HomeLook>().table;
         assert_eq!(
@@ -518,7 +524,7 @@ mod tests {
     fn a_selected_hall_wears_the_squads_selection_colour() {
         let scratch = Scratch::new("home-hall-colour");
         let (mut app, window) = viewed_live_home(&scratch);
-        let hall = screen_point(&mut app, hall_centre(&app, 1));
+        let hall = hall_screen_point(&mut app, 1);
         left_drag(&mut app, window, hall, hall);
         assert_eq!(
             hall_colours(&mut app),
@@ -530,7 +536,7 @@ mod tests {
     fn a_click_off_every_place_clears_the_selection() {
         let scratch = Scratch::new("home-click-off");
         let (mut app, window) = viewed_live_home(&scratch);
-        let hall = screen_point(&mut app, hall_centre(&app, 0));
+        let hall = hall_screen_point(&mut app, 0);
         left_drag(&mut app, window, hall, hall);
         // The deck between the two halls is no place's footprint.
         let gap = screen_point(&mut app, [45, 270]);
@@ -579,8 +585,8 @@ mod tests {
     fn a_left_drag_does_not_move_the_camera() {
         let scratch = Scratch::new("home-left-drag-camera");
         let (mut app, window) = viewed_live_home(&scratch);
-        let from = screen_point(&mut app, hall_centre(&app, 0));
-        let to = screen_point(&mut app, hall_centre(&app, 1));
+        let from = hall_screen_point(&mut app, 0);
+        let to = hall_screen_point(&mut app, 1);
         let (_, _, before) = home_camera(app.world_mut());
 
         press_left_at(&mut app, window, from);
