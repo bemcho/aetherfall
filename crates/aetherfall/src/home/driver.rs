@@ -491,7 +491,7 @@ mod tests {
     use crate::{
         args,
         driver::{self as battle, build_match},
-        home::{add_home, home_app_with, input::fast_speed_lock_line},
+        home::{add_home, home_app_with, input::fast_speed_lock_line, reach_tick},
         tests::{FRAME, Scratch, base_app, launch_app_with, tap},
         ui_theme::add_ui_theme,
     };
@@ -540,17 +540,6 @@ mod tests {
         for _ in 0..count {
             app.update();
         }
-    }
-
-    fn reach_tick(app: &mut App, target: HomeTick) {
-        let remaining = target.saturating_sub(game(app).sim.tick());
-        for _ in 0..remaining * FIXED_STEPS_PER_HOME_TICK {
-            if game(app).sim.tick() >= target {
-                break;
-            }
-            app.update();
-        }
-        assert_eq!(game(app).sim.tick(), target);
     }
 
     fn enqueue(app: &mut App, action: HomeAction) {
