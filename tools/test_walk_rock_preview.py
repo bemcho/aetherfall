@@ -23,6 +23,7 @@ INCOMPLETE_SHOTS = (
     ("black", "black frame"),
     ("hud-only", "Table missing"),
     ("buildings-without-deck", "Table missing"),
+    ("deck-only", "lower platform missing"),
 )
 LIGHT_MESSAGES = ("Home light dawn", "Home light night", "Home light original")
 LIGHT_SHOTS = ("home-light-dawn", "home-light-night", "home-light-original")
@@ -110,6 +111,12 @@ class RockPreviewWalkTests(unittest.TestCase):
         write_preview_frames(cls.frames)
         shutil.copyfile(cls.frames / "rock-preview-battle-1.png", cls.frames / f"rock-preview-{BATTLE_SELECTED}.png")
         startup_path = cls.frames / "rock-preview-home-start.png"
+        # The deck can fill the Table before the untextured platform draws.
+        shutil.copyfile(startup_path, cls.frames / "rock-preview-deck-only.png")
+        for path in cls.frames.glob("rock-preview-home-*.png"):
+            with Image.open(path) as frame:
+                ImageDraw.Draw(frame).rectangle((182, 586, 1023, 670), fill=(51, 51, 51))
+                frame.save(path)
         for shot in WARMUP_SHOTS:
             shutil.copyfile(startup_path, cls.frames / f"rock-preview-{shot}.png")
         (cls.frames / "rock-preview-truncated.png").write_bytes(startup_path.read_bytes()[:-32])
@@ -267,7 +274,19 @@ class RockPreviewWalkTests(unittest.TestCase):
                     self.assertIn(f"{shot}: Table visible", result.stdout)
                 self.assertIn("Rock City pixels: F4 reset", result.stdout)
 
-    def test_rejects_missing_table_or_black_at_either_required_sample(self):
+    def test_partial_scene_at_one_second_keeps_complete_three_second_evidence(self):
+        result, _, _ = self.run_walk(copies={"home-warmup-early": "deck-only"})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("home-warmup-early: lower platform missing (100.00% Table coverage", result.stdout)
+        for target in ("home-start", "home-light-original"):
+            self.assertIn(f"Startup restoration (home-warmup-later -> {target})", result.stdout)
+
+    def test_rejects_platform_disappearing_during_warmup(self):
+        result, _, _ = self.run_walk(copies={"home-warmup-later": "deck-only"})
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("home-warmup-later: lower platform missing", result.stderr)
+
+    def test_rejects_incomplete_scene_at_either_required_sample(self):
         for source, status in INCOMPLETE_SHOTS:
             for failed in (STARTUP_SHOTS[2:], STARTUP_SHOTS[-1:]):
                 with self.subTest(source=source, failed=failed):
@@ -286,6 +305,14 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertIn(f"{shot}: Table visible", result.stdout)
                 self.assertIn(f"Startup restoration ({shot} -> home-start)", result.stderr)
                 self.assertIn("expected 0% to 2%", result.stderr)
+
+    def test_first_complete_frame_after_partial_scene_must_match(self):
+        result, _, _ = self.run_walk(copies={
+            "home-warmup-early": "deck-only", "home-warmup-later": "rendered-mismatch",
+        })
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("Startup restoration (home-warmup-later -> home-start)", result.stderr)
+        self.assertIn("expected 0% to 2%", result.stderr)
 
     def test_rendered_startup_mismatch_still_fails_f4_reset(self):
         copies = dict.fromkeys(WARMUP_SHOTS, "black")

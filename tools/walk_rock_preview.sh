@@ -141,6 +141,9 @@ from check_rock_preview import MAX_RESTORED, SIZE, TABLE, changed_percent, check
 
 directory = Path(output)
 warmup_shots = shots[:-2]
+# Inside the untextured lower platform, below the Stillworks label and
+# outside the masonry deck. This strip stays clear until the gray meshes draw.
+LOWER_PLATFORM = (220, 630, 1020, 660)
 
 
 def load(shot):
@@ -157,12 +160,16 @@ try:
         frame = load(shot)
         black = frame.getbbox() is None
         coverage = 0.0 if black else changed_percent(frame, clear, TABLE)
+        platform = changed_percent(frame, clear, LOWER_PLATFORM)
         status = "Table visible"
         if black:
             status = "black frame"
         elif coverage < 50:
             status = "Table missing"
-        print(f"Rock City startup: {shot}: {status} ({coverage:.2f}% Table coverage)")
+        elif platform < 50:
+            status = "lower platform missing"
+        print(f"Rock City startup: {shot}: {status} ({coverage:.2f}% Table coverage, "
+              f"{platform:.2f}% lower platform coverage)")
         if status == "Table visible":
             rendered[shot] = frame
         elif shot not in warmup_shots or rendered:
