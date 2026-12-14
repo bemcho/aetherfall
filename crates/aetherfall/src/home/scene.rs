@@ -15,6 +15,7 @@ use super::{
     art::{glow::GlowInsert, surface::Surface},
     driver::{HomeEventMsg, HomeGame, HomeLook},
     layout::{Place, TableLayout, segment_pose},
+    pick::HomeSelection,
     text::HomeText,
     views::case_at_vault,
 };
@@ -25,10 +26,12 @@ use crate::{
 };
 
 const DECK_GREY: Color = Color::srgb(0.35, 0.35, 0.35);
-const PLACE_GREY: Color = Color::srgb(0.54, 0.54, 0.54);
+pub(super) const PLACE_GREY: Color = Color::srgb(0.54, 0.54, 0.54);
 const WINDOW_GREY: Color = Color::srgb(0.45, 0.45, 0.45);
 const STAIR_GREY: Color = Color::srgb(0.42, 0.42, 0.42);
 const SILHOUETTE_GREY: Color = Color::srgb(0.19, 0.19, 0.19);
+// The battle squads' selection ring colour (sync.rs RING_COLOR, private there) for selected halls.
+pub(super) const SELECTED_HALL: Color = Color::srgb(0.54, 0.96, 0.76);
 const STAIR_STRIP_HEIGHT_M: f32 = 1.0;
 // The central window at (60 m east, 160 m south) in the opening view.
 const PREVIEW_AMBER_WINDOW: u8 = 25;
@@ -52,6 +55,10 @@ pub struct PlaceView(
     )]
     pub Place,
 );
+
+/// A Bench hall's box, which wears the selection colour while its Bench is selected.
+#[derive(Component)]
+pub struct HallView(pub BenchId);
 
 #[derive(Component)]
 pub struct WindowBox(
@@ -168,6 +175,15 @@ pub(crate) fn spawn_table(
                         ));
                     }
                 });
+        } else if let Place::BenchHall(bench) = place.place {
+            // Each hall owns its material, so a selection recolours that hall alone.
+            let hall_material = materials.add(PLACE_GREY);
+            commands.spawn((
+                ChildOf(geometry),
+                PlaceView(place.place),
+                HallView(bench),
+                mesh_box(&cube, &hall_material, grounded_box(foot, size)),
+            ));
         } else {
             let mut building = commands.spawn((
                 ChildOf(geometry),
@@ -429,6 +445,27 @@ fn move_sealed_case(
             commands.entity(case).remove::<CaseMove>();
         } else {
             transform.translation = step.from.lerp(step.to, progress);
+        }
+    }
+}
+
+/// Draws each selected Bench's hall in the selection colour and the others in place grey.
+pub(super) fn show_selected_halls(
+    selection: Res<HomeSelection>,
+    halls: Query<(&HallView, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (hall, material) in &halls {
+        let colour = if selection.benches.contains(&hall.0) {
+            SELECTED_HALL
+        } else {
+            PLACE_GREY
+        };
+        // AssetMut marks a change only when written, so an unchanged hall stays quiet.
+        if let Some(mut current) = materials.get_mut(&material.0)
+            && current.base_color != colour
+        {
+            current.base_color = colour;
         }
     }
 }

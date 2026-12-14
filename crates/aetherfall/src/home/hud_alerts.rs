@@ -10,7 +10,7 @@ use af_home::{
     command::{HomeAction, HomeEvent},
     time::{HomeTick, day_of},
 };
-use bevy::{prelude::*, ui_widgets::Activate};
+use bevy::{prelude::*, text::LineHeight, ui_widgets::Activate};
 use gt_settings::{Actions, settings_closed};
 
 use super::{
@@ -28,7 +28,7 @@ use crate::{
     Action, AppState,
     driver::LookAt,
     pause::pause_closed,
-    ui_theme::{UiFont, UiTheme},
+    ui_theme::{SURFACE_BORDER_PX, UiFont, UiTheme},
     widgets::{self, Corner},
 };
 
@@ -321,17 +321,50 @@ fn sync_selection_panel(
     });
 }
 
-/// The panel's place: the bottom right corner, growing upward, with its own width and gap.
+/// The panel's place: the bottom right corner above the live key hint, growing upward, with its
+/// own width and gap.
 fn panel_node() -> Node {
     Node {
         position_type: PositionType::Absolute,
         right: Val::Px(widgets::PANEL_MARGIN_PX),
-        bottom: Val::Px(widgets::PANEL_MARGIN_PX),
+        bottom: Val::Px(panel_bottom_px()),
         width: Val::Px(PANEL_WIDTH_PX),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(PANEL_GAP_PX),
         padding: UiRect::all(Val::Px(widgets::PANEL_PAD_PX)),
         ..default()
+    }
+}
+
+/// The panel's bottom offset: the live key hint's own margin and height, then one more margin as
+/// the gap, so the panel stands clear of the hint that shares its corner.
+fn panel_bottom_px() -> f32 {
+    widgets::PANEL_MARGIN_PX + live_key_hint_height_px() + widgets::PANEL_MARGIN_PX
+}
+
+/// The live key hint chip's height: one small-text line at Bevy's default line height inside the
+/// chip padding and surface border, top and bottom (13 × 1.2 + 4 + 4 + 1 + 1 = 25.6 px).
+fn live_key_hint_height_px() -> f32 {
+    let padding = widgets::CHIP_PADDING;
+    one_line_px(widgets::SMALL_TEXT_PX)
+        + pixels(padding.top)
+        + pixels(padding.bottom)
+        + 2.0 * SURFACE_BORDER_PX
+}
+
+/// The height of one line of `text_px` text at Bevy's default line height.
+fn one_line_px(text_px: f32) -> f32 {
+    match LineHeight::default() {
+        LineHeight::RelativeToFont(scale) => text_px * scale,
+        LineHeight::Px(px) => px,
+    }
+}
+
+/// A widget length that is set in pixels.
+fn pixels(length: Val) -> f32 {
+    match length {
+        Val::Px(px) => px,
+        other => panic!("the chip padding is set in pixels, not {other:?}"),
     }
 }
 
@@ -749,7 +782,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            home_app_with,
+            KeyHint, home_app_with,
             hud::{fly_line, fly_to},
             layout::builtin_table,
             pick::HomeSelection,
@@ -823,12 +856,64 @@ mod tests {
             .get_cursor_current()
     }
 
+    const SCREEN: Vec2 = Vec2::new(1280.0, 720.0);
+
+    /// A corner node's length, with a percentage taken of `base_px`.
+    fn resolved(length: Val, base_px: f32) -> f32 {
+        match length {
+            Val::Px(px) => px,
+            Val::Percent(percent) => base_px * percent / 100.0,
+            other => panic!("the corner nodes are set in pixels or percent, not {other:?}"),
+        }
+    }
+
+    /// The screen rectangle, y down, of a node anchored at the bottom right corner.
+    fn bottom_right_rect(node: &Node, size: Vec2) -> Rect {
+        let right = SCREEN.x - resolved(node.right, SCREEN.x);
+        let bottom = SCREEN.y - resolved(node.bottom, SCREEN.y);
+        Rect::new(right - size.x, bottom - size.y, right, bottom)
+    }
+
+    /// The node `bundle` spawns, with the padding and border its widget helper adds.
+    fn spawned_node(bundle: impl Bundle) -> Node {
+        let mut world = World::new();
+        let entity = world.spawn(bundle).id();
+        world
+            .get::<Node>(entity)
+            .cloned()
+            .expect("a UI bundle has a Node")
+    }
+
     fn expected_look(place: Place) -> [f32; 3] {
         as_meters(fly_to(&builtin_table(), place))
     }
 
     fn as_meters(look: LookAt) -> [f32; 3] {
         [look.x_m, look.y_m, look.distance_m]
+    }
+
+    #[test]
+    fn the_selection_panel_stands_clear_of_the_live_key_hint_at_1280_by_720() {
+        let hint = KeyHint::live_home();
+        let hint_node = spawned_node(widgets::chip_at(hint.node, ()));
+        let hint_height = one_line_px(hint.text_px)
+            + resolved(hint_node.padding.top, SCREEN.x)
+            + resolved(hint_node.padding.bottom, SCREEN.x)
+            + resolved(hint_node.border.top, SCREEN.x)
+            + resolved(hint_node.border.bottom, SCREEN.x);
+        let hint_width = resolved(hint_node.max_width, SCREEN.x);
+        let hint_rect = bottom_right_rect(&hint_node, Vec2::new(hint_width, hint_height));
+
+        let panel = spawned_node(widgets::panel_at(panel_node()));
+        // The panel grows upward, so it may reach the top of the screen.
+        let panel_height = SCREEN.y - resolved(panel.bottom, SCREEN.y);
+        let panel_width = resolved(panel.width, SCREEN.x);
+        let panel_rect = bottom_right_rect(&panel, Vec2::new(panel_width, panel_height));
+
+        assert!(
+            hint_rect.intersect(panel_rect).is_empty(),
+            "the hint {hint_rect:?} and the panel {panel_rect:?} overlap"
+        );
     }
 
     #[test]
