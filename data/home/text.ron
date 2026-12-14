@@ -305,6 +305,10 @@
     // The Tally Wall's line (V2 L2073; MOCK SayCard). The spec fixes the content, not the wording.
     "tally.head": (text: "{date}: {discovery}, {result}, {first} to {second}", draft: true, source: "V2 L2073; MOCK SayCard"),
     "tally.tender": (text: "{faction}: {area}, {use}", draft: true, source: "V2 L2073; MOCK SayCard"),
+    // The covenant use props on the Table and the board's line (M13 Task 12; tree B 4.4, V2 L1547).
+    "use_lines.PLA-2c.Science": (text: "Count House tables: Planetary research 20% faster", source: "V2 L3426"),
+    "trim_number": (text: "Relics trimmed this Month: {n}", draft: true, source: "V2 L3425; the number's meaning (n is the raised impostors) is M13 Task 12's"),
+    "board_lines.Open Almanac": (text: "Tide tables: posted", source: "V2 L1547"),
     // The day-16 Bench panel (M13 Task 11; MOCK SayCard, "Both Benches are free"; V2 L1569, R58).
     // The notes are keyed by job kind; a note shows only while a job of its kind is offered.
     "bench_panel.title": (text: "Both Benches are free", source: "V2 L1569; MOCK SayCard"),
