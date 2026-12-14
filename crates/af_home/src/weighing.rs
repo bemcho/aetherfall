@@ -426,7 +426,8 @@ mod tests {
         let mut once = recorded();
         let ev = act(&mut twice, HomeAction::RecordWeighing(a_weighed_report()));
         act_nothing(&mut once);
-        assert_eq!(refusal(&ev), Some(HomeRefusal::NoGate));
+        // M13: the Say follows the gate, and its open card holds the clock (HA 3.15 item 2).
+        assert_eq!(refusal(&ev), Some(HomeRefusal::Blocked));
         assert_eq!(
             (twice.tick(), twice.state_hash()),
             (once.tick(), once.state_hash())
