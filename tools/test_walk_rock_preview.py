@@ -10,13 +10,20 @@ import tempfile
 import textwrap
 import unittest
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from test_check_rock_preview import write_preview_frames
 
 
 SCRIPT = Path(__file__).with_name("walk_rock_preview.sh").resolve()
-PAUSE_SAMPLES = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
+WARMUP_SHOTS = ("home-warmup-early", "home-warmup-later")
+STARTUP_SHOTS = (*WARMUP_SHOTS, "home-start", "home-start-later")
+PAUSE_SAMPLES = ("home-pause", "home-pause-later", "home-resumed")
+INCOMPLETE_SHOTS = (
+    ("black", "black frame"),
+    ("hud-only", "Table missing"),
+    ("buildings-without-deck", "Table missing"),
+)
 LIGHT_MESSAGES = ("Home light dawn", "Home light night", "Home light original")
 LIGHT_SHOTS = ("home-light-dawn", "home-light-night", "home-light-original")
 NIGHT_BEFORE_BATTLE = "home-light-night-before-battle"
@@ -38,7 +45,7 @@ MARKERS = (
     "Science Bench opened", "Science Bench closed",
 )
 SHOTS = (
-    "home-start", *PAUSE_SAMPLES, *LIGHT_SHOTS, "sky-on", "sky-off", "home-overview",
+    *STARTUP_SHOTS, *PAUSE_SAMPLES, *LIGHT_SHOTS, "sky-on", "sky-off", "home-overview",
     "bench-open", "bench-progress", "home-closed", NIGHT_BEFORE_BATTLE, "battle-1",
     BATTLE_SELECTED, "home-return-1", "battle-2", "home-return-2", "bench-return",
 )
@@ -93,8 +100,31 @@ class RockPreviewWalkTests(unittest.TestCase):
         cls.frames = Path(scratch.name) / "frames"
         write_preview_frames(cls.frames)
         shutil.copyfile(cls.frames / "rock-preview-battle-1.png", cls.frames / f"rock-preview-{BATTLE_SELECTED}.png")
+        startup_path = cls.frames / "rock-preview-home-start.png"
+        for shot in WARMUP_SHOTS:
+            shutil.copyfile(startup_path, cls.frames / f"rock-preview-{shot}.png")
+        (cls.frames / "rock-preview-truncated.png").write_bytes(startup_path.read_bytes()[:-32])
         Image.new("RGB", (1280, 719)).save(cls.frames / "rock-preview-wrong-size.png")
         Image.new("RGB", (1280, 720)).save(cls.frames / "rock-preview-wrong-format.png", "JPEG")
+        Image.new("RGB", (1280, 720)).save(cls.frames / "rock-preview-black.png")
+
+        hud = Image.new("RGB", (1280, 720), (13, 13, 18))
+        draw = ImageDraw.Draw(hud)
+        draw.rectangle((16, 16, 398, 42), fill=(39, 48, 59))
+        draw.line(((180, 408), (294, 60), (985, 60), (1100, 408), (180, 408)), fill="grey", width=5)
+        draw.line(((640, 62), (640, 408)), fill="grey", width=5)
+        buildings = ((322, 143), (509, 79), (745, 138), (399, 329), (607, 329))
+        for x, y in buildings:
+            draw.rectangle((x, y, x + 96, y + 22), fill=(39, 48, 59))
+            draw.text((x + 5, y + 3), "Rock City", fill="cyan")
+        hud.save(cls.frames / "rock-preview-hud-only.png")
+        for x, y in buildings:
+            draw.rectangle((x, y + 23, x + 96, y + 65), fill="grey")
+        hud.save(cls.frames / "rock-preview-buildings-without-deck.png")
+
+        with Image.open(startup_path) as startup:
+            ImageDraw.Draw(startup).rectangle((390, 240, 560, 420), fill=(94, 88, 82))
+            startup.save(cls.frames / "rock-preview-rendered-mismatch.png")
 
     def run_walk(
         self, markers=MARKERS, *, extra_log=(), missing=None, empty=None, stale=None, status=0, copies=None,
@@ -144,7 +174,7 @@ class RockPreviewWalkTests(unittest.TestCase):
         steps = args[args.index("-i") + 1]
         self.assertEqual([
             "-t", "rock-preview", "-c", args[3],
-            "-b", "target/playtest/aetherfall", "-S", "1280x720", "-r", "Home ready", "-i", steps,
+            "-b", "target/playtest/aetherfall", "-S", "1280x720", "-r", "Home ready", "-F", "0", "-i", steps,
         ], args)
 
         def light_step(message):
@@ -152,8 +182,8 @@ class RockPreviewWalkTests(unittest.TestCase):
             return ["key:F4:0.2", rf"waitlog:^\S+\s+INFO\s+\S+:\s{pattern}$:30"]
 
         expected = [
-            r"waitlog:Home\sready:30", "sleep:1", "shot:home-start",
-            "sleep:2", "shot:home-start-later",
+            r"waitlog:Home\sready:30", "sleep:1", "shot:home-warmup-early",
+            "sleep:2", "shot:home-warmup-later", "sleep:2", "shot:home-start", "sleep:2", "shot:home-start-later",
             "key:Escape:0.2", "sleep:1", "shot:home-pause", "sleep:2", "shot:home-pause-later",
             "key:Escape:0.2", "sleep:1", "shot:home-resumed",
         ]
@@ -191,6 +221,55 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertIn("Rock City pixels: F9 Bench 1 retains progress", result.stdout)
         self.assertIn("Rock City pixels: F9 Bench 2 retains progress", result.stdout)
         self.assertIn("completed two round trips and exited cleanly", result.stdout)
+
+    def test_incomplete_warmup_recovers_and_retains_raw_captures(self):
+        for source, status in INCOMPLETE_SHOTS:
+            with self.subTest(source=source):
+                result, _, evidence = self.run_walk(copies=dict.fromkeys(WARMUP_SHOTS, source))
+                self.assertEqual(0, result.returncode, result.stderr)
+                raw_size = (self.frames / f"rock-preview-{source}.png").stat().st_size
+                for shot in WARMUP_SHOTS:
+                    self.assertIn(f"{shot}: {status}", result.stdout)
+                    self.assertEqual(raw_size, evidence[f"rock-preview-{shot}.png"])
+                for shot in STARTUP_SHOTS[-2:]:
+                    self.assertIn(f"{shot}: Table visible", result.stdout)
+                self.assertIn("Rock City pixels: F4 reset", result.stdout)
+
+    def test_rejects_missing_table_or_black_at_either_required_sample(self):
+        for source, status in INCOMPLETE_SHOTS:
+            for failed in (STARTUP_SHOTS[2:], STARTUP_SHOTS[-1:]):
+                with self.subTest(source=source, failed=failed):
+                    copies = dict.fromkeys((*WARMUP_SHOTS, *failed), source)
+                    result, _, evidence = self.run_walk(copies=copies)
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(f"{failed[0]}: {status}; expected two rendered startup samples", result.stderr)
+                    self.assertGreater(evidence[f"rock-preview-{failed[0]}.png"], 0)
+                    self.assertNotIn("exited cleanly", result.stdout)
+
+    def test_rendered_warmup_mismatch_is_not_discarded(self):
+        for shot in WARMUP_SHOTS:
+            with self.subTest(shot=shot):
+                result, _, _ = self.run_walk(copies={shot: "rendered-mismatch"})
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(f"{shot}: Table visible", result.stdout)
+                self.assertIn(f"Startup restoration ({shot} -> home-start)", result.stderr)
+                self.assertIn("expected 0% to 2%", result.stderr)
+
+    def test_rendered_startup_mismatch_still_fails_f4_reset(self):
+        copies = dict.fromkeys(WARMUP_SHOTS, "black")
+        copies.update(dict.fromkeys(STARTUP_SHOTS[-2:], "rendered-mismatch"))
+        result, _, _ = self.run_walk(copies=copies)
+
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("F4 reset (home-start -> home-light-original)", result.stderr)
+        self.assertIn("expected 0% to 2%", result.stderr)
+
+    def test_rejects_truncated_startup_png(self):
+        for shot in STARTUP_SHOTS:
+            with self.subTest(shot=shot):
+                result, _, _ = self.run_walk(copies={shot: "truncated"})
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(f"rock-preview-{shot}.png: cannot decode PNG", result.stderr)
 
     def test_fresh_duplicate_pixels_fail_the_walk_after_all_checkpoints(self):
         for shot, source, label in (
@@ -315,7 +394,7 @@ class RockPreviewWalkTests(unittest.TestCase):
 
     def test_rejects_stale_shots_when_current_capture_is_missing(self):
         for shot in (
-            "home-start", *PAUSE_SAMPLES, *LIGHT_SHOTS, NIGHT_BEFORE_BATTLE, "sky-off", BATTLE_SELECTED, "bench-return",
+            *STARTUP_SHOTS, *PAUSE_SAMPLES, *LIGHT_SHOTS, NIGHT_BEFORE_BATTLE, "sky-off", BATTLE_SELECTED, "bench-return",
         ):
             with self.subTest(shot=shot):
                 result, _, evidence = self.run_walk(missing=shot, stale=shot)
@@ -333,6 +412,14 @@ class RockPreviewWalkTests(unittest.TestCase):
                     self.assertEqual(1, result.returncode, result.stderr)
                     self.assertIn("Expected 1280x720 PNG", result.stderr)
                     self.assertIn(f"rock-preview-{shot}.png", result.stderr)
+
+    def test_rejects_startup_samples_with_wrong_size_or_format(self):
+        for shot in STARTUP_SHOTS:
+            for source, diagnostic in (("wrong-size", "expected 1280x720 PNG"), ("wrong-format", "cannot decode PNG")):
+                with self.subTest(shot=shot, source=source):
+                    result, _, _ = self.run_walk(copies={shot: source})
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(f"rock-preview-{shot}.png: {diagnostic}", result.stderr)
 
     def test_propagates_walker_failure_and_retains_log(self):
         result, _, evidence = self.run_walk(status=37)
