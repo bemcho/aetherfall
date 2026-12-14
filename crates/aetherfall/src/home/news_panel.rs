@@ -959,7 +959,8 @@ mod tests {
     use crate::ui_theme::add_ui_theme;
 
     use super::news::fixtures::{
-        ARXIV_FOOTER, EUROPE_FOOTERS, PHYSORG_FOOTER, WORLD_FIXTURE_IDS, staged_cache,
+        ARXIV_FOOTER, EUROPE_FOOTERS, HACKER_NEWS_FOOTER, PHYSORG_FOOTER, WORLD_FIXTURE_IDS,
+        staged_cache,
     };
 
     const NEWS_CACHE_FILE: &str = "news-cache.ron";
@@ -1205,9 +1206,12 @@ mod tests {
         credits
     }
 
+    /// Both's footer in feed-file order: arXiv and Phys.org, Hacker News (always credited while
+    /// active), then the six European sources.
     fn both_footer_credits_without_nasa() -> Vec<String> {
-        let mut credits = vec![PHYSORG_FOOTER.to_owned()];
-        credits.extend(european_footer_credits());
+        let world = [ARXIV_FOOTER, PHYSORG_FOOTER, HACKER_NEWS_FOOTER];
+        let mut credits = Vec::from(world.map(str::to_string));
+        credits.extend(EUROPE_FOOTERS.map(str::to_string));
         credits
     }
 
@@ -1518,6 +1522,7 @@ mod tests {
         assert_row_dates_and_fonts(&mut app, &cache, UiFont::Mono);
         assert_physorg_credit_on_each_physorg_row(&mut app);
         assert_footer_contains(&mut app, PHYSORG_FOOTER);
+        assert_footer_contains(&mut app, HACKER_NEWS_FOOTER);
 
         let (mut europe, _scratch, europe_cache) = open_fixture_panel(
             "themed-europe",
@@ -1651,7 +1656,7 @@ mod tests {
     #[test]
     fn changing_source_set_filters_the_panel_immediately_and_never_fetches_in_tests() {
         let mixed = [
-            "physorg-engineering",
+            "physorg-materials",
             "arxiv-quant-ph",
             "eso-press",
             "horizon",

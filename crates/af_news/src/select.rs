@@ -316,6 +316,10 @@ mod tests {
         format!("https://www.eso.org/public/news/eso-fixture-{number}/")
     }
 
+    fn hacker_news_link(number: u32) -> String {
+        format!("https://news.ycombinator.com/item?id={number}")
+    }
+
     /// Three phys.org items per field, on T, T-1 and T-2: eighteen items, no two alike.
     fn six_fields_of_three_days() -> Vec<NewsItem> {
         let mut items = Vec::new();
@@ -493,6 +497,53 @@ mod tests {
             ),
         ];
         assert_eq!(first_pick(&nasa), Source::Nasa, "World");
+    }
+
+    #[test]
+    fn hacker_news_fills_a_field_only_when_no_other_source_has_an_eligible_item() {
+        let newest = item(
+            Field::COM,
+            Source::HackerNews,
+            T,
+            "A compiler story from today",
+            hacker_news_link(1),
+        );
+        let rivals = [
+            (Source::PhysOrg, physorg_link(5)),
+            (Source::Nasa, nasa_link(5)),
+            (Source::Eso, eso_link(5)),
+            (Source::Arxiv, arxiv_link(5)),
+        ];
+        for (source, link) in rivals {
+            let older = item(Field::COM, source, T - 13, "An older science story", link);
+            assert_eq!(first_pick(&[newest.clone(), older]), source, "{source:?}");
+        }
+        let out_of_window = item(
+            Field::COM,
+            Source::Arxiv,
+            T - 14,
+            "A preprint older than the window",
+            arxiv_link(6),
+        );
+        let only_stale_science = [newest.clone(), out_of_window];
+        assert_eq!(first_pick(&only_stale_science), Source::HackerNews);
+
+        let mut items = six_fields_of_three_days();
+        items.retain(|row| row.field != Field::COM);
+        items.push(newest);
+        let digest = select(&items, T, &rules());
+        assert_eq!(digest.rows.len(), 8);
+        let hacker_news_rows: Vec<Field> = digest
+            .rows
+            .iter()
+            .filter(|row| row.source == Source::HackerNews)
+            .map(|row| row.field)
+            .collect();
+        assert_eq!(
+            hacker_news_rows,
+            [Field::COM],
+            "only the field no science covers"
+        );
     }
 
     #[test]
