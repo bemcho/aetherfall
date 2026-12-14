@@ -23,6 +23,12 @@ PILOT_EXTREMA = {
     "hall_bay": ((-18, 0, -15), (18, 33, 15)),
     "tank": ((-14, 0, -14), (14, 44, 14)),
 }
+PILOT_CATALOGUE = """(
+    modules: [
+        (id: hall_bay, atlas: Masonry, bounds_m: ((-18, -15, 0), (18, 15, 33)), pivot_m: (0, 0, 0)),
+        (id: tank, atlas: Metal, bounds_m: ((-14, -14, 0), (14, 14, 44)), pivot_m: (0, 0, 0)),
+    ],
+)"""
 
 
 def gltf(module="slab", atlas="masonry"):
@@ -143,6 +149,28 @@ class CheckTableKitTests(unittest.TestCase):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("30 modules in both LODs, 6 shared KTX2 maps", result.stdout)
+
+    def test_pilot_catalogue_accepts_matching_atlases(self):
+        table_art = self.root / "table_art.ron"
+        table_art.write_text(PILOT_CATALOGUE, encoding="utf-8")
+        self.assertEqual(checker.check_kit(self.root, table_art), [])
+
+    def test_pilot_catalogue_rejects_mismatched_atlases(self):
+        table_art = self.root / "table_art.ron"
+        for module, expected, actual in (
+            ("hall_bay", "Masonry", "Metal"),
+            ("tank", "Metal", "Masonry"),
+            ("hall_bay", "Masonry", "masonry"),
+        ):
+            with self.subTest(module=module, actual=actual):
+                source = PILOT_CATALOGUE.replace(
+                    f"id: {module}, atlas: {expected}", f"id: {module}, atlas: {actual}"
+                )
+                table_art.write_text(source, encoding="utf-8")
+                self.assertEqual(
+                    checker.check_kit(self.root, table_art),
+                    [f"{table_art}: {module}: expected atlas {expected}, got {actual}"],
+                )
 
     def test_pilot_reads_interleaved_positions_and_accepts_explicit_identity(self):
         path = self.root / "medium/hall_bay.glb"

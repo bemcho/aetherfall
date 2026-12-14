@@ -1,4 +1,4 @@
-"""Check Table kit inventory, GLB geometry, pilot bounds, budgets and KTX2 atlas metadata offline."""
+"""Check Table kit inventory, GLB geometry, pilot catalogue, budgets and KTX2 atlas metadata offline."""
 
 import argparse
 import json
@@ -29,7 +29,7 @@ IDENTITY_MATRIX = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
 RON_NUMBER = r"([-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)"
 RON_VEC3 = rf"\(\s*{RON_NUMBER}\s*,\s*{RON_NUMBER}\s*,\s*{RON_NUMBER}\s*,?\s*\)"
 PILOT_ROW = re.compile(
-    rf"\(\s*id\s*:\s*(\w+)\s*,\s*atlas\s*:\s*\w+\s*,"
+    rf"\(\s*id\s*:\s*(\w+)\s*,\s*atlas\s*:\s*(\w+)\s*,"
     rf"\s*bounds_m\s*:\s*\(\s*{RON_VEC3}\s*,\s*{RON_VEC3}\s*,?\s*\)\s*,"
     rf"\s*pivot_m\s*:\s*{RON_VEC3}\s*,?\s*\)"
 )
@@ -102,7 +102,13 @@ def read_pilot_bounds(path):
         try:
             ids = re.findall(rf"\bid\s*:\s*{module}\b", rows)
             require(len(ids) == 1 and module in matches, "expected one pilot row with bounds_m and pivot_m")
-            values = tuple(map(float, matches[module]))
+            actual_atlas, *coordinates = matches[module]
+            expected_atlas = next(
+                atlas.capitalize() for atlas, modules in ATLAS_MODULES.items() if module in modules
+            )
+            if actual_atlas != expected_atlas:
+                problems.append(f"{path}: {module}: expected atlas {expected_atlas}, got {actual_atlas}")
+            values = tuple(map(float, coordinates))
             lower, upper, pivot = values[:3], values[3:6], values[6:]
             require(
                 all(map(math.isfinite, lower + upper)) and all(a < b for a, b in zip(lower, upper)),
