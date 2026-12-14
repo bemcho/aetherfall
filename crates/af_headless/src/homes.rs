@@ -4,6 +4,7 @@ use af_home::{
     data::HomeData,
     save::{write_save, write_save_text},
     sim::HomeSim,
+    summary::summary_lines,
     time::{Day, HomeTick, TICKS_PER_DAY, dawn_of},
     trace::{
         HOME_LAYOUT_VERSION, HomeLog, hash_line_after, home_hashes_text, replay_steps, run_log,
@@ -377,6 +378,9 @@ impl RunPrinter {
                 sim.state_hash()
             )
             .unwrap();
+            for line in month_summary_lines(sim) {
+                writeln!(self.out, "summary: {line}").unwrap();
+            }
         }
         if let (Some(report), Some(tick)) = (&outcome.recorded, self.recorded_at) {
             let result = result_name(report, &sim.data().weighing);
@@ -403,6 +407,14 @@ impl RunPrinter {
             .unwrap();
         }
         self.out
+    }
+}
+
+/// The closed Month's summary lines (HA 3.12), or one line saying the Month is still open.
+fn month_summary_lines(sim: &HomeSim) -> Vec<String> {
+    match sim.summary() {
+        Some(summary) => summary_lines(&summary),
+        None => vec!["month not closed".to_owned()],
     }
 }
 
@@ -879,8 +891,41 @@ mod tests {
         let log = fixture_path("home_clock_days");
         let out = cli(&["--log", log.to_str().unwrap(), "--until-day", "3"]).unwrap();
         let lines: Vec<_> = out.lines().collect();
-        assert_eq!(lines.len(), 1, "{out}");
+        assert_eq!(lines.len(), 2, "{out}");
         assert!(lines[0].starts_with("home run: tick 720, day 4, "), "{out}");
+        assert_eq!(lines[1], "summary: month not closed", "{out}");
+    }
+    /// A carried Science Say, nothing built, and "Close the Month" pressed at the held tick of
+    /// day 46, with the log that played it.
+    fn closed_month() -> (HomeSim, HomeLog) {
+        let mut sim = testkit::home();
+        let mut log = empty_log();
+        let science = ron::from_str("Science").expect("Science is an area");
+        testkit::to_gate_logged(&mut sim, science, &mut log);
+        let carried = HomeAction::RecordWeighing(testkit::carried(Faction::Tidewardens));
+        testkit::act_logged(&mut sim, &mut log, carried);
+        testkit::act_logged(&mut sim, &mut log, HomeAction::Dismiss(Prompt::Say));
+        testkit::run_to_close(&mut sim);
+        testkit::act_logged(&mut sim, &mut log, HomeAction::CloseMonth);
+        (sim, log)
+    }
+    #[test]
+    fn the_summary_follows_the_run_line_once_the_month_is_closed() {
+        let (closed, log) = closed_month();
+        let file = ScratchFile::new("closed-month.log", &log.to_text());
+        let out = cli(&["--log", file.path(), "--until-day", "46"]).unwrap();
+        let lines: Vec<_> = out.lines().collect();
+        let run_line = format!(
+            "home run: tick {}, day 46, Dawn, hash {:016x}",
+            closed.tick(),
+            closed.state_hash()
+        );
+        assert_eq!(lines[0], run_line, "{out}");
+        let expected: Vec<_> = summary_lines(&closed.summary().unwrap())
+            .iter()
+            .map(|line| format!("summary: {line}"))
+            .collect();
+        assert_eq!(lines[1..], expected, "{out}");
     }
 
     /// An empty folder in the temp directory, removed with its contents when dropped.
