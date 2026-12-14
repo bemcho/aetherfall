@@ -7,6 +7,7 @@ tag=rock-preview
 size=1280x720
 out="$tree/target/playtest/walk-$tag"
 log="$out/game.log"
+font_report="$out/font-audit.txt"
 
 # Sample the startup camera and light before opening any preview or changing light.
 # On first battle entry, pin the X11 window for the firefight walk's Bellwether box drag.
@@ -38,10 +39,11 @@ steps="$steps
 key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
 sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2"
 
-# A reused output directory can still contain screenshots from a prior run.
+# A reused output directory can still contain evidence from a prior run.
+rm -f -- "$font_report"
 started=$(mktemp)
 trap 'rm -f -- "$started"' EXIT
-ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+ROADSIDE_WALK_OUT= AF_FONT_AUDIT=1 NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" \
     -r 'Home ready' -i "$steps"
 
@@ -124,5 +126,6 @@ for shot in $pause_samples battle-1-selected; do
 done
 
 python3 "$(dirname "$0")/check_rock_preview.py" "$out"
+python3 "$(dirname "$0")/check_font_audit.py" "$log" --home --report "$font_report"
 
 printf '%s\n' "$actual" 'Rock City preview completed two round trips and exited cleanly.'
