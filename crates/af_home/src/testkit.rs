@@ -103,14 +103,26 @@ fn per_faction<T>((tidewardens, ironcrown): (T, T)) -> PerFaction<T> {
     }
 }
 
+/// The last tick the `say_*` fixtures hash: the Say at the dawn of day 16 and the two burns of
+/// days 17 and 18 (`dawn_of(18) + 60`).
+pub const SAY_FIXTURE_UNTIL: HomeTick = 4_140;
+
 /// A home held at the Weighing gate: Long Count proved and `area` filed at the dusk of day 10,
 /// the Call answered on day 15 and the clock stopped at the dawn of day 16 (HA 3.19).
 pub fn to_gate(sim: &mut HomeSim, area: Area) {
-    start_day1(sim);
+    let mut throwaway = HomeLog::new(sim.data().hash(), None, sim.setup().clone());
+    to_gate_logged(sim, area, &mut throwaway);
+}
+
+/// `to_gate`, pushing every command it applies on `log`, so the log replays to the gate.
+pub fn to_gate_logged(sim: &mut HomeSim, area: Area, log: &mut HomeLog) {
+    sim.step(&[]);
+    step_logged(sim, log, &day_one_commands());
+    assert_eq!(sim.tick(), 2);
     run_to_tick(sim, dusk_of(10) + 1);
-    act_accepted(sim, HomeAction::FileTender { area });
+    act_logged(sim, log, HomeAction::FileTender { area });
     run_to_block(sim, TICKS_PER_DAY * 5);
-    act_accepted(sim, HomeAction::GoToWeighing);
+    act_logged(sim, log, HomeAction::GoToWeighing);
     run_to_block(sim, TICKS_PER_DAY);
     assert_eq!(
         sim.ledger().prompts,
@@ -119,10 +131,24 @@ pub fn to_gate(sim: &mut HomeSim, area: Area) {
     );
 }
 
-fn act_accepted(sim: &mut HomeSim, action: HomeAction) {
+/// Steps `action` at the current tick, asserts it was accepted and pushes it on `log`.
+pub fn act_logged(sim: &mut HomeSim, log: &mut HomeLog, action: HomeAction) {
+    let command = HomeCommand {
+        tick: sim.tick(),
+        action,
+    };
+    step_logged(sim, log, &[command]);
+}
+
+/// Steps `commands`, asserts none was refused and pushes them on `log`.
+fn step_logged(sim: &mut HomeSim, log: &mut HomeLog, commands: &[HomeCommand]) {
     let tick = sim.tick();
-    let refused = refusal(&act(sim, action.clone()));
-    assert_eq!(refused, None, "{action:?} was refused at tick {tick}");
+    sim.step(commands);
+    let refused = refusal(sim.events());
+    assert_eq!(refused, None, "{commands:?} was refused at tick {tick}");
+    for command in commands {
+        log.push(command.clone());
+    }
 }
 
 /// A Tidewarden timeout win with different storm losses for the two factions.
@@ -228,14 +254,17 @@ pub enum Staged {
     ShelfDayEight,
     ProvedDayTwelve,
     EditedBoard,
+    /// M13: the Say on day 16 for People, won by the Tidewardens (report A), two rings burned.
+    SayPeople,
 }
 
 impl Staged {
-    pub const ALL: [Staged; 4] = [
+    pub const ALL: [Staged; 5] = [
         Staged::DayOneWork,
         Staged::ShelfDayEight,
         Staged::ProvedDayTwelve,
         Staged::EditedBoard,
+        Staged::SayPeople,
     ];
 }
 
@@ -261,29 +290,27 @@ struct Played {
 }
 
 impl Played {
-    fn started_on_day_one() -> Self {
+    fn new_home() -> Self {
         let sim = home();
         let log = HomeLog::new(sim.data().hash(), None, sim.setup().clone());
-        let mut played = Self { sim, log };
-        played.step(&[]);
-        played.step(&day_one_commands());
+        Self { sim, log }
+    }
+
+    fn started_on_day_one() -> Self {
+        let mut played = Self::new_home();
+        played.sim.step(&[]);
+        step_logged(&mut played.sim, &mut played.log, &day_one_commands());
         played
     }
 
-    fn step(&mut self, commands: &[HomeCommand]) {
-        self.sim.step(commands);
-        let refused = refusal(self.sim.events());
-        assert_eq!(refused, None, "a staged command was refused");
-        for command in commands {
-            self.log.push(command.clone());
-        }
+    fn at_gate(area: Area) -> Self {
+        let mut played = Self::new_home();
+        to_gate_logged(&mut played.sim, area, &mut played.log);
+        played
     }
 
     fn then_act(mut self, action: HomeAction) -> Self {
-        self.step(&[HomeCommand {
-            tick: self.sim.tick(),
-            action,
-        }]);
+        act_logged(&mut self.sim, &mut self.log, action);
         self
     }
 
@@ -299,6 +326,7 @@ fn play(which: Staged) -> Option<Played> {
         Staged::ShelfDayEight => Some(shelf_day_eight()),
         Staged::ProvedDayTwelve => Some(proved_day_twelve()),
         Staged::EditedBoard => None,
+        Staged::SayPeople => Some(say_people()),
     }
 }
 
@@ -314,6 +342,14 @@ fn shelf_day_eight() -> Played {
 
 fn proved_day_twelve() -> Played {
     Played::started_on_day_one().then_run_to(work_of(12))
+}
+
+/// The `say_people_tidewardens` fixture's sequence, run to its last hashed tick.
+fn say_people() -> Played {
+    Played::at_gate(Area::People)
+        .then_act(HomeAction::RecordWeighing(report_a()))
+        .then_act(HomeAction::Dismiss(Prompt::Say))
+        .then_run_to(SAY_FIXTURE_UNTIL)
 }
 
 fn work_of(day: Day) -> HomeTick {
@@ -394,11 +430,13 @@ mod tests {
     };
     use af_sim::fixed::aether;
     use af_sim::trace::{hash_line, print_recording};
+    use std::collections::BTreeSet;
 
-    const PLAYED: [Staged; 3] = [
+    const PLAYED: [Staged; 4] = [
         Staged::DayOneWork,
         Staged::ShelfDayEight,
         Staged::ProvedDayTwelve,
+        Staged::SayPeople,
     ];
 
     fn long_count() -> Job {
@@ -491,12 +529,25 @@ mod tests {
         assert_eq!(bench_2.away, Some(nursing));
     }
 
+    fn assert_say_people() {
+        let sim = staged(Staged::SayPeople);
+        let l = sim.ledger();
+        assert_eq!((sim.tick(), sim.day()), (SAY_FIXTURE_UNTIL, 18));
+        assert_eq!((l.measures.hearth, l.measures.guard), (58, 59));
+        assert_eq!((l.trust.tidewardens, l.trust.ironcrown), (51, 49));
+        let covenant = l.covenant.as_ref().expect("the Say made a covenant");
+        assert_eq!(covenant.rings_left, 28);
+        assert_eq!(l.marks, BTreeSet::from(["Open Almanac".to_owned()]));
+        assert!(l.tally_line.is_some());
+    }
+
     #[test]
     fn the_staged_states_hold_their_numbers() {
         assert_day_one_work();
         assert_shelf_day_eight();
         assert_proved_day_twelve();
         assert_edited_board();
+        assert_say_people();
     }
 
     #[test]

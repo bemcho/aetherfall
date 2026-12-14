@@ -13,6 +13,7 @@ path = "src/main.rs"
 af_home.workspace = true
 af_sim.workspace = true
 ron.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 af_home = { workspace = true, features = ["testkit"] }
