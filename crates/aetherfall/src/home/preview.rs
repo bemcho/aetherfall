@@ -492,19 +492,20 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, them
             let place = Place::BenchHall(hall.bench);
             let title = look.text.line(&format!("places.{}", place.key()));
             let completed = completed_job(sim, hall.bench, &look.text);
-            let (detail, filled, fill_color) = if let Some(completed) = &completed {
-                (completed.as_str(), PROGRESS_SCALE, UiTheme::SUCCESS)
+            let (detail, filled, fill_color, caption) = if let Some(completed) = &completed {
+                (completed.as_str(), PROGRESS_SCALE, UiTheme::SUCCESS, None)
             } else {
                 let status = hall
                     .line
                     .split_once(": ")
                     .map_or(hall.line.as_str(), |(_, status)| status);
-                (status, hall.ring_lit, UiTheme::ACCENT)
+                let caption = bench_progress_caption(sim, hall.bench, hall.ring_lit);
+                (status, hall.ring_lit, UiTheme::ACCENT, caption)
             };
             let progress = BenchProgress {
                 filled,
                 fill_color,
-                caption: bench_progress_caption(sim, hall.bench, filled),
+                caption,
             };
             card(cards, theme, title, detail, Some(progress));
         }
@@ -517,7 +518,17 @@ fn bench_progress_caption(sim: &HomeSim, bench: BenchId, filled: u16) -> Option<
     if bench.away.is_some() {
         return Some("Away".into());
     }
-    let project = &ledger.projects[&bench.project?];
+    let percent = u32::from(filled) * 100 / u32::from(PROGRESS_SCALE);
+    let Some(project_id) = bench.project else {
+        // hall_lines projects the first unassigned research onto the research bench.
+        // Its fill already comes from that project.
+        let paused_research = bench.id.0 == sim.data().jobs.long_count.bench
+            && ledger.projects.values().any(|project| {
+                project.bench.is_none() && matches!(project.job, Job::Research { .. })
+            });
+        return paused_research.then(|| format!("{percent}%"));
+    };
+    let project = &ledger.projects[&project_id];
     if sim.blocked() {
         return Some("Held".into());
     }
@@ -531,7 +542,6 @@ fn bench_progress_caption(sim: &HomeSim, bench: BenchId, filled: u16) -> Option<
         days => format!("{days} days left"),
     };
     if matches!(project.job, Job::Research { .. }) {
-        let percent = u32::from(filled) * 100 / u32::from(PROGRESS_SCALE);
         Some(format!("{remaining} {percent}%"))
     } else {
         Some(remaining)
@@ -1132,21 +1142,54 @@ mod tests {
     #[test]
     fn science_cards_keep_paused_progress_without_a_countdown() {
         let scratch = Scratch::new("rock-city-preview-paused");
-        let (mut app, _) = layout_app(&scratch, UVec2::new(720, 400));
+        let size = UVec2::new(720, 400);
+        let (mut app, _) = layout_app(&scratch, size);
+        app.insert_resource(UiScale(2.0));
         let bench = BenchId(home_sim(&app).data().jobs.long_count.bench);
         app.world_mut()
             .resource_mut::<HomeGame>()
             .outbox
             .push(HomeAction::Stop { bench });
         tap(&mut app, KeyCode::F8);
-        tap(&mut app, KeyCode::F5);
+        for (detail, caption, fill) in [
+            ("Mending nets 2 / 10", "8 days left", 0.2),
+            ("Mending nets 3 / 10", "7 days left", 0.3),
+        ] {
+            tap(&mut app, KeyCode::F5);
+            let context = format!("paused Science after F5 at 720x400 and UI scale 2, {detail}");
+            assert_science_cards(
+                &app,
+                ["paused, Long Count 1 / 10", detail],
+                [Some("10%"), Some(caption)],
+                [0.1, fill],
+                [UiTheme::ACCENT; 2],
+                &context,
+            );
+            assert_fits(
+                app.world(),
+                session(&app).open.unwrap().1,
+                Rect::from_corners(Vec2::ZERO, size.as_vec2()),
+                &context,
+            );
+        }
+    }
+
+    #[test]
+    fn science_cards_keep_an_empty_research_bench_without_a_caption() {
+        let scratch = Scratch::new("rock-city-preview-empty-research");
+        let (mut app, _) = layout_app(&scratch, UVec2::new(720, 400));
+        app.insert_resource(UiScale(2.0));
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        app.world_mut().resource_mut::<HomeGame>().sim = sim;
+        tap(&mut app, KeyCode::F8);
         assert_science_cards(
             &app,
-            ["paused, Long Count 1 / 10", "Mending nets 2 / 10"],
-            [None, Some("8 days left")],
-            [0.1, 0.2],
+            ["idle", "Mending nets 0 / 10"],
+            [None, Some("10 days left")],
+            [0.0; 2],
             [UiTheme::ACCENT; 2],
-            "after F5 with research paused",
+            "Science with an empty research bench",
         );
     }
 
