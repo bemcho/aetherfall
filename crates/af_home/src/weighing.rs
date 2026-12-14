@@ -7,7 +7,11 @@ use crate::{
     ledger::{DiscoveryState, HomeState},
     time::dawn_of,
 };
-use af_sim::{fixed::Tick, ids::Faction, outcome::EndReason};
+use af_sim::{
+    fixed::{Tick, seconds},
+    ids::Faction,
+    outcome::EndReason,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -41,10 +45,7 @@ pub fn result_name(report: &WeighingReport, rules: &WeighRules) -> ResultName {
         EndReason::CommandCore => ResultName::Carried,
         EndReason::Surrender => ResultName::SetDown,
         EndReason::Timeout => {
-            let loser = match winner {
-                Faction::Tidewardens => Faction::Ironcrown,
-                Faction::Ironcrown => Faction::Tidewardens,
-            };
+            let loser = loser_of(winner);
             let loser_standing = i64::from(report.standing.get(loser));
             let winner_standing = i64::from(report.standing.get(winner));
             if loser_standing * i64::from(rules.close_ratio_x) >= winner_standing {
@@ -53,6 +54,33 @@ pub fn result_name(report: &WeighingReport, rules: &WeighRules) -> ResultName {
                 ResultName::Weighed
             }
         }
+    }
+}
+
+/// The Aether the player carries home: the bell capped at the hold, then halved (rounding
+/// down) when the player destroyed more anchors than the rules allow, win or lose (V2 L2052, R79).
+pub fn aether_home(report: &WeighingReport, player: Faction, rules: &WeighRules) -> i32 {
+    let held = report.aether_at_bell.get(player).min(rules.hold_cap_aether);
+    if report.anchors_destroyed.get(player) > rules.halve_above_anchors {
+        held / 2
+    } else {
+        held
+    }
+}
+
+/// The side that takes the Dissent: the loser, but nobody on a draw or on a surrender before
+/// the Dissent-free time has passed; a surrender at exactly that time pays one (V2 L1876, L1911, R76).
+pub fn dissent_to(report: &WeighingReport, rules: &WeighRules) -> Option<Faction> {
+    let winner = report.winner?;
+    let surrendered_early = report.reason == EndReason::Surrender
+        && report.end_tick < seconds(rules.dissent_free_surrender_s);
+    (!surrendered_early).then_some(loser_of(winner))
+}
+
+fn loser_of(winner: Faction) -> Faction {
+    match winner {
+        Faction::Tidewardens => Faction::Ironcrown,
+        Faction::Ironcrown => Faction::Tidewardens,
     }
 }
 
@@ -166,7 +194,7 @@ mod tests {
         ids::PlotId,
         sim::HomeSim,
         testkit::{
-            act, act_nothing, home, refusal, report, run_to_tick, start_day1, to_gate,
+            self, act, act_nothing, home, refusal, report, run_to_tick, start_day1, to_gate,
             weighing_report, weighing_report_with_storm_losses,
         },
         time::{TICKS_PER_DAY, dusk_of},
@@ -455,5 +483,89 @@ mod tests {
             act_nothing(&mut s);
             assert_eq!((s.tick(), hash_line_after(before, &s)), (dawn_of(16), None));
         }
+    }
+
+    #[test]
+    fn the_hold_is_capped_at_300() {
+        // Report A rings the bell with 410 Aether.
+        assert_eq!(
+            aether_home(&testkit::report_a(), Tidewardens, &rules()),
+            300
+        );
+    }
+
+    #[test]
+    fn exactly_300_and_exactly_4_anchors_bank_300() {
+        let boundary = report(
+            Some(Ironcrown),
+            Timeout,
+            (600, 1050),
+            (4, 4),
+            (1, 1),
+            (300, 300),
+        );
+        assert_eq!(aether_home(&boundary, Tidewardens, &rules()), 300);
+    }
+
+    #[test]
+    fn more_than_4_anchors_halves_after_the_cap_rounding_down() {
+        let capped = report(
+            Some(Tidewardens),
+            CommandCore,
+            (900, 300),
+            (5, 1),
+            (0, 0),
+            (410, 0),
+        );
+        let under_cap = report(
+            Some(Tidewardens),
+            CommandCore,
+            (900, 300),
+            (5, 1),
+            (0, 0),
+            (299, 0),
+        );
+        assert_eq!(aether_home(&capped, Tidewardens, &rules()), 150);
+        assert_eq!(aether_home(&under_cap, Tidewardens, &rules()), 149);
+    }
+
+    #[test]
+    fn the_finder_banks_its_hold_when_it_loses() {
+        // V2 L2052: "A finder, win or lose"
+        let lost = report(
+            Some(Ironcrown),
+            CommandCore,
+            (450, 1050),
+            (3, 3),
+            (4, 1),
+            (250, 500),
+        );
+        assert_eq!(aether_home(&lost, Tidewardens, &rules()), 250);
+    }
+
+    #[test]
+    fn the_loser_takes_the_dissent() {
+        assert_eq!(dissent_to(&testkit::report_a(), &rules()), Some(Ironcrown));
+        assert_eq!(
+            dissent_to(&testkit::report_c(), &rules()),
+            Some(Tidewardens)
+        );
+    }
+
+    #[test]
+    fn no_dissent_on_a_draw_or_a_surrender_inside_8_minutes() {
+        assert_eq!(dissent_to(&testkit::report_d(), &rules()), None);
+        let mut surrender = report(
+            Some(Tidewardens),
+            Surrender,
+            (900, 600),
+            (1, 0),
+            (0, 0),
+            (200, 200),
+        );
+        surrender.end_tick = 9_599;
+        assert_eq!(dissent_to(&surrender, &rules()), None);
+        surrender.end_tick = 9_600;
+        assert_eq!(dissent_to(&surrender, &rules()), Some(Ironcrown));
     }
 }
