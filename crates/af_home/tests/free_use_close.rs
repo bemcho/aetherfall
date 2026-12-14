@@ -3,7 +3,7 @@
 
 use af_cards::use_row::Area;
 use af_home::{
-    command::{HomeAction, HomeEvent, Prompt},
+    command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
     ids::{BenchId, PlotId},
     jobs::JobChoice,
@@ -12,8 +12,8 @@ use af_home::{
     save::read_save,
     sim::HomeSim,
     testkit::{
-        act_logged, act_nothing, at, build, carried, close, home, replay_events, run_to_close,
-        run_to_dawn, to_gate_logged,
+        act_logged, act_nothing, at, build, carried, close, home, refusal, replay_events,
+        run_to_close, run_to_dawn, to_gate_logged,
     },
     time::dusk_of,
     trace::{HomeLog, home_hashes_text, run_log},
@@ -129,12 +129,31 @@ fn free_use_close_log() -> HomeLog {
     let (mut sim, mut log) = logged_to_day_16(close(Faction::Tidewardens));
     run_to_dawn(&mut sim, 31);
     act_nothing(&mut sim); // the dawn step of day 31: the lamp goes out
-    act_logged(&mut sim, &mut log, build("PLA-2c.People"));
-    act_logged(&mut sim, &mut log, build("PLA-2c.Planet"));
+    assert_eq!(sim.tick(), 7_201, "Free Use did not open at tick 7,201");
+    let both_uses = [build("PLA-2c.People"), build("PLA-2c.Planet")];
+    act_together_logged(&mut sim, &mut log, both_uses);
     run_to_close(&mut sim);
     act_logged(&mut sim, &mut log, HomeAction::CloseMonth);
     assert!(sim.ledger().closed, "the Month did not close");
     log
+}
+
+/// Stamps every action with the current tick, steps them in one step, asserts none was refused
+/// and pushes them on `log`. The clock runs while Free Use is open, so one command per step
+/// would move the later actions to later ticks.
+fn act_together_logged<const N: usize>(
+    sim: &mut HomeSim,
+    log: &mut HomeLog,
+    actions: [HomeAction; N],
+) {
+    let tick = sim.tick();
+    let commands = actions.map(|action| HomeCommand { tick, action });
+    sim.step(&commands);
+    let refused = refusal(sim.events());
+    assert_eq!(refused, None, "{commands:?} was refused at tick {tick}");
+    for command in commands {
+        log.push(command);
+    }
 }
 
 /// `free_use_d46`'s play: Carried, nothing built, the log ending blocked at the Close prompt.

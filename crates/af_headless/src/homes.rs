@@ -622,7 +622,7 @@ pub struct Stage {
 pub enum StagedStop {
     /// At this tick, from the log's stage file.
     AtTick(HomeTick),
-    /// At the first blocked tick with no command left, which must come before `limit`.
+    /// At the first blocked tick with no command left, which must be `limit` at the latest.
     AtBlock { limit: HomeTick },
 }
 
