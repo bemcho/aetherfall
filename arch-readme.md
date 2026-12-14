@@ -154,6 +154,7 @@ The golden tests compare logs and state hashes for
 The [headless CLI tests](crates/af_headless/tests) cover replay, hash verification
 and exit codes. The [boundary guards](crates/af_sim/tests/guards.rs) check
 source and dependency restrictions for the simulations and offline tools.
+The [Tally deliverable tests](crates/af_tally/tests/deliverable.rs) check the contact-sheet CLI and pinned raster hashes. The [judging protocol](playtest/tally-sheet.md) and [results record](playtest/tally-sheet-results.md) cover the owner's Cut 0 review.
 
 The [Rock City walk](tools/walk_rock_preview.sh) exercises lighting, sky,
 the Home panels and the return from battle. The [firefight walk](tools/walk_firefight.sh)
