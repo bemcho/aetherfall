@@ -641,7 +641,9 @@ pub fn alert_for(
         | HomeEvent::SayRead { .. }
         | HomeEvent::UseBuilt { .. }
         | HomeEvent::MarkSet { .. }
-        | HomeEvent::AetherBanked { .. } => None,
+        | HomeEvent::AetherBanked { .. }
+        | HomeEvent::RingBurned { .. }
+        | HomeEvent::LampOut => None,
     }
 }
 

@@ -179,6 +179,7 @@ impl HomeSim {
         tender::rival_at_dawn(&mut self.state, &self.data, &mut self.events);
         weighing::call_at_dawn(&mut self.state, &mut self.events);
         covenant::say_at_dawn(&mut self.state, &self.data, &mut self.events);
+        covenant::burn_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
         jobs::offers(&self.state, &self.data, bench)
