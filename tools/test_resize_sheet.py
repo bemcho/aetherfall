@@ -19,6 +19,8 @@ CAPTURE_PATHS = (
     "walk-restart/restart-settings.png",
 )
 SETTINGS_INDEXES = (0, 2, 5)
+INSET_INDEXES = (1, 3, 4)
+INSET_BOX = (1040, 560, 1520, 880)
 DEFAULT_BOXES = ((368, 281, 912, 327), (688, 461, 1232, 507), (688, 461, 1232, 507))
 MANUAL_BOXES = ((13, 30, 43, 48), (102, 91, 143, 111), (1541, 722, 1597, 784))
 EDGE_COLORS = ((255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), (255, 255, 0, 255))
@@ -70,6 +72,14 @@ class ResizeSheetTests(unittest.TestCase):
                     # The 1px alternating pattern detects even small resampling or offsets.
                     for x in range(left, right, 2):
                         draw.line((x, top, x, bottom - 1), fill=(240, 212, 125, 255))
+            if index in INSET_INDEXES:
+                left, top, right, bottom = INSET_BOX
+                # Mark the old viewport edges and the exact first and last crop pixels.
+                draw.line((1280, top, 1280, bottom - 1), fill=(255, 0, 100, 96))
+                draw.line((left, 720, right - 1, 720), fill=(0, 200, 255, 255))
+                corners = ((left, top), (right - 1, top), (left, bottom - 1), (right - 1, bottom - 1))
+                for point, color in zip(corners, EDGE_COLORS, strict=True):
+                    draw.point(point, fill=color)
             frame.save(path)
 
     def assert_native_crops(self, image, boxes):
@@ -111,6 +121,34 @@ class ResizeSheetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         with Image.open(self.output) as image:
             self.assert_native_crops(image, MANUAL_BOXES)
+
+    def test_inset_crops_append_native_pixels_from_the_three_transition_frames(self):
+        self.write_captures()
+        captures = [self.playtest / path for path in CAPTURE_PATHS]
+        originals = [path.read_bytes() for path in captures]
+        inset_output = self.job / "resize-with-inset.png"
+
+        default_result = self.run_sheet()
+        inset_result = self.run_sheet("--inset-crops", output=inset_output)
+
+        self.assertEqual(default_result.returncode, 0, default_result.stderr)
+        self.assertEqual(inset_result.returncode, 0, inset_result.stderr)
+        self.assertIn("for visual inspection", inset_result.stdout)
+        with Image.open(self.output) as default, Image.open(inset_output) as image:
+            self.assertEqual(image.width, default.width)
+            self.assertEqual(image.crop((0, 0, default.width, default.height)).tobytes(), default.tobytes())
+            x = sheet.MARGIN
+            y = default.height + sheet.HEADER_HEIGHT + sheet.INSET_LABEL_HEIGHT
+            for index in INSET_INDEXES:
+                with self.subTest(path=CAPTURE_PATHS[index]), Image.open(captures[index]) as frame:
+                    crop = frame.crop(INSET_BOX)
+                    copied = image.crop((x, y, x + crop.width, y + crop.height))
+                    self.assertEqual(copied.tobytes(), crop.tobytes())
+                    x += crop.width + sheet.GAP
+            self.assertEqual(image.height, y + (INSET_BOX[3] - INSET_BOX[1]) + sheet.MARGIN)
+        for path, original in zip(captures, originals, strict=True):
+            with self.subTest(path=path):
+                self.assertEqual(path.read_bytes(), original)
 
     def test_accepts_job_out_and_playtest_paths(self):
         self.playtest.mkdir(parents=True)
@@ -177,6 +215,13 @@ class ResizeSheetTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("File exists", result.stderr)
                 self.assertEqual(target.read_bytes(), original)
+
+        inset_source = self.playtest / CAPTURE_PATHS[INSET_INDEXES[0]]
+        original = inset_source.read_bytes()
+        result = self.run_sheet("--inset-crops", output=inset_source)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("File exists", result.stderr)
+        self.assertEqual(inset_source.read_bytes(), original)
 
 
 if __name__ == "__main__":
