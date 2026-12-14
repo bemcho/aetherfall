@@ -1392,7 +1392,7 @@ mod tests {
         assert_science_cards(
             &app,
             ["Long Count proved", "Mending nets 0 / 10"],
-            [None, Some("Month ended")],
+            [Some("100%"), Some("Month ended")],
             [1.0, 0.0],
             [UiTheme::SUCCESS, UiTheme::ACCENT],
             "after the month ends with unfinished work",
