@@ -237,6 +237,7 @@ fn parse_home_run(args: &[String]) -> Result<HomeRunArgs<'_>, HomeRunError> {
     }
     let log = opts
         .get("--log")
+        .copied()
         .ok_or_else(|| HomeRunError::Usage(USAGE.to_owned()))?;
     Ok(HomeRunArgs {
         log: Path::new(log),
@@ -246,7 +247,7 @@ fn parse_home_run(args: &[String]) -> Result<HomeRunArgs<'_>, HomeRunError> {
             .copied()
             .map(parse_day)
             .transpose()?,
-        report: opts.get("--report").map(Path::new),
+        report: opts.get("--report").copied().map(Path::new),
         print: PrintMode::parse(opts.get("--print").copied().unwrap_or("summary"))?,
     })
 }
