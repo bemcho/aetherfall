@@ -687,6 +687,44 @@ fn close_free_use_when_no_button_is_left(state: &mut HomeState, data: &HomeData)
     }
 }
 
+/// At the dawn of day `month_days + 1`, after the ring burn: a lamp still lit goes out, then
+/// "Close the Month" opens and holds the clock (V2 L1578; HA 3.9, 3.15 dawn item 5). Without a
+/// covenant only the prompt opens.
+pub(crate) fn close_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    if state.ledger.day != close_day(data) {
+        return;
+    }
+    if lit_covenant(state).is_some() {
+        lamp_out(state, data, events);
+    }
+    state.ledger.prompts.push(Prompt::Close);
+    events.push(HomeEvent::PromptOpened(Prompt::Close));
+}
+
+/// The day whose dawn closes the Month: the one after the last (V2 L1578).
+fn close_day(data: &HomeData) -> crate::time::Day {
+    data.clock.month_days + 1
+}
+
+/// "Close the Month" is offered only while its prompt is open (HA 3.9).
+pub(crate) fn check_close(state: &HomeState) -> Result<(), HomeRefusal> {
+    if !state.ledger.prompts.contains(&Prompt::Close) {
+        return Err(HomeRefusal::NotOffered);
+    }
+    Ok(())
+}
+
+/// Closes the Month for good: the free use and the close prompt go and the clock never moves
+/// again (HA 3.9, 3.15 step 1).
+pub(crate) fn close_month(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
+    state.ledger.closed = true;
+    state
+        .ledger
+        .prompts
+        .retain(|prompt| !matches!(prompt, Prompt::FreeUse | Prompt::Close));
+    events.push(HomeEvent::MonthClosed);
+}
+
 /// `say_at_dawn`'s guard has checked that the Weighing and its report are recorded.
 fn say_weighing(state: &HomeState) -> &Weighing {
     state
@@ -742,7 +780,7 @@ pub(crate) fn state_with_built(built: &[(&str, BuildFrom)]) -> HomeState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ids::BenchId, sim::HomeSim, testkit, weighing::result_name};
+    use crate::{command::HomeAction, ids::BenchId, sim::HomeSim, testkit, weighing::result_name};
     use Faction::{Ironcrown as Ir, Tidewardens as Tw};
     use Measure::{Guard, Hearth};
     use TrustReason::*;
@@ -1352,7 +1390,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "runs in M14 Task 6 (R086)"]
     fn a_readied_use_is_built_free_and_an_unreadied_one_costs_100() {
         // T7, V2 L1606
         let mut sim = testkit::home();
@@ -1603,5 +1640,160 @@ mod tests {
         }
         assert_eq!(sim.ledger().echo, EchoState::NotQueued);
         assert!(!sim.ledger().prompts.contains(&Prompt::Echo));
+    }
+
+    // M14 Task 6: the dawn of day 46 and "Close the Month".
+
+    /// A Science Say the Tidewardens carry (30 rings), run to the held tick of the Close.
+    fn at_the_close() -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::Science, testkit::carried(Tw));
+        testkit::run_to_close(&mut sim);
+        sim
+    }
+
+    /// `at_the_close` with the Month closed.
+    fn closed() -> HomeSim {
+        let mut sim = at_the_close();
+        assert_accepted(&testkit::act(&mut sim, HomeAction::CloseMonth));
+        sim
+    }
+
+    fn is_free_use_or_close(prompt: &Prompt) -> bool {
+        matches!(prompt, Prompt::FreeUse | Prompt::Close)
+    }
+
+    #[test]
+    fn the_dawn_of_day_46_puts_out_the_lamp_offers_the_buttons_and_stops_the_clock() {
+        // V2 L1578, R96
+        let mut sim = at_the_close();
+        assert_eq!((sim.day(), sim.tick()), (46, 10_801));
+        assert!(sim.ledger().covenant.as_ref().unwrap().out);
+        let open = sim
+            .ledger()
+            .prompts
+            .iter()
+            .filter(|p| is_free_use_or_close(p));
+        assert_eq!(open.count(), 2);
+        assert_eq!(sim.buttons().len(), 2);
+        assert!(sim.blocked());
+        for _ in 0..240 {
+            testkit::act_nothing(&mut sim);
+        }
+        assert_eq!(sim.tick(), 10_801);
+    }
+
+    #[test]
+    fn close_at_dawn_puts_out_a_lamp_still_lit_then_opens_the_close() {
+        let data = HomeData::builtin().unwrap();
+        let mut state = lit(3, data.clock.month_days + 1);
+        let mut ev = vec![];
+        close_at_dawn(&mut state, &data, &mut ev);
+        assert!(state.ledger.covenant.as_ref().unwrap().out);
+        assert_eq!(ev.first(), Some(&HomeEvent::LampOut));
+        assert_eq!(ev.last(), Some(&HomeEvent::PromptOpened(Prompt::Close)));
+        assert!(state.ledger.prompts.contains(&Prompt::Close));
+    }
+
+    #[test]
+    fn close_at_dawn_waits_for_the_day_after_the_month() {
+        let data = HomeData::builtin().unwrap();
+        let mut state = lit(3, data.clock.month_days);
+        let before = state.clone();
+        let mut ev = vec![];
+        close_at_dawn(&mut state, &data, &mut ev);
+        assert!(ev.is_empty());
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn at_the_close_only_builds_and_close_are_accepted() {
+        // Review Focus 4
+        let mut sim = at_the_close();
+        let nets = HomeAction::Assign {
+            bench: BenchId(0),
+            job: crate::jobs::JobChoice::MendingNets,
+        };
+        let refused = testkit::refusal(&testkit::act(&mut sim, nets));
+        assert_eq!(refused, Some(HomeRefusal::Blocked));
+        assert_accepted(&testkit::act(&mut sim, testkit::build(PEOPLE)));
+        let ev = testkit::act(&mut sim, HomeAction::CloseMonth);
+        assert!(ev.contains(&HomeEvent::MonthClosed));
+        assert!(sim.ledger().closed);
+        assert!(!sim.ledger().prompts.iter().any(is_free_use_or_close));
+        assert_eq!(sim.tick(), 10_801);
+    }
+
+    #[test]
+    fn close_is_refused_before_day_46() {
+        let mut sim = science_won_close_by_the_tidewardens();
+        dawn_step_of(&mut sim, 20);
+        assert_eq!(
+            sim.check(&HomeAction::CloseMonth),
+            Err(HomeRefusal::NotOffered)
+        );
+        let ev = testkit::act(&mut sim, HomeAction::CloseMonth);
+        assert_eq!(testkit::refusal(&ev), Some(HomeRefusal::NotOffered));
+        assert!(!sim.ledger().closed);
+    }
+
+    #[test]
+    fn after_the_close_every_action_is_refused() {
+        let mut sim = closed();
+        assert_eq!(
+            sim.check(&testkit::build(PLANET)),
+            Err(HomeRefusal::MonthClosed)
+        );
+        assert_eq!(
+            sim.check(&HomeAction::CloseMonth),
+            Err(HomeRefusal::MonthClosed)
+        );
+        let (tick, hash) = (sim.tick(), sim.state_hash());
+        testkit::act(&mut sim, testkit::build(PLANET));
+        testkit::act_nothing(&mut sim);
+        assert_eq!((sim.tick(), sim.state_hash()), (tick, hash));
+        assert!(sim.events().is_empty());
+    }
+
+    #[test]
+    fn a_month_without_a_covenant_still_closes_at_the_dawn_of_46() {
+        // Long Count never assigned: no Tender, no Weighing, no covenant.
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        testkit::run_to_close(&mut sim);
+        assert_eq!(sim.day(), 46);
+        assert!(sim.ledger().covenant.is_none());
+        assert!(sim.buttons().is_empty());
+        let ev = testkit::act(&mut sim, HomeAction::CloseMonth);
+        assert!(ev.contains(&HomeEvent::MonthClosed));
+    }
+
+    #[test]
+    fn a_use_readied_at_the_dusk_of_day_45_is_free_at_the_dawn_of_46() {
+        // Review Focus 3: a People Say (Ready needs 5); Bench 1 readies Fallow Trim from day 41,
+        // credited at the dusks of 41 to 45, so it is readied at tick 10,740.
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::People, testkit::carried(Tw));
+        dawn_step_of(&mut sim, 41);
+        assert_accepted(&testkit::act(&mut sim, ready(0, PLANET)));
+        assert_eq!(needed_on(&sim, 0), 5);
+        testkit::run_to_tick(&mut sim, crate::time::dusk_of(45));
+        assert!(!sim.ledger().readied.contains(PLANET));
+        testkit::act_nothing(&mut sim); // the dusk step of day 45
+        assert!(sim.ledger().readied.contains(PLANET));
+        testkit::run_to_close(&mut sim);
+        let fallow_trim = sim.buttons().into_iter().find(|b| b.use_id == PLANET);
+        let fallow_trim = fallow_trim.expect("Fallow Trim is a button at the Close");
+        assert_eq!((fallow_trim.price, fallow_trim.readied), (aether(0), true));
+    }
+
+    #[test]
+    fn a_save_at_the_close_prompt_reloads_with_the_same_buttons() {
+        // Review Focus 5
+        let sim = at_the_close();
+        let again = HomeSim::from_save(HomeData::builtin().unwrap(), sim.save()).unwrap();
+        assert_eq!(again.state_hash(), sim.state_hash());
+        assert_eq!(again.buttons(), sim.buttons());
+        assert!(again.blocked());
     }
 }

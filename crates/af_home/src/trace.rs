@@ -139,9 +139,10 @@ pub fn hash_line_after(before: HomeTick, sim: &HomeSim) -> Option<String> {
     (tick > before && tick.is_multiple_of(sim.data().clock.hash_every_ticks))
         .then(|| hash_line(tick, sim.state_hash()))
 }
+/// Steps with no commands until a prompt blocks, the Month is closed or `limit` steps have run.
 pub fn run_to_block(sim: &mut HomeSim, limit: HomeTick) {
     for _ in 0..limit {
-        if sim.blocked() {
+        if sim.blocked() || sim.ledger().closed {
             break;
         }
         sim.step(&[]);
@@ -158,7 +159,13 @@ pub fn home_hashes_text(lines: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{HomeAction, Prompt};
+    use crate::{
+        command::{HomeAction, Prompt},
+        testkit,
+        time::dusk_of,
+    };
+    use af_cards::use_row::Area;
+    use af_sim::ids::Faction;
     fn log() -> HomeLog {
         HomeLog::new(
             HomeData::builtin().unwrap().hash(),
@@ -236,5 +243,37 @@ mod tests {
         sim.step(&[dismiss(1, Prompt::StartCard)]);
         run_to_block(&mut sim, 100);
         assert_eq!(sim.tick(), 102);
+    }
+
+    /// A logged Month that a carried Science Say lights and that is closed at the dawn of 46.
+    fn closed_month() -> (HomeSim, HomeLog) {
+        let mut sim = testkit::home();
+        let mut log = HomeLog::new(sim.data().hash(), None, sim.setup().clone());
+        testkit::to_gate_logged(&mut sim, Area::Science, &mut log);
+        let report = testkit::carried(Faction::Tidewardens);
+        testkit::act_logged(&mut sim, &mut log, HomeAction::RecordWeighing(report));
+        testkit::act_logged(&mut sim, &mut log, HomeAction::Dismiss(Prompt::Say));
+        testkit::run_to_close(&mut sim);
+        testkit::act_logged(&mut sim, &mut log, HomeAction::CloseMonth);
+        assert!(sim.ledger().closed);
+        (sim, log)
+    }
+    #[test]
+    fn run_to_block_and_run_log_stop_at_a_closed_month() {
+        // Review Focus 4
+        let (mut sim, log) = closed_month();
+        let tick = sim.tick();
+        run_to_block(&mut sim, 1_000);
+        assert_eq!(sim.tick(), tick);
+        let lines = run_log(HomeData::builtin().unwrap(), &log, dusk_of(46));
+        let last = lines.last().expect("a month of hash lines");
+        assert_eq!(*last, hash_line(10_800, hash_at_10_800(&log)));
+    }
+    /// The state hash a replay of `log` reaches at tick 10,800, the dawn of day 46.
+    fn hash_at_10_800(log: &HomeLog) -> u64 {
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+        replay_steps(&mut sim, log, 10_800, |_, _| {});
+        assert_eq!(sim.tick(), 10_800);
+        sim.state_hash()
     }
 }
