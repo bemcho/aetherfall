@@ -4,7 +4,7 @@ use af_home::{
     command::{HomeAction, Prompt},
     ids::{BenchId, PlotId},
     jobs::JobChoice,
-    ledger::DiscoveryState,
+    ledger::{DiscoveryState, Job},
     sim::HomeSim,
     time::{HomeTick, TICKS_PER_DAY, dawn_of},
 };
@@ -497,14 +497,14 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, them
             };
             let progress = BenchProgress {
                 filled,
-                caption: bench_progress_caption(sim, hall.bench),
+                caption: bench_progress_caption(sim, hall.bench, filled),
             };
             card(cards, theme, title, detail, Some(progress));
         }
     });
 }
 
-fn bench_progress_caption(sim: &HomeSim, bench: BenchId) -> Option<String> {
+fn bench_progress_caption(sim: &HomeSim, bench: BenchId, filled: u16) -> Option<String> {
     let ledger = sim.ledger();
     let bench = ledger.benches[usize::from(bench.0)];
     if bench.away.is_some() {
@@ -518,10 +518,16 @@ fn bench_progress_caption(sim: &HomeSim, bench: BenchId) -> Option<String> {
         return Some("Month ended".into());
     }
 
-    match project.needed.saturating_sub(project.done) {
-        0 => None,
-        1 => Some("1 day left".into()),
-        days => Some(format!("{days} days left")),
+    let remaining = match project.needed.saturating_sub(project.done) {
+        0 => return None,
+        1 => "1 day left".into(),
+        days => format!("{days} days left"),
+    };
+    if matches!(project.job, Job::Research { .. }) {
+        let percent = u32::from(filled) * 100 / u32::from(PROGRESS_SCALE);
+        Some(format!("{remaining} {percent}%"))
+    } else {
+        Some(remaining)
     }
 }
 
@@ -559,7 +565,11 @@ mod tests {
     use std::{path::Path, time::Duration};
 
     use super::*;
-    use af_home::{ledger::Job, testkit, trace::run_to_block};
+    use af_home::{
+        ledger::{Away, AwayReason},
+        testkit,
+        trace::run_to_block,
+    };
     use af_sim::outcome::EndReason;
     use bevy::{
         asset::AssetEventSystems,
@@ -834,7 +844,7 @@ mod tests {
                     assert_science_cards(
                         &app,
                         ["Long Count 1 / 10", "Mending nets 1 / 10"],
-                        [Some("9 days left"); 2],
+                        [Some("9 days left 10%"), Some("9 days left")],
                         [0.1; 2],
                         &context,
                     );
@@ -845,7 +855,7 @@ mod tests {
         assert_science_cards(
             &app,
             ["Long Count 2 / 10", "Mending nets 2 / 10"],
-            [Some("8 days left"); 2],
+            [Some("8 days left 20%"), Some("8 days left")],
             [0.2; 2],
             "Science after F5",
         );
@@ -872,14 +882,28 @@ mod tests {
             );
             let progress = world.get::<Children>(children[2]).unwrap();
             let (&track, labels) = progress.split_last().unwrap();
+            let track_bounds = bounds(world, track, context);
+            let card_inset = world.get::<ComputedNode>(card).unwrap().content_inset();
+            let card_bottom = bounds(world, card, context).max.y - card_inset.max_inset.y;
+            assert!(
+                (track_bounds.max.y - card_bottom).abs() <= 1.0,
+                "{context}, progress bar is not at the bottom of its card",
+            );
             if let Some(expected) = captions[index] {
                 let &[label] = labels else {
                     panic!("{context}, expected a progress caption");
                 };
                 assert_eq!(world.get::<Text>(label).unwrap().0, expected, "{context}");
+                let glyphs = &world.get::<TextLayoutInfo>(label).unwrap().glyphs;
                 assert!(
-                    bounds(world, label, context).max.y < bounds(world, track, context).min.y,
-                    "{context}, caption {expected:?} overlaps the progress bar",
+                    !glyphs.is_empty() && glyphs.iter().all(|glyph| glyph.line_index == 0),
+                    "{context}, caption {expected:?} does not fit on one line",
+                );
+                let caption_bounds = bounds(world, label, context);
+                assert!(
+                    bounds(world, children[1], context).max.y < caption_bounds.min.y
+                        && caption_bounds.max.y < track_bounds.min.y,
+                    "{context}, caption {expected:?} overlaps the elapsed count or progress bar",
                 );
             } else {
                 assert!(labels.is_empty(), "{context}, unexpected progress caption");
@@ -900,6 +924,62 @@ mod tests {
     }
 
     #[test]
+    fn science_research_percent_rounds_down_and_respects_bench_status() {
+        let scratch = Scratch::new("rock-city-preview-percent");
+        let small = UVec2::new(720, 400);
+        let (mut app, camera) = layout_app(&scratch, small);
+        let sim = home_sim(&app);
+        let data = sim.data().clone();
+        let setup = sim.setup().clone();
+        let mut active = testkit::state_of(sim);
+        let bench = usize::from(data.jobs.long_count.bench);
+        let project = active.ledger.benches[bench].project.unwrap();
+        active.ledger.projects.get_mut(&project).unwrap().needed = 6;
+
+        let mut held = active.clone();
+        held.ledger.prompts.push(Prompt::StartCard);
+        let mut away = active.clone();
+        away.ledger.benches[bench].away = Some(Away {
+            back_on: 3,
+            reason: AwayReason::Nursing,
+            pay_on_return: 0,
+        });
+        let mut ended = active.clone();
+        ended.tick = month_end(sim);
+        ended.ledger.day = data.clock.month_days;
+
+        for (size, scale) in [(small, 2.0), (UVec2::new(1280, 720), 1.0)] {
+            app.insert_resource(UiScale(scale));
+            *app.world_mut().get_mut::<RenderTarget>(camera).unwrap() = RenderTarget::None { size };
+            for (state, captions) in [
+                (&active, ["5 days left 16%", "9 days left"]),
+                (&held, ["Held"; 2]),
+                (&away, ["Away", "9 days left"]),
+                (&ended, ["Month ended"; 2]),
+            ] {
+                app.world_mut().resource_mut::<HomeGame>().sim =
+                    testkit::from_state(data.clone(), setup.clone(), state.clone());
+                tap(&mut app, KeyCode::F8);
+                let context = format!("{} at {size}, UI scale {scale}", captions[0]);
+                assert_science_cards(
+                    &app,
+                    ["Long Count 1 / 6", "Mending nets 1 / 10"],
+                    captions.map(Some),
+                    [0.166, 0.1],
+                    &context,
+                );
+                assert_fits(
+                    app.world(),
+                    session(&app).open.unwrap().1,
+                    Rect::from_corners(Vec2::ZERO, size.as_vec2()),
+                    &context,
+                );
+                tap(&mut app, KeyCode::F8);
+            }
+        }
+    }
+
+    #[test]
     fn science_cards_show_completed_jobs_after_advancing_at_narrow_size() {
         let scratch = Scratch::new("rock-city-preview-completed");
         let size = UVec2::new(720, 400);
@@ -909,7 +989,7 @@ mod tests {
         assert_science_cards(
             &app,
             ["Long Count 1 / 10", "Mending nets 1 / 10"],
-            [Some("9 days left"); 2],
+            [Some("9 days left 10%"), Some("9 days left")],
             [0.1; 2],
             "first open",
         );
@@ -920,7 +1000,7 @@ mod tests {
         assert_science_cards(
             &app,
             ["Long Count 9 / 10", "Mending nets 9 / 10"],
-            [Some("1 day left"); 2],
+            [Some("1 day left 90%"), Some("1 day left")],
             [0.9; 2],
             "before the first completions",
         );
@@ -1090,7 +1170,7 @@ mod tests {
         assert_text(&mut app, &["Year 340, Month 1, day 3"]);
         tap(&mut app, KeyCode::F8);
         assert_panel(&app, Some(Panel::Science));
-        assert_text(&mut app, &["Long Count 2 / 10"]);
+        assert_text(&mut app, &["Long Count 2 / 10", "8 days left 20%"]);
         let tick = home_sim(&app).tick();
 
         let (_, science_root) = session(&app).open.unwrap();
@@ -1105,7 +1185,14 @@ mod tests {
         assert_panel(&app, None);
         tap(&mut app, KeyCode::F8);
         assert_eq!(home_sim(&app).tick(), tick);
-        assert_text(&mut app, &["Long Count 2 / 10", "Mending nets 2 / 10"]);
+        assert_text(
+            &mut app,
+            &[
+                "Long Count 2 / 10",
+                "Mending nets 2 / 10",
+                "8 days left 20%",
+            ],
+        );
     }
 
     #[test]
