@@ -190,6 +190,6 @@ try:
 except ValueError as error:
     sys.exit(f"Rock City pixels: {error}")
 PY
-python3 "$tools_dir/check_font_audit.py" "$log" --home --report "$font_report"
+python3 "$tools_dir/check_font_audit.py" "$log" --home-strict --report "$font_report"
 
 printf '%s\n' "$actual" 'Rock City preview completed two round trips and exited cleanly.'

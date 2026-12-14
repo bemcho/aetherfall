@@ -28,14 +28,16 @@ class FontAuditTests(unittest.TestCase):
         self.log = Path(scratch.name) / "game.log"
         self.report = self.log.with_name("font-audit.txt")
 
-    def audit(self, log=None, *, retained=False, home=False):
+    def audit(self, log=None, *, retained=False, home=False, home_strict=False):
         if log is not None:
             self.log.write_text(log, encoding="utf-8")
-        command = [sys.executable, str(SCRIPT), str(self.log), "--report", str(self.report)]
+        command = [sys.executable, "-B", str(SCRIPT), str(self.log), "--report", str(self.report)]
         if retained:
             command.append("--retained")
         if home:
             command.append("--home")
+        if home_strict:
+            command.append("--home-strict")
         result = subprocess.run(
             command,
             capture_output=True,
@@ -135,20 +137,56 @@ class FontAuditTests(unittest.TestCase):
             (HOME_READY + COMPLETE + FALLBACK, "Missing first Game ready boundary"),
             (COMPLETE + GAME_READY + HOME_READY, "Missing Home ready before first Game ready boundary"),
         ):
-            with self.subTest(message=message):
-                result = self.audit(log, home=True)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("coverage=absent fallback=unassessed", result.stdout)
-                self.assertIn(message, result.stdout)
-                self.assertNotIn("OBSERVED ", result.stdout)
-                self.assertNotIn("FALLBACK ", result.stdout)
+            for mode in ("home", "home_strict"):
+                with self.subTest(message=message, mode=mode):
+                    result = self.audit(log, **{mode: True})
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("coverage=absent fallback=unassessed", result.stdout)
+                    self.assertIn(message, result.stdout)
+                    self.assertNotIn("OBSERVED ", result.stdout)
+                    self.assertNotIn("FALLBACK ", result.stdout)
 
     def test_home_fails_on_fallback_before_match(self):
-        result = self.audit(HOME_READY + COMPLETE + FALLBACK + GAME_READY, home=True)
+        for mode in ("home", "home_strict"):
+            with self.subTest(mode=mode):
+                result = self.audit(HOME_READY + COMPLETE + FALLBACK + GAME_READY, **{mode: True})
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("coverage=complete fallback=observed", result.stdout)
+                self.assertIn("FALLBACK face=unknown-fallback blob=31 index=0 runs=1", result.stdout)
 
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("coverage=complete fallback=observed", result.stdout)
-        self.assertIn("FALLBACK face=unknown-fallback blob=31 index=0 runs=1", result.stdout)
+    def test_strict_home_passes_with_all_four_roles_before_match(self):
+        result = self.audit(
+            HOME_READY + COMPLETE + GAME_READY + COMPLETE + FALLBACK, home_strict=True,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Rock City startup font audit coverage=complete fallback=none-observed", result.stdout)
+        self.assertIn('OBSERVED body face="Inter" weight=400 index=0 runs=2', result.stdout)
+        self.assertNotIn("MISSING ", result.stdout)
+        self.assertNotIn("FALLBACK ", result.stdout)
+        self.assertIn("Board 11 font evidence remains pending", result.stdout)
+
+    def test_strict_home_fails_when_each_role_only_appears_after_first_match(self):
+        runs = COMPLETE.splitlines(keepends=True)
+        heading, body, second_body, mono, medium = runs
+        for role, after_match in (
+            ("heading", (heading,)),
+            ("body", (body, second_body)),
+            ("body-medium", (medium,)),
+            ("mono", (mono,)),
+        ):
+            with self.subTest(role=role):
+                before_match = "".join(run for run in runs if run not in after_match)
+                result = self.audit(
+                    HOME_READY + before_match + GAME_READY
+                    + HOME_READY + "".join(after_match) + GAME_READY,
+                    home_strict=True,
+                )
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("coverage=incomplete fallback=none-observed", result.stdout)
+                self.assertIn(f"MISSING {role} ", result.stdout)
+                self.assertEqual(result.stdout.count("MISSING "), 1)
 
     def test_home_fails_when_all_shaped_evidence_is_in_battle(self):
         result = self.audit(HOME_READY + GAME_READY + COMPLETE + FALLBACK, home=True)
