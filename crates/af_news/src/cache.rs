@@ -204,15 +204,15 @@ mod tests {
         builtin_config().unwrap().select
     }
 
-    /// The World feed that gives a field its editorial items.
-    fn world_feed(field: Field) -> &'static str {
+    /// The World feed that gives a field its editorial items, and its source: Phys.org, or Hacker
+    /// News for the fields no Phys.org feed covers.
+    fn world_feed(field: Field) -> (&'static str, Source) {
         match field {
-            Field::ENG => "physorg-engineering",
-            Field::MAT => "physorg-materials",
-            Field::PHY => "physorg-physics",
-            Field::COM => "physorg-computer-sciences",
-            Field::BIO => "physorg-biology",
-            Field::PLA => "physorg-space",
+            Field::ENG | Field::COM => ("hackernews", Source::HackerNews),
+            Field::MAT => ("physorg-materials", Source::PhysOrg),
+            Field::PHY => ("physorg-physics", Source::PhysOrg),
+            Field::BIO => ("physorg-biology", Source::PhysOrg),
+            Field::PLA => ("physorg-space", Source::PhysOrg),
         }
     }
 
@@ -234,12 +234,14 @@ mod tests {
             Source::Eso => format!("https://www.eso.org/public/news/eso-fixture-{number}/"),
             Source::Nasa => format!("https://science.nasa.gov/fixture-{number}/"),
             Source::Arxiv => format!("https://arxiv.org/abs/2612.{number:06}"),
+            Source::HackerNews => format!("https://news.ycombinator.com/item?id={number}"),
             _ => format!("https://phys.org/news/2026-12-fixture-{number}.html"),
         }
     }
 
     fn world_item(field: Field, day: u32, number: u32) -> NewsItem {
-        item(world_feed(field), Source::PhysOrg, field, day, number)
+        let (feed, source) = world_feed(field);
+        item(feed, source, field, day, number)
     }
 
     /// The fetch times of every feed the items belong to, all on `day`.
@@ -335,18 +337,18 @@ mod tests {
         let new_a = world_item(Field::ENG, T, 3);
         let cache = Cache {
             attempted_s: BTreeMap::from([
-                ("physorg-engineering".to_string(), 100),
+                ("hackernews".to_string(), 100),
                 ("physorg-materials".to_string(), 200),
             ]),
             fetched_s: BTreeMap::from([
-                ("physorg-engineering".to_string(), 90),
+                ("hackernews".to_string(), 90),
                 ("physorg-materials".to_string(), 190),
             ]),
             items: vec![old_a, old_b.clone()],
         };
         let now_s = u64::from(T) * DAY_S;
         let fetched: [(String, Result<Vec<NewsItem>, String>); 2] = [
-            ("physorg-engineering".to_string(), Ok(vec![new_a.clone()])),
+            ("hackernews".to_string(), Ok(vec![new_a.clone()])),
             ("physorg-materials".to_string(), Err("timeout".to_string())),
         ];
         let merged = merge(cache, &fetched, now_s, &rules());
@@ -359,11 +361,11 @@ mod tests {
                 .cloned()
                 .collect()
         };
-        assert_eq!(items_of("physorg-engineering"), [new_a]);
+        assert_eq!(items_of("hackernews"), [new_a]);
         assert_eq!(items_of("physorg-materials"), [old_b]);
-        assert_eq!(merged.fetched_s["physorg-engineering"], now_s);
+        assert_eq!(merged.fetched_s["hackernews"], now_s);
         assert_eq!(merged.fetched_s["physorg-materials"], 190);
-        assert_eq!(merged.attempted_s["physorg-engineering"], 100);
+        assert_eq!(merged.attempted_s["hackernews"], 100);
         assert_eq!(merged.attempted_s["physorg-materials"], 200);
     }
 
@@ -386,11 +388,11 @@ mod tests {
         let young_b = world_item(Field::MAT, T - 2, 2);
         let untouched = world_item(Field::PHY, T - 3, 3);
         let attempts = BTreeMap::from([
-            ("physorg-engineering".to_string(), 300),
+            ("hackernews".to_string(), 300),
             ("physorg-materials".to_string(), 400),
         ]);
         let fetches = BTreeMap::from([
-            ("physorg-engineering".to_string(), 200),
+            ("hackernews".to_string(), 200),
             ("physorg-materials".to_string(), 100),
             ("physorg-physics".to_string(), 150),
         ]);
@@ -400,10 +402,7 @@ mod tests {
             items: vec![young_a.clone(), young_b.clone(), untouched.clone()],
         };
         let fetched: [(String, Result<Vec<NewsItem>, String>); 2] = [
-            (
-                "physorg-engineering".to_string(),
-                Err("timeout".to_string()),
-            ),
+            ("hackernews".to_string(), Err("timeout".to_string())),
             (
                 "physorg-materials".to_string(),
                 Err("broken feed".to_string()),
@@ -479,7 +478,7 @@ mod tests {
     #[test]
     fn switching_sets_filters_one_cache_before_both_selection_passes() {
         let items = [
-            world_item(Field::ENG, T, 1),
+            world_item(Field::MAT, T, 1),
             item("eso-press", Source::Eso, Field::PLA, T, 2),
             item("arxiv-quant-ph", Source::Arxiv, Field::PHY, T, 3),
             item("nasa-science", Source::Nasa, Field::PLA, T, 4),
@@ -517,7 +516,7 @@ mod tests {
         let cache = Cache {
             attempted_s: BTreeMap::new(),
             fetched_s: BTreeMap::from([
-                ("physorg-engineering".to_string(), u64::from(T) * DAY_S),
+                ("hackernews".to_string(), u64::from(T) * DAY_S),
                 ("eso-press".to_string(), u64::from(T + 5) * DAY_S),
             ]),
             items: vec![older_world.clone(), newer_inactive],
@@ -547,8 +546,8 @@ mod tests {
     fn a_cache_with_nothing_to_show_is_none() {
         let at = u64::from(T) * DAY_S;
         let cache = Cache {
-            attempted_s: BTreeMap::from([("physorg-engineering".to_string(), at)]),
-            fetched_s: BTreeMap::from([("physorg-engineering".to_string(), at)]),
+            attempted_s: BTreeMap::from([("hackernews".to_string(), at)]),
+            fetched_s: BTreeMap::from([("hackernews".to_string(), at)]),
             items: Vec::new(),
         };
         let config = builtin_config().unwrap();

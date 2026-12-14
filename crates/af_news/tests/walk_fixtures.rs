@@ -1,4 +1,4 @@
-//! The digest the `home-news` walk shows, checked headless on the same eight staged feed files.
+//! The digest the `home-news` walk shows, checked headless on the same seven staged feed files.
 //! The walk stages them into a cache (`af-news stage`) and opens the panel on it; this test pins
 //! what that panel must show (M22 Task 5).
 
@@ -14,11 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const T: u32 = 20_798;
 const DAY_S: u64 = 86_400;
 
-const WALK_FIXTURES: [(&str, &str); 8] = [
-    (
-        "physorg-engineering",
-        include_str!("fixtures/physorg-engineering.xml"),
-    ),
+const WALK_FIXTURES: [(&str, &str); 7] = [
     (
         "physorg-materials",
         include_str!("fixtures/physorg-materials.xml"),
@@ -26,10 +22,6 @@ const WALK_FIXTURES: [(&str, &str); 8] = [
     (
         "physorg-physics",
         include_str!("fixtures/physorg-physics.xml"),
-    ),
-    (
-        "physorg-computer-sciences",
-        include_str!("fixtures/physorg-computer-sciences.xml"),
     ),
     (
         "physorg-biology",
@@ -41,7 +33,11 @@ const WALK_FIXTURES: [(&str, &str); 8] = [
         include_str!("fixtures/arxiv-quant-ph.xml"),
     ),
     ("nasa-science", include_str!("fixtures/nasa-science.xml")),
+    ("hackernews", include_str!("fixtures/hackernews.xml")),
 ];
+
+/// Hacker News is the World set's last resort (NEWS 4): no staged science feed gives these.
+const HACKER_NEWS_FIELDS: [Field; 2] = [Field::ENG, Field::COM];
 
 fn parsed_fixture_items(config: &NewsConfig) -> Vec<NewsItem> {
     let abbreviations = builtin_band().text.abbreviations;
@@ -86,6 +82,11 @@ fn the_walk_fixtures_give_eight_rows_over_six_fields() {
     let first_picks = select(&cache.items, T, &six_fields);
     assert_eq!(first_picks.rows.len(), 6, "one first pick per field");
     for row in &first_picks.rows {
-        assert_eq!(row.source, Source::PhysOrg, "{}", row.title);
+        let expected = if HACKER_NEWS_FIELDS.contains(&row.field) {
+            Source::HackerNews
+        } else {
+            Source::PhysOrg
+        };
+        assert_eq!(row.source, expected, "{}", row.title);
     }
 }

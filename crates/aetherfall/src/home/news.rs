@@ -539,11 +539,7 @@ pub(crate) mod fixtures {
     pub(crate) const DAY_S: u64 = 86_400;
 
     /// Every feed file the tests stage, by the file stem its feed ID is.
-    pub(crate) const FIXTURES: [(&str, &str); 14] = [
-        (
-            "physorg-engineering",
-            include_str!("../../../af_news/tests/fixtures/physorg-engineering.xml"),
-        ),
+    pub(crate) const FIXTURES: [(&str, &str); 13] = [
         (
             "physorg-materials",
             include_str!("../../../af_news/tests/fixtures/physorg-materials.xml"),
@@ -551,10 +547,6 @@ pub(crate) mod fixtures {
         (
             "physorg-physics",
             include_str!("../../../af_news/tests/fixtures/physorg-physics.xml"),
-        ),
-        (
-            "physorg-computer-sciences",
-            include_str!("../../../af_news/tests/fixtures/physorg-computer-sciences.xml"),
         ),
         (
             "physorg-biology",
@@ -571,6 +563,10 @@ pub(crate) mod fixtures {
         (
             "nasa-science",
             include_str!("../../../af_news/tests/fixtures/nasa-science.xml"),
+        ),
+        (
+            "hackernews",
+            include_str!("../../../af_news/tests/fixtures/hackernews.xml"),
         ),
         (
             "eso-press",
@@ -598,16 +594,15 @@ pub(crate) mod fixtures {
         ),
     ];
 
-    /// The eight World feeds the `home-news` walk stages.
-    pub(crate) const WORLD_FIXTURE_IDS: [&str; 8] = [
-        "physorg-engineering",
+    /// The seven World feeds the `home-news` walk stages.
+    pub(crate) const WORLD_FIXTURE_IDS: [&str; 7] = [
         "physorg-materials",
         "physorg-physics",
-        "physorg-computer-sciences",
         "physorg-biology",
         "physorg-space",
         "arxiv-quant-ph",
         "nasa-science",
+        "hackernews",
     ];
 
     /// A European digest's feeds: arXiv plus the six European sources.
@@ -625,6 +620,7 @@ pub(crate) mod fixtures {
         "Thank you to arXiv for use of its open access interoperability.";
     pub(crate) const PHYSORG_FOOTER: &str = "News: Phys.org";
     pub(crate) const NASA_FOOTER: &str = "News: NASA (public domain)";
+    pub(crate) const HACKER_NEWS_FOOTER: &str = "Headlines: Hacker News";
     /// The six European footer credits, in the spec table's order (NEWS 4).
     pub(crate) const EUROPE_FOOTERS: [&str; 6] = [
         "Source: ESO (CC BY 4.0)",
@@ -697,12 +693,9 @@ mod tests {
     use crate::ui_feedback::fixtures::{press, release, ui_app_with, ui_tap};
     use crate::ui_theme::{UiTheme, add_ui_theme};
 
-    /// The first three World feeds of the file, for the fetch-order tests.
-    const ENGINEERING_MATERIALS_PHYSICS: [&str; 3] = [
-        "physorg-engineering",
-        "physorg-materials",
-        "physorg-physics",
-    ];
+    /// Three World feeds in file order, for the fetch-order tests.
+    const MATERIALS_PHYSICS_BIOLOGY: [&str; 3] =
+        ["physorg-materials", "physorg-physics", "physorg-biology"];
 
     /// The builtin config with only `ids` left, so a fetch test reads a few feeds in file order.
     fn clipped(ids: &[&str]) -> NewsConfig {
@@ -763,25 +756,25 @@ mod tests {
             let due = due_feeds(&config, set, cache, now_s);
             due.iter().any(|feed| feed.id == id)
         };
-        const ENGINEERING: &str = "physorg-engineering";
+        const MATERIALS: &str = "physorg-materials";
         const ARXIV: &str = "arxiv-quant-ph";
         const ESO: &str = "eso-press";
 
-        let engineering = attempted(ENGINEERING, t_s());
+        let materials = attempted(MATERIALS, t_s());
         assert!(!due_at(
-            &engineering,
+            &materials,
             SourceSet::World,
             t_s() + DAY_S - 1,
-            ENGINEERING
+            MATERIALS
         ));
         assert!(due_at(
-            &engineering,
+            &materials,
             SourceSet::World,
             t_s() + DAY_S,
-            ENGINEERING
+            MATERIALS
         ));
         assert!(
-            !due_at(&engineering, SourceSet::World, t_s() - 1, ENGINEERING),
+            !due_at(&materials, SourceSet::World, t_s() - 1, MATERIALS),
             "an attempt later than the clock is not due"
         );
 
@@ -789,11 +782,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join(CACHE_FILE_NAME);
-        write(&path, &engineering).unwrap();
+        write(&path, &materials).unwrap();
         let loaded = read(&path).unwrap().expect("the cache just written");
         let _ = std::fs::remove_dir_all(&folder);
         assert!(
-            due_at(&loaded, SourceSet::World, t_s() + DAY_S, ENGINEERING),
+            due_at(&loaded, SourceSet::World, t_s() + DAY_S, MATERIALS),
             "the attempt survives the cache file"
         );
 
@@ -807,7 +800,7 @@ mod tests {
 
     #[test]
     fn a_failed_reservation_never_sends_a_request() {
-        let config = clipped(&["physorg-engineering", "physorg-materials"]);
+        let config = clipped(&["physorg-materials", "physorg-physics"]);
         let mut requested = Vec::new();
         let result = refresh(
             &config,
@@ -831,7 +824,7 @@ mod tests {
 
     #[test]
     fn visits_go_in_file_order_one_at_a_time_with_the_gap_between() {
-        let config = clipped(&ENGINEERING_MATERIALS_PHYSICS);
+        let config = clipped(&MATERIALS_PHYSICS_BIOLOGY);
         let mut asked = Vec::new();
         let mut waits = Vec::new();
         let outcome = refresh(
@@ -864,7 +857,7 @@ mod tests {
 
     #[test]
     fn the_loop_stops_before_the_next_request_when_told() {
-        let config = clipped(&ENGINEERING_MATERIALS_PHYSICS);
+        let config = clipped(&MATERIALS_PHYSICS_BIOLOGY);
         let calls = Cell::new(0_usize);
         let mut asked = Vec::new();
         let outcome = refresh(
@@ -885,7 +878,7 @@ mod tests {
             |_cache| Ok(()),
         )
         .unwrap();
-        assert_eq!(asked, ["physorg-engineering"]);
+        assert_eq!(asked, ["physorg-materials"]);
         assert_eq!((outcome.read, outcome.total), (1, 1));
     }
 
@@ -910,8 +903,8 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(outcome.read, 7);
-        assert_eq!(outcome.total, 8);
+        assert_eq!(outcome.read, 6);
+        assert_eq!(outcome.total, 7);
         assert_eq!(
             outcome.failures,
             [("physorg-physics".to_string(), "timeout".to_string())]
@@ -946,9 +939,9 @@ mod tests {
             first_sentence: None,
         };
         let opens = NewsItem {
-            feed: "physorg-engineering".to_string(),
-            field: Field::ENG,
-            title: "An engineering headline".to_string(),
+            feed: "physorg-physics".to_string(),
+            field: Field::PHY,
+            title: "A physics headline".to_string(),
             link: "https://phys.org/news/2026-12-a.html".to_string(),
             ..refused.clone()
         };
@@ -981,8 +974,18 @@ mod tests {
         {
             assert_eq!(row.source, "Phys.org");
         }
+        for row in view.rows.iter().filter(|row| {
+            row.link
+                .starts_with("https://news.ycombinator.com/item?id=")
+        }) {
+            assert_eq!(row.source, config.credits[&Source::HackerNews].row);
+        }
         assert_eq!(view.footer[0], PHYSORG_FOOTER);
         assert_eq!(view.footer[1], ARXIV_FOOTER);
+        assert_eq!(
+            view.footer.last().map(String::as_str),
+            Some(HACKER_NEWS_FOOTER)
+        );
         let nasa_shown = shown
             .digest
             .rows
@@ -1041,9 +1044,12 @@ mod tests {
             .rows
             .iter()
             .any(|row| row.source == Source::Nasa);
-        assert_eq!(world.footer[0], PHYSORG_FOOTER);
-        assert_eq!(world.footer[1], ARXIV_FOOTER);
-        assert_eq!(world.footer.contains(&NASA_FOOTER.to_string()), nasa_shown);
+        let mut expected = vec![PHYSORG_FOOTER.to_string(), ARXIV_FOOTER.to_string()];
+        if nasa_shown {
+            expected.push(NASA_FOOTER.to_string());
+        }
+        expected.push(HACKER_NEWS_FOOTER.to_string());
+        assert_eq!(world.footer, expected);
         for credit in EUROPE_FOOTERS {
             assert!(!world.footer.iter().any(|line| line == credit), "{credit}");
         }
@@ -1056,7 +1062,7 @@ mod tests {
         let mut expected = vec![ARXIV_FOOTER.to_string()];
         expected.extend(EUROPE_FOOTERS.map(str::to_string));
         assert_eq!(europe.footer, expected);
-        let world_credits = [PHYSORG_FOOTER, NASA_FOOTER];
+        let world_credits = [PHYSORG_FOOTER, NASA_FOOTER, HACKER_NEWS_FOOTER];
         for credit in world_credits {
             assert!(!europe.footer.iter().any(|line| line == credit), "{credit}");
         }
@@ -1076,6 +1082,7 @@ mod tests {
         if nasa_shown {
             expected.push(NASA_FOOTER.to_string());
         }
+        expected.push(HACKER_NEWS_FOOTER.to_string());
         expected.extend(EUROPE_FOOTERS.map(str::to_string));
         assert_eq!(both.footer, expected);
         assert_eq!(
