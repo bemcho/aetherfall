@@ -107,6 +107,7 @@
     "alerts.prompt.echo": (text: "Table-folk read the tide, day {d}", draft: true, source: "M11 Task 6, prompt alerts"),
     "alerts.prompt.free_use": (text: "The lamp is out: two uses are free to build, day {d}", draft: true, source: "M11 Task 6, prompt alerts"),
     "alerts.prompt.close": (text: "The Month is over, day {d}", draft: true, source: "M11 Task 6, prompt alerts"),
+    "alerts.echo": (text: "The Echo: {measure} {delta}, day {d}", draft: true, source: "V2 L1548"),
 
     "faction_cards.tidewardens.name": (text: "Tidewardens", source: "V2 L1520, L606"),
     "faction_cards.tidewardens.field": (text: "Planetary science", source: "V2 L1520, L606"),

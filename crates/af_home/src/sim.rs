@@ -196,6 +196,8 @@ impl HomeSim {
             self.state.ledger.prompts.push(Prompt::StartCard);
             self.events.push(HomeEvent::PromptOpened(Prompt::StartCard));
         }
+        // Dawn item 2 (HA 3.15): M17's event calls go before the Echo, which comes last.
+        covenant::echo_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::trial_check_at_dawn(&mut self.state, &self.data, &mut self.events);
         crate::shelf::appear_at_dawn(&mut self.state, &self.data, &mut self.events);

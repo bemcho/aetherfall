@@ -535,6 +535,25 @@ fn open_free_use(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
     events.push(HomeEvent::PromptOpened(Prompt::FreeUse));
 }
 
+/// Fires the Echo queued for today, whether or not the lamp is lit: its measure moves with
+/// `Cause::Echo` and `Prompt::Echo` opens without holding the clock (V2 L1548; HA 3.9, 3.15
+/// dawn item 2, last).
+pub(crate) fn echo_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    if !echo_is_due_today(&state.ledger) {
+        return;
+    }
+    let echo = &data.echo;
+    measures::change(state, data, events, echo.measure, echo.delta, Cause::Echo);
+    state.ledger.echo = EchoState::Fired;
+    events.push(HomeEvent::EchoFired);
+    state.ledger.prompts.push(Prompt::Echo);
+    events.push(HomeEvent::PromptOpened(Prompt::Echo));
+}
+
+fn echo_is_due_today(ledger: &Ledger) -> bool {
+    ledger.echo == EchoState::Queued { day: ledger.day }
+}
+
 /// A free-use button: a locked use not yet built, its price and what it would do (HA 3.9).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct UseButton {
@@ -615,8 +634,12 @@ fn lamp_is_out(state: &HomeState) -> bool {
         .is_some_and(|covenant| covenant.out)
 }
 
-/// The covenanted discovery's uses other than the covenant's own, in the tree row's order (H7).
-fn locked_uses<'a>(state: &'a HomeState, data: &'a HomeData) -> impl Iterator<Item = &'a Use> {
+/// The covenanted discovery's uses other than the covenant's own, in the tree row's order (H7);
+/// none without a covenant. The one read behind the Ready a use offers and the free-use buttons.
+pub(crate) fn locked_uses<'a>(
+    state: &'a HomeState,
+    data: &'a HomeData,
+) -> impl Iterator<Item = &'a Use> {
     state.ledger.covenant.iter().flat_map(move |covenant| {
         data.entry(&covenant.discovery)
             .expect("validated covenant discovery")
@@ -1529,5 +1552,56 @@ mod tests {
         testkit::act_nothing(&mut idle);
         assert_eq!(testkit::refusal(&ev), Some(HomeRefusal::NotEnoughAether));
         assert_eq!(short.state_hash(), idle.state_hash());
+    }
+
+    // M14 Task 5: the Echo on day 35.
+
+    #[test]
+    fn the_echo_fires_at_the_dawn_of_day_35_with_hearth_plus_one_after_a_people_say() {
+        // V2 L1548, L1574
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::People, testkit::carried(Tw));
+        testkit::run_to_dawn(&mut sim, 35);
+        let hearth = sim.ledger().measures.hearth;
+        let ev = testkit::act_nothing(&mut sim);
+        assert!(ev.contains(&HomeEvent::EchoFired));
+        assert_eq!(sim.ledger().measures.hearth, hearth + 1);
+        let cause = measures::cause_of(sim.ledger(), Hearth).unwrap();
+        assert_eq!(
+            (cause.day, cause.delta, &cause.cause),
+            (35, 1, &Cause::Echo)
+        );
+        assert_eq!(sim.ledger().echo, EchoState::Fired);
+        assert!(!sim.blocked());
+        testkit::act(&mut sim, crate::command::HomeAction::Dismiss(Prompt::Echo));
+        assert!(!sim.ledger().prompts.contains(&Prompt::Echo));
+    }
+
+    #[test]
+    fn the_echo_fires_after_a_shorten_lamp_out_too() {
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::People, testkit::close(Tw));
+        assert!(dawn_step_of(&mut sim, 31).contains(&HomeEvent::LampOut));
+        let ev = dawn_step_of(&mut sim, 35);
+        assert!(ev.contains(&HomeEvent::EchoFired));
+        assert!(ev.contains(&HomeEvent::PromptOpened(Prompt::Echo)));
+        assert_eq!(sim.ledger().echo, EchoState::Fired);
+    }
+
+    #[test]
+    fn no_echo_without_open_almanac() {
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::Science, testkit::carried(Tw));
+        while sim.tick() <= crate::time::dawn_of(46) {
+            assert!(!sim.blocked(), "blocked at tick {}", sim.tick());
+            let ev = testkit::act_nothing(&mut sim);
+            assert!(
+                !ev.contains(&HomeEvent::EchoFired),
+                "Echo on day {}",
+                sim.day()
+            );
+        }
+        assert_eq!(sim.ledger().echo, EchoState::NotQueued);
+        assert!(!sim.ledger().prompts.contains(&Prompt::Echo));
     }
 }
