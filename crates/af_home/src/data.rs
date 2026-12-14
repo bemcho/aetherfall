@@ -1,12 +1,13 @@
 use crate::{
     ids::PerFaction,
+    ledger::Rider,
     measures::{self, Measures},
     time::Day,
 };
 use af_cards::{
     pattern::{PatternKind, PatternRow, parse_patterns},
     tree::{TreeEntry, parse_tree},
-    use_row::{Area, Field, Use},
+    use_row::{Area, Field, Measure, Use},
 };
 use af_sim::{fixed::PerMille, ids::Faction};
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,9 @@ pub struct HomeData {
     pub weighing: WeighRules,
     pub free_use: FreeUseRules,
     pub mark: MarkRules,
+    pub trust: TrustRules,
+    pub covenant: CovenantRules,
+    pub echo: EchoRules,
     #[serde(default)]
     pub tree: Vec<TreeEntry>,
     #[serde(default)]
@@ -281,6 +285,8 @@ impl HomeData {
         data.tender.validate(data.clock.month_days)?;
         data.weighing.validate(&data.tender)?;
         data.free_use.validate()?;
+        data.covenant.validate()?;
+        data.echo.validate(&data.mark)?;
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
         data.validate_tree()?;
         data.validate_jobs()?;
@@ -519,6 +525,9 @@ pub struct WeighRules {
     pub notes_win: u16,
     pub close_ratio_x: i32,
     pub home_fields: Vec<(Faction, Field)>,
+    pub hold_cap_aether: i32,
+    pub halve_above_anchors: u16,
+    pub dissent_free_surrender_s: u32,
 }
 
 impl WeighRules {
@@ -579,6 +588,66 @@ impl FreeUseRules {
 #[serde(deny_unknown_fields)]
 pub struct MarkRules {
     pub slice_marks: Vec<String>,
+}
+
+/// The Trust moves of the Say (V2 Research 2.10, 2.11).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustRules {
+    pub area_favoured: i32,
+    pub area_wary: i32,
+    pub winner: i32,
+    pub loser: i32,
+    pub loser_with_rider: i32,
+    pub set_down_both: i32,
+    pub favours: Vec<(Faction, Area)>,
+    pub wary: Vec<(Faction, Area)>,
+}
+
+/// The covenant lamp: its length, the Shorten rider's length and the dawn its rings start burning.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CovenantRules {
+    pub length_days: u16,
+    pub shorten_days: u16,
+    pub segments: u16,
+    pub burn_from_day: Day,
+    /// `None` as shipped; `Some(Shorten)` is the T14 remedy (V2 L1612).
+    pub default_rider: Option<Rider>,
+}
+
+impl CovenantRules {
+    fn validate(&self) -> Result<(), HomeDataError> {
+        if !(1..=self.length_days).contains(&self.shorten_days) {
+            return Err(HomeDataError::new(
+                "covenant.shorten_days",
+                "expected positive days within covenant.length_days",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The queued Echo of a Mark: on `day` it moves `measure` by `delta` (V2 L1548).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EchoRules {
+    pub mark: String,
+    pub day: Day,
+    pub measure: Measure,
+    pub delta: i32,
+}
+
+impl EchoRules {
+    fn validate(&self, marks: &MarkRules) -> Result<(), HomeDataError> {
+        if !marks.slice_marks.contains(&self.mark) {
+            return Err(HomeDataError::new(
+                "echo.mark",
+                "expected one of mark.slice_marks",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -661,19 +730,23 @@ mod tests {
             assert_eq!(e.field, "start.accord_lowest");
         }
     }
-    fn load_tree(text: &str) -> Result<HomeData, HomeDataError> {
+    /// Loads a scratch copy of `data/home` holding `home` and `tree` through `from_dir`.
+    fn load_scratch(home: &str, tree: &str) -> Result<HomeData, HomeDataError> {
         let dir = std::env::temp_dir().join(format!(
             "af-tree-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
         fs::create_dir_all(dir.join("home")).unwrap();
-        fs::write(dir.join("home/home.ron"), HOME_RON).unwrap();
+        fs::write(dir.join("home/home.ron"), home).unwrap();
         fs::write(dir.join("home/pattern_book.ron"), PATTERNS_RON).unwrap();
-        fs::write(dir.join("home/tree_pla.ron"), text).unwrap();
+        fs::write(dir.join("home/tree_pla.ron"), tree).unwrap();
         let result = HomeData::from_dir(&dir);
         fs::remove_dir_all(dir).unwrap();
         result
+    }
+    fn load_tree(text: &str) -> Result<HomeData, HomeDataError> {
+        load_scratch(HOME_RON, text)
     }
     #[test]
     fn a_use_whose_discovery_differs_from_its_row_is_refused_naming_file_and_field() {
@@ -778,6 +851,99 @@ mod tests {
             ),
             (100, 2)
         );
+    }
+
+    #[test]
+    fn the_m13_rule_blocks_load_with_the_spec_values() {
+        let d = HomeData::builtin().unwrap();
+        assert_eq!(
+            (
+                d.trust.area_favoured,
+                d.trust.area_wary,
+                d.trust.winner,
+                d.trust.loser,
+                d.trust.loser_with_rider
+            ),
+            (2, -2, 1, -1, 0)
+        );
+        assert_eq!(d.trust.set_down_both, 1);
+        assert_eq!(
+            d.trust.favours,
+            [
+                (Faction::Tidewardens, Area::Planet),
+                (Faction::Ironcrown, Area::War)
+            ]
+        );
+        assert_eq!(
+            d.trust.wary,
+            [
+                (Faction::Tidewardens, Area::Horizon),
+                (Faction::Ironcrown, Area::Horizon)
+            ]
+        );
+        assert_eq!(
+            (
+                d.covenant.length_days,
+                d.covenant.shorten_days,
+                d.covenant.segments,
+                d.covenant.burn_from_day
+            ),
+            (30, 15, 30, 17)
+        );
+        assert_eq!(d.covenant.default_rider, None);
+        assert_eq!(
+            (
+                d.echo.mark.as_str(),
+                d.echo.day,
+                d.echo.measure,
+                d.echo.delta
+            ),
+            ("Open Almanac", 35, Measure::Hearth, 1)
+        );
+        assert_eq!(
+            (
+                d.weighing.hold_cap_aether,
+                d.weighing.halve_above_anchors,
+                d.weighing.dissent_free_surrender_s
+            ),
+            (300, 4, 480)
+        );
+    }
+
+    #[test]
+    fn a_trust_block_without_area_favoured_names_the_file_and_the_key() {
+        let home = HOME_RON.replacen("area_favoured: 2,", "", 1);
+        assert_ne!(home, HOME_RON, "home.ron must hold area_favoured: 2,");
+        let error = load_scratch(&home, TREE_RON).unwrap_err().to_string();
+        assert!(
+            error.contains("home.ron") && error.contains("area_favoured"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn broken_covenant_and_echo_blocks_name_the_field() {
+        for (old, new, field) in [
+            (
+                "shorten_days: 15",
+                "shorten_days: 31",
+                "covenant.shorten_days",
+            ),
+            (
+                "shorten_days: 15",
+                "shorten_days: 0",
+                "covenant.shorten_days",
+            ),
+            (
+                "mark: \"Open Almanac\", day: 35",
+                "mark: \"Closed Almanac\", day: 35",
+                "echo.mark",
+            ),
+        ] {
+            let err = data_with("home.ron", old, new).unwrap_err();
+            assert_eq!(err.file, "home.ron");
+            assert_eq!(err.field, field);
+        }
     }
 
     #[test]

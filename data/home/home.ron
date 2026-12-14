@@ -31,12 +31,27 @@
         notes_win: 1,            // V2 L809, L6291
         close_ratio_x: 2,        // V2 L584 "at least half"
         home_fields: [(Tidewardens, PLA), (Ironcrown, ENG)], // V2 L601, L606, L809, L6291
+        hold_cap_aether: 300,           // V2 L2052, L1536; owner call F3
+        halve_above_anchors: 4,         // V2 L2052; owner call F3
+        dissent_free_surrender_s: 480,  // V2 L1876
     ),
     free_use: (
         button_aether: 100,    // V2 L1550
         later_gain_divisor: 2, // V2 L1550; owner call F6
     ),
     mark: (slice_marks: ["Open Almanac"]), // V2 L1547
+    trust: (
+        area_favoured: 2, area_wary: -2,             // V2 L2090, L2102; owner call F8
+        winner: 1, loser: -1, loser_with_rider: 0,   // V2 L2093, L2046, L582-586; owner call V2 16.1 #7
+        set_down_both: 1,                            // V2 L583, L2094
+        favours: [(Tidewardens, Planet), (Ironcrown, War)],     // V2 L606, L601
+        wary: [(Tidewardens, Horizon), (Ironcrown, Horizon)],   // V2 L606, L601
+    ),
+    covenant: (
+        length_days: 30, shorten_days: 15, segments: 30, burn_from_day: 17,  // V2 L1544, L1569, L1526, L1577 (C7: rings burn at the dawns of days 17 to 46)
+        default_rider: None,   // V2 L1612: "let Shorten be the default length for the slice"; the T14 remedy is Some(Shorten); owner call T14 remedy: off (HA 7.2)
+    ),
+    echo: (mark: "Open Almanac", day: 35, measure: Hearth, delta: 1),   // V2 L1548, L1574; C4 settled by H32
     income: (glean_per_day_aether: 15), // V2 L1536, L1455
     shelf: (aether: 90, appears_after_days: 4, hearth: 1, plots: 2), // V2 L1528
     jobs: (
