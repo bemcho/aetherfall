@@ -198,8 +198,9 @@ fn cycle_light(
     });
     let (mode, sample, message, sky_fill) = match look.mode {
         Mode::Original => {
-            // The deck's back edge is about 1,270 m from the camera in view depth at the 970 m opening orbit.
-            // At 1,500 m zoom, the 60° pitch projects up to 400 m of the 800 m deck into view depth.
+            // At the locked 60° pitch the north rim is 970 + 600 * cos(60°) = 1,270 m
+            // deep at opening and 1,500 + 800 * cos(60°) = 1,900 m at the south pan limit
+            // and maximum zoom. The 40 m deck thickness adds at most 35 m of view depth.
             let dawn_cascades = CascadeShadowConfigBuilder {
                 num_cascades: 2,
                 first_cascade_far_bound: 1_300.0,
@@ -284,13 +285,16 @@ mod tests {
     use std::f32::consts::FRAC_PI_2;
 
     use bevy::{
-        ecs::system::RunSystemOnce, input::ButtonState, light::DirectionalLightShadowMap,
-        render::MainWorld,
+        camera::CameraProjection, ecs::system::RunSystemOnce, input::ButtonState,
+        light::DirectionalLightShadowMap, render::MainWorld,
     };
     use gt_camera::OrbitCamera;
 
     use super::*;
-    use crate::tests::{Scratch, key, launch_app_with, tap};
+    use crate::{
+        home::driver::HomeLook,
+        tests::{Scratch, key, launch_app_with, tap},
+    };
 
     fn preview_sun(world: &mut World) -> Entity {
         world
@@ -354,6 +358,71 @@ mod tests {
             light.shadow_depth_bias.to_bits(),
             light.shadow_normal_bias.to_bits(),
         )
+    }
+
+    #[test]
+    fn dawn_shadows_reach_the_visible_deck_at_opening_and_maximum_pan_depth() {
+        let scratch = Scratch::new("preview-dawn-shadow-reach");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+        let camera = preview_camera(app.world_mut());
+        tap(&mut app, KeyCode::F4);
+
+        let world = app.world();
+        assert!(shadow_maps_enabled(world, sun));
+        let deck = &world.resource::<HomeLook>().table.deck;
+        let [half_width, half_depth] = deck.size_m.map(|metres| metres as f32 * 0.5);
+        let top = deck.top_alt_m as f32;
+        let deck_points = [
+            Vec3::new(-half_width, top, -half_depth),
+            Vec3::new(half_width, top, -half_depth),
+            Vec3::new(0.0, top - deck.thickness_m as f32, half_depth),
+        ];
+
+        let Projection::Perspective(lens) = world.get::<Projection>(camera).unwrap() else {
+            panic!("expected a perspective Home camera");
+        };
+        // The headless camera has no render target to set the plan's 16:9 aspect ratio.
+        let mut lens = lens.clone();
+        lens.update(1920.0, 1080.0);
+        let clip_from_view = lens.get_clip_from_view();
+
+        let opening = world.get::<OrbitCamera>(camera).unwrap().0;
+        let mut far = opening;
+        // Home holds yaw at zero, so east-west pan has no effect on view depth.
+        let [east, south] = far.focus_bounds.unwrap()[1];
+        far.focus[0] = east;
+        far.focus[2] = south;
+        far.distance = far.max_distance;
+
+        for (pose, orbit) in [("opening", opening), ("far pan and zoom", far)] {
+            app.world_mut().get_mut::<OrbitCamera>(camera).unwrap().0 = orbit;
+            app.update();
+            let world = app.world();
+            let camera_transform = world.get::<GlobalTransform>(camera).unwrap();
+            let view_from_world = camera_transform.affine().inverse();
+            let view_focus = view_from_world.transform_point3(orbit.focus.into());
+            assert!(view_focus.abs_diff_eq(Vec3::NEG_Z * orbit.distance, 0.01));
+
+            let far_bound = *cascades(world, sun).bounds.last().unwrap();
+            for point in deck_points {
+                let view = view_from_world.transform_point3(point);
+                let depth = -view.z;
+                let ndc = clip_from_view.project_point3(view);
+                assert!(
+                    ndc.truncate().abs().cmple(Vec2::ONE).all()
+                        && (0.0..=1.0).contains(&ndc.z)
+                        && (lens.near..=lens.far).contains(&depth),
+                    "{pose}: deck point {point:?} projects outside the view at {ndc:?}"
+                );
+                // Bevy selects the first cascade with a far bound strictly beyond -view.z.
+                assert!(
+                    depth < far_bound,
+                    "{pose}: deck point {point:?} at {depth:.1} m exceeds the {far_bound:.1} m shadow bound"
+                );
+            }
+        }
     }
 
     #[test]
@@ -532,10 +601,7 @@ mod tests {
             for _ in 0..2 {
                 tap(&mut app, KeyCode::F4);
                 assert!(shadow_maps_enabled(app.world(), sun));
-                let bounds = &cascades(app.world(), sun).bounds;
-                assert_eq!(bounds.len(), 2);
-                assert!((bounds[0] - 1_300.0).abs() < 0.01);
-                assert!((bounds[1] - 2_000.0).abs() < 0.01);
+                assert_eq!(cascades(app.world(), sun).bounds.len(), 2);
                 assert_eq!(
                     shadow_options(app.world().get::<DirectionalLight>(sun).unwrap()),
                     options
