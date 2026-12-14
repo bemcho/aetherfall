@@ -6,6 +6,7 @@ use crate::{
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
+    save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
     weighing,
@@ -83,6 +84,25 @@ impl HomeSim {
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state))
+    }
+
+    /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
+    /// Refuses a save of another format or game, or one made with other home data (H48).
+    pub fn from_save(data: HomeData, save: SaveFile) -> Result<Self, HomeSetupError> {
+        save.check_loadable(data.hash())
+            .map_err(|message| HomeSetupError { message })?;
+        Ok(Self::from_state(data, save.setup, save.state))
+    }
+
+    /// The save file of this home as it stands now (HA 3.16).
+    pub fn save(&self) -> SaveFile {
+        SaveFile {
+            format: SAVE_FORMAT,
+            game: SAVE_GAME.into(),
+            data_hash: self.data.hash(),
+            setup: self.setup.clone(),
+            state: self.state.clone(),
+        }
     }
 
     /// A sim standing at `state`, with no events yet.
