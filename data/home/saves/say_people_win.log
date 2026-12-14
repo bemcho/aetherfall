@@ -1,4 +1,4 @@
-aetherfall-home-log 1 data=f89903b451ad2142 pack=none
+aetherfall-home-log 1 data=b42f8c89b628920d pack=none
 (age_seed:1,fast_from_start:false)
 (tick:1,action:Dismiss(StartCard))
 (tick:1,action:Assign(bench:0,job:Research(discovery:"PLA-2c")))
