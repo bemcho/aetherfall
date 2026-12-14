@@ -714,14 +714,14 @@ fn rerecord_save(log_path: &Path) -> Result<String, String> {
 }
 
 /// The stage file's tick when `<name>.stage.ron` sits beside the log, else the first block
-/// before the day after the month.
+/// up to the Close prompt, which the dawn step of the day after the month opens (M14).
 fn staged_stop(log_path: &Path, data: &HomeData) -> Result<StagedStop, String> {
     let stage_path = log_path.with_extension("stage.ron");
     let staged = stage_path
         .try_exists()
         .map_err(|e| format!("{}: {e}", stage_path.display()))?;
     if !staged {
-        let limit = dawn_of(data.clock.month_days + 1);
+        let limit = dawn_of(data.clock.month_days + 1) + 1;
         return Ok(StagedStop::AtBlock { limit });
     }
     Ok(StagedStop::AtTick(read_stage(&stage_path)?.until_tick))
@@ -895,9 +895,9 @@ mod tests {
         assert!(lines[0].starts_with("home run: tick 720, day 4, "), "{out}");
         assert_eq!(lines[1], "summary: month not closed", "{out}");
     }
-    /// A carried Science Say, nothing built, and "Close the Month" pressed at the held tick of
-    /// day 46, with the log that played it.
-    fn closed_month() -> (HomeSim, HomeLog) {
+    /// A carried Science Say and nothing built, held at the Close prompt of day 46, with the
+    /// log that played it.
+    fn at_the_close() -> (HomeSim, HomeLog) {
         let mut sim = testkit::home();
         let mut log = empty_log();
         let science = ron::from_str("Science").expect("Science is an area");
@@ -906,6 +906,11 @@ mod tests {
         testkit::act_logged(&mut sim, &mut log, carried);
         testkit::act_logged(&mut sim, &mut log, HomeAction::Dismiss(Prompt::Say));
         testkit::run_to_close(&mut sim);
+        (sim, log)
+    }
+    /// `at_the_close`, with "Close the Month" pressed at the held tick.
+    fn closed_month() -> (HomeSim, HomeLog) {
+        let (mut sim, mut log) = at_the_close();
         testkit::act_logged(&mut sim, &mut log, HomeAction::CloseMonth);
         (sim, log)
     }
@@ -1004,6 +1009,17 @@ mod tests {
         assert_eq!(sim.tick(), 3_600);
         assert_eq!(sim.ledger().prompts, [Prompt::AwaitResult]);
         assert_eq!(sim.state_hash(), gate.state_hash());
+    }
+    #[test]
+    fn a_log_with_no_stage_file_is_staged_at_the_close_prompt_of_day_46() {
+        // free_use_d46 (M14 Task 8): the dawn step of day 46 opens the Close prompt at 10,800,
+        // so the clock is held at 10,801.
+        let (held, log) = at_the_close();
+        let stop = staged_stop(Path::new("unstaged/at-the-close.log"), &builtin()).unwrap();
+        let sim = staged_sim(builtin(), &log, stop).unwrap();
+        assert_eq!(sim.tick(), dawn_of(46) + 1);
+        assert!(sim.ledger().prompts.contains(&Prompt::Close));
+        assert_eq!(sim.state_hash(), held.state_hash());
     }
     #[test]
     fn staged_sim_stops_at_a_stage_tick() {
