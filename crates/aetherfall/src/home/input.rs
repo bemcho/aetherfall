@@ -1,5 +1,6 @@
 //! Home's speed controls, the start card's Enter key, and the Table's left clicks and drags:
-//! a click opens the Tender card or selects a place, a drag selects Bench halls, S stops them.
+//! a click opens the Tender card or selects a place, a click on the tree-wall board opens or
+//! closes its panel, a drag selects Bench halls, S stops them.
 
 use af_home::{command::Prompt, sim::HomeSim};
 use bevy::{prelude::*, ui::UiScale, window::PrimaryWindow};
@@ -16,6 +17,7 @@ use super::{
     layout::{Place, TableLayout},
     pick::{HomeSelection, is_click, place_at, table_point},
     scene::{on_the_case_at_the_hall, show_selected_halls},
+    tree_wall::TreeWallOpen,
 };
 
 #[derive(Resource)]
@@ -67,6 +69,7 @@ pub(crate) fn add_input(app: &mut App) {
     app.insert_resource(PreviousSpeed(HomeSpeed::One))
         .init_resource::<HomeSelection>()
         .init_resource::<LeftGesture>()
+        .init_resource::<TreeWallOpen>()
         .add_systems(OnEnter(AppState::Home), spawn_drag_box)
         .add_systems(
             Update,
@@ -81,6 +84,7 @@ pub(crate) fn add_input(app: &mut App) {
             (
                 follow_left_button,
                 open_tender_card_on_click,
+                toggle_tree_wall_on_click,
                 select_on_release,
             )
                 .chain()
@@ -224,6 +228,28 @@ fn open_tender_card_on_click(
     }
 }
 
+/// A left click on the tree-wall board opens its panel, and a second click closes it (M10 Task
+/// 11). A click spent on the Tender card does neither.
+fn toggle_tree_wall_on_click(
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    look: Res<HomeLook>,
+    gesture: Res<LeftGesture>,
+    mut open: ResMut<TreeWallOpen>,
+) {
+    let Some(click) = gesture.finished_click() else {
+        return;
+    };
+    if gesture.opened_the_tender_card {
+        return;
+    }
+    let Ok((camera, eye)) = cameras.single() else {
+        return;
+    };
+    if place_under(camera, eye, click, &look.table) == Some(Place::TreeWall) {
+        open.0 = !open.0;
+    }
+}
+
 /// A finished click selects the place under it; a finished drag selects the Bench halls in its
 /// box (V2 L1336, L1342). Without a home camera nothing is under the pointer.
 fn select_on_release(
@@ -264,10 +290,6 @@ fn stop_selected_benches(
 }
 
 /// The place under a screen point: the one path from the screen to a Table place.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the tree-wall drop uses it in M10 Task 11")
-)]
 pub fn place_under(
     camera: &Camera,
     camera_tf: &GlobalTransform,
@@ -554,6 +576,26 @@ mod tests {
                 place: Some(Place::BenchHall(BenchId(0))),
             }
         );
+    }
+
+    #[test]
+    fn a_click_on_the_tree_wall_board_opens_its_panel_and_a_second_closes_it() {
+        let scratch = Scratch::new("home-click-tree-wall");
+        let (mut app, window) = viewed_live_home(&scratch);
+        let centre = app
+            .world()
+            .resource::<HomeLook>()
+            .table
+            .place_box(Place::TreeWall)
+            .centre_m;
+        let board = screen_point(&mut app, centre);
+        let open = |app: &App| app.world().resource::<TreeWallOpen>().0;
+        assert!(!open(&app), "the panel starts closed");
+
+        left_drag(&mut app, window, board, board);
+        assert!(open(&app));
+        left_drag(&mut app, window, board, board);
+        assert!(!open(&app));
     }
 
     #[test]
