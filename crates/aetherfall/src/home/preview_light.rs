@@ -2,7 +2,10 @@
 
 use af_home::time::DUSK_TICK;
 use bevy::{
-    camera::visibility::VisibilitySystems, input::keyboard::KeyboardInput, prelude::*,
+    camera::visibility::VisibilitySystems,
+    input::keyboard::KeyboardInput,
+    prelude::*,
+    render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
     transform::TransformSystems,
 };
 use gt_camera::OrbitCameraPlace;
@@ -29,6 +32,17 @@ const MODIFIERS: [KeyCode; 8] = [
 const DAWN_ELEVATION: f32 = 12.0_f32.to_radians();
 const DAWN_TINT: Color = Color::srgb(1.0, 0.78, 0.55);
 const NIGHT_TINT: Color = Color::srgb(0.55, 0.70, 1.0);
+// Keep the shaded faces readable with a modest lift over Bevy's 80 cd/m² default.
+const DAWN_SKY_FILL: AmbientLight = AmbientLight {
+    color: Color::linear_rgb(0.72, 0.84, 1.0),
+    brightness: 125.0,
+    affects_lightmapped_meshes: true,
+};
+const NIGHT_SKY_FILL: AmbientLight = AmbientLight {
+    color: Color::linear_rgb(0.72, 0.83, 1.0),
+    brightness: 100.0,
+    affects_lightmapped_meshes: true,
+};
 
 enum Mode {
     Original,
@@ -48,6 +62,7 @@ pub(super) struct PreviewLight {
     illuminance: f32,
     sky: Color,
     original_sun: Option<SunLook>,
+    original_ambient: Option<AmbientLight>,
 }
 
 impl PreviewLight {
@@ -57,6 +72,7 @@ impl PreviewLight {
             illuminance,
             sky,
             original_sun: None,
+            original_ambient: None,
         }
     }
 }
@@ -87,6 +103,25 @@ pub(super) fn add(app: &mut App) {
             .run_if(settings_closed())
             .run_if(settings_closed_at_frame_start),
     );
+
+    if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+        render_app.add_systems(ExtractSchedule, clear_removed_preview_ambient);
+    }
+}
+
+type PreviewWithoutAmbient = (With<PreviewLight>, Without<AmbientLight>);
+
+fn clear_removed_preview_ambient(
+    mut commands: Commands,
+    cameras: Extract<Query<&RenderEntity, PreviewWithoutAmbient>>,
+    render_overrides: Query<(), With<AmbientLight>>,
+) {
+    // Bevy 0.20.1 copies present overrides during extraction and leaves removed copies behind.
+    for camera in &cameras {
+        if render_overrides.contains(camera.id()) {
+            commands.entity(camera.id()).remove::<AmbientLight>();
+        }
+    }
 }
 
 fn fresh_light_press(mut keyboard: MessageReader<KeyboardInput>) -> bool {
@@ -98,10 +133,24 @@ fn fresh_light_press(mut keyboard: MessageReader<KeyboardInput>) -> bool {
     pressed
 }
 
+type PreviewCameras<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut Camera,
+        &'static Transform,
+        &'static mut PreviewLight,
+        Option<&'static AmbientLight>,
+    ),
+    Without<PreviewSun>,
+>;
+
 fn cycle_light(
+    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     actions: Res<Actions<Action>>,
-    mut cameras: Query<(&mut Camera, &Transform, &mut PreviewLight), Without<PreviewSun>>,
+    mut cameras: PreviewCameras,
     mut suns: Query<(&mut DirectionalLight, &mut Transform), With<PreviewSun>>,
     mut table_light: ResMut<TableLight>,
     mut inserts: Query<&mut Visibility, (With<GlowInsert>, Without<WindowBox>)>,
@@ -116,8 +165,10 @@ fn cycle_light(
     {
         return;
     }
-    let (Ok((mut camera, camera_transform, mut look)), Ok((mut sun, mut sun_transform))) =
-        (cameras.single_mut(), suns.single_mut())
+    let (
+        Ok((camera_entity, mut camera, camera_transform, mut look, ambient)),
+        Ok((mut sun, mut sun_transform)),
+    ) = (cameras.single_mut(), suns.single_mut())
     else {
         return;
     };
@@ -126,15 +177,35 @@ fn cycle_light(
         transform: *sun_transform,
         color: sun.color,
     });
-    let (mode, sample, message) = match look.mode {
-        Mode::Original => (Mode::Dawn, Some(DAWN_TICKS / 2), "Home light dawn"),
+    let (mode, sample, message, sky_fill) = match look.mode {
+        Mode::Original => {
+            look.original_ambient = ambient.cloned();
+            (
+                Mode::Dawn,
+                Some(DAWN_TICKS / 2),
+                "Home light dawn",
+                Some(DAWN_SKY_FILL),
+            )
+        }
         Mode::Dawn => (
             Mode::Night,
             Some(DUSK_TICK + DUSK_FADE_TICKS),
             "Home light night",
+            Some(NIGHT_SKY_FILL),
         ),
-        Mode::Night => (Mode::Original, None, "Home light original"),
+        Mode::Night => (
+            Mode::Original,
+            None,
+            "Home light original",
+            look.original_ambient.take(),
+        ),
     };
+    let mut camera_commands = commands.entity(camera_entity);
+    if let Some(sky_fill) = sky_fill {
+        camera_commands.insert(sky_fill);
+    } else {
+        camera_commands.remove::<AmbientLight>();
+    }
     let (illuminance, sky) = sample.map_or((look.illuminance, look.sky), |tick| {
         daylight_look(tick, look.illuminance, look.sky)
     });
@@ -173,7 +244,7 @@ fn dawn_sun(sun: Transform, camera: &Transform) -> Transform {
 mod tests {
     use std::f32::consts::FRAC_PI_2;
 
-    use bevy::input::ButtonState;
+    use bevy::{ecs::system::RunSystemOnce, input::ButtonState, render::MainWorld};
     use gt_camera::OrbitCamera;
 
     use super::*;
@@ -184,6 +255,21 @@ mod tests {
             .query_filtered::<Entity, With<PreviewSun>>()
             .single(world)
             .unwrap()
+    }
+
+    fn preview_camera(world: &mut World) -> Entity {
+        world
+            .query_filtered::<Entity, With<PreviewLight>>()
+            .single(world)
+            .unwrap()
+    }
+
+    fn ambient_values(light: &AmbientLight) -> (Color, u32, bool) {
+        (
+            light.color,
+            light.brightness.to_bits(),
+            light.affects_lightmapped_meshes,
+        )
     }
 
     fn lighting(world: &World, sun: Entity) -> (Transform, Color, u32) {
@@ -203,11 +289,7 @@ mod tests {
         let mut app = launch_app_with(&scratch, &[], |_| {});
         app.update();
         let sun = preview_sun(app.world_mut());
-        let world = app.world_mut();
-        let camera = world
-            .query_filtered::<Entity, With<PreviewLight>>()
-            .single(world)
-            .unwrap();
+        let camera = preview_camera(app.world_mut());
 
         for turn in [0.0, FRAC_PI_2] {
             app.world_mut()
@@ -228,6 +310,93 @@ mod tests {
             tap(&mut app, KeyCode::F4);
             tap(&mut app, KeyCode::F4);
         }
+    }
+
+    #[test]
+    fn f4_sky_fill_restores_present_and_absent_overrides_over_repeated_cycles() {
+        let scratch = Scratch::new("preview-ambient-cycles");
+        let global = GlobalAmbientLight {
+            color: Color::srgb(0.6, 0.4, 0.3),
+            brightness: 29.0,
+            affects_lightmapped_meshes: false,
+        };
+        let mut app = launch_app_with(&scratch, &[], |app| {
+            app.insert_resource(global.clone());
+        });
+        app.update();
+        let camera = preview_camera(app.world_mut());
+        assert!(app.world().get::<AmbientLight>(camera).is_none());
+
+        let baseline = AmbientLight {
+            color: Color::linear_rgba(0.4, 0.3, 0.2, 0.7),
+            brightness: 37.25,
+            affects_lightmapped_meshes: false,
+        };
+        let unrelated = app.world_mut().spawn(baseline.clone()).id();
+        for original in [Some(baseline.clone()), None] {
+            {
+                let mut entity = app.world_mut().entity_mut(camera);
+                if let Some(light) = &original {
+                    entity.insert(light.clone());
+                } else {
+                    entity.remove::<AmbientLight>();
+                }
+            }
+
+            for _ in 0..2 {
+                for expected in [Some(DAWN_SKY_FILL), Some(NIGHT_SKY_FILL), original.clone()] {
+                    tap(&mut app, KeyCode::F4);
+                    let world = app.world();
+                    assert_eq!(
+                        world.get::<AmbientLight>(camera).map(ambient_values),
+                        expected.as_ref().map(ambient_values)
+                    );
+                    assert_eq!(
+                        world.get::<AmbientLight>(unrelated).map(ambient_values),
+                        Some(ambient_values(&baseline))
+                    );
+                    let ambient = world.resource::<GlobalAmbientLight>();
+                    assert_eq!(ambient.color, global.color);
+                    assert_eq!(ambient.brightness.to_bits(), global.brightness.to_bits());
+                    assert_eq!(
+                        ambient.affects_lightmapped_meshes,
+                        global.affects_lightmapped_meshes
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn render_extraction_removes_only_the_stale_home_override() {
+        let mut render_world = World::new();
+        let home = render_world.spawn(NIGHT_SKY_FILL).id();
+        let other = render_world.spawn(DAWN_SKY_FILL).id();
+        let mut main = MainWorld::default();
+        let camera = main
+            .spawn((
+                PreviewLight::new(1.0, Color::BLACK),
+                RenderEntity::from(home),
+                NIGHT_SKY_FILL,
+            ))
+            .id();
+        main.spawn((Camera::default(), RenderEntity::from(other)));
+        render_world.insert_resource(main);
+
+        render_world
+            .run_system_once(clear_removed_preview_ambient)
+            .unwrap();
+        assert!(render_world.get::<AmbientLight>(home).is_some());
+
+        render_world
+            .resource_mut::<MainWorld>()
+            .entity_mut(camera)
+            .remove::<AmbientLight>();
+        render_world
+            .run_system_once(clear_removed_preview_ambient)
+            .unwrap();
+        assert!(render_world.get::<AmbientLight>(home).is_none());
+        assert!(render_world.get::<AmbientLight>(other).is_some());
     }
 
     #[test]
@@ -296,23 +465,42 @@ mod tests {
         let mut app = launch_app_with(&scratch, &[], |_| {});
         app.update();
         let first = preview_sun(app.world_mut());
+        let first_camera = preview_camera(app.world_mut());
+        app.world_mut()
+            .entity_mut(first_camera)
+            .insert(AmbientLight::default());
         let startup = lighting(app.world(), first);
         set_baseline(app.world_mut(), first, Transform::IDENTITY, Color::BLACK);
         tap(&mut app, KeyCode::F4);
         tap(&mut app, KeyCode::F4);
+        assert_eq!(
+            app.world()
+                .get::<AmbientLight>(first_camera)
+                .map(ambient_values),
+            Some(ambient_values(&NIGHT_SKY_FILL))
+        );
         tap(&mut app, KeyCode::F9);
         assert!(app.world().get_entity(first).is_err());
+        assert!(app.world().get_entity(first_camera).is_err());
         let world = app.world_mut();
         let battle_sun = world
             .query_filtered::<Entity, With<DirectionalLight>>()
             .single(world)
             .unwrap();
         let battle_look = lighting(world, battle_sun);
+        let battle_camera = world
+            .query_filtered::<Entity, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        assert!(world.get::<AmbientLight>(battle_camera).is_none());
         tap(&mut app, KeyCode::F4);
         assert_eq!(lighting(app.world(), battle_sun), battle_look);
+        assert!(app.world().get::<AmbientLight>(battle_camera).is_none());
 
         tap(&mut app, KeyCode::F9);
         let second = preview_sun(app.world_mut());
+        let second_camera = preview_camera(app.world_mut());
+        assert!(app.world().get::<AmbientLight>(second_camera).is_none());
         assert_eq!(lighting(app.world(), second), startup);
         let transform = Transform::from_rotation(Quat::from_rotation_z(0.6));
         let color = Color::srgb(0.3, 0.6, 0.7);
@@ -323,5 +511,6 @@ mod tests {
         tap(&mut app, KeyCode::F4);
         tap(&mut app, KeyCode::F4);
         assert_eq!(lighting(app.world(), second), original);
+        assert!(app.world().get::<AmbientLight>(second_camera).is_none());
     }
 }
