@@ -1194,7 +1194,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            home_app_with, hud_format::whole_aether, hud_model::stack_row_of,
+            driver::HomeEventMsg, home_app_with, hud_format::whole_aether, hud_model::stack_row_of,
             layout::builtin_table, live_home_app, texts,
         },
         tests::{FRAME, Scratch, base_app, key},
@@ -1786,6 +1786,16 @@ mod tests {
         app.update();
     }
 
+    /// Every event the driver sent, gathered each frame so none age out between the test's reads.
+    #[derive(Resource, Default)]
+    struct SentEvents(Vec<HomeEvent>);
+
+    fn gather_sent_events(mut sent: MessageReader<HomeEventMsg>, mut gathered: ResMut<SentEvents>) {
+        gathered
+            .0
+            .extend(sent.read().map(|message| message.event.clone()));
+    }
+
     fn dismissed_at_tick_1() -> [HomeCommand; 1] {
         [HomeCommand {
             tick: 1,
@@ -1826,6 +1836,8 @@ mod tests {
         let dismiss = HomeAction::Dismiss(Prompt::StartCard);
         let scratch = Scratch::new("home-hud-live-enter");
         let mut app = live_home_app(&scratch, |_| {});
+        app.init_resource::<SentEvents>()
+            .add_systems(Last, gather_sent_events);
         update_until(&mut app, |game| game.sim.tick() == 1);
         app.update();
         let begin = begin_button(&mut app);
@@ -1848,5 +1860,12 @@ mod tests {
         assert!(live_game(&app).outbox.is_empty());
         assert_eq!(live_game(&app).log.commands, dismissed_at_tick_1());
         assert!(live_game(&app).sim.ledger().prompts.is_empty());
+        assert!(
+            app.world()
+                .resource::<SentEvents>()
+                .0
+                .iter()
+                .all(|event| !matches!(event, HomeEvent::Refused { .. }))
+        );
     }
 }
