@@ -2,7 +2,7 @@
 
 use af_cards::{
     tree::TreeEntry,
-    use_row::{Area, Field, Measure, Object},
+    use_row::{Area, Effect, Field, Measure, Object, Use},
 };
 use af_home::{
     data::{CalendarRules, HomeData},
@@ -11,6 +11,7 @@ use af_home::{
     ledger::{Away, AwayReason, Job},
     measures::{BuildFrom, Cause, CauseLine, TrustReason},
     rate::HomeSpeed,
+    tender::TenderOption,
     time::{Day, DayPhase},
 };
 use af_sim::ids::Faction;
@@ -172,6 +173,43 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("unknown_licence", &[]),
     ("and_others", &[]),
     ("opens_in_browser", &[]),
+    // M12 Task 9's Tender card (MOCK TenderCard; V2 L1540, L1541, L1546).
+    ("tender_card.title", &[]),
+    ("tender_card.discovery", &["id", "name"]),
+    ("tender_card.proved", &["day"]),
+    ("tender_card.finder", &["faction"]),
+    ("tender_card.prompt", &[]),
+    ("tender_card.measures_label", &[]),
+    ("tender_card.aether_label", &[]),
+    ("tender_card.mark_label", &[]),
+    ("tender_card.at_home_label", &[]),
+    ("tender_card.aether_change", &["from", "to"]),
+    ("tender_card.aether_same", &["aether"]),
+    ("tender_card.bench_cut", &["percent", "nets", "ready"]),
+    ("tender_card.none", &[]),
+    ("tender_card.selected", &[]),
+    ("tender_card.keepers", &["day", "area"]),
+    (
+        "tender_card.rival",
+        &[
+            "day",
+            "rival",
+            "names",
+            "if_named",
+            "weighing_day",
+            "ground",
+        ],
+    ),
+    ("tender_card.confirm", &["area"]),
+    ("tender_card.confirm_unpicked", &[]),
+    ("tender_card.close", &[]),
+    ("objects.method", &[]),
+    ("objects.work", &[]),
+    ("objects.service", &[]),
+    ("objects.venture", &[]),
+    ("use_home_lines.People", &[]),
+    ("use_home_lines.Planet", &[]),
+    ("use_home_lines.Science", &[]),
 ];
 const HUD_LISTS: &[(&str, usize)] = &[
     ("starting_discoveries", 12),
@@ -604,6 +642,169 @@ pub fn nets_detail(t: &HomeText, data: &HomeData) -> String {
     let aether = data.jobs.mending_nets.pays_aether.to_string();
     t.line("bench_view.nets_detail")
         .replace("{aether}", &aether)
+}
+
+/// One column of the Tender card: a seal the finder may break and what its use would do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TenderColumn {
+    pub area: String,
+    pub use_name: String,
+    pub object: String,
+    pub text: String,
+    pub measures: String,
+    pub aether: String,
+    pub mark: String,
+    pub at_home: String,
+}
+
+/// The Tender card's words (MOCK TenderCard): its title, the three header lines, the prompt, one
+/// column per offered seal and the two footer lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TenderCardText {
+    pub title: String,
+    pub header: [String; 3],
+    pub prompt: String,
+    pub columns: Vec<TenderColumn>,
+    pub footer: [String; 2],
+}
+
+/// The Tender card for `options`, Long Count having been proved at the dusk of `proved_on`.
+pub fn tender_card_text(
+    options: &[TenderOption],
+    proved_on: Day,
+    data: &HomeData,
+    t: &HomeText,
+) -> TenderCardText {
+    TenderCardText {
+        title: t.line("tender_card.title").to_owned(),
+        header: tender_header(proved_on, data, t),
+        prompt: t.line("tender_card.prompt").to_owned(),
+        columns: options
+            .iter()
+            .map(|option| tender_column(option, data, t))
+            .collect(),
+        footer: tender_footer(data, t),
+    }
+}
+
+/// "PLA-2c Long Count", "Proved at dusk, day 10", "Finder: Tidewardens - files free".
+fn tender_header(proved_on: Day, data: &HomeData, t: &HomeText) -> [String; 3] {
+    let discovery = &data.jobs.long_count.discovery;
+    let name = &data
+        .entry(discovery)
+        .expect("validated Long Count row")
+        .name;
+    [
+        t.line("tender_card.discovery")
+            .replace("{id}", discovery)
+            .replace("{name}", name),
+        t.line("tender_card.proved")
+            .replace("{day}", &proved_on.to_string()),
+        t.line("tender_card.finder")
+            .replace("{faction}", faction_name(data.tender.finder, t)),
+    ]
+}
+
+/// Who files if the finder does not, and what the rival answers (V2 L1540 to L1542).
+fn tender_footer(data: &HomeData, t: &HomeText) -> [String; 2] {
+    let rules = &data.tender;
+    let keepers = t
+        .line("tender_card.keepers")
+        .replace("{day}", &rules.keepers_by_day.to_string())
+        .replace("{area}", area_name(rules.keepers_area, t));
+    let rival = t
+        .line("tender_card.rival")
+        .replace("{day}", &rules.rival_day.to_string())
+        .replace("{rival}", faction_name(rules.rival, t))
+        .replace("{names}", area_name(rules.rival_names, t))
+        .replace("{if_named}", area_name(rules.rival_if_people, t))
+        .replace("{weighing_day}", &rules.weighing_day.to_string())
+        .replace("{ground}", &data.weighing.ground);
+    [keepers, rival]
+}
+
+fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> TenderColumn {
+    let row = data
+        .use_row(&option.use_id)
+        .unwrap_or_else(|| panic!("tree: {}: no such use", option.use_id));
+    TenderColumn {
+        area: area_name(option.area, t).to_owned(),
+        use_name: use_object_name(&option.use_id, data).to_owned(),
+        object: object_kind(&row.object, t).to_owned(),
+        text: row.first_use.clone(),
+        measures: tender_measures(option, row, data, t),
+        aether: tender_aether(option.effect.glean_per_day, data, t),
+        mark: option
+            .mark
+            .clone()
+            .unwrap_or_else(|| t.line("tender_card.none").to_owned()),
+        at_home: t
+            .line(&format!("use_home_lines.{:?}", option.area))
+            .to_owned(),
+    }
+}
+
+/// What kind of use a built use is: "Service", "Work", "Method".
+fn object_kind<'a>(object: &Object, t: &'a HomeText) -> &'a str {
+    t.line(match object {
+        Object::Method(_) => "objects.method",
+        Object::Work(_) => "objects.work",
+        Object::Service(_) => "objects.service",
+        Object::Venture(_) => "objects.venture",
+        Object::Pattern(_) | Object::Common => panic!("a Tender names a built use"),
+    })
+}
+
+/// The slice's measure changes, then the Bench jobs' cut where the use makes one:
+/// "Hearth +3, Guard -1", "Guard +1, and every Bench job takes 20% fewer bench-days (...)".
+fn tender_measures(option: &TenderOption, row: &Use, data: &HomeData, t: &HomeText) -> String {
+    let mut parts: Vec<String> = option
+        .effect
+        .measures
+        .iter()
+        .map(|&(measure, change)| format!("{} {change:+}", measure_word(measure, t)))
+        .collect();
+    if option.effect.bench_cut {
+        parts.push(bench_cut_words(row, data, t));
+    }
+    if parts.is_empty() {
+        return t.line("tender_card.none").to_owned();
+    }
+    parts.join(", ")
+}
+
+fn bench_cut_words(row: &Use, data: &HomeData, t: &HomeText) -> String {
+    let percent = row
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::BenchDayDiscount { percent, .. } => Some(*percent),
+            _ => None,
+        })
+        .expect("a use that cuts the Bench jobs has a BenchDayDiscount");
+    t.line("tender_card.bench_cut")
+        .replace("{percent}", &percent.to_string())
+        .replace(
+            "{nets}",
+            &data.jobs.mending_nets.tables_bench_days.to_string(),
+        )
+        .replace(
+            "{ready}",
+            &data.jobs.ready_use.tables_bench_days.to_string(),
+        )
+}
+
+/// The Aether gleaned a day before and after the use: "15 -> 18 a day", "15 a day, unchanged".
+fn tender_aether(glean_change: i32, data: &HomeData, t: &HomeText) -> String {
+    let today = data.income.glean_per_day_aether;
+    if glean_change == 0 {
+        return t
+            .line("tender_card.aether_same")
+            .replace("{aether}", &today.to_string());
+    }
+    t.line("tender_card.aether_change")
+        .replace("{from}", &today.to_string())
+        .replace("{to}", &(today + glean_change).to_string())
 }
 
 #[cfg(test)]
@@ -1266,5 +1467,99 @@ mod tests {
         let label = text.entry("places.weigh_house");
         assert!(!label.draft);
         assert!(label.source.is_empty());
+    }
+
+    /// Long Count proved at the dusk of day ten: the Tender card is open from tick 2,341.
+    fn proved_sim() -> af_home::sim::HomeSim {
+        use af_home::{
+            testkit::{home, run_to_tick, start_day1},
+            time::dusk_of,
+        };
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dusk_of(10) + 1);
+        sim
+    }
+
+    #[test]
+    fn the_tender_card_reads_as_the_mockup_with_the_slice_numbers() {
+        use super::super::views::confirm_label;
+        use af_home::{tender::options, testkit::state_of};
+        let sim = proved_sim();
+        let data = sim.data();
+        let text = HomeText::builtin().unwrap();
+        let t = tender_card_text(&options(&state_of(&sim), data), 10, data, &text);
+        assert_eq!(t.columns[0].measures, "Hearth +3, Guard -1");
+        assert_eq!(
+            (t.columns[0].aether.as_str(), t.columns[0].mark.as_str()),
+            ("15 -> 18 a day", "Open Almanac")
+        );
+        assert_eq!(
+            (
+                t.columns[1].measures.as_str(),
+                t.columns[1].aether.as_str(),
+                t.columns[1].mark.as_str()
+            ),
+            ("Guard +2, Hearth -1", "15 -> 13 a day", "none")
+        );
+        assert!(
+            t.columns[2].measures.starts_with("Guard +1")
+                && t.columns[2]
+                    .measures
+                    .contains("(Mending nets 8, Ready a use 4)")
+        );
+        assert_eq!(t.columns[2].aether, "15 a day, unchanged");
+        assert_eq!(
+            t.footer[0],
+            "If none is filed by dawn of day 11, the Keepers file Planet."
+        );
+        assert_eq!(
+            confirm_label(Area::People, &text),
+            "Confirm: break the People seal"
+        );
+    }
+
+    #[test]
+    fn the_tender_card_names_the_proof_the_finder_and_each_use() {
+        use af_home::{tender::options, testkit::state_of};
+        let sim = proved_sim();
+        let data = sim.data();
+        let options = options(&state_of(&sim), data);
+        let t = tender_card_text(&options, 10, data, &HomeText::builtin().unwrap());
+        assert_eq!(t.title, "Tender at the Vault - break one seal");
+        assert_eq!(
+            t.header,
+            [
+                "PLA-2c Long Count",
+                "Proved at dusk, day 10",
+                "Finder: Tidewardens - files free",
+            ]
+        );
+        assert_eq!(
+            t.columns
+                .iter()
+                .map(|c| (c.area.as_str(), c.use_name.as_str(), c.object.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("People", "Season Board", "Service"),
+                ("Planet", "Fallow Trim", "Work"),
+                ("Science", "Season Tables", "Method"),
+            ]
+        );
+        for (column, option) in t.columns.iter().zip(&options) {
+            assert_eq!(column.text, data.use_row(&option.use_id).unwrap().first_use);
+        }
+        assert_eq!(
+            t.columns[2].measures,
+            "Guard +1, and every Bench job takes 20% fewer bench-days (Mending nets 8, Ready a use 4)"
+        );
+        assert_eq!(
+            t.columns[1].at_home,
+            "three island impostors drawn one step higher and a number on the Watch Stair."
+        );
+        assert_eq!(
+            t.footer[1],
+            "On day 11 Ironcrown files a rival Tender for a different area: People, or Science if you name People. The Weighing is on day 15 at Cinder Strait."
+        );
     }
 }
