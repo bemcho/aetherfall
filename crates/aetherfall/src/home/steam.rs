@@ -85,7 +85,7 @@ fn spawn(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let banners =
-        banners::Banners::spawn(&mut commands, &preview.layout, &mut meshes, &mut materials);
+        banners::Banners::spawn(&mut commands, &preview.table, &mut meshes, &mut materials);
     let mesh = meshes.add(Rectangle::new(1.0, 1.0));
     let mask = images.add(soft_mask());
     let materials = array::from_fn(|level| {
