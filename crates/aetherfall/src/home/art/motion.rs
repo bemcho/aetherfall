@@ -82,12 +82,28 @@ fn steam_sample(seconds: f64, workshop: usize, slot: usize) -> SteamSample {
     let lifetime_s = 2.0 + 2.0 * slot as f64 / (STEAM_PER_WORKSHOP - 1) as f64;
     let stagger = (slot * WORKSHOPS + workshop) as f64 / (STEAM_PER_WORKSHOP * WORKSHOPS) as f64;
     let age = (seconds / lifetime_s + stagger).fract() as f32;
-    // Both ends are transparent so a slot can return to the flue without popping.
     SteamSample {
         offset_m: steam_offset(age, workshop, slot),
         size_m: steam_size(age, workshop, slot),
-        opacity: STEAM_MAX_OPACITY * (age * (1.0 - age) * 4.0),
+        opacity: steam_opacity(age, workshop, slot),
     }
+}
+
+fn steam_opacity(age: f32, workshop: usize, slot: usize) -> f32 {
+    // Five permutes the 12 peak ages within each workshop. The flues start at different ranks.
+    let rank = (slot * 5 + workshop * 3) % STEAM_PER_WORKSHOP;
+    let peak_age = 0.44 + 0.12 * rank as f64 / (STEAM_PER_WORKSHOP - 1) as f64;
+    let age = f64::from(age);
+    let distance = if age <= peak_age {
+        (peak_age - age) / peak_age
+    } else {
+        (age - peak_age) / (1.0 - peak_age)
+    };
+    let distance_squared = distance * distance;
+    // Each side has zero slope at the peak and at the invisible end. Its mean
+    // is 2/3 of the ceiling, so stretching the two sides keeps the old cycle mean.
+    let fade = (1.0 - distance_squared).powi(2) * (1.0 + 1.75 * distance_squared);
+    (f64::from(STEAM_MAX_OPACITY) * fade) as f32
 }
 
 fn steam_size(age: f32, workshop: usize, slot: usize) -> f32 {
@@ -323,6 +339,62 @@ mod tests {
     }
 
     #[test]
+    fn table_art_steam_opacity_keeps_its_bounds_and_cycle_mean() {
+        const STEPS: u32 = 1_000;
+        let expected_mean = f64::from(STEAM_MAX_OPACITY) * 2.0 / 3.0;
+        for workshop in 0..WORKSHOPS {
+            for slot in 0..STEAM_PER_WORKSHOP {
+                assert_eq!(steam_opacity(0.0, workshop, slot), 0.0);
+                assert_eq!(steam_opacity(1.0, workshop, slot), 0.0);
+
+                let mut sum = 0.0;
+                for step in 0..STEPS {
+                    let age = (step as f32 + 0.5) / STEPS as f32;
+                    let opacity = steam_opacity(age, workshop, slot);
+                    assert!((0.0..=0.22).contains(&opacity));
+                    sum += f64::from(opacity);
+                }
+                let mean = sum / f64::from(STEPS);
+                assert!((mean - expected_mean).abs() < 0.000_001);
+            }
+        }
+    }
+
+    #[test]
+    fn table_art_steam_opacity_peaks_smoothly_at_balanced_ages() {
+        let card_count = WORKSHOPS * STEAM_PER_WORKSHOP;
+        for workshop in 0..WORKSHOPS {
+            let peak_ages: [f64; STEAM_PER_WORKSHOP] = array::from_fn(|slot| {
+                let lifetime = 2.0 + 2.0 * slot as f64 / (STEAM_PER_WORKSHOP - 1) as f64;
+                let stagger = (slot * WORKSHOPS + workshop) as f64 / card_count as f64;
+                let sample = |age| steam_sample(lifetime * (1.0 + age - stagger), workshop, slot);
+                let (peak_age, peak_opacity) = (400..=600)
+                    .map(|step| {
+                        let age = f64::from(step) / 1_000.0;
+                        (age, sample(age).opacity)
+                    })
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap();
+                assert!((0.43..=0.57).contains(&peak_age));
+                assert!((peak_opacity - 0.22).abs() < 0.000_001);
+                for age in [peak_age - 0.002, peak_age + 0.002] {
+                    assert!((peak_opacity - sample(age).opacity).abs() < 0.000_003);
+                }
+                peak_age
+            });
+            assert_eq!(peak_ages.iter().filter(|&&age| age < 0.5).count(), 6);
+            assert_eq!(peak_ages.iter().filter(|&&age| age > 0.5).count(), 6);
+            let mean_peak_age = peak_ages.iter().sum::<f64>() / STEAM_PER_WORKSHOP as f64;
+            assert!((mean_peak_age - 0.5).abs() < 0.001);
+            assert!(
+                peak_ages
+                    .windows(2)
+                    .all(|pair| (pair[0] - pair[1]).abs() > 0.02)
+            );
+        }
+    }
+
+    #[test]
     fn table_art_steam_samples_repeat_at_the_same_elapsed_time() {
         let mut clock = MotionClock::default();
         let earlier = clock.advance(Duration::from_millis(193), false, FULL_MOTION);
@@ -352,10 +424,12 @@ mod tests {
                     (slot * WORKSHOPS + workshop) as f64 / (STEAM_PER_WORKSHOP * WORKSHOPS) as f64;
                 let wrap = lifetime * (1.0 - stagger);
                 let before = steam_sample(wrap - 0.001, workshop, slot);
+                let at_wrap = steam_sample(wrap, workshop, slot);
                 let after = steam_sample(wrap + 0.001, workshop, slot);
-                assert!(before.offset_m[1] > 10.99 && before.opacity < 0.001);
+                assert!(before.offset_m[1] > 10.99);
                 assert!(after.offset_m.iter().all(|offset| offset.abs() < 0.01));
-                assert!(after.opacity < 0.001);
+                assert!(at_wrap.opacity < f32::EPSILON);
+                assert!(before.opacity < 0.000_004 && after.opacity < 0.000_004);
             }
         }
     }
