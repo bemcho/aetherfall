@@ -10,11 +10,15 @@ use super::{
     text::{HomeText, area_name},
 };
 use crate::{AppState, ui_theme::UiTheme};
-use af_cards::use_row::Area;
+use af_cards::{
+    tree::{Playable, TreeEntry},
+    use_row::Area,
+};
 use af_home::{
     data::HomeData,
     ids::{BenchId, PlotId},
-    ledger::{DiscoveryState, Job},
+    jobs::JobChoice,
+    ledger::{DiscoveryState, Job, Project},
     sim::HomeSim,
     time::BenchDays,
 };
@@ -58,7 +62,7 @@ pub fn hall_lines(sim: &HomeSim, text: &HomeText, segments: u16) -> [HallLine; 2
                 None
             }
         });
-        let number = (u16::from(bench.id.0) + 1).to_string();
+        let number = bench_number(bench.id);
         let (line, ring_lit) = match project {
             Some(project) => {
                 let key = if project.bench.is_some() {
@@ -337,6 +341,138 @@ pub fn shelf_views(sim: &HomeSim, _text: &HomeText) -> Vec<ShelfView> {
     views
 }
 
+/// One card on the tree wall: its id and tier, name, state in words, the common use's text and
+/// the areas its uses name (M10 Task 11, MOCK TreeWall).
+#[derive(Debug, PartialEq, Eq)]
+pub struct CardView {
+    pub id: String,
+    pub name: String,
+    pub tier: u8,
+    pub state_line: String,
+    pub body: String,
+    pub areas: Vec<Area>,
+    pub can_pick_up: bool,
+}
+
+/// The tree wall's cards, in `tree_pla.ron` order.
+pub fn tree_cards(sim: &HomeSim, text: &HomeText) -> Vec<CardView> {
+    sim.data()
+        .tree
+        .iter()
+        .map(|entry| card_view(sim, entry, text))
+        .collect()
+}
+
+/// Whether some Bench offers the research of `discovery` now, so its card can be picked up (R22).
+pub fn can_pick_up(sim: &HomeSim, discovery: &str) -> bool {
+    let research = JobChoice::Research {
+        discovery: discovery.to_owned(),
+    };
+    sim.ledger()
+        .benches
+        .iter()
+        .any(|bench| sim.offers(bench.id).contains(&research))
+}
+
+/// Whether a card is data only this Month: lit but locked, never picked up (V2 L3381).
+pub fn is_locked(data: &HomeData, discovery: &str) -> bool {
+    data.entry(discovery)
+        .is_some_and(|entry| entry.first_playable == Playable::DataOnly)
+}
+
+/// The Tier 2 header, with Long Count's price and length from its tree row.
+pub fn tier2_header(data: &HomeData, text: &HomeText) -> String {
+    let long_count = data
+        .entry(&data.jobs.long_count.discovery)
+        .expect("validated research row");
+    let cost = long_count.cost.expect("a researched discovery has a cost");
+    text.line("tree_wall.tier2")
+        .replace("{aether}", &cost.aether.to_string())
+        .replace("{days}", &cost.bench_days.to_string())
+}
+
+/// A drop target's name: "Bench 1 - Bench hall 1".
+pub fn target_name(bench: BenchId, text: &HomeText) -> String {
+    text.line("tree_wall.target")
+        .replace("{bench}", &bench_number(bench))
+}
+
+fn card_view(sim: &HomeSim, entry: &TreeEntry, text: &HomeText) -> CardView {
+    let state = sim.ledger().discoveries[&entry.id];
+    CardView {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        tier: entry.tier,
+        state_line: card_state_line(sim, entry, state, text),
+        body: entry.common_use.first_use.clone(),
+        areas: card_areas(entry, state),
+        can_pick_up: can_pick_up(sim, &entry.id),
+    }
+}
+
+/// The card's state in words, so dim colour is only a second cue (V3 L422).
+fn card_state_line(
+    sim: &HomeSim,
+    entry: &TreeEntry,
+    state: DiscoveryState,
+    text: &HomeText,
+) -> String {
+    if is_locked(sim.data(), &entry.id) {
+        return text.line("tree_wall.locked").to_owned();
+    }
+    match state {
+        DiscoveryState::Free => text.line("tree_wall.held").to_owned(),
+        DiscoveryState::Open => text.line("tree_wall.open").to_owned(),
+        DiscoveryState::Running => running_line(research_project(sim, &entry.id), text),
+        DiscoveryState::Proved
+        | DiscoveryState::Sealed
+        | DiscoveryState::Docketed
+        | DiscoveryState::Weighed
+        | DiscoveryState::Covenanted => text.line("tree_wall.proved").to_owned(),
+    }
+}
+
+/// "Running - Bench 1, 3 of 10", or "Running - paused, 3 of 10" while it has no Bench.
+fn running_line(project: &Project, text: &HomeText) -> String {
+    let line = match project.bench {
+        Some(bench) => text
+            .line("tree_wall.running")
+            .replace("{bench}", &bench_number(bench)),
+        None => text.line("tree_wall.paused").to_owned(),
+    };
+    line.replace("{done}", &project.done.to_string())
+        .replace("{needed}", &project.needed.to_string())
+}
+
+fn research_project<'a>(sim: &'a HomeSim, discovery: &str) -> &'a Project {
+    let research = Job::Research {
+        discovery: discovery.to_owned(),
+    };
+    sim.ledger()
+        .projects
+        .values()
+        .find(|project| project.job == research)
+        .expect("a running discovery has its research project")
+}
+
+/// The areas a card's uses name, in row order. A held card is already known: it names none.
+fn card_areas(entry: &TreeEntry, state: DiscoveryState) -> Vec<Area> {
+    if state == DiscoveryState::Free {
+        return Vec::new();
+    }
+    let mut areas = Vec::new();
+    for area in entry.uses.iter().map(|row| row.area) {
+        if area != Area::Common && !areas.contains(&area) {
+            areas.push(area);
+        }
+    }
+    areas
+}
+
+fn bench_number(bench: BenchId) -> String {
+    (u16::from(bench.0) + 1).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +496,76 @@ mod tests {
             }"#,
         )
         .unwrap()
+    }
+
+    const LONG_COUNT: usize = 5;
+    const STORM_SALT: usize = 6;
+
+    #[test]
+    fn the_tree_wall_lists_seven_cards_and_only_long_count_can_be_picked_up() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        let text = HomeText::builtin().unwrap();
+        let cards = tree_cards(&sim, &text);
+
+        let ids: Vec<&str> = cards.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "PLA-1a", "PLA-1b", "PLA-1c", "PLA-2a", "PLA-2b", "PLA-2c", "PLA-2d"
+            ]
+        );
+        let pickable: Vec<&str> = cards
+            .iter()
+            .filter(|card| card.can_pick_up)
+            .map(|card| card.id.as_str())
+            .collect();
+        assert_eq!(pickable, ["PLA-2c"]);
+
+        let held = &cards[0];
+        assert_eq!(held.state_line, text.line("tree_wall.held"));
+        assert_eq!(
+            held.body,
+            "The tide timer in every match; the Count House bell."
+        );
+        assert!(held.areas.is_empty());
+        let long_count = &cards[LONG_COUNT];
+        assert_eq!(long_count.state_line, text.line("tree_wall.open"));
+        assert_eq!(
+            long_count.areas,
+            [Area::People, Area::Planet, Area::Science]
+        );
+        let storm_salt = &cards[STORM_SALT];
+        assert_eq!(storm_salt.state_line, text.line("tree_wall.locked"));
+        assert_eq!(storm_salt.areas, [Area::War, Area::Science, Area::Planet]);
+    }
+
+    #[test]
+    fn after_the_assign_long_count_reads_running() {
+        let mut sim = home();
+        let text = HomeText::builtin().unwrap();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dawn_of(4) + 1);
+
+        let running = &tree_cards(&sim, &text)[LONG_COUNT];
+        assert_eq!(running.state_line, "Running - Bench 1, 3 of 10");
+        assert!(!running.can_pick_up);
+
+        act(&mut sim, HomeAction::Stop { bench: BenchId(0) });
+        let paused = &tree_cards(&sim, &text)[LONG_COUNT];
+        assert_eq!(paused.state_line, "Running - paused, 3 of 10");
+        assert!(paused.can_pick_up, "a paused Long Count is offered again");
+    }
+
+    #[test]
+    fn the_tier_2_header_and_the_targets_read_their_figures_from_data() {
+        let sim = home();
+        let text = HomeText::builtin().unwrap();
+        assert_eq!(
+            tier2_header(sim.data(), &text),
+            "Tier 2 - an open card costs 200 Aether, 10 bench-days"
+        );
+        assert_eq!(target_name(BenchId(1), &text), "Bench 2 - Bench hall 2");
     }
 
     #[test]
