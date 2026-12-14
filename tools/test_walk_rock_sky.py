@@ -14,6 +14,9 @@ TOOLS = Path(__file__).resolve().parent
 SHOTS = (
     "zoom-1500-sky-off",
     "zoom-1500-sky-on",
+    "zoom-1500-sky-on-light-dawn",
+    "zoom-1500-sky-on-light-night",
+    "zoom-1500-sky-on-light-original-restored",
     "zoom-1500-sky-on-panned",
     "zoom-200-sky-off",
     "zoom-200-sky-on",
@@ -23,7 +26,11 @@ STEPS = r"""
 waitlog:(?:^|:\s)Agent\splaytest\squit\sshortcut:\sF12$:30 waitlog:(?:^|:\s)Home\sready$:30
 at:640:360 sleep:2 scroll:-36 sleep:1
 shot:zoom-1500-sky-off key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1
-shot:zoom-1500-sky-on key:Right:0.30 sleep:1 shot:zoom-1500-sky-on-panned
+shot:zoom-1500-sky-on
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:zoom-1500-sky-on-light-dawn
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:zoom-1500-sky-on-light-night
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:zoom-1500-sky-on-light-original-restored
+key:Right:0.30 sleep:1 shot:zoom-1500-sky-on-panned
 key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30
 key:Right:1.2 key:Up:1.2 scroll:36 sleep:1
 shot:zoom-200-sky-off key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1
@@ -85,31 +92,42 @@ def png_chunk(kind, data):
 
 def capture(name, index):
     path = out / f"{tag}-{name}.png"
-    if index == 6 and mode == "missing":
+    night = name == "zoom-1500-sky-on-light-night"
+    if night and mode == "missing":
         return
+    # All four lighting samples can have the same pixels and still be fresh.
+    color = 2 if name.startswith("zoom-1500-sky-on-light-") else index
     with Image.new("RGB", (1280, 720)) as frame:
-        frame.putpixel((10, 10), (index if mode != "duplicate" else 1, 200, 30))
+        frame.putpixel((10, 10), (1 if mode == "duplicate" else color, 200, 30))
         frame.save(path)
-    if index == 6 and mode == "undecodable":
+    if night and mode == "undecodable":
         # Valid chunk CRCs with an empty pixel stream. Pillow verify() passes.
         header = struct.pack(">IIBBBBB", 1280, 720, 8, 2, 0, 0, 0)
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header)
                          + png_chunk(b"IDAT", zlib.compress(b"")) + png_chunk(b"IEND", b""))
         with Image.open(path) as frame:
             frame.verify()
-    newer(path, 0 if index == 6 and mode == "stale" else index)
+    newer(path, 0 if night and mode == "stale" else index)
 
 
 save_receipt()
 if mode != "no-f12":
     emit("Agent playtest quit shortcut: F12", module="gt_playtest")
 emit("Home ready")
-offset = shot_count = toggles = 0
+offset = shot_count = toggles = light_changes = 0
 for step in steps:
     if step == "key:F6:0.2":
         toggles += 1
         if toggles != 3 or mode not in {"activation-timeout", "missing-marker"}:
             emit("Home sky enabled" if toggles % 2 else "Home sky disabled")
+    elif step == "key:F4:0.2":
+        light = ("dawn", "night", "original")[light_changes]
+        light_changes += 1
+        if light == "dawn" and mode == "wrong-light-order":
+            # The Dawn wait can skip the early Night marker.
+            emit("Home light night", module="aetherfall::home::preview_light")
+        if light != "night" or mode != "light-timeout":
+            emit(f"Home light {light}", module="aetherfall::home::preview_light")
     elif step.startswith("waitlog:"):
         pattern, timeout = step[len("waitlog:"):].rsplit(":", 1)
         assert float(timeout) > 0
@@ -195,17 +213,28 @@ class RockSkyWalkTest(unittest.TestCase):
                 self.assertFalse((out / ".capture-start").exists())
 
     def test_missing_stale_undecodable_and_reused_frames_fail(self):
-        for mode, diagnostic in (
-            ("missing", "Missing regular evidence file"),
-            ("stale", "Stale or out-of-order evidence file"),
-            ("undecodable", "cannot decode PNG"),
-            ("duplicate", "Duplicate Rock City sky screenshots"),
+        for mode, diagnostic, shot in (
+            ("missing", "Missing regular evidence file", SHOTS[3]),
+            ("stale", "Stale or out-of-order evidence file", SHOTS[3]),
+            ("undecodable", "cannot decode PNG", SHOTS[3]),
+            ("duplicate", "Duplicate Rock City sky screenshots", SHOTS[1]),
         ):
             with self.subTest(mode=mode):
                 run = self.run_walk(mode)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
-                self.assertIn("zoom-", run.stderr)
+                self.assertIn(f"{shot}.png", run.stderr)
+
+    def test_missing_night_marker_stops_before_its_capture_and_pan(self):
+        run = self.run_walk("light-timeout")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(r"waitlog timed out waiting for ^\S+\s+INFO\s+\S+:\sHome\slight\snight$", run.stderr)
+        out, = self.base.glob("walk-rock-sky.*")
+        tag = out.name.removeprefix("walk-")
+        self.assertEqual(
+            {path.name for path in out.glob("*.png")},
+            {f"{tag}-{shot}.png" for shot in SHOTS[:3]},
+        )
 
     def test_failed_second_activation_stops_before_close_sky_on_shot(self):
         run = self.run_walk("activation-timeout")
@@ -216,12 +245,13 @@ class RockSkyWalkTest(unittest.TestCase):
         tag = out.name.removeprefix("walk-")
         self.assertEqual(
             {path.name for path in out.glob("*.png")},
-            {f"{tag}-{shot}.png" for shot in SHOTS[:4]},
+            {f"{tag}-{shot}.png" for shot in SHOTS[:-2]},
         )
 
     def test_rejects_bad_markers_errors_and_unclean_exit(self):
         for mode, diagnostic in (
             ("missing-marker", "Unexpected Rock City sky log sequence"),
+            ("wrong-light-order", "Unexpected Rock City sky log sequence"),
             ("match", "Game ready"),
             ("no-f12", "waitlog timed out"),
             ("render-error", "failed to compile shader"),

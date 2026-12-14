@@ -1,6 +1,11 @@
 #!/bin/sh
 # Opt in from grouped DF integration verify with sh tools/walk_rock_sky.sh.
-# Review the six retained PNGs in target/playtest/walk-rock-sky.*/.
+# Review the nine retained PNGs in target/playtest/walk-rock-sky.*/.
+# For the lighting comparison, use the unpanned zoom-1500-sky-on shot as
+# Original, followed by Dawn, Night and restored Original. With the sky on,
+# compare landmark alignment, sky and cloud colour, and visibility of the
+# islands and Table in all four frames. Check the return to Original by eye.
+#
 # At each distance, check that the Table landmarks align in sky-off and
 # sky-on. Compare the grey background to the islands and falls in sky-on.
 # Look for fog softening the lower cliffs while the rim and districts remain
@@ -48,19 +53,20 @@ printf '%s\n' "Retained Rock City sky evidence at $out"
 ready='waitlog:(?:^|:\s)Agent\splaytest\squit\sshortcut:\sF12$:30 waitlog:(?:^|:\s)Home\sready$:30'
 sky_on='key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1'
 sky_off='key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30'
-sample_zoom() {
-    printf '%s' "shot:zoom-$1-sky-off $sky_on shot:zoom-$1-sky-on
-$2 sleep:1 shot:zoom-$1-sky-on-panned $sky_off"
-}
 
 # Keep edge pan inactive. At the Home wheel factor of 0.9, 20 lines
 # traverse 200–1500 m. Send 36 notches per sweep to reach each hard stop.
-# Pan east in the wide pair. At 1500 m push north and east to the focus
-# limits before zooming in, then pan west for the close pair.
+# Cycle the lighting at the wide framing before panning east. At 1500 m
+# push north and east to the focus limits before zooming in, then pan west.
 steps="$ready at:640:360 sleep:2 scroll:-36 sleep:1
-$(sample_zoom 1500 key:Right:0.30)
+shot:zoom-1500-sky-off $sky_on shot:zoom-1500-sky-on
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:zoom-1500-sky-on-light-dawn
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:zoom-1500-sky-on-light-night
+key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:zoom-1500-sky-on-light-original-restored
+key:Right:0.30 sleep:1 shot:zoom-1500-sky-on-panned $sky_off
 key:Right:1.2 key:Up:1.2 scroll:36 sleep:1
-$(sample_zoom 200 key:Left:0.6)"
+shot:zoom-200-sky-off $sky_on shot:zoom-200-sky-on
+key:Left:0.6 sleep:1 shot:zoom-200-sky-on-panned $sky_off"
 
 # The shared walker sends the advertised F12 after these steps and waits for
 # a successful process exit. Leave it in charge of the private display.
@@ -82,6 +88,9 @@ expected = [
     "Agent playtest quit shortcut: F12",
     "Home ready",
     "Home sky enabled",
+    "Home light dawn",
+    "Home light night",
+    "Home light original",
     "Home sky disabled",
     "Home sky enabled",
     "Home sky disabled",
@@ -126,6 +135,9 @@ try:
         path = directory / f"{tag}-{step[5:]}.png"
         last_capture = fresh_file(path, last_capture)
         frame = decode_png(path)
+        # Lighting samples may match the baseline or each other. Review them visually.
+        if step.startswith("shot:zoom-1500-sky-on-light-"):
+            continue
         if all(low == high for low, high in frame.getextrema()):
             raise ValueError(f"Blank Rock City sky screenshot at {path}")
         # Reject reused images. Pixel differences cannot establish parallax.
@@ -138,4 +150,5 @@ except (OSError, ValueError) as error:
 PY
 
 printf '%s\n' 'Rock City sky captured at requested 1500 m and 200 m clamps, then exited cleanly via F12.' \
+    'Compare the fixed wide sky-on frames at Original, Dawn, Night and restored Original by eye.' \
     'Camera framing, relative island motion, falls, fog and the east approach require rendered review.'
