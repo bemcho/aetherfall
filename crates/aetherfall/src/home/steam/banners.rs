@@ -169,7 +169,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        home::{PreviewTable, driver::HomeGame},
+        home::{HomeLook, driver::HomeGame},
         pause::MatchPhase,
         tests::{Scratch, key, launch_app_with, tap},
     };
@@ -209,10 +209,10 @@ mod tests {
     fn preview_banners_flank_the_loaded_weigh_house_south_face() {
         let scratch = Scratch::new("preview-banner-mounts");
         let mut app = launch_app_with(&scratch, &[], |_| {});
-        let mut preview = app.world_mut().resource_mut::<PreviewTable>();
-        preview.layout.deck.top_alt_m = 1700;
+        let mut preview = app.world_mut().resource_mut::<HomeLook>();
+        preview.table.deck.top_alt_m = 1700;
         let hall = preview
-            .layout
+            .table
             .places
             .iter_mut()
             .find(|hall| hall.place == Place::WeighHouse)
@@ -223,7 +223,7 @@ mod tests {
 
         let world = app.world_mut();
         assert_eq!(*world.resource::<State<AppState>>().get(), AppState::Home);
-        assert!(!world.contains_resource::<HomeGame>());
+        assert!(world.contains_resource::<HomeGame>());
         let ids: [Entity; 2] = banner_ids(world).try_into().unwrap();
         for (id, x) in ids.into_iter().zip([15.0, 85.0]) {
             assert_eq!(
