@@ -28,7 +28,24 @@ pub struct Flags {
     pub home_continue: bool,
     pub home_save: Option<PathBuf>,
     pub home_debug: bool,
+    pub home_record: Option<PathBuf>,
+    pub home_replay: Option<PathBuf>,
     pub(crate) battle_requested: bool,
+}
+
+enum HomeReplayConflict {
+    Continue,
+    Record,
+}
+
+impl From<HomeReplayConflict> for String {
+    fn from(conflict: HomeReplayConflict) -> Self {
+        let flag = match conflict {
+            HomeReplayConflict::Continue => "--continue",
+            HomeReplayConflict::Record => "--home-record",
+        };
+        format!("--home-replay cannot be used with {flag}")
+    }
 }
 
 pub fn parse(args: &[String]) -> Result<Flags, String> {
@@ -51,6 +68,8 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         home_continue: false,
         home_save: None,
         home_debug: false,
+        home_record: None,
+        home_replay: None,
         battle_requested: false,
     };
     let mut seed_given = false;
@@ -82,6 +101,14 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             "--home-debug" => {
                 flags.home_debug = true;
+                continue;
+            }
+            "--home-record" => {
+                flags.home_record = Some(value()?.into());
+                continue;
+            }
+            "--home-replay" => {
+                flags.home_replay = Some(value()?.into());
                 continue;
             }
             "--mock-board" => {
@@ -156,6 +183,16 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             home_conflict.get_or_insert(flag);
         }
         flags.battle_requested = true;
+    }
+    if flags.home_replay.is_some() {
+        if flags.home_continue {
+            return Err(HomeReplayConflict::Continue.into());
+        }
+        if flags.home_record.is_some() {
+            return Err(HomeReplayConflict::Record.into());
+        }
+        flags.home = true;
+        flags.home_new = true;
     }
     if flags.home
         && let Some(flag) = home_conflict
@@ -263,13 +300,60 @@ mod tests {
             "--home-debug",
             "--home-save",
             "/x/s.ron",
+            "--home-record",
+            "/x/r.log",
         ]))
         .unwrap();
         assert!(flags.home && flags.home_new && flags.home_debug);
         assert!(!flags.home_continue);
         assert_eq!(flags.home_save, Some(PathBuf::from("/x/s.ron")));
+        assert_eq!(flags.home_record, Some(PathBuf::from("/x/r.log")));
         assert!(parse(&argv(["--continue"])).unwrap().home_continue);
         assert!(parse(&argv(["--home"])).unwrap().home_continue);
+    }
+
+    #[test]
+    fn home_replay_implies_home_and_new() {
+        let flags = parse(&argv(["--home-replay", "x.log"])).unwrap();
+        assert!(flags.home && flags.home_new);
+        assert!(!flags.home_continue && !flags.battle_requested);
+        assert_eq!(flags.home_replay, Some(PathBuf::from("x.log")));
+    }
+
+    #[test]
+    fn home_replay_with_continue_is_an_error() {
+        for args in [
+            ["--home-replay", "x.log", "--continue", "--new"],
+            ["--new", "--continue", "--home-replay", "x.log"],
+        ] {
+            assert_eq!(
+                parse(&argv(args)).unwrap_err(),
+                "--home-replay cannot be used with --continue"
+            );
+        }
+    }
+
+    #[test]
+    fn home_replay_with_home_record_is_an_error() {
+        for args in [
+            ["--home-replay", "x.log", "--home-record", "y.log"],
+            ["--home-record", "y.log", "--home-replay", "x.log"],
+        ] {
+            assert_eq!(
+                parse(&argv(args)).unwrap_err(),
+                "--home-replay cannot be used with --home-record"
+            );
+        }
+    }
+
+    #[test]
+    fn home_trace_flags_require_a_file() {
+        for flag in ["--home-record", "--home-replay"] {
+            assert_eq!(
+                parse(&argv([flag])).unwrap_err(),
+                format!("{flag}: missing value")
+            );
+        }
     }
 
     #[test]
