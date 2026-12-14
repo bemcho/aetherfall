@@ -323,4 +323,21 @@
     "bench_panel.notes.mending_nets": (text: "Mending nets pays {aether} Aether a round and can be repeated.", draft: true, source: "MOCK SayCard"),
     "bench_panel.notes.ready_use": (text: "A readied use is free when it opens; otherwise {aether} Aether.", draft: true, source: "MOCK SayCard; V2 L1550"),
     "bench_panel.notes.ask_question": (text: "Ask a question: weather, climate or giant planets, picked on the tree wall; two real findings at its Trial.", draft: true, source: "MOCK SayCard"),
+
+    // M14 Task 9: the Ready a use rows on the Bench panel (MOCK SayCard), the free-use panel once
+    // the lamp is out (no mockup; V2 L1550, L1578) and the lamp's plate when it is out (HA 4.7).
+    "ready_use_title": (text: "Ready a use: {use}", source: "MOCK SayCard"),
+    "ready_use_meta": (text: "{n} bench-days, banked against the locked use", source: "MOCK SayCard"),
+    "free_use_title": (text: "Free use", source: "V2 L1550"),
+    "free_use_note": (text: "Built at once. Gains at half, rounded down; losses in full.", draft: true, source: "V2 L1550"),
+    "free_use_later": (text: "Later", source: "M14 Task 9"),
+    "free_use_build": (text: "Build {use}", draft: true, source: "M14 Task 9, the button's title"),
+    "free_use_free": (text: "free (readied)", draft: true, source: "V2 L1550"),
+    "free_use_price": (text: "{n} Aether", source: "V2 L1550"),
+    "free_use_short": (text: "Not enough Aether", source: "M14 Task 9"),
+    "free_use_aether": (text: "Aether {delta} a day", draft: true, source: "V2 L1546, L1550"),
+    "free_use_no_measure": (text: "No measure moves.", draft: true, source: "V2 L1550 'Season Tables moves no measure'"),
+    "no_mark": (text: "No Mark.", source: "V2 L2026"),
+    "tables_effect": (text: "Every Bench job takes 20% fewer bench-days.", source: "V2 L1546"),
+    "lamp_out_plate": (text: "Out", draft: true, source: "M14 Task 9"),
 }
