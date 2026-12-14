@@ -202,9 +202,15 @@ if "wait-ping-volley" in args:
         with path.open("rb") as log:
             line = log.read(end).rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
         timestamp = re.sub(rb"\x1b\[[0-9;]*m", b"", line).split()[0].decode()
+        # Python 3.10 needs a numeric UTC offset and can parse a date plus
+        # an offset as a naive datetime, so require a zone for the Z form.
+        has_utc_suffix = timestamp.endswith("Z")
+        volley_time = datetime.fromisoformat(timestamp[:-1] + "+00:00" if has_utc_suffix else timestamp)
+        if has_utc_suffix and volley_time.tzinfo is None:
+            raise ValueError(f"Invalid isoformat string: {timestamp!r}")
         # At 1x the 1.55 s delay, button hold and input overhead target tick 235.
         # If arming followed the volley, spend only the remaining time waiting.
-        delay = datetime.fromisoformat(timestamp).timestamp() + 1.55 - time.time()
+        delay = volley_time.timestamp() + 1.55 - time.time()
     except (OSError, ValueError) as error:
         sys.exit(f"firefight: tick-199 ping volley: {error}")
     time.sleep(max(0, min(1.55, delay)))

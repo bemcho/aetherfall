@@ -82,7 +82,10 @@ WALKER = """
 
     def flush_input():
         if batch:
-            subprocess.run([sys.executable, helpers / "xinput.py", *batch], check=True)
+            command = [sys.executable]
+            if "wait-ping-volley" in batch and sys.version_info >= (3, 11):
+                command.append(Path(__file__).with_name("python310_xinput.py"))
+            subprocess.run([*command, helpers / "xinput.py", *batch], check=True)
             batch.clear()
 
     if check_log:
@@ -147,6 +150,24 @@ X11_INPUT = """
                 print(datetime.now(timezone.utc).isoformat(), file=trace)
 """
 
+PYTHON_310_XINPUT = """
+    import datetime
+    import runpy
+    import sys
+
+    class Python310Datetime(datetime.datetime):
+        @classmethod
+        def fromisoformat(cls, value):
+            # Reproduce the Xlib venv's rejection of UTC Z on newer Python.
+            if value.endswith("Z"):
+                raise ValueError(f"Invalid isoformat string: {value!r}")
+            return super().fromisoformat(value)
+
+    datetime.datetime = Python310Datetime
+    sys.argv.pop(0)
+    runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 WAIT_FOR_LOG = """
     # The staged log is complete by the time the test input reaches the barrier.
     def wait_for_log(path, offset, pattern, timeout):
@@ -196,6 +217,7 @@ class FirefightWalkTests(unittest.TestCase):
         walker = factory / "integrations/roadside/walk"
         x11 = root / "fake x11"
         self.write_executable(walker / "walk.sh", WALKER)
+        self.write_executable(walker / "python310_xinput.py", PYTHON_310_XINPUT)
         self.write_executable(walker / "x11_tools.py", f"print({str(x11)!r})")
         self.write_executable(walker / "steps.py", WAIT_FOR_LOG)
         self.write_executable(x11 / "capture.sh", X11_CAPTURE)
@@ -237,9 +259,9 @@ class FirefightWalkTests(unittest.TestCase):
         path.write_text(f"#!{sys.executable}\n" + textwrap.dedent(source))
         path.chmod(0o755)
 
-    def write_messages(self, messages):
+    def write_messages(self, messages, *, timestamp="2026-12-12T00:00:00.000000Z"):
         # Match the coloured module separator in retained game.log captures.
-        prefix = "\x1b[2m2026-12-12T00:00:00.000000Z\x1b[0m INFO aetherfall\x1b[2m:\x1b[0m "
+        prefix = f"\x1b[2m{timestamp}\x1b[0m INFO aetherfall\x1b[2m:\x1b[0m "
         (self.capture / "game.log").write_text("".join(f"{prefix}{line}\n" for line in messages))
 
     def write_commands(self, commands):
@@ -480,11 +502,12 @@ class FirefightWalkTests(unittest.TestCase):
         self.assertEqual(b"offline capture\n", (self.out / "firefight-contact.png").read_bytes())
         self.assertEqual(self.expected_replays() + self.expected_replays(self.ping_out), self.read_replays())
 
-    def test_offscreen_ping_keeps_volley_between_recall_and_arm(self):
+    def test_offscreen_ping_accepts_utc_z_volley_between_recall_and_arm(self):
         self.stage_ping_capture()
         self.write_start_frame("battle-start.png")
         self.write_messages((*BOOT_MESSAGES, *SELECTION_MESSAGES, PING_VOLLEY, ARMED,
-                             FIRST_INCOMING, PING, LOSS))
+                             FIRST_INCOMING, PING, LOSS),
+                            timestamp="2026-12-14T07:19:04.449717Z")
         result = self.run_x11_walk("--offscreen-ping")
         self.assertEqual(0, result.returncode, result.stderr)
         trace = self.x11_calls.read_text().splitlines()
@@ -515,6 +538,19 @@ class FirefightWalkTests(unittest.TestCase):
         self.assertIn("up:a", trace)
         self.assertNotIn("drag:1:0:0:0.2", trace)
         self.assertFalse((self.ping_out / "firefight-ping-ping.png").exists())
+        self.assertFalse(self.replay_calls.exists())
+
+    def test_offscreen_ping_stops_before_click_with_malformed_volley_timestamp(self):
+        self.stage_ping_capture()
+        self.write_start_frame("battle-start.png")
+        self.write_messages((*OPENING_MESSAGES, PING_VOLLEY, FIRST_INCOMING, PING, LOSS),
+                            timestamp="2026-12-14Z")
+        result = self.run_x11_walk("--offscreen-ping")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("tick-199 ping volley: Invalid isoformat string", result.stderr)
+        trace = self.x11_calls.read_text().splitlines()
+        self.assertIn("up:a", trace)
+        self.assertNotIn("drag:1:0:0:0.2", trace)
         self.assertFalse(self.replay_calls.exists())
 
     def test_offscreen_ping_accepts_hud_log_before_sim_log_in_the_same_frame(self):
