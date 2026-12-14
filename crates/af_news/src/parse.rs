@@ -29,6 +29,12 @@ const HORIZON_ARTICLE_PATH: &str = "/horizon-magazine/";
 const CORDIS_ARTICLE_PATH: &str = "/article/rcn/";
 const JRC_RESEARCH_PATH: &str = "/jrc-news-and-updates/";
 
+// Hacker News posts that are not headlines of the wider world: its own kinds of post, named by
+// the title's prefix, and its job board (NEWS 4, owner decision 2026-12-14).
+const HACKER_NEWS_OWN_POSTS: [&str; 4] = ["Ask HN", "Show HN", "Launch HN", "Tell HN"];
+const HACKER_NEWS_HOST: &str = "news.ycombinator.com";
+const HACKER_NEWS_JOBS_PATH: &str = "/jobs";
+
 /// One headline of a feed, ready to show: plain text, a checked link and a whole day.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct NewsItem {
@@ -151,6 +157,7 @@ struct RawEntry {
     language: Option<String>,
     title: Option<String>,
     link: Option<String>,
+    comments: Option<String>,
     published: Option<String>,
     updated: Option<String>,
     summary: Option<String>,
@@ -160,6 +167,7 @@ struct RawEntry {
 enum EntryField {
     Title,
     Link,
+    Comments,
     Published,
     Updated,
     Summary,
@@ -171,6 +179,7 @@ impl RawEntry {
         match field {
             EntryField::Title => &mut self.title,
             EntryField::Link => &mut self.link,
+            EntryField::Comments => &mut self.comments,
             EntryField::Published => &mut self.published,
             EntryField::Updated => &mut self.updated,
             EntryField::Summary => &mut self.summary,
@@ -219,6 +228,7 @@ fn rss_field(name: &str) -> Place {
     let field = match name {
         "title" => EntryField::Title,
         "link" => EntryField::Link,
+        "comments" => EntryField::Comments,
         "pubDate" => EntryField::Published,
         "description" => EntryField::Summary,
         _ if is_language_element(name) => EntryField::Language,
@@ -544,7 +554,10 @@ impl Admission<'_> {
             return None;
         }
         let title = entry.title.as_deref().filter(|text| is_plain_text(text))?;
-        let link = checked_link(self.feed, entry.link.as_deref()?, self.config)?;
+        if self.is_post_left_out(entry, title) {
+            return None;
+        }
+        let link = checked_link(self.feed, self.row_link(entry)?, self.config)?;
         let day = self.day_of(entry)?;
         let field = self.field_of(title)?;
         Some(NewsItem {
@@ -588,6 +601,21 @@ impl Admission<'_> {
         self.feed.field.or_else(keyword_field)
     }
 
+    /// The address the row opens. A Hacker News row opens the item's discussion page, its
+    /// `comments` link, never the article it points to; every other row opens the item's link.
+    fn row_link<'e>(&self, entry: &'e RawEntry) -> Option<&'e str> {
+        match self.feed.source {
+            Source::HackerNews => entry.comments.as_deref(),
+            _ => entry.link.as_deref(),
+        }
+    }
+
+    /// Hacker News's own posts (Ask, Show, Launch and Tell HN) and its job posts are left out.
+    fn is_post_left_out(&self, entry: &RawEntry, title: &str) -> bool {
+        self.feed.source == Source::HackerNews
+            && (is_hacker_news_own_post(title) || is_hacker_news_job(entry))
+    }
+
     /// arXiv's metadata is CC0, so its first sentence may be shown; no other source's text is.
     fn first_sentence_of(&self, entry: &RawEntry) -> Option<String> {
         if self.feed.source != Source::Arxiv {
@@ -599,6 +627,24 @@ impl Admission<'_> {
         let showable = is_showable_sentence(sentence, max_words);
         showable.then(|| sentence.to_string())
     }
+}
+
+fn is_hacker_news_own_post(title: &str) -> bool {
+    let mut kinds = HACKER_NEWS_OWN_POSTS.iter();
+    kinds.any(|kind| starts_with_ignore_case(title, kind))
+}
+
+/// A job post has no discussion page, or links to the job board.
+fn is_hacker_news_job(entry: &RawEntry) -> bool {
+    let to_job_board = entry.link.as_deref().is_some_and(is_hacker_news_job_board);
+    entry.comments.is_none() || to_job_board
+}
+
+fn is_hacker_news_job_board(link: &str) -> bool {
+    let Ok(url) = Url::parse(link) else {
+        return false;
+    };
+    url.host_str() == Some(HACKER_NEWS_HOST) && url.path() == HACKER_NEWS_JOBS_PATH
 }
 
 fn is_english_tag(language: &str) -> bool {
@@ -707,14 +753,13 @@ mod tests {
     use af_cards::price::builtin_band;
     use std::collections::BTreeSet;
 
-    const ENGINEERING: &str = include_str!("../tests/fixtures/physorg-engineering.xml");
     const MATERIALS: &str = include_str!("../tests/fixtures/physorg-materials.xml");
     const PHYSICS: &str = include_str!("../tests/fixtures/physorg-physics.xml");
-    const COMPUTER_SCIENCES: &str = include_str!("../tests/fixtures/physorg-computer-sciences.xml");
     const BIOLOGY: &str = include_str!("../tests/fixtures/physorg-biology.xml");
     const SPACE: &str = include_str!("../tests/fixtures/physorg-space.xml");
     const QUANT_PH: &str = include_str!("../tests/fixtures/arxiv-quant-ph.xml");
     const NASA: &str = include_str!("../tests/fixtures/nasa-science.xml");
+    const HACKER_NEWS: &str = include_str!("../tests/fixtures/hackernews.xml");
     const ATOM: &str = include_str!("../tests/fixtures/atom-sample.xml");
     const BROKEN: &str = include_str!("../tests/fixtures/broken.xml");
     const ESO: &str = include_str!("../tests/fixtures/eso-press.xml");
@@ -724,15 +769,14 @@ mod tests {
     const CORDIS: &str = include_str!("../tests/fixtures/cordis.xml");
     const JRC: &str = include_str!("../tests/fixtures/jrc.xml");
 
-    const WALK_FIXTURES: [(&str, &str); 8] = [
-        ("physorg-engineering", ENGINEERING),
+    const WALK_FIXTURES: [(&str, &str); 7] = [
         ("physorg-materials", MATERIALS),
         ("physorg-physics", PHYSICS),
-        ("physorg-computer-sciences", COMPUTER_SCIENCES),
         ("physorg-biology", BIOLOGY),
         ("physorg-space", SPACE),
         ("arxiv-quant-ph", QUANT_PH),
         ("nasa-science", NASA),
+        ("hackernews", HACKER_NEWS),
     ];
     const EUROPEAN_FIXTURES: [(&str, &str); 6] = [
         ("eso-press", ESO),
@@ -786,23 +830,23 @@ mod tests {
 
     #[test]
     fn an_rss_feed_gives_items_with_headlines_as_published() {
-        let items = parse_fixture("physorg-engineering", ENGINEERING);
+        let items = parse_fixture("physorg-materials", MATERIALS);
         assert_eq!(
             titles(&items),
             [
-                "A bridge deck that sheds its own ice",
-                "Gearboxes that hum a different tune",
-                "Hinges folded from a single sheet",
+                "Coatings that heal their own scratches in daylight",
+                "A lattice lighter than the foam it replaces",
+                "Ceramic fibres that bend without breaking",
             ]
         );
-        assert_eq!(dates(&items), ["2026-12-10", "2026-12-08", "2026-12-04"]);
+        assert_eq!(dates(&items), ["2026-12-09", "2026-12-06", "2026-12-02"]);
         assert_eq!(
             items[0].link,
-            "https://phys.org/news/2026-12-fixture-1.html"
+            "https://phys.org/news/2026-12-fixture-4.html"
         );
         for item in &items {
-            assert_eq!(item.feed, "physorg-engineering");
-            assert_eq!((item.field, item.source), (Field::ENG, Source::PhysOrg));
+            assert_eq!(item.feed, "physorg-materials");
+            assert_eq!((item.field, item.source), (Field::MAT, Source::PhysOrg));
             assert_eq!(item.first_sentence, None);
         }
     }
@@ -832,7 +876,7 @@ mod tests {
             rss_item("   ", 6, "Wed, 09 Dec 2026"),
             rss_item("\n   Padded headline\n  ", 7, "Wed, 09 Dec 2026"),
         ];
-        let items = parse_fixture("physorg-engineering", &rss(&items));
+        let items = parse_fixture("physorg-materials", &rss(&items));
         assert_eq!(titles(&items), ["Fine headline", "Padded headline"]);
     }
 
@@ -860,7 +904,7 @@ mod tests {
                 .to_string(),
             rss_item("Vague", 3, "yesterday"),
         ]);
-        let items = parse_fixture("physorg-engineering", &xml);
+        let items = parse_fixture("physorg-materials", &xml);
         assert_eq!(titles(&items), ["Dated"]);
     }
 
@@ -922,9 +966,9 @@ mod tests {
     fn the_newest_items_per_feed_are_kept() {
         let mut config = builtin_config().unwrap();
         config.items_per_feed = 2;
-        let feed = config.feed("physorg-engineering").unwrap();
-        let items = parse(feed, ENGINEERING, &config, &abbreviations()).unwrap();
-        assert_eq!(dates(&items), ["2026-12-10", "2026-12-08"]);
+        let feed = config.feed("physorg-materials").unwrap();
+        let items = parse(feed, MATERIALS, &config, &abbreviations()).unwrap();
+        assert_eq!(dates(&items), ["2026-12-09", "2026-12-06"]);
 
         let unsorted = rss(&[
             rss_item("A", 1, "Sat, 05 Dec 2026"),
@@ -939,7 +983,7 @@ mod tests {
     #[test]
     fn a_broken_feed_is_an_error_naming_the_feed() {
         let config = builtin_config().unwrap();
-        let feed = config.feed("physorg-engineering").unwrap();
+        let feed = config.feed("physorg-materials").unwrap();
         let mismatched = "<rss><channel></rss>";
         for xml in [
             BROKEN,
@@ -949,7 +993,7 @@ mod tests {
             mismatched,
         ] {
             let error = parse(feed, xml, &config, &[]).unwrap_err();
-            assert!(error.contains("physorg-engineering"), "{error}");
+            assert!(error.contains("physorg-materials"), "{error}");
         }
     }
 
@@ -957,7 +1001,7 @@ mod tests {
     fn a_permission_gated_feed_is_never_read() {
         let config = builtin_config().unwrap();
         let gated = config.feed("esa-space-science").unwrap();
-        let error = parse(gated, ENGINEERING, &config, &[]).unwrap_err();
+        let error = parse(gated, MATERIALS, &config, &[]).unwrap_err();
         assert!(error.contains("esa-space-science"), "{error}");
         assert!(error.contains("permission"), "{error}");
     }
@@ -965,7 +1009,7 @@ mod tests {
     #[test]
     fn language_metadata_decides_which_items_are_english() {
         let config = builtin_config().unwrap();
-        let mut feed = config.feed("physorg-engineering").unwrap().clone();
+        let mut feed = config.feed("physorg-materials").unwrap().clone();
         let cases = [
             ("<language>en-us</language>", "", false, 1),
             ("<language>EN</language>", "", false, 1),
@@ -1138,7 +1182,7 @@ mod tests {
     #[test]
     fn article_allowlists_are_exact_and_tracking_is_stripped() {
         let config = builtin_config().unwrap();
-        let physorg = config.feed("physorg-engineering").unwrap();
+        let physorg = config.feed("physorg-materials").unwrap();
         let horizon = config.feed("horizon").unwrap();
         let site = "https://projects.research-and-innovation.ec.europa.eu";
 
@@ -1199,6 +1243,93 @@ mod tests {
             let kept = checked_link(physorg, clean, &config);
             assert_eq!(kept.as_deref(), Some(clean), "{clean}");
         }
+    }
+
+    fn hacker_news_item(title: &str, link: &str, comments: Option<&str>) -> String {
+        let comments = comments.map(|url| format!("<comments>{url}</comments>"));
+        let comments = comments.unwrap_or_default();
+        format!(
+            "<item><title>{title}</title><link>{link}</link>\
+             <pubDate>Wed, 09 Dec 2026 10:00:00 +0000</pubDate>{comments}</item>"
+        )
+    }
+
+    fn hacker_news_feed(items: &[String]) -> String {
+        let items = items.concat();
+        format!("<rss version=\"2.0\"><channel>{items}</channel></rss>")
+    }
+
+    fn discussion_page(id: u32) -> String {
+        format!("https://news.ycombinator.com/item?id={id}")
+    }
+
+    #[test]
+    fn a_hacker_news_row_opens_its_discussion_page_not_the_article() {
+        let items = parse_fixture("hackernews", HACKER_NEWS);
+        let links = [46000001, 46000002, 46000010].map(discussion_page);
+        assert_eq!(
+            shown(&items),
+            [
+                (
+                    Field::ENG,
+                    "Grid-scale energy storage in disused mine shafts",
+                    links[0].as_str()
+                ),
+                (
+                    Field::COM,
+                    "A compiler that proves its own optimisations",
+                    links[1].as_str()
+                ),
+                (
+                    Field::COM,
+                    "Neural networks that sort recycling by sound",
+                    links[2].as_str()
+                ),
+            ]
+        );
+        for item in &items {
+            assert_eq!(item.source, Source::HackerNews);
+            assert_eq!(item.first_sentence, None);
+        }
+        let discussion_elsewhere = hacker_news_item(
+            "The physics of sand dunes",
+            &discussion_page(8),
+            Some("https://example.com/item?id=8"),
+        );
+        let feed = hacker_news_feed(&[discussion_elsewhere]);
+        assert!(parse_fixture("hackernews", &feed).is_empty());
+    }
+
+    #[test]
+    fn hacker_news_own_posts_and_job_posts_are_dropped() {
+        let discussion = discussion_page(7);
+        let article = "https://example.com/physics-of-sand";
+        let job_board = "https://news.ycombinator.com/jobs";
+        let comments = Some(discussion.as_str());
+        let dropped = [
+            hacker_news_item("Ask HN: Is physics still fun?", &discussion, comments),
+            hacker_news_item("Show HN: A physics toy for the browser", article, comments),
+            hacker_news_item("Launch HN: Physics tutors (YC W27)", article, comments),
+            hacker_news_item(
+                "Tell HN: My physics notes are online",
+                &discussion,
+                comments,
+            ),
+            hacker_news_item("A physics start-up wants a lead", article, None),
+            hacker_news_item("Physics roles at a fixture start-up", job_board, comments),
+        ];
+        for item in &dropped {
+            let feed = hacker_news_feed(std::slice::from_ref(item));
+            assert!(parse_fixture("hackernews", &feed).is_empty(), "{item}");
+        }
+        let kept = hacker_news_item("The physics of sand dunes", article, comments);
+        let items = parse_fixture("hackernews", &hacker_news_feed(&[kept]));
+        let expected = (Field::PHY, "The physics of sand dunes", discussion.as_str());
+        assert_eq!(shown(&items), [expected]);
+
+        let not_hacker_news = rss(&[rss_item("Ask HN readers about moss", 1, "Wed, 09 Dec 2026")]);
+        let items = parse_fixture("physorg-materials", &not_hacker_news);
+        assert_eq!(titles(&items), ["Ask HN readers about moss"]);
     }
 
     #[test]
