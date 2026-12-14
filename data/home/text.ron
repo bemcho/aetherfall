@@ -305,4 +305,15 @@
     // The Tally Wall's line (V2 L2073; MOCK SayCard). The spec fixes the content, not the wording.
     "tally.head": (text: "{date}: {discovery}, {result}, {first} to {second}", draft: true, source: "V2 L2073; MOCK SayCard"),
     "tally.tender": (text: "{faction}: {area}, {use}", draft: true, source: "V2 L2073; MOCK SayCard"),
+    // The day-16 Bench panel (M13 Task 11; MOCK SayCard, "Both Benches are free"; V2 L1569, R58).
+    // The notes are keyed by job kind; a note shows only while a job of its kind is offered.
+    "bench_panel.title": (text: "Both Benches are free", source: "V2 L1569; MOCK SayCard"),
+    "bench_panel.hint": (text: "Choose one job for each Bench, then press Assign.", draft: true, source: "MOCK SayCard"),
+    "bench_panel.was_fixed": (text: "(was fixed on {job} to day {day})", draft: true, source: "MOCK SayCard; V2 L1539"),
+    "bench_panel.keep": (text: "Keep its job", draft: true, source: "M13 Task 11: Keep leaves a busy Bench on its job"),
+    "bench_panel.idle": (text: "Idle", draft: true, source: "M13 Task 11: Idle stops a busy Bench"),
+    "bench_panel.assign": (text: "Assign both Benches", draft: true, source: "MOCK SayCard"),
+    "bench_panel.notes.mending_nets": (text: "Mending nets pays {aether} Aether a round and can be repeated.", draft: true, source: "MOCK SayCard"),
+    "bench_panel.notes.ready_use": (text: "A readied use is free when it opens; otherwise {aether} Aether.", draft: true, source: "MOCK SayCard; V2 L1550"),
+    "bench_panel.notes.ask_question": (text: "Ask a question: weather, climate or giant planets, picked on the tree wall; two real findings at its Trial.", draft: true, source: "MOCK SayCard"),
 }
