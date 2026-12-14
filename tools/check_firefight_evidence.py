@@ -43,7 +43,19 @@ REVIEW_CHECKLIST = (
 )
 
 
-def capture_status(path):
+def is_blank(image):
+    if image.mode in ("I", "I;16"):
+        # Converting 16-bit grayscale to RGBA would clip distinct values.
+        low, high = image.getextrema()
+        return low == high
+
+    # Resolve palette entries and PNG transparency before comparing pixels.
+    with image.convert("RGBA") as rgba:
+        extrema = rgba.getextrema()
+    return extrema[-1] == (0, 0) or all(low == high for low, high in extrema)
+
+
+def capture_status(path, *, reject_blank=False):
     try:
         info = path.stat()
     except (FileNotFoundError, NotADirectoryError):
@@ -70,6 +82,8 @@ def capture_status(path):
             # Reopen the image after verify() to decode its pixel data.
             with Image.open(capture, formats=("PNG",)) as image:
                 image.load()
+                if reject_blank and is_blank(image):
+                    return "BLANK"
     except Image.UnidentifiedImageError:
         return "INVALID PNG (unrecognized or damaged file)"
     except (OSError, EOFError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
@@ -77,13 +91,13 @@ def capture_status(path):
     return "PRESENT"
 
 
-def inventory_captures(playtest_dir, tag, labels, *, optional_labels=()):
+def inventory_captures(playtest_dir, tag, labels, *, reject_blank=False, optional_labels=()):
     walk_dir = playtest_dir / f"walk-{tag}"
     print(f"M3 T13 retained captures in {walk_dir}")
     present = 0
     for label in labels + optional_labels:
         path = walk_dir / f"{tag}-{label}.png"
-        status = capture_status(path)
+        status = capture_status(path, reject_blank=reject_blank)
         print(f"  {status}  {path.name}")
         present += status == "PRESENT" and label in labels
     return present
@@ -105,15 +119,21 @@ def main():
         "--require-ping", action="store_true",
         help="also require the ping still from the dedicated off-screen ping walk",
     )
+    parser.add_argument(
+        "--reject-blank", action="store_true",
+        help="report single-colour and entirely transparent stills, failing for required ones",
+    )
     args = parser.parse_args()
     playtest_dir = args.job_dir / "out/target/playtest"
 
-    present = inventory_captures(playtest_dir, "firefight", CAPTURES)
+    present = inventory_captures(playtest_dir, "firefight", CAPTURES, reject_blank=args.reject_blank)
     zoom_present = sum(
-        inventory_captures(playtest_dir, tag, ZOOM_CAPTURES) for tag in ZOOM_TAGS
+        inventory_captures(playtest_dir, tag, ZOOM_CAPTURES, reject_blank=args.reject_blank)
+        for tag in ZOOM_TAGS
     )
     ping_present = inventory_captures(
-        playtest_dir, "firefight-ping", ("ping",), optional_labels=("contact",)
+        playtest_dir, "firefight-ping", ("ping",),
+        reject_blank=args.reject_blank, optional_labels=("contact",),
     )
 
     complete = present == len(CAPTURES)
@@ -134,6 +154,8 @@ def main():
         f"({ping_present}/1 ping stills present, {ping_requirement})."
     )
     print(f"Inventory checks for decodable {CAPTURE_DIMENSIONS} PNGs.")
+    if args.reject_blank:
+        print("Blank screening checks for single-colour and entirely transparent stills.")
     print("Human review pending for all T13 checks in stills and live play.")
     for number, item in enumerate(REVIEW_CHECKLIST, start=1):
         print(f"  {number}. {item}")

@@ -43,18 +43,20 @@ class FirefightEvidenceTests(unittest.TestCase):
             capture_output=True, text=True,
         )
 
-    def write_captures(self):
+    def write_captures(self, *, varied=False):
         for name in REQUIRED:
-            self.write_capture(self.walk / name)
+            self.write_capture(self.walk / name, varied=varied)
 
-    def write_zoom_captures(self):
+    def write_zoom_captures(self, *, varied=False):
         for tag, names in ZOOM_FRAMES.items():
             for name in names:
-                self.write_capture(self.playtest / f"walk-{tag}" / name)
+                self.write_capture(self.playtest / f"walk-{tag}" / name, varied=varied)
 
-    def write_capture(self, path, *, size=(1280, 720), format="PNG"):
+    def write_capture(self, path, *, size=(1280, 720), format="PNG", varied=False):
         path.parent.mkdir(parents=True, exist_ok=True)
         with Image.new("RGB", size) as capture:
+            if varied:
+                capture.putpixel((size[0] - 1, size[1] - 1), (0, 0, 1))
             capture.save(path, format=format)
 
     def test_historical_inventory_succeeds_by_default_and_reports_missing_optional_stills(self):
@@ -192,6 +194,76 @@ class FirefightEvidenceTests(unittest.TestCase):
         self.assertIn("Human review pending for all T13 checks", result.stdout)
         self.assertNotIn("Dedicated captures at 200 m and 1,500 m are missing", result.stdout)
 
+    def test_blank_check_is_opt_in_for_required_rgb_stills(self):
+        self.write_captures(varied=True)
+        path = self.walk / "firefight-contact.png"
+        with Image.new("RGB", (1280, 720), (24, 42, 18)) as capture:
+            capture.save(path)
+
+        legacy = self.inventory()
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        self.assertIn(f"PRESENT  {path.name}", legacy.stdout)
+
+        strict = self.inventory("--reject-blank")
+        self.assertEqual(strict.returncode, 1, strict.stderr)
+        self.assertIn(f"BLANK  {path.name}", strict.stdout)
+        self.assertIn("7/8 required stills present", strict.stdout)
+
+    def test_blank_check_resolves_palette_and_transparency(self):
+        self.write_captures(varied=True)
+        with Image.new("P", (1280, 720)) as capture:
+            capture.putpalette([24, 42, 18, 24, 42, 18, 24, 42, 19])
+            capture.putpixel((1279, 719), 1)
+            capture.save(self.walk / "firefight-selected.png")
+            capture.putpixel((1279, 719), 2)
+            capture.save(self.walk / "firefight-recalled.png")
+            capture.save(self.walk / "firefight-attack_mode.png", transparency=b"\0\0\0")
+            capture.save(self.walk / "firefight-advancing.png", transparency=b"\0\0\x01")
+        with Image.new("RGBA", (1280, 720), (24, 42, 18, 0)) as capture:
+            capture.putpixel((1279, 719), (24, 42, 19, 0))
+            capture.save(self.walk / "firefight-holding.png")
+        with Image.new("I;16", (1280, 720), 1024) as capture:
+            capture.putpixel((1279, 719), 1025)
+            capture.save(self.walk / "firefight-late.png")
+
+        result = self.inventory("--reject-blank")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        for label in ("selected", "attack_mode", "holding"):
+            self.assertIn(f"BLANK  firefight-{label}.png", result.stdout)
+        for label in ("recalled", "advancing", "late"):
+            self.assertIn(f"PRESENT  firefight-{label}.png", result.stdout)
+        self.assertIn("5/8 required stills present", result.stdout)
+
+    def test_blank_zoom_and_ping_stills_fail_only_when_required(self):
+        self.write_captures(varied=True)
+        self.write_zoom_captures(varied=True)
+        zoom = self.playtest / "walk-firefight-200m" / "firefight-200m-contact.png"
+        for path in (zoom, self.ping, self.ping_companion):
+            self.write_capture(path)
+
+        for options, returncode in (
+            ((), 0), (("--require-zoom",), 1), (("--require-ping",), 1),
+        ):
+            with self.subTest(options=options):
+                result = self.inventory("--reject-blank", *options)
+
+                self.assertEqual(result.returncode, returncode, result.stderr)
+                for path in (zoom, self.ping, self.ping_companion):
+                    self.assertIn(f"BLANK  {path.name}", result.stdout)
+                self.assertIn("3/4 zoom stills present", result.stdout)
+                self.assertIn("0/1 ping stills present", result.stdout)
+
+        for path in (zoom, self.ping):
+            self.write_capture(path, varied=True)
+        result = self.inventory("--reject-blank", "--require-zoom", "--require-ping")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"BLANK  {self.ping_companion.name}", result.stdout)
+        self.assertIn("4/4 zoom stills present, required", result.stdout)
+        self.assertIn("1/1 ping stills present, required", result.stdout)
+        self.assertIn("Human review pending for all T13 checks", result.stdout)
+
     def test_partial_zoom_set_fails_only_in_strict_mode(self):
         self.write_captures()
         near = self.playtest / "walk-firefight-200m"
@@ -281,7 +353,7 @@ class FirefightEvidenceTests(unittest.TestCase):
                 self.assertIn("7/8 required stills present", result.stdout)
 
     def test_required_capture_must_decode_even_with_valid_chunk_checksums(self):
-        self.write_captures()
+        self.write_captures(varied=True)
         path = self.walk / "firefight-contact.png"
         png = path.read_bytes()
         start = png.index(b"IDAT") - 4
@@ -297,11 +369,13 @@ class FirefightEvidenceTests(unittest.TestCase):
         with Image.open(path) as capture:
             capture.verify()
 
-        result = self.inventory()
+        for options in ((), ("--reject-blank",)):
+            with self.subTest(options=options):
+                result = self.inventory(*options)
 
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertRegex(result.stdout, rf"INVALID PNG \([^\n]*\)  {path.name}")
-        self.assertIn("7/8 required stills present", result.stdout)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertRegex(result.stdout, rf"INVALID PNG \([^\n]*\)  {path.name}")
+                self.assertIn("7/8 required stills present", result.stdout)
 
     def test_other_image_formats_fail_optional_checks_only_when_required(self):
         self.write_captures()
