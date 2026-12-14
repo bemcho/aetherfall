@@ -478,11 +478,11 @@ pub(super) fn bench_roof_anchor(table: &TableLayout, bench: BenchId) -> Vec3 {
     foot + Vec3::new(size.x * 0.35, size.y, -size.z * 0.35)
 }
 
-fn map_point([x, south]: [i32; 2], altitude: f32) -> Vec3 {
+pub(super) fn map_point([x, south]: [i32; 2], altitude: f32) -> Vec3 {
     Vec3::new(x as f32, altitude, south as f32)
 }
 
-fn box_size([width, depth, height]: [i32; 3]) -> Vec3 {
+pub(super) fn box_size([width, depth, height]: [i32; 3]) -> Vec3 {
     Vec3::new(width as f32, height as f32, depth as f32)
 }
 
@@ -507,7 +507,7 @@ fn glow_insert(
     )
 }
 
-fn mesh_box(
+pub(super) fn mesh_box(
     mesh: &Handle<Mesh>,
     material: &Handle<StandardMaterial>,
     transform: Transform,
@@ -519,7 +519,7 @@ fn mesh_box(
     )
 }
 
-fn label_at(point: Vec3, theme: &UiTheme, text: &str, colour: Color) -> impl Bundle {
+pub(super) fn label_at(point: Vec3, theme: &UiTheme, text: &str, colour: Color) -> impl Bundle {
     (
         WorldAnchor(point),
         UiTransform::from_translation(Val2::percent(-50.0, -100.0)),
