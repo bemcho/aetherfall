@@ -48,6 +48,19 @@ pub enum DiscoveryState {
     Covenanted,
     Free,
 }
+
+impl DiscoveryState {
+    /// A bench proof stands, whether or not a Tender has been filed for it since:
+    /// `Proved`, `Sealed`, `Docketed`, `Weighed` or `Covenanted` (HA 7.1 H-path).
+    /// `Free` is left out because the held rows start `Free` without a proof (V2 L1668).
+    pub fn is_proved_before_free(self) -> bool {
+        matches!(
+            self,
+            Self::Proved | Self::Sealed | Self::Docketed | Self::Weighed | Self::Covenanted
+        )
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bench {
@@ -144,6 +157,18 @@ mod tests {
         testkit,
     };
     use af_sim::{fixed::aether, outcome::EndReason};
+
+    #[test]
+    fn a_proof_stands_from_proved_through_covenanted_but_not_free() {
+        use DiscoveryState::*;
+        let states = [
+            Open, Running, Proved, Sealed, Docketed, Weighed, Covenanted, Free,
+        ];
+        assert_eq!(
+            states.map(DiscoveryState::is_proved_before_free),
+            [false, false, true, true, true, true, true, false]
+        );
+    }
 
     #[test]
     fn a_fresh_home_has_no_tender_and_no_weighing() {

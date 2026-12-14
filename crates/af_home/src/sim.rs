@@ -5,6 +5,7 @@ use crate::{
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
+    tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
 };
 use af_sim::hash::Fnv64;
@@ -139,8 +140,10 @@ impl HomeSim {
                 *bench,
                 job.clone(),
             )?,
-            HomeAction::FileTender { .. }
-            | HomeAction::GoToWeighing
+            HomeAction::FileTender { area } => {
+                tender::file(&mut self.state, &self.data, &mut self.events, *area)?
+            }
+            HomeAction::GoToWeighing
             | HomeAction::RecordWeighing(_)
             | HomeAction::StartWeighing => return Err(HomeRefusal::NotOffered),
         }
@@ -157,6 +160,8 @@ impl HomeSim {
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::trial_check_at_dawn(&mut self.state, &self.data, &mut self.events);
         crate::shelf::appear_at_dawn(&mut self.state, &self.data, &mut self.events);
+        tender::keepers_at_dawn(&mut self.state, &self.data, &mut self.events);
+        tender::rival_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
         jobs::offers(&self.state, &self.data, bench)
@@ -173,10 +178,10 @@ impl HomeSim {
             HomeAction::Assign { bench, job } => {
                 jobs::check_assign(&self.state, &self.data, *bench, job)
             }
-            HomeAction::Dismiss(_)
-            | HomeAction::FileTender { .. }
-            | HomeAction::GoToWeighing
-            | HomeAction::RecordWeighing(_) => Err(HomeRefusal::NotOffered),
+            HomeAction::FileTender { .. } => tender::check_file(&self.state, &self.data),
+            HomeAction::Dismiss(_) | HomeAction::GoToWeighing | HomeAction::RecordWeighing(_) => {
+                Err(HomeRefusal::NotOffered)
+            }
         }
     }
 
