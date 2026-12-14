@@ -221,7 +221,7 @@ mod tests {
     use af_home::{
         command::Prompt,
         sim::HomeSim,
-        testkit::{Staged, home, staged},
+        testkit::{Staged, act_nothing, home, staged},
     };
     use bevy::{
         ecs::message::{MessageCursor, Messages},
@@ -424,7 +424,8 @@ mod tests {
         // Review Focus 5: the clock paused, a blocking prompt open, a fly-to pending, and a
         // replay running (R31), which turns off HomeSystems::Input.
         let paused = watch_app(staged(Staged::ShelfDayEight));
-        let start_card = home();
+        let mut start_card = home();
+        act_nothing(&mut start_card);
         assert!(start_card.ledger().prompts.contains(&Prompt::StartCard));
         let with_card = watch_app(start_card);
         let mut flying = watch_app(staged(Staged::ShelfDayEight));
