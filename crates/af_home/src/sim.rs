@@ -1,5 +1,6 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
+    covenant,
     data::HomeData,
     docket::{self, CovenantView, DocketDay},
     ids::BenchId,
@@ -177,6 +178,7 @@ impl HomeSim {
         tender::keepers_at_dawn(&mut self.state, &self.data, &mut self.events);
         tender::rival_at_dawn(&mut self.state, &self.data, &mut self.events);
         weighing::call_at_dawn(&mut self.state, &mut self.events);
+        covenant::say_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
         jobs::offers(&self.state, &self.data, bench)
