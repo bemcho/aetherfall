@@ -161,6 +161,13 @@ and exit codes. The [boundary guards](crates/af_sim/tests/guards.rs) check
 source and dependency restrictions for the simulations and offline tools.
 The [Tally deliverable tests](crates/af_tally/tests/deliverable.rs) check the contact-sheet CLI and pinned raster hashes. The [judging protocol](playtest/tally-sheet.md) and [results record](playtest/tally-sheet-results.md) cover the owner's Cut 0 review.
 
+The [Home skeleton walk](tools/walk_home_skeleton.sh) launches live Home with
+`--home --new --home-debug` from ordinary startup. It shoots the start card,
+the Table, pan, zoom, night, day 2, pause and resume. It requires the
+`Home <tick> hash` lines the window logs to match an `af-headless home-run` of
+the same setup and its one Begin command. It also replays `home_clock_days`
+through `af-headless home-replay`. The Home-Match round trip is not part of
+this walk.
 The [Rock City walk](tools/walk_rock_preview.sh) exercises lighting, sky,
 the Home panels and the return from battle. The [firefight walk](tools/walk_firefight.sh)
 checks squad selection and orders in Plateau Firefight.

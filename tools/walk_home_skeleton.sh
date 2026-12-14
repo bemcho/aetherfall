@@ -40,10 +40,6 @@ check_log() {
             expected[++n] = "Home 240: DayBegan [{] day: 2 [}]"
             expected[++n] = "Home speed: 1x"
             expected[++n] = "Home speed: paused"
-            expected[++n] = "Game ready"
-            expected[++n] = "Travel: IntoMatch done"
-            expected[++n] = "Home ready"
-            expected[++n] = "Travel: IntoHome done"
             expected[++n] = "Home speed: 1x"
             step = 1
         }
@@ -62,15 +58,15 @@ check_log() {
         /(^|[[:space:]])(Home|Sim) [0-9]+: Refused([[:space:]]|$)/ {
             fail("refused command: " $0)
         }
-        /(^|[[:space:]])ERROR[[:space:]]/ || /panicked at/ ||
-        (/Travel: / && tolower($0) ~ /travel: .*(fail|error|refus|denied|invalid)/) {
-            fail("route error: " $0)
+        /(^|[[:space:]])ERROR[[:space:]]/ || /panicked at/ {
+            fail("error: " $0)
         }
         {
             if (step <= n && $0 ~ ("(^|[[:space:]])" expected[step] "$")) {
                 step++
-            } else if ($0 ~ /(^|[[:space:]])(Home ready|Game ready|Travel: Into(Match|Home) done)$/) {
-                fail("unexpected route marker: " $0)
+            } else if ($0 ~ /(^|[[:space:]])(Home ready|Game ready)$/) {
+                # This walk stays at Home. R012 and R013 own the Home-Match round trip.
+                fail("unexpected scene marker: " $0)
             }
         }
         match($0, /(^|[[:space:]])Home [0-9]+ hash([[:space:]]|$)/) {
@@ -167,8 +163,6 @@ steps='
     waitlog:Home\s240\x3a\sDayBegan\s\{\sday\x3a\s2\s\}:30 sleep:2 shot:day2
     key:minus:0.1 waitlog:Home\sspeed\x3a\s1x$:15 sleep:0.5
     key:space:0.1 waitlog:Home\sspeed\x3a\spaused$:15 sleep:1 shot:paused
-    key:F9:0.1 waitlog:Travel\x3a\sIntoMatch\sdone$:30 sleep:0.5 shot:match
-    key:F9:0.1 waitlog:Travel\x3a\sIntoHome\sdone$:30 sleep:0.5 shot:back
     key:space:0.1 waitlog:Home\sspeed\x3a\s1x$:15 sleep:2 shot:resumed
 '
 
