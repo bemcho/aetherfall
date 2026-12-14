@@ -281,8 +281,11 @@ pub fn dismiss_start_card(sim: &mut HomeSim) {
     act(sim, HomeAction::Dismiss(Prompt::StartCard));
     assert_eq!(sim.tick(), 2);
 }
+/// Steps with no commands to `tick`; panics at a blocking prompt or a closed Month, whose tick
+/// never moves again.
 pub fn run_to_tick(sim: &mut HomeSim, tick: HomeTick) {
     while sim.tick() < tick {
+        assert!(!sim.ledger().closed, "month closed at tick {}", sim.tick());
         assert!(
             !sim.blocked(),
             "home blocked at tick {}: {:?}",
@@ -679,6 +682,17 @@ mod tests {
             (sim.tick(), sim.state_hash())
         );
         assert!(at(&events, 0, &HomeEvent::DayBegan { day: 1 }));
+    }
+
+    #[test]
+    #[should_panic(expected = "month closed at tick 10801")]
+    fn run_to_tick_panics_at_a_closed_month() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        run_to_close(&mut sim);
+        assert_eq!(refusal(&act(&mut sim, HomeAction::CloseMonth)), None);
+        let next = sim.tick() + 1;
+        run_to_tick(&mut sim, next);
     }
 
     #[test]
