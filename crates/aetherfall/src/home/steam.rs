@@ -295,8 +295,9 @@ mod tests {
         let size = MASK_SIZE as usize;
         let pixels = image.data.unwrap();
         assert_eq!(pixels.len(), size * size * 4);
+        let (texels, _) = pixels.as_chunks::<4>();
         let center = size / 2 - 1..=size / 2;
-        for (index, rgba) in pixels.chunks_exact(4).enumerate() {
+        for (index, rgba) in texels.iter().enumerate() {
             let (x, y) = (index % size, index / size);
             assert_eq!(rgba[..3], [255; 3]);
             if x == 0 || y == 0 || x == size - 1 || y == size - 1 {
@@ -319,12 +320,9 @@ mod tests {
             }
         }
 
-        let alpha_sum = soft_mask()
-            .data
-            .unwrap()
-            .chunks_exact(4)
-            .map(|rgba| u32::from(rgba[3]))
-            .sum::<u32>();
+        let pixels = soft_mask().data.unwrap();
+        let (texels, _) = pixels.as_chunks::<4>();
+        let alpha_sum = texels.iter().map(|rgba| u32::from(rgba[3])).sum::<u32>();
         assert!(
             10 * alpha_sum.abs_diff(radial_sum) <= radial_sum,
             "billow alpha sum {alpha_sum} differs from radial alpha sum {radial_sum} by over 10%"
