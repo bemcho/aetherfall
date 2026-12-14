@@ -10,6 +10,7 @@ use std::{
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
+    ledger::Job,
     save::default_save_path,
     sim::{HomeSetup, HomeSim},
     time::HomeTick,
@@ -221,8 +222,8 @@ fn step_home(mut game: ResMut<HomeGame>, mut messages: MessageWriter<HomeEventMs
     }
     for _ in 0..game.steps_due() {
         game.step(&mut messages);
-        if game.opened_the_tender() {
-            game.pause_for_the_tender();
+        if game.opened_the_tender() || game.proved_research() {
+            game.pause_for_the_player();
             break;
         }
     }
@@ -294,8 +295,14 @@ impl HomeGame {
             .contains(&HomeEvent::PromptOpened(Prompt::Tender))
     }
 
-    /// Home pauses itself on the Tender prompt so the player can read the card (HA H23).
-    fn pause_for_the_tender(&mut self) {
+    /// Whether the last step finished a Research project: Long Count's proof in M10.
+    fn proved_research(&self) -> bool {
+        finishes_research(self.sim.events())
+    }
+
+    /// Live Home pauses itself on the Tender prompt and on a Research proof, so the player can
+    /// read the card and see the proof (HA H23). A replay never pauses itself.
+    fn pause_for_the_player(&mut self) {
         self.speed = HomeSpeed::Paused;
         info!("Home speed: paused");
     }
@@ -326,6 +333,18 @@ impl HomeGame {
             });
         }
     }
+}
+
+fn finishes_research(events: &[HomeEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            HomeEvent::ProjectDone {
+                job: Job::Research { .. },
+                ..
+            }
+        )
+    })
 }
 
 fn home_hash_after(sim: &HomeSim, before: HomeTick) -> Option<String> {
@@ -456,9 +475,12 @@ mod tests {
 
     use af_home::{
         command::HomeRefusal,
-        ids::{BenchId, PlotId},
+        ids::{BenchId, PlotId, ProjectId},
         jobs::JobChoice,
+        ledger::DiscoveryState,
         rate::FIXED_STEPS_PER_HOME_TICK,
+        testkit::{run_to_tick, start_day1},
+        time::dusk_of,
         trace::{HOME_LAYOUT_VERSION, run_log},
     };
     use af_sim::fixed::aether;
@@ -469,7 +491,7 @@ mod tests {
     use crate::{
         args,
         driver::{self as battle, build_match},
-        home::{add_home, input::fast_speed_lock_line},
+        home::{add_home, home_app_with, input::fast_speed_lock_line},
         tests::{FRAME, Scratch, base_app, launch_app_with, tap},
         ui_theme::add_ui_theme,
     };
@@ -564,6 +586,58 @@ mod tests {
         assert!(game(app).sim.blocked());
         enqueue(app, HomeAction::Dismiss(Prompt::StartCard));
         reach_tick(app, 2);
+    }
+
+    /// The tick whose step proves Long Count: the dusk of day 10.
+    fn long_count_proof_step() -> HomeTick {
+        dusk_of(10)
+    }
+
+    #[test]
+    fn only_a_finished_research_project_is_a_proof() {
+        let proof = HomeEvent::ProjectDone {
+            project: ProjectId(0),
+            job: Job::Research {
+                discovery: "PLA-2c".into(),
+            },
+        };
+        let nets = HomeEvent::ProjectDone {
+            project: ProjectId(1),
+            job: Job::MendingNets,
+        };
+        assert!(finishes_research(&[nets.clone(), proof]));
+        assert!(!finishes_research(&[nets, HomeEvent::DayBegan { day: 10 }]));
+    }
+
+    #[test]
+    fn the_proof_pauses_the_home_clock() {
+        let proof_step = long_count_proof_step();
+        let mut sim = af_home::testkit::home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, proof_step);
+        let mut app = home_app_with(sim);
+        set_speed(&mut app, HomeSpeed::One);
+
+        reach_tick(&mut app, proof_step + 1);
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        frames(&mut app, 20);
+        assert_eq!(game(&app).sim.tick(), proof_step + 1);
+    }
+
+    #[test]
+    fn the_proof_does_not_pause_a_replay() {
+        let scratch = Scratch::new("home-replay-proof");
+        let mut app = home_app(&scratch, &["--home-replay", LONG_COUNT_LOG]);
+        let after_the_proof = long_count_proof_step() + 1;
+
+        reach_tick(&mut app, after_the_proof);
+        let long_count = &game(&app).sim.data().jobs.long_count.discovery;
+        assert_eq!(
+            game(&app).sim.ledger().discoveries.get(long_count),
+            Some(&DiscoveryState::Proved)
+        );
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        reach_tick(&mut app, after_the_proof + 1);
     }
 
     #[test]
