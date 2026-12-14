@@ -42,6 +42,30 @@ The battle has its own in-memory session. Both previews start fresh on restart.
 per side. You control the Ironcrown and can see enemies within friendly sight.
 The Tidewardens follow the simulation's idle combat rules.
 
+### Live Home
+
+`--home --new` starts live Home play on the Table, with the day-1 start card
+holding the clock at tick 1. Add `--home-debug` to unlock 3× from the start.
+
+```sh
+cargo run -p aetherfall -- --home --new --home-debug
+```
+
+At Home, Enter presses the start card's Begin. Space pauses or resumes, Minus
+sets 1× and Equal sets 3× (locked before day 16 without `--home-debug`). Arrows,
+the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
+
+`af-headless` replays and runs Home logs without a window:
+
+```sh
+LOG=crates/af_home/tests/fixtures/home_clock_days.log
+cargo run -p af_headless -- home-replay "$LOG" --hashes "${LOG%.log}.hashes"
+cargo run -p af_headless -- home-run --log "$LOG" --until-day 5 --print hashes
+```
+
+`af-headless home-rerecord --all` rewrites the Home fixtures' hashes after a
+layout change.
+
 ### Battle scenarios
 
 Pass `--scenario` to skip Rock City. [Skeleton](data/scenarios/skeleton.ron)

@@ -5,6 +5,7 @@ mod art {
     pub(super) mod motion;
     pub(super) mod surface;
 }
+pub mod cards;
 pub mod layout;
 mod light;
 mod preview;
@@ -141,11 +142,14 @@ impl HomeMode {
 #[require(DespawnOnExit<AppState> = DespawnOnExit(AppState::Home))]
 pub struct HomeScene;
 
-/// Registers the Table scene and the schedules used by Home systems. Live Home play also mounts
-/// the clock-driven daylight, the HUD and the start card's Enter key.
+/// Registers the Table scene, the sealed case, the Tender card and the schedules used by Home
+/// systems. Live Home play also mounts the clock-driven daylight, the HUD and the start card's
+/// Enter key.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
+    cards::add_cards(app);
+    scene::add_sealed_case(app);
     input::add_input(app);
     if mode == HomeMode::Live {
         light::add_light(app);

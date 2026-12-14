@@ -1,15 +1,25 @@
 //! The Table preview and its world-anchored labels.
 
-use af_home::ids::BenchId;
+use std::time::Duration;
+
+use af_home::{
+    command::HomeEvent,
+    ids::BenchId,
+    ledger::{DiscoveryState, Ledger},
+};
 use af_sim::ids::Faction;
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use super::{
+    HomeScene, HomeSystems,
     art::{glow::GlowInsert, surface::Surface},
+    driver::{HomeEventMsg, HomeGame, HomeLook},
     layout::{Place, TableLayout, segment_pose},
     text::HomeText,
+    views::case_at_vault,
 };
 use crate::{
+    ui_feedback::{ReduceMotion, Tween},
     ui_theme::{UiFont, UiTheme},
     widgets::{self, WorldAnchor},
 };
@@ -24,6 +34,12 @@ const STAIR_STRIP_HEIGHT_M: f32 = 1.0;
 const PREVIEW_AMBER_WINDOW: u8 = 25;
 
 pub(crate) const WATCH_STAIR_STEPS: u8 = 4;
+
+// The sealed case (V2 L1492): a grey-box chest in a muted brass, sized to read beside a hall.
+const CASE_BRASS: Color = Color::srgb(0.55, 0.45, 0.26);
+const CASE_SIZE_M: Vec3 = Vec3::new(12.0, 8.0, 8.0);
+// M12 Task 9: a filed Tender carries the case from Bench 1's hall to the Vault door in 2 s.
+const CASE_MOVE: Duration = Duration::from_secs(2);
 
 #[derive(Component)]
 pub struct TableDeck;
@@ -252,6 +268,175 @@ pub(crate) fn spawn_table(
     }
 
     [geometry, labels]
+}
+
+/// The sealed case Long Count's proof leaves on the Table; its place follows the ledger.
+#[derive(Component)]
+pub struct SealedCase;
+
+/// The case's 2 s move after a filing, from where it stood to where the ledger puts it.
+#[derive(Component)]
+struct CaseMove {
+    from: Vec3,
+    to: Vec3,
+    progress: Tween,
+}
+
+/// Where the sealed case stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CaseSpot {
+    BenchHall,
+    VaultDoor,
+}
+
+/// The case stands at Bench 1's hall once Long Count is proved and at the Vault door once a
+/// Tender is filed (Decision M12-10). Before the proof there is no case.
+pub(super) fn case_spot(ledger: &Ledger, long_count: &str) -> Option<CaseSpot> {
+    let state = ledger.discoveries.get(long_count)?;
+    if case_at_vault(state) {
+        Some(CaseSpot::VaultDoor)
+    } else if *state == DiscoveryState::Proved {
+        Some(CaseSpot::BenchHall)
+    } else {
+        None
+    }
+}
+
+/// The deck point the case stands on at `spot`.
+pub(super) fn case_point(table: &TableLayout, spot: CaseSpot) -> Vec3 {
+    let deck_top = table.deck.top_alt_m as f32;
+    match spot {
+        CaseSpot::BenchHall => map_point(table.case_centre_m(), deck_top),
+        CaseSpot::VaultDoor => {
+            let vault = table.place_box(Place::Vault);
+            let depth = box_size(vault.size_m).z;
+            // Just south of the Vault's south face, where the opening view looks at it.
+            map_point(vault.centre_m, deck_top) + Vec3::Z * (depth + CASE_SIZE_M.z) * 0.5
+        }
+    }
+}
+
+/// Whether a Table point (east, south) is on the case standing at Bench 1's hall.
+pub(super) fn on_the_case_at_the_hall(table: &TableLayout, (east, south): (f32, f32)) -> bool {
+    let centre = case_point(table, CaseSpot::BenchHall);
+    (east - centre.x).abs() <= CASE_SIZE_M.x * 0.5
+        && (south - centre.z).abs() <= CASE_SIZE_M.z * 0.5
+}
+
+/// Places the sealed case from the ledger in `HomeSystems::Sync`, and moves it after a filing.
+pub(super) fn add_sealed_case(app: &mut App) {
+    app.add_systems(
+        Update,
+        (spawn_missing_case, place_sealed_case, move_sealed_case)
+            .chain()
+            .in_set(HomeSystems::Sync)
+            .run_if(resource_exists::<HomeGame>),
+    );
+}
+
+type Cases<'w, 's> =
+    Query<'w, 's, (Entity, &'static mut Transform, Has<CaseMove>), With<SealedCase>>;
+
+fn sealed_case_spot(game: &HomeGame) -> Option<CaseSpot> {
+    case_spot(
+        game.sim.ledger(),
+        &game.sim.data().jobs.long_count.discovery,
+    )
+}
+
+/// A proved Long Count puts the case on the Table, standing where the ledger puts it: on
+/// entering Home as on the proof.
+fn spawn_missing_case(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    cases: Query<(), With<SealedCase>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(spot) = sealed_case_spot(&game) else {
+        return;
+    };
+    if cases.is_empty() {
+        let at = case_point(&look.table, spot);
+        spawn_sealed_case(&mut commands, at, &mut meshes, &mut materials);
+    }
+}
+
+/// The case stands where the ledger puts it; a `TenderFiled` only starts its move there.
+fn place_sealed_case(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    time: Res<Time<Real>>,
+    mut events: MessageReader<HomeEventMsg>,
+    mut cases: Cases,
+) {
+    let filed = events
+        .read()
+        .filter(|message| matches!(message.event, HomeEvent::TenderFiled { .. }))
+        .count()
+        > 0;
+    let Some(spot) = sealed_case_spot(&game) else {
+        for (case, ..) in &cases {
+            commands.entity(case).despawn();
+        }
+        return;
+    };
+    let rest = case_point(&look.table, spot);
+    let Ok((case, mut transform, moving)) = cases.single_mut() else {
+        return;
+    };
+    if filed && transform.translation != rest {
+        let mut progress = Tween::default();
+        progress.to(1.0, time.elapsed_secs_f64(), CASE_MOVE);
+        commands.entity(case).insert(CaseMove {
+            from: transform.translation,
+            to: rest,
+            progress,
+        });
+    } else if !moving && transform.translation != rest {
+        transform.translation = rest;
+    }
+}
+
+fn spawn_sealed_case(
+    commands: &mut Commands,
+    at: Vec3,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let material = materials.add(CASE_BRASS);
+    commands.spawn((
+        SealedCase,
+        HomeScene,
+        Transform::from_translation(at),
+        Visibility::Inherited,
+        children![mesh_box(
+            &mesh,
+            &material,
+            grounded_box(Vec3::ZERO, CASE_SIZE_M)
+        )],
+    ));
+}
+
+fn move_sealed_case(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    reduced: Option<Res<ReduceMotion>>,
+    mut cases: Query<(Entity, &CaseMove, &mut Transform)>,
+) {
+    let snap = reduced.is_some_and(|preference| preference.on());
+    for (case, step, mut transform) in &mut cases {
+        let progress = step.progress.sample(time.elapsed_secs_f64());
+        if snap || progress >= 1.0 {
+            transform.translation = step.to;
+            commands.entity(case).remove::<CaseMove>();
+        } else {
+            transform.translation = step.from.lerp(step.to, progress);
+        }
+    }
 }
 
 pub(super) fn bench_roof_anchor(table: &TableLayout, bench: BenchId) -> Vec3 {

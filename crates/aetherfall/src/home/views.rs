@@ -1,6 +1,7 @@
 //! Read-only projections for the Home Table.
 
-use super::text::HomeText;
+use super::text::{HomeText, area_name};
+use af_cards::use_row::Area;
 use af_home::{
     data::HomeData,
     ids::{BenchId, PlotId},
@@ -74,6 +75,22 @@ fn job_label<'a>(job: &Job, data: &'a HomeData, text: &'a HomeText) -> &'a str {
         Job::ReadyUse { .. } => text.line("jobs.ready_use"),
         Job::AskQuestion => unreachable!("Ask a question is introduced in M16"),
     }
+}
+
+/// Whether the sealed case rests at the Vault door: from the filing of a Tender on (M12-10).
+/// While Long Count is only `Proved` it stands at Bench 1's hall.
+pub fn case_at_vault(state: &DiscoveryState) -> bool {
+    use DiscoveryState::*;
+    match state {
+        Sealed | Docketed | Weighed | Covenanted | Free => true,
+        Open | Running | Proved => false,
+    }
+}
+
+/// The Tender card's Confirm for a picked seal: "Confirm: break the People seal".
+pub fn confirm_label(area: Area, text: &HomeText) -> String {
+    text.line("tender_card.confirm")
+        .replace("{area}", area_name(area, text))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -225,6 +242,15 @@ mod tests {
         assert_eq!(nets.line, "Bench 2: Mending nets 0 / 10");
         assert_eq!(nets.ring_lit, 0);
         assert!(!nets.case);
+    }
+
+    #[test]
+    fn the_case_rests_at_the_vault_from_the_filing_on() {
+        use DiscoveryState::*;
+        assert_eq!(
+            [Proved, Sealed, Docketed, Weighed].map(|s| case_at_vault(&s)),
+            [false, true, true, true]
+        );
     }
 
     #[test]
