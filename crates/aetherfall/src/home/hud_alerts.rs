@@ -52,9 +52,9 @@ pub struct HomeAlerts(pub Alerts);
 #[derive(Component)]
 pub struct AlertButton(pub usize);
 
-/// The words one alert's button shows, numbered as `AlertButton`.
+/// The words one alert's button shows.
 #[derive(Component)]
-pub struct AlertText(pub usize);
+pub struct AlertText;
 
 /// The selection panel's title.
 #[derive(Component)]
@@ -276,7 +276,7 @@ fn sync_alerts_bar(
                 bar.spawn((
                     HomeHud,
                     widgets::button(&theme, alert.text.clone(), AlertButton(index)),
-                    AlertText(index),
+                    AlertText,
                 ))
                 .observe(on_alert_click);
             }
