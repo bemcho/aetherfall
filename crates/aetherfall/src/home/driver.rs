@@ -8,7 +8,7 @@ use std::{
 };
 
 use af_home::{
-    command::{HomeAction, HomeCommand, HomeEvent},
+    command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
     save::default_save_path,
     sim::{HomeSetup, HomeSim},
@@ -221,6 +221,10 @@ fn step_home(mut game: ResMut<HomeGame>, mut messages: MessageWriter<HomeEventMs
     }
     for _ in 0..game.steps_due() {
         game.step(&mut messages);
+        if game.opened_the_tender() {
+            game.pause_for_the_tender();
+            break;
+        }
     }
 }
 
@@ -281,6 +285,19 @@ impl HomeGame {
         let first = self.log_outbox(tick);
         self.sim.apply_held(&self.log.commands[first..]);
         self.emit_events(tick, messages);
+    }
+
+    /// Whether the last step opened the Tender card, a prompt that does not hold the clock.
+    fn opened_the_tender(&self) -> bool {
+        self.sim
+            .events()
+            .contains(&HomeEvent::PromptOpened(Prompt::Tender))
+    }
+
+    /// Home pauses itself on the Tender prompt so the player can read the card (HA H23).
+    fn pause_for_the_tender(&mut self) {
+        self.speed = HomeSpeed::Paused;
+        info!("Home speed: paused");
     }
 
     fn log_outbox(&mut self, tick: HomeTick) -> usize {
@@ -438,7 +455,7 @@ mod tests {
     use std::time::Duration;
 
     use af_home::{
-        command::{HomeRefusal, Prompt},
+        command::HomeRefusal,
         ids::{BenchId, PlotId},
         jobs::JobChoice,
         rate::FIXED_STEPS_PER_HOME_TICK,
@@ -462,6 +479,8 @@ mod tests {
         "/../af_home/tests/fixtures/long_count_day10.log"
     );
     const LONG_COUNT_END: HomeTick = 2_400;
+    /// The tick after Long Count's proof at the dusk of day 10, when the Tender card is open.
+    const TENDER_OPEN: HomeTick = 2_341;
 
     fn flags(args: &[&str]) -> Flags {
         args::parse(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()).unwrap()
@@ -521,6 +540,15 @@ mod tests {
 
     fn set_speed(app: &mut App, speed: HomeSpeed) {
         app.world_mut().resource_mut::<HomeGame>().speed = speed;
+    }
+
+    /// Long Count's proof opens the Tender prompt and home pauses itself until the player resumes.
+    fn resume_after_the_tender_pause(app: &mut App) {
+        reach_tick(app, TENDER_OPEN);
+        assert_eq!(game(app).speed, HomeSpeed::Paused);
+        frames(app, 20);
+        assert_eq!(game(app).sim.tick(), TENDER_OPEN);
+        set_speed(app, HomeSpeed::One);
     }
 
     fn begin(app: &mut App) {
@@ -837,6 +865,7 @@ mod tests {
             ]
         );
 
+        resume_after_the_tender_pause(&mut app);
         reach_tick(&mut app, LONG_COUNT_END);
         let (log, hashes) = log_and_hashes(&path);
         let data = HomeData::builtin().unwrap();
@@ -976,6 +1005,7 @@ mod tests {
         assert!(!path.exists());
 
         set_speed(&mut app, HomeSpeed::One);
+        resume_after_the_tender_pause(&mut app);
         reach_tick(&mut app, LONG_COUNT_END);
         let (log, hashes) = log_and_hashes(&path);
         assert_eq!(log, game(&app).log);
