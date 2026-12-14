@@ -1,5 +1,6 @@
 use crate::{
     command::{HomeEvent, HomeRefusal},
+    covenant,
     data::HomeData,
     ids::{BenchId, ProjectId},
     ledger::{DiscoveryState, HomeState, Job, Project},
@@ -151,6 +152,8 @@ pub(crate) fn start(
     bench: BenchId,
     job: Job,
 ) -> ProjectId {
+    // The length is fixed when the job starts, so a running job keeps its own (H20).
+    let length = needed(data, &job, covenant::tables_in_effect(state, data));
     let l = &mut state.ledger;
     let id = ProjectId(l.next_project);
     l.next_project += 1;
@@ -165,7 +168,7 @@ pub(crate) fn start(
         id,
         Project {
             id,
-            needed: needed(data, &job, false),
+            needed: length,
             job,
             bench: Some(bench),
             done: 0,
@@ -295,6 +298,8 @@ mod tests {
         time::{TICKS_PER_DAY, dawn_of, dusk_of},
         trace::run_to_block,
     };
+    use crate::{ledger::BuiltUse, measures::BuildFrom};
+    use af_cards::use_row::Area;
     use af_sim::outcome::EndReason;
     fn research(id: u8) -> HomeAction {
         HomeAction::Assign {
@@ -656,5 +661,32 @@ mod tests {
             std::collections::BTreeSet::from(["PLA-2c.Planet".to_string()])
         );
         assert_eq!(sim.ledger().aether, aether(475));
+    }
+
+    fn project_on(state: &HomeState, bench: BenchId) -> &Project {
+        let id = state.ledger.benches[usize::from(bench.0)]
+            .project
+            .expect("a Bench with a project");
+        &state.ledger.projects[&id]
+    }
+    #[test]
+    fn a_job_started_under_season_tables_takes_the_shorter_length_and_a_running_one_keeps_its_own()
+    {
+        // V2 L1546, H20
+        let d = HomeData::builtin().unwrap();
+        let mut sim = home();
+        to_gate(&mut sim, Area::Science);
+        let mut s = state_of(&sim);
+        s.ledger.day = 16; // Bench 1 is offered jobs again from day 16 (H6)
+        s.ledger.built.push(BuiltUse {
+            use_id: "PLA-2c.Science".into(),
+            from: BuildFrom::Say,
+            day: 16,
+        });
+        // Bench 2 holds the nets round started at the dusk of day 10 with needed 10
+        let mut ev = vec![];
+        assign(&mut s, &d, &mut ev, BenchId(0), JobChoice::MendingNets).unwrap();
+        assert_eq!(project_on(&s, BenchId(0)).needed, 8);
+        assert_eq!(project_on(&s, BenchId(1)).needed, 10);
     }
 }
