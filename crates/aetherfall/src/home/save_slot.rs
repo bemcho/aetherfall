@@ -1,0 +1,270 @@
+//! Opening the one Home save at start (HA 3.16, 3.27; M13 Task 9): a new Month, the saved Month,
+//! or a new Month beside a save set aside because it could not be loaded. Also the save's log lines
+//! and the write job the step hands to the app's `SaveWriter`. No Bevy here.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use af_home::{
+    data::HomeData,
+    save::read_save,
+    sim::{HomeSetup, HomeSim},
+    time::HomeTick,
+};
+
+/// What opening the save found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// A new Month: `--new`, or no save file yet.
+    New,
+    /// The saved Month, whose state hashes to `hash`.
+    Loaded { hash: u64 },
+    /// The save could not be loaded for `reason`; it was renamed to `bad` and a new Month began.
+    SetAside { bad: PathBuf, reason: String },
+}
+
+/// One save to write: the text and the tick and hash of the state it holds, so that the `saved`
+/// line names the state written, not the state current when the write ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveJob {
+    pub path: PathBuf,
+    pub text: String,
+    pub tick: HomeTick,
+    pub hash: u64,
+}
+
+/// Opens Home from the save at `path` when `want_continue`, else starts a new Month and leaves the
+/// file alone. A save that cannot be read or loaded is never loaded in part and never overwritten:
+/// it is renamed to `set_aside_path(path)` and a new Month begins.
+///
+/// # Errors
+/// When the new Month cannot be set up, or a refused save cannot be renamed out of the way (it
+/// would otherwise be overwritten at the next save point).
+pub fn open_home(
+    path: &Path,
+    want_continue: bool,
+    data: HomeData,
+    setup: &HomeSetup,
+) -> Result<(HomeSim, Opened), String> {
+    if !want_continue || !save_exists(path)? {
+        return Ok((new_month(data, setup)?, Opened::New));
+    }
+    match load(path, data.clone()) {
+        Ok(sim) => {
+            let hash = sim.state_hash();
+            Ok((sim, Opened::Loaded { hash }))
+        }
+        Err(reason) => {
+            let bad = set_aside(path, &reason)?;
+            Ok((new_month(data, setup)?, Opened::SetAside { bad, reason }))
+        }
+    }
+}
+
+fn save_exists(path: &Path) -> Result<bool, String> {
+    path.try_exists()
+        .map_err(|error| format!("could not look for save {}: {error}", path.display()))
+}
+
+fn new_month(data: HomeData, setup: &HomeSetup) -> Result<HomeSim, String> {
+    HomeSim::new(data, setup).map_err(|error| error.to_string())
+}
+
+fn load(path: &Path, data: HomeData) -> Result<HomeSim, String> {
+    let save = read_save(path)?;
+    HomeSim::from_save(data, save)
+        .map_err(|error| format!("could not load save {}: {error}", path.display()))
+}
+
+fn set_aside(path: &Path, reason: &str) -> Result<PathBuf, String> {
+    let bad = set_aside_path(path);
+    fs::rename(path, &bad).map_err(|error| {
+        format!(
+            "{reason}; it could not be set aside as {}: {error}",
+            bad.display()
+        )
+    })?;
+    Ok(bad)
+}
+
+/// `<stem>.bad.ron` beside `path`, or `<stem>.bad-2.ron`, `<stem>.bad-3.ron` and on when taken, so
+/// an earlier bad save is never overwritten.
+pub fn set_aside_path(path: &Path) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map_or_else(|| "save".into(), |stem| stem.to_string_lossy());
+    (1..)
+        .map(|n| match n {
+            1 => path.with_file_name(format!("{stem}.bad.ron")),
+            n => path.with_file_name(format!("{stem}.bad-{n}.ron")),
+        })
+        .find(|candidate| !taken(candidate))
+        .expect("an unbounded range has a free name")
+}
+
+/// A name that exists, or whose existence cannot be checked, is not free.
+fn taken(path: &Path) -> bool {
+    !matches!(path.try_exists(), Ok(false))
+}
+
+/// "Home <tick>: saved <path> hash <16 hex>".
+pub fn saved_line(tick: HomeTick, path: &Path, hash: u64) -> String {
+    format!("Home {tick}: saved {} hash {hash:016x}", path.display())
+}
+
+/// "Home <tick>: loaded <path> hash <16 hex>".
+pub fn loaded_line(tick: HomeTick, path: &Path, hash: u64) -> String {
+    format!("Home {tick}: loaded {} hash {hash:016x}", path.display())
+}
+
+/// "Home <tick>: save failed <path>: <error>".
+pub fn failed_line(tick: HomeTick, path: &Path, error: &str) -> String {
+    format!("Home {tick}: save failed {}: {error}", path.display())
+}
+
+/// The log line of a finished write: `saved_line` or `failed_line`.
+pub fn written_line(job: &SaveJob, result: &Result<(), String>) -> String {
+    match result {
+        Ok(()) => saved_line(job.tick, &job.path, job.hash),
+        Err(error) => failed_line(job.tick, &job.path, error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use af_home::save::{save_text, write_save_text};
+
+    use super::*;
+    use crate::tests::Scratch;
+
+    const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
+
+    fn setup() -> HomeSetup {
+        HomeSetup {
+            age_seed: 1,
+            fast_from_start: false,
+        }
+    }
+
+    fn data() -> HomeData {
+        HomeData::builtin().unwrap()
+    }
+
+    /// A scratch copy of the staged save `name`, so no test touches the committed file.
+    fn staged_copy(scratch: &Scratch, name: &str) -> PathBuf {
+        let path = scratch.0.join("save.ron");
+        fs::copy(Path::new(STAGED).join(format!("{name}.ron")), &path).unwrap();
+        path
+    }
+
+    #[test]
+    fn continue_with_no_file_starts_new() {
+        let scratch = Scratch::new("save-slot-missing");
+        let path = scratch.0.join("save.ron");
+        let (sim, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        assert_eq!(opened, Opened::New);
+        assert_eq!(sim.tick(), 0);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn continue_loads_the_save_with_its_hash() {
+        let scratch = Scratch::new("save-slot-load");
+        let path = staged_copy(&scratch, "say_people_win");
+        let saved = read_save(&path).unwrap();
+        let (sim, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        assert_eq!(
+            opened,
+            Opened::Loaded {
+                hash: sim.state_hash()
+            }
+        );
+        assert_eq!(sim.tick(), saved.state.tick);
+        assert_eq!(save_text(&sim.save()), save_text(&saved));
+    }
+
+    #[test]
+    fn a_damaged_save_is_set_aside_and_a_new_home_starts() {
+        let scratch = Scratch::new("save-slot-damaged");
+        let path = scratch.0.join("save.ron");
+        fs::write(&path, "(format: 1, game:").unwrap();
+        let (sim, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        assert!(matches!(
+            opened,
+            Opened::SetAside { ref bad, .. } if bad.ends_with("save.bad.ron") && bad.exists()
+        ));
+        assert!(!path.exists());
+        assert_eq!(sim.tick(), 0);
+        assert_eq!(
+            fs::read_to_string(scratch.0.join("save.bad.ron")).unwrap(),
+            "(format: 1, game:"
+        );
+    }
+
+    #[test]
+    fn a_save_from_other_data_is_set_aside_naming_why() {
+        let scratch = Scratch::new("save-slot-other-data");
+        let path = staged_copy(&scratch, "gate_planet");
+        let mut save = read_save(&path).unwrap();
+        save.data_hash ^= 1;
+        write_save_text(&path, &save_text(&save)).unwrap();
+        let (_, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        let Opened::SetAside { reason, .. } = opened else {
+            panic!("expected the save set aside, got {opened:?}");
+        };
+        assert!(reason.contains("save made with data"), "{reason}");
+        assert!(reason.contains(&path.display().to_string()), "{reason}");
+    }
+
+    #[test]
+    fn a_second_bad_save_does_not_overwrite_the_first() {
+        let scratch = Scratch::new("save-slot-second-bad");
+        let path = scratch.0.join("save.ron");
+        fs::write(scratch.0.join("save.bad.ron"), "first").unwrap();
+        fs::write(&path, "second").unwrap();
+        let (_, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        assert!(matches!(
+            opened,
+            Opened::SetAside { ref bad, .. } if bad.ends_with("save.bad-2.ron")
+        ));
+        assert_eq!(
+            fs::read_to_string(scratch.0.join("save.bad.ron")).unwrap(),
+            "first"
+        );
+        assert_eq!(
+            fs::read_to_string(scratch.0.join("save.bad-2.ron")).unwrap(),
+            "second"
+        );
+        assert_eq!(set_aside_path(&path), scratch.0.join("save.bad-3.ron"));
+    }
+
+    #[test]
+    fn new_ignores_an_existing_save_and_does_not_touch_it() {
+        let scratch = Scratch::new("save-slot-new");
+        let path = staged_copy(&scratch, "say_people_win");
+        let before = fs::read_to_string(&path).unwrap();
+        let (sim, opened) = open_home(&path, false, data(), &setup()).unwrap();
+        assert_eq!(opened, Opened::New);
+        assert_eq!(sim.tick(), 0);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        assert!(!scratch.0.join("save.bad.ron").exists());
+    }
+
+    #[test]
+    fn the_log_lines_carry_the_tick_the_path_and_the_hash() {
+        assert_eq!(
+            saved_line(3600, Path::new("/s.ron"), 0xAB),
+            "Home 3600: saved /s.ron hash 00000000000000ab"
+        );
+        assert_eq!(
+            loaded_line(3601, Path::new("/s.ron"), 0xAB),
+            "Home 3601: loaded /s.ron hash 00000000000000ab"
+        );
+        assert_eq!(
+            failed_line(240, Path::new("/s.ron"), "disk full"),
+            "Home 240: save failed /s.ron: disk full"
+        );
+    }
+}

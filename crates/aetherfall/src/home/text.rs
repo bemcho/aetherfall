@@ -292,6 +292,11 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("no_mark", &[]),
     ("tables_effect", &[]),
     ("lamp_out_plate", &[]),
+    // M13 Task 9's save alerts and the card a gate save opens on (HA 3.16, 3.26).
+    ("save.failed", &["error"]),
+    ("save.set_aside", &["bad"]),
+    ("weighing_not_finished.title", &[]),
+    ("weighing_not_finished.button", &[]),
 ];
 const HUD_LISTS: &[(&str, usize)] = &[
     ("starting_discoveries", 12),
@@ -1336,6 +1341,17 @@ fn bench_row(sim: &HomeSim, bench: &Bench, now: &str, t: &HomeText) -> BenchRow 
         was_fixed: bench.id.0 == nets.fixed_bench && sim.ledger().day > nets.fixed_to_day,
         options: keep.into_iter().chain([idle]).chain(jobs).collect(),
     }
+}
+
+/// The alert of a save that could not be written: "The Table could not be saved: <error>".
+pub fn save_failed_line(error: &str, t: &HomeText) -> String {
+    t.line("save.failed").replace("{error}", error)
+}
+
+/// The alert of a save that could not be loaded and was renamed to `bad` (HA 3.16).
+pub fn set_aside_line(bad: &Path, t: &HomeText) -> String {
+    t.line("save.set_aside")
+        .replace("{bad}", &bad.display().to_string())
 }
 
 /// "(was fixed on Mending nets to day 15)", beside the fixed nets Bench's row (MOCK SayCard).
@@ -2810,5 +2826,27 @@ mod tests {
                 "Unweighed"
             ]
         );
+    }
+
+    #[test]
+    fn the_save_alerts_name_the_error_and_the_kept_file() {
+        let text = HomeText::builtin().unwrap();
+        assert_eq!(
+            save_failed_line("disk full", &text),
+            "The Table could not be saved: disk full"
+        );
+        assert_eq!(
+            set_aside_line(Path::new("/d/save.bad.ron"), &text),
+            "Your save could not be read and was kept as /d/save.bad.ron. A new Month has begun."
+        );
+        for key in [
+            "save.failed",
+            "save.set_aside",
+            "weighing_not_finished.title",
+            "weighing_not_finished.button",
+        ] {
+            let entry = text.entry(key);
+            assert!(entry.draft && entry.source == "M13", "{key}");
+        }
     }
 }
