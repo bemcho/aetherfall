@@ -2,6 +2,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod command;
+pub mod covenant;
 pub mod data;
 pub mod docket;
 pub mod ids;

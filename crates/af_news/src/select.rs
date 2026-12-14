@@ -25,8 +25,9 @@ pub struct Digest {
     pub quiet: bool,
 }
 
-/// The digest of `items` on `today`: each field's first pick, then the newest remaining items up
-/// to `max_rows`, a field never past its cap (NEWS 5).
+/// The digest of `items` on `today`: each field's first pick, then the remaining items up to
+/// `max_rows`, science before the fallback source and newest first, a field never past its cap
+/// (NEWS 4, 5).
 pub fn select(items: &[NewsItem], today: u32, rules: &SelectRules) -> Digest {
     let candidates = deduplicated(eligible(items, today, rules));
     let mut picked = first_picks(&candidates, rules);
@@ -85,10 +86,12 @@ fn best_of_group_key(item: &NewsItem) -> GroupRank<'_> {
     }
 }
 
-/// The order that fills the rows: newest first, then the preferred source. With the link bytes
-/// it is a total order over the de-duplicated items, whose links differ.
-fn newest_key(item: &NewsItem) -> (Reverse<u32>, u8, &str) {
+/// The order that fills the rows: every science item before any fallback item (NEWS 4), each
+/// group newest first, then the preferred source. With the link bytes it is a total order over
+/// the de-duplicated items, whose links differ.
+fn fill_key(item: &NewsItem) -> (bool, Reverse<u32>, u8, &str) {
     (
+        item.source.is_fallback(),
         Reverse(item.day),
         item.source.preference(),
         item.link.as_str(),
@@ -231,10 +234,11 @@ fn first_picks(candidates: &[NewsItem], rules: &SelectRules) -> Vec<usize> {
     picked
 }
 
-/// Fills the rows to `max_rows` with the newest remaining items, a capped field skipped (NEWS 5.3).
+/// Fills the rows to `max_rows` in fill order, a capped field skipped: a fallback item is offered
+/// only after every science item (NEWS 4, 5.3).
 fn fill(picked: &mut Vec<usize>, candidates: &[NewsItem], rules: &SelectRules) {
     let mut counts = field_counts(candidates, picked);
-    for index in newest_first(candidates) {
+    for index in fill_order(candidates) {
         if picked.len() >= rules.max_rows as usize {
             break;
         }
@@ -258,13 +262,10 @@ fn field_counts(candidates: &[NewsItem], picked: &[usize]) -> BTreeMap<Field, u3
     counts
 }
 
-/// The candidate indices, newest first.
-fn newest_first(candidates: &[NewsItem]) -> Vec<usize> {
+/// The candidate indices in fill order: science newest first, then the fallback newest first.
+fn fill_order(candidates: &[NewsItem]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..candidates.len()).collect();
-    let by_newest = |left: usize, right: usize| {
-        newest_key(&candidates[left]).cmp(&newest_key(&candidates[right]))
-    };
-    order.sort_by(|&left, &right| by_newest(left, right));
+    order.sort_by_key(|&index| fill_key(&candidates[index]));
     order
 }
 
@@ -314,6 +315,10 @@ mod tests {
 
     fn eso_link(number: u32) -> String {
         format!("https://www.eso.org/public/news/eso-fixture-{number}/")
+    }
+
+    fn hacker_news_link(number: u32) -> String {
+        format!("https://news.ycombinator.com/item?id={number}")
     }
 
     /// Three phys.org items per field, on T, T-1 and T-2: eighteen items, no two alike.
@@ -493,6 +498,171 @@ mod tests {
             ),
         ];
         assert_eq!(first_pick(&nasa), Source::Nasa, "World");
+    }
+
+    #[test]
+    fn hacker_news_fills_a_field_only_when_no_other_source_has_an_eligible_item() {
+        let newest = item(
+            Field::COM,
+            Source::HackerNews,
+            T,
+            "A compiler story from today",
+            hacker_news_link(1),
+        );
+        let rivals = [
+            (Source::PhysOrg, physorg_link(5)),
+            (Source::Nasa, nasa_link(5)),
+            (Source::Eso, eso_link(5)),
+            (Source::Arxiv, arxiv_link(5)),
+        ];
+        for (source, link) in rivals {
+            let older = item(Field::COM, source, T - 13, "An older science story", link);
+            assert_eq!(first_pick(&[newest.clone(), older]), source, "{source:?}");
+        }
+        let out_of_window = item(
+            Field::COM,
+            Source::Arxiv,
+            T - 14,
+            "A preprint older than the window",
+            arxiv_link(6),
+        );
+        let only_stale_science = [newest.clone(), out_of_window];
+        assert_eq!(first_pick(&only_stale_science), Source::HackerNews);
+
+        let mut items = six_fields_of_three_days();
+        items.retain(|row| row.field != Field::COM);
+        items.push(newest);
+        let digest = select(&items, T, &rules());
+        assert_eq!(digest.rows.len(), 8);
+        let hacker_news_rows: Vec<Field> = digest
+            .rows
+            .iter()
+            .filter(|row| row.source == Source::HackerNews)
+            .map(|row| row.field)
+            .collect();
+        assert_eq!(
+            hacker_news_rows,
+            [Field::COM],
+            "only the field no science covers"
+        );
+    }
+
+    /// The fields of the digest's Hacker News rows, in `Field` order.
+    fn hacker_news_fields(digest: &Digest) -> Vec<Field> {
+        let rows = digest.rows.iter();
+        let fallback = rows.filter(|row| row.source == Source::HackerNews);
+        let mut fields: Vec<Field> = fallback.map(|row| row.field).collect();
+        fields.sort();
+        fields
+    }
+
+    #[test]
+    fn a_newer_hacker_news_item_takes_no_row_while_a_science_item_is_unpicked() {
+        let items = [
+            item(
+                Field::ENG,
+                Source::Arxiv,
+                T - 2,
+                "An engineering preprint",
+                arxiv_link(11),
+            ),
+            item(
+                Field::ENG,
+                Source::HackerNews,
+                T,
+                "An engineering story from today",
+                hacker_news_link(11),
+            ),
+            item(
+                Field::MAT,
+                Source::Arxiv,
+                T - 3,
+                "A materials preprint",
+                arxiv_link(12),
+            ),
+            item(
+                Field::MAT,
+                Source::Arxiv,
+                T - 4,
+                "An older materials preprint",
+                arxiv_link(13),
+            ),
+        ];
+        let three_rows = SelectRules {
+            max_rows: 3,
+            ..rules()
+        };
+        let digest = select(&items, T, &three_rows);
+        let titles: Vec<&str> = digest.rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "An engineering preprint",
+                "A materials preprint",
+                "An older materials preprint"
+            ],
+            "the last row goes to the older science item"
+        );
+
+        let older_engineering = item(
+            Field::ENG,
+            Source::Arxiv,
+            T - 4,
+            "An older engineering preprint",
+            arxiv_link(14),
+        );
+        let same_field = [items[0].clone(), items[1].clone(), older_engineering];
+        let digest = select(&same_field, T, &rules());
+        assert!(hacker_news_fields(&digest).is_empty(), "{digest:?}");
+        assert_eq!(count_of(&digest, Field::ENG), 2);
+    }
+
+    #[test]
+    fn hacker_news_fills_the_rows_science_items_leave_empty() {
+        let items = [
+            item(
+                Field::ENG,
+                Source::Arxiv,
+                T - 2,
+                "An engineering preprint",
+                arxiv_link(21),
+            ),
+            item(
+                Field::MAT,
+                Source::Arxiv,
+                T - 3,
+                "A materials preprint",
+                arxiv_link(22),
+            ),
+            item(
+                Field::ENG,
+                Source::HackerNews,
+                T,
+                "An engineering story from today",
+                hacker_news_link(21),
+            ),
+            item(
+                Field::MAT,
+                Source::HackerNews,
+                T,
+                "A materials story from today",
+                hacker_news_link(22),
+            ),
+            item(
+                Field::COM,
+                Source::HackerNews,
+                T - 1,
+                "A compiler story from yesterday",
+                hacker_news_link(23),
+            ),
+        ];
+        let digest = select(&items, T, &rules());
+        assert_eq!(digest.rows.len(), 5);
+        assert!(!digest.quiet);
+        assert_eq!(
+            hacker_news_fields(&digest),
+            [Field::ENG, Field::MAT, Field::COM]
+        );
     }
 
     #[test]
