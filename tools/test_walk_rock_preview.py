@@ -52,8 +52,13 @@ SHOTS = (
 XSETTINGS_WARNING = (
     "2026-12-13T10:00:00Z  WARN winit::x11::xdisplay: error setting XSETTINGS"
 )
-HOME_FONT = 'Font audit run entity=1v0 line=0 run=0 face="Inter" weight=400 index=0'
-BATTLE_FONT = 'Font audit run entity=2v0 line=0 run=0 face="IBM Plex Mono" weight=500 index=0'
+HOME_FONTS = (
+    'Font audit run entity=1v0 line=0 run=0 face="Space Grotesk" weight=600 index=0',
+    'Font audit run entity=2v0 line=0 run=0 face="Inter" weight=400 index=0',
+    'Font audit run entity=3v0 line=0 run=0 face="Inter" weight=500 index=0',
+    'Font audit run entity=4v0 line=0 run=0 face="IBM Plex Mono" weight=500 index=0',
+)
+BATTLE_FONT = 'Font audit run entity=5v0 line=0 run=0 face="IBM Plex Mono" weight=500 index=0'
 
 STUB = r"""
     import json
@@ -131,7 +136,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             startup.save(cls.frames / "rock-preview-rendered-mismatch.png")
 
     def run_walk(
-        self, markers=MARKERS, *, home_audit=(HOME_FONT,), extra_log=(),
+        self, markers=MARKERS, *, home_audit=HOME_FONTS, extra_log=(),
         missing=None, empty=None, stale=None, status=0, copies=None,
     ):
         with tempfile.TemporaryDirectory() as scratch:
@@ -244,9 +249,9 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertIn("Rock City pixels: F9 restores Home 2", result.stdout)
         self.assertIn("Rock City pixels: F9 Bench 1 retains progress", result.stdout)
         self.assertIn("Rock City pixels: F9 Bench 2 retains progress", result.stdout)
-        self.assertIn("Rock City startup font audit coverage=incomplete fallback=none-observed", result.stdout)
+        self.assertIn("Rock City startup font audit coverage=complete fallback=none-observed", result.stdout)
         self.assertIn('OBSERVED body face="Inter" weight=400 index=0 runs=1', result.stdout)
-        self.assertIn('MISSING mono face="IBM Plex Mono" weight=500 index=0 runs=0', result.stdout)
+        self.assertIn('OBSERVED mono face="IBM Plex Mono" weight=500 index=0 runs=1', result.stdout)
         self.assertIn("completed two round trips and exited cleanly", result.stdout)
 
     def test_incomplete_warmup_recovers_and_retains_raw_captures(self):
@@ -306,6 +311,15 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertIn("Rock City pixels: F9 Bench 1 retains progress", result.stdout)
         self.assertIn("Rock City pixels: F9 Bench 2 retains progress", result.stdout)
         self.assertIn("coverage=absent fallback=unassessed", result.stdout)
+        self.assertNotIn("exited cleanly", result.stdout)
+
+    def test_missing_home_mono_fails_even_with_battle_mono(self):
+        result, _, evidence = self.run_walk(home_audit=HOME_FONTS[:-1])
+
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertGreater(evidence["font-audit.txt"], 0)
+        self.assertIn("coverage=incomplete fallback=none-observed", result.stdout)
+        self.assertIn('MISSING mono face="IBM Plex Mono" weight=500 index=0 runs=0', result.stdout)
         self.assertNotIn("exited cleanly", result.stdout)
 
     def test_fresh_duplicate_pixels_fail_the_walk_after_all_checkpoints(self):
