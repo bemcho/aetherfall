@@ -1,7 +1,8 @@
 //! Storm backdrop, distant cutouts and the cloud sea for Home.
 //!
 //! The Rock City preview starts with the sky off. F6 toggles a sky framed by the
-//! active Home perspective camera. Its root and descendants despawn on Home exit.
+//! active Home perspective camera and lit by the Table's daylight sample. Its
+//! root and descendants despawn on Home exit.
 //!
 //! Soft cloud contact against the lower cliff needs the camera's depth prepass. While Home is
 //! displaying the sky on a backend with depth texture support, the sky supplies a
@@ -9,7 +10,7 @@
 //! changes, when toggled off and on Home exit.
 
 use bevy::{
-    asset::{AssetApp, AssetTrackingSystems},
+    asset::{AssetApp, AssetEventSystems, AssetTrackingSystems},
     camera::CameraUpdateSystems,
     core_pipeline::{core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED, prepass::DepthPrepass},
     input::keyboard::KeyboardInput,
@@ -27,9 +28,14 @@ use bevy::{
 use gt_camera::OrbitCameraSystems;
 use gt_settings::{Actions, ReduceMotion, SettingsSystems, settings_closed};
 
-use crate::{Action, AetherfallPlugin, AppState, home::driver::HomeLook, pause::pause_closed};
+use crate::{
+    Action, AetherfallPlugin, AppState,
+    home::{NIGHT_PM, TableLight, driver::HomeLook, table_light_consumers},
+    pause::pause_closed,
+};
 
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
+const DAY_PM: u32 = 1_000;
 const CLIFF_DEPTH_M: f32 = 220.0;
 const CLIFF_FADE_M: f32 = 100.0;
 const BACKDROP_DEPTH: f32 = 0.9;
@@ -163,6 +169,8 @@ struct SkyUniform {
     haze: f32,
     // Origin and scale of the strip in the island's UV space.
     waterfall_uv: Vec4,
+    // Palette blend from night (0) to the authored daylight (1).
+    daylight: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -186,6 +194,7 @@ impl SkyMaterial {
                 cliff_fade_m: CLIFF_FADE_M,
                 haze: 0.0,
                 waterfall_uv: Vec4::ZERO,
+                daylight: 1.0,
             },
             kind,
         }
@@ -288,6 +297,13 @@ impl AetherfallPlugin {
                     .after(OrbitCameraSystems)
                     .after(CameraUpdateSystems)
                     .before(TransformSystems::Propagate)
+                    .run_if(in_state(AppState::Home)),
+            )
+            .add_systems(
+                PostUpdate,
+                sync_sky_daylight
+                    .in_set(table_light_consumers())
+                    .before(AssetEventSystems)
                     .run_if(in_state(AppState::Home)),
             );
     }
@@ -449,6 +465,24 @@ fn drift_layers(
     }
 }
 
+fn sync_sky_daylight(
+    light: Option<Res<TableLight>>,
+    layers: Query<&MeshMaterial3d<SkyMaterial>>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    let Some(light) = light else { return };
+    let daylight =
+        (light.daylight_pm.clamp(NIGHT_PM, DAY_PM) - NIGHT_PM) as f32 / (DAY_PM - NIGHT_PM) as f32;
+    // Newly spawned layers also need the current sample when F4 is idle.
+    for handle in &layers {
+        if let Some(mut material) = materials.get_mut(&handle.0)
+            && material.layer.daylight != daylight
+        {
+            material.layer.daylight = daylight;
+        }
+    }
+}
+
 type PrepassCameras<'w, 's> = Query<
     'w,
     's,
@@ -581,6 +615,50 @@ mod tests {
             prepasses,
             usize::from(enabled && DEPTH_PREPASS_TEXTURE_SUPPORTED)
         );
+    }
+
+    fn assert_sky_daylight_on_press(app: &mut App, code: KeyCode, expected: f32) {
+        key(app, code, ButtonState::Pressed);
+        app.update();
+        assert_sky(app, true);
+        let materials = app.world().resource::<Assets<SkyMaterial>>();
+        for (_, material) in materials.iter() {
+            assert_eq!(
+                material.layer.daylight.to_bits(),
+                expected.to_bits(),
+                "{code:?} set {:?} daylight to {} (expected {expected})",
+                material.kind,
+                material.layer.daylight
+            );
+        }
+        key(app, code, ButtonState::Released);
+        app.update();
+    }
+
+    #[test]
+    fn f4_updates_enabled_sky_on_the_press_frame() {
+        let scratch = Scratch::new("sky-cycle-light");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+
+        assert_sky_daylight_on_press(&mut app, KeyCode::F6, 1.0);
+        for daylight in [0.5, 0.0, 1.0] {
+            assert_sky_daylight_on_press(&mut app, KeyCode::F4, daylight);
+        }
+    }
+
+    #[test]
+    fn f6_uses_the_current_f4_sample_and_restores_daylight() {
+        let scratch = Scratch::new("sky-enable-after-light");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+
+        for daylight in [0.5, 0.0, 1.0] {
+            tap(&mut app, KeyCode::F4);
+            assert_sky(&mut app, false);
+            assert_sky_daylight_on_press(&mut app, KeyCode::F6, daylight);
+            tap(&mut app, KeyCode::F6);
+        }
     }
 
     #[test]

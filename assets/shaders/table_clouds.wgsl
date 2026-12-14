@@ -17,6 +17,7 @@ struct SkyUniform {
     cliff_fade_m: f32,
     haze: f32,
     waterfall_uv: vec4<f32>,
+    daylight: f32,
 }
 
 // Prefix of Bevy's view uniform through world_position.
@@ -207,6 +208,12 @@ fn shade_surface(uv: vec2<f32>) -> vec4<f32> {
     }
 }
 
+fn apply_daylight(color: vec4<f32>) -> vec4<f32> {
+    let night_tint = vec3<f32>(0.22, 0.34, 0.55);
+    let tint = mix(night_tint, vec3<f32>(1.0), layer.daylight);
+    return vec4<f32>(color.rgb * tint, color.a);
+}
+
 // `opaque_depth` is reverse-Z: 0 where nothing opaque was drawn, larger when closer.
 fn cliff_contact(surface: Surface, opaque_depth: f32) -> f32 {
     if opaque_depth <= 0.0 {
@@ -221,7 +228,7 @@ fn cliff_contact(surface: Surface, opaque_depth: f32) -> f32 {
 
 @fragment
 fn fragment(surface: Surface) -> @location(0) vec4<f32> {
-    return shade_surface(surface.uv);
+    return apply_daylight(shade_surface(surface.uv));
 }
 
 @fragment
@@ -229,7 +236,7 @@ fn fragment_depth(surface: Surface) -> @location(0) vec4<f32> {
     var color = cloud_plane(surface.uv);
     let depth = textureLoad(depth_single, vec2<i32>(surface.position.xy), 0);
     color.a *= cliff_contact(surface, depth);
-    return color;
+    return apply_daylight(color);
 }
 
 @fragment
@@ -242,5 +249,5 @@ fn fragment_depth_msaa(surface: Surface) -> @location(0) vec4<f32> {
         contact += cliff_contact(surface, textureLoad(depth_msaa, pixel, i32(index)));
     }
     color.a *= contact / f32(samples);
-    return color;
+    return apply_daylight(color);
 }
