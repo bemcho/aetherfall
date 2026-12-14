@@ -1,3 +1,4 @@
+use af_cards::use_row::Area;
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     data::HomeData,
@@ -5,10 +6,11 @@ use af_home::{
     jobs::JobChoice,
     ledger::{DiscoveryState, Job},
     sim::{HomeSetup, HomeSim},
-    time::{DayPhase, HomeTick},
-    trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, replay_steps, run_log},
+    time::{DayPhase, HomeTick, TICKS_PER_DAY, dawn_of, dusk_of},
+    trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, replay_steps, run_log, run_to_block},
 };
 use af_sim::fixed::aether;
+use af_sim::ids::Faction;
 use af_sim::trace::{assert_lines_match, print_recording, read_fixture};
 use std::{fs, path::Path};
 
@@ -222,14 +224,17 @@ fn long_count_day10_log() -> HomeLog {
     let mut log = home_clock_days_log();
     log.push(HomeCommand {
         tick: 1,
-        action: HomeAction::Assign {
-            bench: BenchId(0),
-            job: JobChoice::Research {
-                discovery: "PLA-2c".into(),
-            },
-        },
+        action: assign_long_count(),
     });
     log
+}
+fn assign_long_count() -> HomeAction {
+    HomeAction::Assign {
+        bench: BenchId(0),
+        job: JobChoice::Research {
+            discovery: "PLA-2c".into(),
+        },
+    }
 }
 fn shelves_and_nets_log() -> HomeLog {
     let mut log = home_clock_days_log();
@@ -282,5 +287,182 @@ fn record_m10_fixtures() {
         let lines = run_log(HomeData::builtin().unwrap(), &log, WORKBENCH_UNTIL);
         assert_eq!(lines.len(), 40);
         print_fixture(name, &log, &lines);
+    }
+}
+
+const TENDER_AREAS: [Area; 3] = [Area::People, Area::Planet, Area::Science];
+const TENDER_HASH_LINES: usize = 60;
+/// The dawn of day 16, where the Weighing gate holds the clock.
+fn gate_tick() -> HomeTick {
+    dawn_of(16)
+}
+fn tender_fixture(area: Area) -> String {
+    let area = match area {
+        Area::People => "people",
+        Area::Planet => "planet",
+        Area::Science => "science",
+        other => panic!("{other:?} is not a Tender area of the slice"),
+    };
+    format!("tender_each_area_{area}")
+}
+fn tender_fixture_log(area: Area) -> HomeLog {
+    HomeLog::from_text(&fixture(&format!("{}.log", tender_fixture(area)))).unwrap()
+}
+
+/// A home played by commands, each one kept in the log at the tick it was played.
+struct Recorder {
+    sim: HomeSim,
+    log: HomeLog,
+}
+impl Recorder {
+    fn new() -> Self {
+        let data = HomeData::builtin().unwrap();
+        let setup = HomeSetup {
+            age_seed: 1,
+            fast_from_start: false,
+        };
+        let log = HomeLog::new(data.hash(), None, setup);
+        let sim = HomeSim::new(data, &log.setup).unwrap();
+        Self { sim, log }
+    }
+    /// Plays `actions` at the current tick and keeps them; none may be refused.
+    fn act(&mut self, actions: &[HomeAction]) {
+        let tick = self.sim.tick();
+        let commands: Vec<HomeCommand> = actions
+            .iter()
+            .map(|action| HomeCommand {
+                tick,
+                action: action.clone(),
+            })
+            .collect();
+        self.sim.step(&commands);
+        let refused = self
+            .sim
+            .events()
+            .iter()
+            .find(|event| matches!(event, HomeEvent::Refused { .. }));
+        assert_eq!(refused, None, "{actions:?} at tick {tick}");
+        for command in commands {
+            self.log.push(command);
+        }
+    }
+    fn run_to_tick(&mut self, tick: HomeTick) {
+        while self.sim.tick() < tick {
+            assert!(!self.sim.blocked(), "blocked at tick {}", self.sim.tick());
+            self.sim.step(&[]);
+        }
+    }
+}
+
+/// The commands of `testkit::to_gate`: Long Count proved and `area` filed at the dusk of
+/// day 10, the Call answered on day 15 and the clock held at the gate on the dawn of day 16.
+fn tender_log(area: Area) -> HomeLog {
+    let mut home = Recorder::new();
+    home.run_to_tick(1);
+    home.act(&[HomeAction::Dismiss(Prompt::StartCard), assign_long_count()]);
+    home.run_to_tick(dusk_of(10) + 1);
+    home.act(&[HomeAction::FileTender { area }]);
+    run_to_block(&mut home.sim, TICKS_PER_DAY * 5);
+    home.act(&[HomeAction::GoToWeighing]);
+    run_to_block(&mut home.sim, TICKS_PER_DAY);
+    assert_eq!(
+        home.sim.ledger().prompts,
+        [Prompt::AwaitResult],
+        "not at the gate"
+    );
+    home.log
+}
+/// Each step's events with the tick it started from, through the held step at the gate.
+fn tender_events(log: &HomeLog) -> (HomeSim, Vec<(HomeTick, HomeEvent)>) {
+    let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+    let mut events = vec![];
+    replay_steps(&mut sim, log, dawn_of(17), |tick, sim| {
+        events.extend(sim.events().iter().cloned().map(|event| (tick, event)));
+    });
+    (sim, events)
+}
+#[test]
+fn tender_each_area_reaches_the_gate_with_its_tenders() {
+    use HomeEvent::{Called, PromptOpened, TenderFiled};
+    let rivals = [
+        (Area::People, Area::Science),
+        (Area::Planet, Area::People),
+        (Area::Science, Area::People),
+    ];
+    for (area, rival) in rivals {
+        let (sim, events) = tender_events(&tender_fixture_log(area));
+        let expected = [
+            (
+                2_341,
+                TenderFiled {
+                    faction: Faction::Tidewardens,
+                    area,
+                    by_keepers: false,
+                },
+            ),
+            (
+                2_400,
+                TenderFiled {
+                    faction: Faction::Ironcrown,
+                    area: rival,
+                    by_keepers: false,
+                },
+            ),
+            (3_360, PromptOpened(Prompt::Call)),
+            (3_361, Called),
+            (3_600, PromptOpened(Prompt::AwaitResult)),
+        ];
+        for event in expected {
+            assert!(events.contains(&event), "{area:?}: no {event:?}");
+        }
+        let l = sim.ledger();
+        assert_eq!((sim.tick(), l.day, l.weighing_starts), (3_600, 15, 1));
+        assert_eq!(l.discoveries["PLA-2c"], DiscoveryState::Docketed);
+        // 400 - 200 + 15 x 15 dusks + 60 nets (dusk of day 10)
+        assert_eq!(l.aether, aether(485));
+        assert_eq!(l.prompts, [Prompt::AwaitResult]);
+    }
+}
+#[test]
+fn the_committed_tender_logs_are_what_tender_log_records() {
+    for area in TENDER_AREAS {
+        let committed = fixture(&format!("{}.log", tender_fixture(area)));
+        assert_eq!(committed, tender_log(area).to_text(), "{area:?}");
+    }
+}
+fn golden(area: Area) {
+    let log = tender_fixture_log(area);
+    let (layout, lines) =
+        read_fixture(&fixture(&format!("{}.hashes", tender_fixture(area)))).unwrap();
+    assert_eq!(
+        layout, HOME_LAYOUT_VERSION,
+        "home state layout changed: run `af-headless home-rerecord --all` in its own commit"
+    );
+    assert_eq!(lines.len(), TENDER_HASH_LINES);
+    assert_lines_match(
+        &lines,
+        &run_log(HomeData::builtin().unwrap(), &log, gate_tick()),
+    );
+}
+#[test]
+fn golden_tender_each_area_people() {
+    golden(Area::People);
+}
+#[test]
+fn golden_tender_each_area_planet() {
+    golden(Area::Planet);
+}
+#[test]
+fn golden_tender_each_area_science() {
+    golden(Area::Science);
+}
+#[test]
+#[ignore = "prints the three tender_each_area recordings"]
+fn record_tender_each_area() {
+    for area in TENDER_AREAS {
+        let log = tender_log(area);
+        let lines = run_log(HomeData::builtin().unwrap(), &log, gate_tick());
+        assert_eq!(lines.len(), TENDER_HASH_LINES);
+        print_fixture(&tender_fixture(area), &log, &lines);
     }
 }
