@@ -332,9 +332,7 @@ enum SavePoint {
 
 impl SavePoint {
     fn after(events: &[HomeEvent]) -> Option<Self> {
-        let gate = events
-            .iter()
-            .any(|event| *event == HomeEvent::PromptOpened(Prompt::AwaitResult));
+        let gate = events.contains(&HomeEvent::PromptOpened(Prompt::AwaitResult));
         let dawn = events
             .iter()
             .any(|event| matches!(event, HomeEvent::DayBegan { day } if *day > 1));
