@@ -8,11 +8,14 @@ size=1280x720
 out="$tree/target/playtest/walk-$tag"
 log="$out/game.log"
 font_report="$out/font-audit.txt"
+tools_dir=$(dirname "$0")
+startup_shots='home-warmup-early home-warmup-later home-start home-start-later'
 
-# Sample the startup camera and light before opening any preview or changing light.
+# Keep the early startup frames at the old capture times. Allow two more
+# seconds of warmup, then take two separate samples before sending any keys.
 # On first battle entry, pin the X11 window for the firefight walk's Bellwether box drag.
-steps='waitlog:Home\sready:30 sleep:1 shot:home-start
-sleep:2 shot:home-start-later
+steps='waitlog:Home\sready:30 sleep:1 shot:home-warmup-early
+sleep:2 shot:home-warmup-later sleep:2 shot:home-start sleep:2 shot:home-start-later
 key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
 key:Escape:0.2 sleep:1 shot:home-resumed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:home-light-dawn
@@ -43,9 +46,10 @@ sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2"
 rm -f -- "$font_report"
 started=$(mktemp)
 trap 'rm -f -- "$started"' EXIT
+# Let the Table-specific check judge startup, including any early black frame.
 ROADSIDE_WALK_OUT= AF_FONT_AUDIT=1 NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" \
-    -r 'Home ready' -i "$steps"
+    -r 'Home ready' -F 0 -i "$steps"
 
 # Bevy reports shader and render failures at ERROR. Also catch diagnostics
 # printed outside tracing or logged as recoverable shader/pipeline failures.
@@ -101,8 +105,8 @@ if [ "$actual" != "$expected" ]; then
     exit 1
 fi
 
-pause_samples='home-start-later home-pause home-pause-later home-resumed'
-for shot in home-start $pause_samples home-light-dawn home-light-night home-light-original \
+pause_samples='home-pause home-pause-later home-resumed'
+for shot in $startup_shots $pause_samples home-light-dawn home-light-night home-light-original \
     sky-on sky-off home-overview bench-open bench-progress home-closed home-light-night-before-battle \
     battle-1 battle-1-selected home-return-1 battle-2 home-return-2 bench-return; do
     path="$out/$tag-$shot.png"
@@ -125,7 +129,67 @@ for shot in $pause_samples battle-1-selected; do
     fi
 done
 
-python3 "$(dirname "$0")/check_rock_preview.py" "$out"
-python3 "$(dirname "$0")/check_font_audit.py" "$log" --home --report "$font_report"
+python3 -B - "$tools_dir" "$out" $startup_shots <<'PY'
+import sys
+from pathlib import Path
+
+from PIL import Image
+
+tools, output, *shots = sys.argv[1:]
+sys.path.insert(0, tools)
+from check_rock_preview import MAX_RESTORED, SIZE, TABLE, changed_percent, check_walk, decode_png
+
+directory = Path(output)
+warmup_shots = shots[:-2]
+
+
+def load(shot):
+    return decode_png(directory / f"rock-preview-{shot}.png")
+
+
+try:
+    # This is the ordinary Home camera's clear color at 1280x720. Require
+    # geometry across at least half the Table crop. Labels, plot lines and
+    # even the buildings can appear before the deck fills the crop.
+    clear = Image.new("RGB", SIZE, (13, 13, 18))
+    rendered = {}
+    for shot in shots:
+        frame = load(shot)
+        black = frame.getbbox() is None
+        coverage = 0.0 if black else changed_percent(frame, clear, TABLE)
+        status = "Table visible"
+        if black:
+            status = "black frame"
+        elif coverage < 50:
+            status = "Table missing"
+        print(f"Rock City startup: {shot}: {status} ({coverage:.2f}% Table coverage)")
+        if status == "Table visible":
+            rendered[shot] = frame
+        elif shot not in warmup_shots or rendered:
+            raise ValueError(f"{shot}: {status}; expected two rendered startup samples after warmup")
+
+    # The baseline and later sample are fixed by the walk schedule. Every
+    # already-rendered warmup frame also counts as restoration evidence.
+    report = check_walk(directory)
+    baseline = rendered["home-start"]
+    reset = load("home-light-original")
+    for shot, frame in rendered.items():
+        comparisons = []
+        if shot in warmup_shots:
+            comparisons.append(("home-start", baseline))
+        if shot != "home-start":
+            comparisons.append(("home-light-original", reset))
+        for target, reference in comparisons:
+            changed = changed_percent(frame, reference)
+            result = f"Startup restoration ({shot} -> {target}): {changed:.2f}% changed"
+            if changed > MAX_RESTORED:
+                raise ValueError(f"{result}, expected 0% to {MAX_RESTORED:g}%")
+            report.append(result)
+    for line in report:
+        print(f"Rock City pixels: {line}")
+except ValueError as error:
+    sys.exit(f"Rock City pixels: {error}")
+PY
+python3 "$tools_dir/check_font_audit.py" "$log" --home --report "$font_report"
 
 printf '%s\n' "$actual" 'Rock City preview completed two round trips and exited cleanly.'
