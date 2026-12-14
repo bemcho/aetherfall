@@ -192,11 +192,16 @@ fn cloud_plane(uv: vec2<f32>) -> vec4<f32> {
     let density = fbm(p);
     let body = smoothstep(0.35, 0.63, density);
     let toward_light = fbm(p + LIGHT_DIR * 0.28);
-    let lit = clamp(0.46 - (toward_light - density) * 3.1, 0.0, 1.0);
+    let thinning = density - toward_light;
+    let lit = clamp(0.46 + thinning * 3.1, 0.0, 1.0);
     let shade = STORM_BLUE * 0.78;
     let tint = mix(HAZE_BLUE, vec3<f32>(0.18, 0.22, 0.27), layer.seed * 0.5);
+    // Catch silver where density drops toward the light at the translucent fringe.
+    let fringe = smoothstep(0.39, 0.46, density) * (1.0 - smoothstep(0.47, 0.59, density));
+    let rim = fringe * smoothstep(0.01, 0.12, thinning);
+    let color = mix(shade, tint, lit) + rim * vec3<f32>(0.11, 0.12, 0.13);
     let opacity_at_edge = 1.0 - smoothstep(0.62, 1.0, length(centred) * 2.0);
-    return vec4<f32>(mix(shade, tint, lit), body * opacity_at_edge * layer.opacity);
+    return vec4<f32>(color, body * opacity_at_edge * layer.opacity);
 }
 
 fn shade_surface(uv: vec2<f32>) -> vec4<f32> {
