@@ -65,6 +65,10 @@ impl Drop for Scratch {
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
+/// The fixture log cut before its first command, so the start card stays up at tick 1.
+fn log_that_never_dismisses_the_start_card() -> String {
+    read("log").lines().take(2).collect::<Vec<_>>().join("\n")
+}
 fn changed_hashes() -> String {
     let mut text = read("hashes");
     let start = text.find("\n240 ").unwrap() + 5;
@@ -82,10 +86,21 @@ fn stale_data_header(text: &str) -> String {
     stale.replace_range(start..start + 16, "0000000000000000");
     stale
 }
+/// Checks the `home run: ...` line, the first `home-run` prints, ending in a 16-digit hash.
 fn expect_summary(stdout: &str, prefix: &str) {
-    let hash = stdout.trim_end().strip_prefix(prefix).unwrap();
+    let run_line = stdout.lines().next().unwrap_or_default();
+    let hash = run_line.strip_prefix(prefix).unwrap();
     assert_eq!(hash.len(), 16);
     assert!(u64::from_str_radix(hash, 16).is_ok());
+}
+fn repo_file(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative)
+}
+/// The lines `home-run --print summary` prints after its `home run: ...` line.
+fn summary_after_run_line(stdout: &str) -> Vec<&str> {
+    stdout.lines().skip(1).collect()
 }
 
 #[test]
@@ -143,10 +158,7 @@ fn home_run_prints_three_day_began_lines_for_three_days() {
 #[test]
 fn home_run_of_a_log_that_never_dismisses_the_start_card_stops_at_tick_1() {
     let dir = Scratch::new();
-    let log = dir.write(
-        "log",
-        &read("log").lines().take(2).collect::<Vec<_>>().join("\n"),
-    );
+    let log = dir.write("log", &log_that_never_dismisses_the_start_card());
     let (out, _) = check(&mut run(&log), 0);
     expect_summary(&out, "home run: tick 1, day 1, Dawn, hash ");
 }
@@ -165,6 +177,55 @@ fn home_run_of_a_log_with_other_data_warns_and_runs() {
 fn home_run_summary_reads_the_end_of_the_month() {
     let (out, _) = check(&mut run(&fixture("log")), 0);
     expect_summary(&out, "home run: tick 10800, day 46, Dawn, hash ");
+}
+#[test]
+fn home_run_summary_says_month_not_closed_before_the_close() {
+    let dir = Scratch::new();
+    let log = dir.write("log", &log_that_never_dismisses_the_start_card());
+    let (out, _) = check(run(&log).args(["--print", "summary"]), 0);
+    expect_summary(&out, "home run: tick 1, day 1, Dawn, hash ");
+    assert_eq!(summary_after_run_line(&out), ["summary: month not closed"]);
+}
+#[test]
+#[ignore = "R088b records free_use_close"]
+fn home_run_summary_appends_the_month_summary_once_closed() {
+    let log = repo_file("crates/af_home/tests/fixtures/free_use_close.log");
+    let (out, _) = check(
+        run(&log).args(["--until-day", "46", "--print", "summary"]),
+        0,
+    );
+    expect_summary(&out, "home run: tick 10801, day 46, Dawn, hash ");
+    // M14 Task 10 Step 6: the 14 lines of the Month's summary (HA 3.12).
+    assert_eq!(
+        summary_after_run_line(&out),
+        [
+            "summary: say Tidewardens Science PLA-2c.Science",
+            "summary: result WeighedClose",
+            "summary: hearth 55 57",
+            "summary: guard 60 61",
+            "summary: accord 50 50",
+            "summary: aim hearth 57 of 58 missed",
+            "summary: aim guard 61 of 60 met",
+            "summary: aim purse 1030 of 300 met",
+            "summary: aether 1030",
+            "summary: dissents tidewardens 0 ironcrown 1",
+            "summary: hands tidewardens 2 ironcrown 3",
+            "summary: notes PLA 3",
+            "summary: mark none",
+            "summary: tally day 15 PLA-2c WeighedClose 900 450",
+        ]
+    );
+}
+#[test]
+#[ignore = "R088b records free_use_close"]
+fn home_run_summary_says_month_not_closed_at_the_close_prompt() {
+    let log = repo_file("data/home/saves/free_use_d46.log");
+    let (out, _) = check(
+        run(&log).args(["--until-day", "46", "--print", "summary"]),
+        0,
+    );
+    expect_summary(&out, "home run: tick 10801, day 46, Dawn, hash ");
+    assert_eq!(summary_after_run_line(&out), ["summary: month not closed"]);
 }
 #[test]
 fn home_rerecord_all_rewrites_the_hashes_and_refreshes_the_header() {
@@ -297,7 +358,7 @@ fn home_replay_without_hashes_uses_the_supplied_data() {
 #[test]
 fn home_rerecord_preserves_the_fixture_when_a_block_prevents_reaching_its_end() {
     let dir = Scratch::new();
-    let original = stale_data_header(&read("log").lines().take(2).collect::<Vec<_>>().join("\n"));
+    let original = stale_data_header(&log_that_never_dismisses_the_start_card());
     let log = dir.write("log", &original);
     let hashes = dir.write("hashes", &read("hashes"));
     let (_, err) = check(
