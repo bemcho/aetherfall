@@ -614,7 +614,9 @@ mod tests {
             lines[lines.len() - 2..],
             [
                 format!("home-run: weighing recorded at tick 3600: {result:?}"),
-                "home-run: stopped at tick 3840, day 16".to_owned(),
+                // M13: the Say follows the gate at dawn 16 and holds the clock; the log has no
+                // command to answer it, so the run ends there.
+                "home-run: stopped at tick 3601, day 16".to_owned(),
             ]
         );
     }

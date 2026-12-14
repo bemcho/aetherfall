@@ -136,10 +136,6 @@ pub(crate) fn change(
 
 /// Moves a faction's Trust by `delta`, held within the clamp, and lets Accord follow. A move
 /// that changes nothing raises no event.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Weighing calls it from M11 Task 4 (R044)")
-)]
 pub(crate) fn move_trust(
     state: &mut HomeState,
     data: &HomeData,
@@ -168,10 +164,6 @@ pub(crate) fn move_trust(
 
 /// Accord is the rule's average of the Trust values, so it is brought to that average after
 /// every Trust move.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Weighing calls it from M11 Task 4 (R044)")
-)]
 fn settle_accord(
     state: &mut HomeState,
     data: &HomeData,
