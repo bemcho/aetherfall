@@ -343,6 +343,7 @@ fn card_row() -> impl Bundle {
 
 struct BenchProgress {
     filled: u16,
+    fill_color: Color,
     caption: Option<String>,
 }
 
@@ -380,7 +381,12 @@ fn card(
                 UiFont::Body,
                 UiTheme::SECONDARY_TEXT,
             );
-            if let Some(BenchProgress { filled, caption }) = progress {
+            if let Some(BenchProgress {
+                filled,
+                fill_color,
+                caption,
+            }) = progress
+            {
                 body.spawn((
                     Node {
                         flex_direction: FlexDirection::Column,
@@ -401,13 +407,13 @@ fn card(
                             UiTheme::ACCENT,
                         );
                     }
-                    progress.spawn(progress_track(filled));
+                    progress.spawn(progress_track(filled, fill_color));
                 });
             }
         });
 }
 
-fn progress_track(progress: u16) -> impl Bundle {
+fn progress_track(progress: u16, fill_color: Color) -> impl Bundle {
     let mut track = Node {
         height: px(8),
         ..default()
@@ -424,7 +430,7 @@ fn progress_track(progress: u16) -> impl Bundle {
                 border_radius: BorderRadius::MAX,
                 ..default()
             },
-            BackgroundColor(UiTheme::ACCENT),
+            BackgroundColor(fill_color),
             Pickable::IGNORE,
         )],
     )
@@ -486,17 +492,18 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, them
             let place = Place::BenchHall(hall.bench);
             let title = look.text.line(&format!("places.{}", place.key()));
             let completed = completed_job(sim, hall.bench, &look.text);
-            let (detail, filled) = if let Some(completed) = &completed {
-                (completed.as_str(), PROGRESS_SCALE)
+            let (detail, filled, fill_color) = if let Some(completed) = &completed {
+                (completed.as_str(), PROGRESS_SCALE, UiTheme::SUCCESS)
             } else {
                 let status = hall
                     .line
                     .split_once(": ")
                     .map_or(hall.line.as_str(), |(_, status)| status);
-                (status, hall.ring_lit)
+                (status, hall.ring_lit, UiTheme::ACCENT)
             };
             let progress = BenchProgress {
                 filled,
+                fill_color,
                 caption: bench_progress_caption(sim, hall.bench, filled),
             };
             card(cards, theme, title, detail, Some(progress));
@@ -846,6 +853,7 @@ mod tests {
                         ["Long Count 1 / 10", "Mending nets 1 / 10"],
                         [Some("9 days left 10%"), Some("9 days left")],
                         [0.1; 2],
+                        [UiTheme::ACCENT; 2],
                         &context,
                     );
                 }
@@ -857,6 +865,7 @@ mod tests {
             ["Long Count 2 / 10", "Mending nets 2 / 10"],
             [Some("8 days left 20%"), Some("8 days left")],
             [0.2; 2],
+            [UiTheme::ACCENT; 2],
             "Science after F5",
         );
     }
@@ -866,6 +875,7 @@ mod tests {
         details: [&str; 2],
         captions: [Option<&str>; 2],
         fractions: [f32; 2],
+        fill_colors: [Color; 2],
         context: &str,
     ) {
         assert_panel(app, Some(Panel::Science));
@@ -909,6 +919,12 @@ mod tests {
                 assert!(labels.is_empty(), "{context}, unexpected progress caption");
             }
             let fill = world.get::<Children>(track).unwrap()[0];
+            assert_eq!(
+                world.get::<BackgroundColor>(fill).unwrap().0,
+                fill_colors[index],
+                "{context}, {} fill color",
+                details[index],
+            );
             let track_width = world
                 .get::<ComputedNode>(track)
                 .unwrap()
@@ -947,25 +963,35 @@ mod tests {
         let mut ended = active.clone();
         ended.tick = month_end(sim);
         ended.ledger.day = data.clock.month_days;
+        // Keep the project assigned while exercising a full-width fill.
+        let mut full = active.clone();
+        full.ledger.projects.get_mut(&project).unwrap().done = 6;
 
         for (size, scale) in [(small, 2.0), (UVec2::new(1280, 720), 1.0)] {
             app.insert_resource(UiScale(scale));
             *app.world_mut().get_mut::<RenderTarget>(camera).unwrap() = RenderTarget::None { size };
-            for (state, captions) in [
-                (&active, ["5 days left 16%", "9 days left"]),
-                (&held, ["Held"; 2]),
-                (&away, ["Away", "9 days left"]),
-                (&ended, ["Month ended"; 2]),
+            for (state, done, fraction, captions) in [
+                (
+                    &active,
+                    1,
+                    0.166,
+                    [Some("5 days left 16%"), Some("9 days left")],
+                ),
+                (&held, 1, 0.166, [Some("Held"); 2]),
+                (&away, 1, 0.166, [Some("Away"), Some("9 days left")]),
+                (&ended, 1, 0.166, [Some("Month ended"); 2]),
+                (&full, 6, 1.0, [None, Some("9 days left")]),
             ] {
                 app.world_mut().resource_mut::<HomeGame>().sim =
                     testkit::from_state(data.clone(), setup.clone(), state.clone());
                 tap(&mut app, KeyCode::F8);
-                let context = format!("{} at {size}, UI scale {scale}", captions[0]);
+                let context = format!("{:?} at {size}, UI scale {scale}", captions[0]);
                 assert_science_cards(
                     &app,
-                    ["Long Count 1 / 6", "Mending nets 1 / 10"],
-                    captions.map(Some),
-                    [0.166, 0.1],
+                    [&format!("Long Count {done} / 6"), "Mending nets 1 / 10"],
+                    captions,
+                    [fraction, 0.1],
+                    [UiTheme::ACCENT; 2],
                     &context,
                 );
                 assert_fits(
@@ -991,6 +1017,7 @@ mod tests {
             ["Long Count 1 / 10", "Mending nets 1 / 10"],
             [Some("9 days left 10%"), Some("9 days left")],
             [0.1; 2],
+            [UiTheme::ACCENT; 2],
             "first open",
         );
 
@@ -1002,6 +1029,7 @@ mod tests {
             ["Long Count 9 / 10", "Mending nets 9 / 10"],
             [Some("1 day left 90%"), Some("1 day left")],
             [0.9; 2],
+            [UiTheme::ACCENT; 2],
             "before the first completions",
         );
         tap(&mut app, KeyCode::F5);
@@ -1019,10 +1047,26 @@ mod tests {
             ["Long Count proved", "Mending nets 0 / 10"],
             [None, Some("10 days left")],
             [1.0, 0.0],
+            [UiTheme::SUCCESS, UiTheme::ACCENT],
             "first nets round replaced by ongoing work",
         );
 
-        for _ in 11..15 {
+        tap(&mut app, KeyCode::F5);
+        let tick = home_sim(&app).tick();
+        tap(&mut app, KeyCode::F8);
+        assert_panel(&app, None);
+        tap(&mut app, KeyCode::F8);
+        assert_eq!(home_sim(&app).tick(), tick);
+        assert_science_cards(
+            &app,
+            ["Long Count proved", "Mending nets 1 / 10"],
+            [None, Some("9 days left")],
+            [1.0, 0.1],
+            [UiTheme::SUCCESS, UiTheme::ACCENT],
+            "reopened with one completed and one active job",
+        );
+
+        for _ in 12..15 {
             tap(&mut app, KeyCode::F5);
         }
         // The Call opens at the dawn of day 15 and F5 is held until it is answered.
@@ -1049,6 +1093,7 @@ mod tests {
             completed,
             [None; 2],
             [1.0; 2],
+            [UiTheme::SUCCESS; 2],
             "both benches idle after completion",
         );
 
@@ -1061,6 +1106,7 @@ mod tests {
             completed,
             [None; 2],
             [1.0; 2],
+            [UiTheme::SUCCESS; 2],
             "after switching back to Science",
         );
         tap(&mut app, KeyCode::F5);
@@ -1070,6 +1116,7 @@ mod tests {
             completed,
             [None; 2],
             [1.0; 2],
+            [UiTheme::SUCCESS; 2],
             "a day later with both benches idle",
         );
 
@@ -1098,6 +1145,7 @@ mod tests {
             ["paused, Long Count 1 / 10", "Mending nets 2 / 10"],
             [None, Some("8 days left")],
             [0.1, 0.2],
+            [UiTheme::ACCENT; 2],
             "after F5 with research paused",
         );
     }
@@ -1261,6 +1309,7 @@ mod tests {
             ["idle", "Mending nets 0 / 10"],
             [None, Some("Held")],
             [0.0; 2],
+            [UiTheme::ACCENT; 2],
             "after F5 with a held advance",
         );
 
@@ -1286,6 +1335,7 @@ mod tests {
             ["Long Count proved", "Mending nets 0 / 10"],
             [None, Some("Month ended")],
             [1.0, 0.0],
+            [UiTheme::SUCCESS, UiTheme::ACCENT],
             "after the month ends with unfinished work",
         );
         tap(&mut app, KeyCode::F5);
