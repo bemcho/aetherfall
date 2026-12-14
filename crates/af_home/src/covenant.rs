@@ -1,17 +1,21 @@
 //! The Covenant: what a built use does in the slice's terms.
 
 use crate::{
-    command::{HomeEvent, Prompt},
+    command::{HomeEvent, HomeRefusal, Prompt},
     data::{CovenantRules, FreeUseRules, HomeData, MarkRules, TrustRules, WeighRules},
     ledger::{
-        BuiltUse, Covenant, DiscoveryState, EchoState, HomeState, Ledger, Rider, TallyLine,
+        BuiltUse, Covenant, DiscoveryState, EchoState, HomeState, Job, Ledger, Rider, TallyLine,
         Weighing,
     },
     measures::{self, BuildFrom, Cause, TrustReason},
+    purse,
     weighing::{ResultName, WeighingReport, aether_home, dissent_to, notes_earned},
 };
 use af_cards::use_row::{Area, Effect, Measure, Use};
-use af_sim::{fixed::aether, ids::Faction};
+use af_sim::{
+    fixed::{Aether60, aether},
+    ids::Faction,
+};
 
 /// What a use row moves in the slice (V2 L3420 to L3426, C8): Hearth and Guard changes, the
 /// Aether gleaned per day and whether the Bench jobs take their `tables` lengths.
@@ -99,7 +103,8 @@ pub struct TrustMove {
     pub reason: TrustReason,
 }
 
-/// Within each group of Say moves, Tidewardens comes before Ironcrown.
+/// Within each group of Say moves, and among the kept-covenant moves, Tidewardens comes before
+/// Ironcrown.
 const SAY_FACTION_ORDER: [Faction; 2] = [Faction::Tidewardens, Faction::Ironcrown];
 
 /// The Trust moves of the Say, in the order they apply (the order is binding, as the hash depends
@@ -319,11 +324,24 @@ fn say_use_id(data: &HomeData, discovery: &str, area: Area) -> String {
 /// The covenant use moves the board in full on covenant day 1 (R80).
 fn move_board(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
     let use_id = say_covenant(state).use_id.clone();
-    let effect = slice_effect(covenant_row(state, data), BuildFrom::Say, &data.free_use);
-    for (measure, delta) in effect.measures {
+    move_board_for(state, data, events, &use_id, BuildFrom::Say);
+}
+
+/// Applies the slice's measure changes of `use_id` built from `from`, in the row's order.
+fn move_board_for(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+    use_id: &str,
+    from: BuildFrom,
+) {
+    let row = data
+        .use_row(use_id)
+        .unwrap_or_else(|| panic!("use {use_id} is not in the tree"));
+    for (measure, delta) in slice_effect(row, from, &data.free_use).measures {
         let cause = Cause::Use {
-            use_id: use_id.clone(),
-            from: BuildFrom::Say,
+            use_id: use_id.to_string(),
+            from,
         };
         measures::change(state, data, events, measure, delta, cause);
     }
@@ -456,9 +474,16 @@ fn lit_covenant(state: &mut HomeState) -> Option<&mut Covenant> {
         .filter(|covenant| !covenant.out)
 }
 
-/// Puts the lamp out: the only code that sets `Covenant::out` (HA 3.9). M14 adds the Long
-/// Count's `Free`, the kept-covenant Trust and the `FreeUse` prompt.
-pub(crate) fn lamp_out(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+/// Puts the lamp out, then frees the discovery, pays the kept-covenant Trust and opens the free
+/// use, in that order (HA 3.9). The only code that sets `Covenant::out`.
+pub(crate) fn lamp_out(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    put_out_the_lamp(state, events);
+    free_the_discovery(state);
+    pay_kept_covenant_trust(state, data, events);
+    open_free_use(state, events);
+}
+
+fn put_out_the_lamp(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
     let covenant = state
         .ledger
         .covenant
@@ -466,6 +491,177 @@ pub(crate) fn lamp_out(state: &mut HomeState, _data: &HomeData, events: &mut Vec
         .expect("only a covenant's lamp goes out");
     covenant.out = true;
     events.push(HomeEvent::LampOut);
+}
+
+/// The covenanted discovery is free to all once its lamp is out (V2 L1668, L1999).
+fn free_the_discovery(state: &mut HomeState) {
+    let discovery = say_covenant(state).discovery.clone();
+    state
+        .ledger
+        .discoveries
+        .insert(discovery, DiscoveryState::Free);
+}
+
+/// A covenant decided by a Weighing and never breached pays each faction that did not hold it
+/// first, Tidewardens before Ironcrown (V2 L1975, L1995; H26; owner call F2).
+fn pay_kept_covenant_trust(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let payees = kept_covenant_payees(say_covenant(state));
+    let delta = data.trust.kept_covenant;
+    for faction in payees {
+        measures::move_trust(
+            state,
+            data,
+            events,
+            faction,
+            delta,
+            TrustReason::KeptCovenant,
+        );
+    }
+}
+
+fn kept_covenant_payees(covenant: &Covenant) -> Vec<Faction> {
+    if !covenant.weighed || covenant.breached {
+        return vec![];
+    }
+    SAY_FACTION_ORDER
+        .into_iter()
+        .filter(|faction| !covenant.first_holders.contains(faction))
+        .collect()
+}
+
+/// The free-use buttons open with the lamp out; the prompt does not stop the clock (H23).
+fn open_free_use(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
+    state.ledger.prompts.push(Prompt::FreeUse);
+    events.push(HomeEvent::PromptOpened(Prompt::FreeUse));
+}
+
+/// A free-use button: a locked use not yet built, its price and what it would do (HA 3.9).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UseButton {
+    pub use_id: String,
+    pub price: Aether60,
+    pub readied: bool,
+    pub effect: SliceEffect,
+}
+
+/// Once the lamp is out, one button per locked use not yet built, in the tree row's order: free
+/// if a Bench readied it, `free_use.button_aether` otherwise, at the button's gains (V2 L1550, F6).
+pub fn buttons(state: &HomeState, data: &HomeData) -> Vec<UseButton> {
+    if !lamp_is_out(state) {
+        return vec![];
+    }
+    locked_uses(state, data)
+        .filter(|row| !is_built(&state.ledger, &row.id))
+        .map(|row| UseButton {
+            use_id: row.id.clone(),
+            price: button_price(state, data, &row.id),
+            readied: state.ledger.readied.contains(&row.id),
+            effect: slice_effect(row, BuildFrom::Button, &data.free_use),
+        })
+        .collect()
+}
+
+/// Refuses a button build: `NotBuildable` unless the lamp is out and `use_id` is a locked use,
+/// then `AlreadyBuilt`, then `NotEnoughAether` (H11).
+pub(crate) fn check_build_use(
+    state: &HomeState,
+    data: &HomeData,
+    use_id: &str,
+) -> Result<(), HomeRefusal> {
+    if !lamp_is_out(state) || !locked_uses(state, data).any(|row| row.id == use_id) {
+        return Err(HomeRefusal::NotBuildable);
+    }
+    if is_built(&state.ledger, use_id) {
+        return Err(HomeRefusal::AlreadyBuilt);
+    }
+    if button_price(state, data, use_id) > state.ledger.aether {
+        return Err(HomeRefusal::NotEnoughAether);
+    }
+    Ok(())
+}
+
+/// Builds a locked use from its button: pays, records it, moves the board at once, releases the
+/// Benches readying it and closes the free use when no button is left. It sets no Mark and queues
+/// no Echo (V2 L545, L2026); its glean and bench cut act through `ledger.built` (H28, H20).
+pub(crate) fn build_use(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+    use_id: &str,
+) -> Result<(), HomeRefusal> {
+    check_build_use(state, data, use_id)?;
+    let price = button_price(state, data, use_id);
+    purse::pay(state, price)?;
+    state.ledger.built.push(BuiltUse {
+        use_id: use_id.to_string(),
+        from: BuildFrom::Button,
+        day: state.ledger.day,
+    });
+    move_board_for(state, data, events, use_id, BuildFrom::Button);
+    drop_ready_projects(state, events, use_id);
+    events.push(HomeEvent::UseBuilt {
+        use_id: use_id.to_string(),
+        from: BuildFrom::Button,
+    });
+    close_free_use_when_no_button_is_left(state, data);
+    Ok(())
+}
+
+fn lamp_is_out(state: &HomeState) -> bool {
+    state
+        .ledger
+        .covenant
+        .as_ref()
+        .is_some_and(|covenant| covenant.out)
+}
+
+/// The covenanted discovery's uses other than the covenant's own, in the tree row's order (H7).
+fn locked_uses<'a>(state: &'a HomeState, data: &'a HomeData) -> impl Iterator<Item = &'a Use> {
+    state.ledger.covenant.iter().flat_map(move |covenant| {
+        data.entry(&covenant.discovery)
+            .expect("validated covenant discovery")
+            .uses
+            .iter()
+            .filter(move |row| row.id != covenant.use_id)
+    })
+}
+
+fn is_built(ledger: &Ledger, use_id: &str) -> bool {
+    ledger.built.iter().any(|built| built.use_id == use_id)
+}
+
+/// A readied use is free; any other costs the button price (V2 L1550, L1606).
+fn button_price(state: &HomeState, data: &HomeData, use_id: &str) -> Aether60 {
+    if state.ledger.readied.contains(use_id) {
+        return 0;
+    }
+    aether(data.free_use.button_aether.into())
+}
+
+/// Removes every Ready a use project for `use_id`, running or paused; a Bench that held one is
+/// free. The bench-days are not refunded (HA 3.6).
+fn drop_ready_projects(state: &mut HomeState, events: &mut Vec<HomeEvent>, use_id: &str) {
+    let readying = |job: &Job| matches!(job, Job::ReadyUse { use_id: id } if id == use_id);
+    let dropped: Vec<_> = state
+        .ledger
+        .projects
+        .extract_if(.., |_, project| readying(&project.job))
+        .filter_map(|(_, project)| project.bench)
+        .collect();
+    for bench in dropped {
+        state.ledger.benches[usize::from(bench.0)].project = None;
+        events.push(HomeEvent::BenchFree { bench });
+    }
+}
+
+/// `Prompt::FreeUse` cannot be dismissed: it closes once every locked use stands (HA 3.14).
+fn close_free_use_when_no_button_is_left(state: &mut HomeState, data: &HomeData) {
+    if buttons(state, data).is_empty() {
+        state
+            .ledger
+            .prompts
+            .retain(|prompt| *prompt != Prompt::FreeUse);
+    }
 }
 
 /// `say_at_dawn`'s guard has checked that the Weighing and its report are recorded.
@@ -523,7 +719,7 @@ pub(crate) fn state_with_built(built: &[(&str, BuildFrom)]) -> HomeState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ids::BenchId, testkit, weighing::result_name};
+    use crate::{ids::BenchId, sim::HomeSim, testkit, weighing::result_name};
     use Faction::{Ironcrown as Ir, Tidewardens as Tw};
     use Measure::{Guard, Hearth};
     use TrustReason::*;
@@ -941,10 +1137,8 @@ mod tests {
         burn_at_dawn(&mut s, &d, &mut ev);
         let c = s.ledger.covenant.unwrap();
         assert_eq!((c.rings_left, c.out), (0, true));
-        assert_eq!(
-            ev,
-            vec![HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]
-        );
+        // lamp_out's own events (M14) follow the burn.
+        assert!(ev.starts_with(&[HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]));
     }
 
     #[test]
@@ -955,10 +1149,8 @@ mod tests {
         burn_at_dawn(&mut s, &d, &mut ev);
         let c = s.ledger.covenant.unwrap();
         assert_eq!((c.rings_left, c.out), (0, true));
-        assert_eq!(
-            ev,
-            vec![HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]
-        );
+        // lamp_out's own events (M14) follow the burn.
+        assert!(ev.starts_with(&[HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]));
     }
 
     #[test]
@@ -970,5 +1162,372 @@ mod tests {
         burn_at_dawn(&mut s, &d, &mut ev);
         let c = s.ledger.covenant.unwrap();
         assert_eq!((c.rings_left, c.out, ev.len()), (0, true, 0));
+    }
+
+    /// Runs `sim` to the dawn of `day` and returns the events of that dawn step.
+    fn dawn_step_of(sim: &mut HomeSim, day: crate::time::Day) -> Vec<HomeEvent> {
+        testkit::run_to_dawn(sim, day);
+        testkit::act_nothing(sim)
+    }
+
+    /// A Science Say the Tidewardens win close: Shorten, so the lamp goes out at the dawn of 31.
+    fn science_won_close_by_the_tidewardens() -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::Science, testkit::close(Tw));
+        sim
+    }
+
+    fn moves_trust(events: &[HomeEvent]) -> bool {
+        events
+            .iter()
+            .any(|e| matches!(e, HomeEvent::TrustMoved { .. }))
+    }
+
+    #[test]
+    fn the_last_ring_burns_at_the_dawn_of_31_with_shorten_and_46_without() {
+        let mut a = science_won_close_by_the_tidewardens();
+        testkit::run_to_dawn(&mut a, 31);
+        assert_eq!(a.ledger().covenant.as_ref().unwrap().rings_left, 1);
+        let ev = testkit::act_nothing(&mut a); // the dawn step of day 31
+        assert!(ev.contains(&HomeEvent::LampOut));
+        assert!(a.ledger().covenant.as_ref().unwrap().out);
+        let mut b = testkit::home();
+        testkit::to_covenant(&mut b, Area::Science, testkit::carried(Tw));
+        testkit::run_to_dawn(&mut b, 46);
+        assert!(!b.ledger().covenant.as_ref().unwrap().out);
+        assert_eq!(b.ledger().covenant.as_ref().unwrap().rings_left, 1);
+        let ev = testkit::act_nothing(&mut b); // the dawn step of day 46
+        assert!(ev.contains(&HomeEvent::LampOut));
+    }
+
+    #[test]
+    fn lamp_out_makes_long_count_free_and_opens_the_free_use_prompt() {
+        let mut sim = science_won_close_by_the_tidewardens();
+        let ev = dawn_step_of(&mut sim, 31);
+        assert_eq!(sim.ledger().discoveries["PLA-2c"], DiscoveryState::Free);
+        assert!(sim.ledger().prompts.contains(&Prompt::FreeUse));
+        assert!(ev.contains(&HomeEvent::PromptOpened(Prompt::FreeUse)));
+        assert!(!sim.blocked());
+    }
+
+    #[test]
+    fn lamp_out_puts_out_pays_then_opens_in_that_order() {
+        let mut sim = science_won_close_by_the_tidewardens();
+        let ev = dawn_step_of(&mut sim, 31);
+        let at = |wanted: &HomeEvent| ev.iter().position(|e| e == wanted).unwrap();
+        let paid = HomeEvent::TrustMoved {
+            faction: Ir,
+            delta: 1,
+        };
+        assert!(at(&HomeEvent::LampOut) < at(&paid));
+        assert!(at(&paid) < at(&HomeEvent::PromptOpened(Prompt::FreeUse)));
+    }
+
+    #[test]
+    fn a_tidewarden_say_pays_ironcrown_one_trust_at_lamp_out_once() {
+        // Ironcrown took the Rider (Trust +0 at the Say) and did not hold the covenant first.
+        let mut sim = science_won_close_by_the_tidewardens();
+        testkit::run_to_dawn(&mut sim, 31);
+        let trust_before = sim.ledger().trust;
+        testkit::act_nothing(&mut sim); // the dawn step of day 31
+        assert_eq!(trust_before.ironcrown + 1, sim.ledger().trust.ironcrown); // V2 L1975; F2
+        assert_eq!(trust_before.tidewardens, sim.ledger().trust.tidewardens);
+        testkit::run_to_dawn(&mut sim, 46); // and not again
+        assert_eq!(trust_before.ironcrown + 1, sim.ledger().trust.ironcrown);
+    }
+
+    #[test]
+    fn an_ironcrown_say_pays_no_kept_covenant_trust() {
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::People, testkit::close(Ir));
+        assert_eq!(
+            sim.ledger().covenant.as_ref().unwrap().first_holders,
+            [Ir, Tw]
+        );
+        let ev = dawn_step_of(&mut sim, 31);
+        assert!(ev.contains(&HomeEvent::LampOut));
+        assert!(!moves_trust(&ev));
+    }
+
+    #[test]
+    fn a_draw_lamp_out_pays_no_trust() {
+        // A draw adopts the player's Tender (Science, filed by to_gate) with Shorten; weighed is
+        // false (H25); Science queues no Echo.
+        let mut sim = testkit::home();
+        let draw = testkit::report(
+            None,
+            af_sim::outcome::EndReason::Timeout,
+            (450, 450),
+            (3, 2),
+            (2, 3),
+            (250, 300),
+        );
+        testkit::to_covenant(&mut sim, Area::Science, draw);
+        let ev = dawn_step_of(&mut sim, 31);
+        assert!(!moves_trust(&ev));
+        assert!(ev.contains(&HomeEvent::LampOut));
+    }
+
+    #[test]
+    fn a_breached_covenant_pays_no_kept_covenant_trust() {
+        let mut covenant = science_won_close_by_the_tidewardens()
+            .ledger()
+            .covenant
+            .clone()
+            .unwrap();
+        assert_eq!(kept_covenant_payees(&covenant), [Ir]);
+        covenant.breached = true;
+        assert!(kept_covenant_payees(&covenant).is_empty());
+    }
+
+    // M14 Task 4: the free-use buttons (T7).
+
+    const PEOPLE: &str = "PLA-2c.People";
+    const PLANET: &str = "PLA-2c.Planet";
+    const SCIENCE: &str = "PLA-2c.Science";
+
+    /// A Say for `area` the Tidewardens win close: Shorten, so the lamp goes out at the dawn of
+    /// day 31. Returns right after that dawn step.
+    fn lamp_out_on_day_31(area: Area) -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, area, testkit::close(Tw));
+        dawn_step_of(&mut sim, 31);
+        sim
+    }
+
+    fn ready(bench: u8, use_id: &str) -> crate::command::HomeAction {
+        crate::command::HomeAction::Assign {
+            bench: BenchId(bench),
+            job: crate::jobs::JobChoice::ReadyUse {
+                use_id: use_id.into(),
+            },
+        }
+    }
+
+    fn mend(bench: u8) -> crate::command::HomeAction {
+        crate::command::HomeAction::Assign {
+            bench: BenchId(bench),
+            job: crate::jobs::JobChoice::MendingNets,
+        }
+    }
+
+    fn needed_on(sim: &HomeSim, bench: u8) -> crate::time::BenchDays {
+        let project = sim.ledger().benches[usize::from(bench)].project.unwrap();
+        sim.ledger().projects[&project].needed
+    }
+
+    /// Whether a Ready a use project for `use_id` stands, running or paused.
+    fn has_ready_project(sim: &HomeSim, use_id: &str) -> bool {
+        sim.ledger()
+            .projects
+            .values()
+            .any(|p| matches!(&p.job, Job::ReadyUse { use_id: id } if id == use_id))
+    }
+
+    fn assert_accepted(events: &[HomeEvent]) {
+        assert_eq!(testkit::refusal(events), None, "{events:?}");
+    }
+
+    #[test]
+    #[ignore = "runs in M14 Task 6 (R086)"]
+    fn a_readied_use_is_built_free_and_an_unreadied_one_costs_100() {
+        // T7, V2 L1606
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::Science, testkit::carried(Tw));
+        testkit::act(&mut sim, ready(0, PEOPLE));
+        testkit::run_to_close(&mut sim);
+        let b = sim.buttons();
+        assert_eq!(
+            (b[0].use_id.as_str(), b[0].price, b[0].readied),
+            (PEOPLE, aether(0), true)
+        );
+        assert_eq!(
+            (b[1].use_id.as_str(), b[1].price, b[1].readied),
+            (PLANET, aether(100), false)
+        );
+        let purse = sim.ledger().aether;
+        testkit::act(&mut sim, testkit::build(PEOPLE));
+        assert_eq!(sim.ledger().aether, purse);
+        testkit::act(&mut sim, testkit::build(PLANET));
+        assert_eq!(sim.ledger().aether, purse - aether(100));
+        assert!(sim.buttons().is_empty());
+        assert!(!sim.ledger().prompts.contains(&Prompt::FreeUse));
+    }
+
+    #[test]
+    fn the_buttons_open_at_lamp_out_free_if_readied_and_close_the_free_use_when_all_stand() {
+        // T7 at a Shorten lamp-out; Season Tables readies People in 4 bench-days (by day 19).
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::Science, testkit::close(Tw));
+        assert_accepted(&testkit::act(&mut sim, ready(0, PEOPLE)));
+        testkit::run_to_dawn(&mut sim, 31);
+        assert!(sim.buttons().is_empty());
+        testkit::act_nothing(&mut sim); // the dawn step of day 31
+        let rules = &sim.data().free_use;
+        let button = |use_id: &str, price, readied| UseButton {
+            use_id: use_id.into(),
+            price,
+            readied,
+            effect: slice_effect(&row(use_id), BuildFrom::Button, rules),
+        };
+        assert_eq!(
+            sim.buttons(),
+            [
+                button(PEOPLE, aether(0), true),
+                button(PLANET, aether(100), false)
+            ]
+        );
+        let purse = sim.ledger().aether;
+        assert_accepted(&testkit::act(&mut sim, testkit::build(PEOPLE)));
+        assert_eq!(sim.ledger().aether, purse);
+        assert!(sim.ledger().prompts.contains(&Prompt::FreeUse));
+        assert_accepted(&testkit::act(&mut sim, testkit::build(PLANET)));
+        assert_eq!(sim.ledger().aether, purse - aether(100));
+        assert!(sim.buttons().is_empty());
+        assert!(!sim.ledger().prompts.contains(&Prompt::FreeUse));
+    }
+
+    #[test]
+    fn a_button_build_moves_the_board_at_once_and_sets_no_mark() {
+        let mut sim = lamp_out_on_day_31(Area::Science);
+        let before = sim.ledger().measures;
+        let ev = testkit::act(&mut sim, testkit::build(PEOPLE));
+        assert!(ev.contains(&HomeEvent::UseBuilt {
+            use_id: PEOPLE.into(),
+            from: BuildFrom::Button
+        }));
+        let m = sim.ledger().measures;
+        assert_eq!((m.hearth - before.hearth, m.guard - before.guard), (1, -1)); // V2 L1550
+        assert!(sim.ledger().marks.is_empty());
+        assert_eq!(sim.ledger().echo, EchoState::NotQueued);
+        assert_eq!(
+            sim.ledger().built.last().unwrap(),
+            &BuiltUse {
+                use_id: PEOPLE.into(),
+                from: BuildFrom::Button,
+                day: 31
+            }
+        );
+    }
+
+    #[test]
+    fn button_glean_is_whole_and_adds_to_the_income() {
+        // People Say (18 a day); Fallow Trim from the button: 18 - 2 = 16 a day (V2 L1546, L1550; H28)
+        let mut sim = lamp_out_on_day_31(Area::People);
+        assert_eq!(sim.income_per_day(), aether(18));
+        assert_accepted(&testkit::act(&mut sim, testkit::build(PLANET)));
+        assert_eq!(sim.income_per_day(), aether(16));
+    }
+
+    #[test]
+    fn a_season_tables_button_shortens_jobs_started_after_it_only() {
+        // Planet Say; Bench 2 is free since its nets round ended at the dusk of day 20 (V2 L1546; H20)
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::Planet, testkit::close(Tw));
+        dawn_step_of(&mut sim, 30);
+        assert_accepted(&testkit::act(&mut sim, mend(1)));
+        assert_eq!(needed_on(&sim, 1), 10);
+        dawn_step_of(&mut sim, 31);
+        assert_accepted(&testkit::act(&mut sim, testkit::build(SCIENCE)));
+        assert_accepted(&testkit::act(&mut sim, mend(0)));
+        assert_eq!(needed_on(&sim, 0), 8);
+        assert_eq!(needed_on(&sim, 1), 10);
+    }
+
+    #[test]
+    fn free_use_can_be_built_on_any_day_after_a_shorten_lamp_out() {
+        // R97, V2 L1573
+        let mut sim = lamp_out_on_day_31(Area::Science);
+        dawn_step_of(&mut sim, 40);
+        assert_accepted(&testkit::act(&mut sim, testkit::build(PEOPLE)));
+        assert_eq!(sim.ledger().built.last().unwrap().day, 40);
+    }
+
+    #[test]
+    fn a_use_cannot_be_built_before_the_lamp_is_out_or_twice() {
+        let mut sim = science_won_close_by_the_tidewardens();
+        dawn_step_of(&mut sim, 20);
+        let build_planet = testkit::act(&mut sim, testkit::build(PLANET));
+        assert_eq!(
+            testkit::refusal(&build_planet),
+            Some(HomeRefusal::NotBuildable)
+        );
+        dawn_step_of(&mut sim, 31);
+        assert_accepted(&testkit::act(&mut sim, testkit::build(PLANET)));
+        let again = testkit::act(&mut sim, testkit::build(PLANET));
+        assert_eq!(testkit::refusal(&again), Some(HomeRefusal::AlreadyBuilt));
+        let say_use = testkit::act(&mut sim, testkit::build(SCIENCE)); // the Say's own use
+        assert_eq!(testkit::refusal(&say_use), Some(HomeRefusal::NotBuildable));
+    }
+
+    #[test]
+    fn a_month_without_a_covenant_has_no_button() {
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        let ev = testkit::act(&mut sim, testkit::build(PEOPLE));
+        assert_eq!(testkit::refusal(&ev), Some(HomeRefusal::NotBuildable));
+        assert!(sim.buttons().is_empty());
+    }
+
+    #[test]
+    fn building_a_use_while_it_is_being_readied_frees_that_bench() {
+        // Review Focus 1: Bench 1 starts readying Fallow Trim on day 29 (needs 5; 2 done by the
+        // dawn of 31) and Fallow Trim is then built from its button for 100.
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::People, testkit::close(Tw));
+        dawn_step_of(&mut sim, 29);
+        assert_accepted(&testkit::act(&mut sim, ready(0, PLANET)));
+        dawn_step_of(&mut sim, 31);
+        let project = sim.ledger().benches[0].project.unwrap();
+        assert_eq!(sim.ledger().projects[&project].done, 2);
+        let fallow_trim = &sim.buttons()[0];
+        assert_eq!(
+            (fallow_trim.use_id.as_str(), fallow_trim.price),
+            (PLANET, aether(100))
+        );
+        let ev = testkit::act(&mut sim, testkit::build(PLANET));
+        assert!(ev.contains(&HomeEvent::BenchFree { bench: BenchId(0) }));
+        assert!(sim.ledger().benches[0].project.is_none());
+        assert!(!has_ready_project(&sim, PLANET));
+        assert_eq!(
+            sim.ledger()
+                .built
+                .iter()
+                .filter(|b| b.use_id == PLANET)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_paused_ready_project_goes_with_its_build_and_frees_no_bench() {
+        // HA 3.6, M14 rule: running or paused, the bench-days are not refunded.
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::People, testkit::close(Tw));
+        dawn_step_of(&mut sim, 29);
+        assert_accepted(&testkit::act(&mut sim, ready(0, PLANET)));
+        dawn_step_of(&mut sim, 30);
+        let stop = crate::command::HomeAction::Stop { bench: BenchId(0) };
+        assert_accepted(&testkit::act(&mut sim, stop));
+        dawn_step_of(&mut sim, 31);
+        let ev = testkit::act(&mut sim, testkit::build(PLANET));
+        assert_accepted(&ev);
+        assert!(!ev.iter().any(|e| matches!(e, HomeEvent::BenchFree { .. })));
+        assert!(!has_ready_project(&sim, PLANET));
+    }
+
+    #[test]
+    fn a_purse_of_exactly_100_builds_and_one_sixtieth_less_is_refused() {
+        // Review Focus 2
+        let sim = lamp_out_on_day_31(Area::Science);
+        let mut exact = testkit::with_purse(&sim, aether(100));
+        assert_accepted(&testkit::act(&mut exact, testkit::build(PLANET)));
+        assert_eq!(exact.ledger().aether, aether(0));
+        let mut short = testkit::with_purse(&sim, aether(100) - 1);
+        let mut idle = testkit::with_purse(&sim, aether(100) - 1);
+        let ev = testkit::act(&mut short, testkit::build(PLANET));
+        testkit::act_nothing(&mut idle);
+        assert_eq!(testkit::refusal(&ev), Some(HomeRefusal::NotEnoughAether));
+        assert_eq!(short.state_hash(), idle.state_hash());
     }
 }

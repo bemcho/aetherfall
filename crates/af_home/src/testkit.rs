@@ -194,6 +194,13 @@ pub fn replay_events(log: &HomeLog, until: HomeTick) -> (HomeSim, Vec<(HomeTick,
     (sim, events)
 }
 
+/// The free-use button of `use_id` (HA 3.19).
+pub fn build(use_id: &str) -> HomeAction {
+    HomeAction::BuildUse {
+        use_id: use_id.into(),
+    }
+}
+
 /// Whether the step at `tick` raised `event`.
 pub fn at(events: &[(HomeTick, HomeEvent)], tick: HomeTick, event: &HomeEvent) -> bool {
     events.contains(&(tick, event.clone()))

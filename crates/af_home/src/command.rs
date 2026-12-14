@@ -25,6 +25,7 @@ pub enum HomeAction {
     GoToWeighing,
     RecordWeighing(WeighingReport),
     StartWeighing,
+    BuildUse { use_id: String },
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -60,6 +61,7 @@ pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
         | HomeAction::FileTender { .. } => false,
         HomeAction::GoToWeighing => *prompt == Prompt::Call,
         HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => *prompt == Prompt::AwaitResult,
+        HomeAction::BuildUse { .. } => *prompt == Prompt::FreeUse,
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
