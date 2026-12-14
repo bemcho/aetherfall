@@ -18,6 +18,7 @@ use af_home::{
 };
 use af_sim::trace::{hash_line, read_fixture};
 use bevy::{
+    app::OnAppExitSystems,
     prelude::*,
     tasks::{IoTaskPool, Task, block_on, poll_once},
 };
@@ -27,6 +28,7 @@ use crate::{AppState, args::Flags, pause::pause_closed};
 
 pub(crate) use super::HomeSystems;
 use super::{
+    cards::LoadedAtTheGate,
     hud_alerts::HomeAlerts,
     hud_model::{Alert, AlertKind},
     layout::{TableLayout, load_table},
@@ -668,7 +670,8 @@ fn log_written(job: &SaveJob, result: &Result<(), String>) {
 }
 
 /// Registers the save points' writer, its quit save and the notice of what opening found, for live
-/// play started with `--home` (`writes_the_save`).
+/// play started with `--home` (`writes_the_save`). The quit save runs in `OnAppExitSystems`, after
+/// `bevy_window` sends a closed window's `AppExit` in `Last`, so closing the window saves too.
 pub(crate) fn add_save_writer(app: &mut App) {
     app.init_resource::<SaveWriter>()
         .add_systems(
@@ -677,7 +680,7 @@ pub(crate) fn add_save_writer(app: &mut App) {
         )
         .add_systems(
             Last,
-            (drive_save_writer, save_on_quit)
+            (drive_save_writer, save_on_quit.in_set(OnAppExitSystems))
                 .chain()
                 .run_if(in_state(AppState::Home)),
         );
@@ -737,18 +740,21 @@ fn raise_alert(alerts: &mut HomeAlerts, text: String, day: Day) {
     alerts.0.push(alert);
 }
 
-/// Logs the loaded save, alerts a set-aside one and logs an ignored `--home-record`, once.
+/// Logs the loaded save and marks a gate save for the "Weighing was not finished" card, alerts a
+/// set-aside save and logs an ignored `--home-record`, once.
 fn tell_what_opening_found(
     mut commands: Commands,
     notice: Res<OpenedNotice>,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     mut alerts: ResMut<HomeAlerts>,
+    mut at_the_gate: ResMut<LoadedAtTheGate>,
 ) {
     match &notice.opened {
         Opened::New => {}
         Opened::Loaded { hash } => {
             info!("{}", loaded_line(game.sim.tick(), &game.save_path, *hash));
+            *at_the_gate = LoadedAtTheGate::opened_on(&game.sim);
         }
         Opened::SetAside { bad, reason } => {
             warn!("Home: {reason}; it was kept as {}", bad.display());
@@ -801,6 +807,7 @@ mod tests {
         tests::{FRAME, Scratch, base_app, launch_app_with, tap},
         ui_theme::add_ui_theme,
     };
+    use bevy::window::ExitSystems;
 
     const LONG_COUNT_LOG: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1679,42 +1686,66 @@ mod tests {
         assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
     }
 
-    #[test]
-    fn going_to_the_weighing_writes_the_gate_save() {
-        let scratch = Scratch::new("home-gate-save");
-        let mut app = continued_app(&scratch, "call_planet", &[]);
+    /// The tick the Call save's Weighing gate opens: the dawn of day 16.
+    fn the_gate() -> HomeTick {
+        dawn_of(16)
+    }
+
+    fn awaiting_the_result(app: &App) -> bool {
+        game(app)
+            .sim
+            .ledger()
+            .prompts
+            .contains(&Prompt::AwaitResult)
+    }
+
+    /// Live play from a scratch copy of the Call save: the player goes to the Weighing and Home
+    /// runs to the frame the gate opens.
+    fn live_run_to_the_gate(scratch: &Scratch) -> App {
+        let mut app = continued_app(scratch, "call_planet", &[]);
         assert!(game(&app).sim.ledger().prompts.contains(&Prompt::Call));
-        let save = game(&app).save_path.clone();
+        assert!(!awaiting_the_result(&app));
         enqueue(&mut app, HomeAction::GoToWeighing);
         set_speed(&mut app, HomeSpeed::One);
-
-        let gate = dawn_of(16);
-        reach_tick(&mut app, gate);
+        reach_tick(&mut app, the_gate());
         for _ in 0..2 * FIXED_STEPS_PER_HOME_TICK {
-            if game(&app)
-                .sim
-                .ledger()
-                .prompts
-                .contains(&Prompt::AwaitResult)
-            {
+            if awaiting_the_result(&app) {
                 break;
             }
             app.update();
         }
+        assert!(awaiting_the_result(&app));
+        app
+    }
+
+    #[test]
+    fn going_to_the_weighing_writes_the_gate_save() {
+        let scratch = Scratch::new("home-gate-save");
+        let app = live_run_to_the_gate(&scratch);
+        let save = game(&app).save_path.clone();
+        let gate = the_gate();
         // The gate save is written in the frame the gate opens, with no write left behind.
-        assert!(
-            game(&app)
-                .sim
-                .ledger()
-                .prompts
-                .contains(&Prompt::AwaitResult)
-        );
         assert!(writer(&app).idle());
         let saved = read_save(&save).unwrap();
         assert_eq!(saved.state.tick, gate);
         assert!(saved.state.ledger.prompts.contains(&Prompt::AwaitResult));
         assert_eq!(saved.state.ledger.weighing_starts, 1);
         assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+    }
+
+    #[test]
+    fn a_live_run_to_the_gate_shows_no_unfinished_weighing_card() {
+        let scratch = Scratch::new("home-gate-live-no-card");
+        let mut app = live_run_to_the_gate(&scratch);
+        assert_eq!(game(&app).sim.ledger().weighing_starts, 1);
+        frames(&mut app, 20);
+        assert!(awaiting_the_result(&app));
+        assert!(card_texts(&mut app).is_empty());
+
+        tap(&mut app, KeyCode::Enter);
+        frames(&mut app, 5);
+        assert!(card_texts(&mut app).is_empty());
+        assert_eq!(game(&app).sim.ledger().weighing_starts, 1);
     }
 
     #[test]
@@ -1801,6 +1832,36 @@ mod tests {
         assert_ne!(older.hash, game(&app).sim.state_hash());
 
         app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert!(writer(&app).idle());
+        assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+    }
+
+    /// Sends `AppExit` where `bevy_window` sends a closed window's: in `Last`'s `ExitSystems`,
+    /// which `WindowPlugin` orders before `OnAppExitSystems`. The test app has no window plugin,
+    /// so the order is configured here as `WindowPlugin` does.
+    fn close_the_window_in_last(app: &mut App) {
+        app.configure_sets(Last, OnAppExitSystems.after(ExitSystems))
+            .add_systems(
+                Last,
+                (|mut exits: MessageWriter<AppExit>| {
+                    exits.write(AppExit::Success);
+                })
+                .in_set(ExitSystems),
+            );
+    }
+
+    #[test]
+    fn closing_the_window_writes_the_save() {
+        let scratch = Scratch::new("home-save-on-window-close");
+        let save = scratch.0.join("save.ron");
+        let mut app = home_app(&scratch, &[]);
+        stand_at(&mut app, before_the_dawn_of_day_2(), HomeSpeed::Paused);
+        assert!(!save.exists());
+        assert!(writer(&app).idle());
+
+        close_the_window_in_last(&mut app);
+        // The app ends after this frame.
         app.update();
         assert!(writer(&app).idle());
         assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());

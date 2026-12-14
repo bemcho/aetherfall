@@ -178,24 +178,33 @@ struct LaterButton;
 #[derive(Resource, Default)]
 struct FreeUseLater(bool);
 
-/// "The Weighing was not finished": it shows while the gate waits for the result.
+/// "The Weighing was not finished": it shows when Home opens on a gate save, until the player goes
+/// to the Cradle or the result is in.
 #[derive(Component)]
 pub struct WeighingNotFinishedCard;
 
 #[derive(Component)]
 struct GoToTheCradleButton;
 
-/// Whether "Go to the Cradle" has started the Weighing again at this gate, so the card does not
-/// open again while the result is awaited.
+/// Whether Home opened on a save made while the gate waited for the result, and the player has not
+/// yet gone back to the Cradle. Only then is the Weighing unfinished; in live play the player who
+/// just went to the Weighing sees no card (HA 3.26).
 #[derive(Resource, Default)]
-struct CradleChosen(bool);
+pub(crate) struct LoadedAtTheGate(bool);
+
+impl LoadedAtTheGate {
+    /// A Month loaded as `sim` opens on the card when it was saved at the gate.
+    pub(crate) fn opened_on(sim: &HomeSim) -> Self {
+        Self(gate_open(sim))
+    }
+}
 
 pub fn add_cards(app: &mut App) {
     // The free-use panel reads the flies the alerts make; the HUD registers them in live play.
     app.add_message::<OpenTenderCard>()
         .add_message::<LookAt>()
         .init_resource::<FreeUseLater>()
-        .init_resource::<CradleChosen>()
+        .init_resource::<LoadedAtTheGate>()
         .add_systems(
             Update,
             press_the_default_button_on_enter
@@ -743,17 +752,17 @@ fn gate_open(sim: &HomeSim) -> bool {
     sim.ledger().prompts.contains(&Prompt::AwaitResult)
 }
 
-/// The card opens while the gate waits, a loaded gate save included, until the player has chosen
-/// to go to the Cradle.
+/// The card opens on a loaded gate save while the gate still waits, until the player has chosen to
+/// go to the Cradle.
 fn open_the_gate_card(
     mut commands: Commands,
     cards: Query<(), With<WeighingNotFinishedCard>>,
-    chosen: Res<CradleChosen>,
+    at_the_gate: Res<LoadedAtTheGate>,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
 ) {
-    if !cards.is_empty() || chosen.0 || !gate_open(&game.sim) {
+    if !cards.is_empty() || !at_the_gate.0 || !gate_open(&game.sim) {
         return;
     }
     spawn_gate_card(&mut commands, &theme, &look.text);
@@ -763,13 +772,13 @@ fn close_the_gate_card_once_the_result_is_in(
     mut commands: Commands,
     game: Res<HomeGame>,
     cards: Query<Entity, With<WeighingNotFinishedCard>>,
-    mut chosen: ResMut<CradleChosen>,
+    mut at_the_gate: ResMut<LoadedAtTheGate>,
 ) {
     if gate_open(&game.sim) {
         return;
     }
-    if chosen.0 {
-        chosen.0 = false;
+    if at_the_gate.0 {
+        at_the_gate.0 = false;
     }
     for card in &cards {
         commands.entity(card).despawn();
@@ -782,10 +791,10 @@ fn go_to_the_cradle(
     mut commands: Commands,
     cards: Query<Entity, With<WeighingNotFinishedCard>>,
     mut game: ResMut<HomeGame>,
-    mut chosen: ResMut<CradleChosen>,
+    mut at_the_gate: ResMut<LoadedAtTheGate>,
 ) {
     game.outbox.push(HomeAction::StartWeighing);
-    chosen.0 = true;
+    at_the_gate.0 = false;
     for card in &cards {
         commands.entity(card).despawn();
     }
