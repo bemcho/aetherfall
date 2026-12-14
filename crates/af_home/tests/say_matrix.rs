@@ -452,7 +452,6 @@ fn ticks_of(
 }
 
 #[test]
-#[ignore = "R074b records the say_* fixtures"]
 fn say_fixtures_reach_their_key_events() {
     for row in &MATRIX {
         let name = row.fixture;

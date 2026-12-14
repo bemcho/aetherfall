@@ -6,6 +6,7 @@ use af_home::{
     jobs::JobChoice,
     ledger::{DiscoveryState, Job},
     sim::{HomeSetup, HomeSim},
+    testkit::SAY_FIXTURE_UNTIL,
     time::{DayPhase, HomeTick, TICKS_PER_DAY, dawn_of, dusk_of},
     trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, replay_steps, run_log, run_to_block},
 };
@@ -465,4 +466,54 @@ fn record_tender_each_area() {
         assert_eq!(lines.len(), TENDER_HASH_LINES);
         print_fixture(&tender_fixture(area), &log, &lines);
     }
+}
+
+/// One hash line every 60 ticks up to `SAY_FIXTURE_UNTIL` (4,140 / 60).
+const SAY_HASH_LINES: usize = 69;
+/// Replays a `say_*` fixture of the M13 matrix (recorded by `say_matrix::record_say_fixtures`)
+/// to `SAY_FIXTURE_UNTIL` and compares it with its hashes.
+fn golden_say(name: &str) {
+    let log = HomeLog::from_text(&fixture(&format!("{name}.log"))).unwrap();
+    let (layout, lines) = read_fixture(&fixture(&format!("{name}.hashes"))).unwrap();
+    assert_eq!(
+        layout, HOME_LAYOUT_VERSION,
+        "home state layout changed: run `af-headless home-rerecord --all` in its own commit"
+    );
+    assert_eq!(lines.len(), SAY_HASH_LINES, "{name}");
+    assert_lines_match(
+        &lines,
+        &run_log(HomeData::builtin().unwrap(), &log, SAY_FIXTURE_UNTIL),
+    );
+}
+#[test]
+fn golden_say_people_tidewardens() {
+    golden_say("say_people_tidewardens");
+}
+#[test]
+fn golden_say_people_ironcrown() {
+    golden_say("say_people_ironcrown");
+}
+#[test]
+fn golden_say_planet_tidewardens() {
+    golden_say("say_planet_tidewardens");
+}
+#[test]
+fn golden_say_planet_ironcrown() {
+    golden_say("say_planet_ironcrown");
+}
+#[test]
+fn golden_say_science_tidewardens() {
+    golden_say("say_science_tidewardens");
+}
+#[test]
+fn golden_say_science_ironcrown() {
+    golden_say("say_science_ironcrown");
+}
+#[test]
+fn golden_say_close_shorten() {
+    golden_say("say_close_shorten");
+}
+#[test]
+fn golden_say_draw() {
+    golden_say("say_draw");
 }
