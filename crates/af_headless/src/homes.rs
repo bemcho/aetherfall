@@ -4,6 +4,7 @@ use af_home::{
     data::HomeData,
     save::{write_save, write_save_text},
     sim::HomeSim,
+    summary::summary_lines,
     time::{Day, HomeTick, TICKS_PER_DAY, dawn_of},
     trace::{
         HOME_LAYOUT_VERSION, HomeLog, hash_line_after, home_hashes_text, replay_steps, run_log,
@@ -377,6 +378,9 @@ impl RunPrinter {
                 sim.state_hash()
             )
             .unwrap();
+            for line in month_summary_lines(sim) {
+                writeln!(self.out, "summary: {line}").unwrap();
+            }
         }
         if let (Some(report), Some(tick)) = (&outcome.recorded, self.recorded_at) {
             let result = result_name(report, &sim.data().weighing);
@@ -403,6 +407,14 @@ impl RunPrinter {
             .unwrap();
         }
         self.out
+    }
+}
+
+/// The closed Month's summary lines (HA 3.12), or one line saying the Month is still open.
+fn month_summary_lines(sim: &HomeSim) -> Vec<String> {
+    match sim.summary() {
+        Some(summary) => summary_lines(&summary),
+        None => vec!["month not closed".to_owned()],
     }
 }
 
@@ -610,7 +622,7 @@ pub struct Stage {
 pub enum StagedStop {
     /// At this tick, from the log's stage file.
     AtTick(HomeTick),
-    /// At the first blocked tick with no command left, which must come before `limit`.
+    /// At the first blocked tick with no command left, which must be `limit` at the latest.
     AtBlock { limit: HomeTick },
 }
 
@@ -702,14 +714,14 @@ fn rerecord_save(log_path: &Path) -> Result<String, String> {
 }
 
 /// The stage file's tick when `<name>.stage.ron` sits beside the log, else the first block
-/// before the day after the month.
+/// up to the Close prompt, which the dawn step of the day after the month opens (M14).
 fn staged_stop(log_path: &Path, data: &HomeData) -> Result<StagedStop, String> {
     let stage_path = log_path.with_extension("stage.ron");
     let staged = stage_path
         .try_exists()
         .map_err(|e| format!("{}: {e}", stage_path.display()))?;
     if !staged {
-        let limit = dawn_of(data.clock.month_days + 1);
+        let limit = dawn_of(data.clock.month_days + 1) + 1;
         return Ok(StagedStop::AtBlock { limit });
     }
     Ok(StagedStop::AtTick(read_stage(&stage_path)?.until_tick))
@@ -879,8 +891,46 @@ mod tests {
         let log = fixture_path("home_clock_days");
         let out = cli(&["--log", log.to_str().unwrap(), "--until-day", "3"]).unwrap();
         let lines: Vec<_> = out.lines().collect();
-        assert_eq!(lines.len(), 1, "{out}");
+        assert_eq!(lines.len(), 2, "{out}");
         assert!(lines[0].starts_with("home run: tick 720, day 4, "), "{out}");
+        assert_eq!(lines[1], "summary: month not closed", "{out}");
+    }
+    /// A carried Science Say and nothing built, held at the Close prompt of day 46, with the
+    /// log that played it.
+    fn at_the_close() -> (HomeSim, HomeLog) {
+        let mut sim = testkit::home();
+        let mut log = empty_log();
+        let science = ron::from_str("Science").expect("Science is an area");
+        testkit::to_gate_logged(&mut sim, science, &mut log);
+        let carried = HomeAction::RecordWeighing(testkit::carried(Faction::Tidewardens));
+        testkit::act_logged(&mut sim, &mut log, carried);
+        testkit::act_logged(&mut sim, &mut log, HomeAction::Dismiss(Prompt::Say));
+        testkit::run_to_close(&mut sim);
+        (sim, log)
+    }
+    /// `at_the_close`, with "Close the Month" pressed at the held tick.
+    fn closed_month() -> (HomeSim, HomeLog) {
+        let (mut sim, mut log) = at_the_close();
+        testkit::act_logged(&mut sim, &mut log, HomeAction::CloseMonth);
+        (sim, log)
+    }
+    #[test]
+    fn the_summary_follows_the_run_line_once_the_month_is_closed() {
+        let (closed, log) = closed_month();
+        let file = ScratchFile::new("closed-month.log", &log.to_text());
+        let out = cli(&["--log", file.path(), "--until-day", "46"]).unwrap();
+        let lines: Vec<_> = out.lines().collect();
+        let run_line = format!(
+            "home run: tick {}, day 46, Dawn, hash {:016x}",
+            closed.tick(),
+            closed.state_hash()
+        );
+        assert_eq!(lines[0], run_line, "{out}");
+        let expected: Vec<_> = summary_lines(&closed.summary().unwrap())
+            .iter()
+            .map(|line| format!("summary: {line}"))
+            .collect();
+        assert_eq!(lines[1..], expected, "{out}");
     }
 
     /// An empty folder in the temp directory, removed with its contents when dropped.
@@ -959,6 +1009,17 @@ mod tests {
         assert_eq!(sim.tick(), 3_600);
         assert_eq!(sim.ledger().prompts, [Prompt::AwaitResult]);
         assert_eq!(sim.state_hash(), gate.state_hash());
+    }
+    #[test]
+    fn a_log_with_no_stage_file_is_staged_at_the_close_prompt_of_day_46() {
+        // free_use_d46 (M14 Task 8): the dawn step of day 46 opens the Close prompt at 10,800,
+        // so the clock is held at 10,801.
+        let (held, log) = at_the_close();
+        let stop = staged_stop(Path::new("unstaged/at-the-close.log"), &builtin()).unwrap();
+        let sim = staged_sim(builtin(), &log, stop).unwrap();
+        assert_eq!(sim.tick(), dawn_of(46) + 1);
+        assert!(sim.ledger().prompts.contains(&Prompt::Close));
+        assert_eq!(sim.state_hash(), held.state_hash());
     }
     #[test]
     fn staged_sim_stops_at_a_stage_tick() {
