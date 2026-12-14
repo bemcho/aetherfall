@@ -24,25 +24,9 @@ pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
 )]
 mod browser;
 pub mod driver;
-#[allow(
-    dead_code,
-    reason = "the fly-to helpers and some markers serve the selection panel, which waits for Home picking"
-)]
 mod hud;
-#[allow(
-    dead_code,
-    reason = "the selection panel's markers wait for Home picking to select a place"
-)]
 mod hud_alerts;
-#[allow(
-    dead_code,
-    reason = "some number formats serve only the selection panel, which waits for Home picking"
-)]
 mod hud_format;
-#[allow(
-    dead_code,
-    reason = "the selection views wait for Home picking to select a place"
-)]
 mod hud_model;
 mod input;
 mod kite;
@@ -57,10 +41,6 @@ mod news_panel;
 #[cfg(test)]
 pub(crate) use news_panel::TestNewsCache;
 pub(crate) use news_panel::no_news_panel;
-#[allow(
-    dead_code,
-    reason = "the HUD reads the selection; the Home pick systems wait for interactive place views"
-)]
 mod pick;
 #[cfg(test)]
 #[allow(

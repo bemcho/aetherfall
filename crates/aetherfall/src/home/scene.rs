@@ -51,7 +51,10 @@ pub struct TableDeck;
 pub struct PlaceView(
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "place identity for Home picking")
+        expect(
+            dead_code,
+            reason = "R050 (M11 Task 11) reads the place to show the selected place"
+        )
     )]
     pub Place,
 );

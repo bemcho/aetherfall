@@ -79,7 +79,7 @@ pub struct HudState(pub Option<HudModel>);
 
 /// One day's number on the Docket strip.
 #[derive(Component)]
-pub struct DocketDayNumber(pub Day);
+pub struct DocketDayNumber;
 
 /// One day's peg colour on the Docket strip.
 #[derive(Component)]
@@ -877,7 +877,7 @@ fn spawn_docket_row(column: &mut ChildSpawnerCommands, theme: &UiTheme, day: Day
                 Pickable::IGNORE,
                 children![(
                     HomeHud,
-                    DocketDayNumber(day),
+                    DocketDayNumber,
                     widgets::label(
                         theme,
                         day.to_string(),
