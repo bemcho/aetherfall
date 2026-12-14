@@ -18,14 +18,17 @@ pub enum Source {
     Horizon,
     Cordis,
     Jrc,
+    HackerNews,
     Esa,
     MaxPlanck,
     Eumetsat,
 }
 
 impl Source {
-    /// Lower is picked first in a field. Sources that need written permission rank last: no set
-    /// lists them, so selection never sees them.
+    /// Lower is picked first in a field. Sources that need written permission rank after the
+    /// science sources, but no set lists them, so selection never sees them. Hacker News ranks
+    /// below every other source: it fills a field only when no science source has an eligible
+    /// item for it (NEWS 4, owner decision 2026-12-14).
     pub fn preference(self) -> u8 {
         match self {
             Self::PhysOrg => 0,
@@ -38,7 +41,14 @@ impl Source {
             | Self::Jrc => 2,
             Self::Arxiv => 3,
             Self::Esa | Self::MaxPlanck | Self::Eumetsat => 4,
+            Self::HackerNews => 5,
         }
+    }
+
+    /// A last-resort source: its items fill rows only after every other eligible item has been
+    /// offered (NEWS 4, owner decision 2026-12-14).
+    pub fn is_fallback(self) -> bool {
+        self == Self::HackerNews
     }
 }
 
@@ -489,6 +499,37 @@ impl NewsConfig {
 mod tests {
     use super::*;
 
+    const ALL_FIELDS: [Field; 6] = [
+        Field::ENG,
+        Field::MAT,
+        Field::PHY,
+        Field::COM,
+        Field::BIO,
+        Field::PLA,
+    ];
+
+    /// The id of the file's first feed, which the refusal tests break.
+    fn first_feed_id() -> String {
+        builtin_config().unwrap().feeds[0].id.clone()
+    }
+
+    /// The keyword-tagged feed that validation names first when `field` loses its phrases: the
+    /// first in file order that may give `field`.
+    fn first_tagged_feed_giving(field: Field) -> String {
+        let config = builtin_config().unwrap();
+        let mut tagged = config.feeds.iter().filter(|feed| feed.is_keyword_tagged());
+        let giving = tagged.find(|feed| feed.keyword_fields.contains(&field));
+        giving.expect("a tagged feed gives the field").id.clone()
+    }
+
+    /// Refuses the list once `change` leaves `field` without a phrase, naming the first tagged
+    /// feed that may give it, its `keyword_fields` and the field.
+    fn reject_uncovered_field(field: Field, change: impl FnOnce(&mut NewsConfig)) {
+        let problem = format!("keyword_fields: {field:?} has no keyword phrase");
+        let feed = format!("feed `{}`", first_tagged_feed_giving(field));
+        reject(&problem, change, &feed);
+    }
+
     fn has_feed(config: &NewsConfig, field: Field, source: Source) -> bool {
         let mut feeds = config.feeds.iter();
         feeds.any(|feed| feed.field == Some(field) && feed.source == source)
@@ -514,20 +555,18 @@ mod tests {
     #[test]
     fn the_builtin_feed_list_loads_and_tags_every_field() {
         let c = builtin_config().unwrap();
-        for f in [
-            Field::ENG,
-            Field::MAT,
-            Field::PHY,
-            Field::COM,
-            Field::BIO,
-            Field::PLA,
-        ] {
-            let physorg = has_feed(&c, f, Source::PhysOrg);
-            let arxiv = has_feed(&c, f, Source::Arxiv);
-            assert!(physorg, "{f:?} has no phys.org feed");
-            assert!(arxiv, "{f:?} has no arXiv feed");
+        for f in ALL_FIELDS {
+            assert!(has_feed(&c, f, Source::Arxiv), "{f:?} has no arXiv feed");
+        }
+        for f in [Field::MAT, Field::PHY, Field::BIO, Field::PLA] {
+            assert!(
+                has_feed(&c, f, Source::PhysOrg),
+                "{f:?} has no phys.org feed"
+            );
         }
         assert!(has_feed(&c, Field::PLA, Source::Nasa));
+        let hacker_news = c.feed("hackernews").unwrap();
+        assert_eq!(hacker_news.keyword_fields, ALL_FIELDS);
     }
 
     #[test]
@@ -547,8 +586,12 @@ mod tests {
 
     #[test]
     fn the_feed_list_refuses_bad_feeds() {
-        let id = "physorg-engineering";
-        reject("url", |c| c.feeds[0].url = "http://phys.org/".into(), id);
+        let id = &first_feed_id();
+        reject(
+            "url",
+            |c| c.feeds[0].url = "http://rss.arxiv.org/".into(),
+            id,
+        );
         reject(
             "id",
             |c| {
@@ -560,7 +603,7 @@ mod tests {
         reject("link_hosts", |c| c.feeds[0].link_hosts.clear(), id);
         reject(
             "link_hosts",
-            |c| c.feeds[0].link_hosts = vec!["phys.org/news".into()],
+            |c| c.feeds[0].link_hosts = vec!["arxiv.org/abs".into()],
             id,
         );
         reject("keyword_fields", |c| c.feeds[0].field = None, id);
@@ -580,7 +623,8 @@ mod tests {
         reject(
             "credits",
             |c| {
-                c.credits.remove(&Source::PhysOrg);
+                let source = c.feeds[0].source;
+                c.credits.remove(&source);
             },
             id,
         );
@@ -590,7 +634,7 @@ mod tests {
 
     #[test]
     fn the_feed_list_refuses_a_union_set_and_a_credited_gated_source() {
-        let id = "physorg-engineering";
+        let id = &first_feed_id();
         reject("sets", |c| c.feeds[0].sets = vec![SourceSet::Both], id);
         reject(
             "credits",
@@ -604,18 +648,12 @@ mod tests {
 
     #[test]
     fn the_feed_list_refuses_a_field_a_tagged_feed_has_no_phrase_for() {
-        reject(
-            "keyword_fields",
-            |c| {
-                c.keywords.fields.remove(&Field::BIO);
-            },
-            "horizon",
-        );
-        reject(
-            "keyword_fields",
-            |c| c.keywords.fields.get_mut(&Field::MAT).unwrap().clear(),
-            "horizon",
-        );
+        reject_uncovered_field(Field::BIO, |c| {
+            c.keywords.fields.remove(&Field::BIO);
+        });
+        reject_uncovered_field(Field::MAT, |c| {
+            c.keywords.fields.get_mut(&Field::MAT).unwrap().clear();
+        });
     }
 
     #[test]
@@ -700,7 +738,7 @@ mod tests {
         let world = ids(&c, SourceSet::World);
         let europe = ids(&c, SourceSet::Europe);
         let both = ids(&c, SourceSet::Both);
-        assert_eq!((world.len(), europe.len(), both.len()), (18, 16, 24));
+        assert_eq!((world.len(), europe.len(), both.len()), (17, 16, 23));
         let union: BTreeSet<&str> = world.union(&europe).copied().collect();
         assert_eq!(union, both);
         let common: Vec<&str> = world.intersection(&europe).copied().collect();
@@ -710,6 +748,37 @@ mod tests {
         }
         let mut both_feeds = c.active_feeds(SourceSet::Both);
         assert!(both_feeds.all(|row| !row.needs_written_permission));
+    }
+
+    #[test]
+    fn hacker_news_is_the_keyword_tagged_world_fallback() {
+        let c = builtin_config().unwrap();
+        let row = c.feed("hackernews").unwrap();
+        assert_eq!(row.url, "https://news.ycombinator.com/rss");
+        assert_eq!(row.link_hosts, ["news.ycombinator.com"]);
+        assert_eq!((row.field, row.source), (None, Source::HackerNews));
+        assert_eq!(row.sets, [SourceSet::World]);
+        assert_eq!(row.filter, ItemFilter::Editorial);
+        assert!(!row.needs_written_permission);
+        let credit = &c.credits[&Source::HackerNews];
+        assert_eq!(credit.row, "Headlines: Hacker News");
+        assert_eq!(credit.footer, "Headlines: Hacker News");
+        let others = c.feeds.iter().map(|feed| feed.source);
+        for source in others.filter(|source| *source != Source::HackerNews) {
+            let below = source.preference() < Source::HackerNews.preference();
+            assert!(below, "{source:?} must rank above Hacker News");
+        }
+    }
+
+    #[test]
+    fn the_phys_org_rows_follow_the_live_feeds() {
+        let c = builtin_config().unwrap();
+        assert!(c.feed("physorg-computer-sciences").is_none());
+        assert!(c.feed("physorg-engineering").is_none());
+        let materials = c.feed("physorg-materials").unwrap();
+        let nanotechnology = "https://phys.org/rss-feed/physics-news/nanotechnology/";
+        assert_eq!(materials.url, nanotechnology);
+        assert_eq!(materials.link_hosts, ["phys.org"]);
     }
 
     #[test]

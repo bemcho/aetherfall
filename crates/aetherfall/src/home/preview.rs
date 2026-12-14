@@ -446,7 +446,7 @@ fn home(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, theme: 
     let proved = ledger
         .discoveries
         .values()
-        .filter(|&&state| state == DiscoveryState::Proved)
+        .filter(|state| state.is_proved_before_free())
         .count();
     let running = ledger
         .discoveries
@@ -535,7 +535,10 @@ fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Opti
     let data = sim.data();
     let research = &data.jobs.long_count;
     if bench.id.0 == research.bench
-        && ledger.discoveries.get(&research.discovery) == Some(&DiscoveryState::Proved)
+        && ledger
+            .discoveries
+            .get(&research.discovery)
+            .is_some_and(|state| state.is_proved_before_free())
     {
         let entry = data
             .entry(&research.discovery)
@@ -556,7 +559,8 @@ mod tests {
     use std::{path::Path, time::Duration};
 
     use super::*;
-    use af_home::{ledger::Job, testkit};
+    use af_home::{ledger::Job, testkit, trace::run_to_block};
+    use af_sim::outcome::EndReason;
     use bevy::{
         asset::AssetEventSystems,
         camera::{CameraPlugin, CameraUpdateSystems, RenderTarget, visibility::update_frusta},
@@ -597,6 +601,26 @@ mod tests {
             key(app, code, ButtonState::Released);
         }
         app.update();
+    }
+
+    /// Answers the Call and the Weighing gate with a drawn report, as the trip to the match
+    /// will (M12 Tasks 11 and 13). Until then the preview holds at the Call (M12 Task 5).
+    fn weigh_at_the_call(sim: &mut HomeSim) {
+        run_to_block(sim, TICKS_PER_DAY * 15);
+        assert!(
+            sim.ledger().prompts.contains(&Prompt::Call),
+            "no Call at tick {}",
+            sim.tick()
+        );
+        accept(sim, HomeAction::GoToWeighing);
+        run_to_block(sim, TICKS_PER_DAY);
+        let draw = testkit::report(None, EndReason::Timeout, (600, 600), (0, 0), (0, 0), (0, 0));
+        accept(sim, HomeAction::RecordWeighing(draw));
+    }
+
+    fn accept(sim: &mut HomeSim, action: HomeAction) {
+        let events = testkit::act(sim, action);
+        assert_eq!(testkit::refusal(&events), None);
     }
 
     fn session(app: &App) -> &Session {
@@ -903,7 +927,8 @@ mod tests {
         tap(&mut app, KeyCode::F5);
         let ledger = home_sim(&app).ledger();
         assert_eq!(ledger.day, 11);
-        assert_eq!(ledger.discoveries["PLA-2c"], DiscoveryState::Proved);
+        // At the dawn of day 11 the Keepers and the rival file (V2 L1540, R62-R65).
+        assert_eq!(ledger.discoveries["PLA-2c"], DiscoveryState::Docketed);
         assert!(ledger.benches[0].project.is_none());
         assert_eq!(ledger.nets_rounds, 1);
         let nets = &ledger.projects[&ledger.benches[1].project.unwrap()];
@@ -917,7 +942,19 @@ mod tests {
             "first nets round replaced by ongoing work",
         );
 
-        for _ in 11..21 {
+        for _ in 11..15 {
+            tap(&mut app, KeyCode::F5);
+        }
+        // The Call opens at the dawn of day 15 and F5 is held until it is answered.
+        let at_call = home_sim(&app).tick();
+        assert_eq!(
+            (home_sim(&app).ledger().day, at_call),
+            (15, dawn_of(15) + 1)
+        );
+        tap(&mut app, KeyCode::F5);
+        assert_eq!(home_sim(&app).tick(), at_call);
+        weigh_at_the_call(&mut app.world_mut().resource_mut::<HomeGame>().sim);
+        for _ in 16..21 {
             tap(&mut app, KeyCode::F5);
         }
         let sim = home_sim(&app);
@@ -1141,6 +1178,7 @@ mod tests {
         );
 
         let end = month_end(&last_day);
+        weigh_at_the_call(&mut last_day);
         testkit::run_to_tick(&mut last_day, end - 2);
         let bench = BenchId(last_day.data().jobs.mending_nets.fixed_bench);
         let events = testkit::act(

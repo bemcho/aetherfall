@@ -221,10 +221,14 @@ pub(crate) fn complete_at_dusk(
         });
         match p.job {
             Job::Research { discovery } => {
+                let proves_long_count = discovery == data.jobs.long_count.discovery;
                 state
                     .ledger
                     .discoveries
                     .insert(discovery, DiscoveryState::Proved);
+                if proves_long_count {
+                    crate::tender::open_at_proof(state, data, events);
+                }
             }
             Job::MendingNets => {
                 let nets = &data.jobs.mending_nets;
@@ -285,11 +289,13 @@ pub(crate) fn stop(state: &mut HomeState, events: &mut Vec<HomeEvent>, bench: Be
 mod tests {
     use super::*;
     use crate::{
-        command::{HomeAction, HomeCommand},
+        command::{HomeAction, HomeCommand, Prompt},
         sim::HomeSim,
         testkit::*,
-        time::{dawn_of, dusk_of},
+        time::{TICKS_PER_DAY, dawn_of, dusk_of},
+        trace::run_to_block,
     };
+    use af_sim::outcome::EndReason;
     fn research(id: u8) -> HomeAction {
         HomeAction::Assign {
             bench: BenchId(id),
@@ -442,13 +448,25 @@ mod tests {
             Some(HomeRefusal::NotOffered)
         );
     }
+    /// The Keepers file for the player on day 11, so day 16 is reached through the Call and the
+    /// Weighing gate (V2 L1542, Decision M12-2).
     #[test]
     fn bench_1_has_no_offer_from_its_proof_to_day_15() {
         let mut sim = proved();
         assert!(sim.offers(BenchId(0)).is_empty());
-        run_to_dawn(&mut sim, 16);
+        run_to_block(&mut sim, TICKS_PER_DAY * 5);
+        assert!(
+            sim.ledger().prompts.contains(&Prompt::Call),
+            "not at the Call"
+        );
         assert!(sim.offers(BenchId(0)).is_empty());
-        act_nothing(&mut sim);
+        act(&mut sim, HomeAction::GoToWeighing);
+        run_to_block(&mut sim, TICKS_PER_DAY);
+        assert_eq!(sim.tick(), dawn_of(16));
+        assert!(sim.offers(BenchId(0)).is_empty());
+        let draw = weighing_report(None, EndReason::Timeout, 600, 600);
+        act(&mut sim, HomeAction::RecordWeighing(draw));
+        assert_eq!(sim.ledger().day, 16);
         assert_eq!(sim.offers(BenchId(0)), [JobChoice::MendingNets]);
     }
     #[test]

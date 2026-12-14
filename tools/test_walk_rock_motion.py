@@ -41,7 +41,13 @@ if fault == "agent-log":
     print("Agent playtest quit shortcut: F12")
 if fault == "settings-after":
     settings.write_text(settings.read_text().replace(" = off", " = on"))
-sys.exit(23 if fault == "binary-exit" else 0)
+if fault == "binary-exit":
+    sys.exit(23)
+if fault in {"delayed-startup", "persistent-black"}:
+    print("Rock City masonry surface ready")
+    print("Rock City metal surface ready")
+sys.stdout.flush()
+sys.stdin.read(1)  # Keep the fake game in its launch session until the walker quits.
 '''
 
 WALKER = r'''#!/usr/bin/env python3
@@ -54,6 +60,7 @@ import time
 from PIL import Image, ImageDraw
 
 args = sys.argv[1:]
+assert args.pop(0) == "-W"
 assert len(args) == 12
 options = dict(zip(args[::2], args[1::2], strict=True))
 assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
@@ -68,12 +75,21 @@ assert Path(options["-b"]) == out / "launch-rock-motion"
 assert os.environ["ROADSIDE_WALK_OUT"] == ""
 assert os.environ["WINIT_X11_SCALE_FACTOR"] == "1"
 for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME",
-            "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
     assert key not in os.environ
+expected_queue_state = os.environ.get("FAKE_QUEUE_STATE")
+if expected_queue_state is not None:
+    assert os.environ["DF_RESOURCE_GROUP"] == "rock-motion-fixture"
+    assert os.environ["XDG_STATE_HOME"] == expected_queue_state
+else:
+    assert "XDG_STATE_HOME" not in os.environ
 assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 
 before, timeline = options["-i"].split("shot:home-start", 1)
-assert before.split() == "sleep:1 at:1100:600 key:Down:0.6 sleep:1".split()
+assert before.split() == r"""
+    waitlog:^M019\sRock\sCity\sTable\svisible$:30
+    sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1
+""".split()
 # All framing is in the prelude. Each pair waits two seconds with no input.
 assert timeline.split() == r"""
     sleep:2 shot:home-later
@@ -101,15 +117,66 @@ if fault == "extra-args":
     launch.append("--reduce-motion")
 
 log = out / "game.log"
-with log.open("w") as stream:
-    result = subprocess.run(launch, env=env, stdout=stream)
-if result.returncode:
-    sys.exit(result.returncode)
+marker = "M019 Rock City Table visible\n"
+
+
+def wait_for(predicate, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        if process.poll() is not None:
+            sys.exit(process.returncode or 1)
+        time.sleep(0.02)
+    return False
+
+
+def publish_watch(color, *, hud=False):
+    preview = out / "watch.jpg"
+    staged = preview.with_suffix(".tmp")
+    image = Image.new("RGB", (960, 540), color)
+    if hud:
+        ImageDraw.Draw(image).rectangle((10, 10, 650, 54), fill="white")
+    image.save(staged, format="JPEG")
+    staged.replace(preview)
+
+
+with log.open("w") as stream, subprocess.Popen(
+    launch, env=env, stdin=subprocess.PIPE, stdout=stream,
+) as process:
+    ready = "Game ready" if fault == "match" else "Home ready"
+    assert wait_for(lambda: ready in log.read_text(), 4), log.read_text()
+    if fault == "delayed-startup":
+        for _ in range(3):
+            publish_watch("black")
+            assert not wait_for(lambda: marker in log.read_text(), 0.3)
+        publish_watch("black", hud=True)
+        assert not wait_for(lambda: marker in log.read_text(), 0.3)
+    if fault == "persistent-black":
+        publish_watch("black")
+    else:
+        publish_watch("#929292")  # The non-BC grey Table is enough to start the walk.
+    # Model the walker's bounded waitlog without spending 30 seconds in the fixture.
+    visible = wait_for(lambda: marker in log.read_text(), 2)
+    process.communicate(b"\n", timeout=4)
+if process.returncode:
+    sys.exit(process.returncode)
+if not visible:
+    sys.exit("waitlog timed out waiting for the Rock City Table to become visible")
 if fault == "no-clean-exit":
     log.write_text(log.read_text().replace("M019 ordinary Rock City process exited cleanly\n", ""))
 if fault == "stale-log":
     os.utime(log, (1, 1))
 
+unrelated = {
+    "banner-only": (730, 132),
+    "waterfall-only": (960, 173),
+    "overlay-only": (620, 38),
+}
+still_plume = {
+    "one-plume-home": ("home", 1),
+    "one-plume-resume": ("home-resumed", 0),
+}.get(fault)
 for step in options["-i"].split():
     if not step.startswith("shot:"):
         continue
@@ -130,12 +197,35 @@ for step in options["-i"].split():
     }
     phase = "home-pause" if paused else "home-resumed" if "resumed" in name else "home"
     size = (1279, 720) if name == "home-start" and fault == "size" else (1280, 720)
+    if fault == "blank-home-later" and name == "home-later":
+        Image.new("RGB", size, "black").save(shot)
+        continue
     image = Image.new("RGB", size, "#161c25")
     draw = ImageDraw.Draw(image)
-    y = 196 if later and moves[phase] else 206
-    if fault == "motion-outside-roofs":
-        y -= 100
-    for x in (490, 685):
+    moved = later and moves[phase] and fault not in unrelated
+    if fault == "clipped-plumes":
+        # Recreate the retained walk's faint rising puffs at the closer zoom.
+        for x in (604, 887):
+            if moved:
+                draw.ellipse((x + 14, 115, x + 24, 124), fill="#202630")
+                draw.ellipse((x + 6, 137, x + 13, 147), fill="#202630")
+            else:
+                draw.ellipse((x + 9, 123, x + 17, 132), fill="#202630")
+                draw.ellipse((x + 1, 142, x + 7, 150), fill="#202630")
+        if moved:
+            draw.ellipse((605, 152, 613, 155), fill="#202630")
+            # Only the tip of the resumed right plume crosses into the old crop.
+            right_tail = 870 if phase == "home" else 877
+            draw.ellipse((right_tail, 155, right_tail + 7, 159), fill="#202630")
+    else:
+        for plume, x in enumerate((614, 880)):
+            y = 145 if moved and (phase, plume) != still_plume else 169
+            draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
+            if paused and later and fault == "split-pause-motion":
+                draw.rectangle((x, 145, x + 3, 146), fill="#a0a9b0")
+    other_regions = (unrelated[fault],) if fault in unrelated else unrelated.values()
+    for x, y in other_regions:
+        y += 12 if later else 0
         draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
     if (paused and fault != "missing-pause") or (phase == "home-resumed" and fault == "stuck-pause"):
         draw.rectangle((405, 305, 875, 350), fill="#e5c064")
@@ -178,6 +268,8 @@ class RockMotionWalkTests(unittest.TestCase):
                         PWQ_GPU_TARGET="90", DF_FACTORY=str(factory), FAKE_OWNER=str(self.owner),
                         DISPLAY="host:9.0", WAYLAND_DISPLAY="wayland-0", WAYLAND_SOCKET="3",
                         ROADSIDE_WALK_OUT=str(self.owner), XDG_RUNTIME_DIR=str(self.owner))
+        self.env.pop("DF_RESOURCE_GROUP", None)
+        self.env.pop("FAKE_QUEUE_STATE", None)
         for name in ("DATA", "CONFIG", "CACHE", "STATE"):
             self.env[f"XDG_{name}_HOME"] = str(self.owner)
 
@@ -211,9 +303,47 @@ class RockMotionWalkTests(unittest.TestCase):
             self.assertEqual({path.name for path in out.glob("*.png")},
                              {f"{tag}-{shot}.png" for shot in SHOTS})
             self.assertTrue((out / "binary-ran").is_file())
-            self.assertIn("Pause rooftop region: 0 changed pixels", result.stdout)
-            self.assertIn("M019 ordinary Rock City process exited cleanly",
-                          (out / "game.log").read_text())
+            self.assertIn("Pause rooftop plumes: [0, 0] changed pixels", result.stdout)
+            log = (out / "game.log").read_text()
+            self.assertIn("M019 Rock City Table visible", log)
+            self.assertNotIn("surface ready", log)
+            self.assertIn("M019 ordinary Rock City process exited cleanly", log)
+
+    def test_waits_for_a_rendered_table_after_black_startup_frames(self):
+        result, out = self.walk("delayed-startup")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Rock City metal surface ready\nM019 Rock City Table visible\n",
+                      (out / "game.log").read_text())
+        self.assertIn("Home rooftop plumes: [160, 160] changed pixels per plume",
+                      result.stdout.splitlines())
+        self.assertIn("Pause rooftop plumes: [0, 0] changed pixels per plume",
+                      result.stdout.splitlines())
+        self.assertIn("Resumed Home rooftop plumes: [160, 160] changed pixels per plume",
+                      result.stdout.splitlines())
+
+    def test_persistent_black_fails_before_taking_motion_samples(self):
+        result, out = self.walk("persistent-black")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("waitlog timed out waiting for the Rock City Table", result.stderr)
+        log = (out / "game.log").read_text()
+        self.assertIn("Rock City metal surface ready", log)
+        self.assertNotIn("M019 Rock City Table visible", log)
+        self.assertFalse(list(out.glob("*.png")))
+
+    def test_grouped_walker_keeps_queue_state_and_game_uses_private_state(self):
+        queue_state = self.owner.with_name("queue state")
+        queue_state.mkdir()
+        self.env.update(DF_RESOURCE_GROUP="rock-motion-fixture", XDG_STATE_HOME=str(queue_state),
+                        FAKE_QUEUE_STATE=str(queue_state))
+        result, out = self.walk()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((out / "binary-ran").is_file())
+
+    def test_accepts_plumes_above_and_right_of_the_old_crops(self):
+        result, _ = self.walk("clipped-plumes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Pause rooftop plumes: [0, 0] changed pixels", result.stdout)
+        self.assertIn("Resumed Home rooftop plumes:", result.stdout)
 
     def test_rejects_nonordinary_launch_and_missing_exit(self):
         for fault, message, binary_ran in (
@@ -247,12 +377,18 @@ class RockMotionWalkTests(unittest.TestCase):
             ("linked-shot", "Missing, stale or out-of-order screenshot"),
             ("invalid", "cannot decode PNG"),
             ("size", "expected 1280x720 PNG"),
+            ("blank-home-later", "Blank Rock City motion screenshot"),
             ("missing-pause", "Expected visible Pause"),
             ("stuck-pause", "Expected closed Pause"),
             ("moving-pause", "Rooftop region changed during settled Pause"),
+            ("split-pause-motion", "Rooftop region changed during settled Pause ([8, 8] pixels"),
             ("frozen-home", "No visible Home motion"),
-            ("motion-outside-roofs", "No visible Home motion"),
+            ("one-plume-home", "No visible Home motion in both rooftop plumes ([160, 0] pixels"),
+            ("banner-only", "No visible Home motion"),
+            ("waterfall-only", "No visible Home motion"),
+            ("overlay-only", "No visible Home motion"),
             ("frozen-resume", "No visible Resumed Home motion"),
+            ("one-plume-resume", "No visible Resumed Home motion in both rooftop plumes ([0, 160] pixels"),
         ):
             with self.subTest(fault=fault):
                 result, _ = self.walk(fault)

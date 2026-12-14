@@ -1,6 +1,11 @@
 //! Runs the integer Home simulation from Bevy's 20 Hz fixed update.
 
-use std::path::PathBuf;
+use std::{
+    error::Error,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent},
@@ -8,10 +13,11 @@ use af_home::{
     save::default_save_path,
     sim::{HomeSetup, HomeSim},
     time::HomeTick,
-    trace::HomeLog,
+    trace::{HomeLog, home_hashes_text},
 };
+use af_sim::trace::{hash_line, read_fixture};
 use bevy::prelude::*;
-use gt_settings::settings_closed;
+use gt_settings::{SettingsSystems, settings_closed};
 
 use crate::{AppState, args::Flags, pause::pause_closed};
 
@@ -30,6 +36,16 @@ pub struct HomeGame {
     pub speed: HomeSpeed,
     pub rate: HomeRate,
     pub save_path: PathBuf,
+    recording: Option<HomeRecording>,
+}
+
+#[derive(Resource)]
+pub struct HomeReplay {
+    pub until: Option<HomeTick>,
+}
+
+pub fn replaying(replay: Option<Res<HomeReplay>>) -> bool {
+    replay.is_some()
 }
 
 #[derive(Resource)]
@@ -45,29 +61,101 @@ pub struct HomeEventMsg {
 }
 
 pub fn build_home(flags: &Flags) -> Result<HomeGame, String> {
+    prepare_home(flags).map(|(game, _)| game)
+}
+
+fn prepare_home(flags: &Flags) -> Result<(HomeGame, Option<HomeReplay>), String> {
+    let recording = flags
+        .home_record
+        .as_deref()
+        .map(HomeRecording::new)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     let data = match &flags.data {
         Some(dir) => HomeData::from_dir(dir),
         None => HomeData::builtin(),
     }
     .map_err(|error| error.to_string())?;
     let rate = HomeRate::new(data.clock.fast_multiplier);
-    let setup = HomeSetup {
-        age_seed: 1,
-        fast_from_start: flags.home_debug,
+    let data_hash = data.hash();
+    let (log, replay) = if let Some(path) = &flags.home_replay {
+        let (log, replay) = read_replay(path).map_err(|error| error.to_string())?;
+        if log.data_hash != data_hash {
+            warn!(
+                "--home-replay: {}: the log was recorded with other data (log {:016x}, loaded {data_hash:016x})",
+                path.display(),
+                log.data_hash
+            );
+        }
+        (log, Some(replay))
+    } else {
+        let setup = HomeSetup {
+            age_seed: 1,
+            fast_from_start: flags.home_debug,
+        };
+        (HomeLog::new(data_hash, None, setup), None)
     };
-    let log = HomeLog::new(data.hash(), None, setup.clone());
-    let sim = HomeSim::new(data, &setup).map_err(|error| error.to_string())?;
+    let sim = HomeSim::new(data, &log.setup).map_err(|error| match &flags.home_replay {
+        Some(path) => HomeReplayError::new(path, error).to_string(),
+        None => error.to_string(),
+    })?;
     // M9 resolves the path here. Reading and writing saves starts in M13.
     let save_path = flags.home_save.clone().unwrap_or_else(default_save_path);
 
-    Ok(HomeGame {
+    let game = HomeGame {
         sim,
         log,
         outbox: Vec::new(),
         speed: HomeSpeed::One,
         rate,
         save_path,
-    })
+        recording,
+    };
+    Ok((game, replay))
+}
+
+#[derive(Debug)]
+struct HomeReplayError {
+    path: PathBuf,
+    cause: Box<dyn Error>,
+}
+
+impl HomeReplayError {
+    fn new(path: &Path, cause: impl Into<Box<dyn Error>>) -> Self {
+        Self {
+            path: path.to_owned(),
+            cause: cause.into(),
+        }
+    }
+}
+
+impl fmt::Display for HomeReplayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "--home-replay: {}: {}", self.path.display(), self.cause)
+    }
+}
+
+fn read_replay(path: &Path) -> Result<(HomeLog, HomeReplay), HomeReplayError> {
+    let text = fs::read_to_string(path).map_err(|error| HomeReplayError::new(path, error))?;
+    let log = HomeLog::from_text(&text).map_err(|error| HomeReplayError::new(path, error))?;
+    let hashes = path.with_extension("hashes");
+    let until = match fs::read_to_string(&hashes) {
+        Ok(text) => {
+            Some(read_replay_end(&text).map_err(|error| HomeReplayError::new(&hashes, error))?)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(HomeReplayError::new(&hashes, error)),
+    };
+    Ok((log, HomeReplay { until }))
+}
+
+fn read_replay_end(text: &str) -> Result<HomeTick, String> {
+    let (_, lines) = read_fixture(text)?;
+    let (tick, _) = lines
+        .last()
+        .and_then(|line| line.split_once(' '))
+        .ok_or("expected at least one hash line")?;
+    Ok(tick.parse().expect("validated hash tick"))
 }
 
 pub fn build_look(flags: &Flags) -> Result<HomeLook, String> {
@@ -81,14 +169,30 @@ pub fn build_look(flags: &Flags) -> Result<HomeLook, String> {
 }
 
 pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
-    let game = build_home(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    let (game, replay) =
+        prepare_home(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     let look = build_look(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    if let Some(replay) = replay {
+        app.insert_resource(replay);
+    }
     app.insert_resource(game)
         .insert_resource(look)
         .add_message::<HomeEventMsg>()
+        .configure_sets(Update, HomeSystems::Input.run_if(not(replaying)))
+        .add_systems(
+            PreUpdate,
+            suppress_replay_preview_shortcuts
+                .after(SettingsSystems::Apply)
+                .before(SettingsSystems::Actions)
+                .run_if(in_state(AppState::Home))
+                .run_if(replaying),
+        )
         .add_systems(
             FixedUpdate,
-            step_home
+            (
+                step_home.run_if(not(replaying)),
+                step_replay.run_if(replaying),
+            )
                 .in_set(HomeSystems::Step)
                 .run_if(in_state(AppState::Home))
                 .run_if(pause_closed)
@@ -102,38 +206,221 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
         );
 }
 
+fn suppress_replay_preview_shortcuts(mut keys: ResMut<ButtonInput<KeyCode>>) {
+    // Rock City reads these raw shortcuts outside HomeSystems::Input.
+    keys.clear_just_pressed(KeyCode::F5);
+    keys.clear_just_pressed(KeyCode::F9);
+}
+
 fn step_home(mut game: ResMut<HomeGame>, mut messages: MessageWriter<HomeEventMsg>) {
-    let speed = game.speed;
-    for _ in 0..game.rate.advance(speed) {
+    if game.speed == HomeSpeed::Paused {
+        if !game.outbox.is_empty() {
+            game.apply_held(&mut messages);
+        }
+        return;
+    }
+    for _ in 0..game.steps_due() {
         game.step(&mut messages);
     }
 }
 
+#[derive(Default)]
+struct ReplayProgress {
+    attempted: Option<HomeTick>,
+    finished: bool,
+}
+
+fn step_replay(
+    mut game: ResMut<HomeGame>,
+    replay: Res<HomeReplay>,
+    mut progress: Local<ReplayProgress>,
+    mut messages: MessageWriter<HomeEventMsg>,
+) {
+    game.outbox.clear();
+    if progress.finished {
+        return;
+    }
+    for _ in 0..game.steps_due() {
+        let tick = game.sim.tick();
+        if replay.until == Some(tick) || progress.attempted == Some(tick) {
+            break;
+        }
+        // A blocking prompt can hold the tick after its recorded commands were consumed.
+        progress.attempted = Some(tick);
+        game.replay_step(&mut messages);
+    }
+    let tick = game.sim.tick();
+    if replay.until == Some(tick) {
+        game.speed = HomeSpeed::Paused;
+        progress.finished = true;
+        info!("Home replay done {tick}");
+    }
+}
+
 impl HomeGame {
+    fn steps_due(&mut self) -> u32 {
+        self.rate.advance(self.speed)
+    }
+
     pub(super) fn step(&mut self, messages: &mut MessageWriter<HomeEventMsg>) {
         let tick = self.sim.tick();
+        let first = self.log_outbox(tick);
+        // A prompt can hold the same tick across several steps. Apply each live action once.
+        self.sim.step(&self.log.commands[first..]);
+        self.finish_step(tick, messages);
+    }
+
+    fn replay_step(&mut self, messages: &mut MessageWriter<HomeEventMsg>) {
+        let tick = self.sim.tick();
+        self.sim.step(self.log.for_tick(tick));
+        self.finish_step(tick, messages);
+    }
+
+    fn apply_held(&mut self, messages: &mut MessageWriter<HomeEventMsg>) {
+        let tick = self.sim.tick();
+        let first = self.log_outbox(tick);
+        self.sim.apply_held(&self.log.commands[first..]);
+        self.emit_events(tick, messages);
+    }
+
+    fn log_outbox(&mut self, tick: HomeTick) -> usize {
         let first = self.log.commands.len();
         for action in self.outbox.drain(..) {
             self.log.push(HomeCommand { tick, action });
         }
-        // A prompt can hold the same tick across several steps. Apply each live action once.
-        self.sim.step(&self.log.commands[first..]);
+        first
+    }
+
+    fn finish_step(&mut self, tick: HomeTick, messages: &mut MessageWriter<HomeEventMsg>) {
+        self.emit_events(tick, messages);
+        if let Some(hash) = home_hash_after(&self.sim, tick) {
+            info!("{}", home_hash_line(&hash));
+            if let Some(recording) = &mut self.recording {
+                recording.record(&self.log, hash);
+            }
+        }
+    }
+
+    fn emit_events(&self, tick: HomeTick, messages: &mut MessageWriter<HomeEventMsg>) {
         for event in self.sim.events() {
             messages.write(HomeEventMsg {
                 tick,
                 event: event.clone(),
             });
         }
-        if let Some(line) = home_hash_line(&self.sim, tick) {
-            info!("{line}");
+    }
+}
+
+fn home_hash_after(sim: &HomeSim, before: HomeTick) -> Option<String> {
+    let tick = sim.tick();
+    (tick > before && tick.is_multiple_of(sim.data().clock.hash_every_ticks))
+        .then(|| hash_line(tick, sim.state_hash()))
+}
+
+fn home_hash_line(hash_line: &str) -> String {
+    let (tick, hash) = hash_line.split_once(' ').expect("formatted hash line");
+    format!("Home {tick} hash {hash}")
+}
+
+struct HomeRecording {
+    path: PathBuf,
+    hashes: Vec<String>,
+}
+
+impl HomeRecording {
+    fn new(path: &Path) -> io::Result<Self> {
+        if path == path.with_extension("hashes") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "--home-record: {} would overwrite its command log with the hashes",
+                    path.display()
+                ),
+            ));
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            hashes: Vec::new(),
+        })
+    }
+
+    fn record(&mut self, log: &HomeLog, hash: String) {
+        self.hashes.push(hash);
+        if let Err(error) = self.publish(log) {
+            warn!(
+                "--home-record: could not write {} and its hashes: {error}",
+                self.path.display()
+            );
+        }
+    }
+
+    fn publish(&self, log: &HomeLog) -> io::Result<()> {
+        let mut staging = RecordingStage::new(&self.path)?;
+        let next_log = staging.directory.join("log");
+        let next_hashes = staging.directory.join("hashes");
+        let previous_log = staging.directory.join("previous");
+        fs::write(&next_log, log.to_text())?;
+        fs::write(&next_hashes, home_hashes_text(&self.hashes))?;
+        let previous = match fs::copy(&self.path, &previous_log) {
+            Ok(_) => Some(previous_log),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        fs::rename(next_log, &self.path)?;
+        if let Err(error) = fs::rename(next_hashes, self.path.with_extension("hashes")) {
+            let restored = match &previous {
+                Some(path) => fs::rename(path, &self.path),
+                None => fs::remove_file(&self.path),
+            };
+            if let Err(restore_error) = restored {
+                staging.keep = previous.is_some();
+                warn!(
+                    "--home-record: could not restore {}: {restore_error}; staging at {}",
+                    self.path.display(),
+                    staging.directory.display()
+                );
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+struct RecordingStage {
+    directory: PathBuf,
+    keep: bool,
+}
+
+impl RecordingStage {
+    fn new(destination: &Path) -> io::Result<Self> {
+        static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let id = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+            let directory =
+                destination.with_file_name(format!(".aetherfall-home-{}-{id}", std::process::id()));
+            if directory == destination {
+                continue;
+            }
+            match fs::create_dir(&directory) {
+                Ok(()) => {
+                    return Ok(Self {
+                        directory,
+                        keep: false,
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
         }
     }
 }
 
-fn home_hash_line(sim: &HomeSim, before: HomeTick) -> Option<String> {
-    let tick = sim.tick();
-    (tick > before && tick.is_multiple_of(sim.data().clock.hash_every_ticks))
-        .then(|| format!("Home {tick} hash {:016x}", sim.state_hash()))
+impl Drop for RecordingStage {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
 }
 
 fn home_event_line(tick: HomeTick, event: &HomeEvent) -> String {
@@ -148,13 +435,16 @@ fn log_home_events(mut events: MessageReader<HomeEventMsg>) {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::time::Duration;
 
     use af_home::{
         command::{HomeRefusal, Prompt},
+        ids::{BenchId, PlotId},
+        jobs::JobChoice,
         rate::FIXED_STEPS_PER_HOME_TICK,
-        trace::run_log,
+        trace::{HOME_LAYOUT_VERSION, run_log},
     };
+    use af_sim::fixed::aether;
     use bevy::{input_focus::InputFocus, time::TimeUpdateStrategy};
     use gt_settings::SettingsOpen;
 
@@ -163,9 +453,15 @@ mod tests {
         args,
         driver::{self as battle, build_match},
         home::{add_home, input::fast_speed_lock_line},
-        tests::{FRAME, Scratch, base_app, tap},
+        tests::{FRAME, Scratch, base_app, launch_app_with, tap},
         ui_theme::add_ui_theme,
     };
+
+    const LONG_COUNT_LOG: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../af_home/tests/fixtures/long_count_day10.log"
+    );
+    const LONG_COUNT_END: HomeTick = 2_400;
 
     fn flags(args: &[&str]) -> Flags {
         args::parse(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()).unwrap()
@@ -221,6 +517,10 @@ mod tests {
             .resource_mut::<HomeGame>()
             .outbox
             .push(action);
+    }
+
+    fn set_speed(app: &mut App, speed: HomeSpeed) {
+        app.world_mut().resource_mut::<HomeGame>().speed = speed;
     }
 
     fn begin(app: &mut App) {
@@ -293,12 +593,19 @@ mod tests {
         let paused_at = game(&app).sim.tick();
         frames(&mut app, 100);
         assert_eq!(game(&app).sim.tick(), paused_at);
-        assert_eq!(game(&app).outbox, [HomeAction::Dismiss(Prompt::Say)]);
-        assert_eq!(game(&app).log.commands.len(), 1);
+        assert!(game(&app).outbox.is_empty());
+        assert_eq!(
+            game(&app).log.commands[1..],
+            [HomeCommand {
+                tick: paused_at,
+                action: HomeAction::Dismiss(Prompt::Say),
+            }]
+        );
         tap(&mut app, KeyCode::Space);
         assert_eq!(game(&app).speed, HomeSpeed::Three);
         reach_tick(&mut app, paused_at + 2);
         assert!(game(&app).outbox.is_empty());
+        assert_eq!(game(&app).log.commands.len(), 2);
     }
 
     #[test]
@@ -375,8 +682,34 @@ mod tests {
         let tick = game.sim.tick();
         // The built-in 1x and 3x rates advance at most one Home tick per fixed step.
         assert!(tick == before || tick == before + 1);
-        trace.lines.extend(home_hash_line(&game.sim, before));
+        if let Some(hash) = home_hash_after(&game.sim, before) {
+            trace.lines.push(home_hash_line(&hash));
+        }
         trace.previous_tick = tick;
+    }
+
+    fn observe_hash_lines(app: &mut App) {
+        let previous_tick = game(app).sim.tick();
+        // An accelerated frame can run several fixed steps.
+        app.insert_resource(HomeHashLines {
+            previous_tick,
+            lines: Vec::new(),
+        })
+        .add_systems(
+            FixedUpdate,
+            collect_home_hash_lines.after(HomeSystems::Step),
+        );
+    }
+
+    fn assert_home_hash_lines(app: &App, hashes: &[String]) {
+        let expected: Vec<_> = hashes
+            .iter()
+            .map(|line| {
+                let (tick, hash) = line.split_once(' ').unwrap();
+                format!("Home {tick} hash {hash}")
+            })
+            .collect();
+        assert_eq!(app.world().resource::<HomeHashLines>().lines, expected);
     }
 
     #[test]
@@ -386,16 +719,7 @@ mod tests {
         let mut switched = home_app(&scratch, &["--home-debug"]);
         let mut accelerated = home_app(&scratch, &["--home-debug", "--speed", "16"]);
         for app in [&mut normal, &mut switched, &mut accelerated] {
-            let previous_tick = game(app).sim.tick();
-            // An accelerated frame can run several fixed steps.
-            app.insert_resource(HomeHashLines {
-                previous_tick,
-                lines: Vec::new(),
-            })
-            .add_systems(
-                FixedUpdate,
-                collect_home_hash_lines.after(HomeSystems::Step),
-            );
+            observe_hash_lines(app);
         }
         begin(&mut normal);
         begin(&mut switched);
@@ -429,18 +753,238 @@ mod tests {
 
         let expected = run_log(game(&normal).sim.data().clone(), &game(&normal).log, 240);
         assert_eq!(expected.len(), 4);
-        let expected: Vec<_> = expected
-            .iter()
-            .map(|line| {
-                let (tick, hash) = line.split_once(' ').unwrap();
-                format!("Home {tick} hash {hash}")
-            })
-            .collect();
         for app in [&normal, &switched, &accelerated] {
             assert_eq!(game(app).log.commands, game(&normal).log.commands);
             assert_eq!(game(app).sim.state_hash(), game(&normal).sim.state_hash());
-            assert_eq!(app.world().resource::<HomeHashLines>().lines, expected);
+            assert_home_hash_lines(app, &expected);
         }
+    }
+
+    fn log_and_hashes(path: &Path) -> (HomeLog, Vec<String>) {
+        let log = HomeLog::from_text(&fs::read_to_string(path).unwrap()).unwrap();
+        let hashes = fs::read_to_string(path.with_extension("hashes")).unwrap();
+        let (layout, hashes) = read_fixture(&hashes).unwrap();
+        assert_eq!(layout, HOME_LAYOUT_VERSION);
+        (log, hashes)
+    }
+
+    #[test]
+    fn replay_without_hashes_uses_the_log_setup_and_has_no_end() {
+        let scratch = Scratch::new("home-replay-without-hashes");
+        let path = scratch.0.join("replay.log");
+        let (mut log, _) = log_and_hashes(Path::new(LONG_COUNT_LOG));
+        log.setup.age_seed = 42;
+        log.data_hash = 0;
+        fs::write(&path, log.to_text()).unwrap();
+
+        let flags = flags(&["--home-replay", path.to_str().unwrap(), "--home-debug"]);
+        let (game, replay) = prepare_home(&flags).unwrap();
+        assert_eq!(game.sim.setup(), &log.setup);
+        assert_eq!(game.log, log);
+        assert_eq!(replay.unwrap().until, None);
+
+        let hashes = path.with_extension("hashes");
+        fs::write(&hashes, "malformed hashes\n").unwrap();
+        let error = read_replay(&path).err().unwrap().to_string();
+        assert!(error.starts_with(&format!("--home-replay: {}: ", hashes.display())));
+    }
+
+    #[test]
+    fn a_failed_home_recording_keeps_the_previous_log() {
+        let scratch = Scratch::new("home-record-rollback");
+        let path = scratch.0.join("record.log");
+        let (log, _) = log_and_hashes(Path::new(LONG_COUNT_LOG));
+        let recording = HomeRecording::new(&path).unwrap();
+        fs::write(&path, "previous log\n").unwrap();
+        fs::create_dir(path.with_extension("hashes")).unwrap();
+
+        assert!(recording.publish(&log).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "previous log\n");
+    }
+
+    #[test]
+    fn a_home_log_recorded_in_the_app_replays_headless_to_the_same_hashes() {
+        let scratch = Scratch::new("home-record-long-count");
+        let path = scratch.0.join("r.log");
+        let mut app = home_app(&scratch, &["--home-record", path.to_str().unwrap()]);
+        observe_hash_lines(&mut app);
+        reach_tick(&mut app, 1);
+        enqueue(&mut app, HomeAction::Dismiss(Prompt::StartCard));
+        let rules = &game(&app).sim.data().jobs.long_count;
+        let assign = HomeAction::Assign {
+            bench: BenchId(rules.bench),
+            job: JobChoice::Research {
+                discovery: rules.discovery.clone(),
+            },
+        };
+        enqueue(&mut app, assign.clone());
+        reach_tick(&mut app, 59);
+        assert!(!path.exists() && !path.with_extension("hashes").exists());
+        reach_tick(&mut app, 60);
+        let (log, first_hashes) = log_and_hashes(&path);
+        assert_eq!(first_hashes, [hash_line(60, game(&app).sim.state_hash())]);
+        assert_eq!(
+            log.commands,
+            [
+                HomeCommand {
+                    tick: 1,
+                    action: HomeAction::Dismiss(Prompt::StartCard),
+                },
+                HomeCommand {
+                    tick: 1,
+                    action: assign,
+                },
+            ]
+        );
+
+        reach_tick(&mut app, LONG_COUNT_END);
+        let (log, hashes) = log_and_hashes(&path);
+        let data = HomeData::builtin().unwrap();
+        assert_eq!(hashes.len(), 40);
+        assert_eq!(hashes, run_log(data, &log, LONG_COUNT_END));
+        assert_home_hash_lines(&app, &hashes);
+    }
+
+    #[test]
+    fn the_replay_of_long_count_day10_pauses_at_2400_with_the_fixtures_last_hash() {
+        let scratch = Scratch::new("home-replay-end");
+        let mut app = home_app(&scratch, &["--home-replay", LONG_COUNT_LOG]);
+        let (log, hashes) = log_and_hashes(Path::new(LONG_COUNT_LOG));
+        assert_eq!(game(&app).sim.setup(), &log.setup);
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        assert_eq!(
+            app.world().resource::<HomeReplay>().until,
+            Some(LONG_COUNT_END)
+        );
+        reach_tick(&mut app, LONG_COUNT_END);
+        tap(&mut app, KeyCode::Space);
+        frames(&mut app, 100);
+        assert_eq!(game(&app).sim.tick(), LONG_COUNT_END);
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        assert_eq!(
+            &hash_line(LONG_COUNT_END, game(&app).sim.state_hash()),
+            hashes.last().unwrap()
+        );
+    }
+
+    #[test]
+    fn rock_city_shortcuts_cannot_step_or_leave_home_during_replay() {
+        let scratch = Scratch::new("home-replay-rock-city");
+        let mut app = launch_app_with(&scratch, &["--home-replay", LONG_COUNT_LOG], |_| {});
+        app.update();
+        reach_tick(&mut app, 2);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+
+        tap(&mut app, KeyCode::F8);
+        tap(&mut app, KeyCode::F5);
+        assert_eq!(game(&app).sim.tick(), 2);
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Home
+        );
+    }
+
+    #[test]
+    fn one_home_log_gives_one_hash_trace_at_1x_3x_and_paused() {
+        let scratch = Scratch::new("home-replay-rates");
+        let args = ["--home-replay", LONG_COUNT_LOG, "--home-debug"];
+        let (_, hashes) = log_and_hashes(Path::new(LONG_COUNT_LOG));
+        for (rate, extra) in [
+            (HomeSpeed::One, &[][..]),
+            (HomeSpeed::Three, &[][..]),
+            (HomeSpeed::One, &["--speed", "16"][..]),
+        ] {
+            let mut app = home_app(&scratch, &[&args[..], extra].concat());
+            observe_hash_lines(&mut app);
+            // Replay uses the fixture's setup and ignores player speed controls.
+            set_speed(&mut app, rate);
+            reach_tick(&mut app, LONG_COUNT_END);
+            assert_home_hash_lines(&app, &hashes);
+        }
+
+        let mut paused = home_app(&scratch, &args);
+        observe_hash_lines(&mut paused);
+        reach_tick(&mut paused, 1_000);
+        set_speed(&mut paused, HomeSpeed::Paused);
+        frames(&mut paused, 200);
+        assert_eq!(game(&paused).sim.tick(), 1_000);
+        paused.insert_resource(SettingsOpen);
+        set_speed(&mut paused, HomeSpeed::One);
+        frames(&mut paused, 20);
+        assert_eq!(game(&paused).sim.tick(), 1_000);
+        paused.world_mut().remove_resource::<SettingsOpen>();
+        reach_tick(&mut paused, LONG_COUNT_END);
+        assert_home_hash_lines(&paused, &hashes);
+    }
+
+    #[test]
+    fn the_outbox_is_ignored_while_replaying() {
+        let scratch = Scratch::new("home-replay-outbox");
+        let mut app = home_app(&scratch, &["--home-replay", LONG_COUNT_LOG]);
+        let (log, _) = log_and_hashes(Path::new(LONG_COUNT_LOG));
+        reach_tick(&mut app, 5);
+        let mut events = app
+            .world()
+            .resource::<Messages<HomeEventMsg>>()
+            .get_cursor_current();
+        enqueue(&mut app, HomeAction::PlaceShelf { plot: PlotId(0) });
+        for _ in 0..FIXED_STEPS_PER_HOME_TICK {
+            app.update();
+            assert!(
+                !events
+                    .read(app.world().resource::<Messages<HomeEventMsg>>())
+                    .any(|message| matches!(message.event, HomeEvent::ShelfPlaced { .. }))
+            );
+        }
+        assert_eq!(game(&app).sim.tick(), 6);
+        assert!(game(&app).outbox.is_empty());
+        assert_eq!(game(&app).log.commands, log.commands);
+    }
+
+    #[test]
+    fn an_action_given_while_paused_applies_at_once_and_replays_to_the_same_hashes() {
+        let scratch = Scratch::new("home-record-paused");
+        let path = scratch.0.join("p.log");
+        let mut app = home_app(&scratch, &["--home-record", path.to_str().unwrap()]);
+        observe_hash_lines(&mut app);
+        begin(&mut app);
+        set_speed(&mut app, HomeSpeed::Paused);
+        let mut events = app
+            .world()
+            .resource::<Messages<HomeEventMsg>>()
+            .get_cursor_current();
+        let mut lines = Vec::new();
+        let action = HomeAction::PlaceShelf { plot: PlotId(0) };
+        enqueue(&mut app, action.clone());
+        for frame in 0..20 {
+            app.update();
+            if frame == 0 {
+                assert!(game(&app).outbox.is_empty());
+                assert_eq!(game(&app).sim.ledger().aether, aether(310));
+            }
+            lines.extend(
+                events
+                    .read(app.world().resource::<Messages<HomeEventMsg>>())
+                    .map(|message| home_event_line(message.tick, &message.event)),
+            );
+        }
+        assert_eq!(game(&app).sim.tick(), 2);
+        assert_eq!(lines, ["Home 2: ShelfPlaced { plot: PlotId(0) }"]);
+        assert_eq!(game(&app).log.commands[1], HomeCommand { tick: 2, action });
+        assert_home_hash_lines(&app, &[]);
+        assert!(!path.exists());
+
+        set_speed(&mut app, HomeSpeed::One);
+        reach_tick(&mut app, LONG_COUNT_END);
+        let (log, hashes) = log_and_hashes(&path);
+        assert_eq!(log, game(&app).log);
+        assert_eq!(hashes.len(), 40);
+        assert_eq!(
+            hashes,
+            run_log(HomeData::builtin().unwrap(), &log, LONG_COUNT_END)
+        );
+        assert_home_hash_lines(&app, &hashes);
     }
 
     #[test]

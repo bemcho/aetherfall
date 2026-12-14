@@ -153,9 +153,9 @@ mod tests {
         let world = run(&["feeds"]).unwrap();
         assert_eq!(world, run(&["feeds", "--set", "world"]).unwrap());
         let ids = feed_ids(&world);
-        assert!(ids.contains(&"physorg-engineering"));
+        assert!(ids.contains(&"physorg-materials"));
         assert!(!ids.contains(&"eso-press"));
-        assert!(world.contains("physorg-engineering https://phys.org/"));
+        assert!(world.contains("physorg-materials https://phys.org/"));
     }
 
     #[test]
@@ -164,8 +164,8 @@ mod tests {
         let both = run(&["feeds", "--set", "both"]).unwrap();
         let (europe_ids, both_ids) = (feed_ids(&europe), feed_ids(&both));
         assert!(europe_ids.contains(&"eso-press"));
-        assert!(!europe_ids.contains(&"physorg-engineering"));
-        assert!(both_ids.contains(&"eso-press") && both_ids.contains(&"physorg-engineering"));
+        assert!(!europe_ids.contains(&"physorg-materials"));
+        assert!(both_ids.contains(&"eso-press") && both_ids.contains(&"physorg-materials"));
         assert!(!both_ids.contains(&"esa-space-science"));
     }
 
@@ -176,28 +176,28 @@ mod tests {
 
     #[test]
     fn parse_prints_one_line_per_item_then_the_count() {
-        let result = parse_fixture("physorg-engineering", "physorg-engineering.xml");
+        let result = parse_fixture("physorg-materials", "physorg-materials.xml");
         let output = result.unwrap();
         let rows: Vec<&str> = output.lines().collect();
         assert_eq!(rows.len(), 4);
         assert_eq!(
             rows[0],
-            "2026-12-10 ENG PhysOrg https://phys.org/news/2026-12-fixture-1.html \
-             A bridge deck that sheds its own ice"
+            "2026-12-09 MAT PhysOrg https://phys.org/news/2026-12-fixture-4.html \
+             Coatings that heal their own scratches in daylight"
         );
         assert_eq!(rows[3], "parse ok: 3 items");
     }
 
     #[test]
     fn a_bad_feed_file_or_set_is_an_error_naming_it() {
-        let unknown = parse_fixture("no-such-feed", "physorg-engineering.xml");
+        let unknown = parse_fixture("no-such-feed", "physorg-materials.xml");
         assert!(unknown.unwrap_err().contains("no-such-feed"));
-        let gated = parse_fixture("esa-space-science", "physorg-engineering.xml");
+        let gated = parse_fixture("esa-space-science", "physorg-materials.xml");
         assert!(gated.unwrap_err().contains("esa-space-science"));
-        let missing = parse_fixture("physorg-engineering", "missing.xml");
+        let missing = parse_fixture("physorg-materials", "missing.xml");
         assert!(missing.unwrap_err().contains("missing.xml"));
-        let broken = parse_fixture("physorg-engineering", "broken.xml");
-        assert!(broken.unwrap_err().contains("physorg-engineering"));
+        let broken = parse_fixture("physorg-materials", "broken.xml");
+        assert!(broken.unwrap_err().contains("physorg-materials"));
         let bad_set = run(&["feeds", "--set", "mars"]);
         assert!(bad_set.unwrap_err().contains("mars"));
     }
@@ -206,8 +206,8 @@ mod tests {
     fn no_command_or_an_unknown_one_prints_the_usage() {
         let no_command = run(&[]);
         let unknown_command = run(&["jump"]);
-        let missing_options = run(&["parse", "physorg-engineering"]);
-        let stage_without_out = run(&["stage", "physorg-engineering.xml"]);
+        let missing_options = run(&["parse", "physorg-materials"]);
+        let stage_without_out = run(&["stage", "physorg-materials.xml"]);
         for result in [
             no_command,
             unknown_command,

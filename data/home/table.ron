@@ -49,7 +49,7 @@
         (district: "roots", faction: None, centre_m: (-600, 480), size_m: (200, 60), alt_m: (1400, 1440)), // V2 L458
     ],
     camera: (
-        start_focus_m: (135, 265), start_distance_m: 900, bounds_m: ((-600, -400), (600, 400)), // V2 L1324, M9 Task 7; focus between Bench 1's hall and the tree wall, M10 Task 10 (MOCK Main)
+        start_focus_m: (0, 200), start_distance_m: 970, bounds_m: ((-600, -400), (600, 400)), // M012 Task 1 opening frame
         watch_bounds_m: ((-600, -400), (1500, 400)), // M11 Task 6: Table bounds plus the Fallow focus
     ),
     hud: (stack_flash_days: 3), // V2 L1946
