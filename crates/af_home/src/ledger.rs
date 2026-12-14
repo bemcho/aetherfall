@@ -1,11 +1,11 @@
 use crate::{
     command::Prompt,
     ids::{BenchId, PerFaction, PlotId, ProjectId},
-    measures::{CauseLine, Measures},
+    measures::{BuildFrom, CauseLine, Measures},
     time::{BenchDays, Day, HomeTick},
     weighing::{ResultName, WeighingReport},
 };
-use af_cards::use_row::Area;
+use af_cards::use_row::{Area, Field};
 use af_sim::{fixed::Aether60, ids::Faction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,17 @@ pub struct Ledger {
     pub tenders: Vec<Tender>,
     pub weighing: Option<Weighing>,
     pub weighing_starts: u16,
+    // M13. Set by the Say on day 16 and the lamp's dawns after it.
+    pub covenant: Option<Covenant>,
+    /// The covenant use and every button build, in build order.
+    pub built: Vec<BuiltUse>,
+    /// "Open Almanac" is the save's one Mark bit (V2 L1547).
+    pub marks: BTreeSet<String>,
+    pub echo: EchoState,
+    pub dissents: PerFaction<u16>,
+    /// Notes by faction and field (V2 L2195).
+    pub notes: BTreeMap<(Faction, Field), u16>,
+    pub tally_line: Option<TallyLine>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum DiscoveryState {
@@ -147,6 +158,60 @@ pub enum Arena {
     BareGround,
 }
 
+/// The covenant the Say makes (V2 L2226).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Covenant {
+    pub discovery: String,
+    pub area: Area,
+    pub use_id: String,
+    pub say_holder: Faction,
+    pub first_holders: Vec<Faction>,
+    pub day_begun: Day,
+    pub length_days: u16,
+    pub rider: Option<Rider>,
+    pub breached: bool,
+    pub weighed: bool,
+    /// The full length, or the shortened one; one ring burns at each dawn from `burn_from_day`.
+    pub rings_left: u16,
+    pub out: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub enum Rider {
+    Shorten,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuiltUse {
+    pub use_id: String,
+    pub from: BuildFrom,
+    pub day: Day,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum EchoState {
+    #[default]
+    NotQueued,
+    Queued {
+        day: Day,
+    },
+    Fired,
+}
+
+/// The Tally Wall's line for the Weighing; `say_holder` is `None` on a draw.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TallyLine {
+    pub day: Day,
+    pub discovery: String,
+    pub tenders: [Tender; 2],
+    pub result: ResultName,
+    pub standing: PerFaction<i32>,
+    pub say_holder: Option<Faction>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +233,21 @@ mod tests {
             states.map(DiscoveryState::is_proved_before_free),
             [false, false, true, true, true, true, true, false]
         );
+    }
+
+    #[test]
+    fn a_new_home_has_no_covenant_no_mark_and_no_tally_line() {
+        let sim = testkit::home();
+        let l = sim.ledger();
+        assert!(
+            l.covenant.is_none()
+                && l.built.is_empty()
+                && l.marks.is_empty()
+                && l.tally_line.is_none()
+                && l.notes.is_empty()
+        );
+        assert_eq!(l.echo, EchoState::NotQueued);
+        assert_eq!((l.dissents.tidewardens, l.dissents.ironcrown), (0, 0));
     }
 
     #[test]
