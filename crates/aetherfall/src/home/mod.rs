@@ -43,8 +43,6 @@ mod hud_format;
 )]
 mod hud_model;
 mod input;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod kite;
 #[allow(
     dead_code,
@@ -136,14 +134,16 @@ impl HomeMode {
 #[require(DespawnOnExit<AppState> = DespawnOnExit(AppState::Home))]
 pub struct HomeScene;
 
-/// Registers the Table scene, the sealed case, the Tender card and the schedules used by Home
-/// systems. Live Home play also mounts the clock-driven daylight, the HUD and the start card's
-/// Enter key.
+/// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
+/// Tender card and the schedules used by Home systems. Live Home play also mounts the
+/// clock-driven daylight, the HUD and the start card's Enter key.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
     cards::add_cards(app);
     scene::add_sealed_case(app);
+    views::add_hall_views(app);
+    kite::add_kite(app);
     input::add_input(app);
     if mode == HomeMode::Live {
         light::add_light(app);
@@ -367,6 +367,12 @@ fn toggle_preview(
 /// the HUD, with `sim` standing where the driver started it and the clock paused.
 #[cfg(test)]
 pub(crate) fn home_app_with(sim: af_home::sim::HomeSim) -> App {
+    home_app_mounting(sim, hud::add_hud)
+}
+
+/// `home_app_with`, mounting `mount`'s systems in place of the HUD before Home is entered.
+#[cfg(test)]
+pub(crate) fn home_app_mounting(sim: af_home::sim::HomeSim, mount: impl FnOnce(&mut App)) -> App {
     use af_home::rate::{HomeRate, HomeSpeed};
 
     use crate::{tests::base_app, ui_theme::add_ui_theme};
@@ -384,7 +390,7 @@ pub(crate) fn home_app_with(sim: af_home::sim::HomeSim) -> App {
         .insert_resource(HomeScratch(scratch));
     add_ui_theme(&mut app);
     driver::add_driver(&mut app, &flags);
-    hud::add_hud(&mut app);
+    mount(&mut app);
     app.update();
     app.world_mut()
         .resource_mut::<NextState<AppState>>()
@@ -398,6 +404,22 @@ pub(crate) fn home_app_with(sim: af_home::sim::HomeSim) -> App {
     game.speed = HomeSpeed::Paused;
     game.outbox.clear();
     app
+}
+
+/// Updates the app until the Home clock reaches `target`, failing if it stops short.
+#[cfg(test)]
+pub(crate) fn reach_tick(app: &mut App, target: af_home::time::HomeTick) {
+    use af_home::rate::FIXED_STEPS_PER_HOME_TICK;
+
+    let tick = |app: &App| app.world().resource::<driver::HomeGame>().sim.tick();
+    let remaining = target.saturating_sub(tick(app));
+    for _ in 0..remaining * FIXED_STEPS_PER_HOME_TICK {
+        if tick(app) >= target {
+            break;
+        }
+        app.update();
+    }
+    assert_eq!(tick(app), target);
 }
 
 /// A live `--home --new` launch with its save in the test's scratch folder, entered once.

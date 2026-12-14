@@ -1,6 +1,15 @@
-//! Read-only projections for the Home Table.
+//! Read-only projections for the Home Table, and the hall rings and labels that show them live.
 
-use super::text::{HomeText, area_name};
+use std::f32::consts::TAU;
+
+use super::{
+    HomeScene, HomeSystems,
+    driver::{HomeGame, HomeLook},
+    layout::{Place, RingLayout, TableLayout},
+    scene::{box_size, label_at, map_point, mesh_box},
+    text::{HomeText, area_name},
+};
+use crate::{AppState, ui_theme::UiTheme};
 use af_cards::use_row::Area;
 use af_home::{
     data::HomeData,
@@ -9,6 +18,15 @@ use af_home::{
     sim::HomeSim,
     time::BenchDays,
 };
+use bevy::prelude::*;
+
+// A ring counts in brass on slate; an idle Bench's waiting segments sink to the panel colour.
+const RING_LIT: Color = UiTheme::ACCENT;
+const RING_UNLIT: Color = UiTheme::PANEL_BORDER;
+const RING_DIMMED: Color = UiTheme::PANEL_BG;
+// Each segment fills this share of its arc, so the gaps can be counted.
+const SEGMENT_FILL: f32 = 0.7;
+const SEGMENT_THICKNESS_M: f32 = 2.0;
 
 pub fn ring_lit(done: BenchDays, needed: BenchDays, segments: u16) -> u16 {
     if needed == 0 {
@@ -66,6 +84,200 @@ pub fn hall_lines(sim: &HomeSim, text: &HomeText, segments: u16) -> [HallLine; 2
                 && ledger.discoveries.get("PLA-2c") == Some(&DiscoveryState::Proved),
         }
     })
+}
+
+/// One box of the progress ring over a Bench hall's roof (V2 L1524).
+#[derive(Component, Debug, PartialEq, Eq)]
+pub struct RingSegment {
+    pub bench: BenchId,
+    pub index: u16,
+}
+
+/// The label over a Bench hall, kept to its `hall_lines` line.
+#[derive(Component)]
+pub struct HallLabel(pub BenchId);
+
+/// How one ring segment looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentLook {
+    Lit,
+    Unlit,
+    Dimmed,
+}
+
+impl SegmentLook {
+    /// The first `lit` segments are lit. The rest wait unlit while the Bench works and dim
+    /// while no project runs on it.
+    pub fn of(index: u16, lit: u16, working: bool) -> Self {
+        if index < lit {
+            Self::Lit
+        } else if working {
+            Self::Unlit
+        } else {
+            Self::Dimmed
+        }
+    }
+}
+
+/// The three ring materials, shared by every segment.
+#[derive(Resource)]
+struct RingMaterials {
+    lit: Handle<StandardMaterial>,
+    unlit: Handle<StandardMaterial>,
+    dimmed: Handle<StandardMaterial>,
+}
+
+impl RingMaterials {
+    fn new(materials: &mut Assets<StandardMaterial>) -> Self {
+        let mut flat = |colour: Color| {
+            materials.add(StandardMaterial {
+                base_color: colour,
+                unlit: true,
+                ..default()
+            })
+        };
+        Self {
+            lit: flat(RING_LIT),
+            unlit: flat(RING_UNLIT),
+            dimmed: flat(RING_DIMMED),
+        }
+    }
+
+    fn of(&self, look: SegmentLook) -> &Handle<StandardMaterial> {
+        match look {
+            SegmentLook::Lit => &self.lit,
+            SegmentLook::Unlit => &self.unlit,
+            SegmentLook::Dimmed => &self.dimmed,
+        }
+    }
+}
+
+/// Spawns the hall rings and labels on entering Home, then keeps them to the ledger in
+/// `HomeSystems::Sync`, only on frames where the Home game changed.
+pub(super) fn add_hall_views(app: &mut App) {
+    app.add_systems(
+        OnEnter(AppState::Home),
+        spawn_hall_views.run_if(resource_exists::<HomeGame>),
+    )
+    .add_systems(
+        Update,
+        (show_hall_rings, show_hall_labels)
+            .in_set(HomeSystems::Sync)
+            .run_if(resource_exists::<RingMaterials>)
+            .run_if(resource_exists_and_changed::<HomeGame>),
+    );
+}
+
+fn spawn_hall_views(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let rings = RingMaterials::new(&mut materials);
+    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let ring = &look.table.ring;
+    for hall in hall_lines(&game.sim, &look.text, ring.segments) {
+        let working = bench_works(&game.sim, hall.bench);
+        let centre = ring_centre(&look.table, hall.bench);
+        for index in 0..ring.segments {
+            let material = rings.of(SegmentLook::of(index, hall.ring_lit, working));
+            commands.spawn((
+                RingSegment {
+                    bench: hall.bench,
+                    index,
+                },
+                HomeScene,
+                mesh_box(&cube, material, ring_segment_pose(ring, centre, index)),
+            ));
+        }
+        commands.spawn((
+            HallLabel(hall.bench),
+            HomeScene,
+            label_at(centre, &theme, &hall.line, UiTheme::PRIMARY_TEXT),
+        ));
+    }
+    commands.insert_resource(rings);
+}
+
+/// Swaps a segment's material only when its look changes.
+fn show_hall_rings(
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    rings: Res<RingMaterials>,
+    mut segments: Query<(&RingSegment, &mut MeshMaterial3d<StandardMaterial>)>,
+) {
+    let halls = hall_lines(&game.sim, &look.text, look.table.ring.segments);
+    for (segment, mut material) in &mut segments {
+        let hall = hall_of(&halls, segment.bench);
+        let working = bench_works(&game.sim, segment.bench);
+        let wanted = rings.of(SegmentLook::of(segment.index, hall.ring_lit, working));
+        if material.0 != *wanted {
+            material.0 = wanted.clone();
+        }
+    }
+}
+
+/// Rewrites a hall label's text only when its line changes.
+fn show_hall_labels(
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    labels: Query<(&HallLabel, &Children)>,
+    mut texts: Query<&mut Text>,
+) {
+    let halls = hall_lines(&game.sim, &look.text, look.table.ring.segments);
+    for (label, children) in &labels {
+        let line = &hall_of(&halls, label.0).line;
+        for &child in children {
+            if let Ok(mut text) = texts.get_mut(child)
+                && text.0 != *line
+            {
+                text.0.clone_from(line);
+            }
+        }
+    }
+}
+
+fn hall_of(halls: &[HallLine], bench: BenchId) -> &HallLine {
+    halls
+        .iter()
+        .find(|hall| hall.bench == bench)
+        .expect("every Bench has a hall line")
+}
+
+/// Whether a project runs on `bench` now; a paused one keeps its progress but not its Bench.
+fn bench_works(sim: &HomeSim, bench: BenchId) -> bool {
+    sim.ledger()
+        .benches
+        .iter()
+        .any(|held| held.id == bench && held.project.is_some())
+}
+
+/// The centre of a hall's ring: `ring.height_m` over the middle of its roof.
+fn ring_centre(table: &TableLayout, bench: BenchId) -> Vec3 {
+    let hall = table.place_box(Place::BenchHall(bench));
+    let roof = box_size(hall.size_m).y;
+    let rise = table.ring.height_m as f32;
+    map_point(hall.centre_m, table.deck.top_alt_m as f32) + Vec3::Y * (roof + rise)
+}
+
+/// Segment `index` of a level ring around `centre`, counted clockwise from east as seen from
+/// above, and turned along the ring.
+fn ring_segment_pose(ring: &RingLayout, centre: Vec3, index: u16) -> Transform {
+    let radius = ring.radius_m as f32;
+    let turn = TAU * f32::from(index) / f32::from(ring.segments);
+    let at = centre + Vec3::new(radius * turn.cos(), 0.0, radius * turn.sin());
+    let arc = TAU * radius / f32::from(ring.segments);
+    // Facing the centre leaves the box's width along the ring.
+    Transform::from_translation(at)
+        .looking_at(centre, Vec3::Y)
+        .with_scale(Vec3::new(
+            arc * SEGMENT_FILL,
+            SEGMENT_THICKNESS_M,
+            SEGMENT_THICKNESS_M,
+        ))
 }
 
 fn job_label<'a>(job: &Job, data: &'a HomeData, text: &'a HomeText) -> &'a str {
@@ -132,8 +344,10 @@ mod tests {
         command::HomeAction,
         sim::HomeSetup,
         testkit::{act, act_nothing, dismiss_start_card, home, home_with, run_to_tick, start_day1},
-        time::{dawn_of, dusk_of},
+        time::{HomeTick, dawn_of, dusk_of},
     };
+
+    use crate::home::home_app_mounting;
 
     fn hall_text() -> HomeText {
         HomeText::parse(
@@ -242,6 +456,107 @@ mod tests {
         assert_eq!(nets.line, "Bench 2: Mending nets 0 / 10");
         assert_eq!(nets.ring_lit, 0);
         assert!(!nets.case);
+    }
+
+    /// The live hall views over a Long Count game run to `tick`, the clock paused.
+    fn hall_app_at(tick: HomeTick) -> App {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, tick);
+        let mut app = home_app_mounting(sim, add_hall_views);
+        app.update();
+        app
+    }
+
+    /// The looks of `bench`'s ring segments in index order.
+    fn ring_looks(app: &mut App, bench: BenchId) -> Vec<SegmentLook> {
+        let world = app.world_mut();
+        let mut segments = world.query::<(&RingSegment, &MeshMaterial3d<StandardMaterial>)>();
+        let rings = world.resource::<RingMaterials>();
+        let looks = [SegmentLook::Lit, SegmentLook::Unlit, SegmentLook::Dimmed];
+        let mut ring: Vec<(u16, SegmentLook)> = segments
+            .iter(world)
+            .filter(|(segment, _)| segment.bench == bench)
+            .map(|(segment, material)| {
+                let look = looks
+                    .into_iter()
+                    .find(|&look| *rings.of(look) == material.0)
+                    .expect("a ring material");
+                (segment.index, look)
+            })
+            .collect();
+        ring.sort_unstable_by_key(|&(index, _)| index);
+        ring.into_iter().map(|(_, look)| look).collect()
+    }
+
+    fn hall_label(app: &mut App, bench: BenchId) -> String {
+        let world = app.world_mut();
+        let mut labels = world.query::<(&HallLabel, &Children)>();
+        let children = labels
+            .iter(world)
+            .find(|(label, _)| label.0 == bench)
+            .map(|(_, children)| children.to_vec())
+            .expect("a label over the hall");
+        children
+            .iter()
+            .find_map(|&child| world.get::<Text>(child))
+            .map(|text| text.0.clone())
+            .expect("the label's text")
+    }
+
+    fn ring_of(lit: usize, rest: SegmentLook) -> Vec<SegmentLook> {
+        [vec![SegmentLook::Lit; lit], vec![rest; 20 - lit]].concat()
+    }
+
+    #[test]
+    fn the_rings_light_as_many_segments_as_the_ledger_says() {
+        let mut app = hall_app_at(dawn_of(4) + 1);
+
+        assert_eq!(
+            ring_looks(&mut app, BenchId(0)),
+            ring_of(6, SegmentLook::Unlit)
+        );
+        assert_eq!(
+            ring_looks(&mut app, BenchId(1)),
+            ring_of(6, SegmentLook::Unlit)
+        );
+    }
+
+    #[test]
+    fn the_hall_labels_read_the_ledger_on_day_4() {
+        let mut app = hall_app_at(dawn_of(4) + 1);
+
+        assert_eq!(
+            hall_label(&mut app, BenchId(0)),
+            "Bench 1: Long Count 3 / 10"
+        );
+        assert_eq!(
+            hall_label(&mut app, BenchId(1)),
+            "Bench 2: Mending nets 3 / 10"
+        );
+    }
+
+    #[test]
+    fn an_idle_bench_dims_its_whole_ring_after_the_proof() {
+        let mut app = hall_app_at(dusk_of(10) + 1);
+
+        assert_eq!(hall_label(&mut app, BenchId(0)), "Bench 1: idle");
+        assert_eq!(
+            ring_looks(&mut app, BenchId(0)),
+            ring_of(0, SegmentLook::Dimmed)
+        );
+        assert_eq!(
+            ring_looks(&mut app, BenchId(1)),
+            ring_of(0, SegmentLook::Unlit)
+        );
+    }
+
+    #[test]
+    fn a_segment_is_lit_below_the_count_then_unlit_or_dimmed_by_the_bench() {
+        assert_eq!(SegmentLook::of(5, 6, true), SegmentLook::Lit);
+        assert_eq!(SegmentLook::of(6, 6, true), SegmentLook::Unlit);
+        assert_eq!(SegmentLook::of(5, 6, false), SegmentLook::Lit);
+        assert_eq!(SegmentLook::of(6, 6, false), SegmentLook::Dimmed);
     }
 
     #[test]
