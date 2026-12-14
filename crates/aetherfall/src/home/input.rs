@@ -405,6 +405,8 @@ mod tests {
     /// Home loaded from the staged save `name` at 1x, with the speed keys read.
     fn speed_app(name: &str) -> App {
         let mut app = home_app_with(staged_save(name));
+        // `open_tender_card_on_click` writes it; `add_cards` registers it in the game.
+        app.add_message::<OpenTenderCard>();
         add_input(&mut app);
         app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
         app.update();
