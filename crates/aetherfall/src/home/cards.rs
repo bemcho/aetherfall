@@ -7,6 +7,11 @@
 //! of the Say, the day-16 consequences and the Cantor's box. It shows while the Say prompt waits,
 //! and Continue dismisses the Say.
 //!
+//! The day-16 Bench panel (M13 Task 11, MOCK SayCard "Both Benches are free"; V2 L1569, R58): it
+//! opens when Continue dismisses the Say and holds the clock paused (H23). Each Bench takes one
+//! pick; "Assign both Benches" sends the picks' commands, which the driver applies at the held
+//! tick. Esc closes it with no commands.
+//!
 //! Enter presses the default button of the topmost open card (HA 3.26 Keys).
 
 use af_cards::use_row::Area;
@@ -24,8 +29,11 @@ use gt_settings::{SettingsSystems, settings_closed};
 
 use super::{
     HomeScene, HomeSystems,
-    driver::{HomeEventMsg, HomeGame, HomeLook},
-    text::{HomeText, SayCardText, TenderCardText, TenderColumn, say_card, tender_card_text},
+    driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
+    text::{
+        BenchPanel, BenchRow, HomeText, Pick, SayCardText, TenderCardText, TenderColumn,
+        bench_panel, panel_commands, say_card, tender_card_text, was_fixed_line,
+    },
     views::confirm_label,
 };
 use crate::{
@@ -57,6 +65,13 @@ const SAY_ROW_PAD_PX: f32 = 6.0;
 const CANTOR_WIDTH_PX: f32 = 308.0;
 const CANTOR_PAD: UiRect = UiRect::axes(Val::Px(16.0), Val::Px(14.0));
 const CANTOR_NAME_PX: f32 = 15.0;
+// Look values from MOCK SayCard's Bench panel: its width, its title's and Bench headings' sizes,
+// and the job buttons' height and padding.
+const BENCH_PANEL_WIDTH_PX: f32 = 456.0;
+const BENCH_TITLE_PX: f32 = 20.0;
+const BENCH_HEADING_PX: f32 = 14.0;
+const OPTION_HEIGHT_PX: f32 = 48.0;
+const OPTION_PAD: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(6.0));
 // Above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
 
@@ -100,6 +115,26 @@ pub struct SayCard;
 #[derive(Component)]
 struct ContinueButton;
 
+/// A card that Esc closes without sending anything.
+#[derive(Component)]
+struct ClosesOnEscape;
+
+/// The day-16 Bench panel; `picks` are Bench 1's and Bench 2's picks, the defaults at first.
+#[derive(Component)]
+pub struct BenchPanelCard {
+    pub picks: [Pick; 2],
+}
+
+/// One pick on the panel: the row of its Bench and what it picks.
+#[derive(Component)]
+struct BenchOption {
+    row: usize,
+    pick: Pick,
+}
+
+#[derive(Component)]
+struct AssignButton;
+
 pub fn add_cards(app: &mut App) {
     app.add_message::<OpenTenderCard>()
         .add_systems(
@@ -119,7 +154,7 @@ pub fn add_cards(app: &mut App) {
                 .run_if(in_state(AppState::Home))
                 .run_if(pause_closed)
                 .run_if(settings_closed())
-                .run_if(any_with_component::<TenderCard>),
+                .run_if(any_with_component::<ClosesOnEscape>),
         )
         .add_systems(
             Update,
@@ -130,6 +165,9 @@ pub fn add_cards(app: &mut App) {
                 name_the_picked_seal_on_confirm,
                 close_say_card_when_the_say_is_dismissed,
                 open_say_card,
+                show_the_bench_picks,
+                hold_the_clock_while_the_bench_panel_is_open
+                    .run_if(any_with_component::<BenchPanelCard>),
             )
                 .chain()
                 .in_set(HomeSystems::Sync)
@@ -221,17 +259,246 @@ fn close_say_card_when_the_say_is_dismissed(
     }
 }
 
-/// Continue dismisses the Say and closes the card.
+/// Continue dismisses the Say, closes the card and opens the Bench panel.
 fn continue_after_the_say(
     _activate: On<Activate>,
     mut commands: Commands,
     cards: Query<Entity, With<SayCard>>,
     mut game: ResMut<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
 ) {
     game.outbox.push(HomeAction::Dismiss(Prompt::Say));
     for card in &cards {
         commands.entity(card).despawn();
     }
+    open_bench_panel(&mut commands, &mut game, &theme, &look.text);
+}
+
+/// The panel pauses home as it opens (H23), so the Say's dismissal and the panel's commands apply
+/// at the Say's tick.
+fn open_bench_panel(
+    commands: &mut Commands,
+    game: &mut HomeGame,
+    theme: &UiTheme,
+    text: &HomeText,
+) {
+    game.speed = HomeSpeed::Paused;
+    info!("Home speed: paused");
+    let panel = bench_panel(&game.sim, text);
+    let was_fixed = was_fixed_line(game.sim.data(), text);
+    spawn_bench_panel(commands, theme, text, &panel, &was_fixed);
+}
+
+/// The speed keys cannot start the clock while the panel is open.
+fn hold_the_clock_while_the_bench_panel_is_open(mut game: ResMut<HomeGame>) {
+    if game.speed != HomeSpeed::Paused {
+        game.speed = HomeSpeed::Paused;
+    }
+}
+
+fn pick_bench_option(
+    activate: On<Activate>,
+    options: Query<&BenchOption>,
+    mut panels: Query<&mut BenchPanelCard>,
+) {
+    let Ok(option) = options.get(activate.entity) else {
+        return;
+    };
+    for mut panel in &mut panels {
+        panel.picks[option.row] = option.pick.clone();
+    }
+}
+
+/// Each Bench's picked job wears the brass rim.
+fn show_the_bench_picks(
+    panels: Query<&BenchPanelCard, Changed<BenchPanelCard>>,
+    mut options: Query<(&BenchOption, &mut Skin)>,
+) {
+    let Ok(panel) = panels.single() else {
+        return;
+    };
+    for (option, mut skin) in &mut options {
+        skin.set_if_neq(Skin::Card {
+            chosen: panel.picks[option.row] == option.pick,
+        });
+    }
+}
+
+/// "Assign both Benches" sends the picks' commands in one frame and closes the panel. Untouched
+/// picks send nothing.
+fn assign_the_bench_picks(
+    _activate: On<Activate>,
+    mut commands: Commands,
+    panels: Query<(Entity, &BenchPanelCard)>,
+    mut game: ResMut<HomeGame>,
+) {
+    for (panel, card) in &panels {
+        let actions = panel_commands(&game.sim, &card.picks);
+        game.outbox.extend(actions);
+        commands.entity(panel).despawn();
+    }
+}
+
+/// The title and hint, each Bench's heading over its picks, the notes, and the Assign button.
+fn spawn_bench_panel(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    panel: &BenchPanel,
+    was_fixed: &str,
+) {
+    let picks = panel.rows.each_ref().map(|row| row.default_pick().clone());
+    let card = spawn_card_root(
+        commands,
+        BENCH_PANEL_WIDTH_PX,
+        (BenchPanelCard { picks }, ClosesOnEscape),
+    );
+    commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            &panel.title,
+            BENCH_TITLE_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    wrapped(commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            &panel.hint,
+            widgets::SMALL_TEXT_PX,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ),
+    )));
+    for (index, row) in panel.rows.iter().enumerate() {
+        spawn_bench_heading(commands, card, theme, row, was_fixed);
+        spawn_bench_options(commands, card, theme, index, row);
+    }
+    for note in &panel.notes {
+        wrapped(commands.spawn((
+            ChildOf(card),
+            widgets::label(
+                theme,
+                note,
+                widgets::SMALL_TEXT_PX,
+                UiFont::Body,
+                UiTheme::SECONDARY_TEXT,
+            ),
+        )));
+    }
+    // A child of the card's column stretches to the panel's width, as the mockup's button does.
+    commands
+        .spawn((
+            ChildOf(card),
+            widgets::button(theme, text.line("bench_panel.assign"), AssignButton),
+            DefaultButton,
+        ))
+        .observe(assign_the_bench_picks);
+}
+
+/// "Bench 2: Mending nets 3 / 10 (was fixed on Mending nets to day 15)".
+fn spawn_bench_heading(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    row: &BenchRow,
+    was_fixed: &str,
+) {
+    let heading = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Baseline,
+                column_gap: Val::Px(COLUMN_ROW_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(heading),
+        widgets::label(
+            theme,
+            &row.now,
+            BENCH_HEADING_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    if row.was_fixed {
+        commands.spawn((
+            ChildOf(heading),
+            widgets::label(
+                theme,
+                was_fixed,
+                widgets::SMALL_TEXT_PX,
+                UiFont::Body,
+                UiTheme::SECONDARY_TEXT,
+            ),
+        ));
+    }
+}
+
+/// One full-width card per pick, the Bench's default picked.
+fn spawn_bench_options(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    index: usize,
+    row: &BenchRow,
+) {
+    let list = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    for (pick, label) in &row.options {
+        let node = Node {
+            min_height: Val::Px(OPTION_HEIGHT_PX),
+            padding: OPTION_PAD,
+            align_items: AlignItems::Center,
+            ..default()
+        };
+        commands
+            .spawn((
+                ChildOf(list),
+                BenchOption {
+                    row: index,
+                    pick: pick.clone(),
+                },
+                choice_card(node, pick == row.default_pick()),
+                children![widgets::label(
+                    theme,
+                    label,
+                    widgets::TEXT_PX,
+                    UiFont::BodyMedium,
+                    UiTheme::PRIMARY_TEXT,
+                )],
+            ))
+            .observe(pick_bench_option);
+    }
+}
+
+/// A raised card the player picks with a click; the chosen one wears the brass rim.
+fn choice_card(node: Node, chosen: bool) -> impl Bundle {
+    (
+        bevy::ui_widgets::Button,
+        Interactive,
+        Lift::card(),
+        Skin::Card { chosen },
+        node,
+    )
 }
 
 /// The title and subtitle; the rows beside the Cantor's box; the Bench-idle note beside Continue.
@@ -435,17 +702,20 @@ fn close_card_when_the_prompt_closes(
     }
 }
 
-/// Esc closes the card and is spent here, so it does not also open the pause menu.
+/// Esc closes the Tender card or the Bench panel, sending nothing, and is spent here, so it does
+/// not also open the pause menu.
 fn close_card_on_escape(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut commands: Commands,
-    cards: Query<Entity, With<TenderCard>>,
+    cards: Query<Entity, With<ClosesOnEscape>>,
 ) {
     if !keys.just_pressed(KeyCode::Escape) {
         return;
     }
     keys.clear_just_pressed(KeyCode::Escape);
-    despawn_cards(&mut commands, &cards);
+    for card in &cards {
+        commands.entity(card).despawn();
+    }
 }
 
 fn despawn_cards(commands: &mut Commands, cards: &Query<Entity, With<TenderCard>>) {
@@ -556,7 +826,11 @@ fn spawn_tender_card(
     words: &TenderCardText,
     areas: &[Area],
 ) {
-    let card = spawn_card_root(commands, CARD_WIDTH_PX, TenderCard { picked: None });
+    let card = spawn_card_root(
+        commands,
+        CARD_WIDTH_PX,
+        (TenderCard { picked: None }, ClosesOnEscape),
+    );
     // An owned line, so the label does not borrow from the closure's argument.
     let line = |words: &str, px: f32, role: UiFont, colour: Color| {
         (
@@ -612,19 +886,18 @@ fn spawn_seals(
             .spawn((
                 ChildOf(seals),
                 SealColumn(area),
-                bevy::ui_widgets::Button,
-                Interactive,
-                Lift::card(),
-                Skin::Card { chosen: false },
-                Node {
-                    flex_grow: 1.0,
-                    flex_basis: Val::ZERO,
-                    min_height: Val::Px(COLUMN_HEIGHT_PX),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(COLUMN_ROW_GAP_PX),
-                    padding: UiRect::all(Val::Px(COLUMN_PAD_PX)),
-                    ..default()
-                },
+                choice_card(
+                    Node {
+                        flex_grow: 1.0,
+                        flex_basis: Val::ZERO,
+                        min_height: Val::Px(COLUMN_HEIGHT_PX),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+                        padding: UiRect::all(Val::Px(COLUMN_PAD_PX)),
+                        ..default()
+                    },
+                    false,
+                ),
             ))
             .observe(pick_seal)
             .id();
@@ -881,6 +1154,8 @@ fn area_ink(area: Area) -> Color {
 mod tests {
     use af_home::{
         command::HomeCommand,
+        ids::BenchId,
+        jobs::JobChoice,
         ledger::DiscoveryState,
         testkit::{home, run_to_tick, start_day1},
         time::dusk_of,
@@ -890,7 +1165,6 @@ mod tests {
     use crate::{
         home::{
             covenant_scene::say_homes::staged_save,
-            driver::HomeSpeed,
             home_app_with,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
         },
@@ -1101,6 +1375,117 @@ mod tests {
         frames(&mut app, 5);
         assert_eq!(count::<SayCard>(&mut app), 0);
         assert_eq!(game(&app).log.commands.len(), 1);
+    }
+
+    fn dismiss_the_say(app: &mut App) -> af_home::time::HomeTick {
+        let tick = game(app).sim.tick();
+        tap(app, KeyCode::Enter);
+        tick
+    }
+
+    fn bench_option(app: &mut App, row: usize, pick: &Pick) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &BenchOption)>()
+            .iter(world)
+            .find_map(|(entity, option)| {
+                (option.row == row && option.pick == *pick).then_some(entity)
+            })
+            .unwrap()
+    }
+
+    fn dismissed_at(tick: af_home::time::HomeTick) -> HomeCommand {
+        HomeCommand {
+            tick,
+            action: HomeAction::Dismiss(Prompt::Say),
+        }
+    }
+
+    #[test]
+    fn dismissing_the_say_opens_the_bench_panel_paused() {
+        let mut app = say_app();
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        let tick = dismiss_the_say(&mut app);
+        assert_eq!(count::<SayCard>(&mut app), 0);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        frames(&mut app, 20);
+        assert_eq!(game(&app).sim.tick(), tick);
+        assert!(!game(&app).sim.ledger().prompts.contains(&Prompt::Say));
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+
+        // The speed keys do not start the clock while the panel is open: `=` is allowed after the
+        // Say, and the panel pauses home again in the same frame.
+        crate::home::input::add_input(&mut app);
+        tap(&mut app, KeyCode::Equal);
+        frames(&mut app, 20);
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        assert_eq!(game(&app).sim.tick(), tick);
+
+        // Enter on the untouched panel presses "Assign both Benches": nothing is sent.
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
+    }
+
+    #[test]
+    fn the_picked_jobs_are_assigned_at_the_says_tick() {
+        let mut app = say_app();
+        let tick = dismiss_the_say(&mut app);
+        let nets = Pick::Job(JobChoice::MendingNets);
+        let option = bench_option(&mut app, 0, &nets);
+        app.world_mut().trigger(Activate { entity: option });
+        let option = bench_option(&mut app, 1, &Pick::Idle);
+        app.world_mut().trigger(Activate { entity: option });
+        app.update();
+        let mut picked: Vec<(usize, Pick)> = {
+            let world = app.world_mut();
+            world
+                .query::<(&BenchOption, &Skin)>()
+                .iter(world)
+                .filter(|(_, skin)| **skin == Skin::Card { chosen: true })
+                .map(|(option, _)| (option.row, option.pick.clone()))
+                .collect()
+        };
+        picked.sort_by_key(|(row, _)| *row);
+        assert_eq!(picked, [(0, nets), (1, Pick::Idle)]);
+
+        let assign = the_one::<AssignButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: assign });
+        app.update();
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        let at_tick = |action| HomeCommand { tick, action };
+        assert_eq!(
+            game(&app).log.commands,
+            [
+                dismissed_at(tick),
+                at_tick(HomeAction::Assign {
+                    bench: BenchId(0),
+                    job: JobChoice::MendingNets,
+                }),
+                at_tick(HomeAction::Stop { bench: BenchId(1) }),
+            ]
+        );
+        let sim = &game(&app).sim;
+        assert_eq!(sim.tick(), tick);
+        assert!(af_home::testkit::refusal(sim.events()).is_none());
+        let benches = sim.ledger().benches;
+        assert!(benches[0].project.is_some() && benches[1].project.is_none());
+    }
+
+    #[test]
+    fn escape_closes_the_bench_panel_with_no_commands() {
+        let mut app = say_app();
+        let tick = dismiss_the_say(&mut app);
+        let option = bench_option(&mut app, 1, &Pick::Idle);
+        app.world_mut().trigger(Activate { entity: option });
+        tap(&mut app, KeyCode::Escape);
+        frames(&mut app, 5);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
+        assert!(game(&app).sim.ledger().benches[1].project.is_some());
     }
 
     #[test]
