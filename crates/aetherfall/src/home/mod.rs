@@ -14,6 +14,8 @@ mod steam;
 pub mod text;
 mod views;
 
+pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
+
 #[allow(
     dead_code,
     reason = "the Library clicks links in M16 Task 12; the news panel clicks them in M22 Task 8"
@@ -100,6 +102,11 @@ pub enum HomeSystems {
     Input,
     Step,
     Sync,
+}
+
+/// Home's light writers run before this set in `PostUpdate`.
+pub(crate) fn table_light_consumers() -> impl SystemSet {
+    art::glow::UpdateGlow
 }
 
 /// A scene root that despawns with its descendants when Home exits.
