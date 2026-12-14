@@ -224,8 +224,11 @@ fn cloud_plane(uv: vec2<f32>) -> vec4<f32> {
     let tint = mix(HAZE_BLUE, vec3<f32>(0.18, 0.22, 0.27), layer.seed * 0.5);
     // Catch silver where density drops toward the light at the translucent fringe.
     let fringe = smoothstep(0.39, 0.46, density) * (1.0 - smoothstep(0.47, 0.59, density));
-    let rim = fringe * smoothstep(0.01, 0.12, thinning);
-    let color = mix(shade, tint, lit) + rim * vec3<f32>(0.11, 0.12, 0.13);
+    // sky.rs assigns seed 0 to the farther plane and 1 to the nearer plane.
+    let rim_peak = mix(0.20, 0.12, layer.seed);
+    let rim = fringe * smoothstep(0.01, rim_peak, thinning);
+    let lit_cloud = mix(shade, tint, lit) + rim * vec3<f32>(0.11, 0.12, 0.13);
+    let color = mix(lit_cloud, HAZE_BLUE, mix(0.55, 0.0, layer.seed));
     let opacity_at_edge = 1.0 - smoothstep(0.62, 1.0, length(centred) * 2.0);
     return vec4<f32>(color, body * opacity_at_edge * layer.opacity);
 }
