@@ -269,7 +269,7 @@ impl HomeSim {
     pub fn docket(&self) -> Vec<DocketDay> {
         docket::docket(&self.state, &self.data)
     }
-    /// The covenant the stack and lamp draw; `None` until M13.
+    /// The covenant the stack and lamp draw; `None` until the Say lights the lamp.
     pub fn covenant_view(&self) -> Option<CovenantView> {
         docket::covenant_view(&self.state, &self.data)
     }
