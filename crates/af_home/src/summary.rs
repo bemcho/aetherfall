@@ -237,12 +237,15 @@ mod tests {
         );
     }
 
+    /// One row of the V2 14.2 Aims table: the area named, the buttons built, Hearth and Guard at
+    /// the close, Hearth Aim met, Guard Aim met.
+    type AimsTableRow = (Area, &'static [&'static str], i32, i32, bool, bool);
+
     /// V2 Home 14.2 L1584-L1590: both Garden shelves, no Hearth-costing event, the Say won by the Tidewardens.
     #[test]
     fn the_aims_table_of_v2_14_2_holds() {
         // T13, R101
-        // (area named, buttons built, Hearth and Guard at the close, Hearth Aim met, Guard Aim met)
-        let rows: [(Area, &[&str], i32, i32, bool, bool); 10] = [
+        let rows: [AimsTableRow; 10] = [
             (Area::People, &[], 61, 59, true, false),
             (Area::People, &["PLA-2c.Planet"], 60, 60, true, true), // met, and only with the Trim
             (Area::People, &["PLA-2c.Science"], 61, 59, true, false),
