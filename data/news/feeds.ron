@@ -26,9 +26,11 @@ NewsConfig(
     tracking_keys: ["WT.mc_id"],      // NEWS 6
     tracking_prefixes: ["pk_", "utm_"], // NEWS 6
     feeds: [
+        // The footer credits each active source once, in row order (NEWS 3): a Phys.org row comes first so the World
+        // footer reads "News: Phys.org", then the arXiv sentence, NASA when shown, and Hacker News last.
+        Feed(id: "physorg-materials", url: "https://phys.org/rss-feed/physics-news/nanotechnology/", link_hosts: ["phys.org"], field: Some(MAT), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial), // R107 fetch 2026-12-14: 200, en-us, 30 items, every item link on phys.org/news/ (the old nano-materials URL 301s here over plain http)
         Feed(id: "arxiv-physics-app-ph", url: "https://rss.arxiv.org/rss/physics.app-ph", link_hosts: ["arxiv.org"], field: Some(ENG), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "arxiv-eess-sy", url: "https://rss.arxiv.org/rss/eess.SY", link_hosts: ["arxiv.org"], field: Some(ENG), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
-        Feed(id: "physorg-materials", url: "https://phys.org/rss-feed/physics-news/nanotechnology/", link_hosts: ["phys.org"], field: Some(MAT), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial), // R107 fetch 2026-12-14: 200, en-us, 30 items, every item link on phys.org/news/ (the old nano-materials URL 301s here over plain http)
         Feed(id: "arxiv-cond-mat-mtrl-sci", url: "https://rss.arxiv.org/rss/cond-mat.mtrl-sci", link_hosts: ["arxiv.org"], field: Some(MAT), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "physorg-physics", url: "https://phys.org/rss-feed/physics-news/", link_hosts: ["phys.org"], field: Some(PHY), source: PhysOrg, sets: [World], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
         Feed(id: "arxiv-physics-gen-ph", url: "https://rss.arxiv.org/rss/physics.gen-ph", link_hosts: ["arxiv.org"], field: Some(PHY), source: Arxiv, sets: [World, Europe], keyword_fields: [], needs_written_permission: false, english_endpoint: false, filter: Editorial),
