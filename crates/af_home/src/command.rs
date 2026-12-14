@@ -156,4 +156,8 @@ pub enum HomeEvent {
     AetherBanked {
         aether: af_sim::fixed::Aether60,
     },
+    RingBurned {
+        left: u16,
+    },
+    LampOut,
 }

@@ -430,6 +430,44 @@ fn open_say(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>
     events.push(HomeEvent::PromptOpened(Prompt::Say));
 }
 
+/// Burns one ring of a lit lamp at each dawn from `burn_from_day`; the last ring puts it out
+/// (C7; HA 3.15, dawn item 5).
+pub(crate) fn burn_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    if state.ledger.day < data.covenant.burn_from_day {
+        return;
+    }
+    let Some(lamp) = lit_covenant(state) else {
+        return;
+    };
+    lamp.rings_left -= 1;
+    let left = lamp.rings_left;
+    events.push(HomeEvent::RingBurned { left });
+    if left == 0 {
+        lamp_out(state, data, events);
+    }
+}
+
+/// The covenant whose lamp still burns. A lit lamp has a ring left: `lamp_out` runs at zero.
+fn lit_covenant(state: &mut HomeState) -> Option<&mut Covenant> {
+    state
+        .ledger
+        .covenant
+        .as_mut()
+        .filter(|covenant| !covenant.out)
+}
+
+/// Puts the lamp out: the only code that sets `Covenant::out` (HA 3.9). M14 adds the Long
+/// Count's `Free`, the kept-covenant Trust and the `FreeUse` prompt.
+pub(crate) fn lamp_out(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let covenant = state
+        .ledger
+        .covenant
+        .as_mut()
+        .expect("only a covenant's lamp goes out");
+    covenant.out = true;
+    events.push(HomeEvent::LampOut);
+}
+
 /// `say_at_dawn`'s guard has checked that the Weighing and its report are recorded.
 fn say_weighing(state: &HomeState) -> &Weighing {
     state
@@ -874,5 +912,63 @@ mod tests {
             say_trust_moves(ResultName::Unweighed, None, Area::War, None, &rules()),
             vec![moved(Ir, 2, AreaFavoured)]
         );
+    }
+
+    /// A home after People's Say whose lamp has `rings` left on `day`. A state, not a sim, so
+    /// later milestones' blocking events (day 19 on) cannot stop the tests.
+    fn lit(rings: u16, day: crate::time::Day) -> HomeState {
+        let (mut state, data) = gate_state(Area::People, testkit::report_a());
+        say_at_dawn(&mut state, &data, &mut vec![]);
+        state.ledger.covenant.as_mut().unwrap().rings_left = rings;
+        state.ledger.day = day;
+        state
+    }
+
+    #[test]
+    fn no_ring_burns_on_day_16() {
+        let d = HomeData::builtin().unwrap();
+        let mut s = lit(30, 16);
+        let mut ev = vec![];
+        burn_at_dawn(&mut s, &d, &mut ev);
+        assert_eq!((s.ledger.covenant.unwrap().rings_left, ev.len()), (30, 0));
+    }
+
+    #[test]
+    fn a_shortened_lamp_goes_out_at_the_dawn_of_day_31() {
+        let d = HomeData::builtin().unwrap();
+        let mut s = lit(1, 31);
+        let mut ev = vec![];
+        burn_at_dawn(&mut s, &d, &mut ev);
+        let c = s.ledger.covenant.unwrap();
+        assert_eq!((c.rings_left, c.out), (0, true));
+        assert_eq!(
+            ev,
+            vec![HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]
+        );
+    }
+
+    #[test]
+    fn a_full_lamp_burns_its_last_ring_at_the_dawn_of_day_46() {
+        let d = HomeData::builtin().unwrap();
+        let mut s = lit(1, 46);
+        let mut ev = vec![];
+        burn_at_dawn(&mut s, &d, &mut ev);
+        let c = s.ledger.covenant.unwrap();
+        assert_eq!((c.rings_left, c.out), (0, true));
+        assert_eq!(
+            ev,
+            vec![HomeEvent::RingBurned { left: 0 }, HomeEvent::LampOut]
+        );
+    }
+
+    #[test]
+    fn an_out_lamp_burns_nothing() {
+        let d = HomeData::builtin().unwrap();
+        let mut s = lit(0, 47);
+        s.ledger.covenant.as_mut().unwrap().out = true;
+        let mut ev = vec![];
+        burn_at_dawn(&mut s, &d, &mut ev);
+        let c = s.ledger.covenant.unwrap();
+        assert_eq!((c.rings_left, c.out, ev.len()), (0, true, 0));
     }
 }

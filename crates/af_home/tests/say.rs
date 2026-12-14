@@ -8,7 +8,7 @@ use af_home::{
     ledger::{DiscoveryState, EchoState, Rider},
     sim::{HomeSetup, HomeSim},
     testkit,
-    time::dusk_of,
+    time::{dawn_of, dusk_of},
     weighing::{ResultName, WeighingReport},
 };
 use af_sim::{
@@ -223,4 +223,15 @@ fn the_dusk_of_day_16_banks_the_covenant_income() {
     testkit::run_to_tick(&mut sim, dusk_of(16) + 1);
     // 15 a day and People's 3 (V2 L1536, L3393)
     assert_eq!(sim.ledger().aether - before, aether(18));
+}
+
+#[test]
+fn one_ring_burns_at_each_dawn_from_day_17() {
+    // C7; HA 3.15, dawn item 5
+    let mut sim = say(Area::People, testkit::report_a());
+    testkit::act(&mut sim, HomeAction::Dismiss(Prompt::Say));
+    testkit::run_to_tick(&mut sim, dawn_of(17) + 1);
+    assert_eq!(sim.ledger().covenant.as_ref().unwrap().rings_left, 29);
+    testkit::run_to_tick(&mut sim, dawn_of(18) + 1);
+    assert_eq!(sim.ledger().covenant.as_ref().unwrap().rings_left, 28);
 }
