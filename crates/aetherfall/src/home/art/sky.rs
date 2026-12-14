@@ -576,9 +576,11 @@ fn frame_sky(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use bevy::{
-        asset::AssetEvent,
+        asset::{AssetEvent, AssetId},
         camera::RenderTarget,
         ecs::system::RunSystemOnce,
         input::{ButtonState, InputPlugin, keyboard::Key},
@@ -1120,12 +1122,16 @@ mod tests {
         }
     }
 
-    fn drift_phases(world: &mut World) -> Vec<f32> {
-        let mut layers = world.query_filtered::<&MeshMaterial3d<SkyMaterial>, With<Drift>>();
+    fn drift_phases(world: &mut World) -> BTreeMap<AssetId<SkyMaterial>, f32> {
+        let mut layers = world.query::<&MeshMaterial3d<SkyMaterial>>();
         let materials = world.resource::<Assets<SkyMaterial>>();
-        let phases: Vec<_> = layers
+        let phases: BTreeMap<_, _> = layers
             .iter(world)
-            .map(|handle| materials.get(&handle.0).unwrap().layer.phase)
+            .filter_map(|handle| {
+                let material = materials.get(&handle.0).unwrap();
+                matches!(material.kind, LayerKind::Cloud | LayerKind::Waterfall)
+                    .then_some((handle.0.id(), material.layer.phase))
+            })
             .collect();
         assert_eq!(phases.len(), 4);
         phases
@@ -1142,12 +1148,7 @@ mod tests {
 
         app.update();
         let moving = drift_phases(app.world_mut());
-        assert!(
-            moving
-                .iter()
-                .zip(initial)
-                .all(|(&phase, before)| phase > before)
-        );
+        assert!(moving.iter().all(|(id, &phase)| phase > initial[id]));
 
         for preference in [
             ReduceMotion {
@@ -1167,39 +1168,100 @@ mod tests {
         app.insert_resource(ReduceMotion::default());
         app.update();
         let resumed = drift_phases(app.world_mut());
-        assert!(
-            resumed
-                .iter()
-                .zip(moving)
-                .all(|(&phase, before)| phase > before)
-        );
+        assert!(resumed.iter().all(|(id, &phase)| phase > moving[id]));
     }
 
     #[test]
-    fn home_pause_freezes_sky_drift_until_resume() {
-        let scratch = Scratch::new("sky-pause");
-        let mut app = launch_app_with(&scratch, &[], |app| {
-            app.init_asset::<Mesh>();
-        });
+    fn rock_city_sky_holds_through_pause_and_settings_then_resumes() {
+        let scratch = Scratch::new("sky-pause-settings");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
         app.update();
-        tap(&mut app, KeyCode::F6);
-        tap(&mut app, KeyCode::Escape);
         assert_eq!(
-            app.world().resource::<State<MatchPhase>>().get(),
-            &MatchPhase::PauseMenu
+            app.world().resource::<State<AppState>>().get(),
+            &AppState::Home
         );
-        let held = drift_phases(app.world_mut());
-        app.update();
-        assert_eq!(drift_phases(app.world_mut()), held);
+        assert_sky(&mut app, false);
 
-        tap(&mut app, KeyCode::Escape);
+        tap(&mut app, KeyCode::F6);
+        assert_sky(&mut app, true);
+        assert_eq!(layer_counts(app.world_mut()), [1, 4, 2, 2]);
+        let before = drift_phases(app.world_mut());
         app.update();
-        assert!(
-            drift_phases(app.world_mut())
-                .iter()
-                .zip(held)
-                .all(|(&phase, held)| phase > held)
-        );
+        let held = drift_phases(app.world_mut());
+        assert!(held.iter().all(|(id, &phase)| phase > before[id]));
+
+        let assert_held = |app: &mut App, settings_open| {
+            assert_eq!(
+                app.world().resource::<State<MatchPhase>>().get(),
+                &MatchPhase::PauseMenu
+            );
+            assert_eq!(
+                app.world().contains_resource::<SettingsOpen>(),
+                settings_open
+            );
+            assert_sky(app, true);
+            assert_eq!(drift_phases(app.world_mut()), held);
+        };
+
+        // Settings opens on the frame after Enter selects its Pause row.
+        for code in [
+            KeyCode::Escape,
+            KeyCode::F6,
+            KeyCode::ArrowDown,
+            KeyCode::Enter,
+        ] {
+            key(&mut app, code, ButtonState::Pressed);
+            app.update();
+            assert_held(&mut app, false);
+            key(&mut app, code, ButtonState::Released);
+            app.update();
+            assert_held(&mut app, code == KeyCode::Enter);
+        }
+
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            key(&mut app, KeyCode::F6, state);
+            app.update();
+            assert_held(&mut app, true);
+        }
+        key(&mut app, KeyCode::F6, ButtonState::Pressed);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        assert_held(&mut app, false);
+        key(&mut app, KeyCode::F6, ButtonState::Released);
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        app.update();
+        assert_held(&mut app, false);
+
+        // F6 pressed as Pause closes must stay consumed when Home resumes.
+        key(&mut app, KeyCode::F6, ButtonState::Pressed);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        assert_held(&mut app, false);
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        let mut previous = held.clone();
+        for _ in 0..2 {
+            app.update();
+            assert_eq!(
+                app.world().resource::<State<AppState>>().get(),
+                &AppState::Home
+            );
+            assert_eq!(
+                app.world().resource::<State<MatchPhase>>().get(),
+                &MatchPhase::Running
+            );
+            assert_sky(&mut app, true);
+            let current = drift_phases(app.world_mut());
+            // The test app supplies the same 50 ms delta on each update.
+            for (id, &phase) in &current {
+                let expected_step = held[id] - before[id];
+                let actual_step = phase - previous[id];
+                assert!(
+                    (actual_step - expected_step).abs() < 1e-6,
+                    "layer {id:?} advanced by {actual_step}, expected {expected_step}"
+                );
+            }
+            previous = current;
+        }
     }
 
     fn test_camera(active: bool) -> impl Bundle {
