@@ -2,14 +2,15 @@
 //!
 //! The Rock City preview starts with the sky off. F6 toggles a sky framed by the
 //! active Home perspective camera and lit by the Table's daylight sample. Its
-//! root and descendants despawn on Home exit.
+//! root and descendants despawn on Home exit. AETHERFALL_SKY_FLASHES=1 opts in
+//! to distant lightning when F6 creates the sky, subject to Reduce Motion.
 //!
 //! Soft cloud contact against the lower cliff needs the camera's depth prepass. While Home is
 //! displaying the sky on a backend with depth texture support, the sky supplies a
 //! `DepthPrepass` if the active camera needs one. It releases its prepass on camera
 //! changes, when toggled off and on Home exit.
 
-use std::time::Duration;
+use std::{ffi::OsStr, time::Duration};
 
 use bevy::{
     asset::{AssetApp, AssetEventSystems, AssetTrackingSystems},
@@ -28,13 +29,16 @@ use bevy::{
     transform::TransformSystems,
 };
 use gt_camera::OrbitCameraSystems;
-use gt_settings::{Actions, ReduceMotion, SettingsSystems, settings_closed};
+use gt_settings::{Actions, ReduceMotion, SettingsOpen, SettingsSystems, settings_closed};
 
 use crate::{
     Action, AetherfallPlugin, AppState,
     home::{NIGHT_PM, TableLight, driver::HomeLook, table_light_consumers},
-    pause::pause_closed,
+    pause::{MatchPhase, pause_closed},
+    ui_feedback::{FrameModal, settings_closed_at_frame_start},
 };
+
+use super::motion::flash_opacity;
 
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
 const DAY_PM: u32 = 1_000;
@@ -116,7 +120,14 @@ const CLOUDS: [CloudLayer; 2] = [
 ];
 
 #[derive(Component)]
-struct StormBackdrop;
+struct StormBackdrop {
+    flashes_enabled: bool,
+    flash_elapsed: Duration,
+}
+
+fn sky_flashes_enabled(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1"))
+}
 
 #[derive(Component)]
 struct SkyRoot;
@@ -185,6 +196,7 @@ struct SkyUniform {
     waterfall_uv: Vec4,
     // Palette blend from night (0) to the authored daylight (1).
     daylight: f32,
+    flash_opacity: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -209,6 +221,7 @@ impl SkyMaterial {
                 haze: 0.0,
                 waterfall_uv: Vec4::ZERO,
                 daylight: 1.0,
+                flash_opacity: 0.0,
             },
             kind,
         }
@@ -315,8 +328,10 @@ impl AetherfallPlugin {
             )
             .add_systems(
                 PostUpdate,
-                sync_sky_daylight
-                    .in_set(table_light_consumers())
+                (
+                    sync_sky_daylight.in_set(table_light_consumers()),
+                    sync_storm_flash,
+                )
                     .before(AssetEventSystems)
                     .run_if(in_state(AppState::Home)),
             );
@@ -375,7 +390,12 @@ fn spawn_sky(
 
     commands.spawn((
         Name::new("Storm backdrop"),
-        StormBackdrop,
+        StormBackdrop {
+            flashes_enabled: sky_flashes_enabled(
+                std::env::var_os("AETHERFALL_SKY_FLASHES").as_deref(),
+            ),
+            flash_elapsed: Duration::ZERO,
+        },
         ChildOf(root),
         Mesh3d(card.clone()),
         MeshMaterial3d(materials.add(SkyMaterial::new(LayerKind::Storm))),
@@ -477,6 +497,41 @@ fn drift_layers(
             drift.elapsed += delta;
             // The shader samples nonperiodic noise, so keep the phase unwrapped.
             material.layer.phase = (drift.elapsed.as_secs_f64() * f64::from(drift.rate)) as f32;
+        }
+    }
+}
+
+fn sync_storm_flash(
+    time: Res<Time<Virtual>>,
+    phase: Option<Res<State<MatchPhase>>>,
+    settings: Option<Res<SettingsOpen>>,
+    frame: Option<Res<FrameModal>>,
+    reduced: Option<Res<ReduceMotion>>,
+    mut backdrops: Query<(&mut StormBackdrop, &MeshMaterial3d<SkyMaterial>)>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    let paused = !pause_closed(phase)
+        || settings.is_some()
+        || frame.is_some_and(|frame| !settings_closed_at_frame_start(frame));
+    let reduced = reduced.is_some_and(|motion| motion.on());
+
+    // Sample even during a modal so Reduce Motion can clear a held flash.
+    for (mut backdrop, handle) in &mut backdrops {
+        if !backdrop.flashes_enabled {
+            continue;
+        }
+        let opacity = if reduced {
+            0.0
+        } else {
+            if !paused && !backdrop.is_added() {
+                backdrop.flash_elapsed = backdrop.flash_elapsed.saturating_add(time.delta());
+            }
+            flash_opacity(backdrop.flash_elapsed)
+        };
+        if let Some(mut material) = materials.get_mut(&handle.0)
+            && material.layer.flash_opacity != opacity
+        {
+            material.layer.flash_opacity = opacity;
         }
     }
 }
@@ -603,10 +658,10 @@ mod tests {
         mesh::VertexAttributeValues,
         render::{camera::camera_system, texture::ManualTextureViews},
         state::app::StatesPlugin,
+        time::TimeUpdateStrategy,
         window::{WindowCreated, WindowResized, WindowScaleFactorChanged},
     };
     use gt_camera::OrbitCamera;
-    use gt_settings::SettingsOpen;
 
     use crate::{
         camera::{FAR_M, STRATEGY_NEAR_M},
@@ -614,7 +669,6 @@ mod tests {
             driver::build_look,
             layout::{Place, builtin_table, table_orbit},
         },
-        pause::MatchPhase,
         tests::{FRAME, Scratch, key, launch_app_with, tap},
     };
 
@@ -810,6 +864,116 @@ mod tests {
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(FRAME));
         AetherfallPlugin::add_home_sky(&mut app);
         app
+    }
+
+    fn enable_test_sky(app: &mut App, opt_in: Option<&str>) {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        tap(app, KeyCode::F6);
+        // Supply the setup value without changing the environment of other tests.
+        let world = app.world_mut();
+        let mut backdrops = world.query::<&mut StormBackdrop>();
+        backdrops.single_mut(world).unwrap().flashes_enabled =
+            sky_flashes_enabled(opt_in.map(OsStr::new));
+    }
+
+    fn storm_flash_app(opt_in: Option<&str>) -> App {
+        let mut app = sky_app();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_max_delta(Duration::from_secs(60));
+        app.update();
+        enable_test_sky(&mut app, opt_in);
+        app
+    }
+
+    fn storm_flash_after(app: &mut App, millis: u64) -> f32 {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            millis,
+        )));
+        app.update();
+        let world = app.world_mut();
+        let mut layers = world.query::<&MeshMaterial3d<SkyMaterial>>();
+        let materials = world.resource::<Assets<SkyMaterial>>();
+        let mut storm = None;
+        for handle in layers.iter(world) {
+            let material = materials.get(&handle.0).unwrap();
+            if material.kind == LayerKind::Storm {
+                assert!(storm.replace(material.layer.flash_opacity).is_none());
+            } else {
+                assert_eq!(material.layer.flash_opacity, 0.0);
+            }
+        }
+        storm.unwrap()
+    }
+
+    #[test]
+    fn opted_in_storm_flashes_on_the_shared_schedule() {
+        let mut app = storm_flash_app(Some("1"));
+        assert_eq!(storm_flash_after(&mut app, 18_000), 0.0);
+        assert_eq!(storm_flash_after(&mut app, 200), 0.25);
+        assert_eq!(storm_flash_after(&mut app, 200), 0.0);
+        assert_eq!(storm_flash_after(&mut app, 26_800), 0.25);
+    }
+
+    #[test]
+    fn storm_flashes_require_an_exact_opt_in() {
+        for disabled in [None, Some("0"), Some("true"), Some("1 ")] {
+            assert!(!sky_flashes_enabled(disabled.map(OsStr::new)));
+        }
+        let mut app = storm_flash_app(None);
+        assert_eq!(storm_flash_after(&mut app, 18_200), 0.0);
+        assert_eq!(storm_flash_after(&mut app, 27_000), 0.0);
+    }
+
+    #[test]
+    fn storm_flash_holds_through_pause_and_settings_without_catchup() {
+        let mut app = storm_flash_app(Some("1"));
+        let held = storm_flash_after(&mut app, 18_100);
+        assert_eq!(held, 0.1875);
+
+        app.insert_resource(State::new(MatchPhase::PauseMenu));
+        assert_eq!(storm_flash_after(&mut app, 1_000), held);
+        app.insert_resource(State::new(MatchPhase::Running));
+        app.insert_resource(SettingsOpen);
+        assert_eq!(storm_flash_after(&mut app, 1_000), held);
+        app.world_mut().remove_resource::<SettingsOpen>();
+
+        assert_eq!(storm_flash_after(&mut app, 100), 0.25);
+        assert_eq!(storm_flash_after(&mut app, 200), 0.0);
+    }
+
+    #[test]
+    fn reduce_motion_clears_an_active_storm_flash_even_in_settings() {
+        let mut app = storm_flash_app(Some("1"));
+        assert_eq!(storm_flash_after(&mut app, 18_100), 0.1875);
+        app.insert_resource(SettingsOpen);
+        app.insert_resource(ReduceMotion {
+            setting: true,
+            ..default()
+        });
+        assert_eq!(storm_flash_after(&mut app, 0), 0.0);
+        app.world_mut().remove_resource::<SettingsOpen>();
+        app.insert_resource(ReduceMotion {
+            forced: true,
+            ..default()
+        });
+        assert_eq!(storm_flash_after(&mut app, 1_000), 0.0);
+        app.insert_resource(ReduceMotion::default());
+        assert_eq!(storm_flash_after(&mut app, 100), 0.25);
+    }
+
+    #[test]
+    fn storm_flash_clock_resets_when_f6_recreates_the_sky() {
+        let mut app = storm_flash_app(Some("1"));
+        assert_eq!(storm_flash_after(&mut app, 18_200), 0.25);
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        tap(&mut app, KeyCode::F6);
+        assert_sky(&mut app, false);
+        enable_test_sky(&mut app, Some("1"));
+        assert_eq!(storm_flash_after(&mut app, 0), 0.0);
+        assert_eq!(storm_flash_after(&mut app, 18_200), 0.25);
     }
 
     #[derive(Debug, PartialEq)]

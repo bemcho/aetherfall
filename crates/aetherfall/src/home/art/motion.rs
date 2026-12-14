@@ -130,7 +130,7 @@ fn steam_offset(age: f32, workshop: usize, slot: usize) -> [f32; 3] {
     ]
 }
 
-fn flash_opacity(elapsed: Duration) -> f32 {
+pub(super) fn flash_opacity(elapsed: Duration) -> f32 {
     let Some(seconds_since_first) = elapsed.as_secs().checked_sub(FLASH_FIRST_S) else {
         return 0.0;
     };
