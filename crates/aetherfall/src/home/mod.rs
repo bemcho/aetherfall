@@ -22,17 +22,25 @@ pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
 )]
 mod browser;
 pub mod driver;
-#[cfg(test)]
-#[allow(dead_code, reason = "the live Home HUD mounts in M9 Task 10")]
+#[allow(
+    dead_code,
+    reason = "the fly-to helpers and some markers serve the selection panel, which waits for Home picking"
+)]
 mod hud;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+#[allow(
+    dead_code,
+    reason = "the selection panel's markers wait for Home picking to select a place"
+)]
 mod hud_alerts;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+#[allow(
+    dead_code,
+    reason = "some number formats serve only the selection panel, which waits for Home picking"
+)]
 mod hud_format;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
+#[allow(
+    dead_code,
+    reason = "the selection views wait for Home picking to select a place"
+)]
 mod hud_model;
 mod input;
 #[cfg(test)]
@@ -49,10 +57,9 @@ mod news_panel;
 #[cfg(test)]
 pub(crate) use news_panel::TestNewsCache;
 pub(crate) use news_panel::no_news_panel;
-#[cfg(test)]
 #[allow(
     dead_code,
-    reason = "the Home pick systems wait for interactive place views"
+    reason = "the HUD reads the selection; the Home pick systems wait for interactive place views"
 )]
 mod pick;
 #[cfg(test)]
@@ -93,9 +100,11 @@ use self::{driver::HomeLook, scene::FactionMarks, text::HomeText};
 use crate::tests::Scratch;
 
 const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+// The Home clock owns the light in live Home play, so F4 is Rock City's alone.
+const LIVE_TO_BATTLE: &str = "F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
-// Leave the top row to the battle clock and tide status.
-const BATTLE_HINT_TOP_PX: f32 = 52.0;
+// Leave the top row to the battle clock and tide status, or to the Home date line.
+const BELOW_TOP_ROW_PX: f32 = 52.0;
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HomeSystems {
@@ -109,16 +118,42 @@ pub(crate) fn table_light_consumers() -> impl SystemSet {
     art::glow::UpdateGlow
 }
 
+/// What a launch shows at Home: the owner's Rock City preview, or live Home play started with
+/// `--home`, `--new` or `--continue`.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeMode {
+    RockCity,
+    Live,
+}
+
+impl HomeMode {
+    pub(crate) fn of(flags: &Flags) -> Self {
+        if flags.home || flags.home_new || flags.home_continue {
+            Self::Live
+        } else {
+            Self::RockCity
+        }
+    }
+}
+
 /// A scene root that despawns with its descendants when Home exits.
 #[derive(Component)]
 #[require(DespawnOnExit<AppState> = DespawnOnExit(AppState::Home))]
 pub struct HomeScene;
 
-/// Registers the Table scene and the schedules used by Home systems.
+/// Registers the Table scene and the schedules used by Home systems. Live Home play also mounts
+/// the clock-driven daylight, the HUD and the start card's Enter key.
 pub fn add_home(app: &mut App, flags: &Flags) {
+    let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
     input::add_input(app);
-    app.add_systems(OnEnter(AppState::Home), spawn_home)
+    if mode == HomeMode::Live {
+        light::add_light(app);
+        hud::add_hud(app);
+        input::add_begin_key(app);
+    }
+    app.insert_resource(mode)
+        .add_systems(OnEnter(AppState::Home), spawn_home)
         .configure_sets(
             FixedUpdate,
             HomeSystems::Step.run_if(in_state(AppState::Home)),
@@ -155,10 +190,11 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
                 .run_if(settings_closed()),
         );
     preview::add(app);
-    if !flags.home && !flags.home_new && !flags.home_continue {
-        app.add_systems(OnEnter(AppState::Home), preview::seed_rock_city);
-    }
     preview_light::add(app);
+    if HomeMode::of(flags) == HomeMode::RockCity {
+        app.add_systems(OnEnter(AppState::Home), preview::seed_rock_city);
+        preview_light::add_samples(app);
+    }
     art::glow::add_glow(app);
     art::surface::add(app);
     steam::add(app);
@@ -219,35 +255,75 @@ fn spawn_home(
     info!("Home ready");
 }
 
-fn spawn_hint(mut commands: Commands, state: Res<State<AppState>>, theme: Res<UiTheme>) {
-    let state = *state.get();
-    let margin = Val::Px(PANEL_MARGIN_PX);
-    let mut node = Node {
-        position_type: PositionType::Absolute,
-        ..default()
-    };
-    let hint = if state == AppState::Home {
-        node.left = margin;
-        node.top = margin;
-        node.max_width = Val::Percent(90.0);
-        node.overflow = Overflow::clip();
-        TO_BATTLE
-    } else {
-        node.right = margin;
-        node.top = Val::Px(BATTLE_HINT_TOP_PX);
-        TO_ROCK_CITY
-    };
-    let mut hint = commands.spawn((
-        widgets::chip_at(
+/// The key hint chip of one scene: its words, their size and its corner.
+struct KeyHint {
+    words: &'static str,
+    text_px: f32,
+    node: Node,
+}
+
+impl KeyHint {
+    fn at_home(words: &'static str, place: impl FnOnce(&mut Node)) -> Self {
+        let mut node = Node {
+            position_type: PositionType::Absolute,
+            max_width: Val::Percent(90.0),
+            overflow: Overflow::clip(),
+            ..default()
+        };
+        place(&mut node);
+        Self {
+            words,
+            text_px: widgets::SMALL_TEXT_PX,
             node,
+        }
+    }
+
+    fn rock_city() -> Self {
+        let margin = Val::Px(PANEL_MARGIN_PX);
+        Self::at_home(TO_BATTLE, |node| (node.left, node.top) = (margin, margin))
+    }
+
+    /// Live Home play keeps the top left corner for the HUD's purse.
+    fn live_home() -> Self {
+        let margin = Val::Px(PANEL_MARGIN_PX);
+        Self::at_home(LIVE_TO_BATTLE, |node| {
+            (node.right, node.bottom) = (margin, margin);
+        })
+    }
+
+    fn battle() -> Self {
+        Self {
+            words: TO_ROCK_CITY,
+            text_px: widgets::TEXT_PX,
+            node: Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(PANEL_MARGIN_PX),
+                top: Val::Px(BELOW_TOP_ROW_PX),
+                ..default()
+            },
+        }
+    }
+}
+
+fn spawn_hint(
+    mut commands: Commands,
+    state: Res<State<AppState>>,
+    mode: Res<HomeMode>,
+    theme: Res<UiTheme>,
+) {
+    let state = *state.get();
+    let hint = match (state, *mode) {
+        (AppState::Home, HomeMode::RockCity) => KeyHint::rock_city(),
+        (AppState::Home, HomeMode::Live) => KeyHint::live_home(),
+        _ => KeyHint::battle(),
+    };
+    let mut chip = commands.spawn((
+        widgets::chip_at(
+            hint.node,
             widgets::label(
                 &theme,
-                hint,
-                if state == AppState::Home {
-                    widgets::SMALL_TEXT_PX
-                } else {
-                    widgets::TEXT_PX
-                },
+                hint.words,
+                hint.text_px,
                 UiFont::BodyMedium,
                 UiTheme::PRIMARY_TEXT,
             ),
@@ -256,9 +332,9 @@ fn spawn_hint(mut commands: Commands, state: Res<State<AppState>>, theme: Res<Ui
         GlobalZIndex(1),
     ));
     if state == AppState::Home {
-        hint.insert(HomeScene);
+        chip.insert(HomeScene);
     } else {
-        hint.insert(DespawnOnExit(state));
+        chip.insert(DespawnOnExit(state));
     }
 }
 
@@ -323,6 +399,16 @@ pub(crate) fn home_app_with(sim: af_home::sim::HomeSim) -> App {
     game.sim = sim;
     game.speed = HomeSpeed::Paused;
     game.outbox.clear();
+    app
+}
+
+/// A live `--home --new` launch with its save in the test's scratch folder, entered once.
+#[cfg(test)]
+pub(crate) fn live_home_app(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> App {
+    let save = scratch.0.join("home-save.ron");
+    let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
+    let mut app = crate::tests::launch_app_with(scratch, &flags, prepare);
+    app.update();
     app
 }
 
