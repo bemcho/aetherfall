@@ -12,6 +12,11 @@
 //! pick; "Assign both Benches" sends the picks' commands, which the driver applies at the held
 //! tick. Esc closes it with no commands.
 //!
+//! The free-use panel once the lamp is out (M14 Task 9; no mockup, V2 L1550, L1578): one row per
+//! free-use button, its price and what it moves; a button the purse cannot pay for is disabled.
+//! "Later" puts the panel aside until a fly to the Covenant lamp, which the free-use alert's click
+//! and Tab make, shows it again.
+//!
 //! Enter presses the default button of the topmost open card (HA 3.26 Keys).
 
 use af_cards::use_row::Area;
@@ -30,14 +35,18 @@ use gt_settings::{SettingsSystems, settings_closed};
 use super::{
     HomeScene, HomeSystems,
     driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
+    hud::fly_to,
+    layout::Place,
     text::{
-        BenchPanel, BenchRow, HomeText, Pick, SayCardText, TenderCardText, TenderColumn,
-        bench_panel, panel_commands, say_card, tender_card_text, was_fixed_line,
+        BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
+        UseButtonText, bench_panel, panel_commands, say_card, tender_card_text, use_button_lines,
+        use_object_name, was_fixed_line,
     },
     views::confirm_label,
 };
 use crate::{
     AppState,
+    driver::LookAt,
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{ButtonLook, ButtonState, Elevation, UiFont, UiTheme},
@@ -72,6 +81,9 @@ const BENCH_TITLE_PX: f32 = 20.0;
 const BENCH_HEADING_PX: f32 = 14.0;
 const OPTION_HEIGHT_PX: f32 = 48.0;
 const OPTION_PAD: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(6.0));
+const OPTION_LINE_GAP_PX: f32 = 2.0;
+// The free-use panel has no mockup: it takes Board 11's dialog width.
+const FREE_USE_PANEL_WIDTH_PX: f32 = 520.0;
 // Above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
 
@@ -135,8 +147,36 @@ struct BenchOption {
 #[derive(Component)]
 struct AssignButton;
 
+/// The free-use panel: it shows while `Prompt::FreeUse` is open and "Later" has not put it aside.
+#[derive(Component)]
+pub struct FreeUsePanel;
+
+/// A free-use button; its id is the use it builds. Its Activate observer sends `BuildUse`.
+#[derive(Component)]
+pub struct FreeUseButton(pub String);
+
+/// What the free-use panel shows; it is rebuilt when a build or the purse changes it.
+#[derive(Component, Clone, PartialEq, Eq, Debug)]
+struct FreeUseRows(Vec<FreeUseRow>);
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct FreeUseRow {
+    use_id: String,
+    words: UseButtonText,
+}
+
+#[derive(Component)]
+struct LaterButton;
+
+/// Whether "Later" has put the free-use panel aside.
+#[derive(Resource, Default)]
+struct FreeUseLater(bool);
+
 pub fn add_cards(app: &mut App) {
+    // The free-use panel reads the flies the alerts make; the HUD registers them in live play.
     app.add_message::<OpenTenderCard>()
+        .add_message::<LookAt>()
+        .init_resource::<FreeUseLater>()
         .add_systems(
             Update,
             press_the_default_button_on_enter
@@ -168,6 +208,9 @@ pub fn add_cards(app: &mut App) {
                 show_the_bench_picks,
                 hold_the_clock_while_the_bench_panel_is_open
                     .run_if(any_with_component::<BenchPanelCard>),
+                show_the_free_use_panel_again,
+                forget_later_once_the_free_use_closes,
+                show_the_free_use_panel,
             )
                 .chain()
                 .in_set(HomeSystems::Sync)
@@ -463,14 +506,16 @@ fn spawn_bench_options(
             Pickable::IGNORE,
         ))
         .id();
-    for (pick, label) in &row.options {
+    for (pick, words) in &row.options {
         let node = Node {
             min_height: Val::Px(OPTION_HEIGHT_PX),
             padding: OPTION_PAD,
-            align_items: AlignItems::Center,
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::Center,
+            row_gap: Val::Px(OPTION_LINE_GAP_PX),
             ..default()
         };
-        commands
+        let option = commands
             .spawn((
                 ChildOf(list),
                 BenchOption {
@@ -478,15 +523,36 @@ fn spawn_bench_options(
                     pick: pick.clone(),
                 },
                 choice_card(node, pick == row.default_pick()),
-                children![widgets::label(
-                    theme,
-                    label,
-                    widgets::TEXT_PX,
-                    UiFont::BodyMedium,
-                    UiTheme::PRIMARY_TEXT,
-                )],
             ))
-            .observe(pick_bench_option);
+            .observe(pick_bench_option)
+            .id();
+        spawn_pick_words(commands, option, theme, words);
+    }
+}
+
+/// The pick's label, and under it a Ready a use row's bench-days (MOCK SayCard).
+fn spawn_pick_words(commands: &mut Commands, option: Entity, theme: &UiTheme, words: &PickWords) {
+    commands.spawn((
+        ChildOf(option),
+        widgets::label(
+            theme,
+            &words.label,
+            widgets::TEXT_PX,
+            UiFont::BodyMedium,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    if let Some(meta) = &words.meta {
+        commands.spawn((
+            ChildOf(option),
+            widgets::label(
+                theme,
+                meta,
+                widgets::SMALL_TEXT_PX,
+                UiFont::Body,
+                UiTheme::SECONDARY_TEXT,
+            ),
+        ));
     }
 }
 
@@ -1133,6 +1199,198 @@ fn spawn_tender_buttons(commands: &mut Commands, footer: Entity, theme: &UiTheme
         .observe(confirm_seal);
 }
 
+fn free_use_open(sim: &HomeSim) -> bool {
+    sim.ledger().prompts.contains(&Prompt::FreeUse)
+}
+
+/// One row per free-use button, in the order the sim gives them.
+fn free_use_rows(sim: &HomeSim, text: &HomeText) -> Vec<FreeUseRow> {
+    let purse = sim.ledger().aether;
+    sim.buttons()
+        .iter()
+        .map(|button| {
+            let use_name = use_object_name(&button.use_id, sim.data());
+            FreeUseRow {
+                use_id: button.use_id.clone(),
+                words: use_button_lines(button, use_name, purse, text),
+            }
+        })
+        .collect()
+}
+
+/// The panel shows the buttons while the free use is open and not put aside, after a load too,
+/// and is rebuilt when a build or the purse changes its rows.
+fn show_the_free_use_panel(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    later: Res<FreeUseLater>,
+    shown: Query<(Entity, &FreeUseRows)>,
+) {
+    let wanted = (free_use_open(&game.sim) && !later.0)
+        .then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)))
+        .filter(|rows| !rows.0.is_empty());
+    if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
+        return;
+    }
+    for (panel, _) in &shown {
+        commands.entity(panel).despawn();
+    }
+    if let Some(rows) = wanted {
+        spawn_free_use_panel(&mut commands, &theme, &look.text, rows);
+    }
+}
+
+/// A fly to the Covenant lamp, which the free-use alert's click and Tab make (M11, H10), shows
+/// the panel again after "Later".
+fn show_the_free_use_panel_again(
+    mut flies: MessageReader<LookAt>,
+    look: Res<HomeLook>,
+    mut later: ResMut<FreeUseLater>,
+) {
+    let lamp = fly_to(&look.table, Place::CovenantLamp);
+    if flies.read().any(|fly| looks_at_the_same_spot(fly, &lamp)) && later.0 {
+        later.0 = false;
+    }
+}
+
+fn looks_at_the_same_spot(a: &LookAt, b: &LookAt) -> bool {
+    (a.x_m, a.y_m, a.distance_m) == (b.x_m, b.y_m, b.distance_m)
+}
+
+/// "Later" lasts only while the free use is open.
+fn forget_later_once_the_free_use_closes(game: Res<HomeGame>, mut later: ResMut<FreeUseLater>) {
+    if later.0 && !free_use_open(&game.sim) {
+        later.0 = false;
+    }
+}
+
+/// A button the purse can pay for sends its build once; a disabled one does nothing (V2 L1550).
+fn build_the_use(
+    activate: On<Activate>,
+    buttons: Query<&FreeUseButton, Without<InteractionDisabled>>,
+    mut game: ResMut<HomeGame>,
+) {
+    let Ok(button) = buttons.get(activate.entity) else {
+        return;
+    };
+    let build = HomeAction::BuildUse {
+        use_id: button.0.clone(),
+    };
+    if !game.outbox.contains(&build) {
+        game.outbox.push(build);
+    }
+}
+
+fn put_the_free_use_panel_aside(_activate: On<Activate>, mut later: ResMut<FreeUseLater>) {
+    later.0 = true;
+}
+
+/// The title, one row per button, then the note beside "Later", the default.
+fn spawn_free_use_panel(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    rows: FreeUseRows,
+) {
+    let card = spawn_card_root(commands, FREE_USE_PANEL_WIDTH_PX, FreeUsePanel);
+    commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            text.line("free_use_title"),
+            TITLE_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    for row in &rows.0 {
+        spawn_free_use_row(commands, card, theme, text, row);
+    }
+    let footer = spawn_footer(
+        commands,
+        card,
+        theme,
+        &[text.line("free_use_note").to_owned()],
+    );
+    commands
+        .spawn((
+            ChildOf(footer),
+            widgets::button(theme, text.line("free_use_later"), LaterButton),
+            DefaultButton,
+        ))
+        .observe(put_the_free_use_panel_aside);
+    commands.entity(card).insert(rows);
+}
+
+/// A ruled row: the button, its price ("Not enough Aether" beside a price the purse cannot pay)
+/// and what the build moves.
+fn spawn_free_use_row(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    text: &HomeText,
+    row: &FreeUseRow,
+) {
+    let words = &row.words;
+    let ruled = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+                padding: UiRect::top(Val::Px(CARD_GAP_PX)),
+                border: UiRect::top(Val::Px(1.0)),
+                ..default()
+            },
+            BorderColor::all(UiTheme::PANEL_BORDER),
+            Pickable::IGNORE,
+        ))
+        .id();
+    let mut button = commands.spawn((
+        ChildOf(ruled),
+        widgets::button(theme, &words.title, FreeUseButton(row.use_id.clone())),
+    ));
+    button.observe(build_the_use);
+    if !words.affordable {
+        button.insert(InteractionDisabled);
+    }
+    let price = commands.spawn((ChildOf(ruled), widgets::row())).id();
+    commands.spawn((
+        ChildOf(price),
+        widgets::label(
+            theme,
+            &words.price,
+            widgets::TEXT_PX,
+            UiFont::Mono,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    if !words.affordable {
+        commands.spawn((
+            ChildOf(price),
+            widgets::label(
+                theme,
+                text.line("free_use_short"),
+                widgets::TEXT_PX,
+                UiFont::Body,
+                UiTheme::SECONDARY_TEXT,
+            ),
+        ));
+    }
+    wrapped(commands.spawn((
+        ChildOf(ruled),
+        widgets::label(
+            theme,
+            &words.effect,
+            widgets::TEXT_PX,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ),
+    )));
+}
+
 /// Long lines wrap at word boundaries; `widgets::label` keeps a line whole.
 fn wrapped(mut label: EntityCommands) {
     label.insert(TextLayout::linebreak(LineBreak::WordBoundary));
@@ -1157,9 +1415,10 @@ mod tests {
         ids::BenchId,
         jobs::JobChoice,
         ledger::DiscoveryState,
-        testkit::{home, run_to_tick, start_day1},
+        testkit::{from_state, home, run_to_tick, start_day1, state_of},
         time::dusk_of,
     };
+    use af_sim::fixed::aether;
 
     use super::*;
     use crate::{
@@ -1506,5 +1765,158 @@ mod tests {
             game(&app).sim.ledger().discoveries["PLA-2c"],
             DiscoveryState::Sealed
         );
+    }
+
+    /// Home loaded from the staged save `free_use_d46`: the lamp out at the dawn of day 46, Season
+    /// Board readied, the purse able to pay for Fallow Trim.
+    fn free_use_sim() -> HomeSim {
+        let sim = staged_save("free_use_d46");
+        let ledger = sim.ledger();
+        assert!(ledger.prompts.contains(&Prompt::FreeUse));
+        assert!(
+            ledger
+                .covenant
+                .as_ref()
+                .is_some_and(|covenant| covenant.out)
+        );
+        assert_eq!(ledger.readied.iter().collect::<Vec<_>>(), ["PLA-2c.People"]);
+        assert!(ledger.aether >= aether(100));
+        sim
+    }
+
+    fn free_use_app(sim: HomeSim) -> App {
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.update();
+        app
+    }
+
+    /// The free-use panel's descendants, depth first in child order: the order they show in.
+    fn panel_parts(app: &mut App) -> Vec<Entity> {
+        fn walk(world: &World, entity: Entity, found: &mut Vec<Entity>) {
+            for child in world.get::<Children>(entity).into_iter().flatten() {
+                found.push(*child);
+                walk(world, *child, found);
+            }
+        }
+        let panel = the_one::<FreeUsePanel>(app);
+        let mut found = Vec::new();
+        walk(app.world(), panel, &mut found);
+        found
+    }
+
+    /// The panel's buttons in the order they show, with their use ids.
+    fn free_use_buttons(app: &mut App) -> Vec<(Entity, String)> {
+        let parts = panel_parts(app);
+        let world = app.world();
+        parts
+            .into_iter()
+            .filter_map(|entity| {
+                let button = world.get::<FreeUseButton>(entity)?;
+                Some((entity, button.0.clone()))
+            })
+            .collect()
+    }
+
+    fn panel_texts(app: &mut App) -> Vec<String> {
+        let parts = panel_parts(app);
+        let world = app.world();
+        parts
+            .into_iter()
+            .filter_map(|entity| world.get::<Text>(entity).map(|text| text.0.clone()))
+            .collect()
+    }
+
+    fn ids(buttons: &[(Entity, String)]) -> Vec<&str> {
+        buttons.iter().map(|(_, id)| id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_free_use_panel_lists_both_buttons_in_order() {
+        let mut app = free_use_app(free_use_sim());
+        assert_eq!(count::<FreeUsePanel>(&mut app), 1);
+        let buttons = free_use_buttons(&mut app);
+        assert_eq!(ids(&buttons), ["PLA-2c.People", "PLA-2c.Planet"]);
+        let texts = panel_texts(&mut app);
+        for words in [
+            "Free use",
+            "Build Season Board",
+            "free (readied)",
+            "Build Fallow Trim",
+            "100 Aether",
+            "Hearth +1, Guard -1, Aether +3 a day. No Mark.",
+            "Built at once. Gains at half, rounded down; losses in full.",
+            "Later",
+        ] {
+            assert!(texts.iter().any(|text| text == words), "{words}: {texts:?}");
+        }
+        assert!(!texts.iter().any(|text| text == "Not enough Aether"));
+    }
+
+    #[test]
+    fn pressing_a_free_use_button_pushes_build_use() {
+        let mut app = free_use_app(free_use_sim());
+        let purse = game(&app).sim.ledger().aether;
+        let (first, _) = free_use_buttons(&mut app)[0].clone();
+        app.world_mut().trigger(Activate { entity: first });
+        app.world_mut().trigger(Activate { entity: first });
+        assert_eq!(
+            game(&app).outbox,
+            [HomeAction::BuildUse {
+                use_id: "PLA-2c.People".into()
+            }]
+        );
+        frames(&mut app, 5);
+        let sim = &game(&app).sim;
+        assert!(af_home::testkit::refusal(sim.events()).is_none());
+        assert!(
+            sim.ledger()
+                .built
+                .iter()
+                .any(|built| built.use_id == "PLA-2c.People")
+        );
+        assert_eq!(sim.ledger().aether, purse, "a readied use is free");
+        assert_eq!(ids(&free_use_buttons(&mut app)), ["PLA-2c.Planet"]);
+    }
+
+    #[test]
+    fn a_button_the_purse_cannot_pay_for_does_nothing() {
+        let sim = free_use_sim();
+        let mut state = state_of(&sim);
+        state.ledger.aether = aether(100) - 1;
+        let short = from_state(sim.data().clone(), sim.setup().clone(), state);
+        let mut app = free_use_app(short);
+        let buttons = free_use_buttons(&mut app);
+        let (trim, _) = buttons[1].clone();
+        assert!(app.world().get::<InteractionDisabled>(trim).is_some());
+        assert!(
+            app.world()
+                .get::<InteractionDisabled>(buttons[0].0)
+                .is_none()
+        );
+        assert!(
+            panel_texts(&mut app)
+                .iter()
+                .any(|text| text == "Not enough Aether")
+        );
+        app.world_mut().trigger(Activate { entity: trim });
+        assert!(game(&app).outbox.is_empty());
+    }
+
+    #[test]
+    fn later_puts_the_panel_aside_until_a_fly_to_the_lamp() {
+        let mut app = free_use_app(free_use_sim());
+        let later = the_one::<LaterButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: later });
+        frames(&mut app, 3);
+        assert_eq!(count::<FreeUsePanel>(&mut app), 0);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::FreeUse));
+        assert!(game(&app).outbox.is_empty());
+
+        let table = &app.world().resource::<HomeLook>().table;
+        let to_the_lamp = fly_to(table, Place::CovenantLamp);
+        app.world_mut().write_message(to_the_lamp);
+        frames(&mut app, 2);
+        assert_eq!(count::<FreeUsePanel>(&mut app), 1);
     }
 }

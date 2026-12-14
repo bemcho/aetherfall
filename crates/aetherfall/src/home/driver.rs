@@ -222,7 +222,7 @@ fn step_home(mut game: ResMut<HomeGame>, mut messages: MessageWriter<HomeEventMs
     }
     for _ in 0..game.steps_due() {
         game.step(&mut messages);
-        if game.opened_the_tender() || game.proved_research() {
+        if game.opened_a_pausing_prompt() || game.proved_research() {
             game.pause_for_the_player();
             break;
         }
@@ -288,11 +288,15 @@ impl HomeGame {
         self.emit_events(tick, messages);
     }
 
-    /// Whether the last step opened the Tender card, a prompt that does not hold the clock.
-    fn opened_the_tender(&self) -> bool {
-        self.sim
-            .events()
-            .contains(&HomeEvent::PromptOpened(Prompt::Tender))
+    /// Whether the last step opened a prompt that does not hold the clock but waits for the
+    /// player: the Tender card, or the free-use buttons once the lamp is out (M14).
+    fn opened_a_pausing_prompt(&self) -> bool {
+        self.sim.events().iter().any(|event| {
+            matches!(
+                event,
+                HomeEvent::PromptOpened(Prompt::Tender | Prompt::FreeUse)
+            )
+        })
     }
 
     /// Whether the last step finished a Research project: Long Count's proof in M10.
@@ -300,8 +304,8 @@ impl HomeGame {
         finishes_research(self.sim.events())
     }
 
-    /// Live Home pauses itself on the Tender prompt and on a Research proof, so the player can
-    /// read the card and see the proof (HA H23). A replay never pauses itself.
+    /// Live Home pauses itself on the Tender and free-use prompts and on a Research proof, so the
+    /// player can read the card and see the proof (HA H23). A replay never pauses itself.
     fn pause_for_the_player(&mut self) {
         self.speed = HomeSpeed::Paused;
         info!("Home speed: paused");
@@ -480,8 +484,8 @@ mod tests {
         ledger::DiscoveryState,
         rate::FIXED_STEPS_PER_HOME_TICK,
         testkit::{run_to_tick, start_day1},
-        time::dusk_of,
-        trace::{HOME_LAYOUT_VERSION, run_log},
+        time::{dawn_of, dusk_of},
+        trace::{HOME_LAYOUT_VERSION, replay_steps, run_log},
     };
     use af_sim::fixed::aether;
     use bevy::{input_focus::InputFocus, time::TimeUpdateStrategy};
@@ -611,6 +615,36 @@ mod tests {
         assert_eq!(game(&app).speed, HomeSpeed::Paused);
         frames(&mut app, 20);
         assert_eq!(game(&app).sim.tick(), proof_step + 1);
+    }
+
+    /// The staged save `free_use_d46`'s log replayed to the dawn of day 46, one step before the lamp
+    /// goes out and the free-use buttons open.
+    fn before_the_free_use() -> HomeSim {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/home/saves/free_use_d46.log");
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let log = HomeLog::from_text(&text).unwrap();
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+        replay_steps(&mut sim, &log, dawn_of(46), |_, _| {});
+        assert_eq!(sim.tick(), dawn_of(46));
+        assert!(!sim.ledger().prompts.contains(&Prompt::FreeUse));
+        sim
+    }
+
+    #[test]
+    fn the_free_use_prompt_pauses_the_clock() {
+        let lamp_out = dawn_of(46);
+        let mut app = home_app_with(before_the_free_use());
+        set_speed(&mut app, HomeSpeed::One);
+
+        reach_tick(&mut app, lamp_out + 1);
+        assert!(
+            game(&app)
+                .sim
+                .events()
+                .contains(&HomeEvent::PromptOpened(Prompt::FreeUse))
+        );
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
     }
 
     #[test]

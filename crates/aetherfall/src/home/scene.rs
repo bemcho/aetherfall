@@ -677,9 +677,14 @@ fn move_sealed_case(
     }
 }
 
-/// A built use's prop on the Table (V2 L1546, R28).
+/// A built use's prop on the Table (V2 L1546, R28): one per `ledger.built` entry, whether the
+/// Say or a free-use button built it (M14 Task 9).
 #[derive(Component)]
 pub struct UseProp;
+
+/// The Season Board's prop, the board of day-tiles beside the Weigh House (V2 L3424).
+#[derive(Component)]
+pub struct SeasonBoardProp;
 
 /// The covenant use's ribbon, in its area's colour, while the lamp burns (V2 L1928, R28).
 #[derive(Component)]
@@ -984,6 +989,7 @@ impl PropKit<'_, '_, '_> {
             .id();
         match &prop.kind {
             PropKind::SeasonBoard { tiles, flipped } => {
+                self.commands.entity(entity).insert(SeasonBoardProp);
                 self.spawn_season_board(entity, *tiles, *flipped);
             }
             PropKind::FallowTrim { raised, step_m } => {
@@ -1213,14 +1219,16 @@ pub(super) fn label_at(point: Vec3, theme: &UiTheme, text: &str, colour: Color) 
 #[cfg(test)]
 mod tests {
     use af_home::{
+        command::{HomeAction, Prompt},
         sim::HomeSim,
-        testkit::{Staged, from_state, staged, state_of},
+        testkit::{Staged, from_state, refusal, staged, state_of},
     };
     use bevy::{camera::primitives::MeshAabb, text::FontSize};
 
     use super::super::{
         covenant_scene::say_homes::{after_the_say, staged_save},
         home_app_mounting,
+        hud::{StackRowButton, add_hud},
         hud_model::hud_model,
         layout::builtin_table,
     };
@@ -1736,5 +1744,78 @@ mod tests {
             prop_label_lines(&mut app),
             ["Count House tables: Planetary research 20% faster"]
         );
+    }
+
+    /// Home loaded from the staged save `free_use_d46`: the lamp out at the dawn of day 46, the
+    /// Say's Season Tables standing and Season Board readied.
+    fn free_use_sim() -> HomeSim {
+        let sim = staged_save("free_use_d46");
+        let ledger = sim.ledger();
+        assert!(ledger.prompts.contains(&Prompt::FreeUse));
+        assert!(
+            ledger
+                .covenant
+                .as_ref()
+                .is_some_and(|covenant| covenant.out)
+        );
+        assert_eq!(ledger.built.len(), 1);
+        assert_eq!(ledger.built[0].use_id, "PLA-2c.Science");
+        assert!(ledger.marks.is_empty());
+        sim
+    }
+
+    #[test]
+    fn a_button_build_adds_its_prop_without_a_ribbon() {
+        let mut app = props_app(free_use_sim());
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(count::<SeasonBoardProp>(&mut app), 0);
+        // The Say's prop lost its ribbon when the lamp went out (V2 L1928).
+        assert_eq!(prop_ribbons(&mut app), 0);
+
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::BuildUse {
+                use_id: "PLA-2c.People".into(),
+            });
+        for _ in 0..5 {
+            app.update();
+        }
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert!(refusal(sim.events()).is_none());
+        assert_eq!(sim.ledger().built.len(), 2);
+        assert_eq!(count::<UseProp>(&mut app), 2);
+        assert_eq!(count::<SeasonBoardProp>(&mut app), 1);
+        assert_eq!(prop_ribbons(&mut app), 0);
+        // A button sets no Mark, so no notice board (V2 L2026).
+        assert_eq!(count::<NoticeBoard>(&mut app), 0);
+        assert_eq!(
+            prop_label_lines(&mut app),
+            ["Count House tables: Planetary research 20% faster"]
+        );
+    }
+
+    #[test]
+    fn a_lamp_that_is_out_shows_out_and_no_stack_row() {
+        let mut app = home_app_mounting(free_use_sim(), |app| {
+            add_hud(app);
+            add_sealed_case(app);
+        });
+        app.update();
+        let model = app.world().resource::<HudState>().0.as_ref().unwrap();
+        assert!(model.stack.is_none());
+        assert_eq!(model.lamp.lit, 0);
+        let world = app.world_mut();
+        let rows: Vec<Visibility> = world
+            .query_filtered::<&Visibility, With<StackRowButton>>()
+            .iter(world)
+            .copied()
+            .collect();
+        assert_eq!(rows, [Visibility::Hidden]);
+        let plate = world
+            .query_filtered::<&Children, With<LampPlate>>()
+            .single(world)
+            .unwrap()[0];
+        assert_eq!(world.get::<Text>(plate).unwrap().0, "Out");
     }
 }

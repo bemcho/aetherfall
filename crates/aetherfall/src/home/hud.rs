@@ -1,5 +1,6 @@
 //! The Home clock line, the start-card placeholder (M9 T10, R011), the purse and board (M11 T8),
-//! and the Docket strip and Covenant stack (M11 T9).
+//! and the Docket strip and Covenant stack (M11 T9). When the lamp goes out (M14 T9) the stack
+//! loses its row and the lamp reads "Out".
 //!
 //! The driver supplies the simulation, speed and action outbox; `add_hud` mounts the whole HUD
 //! for live Home play.
@@ -9,6 +10,7 @@ use std::{collections::VecDeque, time::Duration};
 use af_cards::use_row::{Area, Measure};
 use af_home::{
     command::{HomeAction, Prompt},
+    ledger::Ledger,
     rate::HomeSpeed,
     sim::HomeSim,
     time::Day,
@@ -775,7 +777,27 @@ pub(super) fn update_hud_state(
     look: Res<HomeLook>,
     mut state: ResMut<HudState>,
 ) {
-    state.0 = Some(hud_model(&game.sim, &look.text, &look.table, &selection));
+    let mut model = hud_model(&game.sim, &look.text, &look.table, &selection);
+    if lamp_is_out(game.sim.ledger()) {
+        show_the_lamp_out(&mut model, &look.text);
+    }
+    state.0 = Some(model);
+}
+
+/// Whether the Say's covenant has ended (V2 L1578). The ledger records it, so a reload shows it.
+fn lamp_is_out(ledger: &Ledger) -> bool {
+    ledger
+        .covenant
+        .as_ref()
+        .is_some_and(|covenant| covenant.out)
+}
+
+/// An out lamp lights no segment and its plate reads "Out". The stack lists running covenants
+/// only, so it loses the covenant's row.
+fn show_the_lamp_out(model: &mut HudModel, text: &HomeText) {
+    model.stack = None;
+    model.lamp.lit = 0;
+    model.lamp.plate = text.line("lamp_out_plate").to_owned();
 }
 
 /// The purse's four text lines, one query each.
