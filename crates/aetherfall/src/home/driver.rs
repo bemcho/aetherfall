@@ -11,21 +11,27 @@ use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
     ledger::Job,
-    save::default_save_path,
+    save::{default_save_path, save_text, write_save_text},
     sim::{HomeSetup, HomeSim},
-    time::HomeTick,
+    time::{Day, HomeTick, day_of},
     trace::{HomeLog, home_hashes_text},
 };
 use af_sim::trace::{hash_line, read_fixture};
-use bevy::prelude::*;
+use bevy::{
+    prelude::*,
+    tasks::{IoTaskPool, Task, block_on, poll_once},
+};
 use gt_settings::{SettingsSystems, settings_closed};
 
 use crate::{AppState, args::Flags, pause::pause_closed};
 
 pub(crate) use super::HomeSystems;
 use super::{
+    hud_alerts::HomeAlerts,
+    hud_model::{Alert, AlertKind},
     layout::{TableLayout, load_table},
-    text::HomeText,
+    save_slot::{Opened, SaveJob, loaded_line, open_home, written_line},
+    text::{HomeText, save_failed_line, set_aside_line},
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
 
@@ -61,48 +67,72 @@ pub struct HomeEventMsg {
     pub event: HomeEvent,
 }
 
-pub fn build_home(flags: &Flags) -> Result<HomeGame, String> {
-    prepare_home(flags).map(|(game, _)| game)
+/// What `build_home` found when it opened the save, told on the first entry to Home: the loaded
+/// or set-aside save, and whether `--home-record` was ignored because a saved Month was loaded.
+#[derive(Resource, Debug)]
+pub struct OpenedNotice {
+    pub opened: Opened,
+    pub record_ignored: bool,
 }
 
-fn prepare_home(flags: &Flags) -> Result<(HomeGame, Option<HomeReplay>), String> {
-    let recording = flags
-        .home_record
-        .as_deref()
-        .map(HomeRecording::new)
-        .transpose()
-        .map_err(|error| error.to_string())?;
+const RECORD_IGNORED_LINE: &str =
+    "Home: --home-record ignored: a loaded Month cannot be recorded; start with --new to record";
+
+/// `--home --continue` and `--home` alone read the save (HA 3.27). `--home --new`, a replay (which
+/// implies `--new`) and the Rock City preview start a new Month and leave the save alone.
+fn reads_the_save(flags: &Flags) -> bool {
+    flags.home && !flags.home_new
+}
+
+/// Live play started with `--home` writes the save at its save points; the Rock City preview and
+/// a replay write none (HA 3.16).
+pub(crate) fn writes_the_save(flags: &Flags) -> bool {
+    flags.home && flags.home_replay.is_none()
+}
+
+pub fn build_home(flags: &Flags) -> Result<HomeGame, String> {
+    prepare_home(flags).map(|start| start.game)
+}
+
+/// The Home `add_driver` inserts: the game, the replay it follows, and what opening the save found.
+struct HomeStart {
+    game: HomeGame,
+    replay: Option<HomeReplay>,
+    notice: Option<OpenedNotice>,
+}
+
+fn prepare_home(flags: &Flags) -> Result<HomeStart, String> {
     let data = match &flags.data {
         Some(dir) => HomeData::from_dir(dir),
         None => HomeData::builtin(),
     }
     .map_err(|error| error.to_string())?;
+    let save_path = flags.home_save.clone().unwrap_or_else(default_save_path);
+    match &flags.home_replay {
+        Some(path) => start_replay(flags, path, data, save_path),
+        None => open_month(flags, data, save_path),
+    }
+}
+
+fn start_replay(
+    flags: &Flags,
+    path: &Path,
+    data: HomeData,
+    save_path: PathBuf,
+) -> Result<HomeStart, String> {
+    let recording = new_recording(flags)?;
     let rate = HomeRate::new(data.clock.fast_multiplier);
     let data_hash = data.hash();
-    let (log, replay) = if let Some(path) = &flags.home_replay {
-        let (log, replay) = read_replay(path).map_err(|error| error.to_string())?;
-        if log.data_hash != data_hash {
-            warn!(
-                "--home-replay: {}: the log was recorded with other data (log {:016x}, loaded {data_hash:016x})",
-                path.display(),
-                log.data_hash
-            );
-        }
-        (log, Some(replay))
-    } else {
-        let setup = HomeSetup {
-            age_seed: 1,
-            fast_from_start: flags.home_debug,
-        };
-        (HomeLog::new(data_hash, None, setup), None)
-    };
-    let sim = HomeSim::new(data, &log.setup).map_err(|error| match &flags.home_replay {
-        Some(path) => HomeReplayError::new(path, error).to_string(),
-        None => error.to_string(),
-    })?;
-    // M9 resolves the path here. Reading and writing saves starts in M13.
-    let save_path = flags.home_save.clone().unwrap_or_else(default_save_path);
-
+    let (log, replay) = read_replay(path).map_err(|error| error.to_string())?;
+    if log.data_hash != data_hash {
+        warn!(
+            "--home-replay: {}: the log was recorded with other data (log {:016x}, loaded {data_hash:016x})",
+            path.display(),
+            log.data_hash
+        );
+    }
+    let sim = HomeSim::new(data, &log.setup)
+        .map_err(|error| HomeReplayError::new(path, error).to_string())?;
     let game = HomeGame {
         sim,
         log,
@@ -112,7 +142,55 @@ fn prepare_home(flags: &Flags) -> Result<(HomeGame, Option<HomeReplay>), String>
         save_path,
         recording,
     };
-    Ok((game, replay))
+    Ok(HomeStart {
+        game,
+        replay: Some(replay),
+        notice: None,
+    })
+}
+
+/// A new Month, or the saved one paused where it was saved. A loaded Month is never recorded: a
+/// `HomeLog` starts from a fresh setup at tick 0, so its log could not be replayed (HA 3.26).
+fn open_month(flags: &Flags, data: HomeData, save_path: PathBuf) -> Result<HomeStart, String> {
+    let rate = HomeRate::new(data.clock.fast_multiplier);
+    let setup = HomeSetup {
+        age_seed: 1,
+        fast_from_start: flags.home_debug,
+    };
+    let (sim, opened) = open_home(&save_path, reads_the_save(flags), data, &setup)?;
+    let loaded = matches!(opened, Opened::Loaded { .. });
+    let recording = if loaded { None } else { new_recording(flags)? };
+    let game = HomeGame {
+        log: HomeLog::new(sim.data().hash(), None, sim.setup().clone()),
+        sim,
+        outbox: Vec::new(),
+        speed: if loaded {
+            HomeSpeed::Paused
+        } else {
+            HomeSpeed::One
+        },
+        rate,
+        save_path,
+        recording,
+    };
+    let notice = reads_the_save(flags).then(|| OpenedNotice {
+        opened,
+        record_ignored: loaded && flags.home_record.is_some(),
+    });
+    Ok(HomeStart {
+        game,
+        replay: None,
+        notice,
+    })
+}
+
+fn new_recording(flags: &Flags) -> Result<Option<HomeRecording>, String> {
+    flags
+        .home_record
+        .as_deref()
+        .map(HomeRecording::new)
+        .transpose()
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Debug)]
@@ -170,11 +248,17 @@ pub fn build_look(flags: &Flags) -> Result<HomeLook, String> {
 }
 
 pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
-    let (game, replay) =
-        prepare_home(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    let HomeStart {
+        game,
+        replay,
+        notice,
+    } = prepare_home(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     let look = build_look(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     if let Some(replay) = replay {
         app.insert_resource(replay);
+    }
+    if let Some(notice) = notice {
+        app.insert_resource(notice);
     }
     app.insert_resource(game)
         .insert_resource(look)
@@ -213,19 +297,64 @@ fn suppress_replay_preview_shortcuts(mut keys: ResMut<ButtonInput<KeyCode>>) {
     keys.clear_just_pressed(KeyCode::F9);
 }
 
-fn step_home(mut game: ResMut<HomeGame>, mut messages: MessageWriter<HomeEventMsg>) {
+/// Steps Home and hands each due save to the writer. The Rock City preview and a replay have no
+/// `SaveWriter`, so they write no save.
+fn step_home(
+    mut game: ResMut<HomeGame>,
+    mut writer: Option<ResMut<SaveWriter>>,
+    mut messages: MessageWriter<HomeEventMsg>,
+) {
     if game.speed == HomeSpeed::Paused {
         if !game.outbox.is_empty() {
             game.apply_held(&mut messages);
+            submit_a_due_save(&game, writer.as_deref_mut());
         }
         return;
     }
     for _ in 0..game.steps_due() {
         game.step(&mut messages);
+        submit_a_due_save(&game, writer.as_deref_mut());
         if game.opened_a_pausing_prompt() || game.proved_research() {
             game.pause_for_the_player();
             break;
         }
+    }
+}
+
+/// When the last step makes a save due (HA 3.16, H8).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SavePoint {
+    /// A day began. The first dawn is skipped: its save would only hold a new Month.
+    Dawn,
+    /// The Weighing's gate opened: the save the match is played from (R6), written at once.
+    Gate,
+}
+
+impl SavePoint {
+    fn after(events: &[HomeEvent]) -> Option<Self> {
+        let gate = events
+            .iter()
+            .any(|event| *event == HomeEvent::PromptOpened(Prompt::AwaitResult));
+        let dawn = events
+            .iter()
+            .any(|event| matches!(event, HomeEvent::DayBegan { day } if *day > 1));
+        match (gate, dawn) {
+            (true, _) => Some(Self::Gate),
+            (false, true) => Some(Self::Dawn),
+            (false, false) => None,
+        }
+    }
+}
+
+/// The step only turns the save into text; the writer writes it off the step.
+fn submit_a_due_save(game: &HomeGame, writer: Option<&mut SaveWriter>) {
+    let Some(writer) = writer else {
+        return;
+    };
+    match SavePoint::after(game.sim.events()) {
+        Some(SavePoint::Dawn) => writer.submit(game.save_job()),
+        Some(SavePoint::Gate) => writer.submit_at_once(game.save_job()),
+        None => {}
     }
 }
 
@@ -263,6 +392,16 @@ fn step_replay(
 }
 
 impl HomeGame {
+    /// The save of Home as it stands now, ready for the writer.
+    pub fn save_job(&self) -> SaveJob {
+        SaveJob {
+            path: self.save_path.clone(),
+            text: save_text(&self.sim.save()),
+            tick: self.sim.tick(),
+            hash: self.sim.state_hash(),
+        }
+    }
+
     fn steps_due(&mut self) -> u32 {
         self.rate.advance(self.speed)
     }
@@ -463,6 +602,167 @@ impl Drop for RecordingStage {
     }
 }
 
+/// Writes the save off the step (HA 3.16): at most one write is in flight on the `IoTaskPool`, and
+/// a save that falls due meanwhile replaces `queued`, so the newest text is the last one written.
+#[derive(Resource, Default)]
+pub struct SaveWriter {
+    in_flight: Option<(SaveJob, Task<Result<(), String>>)>,
+    queued: Option<SaveJob>,
+    /// The gate save, which the next `drive_save_writer` writes at once, after the write in flight.
+    at_once: Option<SaveJob>,
+}
+
+impl SaveWriter {
+    /// Queues `job` in place of any queued one; never touches the disk.
+    pub fn submit(&mut self, job: SaveJob) {
+        self.queued = Some(job);
+    }
+
+    /// Asks the next `drive_save_writer` to `flush` `job`: the step never touches the disk.
+    pub fn submit_at_once(&mut self, job: SaveJob) {
+        self.at_once = Some(job);
+    }
+
+    /// Polls the write in flight; once it has ended, returns its job and result and starts the
+    /// queued job on the `IoTaskPool`.
+    pub fn start_next(&mut self) -> Option<(SaveJob, Result<(), String>)> {
+        let finished = self.take_finished();
+        if self.in_flight.is_none()
+            && let Some(job) = self.queued.take()
+        {
+            self.in_flight = Some(start_write(job));
+        }
+        finished
+    }
+
+    /// Waits for the write in flight, drops `queued` (the job is newer) and writes `job` here and
+    /// now, logging both writes' lines before it returns.
+    pub fn flush(&mut self, job: SaveJob) -> Result<(), String> {
+        if let Some((older, task)) = self.in_flight.take() {
+            log_written(&older, &block_on(task));
+        }
+        self.queued = None;
+        let result = write_save_text(&job.path, &job.text);
+        log_written(&job, &result);
+        result
+    }
+
+    fn take_finished(&mut self) -> Option<(SaveJob, Result<(), String>)> {
+        let (_, task) = self.in_flight.as_mut()?;
+        let result = block_on(poll_once(task))?;
+        let (job, _) = self.in_flight.take()?;
+        Some((job, result))
+    }
+}
+
+fn start_write(job: SaveJob) -> (SaveJob, Task<Result<(), String>>) {
+    let (path, text) = (job.path.clone(), job.text.clone());
+    let task = IoTaskPool::get().spawn(async move { write_save_text(&path, &text) });
+    (job, task)
+}
+
+fn log_written(job: &SaveJob, result: &Result<(), String>) {
+    let line = written_line(job, result);
+    match result {
+        Ok(()) => info!("{line}"),
+        Err(_) => warn!("{line}"),
+    }
+}
+
+/// Registers the save points' writer, its quit save and the notice of what opening found, for live
+/// play started with `--home` (`writes_the_save`).
+pub(crate) fn add_save_writer(app: &mut App) {
+    app.init_resource::<SaveWriter>()
+        .add_systems(
+            OnEnter(AppState::Home),
+            tell_what_opening_found.run_if(resource_exists::<OpenedNotice>),
+        )
+        .add_systems(
+            Last,
+            (drive_save_writer, save_on_quit)
+                .chain()
+                .run_if(in_state(AppState::Home)),
+        );
+}
+
+/// Writes the gate save at once, then logs a finished write and starts the queued one.
+fn drive_save_writer(
+    mut writer: ResMut<SaveWriter>,
+    look: Res<HomeLook>,
+    mut alerts: ResMut<HomeAlerts>,
+) {
+    if let Some(job) = writer.at_once.take() {
+        let tick = job.tick;
+        if let Err(error) = writer.flush(job) {
+            alert_save_failed(&mut alerts, &look.text, tick, &error);
+        }
+    }
+    if let Some((job, result)) = writer.start_next() {
+        log_written(&job, &result);
+        if let Err(error) = result {
+            alert_save_failed(&mut alerts, &look.text, job.tick, &error);
+        }
+    }
+}
+
+/// Quitting from Home writes the save as it stands, after any older write in flight.
+fn save_on_quit(
+    mut exits: MessageReader<AppExit>,
+    game: Res<HomeGame>,
+    mut writer: ResMut<SaveWriter>,
+    look: Res<HomeLook>,
+    mut alerts: ResMut<HomeAlerts>,
+) {
+    if exits.is_empty() {
+        return;
+    }
+    exits.clear();
+    if let Err(error) = writer.flush(game.save_job()) {
+        alert_save_failed(&mut alerts, &look.text, game.sim.tick(), &error);
+    }
+}
+
+/// A failed write is one alert; Home keeps running.
+fn alert_save_failed(alerts: &mut HomeAlerts, text: &HomeText, tick: HomeTick, error: &str) {
+    raise_alert(alerts, save_failed_line(error, text), day_of(tick));
+}
+
+fn raise_alert(alerts: &mut HomeAlerts, text: String, day: Day) {
+    // The alert kinds are the HUD's (M11); a save alert is told like a prompt's, with no place.
+    let alert = Alert {
+        kind: AlertKind::Prompt,
+        text,
+        place: None,
+        day,
+    };
+    info!("Home alert {}: {}", alert.kind.name(), alert.text);
+    alerts.0.push(alert);
+}
+
+/// Logs the loaded save, alerts a set-aside one and logs an ignored `--home-record`, once.
+fn tell_what_opening_found(
+    mut commands: Commands,
+    notice: Res<OpenedNotice>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    mut alerts: ResMut<HomeAlerts>,
+) {
+    match &notice.opened {
+        Opened::New => {}
+        Opened::Loaded { hash } => {
+            info!("{}", loaded_line(game.sim.tick(), &game.save_path, *hash));
+        }
+        Opened::SetAside { bad, reason } => {
+            warn!("Home: {reason}; it was kept as {}", bad.display());
+            raise_alert(&mut alerts, set_aside_line(bad, &look.text), game.sim.day());
+        }
+    }
+    if notice.record_ignored {
+        info!("{RECORD_IGNORED_LINE}");
+    }
+    commands.remove_resource::<OpenedNotice>();
+}
+
 fn home_event_line(tick: HomeTick, event: &HomeEvent) -> String {
     format!("Home {tick}: {event:?}")
 }
@@ -483,6 +783,7 @@ mod tests {
         jobs::JobChoice,
         ledger::DiscoveryState,
         rate::FIXED_STEPS_PER_HOME_TICK,
+        save::read_save,
         testkit::{run_to_tick, start_day1},
         time::{dawn_of, dusk_of},
         trace::{HOME_LAYOUT_VERSION, replay_steps, run_log},
@@ -495,7 +796,10 @@ mod tests {
     use crate::{
         args,
         driver::{self as battle, build_match},
-        home::{add_home, home_app_with, input::fast_speed_lock_line, reach_tick},
+        home::{
+            add_home, cards::WeighingNotFinishedCard, home_app_with, input::fast_speed_lock_line,
+            reach_tick, save_slot::saved_line,
+        },
         tests::{FRAME, Scratch, base_app, launch_app_with, tap},
         ui_theme::add_ui_theme,
     };
@@ -513,14 +817,19 @@ mod tests {
     }
 
     fn home_app(scratch: &Scratch, extra: &[&str]) -> App {
-        let save_path = scratch.0.join("save.ron");
-        let home = [
-            "--home",
-            "--new",
-            "--home-save",
-            save_path.to_str().unwrap(),
-        ];
-        let args = [&home[..], extra].concat();
+        home_app_at(
+            &scratch.0.join("save.ron"),
+            scratch,
+            &["--home", "--new"],
+            extra,
+        )
+    }
+
+    /// A live Home app with its save at `save`, started with `start` (`--home` and `--new` or
+    /// `--continue`), entered once.
+    fn home_app_at(save: &Path, scratch: &Scratch, start: &[&str], extra: &[&str]) -> App {
+        let home = ["--home-save", save.to_str().unwrap()];
+        let args = [start, &home[..], extra].concat();
         let flags = flags(&args);
         let mut app = base_app(scratch, &args);
         app.insert_state(AppState::Loading)
@@ -911,7 +1220,7 @@ mod tests {
         fs::write(&path, log.to_text()).unwrap();
 
         let flags = flags(&["--home-replay", path.to_str().unwrap(), "--home-debug"]);
-        let (game, replay) = prepare_home(&flags).unwrap();
+        let HomeStart { game, replay, .. } = prepare_home(&flags).unwrap();
         assert_eq!(game.sim.setup(), &log.setup);
         assert_eq!(game.log, log);
         assert_eq!(replay.unwrap().until, None);
@@ -1206,5 +1515,430 @@ mod tests {
             error.contains("text.ron") && error.contains("places.cradle"),
             "{error}"
         );
+    }
+
+    const STAGED_SAVES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
+
+    /// A scratch copy of the staged save `name` at `<scratch>/save.ron`; no test touches the
+    /// committed file.
+    fn staged_copy(scratch: &Scratch, name: &str) -> PathBuf {
+        let path = scratch.0.join("save.ron");
+        fs::copy(Path::new(STAGED_SAVES).join(format!("{name}.ron")), &path).unwrap();
+        path
+    }
+
+    /// `--home --continue` on a scratch copy of the staged save `name`.
+    fn continued_app(scratch: &Scratch, name: &str, extra: &[&str]) -> App {
+        let save = staged_copy(scratch, name);
+        home_app_at(&save, scratch, &["--home", "--continue"], extra)
+    }
+
+    fn loaded(path: &Path) -> HomeSim {
+        HomeSim::from_save(HomeData::builtin().unwrap(), read_save(path).unwrap()).unwrap()
+    }
+
+    /// Puts `sim` in the app's Home, with a fresh log, at `speed`.
+    fn stand_at(app: &mut App, sim: HomeSim, speed: HomeSpeed) {
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.log = HomeLog::new(sim.data().hash(), None, sim.setup().clone());
+        game.sim = sim;
+        game.speed = speed;
+        game.outbox.clear();
+    }
+
+    /// A new Month one tick before the dawn of day 2, the Start card dismissed.
+    fn before_the_dawn_of_day_2() -> HomeSim {
+        let mut sim = af_home::testkit::home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dawn_of(2) - 1);
+        assert!(!sim.blocked());
+        sim
+    }
+
+    fn writer(app: &App) -> &SaveWriter {
+        app.world().resource::<SaveWriter>()
+    }
+
+    impl SaveWriter {
+        fn idle(&self) -> bool {
+            self.in_flight.is_none() && self.queued.is_none() && self.at_once.is_none()
+        }
+    }
+
+    /// Updates the app until the writer has no write in flight or queued, failing if it never
+    /// gets there.
+    fn until_the_writer_is_idle(app: &mut App) {
+        for _ in 0..200 {
+            if writer(app).idle() {
+                return;
+            }
+            app.update();
+            std::thread::yield_now();
+        }
+        panic!("the save writer is still busy");
+    }
+
+    /// Waits for the write in flight to end, then calls `start_next` as the next frame's
+    /// `drive_save_writer` does.
+    fn start_next_after_the_write(
+        writer: &mut SaveWriter,
+    ) -> Option<(SaveJob, Result<(), String>)> {
+        if let Some((_, task)) = &writer.in_flight {
+            while !task.is_finished() {
+                std::thread::yield_now();
+            }
+        }
+        writer.start_next()
+    }
+
+    fn alert_texts(app: &App) -> Vec<String> {
+        let alerts = app.world().resource::<HomeAlerts>();
+        alerts
+            .0
+            .list()
+            .iter()
+            .map(|alert| alert.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_save_write_does_not_block_the_step() {
+        let scratch = Scratch::new("home-save-off-the-step");
+        let save = scratch.0.join("save.ron");
+        let mut app = home_app(&scratch, &[]);
+        stand_at(&mut app, before_the_dawn_of_day_2(), HomeSpeed::One);
+        let after_dawn = dawn_of(2) + 1;
+
+        for _ in 0..2 * FIXED_STEPS_PER_HOME_TICK {
+            if game(&app).sim.tick() == after_dawn {
+                break;
+            }
+            app.world_mut().run_schedule(FixedUpdate);
+        }
+        assert_eq!(game(&app).sim.tick(), after_dawn);
+        let queued = writer(&app)
+            .queued
+            .clone()
+            .expect("the dawn save is queued");
+        assert_eq!(queued.tick, after_dawn);
+        assert_eq!(queued.hash, game(&app).sim.state_hash());
+        assert!(writer(&app).in_flight.is_none());
+        assert!(!save.exists());
+
+        app.world_mut().run_schedule(Last);
+        let mut writer = app.world_mut().resource_mut::<SaveWriter>();
+        assert!(writer.queued.is_none());
+        let (written, result) = start_next_after_the_write(&mut writer).unwrap();
+        assert_eq!((written, result), (queued.clone(), Ok(())));
+        assert_eq!(loaded(&save).state_hash(), queued.hash);
+    }
+
+    #[test]
+    fn a_save_due_during_a_write_is_written_after_it() {
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let scratch = Scratch::new("home-save-overtaken");
+        let path = scratch.0.join("save.ron");
+        let job = |tick: HomeTick| SaveJob {
+            path: path.clone(),
+            text: format!("the save at {tick}\n"),
+            tick,
+            hash: u64::from(tick),
+        };
+        let mut writer = SaveWriter::default();
+        writer.submit(job(1));
+        assert_eq!(writer.start_next(), None);
+        assert!(writer.in_flight.is_some());
+        writer.submit(job(2));
+        writer.submit(job(3));
+
+        let mut lines = Vec::new();
+        while !writer.idle() {
+            if let Some((done, result)) = start_next_after_the_write(&mut writer) {
+                lines.push(written_line(&done, &result));
+            }
+        }
+        assert_eq!(lines, [saved_line_for(&path, 1), saved_line_for(&path, 3),]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "the save at 3\n");
+    }
+
+    fn saved_line_for(path: &Path, tick: HomeTick) -> String {
+        saved_line(tick, path, u64::from(tick))
+    }
+
+    #[test]
+    fn the_home_writes_its_save_at_each_dawn() {
+        let scratch = Scratch::new("home-save-at-dawn");
+        let save = scratch.0.join("save.ron");
+        let mut app = home_app(&scratch, &[]);
+        stand_at(&mut app, before_the_dawn_of_day_2(), HomeSpeed::One);
+        let after_dawn = dawn_of(2) + 1;
+
+        reach_tick(&mut app, after_dawn);
+        set_speed(&mut app, HomeSpeed::Paused);
+        until_the_writer_is_idle(&mut app);
+        let saved = read_save(&save).unwrap();
+        assert_eq!(saved.state.tick, after_dawn);
+        assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+    }
+
+    #[test]
+    fn going_to_the_weighing_writes_the_gate_save() {
+        let scratch = Scratch::new("home-gate-save");
+        let mut app = continued_app(&scratch, "call_planet", &[]);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::Call));
+        let save = game(&app).save_path.clone();
+        enqueue(&mut app, HomeAction::GoToWeighing);
+        set_speed(&mut app, HomeSpeed::One);
+
+        let gate = dawn_of(16);
+        reach_tick(&mut app, gate);
+        for _ in 0..2 * FIXED_STEPS_PER_HOME_TICK {
+            if game(&app)
+                .sim
+                .ledger()
+                .prompts
+                .contains(&Prompt::AwaitResult)
+            {
+                break;
+            }
+            app.update();
+        }
+        // The gate save is written in the frame the gate opens, with no write left behind.
+        assert!(
+            game(&app)
+                .sim
+                .ledger()
+                .prompts
+                .contains(&Prompt::AwaitResult)
+        );
+        assert!(writer(&app).idle());
+        let saved = read_save(&save).unwrap();
+        assert_eq!(saved.state.tick, gate);
+        assert!(saved.state.ledger.prompts.contains(&Prompt::AwaitResult));
+        assert_eq!(saved.state.ledger.weighing_starts, 1);
+        assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+    }
+
+    #[test]
+    fn a_gate_save_opens_on_the_weighing_was_not_finished_card() {
+        let scratch = Scratch::new("home-gate-card");
+        let mut app = continued_app(&scratch, "gate_planet", &[]);
+        assert!(
+            game(&app)
+                .sim
+                .ledger()
+                .prompts
+                .contains(&Prompt::AwaitResult)
+        );
+        app.update();
+        assert_eq!(
+            card_texts(&mut app),
+            ["The Weighing was not finished", "Go to the Cradle"]
+        );
+    }
+
+    /// The texts of the "Weighing was not finished" card, top to bottom.
+    fn card_texts(app: &mut App) -> Vec<String> {
+        let world = app.world_mut();
+        let cards: Vec<Entity> = world
+            .query_filtered::<Entity, With<WeighingNotFinishedCard>>()
+            .iter(world)
+            .collect();
+        let mut children = world.query::<&Children>();
+        let mut texts = world.query::<&Text>();
+        let (children, texts) = (children.query(world), texts.query(world));
+        cards
+            .into_iter()
+            .flat_map(|card| children.iter_descendants(card).collect::<Vec<_>>())
+            .filter_map(|entity| texts.get(entity).ok())
+            .map(|text| text.0.clone())
+            .collect()
+    }
+
+    #[test]
+    fn go_to_the_cradle_on_a_gate_save_counts_a_second_start() {
+        let scratch = Scratch::new("home-gate-restart");
+        let mut app = continued_app(&scratch, "gate_planet", &[]);
+        app.update();
+        let gate = game(&app).sim.tick();
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        assert_eq!(game(&app).sim.ledger().weighing_starts, 1);
+        assert_eq!(card_texts(&mut app).len(), 2);
+
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(game(&app).sim.ledger().weighing_starts, 2);
+        assert_eq!(game(&app).sim.tick(), gate);
+        assert_eq!(
+            game(&app).log.commands,
+            [HomeCommand {
+                tick: gate,
+                action: HomeAction::StartWeighing,
+            }]
+        );
+        assert!(
+            game(&app)
+                .sim
+                .ledger()
+                .prompts
+                .contains(&Prompt::AwaitResult)
+        );
+        frames(&mut app, 20);
+        assert!(card_texts(&mut app).is_empty());
+        assert_eq!(game(&app).sim.ledger().weighing_starts, 2);
+    }
+
+    #[test]
+    fn quitting_from_home_writes_the_save() {
+        let scratch = Scratch::new("home-save-on-quit");
+        let save = scratch.0.join("save.ron");
+        let mut app = home_app(&scratch, &[]);
+        let older = game(&app).save_job();
+        stand_at(&mut app, before_the_dawn_of_day_2(), HomeSpeed::Paused);
+        {
+            let mut writer = app.world_mut().resource_mut::<SaveWriter>();
+            writer.submit(older.clone());
+            assert_eq!(writer.start_next(), None);
+            assert!(writer.in_flight.is_some());
+        }
+        assert_ne!(older.hash, game(&app).sim.state_hash());
+
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert!(writer(&app).idle());
+        assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+    }
+
+    #[test]
+    fn continue_loads_the_save_paused_with_the_same_hash() {
+        let scratch = Scratch::new("home-continue");
+        let expected = loaded(&staged_copy(&scratch, "say_people_win"));
+        let mut app = continued_app(&scratch, "say_people_win", &[]);
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        assert_eq!(game(&app).sim.tick(), expected.tick());
+        assert_eq!(game(&app).sim.state_hash(), expected.state_hash());
+        assert!(!app.world().contains_resource::<OpenedNotice>());
+        frames(&mut app, 20);
+        assert_eq!(game(&app).sim.tick(), expected.tick());
+
+        let home_alone = flags(&["--home"]);
+        assert!(reads_the_save(&home_alone) && writes_the_save(&home_alone));
+    }
+
+    #[test]
+    fn a_replay_writes_no_save() {
+        let scratch = Scratch::new("home-replay-no-save");
+        let save = scratch.0.join("save.ron");
+        let mut app = home_app(&scratch, &["--home-replay", LONG_COUNT_LOG]);
+        assert!(!app.world().contains_resource::<SaveWriter>());
+        reach_tick(&mut app, dawn_of(3) + 1);
+        app.world_mut().write_message(AppExit::Success);
+        frames(&mut app, 5);
+        assert!(!save.exists());
+    }
+
+    #[test]
+    fn recording_is_ignored_after_a_load() {
+        let scratch = Scratch::new("home-record-after-load");
+        let record = scratch.0.join("r.log");
+        let record_flag = ["--home-record", record.to_str().unwrap()];
+        let mut app = continued_app(&scratch, "say_people_win", &record_flag);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::Say));
+        enqueue(&mut app, HomeAction::Dismiss(Prompt::Say));
+        set_speed(&mut app, HomeSpeed::One);
+        let tick = game(&app).sim.tick();
+        reach_tick(&mut app, tick + 10);
+        assert!(!record.exists() && !record.with_extension("hashes").exists());
+
+        let save = scratch.0.join("save.ron");
+        let continued = [
+            &[
+                "--home",
+                "--continue",
+                "--home-save",
+                save.to_str().unwrap(),
+            ][..],
+            &record_flag[..],
+        ]
+        .concat();
+        let start = prepare_home(&flags(&continued)).unwrap();
+        assert!(start.game.recording.is_none());
+        assert!(start.notice.is_some_and(|notice| notice.record_ignored));
+        assert_eq!(
+            RECORD_IGNORED_LINE,
+            "Home: --home-record ignored: a loaded Month cannot be recorded; start with --new to record"
+        );
+
+        let fresh = Scratch::new("home-record-new");
+        let new_record = fresh.0.join("n.log");
+        let mut app = home_app(&fresh, &["--home-record", new_record.to_str().unwrap()]);
+        begin(&mut app);
+        reach_tick(&mut app, 60);
+        assert!(new_record.exists() && new_record.with_extension("hashes").exists());
+    }
+
+    #[test]
+    fn an_unwritable_save_path_is_reported_and_home_keeps_running() {
+        let scratch = Scratch::new("home-save-unwritable");
+        let blocker = scratch.0.join("blocker");
+        fs::write(&blocker, "a file, not a folder").unwrap();
+        let save = blocker.join("save.ron");
+        let mut app = home_app_at(&save, &scratch, &["--home", "--new"], &[]);
+        stand_at(&mut app, before_the_dawn_of_day_2(), HomeSpeed::One);
+        let after_dawn = dawn_of(2) + 1;
+        reach_tick(&mut app, after_dawn);
+        let failed = |app: &App| {
+            alert_texts(app)
+                .iter()
+                .any(|text| text.starts_with("The Table could not be saved: could not write save"))
+        };
+        for _ in 0..200 {
+            if failed(&app) {
+                break;
+            }
+            app.update();
+            std::thread::yield_now();
+        }
+        assert!(failed(&app), "{:?}", alert_texts(&app));
+        let tick = game(&app).sim.tick();
+        reach_tick(&mut app, tick + 2);
+        assert_eq!(
+            fs::read_to_string(&blocker).unwrap(),
+            "a file, not a folder"
+        );
+    }
+
+    #[test]
+    fn a_damaged_save_raises_the_set_aside_alert_on_entering_home() {
+        let scratch = Scratch::new("home-save-set-aside");
+        let save = scratch.0.join("save.ron");
+        fs::write(&save, "(format: 1, game:").unwrap();
+        let app = home_app_at(&save, &scratch, &["--home", "--continue"], &[]);
+        let bad = scratch.0.join("save.bad.ron");
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "(format: 1, game:");
+        assert!(game(&app).sim.tick() <= 1);
+        let set_aside = format!(
+            "Your save could not be read and was kept as {}. A new Month has begun.",
+            bad.display()
+        );
+        assert!(
+            alert_texts(&app).contains(&set_aside),
+            "{:?}",
+            alert_texts(&app)
+        );
+    }
+
+    #[test]
+    fn new_leaves_the_save_alone_and_the_rock_city_preview_writes_none() {
+        let scratch = Scratch::new("home-new-ignores-save");
+        let save = staged_copy(&scratch, "say_people_win");
+        let before = fs::read_to_string(&save).unwrap();
+        let app = home_app(&scratch, &[]);
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        assert!(game(&app).sim.tick() <= 1);
+        assert!(!app.world().contains_resource::<OpenedNotice>());
+        assert_eq!(fs::read_to_string(&save).unwrap(), before);
+
+        let rock_city = flags(&[]);
+        assert!(!reads_the_save(&rock_city) && !writes_the_save(&rock_city));
     }
 }

@@ -11,6 +11,7 @@ pub mod layout;
 mod light;
 mod preview;
 mod preview_light;
+pub mod save_slot;
 mod scene;
 mod steam;
 pub mod text;
@@ -128,6 +129,9 @@ pub fn add_home(app: &mut App, flags: &Flags) {
         light::add_light(app);
         hud::add_hud(app);
         input::add_begin_key(app);
+        if driver::writes_the_save(flags) {
+            driver::add_save_writer(app);
+        }
     }
     app.insert_resource(mode)
         .add_systems(OnEnter(AppState::Home), spawn_home)
