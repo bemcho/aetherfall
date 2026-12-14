@@ -1,0 +1,206 @@
+(
+    format: 1,
+    game: "aetherfall-home",
+    data_hash: 12983750773826949645,
+    setup: (
+        age_seed: 1,
+        fast_from_start: false,
+    ),
+    state: (
+        tick: 10801,
+        ledger: (
+            day: 46,
+            fast_unlocked: true,
+            prompts: [
+                FreeUse,
+                Close,
+            ],
+            aether: 63900,
+            discoveries: {
+                "PLA-1a": Free,
+                "PLA-1b": Free,
+                "PLA-1c": Free,
+                "PLA-2a": Free,
+                "PLA-2b": Free,
+                "PLA-2c": Free,
+                "PLA-2d": Open,
+            },
+            benches: ((
+                id: 0,
+                project: None,
+                away: None,
+            ), (
+                id: 1,
+                project: None,
+                away: None,
+            )),
+            projects: {},
+            next_project: 5,
+            shelves: [
+                (
+                    plot: 0,
+                    placed_day: 16,
+                    built: true,
+                ),
+                (
+                    plot: 1,
+                    placed_day: 16,
+                    built: true,
+                ),
+            ],
+            readied: [
+                "PLA-2c.People",
+            ],
+            nets_rounds: 2,
+            measures: (
+                hearth: 57,
+                guard: 61,
+                accord: 50,
+            ),
+            start_measures: (
+                hearth: 55,
+                guard: 60,
+                accord: 50,
+            ),
+            trust: (
+                tidewardens: 51,
+                ironcrown: 50,
+            ),
+            causes: [
+                (
+                    day: 20,
+                    measure: Hearth,
+                    delta: 1,
+                    cause: Shelf(
+                        plot: 1,
+                    ),
+                ),
+                (
+                    day: 16,
+                    measure: Guard,
+                    delta: 1,
+                    cause: Use(
+                        use_id: "PLA-2c.Science",
+                        from: Say,
+                    ),
+                ),
+            ],
+            tenders: [
+                (
+                    discovery: "PLA-2c",
+                    faction: Tidewardens,
+                    area: Science,
+                    day_filed: 10,
+                    by_keepers: false,
+                ),
+                (
+                    discovery: "PLA-2c",
+                    faction: Ironcrown,
+                    area: People,
+                    day_filed: 11,
+                    by_keepers: false,
+                ),
+            ],
+            weighing: Some((
+                kind: Discovery,
+                lane: Player,
+                tenders: ((
+                    discovery: "PLA-2c",
+                    faction: Tidewardens,
+                    area: Science,
+                    day_filed: 10,
+                    by_keepers: false,
+                ), (
+                    discovery: "PLA-2c",
+                    faction: Ironcrown,
+                    area: People,
+                    day_filed: 11,
+                    by_keepers: false,
+                )),
+                day: 15,
+                ground: "Cinder Strait",
+                arena: BareGround,
+                report: Some((
+                    winner: Some(Tidewardens),
+                    reason: CommandCore,
+                    end_tick: 10,
+                    standing: (
+                        tidewardens: 1050,
+                        ironcrown: 450,
+                    ),
+                    anchors_destroyed: (
+                        tidewardens: 3,
+                        ironcrown: 2,
+                    ),
+                    hands_lost: (
+                        tidewardens: 2,
+                        ironcrown: 3,
+                    ),
+                    aether_at_bell: (
+                        tidewardens: 250,
+                        ironcrown: 300,
+                    ),
+                )),
+                result: Some(Carried),
+            )),
+            weighing_starts: 1,
+            covenant: Some((
+                discovery: "PLA-2c",
+                area: Science,
+                use_id: "PLA-2c.Science",
+                say_holder: Tidewardens,
+                first_holders: [
+                    Tidewardens,
+                ],
+                day_begun: 16,
+                length_days: 30,
+                rider: None,
+                breached: false,
+                weighed: true,
+                rings_left: 0,
+                out: true,
+            )),
+            built: [
+                (
+                    use_id: "PLA-2c.Science",
+                    from: Say,
+                    day: 16,
+                ),
+            ],
+            marks: [],
+            echo: NotQueued,
+            dissents: (
+                tidewardens: 0,
+                ironcrown: 1,
+            ),
+            notes: {
+                (Ironcrown, ENG): 2,
+                (Tidewardens, PLA): 3,
+            },
+            tally_line: Some((
+                day: 15,
+                discovery: "PLA-2c",
+                tenders: ((
+                    discovery: "PLA-2c",
+                    faction: Tidewardens,
+                    area: Science,
+                    day_filed: 10,
+                    by_keepers: false,
+                ), (
+                    discovery: "PLA-2c",
+                    faction: Ironcrown,
+                    area: People,
+                    day_filed: 11,
+                    by_keepers: false,
+                )),
+                result: Carried,
+                standing: (
+                    tidewardens: 1050,
+                    ironcrown: 450,
+                ),
+                say_holder: Some(Tidewardens),
+            )),
+            closed: false,
+        ),
+    ),
+)

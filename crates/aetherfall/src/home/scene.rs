@@ -15,6 +15,7 @@ use super::{
     art::{glow::GlowInsert, surface::Surface},
     driver::{HomeEventMsg, HomeGame, HomeLook},
     layout::{Place, TableLayout, segment_pose},
+    pick::HomeSelection,
     text::HomeText,
     views::case_at_vault,
 };
@@ -25,10 +26,12 @@ use crate::{
 };
 
 const DECK_GREY: Color = Color::srgb(0.35, 0.35, 0.35);
-const PLACE_GREY: Color = Color::srgb(0.54, 0.54, 0.54);
+pub(super) const PLACE_GREY: Color = Color::srgb(0.54, 0.54, 0.54);
 const WINDOW_GREY: Color = Color::srgb(0.45, 0.45, 0.45);
 const STAIR_GREY: Color = Color::srgb(0.42, 0.42, 0.42);
 const SILHOUETTE_GREY: Color = Color::srgb(0.19, 0.19, 0.19);
+// The battle squads' selection ring colour (sync.rs RING_COLOR, private there) for selected halls.
+pub(super) const SELECTED_HALL: Color = Color::srgb(0.54, 0.96, 0.76);
 const STAIR_STRIP_HEIGHT_M: f32 = 1.0;
 // The central window at (60 m east, 160 m south) in the opening view.
 const PREVIEW_AMBER_WINDOW: u8 = 25;
@@ -52,6 +55,10 @@ pub struct PlaceView(
     )]
     pub Place,
 );
+
+/// A Bench hall's box, which wears the selection colour while its Bench is selected.
+#[derive(Component)]
+pub struct HallView(pub BenchId);
 
 #[derive(Component)]
 pub struct WindowBox(
@@ -173,6 +180,15 @@ pub(crate) fn spawn_table(
                 ChildOf(geometry),
                 PlaceView(place.place),
                 mesh_box(&cube, &place_material, grounded_box(foot, size)),
+            ));
+        } else if let Place::BenchHall(bench) = place.place {
+            // Each hall owns its material, so a selection recolours that hall alone.
+            let hall_material = materials.add(PLACE_GREY);
+            commands.spawn((
+                ChildOf(geometry),
+                PlaceView(place.place),
+                HallView(bench),
+                ashlar_box(meshes, &hall_material, grounded_box(foot, size)),
             ));
         } else {
             let mut building = commands.spawn((
@@ -439,6 +455,30 @@ fn move_sealed_case(
     }
 }
 
+/// Tint selected halls and restore the original atlas or grey fallback on deselection.
+pub(super) fn show_selected_halls(
+    selection: Res<HomeSelection>,
+    halls: Query<(&HallView, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (hall, material) in &halls {
+        let Some(mut current) = materials.get_mut(&material.0) else {
+            continue;
+        };
+        let colour = if selection.benches.contains(&hall.0) {
+            SELECTED_HALL
+        } else if current.base_color_texture.is_some() {
+            Color::WHITE
+        } else {
+            PLACE_GREY
+        };
+        // AssetMut marks a change only when written, so an unchanged hall stays quiet.
+        if current.base_color != colour {
+            current.base_color = colour;
+        }
+    }
+}
+
 pub(super) fn bench_roof_anchor(table: &TableLayout, bench: BenchId) -> Vec3 {
     let hall = table.place_box(Place::BenchHall(bench));
     let size = box_size(hall.size_m);
@@ -447,11 +487,11 @@ pub(super) fn bench_roof_anchor(table: &TableLayout, bench: BenchId) -> Vec3 {
     foot + Vec3::new(size.x * 0.35, size.y, -size.z * 0.35)
 }
 
-fn map_point([x, south]: [i32; 2], altitude: f32) -> Vec3 {
+pub(super) fn map_point([x, south]: [i32; 2], altitude: f32) -> Vec3 {
     Vec3::new(x as f32, altitude, south as f32)
 }
 
-fn box_size([width, depth, height]: [i32; 3]) -> Vec3 {
+pub(super) fn box_size([width, depth, height]: [i32; 3]) -> Vec3 {
     Vec3::new(width as f32, height as f32, depth as f32)
 }
 
@@ -485,7 +525,7 @@ fn glow_insert(
     )
 }
 
-fn mesh_box(
+pub(super) fn mesh_box(
     mesh: &Handle<Mesh>,
     material: &Handle<StandardMaterial>,
     transform: Transform,
@@ -497,7 +537,7 @@ fn mesh_box(
     )
 }
 
-fn label_at(point: Vec3, theme: &UiTheme, text: &str, colour: Color) -> impl Bundle {
+pub(super) fn label_at(point: Vec3, theme: &UiTheme, text: &str, colour: Color) -> impl Bundle {
     (
         WorldAnchor(point),
         UiTransform::from_translation(Val2::percent(-50.0, -100.0)),

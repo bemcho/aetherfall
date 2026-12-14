@@ -12,6 +12,7 @@ use bevy::{
 };
 
 use crate::AppState;
+use crate::home::scene::{HallView, SELECTED_HALL};
 
 const ATLAS_SIZE: u32 = 2048;
 const CELL_SIZE: f32 = 512.0;
@@ -167,7 +168,11 @@ fn apply_surfaces(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut atlases: Local<Option<[Atlas; 2]>>,
     mut logged_fallback: Local<bool>,
-    mut surfaces: Query<(&Surface, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut surfaces: Query<(
+        &Surface,
+        &mut MeshMaterial3d<StandardMaterial>,
+        Has<HallView>,
+    )>,
 ) {
     let Some(support) = support else {
         return;
@@ -188,17 +193,39 @@ fn apply_surfaces(
     let masonry = masonry.ready(&images, &mut materials);
     let metal = metal.ready(&images, &mut materials);
     // Keep the spawned grey material until all three maps for that finish are usable.
-    for (surface, mut material) in &mut surfaces {
+    for (surface, mut material, hall) in &mut surfaces {
         let ready = match surface {
             Surface::Masonry | Surface::Ashlar => masonry,
             Surface::Bronze => metal,
         };
-        if let Some(ready) = ready
-            && material.0 != *ready
-        {
+        let Some(ready) = ready else { continue };
+        if hall {
+            finish_hall(&mut materials, &material.0, ready);
+        } else if material.0 != *ready {
             material.0 = ready.clone();
         }
     }
+}
+
+// Selection edits the hall's private material. Never give it the shared deck handle.
+fn finish_hall(
+    materials: &mut Assets<StandardMaterial>,
+    hall: &Handle<StandardMaterial>,
+    atlas: &Handle<StandardMaterial>,
+) {
+    let Some(current) = materials.get(hall) else {
+        return;
+    };
+    if current.base_color_texture.is_some() {
+        return;
+    }
+    let Some(mut finish) = materials.get(atlas).cloned() else {
+        return;
+    };
+    if current.base_color == SELECTED_HALL {
+        finish.base_color = SELECTED_HALL;
+    }
+    *materials.get_mut(hall).unwrap() = finish;
 }
 
 #[cfg(test)]
@@ -206,6 +233,24 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
 
     use super::*;
+
+    #[test]
+    fn loading_the_atlas_keeps_hall_selection_private() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let atlas = materials.add(StandardMaterial {
+            base_color_texture: Some(Handle::default()),
+            ..default()
+        });
+        let selected = materials.add(SELECTED_HALL);
+        let idle = materials.add(crate::home::scene::PLACE_GREY);
+        for hall in [&selected, &idle] {
+            finish_hall(&mut materials, hall, &atlas);
+            assert!(materials.get(hall).unwrap().base_color_texture.is_some());
+        }
+        assert_eq!(materials.get(&selected).unwrap().base_color, SELECTED_HALL);
+        assert_eq!(materials.get(&idle).unwrap().base_color, Color::WHITE);
+        assert_eq!(materials.get(&atlas).unwrap().base_color, Color::WHITE);
+    }
 
     #[test]
     fn ashlar_uvs_stay_in_the_wall_cell_at_the_same_density_on_walls_and_steps() {

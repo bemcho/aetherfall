@@ -5,14 +5,16 @@ use af_cards::{
     use_row::{Area, Effect, Field, Measure, Object, Use},
 };
 use af_home::{
-    data::{CalendarRules, HomeData},
+    covenant::{SliceEffect, slice_effect},
+    data::{CalendarRules, HomeData, WeighRules},
     docket::PegMark,
     ids::BenchId,
-    ledger::{Away, AwayReason, Job},
+    ledger::{Away, AwayReason, Covenant, Job, Ledger, Rider, TallyLine, Weighing},
     measures::{BuildFrom, Cause, CauseLine, TrustReason},
     rate::HomeSpeed,
     tender::TenderOption,
     time::{Day, DayPhase},
+    weighing::{ResultName, WeighingReport, aether_home, dissent_to},
 };
 use af_sim::ids::Faction;
 use bevy::prelude::Resource;
@@ -23,6 +25,8 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
 };
+
+use super::covenant_scene::tally_text;
 
 const TEXT_RON: &str = include_str!("../../../../data/home/text.ron");
 
@@ -210,6 +214,50 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("use_home_lines.People", &[]),
     ("use_home_lines.Planet", &[]),
     ("use_home_lines.Science", &[]),
+    // M13 Task 10's Say card, the Cantor's box and the Tally line (MOCK SayCard; HA 4.7).
+    ("say_card.title", &[]),
+    ("say_card.subtitle", &["day", "id", "name", "ground"]),
+    ("say_card.result", &[]),
+    ("say_card.standing", &["faction"]),
+    ("say_card.say_held", &["faction"]),
+    ("say_card.say_value", &["area", "use", "effects"]),
+    ("say_card.aether_income", &["from", "to"]),
+    ("say_card.dissent", &[]),
+    ("say_card.dissent_count", &["faction", "n"]),
+    ("say_card.anchors_lost", &[]),
+    ("say_card.hands_lost", &[]),
+    ("say_card.side_count", &["faction", "n"]),
+    ("say_card.aether_home", &[]),
+    (
+        "say_card.aether_banked",
+        &["banked", "held", "cap", "halving"],
+    ),
+    ("say_card.not_halved", &["n", "limit"]),
+    ("say_card.halved", &["n", "limit"]),
+    ("say_card.notes", &[]),
+    ("say_card.notes_value", &["field", "n"]),
+    ("say_card.covenant", &[]),
+    ("say_card.covenant_days", &["days", "date"]),
+    ("say_card.covenant_days_shorten", &["days", "date"]),
+    ("say_card.lamp", &[]),
+    ("say_card.lamp_lit", &["area", "left", "days"]),
+    ("say_card.lamp_out", &["area", "left", "days"]),
+    ("say_card.mark", &[]),
+    ("say_card.tally_wall", &[]),
+    ("say_card.none", &[]),
+    ("say_card.note", &[]),
+    ("say_card.cantor_name", &[]),
+    ("say_card.continue", &[]),
+    (
+        "cantor.weighed",
+        &["discovery", "holder", "area", "use", "days", "other"],
+    ),
+    ("cantor.unweighed", &["discovery", "area", "use", "days"]),
+    (
+        "tally.head",
+        &["date", "discovery", "result", "first", "second"],
+    ),
+    ("tally.tender", &["faction", "area", "use"]),
 ];
 const HUD_LISTS: &[(&str, usize)] = &[
     ("starting_discoveries", 12),
@@ -690,14 +738,10 @@ pub fn tender_card_text(
 /// "PLA-2c Long Count", "Proved at dusk, day 10", "Finder: Tidewardens - files free".
 fn tender_header(proved_on: Day, data: &HomeData, t: &HomeText) -> [String; 3] {
     let discovery = &data.jobs.long_count.discovery;
-    let name = &data
-        .entry(discovery)
-        .expect("validated Long Count row")
-        .name;
     [
         t.line("tender_card.discovery")
             .replace("{id}", discovery)
-            .replace("{name}", name),
+            .replace("{name}", discovery_name(discovery, data)),
         t.line("tender_card.proved")
             .replace("{day}", &proved_on.to_string()),
         t.line("tender_card.finder")
@@ -758,19 +802,25 @@ fn object_kind<'a>(object: &Object, t: &'a HomeText) -> &'a str {
 /// The slice's measure changes, then the Bench jobs' cut where the use makes one:
 /// "Hearth +3, Guard -1", "Guard +1, and every Bench job takes 20% fewer bench-days (...)".
 fn tender_measures(option: &TenderOption, row: &Use, data: &HomeData, t: &HomeText) -> String {
-    let mut parts: Vec<String> = option
-        .effect
-        .measures
-        .iter()
-        .map(|&(measure, change)| format!("{} {change:+}", measure_word(measure, t)))
-        .collect();
-    if option.effect.bench_cut {
-        parts.push(bench_cut_words(row, data, t));
-    }
+    let parts = effect_words(&option.effect, row, data, t);
     if parts.is_empty() {
         return t.line("tender_card.none").to_owned();
     }
     parts.join(", ")
+}
+
+/// What a use moves in the slice, a phrase each: its measure changes, then the Bench jobs' cut
+/// where it makes one.
+fn effect_words(effect: &SliceEffect, row: &Use, data: &HomeData, t: &HomeText) -> Vec<String> {
+    let mut parts: Vec<String> = effect
+        .measures
+        .iter()
+        .map(|&(measure, change)| format!("{} {change:+}", measure_word(measure, t)))
+        .collect();
+    if effect.bench_cut {
+        parts.push(bench_cut_words(row, data, t));
+    }
+    parts
 }
 
 fn bench_cut_words(row: &Use, data: &HomeData, t: &HomeText) -> String {
@@ -807,9 +857,367 @@ fn tender_aether(glean_change: i32, data: &HomeData, t: &HomeText) -> String {
         .replace("{to}", &(today + glean_change).to_string())
 }
 
+/// A discovery's name in the tree: "Long Count".
+pub fn discovery_name<'a>(id: &str, data: &'a HomeData) -> &'a str {
+    &data
+        .entry(id)
+        .unwrap_or_else(|| panic!("tree: {id}: no such discovery"))
+        .name
+}
+
+/// A Weighing's result in words (V2 L582 to L586).
+pub fn result_name_text(r: ResultName) -> &'static str {
+    match r {
+        ResultName::Carried => "Carried",
+        ResultName::SetDown => "Set down",
+        ResultName::WeighedClose => "Weighed close",
+        ResultName::Weighed => "Weighed",
+        ResultName::Unweighed => "Unweighed",
+    }
+}
+
+/// A whole number with a comma every three digits: 1050 is "1,050".
+pub fn grouped(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut words = String::new();
+    if n < 0 {
+        words.push('-');
+    }
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            words.push(',');
+        }
+        words.push(digit);
+    }
+    words
+}
+
+/// The Say card's words (MOCK SayCard): the title and subtitle; V2's rows, then the slice's day-16
+/// consequences, each a (label, value) pair; the Bench-idle note; and the Cantor's line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SayCardText {
+    pub title: String,
+    pub subtitle: String,
+    pub rows: Vec<(String, String)>,
+    pub note: String,
+    pub cantor: String,
+}
+
+/// The Say card, once the Say has made the covenant.
+pub fn say_card(ledger: &Ledger, data: &HomeData, text: &HomeText) -> Option<SayCardText> {
+    let say = SayRecord::of(ledger)?;
+    Some(SayCardText {
+        title: text.line("say_card.title").to_owned(),
+        subtitle: say_subtitle(&say, data, text),
+        rows: [
+            verdict_rows(&say, data, text),
+            loss_rows(&say, ledger, data, text),
+            consequence_rows(&say, ledger, data, text),
+        ]
+        .concat(),
+        note: text.line("say_card.note").to_owned(),
+        cantor: cantor_line(&say, data, text),
+    })
+}
+
+/// What the Say wrote: the covenant, the Weighing it read and its report, and the Tally line.
+struct SayRecord<'a> {
+    covenant: &'a Covenant,
+    weighing: &'a Weighing,
+    report: &'a WeighingReport,
+    tally: &'a TallyLine,
+}
+
+impl<'a> SayRecord<'a> {
+    /// The Say writes the covenant and the Tally line from a recorded Weighing in one dawn step, so
+    /// a covenant without them is a broken ledger.
+    fn of(ledger: &'a Ledger) -> Option<Self> {
+        let covenant = ledger.covenant.as_ref()?;
+        let weighing = ledger
+            .weighing
+            .as_ref()
+            .expect("the Say covenants a Weighing");
+        Some(Self {
+            covenant,
+            weighing,
+            report: weighing
+                .report
+                .as_ref()
+                .expect("the Say reads a recorded report"),
+            tally: ledger
+                .tally_line
+                .as_ref()
+                .expect("the Say writes the Tally line with the covenant"),
+        })
+    }
+}
+
+/// "Weigh House steps, dawn of day 16, PLA-2c Long Count, Cinder Strait".
+fn say_subtitle(say: &SayRecord, data: &HomeData, t: &HomeText) -> String {
+    let discovery = &say.covenant.discovery;
+    t.line("say_card.subtitle")
+        .replace("{day}", &say.covenant.day_begun.to_string())
+        .replace("{id}", discovery)
+        .replace("{name}", discovery_name(discovery, data))
+        .replace("{ground}", &say.weighing.ground)
+}
+
+/// A row labelled with the `text.ron` line `label_key`.
+fn say_row(t: &HomeText, label_key: &str, value: String) -> (String, String) {
+    (t.line(label_key).to_owned(), value)
+}
+
+/// The result, both Standings with the player's first, and the Say (V2 L1543, L1880).
+fn verdict_rows(say: &SayRecord, data: &HomeData, t: &HomeText) -> Vec<(String, String)> {
+    let player = data.tender.finder;
+    let standing = |faction: Faction| {
+        let side = holders_line(&[faction], Some(player), t);
+        (
+            t.line("say_card.standing").replace("{faction}", &side),
+            grouped(say.tally.standing.get(faction).into()),
+        )
+    };
+    let holder = faction_name(say.covenant.say_holder, t);
+    vec![
+        say_row(
+            t,
+            "say_card.result",
+            result_name_text(say.tally.result).to_owned(),
+        ),
+        standing(player),
+        standing(data.tender.rival),
+        (
+            t.line("say_card.say_held").replace("{faction}", holder),
+            say_value(say.covenant, data, t),
+        ),
+    ]
+}
+
+/// "People: Season Board. Hearth +3, Guard -1, Aether income 15 to 18 a day".
+fn say_value(covenant: &Covenant, data: &HomeData, t: &HomeText) -> String {
+    let row = covenant_row(covenant, data);
+    let effect = slice_effect(row, BuildFrom::Say, &data.free_use);
+    let mut parts = effect_words(&effect, row, data, t);
+    parts.extend(income_words(effect.glean_per_day, data, t));
+    let effects = if parts.is_empty() {
+        t.line("say_card.none").to_owned()
+    } else {
+        parts.join(", ")
+    };
+    t.line("say_card.say_value")
+        .replace("{area}", area_name(covenant.area, t))
+        .replace("{use}", use_object_name(&covenant.use_id, data))
+        .replace("{effects}", &effects)
+}
+
+/// Loading validates the tree, and the Say builds one of its uses.
+fn covenant_row<'a>(covenant: &Covenant, data: &'a HomeData) -> &'a Use {
+    data.use_row(&covenant.use_id)
+        .unwrap_or_else(|| panic!("tree: {}: no such use", covenant.use_id))
+}
+
+/// "Aether income 15 to 18 a day", or nothing when the use gleans no more.
+fn income_words(glean_change: i32, data: &HomeData, t: &HomeText) -> Option<String> {
+    let today = data.income.glean_per_day_aether;
+    (glean_change != 0).then(|| {
+        t.line("say_card.aether_income")
+            .replace("{from}", &today.to_string())
+            .replace("{to}", &(today + glean_change).to_string())
+    })
+}
+
+/// The Dissent, what each side lost, the Aether carried home and the Notes (V2 L1880 to L1892).
+fn loss_rows(
+    say: &SayRecord,
+    ledger: &Ledger,
+    data: &HomeData,
+    t: &HomeText,
+) -> Vec<(String, String)> {
+    let (player, rival) = (data.tender.finder, data.tender.rival);
+    let report = say.report;
+    // A side loses the anchors the other side destroys; the rival's losses are the player's work.
+    let anchors_lost = [
+        (rival, report.anchors_destroyed.get(player)),
+        (player, report.anchors_destroyed.get(rival)),
+    ];
+    let hands_lost = [player, rival].map(|faction| (faction, report.hands_lost.get(faction)));
+    let rules = &data.weighing;
+    vec![
+        say_row(
+            t,
+            "say_card.dissent",
+            dissent_value(report, ledger, rules, t),
+        ),
+        say_row(t, "say_card.anchors_lost", side_counts(&anchors_lost, t)),
+        say_row(t, "say_card.hands_lost", side_counts(&hands_lost, t)),
+        say_row(
+            t,
+            "say_card.aether_home",
+            aether_carried(report, player, rules, t),
+        ),
+        say_row(t, "say_card.notes", notes_value(ledger, player, rules, t)),
+    ]
+}
+
+/// "Ironcrown: 1 Dissent": the side this Weighing's Dissent went to, with its count in the ledger;
+/// "none" on a draw or an early surrender.
+fn dissent_value(
+    report: &WeighingReport,
+    ledger: &Ledger,
+    rules: &WeighRules,
+    t: &HomeText,
+) -> String {
+    match dissent_to(report, rules) {
+        Some(faction) => t
+            .line("say_card.dissent_count")
+            .replace("{faction}", faction_name(faction, t))
+            .replace("{n}", &ledger.dissents.get(faction).to_string()),
+        None => t.line("say_card.none").to_owned(),
+    }
+}
+
+/// "Ironcrown 3, Tidewardens 2".
+fn side_counts(counts: &[(Faction, u16)], t: &HomeText) -> String {
+    let words: Vec<String> = counts
+        .iter()
+        .map(|&(faction, n)| {
+            t.line("say_card.side_count")
+                .replace("{faction}", faction_name(faction, t))
+                .replace("{n}", &n.to_string())
+        })
+        .collect();
+    words.join(", ")
+}
+
+/// "300 banked (held 410 at the bell; at most 300). Not halved: you destroyed 3 anchors, not more
+/// than 4" (V2 L2052, R79).
+fn aether_carried(
+    report: &WeighingReport,
+    player: Faction,
+    rules: &WeighRules,
+    t: &HomeText,
+) -> String {
+    let destroyed = report.anchors_destroyed.get(player);
+    let halving_key = if destroyed > rules.halve_above_anchors {
+        "say_card.halved"
+    } else {
+        "say_card.not_halved"
+    };
+    let halving = t
+        .line(halving_key)
+        .replace("{n}", &destroyed.to_string())
+        .replace("{limit}", &rules.halve_above_anchors.to_string());
+    t.line("say_card.aether_banked")
+        .replace(
+            "{banked}",
+            &grouped(aether_home(report, player, rules).into()),
+        )
+        .replace("{held}", &grouped(report.aether_at_bell.get(player).into()))
+        .replace("{cap}", &grouped(rules.hold_cap_aether.into()))
+        .replace("{halving}", &halving)
+}
+
+/// "PLA 3": the Notes the player holds in their home field.
+fn notes_value(ledger: &Ledger, player: Faction, rules: &WeighRules, t: &HomeText) -> String {
+    let field = rules
+        .home_fields
+        .iter()
+        .find_map(|&(faction, field)| (faction == player).then_some(field))
+        .expect("validated weighing rules assign each faction a home field");
+    let notes = ledger.notes.get(&(player, field)).copied().unwrap_or(0);
+    t.line("say_card.notes_value")
+        .replace("{field}", &format!("{field:?}"))
+        .replace("{n}", &notes.to_string())
+}
+
+/// The slice's day-16 consequences (V2 L1569): the covenant's length, the lamp, the Mark and the
+/// Tally line.
+fn consequence_rows(
+    say: &SayRecord,
+    ledger: &Ledger,
+    data: &HomeData,
+    t: &HomeText,
+) -> Vec<(String, String)> {
+    let covenant = say.covenant;
+    vec![
+        say_row(t, "say_card.covenant", covenant_value(covenant, data, t)),
+        say_row(t, "say_card.lamp", lamp_value(covenant, t)),
+        say_row(t, "say_card.mark", mark_value(ledger, covenant, data, t)),
+        say_row(
+            t,
+            "say_card.tally_wall",
+            tally_text(say.tally, data, t).head,
+        ),
+    ]
+}
+
+/// "30 days, to Year 340, Month 2, day 15": the length, to the lamp's last covenant day.
+fn covenant_value(covenant: &Covenant, data: &HomeData, t: &HomeText) -> String {
+    let key = match covenant.rider {
+        Some(Rider::Shorten) => "say_card.covenant_days_shorten",
+        None => "say_card.covenant_days",
+    };
+    let last_day = covenant.day_begun + covenant.length_days - 1;
+    t.line(key)
+        .replace("{days}", &covenant.length_days.to_string())
+        .replace("{date}", &date_line(&data.calendar, last_day))
+}
+
+/// "Lit, People, 30 / 30": the lamp, its area and the rings left of the covenant's length.
+fn lamp_value(covenant: &Covenant, t: &HomeText) -> String {
+    let key = if covenant.out {
+        "say_card.lamp_out"
+    } else {
+        "say_card.lamp_lit"
+    };
+    t.line(key)
+        .replace("{area}", area_name(covenant.area, t))
+        .replace("{left}", &covenant.rings_left.to_string())
+        .replace("{days}", &covenant.length_days.to_string())
+}
+
+/// The Mark the covenant's use set, "Open Almanac", or "none" where the slice keeps none.
+fn mark_value(ledger: &Ledger, covenant: &Covenant, data: &HomeData, t: &HomeText) -> String {
+    covenant_row(covenant, data)
+        .mark
+        .as_ref()
+        .filter(|mark| ledger.marks.contains(mark.as_str()))
+        .cloned()
+        .unwrap_or_else(|| t.line("say_card.none").to_owned())
+}
+
+/// The Cantor reads the Say (V2 L1551): who holds it and what stands, or the Keepers' rule on a
+/// draw.
+fn cantor_line(say: &SayRecord, data: &HomeData, t: &HomeText) -> String {
+    let covenant = say.covenant;
+    let line = if covenant.weighed {
+        let other = other_side(say.weighing, covenant.say_holder);
+        t.line("cantor.weighed")
+            .replace("{holder}", faction_name(covenant.say_holder, t))
+            .replace("{other}", faction_name(other, t))
+    } else {
+        t.line("cantor.unweighed").to_owned()
+    };
+    line.replace("{discovery}", discovery_name(&covenant.discovery, data))
+        .replace("{area}", area_name(covenant.area, t))
+        .replace("{use}", use_object_name(&covenant.use_id, data))
+        .replace("{days}", &covenant.length_days.to_string())
+}
+
+/// The side whose Tender does not hold the Say.
+fn other_side(weighing: &Weighing, holder: Faction) -> Faction {
+    weighing
+        .tenders
+        .iter()
+        .map(|tender| tender.faction)
+        .find(|&faction| faction != holder)
+        .expect("a Weighing weighs two sides' Tenders")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::home::covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save};
     use af_home::ids::PlotId;
 
     fn caused(measure: Measure, delta: i32, day: Day, cause: Cause) -> CauseLine {
@@ -1560,6 +1968,220 @@ mod tests {
         assert_eq!(
             t.footer[1],
             "On day 11 Ironcrown files a rival Tender for a different area: People, or Science if you name People. The Weighing is on day 15 at Cinder Strait."
+        );
+    }
+
+    fn say_people_win_card() -> SayCardText {
+        let sim = staged_save("say_people_win");
+        say_card(sim.ledger(), sim.data(), &HomeText::builtin().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_say_card_lists_v2s_lines_in_order() {
+        let card = say_people_win_card();
+        let labels: Vec<&str> = card.rows.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Result",
+                "Standing, Tidewardens (you)",
+                "Standing, Ironcrown",
+                "The Say, held by the Tidewardens",
+                "Dissent",
+                "Anchors lost",
+                "Hands lost to the storm",
+                "Aether carried home",
+                "Notes earned",
+                "Covenant",
+                "The lamp",
+                "Mark",
+                "Tally Wall"
+            ]
+        );
+        assert_eq!(card.rows[0].1, "Carried");
+        assert_eq!(
+            (card.rows[1].1.as_str(), card.rows[2].1.as_str()),
+            ("1,050", "450")
+        );
+        assert!(card.rows[3].1.starts_with("People: Season Board"));
+        assert_eq!(card.rows[4].1, "Ironcrown: 1 Dissent");
+        assert!(
+            card.rows[7]
+                .1
+                .starts_with("300 banked (held 410 at the bell; at most 300)")
+        );
+        assert_eq!(card.rows[8].1, "PLA 3");
+        assert_eq!(card.rows[11].1, "Open Almanac");
+        assert!(
+            card.cantor.contains("Tidewardens")
+                && card.cantor.contains("Season Board")
+                && card.cantor.contains("30")
+        );
+    }
+
+    #[test]
+    fn the_say_card_writes_the_mocks_values_for_a_people_win() {
+        let card = say_people_win_card();
+        let value = |index: usize| card.rows[index].1.as_str();
+        assert_eq!(card.title, "The Say");
+        assert_eq!(
+            card.subtitle,
+            "Weigh House steps, dawn of day 16, PLA-2c Long Count, Cinder Strait"
+        );
+        assert_eq!(
+            value(3),
+            "People: Season Board. Hearth +3, Guard -1, Aether income 15 to 18 a day"
+        );
+        assert_eq!(value(5), "Ironcrown 3, Tidewardens 2");
+        assert_eq!(value(6), "Tidewardens 2, Ironcrown 3");
+        assert_eq!(
+            value(7),
+            "300 banked (held 410 at the bell; at most 300). Not halved: you destroyed 3 anchors, not more than 4"
+        );
+        assert_eq!(value(9), "30 days, to Year 340, Month 2, day 15");
+        assert_eq!(value(10), "Lit, People, 30 / 30");
+        assert_eq!(
+            value(12),
+            "Year 340, Month 1, day 15: Long Count, Carried, 1,050 to 450"
+        );
+        assert_eq!(
+            card.note,
+            "Every 4 Hands lost idles a Bench for 5 days in the full game. It is not applied in this slice."
+        );
+        assert_eq!(
+            card.cantor,
+            "Long Count is weighed. The Tidewardens hold the Say: People. The Season Board stands for 30 days. Ironcrown's Tender is cut beside it, in shallower letters. Nothing on the wall is ever taken down."
+        );
+    }
+
+    #[test]
+    fn a_drawn_say_reads_the_keepers_rule_with_no_dissent_and_shorten() {
+        let sim = at_the_say("say_draw");
+        let card = say_card(sim.ledger(), sim.data(), &HomeText::builtin().unwrap()).unwrap();
+        assert_eq!(card.rows[0].1, "Unweighed");
+        assert_eq!(card.rows[4].1, "none");
+        assert!(card.rows[9].1.ends_with("(Shorten)"), "{}", card.rows[9].1);
+        assert!(
+            card.cantor.starts_with(
+                "Long Count is unweighed. By the Keepers' rule the finder's Tender stands: Planet."
+            ),
+            "{}",
+            card.cantor
+        );
+    }
+
+    #[test]
+    fn there_is_no_say_card_before_the_covenant() {
+        let sim = af_home::testkit::home();
+        assert_eq!(
+            say_card(sim.ledger(), sim.data(), &HomeText::builtin().unwrap()),
+            None
+        );
+    }
+
+    /// T4 for this card (HA 3.26): its numbers are the ledger's, and all its words are printable
+    /// ASCII, over the eight fixtures' states at the Say.
+    #[test]
+    fn every_number_on_the_say_card_equals_the_ledger() {
+        let text = HomeText::builtin().unwrap();
+        for fixture in SAY_FIXTURES {
+            let sim = at_the_say(fixture);
+            let (ledger, data) = (sim.ledger(), sim.data());
+            let card = say_card(ledger, data, &text).unwrap();
+            let value = |index: usize| card.rows[index].1.as_str();
+            let line = ledger.tally_line.as_ref().unwrap();
+            let (player, rival) = (data.tender.finder, data.tender.rival);
+            assert_eq!(
+                value(1),
+                grouped(line.standing.get(player).into()),
+                "{fixture}"
+            );
+            assert_eq!(
+                value(2),
+                grouped(line.standing.get(rival).into()),
+                "{fixture}"
+            );
+            let report = ledger.weighing.as_ref().unwrap().report.as_ref().unwrap();
+            let banked = aether_home(report, player, &data.weighing);
+            assert!(
+                value(7).starts_with(&format!("{banked} banked")),
+                "{fixture}"
+            );
+            let notes = ledger.notes[&(player, Field::PLA)];
+            assert_eq!(value(8), format!("PLA {notes}"), "{fixture}");
+            let dissent = match dissent_to(report, &data.weighing) {
+                Some(faction) => format!(
+                    "{}: {} Dissent",
+                    faction_name(faction, &text),
+                    ledger.dissents.get(faction)
+                ),
+                None => "none".to_owned(),
+            };
+            assert_eq!(value(4), dissent, "{fixture}");
+            let covenant = ledger.covenant.as_ref().unwrap();
+            let rings = format!("{} / {}", covenant.rings_left, covenant.length_days);
+            assert!(value(10).ends_with(&rings), "{fixture}");
+            let tally = tally_text(line, data, &text);
+            let mut every_line = vec![
+                card.title.as_str(),
+                card.subtitle.as_str(),
+                card.note.as_str(),
+                card.cantor.as_str(),
+            ];
+            every_line.extend(card.rows.iter().flat_map(|(l, v)| [l.as_str(), v.as_str()]));
+            every_line.extend([
+                tally.head.as_str(),
+                tally.held.as_str(),
+                tally.lost.as_str(),
+            ]);
+            for words in every_line {
+                assert!(is_printable_ascii(words), "{fixture}: {words:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cantor_the_tally_line_and_the_bench_idle_note_are_drafts() {
+        let text = HomeText::builtin().unwrap();
+        for key in [
+            "cantor.weighed",
+            "cantor.unweighed",
+            "tally.head",
+            "tally.tender",
+            "say_card.note",
+        ] {
+            assert!(text.entry(key).draft, "{key}");
+        }
+    }
+
+    #[test]
+    fn grouped_puts_commas_every_three_digits() {
+        assert_eq!(
+            (grouped(450), grouped(1050), grouped(144000)),
+            ("450".into(), "1,050".into(), "144,000".into())
+        );
+        assert_eq!((grouped(0), grouped(-1050)), ("0".into(), "-1,050".into()));
+    }
+
+    #[test]
+    fn result_names_follow_v2() {
+        let names = [
+            ResultName::Carried,
+            ResultName::SetDown,
+            ResultName::WeighedClose,
+            ResultName::Weighed,
+            ResultName::Unweighed,
+        ]
+        .map(result_name_text);
+        assert_eq!(
+            names,
+            [
+                "Carried",
+                "Set down",
+                "Weighed close",
+                "Weighed",
+                "Unweighed"
+            ]
         );
     }
 }

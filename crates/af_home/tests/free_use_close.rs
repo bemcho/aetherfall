@@ -37,7 +37,6 @@ fn read_log(relative: &str) -> HomeLog {
 }
 
 #[test]
-#[ignore = "R088b records free_use_close"]
 fn free_use_close_events_and_end_state() {
     let log = read_log("tests/fixtures/free_use_close.log");
     let (sim, events) = replay_events(&log, dusk_of(46)); // stops at the close
@@ -80,7 +79,6 @@ fn free_use_close_events_and_end_state() {
 }
 
 #[test]
-#[ignore = "R088b records free_use_close"]
 fn the_staged_save_free_use_d46_waits_at_the_close_with_one_free_and_one_paid_button() {
     let save = read_save(&crate_path("../../data/home/saves/free_use_d46.ron")).unwrap();
     let sim = HomeSim::from_save(HomeData::builtin().unwrap(), save).unwrap();
