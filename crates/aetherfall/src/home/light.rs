@@ -1,7 +1,17 @@
-//! The Table's daylight curve and projection onto a lighting baseline.
+//! The Table's daylight curve. In live Home play the Home clock drives the Home sun, the Home
+//! camera's sky and the Table glow with it; the Rock City preview keeps F4's fixed samples.
+//!
+//! Home spawns its own sun and camera and despawns them on exit, and the battle spawns its own,
+//! so leaving Home needs no restore and the global `ClearColor` is never written.
 
-use af_home::time::{DUSK_TICK, HomeTick, TICKS_PER_DAY};
+use af_home::time::{DUSK_TICK, HomeTick, TICKS_PER_DAY, tick_of_day};
 use bevy::prelude::*;
+
+use super::{
+    art::glow::{GlowInsert, TableLight},
+    driver::{HomeGame, HomeSystems},
+    preview_light::{PreviewLight, PreviewSun},
+};
 
 pub const NIGHT_PM: u32 = 150;
 pub const DUSK_FADE_TICKS: HomeTick = 20;
@@ -27,103 +37,59 @@ pub(super) fn daylight_look(tick_of_day: HomeTick, illuminance: f32, sky: Color)
     (illuminance * fraction, NIGHT_SKY.mix(&sky, fraction))
 }
 
-#[cfg(test)]
-#[derive(Resource)]
-pub(crate) struct BattleLook {
-    light: Entity,
-    illuminance: f32,
-    clear: Color,
-}
-
-/// Capture the baseline once the shared directional light is available.
-///
-/// An existing snapshot is kept, so a repeated run cannot adopt an already
-/// dimmed light or sky as the baseline.
-#[cfg(test)]
-pub(crate) fn save_battle_look(
-    mut commands: Commands,
-    saved: Option<Res<BattleLook>>,
-    lights: Query<(Entity, &DirectionalLight)>,
-    clear: Res<ClearColor>,
-) {
-    if saved.is_some() {
-        return;
-    }
-    if let Ok((entity, light)) = lights.single() {
-        commands.insert_resource(BattleLook {
-            light: entity,
-            illuminance: light.illuminance,
-            clear: clear.0,
-        });
-    }
-}
-
-/// Project the current simulation tick onto the saved illuminance and sky.
-#[cfg(test)]
-pub(crate) fn apply_daylight(
-    In(tick): In<HomeTick>,
-    look: Option<Res<BattleLook>>,
-    mut lights: Query<&mut DirectionalLight>,
-    mut clear: ResMut<ClearColor>,
-) {
-    let Some(look) = look else { return };
-    let Ok(mut light) = lights.get_mut(look.light) else {
-        return;
-    };
-    (light.illuminance, clear.0) = daylight_look(
-        af_home::time::tick_of_day(tick),
-        look.illuminance,
-        look.clear,
+/// Live Home play: the clock owns the Home sun, the Home camera's sky and the Table glow.
+pub(crate) fn add_light(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            light_the_table,
+            show_the_glow,
+            dim_the_glow.run_if(resource_exists::<TableLight>),
+        )
+            .in_set(HomeSystems::Sync),
     );
 }
 
-/// Restore the captured values and discard the snapshot.
-#[cfg(test)]
-pub(crate) fn restore_battle_look(
-    mut commands: Commands,
-    look: Option<Res<BattleLook>>,
-    mut lights: Query<&mut DirectionalLight>,
-    mut clear: ResMut<ClearColor>,
+fn light_the_table(
+    game: Res<HomeGame>,
+    mut cameras: Query<(&mut Camera, &PreviewLight)>,
+    mut suns: Query<&mut DirectionalLight, With<PreviewSun>>,
 ) {
-    let Some(look) = look else { return };
-    if let Ok(mut light) = lights.get_mut(look.light) {
-        light.illuminance = look.illuminance;
+    let Ok((mut camera, original)) = cameras.single_mut() else {
+        return;
+    };
+    let (illuminance, sky) = original.original();
+    let (illuminance, sky) = daylight_look(tick_of_day(game.sim.tick()), illuminance, sky);
+    for mut sun in &mut suns {
+        if sun.illuminance != illuminance {
+            sun.illuminance = illuminance;
+        }
     }
-    clear.0 = look.clear;
-    commands.remove_resource::<BattleLook>();
+    if !matches!(camera.clear_color, ClearColorConfig::Custom(current) if current == sky) {
+        camera.clear_color = ClearColorConfig::Custom(sky);
+    }
+}
+
+/// The window and lamp inserts glow in live play; Rock City shows them only for F4's samples.
+fn show_the_glow(mut inserts: Query<&mut Visibility, With<GlowInsert>>) {
+    for mut insert in &mut inserts {
+        insert.set_if_neq(Visibility::Inherited);
+    }
+}
+
+fn dim_the_glow(game: Res<HomeGame>, mut table_light: ResMut<TableLight>) {
+    let daylight = daylight_pm(tick_of_day(game.sim.tick()));
+    if table_light.daylight_pm != daylight {
+        table_light.daylight_pm = daylight;
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use bevy::ecs::system::RunSystemOnce;
-
     use super::*;
 
-    const BATTLE_ILLUMINANCE: f32 = 12_000.0;
-    const BATTLE_SKY: Color = Color::linear_rgba(0.2, 0.3, 0.4, 0.8);
-
-    fn shared_look() -> (World, Entity) {
-        let mut world = World::new();
-        world.insert_resource(ClearColor(BATTLE_SKY));
-        let light = world
-            .spawn(DirectionalLight {
-                illuminance: BATTLE_ILLUMINANCE,
-                ..default()
-            })
-            .id();
-        world.run_system_once(save_battle_look).unwrap();
-        (world, light)
-    }
-
-    fn lighting(world: &World, light: Entity) -> (f32, Color) {
-        (
-            world.get::<DirectionalLight>(light).unwrap().illuminance,
-            world.resource::<ClearColor>().0,
-        )
-    }
-
     #[test]
-    fn daylight_rises_through_dawn_holds_and_falls_at_dusk() {
+    fn the_daylight_rises_through_dawn_holds_and_falls_at_dusk() {
         assert_eq!(
             [0, 30, 59, 60, 179, 180, 190, 200, 239].map(daylight_pm),
             [150, 575, 985, 1_000, 1_000, 1_000, 575, 150, 150],
@@ -131,72 +97,20 @@ mod tests {
     }
 
     #[test]
-    fn the_light_and_sky_fade_at_dusk_and_brighten_at_the_next_dawn() {
-        let (mut world, light) = shared_look();
+    fn the_look_mixes_the_night_sky_into_the_original_by_the_daylight() {
+        const ILLUMINANCE: f32 = 12_000.0;
+        const SKY: Color = Color::linear_rgba(0.2, 0.3, 0.4, 0.8);
         for (tick, fraction) in [
             (DUSK_TICK - 1, 1.0),
-            (DUSK_TICK, 1.0),
             (DUSK_TICK + DUSK_FADE_TICKS / 2, 0.575),
             (DUSK_TICK + DUSK_FADE_TICKS, 0.15),
             (TICKS_PER_DAY - 1, 0.15),
-            (TICKS_PER_DAY, 0.15),
-            (TICKS_PER_DAY + 30, 0.575),
-            (TICKS_PER_DAY + 60, 1.0),
+            (30, 0.575),
         ] {
-            world.run_system_once_with(apply_daylight, tick).unwrap();
             assert_eq!(
-                lighting(&world, light),
-                (
-                    BATTLE_ILLUMINANCE * fraction,
-                    NIGHT_SKY.mix(&BATTLE_SKY, fraction),
-                ),
+                daylight_look(tick, ILLUMINANCE, SKY),
+                (ILLUMINANCE * fraction, NIGHT_SKY.mix(&SKY, fraction)),
             );
         }
-    }
-
-    #[test]
-    fn applying_the_same_tick_reuses_the_saved_light_and_sky() {
-        let (mut world, light) = shared_look();
-        for _ in 0..3 {
-            world
-                .run_system_once_with(apply_daylight, DUSK_TICK + DUSK_FADE_TICKS)
-                .unwrap();
-            assert_eq!(
-                lighting(&world, light),
-                (BATTLE_ILLUMINANCE * 0.15, NIGHT_SKY.mix(&BATTLE_SKY, 0.15)),
-            );
-        }
-    }
-
-    #[test]
-    fn saving_again_keeps_the_original_battle_light_and_sky() {
-        let (mut world, light) = shared_look();
-        world.run_system_once_with(apply_daylight, 0).unwrap();
-        world.run_system_once(save_battle_look).unwrap();
-        world.run_system_once_with(apply_daylight, 0).unwrap();
-        assert_eq!(
-            lighting(&world, light),
-            (BATTLE_ILLUMINANCE * 0.15, NIGHT_SKY.mix(&BATTLE_SKY, 0.15)),
-        );
-
-        world.run_system_once(restore_battle_look).unwrap();
-        let (illuminance, sky) = lighting(&world, light);
-        assert_eq!(illuminance.to_bits(), BATTLE_ILLUMINANCE.to_bits());
-        assert_eq!(sky, BATTLE_SKY);
-    }
-
-    #[test]
-    fn restoring_recovers_the_exact_battle_light_and_sky() {
-        let (mut world, light) = shared_look();
-        world.run_system_once_with(apply_daylight, 0).unwrap();
-        let (illuminance, sky) = lighting(&world, light);
-        assert!(illuminance < BATTLE_ILLUMINANCE);
-        assert_ne!(sky, BATTLE_SKY);
-
-        world.run_system_once(restore_battle_look).unwrap();
-        let (illuminance, sky) = lighting(&world, light);
-        assert_eq!(illuminance.to_bits(), BATTLE_ILLUMINANCE.to_bits());
-        assert_eq!(sky, BATTLE_SKY);
-        assert!(!world.contains_resource::<BattleLook>());
     }
 }

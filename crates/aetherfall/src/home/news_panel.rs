@@ -30,7 +30,7 @@ use crate::{
 };
 
 use super::{
-    HomeScene, browser,
+    BELOW_TOP_ROW_PX, HomeMode, HomeScene, browser,
     news::{self, NewsRowView},
     news_fetch::{FetchEnd, FetchRequests, NewsFetch},
     text::HomeText,
@@ -211,12 +211,26 @@ impl<'a> PanelLook<'a> {
     }
 }
 
+/// How far down the title row stands: live Home play leaves the top row to the date line.
+#[derive(Resource, Clone, Copy)]
+struct NewsSlotTop(f32);
+
+impl NewsSlotTop {
+    fn of(mode: HomeMode) -> Self {
+        match mode {
+            HomeMode::RockCity => Self(PANEL_MARGIN_PX),
+            HomeMode::Live => Self(BELOW_TOP_ROW_PX),
+        }
+    }
+}
+
 /// The news UI's queries and the commands that spawn or clear it.
 #[derive(SystemParam)]
 struct NewsUi<'w, 's> {
     commands: Commands<'w, 's>,
     theme: Res<'w, UiTheme>,
     text: Res<'w, HomeText>,
+    slot_top: Res<'w, NewsSlotTop>,
     slots: Query<'w, 's, Entity, With<NewsSlot>>,
     panels: Query<'w, 's, Entity, With<NewsPanel>>,
     buttons: Query<'w, 's, &'static mut Visibility, With<NewsButton>>,
@@ -275,6 +289,7 @@ fn add_news_with_cache(app: &mut App, flags: &Flags, cache_path: PathBuf) {
         digest_key: None,
         cache_writes: 0,
     })
+    .insert_resource(NewsSlotTop::of(HomeMode::of(flags)))
     .init_resource::<NewsFetch>()
     .init_resource::<FetchRequests>()
     .insert_resource(NewsPlaytest(flags.agent_playtest))
@@ -372,7 +387,7 @@ fn enter_home(
         state.refresh_requested = state.switch_on;
     }
     let look = PanelLook::new(&ui.theme, &ui.text);
-    spawn_slot(&mut ui.commands, look, &state);
+    spawn_slot(&mut ui.commands, look, &state, *ui.slot_top);
     open_first_digest(&mut ui.commands, look, &mut state);
 }
 
@@ -494,7 +509,7 @@ fn respawn_slot(ui: &mut NewsUi, state: &NewsState) {
         ui.commands.entity(slot).despawn();
     }
     let look = PanelLook::new(&ui.theme, &ui.text);
-    spawn_slot(&mut ui.commands, look, state);
+    spawn_slot(&mut ui.commands, look, state, *ui.slot_top);
 }
 
 /// Esc closes the panel and is spent here, so it does not also reach the pause menu or Settings
@@ -572,7 +587,7 @@ fn clear_panels(commands: &mut Commands, panels: &Query<Entity, With<NewsPanel>>
 }
 
 /// The tree wall's title row: the "News from the fields" button and the mirrored switch (NEWS 3).
-fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState) {
+fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState, top: NewsSlotTop) {
     let shows = visible_when(state.digest().is_some());
     commands
         .spawn((
@@ -582,7 +597,7 @@ fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState) {
             widgets::panel_at(Node {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(50.0),
-                top: Val::Px(PANEL_MARGIN_PX),
+                top: Val::Px(top.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(SLOT_GAP_PX),
