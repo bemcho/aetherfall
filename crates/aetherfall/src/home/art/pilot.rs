@@ -1,4 +1,4 @@
-//! Render the two Table kit pilot modules on an existing Home geometry root.
+//! Render the Table kit pilots on an existing Home geometry root.
 
 use std::iter;
 
@@ -9,6 +9,9 @@ use super::{
     layout::{Anchor, ArtError, Atlas, ModuleId, TableArt, resolve},
 };
 use crate::home::layout::{Place, TableLayout};
+
+// Both pipe meshes have the same base-centred frame and flange bounds.
+const PIPE_BOUNDS: [Vec3; 2] = [Vec3::new(-5.0, 0.0, -5.0), Vec3::new(5.0, 16.0, 5.0)];
 
 #[derive(Clone)]
 struct PilotMeshes {
@@ -23,6 +26,17 @@ impl PilotMeshes {
             KitTier::Low => &self.low,
         }
     }
+
+    fn part(&self, bounds: [Vec3; 2]) -> (Mesh3d, PilotLod) {
+        (
+            Mesh3d(self.medium.clone()),
+            PilotLod {
+                meshes: self.clone(),
+                tier: KitTier::Medium,
+                bounds,
+            },
+        )
+    }
 }
 
 /// Cache one prepared kit across Home visits, alongside the loaded TableKit.
@@ -30,6 +44,7 @@ impl PilotMeshes {
 pub(in crate::home) struct PilotKit {
     hall_bay: PilotMeshes,
     tank: PilotMeshes,
+    pipe: PilotMeshes,
     masonry: Handle<StandardMaterial>,
     metal: Handle<StandardMaterial>,
 }
@@ -43,11 +58,13 @@ impl PilotKit {
     ) -> Result<Self, String> {
         let hall_bay = kit_meshes(kit, scenes, ModuleId::HallBay)?;
         let tank = kit_meshes(kit, scenes, ModuleId::Tank)?;
+        let pipe = kit_meshes(kit, scenes, ModuleId::Pipe)?;
         let masonry = kit_material(kit, Atlas::Masonry)?;
         let metal = kit_material(kit, Atlas::Metal)?;
         Ok(Self {
             hall_bay,
             tank,
+            pipe,
             masonry: materials.add(masonry),
             metal: materials.add(metal),
         })
@@ -82,19 +99,15 @@ impl PilotKit {
                 Atlas::Masonry => &self.masonry,
                 Atlas::Metal => &self.metal,
             };
+            let bounds = instance
+                .module
+                .bounds_m
+                .map(|[east, south, up]| Vec3::new(east, up, south));
             let bundle = (
                 Name::new(instance.id.clone()),
-                Mesh3d(meshes.medium.clone()),
+                meshes.part(bounds),
                 MeshMaterial3d(material.clone()),
                 pose,
-                PilotLod {
-                    meshes: meshes.clone(),
-                    tier: KitTier::Medium,
-                    bounds: instance
-                        .module
-                        .bounds_m
-                        .map(|[east, south, up]| Vec3::new(east, up, south)),
-                },
             );
 
             if instance.module.id == ModuleId::HallBay
@@ -104,11 +117,50 @@ impl PilotKit {
                 // Replace the opaque grey box on the same semantic place entity.
                 commands.entity(place).insert(bundle);
             } else {
-                commands.spawn((bundle, ChildOf(geometry_root), Pickable::IGNORE));
+                let part = commands
+                    .spawn((bundle, ChildOf(geometry_root), Pickable::IGNORE))
+                    .id();
+                if instance.module.id == ModuleId::Tank
+                    && instance.id == "hanging_tank_pilot"
+                    && matches!(&instance.anchor, Anchor::Underside)
+                    && let Some(support) = tank_support_pose(pose, bounds, table)
+                {
+                    commands.spawn((
+                        Name::new("hanging_tank_support"),
+                        self.pipe.part(PIPE_BOUNDS),
+                        MeshMaterial3d(self.metal.clone()),
+                        support,
+                        ChildOf(part),
+                        Pickable::IGNORE,
+                    ));
+                }
             }
         }
         Ok(())
     }
+}
+
+/// Fit the pipe in tank-local space so the cap and pipe share a transform at either tier.
+fn tank_support_pose(
+    tank: Transform,
+    [min, max]: [Vec3; 2],
+    table: &TableLayout,
+) -> Option<Transform> {
+    let slab_bottom = table.deck.top_alt_m as f32 - table.deck.thickness_m as f32;
+    let mut cap = min.lerp(max, 0.5);
+    cap.y = max.y;
+    let gap = slab_bottom - tank.transform_point(cap).y;
+    (gap > 0.0).then(|| {
+        // Fit the flange to a quarter of the tank's narrower horizontal span.
+        let width = (max.x - min.x).min(max.z - min.z) * 0.25;
+        let radial_scale = width / (PIPE_BOUNDS[1].x - PIPE_BOUNDS[0].x);
+        let length_scale = gap / tank.scale.y / PIPE_BOUNDS[1].y;
+        Transform::from_translation(cap).with_scale(Vec3::new(
+            radial_scale,
+            length_scale,
+            radial_scale,
+        ))
+    })
 }
 
 fn kit_meshes(
@@ -137,7 +189,7 @@ fn pilot_primitive(scene: &WorldAsset) -> Option<Handle<Mesh>> {
     let world = &scene.world;
     let mut primitives = world.try_query::<(Entity, &Mesh3d)>()?;
     let (entity, mesh) = primitives.single(world).ok()?;
-    // Both pilot exports have identity node poses. Check the Bevy scene root,
+    // The pilot exports have identity node poses. Check the Bevy scene root,
     // node and primitive so a loader coordinate conversion cannot slip through.
     let mut hierarchy = iter::successors(Some(entity), |&entity| {
         world.get::<ChildOf>(entity).map(ChildOf::parent)
@@ -177,6 +229,15 @@ pub(in crate::home) struct PilotLod {
     bounds: [Vec3; 2],
 }
 
+impl PilotLod {
+    fn set_tier(&mut self, mesh: &mut Mesh3d, tier: KitTier) {
+        if tier != self.tier {
+            mesh.0.clone_from(self.meshes.mesh(tier));
+            self.tier = tier;
+        }
+    }
+}
+
 /// Run in Home after camera update and transform propagation.
 pub(in crate::home) fn update_pilot_lods(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
@@ -195,10 +256,7 @@ pub(in crate::home) fn update_pilot_lods(
             continue;
         };
         let tier = part.tier.for_diameter_px(diameter);
-        if tier != part.tier {
-            mesh.0 = part.meshes.mesh(tier).clone();
-            part.tier = tier;
-        }
+        part.set_tier(&mut mesh, tier);
     }
 }
 
@@ -265,14 +323,20 @@ mod tests {
         let mut meshes = Assets::<Mesh>::default();
         let mut materials = Assets::<StandardMaterial>::default();
         let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        let tank_mesh = Mesh::from(Cuboid::new(28.0, 44.0, 28.0)).translated_by(Vec3::Y * 22.0);
+        let pipe_mesh = Mesh::from(Cuboid::new(10.0, 16.0, 10.0)).translated_by(Vec3::Y * 8.0);
         let kit = PilotKit {
             hall_bay: PilotMeshes {
                 medium: meshes.add(Cuboid::new(36.0, 33.0, 30.0)),
                 low: cube.clone(),
             },
             tank: PilotMeshes {
-                medium: meshes.add(Cuboid::new(28.0, 44.0, 28.0)),
-                low: cube.clone(),
+                medium: meshes.add(tank_mesh.clone()),
+                low: meshes.add(tank_mesh),
+            },
+            pipe: PilotMeshes {
+                medium: meshes.add(pipe_mesh.clone()),
+                low: meshes.add(pipe_mesh),
             },
             masonry: materials.add(StandardMaterial::default()),
             metal: materials.add(StandardMaterial::default()),
@@ -293,8 +357,16 @@ mod tests {
         world.flush();
         let mut parts =
             world.query::<(Entity, &Name, &Mesh3d, &MeshMaterial3d<StandardMaterial>)>();
-        assert_eq!(parts.iter(&world).count(), 2);
+        assert_eq!(parts.iter(&world).count(), 3);
+        let mut support = None;
         for (entity, id, mesh, material) in parts.iter(&world) {
+            if id.as_str() == "hanging_tank_support" {
+                support = Some(entity);
+                assert_eq!(world.get::<Pickable>(entity), Some(&Pickable::IGNORE));
+                assert_eq!(material.0, kit.metal);
+                assert_eq!(mesh.0, kit.pipe.medium);
+                continue;
+            }
             let instance = art
                 .instances
                 .iter()
@@ -315,6 +387,33 @@ mod tests {
                 assert_eq!(mesh.0, kit.tank.medium);
                 assert_eq!(material.0, kit.metal);
             }
+        }
+        let support = support.expect("a support for the lowered tank");
+        let tank = world.get::<ChildOf>(support).unwrap().parent();
+        assert_eq!(
+            world.get::<Name>(tank).unwrap().as_str(),
+            "hanging_tank_pilot"
+        );
+
+        let cap_height = art.modules[&ModuleId::Tank].bounds_m[1][2];
+        let slab_bottom = table.deck.top_alt_m as f32 - table.deck.thickness_m as f32;
+        let mut lods = world.query::<(&mut PilotLod, &mut Mesh3d)>();
+        for tier in [KitTier::Medium, KitTier::Low, KitTier::Medium] {
+            for (entity, meshes) in [(tank, &kit.tank), (support, &kit.pipe)] {
+                let (mut lod, mut mesh) = lods.get_mut(&mut world, entity).unwrap();
+                lod.set_tier(&mut mesh, tier);
+                assert_eq!(&mesh.0, meshes.mesh(tier));
+            }
+            let tank_pose = *world.get::<Transform>(tank).unwrap();
+            let cap = tank_pose.transform_point(Vec3::Y * cap_height);
+            let support_pose = GlobalTransform::from(tank_pose)
+                .mul_transform(*world.get::<Transform>(support).unwrap());
+            assert_eq!(support_pose.transform_point(Vec3::ZERO), cap, "{tier:?}");
+            assert_eq!(
+                support_pose.transform_point(Vec3::Y * PIPE_BOUNDS[1].y),
+                Vec3::new(cap.x, slab_bottom, cap.z),
+                "{tier:?}"
+            );
         }
         world.despawn(root);
         assert_eq!(parts.iter(&world).count(), 0);

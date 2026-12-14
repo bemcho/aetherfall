@@ -430,7 +430,8 @@ fn to_world([east, south, up]: [f32; 3]) -> Vec3 {
 mod tests {
     use bevy::{
         camera::CameraProjection,
-        prelude::{PerspectiveProjection, Vec2},
+        prelude::{Dir3, PerspectiveProjection, Vec2},
+        shape::{Aabb3d, RayCast3d},
     };
 
     use super::*;
@@ -469,20 +470,17 @@ mod tests {
         let tank = &art.instances[1];
         assert!(matches!(&tank.anchor, Anchor::Underside));
         let tank_pose = resolve(tank, &table).unwrap();
-        assert_eq!(
+        assert!(
             tank_pose
                 .transform_point(to_world(tank.module.bounds_m[1]))
-                .y,
-            deck_top - table.deck.thickness_m as f32
+                .y
+                < deck_top - table.deck.thickness_m as f32
         );
     }
 
     #[test]
     fn table_art_pilot_bounds_fit_the_m012_opening() {
-        let mut table = builtin_table();
-        // Pin M012's fitted pose from 67bf19b on this test's layout.
-        table.camera.start_focus_m = [0, 200];
-        table.camera.start_distance_m = 970;
+        let table = builtin_table();
         let art = parse_table_art(TABLE_ART_RON, &table).unwrap();
 
         let orbit = table_orbit(&table);
@@ -538,6 +536,54 @@ mod tests {
             assert!(
                 size.cmpge(min_size).all(),
                 "{id} projects to {size:?} px and needs at least {min_size:?} px"
+            );
+        }
+    }
+
+    #[test]
+    fn table_art_hanging_tank_clears_the_slab_in_the_m012_opening() {
+        let table = builtin_table();
+        let art = parse_table_art(TABLE_ART_RON, &table).unwrap();
+        let tank = art
+            .instances
+            .iter()
+            .find(|instance| instance.id == "hanging_tank_pilot")
+            .expect("shipped hanging_tank_pilot placement");
+        let pose = resolve(tank, &table).unwrap();
+        let [min, max] = tank.module.bounds_m.map(to_world);
+        // Sample the vertical centre line a quarter of the way up the tank.
+        let mut sample = min.lerp(max, 0.5);
+        sample.y = min.y + (max.y - min.y) * 0.25;
+
+        let eye = Vec3::from_array(table_orbit(&table).eye());
+        let [half_width, half_depth] = table.deck.size_m.map(|metres| metres as f32 * 0.5);
+        let half_thickness = table.deck.thickness_m as f32 * 0.5;
+        let slab = Aabb3d::new(
+            Vec3::new(0.0, table.deck.top_alt_m as f32 - half_thickness, 0.0),
+            Vec3::new(half_width, half_thickness, half_depth),
+        );
+        let slab_hit = |target: Vec3| {
+            let (direction, length) = Dir3::new_and_length(target - eye).unwrap();
+            RayCast3d::new(eye, direction, length)
+                .aabb_intersection_at(&slab)
+                .map(|distance| eye + *direction * distance)
+        };
+
+        let mut inboard_pose = pose;
+        inboard_pose.translation.z -= half_depth;
+        assert!(
+            slab_hit(inboard_pose.transform_point(sample)).is_some(),
+            "the slab should block the inboard tank control"
+        );
+
+        let target = pose.transform_point(sample);
+        if let Some(hit) = slab_hit(target) {
+            // A negative clearance places the underside crossing north of the south rim.
+            let underside_t = (slab.min.y - eye.y) / (target.y - eye.y);
+            let south_clearance_m = eye.lerp(target, underside_t).z - slab.max.z;
+            panic!(
+                "the sightline from {eye:?} to hanging_tank_pilot at {target:?} hits the slab \
+                 at {hit:?} with {south_clearance_m:+.2} m south-rim clearance at the underside"
             );
         }
     }
@@ -640,9 +686,9 @@ mod tests {
 
         for (original, replacement, reason) in [
             ("anchor: Underside", "anchor: Deck", "outside the deck"),
-            ("380, -44", "380, -43", "outside the underside"),
-            ("380, -44", "380, -221", "outside the underside"),
-            ("380, -44", "390, -44", "outside the underside"),
+            ("380, -74", "380, -43", "outside the underside"),
+            ("380, -74", "380, -221", "outside the underside"),
+            ("380, -74", "390, -74", "outside the underside"),
         ] {
             let text = TABLE_ART_RON.replace(original, replacement);
             assert_invalid(&text, "instances[1]", reason);
