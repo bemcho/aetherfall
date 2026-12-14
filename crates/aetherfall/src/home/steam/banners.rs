@@ -223,7 +223,8 @@ mod tests {
     fn resting_folds_leave_the_pin_hem_and_side_edges_straight() {
         let depths = rest_depths();
         assert_eq!(depths.len(), DROP.len() * ACROSS.len());
-        for (row, drop) in depths.chunks_exact(ACROSS.len()).zip(DROP) {
+        let (rows, _) = depths.as_chunks::<{ ACROSS.len() }>();
+        for (row, drop) in rows.iter().zip(DROP) {
             let baseline = REST_HEM_M * drop;
             assert_eq!(row[0], baseline);
             assert_eq!(row[ACROSS.len() - 1], baseline);
