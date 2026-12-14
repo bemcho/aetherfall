@@ -551,6 +551,14 @@ mod tests {
         set_speed(app, HomeSpeed::One);
     }
 
+    /// Without Long Count on its Bench nothing is proved at the dusk of day 10,
+    /// so no Tender card opens and home keeps its speed through `TENDER_OPEN`.
+    fn run_past_dusk_ten_without_a_tender_pause(app: &mut App) {
+        reach_tick(app, TENDER_OPEN);
+        assert_eq!(game(app).speed, HomeSpeed::One);
+        assert!(!game(app).sim.ledger().prompts.contains(&Prompt::Tender));
+    }
+
     fn begin(app: &mut App) {
         reach_tick(app, 1);
         assert!(game(app).sim.blocked());
@@ -1005,7 +1013,7 @@ mod tests {
         assert!(!path.exists());
 
         set_speed(&mut app, HomeSpeed::One);
-        resume_after_the_tender_pause(&mut app);
+        run_past_dusk_ten_without_a_tender_pause(&mut app);
         reach_tick(&mut app, LONG_COUNT_END);
         let (log, hashes) = log_and_hashes(&path);
         assert_eq!(log, game(&app).log);
