@@ -226,7 +226,6 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 
 ### [M10](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m10-ledger-benches-shelf.md) · 1 Home HUD
 
-- [ ] **[agent2]** **R022 Replay held Home actions.** `home/driver.rs`. `pwq test` → paused command hashes. M10 T8 · 1 Home HUD. M.
 - [ ] **[agent2]** **R023 Wire live Table selection and S.** `home/pick.rs`, `home/input.rs`. `pwq test` → hit and stop actions through live input. M10 T9 · 1 Home HUD. M. Project the pointer onto the Table via `place_under` and the shared test view, wire click and drag selection and hall feedback, and send ordered Stop actions through the outbox with focus and replay guards. Pure picking and Stop ordering landed in `7273087` and `dce6c7e`; plot data landed in `3ed617a`.
 - [ ] **[agent2]** **R024 Bind hall progress, the kite and the case in live Home.** `home/views.rs`. `pwq test` → Bench state transitions, hall rings, kite and completion pause. M10 T10 · 1 Home HUD. M. Spawn and bind the live hall rings, kite and case entities, and pause on completion outside replay. Hall and case projections landed in `531703e`, pure kite lifetime in `4d7e315`, and the Science Bench progress preview in `0053a25` via `c3a510e`.
 - [ ] **[agent2]** **R025 Mount tree-wall cards and live assignment.** `home/tree_wall.rs`. `pwq test` → exactly-once live hall and panel drops and secondary click. M10 T11 · 2 Tree wall. L. Mount the cards, pointer observers and drag ghost, and wire both drop targets and secondary click with replay guards. Single-use drag and secondary-click command helpers landed in `fb133f8` and `0f5b328`. The partial claim on `task/r026-dragproof` for public HomeSim tests of accepted and refused commands in both Benches, repeated assignment, LP hold and return, and replay parity landed in `286eaf7`. Retain the interactive exactly-once check for both drop targets and secondary click in the Long Count walk. Give the live Science Bench interaction priority as soon as the Home driver, picking and hall views are ready. Reuse the existing Home and widget interfaces.
@@ -251,7 +250,6 @@ Packsmith T8–9 and the R001–R004 fixes are on local main `e56e823`, with the
 
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
-- [ ] **[agent2]** **R053 Define and interpret Home reports.** `af_home/weighing.rs`, `af_home/testkit.rs`. Use the shared R052 enum in `WeighingReport` and deterministic Home report fixtures for `result_name`, `notes_earned` and `result_lines`. `pwq test` → Home verdicts. The real match adapter is tracked below. M12 T2 · 3 Tender. M.
 - [ ] **[agent2]** **R054 Offer three Tender effects.** `af_home/tender.rs`. `pwq test` → slice_effect options from Home state and deterministic report fixtures where needed. M12 T3 · 3 Tender. M.
 - [ ] **[agent2]** **R055 File Tender.** `af_home/tender.rs`. `pwq test` → Keepers, rival and peg in deterministic Home cases. M12 T4 · 3 Tender. M.
 - [ ] **[agent2]** **R056 Gate Call and record a supplied report.** `af_home/weighing.rs`. `pwq test` → `AwaitResult` holds without a report and `RecordWeighing` accepts a deterministic Home report once. M12 T5 · 3 Tender. M.
@@ -357,7 +355,7 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 ### [M19](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m19-cut0-contact-sheet.md) · 9 Token sheet · independent after hash
 
 - [ ] **[agent2]** **R140 Resolve tag pip and tread geometry.** `af_tally/glyph.rs`, `data/tally/glyphs_v1.ron`. `pwq test` → re-enable and pass `the_primary_tag_shows_k_pips` and `tread_items_stay_on_their_band_for_every_outline`, with steps and back text coverage retained. M19 T5 · 9 Token sheet. M. The plinth, seats, mark, glyphs and back text landed in `592e419`. Resolve M19-T5-1/2 with the plan author so the pips and seat glyphs survive settling and BIO seats and PLA beads stay on their treads.
-- [ ] **[agent2]** **R146 Judge 64 px recognition.** `playtest/tally-sheet-results.md`. `cargo run -p af_tally --bin af-tally -- sheet` then apply blind stop rule. M19 T11 · 9 Token sheet. M. Serial, block M21 on failure.
+- [ ] **[agent2]** **R146 Judge 64 px recognition.** `playtest/tally-sheet.md`, `playtest/tally-sheet-results.md`. The code half landed in `3333268`. The owner and two others judge blind under the protocol and complete the results record. If the owner misreads any cell's kind or misses the repeated casting, change the token before M21 unless the owner records a reason to override. M19 T11 · 9 Token sheet. M. Serial, block M21 on failure.
 
 ### [M20](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m20-cut1-braid-bench.md) · 8 Braid bench
 
