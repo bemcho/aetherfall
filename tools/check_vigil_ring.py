@@ -14,10 +14,27 @@ COMPACT_MIN_DIAMETER_PX = 14
 COMPACT_MIN_STROKE_PX = 2
 
 
-def centre_rgb(path, width, height):
+def check_size(path, width, height):
     size = check_output(["identify", "-format", "%wx%h", path], text=True)
     if size != f"{width}x{height}":
         raise ValueError(f"{path}: expected {width}x{height}, got {size}")
+
+
+def blank_world(path, width, height):
+    check_size(path, width, height)
+    rgb = check_output(["convert", path, "+repage", "-depth", "8", "rgb:-"])
+    # Both zooms show water below and left of Vigil, clear of the HUD even
+    # at 2x. Only retry if the entire patch matches the clear top-left corner.
+    left, right = width // 4, 2 * width // 5
+    clear_row = rgb[:3] * (right - left)
+    return all(
+        rgb[3 * (y * width + left):3 * (y * width + right)] == clear_row
+        for y in range(3 * height // 4, 7 * height // 8)
+    )
+
+
+def centre_rgb(path, width, height):
+    check_size(path, width, height)
     geometry = f"{CROP}x{CROP}+{(width - CROP) // 2}+{(height - CROP) // 2}"
     return check_output(["convert", path, "+repage", "-crop", geometry, "-depth", "8", "rgb:-"])
 
@@ -168,4 +185,11 @@ def main(out, tag, width, height, scale, zoom):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), sys.argv[2], *map(int, sys.argv[3:]))
+    if sys.argv[1] == "--blank":
+        out, tag, width, height, layer = sys.argv[2:]
+        print(" ".join(
+            shot for shot in ("unselected", layer)
+            if blank_world(Path(out) / f"{tag}-{shot}.png", int(width), int(height))
+        ))
+    else:
+        main(Path(sys.argv[1]), sys.argv[2], *map(int, sys.argv[3:]))
