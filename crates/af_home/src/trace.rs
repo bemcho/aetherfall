@@ -126,11 +126,17 @@ pub fn run_log(data: HomeData, log: &HomeLog, until: HomeTick) -> Vec<String> {
     let mut sim = HomeSim::new(data, &log.setup).unwrap_or_else(|e| panic!("{e}"));
     let mut lines = vec![];
     replay_steps(&mut sim, log, until, |before, sim| {
-        if sim.tick() > before && sim.tick().is_multiple_of(sim.data().clock.hash_every_ticks) {
-            lines.push(hash_line(sim.tick(), sim.state_hash()));
-        }
+        lines.extend(hash_line_after(before, sim));
     });
     lines
+}
+
+/// The hash line a step from `before` owes: one only when it moved the tick to a multiple of
+/// `clock.hash_every_ticks`, so a held step (at a prompt or the gate) writes none (Addition A21).
+pub fn hash_line_after(before: HomeTick, sim: &HomeSim) -> Option<String> {
+    let tick = sim.tick();
+    (tick > before && tick.is_multiple_of(sim.data().clock.hash_every_ticks))
+        .then(|| hash_line(tick, sim.state_hash()))
 }
 pub fn run_to_block(sim: &mut HomeSim, limit: HomeTick) {
     for _ in 0..limit {
