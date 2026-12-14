@@ -1,6 +1,7 @@
 """Test the offline inventory against temporary retained job directories."""
 
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,31 @@ ZOOM_FRAMES = {
     "firefight-200m": ("firefight-200m-contact.png", "firefight-200m-tracers.png"),
     "firefight-1500m": ("firefight-1500m-contact.png", "firefight-1500m-tracers.png"),
 }
+
+
+def png_chunk(kind, data):
+    chunk = kind + data
+    return struct.pack(">I", len(data)) + chunk + struct.pack(">I", zlib.crc32(chunk))
+
+
+def write_16bit_capture(path, color_type, pixel, last_pixel, *, interlaced=False):
+    pixel = struct.pack(f">{len(pixel)}H", *pixel)
+    last_pixel = struct.pack(f">{len(last_pixel)}H", *last_pixel)
+    last_delta = bytes((last - base) % 256 for last, base in zip(last_pixel, pixel))
+    # These are the Adam7 pass sizes for the fixture's fixed 1280x720 dimensions.
+    passes = ((160, 90), (160, 90), (320, 90), (320, 180), (640, 180), (640, 360), (1280, 360))
+    rows = bytearray()
+    for columns, height in passes if interlaced else ((1280, 720),):
+        # The first row of each pass uses None. The remaining rows use Up.
+        rows.extend(b"\0" + pixel * columns)
+        rows.extend((b"\x02" + bytes(columns * len(pixel))) * (height - 1))
+    rows[-len(pixel):] = last_delta
+    header = struct.pack(">IIBBBBB", 1280, 720, 16, color_type, 0, 0, interlaced)
+    compressed = zlib.compress(rows)
+    midpoint = len(compressed) // 2
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header)
+                     + png_chunk(b"IDAT", compressed[:midpoint])
+                     + png_chunk(b"IDAT", compressed[midpoint:]) + png_chunk(b"IEND", b""))
 
 
 class FirefightEvidenceTests(unittest.TestCase):
@@ -233,6 +259,39 @@ class FirefightEvidenceTests(unittest.TestCase):
             self.assertIn(f"BLANK  firefight-{label}.png", result.stdout)
         for label in ("recalled", "advancing", "late"):
             self.assertIn(f"PRESENT  firefight-{label}.png", result.stdout)
+        self.assertIn("5/8 required stills present", result.stdout)
+
+    def test_blank_check_keeps_low_byte_variation_in_16bit_pngs(self):
+        self.write_captures(varied=True)
+        rgb = (0x1234, 0x3456, 22136)
+        for color_type, pixel, last_pixel, interlaced in (
+            (2, rgb, (*rgb[:2], 22137), False),
+            (6, (*rgb, 0), (*rgb, 1), False),
+            (4, (1024, 0), (1024, 1), False),
+            (6, (*rgb, 0), (*rgb, 1), True),
+        ):
+            with self.subTest(color_type=color_type, interlaced=interlaced):
+                path = self.walk / "firefight-contact.png"
+                write_16bit_capture(path, color_type, pixel, last_pixel, interlaced=interlaced)
+
+                result = self.inventory("--reject-blank")
+
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertIn(f"PRESENT  {path.name}", result.stdout)
+
+    def test_blank_check_rejects_uniform_and_fully_transparent_16bit_pngs(self):
+        self.write_captures(varied=True)
+        rgb = (0x1234, 0x3456, 22136)
+        write_16bit_capture(self.walk / "firefight-start.png", 2, rgb, rgb, interlaced=True)
+        write_16bit_capture(self.walk / "firefight-contact.png", 6,
+                            (*rgb, 0), (*rgb[:2], 0xABCD, 0))
+        write_16bit_capture(self.walk / "firefight-late.png", 4, (1024, 0), (1025, 0))
+
+        result = self.inventory("--reject-blank")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        for label in ("start", "contact", "late"):
+            self.assertIn(f"BLANK  firefight-{label}.png", result.stdout)
         self.assertIn("5/8 required stills present", result.stdout)
 
     def test_blank_zoom_and_ping_stills_fail_only_when_required(self):
