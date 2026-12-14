@@ -85,9 +85,19 @@ fn steam_sample(seconds: f64, workshop: usize, slot: usize) -> SteamSample {
     // Both ends are transparent so a slot can return to the flue without popping.
     SteamSample {
         offset_m: steam_offset(age, workshop, slot),
-        size_m: 2.0 + 4.0 * age,
+        size_m: steam_size(age, workshop, slot),
         opacity: STEAM_MAX_OPACITY * (age * (1.0 - age) * 4.0),
     }
+}
+
+fn steam_size(age: f32, workshop: usize, slot: usize) -> f32 {
+    let card_count = WORKSHOPS * STEAM_PER_WORKSHOP;
+    // Seven permutes the 24 ranks, so the width biases average to zero at each height.
+    let rank = (slot * WORKSHOPS + workshop) * 7 % card_count;
+    let bias = 2.0 * rank as f64 / (card_count - 1) as f64 - 1.0;
+    let age = f64::from(age);
+    // The variation vanishes at both ends and changes the base slope by at most 3.2 m per unit age.
+    (2.0 + 4.0 * age + 3.2 * bias * age * (1.0 - age)) as f32
 }
 
 fn steam_offset(age: f32, workshop: usize, slot: usize) -> [f32; 3] {
@@ -265,13 +275,61 @@ mod tests {
     }
 
     #[test]
+    fn table_art_steam_widths_are_distinct_at_midlife() {
+        let card_count = WORKSHOPS * STEAM_PER_WORKSHOP;
+        let mut widths: [f32; WORKSHOPS * STEAM_PER_WORKSHOP] = array::from_fn(|index| {
+            let workshop = index % WORKSHOPS;
+            let slot = index / WORKSHOPS;
+            let lifetime = 2.0 + 2.0 * slot as f64 / (STEAM_PER_WORKSHOP - 1) as f64;
+            let stagger = index as f64 / card_count as f64;
+            let card = steam_sample(lifetime * (1.5 - stagger), workshop, slot);
+            assert_eq!(card.offset_m[1], 5.5);
+            card.size_m
+        });
+        widths.sort_unstable_by(f32::total_cmp);
+        assert!(widths.windows(2).all(|pair| pair[1] - pair[0] > 0.05));
+    }
+
+    #[test]
+    fn table_art_steam_widths_grow_with_height_around_the_original_mean() {
+        for workshop in 0..WORKSHOPS {
+            let mut previous: [f32; STEAM_PER_WORKSHOP] =
+                array::from_fn(|slot| steam_size(0.0, workshop, slot));
+            assert_eq!(previous, [2.0; STEAM_PER_WORKSHOP]);
+            for step in 1..=100 {
+                let age = step as f32 / 100.0;
+                let mut sum = 0.0;
+                for (slot, previous_width) in previous.iter_mut().enumerate() {
+                    let width = steam_size(age, workshop, slot);
+                    assert!(
+                        (2.0..=6.0).contains(&width),
+                        "workshop {workshop}, slot {slot}, age {age}"
+                    );
+                    assert!(
+                        width > *previous_width,
+                        "workshop {workshop}, slot {slot}, age {age}"
+                    );
+                    *previous_width = width;
+                    sum += width;
+                }
+                let mean = sum / STEAM_PER_WORKSHOP as f32;
+                assert!(
+                    (mean - (2.0 + 4.0 * age)).abs() < 0.05,
+                    "workshop {workshop}, age {age}, mean {mean}"
+                );
+            }
+            assert_eq!(previous, [6.0; STEAM_PER_WORKSHOP]);
+        }
+    }
+
+    #[test]
     fn table_art_steam_samples_repeat_at_the_same_elapsed_time() {
         let mut clock = MotionClock::default();
         let earlier = clock.advance(Duration::from_millis(193), false, FULL_MOTION);
         let later = clock.advance(Duration::from_millis(2_710), false, FULL_MOTION);
         let direct =
             MotionClock::default().advance(Duration::from_millis(2_903), false, FULL_MOTION);
-        assert_ne!(earlier.steam, later.steam);
+        assert_ne!(earlier.steam[0][0].size_m, later.steam[0][0].size_m);
         assert_eq!(later.steam, direct.steam);
     }
 
