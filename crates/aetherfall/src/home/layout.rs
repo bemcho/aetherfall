@@ -70,6 +70,32 @@ pub struct TableLayout {
     pub shelf_box_m: [i32; 3],
     pub use_props: BTreeMap<String, Place>,
     pub event_places: BTreeMap<String, Place>,
+    pub covenant_props: BTreeMap<String, CovenantPropLayout>,
+    pub notice_board: NoticeBoardLayout,
+}
+
+/// Where and how a covenant use's prop stands on the Table (HA 4.6), keyed by use id.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum CovenantPropLayout {
+    /// A tall board of day-tiles at `at`.
+    SeasonBoard { at: [i32; 2], tiles: u8 },
+    /// The first `raised` Fallow island impostors drawn `step_m` higher, and a number at
+    /// `number_at`.
+    FallowTrim {
+        raised: u8,
+        step_m: u32,
+        number_at: Place,
+    },
+    /// A text line over the hall of Bench `over`.
+    SeasonTables { over: BenchId },
+}
+
+/// The Open Almanac notice board's spot on the deck (V2 L1547).
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeBoardLayout {
+    pub at: [i32; 2],
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +118,9 @@ pub enum Place {
     WatchStair,
     Plot(PlotId),
 }
+
+/// The slice's three use ids, which every per-use map in `table.ron` names.
+const USE_IDS: [&str; 3] = ["PLA-2c.People", "PLA-2c.Planet", "PLA-2c.Science"];
 
 const REQUIRED_PLACES: [Place; 11] = [
     Place::WeighHouse,
@@ -256,6 +285,13 @@ impl TableLayout {
             .unwrap_or_else(|| panic!("table.ron: places: missing {}", place.key()))
     }
 
+    /// The prop `table.ron` gives the use `use_id`; loading checks every slice use has one.
+    pub fn covenant_prop(&self, use_id: &str) -> &CovenantPropLayout {
+        self.covenant_props
+            .get(use_id)
+            .unwrap_or_else(|| panic!("table.ron: covenant_props: missing {use_id}"))
+    }
+
     /// Where the sealed case stands: Bench 1's hall centre moved by `case_offset_m`.
     pub fn case_centre_m(&self) -> [i32; 2] {
         let hall = self.place_box(Place::BenchHall(BenchId(0))).centre_m;
@@ -296,7 +332,8 @@ impl TableLayout {
         self.camera.validate(&deck, self.fallow.spot_m)?;
         self.validate_hud_layout()?;
         self.validate_bench_scene(&deck)?;
-        self.validate_shelf_box()
+        self.validate_shelf_box()?;
+        self.validate_covenant_props(&deck)
     }
 
     fn validate_places(&self) -> Result<(), TableLayoutError> {
@@ -384,11 +421,7 @@ impl TableLayout {
         self.tally_wall
             .validate(self.place_box(Place::TallyWall), self.deck.top_alt_m)?;
         self.fallow.validate(self.place_box(Place::WatchStair))?;
-        self.validate_place_map(
-            "use_props",
-            &self.use_props,
-            &["PLA-2c.People", "PLA-2c.Planet", "PLA-2c.Science"],
-        )?;
+        self.validate_place_map("use_props", &self.use_props, &USE_IDS)?;
         self.validate_place_map(
             "event_places",
             &self.event_places,
@@ -451,23 +484,70 @@ impl TableLayout {
         anchors: &BTreeMap<String, Place>,
         required: &[&str],
     ) -> Result<(), TableLayoutError> {
-        for &id in required {
-            if !anchors.contains_key(id) {
-                return Err(table_error(field, format!("missing {id}")));
-            }
-        }
-        for (id, place) in anchors {
-            if !required.contains(&id.as_str()) {
-                return Err(table_error(field, format!("unexpected {id}")));
-            }
-            if !self.places.iter().any(|box_| box_.place == *place) {
-                return Err(table_error(
-                    format!("{field}[{id}]"),
-                    format!("unknown place {}", place.key()),
-                ));
-            }
+        validate_ids(field, anchors, required)?;
+        for (id, &place) in anchors {
+            self.validate_known_place(&format!("{field}[{id}]"), place)?;
         }
         Ok(())
+    }
+
+    fn validate_known_place(&self, field: &str, place: Place) -> Result<(), TableLayoutError> {
+        if self.places.iter().any(|box_| box_.place == place) {
+            Ok(())
+        } else {
+            Err(table_error(field, format!("unknown place {}", place.key())))
+        }
+    }
+
+    /// Every slice use has a prop that stands on the deck, and the notice board stands there too.
+    fn validate_covenant_props(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
+        validate_ids("covenant_props", &self.covenant_props, &USE_IDS)?;
+        for (id, prop) in &self.covenant_props {
+            self.validate_covenant_prop(&format!("covenant_props[{id}]"), prop, deck)?;
+        }
+        if !deck.contains_point(self.notice_board.at) {
+            return Err(table_error("notice_board.at", "must lie on the deck"));
+        }
+        Ok(())
+    }
+
+    fn validate_covenant_prop(
+        &self,
+        field: &str,
+        prop: &CovenantPropLayout,
+        deck: &Footprint,
+    ) -> Result<(), TableLayoutError> {
+        match *prop {
+            CovenantPropLayout::SeasonBoard { at, tiles } => {
+                if !deck.contains_point(at) {
+                    return Err(table_error(format!("{field}.at"), "must lie on the deck"));
+                }
+                if tiles == 0 {
+                    return Err(table_error(format!("{field}.tiles"), "must be positive"));
+                }
+                Ok(())
+            }
+            CovenantPropLayout::FallowTrim {
+                raised,
+                step_m,
+                number_at,
+            } => {
+                let islands = self.fallow.island_offsets_m.len();
+                if raised == 0 || usize::from(raised) > islands {
+                    return Err(table_error(
+                        format!("{field}.raised"),
+                        format!("must be between 1 and the {islands} Fallow islands"),
+                    ));
+                }
+                if step_m == 0 {
+                    return Err(table_error(format!("{field}.step_m"), "must be positive"));
+                }
+                self.validate_known_place(&format!("{field}.number_at"), number_at)
+            }
+            CovenantPropLayout::SeasonTables { over } => {
+                self.validate_known_place(&format!("{field}.over"), Place::BenchHall(over))
+            }
+        }
     }
 }
 
@@ -598,6 +678,21 @@ fn validate_zoom(field: &str, distance_m: i32) -> Result<(), TableLayoutError> {
             field,
             format!("must be between {MIN_TABLE_ZOOM_M} and {MAX_TABLE_ZOOM_M} metres"),
         ));
+    }
+    Ok(())
+}
+
+/// `entries` names exactly the ids in `required`.
+fn validate_ids<V>(
+    field: &str,
+    entries: &BTreeMap<String, V>,
+    required: &[&str],
+) -> Result<(), TableLayoutError> {
+    if let Some(id) = required.iter().find(|id| !entries.contains_key(**id)) {
+        return Err(table_error(field, format!("missing {id}")));
+    }
+    if let Some(id) = entries.keys().find(|id| !required.contains(&id.as_str())) {
+        return Err(table_error(field, format!("unexpected {id}")));
     }
     Ok(())
 }
@@ -1080,6 +1175,100 @@ mod tests {
         ] {
             let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
             assert_eq!(error.to_string(), format!("table.ron: {field}: {reason}"));
+        }
+    }
+
+    #[test]
+    fn the_builtin_table_has_the_m13_covenant_props_and_notice_board() {
+        let table = builtin_table();
+        assert_eq!(
+            table.covenant_props,
+            BTreeMap::from([
+                (
+                    "PLA-2c.People".to_owned(),
+                    CovenantPropLayout::SeasonBoard {
+                        at: [125, -60],
+                        tiles: 30
+                    }
+                ),
+                (
+                    "PLA-2c.Planet".to_owned(),
+                    CovenantPropLayout::FallowTrim {
+                        raised: 3,
+                        step_m: 20,
+                        number_at: Place::WatchStair
+                    }
+                ),
+                (
+                    "PLA-2c.Science".to_owned(),
+                    CovenantPropLayout::SeasonTables { over: BenchId(0) }
+                ),
+            ])
+        );
+        assert_eq!(table.notice_board, NoticeBoardLayout { at: [-45, -60] });
+    }
+
+    #[test]
+    fn m13_layout_fields_are_required_and_deny_unknown_fields() {
+        for (original, replacement, field) in [
+            ("notice_board: (at: (-45, -60)),", "", "notice_board"),
+            ("SeasonTables(over: 0)", "SeasonTables(above: 0)", "above"),
+            ("SeasonBoard(at:", "NoticeBoard(at:", "NoticeBoard"),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1))
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with("table.ron: (parse):"), "{error}");
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn malformed_m13_values_name_their_field() {
+        for (original, replacement, message) in [
+            (
+                "\"PLA-2c.Planet\": FallowTrim",
+                "\"PLA-2c.Moon\": FallowTrim",
+                "covenant_props: missing PLA-2c.Planet",
+            ),
+            (
+                "SeasonBoard(at: (125, -60)",
+                "SeasonBoard(at: (601, -60)",
+                "covenant_props[PLA-2c.People].at: must lie on the deck",
+            ),
+            (
+                "tiles: 30",
+                "tiles: 0",
+                "covenant_props[PLA-2c.People].tiles: must be positive",
+            ),
+            (
+                "raised: 3",
+                "raised: 8",
+                "covenant_props[PLA-2c.Planet].raised: must be between 1 and the 7 Fallow islands",
+            ),
+            (
+                "step_m: 20",
+                "step_m: 0",
+                "covenant_props[PLA-2c.Planet].step_m: must be positive",
+            ),
+            (
+                "number_at: WatchStair",
+                "number_at: Plot(2)",
+                "covenant_props[PLA-2c.Planet].number_at: unknown place plot_3",
+            ),
+            (
+                "SeasonTables(over: 0)",
+                "SeasonTables(over: 2)",
+                "covenant_props[PLA-2c.Science].over: unknown place bench_hall_3",
+            ),
+            (
+                "notice_board: (at: (-45, -60))",
+                "notice_board: (at: (-45, 401))",
+                "notice_board.at: must lie on the deck",
+            ),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            assert_eq!(error.to_string(), format!("table.ron: {message}"));
         }
     }
 

@@ -87,4 +87,10 @@
         "lantern-bloom": WatchStair,
         "old-script-found": Vault,
     },
+    covenant_props: { // Home architecture 4.6; M13 Task 12
+        "PLA-2c.People": SeasonBoard(at: (125, -60), tiles: 30), // V2 L1546 "30 day-tiles", L3424 "on the Commons beside the Weigh House"; C9
+        "PLA-2c.Planet": FallowTrim(raised: 3, step_m: 20, number_at: WatchStair), // V2 L1546 three impostors, L3425 the number on the Watch Stair; step_m grey-box, M13 Task 12
+        "PLA-2c.Science": SeasonTables(over: 0), // V2 L3426 over Bench 1's hall; C9
+    },
+    notice_board: (at: (-45, -60)), // V2 L1547 a notice board on the Table; grey-box spot west of the Weigh House, M13 Task 12
 )
