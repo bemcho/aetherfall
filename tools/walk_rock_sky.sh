@@ -1,0 +1,141 @@
+#!/bin/sh
+# Opt in from grouped DF integration verify with sh tools/walk_rock_sky.sh.
+# Review the six retained PNGs in target/playtest/walk-rock-sky.*/.
+# At each distance, check that the Table landmarks align in sky-off and
+# sky-on. Compare the grey background to the islands and falls in sky-on.
+# Look for fog softening the lower cliffs while the rim and districts remain
+# readable. Check that the Watch Stair to Fallow approach stays clear in the
+# wide views. In each sky-on pan pair, track the same near and distant island
+# edges against the storm backdrop. The near edges should shift farther than
+# the distant edges, opposite the pan. Mark relative movement unproven where
+# both depths cannot be tracked, especially in the tight view. The clamps
+# determine the requested distances. The game log has no camera pose telemetry.
+set -eu
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+[ "$#" -eq 0 ] || fail 'The Rock City sky walk takes no arguments'
+tree=${PWQ_TREE:?Run this adapter in grouped DF verify}
+for path in "$tree" "${PWQ_OUT:-}"; do
+    case "$path" in
+        /*) ;;
+        *) fail 'Expected absolute PWQ_TREE and PWQ_OUT' ;;
+    esac
+done
+[ "${PWQ_GPU_TARGET:-}" = 90 ] && [ -d "$PWQ_OUT" ] && [ "$(pwd -P)" = "$tree" ] ||
+    fail 'Expected grouped DF verify in its pinned checkout'
+base="$tree/target/playtest"
+binary="$base/aetherfall"
+[ ! -L "$tree/target" ] && [ ! -L "$base" ] &&
+    [ -f "$binary" ] && [ -x "$binary" ] && [ ! -L "$binary" ] ||
+    fail "Expected the queued binary at $binary"
+walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+[ -x "$walk" ] || fail "DF walker unavailable at $walk"
+
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME
+export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
+export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
+umask 077
+out=$(mktemp -d "$base/walk-rock-sky.XXXXXX")
+tag=${out##*/walk-}
+started="$out/.capture-start"
+trap 'rm -f -- "$started"' 0
+printf '%s\n' "Retained Rock City sky evidence at $out"
+
+ready='waitlog:(?:^|:\s)Agent\splaytest\squit\sshortcut:\sF12$:30 waitlog:(?:^|:\s)Home\sready$:30'
+sky_on='key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1'
+sky_off='key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30'
+sample_zoom() {
+    printf '%s' "shot:zoom-$1-sky-off $sky_on shot:zoom-$1-sky-on
+$2 sleep:1 shot:zoom-$1-sky-on-panned $sky_off"
+}
+
+# Keep edge pan inactive. At the Home wheel factor of 0.9, 20 lines
+# traverse 200–1500 m. Send 36 notches per sweep to reach each hard stop.
+# Pan east in the wide pair. At 1500 m push north and east to the focus
+# limits before zooming in, then pan west for the close pair.
+steps="$ready at:640:360 sleep:2 scroll:-36 sleep:1
+$(sample_zoom 1500 key:Right:0.30)
+key:Right:1.2 key:Up:1.2 scroll:36 sleep:1
+$(sample_zoom 200 key:Left:0.6)"
+
+# The shared walker sends the advertised F12 after these steps and waits for
+# a successful process exit. Leave it in charge of the private display.
+: > "$started"
+"$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
+    -r 'Home ready' -i "$steps" || fail "Rock City sky walker failed in $out"
+
+python3 -B - "$tree/tools" "$out" "$tag" "$started" "$steps" <<'PY'
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+tools, directory, tag, started, steps = sys.argv[1:]
+sys.path.insert(0, tools)
+from check_rock_preview import decode_png
+
+expected = [
+    "Agent playtest quit shortcut: F12",
+    "Home ready",
+    "Home sky enabled",
+    "Home sky disabled",
+    "Home sky enabled",
+    "Home sky disabled",
+]
+markers = set(expected) | {"Game ready"}
+prefix = re.compile(r"^\S+\s+INFO\s+\S+:\s+")
+error_level = re.compile(r"(?:^|\s)ERROR(?:\s|:)")
+game_error = re.compile(
+    r"panicked at|wgpu (error|validation error)|device lost|shadererror|rendererror"
+    r"|(shader|render(er| pipeline)?)[^:]* (error|failed|failure)"
+    r"|(error (processing|compiling|loading)|failed to (process|compile|load)) shader",
+    re.IGNORECASE,
+)
+
+
+def fresh_file(path, after):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Missing regular evidence file at {path}")
+    mtime = path.stat().st_mtime_ns
+    if mtime <= after:
+        raise ValueError(f"Stale or out-of-order evidence file at {path}")
+    return mtime
+
+
+try:
+    directory = Path(directory)
+    last_capture = Path(started).stat().st_mtime_ns
+    log = directory / "game.log"
+    fresh_file(log, last_capture)
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    errors = [line for line in lines if error_level.search(line) or game_error.search(line)]
+    if errors:
+        raise ValueError(f"Rock City sky game errors in {log}:\n" + "\n".join(errors))
+    actual = [line for line in (prefix.sub("", line) for line in lines) if line in markers]
+    if actual != expected:
+        raise ValueError(f"Unexpected Rock City sky log sequence in {log}: {actual!r}")
+
+    seen = {}
+    for step in steps.split():
+        if not step.startswith("shot:"):
+            continue
+        path = directory / f"{tag}-{step[5:]}.png"
+        last_capture = fresh_file(path, last_capture)
+        frame = decode_png(path)
+        if all(low == high for low, high in frame.getextrema()):
+            raise ValueError(f"Blank Rock City sky screenshot at {path}")
+        # Reject reused images. Pixel differences cannot establish parallax.
+        digest = hashlib.sha256(frame.tobytes()).digest()
+        if digest in seen:
+            raise ValueError(f"Duplicate Rock City sky screenshots at {seen[digest]} and {path}")
+        seen[digest] = path
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+PY
+
+printf '%s\n' 'Rock City sky captured at requested 1500 m and 200 m clamps, then exited cleanly via F12.' \
+    'Camera framing, relative island motion, falls, fog and the east approach require rendered review.'
