@@ -114,7 +114,9 @@ version change and its refreshed fixtures in one commit.
 held tick without advancing the clock. Home rules and table layout live under
 [`data/home/`](data/home).
 
-The Weighing has its [report and verdict types](crates/af_home/src/weighing.rs).
+The Weighing has its [report and verdict types](crates/af_home/src/weighing.rs),
+and the module interprets a report into its result name, earned Notes and
+result lines.
 Tender filing and the Call go in the [Tender module](crates/af_home/src/tender.rs).
 
 The [Home driver](crates/aetherfall/src/home/driver.rs) advances the shared
@@ -124,6 +126,9 @@ Rock City panels read that game, and F5 advances it by up to one day. The
 resume, Minus to 1× and Equal to 3× once unlocked. The driver resolves the
 [save path](crates/af_home/src/save.rs) from `--home-save`, defaulting to
 `aetherfall/home/save.ron` under the user's data directory.
+`--home-record FILE` records Home commands, including actions applied at a
+held tick, and `--home-replay FILE` replays them and pauses at the last hashed
+tick when a companion `.hashes` file is present.
 
 [Rock City](crates/aetherfall/src/home/mod.rs) mounts the
 [Home and Science Bench previews](crates/aetherfall/src/home/preview.rs)
