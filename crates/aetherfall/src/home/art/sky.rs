@@ -9,6 +9,8 @@
 //! `DepthPrepass` if the active camera needs one. It releases its prepass on camera
 //! changes, when toggled off and on Home exit.
 
+use std::time::Duration;
+
 use bevy::{
     asset::{AssetApp, AssetEventSystems, AssetTrackingSystems},
     camera::CameraUpdateSystems,
@@ -146,7 +148,19 @@ impl Parallax {
 }
 
 #[derive(Component)]
-struct Drift(f32);
+struct Drift {
+    rate: f32,
+    elapsed: Duration,
+}
+
+impl Drift {
+    fn new(rate: f32) -> Self {
+        Self {
+            rate,
+            elapsed: Duration::ZERO,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -417,7 +431,7 @@ fn spawn_sky(
                     1.0,
                 )
                 .with_scale(Vec3::new(FALL_WIDTH_M, FALL_CARD_HEIGHT_M, 1.0)),
-                Drift(0.52),
+                Drift::new(0.52),
                 ChildOf(island_root),
                 Pickable::IGNORE,
             ));
@@ -441,7 +455,7 @@ fn spawn_sky(
             MeshMaterial3d(materials.add(material)),
             parallax.pose(Vec3::ZERO, Vec3::new(cloud.size_m, 1.0, cloud.size_m)),
             parallax,
-            Drift(cloud.speed),
+            Drift::new(cloud.speed),
             ChildOf(root),
             Pickable::IGNORE,
         ));
@@ -451,16 +465,18 @@ fn spawn_sky(
 fn drift_layers(
     time: Res<Time<Virtual>>,
     reduced: Option<Res<ReduceMotion>>,
-    layers: Query<(&Drift, &MeshMaterial3d<SkyMaterial>)>,
+    mut layers: Query<(&mut Drift, &MeshMaterial3d<SkyMaterial>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
-    let seconds = time.delta_secs();
-    if seconds <= 0.0 || reduced.is_some_and(|reduced| reduced.on()) {
+    let delta = time.delta();
+    if delta.is_zero() || reduced.is_some_and(|reduced| reduced.on()) {
         return;
     }
-    for (drift, handle) in &layers {
+    for (mut drift, handle) in &mut layers {
         if let Some(mut material) = materials.get_mut(&handle.0) {
-            material.layer.phase += seconds * drift.0;
+            drift.elapsed += delta;
+            // The shader samples nonperiodic noise, so keep the phase unwrapped.
+            material.layer.phase = (drift.elapsed.as_secs_f64() * f64::from(drift.rate)) as f32;
         }
     }
 }
@@ -1135,6 +1151,51 @@ mod tests {
             .collect();
         assert_eq!(phases.len(), 4);
         phases
+    }
+
+    fn drift_phase_bits_after(deltas: impl IntoIterator<Item = Duration>) -> Vec<u32> {
+        let mut app = sky_app();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            Duration::ZERO,
+        ));
+        app.update();
+        tap(&mut app, KeyCode::F6);
+
+        let world = app.world_mut();
+        for delta in deltas {
+            // Supply virtual deltas directly so the frame cap cannot shorten the long test.
+            world.resource_mut::<Time<Virtual>>().advance_by(delta);
+            world.run_system_once(drift_layers).unwrap();
+        }
+        let mut phases: Vec<_> = drift_phases(world)
+            .into_values()
+            .map(f32::to_bits)
+            .collect();
+        phases.sort_unstable();
+        phases
+    }
+
+    #[test]
+    fn sky_drift_phase_depends_on_total_time_across_frame_schedules() {
+        let even_frames = [Duration::from_millis(10); 100];
+        let uneven_frames =
+            (0..25).flat_map(|_| [Duration::from_millis(17), Duration::from_millis(23)]);
+        let expected = [0.52_f32, 0.52, 5.0, 8.0].map(f32::to_bits);
+
+        assert_eq!(drift_phase_bits_after(even_frames), expected);
+        assert_eq!(drift_phase_bits_after(uneven_frames), expected);
+    }
+
+    #[test]
+    fn sky_drift_keeps_small_frame_steps_after_long_elapsed_time() {
+        let long_elapsed = Duration::from_secs(1_000_000);
+        let frame = Duration::from_millis(80);
+        let total = long_elapsed + 10 * frame;
+        let expected = [0.52_f32, 0.52, 5.0, 8.0]
+            .map(|rate| ((total.as_secs_f64() * f64::from(rate)) as f32).to_bits());
+
+        let frames = std::iter::once(long_elapsed).chain([frame; 10]);
+        assert_eq!(drift_phase_bits_after(frames), expected);
     }
 
     #[test]
