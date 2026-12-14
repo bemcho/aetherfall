@@ -162,4 +162,6 @@ pub enum HomeEvent {
         left: u16,
     },
     LampOut,
+    // M14: the Echo (HA 3.14).
+    EchoFired,
 }
