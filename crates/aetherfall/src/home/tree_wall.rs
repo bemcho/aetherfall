@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     AppState,
-    ui_theme::{ACTION_HEIGHT_PX, Elevation, UiFont, UiTheme, card_spec, surface},
+    ui_theme::{ACTION_HEIGHT_PX, DISABLED_TEXT, Elevation, UiFont, UiTheme, card_spec, surface},
     widgets::{self, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX},
 };
 
@@ -405,7 +405,7 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
     };
     let card_surface = surface(&card_spec(false, false), &mut node);
     let name_ink = if is_locked(wall.sim.data(), &card.id) {
-        UiTheme::DISABLED_TEXT
+        DISABLED_TEXT
     } else {
         UiTheme::PRIMARY_TEXT
     };
@@ -494,7 +494,7 @@ fn spawn_field_column(fields: &mut ChildSpawnerCommands, wall: WallLook, field: 
             name,
             SMALL_TEXT_PX,
             UiFont::Body,
-            UiTheme::DISABLED_TEXT,
+            DISABLED_TEXT,
         ));
 }
 
