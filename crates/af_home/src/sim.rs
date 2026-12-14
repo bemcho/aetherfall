@@ -7,6 +7,7 @@ use crate::{
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
+    weighing,
 };
 use af_sim::hash::Fnv64;
 use serde::{Deserialize, Serialize};
@@ -113,6 +114,7 @@ impl HomeSim {
     fn begin_step(&mut self) {
         self.events.clear();
         // M14 Task 6 checks Ledger::closed here, after clearing events.
+        weighing::open_gate(&mut self.state, &mut self.events);
     }
 
     fn apply_commands(&mut self, commands: &[HomeCommand]) {
@@ -143,9 +145,14 @@ impl HomeSim {
             HomeAction::FileTender { area } => {
                 tender::file(&mut self.state, &self.data, &mut self.events, *area)?
             }
-            HomeAction::GoToWeighing
-            | HomeAction::RecordWeighing(_)
-            | HomeAction::StartWeighing => return Err(HomeRefusal::NotOffered),
+            HomeAction::GoToWeighing => weighing::go_to(&mut self.state, &mut self.events),
+            HomeAction::StartWeighing => weighing::count_start(&mut self.state),
+            HomeAction::RecordWeighing(report) => weighing::record(
+                &mut self.state,
+                &self.data,
+                &mut self.events,
+                report.clone(),
+            )?,
         }
         Ok(())
     }
@@ -162,13 +169,13 @@ impl HomeSim {
         crate::shelf::appear_at_dawn(&mut self.state, &self.data, &mut self.events);
         tender::keepers_at_dawn(&mut self.state, &self.data, &mut self.events);
         tender::rival_at_dawn(&mut self.state, &self.data, &mut self.events);
+        weighing::call_at_dawn(&mut self.state, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
         jobs::offers(&self.state, &self.data, bench)
     }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
         match action {
-            HomeAction::StartWeighing => Err(HomeRefusal::NotOffered),
             _ if self.ledger().prompts.iter().any(|p| answers(action, p)) => Ok(()),
             _ if self.blocked() => Err(HomeRefusal::Blocked),
             HomeAction::PlaceShelf { plot } => {
@@ -179,9 +186,9 @@ impl HomeSim {
                 jobs::check_assign(&self.state, &self.data, *bench, job)
             }
             HomeAction::FileTender { .. } => tender::check_file(&self.state, &self.data),
-            HomeAction::Dismiss(_) | HomeAction::GoToWeighing | HomeAction::RecordWeighing(_) => {
-                Err(HomeRefusal::NotOffered)
-            }
+            HomeAction::Dismiss(_) => Err(HomeRefusal::NotOffered),
+            HomeAction::GoToWeighing => Err(HomeRefusal::NotCalled),
+            HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => Err(HomeRefusal::NoGate),
         }
     }
 

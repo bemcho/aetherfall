@@ -57,10 +57,9 @@ pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
         HomeAction::PlaceShelf { .. }
         | HomeAction::Stop { .. }
         | HomeAction::Assign { .. }
-        | HomeAction::FileTender { .. }
-        | HomeAction::GoToWeighing
-        | HomeAction::RecordWeighing(_)
-        | HomeAction::StartWeighing => false,
+        | HomeAction::FileTender { .. } => false,
+        HomeAction::GoToWeighing => *prompt == Prompt::Call,
+        HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => *prompt == Prompt::AwaitResult,
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
