@@ -41,7 +41,13 @@ if fault == "agent-log":
     print("Agent playtest quit shortcut: F12")
 if fault == "settings-after":
     settings.write_text(settings.read_text().replace(" = off", " = on"))
-sys.exit(23 if fault == "binary-exit" else 0)
+if fault == "binary-exit":
+    sys.exit(23)
+if fault in {"delayed-startup", "persistent-black"}:
+    print("Rock City masonry surface ready")
+    print("Rock City metal surface ready")
+sys.stdout.flush()
+sys.stdin.read(1)  # Keep the fake game in its launch session until the walker quits.
 '''
 
 WALKER = r'''#!/usr/bin/env python3
@@ -54,6 +60,7 @@ import time
 from PIL import Image, ImageDraw
 
 args = sys.argv[1:]
+assert args.pop(0) == "-W"
 assert len(args) == 12
 options = dict(zip(args[::2], args[1::2], strict=True))
 assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
@@ -79,7 +86,10 @@ else:
 assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 
 before, timeline = options["-i"].split("shot:home-start", 1)
-assert before.split() == "sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1".split()
+assert before.split() == r"""
+    waitlog:^M019\sRock\sCity\sTable\svisible$:30
+    sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1
+""".split()
 # All framing is in the prelude. Each pair waits two seconds with no input.
 assert timeline.split() == r"""
     sleep:2 shot:home-later
@@ -107,10 +117,52 @@ if fault == "extra-args":
     launch.append("--reduce-motion")
 
 log = out / "game.log"
-with log.open("w") as stream:
-    result = subprocess.run(launch, env=env, stdout=stream)
-if result.returncode:
-    sys.exit(result.returncode)
+marker = "M019 Rock City Table visible\n"
+
+
+def wait_for(predicate, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        if process.poll() is not None:
+            sys.exit(process.returncode or 1)
+        time.sleep(0.02)
+    return False
+
+
+def publish_watch(color, *, hud=False):
+    preview = out / "watch.jpg"
+    staged = preview.with_suffix(".tmp")
+    image = Image.new("RGB", (960, 540), color)
+    if hud:
+        ImageDraw.Draw(image).rectangle((10, 10, 650, 54), fill="white")
+    image.save(staged, format="JPEG")
+    staged.replace(preview)
+
+
+with log.open("w") as stream, subprocess.Popen(
+    launch, env=env, stdin=subprocess.PIPE, stdout=stream,
+) as process:
+    ready = "Game ready" if fault == "match" else "Home ready"
+    assert wait_for(lambda: ready in log.read_text(), 4), log.read_text()
+    if fault == "delayed-startup":
+        for _ in range(3):
+            publish_watch("black")
+            assert not wait_for(lambda: marker in log.read_text(), 0.3)
+        publish_watch("black", hud=True)
+        assert not wait_for(lambda: marker in log.read_text(), 0.3)
+    if fault == "persistent-black":
+        publish_watch("black")
+    else:
+        publish_watch("#929292")  # The non-BC grey Table is enough to start the walk.
+    # Model the walker's bounded waitlog without spending 30 seconds in the fixture.
+    visible = wait_for(lambda: marker in log.read_text(), 2)
+    process.communicate(b"\n", timeout=4)
+if process.returncode:
+    sys.exit(process.returncode)
+if not visible:
+    sys.exit("waitlog timed out waiting for the Rock City Table to become visible")
 if fault == "no-clean-exit":
     log.write_text(log.read_text().replace("M019 ordinary Rock City process exited cleanly\n", ""))
 if fault == "stale-log":
@@ -145,6 +197,9 @@ for step in options["-i"].split():
     }
     phase = "home-pause" if paused else "home-resumed" if "resumed" in name else "home"
     size = (1279, 720) if name == "home-start" and fault == "size" else (1280, 720)
+    if fault == "blank-home-later" and name == "home-later":
+        Image.new("RGB", size, "black").save(shot)
+        continue
     image = Image.new("RGB", size, "#161c25")
     draw = ImageDraw.Draw(image)
     moved = later and moves[phase] and fault not in unrelated
@@ -249,8 +304,31 @@ class RockMotionWalkTests(unittest.TestCase):
                              {f"{tag}-{shot}.png" for shot in SHOTS})
             self.assertTrue((out / "binary-ran").is_file())
             self.assertIn("Pause rooftop plumes: [0, 0] changed pixels", result.stdout)
-            self.assertIn("M019 ordinary Rock City process exited cleanly",
-                          (out / "game.log").read_text())
+            log = (out / "game.log").read_text()
+            self.assertIn("M019 Rock City Table visible", log)
+            self.assertNotIn("surface ready", log)
+            self.assertIn("M019 ordinary Rock City process exited cleanly", log)
+
+    def test_waits_for_a_rendered_table_after_black_startup_frames(self):
+        result, out = self.walk("delayed-startup")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Rock City metal surface ready\nM019 Rock City Table visible\n",
+                      (out / "game.log").read_text())
+        self.assertIn("Home rooftop plumes: [160, 160] changed pixels per plume",
+                      result.stdout.splitlines())
+        self.assertIn("Pause rooftop plumes: [0, 0] changed pixels per plume",
+                      result.stdout.splitlines())
+        self.assertIn("Resumed Home rooftop plumes: [160, 160] changed pixels per plume",
+                      result.stdout.splitlines())
+
+    def test_persistent_black_fails_before_taking_motion_samples(self):
+        result, out = self.walk("persistent-black")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("waitlog timed out waiting for the Rock City Table", result.stderr)
+        log = (out / "game.log").read_text()
+        self.assertIn("Rock City metal surface ready", log)
+        self.assertNotIn("M019 Rock City Table visible", log)
+        self.assertFalse(list(out.glob("*.png")))
 
     def test_grouped_walker_keeps_queue_state_and_game_uses_private_state(self):
         queue_state = self.owner.with_name("queue state")
@@ -299,6 +377,7 @@ class RockMotionWalkTests(unittest.TestCase):
             ("linked-shot", "Missing, stale or out-of-order screenshot"),
             ("invalid", "cannot decode PNG"),
             ("size", "expected 1280x720 PNG"),
+            ("blank-home-later", "Blank Rock City motion screenshot"),
             ("missing-pause", "Expected visible Pause"),
             ("stuck-pause", "Expected closed Pause"),
             ("moving-pause", "Rooftop region changed during settled Pause"),

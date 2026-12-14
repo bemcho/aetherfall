@@ -4,6 +4,7 @@ set -eu
 
 size=1280x720
 motion_setting='display.reduce_motion = off'
+visual_ready='M019 Rock City Table visible'
 clean_exit='M019 ordinary Rock City process exited cleanly'
 
 fail() {
@@ -64,6 +65,34 @@ if [ "${0##*/}" = launch-rock-motion ]; then
     check_settings
     export XDG_CACHE_HOME="$out/cache" XDG_STATE_HOME="$out/state" XDG_RUNTIME_DIR="$out/runtime"
     printf '%s\n' "M019 ordinary Rock City launch on $DISPLAY with $settings"
+
+    # The walker publishes watch.jpg atomically from the same private window as
+    # the timed PNGs. Its waitlog step bounds this probe and stops the walk on a
+    # blank window. The probe exits as soon as the Table is visible.
+    python3 -B - "$out/watch.jpg" "$visual_ready" <<'PY' &
+import sys
+import time
+
+from PIL import Image
+
+preview, marker = sys.argv[1:]
+while True:
+    try:
+        with Image.open(preview, formats=("JPEG",)) as frame:
+            width, height = frame.size
+            # Sample the starting Table between the HUD and the foreground.
+            # A broad swath of geometry passes even with grey fallback surfaces.
+            table = frame.crop((width // 4, height // 5, 3 * width // 4, 3 * height // 5))
+            lit_pixels = sum(table.convert("L").histogram()[64:])
+            if lit_pixels * 20 >= table.width * table.height:  # At least 5% of the crop.
+                print(marker)
+                break
+    except FileNotFoundError:
+        pass  # The walker starts publishing after Home ready and X11 discovery.
+    time.sleep(0.25)
+PY
+    probe=$!
+    trap 'kill "$probe" 2>/dev/null || true; wait "$probe" 2>/dev/null || true' 0
     # Keep the child in the walker's session and launch with no game arguments.
     "$binary" || exit "$?"
     printf '%s\n' "$clean_exit"
@@ -102,6 +131,7 @@ printf '%s\n' "Retained Rock City motion evidence at $out"
 
 # Pan to the south limit at 970 m. Each X11 wheel notch produces a winit line
 # for its press and another for its release, so scroll:2 zooms to 636.417 m.
+wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
 frame='sleep:1 at:1100:600 key:Down:1 scroll:2 sleep:1'
 home='shot:home-start sleep:2 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
@@ -110,8 +140,8 @@ quit='key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 : > "$started"
-"$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
-    -i "$frame $home $pause $resume $quit $wait_for_exit" ||
+"$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
+    -i "$wait_for_table $frame $home $pause $resume $quit $wait_for_exit" ||
     fail "Rock City motion walker failed in $out"
 
 log="$out/game.log"
@@ -120,8 +150,9 @@ log="$out/game.log"
 if grep -Fq 'reduce motion forced on' "$log"; then
     fail "Reduce Motion was forced on in $log"
 fi
-markers=$(sed -nE 's/.*(Home ready|Game ready|M019 ordinary Rock City process exited cleanly)$/\1/p' "$log")
+markers=$(sed -nE 's/.*(Home ready|Game ready|M019 Rock City Table visible|M019 ordinary Rock City process exited cleanly)$/\1/p' "$log")
 [ "$markers" = "Home ready
+$visual_ready
 $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
 if grep -Eq 'Agent playtest quit shortcut| ERROR|panicked at|Settings not saved' "$log"; then
     fail "Unexpected game or settings log in $log"
@@ -168,7 +199,10 @@ try:
             if path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns <= last_capture:
                 raise ValueError(f"Missing, stale or out-of-order screenshot at {path}")
             last_capture = path.stat().st_mtime_ns
-            frames.append(decode_png(path))
+            frame = decode_png(path)
+            if frame.getbbox() is None:
+                raise ValueError(f"Blank Rock City motion screenshot at {path}")
+            frames.append(frame)
         for shot, frame in zip((first, second), frames, strict=True):
             has_pause = brass_pixels(frame, resume_fill) >= 3410  # Half the sampled fill.
             if has_pause != (phase == "Pause"):
