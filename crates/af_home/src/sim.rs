@@ -81,6 +81,7 @@ impl HomeSim {
             dissents: Default::default(),
             notes: Default::default(),
             tally_line: None,
+            closed: false,
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state))

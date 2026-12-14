@@ -47,6 +47,8 @@ pub struct Ledger {
     /// Notes by faction and field (V2 L2195).
     pub notes: BTreeMap<(Faction, Field), u16>,
     pub tally_line: Option<TallyLine>,
+    // M14. "Close the Month" pressed.
+    pub closed: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum DiscoveryState {

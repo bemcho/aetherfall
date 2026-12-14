@@ -46,12 +46,18 @@
         set_down_both: 1,                            // V2 L583, L2094
         favours: [(Tidewardens, Planet), (Ironcrown, War)],     // V2 L606, L601
         wary: [(Tidewardens, Horizon), (Ironcrown, Horizon)],   // V2 L606, L601
+        kept_covenant: 1,                            // V2 L1975, L1578, L1995; owner call F2
     ),
     covenant: (
         length_days: 30, shorten_days: 15, segments: 30, burn_from_day: 17,  // V2 L1544, L1569, L1526, L1577 (C7: rings burn at the dawns of days 17 to 46)
         default_rider: None,   // V2 L1612: "let Shorten be the default length for the slice"; the T14 remedy is Some(Shorten); owner call T14 remedy: off (HA 7.2)
     ),
     echo: (mark: "Open Almanac", day: 35, measure: Hearth, delta: 1),   // V2 L1548, L1574; C4 settled by H32
+    aims: (
+        hearth: 58,                  // V2 L1552
+        guard: 60,                   // V2 L1552
+        purse_aether: 300,           // V2 L1552
+    ),
     income: (glean_per_day_aether: 15), // V2 L1536, L1455
     shelf: (aether: 90, appears_after_days: 4, hearth: 1, plots: 2), // V2 L1528
     jobs: (
