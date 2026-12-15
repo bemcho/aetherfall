@@ -5,14 +5,15 @@ use af_cards::{
     pack::{PackError, SlicePack, builtin_slice, load_pack_dir},
 };
 use af_home::{
-    command::{HomeAction, HomeCommand, HomeEvent, Prompt},
+    command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     data::{HomeData, HomeDataError, QuestionRules},
     save::{write_save, write_save_text},
     sim::HomeSim,
     summary::summary_lines,
     time::{Day, HomeTick, TICKS_PER_DAY, dawn_of},
     trace::{
-        HOME_LAYOUT_VERSION, HomeLog, hash_line_after, home_hashes_text, replay_steps, run_log,
+        HOME_LAYOUT_VERSION, HomeLog, hash_line_after, home_hashes_text, pack_for_log,
+        replay_steps, run_log,
     },
     weighing::{WeighingReport, result_name},
 };
@@ -22,7 +23,7 @@ use std::{collections::BTreeMap, fmt, fmt::Write as _, fs, ops::RangeInclusive, 
 
 const FIXTURES: &str = "crates/af_home/tests/fixtures";
 const SAVES: &str = "data/home/saves";
-pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--save-to FILE]\n       af-headless home-replay LOG [--hashes FILE] [--data DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]\n       af-headless home-rerecord LOG --until TICK\n       af-headless draws --tag TAG --seeds A..B [--pack DIR]";
+pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--pack DIR] [--save-to FILE]\n       af-headless home-replay LOG [--hashes FILE] [--data DIR] [--pack DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]\n       af-headless home-rerecord LOG --until TICK\n       af-headless draws --tag TAG --seeds A..B [--pack DIR]";
 
 pub fn run_home(sub: &str, args: &[String]) -> Result<String, RunError> {
     match sub {
@@ -61,13 +62,50 @@ fn load(path: &Path, dir: Option<&str>) -> Result<(HomeData, HomeLog, String), S
     .map_err(|e| e.to_string())?;
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let log = HomeLog::from_text(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if let Some(pack) = &log.pack_hash {
-        return Err(format!(
-            "{}: line 1: unsupported home pack {pack}, expected pack=none",
-            path.display()
-        ));
-    }
     Ok((data, log, text))
+}
+
+/// The slice pack at `source` could not be loaded.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct PackLoadError {
+    source: String,
+    error: PackError,
+}
+
+impl fmt::Display for PackLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {:?}", self.source, self.error)
+    }
+}
+
+/// The pack in `dir`, else the built-in slice.
+fn load_slice(dir: Option<&Path>) -> Result<SlicePack, PackLoadError> {
+    let (source, loaded) = match dir {
+        Some(dir) => (dir.display().to_string(), load_pack_dir(dir, false)),
+        None => ("built-in slice".to_owned(), builtin_slice()),
+    };
+    loaded.map_err(|error| PackLoadError { source, error })
+}
+
+/// `load_slice`, where a pack that does not load counts as none installed, with a warning.
+fn installed_pack(dir: Option<&Path>) -> Option<SlicePack> {
+    load_slice(dir)
+        .inspect_err(|error| eprintln!("warning: no home pack installed: {error}"))
+        .ok()
+}
+
+/// The pack the log at `path` runs on (HA 3.17), taken from `--pack DIR` when given.
+fn pack_to_run(
+    path: &Path,
+    log: &HomeLog,
+    pack_dir: Option<&Path>,
+) -> Result<Option<SlicePack>, String> {
+    let pack = if log.pack_hash.is_none() && pack_dir.is_some() {
+        Err("the log was recorded with no pack".to_owned())
+    } else {
+        pack_for_log(log, installed_pack(pack_dir))
+    };
+    pack.map_err(|message| format!("{}: {message}", path.display()))
 }
 
 fn warn_other_data(log: &HomeLog, loaded: u64) {
@@ -117,11 +155,12 @@ pub struct HomeRunOutcome {
 )]
 pub fn home_run(
     data: HomeData,
+    pack: Option<SlicePack>,
     log: &HomeLog,
     until_day: Day,
     gate: &GateSource,
 ) -> HomeRunOutcome {
-    home_run_sim(data, log, until_day, gate).1
+    home_run_sim(data, pack, log, until_day, gate).1
 }
 
 /// `home_run`, keeping the sim where the run stopped.
@@ -137,11 +176,12 @@ pub fn home_run(
 )]
 pub fn home_run_sim(
     data: HomeData,
+    pack: Option<SlicePack>,
     log: &HomeLog,
     until_day: Day,
     gate: &GateSource,
 ) -> (HomeSim, HomeRunOutcome) {
-    home_run_observed(data, log, until_day, gate, |_, _| {})
+    home_run_observed(data, pack, log, until_day, gate, |_, _| {})
 }
 
 /// `home_run`, showing each attempted step to `observe` and keeping the sim.
@@ -151,13 +191,14 @@ pub fn home_run_sim(
 /// ends it.
 fn home_run_observed(
     data: HomeData,
+    pack: Option<SlicePack>,
     log: &HomeLog,
     until_day: Day,
     gate: &GateSource,
     mut observe: impl FnMut(HomeTick, &HomeSim),
 ) -> (HomeSim, HomeRunOutcome) {
     let until = end_of_day(until_day);
-    let mut sim = HomeSim::new(data, &log.setup, None).unwrap_or_else(|e| panic!("{e}"));
+    let mut sim = HomeSim::new(data, &log.setup, pack).unwrap_or_else(|e| panic!("{e}"));
     replay_steps(&mut sim, log, until, &mut observe);
     let recorded = match gate {
         GateSource::Report(report) if awaits_result(&sim) => {
@@ -211,12 +252,15 @@ pub enum HomeRunError {
     BotsNotAvailable,
     /// The log, the data or the report could not be read.
     File(String),
+    /// The log cannot run on the pack at hand.
+    Pack(String),
 }
 
 impl fmt::Display for HomeRunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(message) | Self::File(message) => f.write_str(message),
+            Self::Pack(message) => write!(f, "home-run: {message}"),
             Self::BotsNotAvailable => write!(
                 f,
                 "home-run: --bots SEED is not available yet (the live bot Weighing is deferred); pass --report FILE\n{USAGE}"
@@ -250,6 +294,7 @@ impl PrintMode {
 struct HomeRunArgs<'a> {
     log: &'a Path,
     data_dir: Option<&'a str>,
+    pack_dir: Option<&'a Path>,
     until_day: Option<Day>,
     report: Option<&'a Path>,
     print: PrintMode,
@@ -262,6 +307,7 @@ fn parse_home_run(args: &[String]) -> Result<HomeRunArgs<'_>, HomeRunError> {
         &[
             "--log",
             "--data",
+            "--pack",
             "--until-day",
             "--report",
             "--bots",
@@ -280,6 +326,7 @@ fn parse_home_run(args: &[String]) -> Result<HomeRunArgs<'_>, HomeRunError> {
     Ok(HomeRunArgs {
         log: Path::new(log),
         data_dir: opts.get("--data").copied(),
+        pack_dir: opts.get("--pack").copied().map(Path::new),
         until_day: opts
             .get("--until-day")
             .copied()
@@ -311,6 +358,7 @@ fn file_error(path: &Path, error: impl fmt::Display) -> HomeRunError {
 fn run_home_run(args: &[String]) -> Result<String, HomeRunError> {
     let request = parse_home_run(args)?;
     let (data, log, _) = load(request.log, request.data_dir).map_err(HomeRunError::File)?;
+    let pack = pack_to_run(request.log, &log, request.pack_dir).map_err(HomeRunError::Pack)?;
     warn_other_data(&log, data.hash());
     let gate = match request.report {
         Some(path) => GateSource::Report(load_report(path)?),
@@ -318,7 +366,7 @@ fn run_home_run(args: &[String]) -> Result<String, HomeRunError> {
     };
     let until_day = request.until_day.unwrap_or(data.clock.month_days);
     let mut printer = RunPrinter::new(request.print);
-    let (sim, outcome) = home_run_observed(data, &log, until_day, &gate, |before, sim| {
+    let (sim, outcome) = home_run_observed(data, pack, &log, until_day, &gate, |before, sim| {
         printer.observe(before, sim)
     });
     let mut out = printer.finish(&sim, &outcome);
@@ -424,9 +472,9 @@ fn month_summary_lines(sim: &HomeSim) -> Vec<String> {
     }
 }
 
-fn print_hashes(data: HomeData, log: &HomeLog, until: HomeTick) -> String {
+fn print_hashes(data: HomeData, pack: Option<SlicePack>, log: &HomeLog, until: HomeTick) -> String {
     let mut out = String::new();
-    for line in run_log(data, None, log, until) {
+    for line in run_log(data, pack, log, until) {
         writeln!(out, "{line}").unwrap();
     }
     out
@@ -444,12 +492,15 @@ fn replay(args: &[String]) -> Result<String, RunError> {
         .split_first()
         .filter(|(p, _)| !p.starts_with("--"))
         .ok_or_else(|| USAGE.to_owned())?;
-    let opts = options(args, &["--data", "--hashes"])?;
-    let (data, log, _) = load(Path::new(path), opts.get("--data").copied())?;
+    let path = Path::new(path);
+    let opts = options(args, &["--data", "--hashes", "--pack"])?;
+    let (data, log, _) = load(path, opts.get("--data").copied())?;
+    let pack_dir = opts.get("--pack").copied().map(Path::new);
+    let pack = pack_to_run(path, &log, pack_dir).map_err(|e| format!("home-replay: {e}"))?;
     warn_other_data(&log, data.hash());
     let Some(hashes) = opts.get("--hashes") else {
         let until = end_of_day(data.clock.month_days);
-        return Ok(print_hashes(data, &log, until));
+        return Ok(print_hashes(data, pack, &log, until));
     };
     let (layout, recorded) = load_hashes(Path::new(hashes))?;
     if layout != HOME_LAYOUT_VERSION {
@@ -459,7 +510,7 @@ fn replay(args: &[String]) -> Result<String, RunError> {
         ));
     }
     let until = replay_end(Path::new(hashes), &recorded)?;
-    let lines = run_log(data, None, &log, until);
+    let lines = run_log(data, pack, &log, until);
     if let Some((tick, expected, actual)) = first_difference(&recorded, &lines) {
         return Err(failure(format!(
             "home replay mismatch at tick {tick}: recorded {} replayed {}",
@@ -574,6 +625,7 @@ fn rerecord_fixtures(dir: &Path) -> Result<String, String> {
 
 fn rerecord_fixture(path: &Path, hashes: &Path, until: HomeTick) -> Result<String, String> {
     let (data, log, text) = load(path, None)?;
+    let pack = pack_to_run(path, &log, None).map_err(|e| format!("home-rerecord: {e}"))?;
     let data_hash = data.hash();
     let hash_every = data.clock.hash_every_ticks;
     if !until.is_multiple_of(hash_every) {
@@ -582,7 +634,7 @@ fn rerecord_fixture(path: &Path, hashes: &Path, until: HomeTick) -> Result<Strin
             path.display()
         ));
     }
-    let lines = run_log(data, None, &log, until);
+    let lines = run_log(data, pack, &log, until);
     if recorded_end(&lines) != Some(until) {
         return Err(format!(
             "{}: no home hash at the requested end tick {until}, keeping existing files",
@@ -639,24 +691,60 @@ enum NextStep {
     Refuse(String),
 }
 
-/// Steps the log from its setup, applying each command once at its stamped tick, until `stop`.
-/// `Err` is the reason no save can be made from the log.
-pub fn staged_sim(data: HomeData, log: &HomeLog, stop: StagedStop) -> Result<HomeSim, String> {
-    let mut sim = HomeSim::new(data, &log.setup, None).map_err(|e| e.to_string())?;
+/// Why no save can be made from a staged log.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum StagedError {
+    /// The log cannot start a home or does not reach its stop; it gets no save.
+    NoStop(String),
+    /// The home refused a command, so the log no longer plays the state it was staged for.
+    CommandRefused { tick: HomeTick, reason: HomeRefusal },
+}
+
+impl fmt::Display for StagedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoStop(reason) => f.write_str(reason),
+            Self::CommandRefused { tick, reason } => {
+                write!(f, "command at tick {tick} refused: {reason:?}")
+            }
+        }
+    }
+}
+
+/// Steps the log on `pack` from its setup, applying each command once at its stamped tick, until
+/// `stop`.
+pub fn staged_sim(
+    data: HomeData,
+    pack: Option<SlicePack>,
+    log: &HomeLog,
+    stop: StagedStop,
+) -> Result<HomeSim, StagedError> {
+    let mut sim = HomeSim::new(data, &log.setup, pack)
+        .map_err(|error| StagedError::NoStop(error.to_string()))?;
     let mut cursor = 0;
     loop {
         let rest = &log.commands[cursor..];
         match next_step(&sim, rest.first().map(|command| command.tick), stop) {
             NextStep::Stop => return Ok(sim),
-            NextStep::Refuse(reason) => return Err(reason),
+            NextStep::Refuse(reason) => return Err(StagedError::NoStop(reason)),
             NextStep::Step => {
                 let tick = sim.tick();
                 let due = &rest[..rest.partition_point(|command| command.tick == tick)];
                 sim.step(due);
+                if let Some(reason) = first_refusal(&sim) {
+                    return Err(StagedError::CommandRefused { tick, reason });
+                }
                 cursor += due.len();
             }
         }
     }
+}
+
+fn first_refusal(sim: &HomeSim) -> Option<HomeRefusal> {
+    sim.events().iter().find_map(|event| match event {
+        HomeEvent::Refused { reason } => Some(*reason),
+        _ => None,
+    })
 }
 
 /// The stop rules in their order: the stop tick, a block the log does not answer, the limit.
@@ -685,38 +773,71 @@ fn next_step(sim: &HomeSim, next_command: Option<HomeTick>, stop: StagedStop) ->
     }
 }
 
-/// Writes `<name>.ron` beside each `<name>.log` in `dir`, or says why a log gets none.
+/// Writes `<name>.ron` beside each `<name>.log` in `dir`, or says why a log gets none. A staged
+/// save is a start state for the app, so every log runs on the installed pack, whatever its header
+/// names (HA 1.5).
 fn rerecord_saves(dir: &Path) -> Result<String, String> {
+    let installed = load_slice(None).map_err(|error| format!("home-rerecord: {error}"))?;
     let mut out = String::new();
     for log_path in fixture_logs(dir)? {
-        out += &rerecord_save(&log_path)?;
+        out += &rerecord_save(&log_path, &installed)?;
     }
     Ok(out)
 }
 
-fn rerecord_save(log_path: &Path) -> Result<String, String> {
-    let (data, log, text) = load(log_path, None)?;
-    let data_hash = data.hash();
+fn rerecord_save(log_path: &Path, installed: &SlicePack) -> Result<String, String> {
+    let (data, log, _) = load(log_path, None)?;
     let stop = staged_stop(log_path, &data)?;
-    match staged_sim(data, &log, stop) {
+    let log_name = log_path
+        .file_name()
+        .unwrap_or(log_path.as_os_str())
+        .to_string_lossy();
+    match staged_sim(data, Some(installed.clone()), &log, stop) {
         Ok(sim) => {
             write_save(&log_path.with_extension("ron"), &sim.save())?;
-            refresh_data_header(log_path, text, log.data_hash, data_hash)?;
+            let pack_line = refresh_staged_header(log_path, &log, &sim)?;
             Ok(format!(
-                "home rerecorded save {}: tick {}, hash {:016x}\n",
+                "{pack_line}home rerecorded save {}: tick {}, hash {:016x}\n",
                 file_stem(log_path),
                 sim.tick(),
                 sim.state_hash()
             ))
         }
-        Err(reason) => Ok(format!(
-            "home rerecord: {} {reason}; no save written\n",
-            log_path
-                .file_name()
-                .unwrap_or(log_path.as_os_str())
-                .to_string_lossy()
+        Err(StagedError::NoStop(reason)) => Ok(format!(
+            "home rerecord: {log_name} {reason}; no save written\n"
         )),
+        Err(error @ StagedError::CommandRefused { .. }) => {
+            Err(format!("home-rerecord: {log_name}: {error}"))
+        }
     }
+}
+
+/// Rewrites a staged log whose header names other data or another pack than `sim` ran on, its
+/// commands unchanged. Returns the line that tells a pack change, empty when there is none.
+fn refresh_staged_header(path: &Path, log: &HomeLog, sim: &HomeSim) -> Result<String, String> {
+    let refreshed = HomeLog {
+        data_hash: sim.data().hash(),
+        pack_hash: sim.pack().map(|pack| pack.pack.content_hash.clone()),
+        ..log.clone()
+    };
+    if refreshed == *log {
+        return Ok(String::new());
+    }
+    write_save_text(path, &refreshed.to_text())?;
+    if refreshed.pack_hash == log.pack_hash {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "home rerecorded save {}: pack {} -> {}\n",
+        file_stem(path),
+        pack_name(log),
+        pack_name(&refreshed)
+    ))
+}
+
+/// The pack in the log's header, as the header spells it.
+fn pack_name(log: &HomeLog) -> &str {
+    log.pack_hash.as_deref().unwrap_or("none")
 }
 
 /// The stage file's tick when `<name>.stage.ron` sits beside the log, else the first block
@@ -748,8 +869,8 @@ enum DrawsError {
     Usage(String),
     /// The built-in home data could not be read.
     Data(HomeDataError),
-    /// The pack at `source` could not be loaded.
-    Pack { source: String, error: PackError },
+    /// The pack could not be loaded.
+    Pack(PackLoadError),
 }
 
 impl fmt::Display for DrawsError {
@@ -757,7 +878,7 @@ impl fmt::Display for DrawsError {
         match self {
             Self::Usage(message) => write!(f, "draws: {message}\n{USAGE}"),
             Self::Data(error) => write!(f, "draws: {error}"),
-            Self::Pack { source, error } => write!(f, "draws: {source}: {error:?}"),
+            Self::Pack(error) => write!(f, "draws: {error}"),
         }
     }
 }
@@ -794,14 +915,6 @@ fn parse_seeds(value: &str) -> Result<RangeInclusive<u64>, DrawsError> {
         .ok_or_else(|| DrawsError::Usage(format!("invalid seeds: {value}")))
 }
 
-fn load_draws_pack(dir: Option<&Path>) -> Result<SlicePack, DrawsError> {
-    let (source, loaded) = match dir {
-        Some(dir) => (dir.display().to_string(), load_pack_dir(dir, false)),
-        None => ("built-in slice".to_owned(), builtin_slice()),
-    };
-    loaded.map_err(|error| DrawsError::Pack { source, error })
-}
-
 fn check_line_tag(data: &HomeData, tag: &str) -> Result<(), DrawsError> {
     let tags = &data.jobs.question.tags;
     if tags.iter().any(|known| known == tag) {
@@ -817,7 +930,7 @@ fn run_draws(args: &[String]) -> Result<(i32, String), DrawsError> {
     let request = parse_draws(args)?;
     let data = HomeData::builtin().map_err(DrawsError::Data)?;
     check_line_tag(&data, request.tag)?;
-    let pack = load_draws_pack(request.pack_dir)?;
+    let pack = load_slice(request.pack_dir).map_err(DrawsError::Pack)?;
     Ok(draws_text(&pack, &data, request.tag, request.seeds))
 }
 
@@ -968,6 +1081,7 @@ mod tests {
     fn without_a_report_home_run_stops_at_the_gate() {
         let o = home_run(
             builtin(),
+            None,
             &fixture("tender_each_area_planet"),
             45,
             &GateSource::None,
@@ -983,6 +1097,7 @@ mod tests {
         let rep = a_tidewarden_timeout();
         let o = home_run(
             builtin(),
+            None,
             &fixture("tender_each_area_planet"),
             16,
             &GateSource::Report(rep.clone()),
@@ -1147,8 +1262,40 @@ mod tests {
             .join("../../data/home/saves")
             .join(name)
     }
-    fn loaded(path: &Path) -> HomeSim {
-        HomeSim::from_save(builtin(), af_home::save::read_save(path).unwrap(), None).unwrap()
+    /// The save at `path`, loaded on the pack it was made with.
+    fn loaded(path: &Path, pack: Option<SlicePack>) -> HomeSim {
+        HomeSim::from_save(builtin(), af_home::save::read_save(path).unwrap(), pack).unwrap()
+    }
+    /// The pack the staged saves are made with.
+    fn installed() -> Option<SlicePack> {
+        Some(builtin_slice().unwrap())
+    }
+    fn installed_hash() -> String {
+        builtin_slice().unwrap().pack.content_hash
+    }
+    /// Copies the staged log `name` into `dir` with the header `pack=<pack_hash>`, whatever the
+    /// committed one names. Returns the copy's path and log.
+    fn staged_log_on(
+        pack_hash: Option<String>,
+        dir: &ScratchDir,
+        name: &str,
+    ) -> (PathBuf, HomeLog) {
+        let text = fs::read_to_string(repo_save(&format!("{name}.log"))).unwrap();
+        let mut log = HomeLog::from_text(&text).unwrap();
+        log.pack_hash = pack_hash;
+        let path = dir.join(&format!("{name}.log"));
+        fs::write(&path, log.to_text()).unwrap();
+        (path, log)
+    }
+    fn write_pack(dir: &ScratchDir, pack: &SlicePack) {
+        fs::write(dir.join("pack.ron"), ron::to_string(&pack.pack).unwrap()).unwrap();
+        fs::write(dir.join("cards.ron"), write_cards(&pack.cards)).unwrap();
+    }
+    /// A log that runs on from tick 1, recorded on the pack `pack_hash`.
+    fn running_log_on(pack_hash: &str) -> HomeLog {
+        let mut log = start_card_dismissed_at(1);
+        log.pack_hash = Some(pack_hash.to_owned());
+        log
     }
     fn rerecord_into(fixtures: &ScratchDir, saves: &ScratchDir) -> Result<String, RunError> {
         let all = [
@@ -1165,7 +1312,7 @@ mod tests {
     fn staged_sim_stops_at_the_first_blocked_tick_with_no_command_left() {
         let (gate, log) = planet_at_the_gate();
         let limit = dawn_of(46);
-        let sim = staged_sim(builtin(), &log, StagedStop::AtBlock { limit }).unwrap();
+        let sim = staged_sim(builtin(), None, &log, StagedStop::AtBlock { limit }).unwrap();
         assert_eq!(sim.tick(), 3_600);
         assert_eq!(sim.ledger().prompts, [Prompt::AwaitResult]);
         assert_eq!(sim.state_hash(), gate.state_hash());
@@ -1176,7 +1323,7 @@ mod tests {
         // so the clock is held at 10,801.
         let (held, log) = at_the_close();
         let stop = staged_stop(Path::new("unstaged/at-the-close.log"), &builtin()).unwrap();
-        let sim = staged_sim(builtin(), &log, stop).unwrap();
+        let sim = staged_sim(builtin(), None, &log, stop).unwrap();
         assert_eq!(sim.tick(), dawn_of(46) + 1);
         assert!(sim.ledger().prompts.contains(&Prompt::Close));
         assert_eq!(sim.state_hash(), held.state_hash());
@@ -1184,7 +1331,7 @@ mod tests {
     #[test]
     fn staged_sim_stops_at_a_stage_tick() {
         let log = testkit::staged_log(testkit::Staged::ShelfDayEight).unwrap();
-        let sim = staged_sim(builtin(), &log, StagedStop::AtTick(1_800)).unwrap();
+        let sim = staged_sim(builtin(), None, &log, StagedStop::AtTick(1_800)).unwrap();
         let staged = testkit::staged(testkit::Staged::ShelfDayEight);
         assert_eq!((sim.tick(), sim.state_hash()), (1_800, staged.state_hash()));
     }
@@ -1192,9 +1339,10 @@ mod tests {
     fn staged_sim_refuses_a_log_that_never_blocks() {
         let limit = dawn_of(3);
         let log = start_card_dismissed_at(1);
-        let reason = staged_sim(builtin(), &log, StagedStop::AtBlock { limit })
+        let reason = staged_sim(builtin(), None, &log, StagedStop::AtBlock { limit })
             .err()
-            .expect("the log never blocks");
+            .expect("the log never blocks")
+            .to_string();
         assert!(
             reason.contains("does not stop at a blocked tick before tick 480"),
             "{reason}"
@@ -1204,9 +1352,10 @@ mod tests {
     fn staged_sim_does_not_wait_at_a_held_tick_for_a_later_command() {
         let limit = dawn_of(46);
         let log = start_card_dismissed_at(50);
-        let reason = staged_sim(builtin(), &log, StagedStop::AtBlock { limit })
+        let reason = staged_sim(builtin(), None, &log, StagedStop::AtBlock { limit })
             .err()
-            .expect("the Start card holds the clock");
+            .expect("the Start card holds the clock")
+            .to_string();
         assert_eq!(
             reason,
             "is blocked at tick 1 with its next command at tick 50"
@@ -1215,39 +1364,37 @@ mod tests {
     #[test]
     fn staged_sim_refuses_a_block_before_the_stop_tick() {
         let log = start_card_dismissed_at(50);
-        let reason = staged_sim(builtin(), &log, StagedStop::AtTick(1_800))
+        let reason = staged_sim(builtin(), None, &log, StagedStop::AtTick(1_800))
             .err()
-            .expect("the Start card holds the clock");
+            .expect("the Start card holds the clock")
+            .to_string();
         assert_eq!(reason, "is blocked at tick 1 before its stop tick 1800");
     }
     #[test]
     fn rerecord_writes_a_staged_save_from_its_log() {
         let fixtures = ScratchDir::new("write-fixtures");
         let saves = ScratchDir::new("write-saves");
-        for name in [
-            "say_people_win.log",
-            "board_day8.log",
-            "board_day8.stage.ron",
-        ] {
-            fs::copy(repo_save(name), saves.join(name)).unwrap();
-        }
-        let say_log_path = saves.join("say_people_win.log");
-        let mut say_log = HomeLog::from_text(&fs::read_to_string(&say_log_path).unwrap()).unwrap();
+        let stage = "board_day8.stage.ron";
+        fs::copy(repo_save(stage), saves.join(stage)).unwrap();
+        staged_log_on(Some(installed_hash()), &saves, "board_day8");
+        let (say_log_path, mut say_log) =
+            staged_log_on(Some(installed_hash()), &saves, "say_people_win");
         say_log.data_hash = 0;
         fs::write(&say_log_path, say_log.to_text()).unwrap();
 
         let out = rerecord_into(&fixtures, &saves).unwrap();
-        let say = loaded(&saves.join("say_people_win.ron"));
+        let say = loaded(&saves.join("say_people_win.ron"), installed());
         say_log.data_hash = say.data().hash();
         assert_eq!(fs::read_to_string(say_log_path).unwrap(), say_log.to_text());
         assert_eq!(say.tick(), 3_601);
         assert!(say.ledger().prompts.contains(&Prompt::Say));
-        let board = loaded(&saves.join("board_day8.ron"));
+        let board = loaded(&saves.join("board_day8.ron"), installed());
+        assert_eq!(board.tick(), 1_800);
+        // The pack moves the stamp alone: the rest of the ledger is the pack=none home's.
+        let mut ledger = board.ledger().clone();
+        assert_eq!(ledger.pack.take(), installed().map(|pack| pack.stamp()));
         let staged = testkit::staged(testkit::Staged::ShelfDayEight);
-        assert_eq!(
-            (board.tick(), board.state_hash()),
-            (1_800, staged.state_hash())
-        );
+        assert_eq!(&ledger, staged.ledger());
         assert_eq!(
             out,
             format!(
@@ -1276,6 +1423,142 @@ mod tests {
         assert_eq!(fs::read_to_string(log_path).unwrap(), original);
     }
     #[test]
+    fn home_rerecord_puts_staged_saves_on_the_installed_pack() {
+        let fixtures = ScratchDir::new("pack-fixtures");
+        let saves = ScratchDir::new("pack-saves");
+        let (path, mut log) = staged_log_on(None, &saves, "say_people_win");
+        let out = rerecord_into(&fixtures, &saves).unwrap();
+        let hash = installed_hash();
+        assert!(
+            out.starts_with(&format!(
+                "home rerecorded save say_people_win: pack none -> {hash}\n"
+            )),
+            "{out}"
+        );
+        log.pack_hash = Some(hash);
+        assert_eq!(fs::read_to_string(&path).unwrap(), log.to_text());
+        let say = loaded(&path.with_extension("ron"), installed());
+        assert_eq!(say.tick(), 3_601);
+        let again = rerecord_into(&fixtures, &saves).unwrap();
+        assert!(!again.contains(": pack "), "{again}");
+    }
+    #[test]
+    fn home_rerecord_stops_at_a_staged_command_the_home_refuses() {
+        let fixtures = ScratchDir::new("refused-fixtures");
+        let saves = ScratchDir::new("refused-saves");
+        let log_path = saves.join("bad.log");
+        let mut log = empty_log();
+        log.push(HomeCommand {
+            tick: 1,
+            action: HomeAction::Dismiss(Prompt::Say),
+        });
+        fs::write(&log_path, log.to_text()).unwrap();
+        assert_eq!(
+            input_error(rerecord_into(&fixtures, &saves)),
+            "home-rerecord: bad.log: command at tick 1 refused: Blocked"
+        );
+        assert!(!saves.join("bad.ron").exists());
+        assert_eq!(fs::read_to_string(log_path).unwrap(), log.to_text());
+    }
+    #[test]
+    fn home_rerecord_keeps_pack_none_fixtures_on_no_pack() {
+        let fixtures = ScratchDir::new("none-fixtures");
+        let saves = ScratchDir::new("none-saves");
+        let source = fixture_path("long_count_day10");
+        let copy = fixtures.join("long_count_day10.log");
+        for ext in ["log", "hashes"] {
+            fs::copy(source.with_extension(ext), copy.with_extension(ext)).unwrap();
+        }
+        rerecord_into(&fixtures, &saves).unwrap();
+        for ext in ["log", "hashes"] {
+            assert_eq!(
+                fs::read(copy.with_extension(ext)).unwrap(),
+                fs::read(source.with_extension(ext)).unwrap(),
+                "{ext}"
+            );
+        }
+    }
+    #[test]
+    fn home_rerecord_stops_at_a_fixture_from_another_pack() {
+        let fixtures = ScratchDir::new("other-fixtures");
+        let saves = ScratchDir::new("other-saves");
+        let path = fixtures.join("other.log");
+        fs::write(&path, running_log_on("sha256:00").to_text()).unwrap();
+        let hashes = fs::read(fixture_path("home_clock_days").with_extension("hashes")).unwrap();
+        fs::write(path.with_extension("hashes"), &hashes).unwrap();
+        let message = input_error(rerecord_into(&fixtures, &saves));
+        assert!(
+            message.starts_with(&format!("home-rerecord: {}: ", path.display()))
+                && message.contains("sha256:00"),
+            "{message}"
+        );
+        assert_eq!(fs::read(path.with_extension("hashes")).unwrap(), hashes);
+    }
+    #[test]
+    fn home_replay_of_a_pack_none_fixture_still_passes() {
+        let log = fixture_path("long_count_day10");
+        let hashes = log.with_extension("hashes");
+        let run = [log.to_str().unwrap(), "--hashes", hashes.to_str().unwrap()];
+        let out = run_home("home-replay", &args(&run)).unwrap();
+        assert!(out.starts_with("home replay ok: "), "{out}");
+    }
+    #[test]
+    fn home_replay_refuses_a_log_from_another_pack() {
+        let log = ScratchFile::new("other-pack.log", &running_log_on("sha256:00").to_text());
+        let message = input_error(run_home("home-replay", &args(&[log.path()])));
+        assert_eq!(
+            message,
+            format!(
+                "home-replay: {}: the log was recorded on pack sha256:00, the installed pack is {}",
+                log.path(),
+                installed_hash()
+            )
+        );
+    }
+    #[test]
+    fn home_run_and_home_replay_read_the_pack_given() {
+        let pack = test_pack();
+        let dir = ScratchDir::new("run-pack");
+        write_pack(&dir, &pack);
+        let recorded = &pack.pack.content_hash;
+        let log = ScratchFile::new("test-pack.log", &running_log_on(recorded).to_text());
+        let on_the_pack = ["--pack", dir.path()];
+        let run = ["--log", log.path(), "--until-day", "2"];
+        cli(&[&run[..], &on_the_pack].concat()).unwrap();
+        let replay = [&[log.path()][..], &on_the_pack].concat();
+        run_home("home-replay", &args(&replay)).unwrap();
+
+        let message = input_error(cli(&run));
+        assert!(
+            message.starts_with(&format!("home-run: {}: ", log.path()))
+                && message.contains(recorded.as_str())
+                && message.contains(&installed_hash()),
+            "{message}"
+        );
+    }
+    #[test]
+    fn a_pack_given_for_a_pack_none_log_is_a_usage_error() {
+        let dir = ScratchDir::new("pack-for-none");
+        write_pack(&dir, &test_pack());
+        let path = fixture_path("home_clock_days");
+        let log = path.to_str().unwrap();
+        let refused = format!("{log}: the log was recorded with no pack");
+        let run = ["--log", log, "--pack", dir.path()];
+        assert_eq!(input_error(cli(&run)), format!("home-run: {refused}"));
+        let replay = [log, "--pack", dir.path()];
+        assert_eq!(
+            input_error(run_home("home-replay", &args(&replay))),
+            format!("home-replay: {refused}")
+        );
+    }
+    #[test]
+    fn a_pack_that_does_not_load_counts_as_none_installed() {
+        let dir = ScratchDir::new("run-no-pack");
+        let log = ScratchFile::new("no-pack.log", &running_log_on("sha256:00").to_text());
+        let message = input_error(cli(&["--log", log.path(), "--pack", dir.path()]));
+        assert!(message.ends_with("the installed pack is none"), "{message}");
+    }
+    #[test]
     fn home_run_save_to_writes_a_loadable_save() {
         let dir = ScratchDir::new("save-to-draw");
         let path = dir.join("d.ron");
@@ -1289,7 +1572,7 @@ mod tests {
             path.to_str().unwrap(),
         ];
         let out = cli(&run).unwrap();
-        let sim = loaded(&path);
+        let sim = loaded(&path, None);
         let saved = format!(
             "home-run: saved {} hash {:016x}",
             path.display(),
@@ -1313,7 +1596,7 @@ mod tests {
             path.to_str().unwrap(),
         ];
         let out = cli(&run).unwrap();
-        let sim = loaded(&path);
+        let sim = loaded(&path, None);
         assert_eq!(sim.tick(), 720);
         let saved = format!(
             "home-run: saved {} hash {:016x}",
@@ -1414,8 +1697,7 @@ mod tests {
     fn the_draws_command_prints_the_same_text_for_a_pack_folder_each_time() {
         let pack = test_pack();
         let dir = ScratchDir::new("draws-pack");
-        fs::write(dir.join("pack.ron"), ron::to_string(&pack.pack).unwrap()).unwrap();
-        fs::write(dir.join("cards.ron"), write_cards(&pack.cards)).unwrap();
+        write_pack(&dir, &pack);
         let run = [
             "--tag",
             "weather",

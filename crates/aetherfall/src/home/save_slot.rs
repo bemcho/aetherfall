@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use af_cards::pack::SlicePack;
 use af_home::{
     data::HomeData,
     save::read_save,
@@ -39,8 +40,8 @@ pub struct SaveJob {
     pub hash: u64,
 }
 
-/// Opens Home from the save at `path` when `want_continue`, else starts a new Month and leaves the
-/// file alone. A closed Month is never opened again: its save starts a new Month and stays as it
+/// Opens Home on `pack` from the save at `path` when `want_continue`, else starts a new Month and
+/// leaves the file alone. A closed Month is never opened again: its save starts a new Month and stays as it
 /// is. A save that cannot be read or loaded is never loaded in part and never overwritten: it is
 /// renamed to `set_aside_path(path)` and a new Month begins.
 ///
@@ -52,19 +53,25 @@ pub fn open_home(
     want_continue: bool,
     data: HomeData,
     setup: &HomeSetup,
+    pack: Option<SlicePack>,
 ) -> Result<(HomeSim, Opened), String> {
     if !want_continue || !save_exists(path)? {
-        return Ok((new_month(data, setup)?, Opened::New));
+        return Ok((new_month(data, setup, pack)?, Opened::New));
     }
-    match load(path, data.clone()) {
-        Ok(sim) if sim.ledger().closed => Ok((new_month(data, setup)?, Opened::NewAfterClosed)),
+    match load(path, data.clone(), pack.clone()) {
+        Ok(sim) if sim.ledger().closed => {
+            Ok((new_month(data, setup, pack)?, Opened::NewAfterClosed))
+        }
         Ok(sim) => {
             let hash = sim.state_hash();
             Ok((sim, Opened::Loaded { hash }))
         }
         Err(reason) => {
             let bad = set_aside(path, &reason)?;
-            Ok((new_month(data, setup)?, Opened::SetAside { bad, reason }))
+            Ok((
+                new_month(data, setup, pack)?,
+                Opened::SetAside { bad, reason },
+            ))
         }
     }
 }
@@ -74,13 +81,17 @@ fn save_exists(path: &Path) -> Result<bool, String> {
         .map_err(|error| format!("could not look for save {}: {error}", path.display()))
 }
 
-fn new_month(data: HomeData, setup: &HomeSetup) -> Result<HomeSim, String> {
-    HomeSim::new(data, setup, None).map_err(|error| error.to_string())
+fn new_month(
+    data: HomeData,
+    setup: &HomeSetup,
+    pack: Option<SlicePack>,
+) -> Result<HomeSim, String> {
+    HomeSim::new(data, setup, pack).map_err(|error| error.to_string())
 }
 
-fn load(path: &Path, data: HomeData) -> Result<HomeSim, String> {
+fn load(path: &Path, data: HomeData, pack: Option<SlicePack>) -> Result<HomeSim, String> {
     let save = read_save(path)?;
-    HomeSim::from_save(data, save, None)
+    HomeSim::from_save(data, save, pack)
         .map_err(|error| format!("could not load save {}: {error}", path.display()))
 }
 
@@ -143,6 +154,7 @@ pub fn written_line(job: &SaveJob, result: &Result<(), String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use af_cards::pack::builtin_slice;
     use af_home::{
         save::{save_text, write_save_text},
         testkit::replay_events,
@@ -170,6 +182,11 @@ mod tests {
         HomeData::builtin().unwrap()
     }
 
+    /// The pack the app runs on with no `--pack`, which the staged saves are stamped with.
+    fn installed() -> Option<SlicePack> {
+        Some(builtin_slice().unwrap())
+    }
+
     /// A scratch copy of the staged save `name`, so no test touches the committed file.
     fn staged_copy(scratch: &Scratch, name: &str) -> PathBuf {
         let path = scratch.0.join("save.ron");
@@ -181,7 +198,7 @@ mod tests {
     fn continue_with_no_file_starts_new() {
         let scratch = Scratch::new("save-slot-missing");
         let path = scratch.0.join("save.ron");
-        let (sim, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        let (sim, opened) = open_home(&path, true, data(), &setup(), installed()).unwrap();
         assert_eq!(opened, Opened::New);
         assert_eq!(sim.tick(), 0);
         assert!(!path.exists());
@@ -192,7 +209,7 @@ mod tests {
         let scratch = Scratch::new("save-slot-load");
         let path = staged_copy(&scratch, "say_people_win");
         let saved = read_save(&path).unwrap();
-        let (sim, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        let (sim, opened) = open_home(&path, true, data(), &setup(), installed()).unwrap();
         assert_eq!(
             opened,
             Opened::Loaded {
@@ -208,7 +225,7 @@ mod tests {
         let scratch = Scratch::new("save-slot-damaged");
         let path = scratch.0.join("save.ron");
         fs::write(&path, "(format: 1, game:").unwrap();
-        let (sim, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        let (sim, opened) = open_home(&path, true, data(), &setup(), installed()).unwrap();
         assert!(matches!(
             opened,
             Opened::SetAside { ref bad, .. } if bad.ends_with("save.bad.ron") && bad.exists()
@@ -228,7 +245,7 @@ mod tests {
         let mut save = read_save(&path).unwrap();
         save.data_hash ^= 1;
         write_save_text(&path, &save_text(&save)).unwrap();
-        let (_, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        let (_, opened) = open_home(&path, true, data(), &setup(), installed()).unwrap();
         let Opened::SetAside { reason, .. } = opened else {
             panic!("expected the save set aside, got {opened:?}");
         };
@@ -237,12 +254,30 @@ mod tests {
     }
 
     #[test]
+    fn a_save_from_another_pack_is_set_aside_naming_both() {
+        let scratch = Scratch::new("save-slot-other-pack");
+        let path = scratch.0.join("save.ron");
+        let (sim, _) = open_home(&path, false, data(), &setup(), None).unwrap();
+        write_save_text(&path, &save_text(&sim.save())).unwrap();
+        let (sim, opened) = open_home(&path, true, data(), &setup(), installed()).unwrap();
+        let Opened::SetAside { reason, .. } = opened else {
+            panic!("expected the save set aside, got {opened:?}");
+        };
+        let installed = installed().unwrap().stamp();
+        assert!(
+            reason.contains("pack none") && reason.contains(&installed.content_hash),
+            "{reason}"
+        );
+        assert_eq!(sim.ledger().pack, Some(installed));
+    }
+
+    #[test]
     fn a_second_bad_save_does_not_overwrite_the_first() {
         let scratch = Scratch::new("save-slot-second-bad");
         let path = scratch.0.join("save.ron");
         fs::write(scratch.0.join("save.bad.ron"), "first").unwrap();
         fs::write(&path, "second").unwrap();
-        let (_, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        let (_, opened) = open_home(&path, true, data(), &setup(), installed()).unwrap();
         assert!(matches!(
             opened,
             Opened::SetAside { ref bad, .. } if bad.ends_with("save.bad-2.ron")
@@ -264,7 +299,7 @@ mod tests {
         let path = scratch.0.join("save.ron");
         write_save_text(&path, &save_text(&closed_month().save())).unwrap();
         let before = fs::read_to_string(&path).unwrap();
-        let (sim, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        let (sim, opened) = open_home(&path, true, data(), &setup(), None).unwrap();
         assert_eq!(opened, Opened::NewAfterClosed);
         assert_eq!((sim.tick(), sim.day()), (0, 1));
         assert!(!sim.ledger().closed);
@@ -286,7 +321,7 @@ mod tests {
         let scratch = Scratch::new("save-slot-new");
         let path = staged_copy(&scratch, "say_people_win");
         let before = fs::read_to_string(&path).unwrap();
-        let (sim, opened) = open_home(&path, false, data(), &setup()).unwrap();
+        let (sim, opened) = open_home(&path, false, data(), &setup(), installed()).unwrap();
         assert_eq!(opened, Opened::New);
         assert_eq!(sim.tick(), 0);
         assert_eq!(fs::read_to_string(&path).unwrap(), before);

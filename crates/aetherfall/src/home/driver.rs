@@ -5,17 +5,19 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
+use af_cards::pack::{SlicePack, builtin_slice, load_pack_dir};
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
     ledger::Job,
     save::{default_save_path, save_text, write_save_text},
     sim::{HomeSetup, HomeSim},
-    summary::summary_lines,
+    summary::{format_seed, summary_lines},
     time::{Day, HomeTick, TICKS_PER_DAY, day_of},
-    trace::{HomeLog, home_hashes_text},
+    trace::{HomeLog, home_hashes_text, pack_for_log},
 };
 use af_sim::trace::{hash_line, read_fixture};
 use bevy::{
@@ -25,7 +27,11 @@ use bevy::{
 };
 use gt_settings::{SettingsSystems, settings_closed};
 
-use crate::{AppState, GameFlags, args::Flags, pause::pause_closed};
+use crate::{
+    AppState, GameFlags,
+    args::{Flags, age_seed_for},
+    pause::pause_closed,
+};
 
 pub(crate) use super::HomeSystems;
 use super::{
@@ -47,6 +53,33 @@ pub struct HomeGame {
     pub rate: HomeRate,
     pub save_path: PathBuf,
     recording: Option<HomeRecording>,
+}
+
+/// The slice pack the app runs on, loaded once at start (HA 3.26), or why it was refused. Without
+/// one a new Month has no pack, so no question is offered.
+#[derive(Resource)]
+pub struct HomePack(pub Result<SlicePack, String>);
+
+impl HomePack {
+    /// The pack in `--pack DIR`, else the embedded slice.
+    fn load(flags: &Flags) -> Self {
+        Self(match &flags.pack {
+            Some(dir) => {
+                load_pack_dir(dir, false).map_err(|error| format!("{}: {error:?}", dir.display()))
+            }
+            None => builtin_slice().map_err(|error| format!("built-in slice: {error:?}")),
+        })
+    }
+
+    fn installed(&self) -> Option<SlicePack> {
+        self.0.as_ref().ok().cloned()
+    }
+
+    /// The log line of a refused pack.
+    fn refused_line(&self) -> Option<String> {
+        let error = self.0.as_ref().err()?;
+        Some(format!("Home pack: refused: {error}"))
+    }
 }
 
 #[derive(Resource)]
@@ -71,15 +104,25 @@ pub struct HomeEventMsg {
 }
 
 /// What `build_home` found when it opened the save, told on the first entry to Home: the loaded
-/// or set-aside save, and whether `--home-record` was ignored because a saved Month was loaded.
+/// or set-aside save, and whether `--home-record` and `--age-seed` were ignored because a saved
+/// Month was loaded.
 #[derive(Resource, Debug)]
 pub struct OpenedNotice {
     pub opened: Opened,
     pub record_ignored: bool,
+    pub seed_ignored: bool,
 }
 
 const RECORD_IGNORED_LINE: &str =
     "Home: --home-record ignored: a loaded Month cannot be recorded; start with --new to record";
+
+/// The log line of an `--age-seed` given with a save that has its own.
+fn seed_ignored_line(saved_seed: u64) -> String {
+    format!(
+        "Home seed: --age-seed ignored, the save has {}",
+        format_seed(saved_seed)
+    )
+}
 
 /// `--home --continue` and `--home` alone read the save (HA 3.27). `--home --new`, a replay (which
 /// implies `--new`) and the Rock City preview start a new Month and leave the save alone.
@@ -94,7 +137,48 @@ pub(crate) fn writes_the_save(flags: &Flags) -> bool {
 }
 
 pub fn build_home(flags: &Flags) -> Result<HomeGame, String> {
-    prepare_home(flags).map(|start| start.game)
+    prepare_home(flags, &HomePack::load(flags))
+        .map(|start| start.game)
+        .map_err(|error| error.to_string())
+}
+
+/// Why Home cannot start.
+#[derive(Debug)]
+enum HomeStartError {
+    /// The `--home-replay` log was recorded on another pack than the loaded one.
+    ReplayRefused(String),
+    /// A flag, a data file, the log or the save cannot be used.
+    Unusable(String),
+}
+
+impl From<String> for HomeStartError {
+    fn from(message: String) -> Self {
+        Self::Unusable(message)
+    }
+}
+
+impl fmt::Display for HomeStartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReplayRefused(message) => write!(f, "Home replay: refused: {message}"),
+            Self::Unusable(message) => f.write_str(message),
+        }
+    }
+}
+
+/// The exit code of a refused replay, as `af-headless home-replay` exits.
+const REPLAY_REFUSED_EXIT: i32 = 2;
+
+/// Ends the app before it runs: a refused replay logs its line and exits, any other error panics
+/// as every broken start does.
+fn refuse_to_start(error: &HomeStartError) -> ! {
+    match error {
+        HomeStartError::ReplayRefused(_) => {
+            error!("{error}");
+            std::process::exit(REPLAY_REFUSED_EXIT)
+        }
+        HomeStartError::Unusable(_) => panic!("aetherfall cannot start: {error}"),
+    }
 }
 
 /// The Home `add_driver` inserts: the game, the replay it follows, and what opening the save found.
@@ -116,7 +200,7 @@ impl HomeStart {
     }
 }
 
-fn prepare_home(flags: &Flags) -> Result<HomeStart, String> {
+fn prepare_home(flags: &Flags, pack: &HomePack) -> Result<HomeStart, HomeStartError> {
     let data = match &flags.data {
         Some(dir) => HomeData::from_dir(dir),
         None => HomeData::builtin(),
@@ -127,8 +211,8 @@ fn prepare_home(flags: &Flags) -> Result<HomeStart, String> {
         .map_err(|error| error.to_string())?;
     let save_path = flags.home_save.clone().unwrap_or_else(default_save_path);
     match &flags.home_replay {
-        Some(path) => start_replay(flags, path, data, save_path),
-        None => open_month(flags, data, save_path),
+        Some(path) => start_replay(flags, path, data, pack.installed(), save_path),
+        None => open_month(flags, data, pack.installed(), save_path),
     }
 }
 
@@ -136,8 +220,9 @@ fn start_replay(
     flags: &Flags,
     path: &Path,
     data: HomeData,
+    installed: Option<SlicePack>,
     save_path: PathBuf,
-) -> Result<HomeStart, String> {
+) -> Result<HomeStart, HomeStartError> {
     let recording = new_recording(flags)?;
     let rate = HomeRate::new(data.clock.fast_multiplier);
     let data_hash = data.hash();
@@ -149,7 +234,8 @@ fn start_replay(
             log.data_hash
         );
     }
-    let sim = HomeSim::new(data, &log.setup, None)
+    let pack = pack_for_log(&log, installed).map_err(HomeStartError::ReplayRefused)?;
+    let sim = HomeSim::new(data, &log.setup, pack)
         .map_err(|error| HomeReplayError::new(path, error).to_string())?;
     let game = HomeGame {
         sim,
@@ -169,17 +255,22 @@ fn start_replay(
 
 /// A new Month, or the saved one paused where it was saved. A loaded Month is never recorded: a
 /// `HomeLog` starts from a fresh setup at tick 0, so its log could not be replayed (HA 3.26).
-fn open_month(flags: &Flags, data: HomeData, save_path: PathBuf) -> Result<HomeStart, String> {
+fn open_month(
+    flags: &Flags,
+    data: HomeData,
+    pack: Option<SlicePack>,
+    save_path: PathBuf,
+) -> Result<HomeStart, HomeStartError> {
     let rate = HomeRate::new(data.clock.fast_multiplier);
     let setup = HomeSetup {
-        age_seed: 1,
+        age_seed: age_seed_for(flags.age_seed, unix_nanos()?, std::process::id()),
         fast_from_start: flags.home_debug,
     };
-    let (sim, opened) = open_home(&save_path, reads_the_save(flags), data, &setup)?;
+    let (sim, opened) = open_home(&save_path, reads_the_save(flags), data, &setup, pack)?;
     let loaded = matches!(opened, Opened::Loaded { .. });
     let recording = if loaded { None } else { new_recording(flags)? };
     let game = HomeGame {
-        log: HomeLog::new(sim.data().hash(), None, sim.setup().clone()),
+        log: new_log(&sim),
         sim,
         outbox: Vec::new(),
         speed: if loaded {
@@ -194,12 +285,28 @@ fn open_month(flags: &Flags, data: HomeData, save_path: PathBuf) -> Result<HomeS
     let notice = reads_the_save(flags).then(|| OpenedNotice {
         opened,
         record_ignored: loaded && flags.home_record.is_some(),
+        seed_ignored: loaded && flags.age_seed.is_some(),
     });
     Ok(HomeStart {
         game,
         replay: None,
         notice,
     })
+}
+
+/// An empty log of `sim`, naming the data and the pack it runs on.
+fn new_log(sim: &HomeSim) -> HomeLog {
+    let pack_hash = sim.pack().map(|pack| pack.pack.content_hash.clone());
+    HomeLog::new(sim.data().hash(), pack_hash, sim.setup().clone())
+}
+
+/// The wall clock, read only to seed a new save.
+fn unix_nanos() -> Result<u64, String> {
+    let since_1970 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("the clock gives no Age seed: {error}"))?;
+    u64::try_from(since_1970.as_nanos())
+        .map_err(|error| format!("the clock gives no Age seed: {error}"))
 }
 
 fn new_recording(flags: &Flags) -> Result<Option<HomeRecording>, String> {
@@ -266,11 +373,15 @@ pub fn build_look(flags: &Flags) -> Result<HomeLook, String> {
 }
 
 pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
-    let start =
-        prepare_home(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    let pack = HomePack::load(flags);
+    if let Some(line) = pack.refused_line() {
+        warn!("{line}");
+    }
+    let start = prepare_home(flags, &pack).unwrap_or_else(|error| refuse_to_start(&error));
     let look = build_look(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     start.insert_into(app.world_mut());
-    app.insert_resource(look)
+    app.insert_resource(pack)
+        .insert_resource(look)
         .add_message::<HomeEventMsg>()
         .add_systems(
             OnEnter(AppState::Menu),
@@ -320,12 +431,13 @@ fn drop_a_closed_month(mut commands: Commands, game: Res<HomeGame>) {
 }
 
 /// "The Table" from the menu with no `HomeGame` (M14 Task 10, HA 3.26): Home is built as at
-/// start-up, from the same flags and save path, so `--continue` reopens the save, and a closed
+/// start-up, from the same flags, pack and save path, so `--continue` reopens the save, and a closed
 /// save starts a new Month. It runs between leaving the menu and entering Home, so every
 /// `OnEnter(Home)` system finds the Month and what opening the save found. The old Month's
 /// alerts go with it. Home's build errors are fatal here as at start-up.
 fn open_the_month_for_the_table(world: &mut World) {
-    let start = prepare_home(&world.resource::<GameFlags>().0)
+    let flags = &world.resource::<GameFlags>().0;
+    let start = prepare_home(flags, world.resource::<HomePack>())
         .unwrap_or_else(|error| panic!("aetherfall cannot open the Table: {error}"));
     start.insert_into(world);
     if let Some(mut alerts) = world.get_resource_mut::<HomeAlerts>() {
@@ -872,7 +984,7 @@ fn raise_alert(alerts: &mut HomeAlerts, text: String, day: Day) {
 
 /// Logs the loaded save and marks a gate save for the "Weighing was not finished" card, logs a
 /// closed save that started a new Month, alerts a set-aside save and logs an ignored
-/// `--home-record`, once.
+/// `--home-record` or `--age-seed`, once.
 fn tell_what_opening_found(
     mut commands: Commands,
     notice: Res<OpenedNotice>,
@@ -895,6 +1007,9 @@ fn tell_what_opening_found(
     }
     if notice.record_ignored {
         info!("{RECORD_IGNORED_LINE}");
+    }
+    if notice.seed_ignored {
+        info!("{}", seed_ignored_line(game.sim.setup().age_seed));
     }
     commands.remove_resource::<OpenedNotice>();
 }
@@ -920,7 +1035,7 @@ mod tests {
         ledger::DiscoveryState,
         rate::FIXED_STEPS_PER_HOME_TICK,
         save::read_save,
-        testkit::{run_to_tick, start_day1},
+        testkit::{home_with, run_to_tick, start_day1},
         time::{dawn_of, dusk_of},
         trace::{HOME_LAYOUT_VERSION, replay_steps, run_log},
     };
@@ -991,6 +1106,35 @@ mod tests {
 
     fn game(app: &App) -> &HomeGame {
         app.world().resource::<HomeGame>()
+    }
+
+    /// Home as `add_driver` prepares it from `args`.
+    fn prepared(args: &[&str]) -> Result<HomeStart, HomeStartError> {
+        let flags = flags(args);
+        prepare_home(&flags, &HomePack::load(&flags))
+    }
+
+    /// The pack the app runs on with no `--pack`.
+    fn installed() -> Option<SlicePack> {
+        builtin_slice().ok()
+    }
+
+    /// The hash lines of a headless run of `log` on the pack its header names.
+    fn headless_hashes(data: HomeData, log: &HomeLog, until: HomeTick) -> Vec<String> {
+        let pack = pack_for_log(log, installed()).unwrap();
+        run_log(data, pack, log, until)
+    }
+
+    /// The staged log `data/home/saves/<name>.log` replayed to `until` on the pack its header
+    /// names.
+    fn replayed_staged_log(name: &str, until: HomeTick) -> (HomeSim, HomeLog) {
+        let path = Path::new(STAGED_SAVES).join(format!("{name}.log"));
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let log = HomeLog::from_text(&text).unwrap();
+        let pack = pack_for_log(&log, installed()).unwrap();
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, pack).unwrap();
+        replay_steps(&mut sim, &log, until, |_, _| {});
+        (sim, log)
     }
 
     fn frames(app: &mut App, count: u32) {
@@ -1073,12 +1217,7 @@ mod tests {
     /// The staged save `free_use_d46`'s log replayed to the dawn of day 46, one step before the lamp
     /// goes out and the free-use buttons open.
     fn before_the_free_use() -> HomeSim {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/home/saves/free_use_d46.log");
-        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let log = HomeLog::from_text(&text).unwrap();
-        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
-        replay_steps(&mut sim, &log, dawn_of(46), |_, _| {});
+        let (sim, _) = replayed_staged_log("free_use_d46", dawn_of(46));
         assert_eq!(sim.tick(), dawn_of(46));
         assert!(!sim.ledger().prompts.contains(&Prompt::FreeUse));
         sim
@@ -1301,9 +1440,10 @@ mod tests {
     #[test]
     fn speed_pause_and_the_settings_screen_do_not_change_the_home_hashes() {
         let scratch = Scratch::new("home-clock-hashes");
-        let mut normal = home_app(&scratch, &["--home-debug"]);
-        let mut switched = home_app(&scratch, &["--home-debug"]);
-        let mut accelerated = home_app(&scratch, &["--home-debug", "--speed", "16"]);
+        let one_seed = ["--home-debug", "--age-seed", "1"];
+        let mut normal = home_app(&scratch, &one_seed);
+        let mut switched = home_app(&scratch, &one_seed);
+        let mut accelerated = home_app(&scratch, &[&one_seed[..], &["--speed", "16"]].concat());
         for app in [&mut normal, &mut switched, &mut accelerated] {
             observe_hash_lines(app);
         }
@@ -1337,12 +1477,7 @@ mod tests {
         accelerated.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 16));
         reach_tick(&mut accelerated, 240);
 
-        let expected = run_log(
-            game(&normal).sim.data().clone(),
-            None,
-            &game(&normal).log,
-            240,
-        );
+        let expected = headless_hashes(game(&normal).sim.data().clone(), &game(&normal).log, 240);
         assert_eq!(expected.len(), 4);
         for app in [&normal, &switched, &accelerated] {
             assert_eq!(game(app).log.commands, game(&normal).log.commands);
@@ -1368,8 +1503,8 @@ mod tests {
         log.data_hash = 0;
         fs::write(&path, log.to_text()).unwrap();
 
-        let flags = flags(&["--home-replay", path.to_str().unwrap(), "--home-debug"]);
-        let HomeStart { game, replay, .. } = prepare_home(&flags).unwrap();
+        let args = ["--home-replay", path.to_str().unwrap(), "--home-debug"];
+        let HomeStart { game, replay, .. } = prepared(&args).unwrap();
         assert_eq!(game.sim.setup(), &log.setup);
         assert_eq!(game.log, log);
         assert_eq!(replay.unwrap().until, None);
@@ -1433,7 +1568,8 @@ mod tests {
         let (log, hashes) = log_and_hashes(&path);
         let data = HomeData::builtin().unwrap();
         assert_eq!(hashes.len(), 40);
-        assert_eq!(hashes, run_log(data, None, &log, LONG_COUNT_END));
+        assert_eq!(log.pack_hash, installed().map(|p| p.pack.content_hash));
+        assert_eq!(hashes, headless_hashes(data, &log, LONG_COUNT_END));
         assert_home_hash_lines(&app, &hashes);
     }
 
@@ -1575,7 +1711,7 @@ mod tests {
         assert_eq!(hashes.len(), 40);
         assert_eq!(
             hashes,
-            run_log(HomeData::builtin().unwrap(), None, &log, LONG_COUNT_END)
+            headless_hashes(HomeData::builtin().unwrap(), &log, LONG_COUNT_END)
         );
         assert_home_hash_lines(&app, &hashes);
     }
@@ -1682,14 +1818,127 @@ mod tests {
         home_app_at(&save, scratch, &["--home", "--continue"], extra)
     }
 
+    /// The save at `path`, a staged one or one the app wrote, on the pack the app runs on.
     fn loaded(path: &Path) -> HomeSim {
-        HomeSim::from_save(HomeData::builtin().unwrap(), read_save(path).unwrap(), None).unwrap()
+        let save = read_save(path).unwrap();
+        HomeSim::from_save(HomeData::builtin().unwrap(), save, installed()).unwrap()
+    }
+
+    #[test]
+    fn a_new_home_with_age_seed_7_has_seed_7_and_the_shipped_pack() {
+        let scratch = Scratch::new("home-age-seed");
+        let app = home_app(&scratch, &["--age-seed", "7"]);
+        let game = game(&app);
+        assert_eq!(game.sim.ledger().age_seed, 7);
+        assert_eq!(game.sim.pack(), installed().as_ref());
+        assert!(game.sim.pack().is_some());
+        assert!(app.world().resource::<HomePack>().0.is_ok());
+    }
+
+    #[test]
+    fn a_pack_dir_that_does_not_load_leaves_home_with_no_pack_and_says_why() {
+        let scratch = Scratch::new("home-bad-pack");
+        let dir = scratch.0.join("pack");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("pack.ron"), "Pack(id:").unwrap();
+        fs::write(dir.join("cards.ron"), "[]").unwrap();
+        let app = home_app(&scratch, &["--pack", dir.to_str().unwrap()]);
+        assert!(game(&app).sim.pack().is_none());
+        assert_eq!(game(&app).log.pack_hash, None);
+        let line = app.world().resource::<HomePack>().refused_line().unwrap();
+        assert!(
+            line.starts_with(&format!("Home pack: refused: {}: ", dir.display()))
+                && line.contains("pack.ron"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn home_replay_takes_the_pack_from_the_log() {
+        let scratch = Scratch::new("home-replay-pack");
+        let mut app = home_app(&scratch, &["--home-replay", LONG_COUNT_LOG]);
+        assert!(app.world().resource::<HomePack>().0.is_ok());
+        assert!(game(&app).sim.pack().is_none());
+        reach_tick(&mut app, LONG_COUNT_END);
+        let (_, hashes) = log_and_hashes(Path::new(LONG_COUNT_LOG));
+        assert_eq!(
+            hashes.last(),
+            Some(&hash_line(LONG_COUNT_END, game(&app).sim.state_hash()))
+        );
+    }
+
+    #[test]
+    fn home_replay_refuses_a_log_from_another_pack() {
+        let scratch = Scratch::new("home-replay-other-pack");
+        let path = scratch.0.join("other.log");
+        let (mut log, _) = log_and_hashes(Path::new(LONG_COUNT_LOG));
+        log.pack_hash = Some("sha256:00".into());
+        fs::write(&path, log.to_text()).unwrap();
+        let error = prepared(&["--home-replay", path.to_str().unwrap()])
+            .err()
+            .expect("the log names another pack");
+        assert!(matches!(error, HomeStartError::ReplayRefused(_)));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Home replay: refused: the log was recorded on pack sha256:00, the installed pack is {}",
+                installed().unwrap().pack.content_hash
+            )
+        );
+    }
+
+    #[test]
+    fn a_staged_save_continues_on_the_shipped_pack() {
+        let scratch = Scratch::new("home-continue-pack");
+        let save = staged_copy(&scratch, "free_use_d46");
+        let continued = [
+            "--home",
+            "--continue",
+            "--home-save",
+            save.to_str().unwrap(),
+        ];
+        let notice = prepared(&continued).unwrap().notice.unwrap();
+        assert!(
+            matches!(notice.opened, Opened::Loaded { .. }),
+            "{:?}",
+            notice.opened
+        );
+        let app = home_app_at(&save, &scratch, &["--home", "--continue"], &[]);
+        assert_still_home(&app);
+        assert!(!scratch.0.join("save.bad.ron").exists());
+        assert!(game(&app).sim.pack().is_some());
+    }
+
+    #[test]
+    fn an_age_seed_is_ignored_when_a_save_is_loaded() {
+        let scratch = Scratch::new("home-age-seed-ignored");
+        let save = staged_copy(&scratch, "say_people_win");
+        let continued = [
+            "--home",
+            "--continue",
+            "--age-seed",
+            "7",
+            "--home-save",
+            save.to_str().unwrap(),
+        ];
+        let start = prepared(&continued).unwrap();
+        assert!(start.notice.is_some_and(|notice| notice.seed_ignored));
+        assert_eq!(start.game.sim.setup().age_seed, 1);
+        assert_eq!(
+            seed_ignored_line(1),
+            "Home seed: --age-seed ignored, the save has 0x0000000000000001"
+        );
+
+        fs::remove_file(&save).unwrap();
+        let start = prepared(&continued).unwrap();
+        assert!(start.notice.is_some_and(|notice| !notice.seed_ignored));
+        assert_eq!(start.game.sim.setup().age_seed, 7);
     }
 
     /// Puts `sim` in the app's Home, with a fresh log, at `speed`.
     fn stand_at(app: &mut App, sim: HomeSim, speed: HomeSpeed) {
         let mut game = app.world_mut().resource_mut::<HomeGame>();
-        game.log = HomeLog::new(sim.data().hash(), None, sim.setup().clone());
+        game.log = new_log(&sim);
         game.sim = sim;
         game.speed = speed;
         game.outbox.clear();
@@ -1697,7 +1946,9 @@ mod tests {
 
     /// A new Month one tick before the dawn of day 2, the Start card dismissed.
     fn before_the_dawn_of_day_2() -> HomeSim {
-        let mut sim = af_home::testkit::home();
+        let new_month = af_home::testkit::home();
+        let (data, setup) = (new_month.data().clone(), new_month.setup().clone());
+        let mut sim = home_with(data, setup, installed());
         start_day1(&mut sim);
         run_to_tick(&mut sim, dawn_of(2) - 1);
         assert!(!sim.blocked());
@@ -2063,7 +2314,7 @@ mod tests {
             &record_flag[..],
         ]
         .concat();
-        let start = prepare_home(&flags(&continued)).unwrap();
+        let start = prepared(&continued).unwrap();
         assert!(start.game.recording.is_none());
         assert!(start.notice.is_some_and(|notice| notice.record_ignored));
         assert_eq!(
@@ -2198,13 +2449,13 @@ mod tests {
         let scratch = Scratch::new("home-continue-closed");
         let save = closed_save(&scratch);
         let before = fs::read_to_string(&save).unwrap();
-        let continued = flags(&[
+        let continued = [
             "--home",
             "--continue",
             "--home-save",
             save.to_str().unwrap(),
-        ]);
-        let start = prepare_home(&continued).unwrap();
+        ];
+        let start = prepared(&continued).unwrap();
         assert_eq!(
             start.notice.map(|notice| notice.opened),
             Some(Opened::NewAfterClosed)
@@ -2292,19 +2543,12 @@ mod tests {
     // match that follows the gate (`MatchRequest::weighing`, `Travel`, `AppState::Match`) is
     // R064's; until it lands these tests prove that Home reaches the gate once and stays there.
 
-    const CALL_LOG: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../data/home/saves/call_planet.log"
-    );
     /// The tick the staged `call_planet` log stops at: the dawn of day 15 stepped, the Call open.
     const AT_THE_CALL: HomeTick = 3_361;
 
     /// The `call_planet` log replayed to the Call, with that log.
     fn replayed_to_the_call() -> (HomeSim, HomeLog) {
-        let text = fs::read_to_string(CALL_LOG).unwrap();
-        let log = HomeLog::from_text(&text).unwrap();
-        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
-        replay_steps(&mut sim, &log, AT_THE_CALL, |_, _| {});
+        let (sim, log) = replayed_staged_log("call_planet", AT_THE_CALL);
         assert_eq!(sim.tick(), AT_THE_CALL);
         assert_eq!(sim.ledger().prompts, [Prompt::Call]);
         assert!(sim.ledger().weighing.is_some());
@@ -2450,7 +2694,7 @@ mod tests {
         let (log, written) = log_and_hashes(&record);
         assert_eq!(go_to_weighings(&log), [AT_THE_CALL]);
         assert_eq!(written, hashes);
-        let headless = run_log(HomeData::builtin().unwrap(), None, &log, the_gate());
+        let headless = headless_hashes(HomeData::builtin().unwrap(), &log, the_gate());
         assert!(headless.ends_with(&hashes), "{hashes:?}");
     }
 
