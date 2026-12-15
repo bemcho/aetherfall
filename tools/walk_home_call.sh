@@ -34,12 +34,12 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$log" "$out/frames.csv" \
 
 # Long Count proves at the dusk of day 10 (tick 2340). Home pauses itself at tick 2341 with the
 # Tender card open. A scripted filing at 2341 would close the card within a frame or two, so the
-# walker files: at 1280x720 the Planet seal is centred at (640, 412), and (1100, 629) is on
+# walker files: at 1280x720 the Planet seal is centred at (640, 412), and (1100, 616) is on
 # Confirm. The Call opens at the dawn of day 15 (3360). Return passes Nadia's box, and Return on
 # the banner runs Home to the gate (3600) in one frame, whose event lines follow its save line.
 steps='sleep:1 key:equal:0.1 waitlog:Home\sspeed:\s3x$:15'
 steps="$steps waitlog:Home\s2340:\sProjectDone\s.*PLA-2c:90 sleep:1 shot:proved"
-steps="$steps at:640:412 drag:1:0:0:0.1 sleep:0.5 at:1100:629 drag:1:0:0:0.1"
+steps="$steps at:640:412 drag:1:0:0:0.1 sleep:0.5 at:1100:616 drag:1:0:0:0.1"
 steps="$steps waitlog:Home\s2341:\sTenderFiled\s:15"
 steps="$steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 steps="$steps waitlog:Home\s3360:\sPromptOpened\(Call\):60 sleep:1 shot:nadia"
