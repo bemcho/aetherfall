@@ -70,7 +70,6 @@ mod tests {
         Field::BIO,
         Field::PLA,
     ];
-    const JRC_FIELDS: &[Field] = &[Field::ENG, Field::COM, Field::PLA];
 
     fn builtin_keywords() -> KeywordRules {
         builtin_config().unwrap().keywords
@@ -119,12 +118,13 @@ mod tests {
     }
 
     #[test]
-    fn jrc_headlines_get_their_fields_and_only_its_fields() {
+    fn jrc_headlines_get_their_fields() {
         let config = builtin_config().unwrap();
         let cases = [
             ("Earth observation tracks drought", Some(Field::PLA)),
             ("Bridge monitoring improves inspections", Some(Field::ENG)),
-            ("Biodiversity and genomics in focus", None),
+            ("Particle physics detector upgraded", Some(Field::PHY)),
+            ("Biodiversity and genomics in focus", Some(Field::BIO)),
         ];
         assert_tags(&config, "jrc", &cases);
     }
@@ -194,14 +194,14 @@ mod tests {
                 "EU hydrogen expansion unlikely to strain most water supplies",
                 Some(Field::ENG),
             ),
-            // Materials and biology, which the JRC feed may not give.
+            // Materials and biology, which the JRC feed may also give (owner 2026-12-15).
             (
                 "Advanced materials key to cutting critical raw material reliance in strategic sectors",
-                None,
+                Some(Field::MAT),
             ),
             (
                 "New JRC laboratory method strengthens Europe’s early\u{2011}warning system for bird flu",
-                None,
+                Some(Field::BIO),
             ),
             ("How can Europe counter hybrid warfare?", None),
         ];
@@ -284,7 +284,8 @@ mod tests {
         let keywords = builtin_keywords();
         let title = "Biodiversity and genomics meet earth observation";
         assert_eq!(tag(title, ALL_FIELDS, &keywords), Some(Field::BIO));
-        assert_eq!(tag(title, JRC_FIELDS, &keywords), Some(Field::PLA));
+        let without_biology = [Field::ENG, Field::COM, Field::PLA];
+        assert_eq!(tag(title, &without_biology, &keywords), Some(Field::PLA));
     }
 
     #[test]
