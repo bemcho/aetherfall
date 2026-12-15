@@ -12,6 +12,7 @@ look_tick=0
 speed=2
 hold_delay=8
 late_delay=24
+loss_wait='waitlog:Sim\s[0-9]+\x3a\sSquadLost.*cause\x3a\sCombat:90'
 case ${1:-} in
     --contact-zoom)
         case ${2:-} in
@@ -100,9 +101,11 @@ else
 '
     if [ -n "$contact_zoom" ]; then
         # Leave at least ten ticks for the tick 320 look to reach the camera.
-        # Use a later volley window so contact and tracers are separate captures.
+        # Start a fresh log cursor after the contact capture. Keep the loss
+        # check on that cursor so it still requires a loss after the volley.
+        loss_wait=wait-zoom-loss
         steps="$steps"'    waitlog:Sim\s3[3-5][0-9]\x3a\sUnderAttack\s\{\sseat\x3a\sWest,:15 shot:contact
-    waitlog:Sim\s3[7-9][0-9]\x3a\sVolleyFired:15 shot:tracers
+    wait-zoom-volley shot:tracers
 '
     else
         steps="$steps"'    shot:contact
@@ -110,7 +113,7 @@ else
     fi
 fi
 steps="$steps    sleep:$hold_delay key:h:0.2 sleep:0.5 shot:holding
-    waitlog:Sim\s[0-9]+\x3a\sSquadLost.*cause\x3a\sCombat:90
+    $loss_wait
     sleep:$late_delay shot:late
 "
 
@@ -173,7 +176,7 @@ sys.exit(f"firefight: no visible 1280x720 battle frame within 15 s for {output}"
 PYTHON
 CAPTURE
 chmod +x "$helpers/capture.sh"
-if [ "$offscreen_ping" -eq 1 ]; then
+if [ "$offscreen_ping" -eq 1 ] || [ -n "$contact_zoom" ]; then
     cat > "$helpers/xinput.py" <<'PYTHON'
 import os
 from pathlib import Path
@@ -182,21 +185,53 @@ import sys
 
 source = Path(os.environ["FIREFIGHT_X11"]) / "xinput.py"
 args = sys.argv[1:]
-if "wait-ping-volley" in args:
-    from datetime import datetime
+zoom_wait = args and args[0] in ("wait-zoom-volley", "wait-zoom-loss")
+if zoom_wait or "wait-ping-volley" in args:
     import re
-    import subprocess
     import time
 
     sys.dont_write_bytecode = True
     sys.path.insert(0, os.environ["FIREFIGHT_WALK_DIR"])
     from steps import wait_for_log
 
+    path = Path(os.environ["FIREFIGHT_OUT"]) / "game.log"
+
+if zoom_wait:
+    cursor = Path(__file__).with_name("volley-end")
+    try:
+        if args.pop(0) == "wait-zoom-volley":
+            # Events already written during the screenshot are stale, even
+            # if they follow the UnderAttack line that triggered it.
+            deadline = time.monotonic() + 15
+            volley = re.compile(r"(?:^|:\S*\s)Sim ([0-9]+): VolleyFired \{")
+            with path.open("rb") as log:
+                checkpoint = log.read()
+                offset = len(checkpoint)
+                tick = max(map(int, re.findall(rb"Sim ([0-9]+):", checkpoint)))
+                while (remaining := deadline - time.monotonic()) > 0:
+                    end = wait_for_log(path, offset, volley, remaining)
+                    line = log.read(end - offset).splitlines()[-1].decode(errors="replace")
+                    offset = end
+                    if int(volley.search(line)[1]) > tick:
+                        cursor.write_text(str(end))
+                        break
+                else:
+                    sys.exit(f"firefight: timed out waiting for VolleyFired after tick {tick}")
+        else:
+            loss = re.compile(r"Sim\s[0-9]+:\sSquadLost.*cause:\sCombat")
+            wait_for_log(path, int(cursor.read_text()), loss, 90)
+    except (OSError, ValueError) as error:
+        sys.exit(f"firefight: {error}")
+    if not args:
+        sys.exit(0)
+elif "wait-ping-volley" in args:
+    from datetime import datetime
+    import subprocess
+
     barrier = args.index("wait-ping-volley")
     # Deliver the A release before waiting. The arm step may have advanced the
     # walker's cursor past the volley, so read from the fresh log's beginning.
     subprocess.run([sys.executable, source, *args[:barrier]], check=True)
-    path = Path(os.environ["FIREFIGHT_OUT"]) / "game.log"
     try:
         end = wait_for_log(path, 0, re.compile(r"(?:^|:\S*\s)Sim 199: VolleyFired \{"), 20)
         with path.open("rb") as log:
