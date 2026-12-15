@@ -101,6 +101,30 @@ fn parse_line<T: DeserializeOwned>(number: usize, line: &str) -> Result<T, Strin
     ron::from_str(line).map_err(|e| format!("line {number}: {e}"))
 }
 
+/// The pack `log` runs on (HA 3.17): none for a `pack=none` log, whatever is installed, else the
+/// installed pack. The ledger's pack stamp is hashed, so another pack would change every hash line.
+///
+/// # Errors
+/// When the log names a pack other than the installed one; the message names both.
+pub fn pack_for_log(
+    log: &HomeLog,
+    installed: Option<SlicePack>,
+) -> Result<Option<SlicePack>, String> {
+    let Some(recorded) = &log.pack_hash else {
+        return Ok(None);
+    };
+    let installed_hash = installed
+        .as_ref()
+        .map(|pack| pack.pack.content_hash.as_str());
+    if installed_hash == Some(recorded.as_str()) {
+        return Ok(installed);
+    }
+    Err(format!(
+        "the log was recorded on pack {recorded}, the installed pack is {}",
+        installed_hash.unwrap_or("none")
+    ))
+}
+
 /// Observe each attempted step once, including refusals at a held tick.
 pub fn replay_steps(
     sim: &mut HomeSim,
@@ -170,7 +194,7 @@ mod tests {
         testkit,
         time::dusk_of,
     };
-    use af_cards::{testkit::test_pack, use_row::Area};
+    use af_cards::{pack::Pack, testkit::test_pack, use_row::Area};
     use af_sim::ids::Faction;
     fn log() -> HomeLog {
         HomeLog::new(
@@ -216,6 +240,37 @@ mod tests {
             "{header}"
         );
         assert_eq!(HomeLog::from_text(&text).unwrap(), log);
+    }
+    #[test]
+    fn a_pack_none_log_runs_without_a_pack_whatever_is_installed() {
+        assert!(pack_for_log(&log(), Some(test_pack())).unwrap().is_none());
+        assert!(pack_for_log(&log(), None).unwrap().is_none());
+    }
+    #[test]
+    fn a_log_on_a_pack_needs_that_pack_installed() {
+        let recorded = test_pack().pack.content_hash;
+        let mut log = log();
+        log.pack_hash = Some(recorded.clone());
+        let runs_on = pack_for_log(&log, Some(test_pack())).unwrap();
+        assert_eq!(runs_on.map(|p| p.stamp()), Some(test_pack().stamp()));
+
+        let other = SlicePack {
+            pack: Pack {
+                content_hash: "sha256:00".into(),
+                ..test_pack().pack
+            },
+            ..test_pack()
+        };
+        let error = pack_for_log(&log, Some(other)).unwrap_err();
+        assert!(
+            error.contains(&recorded) && error.contains("sha256:00"),
+            "{error}"
+        );
+        let error = pack_for_log(&log, None).unwrap_err();
+        assert!(
+            error.contains(&recorded) && error.ends_with("is none"),
+            "{error}"
+        );
     }
     #[test]
     fn a_home_log_with_a_bad_line_names_it() {
