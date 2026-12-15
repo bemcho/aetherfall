@@ -1,8 +1,15 @@
 //! The tree wall: its panel of Planetary cards, a card dragged onto a Bench hall in the world or
 //! onto one of the panel's hall targets, and a secondary click with one Bench selected (M10 Task
 //! 11, MOCK TreeWall). Also the node the news digest fills on its title row (M22 Task 8).
+//!
+//! Beside the cards hangs the "Ask a question" tile (M16 Task 11; V3 L6054, L6060): a pressed tag
+//! makes it a job to drag or right-click onto a Bench, exactly as a card's research.
 
-use af_home::{command::HomeAction, ids::BenchId, jobs::JobChoice, ledger::Bench, sim::HomeSim};
+use af_cards::tags::{builtin_tags, tag as tag_row};
+use af_home::{
+    command::HomeAction, ids::BenchId, jobs::JobChoice, ledger::Bench, question::last_day_to_ask,
+    sim::HomeSim,
+};
 use bevy::{
     ecs::system::SystemParam,
     picking::{hover::HoverMap, pointer::PointerId},
@@ -18,12 +25,15 @@ use super::{
     hud::area_ink,
     input::place_under,
     layout::Place,
+    library::spawn_label_pill,
     pick::HomeSelection,
-    text::{HomeText, area_name, discovery_name},
+    reading::LabelPillKind,
+    text::{HomeText, area_name, offered_job_words},
     views::{CardView, can_pick_up, hall_lines, is_locked, target_name, tier2_header, tree_cards},
 };
 use crate::{
     AppState,
+    ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{ACTION_HEIGHT_PX, DISABLED_TEXT, Elevation, UiFont, UiTheme, card_spec, surface},
     widgets::{self, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX},
 };
@@ -36,6 +46,8 @@ const PANEL_MAX_HEIGHT_PERCENT: f32 = 60.0;
 const CARD_WIDTH_PX: f32 = 150.0;
 const FIELD_WIDTH_PX: f32 = 120.0;
 const TARGET_WIDTH_PX: f32 = 300.0;
+const TILE_WIDTH_PX: f32 = 320.0;
+const TAG_HEIGHT_PX: f32 = 32.0;
 const GAP_PX: f32 = 8.0;
 const CARD_LINE_GAP_PX: f32 = 2.0;
 /// The panel sits above the home hint (z 1) and the preview panels (z 2), below the news digest
@@ -69,6 +81,75 @@ pub struct TreeWallOpen(pub bool);
 #[derive(Component)]
 pub struct TreeCard(pub String);
 
+/// The "Ask a question" tile, with the tag pressed on it. It stands on the panel only in a home
+/// that can ask.
+#[derive(Component, Default)]
+pub struct QuestionTile {
+    pressed: Option<String>,
+}
+
+/// One of the tile's tag buttons, by its tag.
+#[derive(Component)]
+pub struct TagButton(pub String);
+
+/// What the question tile says now; the tile is drawn again when it changes.
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+enum QuestionStage {
+    /// Before the day the question opens.
+    Closed,
+    /// Not asked yet: the tags can be pressed.
+    Open,
+    Asked {
+        tag: String,
+        paused: bool,
+    },
+}
+
+impl QuestionStage {
+    /// The question's stage, or `None` in a home that can never ask: its data offers none, or it
+    /// runs on no pack with a card to lead with. A refused pack leaves the home with none
+    /// (`HomePack`).
+    fn of(sim: &HomeSim) -> Option<Self> {
+        let ledger = sim.ledger();
+        if let Some(question) = &ledger.question {
+            let project = ledger.projects.get(&question.project);
+            return Some(Self::Asked {
+                tag: question.tag.clone(),
+                paused: project.is_some_and(|project| project.bench.is_none()),
+            });
+        }
+        if !can_ever_ask(sim) {
+            return None;
+        }
+        Some(if ledger.day < sim.data().jobs.question.from_day {
+            Self::Closed
+        } else {
+            Self::Open
+        })
+    }
+
+    /// The tag a drop of the tile asks about: the pressed one while the question is open, and a
+    /// paused question's own, which resumes it (HA 3.6).
+    fn tag_to_ask(&self, pressed: Option<&str>) -> Option<String> {
+        match self {
+            Self::Open => pressed.map(str::to_owned),
+            Self::Asked { tag, paused: true } => Some(tag.clone()),
+            Self::Closed | Self::Asked { paused: false, .. } => None,
+        }
+    }
+}
+
+fn can_ever_ask(sim: &HomeSim) -> bool {
+    let rules = &sim.data().jobs.question;
+    let has_a_lead = sim.pack().is_some_and(|pack| {
+        pack.pool()
+            .into_iter()
+            .filter_map(|card| card.game.as_ref())
+            .any(|game| game.field == rules.field && game.tier == rules.tier)
+    });
+    rules.offers > 0 && has_a_lead
+}
+
 /// One of the panel's two drop targets, standing for a Bench hall.
 #[derive(Component)]
 pub struct HallTarget(pub BenchId);
@@ -97,18 +178,19 @@ struct TreeGhost;
 #[derive(Component)]
 struct CloseTreeWall;
 
-/// A pending research drag shared by the panel drop and the world drag-end paths.
+/// A pending drag of a card's or the tile's job, shared by the panel drop and the world drag-end
+/// paths.
 #[derive(Resource, Default)]
-pub struct TreeDrag(Option<String>);
+pub struct TreeDrag(Option<JobChoice>);
 
 impl TreeDrag {
-    /// Begin a primary drag for a card whose research is offered by a Bench.
+    /// Begin a primary drag of a job that can be picked up.
     /// Returns true when the caller should create the drag ghost.
-    pub fn begin_primary(&mut self, discovery: &str, can_pick_up: bool) -> bool {
+    pub fn begin_primary(&mut self, job: &JobChoice, can_pick_up: bool) -> bool {
         if !can_pick_up || self.0.is_some() {
             return false;
         }
-        self.0 = Some(discovery.to_owned());
+        self.0 = Some(job.clone());
         true
     }
 
@@ -117,11 +199,11 @@ impl TreeDrag {
         self.0 = None;
     }
 
-    /// Cancel any drag and assign a pickable card to the sole selected Bench.
+    /// Cancel any drag and assign a job that can be picked up to the sole selected Bench.
     /// Pickability comes from offers across all Benches. The sim checks the chosen Bench.
     pub fn click_secondary(
         &mut self,
-        discovery: &str,
+        job: &JobChoice,
         can_pick_up: bool,
         selected_benches: &[BenchId],
     ) -> Option<HomeAction> {
@@ -129,52 +211,49 @@ impl TreeDrag {
         let [bench] = selected_benches else {
             return None;
         };
-        can_pick_up.then(|| assign_research(*bench, discovery.to_owned()))
+        can_pick_up.then(|| assign_job(*bench, job.clone()))
     }
 
-    /// Resolve a primary drop on a panel target using the dragged card's discovery.
+    /// Resolve a primary drop on a panel target using the dragged job.
     /// Picking dispatches this before drag end, which finds the drag already consumed.
     pub fn drop_on_panel(
         &mut self,
-        discovery: &str,
+        job: &JobChoice,
         target: BenchId,
         benches: &[Bench],
     ) -> Option<HomeAction> {
-        self.finish(discovery, Some(target), benches)
+        self.finish(job, Some(target), benches)
     }
 
     /// End a primary drag. Pass a hall only for a world hit in the release frame.
     /// An outside release, a UI hit, or any other place ends the drag with no action.
     pub fn end_primary(
         &mut self,
-        discovery: &str,
+        job: &JobChoice,
         world_hall: Option<BenchId>,
         benches: &[Bench],
     ) -> Option<HomeAction> {
-        self.finish(discovery, world_hall, benches)
+        self.finish(job, world_hall, benches)
     }
 
     fn finish(
         &mut self,
-        discovery: &str,
+        job: &JobChoice,
         target: Option<BenchId>,
         benches: &[Bench],
     ) -> Option<HomeAction> {
-        if self.0.as_deref() != Some(discovery) {
+        if self.0.as_ref() != Some(job) {
             return None;
         }
-        let discovery = self.0.take()?;
+        let job = self.0.take()?;
         let bench = target.filter(|id| benches.iter().any(|bench| bench.id == *id))?;
-        Some(assign_research(bench, discovery))
+        Some(assign_job(bench, job))
     }
 }
 
-fn assign_research(bench: BenchId, discovery: String) -> HomeAction {
+fn assign_job(bench: BenchId, job: JobChoice) -> HomeAction {
     // The driver stamps the action. The sim handles refusals such as WrongBench.
-    HomeAction::Assign {
-        bench,
-        job: JobChoice::Research { discovery },
-    }
+    HomeAction::Assign { bench, job }
 }
 
 /// Mounts the tree wall's panel and its pointer observers; the panel opens and closes with
@@ -187,7 +266,9 @@ pub fn add_tree_wall(app: &mut App) {
             Update,
             (
                 mount_panel.run_if(resource_changed::<TreeWallOpen>),
-                show_panel_lines.run_if(resource_exists_and_changed::<HomeGame>),
+                (show_panel_lines, show_question_tile)
+                    .run_if(resource_exists_and_changed::<HomeGame>),
+                show_the_pressed_tag,
             )
                 .chain()
                 .in_set(HomeSystems::Sync),
@@ -251,6 +332,52 @@ fn show_panel_lines(
     }
 }
 
+/// Draws the question tile again when its stage changes: on the day the question opens, and once it
+/// is asked, stopped or resumed.
+fn show_question_tile(
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    tiles: Query<(Entity, &QuestionTile, &QuestionStage)>,
+    mut commands: Commands,
+) {
+    for (entity, tile, shown) in &tiles {
+        let Some(stage) = QuestionStage::of(&game.sim).filter(|stage| stage != shown) else {
+            continue;
+        };
+        let wall = WallLook {
+            theme: &theme,
+            text: &look.text,
+            sim: &game.sim,
+            ring_segments: look.table.ring.segments,
+        };
+        commands
+            .entity(entity)
+            .despawn_children()
+            .with_children(|face| spawn_question_lines(face, wall, &stage, tile))
+            .insert(stage);
+    }
+}
+
+/// The pressed tag wears the brass rim.
+fn show_the_pressed_tag(
+    tiles: Query<&QuestionTile, Changed<QuestionTile>>,
+    mut buttons: Query<(&TagButton, &mut Skin)>,
+) {
+    let Ok(tile) = tiles.single() else {
+        return;
+    };
+    for (button, mut skin) in &mut buttons {
+        skin.set_if_neq(tag_skin(tile, &button.0));
+    }
+}
+
+fn tag_skin(tile: &QuestionTile, tag: &str) -> Skin {
+    Skin::Card {
+        chosen: tile.pressed.as_deref() == Some(tag),
+    }
+}
+
 fn set_text(text: &mut Text, line: &str) {
     if text.0 != line {
         text.0 = line.to_owned();
@@ -266,8 +393,8 @@ struct WallLook<'a> {
     ring_segments: u16,
 }
 
-/// Top to bottom: the title and Close, the hint, the Planetary column beside the five dim
-/// fields, and the two hall targets (MOCK TreeWall).
+/// Top to bottom: the title and Close, the hint, the Planetary column beside the question tile and
+/// the five dim fields, and the two hall targets (MOCK TreeWall).
 fn spawn_panel(commands: &mut Commands, wall: WallLook) {
     let cards = tree_cards(wall.sim, wall.text);
     commands
@@ -294,6 +421,9 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
             );
             panel.spawn(columns_row()).with_children(|columns| {
                 spawn_planetary_column(columns, wall, &cards);
+                if let Some(stage) = QuestionStage::of(wall.sim) {
+                    spawn_question_tile(columns, wall, stage);
+                }
                 spawn_field_columns(columns, wall);
             });
             panel.spawn(widgets::row()).with_children(|targets| {
@@ -393,8 +523,9 @@ fn cards_row() -> impl Bundle {
     )
 }
 
-/// One card: id and tier, name, state, the common use's text and the areas in words. Only the
-/// card node takes the pointer, so a drag that begins anywhere on it drags the card.
+/// One card: id and tier, name, Long Count's fiction label (R114), state, the common use's text
+/// and the areas in words. Only the card node takes the pointer, so a drag that begins anywhere on
+/// it drags the card.
 fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
     let mut node = Node {
         width: Val::Px(CARD_WIDTH_PX),
@@ -421,6 +552,10 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
             let tier_line = format!("{} - Tier {}", card.id, card.tier);
             face.spawn(small(tier_line, UiFont::Mono, UiTheme::SECONDARY_TEXT));
             spawn_wrapped(face, small(card.name.clone(), UiFont::BodyMedium, name_ink));
+            if card.id == wall.sim.data().jobs.long_count.discovery {
+                let words = wall.text.line("fiction_label");
+                spawn_label_pill(face, wall.theme, LabelPillKind::Fiction, words);
+            }
             face.spawn((
                 CardStateLine(card.id.clone()),
                 small(card.state_line.clone(), UiFont::Body, state_ink(card)),
@@ -467,6 +602,185 @@ fn state_ink(card: &CardView) -> Color {
         UiTheme::ACCENT
     } else {
         UiTheme::SECONDARY_TEXT
+    }
+}
+
+/// The question tile, raised as the cards beside it and dragged as they are.
+fn spawn_question_tile(columns: &mut ChildSpawnerCommands, wall: WallLook, stage: QuestionStage) {
+    let mut node = Node {
+        width: Val::Px(TILE_WIDTH_PX),
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::all(Val::Px(GAP_PX)),
+        row_gap: Val::Px(GAP_PX),
+        ..default()
+    };
+    let raised = surface(&card_spec(false, false), &mut node);
+    let tile = QuestionTile::default();
+    let mut spawned = columns.spawn((node, raised));
+    spawned
+        .observe(pick_up_card)
+        .observe(move_ghost)
+        .observe(release_card)
+        .observe(assign_on_secondary_click)
+        .with_children(|face| spawn_question_lines(face, wall, &stage, &tile))
+        .insert((tile, stage));
+}
+
+/// The tile's title over what its stage says.
+fn spawn_question_lines(
+    face: &mut ChildSpawnerCommands,
+    wall: WallLook,
+    stage: &QuestionStage,
+    tile: &QuestionTile,
+) {
+    let question = &wall.sim.data().jobs.question;
+    face.spawn(widgets::label(
+        wall.theme,
+        wall.text.line("jobs.ask_question"),
+        TEXT_PX,
+        UiFont::BodyMedium,
+        UiTheme::PRIMARY_TEXT,
+    ));
+    let subtitle = wall
+        .text
+        .line("tile_subtitle")
+        .replace("{tier}", &question.tier.to_string());
+    spawn_tile_line(face, wall, subtitle);
+    match stage {
+        QuestionStage::Closed => {
+            let opens = wall.text.line("tile_opens");
+            let opens = opens.replace("{day}", &question.from_day.to_string());
+            spawn_tile_line(face, wall, opens);
+        }
+        QuestionStage::Open => spawn_open_question(face, wall, tile),
+        QuestionStage::Asked { tag, paused } => {
+            let asked = wall.text.line("tile_asked").replace("{tag}", tag);
+            spawn_tile_line(face, wall, asked);
+            if *paused {
+                spawn_tile_line(face, wall, wall.text.line("tile_paused").to_owned());
+            }
+        }
+    }
+}
+
+/// An open question: what funding it does to the purse Aim, the last day to ask, its tags, its cost
+/// and how to fund it (V3 L6054, L6060; MOCK TreeWall).
+fn spawn_open_question(face: &mut ChildSpawnerCommands, wall: WallLook, tile: &QuestionTile) {
+    for line in question_terms(wall) {
+        spawn_tile_line(face, wall, line);
+    }
+    face.spawn(column(CARD_LINE_GAP_PX)).with_children(|tags| {
+        let rows = builtin_tags();
+        for id in &wall.sim.data().jobs.question.tags {
+            let areas = tag_row(&rows, id).map_or_else(String::new, |row| {
+                row.areas.map(|area| area_name(area, wall.text)).join(", ")
+            });
+            spawn_tag_button(tags, wall, tile, id, areas);
+        }
+    });
+    for line in question_costs(wall) {
+        spawn_tile_line(face, wall, line);
+    }
+}
+
+/// What asking changes: the purse Aim, and the last day to ask without and with Season Tables.
+fn question_terms(wall: WallLook) -> [String; 2] {
+    let data = wall.sim.data();
+    [
+        wall.text
+            .line("tile_purse")
+            .replace("{from}", &data.aims.purse_aether.to_string())
+            .replace("{to}", &data.aims.purse_with_question_aether.to_string()),
+        wall.text
+            .line("tile_last_day")
+            .replace("{day}", &last_day_to_ask(data, false).to_string())
+            .replace("{tables_day}", &last_day_to_ask(data, true).to_string()),
+    ]
+}
+
+/// What asking costs, its length under Season Tables, and how to fund it.
+fn question_costs(wall: WallLook) -> [String; 3] {
+    let question = &wall.sim.data().jobs.question;
+    [
+        wall.text
+            .line("tile_cost")
+            .replace("{aether}", &question.aether.to_string())
+            .replace("{days}", &question.bench_days.to_string()),
+        wall.text
+            .line("tile_tables")
+            .replace("{days}", &question.tables_bench_days.to_string()),
+        wall.text.line("tile_hint").to_owned(),
+    ]
+}
+
+fn spawn_tile_line(face: &mut ChildSpawnerCommands, wall: WallLook, line: String) {
+    spawn_wrapped(
+        face,
+        widgets::label(
+            wall.theme,
+            line,
+            SMALL_TEXT_PX,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ),
+    );
+}
+
+/// A tag beside its three areas in words. A drag that begins on it belongs to the button, whose
+/// widget also keeps the drag's end from the tile.
+fn spawn_tag_button(
+    tags: &mut ChildSpawnerCommands,
+    wall: WallLook,
+    tile: &QuestionTile,
+    tag: &str,
+    areas: String,
+) {
+    let node = Node {
+        min_height: Val::Px(TAG_HEIGHT_PX),
+        padding: widgets::CHIP_PADDING,
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(GAP_PX),
+        ..default()
+    };
+    tags.spawn((
+        bevy::ui_widgets::Button,
+        TagButton(tag.to_owned()),
+        Interactive,
+        Lift::card(),
+        tag_skin(tile, tag),
+        node,
+    ))
+    .observe(press_tag)
+    .observe(|mut start: On<PointerDragStart>| start.propagate(false))
+    .with_children(|face| {
+        face.spawn(widgets::label(
+            wall.theme,
+            tag,
+            SMALL_TEXT_PX,
+            UiFont::BodyMedium,
+            UiTheme::PRIMARY_TEXT,
+        ));
+        face.spawn(widgets::label(
+            wall.theme,
+            areas,
+            SMALL_TEXT_PX,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ));
+    });
+}
+
+/// A pressed tag stays pressed until another is.
+fn press_tag(
+    activate: On<Activate>,
+    buttons: Query<&TagButton>,
+    mut tiles: Query<&mut QuestionTile>,
+) {
+    let Ok(button) = buttons.get(activate.entity) else {
+        return;
+    };
+    for mut tile in &mut tiles {
+        tile.pressed = Some(button.0.clone());
     }
 }
 
@@ -551,6 +865,35 @@ fn spawn_wrapped(parent: &mut ChildSpawnerCommands, label: impl Bundle) {
         .insert(TextLayout::linebreak(LineBreak::WordBoundary));
 }
 
+/// The jobs the panel hands out: a card's research, and the question on the tile's tag.
+#[derive(SystemParam)]
+struct WallJobs<'w, 's> {
+    cards: Query<'w, 's, &'static TreeCard>,
+    tiles: Query<'w, 's, (&'static QuestionTile, &'static QuestionStage)>,
+    parents: Query<'w, 's, &'static ChildOf>,
+}
+
+impl WallJobs<'_, '_> {
+    /// The job of the card or the tile `entity`; the tile has one only with a tag to ask about.
+    fn of(&self, entity: Entity) -> Option<JobChoice> {
+        if let Ok(card) = self.cards.get(entity) {
+            return Some(JobChoice::Research {
+                discovery: card.0.clone(),
+            });
+        }
+        let (tile, stage) = self.tiles.get(entity).ok()?;
+        let tag = stage.tag_to_ask(tile.pressed.as_deref())?;
+        Some(JobChoice::AskQuestion { tag })
+    }
+
+    /// The job of `entity` or of its nearest ancestor with one.
+    fn around(&self, entity: Entity) -> Option<JobChoice> {
+        std::iter::once(entity)
+            .chain(self.parents.iter_ancestors(entity))
+            .find_map(|entity| self.of(entity))
+    }
+}
+
 /// The orders the tree wall gives: the drag, the outbox and the replay guard.
 #[derive(SystemParam)]
 struct TreeOrders<'w> {
@@ -560,8 +903,14 @@ struct TreeOrders<'w> {
 }
 
 impl TreeOrders<'_> {
-    fn can_pick_up(&self, discovery: &str) -> bool {
-        can_pick_up(&self.game.sim, discovery)
+    fn can_pick_up(&self, job: &JobChoice) -> bool {
+        match job {
+            JobChoice::Research { discovery } => can_pick_up(&self.game.sim, discovery),
+            // The tile has a job only while the question can be asked. The sim refuses a busy
+            // Bench.
+            JobChoice::AskQuestion { .. } => true,
+            JobChoice::MendingNets | JobChoice::ReadyUse { .. } => false,
+        }
     }
 
     fn benches(&self) -> [Bench; 2] {
@@ -581,12 +930,13 @@ impl TreeOrders<'_> {
     }
 }
 
-/// A primary drag of a card that can be picked up takes the card and spawns its ghost; any other
-/// drag does nothing (R22).
+/// A primary drag of a card that can be picked up, or of the tile with a tag pressed, takes its job
+/// and spawns its ghost; any other drag does nothing (R22).
 fn pick_up_card(
     start: On<PointerDragStart>,
-    cards: Query<&TreeCard>,
+    jobs: WallJobs,
     mut orders: TreeOrders,
+    look: Res<HomeLook>,
     theme: Res<UiTheme>,
     scale: Option<Res<UiScale>>,
     mut commands: Commands,
@@ -594,18 +944,18 @@ fn pick_up_card(
     if start.button != PointerButton::Primary {
         return;
     }
-    let Ok(card) = cards.get(start.entity) else {
+    let Some(job) = jobs.of(start.entity) else {
         return;
     };
-    let can_pick_up = orders.can_pick_up(&card.0);
-    if orders.drag.begin_primary(&card.0, can_pick_up) {
-        let name = discovery_name(&card.0, orders.game.sim.data());
+    let can_pick_up = orders.can_pick_up(&job);
+    if orders.drag.begin_primary(&job, can_pick_up) {
+        let name = offered_job_words(&orders.game.sim, &job, &look.text).label;
         let at = ghost_at(start.pointer.position, scale.as_deref());
-        commands.spawn(ghost(&theme, name, at));
+        commands.spawn(ghost(&theme, &name, at));
     }
 }
 
-/// The ghost: a chip with the card's name that follows the pointer and ignores picking.
+/// The ghost: a chip with the job's name that follows the pointer and ignores picking.
 fn ghost(theme: &UiTheme, name: &str, at: Vec2) -> impl Bundle {
     let node = Node {
         position_type: PositionType::Absolute,
@@ -651,45 +1001,31 @@ fn move_ghost(
     }
 }
 
-/// A drop on a hall target assigns the dragged card's research to its Bench. Picking sends the
+/// A drop on a hall target assigns the dragged card's or tile's job to its Bench. Picking sends the
 /// drop before the drag end, so the drag is spent here and the drag end gives nothing more.
 fn drop_on_target(
     drop: On<PointerDragDrop>,
     targets: Query<&HallTarget>,
-    cards: Query<&TreeCard>,
-    parents: Query<&ChildOf>,
+    jobs: WallJobs,
     mut orders: TreeOrders,
 ) {
     if drop.button != PointerButton::Primary {
         return;
     }
-    let (Ok(target), Some(card)) = (
-        targets.get(drop.entity),
-        card_of(drop.dropped, &cards, &parents),
-    ) else {
+    let (Ok(target), Some(job)) = (targets.get(drop.entity), jobs.around(drop.dropped)) else {
         return;
     };
     let benches = orders.benches();
-    let action = orders.drag.drop_on_panel(&card.0, target.0, &benches);
+    let action = orders.drag.drop_on_panel(&job, target.0, &benches);
     orders.push(action);
 }
 
-/// The card an entity belongs to: itself or its nearest card ancestor.
-fn card_of<'a>(
-    entity: Entity,
-    cards: &'a Query<&TreeCard>,
-    parents: &Query<&ChildOf>,
-) -> Option<&'a TreeCard> {
-    std::iter::once(entity)
-        .chain(parents.iter_ancestors(entity))
-        .find_map(|entity| cards.get(entity).ok())
-}
-
 /// The primary release ends the drag: the ghost goes, and a drag no target took assigns the
-/// Bench whose hall lies under a release over the world. Anything else gives no order.
+/// Bench whose hall lies under a release over the world. Anything else gives no order, and neither
+/// does a tile whose question was asked or closed during the drag.
 fn release_card(
     end: On<PointerDragEnd>,
-    cards: Query<&TreeCard>,
+    jobs: WallJobs,
     ghosts: Query<Entity, With<TreeGhost>>,
     world: WorldUnderPointer,
     mut orders: TreeOrders,
@@ -701,33 +1037,35 @@ fn release_card(
     for ghost in &ghosts {
         commands.entity(ghost).despawn();
     }
-    let Ok(card) = cards.get(end.entity) else {
+    let Some(job) = jobs.of(end.entity) else {
+        orders.drag.cancel();
         return;
     };
     let hall = world.hall_under(end.pointer.id, end.pointer.position);
     let benches = orders.benches();
-    let action = orders.drag.end_primary(&card.0, hall, &benches);
+    let action = orders.drag.end_primary(&job, hall, &benches);
     orders.push(action);
 }
 
-/// A secondary click on a card that can be picked up, with exactly one Bench selected, assigns
-/// it to that Bench (H29). Any secondary click ends a drag.
+/// A secondary click on a card that can be picked up, or on the tile with a tag pressed, assigns
+/// its job to the one selected Bench (H29). Any secondary click ends a drag.
 fn assign_on_secondary_click(
     click: On<PointerClick>,
-    cards: Query<&TreeCard>,
+    jobs: WallJobs,
     selection: Res<HomeSelection>,
     mut orders: TreeOrders,
 ) {
     if click.button != PointerButton::Secondary {
         return;
     }
-    let Ok(card) = cards.get(click.entity) else {
+    let Some(job) = jobs.of(click.entity) else {
+        orders.drag.cancel();
         return;
     };
-    let can_pick_up = orders.can_pick_up(&card.0);
+    let can_pick_up = orders.can_pick_up(&job);
     let action = orders
         .drag
-        .click_secondary(&card.0, can_pick_up, &selection.benches);
+        .click_secondary(&job, can_pick_up, &selection.benches);
     orders.push(action);
 }
 
@@ -769,6 +1107,12 @@ impl WorldUnderPointer<'_, '_> {
 mod tests {
     use std::time::Duration;
 
+    use af_cards::{pack::SlicePack, testkit::test_pack};
+    use af_home::{
+        data::HomeData,
+        testkit::{home_with, run_to_tick, start_day1},
+        time::dawn_of,
+    };
     use bevy::{
         camera::NormalizedRenderTarget,
         picking::{
@@ -782,7 +1126,17 @@ mod tests {
 
     use super::*;
     use crate::{
-        home::{input::test_view, live_home_app},
+        home::{
+            driver::HomePack,
+            home_app_mounting,
+            input::test_view,
+            library::{
+                PillStroke,
+                fixtures::{assert_pill, texts_below},
+                question_homes::{SETUP, ask, day16},
+            },
+            live_home_app,
+        },
         tests::Scratch,
     };
 
@@ -802,30 +1156,37 @@ mod tests {
         },
     ];
 
+    fn research(discovery: &str) -> JobChoice {
+        JobChoice::Research {
+            discovery: discovery.to_owned(),
+        }
+    }
+
     fn dragging_long_count() -> TreeDrag {
         let mut drag = TreeDrag::default();
-        assert!(drag.begin_primary(LONG_COUNT, true));
+        assert!(drag.begin_primary(&research(LONG_COUNT), true));
         drag
     }
 
     fn assign(bench: BenchId) -> HomeAction {
-        HomeAction::Assign {
-            bench,
-            job: JobChoice::Research {
-                discovery: LONG_COUNT.to_owned(),
-            },
-        }
+        assign_job(bench, research(LONG_COUNT))
     }
 
     #[test]
     fn panel_drop_assigns_once_even_if_drop_bubbles_and_drag_end_follows() {
         let mut drag = dragging_long_count();
         assert_eq!(
-            drag.drop_on_panel(LONG_COUNT, BENCH_1, &BENCHES),
+            drag.drop_on_panel(&research(LONG_COUNT), BENCH_1, &BENCHES),
             Some(assign(BENCH_1))
         );
-        assert_eq!(drag.drop_on_panel(LONG_COUNT, BENCH_1, &BENCHES), None);
-        assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_2), &BENCHES), None);
+        assert_eq!(
+            drag.drop_on_panel(&research(LONG_COUNT), BENCH_1, &BENCHES),
+            None
+        );
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), Some(BENCH_2), &BENCHES),
+            None
+        );
     }
 
     #[test]
@@ -833,27 +1194,42 @@ mod tests {
         for bench in [BENCH_1, BENCH_2] {
             let mut drag = dragging_long_count();
             assert_eq!(
-                drag.end_primary(LONG_COUNT, Some(bench), &BENCHES),
+                drag.end_primary(&research(LONG_COUNT), Some(bench), &BENCHES),
                 Some(assign(bench))
             );
-            assert_eq!(drag.end_primary(LONG_COUNT, Some(bench), &BENCHES), None);
+            assert_eq!(
+                drag.end_primary(&research(LONG_COUNT), Some(bench), &BENCHES),
+                None
+            );
         }
     }
 
     #[test]
     fn release_outside_clears_the_drag() {
         let mut drag = dragging_long_count();
-        assert_eq!(drag.end_primary(LONG_COUNT, None, &BENCHES), None);
-        assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES), None);
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), None, &BENCHES),
+            None
+        );
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), Some(BENCH_1), &BENCHES),
+            None
+        );
     }
 
     #[test]
     fn right_button_cancellation_ignores_the_later_primary_release() {
         let mut drag = dragging_long_count();
         drag.cancel();
-        assert_eq!(drag.drop_on_panel(LONG_COUNT, BENCH_1, &BENCHES), None);
-        assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES), None);
-        assert!(drag.begin_primary(LONG_COUNT, true));
+        assert_eq!(
+            drag.drop_on_panel(&research(LONG_COUNT), BENCH_1, &BENCHES),
+            None
+        );
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), Some(BENCH_1), &BENCHES),
+            None
+        );
+        assert!(drag.begin_primary(&research(LONG_COUNT), true));
     }
 
     #[test]
@@ -861,7 +1237,7 @@ mod tests {
         let mut drag = TreeDrag::default();
         for bench in [BENCH_1, BENCH_2] {
             assert_eq!(
-                drag.click_secondary(LONG_COUNT, true, &[bench]),
+                drag.click_secondary(&research(LONG_COUNT), true, &[bench]),
                 Some(assign(bench))
             );
         }
@@ -871,53 +1247,92 @@ mod tests {
     fn secondary_click_with_zero_or_multiple_selected_benches_only_cancels() {
         for selected in [&[][..], &[BENCH_1, BENCH_2][..]] {
             let mut drag = dragging_long_count();
-            assert_eq!(drag.click_secondary(LONG_COUNT, true, selected), None);
-            assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES), None);
+            assert_eq!(
+                drag.click_secondary(&research(LONG_COUNT), true, selected),
+                None
+            );
+            assert_eq!(
+                drag.end_primary(&research(LONG_COUNT), Some(BENCH_1), &BENCHES),
+                None
+            );
         }
     }
 
     #[test]
     fn secondary_click_on_a_locked_card_only_cancels() {
         let mut drag = dragging_long_count();
-        assert_eq!(drag.click_secondary("PLA-2d", false, &[BENCH_1]), None);
-        assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES), None);
+        assert_eq!(
+            drag.click_secondary(&research("PLA-2d"), false, &[BENCH_1]),
+            None
+        );
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), Some(BENCH_1), &BENCHES),
+            None
+        );
     }
 
     #[test]
     fn secondary_assignment_cancels_the_drag_and_ignores_its_release() {
         let mut drag = dragging_long_count();
         assert_eq!(
-            drag.click_secondary(LONG_COUNT, true, &[BENCH_1]),
+            drag.click_secondary(&research(LONG_COUNT), true, &[BENCH_1]),
             Some(assign(BENCH_1))
         );
-        assert_eq!(drag.drop_on_panel(LONG_COUNT, BENCH_1, &BENCHES), None);
-        assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_2), &BENCHES), None);
-        assert!(drag.begin_primary(LONG_COUNT, true));
+        assert_eq!(
+            drag.drop_on_panel(&research(LONG_COUNT), BENCH_1, &BENCHES),
+            None
+        );
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), Some(BENCH_2), &BENCHES),
+            None
+        );
+        assert!(drag.begin_primary(&research(LONG_COUNT), true));
     }
 
     #[test]
     fn unknown_bench_targets_consume_the_release_without_assigning() {
         let unknown = BenchId(2);
         let mut drag = dragging_long_count();
-        assert_eq!(drag.drop_on_panel(LONG_COUNT, unknown, &BENCHES), None);
-        assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES), None);
+        assert_eq!(
+            drag.drop_on_panel(&research(LONG_COUNT), unknown, &BENCHES),
+            None
+        );
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), Some(BENCH_1), &BENCHES),
+            None
+        );
 
-        assert!(drag.begin_primary(LONG_COUNT, true));
-        assert_eq!(drag.end_primary(LONG_COUNT, Some(unknown), &BENCHES), None);
-        assert_eq!(drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES), None);
+        assert!(drag.begin_primary(&research(LONG_COUNT), true));
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), Some(unknown), &BENCHES),
+            None
+        );
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), Some(BENCH_1), &BENCHES),
+            None
+        );
     }
 
     #[test]
     fn an_unoffered_or_unrelated_card_cannot_assign() {
         let mut drag = TreeDrag::default();
-        assert!(!drag.begin_primary("PLA-2d", false));
-        assert_eq!(drag.drop_on_panel("PLA-2d", BENCH_1, &BENCHES), None);
-
-        assert!(drag.begin_primary(LONG_COUNT, true));
-        assert_eq!(drag.drop_on_panel("PLA-2d", BENCH_1, &BENCHES), None);
-        assert_eq!(drag.end_primary("PLA-2d", Some(BENCH_1), &BENCHES), None);
+        assert!(!drag.begin_primary(&research("PLA-2d"), false));
         assert_eq!(
-            drag.end_primary(LONG_COUNT, Some(BENCH_1), &BENCHES),
+            drag.drop_on_panel(&research("PLA-2d"), BENCH_1, &BENCHES),
+            None
+        );
+
+        assert!(drag.begin_primary(&research(LONG_COUNT), true));
+        assert_eq!(
+            drag.drop_on_panel(&research("PLA-2d"), BENCH_1, &BENCHES),
+            None
+        );
+        assert_eq!(
+            drag.end_primary(&research("PLA-2d"), Some(BENCH_1), &BENCHES),
+            None
+        );
+        assert_eq!(
+            drag.end_primary(&research(LONG_COUNT), Some(BENCH_1), &BENCHES),
             Some(assign(BENCH_1))
         );
     }
@@ -1334,5 +1749,232 @@ mod tests {
         app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
         app.update();
         assert_eq!(panels(&mut app), 1);
+    }
+
+    // The question tile's tests. The sim runs on `test_pack()`, which has leads to draw.
+
+    /// The tree wall open over `sim`, the clock paused, and a window for pointer events.
+    fn question_wall(sim: HomeSim) -> (App, Entity) {
+        let mut app = home_app_mounting(sim, add_tree_wall);
+        app.insert_resource(HomePack(Ok(test_pack())));
+        app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+        app.update();
+        let window = app.world_mut().spawn_empty().id();
+        (app, window)
+    }
+
+    /// Long Count under way on the test pack, at the dawn of day 10.
+    fn day_10() -> HomeSim {
+        let data = HomeData::builtin().unwrap();
+        let mut sim = home_with(data, SETUP, Some(test_pack()));
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dawn_of(10));
+        sim
+    }
+
+    fn tiles(app: &mut App) -> Vec<Entity> {
+        let world = app.world_mut();
+        let mut tiles = world.query_filtered::<Entity, With<QuestionTile>>();
+        tiles.iter(world).collect()
+    }
+
+    fn the_tile(app: &mut App) -> Entity {
+        let tiles = tiles(app);
+        assert_eq!(tiles.len(), 1, "one question tile");
+        tiles[0]
+    }
+
+    fn tile_words(app: &mut App) -> Vec<String> {
+        let tile = the_tile(app);
+        texts_below(app.world(), tile)
+    }
+
+    fn tag_buttons(app: &mut App) -> Vec<(Entity, String)> {
+        let world = app.world_mut();
+        let mut buttons = world.query::<(Entity, &TagButton)>();
+        buttons
+            .iter(world)
+            .map(|(entity, button)| (entity, button.0.clone()))
+            .collect()
+    }
+
+    fn press(app: &mut App, tag: &str) {
+        let (entity, _) = tag_buttons(app)
+            .into_iter()
+            .find(|(_, shown)| shown == tag)
+            .expect("the tag's button");
+        app.world_mut().trigger(Activate { entity });
+        app.update();
+    }
+
+    fn chosen_tags(app: &mut App) -> Vec<String> {
+        let world = app.world_mut();
+        let mut buttons = world.query::<(&TagButton, &Skin)>();
+        buttons
+            .iter(world)
+            .filter(|(_, skin)| **skin == Skin::Card { chosen: true })
+            .map(|(button, _)| button.0.clone())
+            .collect()
+    }
+
+    fn assign_question(bench: BenchId, tag: &str) -> HomeAction {
+        let tag = tag.to_owned();
+        assign_job(bench, JobChoice::AskQuestion { tag })
+    }
+
+    /// Drags the tile onto `bench`'s target and releases it there.
+    fn drop_the_tile(app: &mut App, window: Entity, bench: BenchId) {
+        let tile = the_tile(app);
+        let target = target_entity(app, bench);
+        drag_start(app, window, tile);
+        drop_on(app, window, target, tile);
+        drag_end(app, window, tile, Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_question_tile_is_closed_before_day_16() {
+        let (mut app, _) = question_wall(day_10());
+        assert_eq!(
+            tile_words(&mut app),
+            [
+                "Ask a question",
+                "One tier-2 Planetary line",
+                "Opens on day 16 for a free Bench. Once per save."
+            ]
+        );
+        assert!(tag_buttons(&mut app).is_empty());
+    }
+
+    #[test]
+    fn the_tile_shows_the_purse_aim_note_and_the_last_day() {
+        let (mut app, _) = question_wall(day16(Some(test_pack())));
+        let words = tile_words(&mut app);
+        for part in [
+            "from 300 to 200 Aether. (slice only)",
+            "day 36 (day 38 under Season Tables). (slice only)",
+            "200 Aether, 10 bench-days, one Bench",
+            "8 bench-days under Season Tables",
+        ] {
+            assert!(
+                words.iter().any(|line| line.contains(part)),
+                "{part:?} in {words:?}"
+            );
+        }
+        let shown: Vec<(String, Vec<String>)> = tag_buttons(&mut app)
+            .into_iter()
+            .map(|(entity, tag)| (tag, texts_below(app.world(), entity)))
+            .collect();
+        assert_eq!(shown.len(), 3);
+        for (tag, areas) in [
+            ("weather", "Science, People, Planet"),
+            ("climate", "Science, Planet, People"),
+            ("giant-planets", "Science, Planet, Horizon"),
+        ] {
+            let expected = (tag.to_owned(), vec![tag.to_owned(), areas.to_owned()]);
+            assert!(shown.contains(&expected), "{expected:?} in {shown:?}");
+        }
+    }
+
+    #[test]
+    fn pressing_weather_and_dropping_on_bench_1_pushes_the_assign() {
+        let (mut app, window) = question_wall(day16(Some(test_pack())));
+        drop_the_tile(&mut app, window, BENCH_1);
+        assert!(outbox(&app).is_empty(), "no tag is pressed");
+        assert_eq!(ghosts(&mut app), 0);
+
+        press(&mut app, "climate");
+        press(&mut app, "weather");
+        assert_eq!(chosen_tags(&mut app), ["weather"]);
+        drop_the_tile(&mut app, window, BENCH_1);
+        assert_eq!(outbox(&app), [assign_question(BENCH_1, "weather")]);
+        assert_eq!(ghosts(&mut app), 0);
+        assert!(drag_is_idle(&app));
+    }
+
+    #[test]
+    fn a_drag_that_begins_on_a_tag_button_does_not_take_the_tile() {
+        let (mut app, window) = question_wall(day16(Some(test_pack())));
+        press(&mut app, "weather");
+        let (button, _) = tag_buttons(&mut app).remove(0);
+        drag_start(&mut app, window, button);
+        assert!(drag_is_idle(&app));
+        assert_eq!(ghosts(&mut app), 0);
+    }
+
+    #[test]
+    fn a_right_click_on_the_tile_assigns_the_pressed_tag_to_the_selected_bench() {
+        let (mut app, window) = question_wall(day16(Some(test_pack())));
+        let tile = the_tile(&mut app);
+        select_one_bench(&mut app, BENCH_1);
+        secondary_click(&mut app, window, tile);
+        assert!(outbox(&app).is_empty(), "no tag is pressed");
+
+        press(&mut app, "climate");
+        secondary_click(&mut app, window, tile);
+        assert_eq!(outbox(&app), [assign_question(BENCH_1, "climate")]);
+    }
+
+    #[test]
+    fn a_funded_question_reads_asked_and_cannot_be_dragged() {
+        let (mut app, window) = question_wall(day16(Some(test_pack())));
+        press(&mut app, "weather");
+        drop_the_tile(&mut app, window, BENCH_1);
+        for _ in 0..2 {
+            app.update();
+        }
+        assert!(outbox(&app).is_empty(), "the held apply took the order");
+        assert_eq!(
+            tile_words(&mut app),
+            [
+                "Ask a question",
+                "One tier-2 Planetary line",
+                "Asked: weather"
+            ]
+        );
+        assert!(tag_buttons(&mut app).is_empty());
+
+        drop_the_tile(&mut app, window, BENCH_2);
+        assert!(outbox(&app).is_empty());
+        assert!(drag_is_idle(&app));
+    }
+
+    #[test]
+    fn a_paused_question_resumes_by_its_tile() {
+        let mut sim = day16(Some(test_pack()));
+        ask(&mut sim, "weather");
+        af_home::testkit::act(&mut sim, HomeAction::Stop { bench: BENCH_1 });
+        let (mut app, window) = question_wall(sim);
+        let paused = "Paused. Drop the tile on a free Bench's hall to go on.";
+        assert!(tile_words(&mut app).iter().any(|line| line == paused));
+
+        drop_the_tile(&mut app, window, BENCH_1);
+        assert_eq!(outbox(&app), [assign_question(BENCH_1, "weather")]);
+    }
+
+    #[test]
+    fn the_tile_hides_in_a_home_that_can_never_ask() {
+        let home_on = |offers: u8, pack: Option<SlicePack>| {
+            let mut data = HomeData::builtin().unwrap();
+            data.jobs.question.offers = offers;
+            home_with(data, SETUP, pack)
+        };
+        for sim in [home_on(1, None), home_on(0, Some(test_pack()))] {
+            let (mut app, _) = question_wall(sim);
+            assert!(tiles(&mut app).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_long_count_card_uses_the_fiction_pill() {
+        let (mut app, _) = question_wall(day16(Some(test_pack())));
+        let long_count = card_entity(&mut app, LONG_COUNT);
+        assert_pill(
+            app.world(),
+            long_count,
+            LabelPillKind::Fiction,
+            "Aetherfall fiction",
+            (UiTheme::FICTION_PILL_BG, UiTheme::FICTION_PILL_TEXT),
+            PillStroke::Spark,
+        );
     }
 }
