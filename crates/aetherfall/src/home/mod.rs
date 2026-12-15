@@ -53,6 +53,7 @@ mod hud_format;
 mod hud_model;
 mod input;
 mod kite;
+mod library;
 #[allow(
     dead_code,
     reason = "the news panel mounts the fetch and the view; some helpers wait for the walks"
@@ -65,10 +66,9 @@ mod news_panel;
 pub(crate) use news_panel::TestNewsCache;
 pub(crate) use news_panel::no_news_panel;
 mod pick;
-#[cfg(test)]
 #[allow(
     dead_code,
-    reason = "the Library and the leads card mount these in M16 Tasks 11 and 12; compiled for test evidence"
+    reason = "the leads card shows the leads; the Library shows the pages in M16 Task 12"
 )]
 mod reading;
 mod refusal;
@@ -132,8 +132,8 @@ impl HomeMode {
 pub struct HomeScene;
 
 /// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
-/// Tender card and the schedules used by Home systems. Live Home play also mounts the
-/// clock-driven daylight, the HUD and the start card's Enter key.
+/// Tender card, the tree wall, the leads card and the schedules used by Home systems. Live Home
+/// play also mounts the clock-driven daylight, the HUD and the start card's Enter key.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
@@ -144,6 +144,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     kite::add_kite(app);
     input::add_input(app);
     tree_wall::add_tree_wall(app);
+    library::add_library(app);
     watch::add_watch(app);
     script::add_home_script(app, flags);
     if mode == HomeMode::Live {
