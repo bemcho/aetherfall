@@ -6,6 +6,7 @@ use af_home::{
     jobs::JobChoice,
     ledger::{DiscoveryState, Job},
     sim::{HomeSetup, HomeSim},
+    testkit::SAY_FIXTURE_UNTIL,
     time::{DayPhase, HomeTick, TICKS_PER_DAY, dawn_of, dusk_of},
     trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, replay_steps, run_log, run_to_block},
 };
@@ -31,7 +32,7 @@ fn home_clock_days_log() -> HomeLog {
     log
 }
 fn replay(log: &HomeLog) -> Vec<String> {
-    run_log(HomeData::builtin().unwrap(), log, UNTIL)
+    run_log(HomeData::builtin().unwrap(), None, log, UNTIL)
 }
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -79,7 +80,7 @@ fn replaying_home_clock_days_twice_gives_the_same_lines() {
 fn home_clock_days_begins_three_days_at_ticks_0_240_480() {
     use HomeEvent::{DayBegan, PromptOpened};
     let log = home_clock_days_log();
-    let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+    let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
     let mut events = vec![];
     for tick in 0..UNTIL {
         assert_eq!(sim.tick(), tick);
@@ -247,7 +248,7 @@ fn shelves_and_nets_log() -> HomeLog {
     log
 }
 fn workbench_events(log: &HomeLog) -> (HomeSim, Vec<(HomeTick, HomeEvent)>) {
-    let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+    let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
     let mut events = vec![];
     replay_steps(&mut sim, log, WORKBENCH_UNTIL, |tick, sim| {
         for event in sim.events() {
@@ -274,7 +275,7 @@ fn check_workbench_fixture(name: &str, expected: HomeLog) {
     assert_eq!(lines.len(), 40);
     assert_lines_match(
         &lines,
-        &run_log(HomeData::builtin().unwrap(), &log, WORKBENCH_UNTIL),
+        &run_log(HomeData::builtin().unwrap(), None, &log, WORKBENCH_UNTIL),
     );
 }
 #[test]
@@ -284,7 +285,7 @@ fn record_m10_fixtures() {
         ("long_count_day10", long_count_day10_log()),
         ("shelves_and_nets", shelves_and_nets_log()),
     ] {
-        let lines = run_log(HomeData::builtin().unwrap(), &log, WORKBENCH_UNTIL);
+        let lines = run_log(HomeData::builtin().unwrap(), None, &log, WORKBENCH_UNTIL);
         assert_eq!(lines.len(), 40);
         print_fixture(name, &log, &lines);
     }
@@ -322,7 +323,7 @@ impl Recorder {
             fast_from_start: false,
         };
         let log = HomeLog::new(data.hash(), None, setup);
-        let sim = HomeSim::new(data, &log.setup).unwrap();
+        let sim = HomeSim::new(data, &log.setup, None).unwrap();
         Self { sim, log }
     }
     /// Plays `actions` at the current tick and keeps them; none may be refused.
@@ -374,7 +375,7 @@ fn tender_log(area: Area) -> HomeLog {
 }
 /// Each step's events with the tick it started from, through the held step at the gate.
 fn tender_events(log: &HomeLog) -> (HomeSim, Vec<(HomeTick, HomeEvent)>) {
-    let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+    let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
     let mut events = vec![];
     replay_steps(&mut sim, log, dawn_of(17), |tick, sim| {
         events.extend(sim.events().iter().cloned().map(|event| (tick, event)));
@@ -441,7 +442,7 @@ fn golden(area: Area) {
     assert_eq!(lines.len(), TENDER_HASH_LINES);
     assert_lines_match(
         &lines,
-        &run_log(HomeData::builtin().unwrap(), &log, gate_tick()),
+        &run_log(HomeData::builtin().unwrap(), None, &log, gate_tick()),
     );
 }
 #[test]
@@ -461,8 +462,75 @@ fn golden_tender_each_area_science() {
 fn record_tender_each_area() {
     for area in TENDER_AREAS {
         let log = tender_log(area);
-        let lines = run_log(HomeData::builtin().unwrap(), &log, gate_tick());
+        let lines = run_log(HomeData::builtin().unwrap(), None, &log, gate_tick());
         assert_eq!(lines.len(), TENDER_HASH_LINES);
         print_fixture(&tender_fixture(area), &log, &lines);
     }
+}
+
+/// One hash line every 60 ticks up to `SAY_FIXTURE_UNTIL` (4,140 / 60).
+const SAY_HASH_LINES: usize = 69;
+/// Replays a `say_*` fixture of the M13 matrix (recorded by `say_matrix::record_say_fixtures`)
+/// to `SAY_FIXTURE_UNTIL` and compares it with its hashes.
+fn golden_say(name: &str) {
+    let log = HomeLog::from_text(&fixture(&format!("{name}.log"))).unwrap();
+    let (layout, lines) = read_fixture(&fixture(&format!("{name}.hashes"))).unwrap();
+    assert_eq!(
+        layout, HOME_LAYOUT_VERSION,
+        "home state layout changed: run `af-headless home-rerecord --all` in its own commit"
+    );
+    assert_eq!(lines.len(), SAY_HASH_LINES, "{name}");
+    assert_lines_match(
+        &lines,
+        &run_log(HomeData::builtin().unwrap(), None, &log, SAY_FIXTURE_UNTIL),
+    );
+}
+#[test]
+fn golden_say_people_tidewardens() {
+    golden_say("say_people_tidewardens");
+}
+#[test]
+fn golden_say_people_ironcrown() {
+    golden_say("say_people_ironcrown");
+}
+#[test]
+fn golden_say_planet_tidewardens() {
+    golden_say("say_planet_tidewardens");
+}
+#[test]
+fn golden_say_planet_ironcrown() {
+    golden_say("say_planet_ironcrown");
+}
+#[test]
+fn golden_say_science_tidewardens() {
+    golden_say("say_science_tidewardens");
+}
+#[test]
+fn golden_say_science_ironcrown() {
+    golden_say("say_science_ironcrown");
+}
+#[test]
+fn golden_say_close_shorten() {
+    golden_say("say_close_shorten");
+}
+#[test]
+fn golden_say_draw() {
+    golden_say("say_draw");
+}
+/// One hash line every 60 ticks up to the dusk of day 46 (10,800 / 60).
+const FREE_USE_HASH_LINES: usize = 180;
+/// Replays `free_use_close` (recorded by `free_use_close::record_free_use`) to the Month's close.
+#[test]
+fn golden_free_use_close() {
+    let log = HomeLog::from_text(&fixture("free_use_close.log")).unwrap();
+    let (layout, lines) = read_fixture(&fixture("free_use_close.hashes")).unwrap();
+    assert_eq!(
+        layout, HOME_LAYOUT_VERSION,
+        "home state layout changed: run `af-headless home-rerecord --all` in its own commit"
+    );
+    assert_eq!(lines.len(), FREE_USE_HASH_LINES);
+    assert_lines_match(
+        &lines,
+        &run_log(HomeData::builtin().unwrap(), None, &log, dusk_of(46)),
+    );
 }

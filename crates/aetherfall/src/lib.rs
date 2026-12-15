@@ -109,6 +109,7 @@ pub enum Action {
     HomePause,
     HomeSlower,
     HomeFaster,
+    WatchStair,
 }
 
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -331,6 +332,12 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::Equal),
         )
         .label("home_faster", "Set the Home clock to 3x")
+        .action(
+            "watch_stair",
+            Action::WatchStair,
+            Binding::Key(KeyCode::KeyV),
+        )
+        .label("watch_stair", "Hold to look from the Watch Stair")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")

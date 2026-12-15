@@ -10,10 +10,13 @@ name = "af-headless"
 path = "src/main.rs"
 
 [dependencies]
+af_cards.workspace = true
 af_home.workspace = true
 af_sim.workspace = true
 ron.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
+af_cards = { workspace = true, features = ["testkit"] }
 af_home = { workspace = true, features = ["testkit"] }
 af_sim = { workspace = true, features = ["testkit"] }

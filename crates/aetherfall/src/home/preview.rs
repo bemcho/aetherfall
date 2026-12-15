@@ -4,7 +4,7 @@ use af_home::{
     command::{HomeAction, Prompt},
     ids::{BenchId, PlotId},
     jobs::JobChoice,
-    ledger::DiscoveryState,
+    ledger::{DiscoveryState, Ledger},
     sim::HomeSim,
     time::{HomeTick, TICKS_PER_DAY, dawn_of},
 };
@@ -445,8 +445,8 @@ fn home(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, theme: 
     });
     let proved = ledger
         .discoveries
-        .values()
-        .filter(|state| state.is_proved_before_free())
+        .keys()
+        .filter(|discovery| is_proved(ledger, discovery))
         .count();
     let running = ledger
         .discoveries
@@ -525,6 +525,23 @@ fn bench_progress_caption(sim: &HomeSim, bench: BenchId) -> Option<String> {
     }
 }
 
+/// A bench proof stands, and still stands once the discovery goes free at its own covenant's
+/// lamp-out. A held row that starts `Free` was never proved (V2 L1668).
+fn is_proved(ledger: &Ledger, discovery: &str) -> bool {
+    ledger
+        .discoveries
+        .get(discovery)
+        .is_some_and(|state| state.is_proved_before_free())
+        || freed_at_its_lamp_out(ledger, discovery)
+}
+
+fn freed_at_its_lamp_out(ledger: &Ledger, discovery: &str) -> bool {
+    ledger
+        .covenant
+        .as_ref()
+        .is_some_and(|covenant| covenant.out && covenant.discovery == discovery)
+}
+
 fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Option<String> {
     let ledger = sim.ledger();
     let bench = ledger.benches[usize::from(bench.0)];
@@ -534,12 +551,7 @@ fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Opti
 
     let data = sim.data();
     let research = &data.jobs.long_count;
-    if bench.id.0 == research.bench
-        && ledger
-            .discoveries
-            .get(&research.discovery)
-            .is_some_and(|state| state.is_proved_before_free())
-    {
+    if bench.id.0 == research.bench && is_proved(ledger, &research.discovery) {
         let entry = data
             .entry(&research.discovery)
             .expect("validated research row");
@@ -605,6 +617,8 @@ mod tests {
 
     /// Answers the Call and the Weighing gate with a drawn report, as the trip to the match
     /// will (M12 Tasks 11 and 13). Until then the preview holds at the Call (M12 Task 5).
+    /// The Say then runs at the dawn of day 16 and its card holds the clock (M13 Task 5); it is
+    /// dismissed as the Say card's button will (M13 Task 10), so the month runs on.
     fn weigh_at_the_call(sim: &mut HomeSim) {
         run_to_block(sim, TICKS_PER_DAY * 15);
         assert!(
@@ -616,6 +630,12 @@ mod tests {
         run_to_block(sim, TICKS_PER_DAY);
         let draw = testkit::report(None, EndReason::Timeout, (600, 600), (0, 0), (0, 0), (0, 0));
         accept(sim, HomeAction::RecordWeighing(draw));
+        assert!(
+            sim.ledger().prompts.contains(&Prompt::Say),
+            "no Say at tick {}",
+            sim.tick()
+        );
+        accept(sim, HomeAction::Dismiss(Prompt::Say));
     }
 
     fn accept(sim: &mut HomeSim, action: HomeAction) {

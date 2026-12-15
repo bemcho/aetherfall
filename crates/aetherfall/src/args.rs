@@ -2,9 +2,13 @@
 
 use std::path::PathBuf;
 
+use af_cards::hash::{HashValue, h};
 use af_sim::Seat;
 
-use crate::script::{self, ScriptAct, ScriptEvent};
+use crate::{
+    home::script as home_script,
+    script::{self, ScriptAct, ScriptEvent},
+};
 
 const MOCK_BOARDS: std::ops::RangeInclusive<u8> = 1..=11;
 
@@ -30,12 +34,19 @@ pub struct Flags {
     pub home_debug: bool,
     pub home_record: Option<PathBuf>,
     pub home_replay: Option<PathBuf>,
+    /// `--home-script EVENTS`, read by `home::script` (M12 Task 11).
+    pub home_script: Option<String>,
+    /// `--age-seed N`: the Age seed of a new Home save.
+    pub age_seed: Option<u64>,
+    /// `--pack DIR`: the slice pack read in place of the embedded one.
+    pub pack: Option<PathBuf>,
     pub(crate) battle_requested: bool,
 }
 
 enum HomeReplayConflict {
     Continue,
     Record,
+    Script,
 }
 
 impl From<HomeReplayConflict> for String {
@@ -43,9 +54,29 @@ impl From<HomeReplayConflict> for String {
         let flag = match conflict {
             HomeReplayConflict::Continue => "--continue",
             HomeReplayConflict::Record => "--home-record",
+            HomeReplayConflict::Script => "--home-script",
         };
         format!("--home-replay cannot be used with {flag}")
     }
+}
+
+/// Reads a 64-bit seed: decimal digits, or `0x` and hex digits of either case.
+pub fn parse_seed(text: &str) -> Result<u64, String> {
+    let (digits, radix) = match text.strip_prefix("0x") {
+        Some(hex) => (hex, 16),
+        None => (text, 10),
+    };
+    // `from_str_radix` would also take a sign.
+    let only_digits = digits.chars().all(|digit| digit.is_digit(radix));
+    u64::from_str_radix(digits, radix)
+        .ok()
+        .filter(|_| only_digits)
+        .ok_or_else(|| format!("expected a 64-bit seed in decimal or 0x hex, got {text:?}"))
+}
+
+/// The Age seed of a new save (H-seed): the flag's, else 64 bits from the clock and the process.
+pub fn age_seed_for(flag: Option<u64>, unix_nanos: u64, pid: u32) -> u64 {
+    flag.unwrap_or_else(|| h(&[HashValue::Int(unix_nanos), HashValue::Int(u64::from(pid))]))
 }
 
 pub fn parse(args: &[String]) -> Result<Flags, String> {
@@ -70,6 +101,9 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         home_debug: false,
         home_record: None,
         home_replay: None,
+        home_script: None,
+        age_seed: None,
+        pack: None,
         battle_requested: false,
     };
     let mut seed_given = false;
@@ -109,6 +143,21 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             "--home-replay" => {
                 flags.home_replay = Some(value()?.into());
+                continue;
+            }
+            "--home-script" => {
+                let text = value()?;
+                home_script::parse(text).map_err(|error| format!("{flag}: {error}"))?;
+                flags.home_script = Some(text.to_owned());
+                continue;
+            }
+            "--age-seed" => {
+                let seed = parse_seed(value()?).map_err(|error| format!("{flag}: {error}"))?;
+                flags.age_seed = Some(seed);
+                continue;
+            }
+            "--pack" => {
+                flags.pack = Some(value()?.into());
                 continue;
             }
             "--mock-board" => {
@@ -190,6 +239,9 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         }
         if flags.home_record.is_some() {
             return Err(HomeReplayConflict::Record.into());
+        }
+        if flags.home_script.is_some() {
+            return Err(HomeReplayConflict::Script.into());
         }
         flags.home = true;
         flags.home_new = true;
@@ -313,6 +365,47 @@ mod tests {
     }
 
     #[test]
+    fn an_age_seed_is_decimal_or_hex() {
+        assert_eq!(parse_seed("42"), Ok(42));
+        assert_eq!(parse_seed("0x0A37F0E5D00D2026"), Ok(0x0A37_F0E5_D00D_2026));
+        assert_eq!(parse_seed("0x0a37f0e5d00d2026"), Ok(0x0A37_F0E5_D00D_2026));
+        for bad in ["", "0x", "-1", "+1", "0x+1", "12ab", "18446744073709551616"] {
+            assert!(parse_seed(bad).is_err(), "{bad:?}");
+        }
+        let flags = parse(&argv(["--home", "--new", "--age-seed", "7"])).unwrap();
+        assert_eq!(flags.age_seed, Some(7));
+        assert!(!flags.battle_requested);
+        let error = parse(&argv(["--age-seed", "seven"])).unwrap_err();
+        assert!(
+            error.starts_with("--age-seed: ") && error.contains("seven"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_pack_flag_names_a_folder() {
+        let flags = parse(&argv(["--home", "--pack", "packs/slice"])).unwrap();
+        assert_eq!(flags.pack, Some(PathBuf::from("packs/slice")));
+        assert!(!flags.battle_requested);
+        assert_eq!(parse(&argv(["--home"])).unwrap().pack, None);
+        assert_eq!(
+            parse(&argv(["--pack"])).unwrap_err(),
+            "--pack: missing value"
+        );
+    }
+
+    #[test]
+    fn the_default_seed_comes_from_the_clock_and_the_process() {
+        assert_eq!(age_seed_for(Some(5), 123, 9), 5);
+        assert_eq!(
+            age_seed_for(None, 0, 0),
+            h(&[HashValue::Int(0), HashValue::Int(0)])
+        );
+        assert_ne!(age_seed_for(None, 1, 0), age_seed_for(None, 2, 0));
+        assert_ne!(age_seed_for(None, 1, 0), age_seed_for(None, 1, 1));
+    }
+
+    #[test]
     fn home_replay_implies_home_and_new() {
         let flags = parse(&argv(["--home-replay", "x.log"])).unwrap();
         assert!(flags.home && flags.home_new);
@@ -342,6 +435,28 @@ mod tests {
             assert_eq!(
                 parse(&argv(args)).unwrap_err(),
                 "--home-replay cannot be used with --home-record"
+            );
+        }
+    }
+
+    #[test]
+    fn home_script_is_read_at_parse_and_refused_with_home_replay() {
+        let flags = parse(&argv(["--home", "--home-script", "1 Dismiss(StartCard)"])).unwrap();
+        assert_eq!(flags.home_script.as_deref(), Some("1 Dismiss(StartCard)"));
+        assert!(flags.home && !flags.battle_requested);
+        let error = parse(&argv([
+            "--home-script",
+            "1 Dismiss(StartCard);x GoToWeighing",
+        ]))
+        .unwrap_err();
+        assert!(error.starts_with("--home-script: entry 1 "), "{error}");
+        for args in [
+            ["--home-replay", "x.log", "--home-script", "1 GoToWeighing"],
+            ["--home-script", "1 GoToWeighing", "--home-replay", "x.log"],
+        ] {
+            assert_eq!(
+                parse(&argv(args)).unwrap_err(),
+                "--home-replay cannot be used with --home-script"
             );
         }
     }

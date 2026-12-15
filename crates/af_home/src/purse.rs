@@ -1,12 +1,18 @@
 use crate::{
     command::{HomeEvent, HomeRefusal},
+    covenant,
     data::HomeData,
     ledger::HomeState,
 };
 use af_sim::fixed::{Aether60, aether};
 
-pub fn income_per_day(_state: &HomeState, data: &HomeData) -> Aether60 {
-    aether(data.income.glean_per_day_aether.into())
+/// The base glean plus every built use's glean; built uses add up (V2 L1546, H28).
+pub fn income_per_day(state: &HomeState, data: &HomeData) -> Aether60 {
+    let base = aether(data.income.glean_per_day_aether.into());
+    let gleaned_by_uses: Aether60 = covenant::built_effects(state, data)
+        .map(|effect| aether(effect.glean_per_day.into()))
+        .sum();
+    base + gleaned_by_uses
 }
 
 pub(crate) fn bank_at_dusk(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
@@ -27,7 +33,7 @@ pub(crate) fn pay(state: &mut HomeState, cost: Aether60) -> Result<(), HomeRefus
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit;
+    use crate::{covenant::state_with_built, measures::BuildFrom, testkit};
     #[test]
     fn the_purse_starts_at_400_and_banks_15_at_each_dusk() {
         // V2 L1536; R39, R4
@@ -74,5 +80,23 @@ mod tests {
         bank_at_dusk(sim.state_mut(), &data, &mut events);
         assert_eq!(events, [HomeEvent::Dusk { banked: -1 }]);
         assert_eq!(sim.ledger().aether, 0);
+    }
+
+    #[test]
+    fn income_is_15_18_or_13_a_day_by_the_covenant_use() {
+        // V2 L1546
+        let d = HomeData::builtin().unwrap();
+        let income = |built: &[(&str, BuildFrom)]| income_per_day(&state_with_built(built), &d);
+        assert_eq!(income(&[]), aether(15));
+        assert_eq!(income(&[("PLA-2c.People", BuildFrom::Say)]), aether(18));
+        assert_eq!(income(&[("PLA-2c.Planet", BuildFrom::Say)]), aether(13));
+        // H28: they add; Aether effects stay whole from a button
+        assert_eq!(
+            income(&[
+                ("PLA-2c.People", BuildFrom::Say),
+                ("PLA-2c.Planet", BuildFrom::Button)
+            ]),
+            aether(16)
+        );
     }
 }

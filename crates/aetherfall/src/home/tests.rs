@@ -1,4 +1,8 @@
-use std::time::Duration;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use af_home::ids::PlotId;
 use af_sim::{Action, Seat};
@@ -18,15 +22,17 @@ use gt_camera::OrbitCamera;
 use gt_settings::{OpenSettings, SettingsOpen};
 
 use super::{
-    BATTLE_HINT_TOP_PX, HomeScene, HomeSystems, TO_BATTLE, TO_ROCK_CITY,
+    BELOW_TOP_ROW_PX, HomeScene, HomeSystems, LIVE_TO_BATTLE, TO_BATTLE, TO_ROCK_CITY,
     art::glow::{GlowInsert, TableLight},
+    driver::{HomeGame, HomeSpeed, build_home},
     layout::Place,
     light::daylight_look,
+    live_home_app,
     preview_light::{PreviewLight, PreviewSun},
     scene::{PlaceLabel, PlaceView, TableDeck, WindowBox},
 };
 use crate::{
-    AppState, camera,
+    AppState, args, camera,
     driver::Match,
     input::{OnScreenSquads, Selection},
     pause::MatchPhase,
@@ -62,8 +68,23 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     assert_eq!(count::<HomeScene>(world) > 0, home);
     assert_eq!(count::<TableDeck>(world), usize::from(home));
     assert_eq!(count::<TidePlaneView>(world), usize::from(!home));
-    // The Table has eleven place labels, including both Garden shelf plots, and six district labels.
-    assert_eq!(count::<WorldAnchor>(world), if home { 17 } else { 0 });
+    // The Table has eleven place labels, including both Garden shelf plots, six district labels,
+    // a live label over each of the two Bench halls and the nine Tally Wall names. Live Home play
+    // adds the Covenant lamp's plate, which shows the HUD's lamp line. The Rock City preview
+    // seeds a Garden shelf on Plot 1, whose label shows its ready day (M10 Task 12); a new live
+    // Month has no shelf.
+    const PLACE_LABELS: usize = 11;
+    const DISTRICT_LABELS: usize = 6;
+    const HALL_LABELS: usize = 2;
+    const TALLY_NAMES: usize = 9;
+    let lamp_plates = usize::from(hint == Some(LIVE_TO_BATTLE));
+    let shelf_labels = usize::from(hint == Some(TO_BATTLE));
+    let table_labels =
+        PLACE_LABELS + DISTRICT_LABELS + HALL_LABELS + TALLY_NAMES + lamp_plates + shelf_labels;
+    assert_eq!(
+        count::<WorldAnchor>(world),
+        if home { table_labels } else { 0 }
+    );
     if home {
         let mut plots: Vec<_> = world
             .query_filtered::<&PlaceLabel, With<WorldAnchor>>()
@@ -83,7 +104,7 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     let hints = texts
         .iter(world)
         .map(|text| text.0.as_str())
-        .filter(|text| [TO_BATTLE, TO_ROCK_CITY].contains(text));
+        .filter(|text| [TO_BATTLE, LIVE_TO_BATTLE, TO_ROCK_CITY].contains(text));
     assert!(hints.eq(hint));
     assert_preview_chip(world, state, hint);
     assert!(audio_loops(world) <= 1);
@@ -99,13 +120,12 @@ fn assert_preview_chip(world: &mut World, state: AppState, hint: Option<&str>) {
     let node = surface.get::<Node>().unwrap();
     let margin = Val::Px(PANEL_MARGIN_PX);
     assert_eq!(node.position_type, PositionType::Absolute);
-    if state == AppState::Home {
-        assert_eq!((node.left, node.top), (margin, margin));
-    } else {
-        assert_eq!(
-            (node.right, node.top),
-            (margin, Val::Px(BATTLE_HINT_TOP_PX))
-        );
+    match (state, hint) {
+        (AppState::Home, TO_BATTLE) => assert_eq!((node.left, node.top), (margin, margin)),
+        (AppState::Home, LIVE_TO_BATTLE) => {
+            assert_eq!((node.right, node.bottom), (margin, margin));
+        }
+        _ => assert_eq!((node.right, node.top), (margin, Val::Px(BELOW_TOP_ROW_PX))),
     }
     assert_eq!(node.padding, CHIP_PADDING);
     assert_eq!(surface.get::<BoxShadow>().unwrap().len(), 2);
@@ -273,7 +293,7 @@ fn the_home_flag_goes_from_loading_to_home() {
         let mut app = launch_app_with(&scratch, flags, |_| {});
         assert_eq!(scene(&app), AppState::Loading);
         app.update();
-        assert_view(&mut app, AppState::Home, Some(TO_BATTLE));
+        assert_view(&mut app, AppState::Home, Some(LIVE_TO_BATTLE));
     }
 }
 
@@ -318,9 +338,15 @@ fn home_systems_run_in_order_and_stop_on_exit() {
 #[test]
 fn f12_quits_at_home_only_under_agent_playtest() {
     let scratch = Scratch::new("home-agent-quit");
+    // Quitting from live Home writes the save (M13 Task 9): keep it in the scratch folder.
+    let save = scratch.0.join("home-save.ron");
+    let save = save.to_str().unwrap();
     for (flags, exits) in [
-        (&["--home", "--new"][..], 0),
-        (&["--agent-playtest", "--home", "--new"][..], 1),
+        (&["--home", "--new", "--home-save", save][..], 0),
+        (
+            &["--agent-playtest", "--home", "--new", "--home-save", save][..],
+            1,
+        ),
         (&["--agent-playtest"][..], 1),
     ] {
         let mut app = launch_app_with(&scratch, flags, |_| {});
@@ -670,4 +696,195 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     tap(&mut app, KeyCode::ArrowRight);
     tap(&mut app, KeyCode::Enter);
     assert_eq!(app.should_exit(), Some(AppExit::Success));
+}
+
+/// Puts the live Home sim at `tick` of day 1, past the start card, with the clock paused there.
+fn set_home_tick(app: &mut App, tick: af_home::time::HomeTick) {
+    let mut sim = af_home::testkit::home();
+    af_home::testkit::start_day1(&mut sim);
+    af_home::testkit::run_to_tick(&mut sim, tick);
+    let mut game = app.world_mut().resource_mut::<HomeGame>();
+    game.sim = sim;
+    game.speed = HomeSpeed::Paused;
+    app.update();
+}
+
+#[test]
+fn leaving_home_despawns_the_table() {
+    let scratch = Scratch::new("home-table-despawn");
+    let mut app = live_home_app(&scratch, |_| {});
+    assert_eq!(count::<TableDeck>(app.world_mut()), 1);
+    assert!(count::<PlaceView>(app.world_mut()) > 0);
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Menu);
+    app.update();
+    assert_eq!(scene(&app), AppState::Menu);
+    let world = app.world_mut();
+    assert_eq!(count::<HomeScene>(world), 0);
+    assert_eq!(count::<TableDeck>(world), 0);
+    assert_eq!(count::<PlaceView>(world), 0);
+    assert_eq!(count::<WindowBox>(world), 0);
+    assert_eq!(count::<PlaceLabel>(world), 0);
+}
+
+#[test]
+fn night_is_darker_than_work_on_the_table() {
+    let scratch = Scratch::new("home-light-night");
+    let mut app = live_home_app(&scratch, add_headless_visibility);
+    set_home_tick(&mut app, 100);
+    let (work_illuminance, work_sky) = lighting(&mut app);
+    let (original_illuminance, original_sky) = original_lighting();
+    let (illuminance, sky) = daylight_look(100, f32::from_bits(original_illuminance), original_sky);
+    assert_eq!((work_illuminance, work_sky), (illuminance.to_bits(), sky));
+    assert_eq!(app.world().resource::<TableLight>().daylight_pm, 1_000);
+
+    set_home_tick(&mut app, 200);
+    let (night_illuminance, night_sky) = lighting(&mut app);
+    assert!(f32::from_bits(night_illuminance) < f32::from_bits(work_illuminance));
+    assert_ne!(night_sky, work_sky);
+    assert_eq!(
+        app.world().resource::<TableLight>().daylight_pm,
+        super::light::NIGHT_PM
+    );
+    assert_glow(&mut app, true, 1.0);
+}
+
+#[test]
+fn leaving_home_restores_the_battle_light_and_clear_colour() {
+    let scratch = Scratch::new("home-light-restore");
+    let global_clear = Color::srgb(0.7, 0.6, 0.5);
+    let mut app = live_home_app(&scratch, |app| {
+        app.init_asset::<AudioSource>()
+            .insert_resource(ClearColor(global_clear));
+    });
+    tap(&mut app, KeyCode::F9);
+    assert_eq!(scene(&app), AppState::Match);
+    let battle = lighting(&mut app);
+
+    tap(&mut app, KeyCode::F9);
+    assert_eq!(scene(&app), AppState::Home);
+    set_home_tick(&mut app, 200);
+    assert_ne!(lighting(&mut app), battle);
+    assert_eq!(app.world().resource::<ClearColor>().0, global_clear);
+
+    tap(&mut app, KeyCode::F9);
+    assert_eq!(scene(&app), AppState::Match);
+    assert_eq!(lighting(&mut app), battle);
+    assert_eq!(app.world().resource::<ClearColor>().0, global_clear);
+}
+
+#[test]
+fn f4_leaves_the_clock_driven_light_alone_in_live_home_play() {
+    let scratch = Scratch::new("home-light-f4-live");
+    let mut app = live_home_app(&scratch, |_| {});
+    set_home_tick(&mut app, 100);
+    let work = lighting(&mut app);
+    tap(&mut app, KeyCode::F4);
+    assert_eq!(lighting(&mut app), work);
+}
+
+const SHIPPED_DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data");
+
+/// A scratch copy of the shipped data whose `home.ron` rules on `plots` Plots.
+fn data_with_home_plots(scratch: &Scratch, plots: u8) -> PathBuf {
+    let copy = scratch.0.join("data");
+    copy_dir(Path::new(SHIPPED_DATA), &copy);
+    let home_ron = copy.join("home/home.ron");
+    let shipped = fs::read_to_string(&home_ron).unwrap();
+    let rule = "plots: 2),";
+    assert_eq!(
+        shipped.matches(rule).count(),
+        1,
+        "home.ron's one shelf rule"
+    );
+    let changed = shipped.replace(rule, &format!("plots: {plots}),"));
+    fs::write(&home_ron, changed).unwrap();
+    copy
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// `--data <data>` with the save kept in the scratch folder.
+fn data_flags(scratch: &Scratch, data: &Path) -> args::Flags {
+    let save = scratch.0.join("home-save.ron");
+    let argv = [
+        "--data",
+        data.to_str().unwrap(),
+        "--home-save",
+        save.to_str().unwrap(),
+    ];
+    args::parse(&argv.map(str::to_owned)).unwrap()
+}
+
+#[test]
+fn build_home_refuses_a_table_whose_plot_count_differs_from_home_ron() {
+    let scratch = Scratch::new("home-plot-count-build");
+    let three = data_with_home_plots(&scratch, 3);
+    let error = build_home(&data_flags(&scratch, &three))
+        .err()
+        .expect("the Table's two Plots against home.ron's three");
+    assert_eq!(
+        error,
+        "table.ron: places: 2 Plots, but home.ron shelf.plots is 3"
+    );
+}
+
+#[test]
+fn the_shipped_data_builds_home_from_the_data_dir_and_the_builtin_copy() {
+    let scratch = Scratch::new("home-plot-count-shipped");
+    let shipped = data_flags(&scratch, Path::new(SHIPPED_DATA));
+    assert!(build_home(&shipped).is_ok(), "the shipped data dir");
+    let mut builtin = shipped;
+    builtin.data = None;
+    assert!(build_home(&builtin).is_ok(), "the built-in data");
+}
+
+#[test]
+#[should_panic(
+    expected = "aetherfall cannot start: table.ron: places: 2 Plots, but home.ron shelf.plots is 3"
+)]
+fn live_startup_refuses_a_table_whose_plot_count_differs_from_home_ron() {
+    let scratch = Scratch::new("home-plot-count-live");
+    let three = data_with_home_plots(&scratch, 3);
+    let save = scratch.0.join("home-save.ron");
+    let flags = [
+        "--home",
+        "--new",
+        "--data",
+        three.to_str().unwrap(),
+        "--home-save",
+        save.to_str().unwrap(),
+    ];
+    let _never_started = launch_app_with(&scratch, &flags, |_| {});
+}
+
+#[test]
+fn live_startup_on_the_shipped_data_dir_enters_home() {
+    let scratch = Scratch::new("home-plot-count-live-shipped");
+    let save = scratch.0.join("home-save.ron");
+    let flags = [
+        "--home",
+        "--new",
+        "--data",
+        SHIPPED_DATA,
+        "--home-save",
+        save.to_str().unwrap(),
+    ];
+    let mut app = launch_app_with(&scratch, &flags, |_| {});
+    app.update();
+    app.update();
+    assert_eq!(scene(&app), AppState::Home);
+    assert_eq!(count::<TableDeck>(app.world_mut()), 1);
 }

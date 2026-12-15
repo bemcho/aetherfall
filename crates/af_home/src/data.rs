@@ -2,9 +2,10 @@ use crate::{
     ids::PerFaction,
     ledger::Rider,
     measures::{self, Measures},
-    time::Day,
+    time::{BenchDays, Day},
 };
 use af_cards::{
+    draw::DrawWeights,
     pattern::{PatternKind, PatternRow, parse_patterns},
     tree::{TreeEntry, parse_tree},
     use_row::{Area, Field, Measure, Use},
@@ -33,7 +34,7 @@ pub struct PatternTarget {
     pub units: Vec<String>,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HomeData {
     pub clock: ClockRules,
@@ -52,6 +53,7 @@ pub struct HomeData {
     pub trust: TrustRules,
     pub covenant: CovenantRules,
     pub echo: EchoRules,
+    pub aims: AimRules,
     #[serde(default)]
     pub tree: Vec<TreeEntry>,
     #[serde(default)]
@@ -378,12 +380,13 @@ impl HomeData {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobRules {
     pub long_count: LongCountRules,
     pub mending_nets: NetsRules,
     pub ready_use: ReadyRules,
+    pub question: QuestionRules,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -408,11 +411,70 @@ pub struct ReadyRules {
     pub tables_bench_days: u16,
     pub from_day: Day,
 }
+/// Ask a question: its price, its lengths, when it is offered and what its Trial draws from
+/// (HA 3.11).
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionRules {
+    pub aether: i32,
+    pub bench_days: BenchDays,
+    pub tables_bench_days: BenchDays,
+    pub trial_bench_day: BenchDays,
+    pub tables_trial_bench_day: BenchDays,
+    pub from_day: Day,
+    /// How often a save may ask; 0 hides the job.
+    pub offers: u8,
+    pub field: Field,
+    pub tier: u8,
+    pub tags: Vec<String>,
+    pub draw_weights: DrawWeights,
+}
+impl QuestionRules {
+    fn validate(&self) -> Result<(), HomeDataError> {
+        if self.aether < 0 {
+            return Err(HomeDataError::new(
+                "jobs.question.aether",
+                "expected a nonnegative price",
+            ));
+        }
+        self.validate_trial_days()?;
+        self.validate_tags()
+    }
+    fn validate_trial_days(&self) -> Result<(), HomeDataError> {
+        for (field, trial, length) in [
+            ("trial_bench_day", self.trial_bench_day, self.bench_days),
+            (
+                "tables_trial_bench_day",
+                self.tables_trial_bench_day,
+                self.tables_bench_days,
+            ),
+        ] {
+            if !(1..=length).contains(&trial) {
+                return Err(HomeDataError::new(
+                    &format!("jobs.question.{field}"),
+                    "outside the project",
+                ));
+            }
+        }
+        Ok(())
+    }
+    fn validate_tags(&self) -> Result<(), HomeDataError> {
+        let distinct: BTreeSet<_> = self.tags.iter().collect();
+        if self.tags.is_empty() || distinct.len() != self.tags.len() {
+            return Err(HomeDataError::new(
+                "jobs.question.tags",
+                "expected one or more distinct tags",
+            ));
+        }
+        Ok(())
+    }
+}
 impl HomeData {
     fn validate_jobs(&self) -> Result<(), HomeDataError> {
         let long = &self.jobs.long_count;
         let nets = &self.jobs.mending_nets;
         let ready = &self.jobs.ready_use;
+        let question = &self.jobs.question;
         let cost = self
             .entry(&long.discovery)
             .filter(|e| e.first_playable == af_cards::tree::Playable::Researchable)
@@ -445,6 +507,7 @@ impl HomeData {
         for (name, base, tables) in [
             ("mending_nets", nets.bench_days, nets.tables_bench_days),
             ("ready_use", ready.bench_days, ready.tables_bench_days),
+            ("question", question.bench_days, question.tables_bench_days),
         ] {
             if !(1..=base).contains(&tables) {
                 return Err(HomeDataError::new(
@@ -453,7 +516,7 @@ impl HomeData {
                 ));
             }
         }
-        Ok(())
+        question.validate()
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -602,6 +665,8 @@ pub struct TrustRules {
     pub set_down_both: i32,
     pub favours: Vec<(Faction, Area)>,
     pub wary: Vec<(Faction, Area)>,
+    /// Paid at lamp-out to each faction that did not hold the use first (V2 L1975).
+    pub kept_covenant: i32,
 }
 
 /// The covenant lamp: its length, the Shorten rider's length and the dawn its rings start burning.
@@ -648,6 +713,17 @@ impl EchoRules {
         }
         Ok(())
     }
+}
+
+/// The three Aims of the Month's summary: the end values to reach (V2 L1552).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AimRules {
+    pub hearth: i32,
+    pub guard: i32,
+    pub purse_aether: i32,
+    /// Replaces `purse_aether` once the question is funded (V3 L6060).
+    pub purse_with_question_aether: i32,
 }
 
 #[cfg(test)]
@@ -907,6 +983,87 @@ mod tests {
                 d.weighing.dissent_free_surrender_s
             ),
             (300, 4, 480)
+        );
+    }
+
+    #[test]
+    fn home_data_holds_the_aims_and_the_kept_covenant_trust() {
+        let d = HomeData::builtin().unwrap();
+        assert_eq!(d.trust.kept_covenant, 1); // V2 L1975, owner call F2
+        assert_eq!(
+            (d.aims.hearth, d.aims.guard, d.aims.purse_aether),
+            (58, 60, 300)
+        ); // V2 L1552
+        assert_eq!(d.aims.purse_with_question_aether, 200); // V3 L6060
+    }
+
+    #[test]
+    fn the_question_block_loads_with_the_spec_values() {
+        let question = HomeData::builtin().unwrap().jobs.question;
+        assert_eq!(
+            question,
+            QuestionRules {
+                aether: 200,
+                bench_days: 10,
+                tables_bench_days: 8,
+                trial_bench_day: 5,
+                tables_trial_bench_day: 4,
+                from_day: 16,
+                offers: 1,
+                field: Field::PLA,
+                tier: 2,
+                tags: ["weather", "climate", "giant-planets"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                draw_weights: DrawWeights {
+                    primary: 8,
+                    second: 4,
+                    other: 1,
+                },
+            }
+        ); // V3 L6054 to L6056
+    }
+
+    #[test]
+    fn a_trial_day_past_the_job_length_names_the_file_and_field() {
+        let home = HOME_RON.replace("tables_trial_bench_day: 4", "tables_trial_bench_day: 9");
+        let error = load_scratch(&home, TREE_RON).unwrap_err();
+        assert_eq!(error.file, "home.ron");
+        assert_eq!(error.field, "jobs.question.tables_trial_bench_day");
+    }
+
+    /// The field the builtin question rules are refused for once `break_rule` has changed them.
+    fn refused_question_field(break_rule: impl FnOnce(&mut HomeData)) -> String {
+        let mut data = HomeData::builtin().unwrap();
+        break_rule(&mut data);
+        let error = data.validate_jobs().unwrap_err();
+        assert_eq!(error.file, "home.ron");
+        error.field
+    }
+
+    #[test]
+    fn broken_question_rules_name_the_field() {
+        assert_eq!(
+            refused_question_field(|d| d.jobs.question.aether = -1),
+            "jobs.question.aether"
+        );
+        assert_eq!(
+            refused_question_field(|d| d.jobs.question.tables_bench_days = 11),
+            "jobs.question.tables_bench_days"
+        );
+        for outside in [0, 11] {
+            assert_eq!(
+                refused_question_field(|d| d.jobs.question.trial_bench_day = outside),
+                "jobs.question.trial_bench_day"
+            );
+        }
+        assert_eq!(
+            refused_question_field(|d| d.jobs.question.tags.clear()),
+            "jobs.question.tags"
+        );
+        assert_eq!(
+            refused_question_field(|d| d.jobs.question.tags[1] = "weather".into()),
+            "jobs.question.tags"
         );
     }
 

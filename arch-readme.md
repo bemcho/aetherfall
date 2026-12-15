@@ -129,6 +129,53 @@ resume, Minus to 1× and Equal to 3× once unlocked. The driver resolves the
 `--home-record FILE` records Home commands, including actions applied at a
 held tick, and `--home-replay FILE` replays them and pauses at the last hashed
 tick when a companion `.hashes` file is present.
+The driver logs each step's events as `Home <tick>: <event Debug>`, where
+`<tick>` is the tick the step ran. At every hashed tick it logs
+`Home <tick> hash <hex>`, and a replay logs `Home replay done <tick>` when it
+pauses at its last hashed tick.
+
+M10 adds the Ledger, Bench jobs and the Garden shelf. In `af_cards`,
+[`use_row.rs`](crates/af_cards/src/use_row.rs) holds the use rows,
+[`tree.rs`](crates/af_cards/src/tree.rs) the Planetary tree rows and
+[`pattern.rs`](crates/af_cards/src/pattern.rs) the Pattern rows. In `af_home`,
+[`purse.rs`](crates/af_home/src/purse.rs) banks the daily income,
+[`jobs.rs`](crates/af_home/src/jobs.rs) offers, credits and completes Bench
+jobs and holds the kite Trial, [`shelf.rs`](crates/af_home/src/shelf.rs)
+places and builds Garden shelves, and
+[`pattern_book.rs`](crates/af_home/src/pattern_book.rs) checks a Kit's VP.
+[`testkit.rs`](crates/af_home/src/testkit.rs) holds the shared drive helpers
+behind the `testkit` feature. `HomeSim::step` runs dawn in this order: the
+Echo, the fixed jobs (Mending nets), the Trial check, shelves that are due,
+the Tender keepers and rival, the Weighing call, the Say, the Burn and the
+Month's close. At dusk it banks the income, credits Bench jobs and then
+completes them. The hashed layout is
+[`HOME_LAYOUT_VERSION`](crates/af_home/src/trace.rs) 7 on this base.
+In the app, [`pick.rs`](crates/aetherfall/src/home/pick.rs) picks places on
+the Table, selects them and stops selected Benches,
+[`views.rs`](crates/aetherfall/src/home/views.rs) draws the hall rings and
+labels, and [`tree_wall.rs`](crates/aetherfall/src/home/tree_wall.rs) shows the
+tree wall's cards and assigns them by drop or by secondary click.
+
+Use the integration build's `af-headless` from its checkout to maintain Home fixtures.
+`home-replay LOG --hashes FILE` verifies a fixture and prints both data hashes if
+its log was recorded with different data.
+`home-rerecord LOG --until TICK` creates or replaces the companion `.hashes`.
+Choose a positive, reachable tick at the loaded data's hash cadence.
+`home-rerecord --all` keeps the final hash tick of each existing pair and also
+regenerates staged saves. Rerecording refreshes a stale `data=` header after
+writing the generated output and preserves the log's other bytes.
+
+In the app, [`script.rs`](crates/aetherfall/src/home/script.rs) reads `--home-script` and feeds each action to the `HomeGame` outbox when the Home clock stands at its tick; an entry whose tick has passed is logged and dropped.
+
+M13 adds the Say, the covenant and the save.
+- [`covenant.rs`](crates/af_home/src/covenant.rs) reads the Say at the dawn after the Weighing, applies the built uses' effects, burns one lamp ring at each dawn from day 17 (`RingBurned { left }`) and puts the lamp out.
+- [`save.rs`](crates/af_home/src/save.rs) holds the one save file's RON text, its atomic write and read, and the default path `$XDG_DATA_HOME/aetherfall/home/save.ron`.
+- The app's [`save_slot.rs`](crates/aetherfall/src/home/save_slot.rs) opens Home from that save (a new Month, the saved Month paused, a new Month after a closed save, logged `Home: the saved Month was closed; a new Month begins`, or a new Month beside a bad save renamed to `<name>.bad.ron`) and writes the `Home <tick>: loaded|saved <path> hash <16 hex>` lines; the [driver](crates/aetherfall/src/home/driver.rs) writes the save at its save points (each dawn after day 1, the Weighing gate and the Month's close) and on quit.
+- The app's [`covenant_scene.rs`](crates/aetherfall/src/home/covenant_scene.rs) puts the use props, their ribbons, the notice board and the Tally Wall line on the Table.
+- [`homes.rs`](crates/af_headless/src/homes.rs) adds `home-run --save-to FILE`, which saves the Home where the run stopped, and the staged saves of `home-rerecord --all`: each `<name>.log` under [`data/home/saves/`](data/home/saves) is stepped to the tick in its `<name>.stage.ron`, or else to its first blocked tick, and written as `<name>.ron`.
+- The staged saves include `say_people_win.ron` (the Say waiting on day 16, tick 3601), `gate_planet.ron`, `call_planet.ron`, `board_day8.ron` and `free_use_d46.ron`.
+
+M14 adds the free use and the Month's close. At the dawn of day 46 the app's [close dialog](crates/aetherfall/src/home/cards.rs) shows the free-use rows over "Close the Month". The close queues the closed save and logs `Home summary: <line>` for each line of [`summary_lines`](crates/af_home/src/summary.rs). The plain summary's "Main menu" writes the save and leaves for `AppState::Menu`, which drops the closed `HomeGame`; entering Home from the menu builds it again from the start-up flags.
 
 [Rock City](crates/aetherfall/src/home/mod.rs) mounts the
 [Home and Science Bench previews](crates/aetherfall/src/home/preview.rs)
@@ -161,6 +208,22 @@ and exit codes. The [boundary guards](crates/af_sim/tests/guards.rs) check
 source and dependency restrictions for the simulations and offline tools.
 The [Tally deliverable tests](crates/af_tally/tests/deliverable.rs) check the contact-sheet CLI and pinned raster hashes. The [judging protocol](playtest/tally-sheet.md) and [results record](playtest/tally-sheet-results.md) cover the owner's Cut 0 review.
 
+The [Home skeleton walk](tools/walk_home_skeleton.sh) launches live Home with
+`--home --new --home-debug` from ordinary startup. It shoots the start card,
+the Table, pan, zoom, night, day 2, pause and resume. It requires the
+`Home <tick> hash` lines the window logs to match an `af-headless home-run` of
+the same setup and its one Begin command. It also replays `home_clock_days`
+through `af-headless home-replay`. The Home-Match round trip is not part of
+this walk.
+The [Long Count walk](tools/walk_home_long_count.sh) replays
+`long_count_day10.log` at `--speed 16` and shoots `day10_dusk` at 45 s.
+[`check_home_long_count.py`](tools/check_home_long_count.py) then requires the
+Trial at tick 960, both `ProjectDone` lines at tick 2340 and none other,
+`Home replay done 2400`, and a tick-2400 hash equal to the fixture's.
+The [board walk](tools/walk_home_board.sh) replays the staged save `board_day8.log` at `--speed 8`, shoots `hud_day8`, `tab_alert`, `watch_stair` and `back_on_table`, and requires the `ShelfBuilt` event and alert lines and both Watch Stair lines.
+The [Say walk](tools/walk_home_say.sh) loads a copy of the staged save `say_people_win.ron` with `--home --continue --home-save` at `--speed 4`, shoots `say-card` and `bench-panel`, sets 3×, waits for `RingBurned { left: 29 }` at tick 3840 and `{ left: 28 }` at tick 4080, and shoots `lamp-and-board`. Its second run, `home-say-reload`, loads the same copy and requires the tick and hash of the first run's quit save, and its own quit save to match them.
+The [free-use walk](tools/walk_home_free_use.sh) loads a copy of `free_use_d46.ron` with `--home --continue --home-save`, shoots `close_open`, builds Season Board and then Fallow Trim from the close dialog's first row at (640, 300), shoots `board_free` and `trim_paid`, presses "Close the Month" at (640, 460) and shoots `summary`. It requires both button `UseBuilt` lines, `MonthClosed`, the save and the summary lines `aether 965`, `aim hearth 57 of 58 missed`, `aim guard 61 of 60 met` and `aim purse 965 of 300 met`. Its second run, `home-free-use-reload`, continues from the closed save and requires the closed line, then day 1.
+The [Call walk](tools/walk_home_call.sh) starts a new Month with `--home --new --home-debug --home-script` at `--speed 16`, files Planet on the Tender card at tick 2341, passes Nadia's box and the Sealing banner with Return, shoots `proved`, `nadia`, `banner` and `gate`, and requires both `TenderFiled` lines, one `Called`, the gate prompt and the gate save at tick 3600, and no `Game ready`. It then applies an explicit Home report to the `tender_each_area_planet` fixture with `af-headless home-run --report`, as deterministic fixture evidence; the live match round trip is not part of this walk.
 The [Rock City walk](tools/walk_rock_preview.sh) exercises lighting, sky,
 the Home panels and the return from battle. The [firefight walk](tools/walk_firefight.sh)
 checks squad selection and orders in Plateau Firefight.

@@ -2,7 +2,7 @@ use crate::{
     ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
     ledger::Job,
-    measures::CauseLine,
+    measures::{BuildFrom, CauseLine},
     time::{Day, HomeTick},
     weighing::{ResultName, WeighingReport},
 };
@@ -25,6 +25,9 @@ pub enum HomeAction {
     GoToWeighing,
     RecordWeighing(WeighingReport),
     StartWeighing,
+    BuildUse { use_id: String },
+    CloseMonth,
+    PickLead { card: String },
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -60,6 +63,9 @@ pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
         | HomeAction::FileTender { .. } => false,
         HomeAction::GoToWeighing => *prompt == Prompt::Call,
         HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => *prompt == Prompt::AwaitResult,
+        HomeAction::BuildUse { .. } => *prompt == Prompt::FreeUse,
+        HomeAction::CloseMonth => *prompt == Prompt::Close,
+        HomeAction::PickLead { .. } => matches!(prompt, Prompt::Leads { .. }),
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
@@ -140,5 +146,37 @@ pub enum HomeEvent {
     Called,
     WeighingRecorded {
         result: ResultName,
+    },
+    // M13: the Say (HA 3.14).
+    SayRead {
+        holder: Option<Faction>,
+        area: Area,
+    },
+    UseBuilt {
+        use_id: String,
+        from: BuildFrom,
+    },
+    MarkSet {
+        mark: String,
+    },
+    AetherBanked {
+        aether: af_sim::fixed::Aether60,
+    },
+    RingBurned {
+        left: u16,
+    },
+    LampOut,
+    // M14: the Echo and the close (HA 3.14).
+    EchoFired,
+    MonthClosed,
+    // M16: the question's leads (HA 3.14).
+    LeadsDrawn {
+        project: ProjectId,
+        leads: Vec<String>,
+    },
+    LeadPicked {
+        project: ProjectId,
+        card: String,
+        by_default: bool,
     },
 }

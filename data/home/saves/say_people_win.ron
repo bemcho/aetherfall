@@ -1,0 +1,218 @@
+(
+    format: 1,
+    game: "aetherfall-home",
+    data_hash: 8097651582944564994,
+    setup: (
+        age_seed: 1,
+        fast_from_start: false,
+    ),
+    state: (
+        tick: 3601,
+        ledger: (
+            day: 16,
+            fast_unlocked: true,
+            prompts: [
+                Say,
+            ],
+            aether: 47100,
+            discoveries: {
+                "PLA-1a": Free,
+                "PLA-1b": Free,
+                "PLA-1c": Free,
+                "PLA-2a": Free,
+                "PLA-2b": Free,
+                "PLA-2c": Covenanted,
+                "PLA-2d": Open,
+            },
+            benches: ((
+                id: 0,
+                project: None,
+                away: None,
+            ), (
+                id: 1,
+                project: Some(3),
+                away: None,
+            )),
+            projects: {
+                3: (
+                    id: 3,
+                    job: MendingNets,
+                    bench: Some(1),
+                    done: 5,
+                    needed: 10,
+                    trial_after: None,
+                    trial_fired: false,
+                    aether_paid: 0,
+                    started_day: 10,
+                ),
+            },
+            next_project: 4,
+            shelves: [],
+            readied: [],
+            nets_rounds: 1,
+            measures: (
+                hearth: 58,
+                guard: 59,
+                accord: 50,
+            ),
+            start_measures: (
+                hearth: 55,
+                guard: 60,
+                accord: 50,
+            ),
+            trust: (
+                tidewardens: 51,
+                ironcrown: 49,
+            ),
+            causes: [
+                (
+                    day: 16,
+                    measure: Hearth,
+                    delta: 3,
+                    cause: Use(
+                        use_id: "PLA-2c.People",
+                        from: Say,
+                    ),
+                ),
+                (
+                    day: 16,
+                    measure: Guard,
+                    delta: -1,
+                    cause: Use(
+                        use_id: "PLA-2c.People",
+                        from: Say,
+                    ),
+                ),
+            ],
+            tenders: [
+                (
+                    discovery: "PLA-2c",
+                    faction: Tidewardens,
+                    area: People,
+                    day_filed: 10,
+                    by_keepers: false,
+                ),
+                (
+                    discovery: "PLA-2c",
+                    faction: Ironcrown,
+                    area: Science,
+                    day_filed: 11,
+                    by_keepers: false,
+                ),
+            ],
+            weighing: Some((
+                kind: Discovery,
+                lane: Player,
+                tenders: ((
+                    discovery: "PLA-2c",
+                    faction: Tidewardens,
+                    area: People,
+                    day_filed: 10,
+                    by_keepers: false,
+                ), (
+                    discovery: "PLA-2c",
+                    faction: Ironcrown,
+                    area: Science,
+                    day_filed: 11,
+                    by_keepers: false,
+                )),
+                day: 15,
+                ground: "Cinder Strait",
+                arena: BareGround,
+                report: Some((
+                    winner: Some(Tidewardens),
+                    reason: CommandCore,
+                    end_tick: 10,
+                    standing: (
+                        tidewardens: 1050,
+                        ironcrown: 450,
+                    ),
+                    anchors_destroyed: (
+                        tidewardens: 3,
+                        ironcrown: 2,
+                    ),
+                    hands_lost: (
+                        tidewardens: 2,
+                        ironcrown: 3,
+                    ),
+                    aether_at_bell: (
+                        tidewardens: 410,
+                        ironcrown: 380,
+                    ),
+                )),
+                result: Some(Carried),
+            )),
+            weighing_starts: 1,
+            covenant: Some((
+                discovery: "PLA-2c",
+                area: People,
+                use_id: "PLA-2c.People",
+                say_holder: Tidewardens,
+                first_holders: [
+                    Tidewardens,
+                ],
+                day_begun: 16,
+                length_days: 30,
+                rider: None,
+                breached: false,
+                weighed: true,
+                rings_left: 30,
+                out: false,
+            )),
+            built: [
+                (
+                    use_id: "PLA-2c.People",
+                    from: Say,
+                    day: 16,
+                ),
+            ],
+            marks: [
+                "Open Almanac",
+            ],
+            echo: Queued(
+                day: 35,
+            ),
+            dissents: (
+                tidewardens: 0,
+                ironcrown: 1,
+            ),
+            notes: {
+                (Ironcrown, ENG): 2,
+                (Tidewardens, PLA): 3,
+            },
+            tally_line: Some((
+                day: 15,
+                discovery: "PLA-2c",
+                tenders: ((
+                    discovery: "PLA-2c",
+                    faction: Tidewardens,
+                    area: People,
+                    day_filed: 10,
+                    by_keepers: false,
+                ), (
+                    discovery: "PLA-2c",
+                    faction: Ironcrown,
+                    area: Science,
+                    day_filed: 11,
+                    by_keepers: false,
+                )),
+                result: Carried,
+                standing: (
+                    tidewardens: 1050,
+                    ironcrown: 450,
+                ),
+                say_holder: Some(Tidewardens),
+            )),
+            closed: false,
+            age_seed: 1,
+            pack: Some((
+                id: "slice",
+                version: (0, 0, 0),
+                content_hash: "sha256:2f554eda7b99c60fe75f3689c13d1085b4dfdf906ba4b1f5960dfba0698270ac",
+            )),
+            question: None,
+            draws: {},
+            cards_met: [],
+        ),
+    ),
+)

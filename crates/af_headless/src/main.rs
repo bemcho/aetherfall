@@ -23,7 +23,14 @@ const USAGE: &str = "usage: af-headless replay <LOG> [--hashes FILE] [--until TI
 #[derive(Debug)]
 enum RunError {
     Input(String),
-    Verification { stdout: String, message: String },
+    Verification {
+        stdout: String,
+        message: String,
+    },
+    /// A check whose printout already ends in the reason it failed.
+    CheckFailed {
+        stdout: String,
+    },
 }
 
 impl From<String> for RunError {
@@ -44,6 +51,10 @@ fn main() -> ExitCode {
             eprintln!("{message}");
             ExitCode::from(1)
         }
+        Err(RunError::CheckFailed { stdout }) => {
+            print!("{stdout}");
+            ExitCode::from(1)
+        }
         Err(RunError::Input(message)) => {
             eprintln!("{message}");
             ExitCode::from(2)
@@ -56,7 +67,7 @@ fn run(args: &[String]) -> Result<String, RunError> {
         .split_first()
         .map(|(command, rest)| (command.as_str(), rest))
     {
-        Some((sub @ ("home-run" | "home-replay" | "home-rerecord"), args)) => {
+        Some((sub @ ("home-run" | "home-replay" | "home-rerecord" | "draws"), args)) => {
             homes::run_home(sub, args)
         }
         Some(("replay", args)) => replay(args),

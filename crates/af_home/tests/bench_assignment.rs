@@ -131,7 +131,7 @@ fn held_research_commands_replay_through_stop_resume_and_proof() {
     live.step(&[]);
 
     let log = HomeLog::from_text(&log.to_text()).unwrap();
-    let mut replay = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+    let mut replay = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
     replay_steps(&mut replay, &log, live.tick(), |tick, replay| {
         if tick == stopped_at {
             assert!(
@@ -155,6 +155,7 @@ fn new_home() -> HomeSim {
             age_seed: 1,
             fast_from_start: false,
         },
+        None,
     )
     .unwrap()
 }

@@ -1,0 +1,476 @@
+//! The Month's summary card as a model: the Say, the measures at the start and the end, the
+//! four Aims, the Month's counts, the sealed card and the Age seed (HA 3.12, V2 L1552 and L1553,
+//! V3 L6060 and L6061).
+
+use crate::{
+    data::{AimRules, HomeData},
+    ids::PerFaction,
+    ledger::{HomeState, Ledger, TallyLine},
+    measures::Measures,
+    weighing::ResultName,
+};
+use af_cards::use_row::{Area, Field};
+use af_sim::{
+    fixed::{AETHER60_PER_AETHER, Aether60},
+    ids::Faction,
+};
+
+/// The targets the start card sets for the end of the Month (V2 L1552, V3 L6060).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Aim {
+    Hearth,
+    Guard,
+    Purse,
+    Question,
+}
+
+impl Aim {
+    /// The word a summary line names the Aim by.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Hearth => "hearth",
+            Self::Guard => "guard",
+            Self::Purse => "purse",
+            Self::Question => "question",
+        }
+    }
+}
+
+/// One Aim at the close: what the Month reached against the target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AimResult {
+    pub aim: Aim,
+    pub value: i64,
+    pub target: i64,
+    pub met: bool,
+}
+
+/// What the summary card shows at the dawn of day 46 (V2 L1553).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Summary {
+    /// The Say's holder, area and use id.
+    pub say: Option<(Faction, Area, String)>,
+    pub result: Option<ResultName>,
+    pub start: Measures,
+    pub end: Measures,
+    pub aims: Vec<AimResult>,
+    pub aether: Aether60,
+    pub dissents: PerFaction<u16>,
+    pub hands_lost: PerFaction<u16>,
+    pub notes_pla: u16,
+    pub mark: Option<String>,
+    pub tally: Option<TallyLine>,
+    /// Always 0 in the slice; shown as "Soundings built: 0 of 3" (H37).
+    pub soundings_built: u8,
+    /// The proved card's id, "Sealed for next Month" (V3 L6061).
+    pub sealed: Option<String>,
+    pub age_seed: u64,
+}
+
+/// The summary of a closed Month; `None` until "Close the Month" is pressed.
+pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
+    let ledger = &state.ledger;
+    if !ledger.closed {
+        return None;
+    }
+    let sealed = sealed_card(ledger);
+    let mut aims = aim_results(
+        &ledger.measures,
+        ledger.aether,
+        purse_target(state, data),
+        &data.aims,
+    );
+    aims.push(question_aim(sealed.as_deref()));
+    Some(Summary {
+        say: say_of(ledger),
+        result: ledger.weighing.as_ref().and_then(|w| w.result),
+        start: ledger.start_measures,
+        end: ledger.measures,
+        aims,
+        aether: ledger.aether,
+        dissents: ledger.dissents,
+        hands_lost: hands_lost_of(ledger),
+        notes_pla: notes_pla_of(ledger),
+        mark: ledger.marks.iter().next().cloned(),
+        tally: ledger.tally_line.clone(),
+        soundings_built: 0,
+        sealed,
+        age_seed: ledger.age_seed,
+    })
+}
+
+/// The whole Aether the purse Aim asks for, lowered once a question was funded (H21).
+pub fn purse_target(state: &HomeState, data: &HomeData) -> i64 {
+    let target = if state.ledger.question.is_some() {
+        data.aims.purse_with_question_aether
+    } else {
+        data.aims.purse_aether
+    };
+    i64::from(target)
+}
+
+/// The Hearth, Guard and Purse Aims, in that order (V2 L1552); the purse counts whole Aether.
+pub fn aim_results(
+    end: &Measures,
+    aether: Aether60,
+    purse_target: i64,
+    rules: &AimRules,
+) -> Vec<AimResult> {
+    vec![
+        aim_result(Aim::Hearth, end.hearth.into(), rules.hearth.into()),
+        aim_result(Aim::Guard, end.guard.into(), rules.guard.into()),
+        aim_result(Aim::Purse, aether / AETHER60_PER_AETHER, purse_target),
+    ]
+}
+
+/// "A question asked and answered": met once a card is proved (V3 L6060).
+fn question_aim(sealed: Option<&str>) -> AimResult {
+    aim_result(Aim::Question, sealed.is_some().into(), 1)
+}
+
+fn aim_result(aim: Aim, value: i64, target: i64) -> AimResult {
+    AimResult {
+        aim,
+        value,
+        target,
+        met: value >= target,
+    }
+}
+
+/// The picked card of a proved question.
+fn sealed_card(ledger: &Ledger) -> Option<String> {
+    let question = ledger.question.as_ref()?;
+    question.pick.clone().filter(|_| question.proved)
+}
+
+fn say_of(ledger: &Ledger) -> Option<(Faction, Area, String)> {
+    let covenant = ledger.covenant.as_ref()?;
+    Some((covenant.say_holder, covenant.area, covenant.use_id.clone()))
+}
+
+fn hands_lost_of(ledger: &Ledger) -> PerFaction<u16> {
+    let report = ledger.weighing.as_ref().and_then(|w| w.report.as_ref());
+    report.map(|r| r.hands_lost).unwrap_or_default()
+}
+
+fn notes_pla_of(ledger: &Ledger) -> u16 {
+    let key = (Faction::Tidewardens, Field::PLA);
+    ledger.notes.get(&key).copied().unwrap_or(0)
+}
+
+/// The Age seed as it is shown everywhere: "0x" and 16 upper-case hex digits (HA 3.12).
+pub fn format_seed(seed: u64) -> String {
+    format!("0x{seed:016X}")
+}
+
+/// The summary as plain lines for `af-headless` and the app log (HA 3.12): M14's lines, then
+/// M16's question, sealed card and Age seed.
+pub fn summary_lines(s: &Summary) -> Vec<String> {
+    let mut lines = vec![say_line(s), result_line(s)];
+    lines.extend(measure_lines(s));
+    let is_question = |a: &&AimResult| a.aim == Aim::Question;
+    lines.extend(s.aims.iter().filter(|a| !is_question(a)).map(aim_line));
+    lines.push(format!("aether {}", s.aether / AETHER60_PER_AETHER));
+    lines.push(per_faction_line("dissents", s.dissents));
+    lines.push(per_faction_line("hands", s.hands_lost));
+    lines.push(format!("notes PLA {}", s.notes_pla));
+    lines.push(format!("mark {}", s.mark.as_deref().unwrap_or("none")));
+    lines.push(tally_text(s.tally.as_ref()));
+    lines.extend(s.aims.iter().filter(is_question).map(aim_line));
+    lines.push(format!("sealed {}", s.sealed.as_deref().unwrap_or("none")));
+    lines.push(format!("age_seed {}", format_seed(s.age_seed)));
+    lines
+}
+
+fn say_line(s: &Summary) -> String {
+    match &s.say {
+        Some((holder, area, use_id)) => format!("say {holder:?} {area:?} {use_id}"),
+        None => "say none".into(),
+    }
+}
+
+fn result_line(s: &Summary) -> String {
+    match s.result {
+        Some(result) => format!("result {result:?}"),
+        None => "result none".into(),
+    }
+}
+
+fn measure_lines(s: &Summary) -> [String; 3] {
+    let (start, end) = (s.start, s.end);
+    [
+        format!("hearth {} {}", start.hearth, end.hearth),
+        format!("guard {} {}", start.guard, end.guard),
+        format!("accord {} {}", start.accord, end.accord),
+    ]
+}
+
+fn aim_line(a: &AimResult) -> String {
+    let verdict = if a.met { "met" } else { "missed" };
+    format!("aim {} {} of {} {verdict}", a.aim.word(), a.value, a.target)
+}
+
+fn per_faction_line(name: &str, counts: PerFaction<u16>) -> String {
+    format!(
+        "{name} tidewardens {} ironcrown {}",
+        counts.tidewardens, counts.ironcrown
+    )
+}
+
+fn tally_text(tally: Option<&TallyLine>) -> String {
+    let Some(t) = tally else {
+        return "tally none".into();
+    };
+    format!(
+        "tally day {} {} {:?} {} {}",
+        t.day, t.discovery, t.result, t.standing.tidewardens, t.standing.ironcrown
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        command::HomeAction,
+        ids::{BenchId, PlotId},
+        jobs::JobChoice,
+        sim::HomeSim,
+        testkit::{
+            act, act_nothing, build, carried, close, dismiss_start_card, home, refusal,
+            run_to_close, run_to_dawn, to_covenant,
+        },
+    };
+    use af_sim::fixed::aether;
+
+    fn assert_accepted(sim: &mut HomeSim, action: HomeAction) {
+        let refused = refusal(&act(sim, action.clone()));
+        assert_eq!(refused, None, "{action:?} at tick {}", sim.tick());
+    }
+
+    fn place_both_shelves(sim: &mut HomeSim) {
+        assert_accepted(sim, HomeAction::PlaceShelf { plot: PlotId(0) });
+        assert_accepted(sim, HomeAction::PlaceShelf { plot: PlotId(1) });
+    }
+
+    #[test]
+    fn aims_are_met_at_exactly_58_60_and_300() {
+        let r = HomeData::builtin().unwrap().aims; // no struct literal: M16 appends a field to AimRules
+        assert_eq!((r.hearth, r.guard, r.purse_aether), (58, 60, 300));
+        let m = |h, g| Measures {
+            hearth: h,
+            guard: g,
+            accord: 50,
+        };
+        assert!(
+            aim_results(&m(58, 60), aether(300), 300, &r)
+                .iter()
+                .all(|a| a.met)
+        );
+        let miss = aim_results(&m(57, 59), aether(300) - 1, 300, &r); // 299 and 59/60 is 299 whole
+        assert_eq!(
+            miss.iter().map(|a| (a.value, a.met)).collect::<Vec<_>>(),
+            [(57, false), (59, false), (299, false)]
+        );
+    }
+
+    /// One row of the V2 14.2 Aims table: the area named, the buttons built, Hearth and Guard at
+    /// the close, Hearth Aim met, Guard Aim met.
+    type AimsTableRow = (Area, &'static [&'static str], i32, i32, bool, bool);
+
+    /// V2 Home 14.2 L1584-L1590: both Garden shelves, no Hearth-costing event, the Say won by the Tidewardens.
+    #[test]
+    fn the_aims_table_of_v2_14_2_holds() {
+        // T13, R101
+        let rows: [AimsTableRow; 10] = [
+            (Area::People, &[], 61, 59, true, false),
+            (Area::People, &["PLA-2c.Planet"], 60, 60, true, true), // met, and only with the Trim
+            (Area::People, &["PLA-2c.Science"], 61, 59, true, false),
+            (
+                Area::People,
+                &["PLA-2c.Planet", "PLA-2c.Science"],
+                60,
+                60,
+                true,
+                true,
+            ),
+            (Area::Science, &[], 57, 61, false, true),
+            (Area::Science, &["PLA-2c.People"], 58, 60, true, true), // met
+            (
+                Area::Science,
+                &["PLA-2c.People", "PLA-2c.Planet"],
+                57,
+                61,
+                false,
+                true,
+            ), // with the Trim as well: missed
+            (Area::Planet, &[], 56, 62, false, true),
+            (Area::Planet, &["PLA-2c.People"], 57, 61, false, true), // missed by 1
+            (
+                Area::Planet,
+                &["PLA-2c.People", "PLA-2c.Science"],
+                57,
+                61,
+                false,
+                true,
+            ), // missed on every line
+        ];
+        for (area, builds, hearth, guard, h_met, g_met) in rows {
+            let mut sim = home();
+            to_covenant(&mut sim, area, carried(Faction::Tidewardens));
+            act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
+            act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(1) });
+            run_to_close(&mut sim);
+            for id in builds {
+                assert_eq!(refusal(&act(&mut sim, build(id))), None, "{area:?} {id}");
+            }
+            act(&mut sim, HomeAction::CloseMonth);
+            let s = sim.summary().unwrap();
+            assert_eq!(
+                (s.end.hearth, s.end.guard),
+                (hearth, guard),
+                "{area:?} {builds:?}"
+            );
+            assert_eq!(
+                (s.aims[0].met, s.aims[1].met),
+                (h_met, g_met),
+                "{area:?} {builds:?}"
+            );
+        }
+    }
+
+    /// `free_use_close`'s play: a Science Say the Tidewardens win close, both shelves and Bench 1
+    /// readying Season Board on day 16, Season Board then Fallow Trim built after the dawn step
+    /// of day 31, and the Month closed at the dawn of 46.
+    fn free_use_close_play() -> HomeSim {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::Science, close(Faction::Tidewardens));
+        place_both_shelves(&mut sim);
+        let ready_season_board = HomeAction::Assign {
+            bench: BenchId(0),
+            job: JobChoice::ReadyUse {
+                use_id: "PLA-2c.People".into(),
+            },
+        };
+        assert_accepted(&mut sim, ready_season_board);
+        run_to_dawn(&mut sim, 31);
+        act_nothing(&mut sim); // the dawn step of day 31
+        assert_accepted(&mut sim, build("PLA-2c.People"));
+        assert_accepted(&mut sim, build("PLA-2c.Planet"));
+        run_to_close(&mut sim);
+        assert_accepted(&mut sim, HomeAction::CloseMonth);
+        sim
+    }
+
+    #[test]
+    fn the_summary_holds_v2s_lines() {
+        // V2 L1553
+        let sim = free_use_close_play();
+        let s = sim.summary().unwrap();
+        assert_eq!(
+            s.say,
+            Some((Faction::Tidewardens, Area::Science, "PLA-2c.Science".into()))
+        );
+        assert_eq!(s.result, Some(ResultName::WeighedClose));
+        assert_eq!(
+            (s.start.hearth, s.start.guard, s.start.accord),
+            (55, 60, 50)
+        );
+        assert_eq!(s.aims.len(), 4);
+        assert_eq!(
+            (
+                s.dissents.ironcrown,
+                s.notes_pla,
+                s.mark.clone(),
+                s.soundings_built
+            ),
+            (1, 3, None, 0)
+        );
+        assert_eq!(s.tally, sim.ledger().tally_line);
+    }
+
+    #[test]
+    fn summary_lines_say_none_without_a_covenant() {
+        // M14 Task 6's Month without a covenant: Long Count never assigned.
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        run_to_close(&mut sim);
+        assert_accepted(&mut sim, HomeAction::CloseMonth);
+        let lines = summary_lines(&sim.summary().unwrap());
+        assert_eq!(lines[..2], ["say none", "result none"]);
+        assert!(lines.iter().any(|l| l == "mark none"));
+        assert!(lines.iter().any(|l| l == "tally none"));
+    }
+
+    #[test]
+    fn summary_lines_follow_ha_3_12s_order_and_words() {
+        let at = |hearth, guard| Measures {
+            hearth,
+            guard,
+            accord: 50,
+        };
+        let rules = HomeData::builtin().unwrap().aims;
+        let mut aims = aim_results(&at(58, 60), aether(299) + 59, 300, &rules);
+        aims.push(question_aim(Some("test:w2")));
+        let s = Summary {
+            say: Some((Faction::Tidewardens, Area::Science, "PLA-2c.Science".into())),
+            result: Some(ResultName::WeighedClose),
+            start: at(55, 60),
+            end: at(58, 60),
+            aims,
+            aether: aether(299) + 59,
+            dissents: PerFaction {
+                tidewardens: 0,
+                ironcrown: 1,
+            },
+            hands_lost: PerFaction {
+                tidewardens: 2,
+                ironcrown: 3,
+            },
+            notes_pla: 3,
+            mark: Some("Open Almanac".into()),
+            tally: None,
+            soundings_built: 0,
+            sealed: Some("test:w2".into()),
+            age_seed: 0x0A37_F0E5_D00D_2026,
+        };
+        assert_eq!(
+            summary_lines(&s),
+            [
+                "say Tidewardens Science PLA-2c.Science",
+                "result WeighedClose",
+                "hearth 55 58",
+                "guard 60 60",
+                "accord 50 50",
+                "aim hearth 58 of 58 met",
+                "aim guard 60 of 60 met",
+                "aim purse 299 of 300 missed",
+                "aether 299",
+                "dissents tidewardens 0 ironcrown 1",
+                "hands tidewardens 2 ironcrown 3",
+                "notes PLA 3",
+                "mark Open Almanac",
+                "tally none",
+                "aim question 1 of 1 met",
+                "sealed test:w2",
+                "age_seed 0x0A37F0E5D00D2026",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_age_seed_is_shown_as_16_upper_case_hex_digits() {
+        assert_eq!(format_seed(0x0A37_F0E5_D00D_2026), "0x0A37F0E5D00D2026"); // MOCK SummaryCard
+        assert_eq!(format_seed(1), "0x0000000000000001");
+    }
+
+    #[test]
+    fn there_is_no_summary_before_the_close() {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::Science, carried(Faction::Tidewardens));
+        assert_eq!(sim.summary(), None);
+        run_to_close(&mut sim);
+        assert_eq!(sim.summary(), None);
+        assert_accepted(&mut sim, HomeAction::CloseMonth);
+        assert!(sim.summary().is_some());
+    }
+}

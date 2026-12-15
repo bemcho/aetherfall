@@ -1,14 +1,19 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
+    covenant::{self, UseButton},
     data::HomeData,
     docket::{self, CovenantView, DocketDay},
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
+    question,
+    save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
+    summary::{self, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
     weighing,
 };
+use af_cards::pack::{PackStamp, SlicePack};
 use af_sim::hash::Fnv64;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -29,14 +34,40 @@ impl std::fmt::Display for HomeSetupError {
     }
 }
 impl std::error::Error for HomeSetupError {}
+
+/// Refuses a save made with a pack of other content than the installed one (HA 3.16). No pack
+/// on both sides is a match.
+fn check_pack(
+    saved: Option<&PackStamp>,
+    installed: Option<&SlicePack>,
+) -> Result<(), HomeSetupError> {
+    let saved = saved.map(|stamp| stamp.content_hash.as_str());
+    let installed = installed.map(|pack| pack.pack.content_hash.as_str());
+    if saved == installed {
+        return Ok(());
+    }
+    Err(HomeSetupError {
+        message: format!(
+            "save was made with pack {}, the installed pack is {}",
+            saved.unwrap_or("none"),
+            installed.unwrap_or("none")
+        ),
+    })
+}
+
 pub struct HomeSim {
     data: HomeData,
     setup: HomeSetup,
     state: HomeState,
     events: Vec<HomeEvent>,
+    pack: Option<SlicePack>,
 }
 impl HomeSim {
-    pub fn new(data: HomeData, setup: &HomeSetup) -> Result<Self, HomeSetupError> {
+    pub fn new(
+        data: HomeData,
+        setup: &HomeSetup,
+        pack: Option<SlicePack>,
+    ) -> Result<Self, HomeSetupError> {
         let measures = data.start.measures();
         let ledger = Ledger {
             day: 1,
@@ -79,25 +110,61 @@ impl HomeSim {
             dissents: Default::default(),
             notes: Default::default(),
             tally_line: None,
+            closed: false,
+            age_seed: setup.age_seed,
+            pack: pack.as_ref().map(SlicePack::stamp),
+            question: None,
+            draws: Default::default(),
+            cards_met: Default::default(),
         };
         let state = HomeState { tick: 0, ledger };
-        Ok(Self::from_state(data, setup.clone(), state))
+        Ok(Self::from_state(data, setup.clone(), state, pack))
     }
 
-    /// A sim standing at `state`, with no events yet.
-    pub(crate) fn from_state(data: HomeData, setup: HomeSetup, state: HomeState) -> Self {
+    /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
+    /// Refuses a save of another format or game, or one made with other home data or another
+    /// pack (H48).
+    pub fn from_save(
+        data: HomeData,
+        save: SaveFile,
+        pack: Option<SlicePack>,
+    ) -> Result<Self, HomeSetupError> {
+        save.check_loadable(data.hash())
+            .map_err(|message| HomeSetupError { message })?;
+        check_pack(save.state.ledger.pack.as_ref(), pack.as_ref())?;
+        Ok(Self::from_state(data, save.setup, save.state, pack))
+    }
+
+    /// The save file of this home as it stands now (HA 3.16).
+    pub fn save(&self) -> SaveFile {
+        SaveFile {
+            format: SAVE_FORMAT,
+            game: SAVE_GAME.into(),
+            data_hash: self.data.hash(),
+            setup: self.setup.clone(),
+            state: self.state.clone(),
+        }
+    }
+
+    /// A sim standing at `state` on `pack`, with no events yet.
+    pub(crate) fn from_state(
+        data: HomeData,
+        setup: HomeSetup,
+        state: HomeState,
+        pack: Option<SlicePack>,
+    ) -> Self {
         Self {
             data,
             setup,
             state,
             events: vec![],
+            pack,
         }
     }
 
     pub fn step(&mut self, commands: &[HomeCommand]) {
-        self.begin_step();
-        self.apply_commands(commands);
-        if self.blocked() {
+        self.apply_held(commands);
+        if self.clock_stopped() {
             return;
         }
         if tick_of_day(self.tick()) == 0 {
@@ -105,7 +172,12 @@ impl HomeSim {
         }
         if tick_of_day(self.tick()) == crate::time::DUSK_TICK {
             crate::purse::bank_at_dusk(&mut self.state, &self.data, &mut self.events);
-            jobs::credit_at_dusk(&mut self.state, &self.data, &mut self.events);
+            jobs::credit_at_dusk(
+                &mut self.state,
+                &self.data,
+                &mut self.events,
+                self.pack.as_ref(),
+            );
             jobs::complete_at_dusk(&mut self.state, &self.data, &mut self.events);
         }
         self.state.tick += 1;
@@ -114,14 +186,18 @@ impl HomeSim {
     /// Clears the previous events and applies commands stamped with the current
     /// tick without advancing the clock or running dawn and dusk rules.
     pub fn apply_held(&mut self, commands: &[HomeCommand]) {
-        self.begin_step();
+        self.events.clear();
+        // A closed Month takes no command and never moves again (HA 3.15 step 1).
+        if self.ledger().closed {
+            return;
+        }
+        weighing::open_gate(&mut self.state, &mut self.events);
         self.apply_commands(commands);
     }
 
-    fn begin_step(&mut self) {
-        self.events.clear();
-        // M14 Task 6 checks Ledger::closed here, after clearing events.
-        weighing::open_gate(&mut self.state, &mut self.events);
+    /// A blocking prompt holds the clock; a closed Month stops it for good (HA 3.15 steps 1, 3).
+    fn clock_stopped(&self) -> bool {
+        self.ledger().closed || self.blocked()
     }
 
     fn apply_commands(&mut self, commands: &[HomeCommand]) {
@@ -160,6 +236,13 @@ impl HomeSim {
                 &mut self.events,
                 report.clone(),
             )?,
+            HomeAction::BuildUse { use_id } => {
+                covenant::build_use(&mut self.state, &self.data, &mut self.events, use_id)?
+            }
+            HomeAction::CloseMonth => covenant::close_month(&mut self.state, &mut self.events),
+            HomeAction::PickLead { card } => {
+                question::pick(&mut self.state, &mut self.events, card)?
+            }
         }
         Ok(())
     }
@@ -171,32 +254,92 @@ impl HomeSim {
             self.state.ledger.prompts.push(Prompt::StartCard);
             self.events.push(HomeEvent::PromptOpened(Prompt::StartCard));
         }
+        // Dawn item 2 (HA 3.15): M17's event calls go before the Echo, which comes last.
+        covenant::echo_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
-        jobs::trial_check_at_dawn(&mut self.state, &self.data, &mut self.events);
+        question::default_pick_at_dawn(&mut self.state, &mut self.events);
+        jobs::trial_check_at_dawn(
+            &mut self.state,
+            &self.data,
+            &mut self.events,
+            self.pack.as_ref(),
+        );
         crate::shelf::appear_at_dawn(&mut self.state, &self.data, &mut self.events);
         tender::keepers_at_dawn(&mut self.state, &self.data, &mut self.events);
         tender::rival_at_dawn(&mut self.state, &self.data, &mut self.events);
         weighing::call_at_dawn(&mut self.state, &mut self.events);
+        covenant::say_at_dawn(&mut self.state, &self.data, &mut self.events);
+        covenant::burn_at_dawn(&mut self.state, &self.data, &mut self.events);
+        covenant::close_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
-        jobs::offers(&self.state, &self.data, bench)
+        jobs::offers(&self.state, &self.data, self.pack.as_ref(), bench)
     }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
+        if self.ledger().closed {
+            return Err(HomeRefusal::MonthClosed);
+        }
         match action {
-            _ if self.ledger().prompts.iter().any(|p| answers(action, p)) => Ok(()),
+            // A button build answers the free-use prompt yet keeps its own refusals (HA 3.9).
+            HomeAction::BuildUse { use_id } => {
+                self.check_not_held(action)?;
+                covenant::check_build_use(&self.state, &self.data, use_id)
+            }
+            HomeAction::CloseMonth => covenant::check_close(&self.state),
+            // The leads card takes one pick, and is put away only after it (HA 3.11).
+            HomeAction::PickLead { card } => {
+                self.check_not_held(action)?;
+                question::check_pick(&self.state, card)
+            }
+            HomeAction::Dismiss(Prompt::Leads { project }) => {
+                self.check_not_held(action)?;
+                question::check_dismiss_leads(&self.state, *project)
+            }
+            _ if self.answers_an_open_prompt(action) => Ok(()),
             _ if self.blocked() => Err(HomeRefusal::Blocked),
             HomeAction::PlaceShelf { plot } => {
                 crate::shelf::check_place(&self.state, &self.data, *plot)
             }
             HomeAction::Stop { bench } => jobs::check_stop(&self.state, &self.data, *bench),
             HomeAction::Assign { bench, job } => {
-                jobs::check_assign(&self.state, &self.data, *bench, job)
+                jobs::check_assign(&self.state, &self.data, self.pack.as_ref(), *bench, job)
             }
             HomeAction::FileTender { .. } => tender::check_file(&self.state, &self.data),
             HomeAction::Dismiss(_) => Err(HomeRefusal::NotOffered),
             HomeAction::GoToWeighing => Err(HomeRefusal::NotCalled),
             HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => Err(HomeRefusal::NoGate),
         }
+    }
+    fn answers_an_open_prompt(&self, action: &HomeAction) -> bool {
+        self.ledger().prompts.iter().any(|p| answers(action, p))
+    }
+    /// While a blocking prompt holds the clock, only an action that answers an open prompt passes.
+    fn check_not_held(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
+        if self.blocked() && !self.answers_an_open_prompt(action) {
+            return Err(HomeRefusal::Blocked);
+        }
+        Ok(())
+    }
+    /// The free-use buttons; empty until the lamp is out (HA 3.9).
+    pub fn buttons(&self) -> Vec<UseButton> {
+        covenant::buttons(&self.state, &self.data)
+    }
+
+    /// The Month's summary; `None` until "Close the Month" is pressed (HA 3.12).
+    pub fn summary(&self) -> Option<Summary> {
+        summary::summary(&self.state, &self.data)
+    }
+    /// The whole Aether the purse Aim asks for now (HA 3.12).
+    pub fn purse_target(&self) -> i64 {
+        summary::purse_target(&self.state, &self.data)
+    }
+    /// Whether Season Tables shortens the jobs started now (HA 3.9).
+    pub fn tables_in_effect(&self) -> bool {
+        covenant::tables_in_effect(&self.state, &self.data)
+    }
+    /// The last day a question can be asked and still be answered inside the Month (HA 3.11).
+    pub fn last_day_to_ask(&self) -> Day {
+        question::last_day_to_ask(&self.data, self.tables_in_effect())
     }
 
     pub fn income_per_day(&self) -> af_sim::fixed::Aether60 {
@@ -206,7 +349,7 @@ impl HomeSim {
     pub fn docket(&self) -> Vec<DocketDay> {
         docket::docket(&self.state, &self.data)
     }
-    /// The covenant the stack and lamp draw; `None` until M13.
+    /// The covenant the stack and lamp draw; `None` until the Say lights the lamp.
     pub fn covenant_view(&self) -> Option<CovenantView> {
         docket::covenant_view(&self.state, &self.data)
     }
@@ -228,6 +371,10 @@ impl HomeSim {
     }
     pub fn data(&self) -> &HomeData {
         &self.data
+    }
+    /// The card pack this home runs on; `None` when it was started without one.
+    pub fn pack(&self) -> Option<&SlicePack> {
+        self.pack.as_ref()
     }
     pub fn setup(&self) -> &HomeSetup {
         &self.setup
@@ -268,6 +415,7 @@ mod tests {
                 age_seed: 1,
                 fast_from_start,
             },
+            None,
         )
         .unwrap()
     }

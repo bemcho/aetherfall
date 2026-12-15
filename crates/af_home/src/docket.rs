@@ -1,7 +1,7 @@
 use crate::{
     data::HomeData,
     ids::{BenchId, PlotId, ProjectId},
-    ledger::{HomeState, Job, Project},
+    ledger::{Covenant, HomeState, Job, Project, Rider},
     time::{DUSK_TICK, Day, day_of, tick_of_day},
 };
 use af_cards::use_row::Area;
@@ -39,6 +39,8 @@ pub struct CovenantView {
     pub rings_left: u16,
     pub segments: u16,
     pub shorten: bool,
+    /// The faction the Say named; the lamp plate's second line (M13, V2 L1925).
+    pub say_holder: Faction,
 }
 
 /// The day the clock reads. The Ledger day is stamped by the dawn step, so at a
@@ -95,18 +97,57 @@ pub fn trial_day(state: &HomeState, _data: &HomeData, project: ProjectId) -> Opt
     Day::try_from(dawn).ok()
 }
 
-/// `None` until M13 adds the covenant field to the Ledger and reads it here.
-pub fn covenant_view(_state: &HomeState, _data: &HomeData) -> Option<CovenantView> {
-    None
+/// The covenant the stack row and the lamp draw, copied from the Ledger; `Some` from the Say on,
+/// an out lamp included (HA 3.13; removing the row at lamp-out is M14's).
+pub fn covenant_view(state: &HomeState, data: &HomeData) -> Option<CovenantView> {
+    let covenant = state.ledger.covenant.as_ref()?;
+    Some(CovenantView {
+        discovery: covenant.discovery.clone(),
+        use_id: covenant.use_id.clone(),
+        area: covenant.area,
+        first_holders: covenant.first_holders.clone(),
+        player_holds: covenant.first_holders.contains(&data.tender.finder),
+        rings_left: covenant.rings_left,
+        segments: data.covenant.segments,
+        shorten: covenant.rider == Some(Rider::Shorten),
+        say_holder: covenant.say_holder,
+    })
 }
 
-/// The Weighing peg on `weighing_day` from the moment the finder's Tender is filed (R64);
-/// M13 adds the covenant and lamp marks.
+/// The Weighing peg on `weighing_day` from the moment the finder's Tender is filed (R64), then
+/// the covenant days and the lamp-out peg (R34).
 pub(crate) fn later_marks(state: &HomeState, data: &HomeData) -> Vec<(Day, PegMark)> {
-    crate::tender::finders_tender(state, data)
-        .map(|_| (data.tender.weighing_day, PegMark::Weighing))
+    let weighing = crate::tender::finders_tender(state, data)
+        .map(|_| (data.tender.weighing_day, PegMark::Weighing));
+    let covenant = state
+        .ledger
+        .covenant
+        .as_ref()
+        .map(covenant_marks)
+        .unwrap_or_default();
+    weighing
         .into_iter()
+        .chain(covenant)
+        .filter(|(day, _)| (1..=data.clock.month_days).contains(day))
         .collect()
+}
+
+/// `Covenant` on each day the lamp burns, from the Say's day to the day before it goes out, and
+/// `LampOut` on the day its last ring burns: `day_begun + length_days`.
+fn covenant_marks(covenant: &Covenant) -> Vec<(Day, PegMark)> {
+    let lamp_out = covenant.day_begun.saturating_add(covenant.length_days);
+    (covenant.day_begun..lamp_out)
+        .map(|day| (day, PegMark::Covenant))
+        .chain([(lamp_out, PegMark::LampOut)])
+        .collect()
+}
+
+/// Ask a question never marks the strip (R109, HA 3.11).
+fn has_pegs(job: &Job) -> bool {
+    match job {
+        Job::Research { .. } | Job::MendingNets | Job::ReadyUse { .. } => true,
+        Job::AskQuestion => false,
+    }
 }
 
 /// Days 1 through `month_days`. Within a day the marks run Past or
@@ -136,13 +177,15 @@ pub fn docket(state: &HomeState, data: &HomeData) -> Vec<DocketDay> {
         let Some(project) = state.ledger.projects.get(&id) else {
             continue;
         };
+        if !has_pegs(&project.job) {
+            continue;
+        }
         let bench = bench.id;
         if let Some(end) = projected_end(state, data, id) {
-            match &project.job {
-                Job::MendingNets => nets_pay.push((end, PegMark::NetsPay { bench })),
-                Job::Research { .. } | Job::ReadyUse { .. } | Job::AskQuestion => {
-                    put(&mut days, end, PegMark::JobDone { bench });
-                }
+            if project.job == Job::MendingNets {
+                nets_pay.push((end, PegMark::NetsPay { bench }));
+            } else {
+                put(&mut days, end, PegMark::JobDone { bench });
             }
         }
         if let Some(day) = trial_day(state, data, id) {
@@ -178,13 +221,15 @@ fn put(days: &mut [DocketDay], day: Day, mark: PegMark) {
 mod tests {
     use super::*;
     use crate::{
-        command::{HomeAction, HomeEvent},
+        command::{HomeAction, HomeEvent, Prompt},
         jobs::{self, JobChoice},
         ledger::{Away, AwayReason, Shelf},
         sim::HomeSim,
         testkit::*,
         time::{BenchDays, dawn_of, dusk_of},
+        weighing::WeighingReport,
     };
+    use Faction::{Ironcrown as Ir, Tidewardens as Tw};
     fn started() -> HomeSim {
         let mut sim = home();
         start_day1(&mut sim);
@@ -446,18 +491,31 @@ mod tests {
         assert_eq!(docket(&state, sim.data())[4].marks, expected);
     }
     #[test]
-    fn bench_1_comes_before_bench_2_and_ask_a_question_is_a_job_done_peg() {
+    fn bench_1_comes_before_bench_2() {
         let sim = home();
         let mut state = state_of(&sim);
         let long_count_job = Job::Research {
             discovery: "PLA-2c".into(),
         };
-        working(&mut state, project(1, 1, Job::AskQuestion, 0, 3, None));
+        let ready_job = Job::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
+        };
+        working(&mut state, project(1, 1, ready_job, 0, 3, None));
         working(&mut state, project(2, 0, long_count_job, 0, 3, None));
         state.ledger.benches.swap(0, 1);
         let d = docket(&state, sim.data());
         assert_eq!(d[0].marks, [PegMark::Today]);
         assert_eq!(d[2].marks, [job_done(0), job_done(1)]);
+    }
+    #[test]
+    fn ask_a_question_has_no_job_done_and_no_trial_peg() {
+        // R109, HA 3.11
+        let sim = home();
+        let mut state = state_of(&sim);
+        let question = project(1, 0, Job::AskQuestion, 0, 10, Some(4));
+        working(&mut state, question);
+        assert_eq!(trial_day(&state, sim.data(), ProjectId(1)), Some(5));
+        assert!(pegs(&docket(&state, sim.data())).is_empty());
     }
     #[test]
     fn the_docket_ends_at_day_45() {
@@ -514,6 +572,83 @@ mod tests {
         assert!(weighing_days(&sim).is_empty());
         act(&mut sim, HomeAction::FileTender { area: Area::People });
         assert_eq!(weighing_days(&sim), [15]); // R64
+    }
+    /// A home at the Say: `area` filed, held at the gate and the match recorded as `report`, so
+    /// the Say has run at the dawn of day 16 and its card is open (M13 Task 5's `say`).
+    fn say_sim(area: Area, report: WeighingReport) -> HomeSim {
+        let mut sim = home();
+        to_gate(&mut sim, area);
+        let events = act(&mut sim, HomeAction::RecordWeighing(report));
+        assert_eq!(refusal(&events), None);
+        sim
+    }
+    /// The days of the Docket that carry `mark`.
+    fn days_marked(d: &[DocketDay], mark: PegMark) -> Vec<Day> {
+        d.iter()
+            .filter(|day| day.marks.contains(&mark))
+            .map(|day| day.day)
+            .collect()
+    }
+    #[test]
+    fn the_covenant_view_follows_the_ledger_from_the_say() {
+        let v = say_sim(Area::People, report_a()).covenant_view().unwrap();
+        assert_eq!(
+            (
+                v.use_id.as_str(),
+                v.area,
+                v.rings_left,
+                v.segments,
+                v.shorten,
+                v.player_holds,
+                v.say_holder
+            ),
+            ("PLA-2c.People", Area::People, 30, 30, false, true, Tw)
+        );
+        assert_eq!(v.discovery, "PLA-2c");
+    }
+    #[test]
+    fn an_ironcrown_say_still_reads_as_the_players() {
+        // R67
+        let v = say_sim(Area::People, report_b()).covenant_view().unwrap();
+        assert_eq!(
+            (v.say_holder, v.first_holders.clone(), v.player_holds),
+            (Ir, vec![Ir, Tw], true)
+        );
+    }
+    #[test]
+    fn a_weighed_close_view_is_shortened_with_15_rings() {
+        let v = say_sim(Area::Planet, report_c()).covenant_view().unwrap();
+        assert_eq!((v.shorten, v.rings_left, v.segments), (true, 15, 30));
+    }
+    #[test]
+    fn the_view_counts_down_one_ring_a_dawn() {
+        let mut sim = say_sim(Area::People, report_a());
+        let events = act(&mut sim, HomeAction::Dismiss(Prompt::Say));
+        assert_eq!(refusal(&events), None);
+        run_to_tick(&mut sim, dawn_of(18) + 1);
+        assert_eq!(sim.covenant_view().unwrap().rings_left, 28);
+    }
+    #[test]
+    fn the_docket_marks_the_covenant_days_and_a_shortened_lamp_out() {
+        // R34: the say_close_shorten state at the Say lights 15 rings, out at the dawn of day 31.
+        let d = say_sim(Area::Planet, report_c()).docket();
+        assert!(days_marked(&d, PegMark::Covenant).into_iter().eq(16..=30));
+        assert_eq!(days_marked(&d, PegMark::LampOut), [31]);
+        assert!(!d[31].marks.contains(&PegMark::Covenant));
+        // say_people_tidewardens: a full lamp; its lamp-out day 46 is the close, past the Docket.
+        let d = say_sim(Area::People, report_a()).docket();
+        assert!(days_marked(&d, PegMark::Covenant).into_iter().eq(16..=45));
+        assert!(days_marked(&d, PegMark::LampOut).is_empty());
+    }
+    #[test]
+    fn the_seams_stay_empty_before_the_say() {
+        let mut sim = home();
+        to_gate(&mut sim, Area::People);
+        assert_eq!(sim.covenant_view(), None);
+        assert_eq!(
+            later_marks(&state_of(&sim), sim.data()),
+            [(15, PegMark::Weighing)]
+        );
     }
     #[test]
     fn a_state_survives_the_testkit_round_trip() {
