@@ -48,7 +48,8 @@ use std::time::Duration;
 use af_cards::{tree::TreeEntry, use_row::Area};
 use af_home::{
     command::{HomeAction, HomeEvent, Prompt},
-    ledger::{Covenant, HomeState, Ledger, Tender},
+    docket::CovenantView,
+    ledger::{HomeState, Ledger, Tender},
     sim::HomeSim,
     tender::{self, TenderOption},
 };
@@ -198,6 +199,9 @@ struct CloseButton;
 /// The Say card: it shows while the Say prompt waits to be dismissed.
 #[derive(Component)]
 pub struct SayCard;
+
+#[derive(Component)]
+struct SayLamp;
 
 #[derive(Component)]
 struct ContinueButton;
@@ -540,13 +544,8 @@ fn open_say_card(
     }
     let words = say_card(game.sim.ledger(), game.sim.data(), &look.text)
         .expect("the Say opens its prompt after it makes the covenant");
-    let covenant = game
-        .sim
-        .ledger()
-        .covenant
-        .as_ref()
-        .expect("the Say has a covenant");
-    spawn_say_card(&mut commands, &theme, &look.text, &words, covenant);
+    let covenant = game.sim.covenant_view().expect("the Say has a covenant");
+    spawn_say_card(&mut commands, &theme, &look.text, &words, &covenant);
 }
 
 fn close_say_card_when_the_say_is_dismissed(
@@ -832,7 +831,7 @@ fn spawn_say_card(
     theme: &UiTheme,
     text: &HomeText,
     words: &SayCardText,
-    covenant: &Covenant,
+    covenant: &CovenantView,
 ) {
     let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * CARD_PAD_PX;
     let card = spawn_card_root(commands, width, SayCard);
@@ -997,7 +996,7 @@ fn spawn_say_rows(
     theme: &UiTheme,
     text: &HomeText,
     rows: &[(String, String)],
-    covenant: &Covenant,
+    covenant: &CovenantView,
 ) -> Entity {
     let table = commands
         .spawn((
@@ -1067,10 +1066,11 @@ fn spawn_say_rows(
     table
 }
 
-/// One segment per covenant day, including shortened covenants.
-fn spawn_say_lamp(commands: &mut Commands, row: Entity, covenant: &Covenant) {
+/// Shorten lights half the rings without changing the lamp's capacity.
+fn spawn_say_lamp(commands: &mut Commands, row: Entity, covenant: &CovenantView) {
     let bar = commands
         .spawn((
+            SayLamp,
             ChildOf(row),
             Node {
                 flex_grow: 1.0,
@@ -1082,8 +1082,8 @@ fn spawn_say_lamp(commands: &mut Commands, row: Entity, covenant: &Covenant) {
             Pickable::IGNORE,
         ))
         .id();
-    for day in 0..covenant.length_days {
-        let ink = if !covenant.out && day < covenant.rings_left {
+    for ring in 0..covenant.segments {
+        let ink = if ring < covenant.rings_left {
             area_ink(covenant.area)
         } else {
             UiTheme::PANEL_BORDER
@@ -2437,7 +2437,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            covenant_scene::say_homes::staged_save,
+            covenant_scene::say_homes::{at_the_say, staged_save},
             home_app_with, reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
         },
@@ -2613,6 +2613,30 @@ mod tests {
         // 2 s of 50 ms frames, and a few more.
         frames(&mut app, 40);
         assert_eq!(case_translation(&mut app), vault);
+    }
+
+    #[test]
+    fn shorten_lights_fifteen_of_thirty_rings_on_the_say_card() {
+        let sim = at_the_say("say_close_shorten");
+        let lit = area_ink(sim.covenant_view().unwrap().area);
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.update();
+
+        let world = app.world_mut();
+        let rings = world
+            .query_filtered::<&Children, With<SayLamp>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(rings.len(), 30);
+        for (index, ring) in rings.iter().enumerate() {
+            let expected = if index < 15 {
+                lit
+            } else {
+                UiTheme::PANEL_BORDER
+            };
+            assert_eq!(world.get::<BackgroundColor>(ring).unwrap().0, expected);
+        }
     }
 
     #[test]
