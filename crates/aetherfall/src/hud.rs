@@ -22,7 +22,7 @@ use crate::{
     input::Selection,
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
-    sync::{SquadView, ViewSync},
+    sync::{SelectionRing, SquadView, ViewSync},
     text,
     ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
 };
@@ -703,11 +703,66 @@ fn expire_overlays(
     }
 }
 
+type RingQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static ChildOf, &'static Mesh3d, &'static GlobalTransform),
+    With<SelectionRing>,
+>;
+
+#[derive(SystemParam)]
+struct SelectionRings<'w, 's> {
+    selection: Res<'w, Selection>,
+    meshes: Res<'w, Assets<Mesh>>,
+    squads: Query<'w, 's, &'static SquadView>,
+    rings: RingQuery<'w, 's>,
+}
+
+impl SelectionRings<'_, '_> {
+    fn projected_bounds(
+        &self,
+        camera: &Camera,
+        eye: &GlobalTransform,
+        viewport: Rect,
+        scale: f32,
+        rows: &[(SquadId, Entity, Vec2)],
+    ) -> Vec<Rect> {
+        // Sync has already oriented and scaled each deck or close-view annulus.
+        let mut occupied = Vec::new();
+        for (parent, mesh, transform) in &self.rings {
+            let Ok(squad) = self.squads.get(parent.parent()) else {
+                continue;
+            };
+            if !self.selection.0.contains(&squad.0) || !rows.iter().any(|row| row.0 == squad.0) {
+                continue;
+            }
+            if let Some(vertices) = self
+                .meshes
+                .get(&mesh.0)
+                .and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_POSITION))
+                .and_then(|positions| positions.as_float3())
+            {
+                let mut bounds = Rect::EMPTY;
+                for &vertex in vertices {
+                    let world = transform.transform_point(Vec3::from_array(vertex));
+                    if let Ok(point) = camera.world_to_viewport(eye, world) {
+                        bounds = bounds.union_point((point - viewport.min) / scale);
+                    }
+                }
+                if !bounds.is_empty() {
+                    occupied.push(Rect::from_corners(bounds.min.floor(), bounds.max.ceil()));
+                }
+            }
+        }
+        occupied
+    }
+}
+
 fn project_overlays(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
-    (game, selection): (Res<Match>, Res<Selection>),
-    clock: Res<Time<Virtual>>,
+    (game, clock): (Res<Match>, Res<Time<Virtual>>),
+    rings: SelectionRings,
     mut readouts: ReadoutOverlayQuery,
     mut pings: PingOverlayQuery,
     mut tracers: TracerOverlayQuery,
@@ -731,14 +786,16 @@ fn project_overlays(
             visibility.set_if_neq(Visibility::Hidden);
         }
     }
-    if let Some((_, _, viewport)) = camera
+    if let Some((camera, eye, viewport)) = camera
         && !rows.is_empty()
     {
+        let occupied = rings.projected_bounds(camera, eye, viewport, scale, &rows);
         layout_readouts(
             &mut rows,
-            &selection.0,
+            &rings.selection.0,
             viewport.size() / scale,
             scale,
+            occupied,
             |id| game.sim.cover(id) != Cover::None,
         );
         for (_, entity, position) in rows {
@@ -808,11 +865,11 @@ fn layout_readouts(
     selected: &[SquadId],
     view_size: Vec2,
     scale: f32,
+    mut occupied: Vec<Rect>,
     has_cover: impl Fn(SquadId) -> bool,
 ) {
     rows.sort_unstable_by_key(|(id, _, _)| (!selected.contains(id), *id));
     let offset = Vec2::Y * readout_top_offset(scale);
-    let mut occupied = Vec::new();
     // Even a lone chip can cross a compact selection marker after clamping.
     for &(id, _, point) in rows.iter() {
         if selected.contains(&id) {
@@ -1361,7 +1418,6 @@ mod tests {
     use super::*;
     use crate::driver::LookAt;
     use crate::pause::MatchPhase;
-    use crate::sync::SelectionRing;
     use crate::tests::{
         FRAME, SKELETON_SCENARIO, Scratch, game_app, launch_app_with, sight_scenario, tap,
     };
@@ -2072,7 +2128,14 @@ mod tests {
         let mut reversed = rows;
         reversed.reverse();
         for batch in [&mut rows, &mut reversed] {
-            layout_readouts(batch, &[SquadId(8), SquadId(4)], view, 1.0, |_| false);
+            layout_readouts(
+                batch,
+                &[SquadId(8), SquadId(4)],
+                view,
+                1.0,
+                Vec::new(),
+                |_| false,
+            );
         }
         assert_eq!(rows, reversed);
         assert_eq!(rows[0].0, SquadId(4));
@@ -2094,7 +2157,14 @@ mod tests {
         let mut rows = (1..=24)
             .map(|id| (SquadId(id), Entity::PLACEHOLDER, point))
             .collect::<Vec<_>>();
-        layout_readouts(&mut rows, &[], Vec2::new(640.0, 360.0), 1.0, |_| false);
+        layout_readouts(
+            &mut rows,
+            &[],
+            Vec2::new(640.0, 360.0),
+            1.0,
+            Vec::new(),
+            |_| false,
+        );
         for (_, _, position) in rows {
             assert!(position.distance(anchor) <= 3.0 * READOUT_ROOT_HEIGHT);
         }
@@ -2113,7 +2183,7 @@ mod tests {
             ),
             (SquadId(3), Entity::PLACEHOLDER, view - Vec2::ONE),
         ];
-        layout_readouts(&mut rows, &[], view, 2.0, |_| false);
+        layout_readouts(&mut rows, &[], view, 2.0, Vec::new(), |_| false);
         let expected = point + Vec2::Y * readout_top_offset(2.0);
         assert_eq!(rows[0].2, expected);
         assert_eq!(rows[1].2, expected + Vec2::X * READOUT_ROOT_WIDTH);
@@ -2135,9 +2205,14 @@ mod tests {
                 point + Vec2::X * READOUT_ROOT_WIDTH,
             ),
         ];
-        layout_readouts(&mut rows, &[], Vec2::new(640.0, 360.0), 2.0, |id| {
-            id != SquadId(2)
-        });
+        layout_readouts(
+            &mut rows,
+            &[],
+            Vec2::new(640.0, 360.0),
+            2.0,
+            Vec::new(),
+            |id| id != SquadId(2),
+        );
         assert_eq!(rows[0].2.x, READOUT_ROOT_WIDTH * 0.5 + COVER_OVERHANG);
         assert_eq!(rows[1].2, point + Vec2::Y * readout_top_offset(2.0));
         assert_eq!(
@@ -2151,10 +2226,23 @@ mod tests {
         let point = Vec2::new(320.0, 340.0);
         let view = Vec2::new(640.0, 360.0);
         let mut rows = [(SquadId(1), Entity::PLACEHOLDER, point)];
-        layout_readouts(&mut rows, &[SquadId(1)], view, 1.0, |_| false);
+        layout_readouts(&mut rows, &[SquadId(1)], view, 1.0, Vec::new(), |_| false);
         let size = Vec2::new(READOUT_ROOT_WIDTH, READOUT_ROOT_HEIGHT);
         let chip = Rect::from_center_size(rows[0].2 + Vec2::Y * (size.y * 0.5), size);
         let ring = Rect::from_center_size(point, Vec2::splat(2.0 * SELECTION_MARKER_RADIUS_PX));
+        assert!(chip.intersect(ring).is_empty());
+        assert!(chip.min.cmpge(Vec2::ZERO).all() && chip.max.cmple(view).all());
+    }
+
+    #[test]
+    fn bottom_edge_clamping_clears_the_full_close_view_ring() {
+        let point = Vec2::new(320.0, 320.0);
+        let view = Vec2::new(640.0, 360.0);
+        let mut rows = [(SquadId(1), Entity::PLACEHOLDER, point)];
+        let ring = Rect::from_center_size(point, Vec2::splat(32.0));
+        layout_readouts(&mut rows, &[SquadId(1)], view, 1.0, vec![ring], |_| false);
+        let size = Vec2::new(READOUT_ROOT_WIDTH, READOUT_ROOT_HEIGHT);
+        let chip = Rect::from_center_size(rows[0].2 + Vec2::Y * (size.y * 0.5), size);
         assert!(chip.intersect(ring).is_empty());
         assert!(chip.min.cmpge(Vec2::ZERO).all() && chip.max.cmple(view).all());
     }
