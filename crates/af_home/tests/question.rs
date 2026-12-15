@@ -15,14 +15,20 @@ use af_home::{
     save::{SaveFile, read_save, save_text, write_save},
     sim::{HomeSetup, HomeSetupError, HomeSim},
     testkit::{
-        act, act_logged, act_nothing, home_with, refusal, report, run_to_tick, start_day1,
-        to_covenant, to_gate_logged, with_purse,
+        act, act_logged, act_nothing, at, home_with, refusal, report, run_to_dawn, run_to_tick,
+        start_day1, to_covenant, to_gate_logged, with_purse,
     },
-    time::{Day, dawn_of, dusk_of},
-    trace::{HomeLog, replay_steps},
+    time::{Day, HomeTick, dawn_of, dusk_of},
+    trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, pack_for_log, replay_steps, run_log},
     weighing::WeighingReport,
 };
-use af_sim::{fixed::aether, ids::Faction, outcome::EndReason};
+use af_sim::{
+    fixed::aether,
+    ids::Faction,
+    outcome::EndReason,
+    trace::{assert_lines_match, print_recording, read_fixture},
+};
+use std::{fs, path::Path};
 
 const BENCH_1: BenchId = BenchId(0);
 const BENCH_2: BenchId = BenchId(1);
@@ -621,4 +627,172 @@ fn the_save_holds_the_v3_fields() {
     }
     let project = question_project(&sim);
     assert_eq!(project.needed - project.done, 5); // 8 under Season Tables, 3 credited by day 18
+}
+
+/// The last tick `question_weather` hashes: the dawn after the question's proof.
+const WEATHER_FIXTURE_DAY: Day = 26;
+
+/// Read at run time, so this file compiles before the fixture is recorded.
+fn weather_fixture(extension: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/question_weather")
+        .with_extension(extension);
+    fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}. Record it with record_question_weather",
+            path.display()
+        )
+    })
+}
+
+fn weather_log() -> HomeLog {
+    HomeLog::from_text(&weather_fixture("log")).unwrap()
+}
+
+/// `question_weather`'s play on seed 7: People filed and carried, a weather question funded at
+/// the dawn of day 16, and its second lead picked as soon as the Trial has drawn.
+fn question_weather_log() -> HomeLog {
+    let setup = HomeSetup {
+        age_seed: 7,
+        fast_from_start: false,
+    };
+    let pack = test_pack();
+    let pack_hash = pack.pack.content_hash.clone();
+    let mut sim = home_with(HomeData::builtin().unwrap(), setup, Some(pack));
+    let mut log = HomeLog::new(sim.data().hash(), Some(pack_hash), sim.setup().clone());
+    to_gate_logged(&mut sim, Area::People, &mut log);
+    for action in [
+        HomeAction::RecordWeighing(carried_report()),
+        HomeAction::Dismiss(Prompt::Say),
+        ask("weather"),
+    ] {
+        act_logged(&mut sim, &mut log, action);
+    }
+    past_dawn(&mut sim, 20);
+    let second_lead = question(&sim).leads[1].clone();
+    let close_the_card = HomeAction::Dismiss(leads_card(&sim));
+    act_logged(&mut sim, &mut log, pick(&second_lead));
+    act_logged(&mut sim, &mut log, close_the_card);
+    run_to_dawn(&mut sim, WEATHER_FIXTURE_DAY);
+    assert!(question(&sim).proved, "the question was not proved");
+    log
+}
+
+fn is_question_command(action: &HomeAction) -> bool {
+    matches!(
+        action,
+        HomeAction::Assign {
+            job: JobChoice::AskQuestion { .. },
+            ..
+        } | HomeAction::PickLead { .. }
+            | HomeAction::Dismiss(Prompt::Leads { .. })
+    )
+}
+
+/// The same log without the three commands of the question.
+fn without_the_question(log: &HomeLog) -> HomeLog {
+    let mut rest = log.clone();
+    rest.commands
+        .retain(|command| !is_question_command(&command.action));
+    assert_eq!(log.commands.len() - rest.commands.len(), 3);
+    rest
+}
+
+/// `testkit::replay_events` runs on no pack; this replays `log` on the test pack to the
+/// fixture's end.
+fn replay_on_test_pack(log: &HomeLog) -> (HomeSim, Vec<(HomeTick, HomeEvent)>) {
+    let mut sim = home_with(
+        HomeData::builtin().unwrap(),
+        log.setup.clone(),
+        Some(test_pack()),
+    );
+    let mut events = vec![];
+    replay_steps(&mut sim, log, dawn_of(WEATHER_FIXTURE_DAY), |tick, sim| {
+        events.extend(sim.events().iter().map(|event| (tick, event.clone())));
+    });
+    (sim, events)
+}
+
+#[test]
+#[ignore = "R103b records question_weather"]
+fn question_weather_matches_its_hashes() {
+    let log = weather_log();
+    let (layout, expected) = read_fixture(&weather_fixture("hashes")).unwrap();
+    assert_eq!(
+        layout, HOME_LAYOUT_VERSION,
+        "home layout changed: run `af-headless home-rerecord --all` in its own commit"
+    );
+    let pack = pack_for_log(&log, Some(test_pack()))
+        .expect("the test pack changed: re-record question_weather");
+    let actual = run_log(
+        HomeData::builtin().unwrap(),
+        pack,
+        &log,
+        dawn_of(WEATHER_FIXTURE_DAY),
+    );
+    assert_lines_match(&expected, &actual);
+}
+
+#[test]
+#[ignore = "R103b records question_weather"]
+fn question_weather_draws_at_day_20_and_proves_the_second_lead_at_the_dusk_of_day_25() {
+    let log = weather_log();
+    let (sim, events) = replay_on_test_pack(&log);
+    let weather = question(&sim);
+    let project = weather.project;
+    assert_eq!(weather.leads.len(), 2);
+    let drawn = HomeEvent::LeadsDrawn {
+        project,
+        leads: weather.leads.clone(),
+    };
+    assert!(at(&events, 4_560, &drawn)); // the dawn of day 20
+    let picked = HomeEvent::LeadPicked {
+        project,
+        card: weather.leads[1].clone(),
+        by_default: false,
+    };
+    assert!(at(&events, 4_561, &picked));
+    let done = HomeEvent::ProjectDone {
+        project,
+        job: Job::AskQuestion,
+    };
+    assert!(at(&events, 5_940, &done)); // the dusk of day 25
+
+    assert_eq!(sim.tick(), 6_000); // the dawn of day 26
+    assert!(weather.proved);
+    assert_eq!(weather.pick.as_ref(), Some(&weather.leads[1]));
+    let ledger = sim.ledger();
+    assert!(weather.leads.iter().all(|id| ledger.cards_met.contains(id)));
+
+    let (unasked, _) = replay_on_test_pack(&without_the_question(&log));
+    assert_eq!(unasked.tick(), sim.tick());
+    let plain = unasked.ledger();
+    assert_eq!(plain.question, None);
+    assert_eq!(
+        (&ledger.measures, &ledger.trust, &ledger.covenant),
+        (&plain.measures, &plain.trust, &plain.covenant)
+    );
+    assert_eq!(sim.docket(), unasked.docket());
+}
+
+/// Prints `TRACE <tag> <line>` for every line of `text`.
+fn print_text(tag: &str, text: &str) {
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    print_recording(tag, &lines);
+}
+
+/// Prints `question_weather.log` and `question_weather.hashes`; the hashes run to the dawn of
+/// day 26, tick 6,000.
+#[test]
+#[ignore = "prints the question_weather recording"]
+fn record_question_weather() {
+    let log = question_weather_log();
+    let hashes = run_log(
+        HomeData::builtin().unwrap(),
+        Some(test_pack()),
+        &log,
+        dawn_of(WEATHER_FIXTURE_DAY),
+    );
+    print_text("question_weather.log", &log.to_text());
+    print_text("question_weather.hashes", &home_hashes_text(&hashes));
 }

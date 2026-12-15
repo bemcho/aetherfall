@@ -2,7 +2,8 @@ use super::{RunError, fixture_logs, load_hashes, recorded_end};
 use af_cards::{
     card::Card,
     draw::{DrawStats, draw_stats},
-    pack::{PackError, SlicePack, builtin_slice, load_pack_dir},
+    pack::{PackError, SlicePack, builtin_slice, load_pack_dir, write_cards},
+    testkit::test_pack,
 };
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
@@ -19,11 +20,18 @@ use af_home::{
 };
 use af_sim::trace::first_difference;
 use serde::Deserialize;
-use std::{collections::BTreeMap, fmt, fmt::Write as _, fs, ops::RangeInclusive, path::Path};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    fmt::Write as _,
+    fs, io,
+    ops::RangeInclusive,
+    path::{Path, PathBuf},
+};
 
 const FIXTURES: &str = "crates/af_home/tests/fixtures";
 const SAVES: &str = "data/home/saves";
-pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--pack DIR] [--save-to FILE]\n       af-headless home-replay LOG [--hashes FILE] [--data DIR] [--pack DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]\n       af-headless home-rerecord LOG --until TICK\n       af-headless draws --tag TAG --seeds A..B [--pack DIR]";
+pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--pack DIR] [--save-to FILE]\n       af-headless home-replay LOG [--hashes FILE] [--data DIR] [--pack DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]\n       af-headless home-rerecord LOG --until TICK\n       af-headless draws --tag TAG --seeds A..B [--pack DIR]\n       af-headless test-pack --out DIR";
 
 pub fn run_home(sub: &str, args: &[String]) -> Result<String, RunError> {
     match sub {
@@ -31,6 +39,7 @@ pub fn run_home(sub: &str, args: &[String]) -> Result<String, RunError> {
         "home-replay" => replay(args),
         "home-rerecord" => rerecord(args).map_err(RunError::Input),
         "draws" => draws(args),
+        "test-pack" => run_test_pack(args).map_err(|e| RunError::Input(e.to_string())),
         _ => Err(RunError::Input(USAGE.to_owned())),
     }
 }
@@ -1008,13 +1017,71 @@ fn draws_failure(counts: &BTreeMap<&str, u32>, stats: &DrawStats) -> Option<Stri
     (!enough).then(|| format!("the tag supplied a lead on under {MIN_SUPPLIED_PERCENT}% of seeds"))
 }
 
+/// Why `test-pack` could not write its folder; each exits 2.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum TestPackError {
+    /// The arguments do not match the usage.
+    Usage(String),
+    /// The folder already holds files, which are never overwritten.
+    NotEmpty(PathBuf),
+    /// The folder could not be read or written.
+    File(String),
+}
+
+impl fmt::Display for TestPackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Usage(message) => write!(f, "test-pack: {message}\n{USAGE}"),
+            Self::NotEmpty(dir) => write!(f, "test-pack: {}: not empty", dir.display()),
+            Self::File(message) => write!(f, "test-pack: {message}"),
+        }
+    }
+}
+
+/// Writes `af_cards`' `test_pack()` as a folder that `--pack DIR` loads (M15 N6).
+fn run_test_pack(args: &[String]) -> Result<String, TestPackError> {
+    let opts = options(args, &["--out"]).map_err(TestPackError::Usage)?;
+    let dir = opts
+        .get("--out")
+        .copied()
+        .map(Path::new)
+        .ok_or_else(|| TestPackError::Usage("missing --out".to_owned()))?;
+    require_no_files(dir)?;
+    let pack = test_pack();
+    write_pack(dir, &pack).map_err(TestPackError::File)?;
+    Ok(format!(
+        "test-pack: wrote {} cards to {} pack={}\n",
+        pack.cards.len(),
+        dir.display(),
+        pack.pack.content_hash
+    ))
+}
+
+/// A missing or an empty folder passes.
+fn require_no_files(dir: &Path) -> Result<(), TestPackError> {
+    match fs::read_dir(dir) {
+        Ok(mut entries) => match entries.next() {
+            None => Ok(()),
+            Some(_) => Err(TestPackError::NotEmpty(dir.to_owned())),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(TestPackError::File(format!("{}: {error}", dir.display()))),
+    }
+}
+
+/// Writes `pack` into `dir` as the two files `load_pack_dir` reads, creating the folder first.
+fn write_pack(dir: &Path, pack: &SlicePack) -> Result<(), String> {
+    let manifest = ron::to_string(&pack.pack).expect("a serializable pack manifest");
+    write_save_text(&dir.join("pack.ron"), &manifest)?;
+    write_save_text(&dir.join("cards.ron"), &write_cards(&pack.cards))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use af_cards::{pack::write_cards, testkit::test_pack, use_row::Area};
+    use af_cards::use_row::Area;
     use af_home::testkit;
     use af_sim::{ids::Faction, outcome::EndReason};
-    use std::path::PathBuf;
 
     fn builtin() -> HomeData {
         HomeData::builtin().unwrap()
@@ -1287,10 +1354,6 @@ mod tests {
         fs::write(&path, log.to_text()).unwrap();
         (path, log)
     }
-    fn write_pack(dir: &ScratchDir, pack: &SlicePack) {
-        fs::write(dir.join("pack.ron"), ron::to_string(&pack.pack).unwrap()).unwrap();
-        fs::write(dir.join("cards.ron"), write_cards(&pack.cards)).unwrap();
-    }
     /// A log that runs on from tick 1, recorded on the pack `pack_hash`.
     fn running_log_on(pack_hash: &str) -> HomeLog {
         let mut log = start_card_dismissed_at(1);
@@ -1519,7 +1582,7 @@ mod tests {
     fn home_run_and_home_replay_read_the_pack_given() {
         let pack = test_pack();
         let dir = ScratchDir::new("run-pack");
-        write_pack(&dir, &pack);
+        write_pack(&dir.0, &pack).unwrap();
         let recorded = &pack.pack.content_hash;
         let log = ScratchFile::new("test-pack.log", &running_log_on(recorded).to_text());
         let on_the_pack = ["--pack", dir.path()];
@@ -1539,7 +1602,7 @@ mod tests {
     #[test]
     fn a_pack_given_for_a_pack_none_log_is_a_usage_error() {
         let dir = ScratchDir::new("pack-for-none");
-        write_pack(&dir, &test_pack());
+        write_pack(&dir.0, &test_pack()).unwrap();
         let path = fixture_path("home_clock_days");
         let log = path.to_str().unwrap();
         let refused = format!("{log}: the log was recorded with no pack");
@@ -1697,7 +1760,7 @@ mod tests {
     fn the_draws_command_prints_the_same_text_for_a_pack_folder_each_time() {
         let pack = test_pack();
         let dir = ScratchDir::new("draws-pack");
-        write_pack(&dir, &pack);
+        write_pack(&dir.0, &pack).unwrap();
         let run = [
             "--tag",
             "weather",
@@ -1749,5 +1812,41 @@ mod tests {
         let message = input_error(draws_cli(&run));
         assert!(message.contains(dir.path()), "{message}");
         assert!(message.contains("pack.ron"), "{message}");
+    }
+    fn test_pack_cli(values: &[&str]) -> Result<String, RunError> {
+        run_home("test-pack", &args(values))
+    }
+    #[test]
+    fn test_pack_writes_a_folder_that_loads_as_the_test_pack() {
+        let scratch = ScratchDir::new("test-pack-out");
+        let dir = scratch.join("pack"); // missing, so the command creates it
+        let out = test_pack_cli(&["--out", dir.to_str().unwrap()]).unwrap();
+        let hash = test_pack().pack.content_hash;
+        assert_eq!(
+            out,
+            format!(
+                "test-pack: wrote 9 cards to {} pack={hash}\n",
+                dir.display()
+            )
+        );
+        let loaded = load_pack_dir(&dir, false).unwrap();
+        assert_eq!(loaded.pack.content_hash, hash);
+        assert_eq!(loaded, test_pack());
+    }
+    #[test]
+    fn test_pack_refuses_a_folder_that_holds_a_file() {
+        let dir = ScratchDir::new("test-pack-full");
+        fs::write(dir.join("notes.txt"), "kept").unwrap();
+        let message = input_error(test_pack_cli(&["--out", dir.path()]));
+        assert_eq!(message, format!("test-pack: {}: not empty", dir.path()));
+        assert!(!dir.join("pack.ron").exists());
+    }
+    #[test]
+    fn test_pack_refuses_a_missing_out() {
+        let message = input_error(test_pack_cli(&[]));
+        assert!(
+            message.starts_with("test-pack: missing --out\n"),
+            "{message}"
+        );
     }
 }

@@ -186,7 +186,10 @@ pub fn draw_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit;
+    use crate::{
+        pack::{SlicePack, builtin_slice},
+        testkit,
+    };
 
     // The spec's numbers (V3 L1403, frame 5.3 L583), repeated here on purpose.
     const W: DrawWeights = DrawWeights {
@@ -252,10 +255,9 @@ mod tests {
         assert!(leads_of_none.is_empty());
     }
 
-    // T11 (3), on the test pack.
-    #[test]
-    fn over_seeds_0_to_999_every_card_leads_and_the_tag_supplies_95_percent() {
-        let pack = testkit::test_pack();
+    /// V3 T11 (3): over seeds 0 to 999 each of the pack's six cards leads, and the line's tag
+    /// supplies a lead on 95% of them.
+    fn assert_every_card_leads_and_the_tag_supplies(pack: &SlicePack) {
         let pool = pack.pool();
         for tag in ["weather", "climate", "giant-planets"] {
             let stats = draw_stats(&pool, Field::PLA, 2, tag, 0..=999, &W);
@@ -268,6 +270,20 @@ mod tests {
                 stats.runs
             );
         }
+    }
+
+    #[test]
+    fn over_seeds_0_to_999_every_card_leads_and_the_tag_supplies_95_percent() {
+        assert_every_card_leads_and_the_tag_supplies(&testkit::test_pack());
+    }
+
+    #[test]
+    #[ignore = "needs the shipped slice pack: M15 Task 16"]
+    fn over_seeds_0_to_999_every_card_leads_and_the_tag_supplies_95_percent_on_the_shipped_pack() {
+        let pack = builtin_slice().unwrap();
+        assert_eq!(pack.pool().len(), 6);
+        assert_eq!(pack.primers().len(), 5);
+        assert_every_card_leads_and_the_tag_supplies(&pack);
     }
 
     #[test]
