@@ -893,7 +893,14 @@ fn layout_readouts(
             occupied.push(Rect::from_center_size(point, Vec2::splat(diameter)));
         }
     }
-    let first_readout = occupied.len();
+    // Expand rings by the opposite edge of the shadow so we can still clamp
+    // the face to the viewport and pack neighbouring chips face to face.
+    let (before, after) = readout_shadow_extents();
+    for ring in &mut occupied {
+        ring.min -= after;
+        ring.max += before;
+    }
+    let mut painted = Vec::with_capacity(rows.len());
     for (id, _, point) in rows {
         // The badge extends only to the left. Keep the chip centred on its squad.
         let extra = if has_cover(*id) { COVER_OVERHANG } else { 0.0 };
@@ -924,23 +931,33 @@ fn layout_readouts(
         }
         *point = bounds.min + half_width + chip_shift;
         occupied.push(bounds);
+        // The shadow starts at the chip face, not the protruding cover badge.
+        let face_min = bounds.min + Vec2::X * extra;
+        painted.push(Rect::from_corners(
+            bounds.min.min(face_min - before),
+            bounds.max + after,
+        ));
     }
-    occupied.drain(..first_readout);
-    occupied
+    painted
 }
 
 fn readout_top_offset(scale: f32) -> f32 {
-    let shadow_overhang = Elevation::Chip
-        .spec()
-        .shadows
-        .iter()
-        .map(|shadow| {
-            // Bevy extends each side by three blur radii and scales vertical spread by aspect.
-            let half_spread = shadow.spread_px * (READOUT_ROOT_HEIGHT / READOUT_ROOT_WIDTH) * 0.5;
-            3.0 * shadow.blur_px + half_spread - shadow.y_px
-        })
-        .fold(0.0, f32::max);
-    READOUT_RING_CLEARANCE_PX / scale + shadow_overhang
+    let (before, _) = readout_shadow_extents();
+    READOUT_RING_CLEARANCE_PX / scale + before.y
+}
+
+fn readout_shadow_extents() -> (Vec2, Vec2) {
+    let mut before = Vec2::ZERO;
+    let mut after = Vec2::ZERO;
+    for shadow in Elevation::Chip.spec().shadows {
+        // Bevy extends each side by three blur radii and scales spread by aspect.
+        let aspect = Vec2::new(1.0, READOUT_ROOT_HEIGHT / READOUT_ROOT_WIDTH);
+        let margin = Vec2::splat(3.0 * shadow.blur_px) + aspect * (shadow.spread_px * 0.5);
+        let offset = Vec2::Y * shadow.y_px;
+        before = before.max(margin - offset);
+        after = after.max(margin + offset);
+    }
+    (before, after)
 }
 
 fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
@@ -1929,6 +1946,22 @@ mod tests {
         Rect::from_center_size(Vec2::new(x, y + size.y * 0.5), size)
     }
 
+    fn projected_chip_paint(world: &World, entity: Entity) -> Rect {
+        let face = projected_chip(world.get::<Node>(entity).unwrap());
+        // Supply the missing headless layout measurement and use the spawned shadows.
+        let measured = ComputedNode {
+            size: face.size(),
+            inverse_scale_factor: 1.0,
+            ..default()
+        };
+        painted_hud_bounds(
+            &measured,
+            &UiGlobalTransform::from_translation(face.center()),
+            world.get::<BoxShadow>(entity).unwrap(),
+            VIGIL_PHYSICAL_SIZE.as_vec2(),
+        )
+    }
+
     fn single_projected_chip(world: &mut World) -> Rect {
         projected_chip(
             world
@@ -2016,39 +2049,53 @@ mod tests {
             .query_filtered::<&mut GlobalTransform, With<SquadView>>()
             .single_mut(world)
             .unwrap() = GlobalTransform::from_translation(squad);
-        world
-            .query_filtered::<&mut OverlayAnchor, With<ReadoutView>>()
-            .single_mut(world)
+        let root = world
+            .query_filtered::<Entity, With<ReadoutView>>()
+            .single(world)
+            .unwrap();
+        world.get_mut::<OverlayAnchor>(root).unwrap().0 = squad;
+        let label = world
+            .query::<(Entity, &IslandLabel)>()
+            .iter(world)
+            .find(|(_, id)| id.0 == IslandId(0))
             .unwrap()
-            .0 = squad;
-        for (id, mut anchor) in world
-            .query::<(&IslandLabel, &mut WorldText)>()
-            .iter_mut(world)
-        {
-            if id.0 == IslandId(0) {
-                anchor.point = label_point;
-                anchor.offset_y = 0.0;
-            }
-        }
+            .0;
+        let mut anchor = world.get_mut::<WorldText>(label).unwrap();
+        anchor.point = label_point;
+        anchor.offset_y = 0.0;
         world.run_system_once(project_overlays).unwrap();
         world.run_system_once(project_world_text).unwrap();
         let chip = single_projected_chip(world);
+        let paint = projected_chip_paint(world, root);
         assert_eq!(chip.max.x, 720.0);
         let labels = measured_label_bounds(&mut app);
         assert_labels_fit_without_overlap(&labels, 1.0);
-        assert!(labels[&IslandId(0)].intersect(chip).is_empty());
+        assert!(labels[&IslandId(0)].intersect(paint).is_empty());
+
+        // Move below the face and its label gap, into the bottom shadow alone.
+        let world = app.world_mut();
+        world.get_mut::<WorldText>(label).unwrap().offset_y = READOUT_ROOT_HEIGHT + 5.0;
+        world.run_system_once(project_world_text).unwrap();
+        let labels = measured_label_bounds(&mut app);
+        assert!(labels[&IslandId(0)].intersect(paint).is_empty());
 
         // Moving the anchor offscreen must free the clamped row's space this frame.
         let world = app.world_mut();
-        world
-            .query_filtered::<&mut OverlayAnchor, With<ReadoutView>>()
-            .single_mut(world)
-            .unwrap()
-            .0 = offscreen;
+        world.get_mut::<OverlayAnchor>(root).unwrap().0 = offscreen;
         world.run_system_once(project_overlays).unwrap();
         world.run_system_once(project_world_text).unwrap();
         let restored = measured_label_bounds(&mut app);
-        assert!(!restored[&IslandId(0)].intersect(chip).is_empty());
+        assert!(restored[&IslandId(0)].intersect(chip).is_empty());
+        assert!(!restored[&IslandId(0)].intersect(paint).is_empty());
+
+        let world = app.world_mut();
+        world.get_mut::<WorldText>(label).unwrap().offset_y = 0.0;
+        world.run_system_once(project_world_text).unwrap();
+        assert!(
+            !measured_label_bounds(&mut app)[&IslandId(0)]
+                .intersect(chip)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2383,12 +2430,14 @@ mod tests {
             .single_mut(world)
             .unwrap();
         anchor.0 = outside;
+        let game = world.resource::<Match>();
+        let paint = ReadoutPaint::new(game, game.sim.squad(SquadId(1)).unwrap());
         let neighbour = world
-            .spawn((
-                ReadoutView(SquadId(2)),
-                OverlayAnchor(inside),
-                Node::default(),
-                Visibility::Hidden,
+            .spawn(readout_bundle(
+                SquadId(2),
+                inside,
+                paint,
+                TextFont::default(),
             ))
             .id();
         world.run_system_once(project_overlays).unwrap();
@@ -2397,8 +2446,8 @@ mod tests {
             world.get::<Visibility>(neighbour),
             Some(&Visibility::Inherited)
         );
-        let chip = projected_chip(world.get::<Node>(neighbour).unwrap());
-        assert!(chip.max.y <= arc.y.floor());
+        let paint = projected_chip_paint(world, neighbour);
+        assert!(paint.max.y <= arc.y.floor());
 
         *world.get_mut::<Visibility>(ring).unwrap() = Visibility::Hidden;
         world.run_system_once(project_overlays).unwrap();
