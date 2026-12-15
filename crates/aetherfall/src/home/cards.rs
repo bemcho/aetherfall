@@ -499,6 +499,11 @@ fn spawn_raised_card(
         padding: UiRect::all(Val::Px(CARD_PAD_PX)),
         ..default()
     };
+    // Keep the centred Tender below the Home clock at 1280×720, even with wrapped notices.
+    if elevation == Elevation::Dialog {
+        node.padding = UiRect::axes(px(CARD_PAD_PX), px(12));
+        node.row_gap = px(8);
+    }
     let surface = elevation.components(&mut node);
     commands
         .spawn((
@@ -1801,7 +1806,7 @@ fn spawn_tender_rules(
                 ChildOf(rules),
                 Node {
                     border: UiRect::left(px(3)),
-                    padding: UiRect::axes(px(12), px(8)),
+                    padding: UiRect::axes(px(12), px(5)),
                     ..default()
                 },
                 BorderColor::all(ink),
