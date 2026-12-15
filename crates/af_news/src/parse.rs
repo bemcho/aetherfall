@@ -1137,7 +1137,7 @@ mod tests {
         );
         let jrc = parse_fixture("jrc", JRC);
         let jrc_site = "https://joint-research-centre.ec.europa.eu/jrc-news-and-updates";
-        let jrc_links = [46, 47, 48].map(|n| format!("{jrc_site}/fixture-{n}_en"));
+        let jrc_links = [46, 47, 48, 49].map(|n| format!("{jrc_site}/fixture-{n}_en"));
         assert_eq!(
             shown(&jrc),
             [
@@ -1156,6 +1156,11 @@ mod tests {
                     "Machine learning reads thousands of old survey sheets",
                     jrc_links[2].as_str()
                 ),
+                (
+                    Field::BIO,
+                    "Biodiversity data gets a shared home",
+                    jrc_links[3].as_str()
+                ),
             ]
         );
         for items in [&eso, &webb, &hubble, &horizon, &cordis, &jrc] {
@@ -1170,7 +1175,7 @@ mod tests {
         jrc.english_endpoint = true;
         let items = parse(&jrc, JRC, &config, &[]).unwrap();
         let last = items.last().map(|item| item.title.as_str());
-        assert_eq!(items.len(), 4);
+        assert_eq!(items.len(), 5);
         assert_eq!(last, Some("Earth observation for winter harvest planning"));
 
         let mut webb = config.feed("esa-webb").unwrap().clone();
