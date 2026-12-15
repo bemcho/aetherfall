@@ -1,4 +1,5 @@
-//! The Long Count Trial kite: up on its line off the rim from the Trial to the next dawn.
+//! The Trial kite: up on its line off the rim from the Trial of Long Count (V2 L1538) or of a
+//! question (V3 L6055) to the next dawn.
 
 use std::f32::consts::TAU;
 
@@ -47,8 +48,8 @@ pub(super) fn add_kite(app: &mut App) {
     );
 }
 
-/// Several steps can land in one frame; their events apply in order. The Long Count project
-/// stays in the ledger until its proof, so a Trial still finds its job.
+/// Several steps can land in one frame; their events apply in order. A project stays in
+/// the ledger until its job ends, after its Trial, so a Trial still finds its job.
 fn follow_the_trial(
     mut messages: MessageReader<HomeEventMsg>,
     game: Res<HomeGame>,
@@ -172,15 +173,14 @@ impl KiteLifetime {
     }
 
     /// Apply events in emission order with the ledger from the same step. A
-    /// Long Count Trial at dawn stays visible because `DayBegan` comes first.
+    /// Trial held at dawn stays visible because `DayBegan` comes first.
     pub fn apply(&mut self, ledger: &Ledger, data: &HomeData, events: &[HomeEvent]) {
         for event in events {
             match event {
                 HomeEvent::DayBegan { .. } => self.reset(),
                 HomeEvent::TrialHeld { project } => {
                     if let Some(project) = ledger.projects.get(project)
-                        && let Job::Research { discovery } = &project.job
-                        && discovery == &data.jobs.long_count.discovery
+                        && flies_the_kite(&project.job, data)
                     {
                         self.visible = true;
                     }
@@ -191,17 +191,30 @@ impl KiteLifetime {
     }
 }
 
+/// The kite is the Trial of Long Count and of a question.
+fn flies_the_kite(job: &Job, data: &HomeData) -> bool {
+    match job {
+        Job::Research { discovery } => *discovery == data.jobs.long_count.discovery,
+        Job::AskQuestion => true,
+        Job::MendingNets | Job::ReadyUse { .. } => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use af_cards::testkit::test_pack;
     use af_home::{
         ids::ProjectId,
         sim::HomeSim,
         testkit::{home, run_to_tick, start_day1},
+        time::dawn_of,
         trace::{HomeLog, replay_steps},
     };
 
-    use crate::home::{driver::HomeSpeed, home_app_mounting, reach_tick};
+    use crate::home::{
+        driver::HomeSpeed, home_app_mounting, library::question_homes::before_the_trial, reach_tick,
+    };
 
     fn long_count_fixture() -> (HomeSim, HomeLog) {
         let log = HomeLog::from_text(include_str!(
@@ -330,6 +343,23 @@ mod tests {
         reach_tick(&mut app, 1_200);
         assert_eq!(kites(&mut app), 1);
         reach_tick(&mut app, 1_201);
+        assert_eq!(kites(&mut app), 0);
+    }
+
+    #[test]
+    fn the_kite_flies_again_from_the_questions_trial_to_the_next_dawn() {
+        let mut app = home_app_mounting(before_the_trial(test_pack()), add_kite);
+        assert_eq!(kites(&mut app), 0);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+
+        reach_tick(&mut app, dawn_of(20) + 1);
+        assert_eq!(kites(&mut app), 1);
+
+        // The leads pause the clock at the Trial (H23).
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        reach_tick(&mut app, dawn_of(21));
+        assert_eq!(kites(&mut app), 1);
+        reach_tick(&mut app, dawn_of(21) + 1);
         assert_eq!(kites(&mut app), 0);
     }
 
