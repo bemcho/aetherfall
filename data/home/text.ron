@@ -346,6 +346,20 @@
     "tables_effect": (text: "Every Bench job takes 20% fewer bench-days.", source: "V2 L1546"),
     "lamp_out_plate": (text: "Out", draft: true, source: "M14 Task 9"),
 
+    // M14 Task 10: the close dialog at the dawn of day 46 and the plain summary after "Close the
+    // Month" (MOCK SummaryCard; V2 L1552, L1578). M18 replaces the summary with the full card.
+    "close_title": (text: "The Month closes", source: "MOCK SummaryCard"),
+    "close_button": (text: "Close the Month", source: "V2 L1578"),
+    "aim_hearth": (text: "Hearth {n} or more", source: "V2 L1552"),
+    "aim_guard": (text: "Guard {n} or more", source: "V2 L1552"),
+    "aim_purse": (text: "{n} Aether in the purse", source: "V2 L1552"),
+    "aim_met": (text: "met", source: "V2 L1552"),
+    "aim_missed": (text: "missed", source: "V2 L1552"),
+    "summary_say": (text: "The Say: {discovery}, named for {area} ({holder})", draft: true, source: "MOCK SummaryCard"),
+    "summary_measures_head": (text: "Measure, Day 1, Day 46", source: "MOCK SummaryCard"),
+    "summary_aims_head": (text: "Aims", source: "MOCK SummaryCard"),
+    "main_menu": (text: "Main menu", source: "M14 Task 10"),
+
     // M13 Task 9: the save's alerts and the card a gate save opens on (HA 3.16, 3.26).
     "save.failed": (text: "The Table could not be saved: {error}", draft: true, source: "M13"),
     "save.set_aside": (text: "Your save could not be read and was kept as {bad}. A new Month has begun.", draft: true, source: "M13"),
