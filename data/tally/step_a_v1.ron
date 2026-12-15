@@ -62,7 +62,7 @@
         diameter_um: 6000,     // ADD L614
         recess_um: 600,        // ADD L614
         glyph_box_um: 4400,    // architect's call (M19 D7)
-        glyph_stroke_um: 1200, // ADD L658, L746
+        glyph_stroke_um: 1500, // R140 M19-T5-1: survive the opening between raster rows
     ),
     pips: (
         diameter_um: 1500, // R140 M19-T5-1: survive the opening

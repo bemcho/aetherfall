@@ -10,7 +10,7 @@ use crate::crown::{self, CrownInput, CrownPoint};
 use crate::data::{BraidRules, Glyph, Glyphs, KindGlyph, StepA, StepRules};
 use crate::glyph::{
     LETTER_GRID, SYMBOL_GRID, SampleGrid, Slot, back_line, centre_offsets_um, corner_frame,
-    letter_box_um, stamp_disc, stamp_strokes,
+    letter_box_um, stamp_disc, stamp_seat_glyph, stamp_strokes,
 };
 use crate::outline::{self, Frame};
 use crate::raster::{Half, HeightField, Region, settle};
@@ -409,13 +409,37 @@ impl<'a> Stage<'a> {
         }
     }
 
+    /// On the rosette, centre the seats on the three front peaks and the
+    /// six-pip rows in the intervening valleys. Braids have a blended outline.
+    fn front_angles(&self) -> ([i32; 3], [i32; 2]) {
+        let placement = &self.data.placement;
+        let outline = &self.data.outline;
+        if self.spec.field == Field::BIO
+            && self.spec.braid.is_none()
+            && (1..=FULL_TURN_MDEG as u32).contains(&outline.bio_lobes)
+        {
+            let front = outline.bio_lobe_at_mdeg;
+            let period = FULL_TURN_MDEG / outline.bio_lobes as i32;
+            return (
+                [front - period, front, front + period],
+                [front - period / 2, front + period / 2],
+            );
+        }
+        (
+            placement.seats_mdeg,
+            [placement.primary_tag_mdeg, placement.second_tag_mdeg],
+        )
+    }
+
     fn seat_items(&self) -> Vec<Stamp<'a>> {
         let Some(areas) = self.spec.areas else {
             return Vec::new();
         };
         let centre_pm = self.data.steps.tread_centre_pm;
-        let seats = self.data.placement.seats_mdeg.into_iter().zip(areas);
+        let (seats, _) = self.front_angles();
         seats
+            .into_iter()
+            .zip(areas)
             .map(|(theta_mdeg, area)| {
                 let centre_um = self.point_on_ray(theta_mdeg, centre_pm);
                 self.seat_item(centre_um, area)
@@ -429,10 +453,10 @@ impl<'a> Stage<'a> {
     }
 
     fn pip_items(&self) -> Vec<Stamp<'a>> {
-        let placement = &self.data.placement;
+        let (_, [primary, second]) = self.front_angles();
         let tags = [
-            (placement.primary_tag_mdeg, Some(self.primary_tag_k())),
-            (placement.second_tag_mdeg, self.spec.second_k),
+            (primary, Some(self.primary_tag_k())),
+            (second, self.spec.second_k),
         ];
         tags.into_iter()
             .filter_map(|(theta_mdeg, k)| k.map(|k| self.pip_row(theta_mdeg, k)))
@@ -836,19 +860,7 @@ fn stamp_seat(
             ..UPRIGHT
         };
         let frame = corner_frame(&upright, box_um);
-        let stroke_um = seats.glyph_stroke_um;
-        let region = Region::Seat;
-        stamp_strokes(
-            raster,
-            glyph,
-            SYMBOL_GRID,
-            &frame,
-            box_um,
-            stroke_um,
-            recess,
-            region,
-            step_um,
-        );
+        stamp_seat_glyph(raster, glyph, &frame, seats, recess, step_um);
     }
 }
 
@@ -1015,8 +1027,40 @@ mod tests {
     }
 
     #[test]
+    fn only_the_rosette_moves_the_front_seats_and_tags() {
+        let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
+        let casting = cast_for("test:band");
+        for field in FIELDS {
+            let spec = plain(field, 3, TallyKind::Real);
+            let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
+            let expected = if field == Field::BIO {
+                ([198_000, 270_000, 342_000], [234_000, 306_000])
+            } else {
+                ([248_000, 270_000, 292_000], [212_000, 328_000])
+            };
+            assert_eq!(stage.front_angles(), expected, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn every_area_glyph_stays_inside_its_six_mm_recess() {
+        let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
+        assert_eq!(data.seats.diameter_um, 6_000);
+        let centre = (0, 0);
+        let mut bare = bare_tread(&data);
+        stamp_disc(&mut bare, centre, 6_000, -60, false, Region::Seat, STEP_UM);
+        for &area in glyphs.areas.keys() {
+            let mut field = bare_tread(&data);
+            stamp_seat(&mut field, centre, area, &data, &glyphs);
+            assert!(field.region == bare.region, "{area:?} crosses the rim");
+            assert_eq!(field.z.iter().max(), Some(&TREAD), "{area:?}");
+            assert_ne!(field.z, bare.z, "{area:?} has no raised strokes");
+        }
+    }
+
+    #[test]
     fn seats_are_recessed_only_when_the_card_has_areas() {
-        // The lens (a ring round a dot) leaves the sample 1.1 mm beside the seat's centre bare.
+        // The open lens leaves the sample 1.1 mm beside the seat's centre bare.
         let (x_um, y_um) = outline::unit_um(248_000, CIRCLE_UM * 850 / PER_MILLE);
         let beside_the_glyph = (x_um + 1_100, y_um);
         let primer = TallySpec {
