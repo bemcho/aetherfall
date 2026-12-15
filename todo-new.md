@@ -13,7 +13,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 **Claims before assignments.** The owner starts the leads. Each lead runs its own Dark Factory flow. Check all four manifests, the old controller, live journals, receipts and linked worktrees before dispatch. Preserve each existing branch through delivery, including work staged or verified off main. Never restart a blocked job automatically. For a new scope record one brief, linked task branch and claim beside the tag and in the journal. Remove finished rows and satisfied dependencies together. When a lane runs low, split the next planned work using its source IDs, scope and proof.
 
-**Handoff at local main `1f28fd3`.** R007, R009, R011 and R081–R085 have landed. R054–R058 and R067–R074 are also delivered and **excluded from dispatch** while the existing `task/r-todo-done` writer removes those rows. Keep R058’s live bot work in the deferred M12 scope. R060 reserves the shared Home scene, input, cards, text, views and driver until released. Keep R086’s simulation files separate.
+**Handoff at local main `1f28fd3`.** R007, R009, R011 and R081–R085 have landed. R054–R058 and R067–R074 are also delivered. Keep R058’s live bot work in the deferred M12 scope. R060 reserves the shared Home scene, input, cards, text, views and driver until released. Keep R086’s simulation files separate.
 
 - [agent1] retains existing M012 and M017–M019 preview, shader and walk claims through delivery, including the startup readiness fix `03fbfa3`. [agent3] integrates the remaining dressed layers after sync. [agent1] also keeps `b030-f9walk`, `b034-footprint`, `b031-distinct`, `b035-regroup`, `b036-pool`, `home-report-reason`, `m014-surface` and `m014-atlas` through delivery. Reuse delivered slices.
 - [agent3] checks `integration-agent3` for the placement, loader and pilot work before opening any gap. [agent4] checks `integration-agent4` and its staged claims for B118–B122, combat and soldier slices. The Rock City F4 reset failure is a shared walk issue. Reconcile the existing fix before repeating verification.
@@ -274,11 +274,6 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
-- [ ] **[agent2]** **R054 Offer three Tender effects.** `af_home/tender.rs`. `pwq test` → slice_effect options from Home state and deterministic report fixtures where needed. M12 T3 · 3 Tender. M.
-- [ ] **[agent2]** **R055 File Tender.** `af_home/tender.rs`. `pwq test` → Keepers, rival and peg in deterministic Home cases. M12 T4 · 3 Tender. M.
-- [ ] **[agent2]** **R056 Gate Call and record a supplied report.** `af_home/weighing.rs`. `pwq test` → `AwaitResult` holds without a report and `RecordWeighing` accepts a deterministic Home report once. M12 T5 · 3 Tender. M.
-- [ ] **[agent2]** **R057 Record tender_each_area.** `af_home/tests/golden.rs`. `pwq test` → area replays with deterministic Home report fixtures. M12 T6 · 3 Tender. M.
-- [ ] **[agent2]** **R058 Accept an explicit Home report.** `af_headless/homes.rs`. `pwq test` → `home-run --report FILE` with a deterministic Home report fixture and stop at `AwaitResult` when no report is supplied. The live `--bots SEED` path is tracked below. M12 T7 · 3 Tender. M.
 - [ ] **[agent4]** **R059 Supply weighing request to B.** `flow.rs`. `pwq test` → T5 standard start. M12 T8 · 3 Tender. M. Coordinate Home call sites with [agent2].
 - [ ] **[agent2]** **[task/r060-tender-card]** **R060 Wire Tender and case.** `home/cards.rs`. `pwq test` → file choice seals. M12 T9 · 3 Tender. M.
 - [ ] **[agent2]** **R061 Expose Fallow, flagships and Vault.** `home/scene.rs`. `pwq test` → rival line and cards. M12 T10 · 3 Tender. M.
@@ -294,14 +289,6 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 
 Use deterministic Home reports from R053–R058 for the Say matrix, staged saves, replay and reload. The gate save and hold remain part of Home. Reloading it must preserve `AwaitResult`. The live “Go to the Cradle” restart, match quit/reload/return proof and any replay proof sourced from a real battle are deferred with M12 battle scope.
 
-- [ ] **[agent2]** **R067 Seed covenant ledger.** `af_home/ledger.rs`. `pwq test` → layout replay. M13 T1 · 6 Say. M. Serial, layout.
-- [ ] **[agent2]** **R068 Apply Season Tables.** `af_home/covenant.rs`. `pwq test` → use income. M13 T2 · 6 Say. M.
-- [ ] **[agent2]** **R069 Resolve hold and Dissent.** `af_home/weighing.rs`. `pwq test` → report matrix. M13 T3 · 6 Say. M.
-- [ ] **[agent2]** **R070 Move Trust at Say.** `af_home/covenant.rs`. `pwq test` → Trust deltas. M13 T4 · 6 Say. M.
-- [ ] **[agent2]** **R071 Order day 16 dawn.** `af_home/sim.rs`. `pwq test` → Say sequence. M13 T5 · 6 Say. M.
-- [ ] **[agent2]** **R072 Burn lamp rings.** `af_home/covenant.rs`. `pwq test` → one per dawn. M13 T6 · 6 Say. S.
-- [ ] **[agent2]** **R073 Persist Home.** `af_home/save.rs`. `pwq test` → save round trip. M13 T7 · 6 Say. M.
-- [ ] **[agent2]** **R074 Stage T6 matrix.** `af_home/tests/golden.rs`, `data/home/saves/`. `pwq test` → say_* replays. M13 T8 · 6 Say. M.
 - [ ] **[agent2]** **R075 Load --continue and save at checkpoints.** `home/save_slot.rs`. `pwq test` → reload preserves state, including the held gate. The live restart is deferred. M13 T9 · 6 Say. M.
 - [ ] **[agent2]** **R076 Present Say decisions.** `home/cards.rs`, `home/covenant_scene.rs`. `pwq test` → Cantor and Tally text. M13 T10 · 6 Say. M.
 - [ ] **[agent2]** **R077 Enable day 16 Bench controls.** `home/input.rs`. `pwq test` → 3× speed. M13 T11 · 6 Say. M.
