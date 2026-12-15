@@ -27,6 +27,7 @@ pub enum HomeAction {
     StartWeighing,
     BuildUse { use_id: String },
     CloseMonth,
+    PickLead { card: String },
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -59,7 +60,8 @@ pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
         HomeAction::PlaceShelf { .. }
         | HomeAction::Stop { .. }
         | HomeAction::Assign { .. }
-        | HomeAction::FileTender { .. } => false,
+        | HomeAction::FileTender { .. }
+        | HomeAction::PickLead { .. } => false,
         HomeAction::GoToWeighing => *prompt == Prompt::Call,
         HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => *prompt == Prompt::AwaitResult,
         HomeAction::BuildUse { .. } => *prompt == Prompt::FreeUse,
@@ -167,4 +169,14 @@ pub enum HomeEvent {
     // M14: the Echo and the close (HA 3.14).
     EchoFired,
     MonthClosed,
+    // M16: the question's leads (HA 3.14).
+    LeadsDrawn {
+        project: ProjectId,
+        leads: Vec<String>,
+    },
+    LeadPicked {
+        project: ProjectId,
+        card: String,
+        by_default: bool,
+    },
 }

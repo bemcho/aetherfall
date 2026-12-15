@@ -345,7 +345,7 @@ fn reload(sim: &HomeSim, name: &str) -> HomeSim {
     write_save(&path, &sim.save()).unwrap();
     let save = read_save(&path).unwrap();
     fs::remove_file(&path).unwrap();
-    HomeSim::from_save(HomeData::builtin().unwrap(), save).unwrap()
+    HomeSim::from_save(HomeData::builtin().unwrap(), save, None).unwrap()
 }
 
 fn dismiss_say_and_burn_two_rings(sim: &mut HomeSim) {
@@ -401,7 +401,7 @@ fn record_say_fixtures() {
     for row in &MATRIX {
         let (mut sim, mut log) = said(row);
         testkit::act_logged(&mut sim, &mut log, HomeAction::Dismiss(Prompt::Say));
-        let hashes = run_log(sim.data().clone(), &log, SAY_FIXTURE_UNTIL);
+        let hashes = run_log(sim.data().clone(), None, &log, SAY_FIXTURE_UNTIL);
         print_log(row.fixture, &log);
         print_text(
             &format!("{}.hashes", row.fixture),
@@ -432,7 +432,7 @@ fn fixture_log(name: &str) -> HomeLog {
 
 /// Replays `log` to `SAY_FIXTURE_UNTIL`, keeping each event with the tick of its step.
 fn replay_events(log: &HomeLog) -> (HomeSim, Vec<(HomeTick, HomeEvent)>) {
-    let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+    let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
     let mut events = vec![];
     replay_steps(&mut sim, log, SAY_FIXTURE_UNTIL, |before, sim| {
         events.extend(sim.events().iter().map(|event| (before, event.clone())));

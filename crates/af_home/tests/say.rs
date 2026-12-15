@@ -109,6 +109,7 @@ fn a_default_shorten_shortens_a_carried_covenant() {
             age_seed: 1,
             fast_from_start: false,
         },
+        None,
     );
     testkit::to_gate(&mut sim, Area::People);
     let ev = testkit::act(&mut sim, HomeAction::RecordWeighing(testkit::report_a()));

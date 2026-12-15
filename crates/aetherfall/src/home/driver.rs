@@ -149,7 +149,7 @@ fn start_replay(
             log.data_hash
         );
     }
-    let sim = HomeSim::new(data, &log.setup)
+    let sim = HomeSim::new(data, &log.setup, None)
         .map_err(|error| HomeReplayError::new(path, error).to_string())?;
     let game = HomeGame {
         sim,
@@ -1077,7 +1077,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/home/saves/free_use_d46.log");
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let log = HomeLog::from_text(&text).unwrap();
-        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
         replay_steps(&mut sim, &log, dawn_of(46), |_, _| {});
         assert_eq!(sim.tick(), dawn_of(46));
         assert!(!sim.ledger().prompts.contains(&Prompt::FreeUse));
@@ -1337,7 +1337,12 @@ mod tests {
         accelerated.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME / 16));
         reach_tick(&mut accelerated, 240);
 
-        let expected = run_log(game(&normal).sim.data().clone(), &game(&normal).log, 240);
+        let expected = run_log(
+            game(&normal).sim.data().clone(),
+            None,
+            &game(&normal).log,
+            240,
+        );
         assert_eq!(expected.len(), 4);
         for app in [&normal, &switched, &accelerated] {
             assert_eq!(game(app).log.commands, game(&normal).log.commands);
@@ -1428,7 +1433,7 @@ mod tests {
         let (log, hashes) = log_and_hashes(&path);
         let data = HomeData::builtin().unwrap();
         assert_eq!(hashes.len(), 40);
-        assert_eq!(hashes, run_log(data, &log, LONG_COUNT_END));
+        assert_eq!(hashes, run_log(data, None, &log, LONG_COUNT_END));
         assert_home_hash_lines(&app, &hashes);
     }
 
@@ -1570,7 +1575,7 @@ mod tests {
         assert_eq!(hashes.len(), 40);
         assert_eq!(
             hashes,
-            run_log(HomeData::builtin().unwrap(), &log, LONG_COUNT_END)
+            run_log(HomeData::builtin().unwrap(), None, &log, LONG_COUNT_END)
         );
         assert_home_hash_lines(&app, &hashes);
     }
@@ -1678,7 +1683,7 @@ mod tests {
     }
 
     fn loaded(path: &Path) -> HomeSim {
-        HomeSim::from_save(HomeData::builtin().unwrap(), read_save(path).unwrap()).unwrap()
+        HomeSim::from_save(HomeData::builtin().unwrap(), read_save(path).unwrap(), None).unwrap()
     }
 
     /// Puts `sim` in the app's Home, with a fresh log, at `speed`.
@@ -2298,7 +2303,7 @@ mod tests {
     fn replayed_to_the_call() -> (HomeSim, HomeLog) {
         let text = fs::read_to_string(CALL_LOG).unwrap();
         let log = HomeLog::from_text(&text).unwrap();
-        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
         replay_steps(&mut sim, &log, AT_THE_CALL, |_, _| {});
         assert_eq!(sim.tick(), AT_THE_CALL);
         assert_eq!(sim.ledger().prompts, [Prompt::Call]);
@@ -2445,7 +2450,7 @@ mod tests {
         let (log, written) = log_and_hashes(&record);
         assert_eq!(go_to_weighings(&log), [AT_THE_CALL]);
         assert_eq!(written, hashes);
-        let headless = run_log(HomeData::builtin().unwrap(), &log, the_gate());
+        let headless = run_log(HomeData::builtin().unwrap(), None, &log, the_gate());
         assert!(headless.ends_with(&hashes), "{hashes:?}");
     }
 
