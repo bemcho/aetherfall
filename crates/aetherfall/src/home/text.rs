@@ -301,6 +301,14 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("save.set_aside", &["bad"]),
     ("weighing_not_finished.title", &[]),
     ("weighing_not_finished.button", &[]),
+    // M12 Task 11's Call: Nadia's box, the Sealing on the call banner, its hint and button.
+    ("nadia", &[]),
+    ("story_box.continue", &[]),
+    ("sealing.0", &["ground"]),
+    ("sealing.1", &[]),
+    ("sealing.2", &[]),
+    ("call_button", &[]),
+    ("call_hint", &[]),
 ];
 const HUD_LISTS: &[(&str, usize)] = &[
     ("starting_discoveries", 12),
@@ -913,6 +921,12 @@ pub fn vault_line(t: &Tender, data: &HomeData, text: &HomeText) -> String {
         .replace("{faction}", &filer)
         .replace("{area}", area_name(t.area, text))
         .replace("{use}", tender_use_name(t, data))
+}
+
+/// The Sealing on the call banner (V2 L5479): the ground, the tide table and the question, in
+/// `text.ron`'s `sealing` order, the Weighing's ground filled in.
+pub fn sealing_lines(w: &Weighing, text: &HomeText) -> [String; 3] {
+    ["sealing.0", "sealing.1", "sealing.2"].map(|key| text.line(key).replace("{ground}", &w.ground))
 }
 
 /// The line the Table tells when the Keepers or the rival file a Tender (V2 L1540, L1541); the
@@ -2945,5 +2959,44 @@ mod tests {
         assert!(keepers_line.contains(faction_name(data.tender.finder, &text)));
         let finders = long_count_tender(Faction::Tidewardens, Area::Planet, false);
         assert_eq!(filed_line(&finders, &data, &text), None);
+    }
+
+    /// The Weighing of the staged save at the Call: Long Count's Planet Tender, the rival's, and
+    /// the ground of `home.ron`'s `weighing` block.
+    fn weighing() -> Weighing {
+        staged_save("call_planet")
+            .ledger()
+            .weighing
+            .clone()
+            .expect("the Call save holds its Weighing")
+    }
+
+    #[test]
+    fn the_sealing_is_the_ground_the_tide_table_and_the_question() {
+        let text = HomeText::builtin().unwrap();
+        let s = sealing_lines(&weighing(), &text);
+        assert_eq!(
+            (s[0].as_str(), s[2].as_str()),
+            (
+                "The ground: Cinder Strait, Bare Ground.",
+                "What is Long Count first used for?"
+            )
+        );
+        assert_eq!(
+            s[1],
+            "The tide table: the Count House's posted tides for the Strait."
+        );
+        // V2 L5479 writes the question; the rest of the Call's words are drafts (H13).
+        assert!(!text.entry("sealing.2").draft);
+        for key in [
+            "nadia",
+            "story_box.continue",
+            "sealing.0",
+            "sealing.1",
+            "call_button",
+            "call_hint",
+        ] {
+            assert!(text.entry(key).draft, "{key}");
+        }
     }
 }

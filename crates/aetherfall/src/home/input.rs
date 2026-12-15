@@ -1,7 +1,8 @@
 //! Home's speed controls, the start card's Enter key, and the Table's left clicks and drags:
 //! a click opens the Tender card or selects a place, a click on the tree-wall board opens or
 //! closes its panel, a drag selects Bench halls, S stops them. B arms the shelf tool, and the
-//! next left click on a Plot orders a Garden shelf there (M10 Task 12).
+//! next left click on a Plot orders a Garden shelf there (M10 Task 12). With the call banner
+//! shown, a click on the Cradle goes to the Weighing (M12 Task 11).
 
 use af_home::{
     command::{HomeAction, Prompt},
@@ -16,7 +17,7 @@ use crate::{Action, AppState, pause::pause_closed, ui_theme::UiTheme};
 
 use super::{
     HomeScene,
-    cards::OpenTenderCard,
+    cards::{CallBanner, OpenTenderCard, go_to_the_weighing},
     driver::{HomeGame, HomeLook, HomeReplay, HomeSpeed, HomeSystems},
     hud::enter_begins,
     layout::{Place, TableLayout},
@@ -39,7 +40,8 @@ struct LeftGesture {
     press: Option<Vec2>,
     cursor: Option<Vec2>,
     released: bool,
-    /// The click opened the Tender card or ordered a shelf, so it changes no selection.
+    /// The click opened the Tender card, went to the Weighing or ordered a shelf, so it changes
+    /// no selection.
     spent: bool,
 }
 
@@ -97,6 +99,7 @@ pub(crate) fn add_input(app: &mut App) {
             (
                 follow_left_button,
                 open_tender_card_on_click,
+                go_to_the_weighing_on_a_cradle_click,
                 toggle_tree_wall_on_click,
                 place_shelf_on_click,
                 select_on_release,
@@ -241,6 +244,32 @@ fn open_tender_card_on_click(
     let prompts = &game.sim.ledger().prompts;
     if point.is_some_and(|point| opens_the_tender_card(&look.table, point, prompts)) {
         opens.write(OpenTenderCard);
+        gesture.spent = true;
+    }
+}
+
+/// With the call banner shown, a left click on the Cradle goes to the Weighing, as the banner's
+/// button does (HA 3.26). That click is spent: it changes no selection and, with the shelf tool
+/// armed, places no shelf.
+fn go_to_the_weighing_on_a_cradle_click(
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    look: Res<HomeLook>,
+    banners: Query<(), With<CallBanner>>,
+    mut gesture: ResMut<LeftGesture>,
+    mut game: ResMut<HomeGame>,
+) {
+    let Some(click) = gesture.finished_click() else {
+        return;
+    };
+    if gesture.spent || banners.is_empty() {
+        return;
+    }
+    let place = cameras
+        .single()
+        .ok()
+        .and_then(|(camera, eye)| place_under(camera, eye, click, &look.table));
+    if place == Some(Place::Cradle) {
+        go_to_the_weighing(&mut game);
         gesture.spent = true;
     }
 }
@@ -1062,5 +1091,99 @@ mod tests {
         assert!(!opens_the_tender_card(&table, elsewhere, &open));
         assert!(!opens_the_tender_card(&table, vault, &[]));
         assert!(!opens_the_tender_card(&table, case, &[Prompt::Call]));
+    }
+
+    /// Live Home standing at the Call of the staged save `call_planet`, paused so an order applies
+    /// at once, Nadia's box continued so the call banner shows, with its test view; returns the
+    /// window.
+    fn live_home_at_the_banner(scratch: &Scratch) -> (App, Entity) {
+        let mut app = live_home_app(scratch, |_| {});
+        app.update();
+        {
+            let mut game = app.world_mut().resource_mut::<HomeGame>();
+            game.sim = staged_save("call_planet");
+            game.speed = HomeSpeed::Paused;
+            game.outbox.clear();
+        }
+        app.update();
+        tap(&mut app, KeyCode::Enter);
+        let world = app.world_mut();
+        let banners = world
+            .query_filtered::<(), With<CallBanner>>()
+            .iter(world)
+            .count();
+        assert_eq!(banners, 1);
+        let window = test_view(&mut app);
+        (app, window)
+    }
+
+    fn cradle_screen_point(app: &mut App) -> Vec2 {
+        let centre = app
+            .world()
+            .resource::<HomeLook>()
+            .table
+            .place_box(Place::Cradle)
+            .centre_m;
+        screen_point(app, centre)
+    }
+
+    fn logged_go_to_weighings(app: &App) -> usize {
+        let log = &app.world().resource::<HomeGame>().log;
+        log.commands
+            .iter()
+            .filter(|command| command.action == HomeAction::GoToWeighing)
+            .count()
+    }
+
+    #[test]
+    fn a_click_on_the_cradle_goes_to_the_weighing_once() {
+        let scratch = Scratch::new("home-click-cradle");
+        let (mut app, window) = live_home_at_the_banner(&scratch);
+        let cradle = cradle_screen_point(&mut app);
+        let (camera, eye, _) = home_camera(app.world_mut());
+        let table = &app.world().resource::<HomeLook>().table;
+        assert_eq!(
+            place_under(&camera, &eye, cradle, table),
+            Some(Place::Cradle)
+        );
+
+        left_drag(&mut app, window, cradle, cradle);
+        assert_eq!(outbox(&app), [HomeAction::GoToWeighing]);
+        assert_eq!(
+            *selection(&app),
+            HomeSelection::default(),
+            "the spent click selects nothing"
+        );
+        left_drag(&mut app, window, cradle, cradle);
+        app.update();
+        assert_eq!(logged_go_to_weighings(&app), 1, "the click goes once");
+        let game = app.world().resource::<HomeGame>();
+        assert!(game.sim.ledger().prompts.contains(&Prompt::AwaitResult));
+    }
+
+    #[test]
+    fn a_click_on_the_cradle_without_the_banner_does_not_go() {
+        let scratch = Scratch::new("home-click-cradle-no-banner");
+        let (mut app, window) = viewed_live_home(&scratch);
+        let cradle = cradle_screen_point(&mut app);
+        left_drag(&mut app, window, cradle, cradle);
+        assert!(outbox(&app).is_empty());
+        assert_eq!(selection(&app).place, Some(Place::Cradle));
+    }
+
+    #[test]
+    fn a_click_on_the_cradle_with_b_armed_places_no_shelf() {
+        let scratch = Scratch::new("home-click-cradle-armed");
+        let (mut app, window) = live_home_at_the_banner(&scratch);
+        let cradle = cradle_screen_point(&mut app);
+        tap(&mut app, KeyCode::KeyB);
+        assert!(armed(&app));
+
+        left_drag(&mut app, window, cradle, cradle);
+        assert_eq!(outbox(&app), [HomeAction::GoToWeighing]);
+        assert!(!armed(&app), "the world click disarms the tool");
+        app.update();
+        assert_eq!(placed_shelf_orders(&app), 0);
+        assert_eq!(logged_go_to_weighings(&app), 1);
     }
 }

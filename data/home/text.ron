@@ -351,4 +351,14 @@
     "save.set_aside": (text: "Your save could not be read and was kept as {bad}. A new Month has begun.", draft: true, source: "M13"),
     "weighing_not_finished.title": (text: "The Weighing was not finished", draft: true, source: "M13"),
     "weighing_not_finished.button": (text: "Go to the Cradle", draft: true, source: "M13"),
+
+    // M12 Task 11: the Call. Nadia's box, then the call banner at the Cradle door with the Sealing's
+    // three lines (V2 L5479), its hint and its default button (HA 3.26 Keys).
+    "nadia": (text: "The Cradle is ready, Steward. Cinder Strait is buoyed and both flagships are on the ring. Link in, and let the Strait answer the question; we will read the result as it falls.", draft: true, source: "M12; V2 L1551 asks for a box, L5997 names her"),
+    "story_box.continue": (text: "Continue", draft: true, source: "M12 Task 11: Continue closes Nadia's box and shows the call banner"),
+    "sealing.0": (text: "The ground: {ground}, Bare Ground.", draft: true, source: "M12, V2 L5479"),
+    "sealing.1": (text: "The tide table: the Count House's posted tides for the Strait.", draft: true, source: "M12, V2 L5479"),
+    "sealing.2": (text: "What is Long Count first used for?", draft: false, source: "V2 L5479"),
+    "call_button": (text: "Go to the Cradle", draft: true, source: "M12; HA 3.26 names the call banner's default button"),
+    "call_hint": (text: "Click the Cradle or press Enter to link in.", draft: true, source: "M12"),
 }

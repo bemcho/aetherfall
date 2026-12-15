@@ -13,7 +13,7 @@ use af_home::{
     ledger::Job,
     save::{default_save_path, save_text, write_save_text},
     sim::{HomeSetup, HomeSim},
-    time::{Day, HomeTick, day_of},
+    time::{Day, HomeTick, TICKS_PER_DAY, day_of},
     trace::{HomeLog, home_hashes_text},
 };
 use af_sim::trace::{hash_line, read_fixture};
@@ -303,61 +303,125 @@ fn suppress_replay_preview_shortcuts(mut keys: ResMut<ButtonInput<KeyCode>>) {
 }
 
 /// Steps Home and hands each due save to the writer. The Rock City preview and a replay have no
-/// `SaveWriter`, so they write no save.
+/// `SaveWriter`, so they write no save. A `Called` raised by either path, a step or the held apply
+/// while paused, starts the run to the gate in the same frame (Decision M12-8).
 fn step_home(
     mut game: ResMut<HomeGame>,
     mut writer: Option<ResMut<SaveWriter>>,
+    mut alerts: Option<ResMut<HomeAlerts>>,
+    look: Res<HomeLook>,
     mut messages: MessageWriter<HomeEventMsg>,
 ) {
-    if game.speed == HomeSpeed::Paused {
-        if !game.outbox.is_empty() {
-            game.apply_held(&mut messages);
-            submit_a_due_save(&game, writer.as_deref_mut());
+    let called = if game.speed == HomeSpeed::Paused {
+        apply_the_held_outbox(&mut game, writer.as_deref_mut(), &mut messages)
+    } else {
+        step_the_due_ticks(&mut game, writer.as_deref_mut(), &mut messages)
+    };
+    if called {
+        run_to_gate(&mut game, &mut messages);
+        if let Some(writer) = writer.as_deref_mut() {
+            write_the_gate_save(&game, writer, alerts.as_deref_mut(), &look.text);
         }
-        return;
     }
+}
+
+/// M10's held apply: an action given while paused applies at once, with no step and no hash
+/// line. Returns whether it raised `Called`.
+fn apply_the_held_outbox(
+    game: &mut HomeGame,
+    writer: Option<&mut SaveWriter>,
+    messages: &mut MessageWriter<HomeEventMsg>,
+) -> bool {
+    if game.outbox.is_empty() {
+        return false;
+    }
+    game.apply_held(messages);
+    submit_a_due_save(game, writer);
+    raised_called(game.sim.events())
+}
+
+/// The home ticks `HomeRate` owes this fixed step, one `step_once` each, until a prompt pauses
+/// Home or a step raises `Called`. Returns whether one did.
+fn step_the_due_ticks(
+    game: &mut HomeGame,
+    mut writer: Option<&mut SaveWriter>,
+    messages: &mut MessageWriter<HomeEventMsg>,
+) -> bool {
     for _ in 0..game.steps_due() {
-        game.step(&mut messages);
-        submit_a_due_save(&game, writer.as_deref_mut());
+        let called = step_once(game, messages);
+        submit_a_due_save(game, writer.as_deref_mut());
+        if called {
+            return true;
+        }
         if game.opened_a_pausing_prompt() || game.proved_research() {
             game.pause_for_the_player();
             break;
         }
     }
+    false
 }
 
-/// When the last step makes a save due (HA 3.16, H8).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SavePoint {
-    /// A day began. The first dawn is skipped: its save would only hold a new Month.
-    Dawn,
-    /// The Weighing's gate opened: the save the match is played from (R6), written at once.
-    Gate,
+/// One home tick, the driver's whole per-tick body (Decision M12-8, Addition A17): the outbox
+/// stamped with the tick and pushed on the log, the step, one `HomeEventMsg` per event, the
+/// `Home <tick> hash` line after `hash_line_after`'s rule and the record. Returns whether the
+/// step raised `Called`.
+fn step_once(game: &mut HomeGame, messages: &mut MessageWriter<HomeEventMsg>) -> bool {
+    game.step(messages);
+    raised_called(game.sim.events())
 }
 
-impl SavePoint {
-    fn after(events: &[HomeEvent]) -> Option<Self> {
-        let gate = events.contains(&HomeEvent::PromptOpened(Prompt::AwaitResult));
-        let dawn = events
-            .iter()
-            .any(|event| matches!(event, HomeEvent::DayBegan { day } if *day > 1));
-        match (gate, dawn) {
-            (true, _) => Some(Self::Gate),
-            (false, true) => Some(Self::Dawn),
-            (false, false) => None,
-        }
+/// The rest of the Weighing's day in one frame, whatever the speed: `step_once` until the gate
+/// holds the clock, at most a day of ticks. Every tick sends its events and writes its hash and
+/// record lines as at any speed, so a recorded log replays headless (HA 3.26).
+fn run_to_gate(game: &mut HomeGame, messages: &mut MessageWriter<HomeEventMsg>) {
+    let mut steps = 0;
+    while !game.sim.blocked() && steps < TICKS_PER_DAY {
+        step_once(game, messages);
+        steps += 1;
+    }
+    if !game.sim.ledger().prompts.contains(&Prompt::AwaitResult) {
+        warn!(
+            "Home: the run to the Weighing gate stopped at tick {} without the gate: {:?}",
+            game.sim.tick(),
+            game.sim.ledger().prompts
+        );
     }
 }
 
-/// The step only turns the save into text; the writer writes it off the step.
+/// The save the Weighing is played from (R6, HA 3.16): written here and now, after any write in
+/// flight, before anything can leave Home. A failed write is an alert and Home keeps running.
+fn write_the_gate_save(
+    game: &HomeGame,
+    writer: &mut SaveWriter,
+    alerts: Option<&mut HomeAlerts>,
+    text: &HomeText,
+) {
+    let tick = game.sim.tick();
+    if let Err(error) = writer.flush(game.save_job())
+        && let Some(alerts) = alerts
+    {
+        alert_save_failed(alerts, text, tick, &error);
+    }
+}
+
+fn raised_called(events: &[HomeEvent]) -> bool {
+    events.contains(&HomeEvent::Called)
+}
+
+/// A day began, and the step only turns the save into text; the writer writes it off the step
+/// (HA 3.16, H8). The first dawn is skipped: its save would only hold a new Month. The gate's
+/// save is written by `step_home` after the run to the gate.
 fn submit_a_due_save(game: &HomeGame, writer: Option<&mut SaveWriter>) {
     let Some(writer) = writer else {
         return;
     };
-    match SavePoint::after(game.sim.events()) {
-        Some(SavePoint::Dawn) => writer.submit(game.save_job()),
-        Some(SavePoint::Gate) => writer.submit_at_once(game.save_job()),
-        None => {}
+    let dawn = game
+        .sim
+        .events()
+        .iter()
+        .any(|event| matches!(event, HomeEvent::DayBegan { day } if *day > 1));
+    if dawn {
+        writer.submit(game.save_job());
     }
 }
 
@@ -611,19 +675,12 @@ impl Drop for RecordingStage {
 pub struct SaveWriter {
     in_flight: Option<(SaveJob, Task<Result<(), String>>)>,
     queued: Option<SaveJob>,
-    /// The gate save, which the next `drive_save_writer` writes at once, after the write in flight.
-    at_once: Option<SaveJob>,
 }
 
 impl SaveWriter {
     /// Queues `job` in place of any queued one; never touches the disk.
     pub fn submit(&mut self, job: SaveJob) {
         self.queued = Some(job);
-    }
-
-    /// Asks the next `drive_save_writer` to `flush` `job`: the step never touches the disk.
-    pub fn submit_at_once(&mut self, job: SaveJob) {
-        self.at_once = Some(job);
     }
 
     /// Polls the write in flight; once it has ended, returns its job and result and starts the
@@ -689,18 +746,12 @@ pub(crate) fn add_save_writer(app: &mut App) {
         );
 }
 
-/// Writes the gate save at once, then logs a finished write and starts the queued one.
+/// Logs a finished write and starts the queued one.
 fn drive_save_writer(
     mut writer: ResMut<SaveWriter>,
     look: Res<HomeLook>,
     mut alerts: ResMut<HomeAlerts>,
 ) {
-    if let Some(job) = writer.at_once.take() {
-        let tick = job.tick;
-        if let Err(error) = writer.flush(job) {
-            alert_save_failed(&mut alerts, &look.text, tick, &error);
-        }
-    }
     if let Some((job, result)) = writer.start_next() {
         log_written(&job, &result);
         if let Err(error) = result {
@@ -796,7 +847,7 @@ mod tests {
         trace::{HOME_LAYOUT_VERSION, replay_steps, run_log},
     };
     use af_sim::fixed::aether;
-    use bevy::{input_focus::InputFocus, time::TimeUpdateStrategy};
+    use bevy::{ecs::message::MessageCursor, input_focus::InputFocus, time::TimeUpdateStrategy};
     use gt_settings::SettingsOpen;
 
     use super::*;
@@ -804,8 +855,12 @@ mod tests {
         args,
         driver::{self as battle, build_match},
         home::{
-            add_home, cards::WeighingNotFinishedCard, home_app_with, input::fast_speed_lock_line,
-            reach_tick, save_slot::saved_line,
+            add_home,
+            cards::{CallBanner, StoryBox, WeighingNotFinishedCard},
+            home_app_with,
+            input::fast_speed_lock_line,
+            reach_tick,
+            save_slot::saved_line,
         },
         tests::{FRAME, Scratch, base_app, launch_app_with, tap},
         ui_theme::add_ui_theme,
@@ -1569,7 +1624,7 @@ mod tests {
 
     impl SaveWriter {
         fn idle(&self) -> bool {
-            self.in_flight.is_none() && self.queued.is_none() && self.at_once.is_none()
+            self.in_flight.is_none() && self.queued.is_none()
         }
     }
 
@@ -2002,5 +2057,298 @@ mod tests {
 
         let rock_city = flags(&[]);
         assert!(!reads_the_save(&rock_city) && !writes_the_save(&rock_city));
+    }
+
+    // M12 Task 11 (R062): the Call on screen and the run to the Weighing gate. The trip to the
+    // match that follows the gate (`MatchRequest::weighing`, `Travel`, `AppState::Match`) is
+    // R064's; until it lands these tests prove that Home reaches the gate once and stays there.
+
+    const CALL_LOG: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/home/saves/call_planet.log"
+    );
+    /// The tick the staged `call_planet` log stops at: the dawn of day 15 stepped, the Call open.
+    const AT_THE_CALL: HomeTick = 3_361;
+
+    /// The `call_planet` log replayed to the Call, with that log.
+    fn replayed_to_the_call() -> (HomeSim, HomeLog) {
+        let text = fs::read_to_string(CALL_LOG).unwrap();
+        let log = HomeLog::from_text(&text).unwrap();
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+        replay_steps(&mut sim, &log, AT_THE_CALL, |_, _| {});
+        assert_eq!(sim.tick(), AT_THE_CALL);
+        assert_eq!(sim.ledger().prompts, [Prompt::Call]);
+        assert!(sim.ledger().weighing.is_some());
+        (sim, log)
+    }
+
+    /// A live `--home --new` app (with `extra` flags) standing at the Call with the log that got
+    /// there, at `speed`; the update this makes opens Nadia's box.
+    fn live_at_the_call(scratch: &Scratch, extra: &[&str], speed: HomeSpeed) -> App {
+        let mut app = home_app(scratch, extra);
+        let (sim, log) = replayed_to_the_call();
+        stand_at(&mut app, sim, speed);
+        app.world_mut().resource_mut::<HomeGame>().log = log;
+        app.update();
+        assert_eq!(count::<StoryBox>(&mut app), 1);
+        app
+    }
+
+    fn count<C: Component>(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world.query_filtered::<(), With<C>>().iter(world).count()
+    }
+
+    /// Every `HomeEventMsg` since `cursor`, as (tick, event).
+    fn events_since(
+        app: &App,
+        cursor: &mut MessageCursor<HomeEventMsg>,
+    ) -> Vec<(HomeTick, HomeEvent)> {
+        let messages = app.world().resource::<Messages<HomeEventMsg>>();
+        cursor
+            .read(messages)
+            .map(|message| (message.tick, message.event.clone()))
+            .collect()
+    }
+
+    /// Taps `key`, reading the events of both frames; messages live two frames.
+    fn tap_reading(
+        app: &mut App,
+        key: KeyCode,
+        cursor: &mut MessageCursor<HomeEventMsg>,
+        seen: &mut Vec<(HomeTick, HomeEvent)>,
+    ) {
+        tap(app, key);
+        seen.extend(events_since(app, cursor));
+    }
+
+    /// Updates until the gate holds the clock, reading the events, and fails unless the clock went
+    /// from the Call to the gate in one frame.
+    fn until_the_gate(
+        app: &mut App,
+        cursor: &mut MessageCursor<HomeEventMsg>,
+        seen: &mut Vec<(HomeTick, HomeEvent)>,
+    ) {
+        for _ in 0..2 * FIXED_STEPS_PER_HOME_TICK {
+            if awaiting_the_result(app) {
+                break;
+            }
+            app.update();
+            seen.extend(events_since(app, cursor));
+            let tick = game(app).sim.tick();
+            assert!(tick == AT_THE_CALL || tick == the_gate(), "tick {tick}");
+        }
+        assert!(awaiting_the_result(app));
+    }
+
+    fn go_to_weighings(log: &HomeLog) -> Vec<HomeTick> {
+        log.commands
+            .iter()
+            .filter(|command| command.action == HomeAction::GoToWeighing)
+            .map(|command| command.tick)
+            .collect()
+    }
+
+    /// The hash lines written so far for the recording, `<tick> <16 hex>`.
+    fn recorded_hashes(app: &App) -> Vec<String> {
+        game(app)
+            .recording
+            .as_ref()
+            .expect("the app records")
+            .hashes
+            .clone()
+    }
+
+    fn hash_lines_at(hashes: &[String], tick: HomeTick) -> usize {
+        let prefix = format!("{tick} ");
+        hashes
+            .iter()
+            .filter(|line| line.starts_with(&prefix))
+            .count()
+    }
+
+    fn assert_still_home(app: &App) {
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+    }
+
+    #[test]
+    fn the_run_to_the_gate_sends_every_event_of_the_rest_of_day_fifteen() {
+        let scratch = Scratch::new("home-call-run-to-gate");
+        let record = scratch.0.join("call.log");
+        let flags = ["--home-record", record.to_str().unwrap()];
+        let mut app = live_at_the_call(&scratch, &flags, HomeSpeed::One);
+        let mut cursor = app
+            .world()
+            .resource::<Messages<HomeEventMsg>>()
+            .get_cursor_current();
+        let mut seen = Vec::new();
+
+        tap_reading(&mut app, KeyCode::Enter, &mut cursor, &mut seen);
+        assert_eq!(count::<CallBanner>(&mut app), 1);
+        tap_reading(&mut app, KeyCode::Enter, &mut cursor, &mut seen);
+        let tick = game(&app).sim.tick();
+        assert!(tick == AT_THE_CALL || tick == the_gate(), "tick {tick}");
+        until_the_gate(&mut app, &mut cursor, &mut seen);
+
+        let dusk = dusk_of(15);
+        assert!(seen.contains(&(AT_THE_CALL, HomeEvent::Called)));
+        assert!(
+            seen.iter()
+                .any(|(tick, event)| *tick == dusk && matches!(event, HomeEvent::Dusk { .. }))
+        );
+        assert!(seen.iter().any(|(tick, event)| *tick == dusk
+            && matches!(
+                event,
+                HomeEvent::BenchDay {
+                    bench: BenchId(1),
+                    ..
+                }
+            )));
+        assert!(seen.contains(&(the_gate(), HomeEvent::PromptOpened(Prompt::AwaitResult))));
+        // The held step at the gate writes no hash line: one line at 3540 and one at 3600.
+        let hashes = recorded_hashes(&app);
+        assert_eq!(
+            (
+                hash_lines_at(&hashes, dusk),
+                hash_lines_at(&hashes, the_gate())
+            ),
+            (1, 1)
+        );
+        // The recorded log replays headless to the same hashes as the app wrote.
+        let (log, written) = log_and_hashes(&record);
+        assert_eq!(go_to_weighings(&log), [AT_THE_CALL]);
+        assert_eq!(written, hashes);
+        let headless = run_log(HomeData::builtin().unwrap(), &log, the_gate());
+        assert!(headless.ends_with(&hashes), "{hashes:?}");
+    }
+
+    #[test]
+    fn enter_twice_on_the_banner_reaches_the_gate_once() {
+        let scratch = Scratch::new("home-call-enter-twice");
+        let record = scratch.0.join("call.log");
+        let flags = ["--home-record", record.to_str().unwrap()];
+        let mut app = live_at_the_call(&scratch, &flags, HomeSpeed::One);
+        for _ in 0..4 {
+            tap(&mut app, KeyCode::Enter);
+        }
+        frames(&mut app, 80);
+
+        let sim = &game(&app).sim;
+        assert_eq!(go_to_weighings(&game(&app).log), [AT_THE_CALL]);
+        assert_eq!(sim.tick(), the_gate());
+        assert_eq!(sim.ledger().prompts, [Prompt::AwaitResult]);
+        assert_eq!(sim.ledger().weighing_starts, 1);
+        assert_eq!(hash_lines_at(&recorded_hashes(&app), the_gate()), 1);
+        assert!(game(&app).outbox.is_empty());
+        // R064 starts the match from here; until then Home holds at the gate.
+        assert_still_home(&app);
+    }
+
+    #[test]
+    fn go_to_weighing_while_paused_still_reaches_the_gate_once() {
+        let scratch = Scratch::new("home-call-paused");
+        let record = scratch.0.join("call.log");
+        let flags = ["--home-record", record.to_str().unwrap()];
+        let mut app = live_at_the_call(&scratch, &flags, HomeSpeed::One);
+        let mut cursor = app
+            .world()
+            .resource::<Messages<HomeEventMsg>>()
+            .get_cursor_current();
+        let mut seen = Vec::new();
+
+        tap_reading(&mut app, KeyCode::Space, &mut cursor, &mut seen);
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        tap_reading(&mut app, KeyCode::Enter, &mut cursor, &mut seen);
+        tap_reading(&mut app, KeyCode::Enter, &mut cursor, &mut seen);
+        until_the_gate(&mut app, &mut cursor, &mut seen);
+
+        assert_eq!(go_to_weighings(&game(&app).log), [AT_THE_CALL]);
+        assert_eq!(game(&app).sim.tick(), the_gate());
+        assert!(
+            seen.iter().any(
+                |(tick, event)| *tick == dusk_of(15) && matches!(event, HomeEvent::Dusk { .. })
+            )
+        );
+        assert_eq!(hash_lines_at(&recorded_hashes(&app), the_gate()), 1);
+        // The run leaves the speed as it was.
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+
+        // R064 starts the match from here; until then Home holds at the gate, paused or not.
+        frames(&mut app, 80);
+        set_speed(&mut app, HomeSpeed::One);
+        frames(&mut app, 20);
+        assert_eq!(game(&app).sim.tick(), the_gate());
+        assert_eq!(game(&app).sim.ledger().prompts, [Prompt::AwaitResult]);
+        assert_eq!(go_to_weighings(&game(&app).log), [AT_THE_CALL]);
+        assert_eq!(hash_lines_at(&recorded_hashes(&app), the_gate()), 1);
+        assert_still_home(&app);
+    }
+
+    #[test]
+    fn the_gate_save_of_the_run_reloads_on_the_weighing_was_not_finished_card() {
+        let scratch = Scratch::new("home-call-gate-reload");
+        let mut app = live_at_the_call(&scratch, &[], HomeSpeed::Paused);
+        tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert!(awaiting_the_result(&app));
+        // `step_home` flushed the save in the frame of the run, with nothing left to write.
+        assert!(writer(&app).idle());
+        let save = game(&app).save_path.clone();
+        assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+
+        let mut reloaded = home_app_at(&save, &scratch, &["--home", "--continue"], &[]);
+        reloaded.update();
+        assert_eq!(game(&reloaded).sim.tick(), the_gate());
+        assert!(awaiting_the_result(&reloaded));
+        assert_eq!(game(&reloaded).sim.ledger().weighing_starts, 1);
+        assert_eq!(
+            game(&reloaded).sim.state_hash(),
+            game(&app).sim.state_hash()
+        );
+        assert_eq!(
+            card_texts(&mut reloaded),
+            ["The Weighing was not finished", "Go to the Cradle"]
+        );
+        assert_eq!(count::<StoryBox>(&mut reloaded), 0);
+    }
+
+    #[test]
+    fn a_replay_through_the_call_takes_no_enter_and_runs_no_gate() {
+        let scratch = Scratch::new("home-call-replay");
+        let mut app = home_app(&scratch, &["--home-replay", LONG_COUNT_LOG]);
+        let (sim, mut log) = replayed_to_the_call();
+        log.push(HomeCommand {
+            tick: AT_THE_CALL,
+            action: HomeAction::GoToWeighing,
+        });
+        stand_at(&mut app, sim, HomeSpeed::One);
+        app.world_mut().resource_mut::<HomeGame>().log = log;
+        let mut cursor = app
+            .world()
+            .resource::<Messages<HomeEventMsg>>()
+            .get_cursor_current();
+        let mut seen = Vec::new();
+
+        tap_reading(&mut app, KeyCode::Enter, &mut cursor, &mut seen);
+        tap_reading(&mut app, KeyCode::Enter, &mut cursor, &mut seen);
+        assert_eq!(count::<CallBanner>(&mut app), 0, "Enter is off in a replay");
+        // The replay applies its logged answer and steps on at its rate: no run to the gate.
+        for _ in 0..2 * FIXED_STEPS_PER_HOME_TICK {
+            if game(&app).sim.tick() > AT_THE_CALL {
+                break;
+            }
+            app.update();
+            seen.extend(events_since(&app, &mut cursor));
+        }
+        assert_eq!(game(&app).sim.tick(), AT_THE_CALL + 1);
+        assert!(seen.contains(&(AT_THE_CALL, HomeEvent::Called)));
+        frames(&mut app, 2);
+        assert!(game(&app).sim.tick() <= AT_THE_CALL + 2);
+        assert_eq!(go_to_weighings(&game(&app).log), [AT_THE_CALL]);
+        assert!(game(&app).outbox.is_empty());
     }
 }

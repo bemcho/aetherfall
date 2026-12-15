@@ -67,6 +67,9 @@
         // Metres east, south and up from the Vault's foot centre, one per Tender in ledger order.
         card_offsets: ((0, 0, 56), (0, 0, 38)), // V2 L1523 both Tender cards hang here, the first on top; grey-box, M12 Task 10
     ),
+    // The Cradle's box rigs on a grid inside its footprint, and its door in whole map metres, on
+    // the footprint's south edge, where the call banner hangs.
+    cradle: (rigs: 26 /* V2 L1521 */, rig_cols: 13, door: (330, 80)), // rig_cols and door grey-box, M12 Task 11
     watch_stair: (steps: 4), // V2 L1527; M9 WATCH_STAIR_STEPS
     fallow: (
         spot_m: (1500, -250),
