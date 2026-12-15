@@ -92,6 +92,7 @@
     "bench_view.days_label": (text: "Bench-days", source: "MOCK Main"),
     "bench_view.research_detail": (text: "{field}, tier {tier}. {aether} Aether, paid, holding {lp} LP", draft: true, source: "MOCK Main; M11 Task 6"),
     "bench_view.nets_detail": (text: "Pays {aether} Aether when done", draft: true, source: "MOCK Main; M11 Task 6"),
+    "question_detail": (text: "{tag}. {aether} Aether, paid", draft: true, source: "MOCK Main; M16 Task 11"),
     "bench_view.stop": (text: "Stop (S)", source: "MOCK Main"),
     "bench_view.fly_to": (text: "Fly to hall", source: "MOCK Main"),
     "away.nursing": (text: "Away (nursing) until day {d}", draft: true, source: "M11 Task 6, away Benches"),
@@ -188,6 +189,30 @@
     "tree_wall.no_areas": (text: "Already known: no areas to name", draft: true, source: "MOCK TreeWall"),
     "tree_wall.target": (text: "Bench {bench} - Bench hall {bench}", draft: true, source: "MOCK TreeWall"),
     "tree_wall.close": (text: "Close", draft: true, source: "MOCK TreeWall"),
+
+    // M16 Task 11's question tile on the tree wall (V3 L6054, L6060; MOCK TreeWall, its dots and
+    // signs in ASCII). Every figure is filled from home.ron.
+    "tile_subtitle": (text: "One tier-{tier} Planetary line", draft: true, source: "V3 L6054; MOCK TreeWall"),
+    "tile_opens": (text: "Opens on day {day} for a free Bench. Once per save.", draft: true, source: "V3 L6054; MOCK TreeWall"),
+    "tile_purse": (text: "Funding this line lowers the purse Aim from {from} to {to} Aether. (slice only)", draft: true, source: "V3 L6060; MOCK TreeWall"),
+    "tile_last_day": (text: "Last day to ask and still be answered inside the Month: day {day} (day {tables_day} under Season Tables). (slice only)", draft: true, source: "V3 L6060; MOCK TreeWall"),
+    "tile_cost": (text: "{aether} Aether, {days} bench-days, one Bench", draft: true, source: "V3 L6054; MOCK TreeWall"),
+    "tile_tables": (text: "{days} bench-days under Season Tables", draft: true, source: "V3 L6054; MOCK TreeWall"),
+    "tile_hint": (text: "Press a tag, then drop the tile on a free Bench's hall to fund the line.", draft: true, source: "MOCK TreeWall"),
+    "tile_asked": (text: "Asked: {tag}", draft: true, source: "M16 Task 11, a funded question"),
+    "tile_paused": (text: "Paused. Drop the tile on a free Bench's hall to go on.", draft: true, source: "M16 Task 11, a stopped question resumes on any free Bench (HA 3.6)"),
+
+    // M16 Task 11's leads card at the question's Trial (V3 L6055; MOCK TrialLeads).
+    "leads_title": (text: "The Trial", source: "V3 L6055; MOCK TrialLeads"),
+    "leads_intro": (text: "Your Bench turned up two real findings. Pick one to follow; it is proved when the job ends.", draft: true, source: "MOCK TrialLeads"),
+    "leads_bench": (text: "{bench}, bench-day {day} of {needed}", draft: true, source: "MOCK TrialLeads"),
+    "leads_first": (text: "Lead {n} (first drawn)", draft: true, source: "MOCK TrialLeads"),
+    "leads_next": (text: "Lead {n}", draft: true, source: "MOCK TrialLeads"),
+    "leads_missing": (text: "not in this pack", draft: true, source: "M16 Task 11, a lead the pack does not hold"),
+    "leads_pick": (text: "Pick {name}", draft: true, source: "V3 L6055; MOCK TrialLeads"),
+    "leads_default": (text: "If neither is pressed by the next dawn, the first lead (Lead 1) is taken.", draft: true, source: "V3 L6055; MOCK TrialLeads"),
+    "leads_picked": (text: "Picked: {name}", draft: true, source: "MOCK TrialLeads"),
+    "leads_close": (text: "Close", draft: true, source: "M16 Task 11"),
 
     // Garden shelves on the Plots (M10 Task 12).
     "shelf.placed": (text: "Garden shelf: ready on day {day}", draft: true, source: "V2 L1528"),
@@ -327,7 +352,7 @@
     "bench_panel.assign": (text: "Assign both Benches", draft: true, source: "MOCK SayCard"),
     "bench_panel.notes.mending_nets": (text: "Mending nets pays {aether} Aether a round and can be repeated.", draft: true, source: "MOCK SayCard"),
     "bench_panel.notes.ready_use": (text: "A readied use is free when it opens; otherwise {aether} Aether.", draft: true, source: "MOCK SayCard; V2 L1550"),
-    "bench_panel.notes.ask_question": (text: "Ask a question: weather, climate or giant planets, picked on the tree wall; two real findings at its Trial.", draft: true, source: "MOCK SayCard"),
+    "bench_panel.notes.ask_question": (text: "Ask a question costs {aether} Aether, once per save; it changes no measure.", draft: true, source: "V3 L6054, L6092 test 4; M16 Task 11"),
 
     // M14 Task 9: the Ready a use rows on the Bench panel (MOCK SayCard), the free-use panel once
     // the lamp is out (no mockup; V2 L1550, L1578) and the lamp's plate when it is out (HA 4.7).

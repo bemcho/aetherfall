@@ -12,7 +12,7 @@ use super::{
     text::{
         HomeText, area_name, away_line, bench_title, cause_line, days_left, due_line,
         faction_card_lines, faction_name, holders_line, measure_name, nets_detail, no_cause_line,
-        peg_label, research_detail, use_object_name,
+        peg_label, question_detail, research_detail, use_object_name,
     },
 };
 use af_cards::{
@@ -412,7 +412,9 @@ fn bench_view(sim: &HomeSim, text: &HomeText, id: BenchId) -> Option<BenchView> 
             || text.line("bench_view.idle").to_owned(),
             |project| job_name(&project.job, data, text),
         ),
-        detail: project.map_or_else(String::new, |project| job_detail(project, data, text)),
+        detail: project.map_or_else(String::new, |project| {
+            job_detail(project, sim.ledger(), data, text)
+        }),
         days: project.map_or_else(String::new, days_line),
         done_pm: project.map_or(0, |project| per_mille(project.done, project.needed)),
         due: due_words(sim, text, bench, project),
@@ -445,8 +447,8 @@ fn job_name(job: &Job, data: &HomeData, text: &HomeText) -> String {
     }
 }
 
-/// An Ask a question detail is empty: M16 fills it with its cost.
-fn job_detail(project: &Project, data: &HomeData, text: &HomeText) -> String {
+/// What a job costs, pays or readies; the question's tag is the ledger's, not its project's.
+fn job_detail(project: &Project, ledger: &Ledger, data: &HomeData, text: &HomeText) -> String {
     match &project.job {
         Job::Research { discovery } => {
             let entry = tree_entry(data, discovery);
@@ -454,7 +456,12 @@ fn job_detail(project: &Project, data: &HomeData, text: &HomeText) -> String {
         }
         Job::MendingNets => nets_detail(text, data),
         Job::ReadyUse { use_id } => use_object_name(use_id, data).to_owned(),
-        Job::AskQuestion => String::new(),
+        Job::AskQuestion => ledger
+            .question
+            .as_ref()
+            .map_or_else(String::new, |question| {
+                question_detail(&question.tag, whole_aether(project.aether_paid), text)
+            }),
     }
 }
 
@@ -775,7 +782,9 @@ mod tests {
     use crate::home::{
         covenant_scene::say_homes::{after_the_say, at_the_say},
         layout::builtin_table,
+        library::question_homes::{ask, day16},
     };
+    use af_cards::testkit::test_pack;
     use af_home::{
         command::HomeAction,
         ids::{PlotId, ProjectId},
@@ -1259,17 +1268,28 @@ mod tests {
     }
 
     #[test]
-    fn ready_a_use_and_ask_a_question_name_their_jobs_and_details() {
+    fn ready_a_use_names_its_job_and_its_use() {
         let data = HomeData::builtin().unwrap();
         let text = HomeText::builtin().unwrap();
         let ready = project_of(Job::ReadyUse {
             use_id: "PLA-2c.Planet".to_owned(),
         });
         assert_eq!(job_name(&ready.job, &data, &text), "Ready a use");
-        assert_eq!(job_detail(&ready, &data, &text), "Fallow Trim");
-        let ask = project_of(Job::AskQuestion);
-        assert_eq!(job_name(&ask.job, &data, &text), "Ask a question");
-        assert_eq!(job_detail(&ask, &data, &text), "");
+        assert_eq!(
+            job_detail(&ready, home().ledger(), &data, &text),
+            "Fallow Trim"
+        );
+    }
+
+    #[test]
+    fn the_bench_view_of_a_question_names_its_tag_and_cost() {
+        let mut sim = day16(Some(test_pack()));
+        ask(&mut sim, "weather");
+        let panel = bench_panel(model_of(&sim, &bench(0)));
+        assert_eq!(panel.job, "Ask a question");
+        assert_eq!(panel.detail, "weather. 200 Aether, paid");
+        assert_eq!(panel.days, "0 / 10");
+        assert!(panel.can_stop);
     }
 
     fn alert_words(words: &str) -> Alert {

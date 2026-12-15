@@ -404,6 +404,12 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
                 .run_if(replaying),
         )
         .add_systems(
+            OnEnter(AppState::Home),
+            pause_on_open_leads
+                .run_if(resource_exists::<HomeGame>)
+                .run_if(not(replaying)),
+        )
+        .add_systems(
             FixedUpdate,
             (
                 step_home.run_if(not(replaying)),
@@ -449,6 +455,21 @@ fn suppress_replay_preview_shortcuts(mut keys: ResMut<ButtonInput<KeyCode>>) {
     // Rock City reads these raw shortcuts outside HomeSystems::Input.
     keys.clear_just_pressed(KeyCode::F5);
     keys.clear_just_pressed(KeyCode::F9);
+}
+
+/// Home entered with the leads card open, after a load or back from the menu, waits for the player
+/// as it did when the card opened (H23).
+fn pause_on_open_leads(mut game: ResMut<HomeGame>) {
+    if game.speed != HomeSpeed::Paused && leads_open(&game.sim) {
+        game.pause_for_the_player();
+    }
+}
+
+fn leads_open(sim: &HomeSim) -> bool {
+    let prompts = &sim.ledger().prompts;
+    prompts
+        .iter()
+        .any(|prompt| matches!(prompt, Prompt::Leads { .. }))
 }
 
 /// Steps Home and hands each due save to the writer. The Rock City preview and a replay have no
@@ -683,12 +704,13 @@ impl HomeGame {
     }
 
     /// Whether the last step opened a prompt that does not hold the clock but waits for the
-    /// player: the Tender card, or the free-use buttons once the lamp is out (M14).
+    /// player: the Tender card, the leads at a question's Trial (M16), or the free-use buttons once
+    /// the lamp is out (M14).
     fn opened_a_pausing_prompt(&self) -> bool {
         self.sim.events().iter().any(|event| {
             matches!(
                 event,
-                HomeEvent::PromptOpened(Prompt::Tender | Prompt::FreeUse)
+                HomeEvent::PromptOpened(Prompt::Tender | Prompt::FreeUse | Prompt::Leads { .. })
             )
         })
     }
@@ -698,8 +720,8 @@ impl HomeGame {
         finishes_research(self.sim.events())
     }
 
-    /// Live Home pauses itself on the Tender and free-use prompts and on a Research proof, so the
-    /// player can read the card and see the proof (HA H23). A replay never pauses itself.
+    /// Live Home pauses itself on the Tender, leads and free-use prompts and on a Research proof, so
+    /// the player can read the card and see the proof (HA H23). A replay never pauses itself.
     fn pause_for_the_player(&mut self) {
         self.speed = HomeSpeed::Paused;
         info!("Home speed: paused");
@@ -1028,6 +1050,7 @@ fn log_home_events(mut events: MessageReader<HomeEventMsg>) {
 mod tests {
     use std::time::Duration;
 
+    use af_cards::testkit::test_pack;
     use af_home::{
         command::HomeRefusal,
         ids::{BenchId, PlotId, ProjectId},
@@ -1055,6 +1078,7 @@ mod tests {
             cards::{CallBanner, StoryBox, WeighingNotFinishedCard},
             home_app_with,
             input::fast_speed_lock_line,
+            library::question_homes::at_the_trial,
             reach_tick,
             save_slot::saved_line,
         },
@@ -1236,6 +1260,19 @@ mod tests {
                 .events()
                 .contains(&HomeEvent::PromptOpened(Prompt::FreeUse))
         );
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+    }
+
+    #[test]
+    fn entering_home_with_the_leads_open_pauses_the_clock() {
+        let mut app = home_app_with(at_the_trial(test_pack()));
+        set_speed(&mut app, HomeSpeed::One);
+        for state in [AppState::Match, AppState::Home] {
+            app.world_mut()
+                .resource_mut::<NextState<AppState>>()
+                .set(state);
+            app.update();
+        }
         assert_eq!(game(&app).speed, HomeSpeed::Paused);
     }
 
