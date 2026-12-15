@@ -852,6 +852,34 @@ mod tests {
         game(app).sim.tick()
     }
 
+    fn assert_order_logged(
+        app: &mut App,
+        seat: Seat,
+        action: SimAction,
+        issue: impl FnOnce(&mut App),
+    ) {
+        let current = tick(app);
+        let mut commands = game(app).log.commands.clone();
+        issue(app);
+        assert_eq!(tick(app), current);
+        assert_eq!(game(app).log.commands, commands);
+        assert_eq!(game(app).outbox.as_slice(), std::slice::from_ref(&action));
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
+        freeze_clock(app);
+        assert_eq!(tick(app), current + 1);
+        assert!(game(app).outbox.is_empty());
+
+        // The only new entry belongs to the next tick, even if the current tick has orders.
+        commands.push(Command {
+            tick: current + 1,
+            seat,
+            action,
+        });
+        assert_eq!(game(app).log.commands, commands);
+    }
+
     fn frames(app: &mut App, count: u32) {
         for _ in 0..count {
             app.update();
@@ -2230,33 +2258,43 @@ mod tests {
     #[test]
     fn a_then_left_click_orders_an_attack_move_and_keeps_the_selection() {
         let scratch = Scratch::new("input-attack-move");
-        let path = write_scenario(&scratch, &two_bulwarks());
-        let mut app = app(&scratch, &["--scenario", path.to_str().unwrap()]);
+        let mut scenario = two_bulwarks();
+        for squad in &mut scenario.squads {
+            squad.seat = Seat::East;
+        }
+        let path = write_scenario(&scratch, &scenario);
+        let mut app = app(
+            &scratch,
+            &["--scenario", path.to_str().unwrap(), "--seat", "east"],
+        );
         freeze_clock(&mut app);
         tap(&mut app, KeyCode::KeyA);
         assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
 
         app.world_mut().resource_mut::<Selection>().0 = vec![FIRST, SECOND];
-        tap(&mut app, KeyCode::KeyA);
-        assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::AttackMove);
-        assert!(game(&app).outbox.is_empty());
         let to = Dest {
             island: IslandId(1),
             layer: Layer::Deck,
             cell: Cell { col: 37, row: 37 },
         };
-        point(&mut app, to.island, [0.0, 0.0]);
-        click(&mut app, MouseButton::Left);
-        assert_eq!(
-            game(&app).outbox,
-            [SimAction::Move {
+        assert_order_logged(
+            &mut app,
+            Seat::East,
+            SimAction::Move {
                 squads: vec![FIRST, SECOND],
                 to,
                 attack: true,
-            }]
+            },
+            |app| {
+                tap(app, KeyCode::KeyA);
+                assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::AttackMove);
+                assert!(game(app).outbox.is_empty());
+                point(app, to.island, [0.0, 0.0]);
+                click(app, MouseButton::Left);
+                assert_eq!(selection(app), &[FIRST, SECOND]);
+                assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+            },
         );
-        assert_eq!(selection(&app), &[FIRST, SECOND]);
-        assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
     }
 
     fn arm_selected_attack_move(app: &mut App) {
@@ -2438,18 +2476,26 @@ mod tests {
 
         let seen_point = local(&app, 80);
         point(&mut app, STILLHOLD, seen_point);
-        click(&mut app, MouseButton::Right);
-        tap(&mut app, KeyCode::KeyA);
-        click(&mut app, MouseButton::Left);
-        assert_eq!(selection(&app), &[FIRST]);
+        assert_order_logged(&mut app, Seat::West, attack.clone(), |app| {
+            click(app, MouseButton::Right);
+            assert_eq!(selection(app), &[FIRST]);
+            assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+        });
+        assert_order_logged(&mut app, Seat::West, attack, |app| {
+            arm_selected_attack_move(app);
+            click(app, MouseButton::Left);
+            assert_eq!(selection(app), &[FIRST]);
+            assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+        });
 
         let unseen_point = local(&app, 104);
         point(&mut app, STILLHOLD, unseen_point);
-        click(&mut app, MouseButton::Right);
-        assert_eq!(
-            game(&app).outbox,
-            [attack.clone(), attack, move_to(104, 64)]
-        );
+        assert!(!game(&app).sim.sees(Seat::West, unseen));
+        assert_order_logged(&mut app, Seat::West, move_to(104, 64), |app| {
+            click(app, MouseButton::Right);
+            assert_eq!(selection(app), &[FIRST]);
+            assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+        });
     }
 
     #[test]
