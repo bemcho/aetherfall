@@ -378,5 +378,9 @@ fn home_replay_rejects_an_unavailable_pack() {
     let dir = Scratch::new();
     let log = dir.write("log", &read("log").replace("pack=none", "pack=abc123"));
     let (_, err) = check(cli("home-replay").arg(log), 2);
-    assert!(err.contains("line 1") && err.contains("abc123"));
+    let installed = af_cards::pack::builtin_slice().unwrap().pack.content_hash;
+    assert!(
+        err.contains("pack abc123") && err.contains(&installed),
+        "{err}"
+    );
 }
