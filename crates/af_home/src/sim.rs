@@ -149,7 +149,12 @@ impl HomeSim {
         }
         if tick_of_day(self.tick()) == crate::time::DUSK_TICK {
             crate::purse::bank_at_dusk(&mut self.state, &self.data, &mut self.events);
-            jobs::credit_at_dusk(&mut self.state, &self.data, &mut self.events);
+            jobs::credit_at_dusk(
+                &mut self.state,
+                &self.data,
+                &mut self.events,
+                self.pack.as_ref(),
+            );
             jobs::complete_at_dusk(&mut self.state, &self.data, &mut self.events);
         }
         self.state.tick += 1;
@@ -212,7 +217,9 @@ impl HomeSim {
                 covenant::build_use(&mut self.state, &self.data, &mut self.events, use_id)?
             }
             HomeAction::CloseMonth => covenant::close_month(&mut self.state, &mut self.events),
-            HomeAction::PickLead { .. } => return Err(HomeRefusal::NotOffered),
+            HomeAction::PickLead { card } => {
+                question::pick(&mut self.state, &mut self.events, card)?
+            }
         }
         Ok(())
     }
@@ -227,7 +234,13 @@ impl HomeSim {
         // Dawn item 2 (HA 3.15): M17's event calls go before the Echo, which comes last.
         covenant::echo_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
-        jobs::trial_check_at_dawn(&mut self.state, &self.data, &mut self.events);
+        question::default_pick_at_dawn(&mut self.state, &mut self.events);
+        jobs::trial_check_at_dawn(
+            &mut self.state,
+            &self.data,
+            &mut self.events,
+            self.pack.as_ref(),
+        );
         crate::shelf::appear_at_dawn(&mut self.state, &self.data, &mut self.events);
         tender::keepers_at_dawn(&mut self.state, &self.data, &mut self.events);
         tender::rival_at_dawn(&mut self.state, &self.data, &mut self.events);
@@ -250,6 +263,15 @@ impl HomeSim {
                 covenant::check_build_use(&self.state, &self.data, use_id)
             }
             HomeAction::CloseMonth => covenant::check_close(&self.state),
+            // The leads card takes one pick, and is put away only after it (HA 3.11).
+            HomeAction::PickLead { card } => {
+                self.check_not_held(action)?;
+                question::check_pick(&self.state, card)
+            }
+            HomeAction::Dismiss(Prompt::Leads { project }) => {
+                self.check_not_held(action)?;
+                question::check_dismiss_leads(&self.state, *project)
+            }
             _ if self.answers_an_open_prompt(action) => Ok(()),
             _ if self.blocked() => Err(HomeRefusal::Blocked),
             HomeAction::PlaceShelf { plot } => {
@@ -260,7 +282,7 @@ impl HomeSim {
                 jobs::check_assign(&self.state, &self.data, self.pack.as_ref(), *bench, job)
             }
             HomeAction::FileTender { .. } => tender::check_file(&self.state, &self.data),
-            HomeAction::Dismiss(_) | HomeAction::PickLead { .. } => Err(HomeRefusal::NotOffered),
+            HomeAction::Dismiss(_) => Err(HomeRefusal::NotOffered),
             HomeAction::GoToWeighing => Err(HomeRefusal::NotCalled),
             HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => Err(HomeRefusal::NoGate),
         }
