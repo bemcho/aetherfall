@@ -67,9 +67,10 @@ fn run(args: &[String]) -> Result<String, RunError> {
         .split_first()
         .map(|(command, rest)| (command.as_str(), rest))
     {
-        Some((sub @ ("home-run" | "home-replay" | "home-rerecord" | "draws"), args)) => {
-            homes::run_home(sub, args)
-        }
+        Some((
+            sub @ ("home-run" | "home-replay" | "home-rerecord" | "draws" | "test-pack"),
+            args,
+        )) => homes::run_home(sub, args),
         Some(("replay", args)) => replay(args),
         Some(("rerecord", args)) => rerecord(args).map_err(RunError::Input),
         _ => Err(RunError::Input(format!("{USAGE}\n       {}", homes::USAGE))),
