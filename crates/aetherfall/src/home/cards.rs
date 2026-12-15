@@ -48,6 +48,7 @@ use std::time::Duration;
 use af_cards::{tree::TreeEntry, use_row::Area};
 use af_home::{
     command::{HomeAction, HomeEvent, Prompt},
+    docket::CovenantView,
     ledger::{HomeState, Ledger, Tender},
     sim::HomeSim,
     tender::{self, TenderOption},
@@ -55,13 +56,14 @@ use af_home::{
 use bevy::{
     camera::CameraUpdateSystems,
     input::InputSystems,
+    input_focus::{FocusCause, InputFocus, InputFocusSystems, InputFocusVisible},
     prelude::*,
-    text::LineBreak,
+    text::{LineBreak, LineHeight},
     transform::TransformSystems,
     ui::{InteractionDisabled, UiScale, UiSystems},
     ui_widgets::Activate,
 };
-use gt_hud::keys_on_world;
+use gt_hud::{HudSystems, keys_on_world};
 use gt_settings::{SettingsSystems, settings_closed};
 
 use super::{
@@ -75,7 +77,7 @@ use super::{
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
-        UseButtonText, bench_panel, field_name, filed_line, panel_commands, say_card,
+        UseButtonText, area_name, bench_panel, field_name, filed_line, panel_commands, say_card,
         sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
         use_object_name, was_fixed_line,
     },
@@ -200,6 +202,9 @@ struct CloseButton;
 pub struct SayCard;
 
 #[derive(Component)]
+struct SayLamp;
+
+#[derive(Component)]
 struct ContinueButton;
 
 /// A card that Esc closes without sending anything.
@@ -310,6 +315,17 @@ pub fn add_cards(app: &mut App) {
         .add_message::<LookAt>()
         .init_resource::<FreeUseLater>()
         .init_resource::<LoadedAtTheGate>()
+        .add_observer(drop_the_focus_with_continue)
+        .add_systems(
+            PreUpdate,
+            (
+                lend_the_focus_to_home
+                    .after(InputSystems)
+                    .before(HudSystems::Input),
+                take_the_focus_back.after(InputFocusSystems::Dispatch),
+            )
+                .run_if(any_with_component::<ContinueButton>),
+        )
         .add_systems(
             Update,
             press_the_default_button_on_enter
@@ -533,6 +549,8 @@ fn open_say_card(
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
+    focus: Option<ResMut<InputFocus>>,
+    visible: Option<ResMut<InputFocusVisible>>,
 ) {
     let dismissing = game.outbox.contains(&HomeAction::Dismiss(Prompt::Say));
     if !cards.is_empty() || dismissing || !say_prompt_open(&game.sim) {
@@ -540,7 +558,55 @@ fn open_say_card(
     }
     let words = say_card(game.sim.ledger(), game.sim.data(), &look.text)
         .expect("the Say opens its prompt after it makes the covenant");
-    spawn_say_card(&mut commands, &theme, &look.text, &words);
+    let covenant = game.sim.covenant_view().expect("the Say has a covenant");
+    let continue_button = spawn_say_card(&mut commands, &theme, &look.text, &words, &covenant);
+    if let (Some(mut focus), Some(mut visible)) = (focus, visible) {
+        focus.set(continue_button, FocusCause::Auto);
+        visible.0 = true;
+    }
+}
+
+/// Continue's focus only draws its ring. A focused button would press itself on Enter and Space,
+/// even under a pause dialog, and keep Home's actions from Home, whether a key or a mouse button
+/// is bound to them. So Continue gives the focus up while each frame's input is handed out.
+fn lend_the_focus_to_home(
+    focus: Option<ResMut<InputFocus>>,
+    buttons: Query<(), With<ContinueButton>>,
+) {
+    if let Some(mut focus) = focus
+        && focus.get().is_some_and(|holder| buttons.contains(holder))
+    {
+        focus.clear();
+    }
+}
+
+/// Continue takes back the focus it lent. A click also clears the focus, but hides it too, so the
+/// ring stays away after one.
+fn take_the_focus_back(
+    focus: Option<ResMut<InputFocus>>,
+    visible: Option<Res<InputFocusVisible>>,
+    button: Single<Entity, With<ContinueButton>>,
+) {
+    if let Some(mut focus) = focus
+        && visible.is_some_and(|visible| visible.0)
+        && focus.get().is_none()
+    {
+        focus.set(*button, FocusCause::Auto);
+    }
+}
+
+/// However the Say card closes, the focus goes with Continue, unless something else has taken it.
+fn drop_the_focus_with_continue(
+    gone: On<Remove<ContinueButton>>,
+    focus: Option<ResMut<InputFocus>>,
+    visible: Option<ResMut<InputFocusVisible>>,
+) {
+    if let (Some(mut focus), Some(mut visible)) = (focus, visible)
+        && focus.get() == Some(gone.entity)
+    {
+        focus.clear();
+        visible.0 = false;
+    }
 }
 
 fn close_say_card_when_the_say_is_dismissed(
@@ -820,22 +886,40 @@ fn choice_card(node: Node, chosen: bool) -> impl Bundle {
     )
 }
 
-/// The title and subtitle; the rows beside the Cantor's box; the Bench-idle note beside Continue.
-fn spawn_say_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText, words: &SayCardText) {
+/// Keep the verdict above the ledger and the default action directly below the reading. Returns
+/// the Continue button.
+fn spawn_say_card(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    words: &SayCardText,
+    covenant: &CovenantView,
+) -> Entity {
     let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * CARD_PAD_PX;
     let card = spawn_card_root(commands, width, SayCard);
+    let heading = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
     commands.spawn((
-        ChildOf(card),
+        ChildOf(heading),
         widgets::label(
             theme,
             &words.title,
-            TITLE_PX,
+            28.0,
             UiFont::Heading,
             UiTheme::PRIMARY_TEXT,
         ),
+        LineHeight::Px(34.0),
     ));
     wrapped(commands.spawn((
-        ChildOf(card),
+        ChildOf(heading),
         widgets::label(
             theme,
             &words.subtitle,
@@ -843,37 +927,140 @@ fn spawn_say_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText, wor
             UiFont::Body,
             UiTheme::SECONDARY_TEXT,
         ),
+        LineHeight::Px(18.0),
     )));
+
+    // say_card supplies the result, player and rival standings, then the holder and use.
+    let [result, player, rival, held, rows @ ..] = words.rows.as_slice() else {
+        unreachable!("the Say always includes its verdict");
+    };
+    let verdict = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                column_gap: px(CARD_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    for (entry, style) in [
+        (result, SayFact::Result),
+        (player, SayFact::Standing(UiTheme::PRIMARY_TEXT)),
+        (rival, SayFact::Standing(UiTheme::SECONDARY_TEXT)),
+    ] {
+        spawn_say_fact(commands, verdict, theme, entry, style);
+    }
+    spawn_say_fact(commands, card, theme, held, SayFact::Use(covenant.area));
+
     let body = commands
         .spawn((
             ChildOf(card),
             Node {
-                column_gap: Val::Px(COLUMN_GAP_PX),
+                column_gap: px(COLUMN_GAP_PX),
                 align_items: AlignItems::End,
                 ..default()
             },
             Pickable::IGNORE,
         ))
         .id();
-    spawn_say_rows(commands, body, theme, &words.rows);
-    spawn_cantor_box(commands, body, theme, text, &words.cantor);
-    let footer = spawn_footer(commands, card, theme, std::slice::from_ref(&words.note));
+    let table = spawn_say_rows(commands, body, theme, text, rows, covenant);
+    wrapped(commands.spawn((
+        ChildOf(table),
+        widgets::label(
+            theme,
+            &words.note,
+            12.0,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ),
+    )));
+
+    let aside = commands
+        .spawn((
+            ChildOf(body),
+            Node {
+                width: px(CANTOR_WIDTH_PX),
+                flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column,
+                row_gap: px(CARD_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    spawn_cantor_box(commands, aside, theme, text, &words.cantor);
     commands
         .spawn((
-            ChildOf(footer),
+            ChildOf(aside),
             widgets::button(theme, text.line("say_card.continue"), ContinueButton),
             DefaultButton,
         ))
-        .observe(continue_after_the_say);
+        .observe(continue_after_the_say)
+        .id()
 }
 
-/// "Result   Carried": one ruled row per line, the label in a fixed column and the value wrapping.
+enum SayFact {
+    Result,
+    Standing(Color),
+    Use(Area),
+}
+
+fn spawn_say_fact(
+    commands: &mut Commands,
+    parent: Entity,
+    theme: &UiTheme,
+    (label, value): &(String, String),
+    style: SayFact,
+) {
+    let (font, size, ink, border) = match style {
+        SayFact::Result => (UiFont::Heading, 34.0, UiTheme::ACCENT, UiRect::all(px(1))),
+        SayFact::Standing(ink) => (UiFont::Mono, 30.0, ink, UiRect::default()),
+        SayFact::Use(area) => (
+            UiFont::BodyMedium,
+            16.0,
+            area_ink(area),
+            UiRect::left(px(4)),
+        ),
+    };
+    let tile = commands
+        .spawn((
+            ChildOf(parent),
+            Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                flex_basis: if matches!(style, SayFact::Use(_)) {
+                    Val::Auto
+                } else {
+                    Val::ZERO
+                },
+                padding: UiRect::axes(px(14), px(10)),
+                row_gap: px(2),
+                border,
+                border_radius: BorderRadius::all(px(6)),
+                ..default()
+            },
+            BorderColor::all(ink),
+            BackgroundColor(UiTheme::PANEL_BG),
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(tile),
+        widgets::label(theme, label, 12.0, UiFont::Body, UiTheme::SECONDARY_TEXT),
+    ));
+    wrapped(commands.spawn((ChildOf(tile), widgets::label(theme, value, size, font, ink))));
+}
+
+/// Ruled ledger rows keep the labels aligned when longer values wrap.
 fn spawn_say_rows(
     commands: &mut Commands,
     body: Entity,
     theme: &UiTheme,
+    text: &HomeText,
     rows: &[(String, String)],
-) {
+    covenant: &CovenantView,
+) -> Entity {
     let table = commands
         .spawn((
             ChildOf(body),
@@ -891,6 +1078,7 @@ fn spawn_say_rows(
             .spawn((
                 ChildOf(table),
                 Node {
+                    align_items: AlignItems::Center,
                     column_gap: Val::Px(CARD_GAP_PX),
                     padding: UiRect::vertical(Val::Px(SAY_ROW_PAD_PX)),
                     border: UiRect::top(Val::Px(1.0)),
@@ -910,26 +1098,79 @@ fn spawn_say_rows(
                 UiTheme::SECONDARY_TEXT,
             ),
         ));
+        label_cell.insert(LineHeight::Px(18.0));
         label_cell.insert(Node {
             width: Val::Px(SAY_LABEL_WIDTH_PX),
             flex_shrink: 0.0,
             ..default()
         });
         wrapped(label_cell);
+        let lamp = label == text.line("say_card.lamp");
+        let value = if lamp {
+            spawn_say_lamp(commands, row, covenant);
+            // At the Say the lamp is newly lit. Its capacity stays fixed even under Shorten.
+            text.line("say_card.lamp_lit")
+                .replace("{area}", area_name(covenant.area, text))
+                .replace("{left}", &covenant.rings_left.to_string())
+                .replace("{days}", &covenant.segments.to_string())
+        } else {
+            value.clone()
+        };
+        let font = if lamp || label == text.line("say_card.tally_wall") {
+            UiFont::Mono
+        } else {
+            UiFont::Body
+        };
         wrapped(commands.spawn((
             ChildOf(row),
             widgets::label(
                 theme,
                 value,
                 widgets::SMALL_TEXT_PX,
-                UiFont::Body,
+                font,
                 UiTheme::PRIMARY_TEXT,
             ),
+            LineHeight::Px(18.0),
         )));
+    }
+    table
+}
+
+/// Shorten lights half the rings without changing the lamp's capacity.
+fn spawn_say_lamp(commands: &mut Commands, row: Entity, covenant: &CovenantView) {
+    let bar = commands
+        .spawn((
+            SayLamp,
+            ChildOf(row),
+            Node {
+                flex_grow: 1.0,
+                flex_basis: Val::ZERO,
+                height: px(12),
+                column_gap: px(2),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    for ring in 0..covenant.segments {
+        let ink = if ring < covenant.rings_left {
+            area_ink(covenant.area)
+        } else {
+            UiTheme::PANEL_BORDER
+        };
+        commands.spawn((
+            ChildOf(bar),
+            Node {
+                flex_grow: 1.0,
+                ..default()
+            },
+            BackgroundColor(ink),
+            Pickable::IGNORE,
+        ));
     }
 }
 
-/// The Cantor reads the Say (V2 L1551): a flush well with her name over her line.
+/// The Cantor reads the Say (V2 L1551).
 fn spawn_cantor_box(
     commands: &mut Commands,
     body: Entity,
@@ -938,16 +1179,14 @@ fn spawn_cantor_box(
     cantor: &str,
 ) {
     let mut node = Node {
-        width: Val::Px(CANTOR_WIDTH_PX),
-        flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
-        row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+        row_gap: px(10),
         padding: CANTOR_PAD,
         ..default()
     };
-    let well = Elevation::Flush.components(&mut node);
+    let surface = Elevation::Panel.components(&mut node);
     let cantor_box = commands
-        .spawn((ChildOf(body), node, well, Pickable::IGNORE))
+        .spawn((ChildOf(body), node, surface, Pickable::IGNORE))
         .id();
     commands.spawn((
         ChildOf(cantor_box),
@@ -961,6 +1200,7 @@ fn spawn_cantor_box(
     ));
     wrapped(commands.spawn((
         ChildOf(cantor_box),
+        LineHeight::Px(21.0),
         widgets::label(
             theme,
             cantor,
@@ -2262,16 +2502,24 @@ mod tests {
         time::{dawn_of, dusk_of},
     };
     use af_sim::fixed::aether;
-    use bevy::time::TimeUpdateStrategy;
+    use bevy::{
+        input::ButtonState,
+        input_focus::{InputDispatchPlugin, InputFocusPlugin},
+        time::TimeUpdateStrategy,
+        ui_widgets::ButtonPlugin,
+        window::PrimaryWindow,
+    };
+    use gt_settings::{Binding, Rebind};
 
     use super::*;
     use crate::{
+        Action,
         home::{
-            covenant_scene::say_homes::staged_save,
+            covenant_scene::say_homes::{at_the_say, staged_save},
             home_app_with, reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
         },
-        tests::tap,
+        tests::{mouse, tap},
     };
 
     /// Home after the start card and Long Count's start, run to `tick`. Long Count is proved at the
@@ -2446,6 +2694,34 @@ mod tests {
     }
 
     #[test]
+    fn shorten_lights_fifteen_of_thirty_rings_on_the_say_card() {
+        let sim = at_the_say("say_close_shorten");
+        let lit = area_ink(sim.covenant_view().unwrap().area);
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.update();
+
+        let lines = texts_under::<SayCard>(&mut app);
+        assert!(lines.iter().any(|line| line == "Lit, People, 15 / 30"));
+        assert!(lines.iter().any(|line| line.starts_with("15 days,")));
+
+        let world = app.world_mut();
+        let rings = world
+            .query_filtered::<&Children, With<SayLamp>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(rings.len(), 30);
+        for (index, ring) in rings.iter().enumerate() {
+            let expected = if index < 15 {
+                lit
+            } else {
+                UiTheme::PANEL_BORDER
+            };
+            assert_eq!(world.get::<BackgroundColor>(ring).unwrap().0, expected);
+        }
+    }
+
+    #[test]
     fn the_say_card_opens_with_the_say_and_enter_dismisses_it() {
         let mut app = say_app();
         assert_eq!(count::<SayCard>(&mut app), 1);
@@ -2478,6 +2754,93 @@ mod tests {
         frames(&mut app, 5);
         assert_eq!(count::<SayCard>(&mut app), 0);
         assert_eq!(game(&app).log.commands.len(), 1);
+    }
+
+    /// `say_app` with the game's input focus and the buttons that hear a focused key.
+    fn focused_say_app() -> App {
+        let mut app = home_app_with(staged_save("say_people_win"));
+        app.add_plugins((ButtonPlugin, InputFocusPlugin, InputDispatchPlugin));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        add_cards(&mut app);
+        app.update();
+        app
+    }
+
+    fn focused(app: &App) -> Option<Entity> {
+        app.world().resource::<InputFocus>().get()
+    }
+
+    fn focus_visible(app: &App) -> bool {
+        app.world().resource::<InputFocusVisible>().0
+    }
+
+    #[test]
+    fn the_say_card_focuses_continue_and_enter_continues_once() {
+        let mut app = focused_say_app();
+        let continue_button = the_one::<ContinueButton>(&mut app);
+        assert_eq!(focused(&app), Some(continue_button));
+        assert!(focus_visible(&app));
+
+        let tick = dismiss_the_say(&mut app);
+        frames(&mut app, 5);
+        assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
+        assert_eq!(count::<SayCard>(&mut app), 0);
+        // The same Enter does not reach the Bench panel's default button.
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        assert_eq!(focused(&app), None);
+        assert!(!focus_visible(&app));
+    }
+
+    #[test]
+    fn space_still_runs_the_clock_while_continue_is_focused() {
+        let mut app = focused_say_app();
+        crate::home::input::add_input(&mut app);
+        let continue_button = the_one::<ContinueButton>(&mut app);
+        tap(&mut app, KeyCode::Space);
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        assert_eq!(count::<SayCard>(&mut app), 1);
+        assert!(game(&app).log.commands.is_empty());
+        assert_eq!(focused(&app), Some(continue_button));
+        assert!(focus_visible(&app));
+    }
+
+    #[test]
+    fn a_mouse_bound_action_still_runs_the_clock_while_continue_is_focused() {
+        let mut app = focused_say_app();
+        crate::home::input::add_input(&mut app);
+        let continue_button = the_one::<ContinueButton>(&mut app);
+        app.world_mut().write_message(Rebind {
+            action: Action::HomePause,
+            binding: Binding::Mouse(MouseButton::Back),
+        });
+        app.update();
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        assert_eq!(focused(&app), Some(continue_button));
+
+        mouse(&mut app, MouseButton::Back, ButtonState::Pressed);
+        app.update();
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        assert_eq!(count::<SayCard>(&mut app), 1);
+        assert!(game(&app).log.commands.is_empty());
+        assert_eq!(focused(&app), Some(continue_button));
+        assert!(focus_visible(&app));
+    }
+
+    #[test]
+    fn closing_the_say_card_leaves_a_focus_taken_elsewhere() {
+        let mut app = focused_say_app();
+        let continue_button = the_one::<ContinueButton>(&mut app);
+        let holder = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(holder, FocusCause::Navigated);
+        app.world_mut().trigger(Activate {
+            entity: continue_button,
+        });
+        app.update();
+        assert_eq!(count::<SayCard>(&mut app), 0);
+        assert_eq!(focused(&app), Some(holder));
+        assert!(focus_visible(&app));
     }
 
     fn dismiss_the_say(app: &mut App) -> af_home::time::HomeTick {
