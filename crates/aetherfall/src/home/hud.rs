@@ -1738,8 +1738,8 @@ mod tests {
         roots.sort_unstable();
         assert_eq!(
             roots.len(),
-            5,
-            "the date line, the purse, the board, the Docket and the stack"
+            6,
+            "the date line, the purse, the board, the Docket, the stack and the refusal notice"
         );
 
         let mut stack = roots;
@@ -1836,6 +1836,8 @@ mod tests {
                 text,
             })
             .insert_resource(HudState(Some(model)));
+        // `show_refusals` reads it; the driver registers it in the game.
+        app.add_message::<HomeEventMsg>();
         add_hud(&mut app);
         app.update();
         app.world_mut()
