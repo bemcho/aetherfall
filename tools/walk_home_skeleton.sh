@@ -129,9 +129,18 @@ mkdir -p "$out"
 rm -f -- "$out/data/aetherfall/settings.txt" "$out/save.ron" \
     "$log" "$out/frames.csv" "$out"/home-skeleton-*.png
 
+# The app runs on the shipped pack, so the debug log names that pack in place of the fixture's none.
+pack_file=packs/slice/pack.ron
+require_file "$pack_file"
+pack_hash=$(sed -n 's/.*content_hash: "\([^"]*\)".*/\1/p' "$pack_file")
+case $pack_hash in
+    '' | *[!0-9a-z:]*) fail "cannot read one content_hash from $pack_file" ;;
+esac
+
 # The start card holds the clock at tick 1. Debug unlocks 3x from the start.
-# Preserve the fixture metadata and the single Begin command.
-if ! awk '
+# Preserve the fixture's other metadata and the single Begin command.
+if ! awk -v pack="pack=$pack_hash" '
+    NR == 1 { pack_ok = sub(/pack=none$/, pack) }
     { compact = $0; gsub(/[[:space:]]/, "", compact) }
     NR == 2 {
         setup_ok = compact == "(age_seed:1,fast_from_start:false)"
@@ -139,9 +148,9 @@ if ! awk '
     }
     NR == 3 { command_ok = compact == "(tick:1,action:Dismiss(StartCard))" }
     { print }
-    END { exit !(NR == 3 && setup_ok && command_ok) }
+    END { exit !(NR == 3 && pack_ok && setup_ok && command_ok) }
 ' "$fixture.log" > "$out/debug.log"; then
-    fail "expected seed 1 and one StartCard dismissal at tick 1 in $fixture.log"
+    fail "expected pack=none, seed 1 and one StartCard dismissal at tick 1 in $fixture.log"
 fi
 
 run_headless "$out/fixture-replay.out" home-replay "$fixture.log" --hashes "$fixture.hashes"
@@ -168,7 +177,8 @@ steps='
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-skeleton -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" "$@" -- --home --new --home-debug --home-save "$out/save.ron" ||
+    -r 'Home ready' -f -i "$steps" "$@" -- --home --new --age-seed 1 --home-debug \
+    --home-save "$out/save.ron" ||
     fail "Dark Factory walk failed"
 
 require_file "$log"
