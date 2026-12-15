@@ -44,6 +44,8 @@ if forced:
     print("ui_feedback: reduce motion forced on")
 if fault == "agent-log":
     print("Agent playtest quit shortcut: F12")
+if fault == "audio-underrun":
+    print("2026-12-15T07:35:40Z ERROR rodio::stream: audio stream error: Buffer underrun/overrun occurred.")
 if fault == "settings-warning":
     print("WARN gt_settings: settings: display.reduce_motion = on: not a switch; ignored")
 if fault == "settings-after":
@@ -70,6 +72,7 @@ from PIL import Image, ImageDraw
 
 args = sys.argv[1:]
 assert args.pop(0) == "-W"
+assert args.pop(0) == "-A", "Rock City needs the walker's private audio server"
 assert len(args) == 12
 options = dict(zip(args[::2], args[1::2], strict=True))
 assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
@@ -415,6 +418,7 @@ class RockMotionWalkTests(unittest.TestCase):
             ("marker-order", "Expected ordinary Home startup and clean exit", True),
             ("forced", "Reduce Motion was forced on", True),
             ("agent-log", "Unexpected game or settings log", True),
+            ("audio-underrun", "Unexpected game or settings log", True),
             ("settings-log", "Expected isolated windowed 1280x720", True),
             ("settings-after", "Expected private windowed settings with Reduce Motion {mode}", True),
             ("settings-warning", "Unexpected game or settings log", True),
