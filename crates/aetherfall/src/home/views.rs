@@ -940,6 +940,7 @@ mod tests {
                 age_seed: 1,
                 fast_from_start: false,
             },
+            None,
         );
         let text = HomeText::builtin().unwrap();
         dismiss_start_card(&mut sim);

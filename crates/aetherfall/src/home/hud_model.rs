@@ -672,7 +672,9 @@ pub fn alert_for(
         | HomeEvent::AetherBanked { .. }
         | HomeEvent::RingBurned { .. }
         | HomeEvent::LampOut
-        | HomeEvent::MonthClosed => None,
+        | HomeEvent::MonthClosed
+        | HomeEvent::LeadsDrawn { .. }
+        | HomeEvent::LeadPicked { .. } => None,
     }
 }
 

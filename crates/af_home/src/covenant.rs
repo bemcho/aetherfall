@@ -1791,7 +1791,7 @@ mod tests {
     fn a_save_at_the_close_prompt_reloads_with_the_same_buttons() {
         // Review Focus 5
         let sim = at_the_close();
-        let again = HomeSim::from_save(HomeData::builtin().unwrap(), sim.save()).unwrap();
+        let again = HomeSim::from_save(HomeData::builtin().unwrap(), sim.save(), None).unwrap();
         assert_eq!(again.state_hash(), sim.state_hash());
         assert_eq!(again.buttons(), sim.buttons());
         assert!(again.blocked());
@@ -1802,7 +1802,7 @@ mod tests {
         // Review Focus 5
         let sim = closed();
         assert!(sim.summary().is_some());
-        let again = HomeSim::from_save(HomeData::builtin().unwrap(), sim.save()).unwrap();
+        let again = HomeSim::from_save(HomeData::builtin().unwrap(), sim.save(), None).unwrap();
         assert_eq!(again.state_hash(), sim.state_hash());
         assert_eq!(again.summary(), sim.summary());
     }

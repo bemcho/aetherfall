@@ -26,12 +26,17 @@ fn scratch(test: &str) -> PathBuf {
 fn reload(sim: &HomeSim, dir: &Path) -> HomeSim {
     let path = dir.join("save.ron");
     write_save(&path, &sim.save()).unwrap();
-    HomeSim::from_save(HomeData::builtin().unwrap(), read_save(&path).unwrap()).unwrap()
+    HomeSim::from_save(
+        HomeData::builtin().unwrap(),
+        read_save(&path).unwrap(),
+        None,
+    )
+    .unwrap()
 }
 
 /// The message `from_save` refuses `save` with.
 fn refusal(data: HomeData, save: SaveFile) -> String {
-    HomeSim::from_save(data, save)
+    HomeSim::from_save(data, save, None)
         .err()
         .expect("the save is refused")
         .message

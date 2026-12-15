@@ -75,12 +75,12 @@ fn save_exists(path: &Path) -> Result<bool, String> {
 }
 
 fn new_month(data: HomeData, setup: &HomeSetup) -> Result<HomeSim, String> {
-    HomeSim::new(data, setup).map_err(|error| error.to_string())
+    HomeSim::new(data, setup, None).map_err(|error| error.to_string())
 }
 
 fn load(path: &Path, data: HomeData) -> Result<HomeSim, String> {
     let save = read_save(path)?;
-    HomeSim::from_save(data, save)
+    HomeSim::from_save(data, save, None)
         .map_err(|error| format!("could not load save {}: {error}", path.display()))
 }
 

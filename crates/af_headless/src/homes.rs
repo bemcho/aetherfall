@@ -151,7 +151,7 @@ fn home_run_observed(
     mut observe: impl FnMut(HomeTick, &HomeSim),
 ) -> (HomeSim, HomeRunOutcome) {
     let until = end_of_day(until_day);
-    let mut sim = HomeSim::new(data, &log.setup).unwrap_or_else(|e| panic!("{e}"));
+    let mut sim = HomeSim::new(data, &log.setup, None).unwrap_or_else(|e| panic!("{e}"));
     replay_steps(&mut sim, log, until, &mut observe);
     let recorded = match gate {
         GateSource::Report(report) if awaits_result(&sim) => {
@@ -420,7 +420,7 @@ fn month_summary_lines(sim: &HomeSim) -> Vec<String> {
 
 fn print_hashes(data: HomeData, log: &HomeLog, until: HomeTick) -> String {
     let mut out = String::new();
-    for line in run_log(data, log, until) {
+    for line in run_log(data, None, log, until) {
         writeln!(out, "{line}").unwrap();
     }
     out
@@ -453,7 +453,7 @@ fn replay(args: &[String]) -> Result<String, RunError> {
         ));
     }
     let until = replay_end(Path::new(hashes), &recorded)?;
-    let lines = run_log(data, &log, until);
+    let lines = run_log(data, None, &log, until);
     if let Some((tick, expected, actual)) = first_difference(&recorded, &lines) {
         return Err(failure(format!(
             "home replay mismatch at tick {tick}: recorded {} replayed {}",
@@ -576,7 +576,7 @@ fn rerecord_fixture(path: &Path, hashes: &Path, until: HomeTick) -> Result<Strin
             path.display()
         ));
     }
-    let lines = run_log(data, &log, until);
+    let lines = run_log(data, None, &log, until);
     if recorded_end(&lines) != Some(until) {
         return Err(format!(
             "{}: no home hash at the requested end tick {until}, keeping existing files",
@@ -636,7 +636,7 @@ enum NextStep {
 /// Steps the log from its setup, applying each command once at its stamped tick, until `stop`.
 /// `Err` is the reason no save can be made from the log.
 pub fn staged_sim(data: HomeData, log: &HomeLog, stop: StagedStop) -> Result<HomeSim, String> {
-    let mut sim = HomeSim::new(data, &log.setup).map_err(|e| e.to_string())?;
+    let mut sim = HomeSim::new(data, &log.setup, None).map_err(|e| e.to_string())?;
     let mut cursor = 0;
     loop {
         let rest = &log.commands[cursor..];
@@ -988,7 +988,7 @@ mod tests {
             .join(name)
     }
     fn loaded(path: &Path) -> HomeSim {
-        HomeSim::from_save(builtin(), af_home::save::read_save(path).unwrap()).unwrap()
+        HomeSim::from_save(builtin(), af_home::save::read_save(path).unwrap(), None).unwrap()
     }
     fn rerecord_into(fixtures: &ScratchDir, saves: &ScratchDir) -> Result<String, RunError> {
         let all = [

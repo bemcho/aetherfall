@@ -204,7 +204,8 @@ pub(crate) mod say_homes {
             .join("../../data/home/saves")
             .join(format!("{name}.ron"));
         let save = read_save(&path).unwrap_or_else(|e| panic!("{e}"));
-        HomeSim::from_save(HomeData::builtin().unwrap(), save).unwrap_or_else(|e| panic!("{e}"))
+        HomeSim::from_save(HomeData::builtin().unwrap(), save, None)
+            .unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// The `say_*` fixture `name` replayed to the Say, its Dismiss left out so the Say stays open.
@@ -234,7 +235,7 @@ pub(crate) mod say_homes {
     }
 
     fn replayed(log: &HomeLog) -> HomeSim {
-        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup)
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None)
             .unwrap_or_else(|e| panic!("{e}"));
         replay_steps(&mut sim, log, SAY_FIXTURE_UNTIL, |_, _| {});
         sim
