@@ -50,9 +50,9 @@ fn baseline_samples(data: &StepA, glyphs: &Glyphs, raster: &HeightField) -> Vec<
 #[test]
 fn r140_phy_horizon_baseline_survives_settling_at_1500_um() {
     let data = StepA::builtin();
-    assert_eq!(data.seats.glyph_stroke_um, 1200);
-    let mut candidate = data.clone();
-    candidate.seats.glyph_stroke_um = 1500;
+    assert_eq!(data.seats.glyph_stroke_um, 1500);
+    let mut historical = data.clone();
+    historical.seats.glyph_stroke_um = 1200;
     let glyphs = Glyphs::builtin();
     let mut bare = glyphs.clone();
     assert!(bare.areas.remove(&Area::Horizon).is_some());
@@ -78,8 +78,8 @@ fn r140_phy_horizon_baseline_survives_settling_at_1500_um() {
     );
     let build = |rules, drawings| build_tally(&spec, &casting, &owner, rules, drawings).raster;
     let control = build(&data, &bare);
-    let shipped = build(&data, &glyphs);
-    let wider = build(&candidate, &glyphs);
+    let original = build(&historical, &glyphs);
+    let production = build(&data, &glyphs);
 
     let samples = baseline_samples(&data, &glyphs, &control);
     assert_eq!(samples.len(), 22, "2.2 mm span at 100 µm pitch");
@@ -94,8 +94,8 @@ fn r140_phy_horizon_baseline_survives_settling_at_1500_um() {
             .filter(|&&at| field.z[at] > control.z[at])
             .count()
     };
-    let old = raised(&shipped);
-    let new = raised(&wider);
+    let old = raised(&original);
+    let new = raised(&production);
     let report = format!(
         "settled PHY Horizon baseline, {} samples raised above recess: 1200 µm = {old}, 1500 µm = {new}",
         samples.len()
