@@ -353,15 +353,7 @@ pub fn shelf_views(sim: &HomeSim, text: &HomeText) -> Vec<ShelfView> {
 /// A Garden shelf on its Plot (V2 L1528): a flat outline until it is built, then a grey box.
 #[derive(Component, Debug, PartialEq, Eq)]
 pub struct ShelfProp {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tests read which shelf stands on which Plot")
-    )]
     pub plot: PlotId,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tests read whether the shelf is built")
-    )]
     pub built: bool,
 }
 
@@ -410,12 +402,15 @@ fn show_shelves(
     }
 }
 
+/// A shelf prop or its label: what a repaint of the shelves clears.
+type IsDrawnShelf = Or<(With<ShelfProp>, With<ShelfLabel>)>;
+
 /// What drawing the shelves needs: the drawn shelves to clear, and the meshes, materials and
 /// theme for the new ones.
 #[derive(SystemParam)]
 struct ShelfPainter<'w, 's> {
     commands: Commands<'w, 's>,
-    drawn: Query<'w, 's, Entity, Or<(With<ShelfProp>, With<ShelfLabel>)>>,
+    drawn: Query<'w, 's, Entity, IsDrawnShelf>,
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<StandardMaterial>>,
     theme: Res<'w, UiTheme>,
