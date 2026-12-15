@@ -6,6 +6,8 @@ use std::{
     time::Duration,
 };
 
+use bevy::{diagnostic::DiagnosticsStore, platform::time::Instant};
+
 const COLUMNS: &str = concat!(
     "frame_index,elapsed_s,trial,age_s,tick,frame_ms,pose_ms,solver_ms,gpu_ms,gpu_fresh,",
     "steps,dropped_steps,activation,active_rigs,bodies,joints,settled,sleeping,",
@@ -15,6 +17,58 @@ const COLUMNS: &str = concat!(
 
 pub(super) fn write_header(writer: &mut impl Write) -> io::Result<()> {
     writeln!(writer, "{COLUMNS}")
+}
+
+/// Create one sampler per trial. GPU queries can arrive on different frames.
+#[derive(Default)]
+pub(super) struct TrialDiagnostics {
+    last_gpu: Option<Instant>,
+    last_clipper: Option<Instant>,
+}
+
+impl TrialDiagnostics {
+    pub(super) fn sample_into(&mut self, store: &DiagnosticsStore, row: &mut FrameRow<'_>) {
+        row.gpu_ms = fresh_total(store, "elapsed_gpu", &mut self.last_gpu)
+            // Smaller readings round to the protocol's absent value at five decimals.
+            .filter(|ms| *ms >= 0.000_005);
+        row.gpu_fresh = row.gpu_ms.is_some();
+        row.gpu_clipper_primitives_out =
+            fresh_total(store, "clipper_primitives_out", &mut self.last_clipper);
+    }
+}
+
+fn fresh_total(store: &DiagnosticsStore, counter: &str, last: &mut Option<Instant>) -> Option<f64> {
+    // Match gt_gpu's render/<pass>/<counter>. Nested spans overlap their parents.
+    let passes = || {
+        store.iter().filter(move |pass| {
+            pass.path()
+                .as_str()
+                .strip_prefix("render/")
+                .and_then(|path| path.split_once('/'))
+                .is_some_and(|(name, metric)| !name.is_empty() && metric == counter)
+        })
+    };
+    let newest = passes()
+        .filter_map(|pass| pass.measurement().map(|m| m.time))
+        .max()?;
+    if last.is_some_and(|previous| newest <= previous) {
+        return None;
+    }
+    *last = Some(newest);
+
+    // Multiple views can share a pass and timestamp. Reject the entire reading
+    // if any contribution is invalid, without falling back to an older frame.
+    let mut total = 0.0;
+    for sample in passes()
+        .flat_map(|pass| pass.measurements())
+        .filter(|m| m.time == newest)
+    {
+        if !sample.value.is_finite() || sample.value < 0.0 {
+            return None;
+        }
+        total += sample.value;
+    }
+    (total.is_finite() && total > 0.0).then_some(total)
 }
 
 pub(super) struct FrameRow<'a> {
@@ -113,6 +167,123 @@ fn write_optional_column(writer: &mut impl Write, value: Option<impl Display>) -
 #[cfg(test)]
 mod soldiers_probe_tests {
     use super::*;
+    use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement, DiagnosticPath};
+
+    const GPU: &str = "render/main_pass/elapsed_gpu";
+    const CLIPPER: &str = "render/main_pass/clipper_primitives_out";
+
+    fn record(store: &mut DiagnosticsStore, path: &'static str, time: Instant, value: f64) {
+        let path = DiagnosticPath::new(path);
+        if store.get(&path).is_none() {
+            store.add(Diagnostic::new(path.clone()));
+        }
+        store
+            .get_mut(&path)
+            .unwrap()
+            .add_measurement(DiagnosticMeasurement { time, value });
+    }
+
+    fn assert_readings(
+        trial: &mut TrialDiagnostics,
+        store: &DiagnosticsStore,
+        expected: [&str; 3],
+    ) {
+        let mut row = sample_row();
+        trial.sample_into(store, &mut row);
+        let mut output = Vec::new();
+        row.write(&mut output).unwrap();
+        let csv = String::from_utf8(output).unwrap();
+        let cells: Vec<_> = csv.trim_end().split(',').collect();
+        assert_eq!([cells[8], cells[9], cells[24]], expected);
+    }
+
+    #[test]
+    fn trace_tracks_independent_readbacks_and_resets_for_a_new_trial() {
+        let mut store = DiagnosticsStore::default();
+        let mut trial = TrialDiagnostics::default();
+        let first = Instant::now();
+        let next = first + Duration::from_millis(16);
+        assert_readings(&mut trial, &store, ["", "0", ""]);
+        record(&mut store, GPU, first, 4.0);
+        record(&mut store, CLIPPER, first, 300.0);
+        assert_readings(&mut trial, &store, ["4.00000", "1", "300"]);
+        assert_readings(&mut trial, &store, ["", "0", ""]);
+
+        record(&mut store, CLIPPER, next, 320.0);
+        assert_readings(&mut trial, &store, ["", "0", "320"]);
+        record(&mut store, GPU, next, 4.0);
+        assert_readings(&mut trial, &store, ["4.00000", "1", ""]);
+        assert_readings(
+            &mut TrialDiagnostics::default(),
+            &store,
+            ["4.00000", "1", "320"],
+        );
+    }
+
+    #[test]
+    fn trace_sums_only_newest_top_level_passes_including_repeated_views() {
+        let mut store = DiagnosticsStore::default();
+        let old = Instant::now();
+        let now = old + Duration::from_millis(16);
+        record(&mut store, "render/bloom/elapsed_gpu", old, 60.0);
+        record(&mut store, CLIPPER, old, 800.0);
+        record(&mut store, GPU, now, 2.0);
+        record(&mut store, GPU, now, 1.5);
+        record(&mut store, "render/shadow/elapsed_gpu", now, 1.0);
+        record(&mut store, CLIPPER, now, 120.0);
+        record(&mut store, CLIPPER, now, 50.0);
+        record(
+            &mut store,
+            "render/shadow/clipper_primitives_out",
+            now,
+            30.0,
+        );
+        record(&mut store, "render/shadow/cascade/elapsed_gpu", now, 1.0);
+        record(
+            &mut store,
+            "render/shadow/cascade/clipper_primitives_out",
+            now,
+            30.0,
+        );
+        record(&mut store, "render/main_pass/elapsed_cpu", now, 7.0);
+        record(&mut store, "other/main_pass/elapsed_gpu", now, 7.0);
+        assert_readings(
+            &mut TrialDiagnostics::default(),
+            &store,
+            ["4.50000", "1", "200"],
+        );
+    }
+
+    #[test]
+    fn trace_omits_invalid_totals_without_reusing_previous_samples() {
+        let mut store = DiagnosticsStore::default();
+        let mut trial = TrialDiagnostics::default();
+        let mut time = Instant::now();
+        record(&mut store, GPU, time, 2.0);
+        record(&mut store, CLIPPER, time, 100.0);
+        for values in [
+            [0.0, 0.0],
+            [-1.0, 5.0],
+            [f64::NAN, 1.0],
+            [f64::INFINITY, 1.0],
+            [f64::MAX, f64::MAX],
+        ] {
+            time += Duration::from_millis(16);
+            for value in values {
+                record(&mut store, GPU, time, value);
+                record(&mut store, CLIPPER, time, value);
+            }
+            assert_readings(&mut trial, &store, ["", "0", ""]);
+        }
+        time += Duration::from_millis(16);
+        record(&mut store, GPU, time, 0.000_001);
+        record(&mut store, CLIPPER, time, 20.0);
+        assert_readings(&mut trial, &store, ["", "0", "20"]);
+        time += Duration::from_millis(16);
+        record(&mut store, GPU, time, 3.0);
+        record(&mut store, CLIPPER, time, f64::NAN);
+        assert_readings(&mut trial, &store, ["3.00000", "1", ""]);
+    }
 
     // Synthetic serializer input for field order and formatting assertions.
     fn sample_row() -> FrameRow<'static> {
