@@ -165,6 +165,8 @@ Choose a positive, reachable tick at the loaded data's hash cadence.
 regenerates staged saves. Rerecording refreshes a stale `data=` header after
 writing the generated output and preserves the log's other bytes.
 
+In the app, [`script.rs`](crates/aetherfall/src/home/script.rs) reads `--home-script` and feeds each action to the `HomeGame` outbox when the Home clock stands at its tick; an entry whose tick has passed is logged and dropped.
+
 M13 adds the Say, the covenant and the save.
 - [`covenant.rs`](crates/af_home/src/covenant.rs) reads the Say at the dawn after the Weighing, applies the built uses' effects, burns one lamp ring at each dawn from day 17 (`RingBurned { left }`) and puts the lamp out.
 - [`save.rs`](crates/af_home/src/save.rs) holds the one save file's RON text, its atomic write and read, and the default path `$XDG_DATA_HOME/aetherfall/home/save.ron`.
@@ -221,6 +223,7 @@ Trial at tick 960, both `ProjectDone` lines at tick 2340 and none other,
 The [board walk](tools/walk_home_board.sh) replays the staged save `board_day8.log` at `--speed 8`, shoots `hud_day8`, `tab_alert`, `watch_stair` and `back_on_table`, and requires the `ShelfBuilt` event and alert lines and both Watch Stair lines.
 The [Say walk](tools/walk_home_say.sh) loads a copy of the staged save `say_people_win.ron` with `--home --continue --home-save` at `--speed 4`, shoots `say-card` and `bench-panel`, sets 3×, waits for `RingBurned { left: 29 }` at tick 3840 and `{ left: 28 }` at tick 4080, and shoots `lamp-and-board`. Its second run, `home-say-reload`, loads the same copy and requires the tick and hash of the first run's quit save, and its own quit save to match them.
 The [free-use walk](tools/walk_home_free_use.sh) loads a copy of `free_use_d46.ron` with `--home --continue --home-save`, shoots `close_open`, builds Season Board and then Fallow Trim from the close dialog's first row at (640, 300), shoots `board_free` and `trim_paid`, presses "Close the Month" at (640, 460) and shoots `summary`. It requires both button `UseBuilt` lines, `MonthClosed`, the save and the summary lines `aether 965`, `aim hearth 57 of 58 missed`, `aim guard 61 of 60 met` and `aim purse 965 of 300 met`. Its second run, `home-free-use-reload`, continues from the closed save and requires the closed line, then day 1.
+The [Call walk](tools/walk_home_call.sh) starts a new Month with `--home --new --home-debug --home-script` at `--speed 16`, files Planet on the Tender card at tick 2341, passes Nadia's box and the Sealing banner with Return, shoots `proved`, `nadia`, `banner` and `gate`, and requires both `TenderFiled` lines, one `Called`, the gate prompt and the gate save at tick 3600, and no `Game ready`. It then applies an explicit Home report to the `tender_each_area_planet` fixture with `af-headless home-run --report`, as deterministic fixture evidence; the live match round trip is not part of this walk.
 The [Rock City walk](tools/walk_rock_preview.sh) exercises lighting, sky,
 the Home panels and the return from battle. The [firefight walk](tools/walk_firefight.sh)
 checks squad selection and orders in Plateau Firefight.
