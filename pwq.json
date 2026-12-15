@@ -14,7 +14,7 @@
       "mem_gb": 12,
       "gpu_target": 90,
       "walk_slots": 8,
-      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35], [36, 36], [37, 37], [38, 38], [39, 39], [40, 40], [41, 41], [42, 42], [43, 43], [44, 44], [45, 45], [46, 46], [47, 47]],
+      "walk_groups": [[0, 0], [1, 1], [2, 14], [15, 29], [30, 32], [33, 33], [34, 34], [35, 35], [36, 36], [37, 37], [38, 38], [39, 39], [40, 40], [41, 41], [42, 42], [43, 43], [44, 44], [45, 45], [46, 46], [47, 47], [48, 48]],
       "run": [
         "sh tools/walk_vigil.sh \"$@\"",
         "bash tools/verify_resize.sh",
@@ -63,7 +63,8 @@
         "sh \"$PWQ_TREE/tools/walk_home_board.sh\"",
         "sh \"$PWQ_TREE/tools/walk_home_say.sh\"",
         "sh \"$PWQ_TREE/tools/walk_home_free_use.sh\"",
-        "sh \"$PWQ_TREE/tools/walk_home_call.sh\""
+        "sh \"$PWQ_TREE/tools/walk_home_call.sh\"",
+        "sh \"$PWQ_TREE/tools/walk_home_question.sh\""
       ],
       "keep": ["target/playtest/walk-*/**"]
     }

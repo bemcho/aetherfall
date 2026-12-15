@@ -1,0 +1,184 @@
+#!/bin/sh
+# M16 question walk and reload (R103c, M16 Task 13 Step 6). pwq verify supplies the playtest
+# binaries. Both runs play on af_cards' test_pack() until M15 Task 16 ships cards (M15 N6).
+# The first run continues a scratch copy of the staged save say_people_win_test_pack (day 16, the
+# Say waiting), funds the weather question on Bench 1 and quits on the leads card. The second run
+# must show the same leads, picks Lead 2, waits for its proof and opens the Library twice: from
+# the board's proved line, where it follows the source link, and from the Table's Library marker.
+set -eu
+export LC_ALL=C
+
+tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
+cd "$tree"
+walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+headless="$tree/target/playtest/af-headless"
+out="$tree/target/playtest/walk-home-question-fund"
+reload_out="$tree/target/playtest/walk-home-question-reload"
+staged=data/home/saves/say_people_win_test_pack.ron
+staged_log=data/home/saves/say_people_win_test_pack.log
+pack="$out/test-pack"
+# Both runs use this copy; the committed save is never written.
+save="$out/home-question-save.ron"
+
+# Screen points at 1280x720, as X:Y. The Table is seen from table.ron's opening camera, and a click
+# on it picks the footprint on the deck under the pointer, not the label above it (pick.rs).
+tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 398 to 402, below its label
+weather_tag=890:370       # tree_wall.rs spawn_open_question: the first tag button, x 741-1043, y 354-386
+tile_x=900 tile_y=243     # tree_wall.rs spawn_question_lines: the tile's subtitle, above its tags
+hall_x=380 hall_y=600     # table.ron BenchHall(0) at the closest zoom, below the panel's bottom edge at 544
+lead_2_pick=874:495       # library.rs spawn_lead: the right column's button, y 473-517
+leads_close=640:543       # library.rs spawn_card_footer: the full-width button, y 521-565
+proved_line=1100:177      # hud.rs spawn_proved_line: two lines under "Tide tables: posted", y 161-193
+source_link=560:612       # library.rs spawn_source_link on test:c1's page: x 427-695, y 604-620
+library_close=1193:93     # library.rs spawn_library_heading: the panel's top right button
+library_marker=479:183    # table.ron library_marker; the label in rock-preview-home-start.png
+
+# The notches that reach the closest zoom, 200 m (layout.rs MIN_TABLE_ZOOM_M), with some to spare.
+zoom_to_closest=16
+
+# test_pack()'s draw on the save's age seed 1 (af_home tests/question.rs), and Lead 2's page.
+leads='test:w2 test:c1'
+picked=test:c1
+picked_url=https://arxiv.org/abs/0000.00003
+first_classic=test:p1
+
+fail() {
+    printf 'home-question: %s\n' "$*" >&2
+    exit 1
+}
+
+# Fails the walk unless file $1 has a line containing the fixed text $2.
+require_text() {
+    grep -Fq -- "$2" "$1" || fail "no line containing $2 in $1"
+}
+
+# Fails the walk unless file $1 has a line matching the extended regular expression $2.
+require_line() {
+    grep -Eq -- "$2" "$1" || fail "no line matching $2 in $1"
+}
+
+# Fails the walk if file $1 has a line containing the fixed text $2.
+refuse_text() {
+    if grep -Fq -- "$2" "$1"; then
+        fail "a line containing $2 in $1"
+    fi
+}
+
+require_file() {
+    [ -s "$1" ] || fail "missing or empty $1"
+}
+
+# "<tick> <hash>" of the last "Home <tick>: saved <save> hash <16 hex>" line in game log $1.
+last_save() {
+    sed -n "s|^.*Home \([0-9][0-9]*\): saved $save hash \([0-9a-f]\{16\}\).*\$|\1 \2|p" "$1" | tail -n 1
+}
+
+# The card ids of the first "Home leads: <id> <id>" line in game log $1.
+first_leads() {
+    sed -n 's/^.*Home leads: \(.*\)$/\1/p' "$1" | head -n 1
+}
+
+# The card ids of game log $1's "Home library: opened <id>" lines, in order, on one line.
+library_pages() {
+    sed -n 's/^.*Home library: opened \(.*\)$/\1/p' "$1" | paste -s -d ' ' -
+}
+
+# Writes the test pack and fails unless it is the pack the staged save was recorded on.
+write_test_pack() {
+    rm -rf -- "$pack"
+    written=$("$headless" test-pack --out "$pack") || fail "af-headless test-pack failed"
+    pack_hash=$(printf '%s\n' "$written" | sed -n 's/^test-pack: .* pack=\([^ ]*\)$/\1/p')
+    saved_hash=$(sed -n '1s/^.* pack=\([^ ]*\)$/\1/p' "$staged_log")
+    [ -n "$pack_hash" ] || fail "af-headless test-pack printed no pack hash: $written"
+    [ "$pack_hash" = "$saved_hash" ] ||
+        fail "the test pack is $pack_hash, but $staged_log was recorded on ${saved_hash:-no pack}"
+}
+
+# Plays walk $1 with the input steps $2 on the shared save and the test pack.
+play() {
+    tag=$1
+    steps=$2
+    ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+        "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
+        -r 'Home ready' -f -i "$steps" -- \
+        --home --continue --home-save "$save" --pack "$pack" --agent-playtest --speed 16 --no-sound
+}
+
+require_file "$staged"
+require_file "$staged_log"
+
+# The walker gives each run a private XDG_DATA_HOME at <out>/data. A save the game could not load
+# would be renamed to home-question-save.bad*.ron, so old ones go too.
+rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
+    "$out"/home-question-fund-*.png "$save" "$out"/home-question-save.bad*.ron \
+    "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
+    "$reload_out"/home-question-reload-*.png
+mkdir -p -- "$out"
+cp -- "$staged" "$save"
+write_test_pack
+
+# Return closes the Say card, and Return on the untouched Bench panel sends nothing, so Bench 1
+# stays idle. The open tree wall panel covers both halls from the opening camera; the wheel brings
+# Bench 1's hall out below it. At --speed 16 and 3x a Home day takes 1.25 s; the Trial is at the
+# dawn of day 20 (tick 4560), where Home pauses on the leads card.
+fund_steps='waitlog:Home\s3601:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
+fund_steps="$fund_steps sleep:2 shot:say"
+fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:bench-panel"
+fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:day16"
+fund_steps="$fund_steps at:$tree_wall drag:1:0:0:0.1 sleep:0.5 shot:tree-wall"
+fund_steps="$fund_steps at:$weather_tag drag:1:0:0:0.1 sleep:0.5 shot:weather-pressed"
+fund_steps="$fund_steps at:$tile_x:$tile_y scroll:$zoom_to_closest sleep:0.5 shot:hall-in-view"
+fund_steps="$fund_steps drag:1:$((hall_x - tile_x)):$((hall_y - tile_y)):0.8 sleep:0.5 shot:funded"
+fund_steps="$fund_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+fund_steps="$fund_steps waitlog:Home\s4560:\sLeadsDrawn\s:60 sleep:1 shot:leads"
+play home-question-fund "$fund_steps"
+
+log="$out/game.log"
+require_text "$log" "Home 3601: loaded $save hash "
+require_text "$log" 'Home 4560: LeadsDrawn { project: ProjectId(4), leads: ["test:w2", "test:c1"] }'
+refuse_text "$log" 'LeadPicked'
+refuse_text "$log" 'panicked'
+[ "$(first_leads "$log")" = "$leads" ] || fail "the leads are not $leads in $log"
+# The F12 quit flushes the save last (driver.rs save_on_quit), so the last saved line is the quit save.
+quit_save=$(last_save "$log")
+[ -n "$quit_save" ] || fail "no saved $save line in $log"
+quit_tick=${quit_save% *}
+quit_hash=${quit_save#* }
+printf 'home-question-fund: weather funded, leads %s; quit save tick %s hash %s\n' \
+    "$leads" "$quit_tick" "$quit_hash"
+
+# The save opens paused on the leads card. The proof is at the dusk of day 25 (tick 5940) and does
+# not pause Home, so Space holds the board still for its click. The Library opened from the marker
+# shows the first classic, which tells that opening from the proved line's.
+reload_steps='waitlog:Home\s[0-9]+:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
+reload_steps="$reload_steps sleep:2 shot:trial"
+reload_steps="$reload_steps at:$lead_2_pick drag:1:0:0:0.1"
+reload_steps="$reload_steps waitlog:Home\s[0-9]+:\sLeadPicked\s:15 sleep:0.5 shot:picked"
+reload_steps="$reload_steps at:$leads_close drag:1:0:0:0.1 sleep:0.5 shot:leads-closed"
+reload_steps="$reload_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+reload_steps="$reload_steps waitlog:Home\s5940:\sProjectDone\s.*AskQuestion:60"
+reload_steps="$reload_steps key:space:0.1 waitlog:Home\sspeed:\spaused\$:15 sleep:0.5 shot:proved"
+reload_steps="$reload_steps at:$proved_line drag:1:0:0:0.1"
+reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-board"
+reload_steps="$reload_steps at:$source_link drag:1:0:0:0.1"
+reload_steps="$reload_steps waitlog:Home\slink:\s:15 sleep:0.5 shot:link-followed"
+reload_steps="$reload_steps at:$library_close drag:1:0:0:0.1 sleep:0.5 shot:library-closed"
+reload_steps="$reload_steps at:$library_marker drag:1:0:0:0.1"
+reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-marker"
+play home-question-reload "$reload_steps"
+
+reload_log="$reload_out/game.log"
+require_text "$reload_log" "Home $quit_tick: loaded $save hash $quit_hash"
+[ "$(first_leads "$reload_log")" = "$leads" ] || fail "the reload's leads are not $leads in $reload_log"
+require_text "$reload_log" \
+    "Home $quit_tick: LeadPicked { project: ProjectId(4), card: \"$picked\", by_default: false }"
+require_text "$reload_log" 'Home 5940: ProjectDone { project: ProjectId(4), job: AskQuestion }'
+# Only the board's proved line opens the Library on the proved card, so the first page also proves
+# that the board shows that line.
+pages=$(library_pages "$reload_log")
+[ "$pages" = "$picked $first_classic" ] ||
+    fail "the Library opened on '$pages', expected '$picked $first_classic' in $reload_log"
+require_line "$reload_log" "Home link: $picked_url\$"
+refuse_text "$reload_log" 'panicked'
+printf 'home-question-reload: same leads, %s picked and proved, Library from the board and the marker\n' \
+    "$picked"
