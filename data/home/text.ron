@@ -359,6 +359,10 @@
     "summary_measures_head": (text: "Measure, Day 1, Day 46", source: "MOCK SummaryCard"),
     "summary_aims_head": (text: "Aims", source: "MOCK SummaryCard"),
     "main_menu": (text: "Main menu", source: "M14 Task 10"),
+    // M16 Task 7: the summary's V3 lines, after M14's.
+    "aim_question": (text: "A question asked and answered", source: "V3 L6060"),
+    "sealed_line": (text: "Sealed for next Month: {name}", source: "V3 L6061"),
+    "age_seed_line": (text: "Age seed: {seed}", draft: true, source: "MOCK SummaryCard"),
 
     // M13 Task 9: the save's alerts and the card a gate save opens on (HA 3.16, 3.26).
     "save.failed": (text: "The Table could not be saved: {error}", draft: true, source: "M13"),

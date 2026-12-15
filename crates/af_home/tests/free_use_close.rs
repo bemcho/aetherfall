@@ -72,7 +72,7 @@ fn free_use_close_events_and_end_state() {
     assert_eq!(s.aether, aether(1_030));
     assert_eq!(
         s.aims.iter().map(|a| a.met).collect::<Vec<_>>(),
-        [false, true, true]
+        [false, true, true, false]
     );
     let trust = &sim.ledger().trust;
     assert_eq!((trust.tidewardens, trust.ironcrown), (51, 51));
