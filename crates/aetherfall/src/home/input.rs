@@ -505,6 +505,7 @@ mod tests {
             covenant_scene::say_homes::staged_save,
             driver::HomeEventMsg,
             home_app_with,
+            hud::HomeNotice,
             layout::builtin_table,
             live_home_app, reach_tick,
             scene::{CaseSpot, HallView, PLACE_GREY, PlotOutline, SELECTED_HALL, case_point},
@@ -926,8 +927,15 @@ mod tests {
         assert_eq!(shelf_lines(&mut app), ["Garden shelf: ready on day 5"]);
     }
 
+    /// The line the Home notice shows; empty while it waits for a refusal.
+    fn notice_line(app: &mut App) -> String {
+        let world = app.world_mut();
+        let mut notices = world.query_filtered::<&Text, With<HomeNotice>>();
+        notices.single(world).expect("one Home notice").0.clone()
+    }
+
     #[test]
-    fn a_second_shelf_on_a_taken_plot_is_refused_by_the_sim() {
+    fn a_second_shelf_on_a_taken_plot_is_refused_and_shows_the_notice() {
         let scratch = Scratch::new("home-b-plot-taken");
         let (mut app, window) = begun_live_home(&scratch, |_| {});
         let plot = plot_screen_point(&mut app, PlotId(0));
@@ -935,6 +943,10 @@ mod tests {
         left_drag(&mut app, window, plot, plot);
         app.update();
         assert_eq!(shelf_props(&mut app).len(), 1);
+        assert!(
+            notice_line(&mut app).is_empty(),
+            "the first shelf is not refused"
+        );
 
         let mut cursor = app
             .world()
@@ -947,6 +959,7 @@ mod tests {
         assert_eq!(refusals_since(&app, &mut cursor), [HomeRefusal::PlotTaken]);
         assert_eq!(placed_shelf_orders(&app), 2);
         assert_eq!(shelf_props(&mut app).len(), 1, "still one shelf");
+        assert_eq!(notice_line(&mut app), "That Plot already has a shelf");
     }
 
     #[test]

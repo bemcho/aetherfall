@@ -20,9 +20,20 @@ const MAX_TABLE_ZOOM_M: i32 = 1_500;
 
 #[derive(Debug)]
 pub enum TableLayoutError {
-    Read { path: PathBuf, source: io::Error },
+    Read {
+        path: PathBuf,
+        source: io::Error,
+    },
     Parse(ron::error::SpannedError),
-    InvalidField { field: String, message: String },
+    InvalidField {
+        field: String,
+        message: String,
+    },
+    /// The Table's Plots differ in number from the Plots `home.ron`'s `shelf.plots` rules on.
+    PlotCount {
+        table: usize,
+        home: u8,
+    },
 }
 
 impl fmt::Display for TableLayoutError {
@@ -33,6 +44,10 @@ impl fmt::Display for TableLayoutError {
             Self::InvalidField { field, message } => {
                 write!(formatter, "table.ron: {field}: {message}")
             }
+            Self::PlotCount { table, home } => write!(
+                formatter,
+                "table.ron: places: {table} Plots, but home.ron shelf.plots is {home}"
+            ),
         }
     }
 }
@@ -42,7 +57,7 @@ impl Error for TableLayoutError {
         match self {
             Self::Read { source, .. } => Some(source),
             Self::Parse(source) => Some(source),
-            Self::InvalidField { .. } => None,
+            Self::InvalidField { .. } | Self::PlotCount { .. } => None,
         }
     }
 }
@@ -460,11 +475,7 @@ impl TableLayout {
             return Err(table_error("shelf_box_m", "dimensions must be positive"));
         }
         let [width, depth, _] = self.shelf_box_m;
-        let plots = self
-            .places
-            .iter()
-            .filter(|box_| matches!(box_.place, Place::Plot(_)));
-        for plot in plots {
+        for plot in self.plots() {
             let [plot_width, plot_depth, _] = plot.size_m;
             let plot_footprint = Footprint::centred(plot.centre_m, [plot_width, plot_depth]);
             let shelf_footprint = Footprint::centred(plot.centre_m, [width, depth]);
@@ -476,6 +487,25 @@ impl TableLayout {
             }
         }
         Ok(())
+    }
+
+    fn plots(&self) -> impl Iterator<Item = &PlaceBox> {
+        self.places
+            .iter()
+            .filter(|box_| matches!(box_.place, Place::Plot(_)))
+    }
+
+    /// Refuses a Table with a different number of Plots than `home.ron`'s `shelf.plots`.
+    pub fn check_plot_count(&self, home_plots: u8) -> Result<(), TableLayoutError> {
+        let table = self.plots().count();
+        if table == usize::from(home_plots) {
+            Ok(())
+        } else {
+            Err(TableLayoutError::PlotCount {
+                table,
+                home: home_plots,
+            })
+        }
     }
 
     fn validate_place_map(
@@ -731,6 +761,15 @@ pub(super) fn load_table(dir: Option<&Path>) -> Result<TableLayout, TableLayoutE
     let text =
         fs::read_to_string(&path).map_err(|source| TableLayoutError::Read { path, source })?;
     parse_table(&text)
+}
+
+/// Loads the Table from `dir`, or the built-in one, and checks its Plots against `home_plots`,
+/// `home.ron`'s `shelf.plots` (M10 T12).
+pub(super) fn check_table_plots(
+    dir: Option<&Path>,
+    home_plots: u8,
+) -> Result<(), TableLayoutError> {
+    load_table(dir)?.check_plot_count(home_plots)
 }
 
 pub fn table_orbit(layout: &TableLayout) -> Orbit {
@@ -1338,6 +1377,31 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn the_builtin_table_has_as_many_plots_as_the_shipped_home_ron() {
+        let home_plots = af_home::data::HomeData::builtin().unwrap().shelf.plots;
+        assert_eq!(home_plots, 2);
+        builtin_table().check_plot_count(home_plots).unwrap();
+        check_table_plots(None, home_plots).unwrap();
+    }
+
+    #[test]
+    fn a_plot_count_other_than_home_ron_is_refused_naming_both_files() {
+        let error = builtin_table().check_plot_count(3).unwrap_err();
+        assert!(
+            matches!(error, TableLayoutError::PlotCount { table: 2, home: 3 }),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "table.ron: places: 2 Plots, but home.ron shelf.plots is 3"
+        );
+        assert!(matches!(
+            check_table_plots(None, 1),
+            Err(TableLayoutError::PlotCount { table: 2, home: 1 })
+        ));
     }
 
     #[test]
