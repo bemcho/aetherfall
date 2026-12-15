@@ -56,13 +56,14 @@ use af_home::{
 use bevy::{
     camera::CameraUpdateSystems,
     input::InputSystems,
+    input_focus::{FocusCause, InputFocus, InputFocusSystems, InputFocusVisible},
     prelude::*,
     text::{LineBreak, LineHeight},
     transform::TransformSystems,
     ui::{InteractionDisabled, UiScale, UiSystems},
     ui_widgets::Activate,
 };
-use gt_hud::keys_on_world;
+use gt_hud::{HudSystems, keys_on_world};
 use gt_settings::{SettingsSystems, settings_closed};
 
 use super::{
@@ -314,6 +315,17 @@ pub fn add_cards(app: &mut App) {
         .add_message::<LookAt>()
         .init_resource::<FreeUseLater>()
         .init_resource::<LoadedAtTheGate>()
+        .add_observer(drop_the_focus_with_continue)
+        .add_systems(
+            PreUpdate,
+            (
+                lend_the_keys_to_home
+                    .after(InputSystems)
+                    .before(HudSystems::Input),
+                take_the_focus_back.after(InputFocusSystems::Dispatch),
+            )
+                .run_if(any_with_component::<ContinueButton>),
+        )
         .add_systems(
             Update,
             press_the_default_button_on_enter
@@ -537,6 +549,8 @@ fn open_say_card(
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
+    focus: Option<ResMut<InputFocus>>,
+    visible: Option<ResMut<InputFocusVisible>>,
 ) {
     let dismissing = game.outbox.contains(&HomeAction::Dismiss(Prompt::Say));
     if !cards.is_empty() || dismissing || !say_prompt_open(&game.sim) {
@@ -545,7 +559,58 @@ fn open_say_card(
     let words = say_card(game.sim.ledger(), game.sim.data(), &look.text)
         .expect("the Say opens its prompt after it makes the covenant");
     let covenant = game.sim.covenant_view().expect("the Say has a covenant");
-    spawn_say_card(&mut commands, &theme, &look.text, &words, &covenant);
+    let continue_button = spawn_say_card(&mut commands, &theme, &look.text, &words, &covenant);
+    if let (Some(mut focus), Some(mut visible)) = (focus, visible) {
+        focus.set(continue_button, FocusCause::Auto);
+        visible.0 = true;
+    }
+}
+
+/// Continue's focus only draws its ring. A focused button would press itself on Enter and Space,
+/// even under a pause dialog, and keep Home's keys from Home, so Continue gives the focus up while
+/// a key press is handed out.
+fn lend_the_keys_to_home(
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Option<ResMut<InputFocus>>,
+    buttons: Query<(), With<ContinueButton>>,
+) {
+    if keys.get_just_pressed().next().is_none() {
+        return;
+    }
+    if let Some(mut focus) = focus
+        && focus.get().is_some_and(|holder| buttons.contains(holder))
+    {
+        focus.clear();
+    }
+}
+
+/// Continue takes back the focus it lent. A click also clears the focus, but hides it too, so the
+/// ring stays away after one.
+fn take_the_focus_back(
+    focus: Option<ResMut<InputFocus>>,
+    visible: Option<Res<InputFocusVisible>>,
+    button: Single<Entity, With<ContinueButton>>,
+) {
+    if let Some(mut focus) = focus
+        && visible.is_some_and(|visible| visible.0)
+        && focus.get().is_none()
+    {
+        focus.set(*button, FocusCause::Auto);
+    }
+}
+
+/// However the Say card closes, the focus goes with Continue, unless something else has taken it.
+fn drop_the_focus_with_continue(
+    gone: On<Remove<ContinueButton>>,
+    focus: Option<ResMut<InputFocus>>,
+    visible: Option<ResMut<InputFocusVisible>>,
+) {
+    if let (Some(mut focus), Some(mut visible)) = (focus, visible)
+        && focus.get() == Some(gone.entity)
+    {
+        focus.clear();
+        visible.0 = false;
+    }
 }
 
 fn close_say_card_when_the_say_is_dismissed(
@@ -825,14 +890,15 @@ fn choice_card(node: Node, chosen: bool) -> impl Bundle {
     )
 }
 
-/// Keep the verdict above the ledger and the default action directly below the reading.
+/// Keep the verdict above the ledger and the default action directly below the reading. Returns
+/// the Continue button.
 fn spawn_say_card(
     commands: &mut Commands,
     theme: &UiTheme,
     text: &HomeText,
     words: &SayCardText,
     covenant: &CovenantView,
-) {
+) -> Entity {
     let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * CARD_PAD_PX;
     let card = spawn_card_root(commands, width, SayCard);
     let heading = commands
@@ -934,7 +1000,8 @@ fn spawn_say_card(
             widgets::button(theme, text.line("say_card.continue"), ContinueButton),
             DefaultButton,
         ))
-        .observe(continue_after_the_say);
+        .observe(continue_after_the_say)
+        .id()
 }
 
 enum SayFact {
@@ -2439,7 +2506,12 @@ mod tests {
         time::{dawn_of, dusk_of},
     };
     use af_sim::fixed::aether;
-    use bevy::time::TimeUpdateStrategy;
+    use bevy::{
+        input_focus::{InputDispatchPlugin, InputFocusPlugin},
+        time::TimeUpdateStrategy,
+        ui_widgets::ButtonPlugin,
+        window::PrimaryWindow,
+    };
 
     use super::*;
     use crate::{
@@ -2683,6 +2755,71 @@ mod tests {
         frames(&mut app, 5);
         assert_eq!(count::<SayCard>(&mut app), 0);
         assert_eq!(game(&app).log.commands.len(), 1);
+    }
+
+    /// `say_app` with the game's input focus and the buttons that hear a focused key.
+    fn focused_say_app() -> App {
+        let mut app = home_app_with(staged_save("say_people_win"));
+        app.add_plugins((ButtonPlugin, InputFocusPlugin, InputDispatchPlugin));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        add_cards(&mut app);
+        app.update();
+        app
+    }
+
+    fn focused(app: &App) -> Option<Entity> {
+        app.world().resource::<InputFocus>().get()
+    }
+
+    fn focus_visible(app: &App) -> bool {
+        app.world().resource::<InputFocusVisible>().0
+    }
+
+    #[test]
+    fn the_say_card_focuses_continue_and_enter_continues_once() {
+        let mut app = focused_say_app();
+        let continue_button = the_one::<ContinueButton>(&mut app);
+        assert_eq!(focused(&app), Some(continue_button));
+        assert!(focus_visible(&app));
+
+        let tick = dismiss_the_say(&mut app);
+        frames(&mut app, 5);
+        assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
+        assert_eq!(count::<SayCard>(&mut app), 0);
+        // The same Enter does not reach the Bench panel's default button.
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        assert_eq!(focused(&app), None);
+        assert!(!focus_visible(&app));
+    }
+
+    #[test]
+    fn space_still_runs_the_clock_while_continue_is_focused() {
+        let mut app = focused_say_app();
+        crate::home::input::add_input(&mut app);
+        let continue_button = the_one::<ContinueButton>(&mut app);
+        tap(&mut app, KeyCode::Space);
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        assert_eq!(count::<SayCard>(&mut app), 1);
+        assert!(game(&app).log.commands.is_empty());
+        assert_eq!(focused(&app), Some(continue_button));
+        assert!(focus_visible(&app));
+    }
+
+    #[test]
+    fn closing_the_say_card_leaves_a_focus_taken_elsewhere() {
+        let mut app = focused_say_app();
+        let continue_button = the_one::<ContinueButton>(&mut app);
+        let holder = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(holder, FocusCause::Navigated);
+        app.world_mut().trigger(Activate {
+            entity: continue_button,
+        });
+        app.update();
+        assert_eq!(count::<SayCard>(&mut app), 0);
+        assert_eq!(focused(&app), Some(holder));
+        assert!(focus_visible(&app));
     }
 
     fn dismiss_the_say(app: &mut App) -> af_home::time::HomeTick {
