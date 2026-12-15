@@ -4,10 +4,18 @@ use std::time::Duration;
 
 use af_sim::{Action as SimAction, Dest, IslandId, Layer, Place, Pos2, Seat, Squad, SquadId};
 use bevy::{
+    camera::NormalizedRenderTarget,
     ecs::system::SystemParam,
     input::{InputSystems, common_conditions::input_just_pressed},
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
+    render::{
+        Render, RenderApp, RenderSystems,
+        camera::ExtractedCamera,
+        render_resource::PipelineCache,
+        sync_world::MainEntity,
+        view::{ViewTarget, window::ExtractedWindow},
+    },
     ui::UiScale,
     window::{PrimaryWindow, WindowEvent},
 };
@@ -15,7 +23,7 @@ use gt_camera::OrbitCamera;
 use gt_settings::{Actions, Binding, Bindings, settings_closed};
 
 use crate::{
-    Action, AppState, MatchSystems,
+    Action, AppState, GameFlags, MatchSystems,
     convert::metres,
     driver::{Driver, Match},
     pause::pause_closed,
@@ -117,6 +125,19 @@ pub(crate) fn add_mouse_gestures(app: &mut App) {
 
 pub(crate) fn add_input(app: &mut App) {
     add_mouse_gestures(app);
+    if app
+        .world()
+        .get_resource::<GameFlags>()
+        .is_some_and(|flags| flags.0.agent_playtest && flags.0.battle_requested)
+        && let Some(render_app) = app.get_sub_app_mut(RenderApp)
+    {
+        render_app.add_systems(
+            Render,
+            log_battle_presentation
+                .after(RenderSystems::Render)
+                .before(RenderSystems::Cleanup),
+        );
+    }
     app.init_resource::<Selection>()
         .init_resource::<ControlGroups>()
         .init_resource::<OrderMode>()
@@ -184,6 +205,33 @@ pub(crate) fn add_input(app: &mut App) {
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         );
+}
+
+fn log_battle_presentation(
+    windows: Query<(&MainEntity, &ExtractedWindow), With<PrimaryWindow>>,
+    cameras: Query<(&ExtractedCamera, &ViewTarget), With<Camera3d>>,
+    pipelines: Res<PipelineCache>,
+    mut last_size: Local<Option<UVec2>>,
+) {
+    let Ok((entity, window)) = windows.single() else {
+        return;
+    };
+    let size = UVec2::new(window.physical_width, window.physical_height);
+    // The renderer takes the acquired surface texture when it queues a present.
+    // Check that the 3D view drew to it and its pipelines have finished compiling.
+    if *last_size != Some(size)
+        && window.swap_chain_texture_view.is_some()
+        && window.swap_chain_texture.is_none()
+        && pipelines.waiting_pipelines().next().is_none()
+        && cameras.iter().any(|(camera, view)| {
+            matches!(&camera.target, Some(NormalizedRenderTarget::Window(w)) if w.entity() == entity.id())
+                && camera.physical_target_size == Some(size)
+                && view.needs_present()
+        })
+    {
+        *last_size = Some(size);
+        debug!("Battle frame presented at {}x{}", size.x, size.y);
+    }
 }
 
 fn project_squads(
@@ -442,10 +490,16 @@ fn control_groups_on_key(
         if !actions.just_pressed(action) {
             continue;
         }
+        let group = slot + 1;
         if storing {
             set_group(&mut groups.0, slot, &selection.0);
+            debug!(
+                "Control group {group} stored {} squads",
+                groups.0[slot].len()
+            );
         } else {
             let recalled = recall_group(&mut groups.0, slot, |id| is_friendly_squad(&game, id));
+            debug!("Control group {group} recalled {} squads", recalled.len());
             if !recalled.is_empty() {
                 selection.0.clear();
                 selection.0.extend_from_slice(recalled);
@@ -660,6 +714,7 @@ fn arm_attack_move(
     {
         mode.set_if_neq(OrderMode::AttackMove);
         *gesture = LeftGesture::default();
+        debug!("Attack move armed for {} squads", selection.0.len());
     }
 }
 
