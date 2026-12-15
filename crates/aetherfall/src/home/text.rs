@@ -12,7 +12,8 @@ use af_home::{
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{
-        Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Rider, TallyLine, Weighing,
+        Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Rider, TallyLine, Tender,
+        Weighing,
     },
     measures::{BuildFrom, Cause, CauseLine, TrustReason},
     rate::HomeSpeed,
@@ -138,6 +139,9 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("place_lines.cradle", &[]),
     ("place_lines.tally_wall", &[]),
     ("place_lines.vault", &[]),
+    ("vault.by_keepers", &["faction"]),
+    ("rival_line", &["area", "use"]),
+    ("keepers_line", &[]),
     ("place_lines.bench_hall_1", &[]),
     ("place_lines.bench_hall_2", &[]),
     ("place_lines.tree_wall", &[]),
@@ -894,6 +898,47 @@ fn tender_aether(glean_change: i32, data: &HomeData, t: &HomeText) -> String {
     t.line("tender_card.aether_change")
         .replace("{from}", &today.to_string())
         .replace("{to}", &(today + glean_change).to_string())
+}
+
+/// A Tender card on the Vault, in the Tally Wall's "Faction: Area, Use" wording: "Ironcrown:
+/// Science, Season Tables", or "Tidewardens (filed by the Keepers): Planet, Fallow Trim" (V2 L1523).
+pub fn vault_line(t: &Tender, data: &HomeData, text: &HomeText) -> String {
+    let faction = faction_name(t.faction, text);
+    let filer = if t.by_keepers {
+        text.line("vault.by_keepers").replace("{faction}", faction)
+    } else {
+        faction.to_owned()
+    };
+    text.line("tally.tender")
+        .replace("{faction}", &filer)
+        .replace("{area}", area_name(t.area, text))
+        .replace("{use}", tender_use_name(t, data))
+}
+
+/// The line the Table tells when the Keepers or the rival file a Tender (V2 L1540, L1541); the
+/// finder's own filing is the player's, and tells none.
+pub fn filed_line(t: &Tender, data: &HomeData, text: &HomeText) -> Option<String> {
+    if t.by_keepers {
+        Some(text.line("keepers_line").to_owned())
+    } else if t.faction == data.tender.rival {
+        let line = text
+            .line("rival_line")
+            .replace("{area}", area_name(t.area, text))
+            .replace("{use}", tender_use_name(t, data));
+        Some(line)
+    } else {
+        None
+    }
+}
+
+/// The name of the use a Tender names: its discovery's use for the Tender's area. A filed Tender
+/// always names one of them, so a missing one is a broken ledger.
+fn tender_use_name<'a>(t: &Tender, data: &'a HomeData) -> &'a str {
+    let row = data
+        .entry(&t.discovery)
+        .and_then(|entry| entry.uses.iter().find(|row| row.area == t.area))
+        .unwrap_or_else(|| panic!("tree: {} has no use for {:?}", t.discovery, t.area));
+    use_object_name(&row.id, data)
 }
 
 /// A discovery's name in the tree: "Long Count".
@@ -2848,5 +2893,57 @@ mod tests {
             let entry = text.entry(key);
             assert!(entry.draft && entry.source == "M13", "{key}");
         }
+    }
+
+    fn long_count_tender(faction: Faction, area: Area, by_keepers: bool) -> Tender {
+        Tender {
+            discovery: HomeData::builtin().unwrap().jobs.long_count.discovery,
+            faction,
+            area,
+            day_filed: 11,
+            by_keepers,
+        }
+    }
+
+    #[test]
+    fn the_vault_cards_read_faction_area_and_use() {
+        let (data, text) = (HomeData::builtin().unwrap(), HomeText::builtin().unwrap());
+        assert_eq!(
+            vault_line(
+                &long_count_tender(Faction::Ironcrown, Area::Science, false),
+                &data,
+                &text
+            ),
+            "Ironcrown: Science, Season Tables"
+        );
+        assert_eq!(
+            vault_line(
+                &long_count_tender(Faction::Tidewardens, Area::Planet, true),
+                &data,
+                &text
+            ),
+            "Tidewardens (filed by the Keepers): Planet, Fallow Trim"
+        );
+    }
+
+    #[test]
+    fn the_rival_and_the_keepers_tell_their_filing_and_the_finder_does_not() {
+        let (data, text) = (HomeData::builtin().unwrap(), HomeText::builtin().unwrap());
+        let rival = long_count_tender(Faction::Ironcrown, Area::People, false);
+        assert_eq!(
+            filed_line(&rival, &data, &text).as_deref(),
+            Some("Ironcrown files a rival Tender: Long Count for People, Season Board.")
+        );
+        let keepers = long_count_tender(Faction::Tidewardens, Area::Planet, true);
+        let keepers_line = filed_line(&keepers, &data, &text).unwrap();
+        assert_eq!(
+            keepers_line,
+            "No Tender came down by dawn. The Keepers file Planet for the Tidewardens."
+        );
+        // The line is fixed text: it must still name home.ron's Keepers' area and finder.
+        assert!(keepers_line.contains(area_name(data.tender.keepers_area, &text)));
+        assert!(keepers_line.contains(faction_name(data.tender.finder, &text)));
+        let finders = long_count_tender(Faction::Tidewardens, Area::Planet, false);
+        assert_eq!(filed_line(&finders, &data, &text), None);
     }
 }

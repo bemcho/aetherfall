@@ -22,12 +22,20 @@
 //! which counts a new start of the Weighing (`StartWeighing`). The trip to the match that follows
 //! (`MatchRequest::weighing` and `Travel`) is M12's live remainder (R062, R064), not built yet.
 //!
+//! The filing toast (M12 Task 10; V2 L1540, L1541): when the Keepers or the rival file a Tender,
+//! its line shows at top centre for 10 s of real time. It asks nothing and the clock runs on. It
+//! is the one Home view that follows an event, so it is not rebuilt on entering Home, and a replay
+//! never shows it. It hangs under the top row and the news row, clear of the refusal notice and
+//! the alerts bar at bottom centre.
+//!
 //! Enter presses the default button of the topmost open card (HA 3.26 Keys).
+
+use std::time::Duration;
 
 use af_cards::use_row::Area;
 use af_home::{
     command::{HomeAction, HomeEvent, Prompt},
-    ledger::HomeState,
+    ledger::{HomeState, Ledger, Tender},
     sim::HomeSim,
     tender::{self, TenderOption},
 };
@@ -38,14 +46,14 @@ use gt_hud::keys_on_world;
 use gt_settings::{SettingsSystems, settings_closed};
 
 use super::{
-    HomeScene, HomeSystems,
-    driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
+    BELOW_TOP_ROW_PX, HomeScene, HomeSystems,
+    driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed, replaying},
     hud::fly_to,
     layout::Place,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
-        UseButtonText, bench_panel, panel_commands, say_card, tender_card_text, use_button_lines,
-        use_object_name, was_fixed_line,
+        UseButtonText, bench_panel, filed_line, panel_commands, say_card, tender_card_text,
+        use_button_lines, use_object_name, was_fixed_line,
     },
     views::confirm_label,
 };
@@ -54,7 +62,7 @@ use crate::{
     driver::LookAt,
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
-    ui_theme::{ButtonLook, ButtonState, Elevation, UiFont, UiTheme},
+    ui_theme::{ACTION_HEIGHT_PX, ButtonLook, ButtonState, Elevation, UiFont, UiTheme},
     widgets,
 };
 
@@ -92,6 +100,11 @@ const FREE_USE_PANEL_WIDTH_PX: f32 = 520.0;
 const GATE_CARD_WIDTH_PX: f32 = 520.0;
 // Above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
+// The filing toast (M12 Task 10): 10 s of real time, under the date row and the news row at top
+// centre, above any card it might meet there; it takes no pointer.
+const TOAST_SHOWN: Duration = Duration::from_secs(10);
+const TOAST_TOP_PX: f32 = BELOW_TOP_ROW_PX + ACTION_HEIGHT_PX + widgets::PANEL_MARGIN_PX;
+const TOAST_Z: i32 = CARD_Z + 1;
 
 /// A home card's root: a centred, raised panel above the HUD. Cards stack by `GlobalZIndex`.
 #[derive(Component)]
@@ -199,6 +212,12 @@ impl LoadedAtTheGate {
     }
 }
 
+/// The filing toast, taken down once real time reaches `until`.
+#[derive(Component)]
+pub struct FiledToast {
+    until: Duration,
+}
+
 pub fn add_cards(app: &mut App) {
     // The free-use panel reads the flies the alerts make; the HUD registers them in live play.
     app.add_message::<OpenTenderCard>()
@@ -245,7 +264,90 @@ pub fn add_cards(app: &mut App) {
                 .chain()
                 .in_set(HomeSystems::Sync)
                 .run_if(resource_exists::<HomeGame>),
+        )
+        .add_systems(
+            Update,
+            (
+                show_the_filed_toast.run_if(not(replaying)),
+                take_down_the_filed_toast,
+            )
+                .chain()
+                .in_set(HomeSystems::Sync)
+                .run_if(resource_exists::<HomeGame>),
         );
+}
+
+/// The Keepers' and the rival's filings of this frame, one line each in filing order, replace any
+/// toast still up.
+fn show_the_filed_toast(
+    mut commands: Commands,
+    mut events: MessageReader<HomeEventMsg>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    time: Res<Time<Real>>,
+    toasts: Query<Entity, With<FiledToast>>,
+) {
+    let ledger = game.sim.ledger();
+    let lines: Vec<String> = events
+        .read()
+        .filter_map(|message| filed_tender(message, ledger))
+        .filter_map(|tender| filed_line(tender, game.sim.data(), &look.text))
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    for toast in &toasts {
+        commands.entity(toast).despawn();
+    }
+    let until = time.elapsed() + TOAST_SHOWN;
+    spawn_filed_toast(&mut commands, &theme, lines.join("\n"), until);
+}
+
+/// The ledger's Tender a `TenderFiled` names; a faction files at most one Tender a Month.
+fn filed_tender<'a>(message: &HomeEventMsg, ledger: &'a Ledger) -> Option<&'a Tender> {
+    match &message.event {
+        HomeEvent::TenderFiled { faction, .. } => ledger
+            .tenders
+            .iter()
+            .find(|tender| tender.faction == *faction),
+        _ => None,
+    }
+}
+
+fn spawn_filed_toast(commands: &mut Commands, theme: &UiTheme, words: String, until: Duration) {
+    commands.spawn((
+        FiledToast { until },
+        HomeScene,
+        widgets::panel_at(Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(50.0),
+            top: Val::Px(TOAST_TOP_PX),
+            padding: UiRect::all(Val::Px(widgets::PANEL_PAD_PX)),
+            ..default()
+        }),
+        UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+        GlobalZIndex(TOAST_Z),
+        children![widgets::label(
+            theme,
+            words,
+            widgets::TEXT_PX,
+            UiFont::Body,
+            UiTheme::PRIMARY_TEXT
+        )],
+    ));
+}
+
+fn take_down_the_filed_toast(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    toasts: Query<(Entity, &FiledToast)>,
+) {
+    for (toast, shown) in &toasts {
+        if time.elapsed() >= shown.until {
+            commands.entity(toast).despawn();
+        }
+    }
 }
 
 /// Enter presses the enabled default button of the topmost card; a disabled one (Confirm before a
@@ -1522,16 +1624,17 @@ mod tests {
         ids::BenchId,
         jobs::JobChoice,
         ledger::DiscoveryState,
-        testkit::{from_state, home, run_to_tick, start_day1, state_of},
-        time::dusk_of,
+        testkit::{act, from_state, home, refusal, run_to_tick, start_day1, state_of},
+        time::{dawn_of, dusk_of},
     };
     use af_sim::fixed::aether;
+    use bevy::time::TimeUpdateStrategy;
 
     use super::*;
     use crate::{
         home::{
             covenant_scene::say_homes::staged_save,
-            home_app_with,
+            home_app_with, reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
         },
         tests::tap,
@@ -2025,5 +2128,81 @@ mod tests {
         app.world_mut().write_message(to_the_lamp);
         frames(&mut app, 2);
         assert_eq!(count::<FreeUsePanel>(&mut app), 1);
+    }
+
+    /// What the filing toasts up now say, one entry per toast.
+    fn toast_lines(app: &mut App) -> Vec<String> {
+        let mut toasts = app
+            .world_mut()
+            .query_filtered::<&Children, With<FiledToast>>();
+        let world = app.world();
+        toasts
+            .iter(world)
+            .flat_map(|children| children.iter())
+            .filter_map(|child| world.get::<Text>(child).map(|text| text.0.clone()))
+            .collect()
+    }
+
+    /// Runs Home at speed One from `sim` until the dawn of day 11 has run, with the toast mounted.
+    fn through_the_dawn_of_day_eleven(sim: HomeSim) -> App {
+        assert_eq!(sim.tick(), dawn_of(11) - 1);
+        let mut app = tender_app(sim);
+        assert!(toast_lines(&mut app).is_empty());
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        reach_tick(&mut app, dawn_of(11) + 1);
+        assert_eq!(game(&app).sim.ledger().tenders.len(), 2);
+        app
+    }
+
+    #[test]
+    fn the_rivals_tender_shows_its_line_for_ten_seconds_and_the_clock_runs_on() {
+        let mut sim = staged_at(dusk_of(10) + 1);
+        let filed = act(&mut sim, HomeAction::FileTender { area: Area::Planet });
+        assert_eq!(refusal(&filed), None);
+        run_to_tick(&mut sim, dawn_of(11) - 1);
+        assert_eq!(sim.ledger().tenders.len(), 1);
+        let mut app = through_the_dawn_of_day_eleven(sim);
+        assert_eq!(
+            toast_lines(&mut app),
+            ["Ironcrown files a rival Tender: Long Count for People, Season Board."]
+        );
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+
+        // Real time, not the Home clock: up after 5 s more, down by 10 s from its first frame.
+        *app.world_mut().resource_mut::<TimeUpdateStrategy>() =
+            TimeUpdateStrategy::ManualDuration(Duration::from_secs(5));
+        app.update();
+        assert_eq!(toast_lines(&mut app).len(), 1);
+        app.update();
+        assert!(toast_lines(&mut app).is_empty());
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+    }
+
+    #[test]
+    fn an_idle_finder_hears_the_keepers_and_then_the_rival_on_one_toast() {
+        let sim = staged_at(dawn_of(11) - 1);
+        assert!(sim.ledger().prompts.contains(&Prompt::Tender));
+        assert!(sim.ledger().tenders.is_empty());
+        let mut app = through_the_dawn_of_day_eleven(sim);
+        assert!(game(&app).sim.ledger().tenders[0].by_keepers);
+        assert_eq!(
+            toast_lines(&mut app),
+            [concat!(
+                "No Tender came down by dawn. The Keepers file Planet for the Tidewardens.\n",
+                "Ironcrown files a rival Tender: Long Count for People, Season Board."
+            )]
+        );
+    }
+
+    #[test]
+    fn the_players_own_filing_shows_no_toast() {
+        let mut app = tender_app(staged_at(dusk_of(10) + 1));
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::FileTender { area: Area::Planet });
+        frames(&mut app, 5);
+        assert_eq!(game(&app).sim.ledger().tenders.len(), 1);
+        assert!(toast_lines(&mut app).is_empty());
     }
 }

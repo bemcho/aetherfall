@@ -1,6 +1,9 @@
 //! App data for the Table's grey-box scene and HUD.
 
-use af_home::ids::{BenchId, PlotId};
+use af_home::{
+    ids::{BenchId, PlotId},
+    time::{Day, HomeTick, dawn_of},
+};
 use af_sim::ids::{Faction, IslandId};
 use gt_camera::Orbit;
 use serde::Deserialize;
@@ -223,6 +226,9 @@ pub struct TallyWallLayout {
 #[serde(deny_unknown_fields)]
 pub struct VaultLayout {
     pub light: VaultLightLayout,
+    /// Where the Tender cards hang, in ledger order: metres east, south and up from the Vault's
+    /// foot centre (V2 L1523, M12 Task 10).
+    pub card_offsets: [[i32; 3]; 2],
 }
 
 #[derive(Debug, Deserialize)]
@@ -245,6 +251,16 @@ pub struct FallowLayout {
     pub island_offsets_m: Vec<[i32; 2]>,
     pub island_size_m: [i32; 3],
     pub view_distance_m: i32,
+    /// The two flagship impostors, Ironcrown's then the Tidewardens' (V2 L1312, M12 Task 10).
+    pub flagships: [FlagshipLayout; 2],
+}
+
+/// A flagship impostor's slide in map metres: from `rim` to `ring`, a point on the amber ring.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlagshipLayout {
+    pub rim: [i32; 2],
+    pub ring: [i32; 2],
 }
 
 #[derive(Debug, Deserialize)]
@@ -433,6 +449,7 @@ impl TableLayout {
         {
             return Err(table_error("vault.light.colour", "expected #RRGGBB"));
         }
+        self.vault.validate_cards()?;
         self.tally_wall
             .validate(self.place_box(Place::TallyWall), self.deck.top_alt_m)?;
         self.fallow.validate(self.place_box(Place::WatchStair))?;
@@ -621,7 +638,79 @@ impl TallyWallLayout {
     }
 }
 
+impl VaultLayout {
+    fn validate_cards(&self) -> Result<(), TableLayoutError> {
+        for (index, [_, _, up]) in self.card_offsets.iter().enumerate() {
+            if *up <= 0 {
+                return Err(table_error(
+                    format!("vault.card_offsets[{index}]"),
+                    "a card must hang above the deck",
+                ));
+            }
+        }
+        if self.card_offsets[0] == self.card_offsets[1] {
+            return Err(table_error(
+                "vault.card_offsets",
+                "the two cards must hang apart",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl FallowLayout {
+    /// The amber ring's radius: how far the flagships' ring points lie from `spot_m`.
+    pub fn ring_radius_m(&self) -> f32 {
+        (self.squared_distance_m(self.flagships[0].ring) as f32).sqrt()
+    }
+
+    /// In `i128`, so that no pair of `i32` points can overflow it.
+    fn squared_distance_m(&self, point_m: [i32; 2]) -> i128 {
+        (0..2)
+            .map(|axis| (i128::from(point_m[axis]) - i128::from(self.spot_m[axis])).pow(2))
+            .sum()
+    }
+
+    /// Both ring points lie on one ring round the islands, and each rim point outside it.
+    fn validate_flagships(&self) -> Result<(), TableLayoutError> {
+        let ring_squared = self.squared_distance_m(self.flagships[0].ring);
+        if self.squared_distance_m(self.flagships[1].ring) != ring_squared {
+            return Err(table_error(
+                "fallow.flagships[1].ring",
+                "must lie as far from fallow.spot_m as fallow.flagships[0].ring",
+            ));
+        }
+        if !self.ring_encloses_the_islands(ring_squared) {
+            return Err(table_error(
+                "fallow.flagships[0].ring",
+                "the ring must enclose the Fallow islands",
+            ));
+        }
+        for (index, flagship) in self.flagships.iter().enumerate() {
+            if self.squared_distance_m(flagship.rim) <= ring_squared {
+                return Err(table_error(
+                    format!("fallow.flagships[{index}].rim"),
+                    "must lie outside the ring",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every island corner lies inside the ring. Doubled metres keep half-metre corners exact.
+    fn ring_encloses_the_islands(&self, ring_squared: i128) -> bool {
+        let [width, depth, _] = self.island_size_m.map(i128::from);
+        self.island_offsets_m.iter().all(|&[east, south]| {
+            let (east, south) = (i128::from(east) * 2, i128::from(south) * 2);
+            [(-1_i128, -1_i128), (-1, 1), (1, -1), (1, 1)]
+                .iter()
+                .all(|&(x, y)| {
+                    let (corner_east, corner_south) = (east + x * width, south + y * depth);
+                    corner_east.pow(2) + corner_south.pow(2) < ring_squared * 4
+                })
+        })
+    }
+
     fn validate(&self, watch_stair: &PlaceBox) -> Result<(), TableLayoutError> {
         if self.spot_m[0] <= watch_stair.centre_m[0] {
             return Err(table_error(
@@ -656,7 +745,8 @@ impl FallowLayout {
                 "dimensions must be positive",
             ));
         }
-        validate_zoom("fallow.view_distance_m", self.view_distance_m)
+        validate_zoom("fallow.view_distance_m", self.view_distance_m)?;
+        self.validate_flagships()
     }
 }
 
@@ -786,6 +876,25 @@ pub fn table_orbit(layout: &TableLayout) -> Orbit {
     orbit.max_distance = MAX_TABLE_ZOOM_M as f32;
     orbit.focus_bounds = Some(camera::CameraBounds::table(layout).corners());
     orbit
+}
+
+/// How far a slide from the dawn of `from_day` to the dawn of `to_day` has gone at `tick`, in
+/// thousandths: 0 before it starts, 1000 once it ends, linear between, truncated. A slide that
+/// ends on or before its start day is already over.
+pub fn slide_pm(tick: HomeTick, from_day: Day, to_day: Day) -> u32 {
+    if from_day >= to_day {
+        return 1_000;
+    }
+    let (start, end) = (dawn_of(from_day), dawn_of(to_day));
+    let elapsed = u64::from(tick.clamp(start, end) - start);
+    let span = u64::from(end - start);
+    u32::try_from(elapsed * 1_000 / span).expect("a slide's thousandths fit in u32")
+}
+
+/// The point `pm` thousandths of the way from `rim` to `ring`.
+pub fn slide_point(rim: [f32; 2], ring: [f32; 2], pm: u32) -> [f32; 2] {
+    let fraction = pm as f32 / 1_000.0;
+    [0, 1].map(|axis| rim[axis] + (ring[axis] - rim[axis]) * fraction)
 }
 
 /// Centre, length and yaw for a strip whose long axis is +X in its local frame.
@@ -1554,6 +1663,107 @@ mod tests {
                     .line(&format!("districts.{}", silhouette.district))
                     .is_empty()
             );
+        }
+    }
+
+    #[test]
+    fn the_flagships_slide_from_the_rim_at_dawn_of_day_eleven_to_the_ring_at_dawn_of_day_fifteen() {
+        assert_eq!(slide_pm(dawn_of(11) - 1, 11, 15), 0);
+        assert_eq!(slide_pm(dawn_of(11), 11, 15), 0);
+        assert_eq!(slide_pm(dawn_of(13), 11, 15), 500);
+        assert_eq!(slide_pm(dawn_of(15), 11, 15), 1000);
+        assert_eq!(slide_pm(dawn_of(15) + 999, 11, 15), 1000);
+        assert_eq!(slide_pm(dawn_of(15), 15, 15), 1000);
+        assert_eq!(slide_point([0.0, 0.0], [100.0, -40.0], 500), [50.0, -20.0]);
+    }
+
+    #[test]
+    fn a_slide_truncates_its_thousandths_and_a_late_start_is_already_over() {
+        // One tick of a four-day slide is 1000 / 960 thousandths, truncated to 1.
+        assert_eq!(slide_pm(dawn_of(11) + 1, 11, 15), 1);
+        assert_eq!(slide_pm(0, 16, 15), 1000);
+        assert_eq!(slide_point([10.0, 20.0], [30.0, 60.0], 0), [10.0, 20.0]);
+        assert_eq!(slide_point([10.0, 20.0], [30.0, 60.0], 1000), [30.0, 60.0]);
+    }
+
+    #[test]
+    fn the_builtin_table_has_the_m12_flagships_and_vault_cards() {
+        let table = builtin_table();
+        let slides: Vec<_> = table
+            .fallow
+            .flagships
+            .iter()
+            .map(|flagship| (flagship.rim, flagship.ring))
+            .collect();
+        assert_eq!(
+            slides,
+            [
+                ([1_280, -250], [1_360, -250]),
+                ([1_720, -250], [1_640, -250])
+            ]
+        );
+        assert_eq!(table.fallow.ring_radius_m(), 140.0);
+        assert_eq!(table.vault.card_offsets, [[0, 0, 56], [0, 0, 38]]);
+    }
+
+    #[test]
+    fn malformed_m12_values_name_their_field() {
+        for (replacements, field) in [
+            (
+                &[("ring: (1640, -250)", "ring: (1641, -250)")][..],
+                "fallow.flagships[1].ring",
+            ),
+            (
+                &[
+                    ("ring: (1360, -250)", "ring: (1380, -250)"),
+                    ("ring: (1640, -250)", "ring: (1620, -250)"),
+                ],
+                "fallow.flagships[0].ring",
+            ),
+            (
+                &[("rim: (1720, -250)", "rim: (1640, -250)")],
+                "fallow.flagships[1].rim",
+            ),
+            (&[("(0, 0, 38)", "(0, 0, 0)")], "vault.card_offsets[1]"),
+            (&[("(0, 0, 38)", "(0, 0, 56)")], "vault.card_offsets"),
+        ] {
+            let text =
+                replacements
+                    .iter()
+                    .fold(TABLE_RON.to_owned(), |text, (original, replacement)| {
+                        assert!(text.contains(original), "{original}");
+                        text.replacen(original, replacement, 1)
+                    });
+            let error = parse_table(&text).unwrap_err();
+            assert!(
+                matches!(&error, TableLayoutError::InvalidField { field: name, .. } if name == field),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn m12_layout_fields_are_required_and_hold_two_each() {
+        for (original, replacement, field) in [
+            (
+                "card_offsets: ((0, 0, 56), (0, 0, 38)),",
+                "",
+                "card_offsets",
+            ),
+            (
+                "card_offsets: ((0, 0, 56), (0, 0, 38)),",
+                "card_offsets: ((0, 0, 56)),",
+                "length 2",
+            ),
+            ("flagships: (", "fleet: (", "fleet"),
+            ("(rim: (1280, -250)", "(rim: (1280, -250), mast: 1", "mast"),
+        ] {
+            assert!(TABLE_RON.contains(original), "{original}");
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1))
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with("table.ron: (parse):"), "{error}");
+            assert!(error.contains(field), "{error}");
         }
     }
 }
