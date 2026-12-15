@@ -1,3 +1,4 @@
+use af_cards::{testkit::test_pack, use_row::Area};
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     data::HomeData,
@@ -5,10 +6,11 @@ use af_home::{
     jobs::JobChoice,
     ledger::{DiscoveryState, Job},
     sim::{HomeSetup, HomeSim},
+    testkit::{act, carried, home_with, refusal, to_covenant},
     time::{HomeTick, dusk_of},
     trace::{HomeLog, replay_steps},
 };
-use af_sim::fixed::aether;
+use af_sim::{fixed::aether, ids::Faction};
 
 const BENCH_1: BenchId = BenchId(0);
 const BENCH_2: BenchId = BenchId(1);
@@ -22,7 +24,7 @@ fn research_refusals_preserve_both_benches_across_steps() {
 
     let nets = sim.ledger().benches[1].project.expect("fixed nets job");
     assert_eq!(sim.ledger().projects[&nets].job, Job::MendingNets);
-    assert_refused(&mut sim, BENCH_2, HomeRefusal::WrongBench);
+    assert_refused(&mut sim, research(BENCH_2), HomeRefusal::WrongBench);
 
     let cost = sim.data().entry(LONG_COUNT).unwrap().cost.unwrap();
     let balance = sim.ledger().aether;
@@ -45,8 +47,37 @@ fn research_refusals_preserve_both_benches_across_steps() {
     assert_eq!(sim.ledger().benches[1].project, Some(nets));
     assert_eq!(sim.ledger().projects[&nets].done, 1);
     assert_eq!(sim.ledger().projects[&project].done, 1);
-    assert_refused(&mut sim, BENCH_1, HomeRefusal::BenchBusy);
-    assert_refused(&mut sim, BENCH_2, HomeRefusal::WrongBench);
+    assert_refused(&mut sim, research(BENCH_1), HomeRefusal::BenchBusy);
+    assert_refused(&mut sim, research(BENCH_2), HomeRefusal::WrongBench);
+}
+
+#[test]
+fn a_job_is_refused_in_the_other_hall_and_accepted_in_its_own() {
+    // Owner decision 2026-12-15 (R-HALL): on day 16, with both Benches idle.
+    let setup = new_home().setup().clone();
+    let mut sim = home_with(HomeData::builtin().unwrap(), setup, Some(test_pack()));
+    to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+    let stopped = act(&mut sim, HomeAction::Stop { bench: BENCH_2 });
+    assert_eq!(refusal(&stopped), None);
+
+    let ready = JobChoice::ReadyUse {
+        use_id: "PLA-2c.Planet".into(),
+    };
+    let ask = JobChoice::AskQuestion {
+        tag: "weather".into(),
+    };
+    for (job, own_hall, other_hall) in [
+        (JobChoice::MendingNets, BENCH_2, BENCH_1),
+        (ready, BENCH_2, BENCH_1),
+        (ask, BENCH_1, BENCH_2),
+    ] {
+        let assign = |bench| HomeAction::Assign {
+            bench,
+            job: job.clone(),
+        };
+        assert_refused(&mut sim, assign(other_hall), HomeRefusal::WrongBench);
+        assert_eq!(sim.check(&assign(own_hall)), Ok(()), "{job:?}");
+    }
 }
 
 #[test]
@@ -176,9 +207,8 @@ fn command(sim: &HomeSim, action: HomeAction) -> HomeCommand {
     }
 }
 
-fn assert_refused(sim: &mut HomeSim, bench: BenchId, reason: HomeRefusal) {
+fn assert_refused(sim: &mut HomeSim, action: HomeAction, reason: HomeRefusal) {
     let before = sim.ledger().clone();
-    let action = research(bench);
     assert_eq!(sim.check(&action), Err(reason));
     sim.step(&[command(sim, action)]);
     assert_eq!(sim.events(), [HomeEvent::Refused { reason }]);

@@ -1,5 +1,5 @@
 use crate::{
-    ids::PerFaction,
+    ids::{BenchId, PerFaction},
     ledger::Rider,
     measures::{self, Measures},
     time::{BenchDays, Day},
@@ -20,6 +20,7 @@ const TREE_RON: &str = include_str!("../../../data/home/tree_pla.ron");
 const PATTERNS_FILE: &str = "pattern_book.ron";
 const PATTERNS_RON: &str = include_str!("../../../data/home/pattern_book.ron");
 const MONTHS_PER_YEAR: u16 = 12; // V2 L470
+const BENCH_HALLS: usize = 2;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -387,6 +388,37 @@ pub struct JobRules {
     pub mending_nets: NetsRules,
     pub ready_use: ReadyRules,
     pub question: QuestionRules,
+    /// The kinds of job each Bench's hall does, indexed by `BenchId`.
+    pub hall_jobs: Vec<Vec<JobKind>>,
+}
+/// A kind of Bench job, whatever it works on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum JobKind {
+    Research,
+    MendingNets,
+    ReadyUse,
+    AskQuestion,
+}
+impl JobRules {
+    /// Whether `bench`'s hall does jobs of `kind`; a Bench that does not exist does none.
+    pub fn hall_does(&self, bench: BenchId, kind: JobKind) -> bool {
+        self.hall_jobs
+            .get(usize::from(bench.0))
+            .is_some_and(|kinds| kinds.contains(&kind))
+    }
+    fn validate_halls(&self) -> Result<(), HomeDataError> {
+        let error = |message: &str| Err(HomeDataError::new("jobs.hall_jobs", message));
+        if self.hall_jobs.len() != BENCH_HALLS || self.hall_jobs.iter().any(Vec::is_empty) {
+            return error("expected one list of jobs for each Bench");
+        }
+        if !self.hall_does(BenchId(self.long_count.bench), JobKind::Research) {
+            return error("expected Research in the hall of jobs.long_count.bench");
+        }
+        if !self.hall_does(BenchId(self.mending_nets.fixed_bench), JobKind::MendingNets) {
+            return error("expected MendingNets in the hall of jobs.mending_nets.fixed_bench");
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -504,6 +536,7 @@ impl HomeData {
                 "expected the other Bench",
             ));
         }
+        self.jobs.validate_halls()?;
         for (name, base, tables) in [
             ("mending_nets", nets.bench_days, nets.tables_bench_days),
             ("ready_use", ready.bench_days, ready.tables_bench_days),

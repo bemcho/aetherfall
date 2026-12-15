@@ -8,7 +8,7 @@ aetherfall-home-log 1 data=7060a336244a5702 pack=none
 (tick:3601,action:Dismiss(Say))
 (tick:3602,action:PlaceShelf(plot:0))
 (tick:3603,action:PlaceShelf(plot:1))
-(tick:3604,action:Assign(bench:0,job:ReadyUse(use_id:"PLA-2c.People")))
+(tick:4741,action:Assign(bench:1,job:ReadyUse(use_id:"PLA-2c.People")))
 (tick:7201,action:BuildUse(use_id:"PLA-2c.People"))
 (tick:7201,action:BuildUse(use_id:"PLA-2c.Planet"))
 (tick:10801,action:CloseMonth)

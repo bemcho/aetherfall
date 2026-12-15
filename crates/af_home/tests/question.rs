@@ -204,16 +204,17 @@ fn the_question_is_asked_once_per_save() {
     let mut sim = day16_science(Some(test_pack()));
     assert_accepted(&mut sim, ask("weather"));
     assert!(offered_tags(&sim, BENCH_2).is_empty());
-    // Bench 2 is busy with its nets too: that the question is gone is told first.
+    // Bench 2's hall asks no question and is busy with its nets: that the question is gone is
+    // told first.
     let events = act(&mut sim, ask_on(BENCH_2, "climate"));
     assert_eq!(refusal(&events), Some(HomeRefusal::NotOffered));
 }
 
 #[test]
-fn an_open_question_on_a_busy_bench_is_refused_for_the_bench() {
+fn an_open_question_on_bench_2_is_refused_for_the_hall_not_for_its_running_job() {
     let mut sim = day16_science(Some(test_pack()));
     let events = act(&mut sim, ask_on(BENCH_2, "weather"));
-    assert_eq!(refusal(&events), Some(HomeRefusal::BenchBusy));
+    assert_eq!(refusal(&events), Some(HomeRefusal::WrongBench));
 }
 
 #[test]

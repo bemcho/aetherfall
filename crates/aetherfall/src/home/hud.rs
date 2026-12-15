@@ -2289,8 +2289,7 @@ mod tests {
 
     /// Home standing in a staged state with the HUD and the lamp plate mounted and `picked`
     /// selected. Two of the driver's messages are sent at the staged tick, so the alerts bar and
-    /// the notice carry numbers too: the shelf's `ShelfBuilt` alert and the `WrongBench` refusal,
-    /// which names Long Count's Bench.
+    /// the notice carry words too: the shelf's `ShelfBuilt` alert and the `WrongBench` refusal.
     fn staged_hud_app(sim: HomeSim, picked: Picked) -> App {
         let tick = sim.tick();
         let mut app = home_app_mounting(sim, |app| {
@@ -2352,8 +2351,8 @@ mod tests {
                     unchecked.is_empty(),
                     "{which:?}, {picked:?}: numbers no test reads: {unchecked:?}"
                 );
-                // The sweep reaches a node's own text, a button's label and a notice.
-                for swept in ["DateText", "DocketDayNumber", "AlertText", "HomeNotice"] {
+                // The sweep reaches a node's own text and a button's label.
+                for swept in ["DateText", "DocketDayNumber", "AlertText"] {
                     assert!(
                         found.iter().any(|(_, marker)| *marker == Some(swept)),
                         "{which:?}, {picked:?}: the sweep found no {swept} text"
@@ -2773,8 +2772,7 @@ mod tests {
         }
     }
 
-    /// The clock reads the ledger's date; the shelf's alert its day; the refusal Long Count's
-    /// Bench from the data.
+    /// The clock reads the ledger's date; the shelf's alert its day; the notice the refusal's line.
     fn assert_clock_alert_and_notice_read_the_ledger(
         app: &mut App,
         sim: &HomeSim,
@@ -2801,11 +2799,10 @@ mod tests {
                 .replace("{d}", &ledger.day.to_string())],
             "{context}"
         );
-        let research_bench = format!("Bench {}", data.jobs.long_count.bench + 1);
-        let notice = texts::<HomeNotice>(app);
-        assert!(
-            notice.len() == 1 && notice[0].contains(&research_bench),
-            "{context}: the notice {notice:?} lacks {research_bench:?}"
+        assert_eq!(
+            texts::<HomeNotice>(app),
+            [home_refusal_line(HomeRefusal::WrongBench)],
+            "{context}"
         );
     }
 
