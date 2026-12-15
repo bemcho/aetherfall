@@ -45,7 +45,7 @@
 
 use std::time::Duration;
 
-use af_cards::use_row::Area;
+use af_cards::{tree::TreeEntry, use_row::Area};
 use af_home::{
     command::{HomeAction, HomeEvent, Prompt},
     ledger::{HomeState, Ledger, Tender},
@@ -75,8 +75,8 @@ use super::{
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
-        UseButtonText, bench_panel, filed_line, panel_commands, say_card, sealing_lines,
-        summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
+        UseButtonText, bench_panel, field_name, filed_line, panel_commands, say_card,
+        sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
         use_object_name, was_fixed_line,
     },
     views::confirm_label,
@@ -88,6 +88,7 @@ use crate::{
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{
         ACTION_HEIGHT_PX, ButtonLook, ButtonState, Elevation, SURFACE_BORDER_PX, UiFont, UiTheme,
+        icons::ResearchPill,
     },
     widgets,
 };
@@ -100,11 +101,13 @@ const CARD_PAD_PX: f32 = 20.0;
 const CARD_GAP_PX: f32 = 12.0;
 const COLUMN_GAP_PX: f32 = 16.0;
 const COLUMN_PAD_PX: f32 = 16.0;
-const COLUMN_HEIGHT_PX: f32 = 340.0;
+// The live Fallow Trim copy takes six lines at the reference width.
+const SEAL_DESCRIPTION_PX: f32 = 102.0;
+const COLUMN_HEIGHT_PX: f32 = 364.0;
 const COLUMN_ROW_GAP_PX: f32 = 6.0;
 const SWATCH_PX: f32 = 12.0;
 const TITLE_PX: f32 = 24.0;
-const USE_NAME_PX: f32 = 18.0;
+const USE_NAME_PX: f32 = 22.0;
 // Look values from MOCK SayCard: the Say panel's width, the row labels' width and the rows'
 // padding, the Cantor's box's width and padding, and its name's size.
 const SAY_ROWS_WIDTH_PX: f32 = 692.0;
@@ -476,7 +479,16 @@ fn press_the_default_button_on_enter(
 /// A centred card root of `width_px`, raised above the HUD. It takes the pointer, so a click on it
 /// never reaches the Table below.
 fn spawn_card_root(commands: &mut Commands, width_px: f32, card: impl Bundle) -> Entity {
-    let node = Node {
+    spawn_raised_card(commands, width_px, card, Elevation::Panel)
+}
+
+fn spawn_raised_card(
+    commands: &mut Commands,
+    width_px: f32,
+    card: impl Bundle,
+    elevation: Elevation,
+) -> Entity {
+    let mut node = Node {
         position_type: PositionType::Absolute,
         left: Val::Percent(50.0),
         top: Val::Percent(50.0),
@@ -487,16 +499,20 @@ fn spawn_card_root(commands: &mut Commands, width_px: f32, card: impl Bundle) ->
         padding: UiRect::all(Val::Px(CARD_PAD_PX)),
         ..default()
     };
+    let surface = elevation.components(&mut node);
     commands
         .spawn((
             card,
             HomeCard,
             HomeScene,
-            widgets::panel_at(node),
+            node,
+            surface,
+            BackgroundColor(UiTheme::PANEL_BG),
+            BorderColor::all(UiTheme::PANEL_BORDER),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(CARD_Z),
+            Pickable::default(),
         ))
-        .insert(Pickable::default())
         .id()
 }
 
@@ -1204,6 +1220,9 @@ fn tender_prompt_open(sim: &HomeSim) -> bool {
     sim.ledger().prompts.contains(&Prompt::Tender)
 }
 
+// Image registration adds AssetEvent<Image>. Headless Home only installs image storage.
+type TenderImages<'w> = (Res<'w, AssetServer>, Res<'w, Messages<AssetEvent<Image>>>);
+
 /// The card opens when the Tender prompt opens or a click asks for it, while the prompt is open.
 fn open_tender_card(
     mut commands: Commands,
@@ -1211,8 +1230,8 @@ fn open_tender_card(
     mut events: MessageReader<HomeEventMsg>,
     cards: Query<(), With<TenderCard>>,
     game: Res<HomeGame>,
-    look: Res<HomeLook>,
-    theme: Res<UiTheme>,
+    (look, theme): (Res<HomeLook>, Res<UiTheme>),
+    images: Option<TenderImages>,
 ) {
     let asked = requests.read().count() > 0;
     let prompted = events
@@ -1228,7 +1247,17 @@ fn open_tender_card(
     let proved_on = game.sim.ledger().day;
     let words = tender_card_text(&options, proved_on, game.sim.data(), &look.text);
     let areas: Vec<Area> = options.iter().map(|option| option.area).collect();
-    spawn_tender_card(&mut commands, &theme, &look.text, &words, &areas);
+    let data = game.sim.data();
+    let discovery = data.entry(&data.jobs.long_count.discovery);
+    spawn_tender_card(
+        &mut commands,
+        &theme,
+        &look.text,
+        &words,
+        &areas,
+        discovery,
+        images.map(|(assets, _)| assets.into_inner()),
+    );
 }
 
 fn tender_options(sim: &HomeSim) -> Vec<TenderOption> {
@@ -1373,42 +1402,145 @@ fn spawn_tender_card(
     text: &HomeText,
     words: &TenderCardText,
     areas: &[Area],
+    discovery: Option<&TreeEntry>,
+    assets: Option<&AssetServer>,
 ) {
-    let card = spawn_card_root(
+    let card = spawn_raised_card(
         commands,
         CARD_WIDTH_PX,
         (TenderCard { picked: None }, ClosesOnEscape),
+        Elevation::Dialog,
     );
-    // An owned line, so the label does not borrow from the closure's argument.
-    let line = |words: &str, px: f32, role: UiFont, colour: Color| {
-        (
-            ChildOf(card),
-            widgets::label(theme, words.to_owned(), px, role, colour),
-        )
-    };
-    commands.spawn(line(
-        &words.title,
-        TITLE_PX,
-        UiFont::Heading,
-        UiTheme::PRIMARY_TEXT,
+    commands.spawn((
+        ChildOf(card),
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(-1),
+            left: px(-1),
+            width: px(62),
+            height: px(3),
+            ..default()
+        },
+        BackgroundColor(UiTheme::ACCENT),
+        Pickable::IGNORE,
     ));
-    for header in &words.header {
-        commands.spawn(line(
-            header,
-            widgets::TEXT_PX,
+    spawn_tender_heading(commands, card, theme, text, words, discovery, assets);
+    wrapped(commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            &words.prompt,
+            15.0,
             UiFont::Body,
-            UiTheme::SECONDARY_TEXT,
-        ));
-    }
-    wrapped(commands.spawn(line(
-        &words.prompt,
-        widgets::TEXT_PX,
-        UiFont::Body,
-        UiTheme::PRIMARY_TEXT,
+            UiTheme::PRIMARY_TEXT,
+        ),
     )));
     spawn_seals(commands, card, theme, text, &words.columns, areas);
-    let footer = spawn_footer(commands, card, theme, &words.footer);
+    let footer = spawn_tender_rules(commands, card, theme, &words.footer);
     spawn_tender_buttons(commands, footer, theme, text);
+}
+
+fn spawn_tender_heading(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    text: &HomeText,
+    words: &TenderCardText,
+    discovery: Option<&TreeEntry>,
+    assets: Option<&AssetServer>,
+) {
+    let [name, proved, finder] = &words.header;
+    let header = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                justify_content: JustifyContent::SpaceBetween,
+                column_gap: px(CARD_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    let title = commands
+        .spawn((
+            ChildOf(header),
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(4),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(title),
+        widgets::label(
+            theme,
+            words.title.to_uppercase(),
+            13.0,
+            UiFont::BodyMedium,
+            UiTheme::SECONDARY_TEXT,
+        ),
+    ));
+    let row = commands
+        .spawn((
+            ChildOf(title),
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: px(CARD_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(row),
+        widgets::label(theme, name, 34.0, UiFont::Heading, UiTheme::PRIMARY_TEXT),
+    ));
+    if let Some(assets) = assets {
+        let pill = commands.spawn((ChildOf(row), widgets::row())).id();
+        commands.spawn((
+            ChildOf(pill),
+            ResearchPill::AetherfallFiction.bundle(theme, assets),
+        ));
+    }
+    let details = commands
+        .spawn((
+            ChildOf(header),
+            Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::End,
+                row_gap: px(4),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(details),
+        widgets::label(theme, proved, 13.0, UiFont::Mono, UiTheme::PRIMARY_TEXT),
+    ));
+    commands.spawn((
+        ChildOf(details),
+        widgets::label(theme, finder, 13.0, UiFont::Body, UiTheme::SECONDARY_TEXT),
+    ));
+    if let Some(entry) = discovery {
+        wrapped(commands.spawn((
+            ChildOf(title),
+            widgets::label(
+                theme,
+                &entry.what,
+                15.0,
+                UiFont::Body,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        )));
+        let field = format!("{}, tier {}", field_name(entry.field, text), entry.tier);
+        commands.spawn((
+            ChildOf(details),
+            widgets::label(theme, field, 13.0, UiFont::Body, UiTheme::SECONDARY_TEXT),
+        ));
+    }
 }
 
 fn spawn_seals(
@@ -1482,38 +1614,46 @@ fn spawn_seal_lines(
         UiFont::Body,
         UiTheme::SECONDARY_TEXT,
     ));
-    wrapped(commands.spawn(line(
-        &column.text,
-        widgets::TEXT_PX,
-        UiFont::Body,
-        UiTheme::PRIMARY_TEXT,
+    wrapped(commands.spawn((
+        line(
+            &column.text,
+            widgets::TEXT_PX,
+            UiFont::Body,
+            UiTheme::PRIMARY_TEXT,
+        ),
+        Node {
+            min_height: px(SEAL_DESCRIPTION_PX),
+            ..default()
+        },
     )));
-    for (label_key, value) in [
-        ("tender_card.measures_label", &column.measures),
-        ("tender_card.aether_label", &column.aether),
-        ("tender_card.mark_label", &column.mark),
-    ] {
-        spawn_fact(commands, seal, theme, text.line(label_key), value);
-    }
-    let at_home = format!(
-        "{} {}",
-        text.line("tender_card.at_home_label"),
-        column.at_home
-    );
-    let rule = commands
+    let facts = commands
         .spawn((
             ChildOf(seal),
             Node {
-                border: UiRect::top(Val::Px(1.0)),
-                padding: UiRect::top(Val::Px(CARD_GAP_PX)),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(3),
+                border: UiRect::top(px(1)),
+                padding: UiRect::top(px(8)),
                 ..default()
             },
             BorderColor::all(UiTheme::PANEL_BORDER),
             Pickable::IGNORE,
         ))
         .id();
+    for (label_key, value) in [
+        ("tender_card.measures_label", &column.measures),
+        ("tender_card.aether_label", &column.aether),
+        ("tender_card.mark_label", &column.mark),
+    ] {
+        spawn_fact(commands, facts, theme, text.line(label_key), value);
+    }
+    let at_home = format!(
+        "{} {}",
+        text.line("tender_card.at_home_label"),
+        column.at_home
+    );
     wrapped(commands.spawn((
-        ChildOf(rule),
+        ChildOf(seal),
         widgets::label(
             theme,
             at_home,
@@ -1557,7 +1697,8 @@ fn spawn_area_heading(
     ));
     // The selected state is raised brass with dark ink, as a selected button wears it.
     let mut badge = Node {
-        padding: widgets::CHIP_PADDING,
+        margin: UiRect::left(Val::Auto),
+        padding: UiRect::axes(px(8), px(2)),
         ..default()
     };
     let brass = ButtonLook::Brass.components(ButtonState::Rest, &mut badge);
@@ -1613,19 +1754,18 @@ fn spawn_fact(commands: &mut Commands, seal: Entity, theme: &UiTheme, label: &st
     )));
 }
 
-/// A card's footer: its `lines` on the left. The caller puts the buttons on the right.
-fn spawn_footer(
+fn footer_layout(
     commands: &mut Commands,
     card: Entity,
-    theme: &UiTheme,
-    lines: &[String],
-) -> Entity {
+    align_items: AlignItems,
+    gap: f32,
+) -> (Entity, Entity) {
     let row = commands
         .spawn((
             ChildOf(card),
             Node {
                 column_gap: Val::Px(COLUMN_GAP_PX),
-                align_items: AlignItems::End,
+                align_items,
                 ..default()
             },
             Pickable::IGNORE,
@@ -1638,12 +1778,59 @@ fn spawn_footer(
                 flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
                 flex_basis: Val::ZERO,
-                row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+                row_gap: px(gap),
                 ..default()
             },
             Pickable::IGNORE,
         ))
         .id();
+    (row, column)
+}
+
+/// Keep the deadline and rival warning beside the actions, even when Confirm changes label.
+fn spawn_tender_rules(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    lines: &[String; 2],
+) -> Entity {
+    let (row, rules) = footer_layout(commands, card, AlignItems::Center, 8.0);
+    for (line, ink) in lines.iter().zip([UiTheme::SECONDARY_TEXT, UiTheme::WAR]) {
+        let notice = commands
+            .spawn((
+                ChildOf(rules),
+                Node {
+                    border: UiRect::left(px(3)),
+                    padding: UiRect::axes(px(12), px(8)),
+                    ..default()
+                },
+                BorderColor::all(ink),
+                BackgroundColor(UiTheme::PANEL_BG),
+                Pickable::IGNORE,
+            ))
+            .id();
+        wrapped(commands.spawn((
+            ChildOf(notice),
+            widgets::label(
+                theme,
+                line,
+                widgets::TEXT_PX,
+                UiFont::Body,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        )));
+    }
+    row
+}
+
+/// A card's footer: its `lines` on the left. The caller puts the buttons on the right.
+fn spawn_footer(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    lines: &[String],
+) -> Entity {
+    let (row, column) = footer_layout(commands, card, AlignItems::End, COLUMN_ROW_GAP_PX);
     for line in lines {
         wrapped(commands.spawn((
             ChildOf(column),
