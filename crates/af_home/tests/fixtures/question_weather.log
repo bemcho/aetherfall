@@ -1,0 +1,11 @@
+aetherfall-home-log 1 data=7060a336244a5702 pack=sha256:c2ca5d49949432c2d03242115eead36a75ce1ceff36e548ef6cac3a7a7003e75
+(age_seed:7,fast_from_start:false)
+(tick:1,action:Dismiss(StartCard))
+(tick:1,action:Assign(bench:0,job:Research(discovery:"PLA-2c")))
+(tick:2341,action:FileTender(area:People))
+(tick:3361,action:GoToWeighing)
+(tick:3600,action:RecordWeighing((winner:Some(Tidewardens),reason:CommandCore,end_tick:10,standing:(tidewardens:600,ironcrown:300),anchors_destroyed:(tidewardens:2,ironcrown:0),hands_lost:(tidewardens:0,ironcrown:0),aether_at_bell:(tidewardens:300,ironcrown:0))))
+(tick:3601,action:Dismiss(Say))
+(tick:3602,action:Assign(bench:0,job:AskQuestion(tag:"weather")))
+(tick:4561,action:PickLead(card:"test:c2"))
+(tick:4562,action:Dismiss(Leads(project:4)))

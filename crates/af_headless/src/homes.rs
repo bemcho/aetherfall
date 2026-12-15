@@ -117,6 +117,25 @@ fn pack_to_run(
     pack.map_err(|message| format!("{}: {message}", path.display()))
 }
 
+/// `test_pack()`, when the header of `log` names it.
+fn recorded_test_pack(log: &HomeLog) -> Option<SlicePack> {
+    let pack = test_pack();
+    (log.pack_hash.as_ref() == Some(&pack.pack.content_hash)).then_some(pack)
+}
+
+/// The pack `home-replay` and `home-rerecord` run the log at `path` on: `pack_to_run`, except that
+/// with no `--pack DIR` a log recorded on `test_pack()` runs on it (M15 N6).
+fn pack_to_replay(
+    path: &Path,
+    log: &HomeLog,
+    pack_dir: Option<&Path>,
+) -> Result<Option<SlicePack>, String> {
+    match (pack_dir, recorded_test_pack(log)) {
+        (None, Some(pack)) => Ok(Some(pack)),
+        _ => pack_to_run(path, log, pack_dir),
+    }
+}
+
 fn warn_other_data(log: &HomeLog, loaded: u64) {
     if log.data_hash != loaded {
         eprintln!(
@@ -505,7 +524,7 @@ fn replay(args: &[String]) -> Result<String, RunError> {
     let opts = options(args, &["--data", "--hashes", "--pack"])?;
     let (data, log, _) = load(path, opts.get("--data").copied())?;
     let pack_dir = opts.get("--pack").copied().map(Path::new);
-    let pack = pack_to_run(path, &log, pack_dir).map_err(|e| format!("home-replay: {e}"))?;
+    let pack = pack_to_replay(path, &log, pack_dir).map_err(|e| format!("home-replay: {e}"))?;
     warn_other_data(&log, data.hash());
     let Some(hashes) = opts.get("--hashes") else {
         let until = end_of_day(data.clock.month_days);
@@ -634,7 +653,7 @@ fn rerecord_fixtures(dir: &Path) -> Result<String, String> {
 
 fn rerecord_fixture(path: &Path, hashes: &Path, until: HomeTick) -> Result<String, String> {
     let (data, log, text) = load(path, None)?;
-    let pack = pack_to_run(path, &log, None).map_err(|e| format!("home-rerecord: {e}"))?;
+    let pack = pack_to_replay(path, &log, None).map_err(|e| format!("home-rerecord: {e}"))?;
     let data_hash = data.hash();
     let hash_every = data.clock.hash_every_ticks;
     if !until.is_multiple_of(hash_every) {
@@ -1556,6 +1575,29 @@ mod tests {
             "{message}"
         );
         assert_eq!(fs::read(path.with_extension("hashes")).unwrap(), hashes);
+    }
+    #[test]
+    fn a_log_recorded_on_the_test_pack_rerecords_and_replays_with_no_pack_given() {
+        let pack = test_pack();
+        let dir = ScratchDir::new("test-pack-log");
+        let path = dir.join("on_test_pack.log");
+        let hashes = path.with_extension("hashes");
+        let log = running_log_on(&pack.pack.content_hash);
+        fs::write(&path, log.to_text()).unwrap();
+        let (log_arg, hashes_arg) = (path.to_str().unwrap(), hashes.to_str().unwrap());
+
+        let until = dawn_of(2);
+        let rerecord = [log_arg, "--until", &until.to_string()];
+        run_home("home-rerecord", &args(&rerecord)).unwrap();
+        let on_the_test_pack = run_log(builtin(), Some(pack), &log, until);
+        assert_eq!(
+            fs::read_to_string(&hashes).unwrap(),
+            home_hashes_text(&on_the_test_pack)
+        );
+
+        let replay = [log_arg, "--hashes", hashes_arg];
+        let out = run_home("home-replay", &args(&replay)).unwrap();
+        assert!(out.starts_with("home replay ok: "), "{out}");
     }
     #[test]
     fn home_replay_of_a_pack_none_fixture_still_passes() {
