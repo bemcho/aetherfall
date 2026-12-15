@@ -319,7 +319,7 @@ pub fn add_cards(app: &mut App) {
         .add_systems(
             PreUpdate,
             (
-                lend_the_keys_to_home
+                lend_the_focus_to_home
                     .after(InputSystems)
                     .before(HudSystems::Input),
                 take_the_focus_back.after(InputFocusSystems::Dispatch),
@@ -567,16 +567,12 @@ fn open_say_card(
 }
 
 /// Continue's focus only draws its ring. A focused button would press itself on Enter and Space,
-/// even under a pause dialog, and keep Home's keys from Home, so Continue gives the focus up while
-/// a key press is handed out.
-fn lend_the_keys_to_home(
-    keys: Res<ButtonInput<KeyCode>>,
+/// even under a pause dialog, and keep Home's actions from Home, whether a key or a mouse button
+/// is bound to them. So Continue gives the focus up while each frame's input is handed out.
+fn lend_the_focus_to_home(
     focus: Option<ResMut<InputFocus>>,
     buttons: Query<(), With<ContinueButton>>,
 ) {
-    if keys.get_just_pressed().next().is_none() {
-        return;
-    }
     if let Some(mut focus) = focus
         && focus.get().is_some_and(|holder| buttons.contains(holder))
     {
@@ -2507,20 +2503,23 @@ mod tests {
     };
     use af_sim::fixed::aether;
     use bevy::{
+        input::ButtonState,
         input_focus::{InputDispatchPlugin, InputFocusPlugin},
         time::TimeUpdateStrategy,
         ui_widgets::ButtonPlugin,
         window::PrimaryWindow,
     };
+    use gt_settings::{Binding, Rebind};
 
     use super::*;
     use crate::{
+        Action,
         home::{
             covenant_scene::say_homes::{at_the_say, staged_save},
             home_app_with, reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
         },
-        tests::tap,
+        tests::{mouse, tap},
     };
 
     /// Home after the start card and Long Count's start, run to `tick`. Long Count is proved at the
@@ -2798,6 +2797,28 @@ mod tests {
         crate::home::input::add_input(&mut app);
         let continue_button = the_one::<ContinueButton>(&mut app);
         tap(&mut app, KeyCode::Space);
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        assert_eq!(count::<SayCard>(&mut app), 1);
+        assert!(game(&app).log.commands.is_empty());
+        assert_eq!(focused(&app), Some(continue_button));
+        assert!(focus_visible(&app));
+    }
+
+    #[test]
+    fn a_mouse_bound_action_still_runs_the_clock_while_continue_is_focused() {
+        let mut app = focused_say_app();
+        crate::home::input::add_input(&mut app);
+        let continue_button = the_one::<ContinueButton>(&mut app);
+        app.world_mut().write_message(Rebind {
+            action: Action::HomePause,
+            binding: Binding::Mouse(MouseButton::Back),
+        });
+        app.update();
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        assert_eq!(focused(&app), Some(continue_button));
+
+        mouse(&mut app, MouseButton::Back, ButtonState::Pressed);
+        app.update();
         assert_eq!(game(&app).speed, HomeSpeed::One);
         assert_eq!(count::<SayCard>(&mut app), 1);
         assert!(game(&app).log.commands.is_empty());
