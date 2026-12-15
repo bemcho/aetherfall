@@ -714,7 +714,6 @@ fn replay_on_test_pack(log: &HomeLog) -> (HomeSim, Vec<(HomeTick, HomeEvent)>) {
 }
 
 #[test]
-#[ignore = "R103b records question_weather"]
 fn question_weather_matches_its_hashes() {
     let log = weather_log();
     let (layout, expected) = read_fixture(&weather_fixture("hashes")).unwrap();
@@ -734,7 +733,6 @@ fn question_weather_matches_its_hashes() {
 }
 
 #[test]
-#[ignore = "R103b records question_weather"]
 fn question_weather_draws_at_day_20_and_proves_the_second_lead_at_the_dusk_of_day_25() {
     let log = weather_log();
     let (sim, events) = replay_on_test_pack(&log);
