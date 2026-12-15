@@ -802,8 +802,9 @@ fn next_step(sim: &HomeSim, next_command: Option<HomeTick>, stop: StagedStop) ->
 }
 
 /// Writes `<name>.ron` beside each `<name>.log` in `dir`, or says why a log gets none. A staged
-/// save is a start state for the app, so every log runs on the installed pack, whatever its header
-/// names (HA 1.5).
+/// save is a start state for the app, so a log runs on the installed pack, whatever its header
+/// names (HA 1.5). The exception is a log recorded on `test_pack()`: it stays on that pack, which
+/// the walk that loads its save passes with `--pack` (M15 N6 items 4 and 5).
 fn rerecord_saves(dir: &Path) -> Result<String, String> {
     let installed = load_slice(None).map_err(|error| format!("home-rerecord: {error}"))?;
     let mut out = String::new();
@@ -820,7 +821,8 @@ fn rerecord_save(log_path: &Path, installed: &SlicePack) -> Result<String, Strin
         .file_name()
         .unwrap_or(log_path.as_os_str())
         .to_string_lossy();
-    match staged_sim(data, Some(installed.clone()), &log, stop) {
+    let pack = recorded_test_pack(&log).unwrap_or_else(|| installed.clone());
+    match staged_sim(data, Some(pack), &log, stop) {
         Ok(sim) => {
             write_save(&log_path.with_extension("ron"), &sim.save())?;
             let pack_line = refresh_staged_header(log_path, &log, &sim)?;
@@ -1379,6 +1381,16 @@ mod tests {
         log.pack_hash = Some(pack_hash.to_owned());
         log
     }
+    /// The file at `copy` holds the bytes of the one at `source`, for each extension in `exts`.
+    fn assert_same_bytes(copy: &Path, source: &Path, exts: &[&str]) {
+        for ext in exts {
+            assert_eq!(
+                fs::read(copy.with_extension(ext)).unwrap(),
+                fs::read(source.with_extension(ext)).unwrap(),
+                "{ext}"
+            );
+        }
+    }
     fn rerecord_into(fixtures: &ScratchDir, saves: &ScratchDir) -> Result<String, RunError> {
         let all = [
             "--all",
@@ -1525,6 +1537,32 @@ mod tests {
         assert!(!again.contains(": pack "), "{again}");
     }
     #[test]
+    fn home_rerecord_keeps_a_staged_save_on_the_test_pack_its_header_names() {
+        let fixtures = ScratchDir::new("staged-test-pack-fixtures");
+        let saves = ScratchDir::new("staged-test-pack-saves");
+        let test_pack_hash = test_pack().pack.content_hash;
+        let (path, log) = staged_log_on(Some(test_pack_hash), &saves, "say_people_win");
+        let out = rerecord_into(&fixtures, &saves).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), log.to_text());
+        let say = loaded(&path.with_extension("ron"), Some(test_pack()));
+        assert_eq!(
+            out,
+            format!(
+                "home rerecorded save say_people_win: tick 3601, hash {:016x}\n",
+                say.state_hash()
+            )
+        );
+    }
+    #[test]
+    fn home_rerecord_reproduces_the_committed_test_pack_save() {
+        let saves = ScratchDir::new("committed-test-pack-saves");
+        let source = repo_save("say_people_win_test_pack.log");
+        let copy = saves.join("say_people_win_test_pack.log");
+        fs::copy(&source, &copy).unwrap();
+        rerecord_saves(&saves.0).unwrap();
+        assert_same_bytes(&copy, &source, &["log", "ron"]);
+    }
+    #[test]
     fn home_rerecord_stops_at_a_staged_command_the_home_refuses() {
         let fixtures = ScratchDir::new("refused-fixtures");
         let saves = ScratchDir::new("refused-saves");
@@ -1552,13 +1590,7 @@ mod tests {
             fs::copy(source.with_extension(ext), copy.with_extension(ext)).unwrap();
         }
         rerecord_into(&fixtures, &saves).unwrap();
-        for ext in ["log", "hashes"] {
-            assert_eq!(
-                fs::read(copy.with_extension(ext)).unwrap(),
-                fs::read(source.with_extension(ext)).unwrap(),
-                "{ext}"
-            );
-        }
+        assert_same_bytes(&copy, &source, &["log", "hashes"]);
     }
     #[test]
     fn home_rerecord_stops_at_a_fixture_from_another_pack() {
