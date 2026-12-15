@@ -1,8 +1,13 @@
 //! Home's speed controls, the start card's Enter key, and the Table's left clicks and drags:
 //! a click opens the Tender card or selects a place, a click on the tree-wall board opens or
-//! closes its panel, a drag selects Bench halls, S stops them.
+//! closes its panel, a drag selects Bench halls, S stops them. B arms the shelf tool, and the
+//! next left click on a Plot orders a Garden shelf there (M10 Task 12).
 
-use af_home::{command::Prompt, sim::HomeSim};
+use af_home::{
+    command::{HomeAction, Prompt},
+    ids::PlotId,
+    sim::HomeSim,
+};
 use bevy::{prelude::*, ui::UiScale, window::PrimaryWindow};
 use gt_hud::{WorldInput, keys_on_world};
 use gt_settings::{Actions, settings_closed};
@@ -16,12 +21,16 @@ use super::{
     hud::enter_begins,
     layout::{Place, TableLayout},
     pick::{HomeSelection, is_click, place_at, table_point},
-    scene::{on_the_case_at_the_hall, show_selected_halls},
+    scene::{on_the_case_at_the_hall, show_armed_plots, show_selected_halls},
     tree_wall::TreeWallOpen,
 };
 
 #[derive(Resource)]
 struct PreviousSpeed(HomeSpeed);
+
+/// Armed by B: the next left click on a Plot places a Garden shelf there (V2 L1340, R31 B).
+#[derive(Resource, Default)]
+pub struct ShelfTool(pub bool);
 
 /// A left press that began on the world (`WorldInput::pointer`), followed to its release
 /// wherever that is. A press on a UI layer starts no gesture.
@@ -30,7 +39,8 @@ struct LeftGesture {
     press: Option<Vec2>,
     cursor: Option<Vec2>,
     released: bool,
-    opened_the_tender_card: bool,
+    /// The click opened the Tender card or ordered a shelf, so it changes no selection.
+    spent: bool,
 }
 
 impl LeftGesture {
@@ -61,19 +71,22 @@ impl LeftGesture {
 #[derive(Component)]
 struct DragBox;
 
-/// Registers the speed keys, the Table's left gestures and S to stop. One left gesture serves
-/// both clicks: a click that opens the Tender card does not also change the selection. The
-/// gesture and S read `WorldInput` themselves, so a drag that began on the world still ends
-/// when it is released over a panel.
+/// Registers the speed keys, B, the Table's left gestures and S to stop. One left gesture
+/// serves every click: a click that opens the Tender card or orders a shelf does not also
+/// change the selection. The gesture and S read `WorldInput` themselves, so a drag that began
+/// on the world still ends when it is released over a panel, and a press on a panel (the tree
+/// wall's among them) starts no gesture and places no shelf.
 pub(crate) fn add_input(app: &mut App) {
     app.insert_resource(PreviousSpeed(HomeSpeed::One))
         .init_resource::<HomeSelection>()
         .init_resource::<LeftGesture>()
         .init_resource::<TreeWallOpen>()
+        .init_resource::<ShelfTool>()
         .add_systems(OnEnter(AppState::Home), spawn_drag_box)
+        .add_systems(OnExit(AppState::Home), disarm_on_leaving_home)
         .add_systems(
             Update,
-            read_home_keys
+            (read_home_keys, arm_shelf_tool_on_b)
                 .in_set(HomeSystems::Input)
                 .run_if(keys_on_world())
                 .run_if(pause_closed)
@@ -85,6 +98,7 @@ pub(crate) fn add_input(app: &mut App) {
                 follow_left_button,
                 open_tender_card_on_click,
                 toggle_tree_wall_on_click,
+                place_shelf_on_click,
                 select_on_release,
             )
                 .chain()
@@ -94,12 +108,15 @@ pub(crate) fn add_input(app: &mut App) {
         )
         .add_systems(
             Update,
-            stop_selected_benches
+            (stop_selected_benches, disarm_shelf_tool_on_right_click)
                 .in_set(HomeSystems::Input)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         )
-        .add_systems(Update, show_selected_halls.in_set(HomeSystems::Sync))
+        .add_systems(
+            Update,
+            (show_selected_halls, show_armed_plots).in_set(HomeSystems::Sync),
+        )
         .add_systems(
             PostUpdate,
             draw_drag_box
@@ -224,7 +241,7 @@ fn open_tender_card_on_click(
     let prompts = &game.sim.ledger().prompts;
     if point.is_some_and(|point| opens_the_tender_card(&look.table, point, prompts)) {
         opens.write(OpenTenderCard);
-        gesture.opened_the_tender_card = true;
+        gesture.spent = true;
     }
 }
 
@@ -239,7 +256,7 @@ fn toggle_tree_wall_on_click(
     let Some(click) = gesture.finished_click() else {
         return;
     };
-    if gesture.opened_the_tender_card {
+    if gesture.spent {
         return;
     }
     let Ok((camera, eye)) = cameras.single() else {
@@ -268,11 +285,61 @@ fn select_on_release(
         press.into(),
         release.into(),
         replay.is_some(),
-        gesture.opened_the_tender_card,
+        gesture.spent,
         |point| {
             view.and_then(|(camera, eye)| table_point_under(camera, eye, point.into(), &look.table))
         },
     );
+}
+
+/// B arms the shelf tool. B is not a settings action: Home reads the key itself, as it reads
+/// Enter for the start card, and the camera leaves it free.
+fn arm_shelf_tool_on_b(keys: Res<ButtonInput<KeyCode>>, mut tool: ResMut<ShelfTool>) {
+    if keys.just_pressed(KeyCode::KeyB) && !tool.0 {
+        tool.0 = true;
+    }
+}
+
+/// With the shelf tool armed, the next left gesture that ends on the world disarms it. A click
+/// on a Plot also orders a Garden shelf there, once, and is spent; any other click or drag goes
+/// on to select as usual (V2 L1528, R32). The sim refuses a taken Plot.
+fn place_shelf_on_click(
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    look: Res<HomeLook>,
+    mut tool: ResMut<ShelfTool>,
+    mut gesture: ResMut<LeftGesture>,
+    mut game: ResMut<HomeGame>,
+) {
+    if !tool.0 || gesture.finished().is_none() {
+        return;
+    }
+    tool.0 = false;
+    if gesture.spent {
+        return;
+    }
+    let plot = gesture.finished_click().and_then(|click| {
+        let (camera, eye) = cameras.single().ok()?;
+        plot_under(camera, eye, click, &look.table)
+    });
+    if let Some(plot) = plot {
+        game.outbox.push(HomeAction::PlaceShelf { plot });
+        gesture.spent = true;
+    }
+}
+
+/// A right click anywhere disarms the shelf tool.
+fn disarm_shelf_tool_on_right_click(
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut tool: ResMut<ShelfTool>,
+) {
+    if mouse.just_pressed(MouseButton::Right) && tool.0 {
+        tool.0 = false;
+    }
+}
+
+/// Home starts unarmed on every entry.
+fn disarm_on_leaving_home(mut tool: ResMut<ShelfTool>) {
+    tool.0 = false;
 }
 
 /// S (the battle's Stop binding) stops each selected Bench, Bench 1 first.
@@ -297,6 +364,19 @@ pub fn place_under(
     layout: &TableLayout,
 ) -> Option<Place> {
     table_point_under(camera, camera_tf, cursor, layout).and_then(|point| place_at(layout, point))
+}
+
+/// The Plot under a screen point, if a Plot is the place there.
+fn plot_under(
+    camera: &Camera,
+    camera_tf: &GlobalTransform,
+    cursor: Vec2,
+    layout: &TableLayout,
+) -> Option<PlotId> {
+    match place_under(camera, camera_tf, cursor, layout)? {
+        Place::Plot(plot) => Some(plot),
+        _ => None,
+    }
 }
 
 /// The Table point (east, south) on the deck top under a screen point.
@@ -409,17 +489,28 @@ pub(crate) fn test_view(app: &mut App) -> Entity {
 
 #[cfg(test)]
 mod tests {
-    use af_home::{command::HomeAction, ids::BenchId};
-    use bevy::input::{ButtonState, mouse::MouseMotion};
+    use af_home::{
+        command::{HomeEvent, HomeRefusal},
+        ids::BenchId,
+    };
+    use bevy::{
+        ecs::message::{MessageCursor, Messages},
+        input::{ButtonState, mouse::MouseMotion},
+        picking::{backend::HitData, events::PointerState, hover::HoverMap, pointer::PointerId},
+    };
 
     use super::*;
     use crate::{
         home::{
             covenant_scene::say_homes::staged_save,
+            driver::HomeEventMsg,
             home_app_with,
+            hud::HomeNotice,
             layout::builtin_table,
-            live_home_app,
-            scene::{CaseSpot, HallView, PLACE_GREY, SELECTED_HALL, case_point},
+            live_home_app, reach_tick,
+            scene::{CaseSpot, HallView, PLACE_GREY, PlotOutline, SELECTED_HALL, case_point},
+            tree_wall::TreeCard,
+            views::{ShelfLabel, ShelfProp},
         },
         tests::{Scratch, key, launch_app_with, mouse, tap},
     };
@@ -691,6 +782,267 @@ mod tests {
         key(&mut app, KeyCode::KeyS, ButtonState::Pressed);
         app.update();
         assert!(app.world().resource::<HomeGame>().outbox.is_empty());
+    }
+
+    /// Live Home past the start card, paused on day 1 so each order applies at once, with its
+    /// test view; returns the window. `prepare` runs before the game is added.
+    fn begun_live_home(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> (App, Entity) {
+        let mut app = live_home_app(scratch, prepare);
+        reach_tick(&mut app, 1);
+        let game = app.world().resource::<HomeGame>();
+        assert!(game.sim.ledger().prompts.contains(&Prompt::StartCard));
+        assert!(game.sim.ledger().shelves.is_empty());
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.outbox.push(HomeAction::Dismiss(Prompt::StartCard));
+        game.speed = HomeSpeed::Paused;
+        app.update();
+        let game = app.world().resource::<HomeGame>();
+        assert!(game.outbox.is_empty() && !game.sim.blocked());
+        assert_eq!(game.sim.ledger().day, 1);
+        let window = test_view(&mut app);
+        (app, window)
+    }
+
+    fn plot_screen_point(app: &mut App, plot: PlotId) -> Vec2 {
+        let centre = app
+            .world()
+            .resource::<HomeLook>()
+            .table
+            .place_box(Place::Plot(plot))
+            .centre_m;
+        screen_point(app, centre)
+    }
+
+    fn armed(app: &App) -> bool {
+        app.world().resource::<ShelfTool>().0
+    }
+
+    fn outbox(app: &App) -> Vec<HomeAction> {
+        app.world().resource::<HomeGame>().outbox.clone()
+    }
+
+    /// Whether every Plot's outline is shown; fails if the two disagree.
+    fn plot_outlines_shown(app: &mut App) -> bool {
+        let world = app.world_mut();
+        let mut outlines = world.query_filtered::<&Visibility, With<PlotOutline>>();
+        let shown: Vec<bool> = outlines
+            .iter(world)
+            .map(|visibility| *visibility == Visibility::Inherited)
+            .collect();
+        assert_eq!(shown.len(), 2, "one outline per Plot");
+        assert_eq!(shown[0], shown[1], "both Plots are outlined together");
+        shown[0]
+    }
+
+    fn shelf_props(app: &mut App) -> Vec<ShelfProp> {
+        let world = app.world_mut();
+        let mut props = world.query::<&ShelfProp>();
+        props
+            .iter(world)
+            .map(|prop| ShelfProp {
+                plot: prop.plot,
+                built: prop.built,
+            })
+            .collect()
+    }
+
+    /// The line each shelf label shows.
+    fn shelf_lines(app: &mut App) -> Vec<String> {
+        let mut labels = app
+            .world_mut()
+            .query_filtered::<&Children, With<ShelfLabel>>();
+        let world = app.world();
+        labels
+            .iter(world)
+            .map(|children| {
+                children
+                    .into_iter()
+                    .find_map(|&child| world.get::<Text>(child))
+                    .map(|text| text.0.clone())
+                    .expect("a shelf label has its line")
+            })
+            .collect()
+    }
+
+    fn placed_shelf_orders(app: &App) -> usize {
+        let log = &app.world().resource::<HomeGame>().log;
+        log.commands
+            .iter()
+            .filter(|command| matches!(command.action, HomeAction::PlaceShelf { .. }))
+            .count()
+    }
+
+    fn refusals_since(app: &App, cursor: &mut MessageCursor<HomeEventMsg>) -> Vec<HomeRefusal> {
+        let messages = app.world().resource::<Messages<HomeEventMsg>>();
+        cursor
+            .read(messages)
+            .filter_map(|message| match &message.event {
+                HomeEvent::Refused { reason } => Some(*reason),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// This frame's picking hits under the mouse, as picking's hover would leave them.
+    fn hover(app: &mut App, entity: Entity) {
+        let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+        app.world_mut()
+            .resource_mut::<HoverMap>()
+            .insert(PointerId::Mouse, [(entity, hit)].into_iter().collect());
+    }
+
+    #[test]
+    fn b_then_a_click_on_plot_1_places_one_shelf_and_shows_it_on_the_plot() {
+        let scratch = Scratch::new("home-b-plot-1");
+        let (mut app, window) = begun_live_home(&scratch, |_| {});
+        assert!(!armed(&app));
+        assert!(!plot_outlines_shown(&mut app));
+        assert!(shelf_props(&mut app).is_empty());
+
+        tap(&mut app, KeyCode::KeyB);
+        assert!(armed(&app));
+        assert!(plot_outlines_shown(&mut app));
+
+        let plot = plot_screen_point(&mut app, PlotId(0));
+        left_drag(&mut app, window, plot, plot);
+        assert_eq!(outbox(&app), [HomeAction::PlaceShelf { plot: PlotId(0) }]);
+        assert!(!armed(&app));
+        assert_eq!(
+            *selection(&app),
+            HomeSelection::default(),
+            "the spent click selects nothing"
+        );
+
+        app.update();
+        app.update();
+        assert_eq!(placed_shelf_orders(&app), 1, "the click orders once");
+        assert!(!plot_outlines_shown(&mut app));
+        assert_eq!(
+            shelf_props(&mut app),
+            [ShelfProp {
+                plot: PlotId(0),
+                built: false,
+            }]
+        );
+        assert_eq!(shelf_lines(&mut app), ["Garden shelf: ready on day 5"]);
+    }
+
+    /// The line the Home notice shows; empty while it waits for a refusal.
+    fn notice_line(app: &mut App) -> String {
+        let world = app.world_mut();
+        let mut notices = world.query_filtered::<&Text, With<HomeNotice>>();
+        notices.single(world).expect("one Home notice").0.clone()
+    }
+
+    #[test]
+    fn a_second_shelf_on_a_taken_plot_is_refused_and_shows_the_notice() {
+        let scratch = Scratch::new("home-b-plot-taken");
+        let (mut app, window) = begun_live_home(&scratch, |_| {});
+        let plot = plot_screen_point(&mut app, PlotId(0));
+        tap(&mut app, KeyCode::KeyB);
+        left_drag(&mut app, window, plot, plot);
+        app.update();
+        assert_eq!(shelf_props(&mut app).len(), 1);
+        assert!(
+            notice_line(&mut app).is_empty(),
+            "the first shelf is not refused"
+        );
+
+        let mut cursor = app
+            .world()
+            .resource::<Messages<HomeEventMsg>>()
+            .get_cursor_current();
+        tap(&mut app, KeyCode::KeyB);
+        left_drag(&mut app, window, plot, plot);
+        assert_eq!(outbox(&app), [HomeAction::PlaceShelf { plot: PlotId(0) }]);
+        app.update();
+        assert_eq!(refusals_since(&app, &mut cursor), [HomeRefusal::PlotTaken]);
+        assert_eq!(placed_shelf_orders(&app), 2);
+        assert_eq!(shelf_props(&mut app).len(), 1, "still one shelf");
+        assert_eq!(notice_line(&mut app), "That Plot already has a shelf");
+    }
+
+    #[test]
+    fn a_click_off_the_plots_disarms_without_an_order() {
+        let scratch = Scratch::new("home-b-off-plots");
+        let (mut app, window) = begun_live_home(&scratch, |_| {});
+        let hall = hall_screen_point(&mut app, 0);
+        tap(&mut app, KeyCode::KeyB);
+        assert!(armed(&app));
+
+        left_drag(&mut app, window, hall, hall);
+        assert!(!armed(&app));
+        assert!(outbox(&app).is_empty());
+        assert_eq!(
+            selection(&app).benches,
+            [BenchId(0)],
+            "the click selects as without the tool"
+        );
+        app.update();
+        assert!(!plot_outlines_shown(&mut app));
+        assert_eq!(placed_shelf_orders(&app), 0);
+    }
+
+    #[test]
+    fn a_right_click_disarms_the_shelf_tool() {
+        let scratch = Scratch::new("home-b-right-click");
+        let (mut app, window) = begun_live_home(&scratch, |_| {});
+        tap(&mut app, KeyCode::KeyB);
+        assert!(armed(&app));
+
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
+        assert!(!armed(&app));
+
+        let plot = plot_screen_point(&mut app, PlotId(1));
+        left_drag(&mut app, window, plot, plot);
+        assert!(outbox(&app).is_empty(), "a disarmed click orders nothing");
+    }
+
+    #[test]
+    fn b_does_nothing_while_replaying() {
+        let scratch = Scratch::new("home-b-replaying");
+        let mut app = launch_app_with(&scratch, &["--home-replay", LONG_COUNT_LOG], |_| {});
+        app.update();
+        assert!(app.world().get_resource::<HomeReplay>().is_some());
+
+        tap(&mut app, KeyCode::KeyB);
+        assert!(!armed(&app));
+        assert!(!plot_outlines_shown(&mut app));
+    }
+
+    #[test]
+    fn a_click_on_the_tree_wall_panel_over_a_plot_places_no_shelf() {
+        let scratch = Scratch::new("home-b-tree-wall-panel");
+        let (mut app, window) = begun_live_home(&scratch, |app| {
+            app.init_resource::<HoverMap>()
+                .init_resource::<PointerState>();
+        });
+        app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+        app.update();
+        let card = {
+            let world = app.world_mut();
+            let mut cards = world.query_filtered::<Entity, With<TreeCard>>();
+            cards.iter(world).next().expect("the panel shows its cards")
+        };
+        let plot = plot_screen_point(&mut app, PlotId(0));
+        tap(&mut app, KeyCode::KeyB);
+        assert!(armed(&app));
+
+        hover(&mut app, card);
+        left_drag(&mut app, window, plot, plot);
+        assert!(outbox(&app).is_empty(), "the panel takes the click");
+        assert!(armed(&app), "a click on the panel leaves the tool armed");
+
+        hover(&mut app, window);
+        left_drag(&mut app, window, plot, plot);
+        assert_eq!(
+            outbox(&app),
+            [HomeAction::PlaceShelf { plot: PlotId(0) }],
+            "the same click on the world places the shelf"
+        );
     }
 
     #[test]

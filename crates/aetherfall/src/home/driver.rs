@@ -31,7 +31,7 @@ use super::{
     cards::LoadedAtTheGate,
     hud_alerts::HomeAlerts,
     hud_model::{Alert, AlertKind},
-    layout::{TableLayout, load_table},
+    layout::{TableLayout, check_table_plots, load_table},
     save_slot::{Opened, SaveJob, loaded_line, open_home, written_line},
     text::{HomeText, save_failed_line, set_aside_line},
 };
@@ -109,6 +109,9 @@ fn prepare_home(flags: &Flags) -> Result<HomeStart, String> {
         None => HomeData::builtin(),
     }
     .map_err(|error| error.to_string())?;
+    // Only here, where build_home and live startup both pass, are home.ron's rules in hand.
+    check_table_plots(flags.data.as_deref(), data.shelf.plots)
+        .map_err(|error| error.to_string())?;
     let save_path = flags.home_save.clone().unwrap_or_else(default_save_path);
     match &flags.home_replay {
         Some(path) => start_replay(flags, path, data, save_path),

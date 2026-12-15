@@ -1,6 +1,7 @@
 //! The Home clock line, the start-card placeholder (M9 T10, R011), the purse and board (M11 T8),
 //! and the Docket strip and Covenant stack (M11 T9). When the lamp goes out (M14 T9) the stack
-//! loses its row and the lamp reads "Out".
+//! loses its row and the lamp reads "Out". A refused order shows its line in the bottom-centre
+//! notice (M10 T12).
 //!
 //! The driver supplies the simulation, speed and action outbox; `add_hud` mounts the whole HUD
 //! for live Home play.
@@ -9,7 +10,7 @@ use std::{collections::VecDeque, time::Duration};
 
 use af_cards::use_row::{Area, Measure};
 use af_home::{
-    command::{HomeAction, Prompt},
+    command::{HomeAction, HomeEvent, Prompt},
     ledger::Ledger,
     rate::HomeSpeed,
     sim::HomeSim,
@@ -20,14 +21,16 @@ use bevy::{
     prelude::*,
     ui_widgets::{Activate, Button},
 };
+use gt_hud::Notice;
 
 use super::{
     HomeLook, HomeScene,
-    driver::{HomeGame, HomeSystems},
+    driver::{HomeEventMsg, HomeGame, HomeSystems, replaying},
     hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, hud_model},
     layout::{Place, TableLayout},
     pick::HomeSelection,
+    refusal::home_refusal_line,
     text::{HomeText, clock_line, measure_name},
 };
 use crate::{
@@ -198,6 +201,11 @@ pub struct BoardLine;
 #[derive(Component)]
 pub struct StartCardPlaceholder;
 
+/// The one text line at bottom centre that shows the latest refused Home order. The template's
+/// `Notice` holds it 3 s, slides it in and fades it, following Reduce Motion through `NoticeStyle`.
+#[derive(Component)]
+pub struct HomeNotice;
+
 /// The Begin button's hit target. The caller attaches the click observer here.
 #[derive(Component)]
 pub struct PlaceholderBegin;
@@ -314,8 +322,8 @@ pub fn enter_begins(
 }
 
 /// Register the date line and the start-card placeholder, the HUD's model, its purse, board,
-/// Docket and stack panels, the fly-to queue, and the selection panel and alerts bar that
-/// `hud_alerts` draws.
+/// Docket and stack panels, the refusal notice, the fly-to queue, and the selection panel and
+/// alerts bar that `hud_alerts` draws.
 pub(crate) fn add_hud(app: &mut App) {
     app.init_resource::<HudState>()
         .init_resource::<FlyQueue>()
@@ -345,6 +353,8 @@ pub(crate) fn add_hud(app: &mut App) {
                 sync_stack_swatch.after(update_hud_state),
                 hide_stack_row.after(update_hud_state),
                 flash_stack_row.after(update_hud_state),
+                // A replay only shows what was recorded; its refusals stay in the log.
+                show_refusals.run_if(not(replaying)),
                 advance_fly_queue,
             )
                 .in_set(HomeSystems::Sync)
@@ -402,6 +412,62 @@ fn spawn_hud(mut commands: Commands, theme: Res<UiTheme>, look: Res<HomeLook>) {
     spawn_board(&mut commands, &theme, &look.text);
     spawn_stack(&mut commands, &theme, &look.text);
     spawn_docket(&mut commands, &theme, &look.text);
+    spawn_notice(&mut commands, &theme);
+}
+
+/// A click-through full-width row at the bottom that centres the notice. The row, not the notice,
+/// does the centring, so the notice's slide moves only its own offset.
+fn spawn_notice(commands: &mut Commands, theme: &UiTheme) {
+    commands.spawn((
+        HomeHud,
+        DespawnOnExit(AppState::Home),
+        notice_row(),
+        Pickable::IGNORE,
+        children![(
+            HomeHud,
+            HomeNotice,
+            Notice::default(),
+            Node {
+                padding: widgets::CHIP_PADDING,
+                ..default()
+            },
+            theme.font(UiFont::Body, widgets::TEXT_PX),
+            TextLayout::no_wrap(),
+        )],
+    ));
+}
+
+/// Below the alerts bar, which stands 50 px up at bottom centre.
+fn notice_row() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(0.0),
+        right: Val::Px(0.0),
+        bottom: Val::Px(widgets::PANEL_MARGIN_PX),
+        justify_content: JustifyContent::Center,
+        ..default()
+    }
+}
+
+/// Shows the frame's last refusal in the notice, replacing the line before; each write restarts
+/// the notice's hold. The driver logs every refusal as its event line.
+fn show_refusals(
+    mut events: MessageReader<HomeEventMsg>,
+    mut notices: Query<&mut Text, With<HomeNotice>>,
+) {
+    let Some(line) = events.read().filter_map(refusal_line).last() else {
+        return;
+    };
+    for mut notice in &mut notices {
+        notice.0 = line.to_owned();
+    }
+}
+
+fn refusal_line(message: &HomeEventMsg) -> Option<&'static str> {
+    match message.event {
+        HomeEvent::Refused { reason } => Some(home_refusal_line(reason)),
+        _ => None,
+    }
 }
 
 fn spawn_purse(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
@@ -1244,7 +1310,7 @@ mod tests {
     use std::{mem, time::Duration};
 
     use af_home::{
-        command::{HomeCommand, HomeEvent},
+        command::{HomeCommand, HomeEvent, HomeRefusal},
         data::HomeData,
         docket::CovenantView,
         rate::{FIXED_STEPS_PER_HOME_TICK, HomeRate},
@@ -1269,11 +1335,15 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            covenant_scene::say_homes::staged_save, driver::HomeEventMsg, home_app_with,
-            hud_format::whole_aether, hud_model::stack_row_of, layout::builtin_table,
+            covenant_scene::say_homes::staged_save,
+            driver::{HomeEventMsg, HomeReplay},
+            home_app_with,
+            hud_format::whole_aether,
+            hud_model::stack_row_of,
+            layout::builtin_table,
             live_home_app, texts,
         },
-        tests::{FRAME, Scratch, base_app, key},
+        tests::{FRAME, Scratch, base_app, key, launch_app_with},
         ui_theme::{CONTROL_LABEL_PADDING, add_ui_theme},
     };
 
@@ -1668,8 +1738,8 @@ mod tests {
         roots.sort_unstable();
         assert_eq!(
             roots.len(),
-            5,
-            "the date line, the purse, the board, the Docket and the stack"
+            6,
+            "the date line, the purse, the board, the Docket, the stack and the refusal notice"
         );
 
         let mut stack = roots;
@@ -1766,6 +1836,8 @@ mod tests {
                 text,
             })
             .insert_resource(HudState(Some(model)));
+        // `show_refusals` reads it; the driver registers it in the game.
+        app.add_message::<HomeEventMsg>();
         add_hud(&mut app);
         app.update();
         app.world_mut()
@@ -1986,6 +2058,76 @@ mod tests {
                 .0
                 .iter()
                 .all(|event| !matches!(event, HomeEvent::Refused { .. }))
+        );
+    }
+
+    const LONG_COUNT_LOG: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../af_home/tests/fixtures/long_count_day10.log"
+    );
+
+    /// The notice's line and whether it shows; fails unless Home has exactly one notice.
+    fn notice(app: &mut App) -> (String, Visibility) {
+        let world = app.world_mut();
+        let (text, visibility) = world
+            .query_filtered::<(&Text, &Visibility), With<HomeNotice>>()
+            .single(world)
+            .expect("one Home notice");
+        (text.0.clone(), *visibility)
+    }
+
+    /// Sends `reason` as the driver sends a refusal, at the current Home tick, and runs a frame.
+    fn refuse(app: &mut App, reason: HomeRefusal) {
+        let tick = app.world().resource::<HomeGame>().sim.tick();
+        app.world_mut().write_message(HomeEventMsg {
+            tick,
+            event: HomeEvent::Refused { reason },
+        });
+        app.update();
+    }
+
+    #[test]
+    fn a_refusal_shows_its_line_in_the_notice() {
+        let scratch = Scratch::new("home-hud-refusal-notice");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        assert_eq!(
+            notice(&mut app),
+            (String::new(), Visibility::Hidden),
+            "the notice waits, hidden, for a refusal"
+        );
+
+        refuse(&mut app, HomeRefusal::NotEnoughAether);
+        assert_eq!(
+            notice(&mut app),
+            ("Not enough Aether".to_owned(), Visibility::Inherited)
+        );
+
+        refuse(&mut app, HomeRefusal::PlotTaken);
+        assert_eq!(
+            notice(&mut app),
+            (
+                "That Plot already has a shelf".to_owned(),
+                Visibility::Inherited
+            ),
+            "the next refusal replaces the line"
+        );
+    }
+
+    #[test]
+    fn a_replay_shows_no_refusal_in_the_notice() {
+        let scratch = Scratch::new("home-hud-replay-notice");
+        let mut app = launch_app_with(&scratch, &["--home-replay", LONG_COUNT_LOG], |_| {});
+        app.update();
+        app.update();
+        assert!(app.world().contains_resource::<HomeReplay>());
+        assert_eq!(notice(&mut app), (String::new(), Visibility::Hidden));
+
+        refuse(&mut app, HomeRefusal::NotEnoughAether);
+        assert_eq!(
+            notice(&mut app),
+            (String::new(), Visibility::Hidden),
+            "a replay's refusals stay in the log"
         );
     }
 }

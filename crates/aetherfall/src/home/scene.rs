@@ -1,14 +1,14 @@
 //! The Table preview and its world-anchored labels, the sealed case, the covenant use props with
 //! their ribbons and the notice board (M13 Task 12), the Tally Wall's line (M13 Task 13), and the
 //! places of M11 Task 11: the Tally Wall names, the lit Vault, the Covenant lamp, the Watch Stair
-//! steps and the Fallow islands.
+//! steps and the Fallow islands. B outlines both Plots (M10 Task 12).
 
 use std::time::Duration;
 
 use af_cards::use_row::Area;
 use af_home::{
     command::HomeEvent,
-    ids::BenchId,
+    ids::{BenchId, PlotId},
     ledger::{DiscoveryState, Ledger},
 };
 use af_sim::ids::Faction;
@@ -20,6 +20,7 @@ use super::{
     covenant_scene::{PropKind, PropView, TallyText, notice_board, props, tally_text},
     driver::{HomeEventMsg, HomeGame, HomeLook},
     hud::{HudState, area_ink, update_hud_state},
+    input::ShelfTool,
     layout::{Place, TableLayout, VaultLightLayout, segment_pose},
     pick::HomeSelection,
     text::HomeText,
@@ -40,6 +41,11 @@ const SILHOUETTE_GREY: Color = Color::srgb(0.19, 0.19, 0.19);
 // The battle squads' selection ring colour (sync.rs RING_COLOR, private there) for selected halls.
 pub(super) const SELECTED_HALL: Color = Color::srgb(0.54, 0.96, 0.76);
 const STAIR_STRIP_HEIGHT_M: f32 = 1.0;
+// An armed Plot is outlined in the brass of the drag box and the focus ring (V2 L1340).
+const PLOT_OUTLINE: Color = UiTheme::ACCENT;
+// The bars of a flat outline: wide and tall enough to read from the opening view.
+const OUTLINE_BAR_M: f32 = 3.0;
+const OUTLINE_HEIGHT_M: f32 = 1.0;
 // The central window at (60 m east, 160 m south) in the opening view.
 const PREVIEW_AMBER_WINDOW: u8 = 25;
 
@@ -96,6 +102,10 @@ pub struct PlaceView(
     )]
     pub Place,
 );
+
+/// A Plot's flat outline, shown while the shelf tool is armed.
+#[derive(Component)]
+pub struct PlotOutline;
 
 /// A Bench hall's box, which wears the selection colour while its Bench is selected.
 #[derive(Component)]
@@ -298,6 +308,8 @@ pub(crate) fn spawn_table(
             ),
         ));
     }
+
+    spawn_plot_outlines(commands, geometry, table, &cube, materials);
 
     let window_material = materials.add(WINDOW_GREY);
     let window_size = box_size(table.window_box_size_m);
@@ -1147,6 +1159,70 @@ pub(super) fn show_selected_halls(
     }
 }
 
+/// A brass outline over each Plot, hidden until B arms the shelf tool.
+fn spawn_plot_outlines(
+    commands: &mut Commands,
+    geometry: Entity,
+    table: &TableLayout,
+    cube: &Handle<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let brass = materials.add(PLOT_OUTLINE);
+    for place in &table.places {
+        let Place::Plot(plot) = place.place else {
+            continue;
+        };
+        let size = box_size(place.size_m);
+        commands
+            .spawn((
+                ChildOf(geometry),
+                PlotOutline,
+                Transform::IDENTITY,
+                Visibility::Hidden,
+            ))
+            .with_children(|outline| {
+                for bar in outline_bars(plot_top(table, plot), [size.x, size.z]) {
+                    outline.spawn((mesh_box(cube, &brass, bar), NotShadowCaster));
+                }
+            });
+    }
+}
+
+/// Shows both Plots' outlines while the shelf tool is armed, and hides them once it is not.
+pub(super) fn show_armed_plots(
+    tool: Res<ShelfTool>,
+    mut outlines: Query<&mut Visibility, With<PlotOutline>>,
+) {
+    let wanted = if tool.0 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut visibility in &mut outlines {
+        visibility.set_if_neq(wanted);
+    }
+}
+
+/// The middle of a Plot's top face, where its outline and its Garden shelf stand.
+pub(super) fn plot_top(table: &TableLayout, plot: PlotId) -> Vec3 {
+    let place = table.place_box(Place::Plot(plot));
+    map_point(place.centre_m, table.deck.top_alt_m as f32) + Vec3::Y * box_size(place.size_m).y
+}
+
+/// The four bars of a flat outline standing on `foot`, around a `width` by `depth` footprint.
+pub(super) fn outline_bars(foot: Vec3, [width, depth]: [f32; 2]) -> [Transform; 4] {
+    let inset = OUTLINE_BAR_M * 0.5;
+    let (half_width, half_depth) = (width * 0.5 - inset, depth * 0.5 - inset);
+    let along_east = Vec3::new(width, OUTLINE_HEIGHT_M, OUTLINE_BAR_M);
+    let along_south = Vec3::new(OUTLINE_BAR_M, OUTLINE_HEIGHT_M, depth);
+    [
+        grounded_box(foot - Vec3::Z * half_depth, along_east),
+        grounded_box(foot + Vec3::Z * half_depth, along_east),
+        grounded_box(foot - Vec3::X * half_width, along_south),
+        grounded_box(foot + Vec3::X * half_width, along_south),
+    ]
+}
+
 pub(super) fn bench_roof_anchor(table: &TableLayout, bench: BenchId) -> Vec3 {
     let hall = table.place_box(Place::BenchHall(bench));
     let size = box_size(hall.size_m);
@@ -1163,7 +1239,7 @@ pub(super) fn box_size([width, depth, height]: [i32; 3]) -> Vec3 {
     Vec3::new(width as f32, height as f32, depth as f32)
 }
 
-fn grounded_box(foot: Vec3, size: Vec3) -> Transform {
+pub(super) fn grounded_box(foot: Vec3, size: Vec3) -> Transform {
     Transform::from_translation(foot + Vec3::Y * size.y * 0.5).with_scale(size)
 }
 
