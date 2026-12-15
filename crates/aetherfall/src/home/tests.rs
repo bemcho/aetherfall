@@ -1,4 +1,8 @@
-use std::time::Duration;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use af_home::ids::PlotId;
 use af_sim::{Action, Seat};
@@ -20,7 +24,7 @@ use gt_settings::{OpenSettings, SettingsOpen};
 use super::{
     BELOW_TOP_ROW_PX, HomeScene, HomeSystems, LIVE_TO_BATTLE, TO_BATTLE, TO_ROCK_CITY,
     art::glow::{GlowInsert, TableLight},
-    driver::{HomeGame, HomeSpeed},
+    driver::{HomeGame, HomeSpeed, build_home},
     layout::Place,
     light::daylight_look,
     live_home_app,
@@ -28,7 +32,7 @@ use super::{
     scene::{PlaceLabel, PlaceView, TableDeck, WindowBox},
 };
 use crate::{
-    AppState, camera,
+    AppState, args, camera,
     driver::Match,
     input::{OnScreenSquads, Selection},
     pause::MatchPhase,
@@ -66,13 +70,17 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     assert_eq!(count::<TidePlaneView>(world), usize::from(!home));
     // The Table has eleven place labels, including both Garden shelf plots, six district labels,
     // a live label over each of the two Bench halls and the nine Tally Wall names. Live Home play
-    // adds the Covenant lamp's plate, which shows the HUD's lamp line.
+    // adds the Covenant lamp's plate, which shows the HUD's lamp line. The Rock City preview
+    // seeds a Garden shelf on Plot 1, whose label shows its ready day (M10 Task 12); a new live
+    // Month has no shelf.
     const PLACE_LABELS: usize = 11;
     const DISTRICT_LABELS: usize = 6;
     const HALL_LABELS: usize = 2;
     const TALLY_NAMES: usize = 9;
     let lamp_plates = usize::from(hint == Some(LIVE_TO_BATTLE));
-    let table_labels = PLACE_LABELS + DISTRICT_LABELS + HALL_LABELS + TALLY_NAMES + lamp_plates;
+    let shelf_labels = usize::from(hint == Some(TO_BATTLE));
+    let table_labels =
+        PLACE_LABELS + DISTRICT_LABELS + HALL_LABELS + TALLY_NAMES + lamp_plates + shelf_labels;
     assert_eq!(
         count::<WorldAnchor>(world),
         if home { table_labels } else { 0 }
@@ -774,4 +782,109 @@ fn f4_leaves_the_clock_driven_light_alone_in_live_home_play() {
     let work = lighting(&mut app);
     tap(&mut app, KeyCode::F4);
     assert_eq!(lighting(&mut app), work);
+}
+
+const SHIPPED_DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data");
+
+/// A scratch copy of the shipped data whose `home.ron` rules on `plots` Plots.
+fn data_with_home_plots(scratch: &Scratch, plots: u8) -> PathBuf {
+    let copy = scratch.0.join("data");
+    copy_dir(Path::new(SHIPPED_DATA), &copy);
+    let home_ron = copy.join("home/home.ron");
+    let shipped = fs::read_to_string(&home_ron).unwrap();
+    let rule = "plots: 2),";
+    assert_eq!(
+        shipped.matches(rule).count(),
+        1,
+        "home.ron's one shelf rule"
+    );
+    let changed = shipped.replace(rule, &format!("plots: {plots}),"));
+    fs::write(&home_ron, changed).unwrap();
+    copy
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// `--data <data>` with the save kept in the scratch folder.
+fn data_flags(scratch: &Scratch, data: &Path) -> args::Flags {
+    let save = scratch.0.join("home-save.ron");
+    let argv = [
+        "--data",
+        data.to_str().unwrap(),
+        "--home-save",
+        save.to_str().unwrap(),
+    ];
+    args::parse(&argv.map(str::to_owned)).unwrap()
+}
+
+#[test]
+fn build_home_refuses_a_table_whose_plot_count_differs_from_home_ron() {
+    let scratch = Scratch::new("home-plot-count-build");
+    let three = data_with_home_plots(&scratch, 3);
+    let error = build_home(&data_flags(&scratch, &three))
+        .err()
+        .expect("the Table's two Plots against home.ron's three");
+    assert_eq!(
+        error,
+        "table.ron: places: 2 Plots, but home.ron shelf.plots is 3"
+    );
+}
+
+#[test]
+fn the_shipped_data_builds_home_from_the_data_dir_and_the_builtin_copy() {
+    let scratch = Scratch::new("home-plot-count-shipped");
+    let shipped = data_flags(&scratch, Path::new(SHIPPED_DATA));
+    assert!(build_home(&shipped).is_ok(), "the shipped data dir");
+    let mut builtin = shipped;
+    builtin.data = None;
+    assert!(build_home(&builtin).is_ok(), "the built-in data");
+}
+
+#[test]
+#[should_panic(
+    expected = "aetherfall cannot start: table.ron: places: 2 Plots, but home.ron shelf.plots is 3"
+)]
+fn live_startup_refuses_a_table_whose_plot_count_differs_from_home_ron() {
+    let scratch = Scratch::new("home-plot-count-live");
+    let three = data_with_home_plots(&scratch, 3);
+    let save = scratch.0.join("home-save.ron");
+    let flags = [
+        "--home",
+        "--new",
+        "--data",
+        three.to_str().unwrap(),
+        "--home-save",
+        save.to_str().unwrap(),
+    ];
+    let _never_started = launch_app_with(&scratch, &flags, |_| {});
+}
+
+#[test]
+fn live_startup_on_the_shipped_data_dir_enters_home() {
+    let scratch = Scratch::new("home-plot-count-live-shipped");
+    let save = scratch.0.join("home-save.ron");
+    let flags = [
+        "--home",
+        "--new",
+        "--data",
+        SHIPPED_DATA,
+        "--home-save",
+        save.to_str().unwrap(),
+    ];
+    let mut app = launch_app_with(&scratch, &flags, |_| {});
+    app.update();
+    app.update();
+    assert_eq!(scene(&app), AppState::Home);
+    assert_eq!(count::<TableDeck>(app.world_mut()), 1);
 }
