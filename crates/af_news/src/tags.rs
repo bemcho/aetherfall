@@ -150,6 +150,129 @@ mod tests {
     }
 
     #[test]
+    fn the_widened_phrases_tag_the_2026_12_13_capture() {
+        let config = builtin_config().unwrap();
+        let cordis = [
+            ("A smarter route to renewable methanol", Some(Field::ENG)),
+            (
+                "Transforming wind turbine waste into valuable industrial resources",
+                Some(Field::ENG),
+            ),
+            (
+                "Discover the Horizon projects strengthening Europe’s advanced therapies ecosystem",
+                Some(Field::BIO),
+            ),
+            (
+                "Love it or hate it, ignoring AI won’t stop its impact on you",
+                None,
+            ),
+            ("Do you know what science means? Think again", None),
+        ];
+        assert_tags(&config, "cordis", &cordis);
+        let jrc = [
+            (
+                "El Niño drives early season drought in Southern Africa and both dry and wet extremes in South America",
+                Some(Field::PLA),
+            ),
+            (
+                "2025 fire season: official data from 35 countries show how record season unfolded",
+                Some(Field::PLA),
+            ),
+            (
+                "Fusion energy: EU leads research, China drives innovation, the US tops investments",
+                Some(Field::ENG),
+            ),
+            (
+                "Combining solar PV and farming can be a win-win for energy and food",
+                Some(Field::ENG),
+            ),
+            (
+                "E-bike batteries: new guidelines for quantifying the carbon footprint",
+                Some(Field::ENG),
+            ),
+            (
+                "EU hydrogen expansion unlikely to strain most water supplies",
+                Some(Field::ENG),
+            ),
+            // Materials and biology, which the JRC feed may not give.
+            (
+                "Advanced materials key to cutting critical raw material reliance in strategic sectors",
+                None,
+            ),
+            (
+                "New JRC laboratory method strengthens Europe’s early\u{2011}warning system for bird flu",
+                None,
+            ),
+            ("How can Europe counter hybrid warfare?", None),
+        ];
+        assert_tags(&config, "jrc", &jrc);
+        let horizon = [
+            (
+                "Powered by algae: Could planes and ships run on biofuels?",
+                Some(Field::ENG),
+            ),
+            (
+                "Dung beetles’ inner compass could inspire cutting-edge miniature robotics",
+                Some(Field::ENG),
+            ),
+            (
+                "Sunlight, water and a new, cleaner way to make green hydrogen",
+                Some(Field::ENG),
+            ),
+            (
+                "Digital tools help hydropower plants respect nature while generating energy",
+                Some(Field::ENG),
+            ),
+            (
+                "New advanced materials could give electric motors an efficiency boost",
+                Some(Field::MAT),
+            ),
+            (
+                "Growing greener materials for Europe’s home renovations",
+                Some(Field::MAT),
+            ),
+            (
+                "Ladybirds and faba beans help fight crop pests",
+                Some(Field::BIO),
+            ),
+            (
+                "Finding better options when brain cancer returns",
+                Some(Field::BIO),
+            ),
+            ("How AI could replace animal testing", Some(Field::BIO)),
+            (
+                "Using AI to stay one step ahead of dementia",
+                Some(Field::BIO),
+            ),
+            (
+                "From ancient ruins to vanishing beaches: Mapping risks to Europe’s shores",
+                Some(Field::PLA),
+            ),
+            ("Next steps", None),
+            ("Win-win: Making remote work work for everyone", None),
+        ];
+        assert_tags(&config, "horizon", &horizon);
+        let hacker_news = [
+            (
+                "Engineered fabric cools skin by up to 12°C in extreme heat",
+                Some(Field::MAT),
+            ),
+            (
+                "AI agent cracks HDMI's HDCP 2.x encryption with keys from 303 monitors",
+                Some(Field::COM),
+            ),
+            ("Young viewers are losing interest in AI-made content", None),
+            ("Bild AI (YC W25) Is a Founding Product Engineer", None),
+            ("Serial Diners Official Rules", None),
+            (
+                "A guide through civil court for people who show up alone",
+                None,
+            ),
+        ];
+        assert_tags(&config, "hackernews", &hacker_news);
+    }
+
+    #[test]
     fn an_untagged_story_gives_none() {
         let keywords = builtin_keywords();
         let title = "Ministers meet to discuss the annual budget";
