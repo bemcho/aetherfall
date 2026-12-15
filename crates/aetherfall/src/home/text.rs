@@ -2800,13 +2800,6 @@ mod tests {
             .collect()
     }
 
-    /// Day 20 after the People Say, right after Bench 2's nets round ended at dusk.
-    fn after_the_nets_round(pack: Option<SlicePack>) -> HomeSim {
-        let mut sim = day16(pack);
-        testkit::run_to_tick(&mut sim, af_home::time::dusk_of(20) + 1);
-        sim
-    }
-
     #[test]
     fn the_panel_names_the_one_free_bench_and_lists_its_halls_jobs() {
         // Owner decision 2026-12-15 (R-HALL): Bench 1 keeps its question, Bench 2 is free.
@@ -2837,13 +2830,16 @@ mod tests {
 
     #[test]
     fn the_panel_says_both_benches_are_free_only_when_both_are_idle() {
-        let text = HomeText::builtin().unwrap();
-        let p = bench_panel(&after_the_nets_round(Some(test_pack())), &text);
+        let mut sim = day16(Some(test_pack()));
+        testkit::run_to_tick(&mut sim, af_home::time::dusk_of(20) + 1); // the nets round ended
+        let p = bench_panel(&sim, &HomeText::builtin().unwrap());
         assert_eq!(p.title, "Both Benches are free");
         assert_eq!(
             labels(&p.rows[0]),
             [
                 "Idle",
+                "Ready a use: Fallow Trim",
+                "Ready a use: Season Tables",
                 "Ask a question: weather",
                 "Ask a question: climate",
                 "Ask a question: giant-planets"
@@ -2880,7 +2876,14 @@ mod tests {
             "(was fixed on Mending nets to day 15)"
         );
         // The shipped pack has no card to lead with, so Bench 1's hall has no question to offer.
-        assert_eq!(labels(&p.rows[0]), ["Idle"]);
+        assert_eq!(
+            labels(&p.rows[0]),
+            [
+                "Idle",
+                "Ready a use: Fallow Trim",
+                "Ready a use: Season Tables"
+            ]
+        );
         assert_eq!(labels(&p.rows[1]), ["Keep its job", "Idle"]);
         assert_eq!(
             (p.rows[0].default_pick(), p.rows[1].default_pick()),
@@ -2888,7 +2891,10 @@ mod tests {
         );
         let defaults = p.rows.each_ref().map(|row| row.default_pick().clone());
         assert!(panel_commands(&sim, &defaults).is_empty());
-        assert!(p.notes.is_empty());
+        assert_eq!(
+            p.notes,
+            ["A readied use is free when it opens; otherwise 100 Aether."]
+        );
         for words in [&p.title, &p.hint]
             .into_iter()
             .chain(&p.notes)
@@ -2944,16 +2950,16 @@ mod tests {
 
     #[test]
     fn the_bench_panel_shows_a_ready_offer_with_its_bench_days() {
-        let sim = after_the_nets_round(None);
+        let sim = loaded_after_say();
         let p = bench_panel(&sim, &HomeText::builtin().unwrap());
         let ready = Pick::Job(JobChoice::ReadyUse {
             use_id: "PLA-2c.Planet".into(),
         });
-        let words = p.rows[1]
+        let words = p.rows[0]
             .options
             .iter()
             .find_map(|(pick, words)| (*pick == ready).then_some(words))
-            .expect("Bench 2 is offered Fallow Trim once its nets round ends");
+            .expect("Bench 1 is offered Fallow Trim after the Say");
         // Season Board stands, not Season Tables: the full length (V2 L1539, L1546).
         let needed = sim.data().jobs.ready_use.bench_days;
         assert_eq!(needed, 5);
@@ -3178,7 +3184,7 @@ mod tests {
         let ready = Pick::Job(JobChoice::ReadyUse {
             use_id: "PLA-2c.Planet".into(),
         });
-        let cmds: Vec<HomeCommand> = panel_commands(&s, &[Pick::Idle, ready])
+        let cmds: Vec<HomeCommand> = panel_commands(&s, &[ready, Pick::Idle])
             .into_iter()
             .map(|a| HomeCommand { tick: t, action: a })
             .collect();
@@ -3187,11 +3193,7 @@ mod tests {
         s.apply_held(&cmds);
         assert_eq!(s.tick(), t);
         assert!(testkit::refusal(s.events()).is_none());
-        let readying = s.ledger().benches[1].project.unwrap();
-        assert!(matches!(
-            s.ledger().projects[&readying].job,
-            Job::ReadyUse { .. }
-        ));
+        assert!(s.ledger().benches[0].project.is_some() && s.ledger().benches[1].project.is_none());
     }
 
     #[test]

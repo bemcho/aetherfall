@@ -562,7 +562,7 @@ mod tests {
     /// The Keepers file for the player on day 11, so day 16 is reached through the Call and the
     /// Weighing gate (V2 L1542, Decision M12-2).
     #[test]
-    fn bench_1_has_no_offer_from_its_proof_and_bench_2_has_its_halls_jobs_on_day_16() {
+    fn bench_1_has_no_offer_from_its_proof_to_day_15() {
         let mut sim = proved();
         assert!(sim.offers(BenchId(0)).is_empty());
         run_to_block(&mut sim, TICKS_PER_DAY * 5);
@@ -578,17 +578,10 @@ mod tests {
         let draw = weighing_report(None, EndReason::Timeout, 600, 600);
         act(&mut sim, HomeAction::RecordWeighing(draw));
         assert_eq!(sim.ledger().day, 16);
-        assert!(sim.offers(BenchId(0)).is_empty(), "no pack, so no question");
-        act(&mut sim, HomeAction::Dismiss(Prompt::Say));
-        act(&mut sim, stop_action(1));
         // The draw builds the finder's Planet use, so the other two may be readied (H7).
         assert_eq!(
-            sim.offers(BenchId(1)),
-            [
-                JobChoice::MendingNets,
-                ready("PLA-2c.People"),
-                ready("PLA-2c.Science")
-            ]
+            sim.offers(BenchId(0)),
+            [ready("PLA-2c.People"), ready("PLA-2c.Science")]
         );
     }
     #[test]
@@ -677,8 +670,12 @@ mod tests {
                 "ready_use.tables_bench_days",
             ),
             (", [MendingNets, ReadyUse]]", "]", "hall_jobs"),
-            ("[Research, AskQuestion]", "[]", "hall_jobs"),
-            ("[Research, AskQuestion]", "[AskQuestion]", "hall_jobs"),
+            ("[Research, AskQuestion, ReadyUse]", "[]", "hall_jobs"),
+            (
+                "[Research, AskQuestion, ReadyUse]",
+                "[AskQuestion, ReadyUse]",
+                "hall_jobs",
+            ),
             ("[MendingNets, ReadyUse]", "[ReadyUse]", "hall_jobs"),
         ] {
             assert!(text.contains(old), "home.ron must contain {old:?}");
@@ -826,22 +823,23 @@ mod tests {
             job: ready(use_id),
         }
     }
-    /// Day 16 after a Tidewarden Say for `area`, Bench 2 taken off the nets round it keeps from
-    /// day 15 (H6), so both Benches are idle.
-    fn idle_after_the_say(data: HomeData, area: Area) -> HomeSim {
-        let mut sim = home_with(data, home().setup().clone(), Some(test_pack()));
-        to_covenant(&mut sim, area, carried(Faction::Tidewardens));
-        assert_eq!(refusal(&act(&mut sim, stop_action(1))), None);
-        sim
-    }
     #[test]
     fn each_hall_offers_only_its_own_jobs() {
-        // Owner decision 2026-12-15 (R-HALL)
-        let sim = idle_after_the_say(HomeData::builtin().unwrap(), Area::People);
+        // Owner decision 2026-12-15 (R-HALL): both halls ready a use.
+        let data = HomeData::builtin().unwrap();
+        let mut sim = home_with(data, home().setup().clone(), Some(test_pack()));
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+        act(&mut sim, stop_action(1)); // Bench 2's nets round is kept from day 15 (H6)
         let question = |tag: &str| JobChoice::AskQuestion { tag: tag.into() };
         assert_eq!(
             sim.offers(BenchId(0)),
-            ["weather", "climate", "giant-planets"].map(question)
+            [
+                ready("PLA-2c.Planet"),
+                ready("PLA-2c.Science"),
+                question("weather"),
+                question("climate"),
+                question("giant-planets")
+            ]
         );
         assert_eq!(
             sim.offers(BenchId(1)),
@@ -878,79 +876,93 @@ mod tests {
         // F12: the day is `jobs.ready_use.from_day`, never a literal.
         let mut data = HomeData::builtin().unwrap();
         data.jobs.ready_use.from_day = 17;
-        let mut sim = idle_after_the_say(data, Area::People);
-        assert!(ready_ids(&sim.offers(BenchId(1))).is_empty());
+        let mut sim = home_with(data, home().setup().clone(), None);
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+        assert!(ready_ids(&sim.offers(BenchId(0))).is_empty());
         run_to_tick(&mut sim, dawn_of(17) + 1);
         assert_eq!(
-            ready_ids(&sim.offers(BenchId(1))),
+            ready_ids(&sim.offers(BenchId(0))),
             ["PLA-2c.Planet", "PLA-2c.Science"]
         );
+    }
+    #[test]
+    fn from_day_16_each_idle_bench_is_offered_the_two_locked_uses() {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+        act(&mut sim, stop_action(1)); // Bench 2's nets round is kept from day 15 (H6)
+        for b in [BenchId(0), BenchId(1)] {
+            assert_eq!(
+                ready_ids(&sim.offers(b)),
+                ["PLA-2c.Planet", "PLA-2c.Science"]
+            );
+        }
     }
     #[test]
     fn an_ironcrown_say_offers_the_two_uses_it_did_not_build() {
         let mut sim = home();
         to_covenant(&mut sim, Area::People, carried(Faction::Ironcrown)); // Ironcrown names Science
-        act(&mut sim, stop_action(1));
         assert_eq!(
-            ready_ids(&sim.offers(BenchId(1))),
+            ready_ids(&sim.offers(BenchId(0))),
             ["PLA-2c.People", "PLA-2c.Planet"]
         );
     }
     #[test]
     fn one_bench_per_use() {
-        // Only Bench 2's hall readies a use as shipped; the rule holds if both halls did.
-        let mut data = HomeData::builtin().unwrap();
-        data.jobs.hall_jobs[0].push(JobKind::ReadyUse);
-        let mut sim = idle_after_the_say(data, Area::People);
-        let first = act(&mut sim, assign_ready(0, "PLA-2c.Planet"));
-        assert_eq!(refusal(&first), None);
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+        act(&mut sim, assign_ready(0, "PLA-2c.Planet"));
+        act(&mut sim, stop_action(1));
         assert_eq!(ready_ids(&sim.offers(BenchId(1))), ["PLA-2c.Science"]);
         let ev = act(&mut sim, assign_ready(1, "PLA-2c.Planet"));
         assert_eq!(refusal(&ev), Some(HomeRefusal::NotOffered));
     }
     #[test]
     fn ready_a_use_takes_5_bench_days_or_4_under_season_tables() {
-        // People Say: Bench 2 assigned Fallow Trim on day 16: needed 5; not readied after the dusk
+        // People Say: Bench 1 assigned Fallow Trim on day 16: needed 5; not readied after the dusk
         //   step of day 19, readied by the dusk step of day 20 (tick 4,740), then no longer offered.
         // Science Say: the same assign has needed 4 (Season Tables) and is readied at the dusk of
         //   day 19 (tick 4,500).
-        let mut sim = idle_after_the_say(HomeData::builtin().unwrap(), Area::People);
-        act(&mut sim, assign_ready(1, "PLA-2c.Planet"));
-        assert_eq!(project_on(sim.ledger(), BenchId(1)).needed, 5);
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+        act(&mut sim, assign_ready(0, "PLA-2c.Planet"));
+        assert_eq!(project_on(sim.ledger(), BenchId(0)).needed, 5);
         run_to_tick(&mut sim, dusk_of(20));
         assert!(!sim.ledger().readied.contains("PLA-2c.Planet"));
         run_to_tick(&mut sim, dusk_of(20) + 1);
         assert!(sim.ledger().readied.contains("PLA-2c.Planet"));
-        assert_eq!(ready_ids(&sim.offers(BenchId(1))), ["PLA-2c.Science"]);
-        let mut sci = idle_after_the_say(HomeData::builtin().unwrap(), Area::Science);
-        act(&mut sci, assign_ready(1, "PLA-2c.Planet"));
-        assert_eq!(project_on(sci.ledger(), BenchId(1)).needed, 4);
+        assert!(!ready_ids(&sim.offers(BenchId(0))).contains(&"PLA-2c.Planet"));
+        let mut sci = home();
+        to_covenant(&mut sci, Area::Science, carried(Faction::Tidewardens));
+        act(&mut sci, assign_ready(0, "PLA-2c.Planet"));
+        assert_eq!(project_on(sci.ledger(), BenchId(0)).needed, 4);
         run_to_tick(&mut sci, dusk_of(19) + 1);
         assert!(sci.ledger().readied.contains("PLA-2c.Planet"));
     }
     #[test]
     fn a_paused_ready_project_is_resumed_not_restarted() {
         // HA 3.6, last rule; R31
-        let mut sim = idle_after_the_say(HomeData::builtin().unwrap(), Area::People);
-        act(&mut sim, assign_ready(1, "PLA-2c.Planet"));
-        let id = sim.ledger().benches[1].project.unwrap();
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+        act(&mut sim, assign_ready(0, "PLA-2c.Planet"));
+        let id = sim.ledger().benches[0].project.unwrap();
         run_to_tick(&mut sim, dusk_of(17) + 1);
-        act(&mut sim, stop_action(1));
+        act(&mut sim, stop_action(0));
         assert_eq!(
-            ready_ids(&sim.offers(BenchId(1))),
+            ready_ids(&sim.offers(BenchId(0))),
             ["PLA-2c.Planet", "PLA-2c.Science"]
         );
-        act(&mut sim, assign_ready(1, "PLA-2c.Planet"));
-        let p = project_on(sim.ledger(), BenchId(1));
+        act(&mut sim, assign_ready(0, "PLA-2c.Planet"));
+        let p = project_on(sim.ledger(), BenchId(0));
         assert_eq!((p.id, p.done), (id, 2));
     }
     #[test]
     fn a_use_may_be_readied_after_lamp_out() {
         // H7: until it is built, also after lamp-out.
-        let mut sim = idle_after_the_say(HomeData::builtin().unwrap(), Area::People);
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
         sim.state_mut().ledger.covenant.as_mut().unwrap().out = true;
         assert_eq!(
-            ready_ids(&sim.offers(BenchId(1))),
+            ready_ids(&sim.offers(BenchId(0))),
             ["PLA-2c.Planet", "PLA-2c.Science"]
         );
     }

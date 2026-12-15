@@ -2530,13 +2530,11 @@ mod tests {
     use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{
         command::HomeCommand,
-        data::HomeData,
         ids::BenchId,
         jobs::JobChoice,
         ledger::DiscoveryState,
         testkit::{
-            act, carried, close, from_state, home, home_with, refusal, run_to_tick, start_day1,
-            state_of, to_covenant, to_gate,
+            act, close, from_state, home, refusal, run_to_tick, start_day1, state_of, to_covenant,
         },
         time::{dawn_of, dusk_of},
     };
@@ -2556,7 +2554,7 @@ mod tests {
         home::{
             covenant_scene::say_homes::{at_the_say, staged_save},
             home_app_with,
-            library::question_homes::{SETUP, ask, day16},
+            library::question_homes::{ask, day16},
             reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
         },
@@ -2937,30 +2935,12 @@ mod tests {
         assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
     }
 
-    /// The People Say on day 16 on the test pack, so Bench 1's hall has a question to offer.
-    fn say_app_with_a_question() -> App {
-        let mut sim = home_with(HomeData::builtin().unwrap(), SETUP, Some(test_pack()));
-        to_gate(&mut sim, Area::People);
-        let report = carried(Faction::Tidewardens);
-        assert_eq!(
-            refusal(&act(&mut sim, HomeAction::RecordWeighing(report))),
-            None
-        );
-        let mut app = home_app_with(sim);
-        add_cards(&mut app);
-        app.update();
-        app
-    }
-
     #[test]
     fn the_picked_jobs_are_assigned_at_the_says_tick() {
-        let mut app = say_app_with_a_question();
+        let mut app = say_app();
         let tick = dismiss_the_say(&mut app);
-        let weather = JobChoice::AskQuestion {
-            tag: "weather".into(),
-        };
-        let ask = Pick::Job(weather.clone());
-        let option = bench_option(&mut app, 0, &ask);
+        let ready = Pick::Job(ready_fallow_trim());
+        let option = bench_option(&mut app, 0, &ready);
         app.world_mut().trigger(Activate { entity: option });
         let option = bench_option(&mut app, 1, &Pick::Idle);
         app.world_mut().trigger(Activate { entity: option });
@@ -2975,7 +2955,7 @@ mod tests {
                 .collect()
         };
         picked.sort_by_key(|(row, _)| *row);
-        assert_eq!(picked, [(0, ask), (1, Pick::Idle)]);
+        assert_eq!(picked, [(0, ready), (1, Pick::Idle)]);
 
         let assign = the_one::<AssignButton>(&mut app);
         app.world_mut().trigger(Activate { entity: assign });
@@ -2988,7 +2968,7 @@ mod tests {
                 dismissed_at(tick),
                 at_tick(HomeAction::Assign {
                     bench: BenchId(0),
-                    job: weather,
+                    job: ready_fallow_trim(),
                 }),
                 at_tick(HomeAction::Stop { bench: BenchId(1) }),
             ]
