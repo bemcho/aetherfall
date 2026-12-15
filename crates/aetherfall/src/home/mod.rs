@@ -13,6 +13,7 @@ mod preview;
 mod preview_light;
 pub mod save_slot;
 mod scene;
+pub(crate) mod script;
 mod steam;
 pub mod text;
 mod views;
@@ -120,6 +121,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     input::add_input(app);
     tree_wall::add_tree_wall(app);
     watch::add_watch(app);
+    script::add_home_script(app, flags);
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);

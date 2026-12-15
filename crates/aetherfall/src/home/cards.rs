@@ -20,7 +20,14 @@
 //! The card a gate save opens on (M13 Task 9; HA 3.26 "A quit during the match"): while the gate
 //! waits for the Weighing's result, "The Weighing was not finished" offers "Go to the Cradle",
 //! which counts a new start of the Weighing (`StartWeighing`). The trip to the match that follows
-//! (`MatchRequest::weighing` and `Travel`) is M12's live remainder (R062, R064), not built yet.
+//! (`MatchRequest::weighing` and `Travel`) is M12's live remainder (R064), not built yet.
+//!
+//! The Call (M12 Task 11; V2 L1302, L1542, L1551; HA 3.26 "To the match"): while the Call waits,
+//! Nadia's box (`StoryBox`) shows first; its Continue shows the call banner (`CallBanner`) with the
+//! Sealing's three lines, hung under the Cradle door on the screen. "Go to the Cradle", Enter or a
+//! click on the Cradle pushes `GoToWeighing` once. Both views follow the ledger: they show while
+//! the Call is open, after a load too, and close when it closes (Decision M12-10). The driver runs
+//! Home to the Weighing gate on the `Called` that follows; the match trip is R064's.
 //!
 //! The filing toast (M12 Task 10; V2 L1540, L1541): when the Keepers or the rival file a Tender,
 //! its line shows at top centre for 10 s of real time. It asks nothing and the clock runs on. It
@@ -40,7 +47,13 @@ use af_home::{
     tender::{self, TenderOption},
 };
 use bevy::{
-    input::InputSystems, prelude::*, text::LineBreak, ui::InteractionDisabled, ui_widgets::Activate,
+    camera::CameraUpdateSystems,
+    input::InputSystems,
+    prelude::*,
+    text::LineBreak,
+    transform::TransformSystems,
+    ui::{InteractionDisabled, UiScale, UiSystems},
+    ui_widgets::Activate,
 };
 use gt_hud::keys_on_world;
 use gt_settings::{SettingsSystems, settings_closed};
@@ -50,10 +63,11 @@ use super::{
     driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed, replaying},
     hud::fly_to,
     layout::Place,
+    scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
-        UseButtonText, bench_panel, filed_line, panel_commands, say_card, tender_card_text,
-        use_button_lines, use_object_name, was_fixed_line,
+        UseButtonText, bench_panel, filed_line, panel_commands, say_card, sealing_lines,
+        tender_card_text, use_button_lines, use_object_name, was_fixed_line,
     },
     views::confirm_label,
 };
@@ -98,6 +112,11 @@ const OPTION_LINE_GAP_PX: f32 = 2.0;
 // The free-use panel and the gate card have no mockup: they take Board 11's dialog width.
 const FREE_USE_PANEL_WIDTH_PX: f32 = 520.0;
 const GATE_CARD_WIDTH_PX: f32 = 520.0;
+// Nadia's box takes Board 11's dialog width; the call banner, which no mockup draws, a narrower
+// panel that leaves the Cradle above it in view, hung this far under the door's point.
+const STORY_BOX_WIDTH_PX: f32 = 520.0;
+const CALL_BANNER_WIDTH_PX: f32 = 420.0;
+const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
 // Above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
 // The filing toast (M12 Task 10): 10 s of real time, under the date row and the news row at top
@@ -212,6 +231,20 @@ impl LoadedAtTheGate {
     }
 }
 
+/// Nadia's box at the Call (V2 L1551, R87); its Continue shows the call banner.
+#[derive(Component)]
+pub struct StoryBox;
+
+/// The call banner at the Cradle door: the Sealing's lines, the hint and "Go to the Cradle".
+#[derive(Component)]
+pub struct CallBanner;
+
+#[derive(Component)]
+struct StoryContinueButton;
+
+#[derive(Component)]
+struct GoToWeighingButton;
+
 /// The filing toast, taken down once real time reaches `until`.
 #[derive(Component)]
 pub struct FiledToast {
@@ -264,6 +297,21 @@ pub fn add_cards(app: &mut App) {
                 .chain()
                 .in_set(HomeSystems::Sync)
                 .run_if(resource_exists::<HomeGame>),
+        )
+        .add_systems(
+            Update,
+            (close_the_call_views_once_answered, open_nadias_box)
+                .chain()
+                .in_set(HomeSystems::Sync)
+                .run_if(resource_exists::<HomeGame>),
+        )
+        .add_systems(
+            PostUpdate,
+            hang_the_call_banner_at_the_door
+                .after(CameraUpdateSystems)
+                .after(TransformSystems::Propagate)
+                .before(UiSystems::Layout)
+                .run_if(any_with_component::<CallBanner>),
         )
         .add_systems(
             Update,
@@ -925,6 +973,179 @@ fn spawn_gate_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             DefaultButton,
         ))
         .observe(go_to_the_cradle);
+}
+
+fn call_open(sim: &HomeSim) -> bool {
+    sim.ledger().prompts.contains(&Prompt::Call)
+}
+
+/// The Call waits for the player: it is open, and no `GoToWeighing` is in the outbox yet.
+fn call_waiting(game: &HomeGame) -> bool {
+    call_open(&game.sim) && !game.outbox.contains(&HomeAction::GoToWeighing)
+}
+
+/// Answers the Call: pushes `GoToWeighing` once while the Call waits, and nothing after, so a
+/// second press, a held Enter or a click during the run to the gate gives no second command. The
+/// banner's button, Enter on it and a click on the Cradle all come here.
+pub(super) fn go_to_the_weighing(game: &mut HomeGame) {
+    if call_waiting(game) {
+        game.outbox.push(HomeAction::GoToWeighing);
+    }
+}
+
+/// Nadia's box and the Call banner, the two views of a waiting Call.
+type CallViews<'w, 's, D> = Query<'w, 's, D, Or<(With<StoryBox>, With<CallBanner>)>>;
+
+/// The Home scene's 3D camera, which projects the Cradle door for the banner.
+type HomeCameras<'w, 's> =
+    Query<'w, 's, (&'static Camera, &'static GlobalTransform), (With<Camera3d>, With<HomeScene>)>;
+
+/// Nadia's box opens while the Call waits, after a load too, unless the banner already shows.
+fn open_nadias_box(
+    mut commands: Commands,
+    views: CallViews<()>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    if views.is_empty() && call_waiting(&game) {
+        spawn_nadias_box(&mut commands, &theme, &look.text);
+    }
+}
+
+/// Once the Call is answered (or was never open) neither Nadia's box nor the banner shows.
+fn close_the_call_views_once_answered(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    views: CallViews<Entity>,
+) {
+    if call_open(&game.sim) {
+        return;
+    }
+    for view in &views {
+        commands.entity(view).despawn();
+    }
+}
+
+fn spawn_nadias_box(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    let card = spawn_card_root(commands, STORY_BOX_WIDTH_PX, StoryBox);
+    wrapped(commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            text.line("nadia"),
+            widgets::TEXT_PX,
+            UiFont::Body,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    )));
+    commands
+        .spawn((
+            ChildOf(card),
+            widgets::button(theme, text.line("story_box.continue"), StoryContinueButton),
+            DefaultButton,
+        ))
+        .observe(continue_to_the_call_banner);
+}
+
+/// Continue closes Nadia's box and shows the call banner.
+fn continue_to_the_call_banner(
+    _activate: On<Activate>,
+    mut commands: Commands,
+    boxes: Query<Entity, With<StoryBox>>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    for story in &boxes {
+        commands.entity(story).despawn();
+    }
+    let weighing = game
+        .sim
+        .ledger()
+        .weighing
+        .as_ref()
+        .expect("the Call opens only on the day of a Weighing");
+    let lines = sealing_lines(weighing, &look.text);
+    spawn_call_banner(&mut commands, &theme, &look.text, &lines);
+}
+
+/// The banner starts centred like any card; `hang_the_call_banner_at_the_door` moves it under the
+/// door once the camera can project it.
+fn spawn_call_banner(commands: &mut Commands, theme: &UiTheme, text: &HomeText, lines: &[String]) {
+    let card = spawn_card_root(commands, CALL_BANNER_WIDTH_PX, CallBanner);
+    for line in lines {
+        wrapped(commands.spawn((
+            ChildOf(card),
+            widgets::label(
+                theme,
+                line,
+                widgets::TEXT_PX,
+                UiFont::Body,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        )));
+    }
+    wrapped(commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            text.line("call_hint"),
+            widgets::SMALL_TEXT_PX,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ),
+    )));
+    commands
+        .spawn((
+            ChildOf(card),
+            widgets::button(theme, text.line("call_button"), GoToWeighingButton),
+            DefaultButton,
+        ))
+        .observe(press_go_to_the_cradle);
+}
+
+fn press_go_to_the_cradle(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
+    go_to_the_weighing(&mut game);
+}
+
+/// The banner hangs under the Cradle door's point on the screen, clamped to the window (HA 3.26).
+/// Until the camera can project the door it stays where it is.
+fn hang_the_call_banner_at_the_door(
+    cameras: HomeCameras,
+    look: Res<HomeLook>,
+    scale: Option<Res<UiScale>>,
+    mut banners: Query<(&ComputedNode, &mut Node, &mut UiTransform), With<CallBanner>>,
+) {
+    let Ok((camera, eye)) = cameras.single() else {
+        return;
+    };
+    let door = map_point(look.table.cradle.door, look.table.deck.top_alt_m as f32);
+    let (Some(viewport), Ok(point)) = (
+        camera.logical_viewport_rect(),
+        camera.world_to_viewport(eye, door),
+    ) else {
+        return;
+    };
+    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let door = (point - viewport.min) / scale;
+    let view = viewport.size() / scale;
+    for (measured, mut node, mut transform) in &mut banners {
+        let size = measured.size() * measured.inverse_scale_factor();
+        let at = banner_top_left(door, size, view);
+        let (left, top) = (Val::Px(at.x), Val::Px(at.y));
+        if node.left != left || node.top != top {
+            node.left = left;
+            node.top = top;
+        }
+        transform.set_if_neq(UiTransform::IDENTITY);
+    }
+}
+
+/// The top left corner of a banner of `size` centred under `door`, kept inside `view`.
+fn banner_top_left(door: Vec2, size: Vec2, view: Vec2) -> Vec2 {
+    let wanted = Vec2::new(door.x - size.x * 0.5, door.y + CALL_BANNER_BELOW_DOOR_PX);
+    wanted.clamp(Vec2::ZERO, (view - size).max(Vec2::ZERO))
 }
 
 fn tender_prompt_open(sim: &HomeSim) -> bool {
@@ -2204,5 +2425,149 @@ mod tests {
         frames(&mut app, 5);
         assert_eq!(game(&app).sim.ledger().tenders.len(), 1);
         assert!(toast_lines(&mut app).is_empty());
+    }
+
+    /// Home loaded from the staged save `call_planet`: the Call open at the dawn of day 15, the
+    /// clock paused as a load leaves it, Nadia's box opened by the first update.
+    fn call_app() -> App {
+        let sim = staged_save("call_planet");
+        assert_eq!(sim.ledger().prompts, [Prompt::Call]);
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.update();
+        app
+    }
+
+    /// The texts of every node under the one `C` root, in child order.
+    fn texts_under<C: Component>(app: &mut App) -> Vec<String> {
+        let root = the_one::<C>(app);
+        let world = app.world_mut();
+        let mut children = world.query::<&Children>();
+        let mut texts = world.query::<&Text>();
+        let (children, texts) = (children.query(world), texts.query(world));
+        children
+            .iter_descendants_depth_first(root)
+            .filter_map(|entity| texts.get(entity).ok())
+            .map(|text| text.0.clone())
+            .collect()
+    }
+
+    fn go_to_weighings(app: &App) -> usize {
+        let logged = game(app)
+            .log
+            .commands
+            .iter()
+            .filter(|command| command.action == HomeAction::GoToWeighing);
+        let queued = game(app)
+            .outbox
+            .iter()
+            .filter(|action| **action == HomeAction::GoToWeighing);
+        logged.count() + queued.count()
+    }
+
+    #[test]
+    fn the_call_shows_nadia_then_the_banner() {
+        let mut app = call_app();
+        assert_eq!(count::<StoryBox>(&mut app), 1);
+        assert_eq!(count::<CallBanner>(&mut app), 0);
+        let nadia = app
+            .world()
+            .resource::<HomeLook>()
+            .text
+            .line("nadia")
+            .to_owned();
+        assert_eq!(
+            texts_under::<StoryBox>(&mut app),
+            [nadia, "Continue".to_owned()]
+        );
+
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(count::<StoryBox>(&mut app), 0);
+        assert_eq!(count::<CallBanner>(&mut app), 1);
+        assert_eq!(
+            texts_under::<CallBanner>(&mut app),
+            [
+                "The ground: Cinder Strait, Bare Ground.",
+                "The tide table: the Count House's posted tides for the Strait.",
+                "What is Long Count first used for?",
+                "Click the Cradle or press Enter to link in.",
+                "Go to the Cradle",
+            ]
+        );
+        // Continue answers nothing: the Call still waits, and Nadia does not come back.
+        assert!(game(&app).outbox.is_empty() && game(&app).log.commands.is_empty());
+        frames(&mut app, 5);
+        assert_eq!(
+            (count::<StoryBox>(&mut app), count::<CallBanner>(&mut app)),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn enter_before_the_call_does_nothing() {
+        let mut app = tender_app(staged_at(dawn_of(12)));
+        let sim = &game(&app).sim;
+        assert_eq!(sim.ledger().day, 12);
+        assert!(!sim.ledger().prompts.contains(&Prompt::Call));
+        assert_eq!(count::<HomeCard>(&mut app), 0);
+
+        tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::Enter);
+        assert!(game(&app).outbox.is_empty() && game(&app).log.commands.is_empty());
+        assert_eq!(
+            count::<StoryBox>(&mut app) + count::<CallBanner>(&mut app),
+            0
+        );
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+    }
+
+    #[test]
+    fn the_banners_button_pushes_go_to_weighing_once_and_the_gate_closes_the_call_views() {
+        let mut app = call_app();
+        tap(&mut app, KeyCode::Enter);
+        let button = the_one::<GoToWeighingButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: button });
+        app.world_mut().trigger(Activate { entity: button });
+        assert_eq!(game(&app).outbox, [HomeAction::GoToWeighing]);
+
+        // Paused at the Call, the held apply answers it and the run goes to the gate at once.
+        app.update();
+        let sim = &game(&app).sim;
+        assert_eq!(sim.tick(), dawn_of(16));
+        assert_eq!(sim.ledger().prompts, [Prompt::AwaitResult]);
+        assert_eq!(go_to_weighings(&app), 1);
+        assert_eq!(
+            count::<StoryBox>(&mut app) + count::<CallBanner>(&mut app),
+            0
+        );
+        // A press on a banner that is gone, or Enter, adds nothing.
+        go_to_the_weighing(&mut app.world_mut().resource_mut::<HomeGame>());
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(go_to_weighings(&app), 1);
+    }
+
+    #[test]
+    fn the_banner_hangs_centred_under_the_door_and_stays_in_the_window() {
+        let (size, view) = (Vec2::new(420.0, 200.0), Vec2::new(1_280.0, 720.0));
+        assert_eq!(
+            banner_top_left(Vec2::new(640.0, 300.0), size, view),
+            Vec2::new(430.0, 300.0 + CALL_BANNER_BELOW_DOOR_PX)
+        );
+        assert_eq!(
+            banner_top_left(Vec2::new(10.0, 700.0), size, view),
+            Vec2::new(0.0, 520.0)
+        );
+        assert_eq!(
+            banner_top_left(Vec2::new(1_300.0, -50.0), size, view),
+            Vec2::new(860.0, 0.0)
+        );
+        // A window narrower than the banner pins it to the left edge.
+        assert_eq!(
+            banner_top_left(Vec2::new(100.0, 0.0), size, Vec2::new(300.0, 150.0)),
+            Vec2::new(0.0, 0.0)
+        );
     }
 }

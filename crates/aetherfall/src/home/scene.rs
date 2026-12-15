@@ -2,7 +2,8 @@
 //! their ribbons and the notice board (M13 Task 12), the Tally Wall's line (M13 Task 13), and the
 //! places of M11 Task 11: the Tally Wall names, the lit Vault, the Covenant lamp, the Watch Stair
 //! steps and the Fallow islands. B outlines both Plots (M10 Task 12). M12 Task 10 adds the
-//! Fallow's amber ring, the two sliding flagship impostors and the Vault's Tender cards.
+//! Fallow's amber ring, the two sliding flagship impostors and the Vault's Tender cards. M12 Task
+//! 11 stands the Cradle's 26 box rigs on its roof (V2 L1521, Decision M12-5).
 
 use std::time::Duration;
 
@@ -24,7 +25,8 @@ use super::{
     hud::{HudState, area_ink, update_hud_state},
     input::ShelfTool,
     layout::{
-        FallowLayout, Place, TableLayout, VaultLightLayout, segment_pose, slide_pm, slide_point,
+        FallowLayout, Place, TableLayout, VaultLightLayout, cradle_rigs, segment_pose, slide_pm,
+        slide_point,
     },
     pick::HomeSelection,
     text::{HomeText, vault_line},
@@ -72,6 +74,11 @@ const FALLOW_RING_LIFT_M: f32 = 1.0;
 // The flagship box impostors (V2 L1312): a slate hull, longer than an island is wide.
 const FLAGSHIP_M: Vec3 = Vec3::new(36.0, 12.0, 14.0);
 const FLAGSHIP_SLATE: Color = Color::srgb(0.28, 0.30, 0.34);
+
+// The Cradle's box rigs (V2 L1521): grey-box frames a little darker than the Cradle they stand on,
+// narrower than a grid cell so the rows read apart.
+const CRADLE_RIG_M: Vec3 = Vec3::new(6.0, 12.0, 8.0);
+const CRADLE_RIG_GREY: Color = Color::srgb(0.47, 0.47, 0.47);
 
 // The sealed case (V2 L1492): a grey-box chest in a muted brass, sized to read beside a hall.
 const CASE_BRASS: Color = Color::srgb(0.55, 0.45, 0.26);
@@ -181,6 +188,12 @@ pub struct LampPlate;
 /// One of the Watch Stair's steps, west first (R24).
 #[derive(Component)]
 pub struct WatchStep(
+    #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
+);
+
+/// One of the Cradle's box rigs, numbered in `cradle_rigs` order (V2 L1521).
+#[derive(Component)]
+pub struct CradleRig(
     #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
 );
 
@@ -405,6 +418,7 @@ pub(crate) fn spawn_table(
     fittings.spawn_vault_fittings();
     fittings.spawn_lamp_segments();
     fittings.spawn_fallow_islands();
+    fittings.spawn_cradle_rigs();
 
     [geometry, labels]
 }
@@ -509,6 +523,25 @@ impl Fittings<'_, '_, '_> {
                 ChildOf(self.geometry),
                 FallowIsland(index),
                 mesh_box(self.cube, &material, grounded_box(foot, size)),
+            ));
+        }
+    }
+
+    /// The Cradle's box rigs on its roof, one per `cradle_rigs` point (V2 L1521).
+    fn spawn_cradle_rigs(&mut self) {
+        let cradle = self.table.place_box(Place::Cradle);
+        let roof = self.table.deck.top_alt_m as f32 + box_size(cradle.size_m).y;
+        let material = self.materials.add(CRADLE_RIG_GREY);
+        for (index, point) in cradle_rigs(self.table).into_iter().enumerate() {
+            let index = u8::try_from(index).expect("cradle.rigs is a u8");
+            self.commands.spawn((
+                ChildOf(self.geometry),
+                CradleRig(index),
+                mesh_box(
+                    self.cube,
+                    &material,
+                    grounded_box(map_point_f32(point, roof), CRADLE_RIG_M),
+                ),
             ));
         }
     }
@@ -1828,6 +1861,20 @@ mod tests {
             assert_eq!(*centre, foot + Vec3::Y * size.y * 0.5);
             assert_ne!(materials.get(material).unwrap().emissive, LinearRgba::BLACK);
         }
+    }
+
+    #[test]
+    fn the_cradle_stands_its_twenty_six_rigs_numbered_in_cradle_rigs_order() {
+        // V2 L1521, Addition A23: one rig per `cradle_rigs` point, spawned with the scene.
+        let scratch = Scratch::new("table-cradle-rigs");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        assert_eq!(table.cradle.rigs, 26);
+        assert_indices(
+            world.query::<&CradleRig>().iter(world).map(|rig| rig.0),
+            table.cradle.rigs,
+        );
     }
 
     #[test]
