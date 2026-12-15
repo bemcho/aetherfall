@@ -1,16 +1,23 @@
 //! Ask a question (HA 3.11, V3 11.2): when it is offered, what funding it does and what it costs.
 
-use af_cards::{pack::SlicePack, testkit::test_pack, use_row::Area};
+use af_cards::{
+    pack::SlicePack,
+    testkit::test_pack,
+    use_row::{Area, Field},
+};
 use af_home::{
-    command::{HomeAction, HomeRefusal},
+    command::{HomeAction, HomeEvent, HomeRefusal, Prompt},
     data::HomeData,
     ids::BenchId,
     jobs::JobChoice,
-    ledger::Project,
-    question::last_day_to_ask,
+    ledger::{Job, Project},
+    question::{QuestionJob, last_day_to_ask},
     sim::{HomeSetup, HomeSim},
-    testkit::{act, home_with, refusal, report, run_to_tick, start_day1, to_covenant, with_purse},
-    time::{Day, dawn_of},
+    testkit::{
+        act, act_nothing, home_with, refusal, report, run_to_tick, start_day1, to_covenant,
+        with_purse,
+    },
+    time::{Day, dawn_of, dusk_of},
 };
 use af_sim::{fixed::aether, ids::Faction, outcome::EndReason};
 
@@ -81,9 +88,35 @@ fn offered_tags(sim: &HomeSim, bench: BenchId) -> Vec<String> {
         .collect()
 }
 
+fn question(sim: &HomeSim) -> &QuestionJob {
+    sim.ledger().question.as_ref().expect("a funded question")
+}
+
 fn question_project(sim: &HomeSim) -> &Project {
-    let question = sim.ledger().question.as_ref().expect("a funded question");
-    &sim.ledger().projects[&question.project]
+    &sim.ledger().projects[&question(sim).project]
+}
+
+/// A question on `tag` funded on day 16 under Season Tables: 8 bench-days, its Trial at the dawn
+/// of day 19 after the dusks of days 16, 17 and 18.
+fn asked(tag: &str) -> HomeSim {
+    let mut sim = day16_science(Some(test_pack()));
+    assert_accepted(&mut sim, ask(tag));
+    sim
+}
+
+fn pick(card: &str) -> HomeAction {
+    HomeAction::PickLead { card: card.into() }
+}
+
+fn leads_card(sim: &HomeSim) -> Prompt {
+    Prompt::Leads {
+        project: question(sim).project,
+    }
+}
+
+/// The same home reloaded on the test pack's own stamp with `cards` in it.
+fn with_cards(sim: &HomeSim, cards: SlicePack) -> HomeSim {
+    HomeSim::from_save(sim.data().clone(), sim.save(), Some(cards)).unwrap()
 }
 
 #[test]
@@ -257,5 +290,192 @@ fn the_question_puts_no_peg_on_the_docket() {
     let mut with = day16_science(Some(test_pack()));
     let without = day16_science(Some(test_pack()));
     assert_accepted(&mut with, ask("weather"));
+    assert_eq!(with.docket(), without.docket());
+}
+
+#[test]
+fn under_season_tables_the_trial_on_bench_day_4_draws_the_seeds_leads() {
+    let mut sim = asked("weather");
+    run_to_tick(&mut sim, dawn_of(19));
+    assert!(question(&sim).leads.is_empty());
+    let events = act_nothing(&mut sim);
+    let project = question(&sim).project;
+    let leads = ["test:w2", "test:c1"]; // seed 1, weather, n 0: af_cards' own draw test
+    assert_eq!(question(&sim).leads, leads);
+    let trial = [
+        HomeEvent::TrialHeld { project },
+        HomeEvent::LeadsDrawn {
+            project,
+            leads: leads.map(String::from).to_vec(),
+        },
+        HomeEvent::PromptOpened(leads_card(&sim)),
+    ];
+    assert!(events.windows(3).any(|told| told == trial), "{events:?}");
+    assert!(sim.ledger().prompts.contains(&leads_card(&sim)));
+    assert!(!sim.blocked());
+    assert_eq!(sim.ledger().draws[&(Field::PLA, 2)], 1);
+    for lead in leads {
+        assert!(sim.ledger().cards_met.contains(lead));
+    }
+}
+
+#[test]
+fn without_season_tables_the_trial_is_the_dawn_of_day_20_and_the_proof_the_dusk_of_day_25() {
+    let mut sim = day16_people(Some(test_pack()));
+    assert_accepted(&mut sim, ask("weather"));
+    past_dawn(&mut sim, 19);
+    assert!(question(&sim).leads.is_empty());
+    past_dawn(&mut sim, 20);
+    assert_eq!(question(&sim).leads.len(), 2);
+    assert_accepted(&mut sim, pick("test:c1"));
+    run_to_tick(&mut sim, dusk_of(25));
+    assert!(!question(&sim).proved);
+    run_to_tick(&mut sim, dusk_of(25) + 1);
+    assert!(question(&sim).proved);
+    assert_eq!(question(&sim).pick.as_deref(), Some("test:c1"));
+    assert!(sim.ledger().cards_met.contains("test:c1"));
+}
+
+#[test]
+fn a_pick_outside_the_leads_is_refused_and_a_second_pick_too() {
+    let mut sim = asked("weather");
+    past_dawn(&mut sim, 18);
+    let too_early = act(&mut sim, pick("test:w2"));
+    assert_eq!(refusal(&too_early), Some(HomeRefusal::NotOffered));
+    past_dawn(&mut sim, 19);
+    let unknown = act(&mut sim, pick("test:g1"));
+    assert_eq!(refusal(&unknown), Some(HomeRefusal::UnknownLead));
+    let picked = HomeEvent::LeadPicked {
+        project: question(&sim).project,
+        card: "test:w2".into(),
+        by_default: false,
+    };
+    assert_eq!(act(&mut sim, pick("test:w2")), [picked]);
+    let second = act(&mut sim, pick("test:c1"));
+    assert_eq!(refusal(&second), Some(HomeRefusal::NotOffered));
+    assert_eq!(question(&sim).pick.as_deref(), Some("test:w2"));
+}
+
+#[test]
+fn the_leads_card_closes_only_after_a_pick() {
+    let mut sim = asked("weather");
+    past_dawn(&mut sim, 19);
+    let leads = leads_card(&sim);
+    let unpicked = act(&mut sim, HomeAction::Dismiss(leads.clone()));
+    assert_eq!(refusal(&unpicked), Some(HomeRefusal::NotOffered));
+    assert_accepted(&mut sim, pick("test:w2"));
+    assert!(sim.ledger().prompts.contains(&leads)); // it shows the pick
+    assert_accepted(&mut sim, HomeAction::Dismiss(leads.clone()));
+    assert!(!sim.ledger().prompts.contains(&leads));
+    let closed = act(&mut sim, HomeAction::Dismiss(leads));
+    assert_eq!(refusal(&closed), Some(HomeRefusal::NotOffered));
+}
+
+#[test]
+fn with_no_pick_by_the_next_dawn_the_first_lead_is_taken() {
+    let mut sim = asked("weather");
+    run_to_tick(&mut sim, dawn_of(20));
+    assert_eq!(question(&sim).pick, None);
+    let events = act_nothing(&mut sim);
+    assert!(events.contains(&HomeEvent::LeadPicked {
+        project: question(&sim).project,
+        card: "test:w2".into(),
+        by_default: true,
+    }));
+    assert_eq!(question(&sim).pick.as_deref(), Some("test:w2"));
+    assert!(!sim.ledger().prompts.contains(&leads_card(&sim)));
+}
+
+#[test]
+fn the_next_dawn_closes_the_leads_card_and_keeps_the_players_pick() {
+    let mut sim = asked("weather");
+    past_dawn(&mut sim, 19);
+    assert_accepted(&mut sim, pick("test:c1"));
+    past_dawn(&mut sim, 20);
+    assert_eq!(question(&sim).pick.as_deref(), Some("test:c1"));
+    assert!(!sim.ledger().prompts.contains(&leads_card(&sim)));
+}
+
+#[test]
+fn a_job_that_ends_before_a_pick_proves_the_first_lead() {
+    // The Trial on the last bench-day: drawn at the dawn of day 25, ended at its dusk.
+    let mut data = HomeData::builtin().unwrap();
+    data.jobs.question.trial_bench_day = data.jobs.question.bench_days;
+    let mut sim = day16_with(data, Area::People, Some(test_pack()));
+    assert_accepted(&mut sim, ask("weather"));
+    run_to_tick(&mut sim, dusk_of(25));
+    let project = question(&sim).project;
+    let first = question(&sim).leads[0].clone();
+    assert_eq!(question(&sim).pick, None);
+    let events = act_nothing(&mut sim);
+    let ending = [
+        HomeEvent::LeadPicked {
+            project,
+            card: first.clone(),
+            by_default: true,
+        },
+        HomeEvent::ProjectDone {
+            project,
+            job: Job::AskQuestion,
+        },
+        HomeEvent::BenchFree { bench: BENCH_1 },
+    ];
+    assert!(events.ends_with(&ending), "{events:?}");
+    assert!(question(&sim).proved);
+    assert_eq!(question(&sim).pick, Some(first));
+}
+
+#[test]
+fn a_question_with_no_card_to_draw_waits_and_earns_no_bench_day() {
+    // V3 L1525. The offer rule keeps a new question from this, so the cards go after the funding.
+    let mut sim = asked("weather");
+    past_dawn(&mut sim, 17);
+    assert_eq!(question_project(&sim).done, 1);
+    let no_cards = SlicePack {
+        cards: vec![],
+        ..test_pack()
+    };
+    let mut waiting = with_cards(&sim, no_cards);
+    past_dawn(&mut waiting, 30);
+    let project = question_project(&waiting);
+    assert_eq!((project.done, project.trial_fired), (1, false));
+    assert!(question(&waiting).leads.is_empty());
+
+    let mut resumed = with_cards(&waiting, test_pack());
+    past_dawn(&mut resumed, 32); // the dusks of days 30 and 31 bring it to 3 bench-days
+    assert_eq!(question(&resumed).leads, ["test:w2", "test:c1"]);
+}
+
+#[test]
+fn the_draw_does_not_read_the_date() {
+    let mut early = asked("weather");
+    let mut late = day16_science(Some(test_pack()));
+    past_dawn(&mut late, 18);
+    assert_accepted(&mut late, ask("weather"));
+    past_dawn(&mut early, 19); // credits at the dusks of days 16, 17 and 18
+    past_dawn(&mut late, 21); // credits at the dusks of days 18, 19 and 20
+    assert_eq!(question(&early).leads.len(), 2);
+    assert_eq!(question(&early).leads, question(&late).leads);
+}
+
+#[test]
+fn the_question_job_never_moves_a_measure_the_lamp_the_docket_or_the_match() {
+    // T11 (4)
+    let mut with = asked("weather");
+    let mut without = day16_science(Some(test_pack()));
+    past_dawn(&mut with, 19);
+    assert_accepted(&mut with, pick("test:w2"));
+    past_dawn(&mut with, 30); // proved at the dusk of day 23 (8 bench-days)
+    past_dawn(&mut without, 30);
+    assert!(question(&with).proved);
+    let (a, b) = (with.ledger(), without.ledger());
+    assert_eq!(
+        (&a.measures, &a.trust, &a.causes),
+        (&b.measures, &b.trust, &b.causes)
+    );
+    assert_eq!(
+        (&a.covenant, &a.weighing, &a.tenders, &a.built, &a.marks),
+        (&b.covenant, &b.weighing, &b.tenders, &b.built, &b.marks)
+    );
     assert_eq!(with.docket(), without.docket());
 }
