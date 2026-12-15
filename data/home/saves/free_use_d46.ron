@@ -202,7 +202,11 @@
             )),
             closed: false,
             age_seed: 1,
-            pack: None,
+            pack: Some((
+                id: "slice",
+                version: (0, 0, 0),
+                content_hash: "sha256:2f554eda7b99c60fe75f3689c13d1085b4dfdf906ba4b1f5960dfba0698270ac",
+            )),
             question: None,
             draws: {},
             cards_met: [],

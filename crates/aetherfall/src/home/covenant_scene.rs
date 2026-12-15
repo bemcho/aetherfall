@@ -177,6 +177,7 @@ fn tender_use_id<'a>(tender: &Tender, data: &'a HomeData) -> &'a str {
 pub(crate) mod say_homes {
     use std::{fs, path::Path};
 
+    use af_cards::pack::builtin_slice;
     use af_home::{
         command::{HomeAction, Prompt},
         data::HomeData,
@@ -204,7 +205,7 @@ pub(crate) mod say_homes {
             .join("../../data/home/saves")
             .join(format!("{name}.ron"));
         let save = read_save(&path).unwrap_or_else(|e| panic!("{e}"));
-        HomeSim::from_save(HomeData::builtin().unwrap(), save, None)
+        HomeSim::from_save(HomeData::builtin().unwrap(), save, builtin_slice().ok())
             .unwrap_or_else(|e| panic!("{e}"))
     }
 
