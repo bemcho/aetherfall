@@ -48,7 +48,7 @@ use std::time::Duration;
 use af_cards::{tree::TreeEntry, use_row::Area};
 use af_home::{
     command::{HomeAction, HomeEvent, Prompt},
-    ledger::{HomeState, Ledger, Tender},
+    ledger::{Covenant, HomeState, Ledger, Tender},
     sim::HomeSim,
     tender::{self, TenderOption},
 };
@@ -56,7 +56,7 @@ use bevy::{
     camera::CameraUpdateSystems,
     input::InputSystems,
     prelude::*,
-    text::LineBreak,
+    text::{LineBreak, LineHeight},
     transform::TransformSystems,
     ui::{InteractionDisabled, UiScale, UiSystems},
     ui_widgets::Activate,
@@ -540,7 +540,13 @@ fn open_say_card(
     }
     let words = say_card(game.sim.ledger(), game.sim.data(), &look.text)
         .expect("the Say opens its prompt after it makes the covenant");
-    spawn_say_card(&mut commands, &theme, &look.text, &words);
+    let covenant = game
+        .sim
+        .ledger()
+        .covenant
+        .as_ref()
+        .expect("the Say has a covenant");
+    spawn_say_card(&mut commands, &theme, &look.text, &words, covenant);
 }
 
 fn close_say_card_when_the_say_is_dismissed(
@@ -820,22 +826,39 @@ fn choice_card(node: Node, chosen: bool) -> impl Bundle {
     )
 }
 
-/// The title and subtitle; the rows beside the Cantor's box; the Bench-idle note beside Continue.
-fn spawn_say_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText, words: &SayCardText) {
+/// Keep the verdict above the ledger and the default action directly below the reading.
+fn spawn_say_card(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    words: &SayCardText,
+    covenant: &Covenant,
+) {
     let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * CARD_PAD_PX;
     let card = spawn_card_root(commands, width, SayCard);
+    let heading = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
     commands.spawn((
-        ChildOf(card),
+        ChildOf(heading),
         widgets::label(
             theme,
             &words.title,
-            TITLE_PX,
+            28.0,
             UiFont::Heading,
             UiTheme::PRIMARY_TEXT,
         ),
+        LineHeight::Px(34.0),
     ));
     wrapped(commands.spawn((
-        ChildOf(card),
+        ChildOf(heading),
         widgets::label(
             theme,
             &words.subtitle,
@@ -843,37 +866,139 @@ fn spawn_say_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText, wor
             UiFont::Body,
             UiTheme::SECONDARY_TEXT,
         ),
+        LineHeight::Px(18.0),
     )));
+
+    // say_card supplies the result, player and rival standings, then the holder and use.
+    let [result, player, rival, held, rows @ ..] = words.rows.as_slice() else {
+        unreachable!("the Say always includes its verdict");
+    };
+    let verdict = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                column_gap: px(CARD_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    for (entry, style) in [
+        (result, SayFact::Result),
+        (player, SayFact::Standing(UiTheme::PRIMARY_TEXT)),
+        (rival, SayFact::Standing(UiTheme::SECONDARY_TEXT)),
+    ] {
+        spawn_say_fact(commands, verdict, theme, entry, style);
+    }
+    spawn_say_fact(commands, card, theme, held, SayFact::Use(covenant.area));
+
     let body = commands
         .spawn((
             ChildOf(card),
             Node {
-                column_gap: Val::Px(COLUMN_GAP_PX),
+                column_gap: px(COLUMN_GAP_PX),
                 align_items: AlignItems::End,
                 ..default()
             },
             Pickable::IGNORE,
         ))
         .id();
-    spawn_say_rows(commands, body, theme, &words.rows);
-    spawn_cantor_box(commands, body, theme, text, &words.cantor);
-    let footer = spawn_footer(commands, card, theme, std::slice::from_ref(&words.note));
+    let table = spawn_say_rows(commands, body, theme, text, rows, covenant);
+    wrapped(commands.spawn((
+        ChildOf(table),
+        widgets::label(
+            theme,
+            &words.note,
+            12.0,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ),
+    )));
+
+    let aside = commands
+        .spawn((
+            ChildOf(body),
+            Node {
+                width: px(CANTOR_WIDTH_PX),
+                flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column,
+                row_gap: px(CARD_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    spawn_cantor_box(commands, aside, theme, text, &words.cantor);
     commands
         .spawn((
-            ChildOf(footer),
+            ChildOf(aside),
             widgets::button(theme, text.line("say_card.continue"), ContinueButton),
             DefaultButton,
         ))
         .observe(continue_after_the_say);
 }
 
-/// "Result   Carried": one ruled row per line, the label in a fixed column and the value wrapping.
+enum SayFact {
+    Result,
+    Standing(Color),
+    Use(Area),
+}
+
+fn spawn_say_fact(
+    commands: &mut Commands,
+    parent: Entity,
+    theme: &UiTheme,
+    (label, value): &(String, String),
+    style: SayFact,
+) {
+    let (font, size, ink, border) = match style {
+        SayFact::Result => (UiFont::Heading, 34.0, UiTheme::ACCENT, UiRect::all(px(1))),
+        SayFact::Standing(ink) => (UiFont::Mono, 30.0, ink, UiRect::default()),
+        SayFact::Use(area) => (
+            UiFont::BodyMedium,
+            16.0,
+            area_ink(area),
+            UiRect::left(px(4)),
+        ),
+    };
+    let tile = commands
+        .spawn((
+            ChildOf(parent),
+            Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                flex_basis: if matches!(style, SayFact::Use(_)) {
+                    Val::Auto
+                } else {
+                    Val::ZERO
+                },
+                padding: UiRect::axes(px(14), px(10)),
+                row_gap: px(2),
+                border,
+                border_radius: BorderRadius::all(px(6)),
+                ..default()
+            },
+            BorderColor::all(ink),
+            BackgroundColor(UiTheme::PANEL_BG),
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(tile),
+        widgets::label(theme, label, 12.0, UiFont::Body, UiTheme::SECONDARY_TEXT),
+    ));
+    wrapped(commands.spawn((ChildOf(tile), widgets::label(theme, value, size, font, ink))));
+}
+
+/// Ruled ledger rows keep the labels aligned when longer values wrap.
 fn spawn_say_rows(
     commands: &mut Commands,
     body: Entity,
     theme: &UiTheme,
+    text: &HomeText,
     rows: &[(String, String)],
-) {
+    covenant: &Covenant,
+) -> Entity {
     let table = commands
         .spawn((
             ChildOf(body),
@@ -891,6 +1016,7 @@ fn spawn_say_rows(
             .spawn((
                 ChildOf(table),
                 Node {
+                    align_items: AlignItems::Center,
                     column_gap: Val::Px(CARD_GAP_PX),
                     padding: UiRect::vertical(Val::Px(SAY_ROW_PAD_PX)),
                     border: UiRect::top(Val::Px(1.0)),
@@ -910,26 +1036,71 @@ fn spawn_say_rows(
                 UiTheme::SECONDARY_TEXT,
             ),
         ));
+        label_cell.insert(LineHeight::Px(18.0));
         label_cell.insert(Node {
             width: Val::Px(SAY_LABEL_WIDTH_PX),
             flex_shrink: 0.0,
             ..default()
         });
         wrapped(label_cell);
+        let lamp = label == text.line("say_card.lamp");
+        if lamp {
+            spawn_say_lamp(commands, row, covenant);
+        }
+        let font = if lamp || label == text.line("say_card.tally_wall") {
+            UiFont::Mono
+        } else {
+            UiFont::Body
+        };
         wrapped(commands.spawn((
             ChildOf(row),
             widgets::label(
                 theme,
                 value,
                 widgets::SMALL_TEXT_PX,
-                UiFont::Body,
+                font,
                 UiTheme::PRIMARY_TEXT,
             ),
+            LineHeight::Px(18.0),
         )));
+    }
+    table
+}
+
+/// One segment per covenant day, including shortened covenants.
+fn spawn_say_lamp(commands: &mut Commands, row: Entity, covenant: &Covenant) {
+    let bar = commands
+        .spawn((
+            ChildOf(row),
+            Node {
+                flex_grow: 1.0,
+                flex_basis: Val::ZERO,
+                height: px(12),
+                column_gap: px(2),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    for day in 0..covenant.length_days {
+        let ink = if !covenant.out && day < covenant.rings_left {
+            area_ink(covenant.area)
+        } else {
+            UiTheme::PANEL_BORDER
+        };
+        commands.spawn((
+            ChildOf(bar),
+            Node {
+                flex_grow: 1.0,
+                ..default()
+            },
+            BackgroundColor(ink),
+            Pickable::IGNORE,
+        ));
     }
 }
 
-/// The Cantor reads the Say (V2 L1551): a flush well with her name over her line.
+/// The Cantor reads the Say (V2 L1551).
 fn spawn_cantor_box(
     commands: &mut Commands,
     body: Entity,
@@ -938,16 +1109,14 @@ fn spawn_cantor_box(
     cantor: &str,
 ) {
     let mut node = Node {
-        width: Val::Px(CANTOR_WIDTH_PX),
-        flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
-        row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+        row_gap: px(10),
         padding: CANTOR_PAD,
         ..default()
     };
-    let well = Elevation::Flush.components(&mut node);
+    let surface = Elevation::Panel.components(&mut node);
     let cantor_box = commands
-        .spawn((ChildOf(body), node, well, Pickable::IGNORE))
+        .spawn((ChildOf(body), node, surface, Pickable::IGNORE))
         .id();
     commands.spawn((
         ChildOf(cantor_box),
@@ -961,6 +1130,7 @@ fn spawn_cantor_box(
     ));
     wrapped(commands.spawn((
         ChildOf(cantor_box),
+        LineHeight::Px(21.0),
         widgets::label(
             theme,
             cantor,
