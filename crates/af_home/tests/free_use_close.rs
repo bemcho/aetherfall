@@ -13,7 +13,7 @@ use af_home::{
     sim::HomeSim,
     testkit::{
         act_logged, act_nothing, at, build, carried, close, home, refusal, replay_events,
-        run_to_close, run_to_dawn, run_to_tick, to_gate_logged,
+        run_to_close, run_to_dawn, to_gate_logged,
     },
     time::dusk_of,
     trace::{HomeLog, home_hashes_text, run_log},
@@ -41,9 +41,8 @@ fn free_use_close_events_and_end_state() {
     let log = read_log("tests/fixtures/free_use_close.log");
     let (sim, events) = replay_events(&log, dusk_of(46)); // stops at the close
     assert!(sim.ledger().closed);
-    // Readied on Bench 2 at the dusk of day 24: 4 bench-days under Season Tables, from the dusk
-    // its nets round ended (day 20).
-    assert!(events.iter().any(|(tick, event)| *tick == 5_700
+    // Readied at the dusk of day 19 (4 bench-days under Season Tables).
+    assert!(events.iter().any(|(tick, event)| *tick == 4_500
         && matches!(
             event,
             HomeEvent::ProjectDone {
@@ -100,35 +99,33 @@ fn the_staged_save_free_use_d46_waits_at_the_close_with_one_free_and_one_paid_bu
 }
 
 /// The shared opening of both recordings: a Science Say recorded as `report` at the gate and
-/// dismissed, both Garden shelves placed on day 16 and Bench 2 readying Season Board as soon as
-/// its nets round ends at the dusk of day 20.
-fn logged_to_the_readying(report: WeighingReport) -> (HomeSim, HomeLog) {
+/// dismissed, both Garden shelves placed and Bench 1 readying Season Board on day 16.
+fn logged_to_day_16(report: WeighingReport) -> (HomeSim, HomeLog) {
     let mut sim = home();
     let mut log = HomeLog::new(sim.data().hash(), None, sim.setup().clone());
     to_gate_logged(&mut sim, Area::Science, &mut log);
+    let ready_season_board = HomeAction::Assign {
+        bench: BenchId(0),
+        job: JobChoice::ReadyUse {
+            use_id: "PLA-2c.People".into(),
+        },
+    };
     for action in [
         HomeAction::RecordWeighing(report),
         HomeAction::Dismiss(Prompt::Say),
         HomeAction::PlaceShelf { plot: PlotId(0) },
         HomeAction::PlaceShelf { plot: PlotId(1) },
+        ready_season_board,
     ] {
         act_logged(&mut sim, &mut log, action);
     }
-    run_to_tick(&mut sim, dusk_of(20) + 1);
-    let ready_season_board = HomeAction::Assign {
-        bench: BenchId(1),
-        job: JobChoice::ReadyUse {
-            use_id: "PLA-2c.People".into(),
-        },
-    };
-    act_logged(&mut sim, &mut log, ready_season_board);
     (sim, log)
 }
 
 /// `free_use_close`'s play: Weighed close, Season Board (free) then Fallow Trim (100) built
 /// after the dawn step of day 31, and the Month closed at the held tick of day 46.
 fn free_use_close_log() -> HomeLog {
-    let (mut sim, mut log) = logged_to_the_readying(close(Faction::Tidewardens));
+    let (mut sim, mut log) = logged_to_day_16(close(Faction::Tidewardens));
     run_to_dawn(&mut sim, 31);
     act_nothing(&mut sim); // the dawn step of day 31: the lamp goes out
     assert_eq!(sim.tick(), 7_201, "Free Use did not open at tick 7,201");
@@ -160,7 +157,7 @@ fn act_together_logged<const N: usize>(
 
 /// `free_use_d46`'s play: Carried, nothing built, the log ending blocked at the Close prompt.
 fn free_use_d46_log() -> HomeLog {
-    let (mut sim, log) = logged_to_the_readying(carried(Faction::Tidewardens));
+    let (mut sim, log) = logged_to_day_16(carried(Faction::Tidewardens));
     run_to_close(&mut sim);
     log
 }

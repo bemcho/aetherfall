@@ -52,7 +52,7 @@ fn research_refusals_preserve_both_benches_across_steps() {
 }
 
 #[test]
-fn a_job_is_refused_in_the_other_hall_and_accepted_in_its_own() {
+fn the_question_and_the_nets_are_refused_in_the_other_hall_and_a_use_is_readied_in_both() {
     // Owner decision 2026-12-15 (R-HALL): on day 16, with both Benches idle.
     let setup = new_home().setup().clone();
     let mut sim = home_with(HomeData::builtin().unwrap(), setup, Some(test_pack()));
@@ -60,23 +60,26 @@ fn a_job_is_refused_in_the_other_hall_and_accepted_in_its_own() {
     let stopped = act(&mut sim, HomeAction::Stop { bench: BENCH_2 });
     assert_eq!(refusal(&stopped), None);
 
-    let ready = JobChoice::ReadyUse {
-        use_id: "PLA-2c.Planet".into(),
+    let assign = |bench, job: &JobChoice| HomeAction::Assign {
+        bench,
+        job: job.clone(),
     };
     let ask = JobChoice::AskQuestion {
         tag: "weather".into(),
     };
     for (job, own_hall, other_hall) in [
         (JobChoice::MendingNets, BENCH_2, BENCH_1),
-        (ready, BENCH_2, BENCH_1),
         (ask, BENCH_1, BENCH_2),
     ] {
-        let assign = |bench| HomeAction::Assign {
-            bench,
-            job: job.clone(),
-        };
-        assert_refused(&mut sim, assign(other_hall), HomeRefusal::WrongBench);
-        assert_eq!(sim.check(&assign(own_hall)), Ok(()), "{job:?}");
+        assert_refused(&mut sim, assign(other_hall, &job), HomeRefusal::WrongBench);
+        assert_eq!(sim.check(&assign(own_hall, &job)), Ok(()), "{job:?}");
+    }
+
+    let ready = JobChoice::ReadyUse {
+        use_id: "PLA-2c.Planet".into(),
+    };
+    for hall in [BENCH_1, BENCH_2] {
+        assert_eq!(sim.check(&assign(hall, &ready)), Ok(()), "{hall:?}");
     }
 }
 

@@ -237,9 +237,8 @@ mod tests {
         sim::HomeSim,
         testkit::{
             act, act_nothing, build, carried, close, dismiss_start_card, home, refusal,
-            run_to_close, run_to_dawn, run_to_tick, to_covenant,
+            run_to_close, run_to_dawn, to_covenant,
         },
-        time::dusk_of,
     };
     use af_sim::fixed::aether;
 
@@ -339,17 +338,15 @@ mod tests {
         }
     }
 
-    /// `free_use_close`'s play: a Science Say the Tidewardens win close, both shelves on day 16,
-    /// Bench 2 readying Season Board once its nets round ended at the dusk of day 20, Season Board
-    /// then Fallow Trim built after the dawn step of day 31, and the Month closed at the dawn of
-    /// day 46.
+    /// `free_use_close`'s play: a Science Say the Tidewardens win close, both shelves and Bench 1
+    /// readying Season Board on day 16, Season Board then Fallow Trim built after the dawn step
+    /// of day 31, and the Month closed at the dawn of 46.
     fn free_use_close_play() -> HomeSim {
         let mut sim = home();
         to_covenant(&mut sim, Area::Science, close(Faction::Tidewardens));
         place_both_shelves(&mut sim);
-        run_to_tick(&mut sim, dusk_of(20) + 1);
         let ready_season_board = HomeAction::Assign {
-            bench: BenchId(1),
+            bench: BenchId(0),
             job: JobChoice::ReadyUse {
                 use_id: "PLA-2c.People".into(),
             },
