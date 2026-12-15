@@ -2345,6 +2345,7 @@ mod tests {
             .single(world)
             .unwrap();
         assert_eq!(*visibility, Visibility::Inherited);
+        let mesh_id = mesh.0.id();
         let (camera, eye) = world
             .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
             .single(world)
@@ -2361,7 +2362,7 @@ mod tests {
         let pose = GlobalTransform::from(
             Transform::from_translation(outside).with_rotation(eye.rotation()),
         );
-        let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+        let mesh = world.resource::<Assets<Mesh>>().get(mesh_id).unwrap();
         let arc = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .unwrap()
