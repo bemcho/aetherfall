@@ -273,7 +273,14 @@ mod tests {
     };
 
     use super::*;
-    use crate::home::art::pilot::PilotKit;
+    use crate::home::{
+        art::{
+            layout::{TABLE_ART_RON, parse_table_art},
+            pilot::PilotKit,
+        },
+        layout::{Place, builtin_table},
+        scene::{PLACE_GREY, PlaceView},
+    };
 
     const LFS_POINTER: &str = concat!(
         "version https://git-lfs.github.com/spec/v1\n",
@@ -499,7 +506,7 @@ mod tests {
 
         let scenes = app.world().resource::<Assets<WorldAsset>>();
         let mut materials = Assets::<StandardMaterial>::default();
-        PilotKit::prepare(&kit, scenes, &mut materials)
+        let pilot = PilotKit::prepare(&kit, scenes, &mut materials)
             .unwrap_or_else(|error| panic!("Table kit pilot preparation failed: {error}"));
 
         assert_eq!(materials.len(), 2);
@@ -526,6 +533,89 @@ mod tests {
                 "{base}"
             );
         }
+
+        assert_hydrated_pilot_reentry(&pilot, &kit, app.world_mut(), &mut materials);
+    }
+
+    fn assert_hydrated_pilot_reentry(
+        pilot: &PilotKit,
+        kit: &TableKit,
+        assets: &mut World,
+        materials: &mut Assets<StandardMaterial>,
+    ) {
+        let table = builtin_table();
+        let art = parse_table_art(TABLE_ART_RON, &table).unwrap();
+        let cube = assets.resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+        let grey = materials.add(PLACE_GREY);
+        let scenes = assets.resource::<Assets<WorldAsset>>();
+        let mut world = World::new();
+        let mut visit = || {
+            let root = world.spawn(Transform::IDENTITY).id();
+            let place = world
+                .spawn((
+                    PlaceView(Place::WeighHouse),
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(grey.clone()),
+                    ChildOf(root),
+                ))
+                .id();
+            pilot
+                .mount(&mut world.commands(), root, place, &art, &table)
+                .unwrap();
+            world.flush();
+
+            let (entity, view) = world
+                .query::<(Entity, &PlaceView)>()
+                .single(&world)
+                .unwrap();
+            assert_eq!(entity, place);
+            assert_eq!(view.0, Place::WeighHouse);
+            let mut named = world.query::<(Entity, &Name)>();
+            let mut unique_part = |name: &str| {
+                let mut matches = named.iter(&world).filter(|(_, id)| id.as_str() == name);
+                let (entity, _) = matches.next().unwrap_or_else(|| panic!("missing {name}"));
+                assert!(matches.next().is_none(), "duplicate {name}");
+                entity
+            };
+            let tank = unique_part("hanging_tank_pilot");
+            let support = unique_part("hanging_tank_support");
+            for (part, parent) in [(place, root), (tank, root), (support, tank)] {
+                assert_eq!(world.get::<ChildOf>(part).unwrap().parent(), parent);
+            }
+            for part in [tank, support] {
+                assert_eq!(world.get::<Pickable>(part), Some(&Pickable::IGNORE));
+            }
+
+            let ids = [
+                (place, "hall_bay", "masonry_base"),
+                (tank, "tank", "metal_base"),
+                (support, "pipe", "metal_base"),
+            ]
+            .map(|(part, module, atlas)| {
+                let mesh = &world.get::<Mesh3d>(part).unwrap().0;
+                let material = &world
+                    .get::<MeshMaterial3d<StandardMaterial>>(part)
+                    .unwrap()
+                    .0;
+                let scene = &scenes.get(&kit.models[module].medium).unwrap().world;
+                let medium = scene.try_query::<&Mesh3d>().unwrap().single(scene).unwrap();
+                assert_eq!(mesh.id(), medium.0.id(), "{module}");
+                assert_eq!(
+                    materials.get(material).unwrap().base_color_texture.as_ref(),
+                    Some(&kit.textures[atlas]),
+                    "{module}"
+                );
+                (mesh.id(), material.id())
+            });
+
+            world.despawn(root);
+            for part in [place, tank, support] {
+                assert!(world.get_entity(part).is_err());
+            }
+            ids
+        };
+        let first = visit();
+        assert_eq!(visit(), first);
     }
 
     fn test_kit(assets: Vec<UntypedHandle>) -> TableKit {
