@@ -19,6 +19,7 @@ use af_home::{
 use bevy::{
     picking::events::PointerClick,
     prelude::*,
+    text::LineBreak,
     ui_widgets::{Activate, Button},
 };
 use gt_hud::Notice;
@@ -27,8 +28,9 @@ use super::{
     HomeLook, HomeScene,
     driver::{HomeEventMsg, HomeGame, HomeSystems, replaying},
     hud_alerts,
-    hud_model::{Arrow, HudModel, PegKind, hud_model},
+    hud_model::{Arrow, HudModel, PegKind, ProvedLine, hud_model},
     layout::{Place, TableLayout},
+    library::OpenLibrary,
     pick::HomeSelection,
     refusal::home_refusal_line,
     text::{HomeText, clock_line, measure_name},
@@ -62,6 +64,8 @@ const STACK_GAP_PX: f32 = 6.0;
 const STACK_PAD_PX: f32 = 6.0;
 const STACK_SWATCH_PX: f32 = 10.0;
 const STACK_BAR_PX: f32 = 120.0;
+// The board's proved line wraps at about the stack's inner width, so it does not widen the board.
+const PROVED_LINE_WIDTH_PX: f32 = 288.0;
 
 /// Time at the lamp before the view flies on to the use (V2 L1946; look value).
 pub const FLY_HOLD_MS: u32 = 1_500;
@@ -196,6 +200,14 @@ struct BoardLines;
 /// One line under the board's measures, from a set Mark: "Tide tables: posted" (V2 L1547).
 #[derive(Component)]
 pub struct BoardLine;
+
+/// Where the board's proved line goes, under its other lines.
+#[derive(Component)]
+struct ProvedSlot;
+
+/// The board's line for the proved card; a click on it opens the Library on that card.
+#[derive(Component)]
+pub struct ProvedLineButton(pub ProvedLine);
 
 /// The centred start-card panel.
 #[derive(Component)]
@@ -344,6 +356,7 @@ pub(crate) fn add_hud(app: &mut App) {
                 sync_purse.after(update_hud_state),
                 sync_board.after(update_hud_state),
                 sync_board_lines.after(update_hud_state),
+                sync_proved_line.after(update_hud_state),
                 spawn_docket_rows.after(update_hud_state),
                 sync_docket_labels.after(spawn_docket_rows),
                 sync_docket_inks.after(spawn_docket_rows),
@@ -579,6 +592,7 @@ fn spawn_board(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         spawn_measure_row(commands, theme, text, board, measure);
     }
     commands.spawn((HomeHud, BoardLines, widgets::column(), ChildOf(board)));
+    commands.spawn((HomeHud, ProvedSlot, widgets::column(), ChildOf(board)));
 }
 
 fn spawn_measure_row(
@@ -961,6 +975,73 @@ fn sync_board_lines(
                     ));
                 }
             });
+    }
+}
+
+/// Draws the model's proved line as a button, respawning it only when it changes.
+fn sync_proved_line(
+    mut commands: Commands,
+    state: Res<HudState>,
+    theme: Res<UiTheme>,
+    slots: Query<Entity, With<ProvedSlot>>,
+    shown: Query<&ProvedLineButton>,
+) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    if shown.iter().next().map(|button| &button.0) == model.proved.as_ref() {
+        return;
+    }
+    for slot in &slots {
+        commands
+            .entity(slot)
+            .despawn_children()
+            .with_children(|slot| {
+                if let Some(line) = &model.proved {
+                    spawn_proved_line(slot, &theme, line);
+                }
+            });
+    }
+}
+
+fn spawn_proved_line(slot: &mut ChildSpawnerCommands, theme: &UiTheme, line: &ProvedLine) {
+    let node = Node {
+        max_width: Val::Px(PROVED_LINE_WIDTH_PX),
+        ..default()
+    };
+    slot.spawn((
+        HomeHud,
+        ProvedLineButton(line.clone()),
+        Button,
+        Interactive,
+        node,
+    ))
+    .observe(open_the_library_on_the_proved_card)
+    .with_children(|button| {
+        button
+            .spawn((
+                HomeHud,
+                widgets::label(
+                    theme,
+                    line.words.as_str(),
+                    widgets::SMALL_TEXT_PX,
+                    UiFont::BodyMedium,
+                    UiTheme::ACCENT,
+                ),
+            ))
+            .insert(TextLayout::linebreak(LineBreak::WordBoundary));
+    });
+}
+
+fn open_the_library_on_the_proved_card(
+    activate: On<Activate>,
+    lines: Query<&ProvedLineButton>,
+    mut commands: Commands,
+) {
+    if let Ok(line) = lines.get(activate.entity) {
+        commands.trigger(OpenLibrary {
+            card: Some(line.0.card.clone()),
+        });
     }
 }
 

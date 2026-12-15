@@ -10,9 +10,9 @@ use super::{
     layout::{Place, TableLayout},
     pick::HomeSelection,
     text::{
-        HomeText, area_name, away_line, bench_title, cause_line, days_left, due_line,
-        faction_card_lines, faction_name, holders_line, measure_name, nets_detail, no_cause_line,
-        peg_label, question_detail, research_detail, use_object_name,
+        HomeText, area_name, away_line, bench_title, board_proved_line, cause_line, days_left,
+        due_line, faction_card_lines, faction_name, holders_line, measure_name, nets_detail,
+        no_cause_line, peg_label, question_detail, research_detail, use_object_name,
     },
 };
 use af_cards::{
@@ -51,6 +51,15 @@ pub struct HudModel {
     pub selection: Option<SelectionView>,
     /// The lines under the board's three measures, from the set Marks (M13 Task 12).
     pub board_lines: Vec<String>,
+    /// The line below them once the question is proved (M16 Task 12).
+    pub proved: Option<ProvedLine>,
+}
+
+/// The board's line for the question's proved card; a click on it opens the Library on `card`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProvedLine {
+    pub card: String,
+    pub words: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,7 +187,25 @@ pub fn hud_model(
         lamp: lamp_view(covenant.as_ref(), data, text, layout),
         selection: selection_view(sim, text, selection),
         board_lines: board_lines(sim.ledger(), text),
+        proved: proved_line(sim, text),
     }
+}
+
+/// The id of the card the question proved, from its project's last dusk on.
+pub fn proved_card(ledger: &Ledger) -> Option<&str> {
+    ledger
+        .question
+        .as_ref()
+        .filter(|question| question.proved)?
+        .pick
+        .as_deref()
+}
+
+fn proved_line(sim: &HomeSim, text: &HomeText) -> Option<ProvedLine> {
+    proved_card(sim.ledger()).map(|card| ProvedLine {
+        card: card.to_owned(),
+        words: board_proved_line(card, sim.pack(), text),
+    })
 }
 
 pub fn busy_benches(ledger: &Ledger) -> usize {
@@ -782,7 +809,8 @@ mod tests {
     use crate::home::{
         covenant_scene::say_homes::{after_the_say, at_the_say},
         layout::builtin_table,
-        library::question_homes::{ask, day16},
+        library::question_homes::{after_the_proof, ask, at_the_trial, day16},
+        text::play_name,
     };
     use af_cards::testkit::test_pack;
     use af_home::{
@@ -1084,6 +1112,30 @@ mod tests {
         );
         assert!(m.board_lines.is_empty());
         assert!(weigh_house_board(m).lines.is_empty());
+    }
+
+    #[test]
+    fn the_board_names_the_card_once_the_question_is_proved() {
+        let nothing = HomeSelection::default();
+        let unproved = model_of(&at_the_trial(test_pack()), &nothing);
+        assert_eq!(unproved.proved, None);
+
+        let sim = after_the_proof(test_pack());
+        let card = proved_card(sim.ledger()).expect("a proved card");
+        let pack = test_pack();
+        let name = play_name(card, Some(&pack));
+        let line = ProvedLine {
+            card: card.to_owned(),
+            words: format!("Proved: {name}. Real science, shelved in the Library."),
+        };
+        let proved = model_of(&sim, &nothing);
+        assert_eq!(proved.proved, Some(line));
+        assert!(
+            proved
+                .board_lines
+                .iter()
+                .all(|line| !line.contains("Proved"))
+        );
     }
 
     #[test]
