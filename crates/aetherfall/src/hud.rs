@@ -32,6 +32,7 @@ const HUD_STRIP_PADDING: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(5.0));
 const WORLD_BADGE_PADDING: UiRect = UiRect::axes(Val::Px(5.0), Val::Px(2.0));
 const READOUT_WIDTH: f32 = 40.0;
 const READOUT_ROOT_WIDTH: f32 = 64.0;
+const COVER_OVERHANG: f32 = 11.0;
 // Reserve enough room for the chip with the Pinned line showing.
 const READOUT_ROOT_HEIGHT: f32 = 31.0;
 const READOUT_SEGMENT_GAP: f32 = 1.0;
@@ -568,7 +569,7 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
                 CoverLabel(id),
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(-11.0),
+                    left: Val::Px(-COVER_OVERHANG),
                     top: Val::Px(9.0),
                     width: Val::Px(10.0),
                     height: Val::Px(10.0),
@@ -705,7 +706,7 @@ fn expire_overlays(
 fn project_overlays(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
-    selection: Res<Selection>,
+    (game, selection): (Res<Match>, Res<Selection>),
     clock: Res<Time<Virtual>>,
     mut readouts: ReadoutOverlayQuery,
     mut pings: PingOverlayQuery,
@@ -733,7 +734,13 @@ fn project_overlays(
     if let Some((_, _, viewport)) = camera
         && !rows.is_empty()
     {
-        layout_readouts(&mut rows, &selection.0, viewport.size() / scale, scale);
+        layout_readouts(
+            &mut rows,
+            &selection.0,
+            viewport.size() / scale,
+            scale,
+            |id| game.sim.cover(id) != Cover::None,
+        );
         for (_, entity, position) in rows {
             let (_, _, _, mut node, _) = readouts.get_mut(entity).unwrap();
             node.left = Val::Px(position.x);
@@ -801,26 +808,29 @@ fn layout_readouts(
     selected: &[SquadId],
     view_size: Vec2,
     scale: f32,
+    has_cover: impl Fn(SquadId) -> bool,
 ) {
     rows.sort_unstable_by_key(|(id, _, _)| (!selected.contains(id), *id));
-    let size = Vec2::new(READOUT_ROOT_WIDTH, READOUT_ROOT_HEIGHT);
     let offset = Vec2::Y * readout_top_offset(scale);
-    let half_width = Vec2::X * (size.x * 0.5);
-    let limit = (view_size - size).max(Vec2::ZERO);
     let mut occupied = Vec::new();
-    // Keep displaced rows off the compact selection markers.
+    // Even a lone chip can cross a compact selection marker after clamping.
     for &(id, _, point) in rows.iter() {
         if selected.contains(&id) {
             let diameter = 2.0 * SELECTION_MARKER_RADIUS_PX / scale;
             occupied.push(Rect::from_center_size(point, Vec2::splat(diameter)));
         }
     }
-    let marker_count = occupied.len();
-    for (_, _, point) in rows {
-        let anchor = *point + offset;
+    for (id, _, point) in rows {
+        // The badge extends only to the left. Keep the chip centred on its squad.
+        let extra = if has_cover(*id) { COVER_OVERHANG } else { 0.0 };
+        let size = Vec2::new(READOUT_ROOT_WIDTH + extra, READOUT_ROOT_HEIGHT);
+        let half_width = Vec2::X * (size.x * 0.5);
+        let chip_shift = Vec2::X * (extra * 0.5);
+        let anchor = *point + offset - chip_shift;
+        let limit = (view_size - size).max(Vec2::ZERO);
         let origin = (anchor - half_width).clamp(Vec2::ZERO, limit);
         let mut bounds = Rect::from_corners(origin, origin + size);
-        if occupied[marker_count..]
+        if occupied
             .iter()
             .any(|other| !bounds.intersect(*other).is_empty())
         {
@@ -838,7 +848,7 @@ fn layout_readouts(
                 bounds = free;
             }
         }
-        *point = bounds.min + half_width;
+        *point = bounds.min + half_width + chip_shift;
         occupied.push(bounds);
     }
 }
@@ -2062,7 +2072,7 @@ mod tests {
         let mut reversed = rows;
         reversed.reverse();
         for batch in [&mut rows, &mut reversed] {
-            layout_readouts(batch, &[SquadId(8), SquadId(4)], view, 1.0);
+            layout_readouts(batch, &[SquadId(8), SquadId(4)], view, 1.0, |_| false);
         }
         assert_eq!(rows, reversed);
         assert_eq!(rows[0].0, SquadId(4));
@@ -2084,7 +2094,7 @@ mod tests {
         let mut rows = (1..=24)
             .map(|id| (SquadId(id), Entity::PLACEHOLDER, point))
             .collect::<Vec<_>>();
-        layout_readouts(&mut rows, &[], Vec2::new(640.0, 360.0), 1.0);
+        layout_readouts(&mut rows, &[], Vec2::new(640.0, 360.0), 1.0, |_| false);
         for (_, _, position) in rows {
             assert!(position.distance(anchor) <= 3.0 * READOUT_ROOT_HEIGHT);
         }
@@ -2103,7 +2113,7 @@ mod tests {
             ),
             (SquadId(3), Entity::PLACEHOLDER, view - Vec2::ONE),
         ];
-        layout_readouts(&mut rows, &[], view, 2.0);
+        layout_readouts(&mut rows, &[], view, 2.0, |_| false);
         let expected = point + Vec2::Y * readout_top_offset(2.0);
         assert_eq!(rows[0].2, expected);
         assert_eq!(rows[1].2, expected + Vec2::X * READOUT_ROOT_WIDTH);
@@ -2111,6 +2121,42 @@ mod tests {
             rows[2].2,
             view - Vec2::new(READOUT_ROOT_WIDTH * 0.5, READOUT_ROOT_HEIGHT)
         );
+    }
+
+    #[test]
+    fn cover_badges_clear_the_left_edge_and_adjacent_chips() {
+        let point = Vec2::new(160.0, 90.0);
+        let mut rows = [
+            (SquadId(1), Entity::PLACEHOLDER, Vec2::new(1.0, 90.0)),
+            (SquadId(2), Entity::PLACEHOLDER, point),
+            (
+                SquadId(3),
+                Entity::PLACEHOLDER,
+                point + Vec2::X * READOUT_ROOT_WIDTH,
+            ),
+        ];
+        layout_readouts(&mut rows, &[], Vec2::new(640.0, 360.0), 2.0, |id| {
+            id != SquadId(2)
+        });
+        assert_eq!(rows[0].2.x, READOUT_ROOT_WIDTH * 0.5 + COVER_OVERHANG);
+        assert_eq!(rows[1].2, point + Vec2::Y * readout_top_offset(2.0));
+        assert_eq!(
+            rows[2].2,
+            rows[1].2 + Vec2::X * (READOUT_ROOT_WIDTH + COVER_OVERHANG)
+        );
+    }
+
+    #[test]
+    fn bottom_edge_clamping_keeps_a_lone_selected_readout_clear_of_its_ring() {
+        let point = Vec2::new(320.0, 340.0);
+        let view = Vec2::new(640.0, 360.0);
+        let mut rows = [(SquadId(1), Entity::PLACEHOLDER, point)];
+        layout_readouts(&mut rows, &[SquadId(1)], view, 1.0, |_| false);
+        let size = Vec2::new(READOUT_ROOT_WIDTH, READOUT_ROOT_HEIGHT);
+        let chip = Rect::from_center_size(rows[0].2 + Vec2::Y * (size.y * 0.5), size);
+        let ring = Rect::from_center_size(point, Vec2::splat(2.0 * SELECTION_MARKER_RADIUS_PX));
+        assert!(chip.intersect(ring).is_empty());
+        assert!(chip.min.cmpge(Vec2::ZERO).all() && chip.max.cmple(view).all());
     }
 
     fn readout_ids(app: &mut App) -> Vec<SquadId> {
