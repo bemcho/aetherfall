@@ -62,7 +62,11 @@
             (-180, 46, 1609), (-180, 46, 1606), (-180, 46, 1603),
         ],
     ),
-    vault: (light: (colour: "#FFD9A0", range_m: 60)), // M11 Task 6
+    vault: (
+        light: (colour: "#FFD9A0", range_m: 60), // M11 Task 6
+        // Metres east, south and up from the Vault's foot centre, one per Tender in ledger order.
+        card_offsets: ((0, 0, 56), (0, 0, 38)), // V2 L1523 both Tender cards hang here, the first on top; grey-box, M12 Task 10
+    ),
     watch_stair: (steps: 4), // V2 L1527; M9 WATCH_STAIR_STEPS
     fallow: (
         spot_m: (1500, -250),
@@ -70,6 +74,11 @@
         island_offsets_m: [(-120, 0), (-58, 0), (-16, 0), (16, 0), (58, 0), (120, 0), (0, 41)],
         island_size_m: (24, 24, 8),
         view_distance_m: 360,
+        // Map metres. The ring points are equally far from spot_m: the amber ring passes through them.
+        flagships: (
+            (rim: (1280, -250), ring: (1360, -250)), // V2 L1312, L1527 Ironcrown's flagship slides in from the west rim; grey-box, M12 Task 10
+            (rim: (1720, -250), ring: (1640, -250)), // V2 L1312, L1527 the Tidewardens' from the east rim; grey-box, M12 Task 10
+        ),
     ),
     ring: (segments: 20, radius_m: 24, height_m: 30), // V2 L1524 progress ring over each hall roof; grey-box size, M10 Task 10 (MOCK Main)
     kite: (at_m: (260, 400), height_m: 40, line_m: 60), // V2 L1538 kite on a line off the south rim; grey-box place, M10 Task 10 (MOCK Main)

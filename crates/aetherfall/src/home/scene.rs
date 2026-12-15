@@ -1,7 +1,8 @@
 //! The Table preview and its world-anchored labels, the sealed case, the covenant use props with
 //! their ribbons and the notice board (M13 Task 12), the Tally Wall's line (M13 Task 13), and the
 //! places of M11 Task 11: the Tally Wall names, the lit Vault, the Covenant lamp, the Watch Stair
-//! steps and the Fallow islands. B outlines both Plots (M10 Task 12).
+//! steps and the Fallow islands. B outlines both Plots (M10 Task 12). M12 Task 10 adds the
+//! Fallow's amber ring, the two sliding flagship impostors and the Vault's Tender cards.
 
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use af_home::{
     command::HomeEvent,
     ids::{BenchId, PlotId},
     ledger::{DiscoveryState, Ledger},
+    sim::HomeSim,
 };
 use af_sim::ids::Faction;
 use bevy::{color::Srgba, light::NotShadowCaster, prelude::*};
@@ -21,9 +23,11 @@ use super::{
     driver::{HomeEventMsg, HomeGame, HomeLook},
     hud::{HudState, area_ink, update_hud_state},
     input::ShelfTool,
-    layout::{Place, TableLayout, VaultLightLayout, segment_pose},
+    layout::{
+        FallowLayout, Place, TableLayout, VaultLightLayout, segment_pose, slide_pm, slide_point,
+    },
     pick::HomeSelection,
-    text::HomeText,
+    text::{HomeText, vault_line},
     views::case_at_vault,
 };
 use crate::{
@@ -60,6 +64,14 @@ const LAMP_SEGMENT_DARK: Color = Color::srgb(0.24, 0.24, 0.24);
 // The Fallow islands (R24) glow a pale sea-green so the Watch Stair view finds them at dusk.
 const FALLOW_ISLAND_GREY: Color = Color::srgb(0.40, 0.46, 0.46);
 const FALLOW_GLOW: Color = Color::srgb(0.20, 0.45, 0.42);
+
+// The Fallow's amber ring (V2 L1312): a thin emissive hoop just above the islands' sea.
+const FALLOW_RING_AMBER: Color = Color::srgb(1.0, 0.62, 0.16);
+const FALLOW_RING_HALF_WIDTH_M: f32 = 2.0;
+const FALLOW_RING_LIFT_M: f32 = 1.0;
+// The flagship box impostors (V2 L1312): a slate hull, longer than an island is wide.
+const FLAGSHIP_M: Vec3 = Vec3::new(36.0, 12.0, 14.0);
+const FLAGSHIP_SLATE: Color = Color::srgb(0.28, 0.30, 0.34);
 
 // The sealed case (V2 L1492): a grey-box chest in a muted brass, sized to read beside a hall.
 const CASE_BRASS: Color = Color::srgb(0.55, 0.45, 0.26);
@@ -572,7 +584,8 @@ pub(super) fn on_the_case_at_the_hall(table: &TableLayout, (east, south): (f32, 
 }
 
 /// Places the sealed case from the ledger in `HomeSystems::Sync`, and moves it after a filing.
-/// The covenant use props are mounted here too, beside the other ledger-placed Table props.
+/// The Tender's views and the covenant use props are mounted here too, beside the other
+/// ledger-placed Table props.
 pub(super) fn add_sealed_case(app: &mut App) {
     app.add_systems(
         Update,
@@ -581,6 +594,7 @@ pub(super) fn add_sealed_case(app: &mut App) {
             .in_set(HomeSystems::Sync)
             .run_if(resource_exists::<HomeGame>),
     );
+    add_tender_views(app);
     add_covenant_props(app);
 }
 
@@ -686,6 +700,189 @@ fn move_sealed_case(
         } else {
             transform.translation = step.from.lerp(step.to, progress);
         }
+    }
+}
+
+/// The amber ring round the Fallow islands, lit while any Tender is filed (V2 L1312, R24).
+#[derive(Component)]
+pub struct FallowRing;
+
+/// One of the two flagship box impostors, its index in `fallow.flagships` (V2 L1312, R24).
+#[derive(Component)]
+pub struct FlagshipImpostor(pub u8);
+
+/// A Tender card on the Vault, its index in `ledger.tenders` (V2 L1523, R20).
+#[derive(Component)]
+pub struct VaultCard(pub u8);
+
+/// The line a Vault card shows, so that a changed ledger hangs the cards again.
+#[derive(Component)]
+struct VaultCardLine(String);
+
+/// The Fallow ring, the flagship impostors and the Vault's Tender cards follow the ledger and the
+/// tick in `HomeSystems::Sync`: on entering Home as after every step (Decision M12-10).
+fn add_tender_views(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            (spawn_missing_fallow_views, show_fallow_views).chain(),
+            hang_vault_cards,
+        )
+            .in_set(HomeSystems::Sync)
+            .run_if(resource_exists::<HomeGame>),
+    );
+}
+
+/// Where the two flagship impostors stand, or `None` while they are off the Fallow. They show
+/// from the rival's filing until the Weighing's report is in, each sliding in one straight line
+/// from its rim to its ring point between the dawn of the later of `impostors_from_day` and the
+/// rival's day and the dawn of `weighing_day` (V2 L1312, L1566).
+fn flagship_points(sim: &HomeSim, fallow: &FallowLayout) -> Option<[[f32; 2]; 2]> {
+    let weighing = sim
+        .ledger()
+        .weighing
+        .as_ref()
+        .filter(|weighing| weighing.report.is_none())?;
+    let rules = &sim.data().tender;
+    let [_, rival] = &weighing.tenders;
+    let from = rules.impostors_from_day.max(rival.day_filed);
+    let pm = slide_pm(sim.tick(), from, rules.weighing_day);
+    let metres = |point: [i32; 2]| point.map(|value| value as f32);
+    Some(
+        fallow
+            .flagships
+            .each_ref()
+            .map(|flagship| slide_point(metres(flagship.rim), metres(flagship.ring), pm)),
+    )
+}
+
+fn shown(on: bool) -> Visibility {
+    if on {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    }
+}
+
+/// The ring and both flagships, hidden until the ledger shows them: on entering Home.
+fn spawn_missing_fallow_views(
+    mut commands: Commands,
+    look: Res<HomeLook>,
+    rings: Query<(), With<FallowRing>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    if !rings.is_empty() {
+        return;
+    }
+    let fallow = &look.table.fallow;
+    let sea = look.table.deck.top_alt_m as f32;
+    let radius = fallow.ring_radius_m();
+    let hoop = meshes.add(Torus::new(
+        radius - FALLOW_RING_HALF_WIDTH_M,
+        radius + FALLOW_RING_HALF_WIDTH_M,
+    ));
+    let amber = materials.add(StandardMaterial {
+        base_color: FALLOW_RING_AMBER,
+        emissive: FALLOW_RING_AMBER.to_linear(),
+        ..default()
+    });
+    commands.spawn((
+        FallowRing,
+        HomeScene,
+        Mesh3d(hoop),
+        MeshMaterial3d(amber),
+        Transform::from_translation(map_point(fallow.spot_m, sea + FALLOW_RING_LIFT_M)),
+        Visibility::Hidden,
+    ));
+    let hull = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let slate = materials.add(FLAGSHIP_SLATE);
+    for (index, flagship) in fallow.flagships.iter().enumerate() {
+        let index = u8::try_from(index).expect("two flagships fit in u8");
+        commands.spawn((
+            FlagshipImpostor(index),
+            HomeScene,
+            Transform::from_translation(map_point(flagship.rim, sea)),
+            Visibility::Hidden,
+            children![mesh_box(
+                &hull,
+                &slate,
+                grounded_box(Vec3::ZERO, FLAGSHIP_M)
+            )],
+        ));
+    }
+}
+
+fn show_fallow_views(
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    mut rings: Query<&mut Visibility, With<FallowRing>>,
+    mut flagships: Query<(&FlagshipImpostor, &mut Transform, &mut Visibility), Without<FallowRing>>,
+) {
+    let lit = !game.sim.ledger().tenders.is_empty();
+    for mut visibility in &mut rings {
+        visibility.set_if_neq(shown(lit));
+    }
+    let points = flagship_points(&game.sim, &look.table.fallow);
+    let sea = look.table.deck.top_alt_m as f32;
+    for (flagship, mut transform, mut visibility) in &mut flagships {
+        let point = points.map(|points| points[usize::from(flagship.0)]);
+        visibility.set_if_neq(shown(point.is_some()));
+        if let Some(point) = point {
+            let at = map_point_f32(point, sea);
+            if transform.translation != at {
+                transform.translation = at;
+            }
+        }
+    }
+}
+
+/// Hangs one card per filed Tender on the Vault, in ledger order, again whenever the lines change.
+fn hang_vault_cards(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    cards: Query<(Entity, &VaultCard, &VaultCardLine)>,
+) {
+    let wanted: Vec<String> = game
+        .sim
+        .ledger()
+        .tenders
+        .iter()
+        .map(|tender| vault_line(tender, game.sim.data(), &look.text))
+        .collect();
+    let mut hung: Vec<(u8, &str)> = cards
+        .iter()
+        .map(|(_, card, line)| (card.0, line.0.as_str()))
+        .collect();
+    hung.sort_unstable();
+    if hung
+        .iter()
+        .map(|(_, line)| *line)
+        .eq(wanted.iter().map(String::as_str))
+    {
+        return;
+    }
+    for (card, ..) in &cards {
+        commands.entity(card).despawn();
+    }
+    let vault = look.table.place_box(Place::Vault);
+    let foot = map_point(vault.centre_m, look.table.deck.top_alt_m as f32);
+    // The rules file at most two Tenders, the finder's and the rival's (`Weighing::tenders`).
+    for (index, (line, &[east, south, up])) in wanted
+        .into_iter()
+        .zip(&look.table.vault.card_offsets)
+        .enumerate()
+    {
+        let index = u8::try_from(index).expect("two Vault cards fit in u8");
+        let point = foot + Vec3::new(east as f32, up as f32, south as f32);
+        commands.spawn((
+            HomeScene,
+            VaultCard(index),
+            label_at(point, &theme, &line, UiTheme::PRIMARY_TEXT),
+            VaultCardLine(line.clone()),
+        ));
     }
 }
 
@@ -1235,6 +1432,10 @@ pub(super) fn map_point([x, south]: [i32; 2], altitude: f32) -> Vec3 {
     Vec3::new(x as f32, altitude, south as f32)
 }
 
+fn map_point_f32([x, south]: [f32; 2], altitude: f32) -> Vec3 {
+    Vec3::new(x, altitude, south)
+}
+
 pub(super) fn box_size([width, depth, height]: [i32; 3]) -> Vec3 {
     Vec3::new(width as f32, height as f32, depth as f32)
 }
@@ -1297,7 +1498,11 @@ mod tests {
     use af_home::{
         command::{HomeAction, Prompt},
         sim::HomeSim,
-        testkit::{Staged, from_state, refusal, staged, state_of},
+        testkit::{
+            Staged, act, from_state, home, refusal, run_to_tick, staged, start_day1, state_of,
+        },
+        time::{TICKS_PER_DAY, dawn_of, dusk_of},
+        trace::run_to_block,
     };
     use bevy::{camera::primitives::MeshAabb, text::FontSize};
 
@@ -1893,5 +2098,193 @@ mod tests {
             .single(world)
             .unwrap()[0];
         assert_eq!(world.get::<Text>(plate).unwrap().0, "Out");
+    }
+
+    /// Home with Long Count proved at the dusk of day 10 and the Tender card open, nothing filed.
+    fn tender_open() -> HomeSim {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dusk_of(10) + 1);
+        assert!(sim.ledger().prompts.contains(&Prompt::Tender));
+        assert!(sim.ledger().tenders.is_empty());
+        sim
+    }
+
+    /// `tender_open` with Planet filed by the player at the dusk of day 10.
+    fn planet_filed() -> HomeSim {
+        let mut sim = tender_open();
+        let events = act(&mut sim, HomeAction::FileTender { area: Area::Planet });
+        assert_eq!(refusal(&events), None);
+        assert_eq!(sim.ledger().tenders.len(), 1);
+        sim
+    }
+
+    /// `planet_filed`, run to noon of day 12: the rival filed at the dawn of day 11.
+    fn day_twelve() -> HomeSim {
+        let mut sim = planet_filed();
+        run_to_tick(&mut sim, dawn_of(12) + TICKS_PER_DAY / 2);
+        let ledger = sim.ledger();
+        assert_eq!(ledger.tenders.len(), 2);
+        assert_eq!(ledger.tenders[1].faction, Faction::Ironcrown);
+        assert_eq!(ledger.tenders[1].day_filed, 11);
+        assert!(ledger.weighing.as_ref().is_some_and(|w| w.report.is_none()));
+        sim
+    }
+
+    fn ring_visibility(app: &mut App) -> Visibility {
+        let world = app.world_mut();
+        *world
+            .query_filtered::<&Visibility, With<FallowRing>>()
+            .single(world)
+            .unwrap()
+    }
+
+    /// Each flagship impostor's visibility and its (east, south) point, in `fallow.flagships` order.
+    fn flagships(app: &mut App) -> Vec<(Visibility, [f32; 2])> {
+        let world = app.world_mut();
+        let mut found: Vec<(u8, Visibility, [f32; 2])> = world
+            .query::<(&FlagshipImpostor, &Visibility, &Transform)>()
+            .iter(world)
+            .map(|(flagship, visibility, transform)| {
+                let at = transform.translation;
+                (flagship.0, *visibility, [at.x, at.z])
+            })
+            .collect();
+        found.sort_by_key(|(index, ..)| *index);
+        assert_eq!(found.len(), 2);
+        found
+            .into_iter()
+            .map(|(_, visibility, point)| (visibility, point))
+            .collect()
+    }
+
+    /// Each Vault card's index and the text it shows, in index order.
+    fn vault_cards(app: &mut App) -> Vec<(u8, String)> {
+        let mut cards = app.world_mut().query::<(&VaultCard, &Children)>();
+        let world = app.world();
+        let mut found: Vec<(u8, String)> = cards
+            .iter(world)
+            .map(|(card, children)| {
+                let text = children
+                    .iter()
+                    .find_map(|child| world.get::<Text>(child))
+                    .expect("a Vault card shows its line");
+                (card.0, text.0.clone())
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn the_ring_lights_when_the_tender_is_filed() {
+        let mut app = props_app(tender_open());
+        assert_eq!(ring_visibility(&mut app), Visibility::Hidden);
+        assert!(vault_cards(&mut app).is_empty());
+
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::FileTender { area: Area::Planet });
+        for _ in 0..5 {
+            app.update();
+        }
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert_eq!(refusal(sim.events()), None);
+        assert_eq!(sim.ledger().tenders.len(), 1);
+        assert_eq!(ring_visibility(&mut app), Visibility::Visible);
+        // The flagships wait for the rival's Tender.
+        assert!(
+            flagships(&mut app)
+                .iter()
+                .all(|(visibility, _)| *visibility == Visibility::Hidden)
+        );
+        assert_eq!(
+            vault_cards(&mut app),
+            [(0, "Tidewardens: Planet, Fallow Trim".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_impostors_show_from_the_rival_and_stand_at_the_ring_at_the_call() {
+        // Noon of day 12 is 360 of the 960 ticks from the dawn of day 11 to the dawn of day 15:
+        // 375 thousandths of each 80 m slide, 30 m in from the rim.
+        let mut app = props_app(day_twelve());
+        assert_eq!(
+            flagships(&mut app),
+            [
+                (Visibility::Visible, [1_310.0, -250.0]),
+                (Visibility::Visible, [1_690.0, -250.0]),
+            ]
+        );
+        assert_eq!(ring_visibility(&mut app), Visibility::Visible);
+
+        let mut called = planet_filed();
+        run_to_block(&mut called, TICKS_PER_DAY * 5);
+        assert!(called.ledger().prompts.contains(&Prompt::Call));
+        assert!(called.tick() >= dawn_of(15));
+        let mut app = props_app(called);
+        let ring_points: Vec<_> = builtin_table()
+            .fallow
+            .flagships
+            .iter()
+            .map(|flagship| {
+                (
+                    Visibility::Visible,
+                    flagship.ring.map(|metres| metres as f32),
+                )
+            })
+            .collect();
+        assert_eq!(flagships(&mut app), ring_points);
+    }
+
+    #[test]
+    fn the_vault_carries_both_tender_cards_after_the_rival() {
+        let mut app = props_app(day_twelve());
+        assert_eq!(
+            vault_cards(&mut app),
+            [
+                (0, "Tidewardens: Planet, Fallow Trim".to_owned()),
+                (1, "Ironcrown: People, Season Board".to_owned()),
+            ]
+        );
+        let table = builtin_table();
+        let vault = table.place_box(Place::Vault);
+        let foot = map_point(vault.centre_m, table.deck.top_alt_m as f32);
+        let world = app.world_mut();
+        let mut anchors: Vec<(u8, Vec3)> = world
+            .query::<(&VaultCard, &WorldAnchor)>()
+            .iter(world)
+            .map(|(card, anchor)| (card.0, anchor.0))
+            .collect();
+        anchors.sort_by_key(|(index, _)| *index);
+        let hung: Vec<(u8, Vec3)> = table
+            .vault
+            .card_offsets
+            .iter()
+            .zip(0..)
+            .map(|(&[east, south, up], index)| {
+                (
+                    index,
+                    foot + Vec3::new(east as f32, up as f32, south as f32),
+                )
+            })
+            .collect();
+        assert_eq!(anchors, hung);
+    }
+
+    #[test]
+    fn the_flagships_leave_once_the_report_is_in_and_the_ring_and_cards_stay() {
+        let sim = staged_save("say_people_win");
+        let weighing = sim.ledger().weighing.as_ref().unwrap();
+        assert!(weighing.report.is_some());
+        let mut app = props_app(sim);
+        assert!(
+            flagships(&mut app)
+                .iter()
+                .all(|(visibility, _)| *visibility == Visibility::Hidden)
+        );
+        assert_eq!(ring_visibility(&mut app), Visibility::Visible);
+        assert_eq!(vault_cards(&mut app).len(), 2);
     }
 }
