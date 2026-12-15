@@ -170,7 +170,7 @@ mod tests {
         testkit,
         time::dusk_of,
     };
-    use af_cards::use_row::Area;
+    use af_cards::{testkit::test_pack, use_row::Area};
     use af_sim::ids::Faction;
     fn log() -> HomeLog {
         HomeLog::new(
@@ -201,6 +201,19 @@ mod tests {
                 "aetherfall-home-log 1 data={:016x} pack=none",
                 log.data_hash
             )
+        );
+        assert_eq!(HomeLog::from_text(&text).unwrap(), log);
+    }
+    #[test]
+    fn a_home_log_carries_its_pack_hash() {
+        let sim = testkit::home_with(HomeData::builtin().unwrap(), log().setup, Some(test_pack()));
+        let pack_hash = sim.pack().map(|p| p.pack.content_hash.clone());
+        let log = HomeLog::new(sim.data().hash(), pack_hash, sim.setup().clone());
+        let text = log.to_text();
+        let header = text.lines().next().unwrap();
+        assert!(
+            header.ends_with(&format!(" pack={}", test_pack().pack.content_hash)),
+            "{header}"
         );
         assert_eq!(HomeLog::from_text(&text).unwrap(), log);
     }

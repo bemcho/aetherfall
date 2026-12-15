@@ -13,7 +13,7 @@ use crate::{
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
     weighing,
 };
-use af_cards::pack::SlicePack;
+use af_cards::pack::{PackStamp, SlicePack};
 use af_sim::hash::Fnv64;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -34,6 +34,27 @@ impl std::fmt::Display for HomeSetupError {
     }
 }
 impl std::error::Error for HomeSetupError {}
+
+/// Refuses a save made with a pack of other content than the installed one (HA 3.16). No pack
+/// on both sides is a match.
+fn check_pack(
+    saved: Option<&PackStamp>,
+    installed: Option<&SlicePack>,
+) -> Result<(), HomeSetupError> {
+    let saved = saved.map(|stamp| stamp.content_hash.as_str());
+    let installed = installed.map(|pack| pack.pack.content_hash.as_str());
+    if saved == installed {
+        return Ok(());
+    }
+    Err(HomeSetupError {
+        message: format!(
+            "save was made with pack {}, the installed pack is {}",
+            saved.unwrap_or("none"),
+            installed.unwrap_or("none")
+        ),
+    })
+}
+
 pub struct HomeSim {
     data: HomeData,
     setup: HomeSetup,
@@ -101,7 +122,8 @@ impl HomeSim {
     }
 
     /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
-    /// Refuses a save of another format or game, or one made with other home data (H48).
+    /// Refuses a save of another format or game, or one made with other home data or another
+    /// pack (H48).
     pub fn from_save(
         data: HomeData,
         save: SaveFile,
@@ -109,6 +131,7 @@ impl HomeSim {
     ) -> Result<Self, HomeSetupError> {
         save.check_loadable(data.hash())
             .map_err(|message| HomeSetupError { message })?;
+        check_pack(save.state.ledger.pack.as_ref(), pack.as_ref())?;
         Ok(Self::from_state(data, save.setup, save.state, pack))
     }
 
