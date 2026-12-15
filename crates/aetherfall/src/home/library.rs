@@ -1,33 +1,51 @@
 //! The leads card at a question's Trial and the label pill it shares with the tree wall (M16 Task
-//! 11; V3 L6055, MOCK TrialLeads). The Library's page joins them in M16 Task 12.
+//! 11; V3 L6055, MOCK TrialLeads), and the Library (M16 Task 12; V3 L6058, MOCK Library).
 //!
-//! The card follows the ledger: it shows while the Leads prompt is open, after a load too, with one
-//! column per drawn lead. "Pick" sends `PickLead`; then the buttons go, and Close dismisses the
-//! prompt. Esc puts the card aside with no command, and a click on the question's Bench hall brings
-//! it back.
+//! The Library opens from its marker over the Tally Wall and from the board's proved line. Its list
+//! holds the pack's classics and the proved card; its page is the chosen card's `card_page`.
+//!
+//! The leads card follows the ledger: it shows while the Leads prompt is open, after a load too,
+//! with one column per drawn lead. "Pick" sends `PickLead`; then the buttons go, and Close dismisses
+//! the prompt. Esc puts the card aside with no command, and a click on the question's Bench hall
+//! brings it back.
 
+use af_cards::card::Card;
 use af_home::{
     command::{HomeAction, Prompt},
     ledger::{Ledger, Project},
     question::QuestionJob,
     sim::HomeSim,
 };
-use bevy::{input::InputSystems, prelude::*, text::LineBreak, ui_widgets::Activate};
+use bevy::{
+    input::InputSystems,
+    picking::{
+        hover::{HoverMap, Hovered},
+        pointer::PointerId,
+    },
+    prelude::*,
+    text::LineBreak,
+    ui_widgets::{Activate, Button, ScrollArea},
+};
+use gt_camera::OrbitCameraMouse;
 use gt_settings::{SettingsSystems, settings_closed};
 
 use super::{
     HomeScene, HomeSystems,
-    driver::{HomeGame, HomeLook},
+    browser::follow_link,
+    driver::{HomeGame, HomeLook, HomePack},
+    hud_model::proved_card,
     input::ShelfTool,
     layout::Place,
     pick::HomeSelection,
-    reading::{LabelPillKind, LeadView, lead_view},
+    reading::{LabelPillKind, LeadView, PageLine, card_page, lead_view},
     text::{HomeText, bench_title, play_name, question_label},
 };
 use crate::{
     AppState,
+    args::Flags,
     pause::pause_closed,
-    ui_theme::{PILL_RADIUS, UiFont, UiTheme, card_spec, surface},
+    ui_feedback::{Interactive, Skin},
+    ui_theme::{ButtonLook, PILL_RADIUS, SURFACE_BORDER_PX, UiFont, UiTheme, card_spec, surface},
     widgets,
 };
 
@@ -45,6 +63,16 @@ const PLAY_NAME_PX: f32 = 20.0;
 const LEAD_TEXT_PX: f32 = 15.0;
 // The home cards' height in the stack, above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
+
+// Look values from MOCK Library, with the list wide enough for the classics' pill on one line. The
+// Library covers the leads card when both are open.
+const LIBRARY_WIDTH_PX: f32 = 1300.0;
+const LIBRARY_HEIGHT_PERCENT: f32 = 86.0;
+const LIBRARY_Z: i32 = CARD_Z + 1;
+const SHELF_WIDTH_PX: f32 = 360.0;
+const SHELF_CARD_PAD: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(8.0));
+const SHELF_LINE_GAP_PX: f32 = 4.0;
+const RULE_PX: f32 = 2.0;
 
 // The pill fits the tree wall's narrow cards, so it is tighter than the mockups' pill.
 const PILL_PAD: UiRect = UiRect::axes(Val::Px(6.0), Val::Px(3.0));
@@ -90,9 +118,15 @@ struct LeadsView {
     told: bool,
 }
 
+/// Registers the leads card and the Library.
+pub(super) fn add_library(app: &mut App, flags: &Flags) {
+    add_leads_card(app);
+    add_library_panel(app, flags);
+}
+
 /// Registers the leads card. It reads the Table's selection and the shelf tool, which the input
 /// registers in play.
-pub(super) fn add_library(app: &mut App) {
+fn add_leads_card(app: &mut App) {
     app.init_resource::<LeadsView>()
         .init_resource::<HomeSelection>()
         .init_resource::<ShelfTool>()
@@ -285,13 +319,19 @@ impl CardLook<'_> {
     }
 
     fn quiet(&self, words: &str) -> impl Bundle {
-        widgets::label(
-            self.theme,
-            words,
-            widgets::SMALL_TEXT_PX,
-            UiFont::Body,
-            UiTheme::SECONDARY_TEXT,
-        )
+        self.small(words, UiFont::Body, UiTheme::SECONDARY_TEXT)
+    }
+
+    fn heading(&self, words: &str) -> impl Bundle {
+        self.small(words, UiFont::Heading, UiTheme::SECONDARY_TEXT)
+    }
+
+    fn metadata(&self, words: &str) -> impl Bundle {
+        self.small(words, UiFont::Mono, UiTheme::SECONDARY_TEXT)
+    }
+
+    fn small(&self, words: &str, role: UiFont, ink: Color) -> impl Bundle {
+        widgets::label(self.theme, words, widgets::SMALL_TEXT_PX, role, ink)
     }
 }
 
@@ -444,6 +484,777 @@ fn close_the_leads(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
     }
 }
 
+/// Asks for the Library, open on `card` or, with none, on the pack's first classic.
+#[derive(Event)]
+pub struct OpenLibrary {
+    pub card: Option<String>,
+}
+
+/// The "Library" label over the Tally Wall slab (H34).
+#[derive(Component)]
+pub struct LibraryMarker;
+
+/// The open Library: the card it shows and whether that card's original abstract is unfolded.
+#[derive(Component)]
+pub struct LibraryPanel {
+    card: Option<String>,
+    abstract_open: bool,
+}
+
+impl LibraryPanel {
+    fn opened_on(card: Option<String>) -> Self {
+        Self {
+            card,
+            abstract_open: false,
+        }
+    }
+
+    /// Another card starts with its abstract folded; the card already shown stays as it is.
+    fn turn_to(&mut self, card: &str) {
+        if self.card.as_deref() != Some(card) {
+            *self = Self::opened_on(Some(card.to_owned()));
+        }
+    }
+}
+
+/// One card on the Library's list, by its id.
+#[derive(Component)]
+pub struct ShelfItem(pub String);
+
+/// The button that unfolds and folds the original abstract, with the abstract's text.
+#[derive(Component)]
+pub struct AbstractToggle(String);
+
+/// The unfolded abstract's text.
+#[derive(Component)]
+struct AbstractBody;
+
+/// A card's source link, by its URL.
+#[derive(Component)]
+pub struct SourceLink(pub String);
+
+/// Why the last click on the source link opened nothing.
+#[derive(Component)]
+struct LinkError;
+
+#[derive(Component)]
+pub struct CloseLibrary;
+
+/// The Library's list, with the rows it shows.
+#[derive(Component, Default)]
+struct LibraryShelf(Vec<ShelfRow>);
+
+/// The Library's page, with the id of the card it shows.
+#[derive(Component, Default)]
+struct LibraryPage(Option<String>);
+
+/// Whether an agent plays, for whom a source link opens no browser.
+#[derive(Resource)]
+struct LibraryPlaytest(bool);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ShelfRow {
+    Heading(String),
+    Note(String),
+    Card(ShelfCard),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShelfCard {
+    id: String,
+    label: String,
+    name: String,
+    /// "beside <Founding card name>", on a classic.
+    beside: Option<String>,
+}
+
+fn add_library_panel(app: &mut App, flags: &Flags) {
+    app.insert_resource(LibraryPlaytest(flags.agent_playtest))
+        .add_observer(open_the_library)
+        .add_systems(
+            PreUpdate,
+            close_the_library_on_escape
+                .after(InputSystems)
+                .before(put_the_leads_aside_on_escape)
+                .before(SettingsSystems::Actions)
+                .run_if(in_state(AppState::Home))
+                .run_if(pause_closed)
+                .run_if(settings_closed())
+                .run_if(any_with_component::<LibraryPanel>),
+        )
+        .add_systems(
+            Update,
+            (
+                stock_the_shelf,
+                mark_the_chosen_card,
+                show_the_page,
+                fold_the_abstract,
+                light_the_hovered_link,
+            )
+                .chain()
+                .in_set(HomeSystems::Sync)
+                .run_if(any_with_component::<LibraryPanel>)
+                .run_if(resource_exists::<HomeGame>),
+        )
+        // The camera reads the wheel whatever lies under the pointer, so the Library takes it here.
+        .configure_sets(
+            PostUpdate,
+            OrbitCameraMouse.run_if(not(pointer_over_the_library)),
+        );
+}
+
+fn pointer_over_the_library(
+    hover: Option<Res<HoverMap>>,
+    panels: Query<(), With<LibraryPanel>>,
+    parents: Query<&ChildOf>,
+) -> bool {
+    hover
+        .as_deref()
+        .and_then(|hover| hover.get(&PointerId::Mouse))
+        .is_some_and(|hits| {
+            hits.keys().any(|&hit| {
+                panels.contains(hit)
+                    || parents
+                        .iter_ancestors(hit)
+                        .any(|parent| panels.contains(parent))
+            })
+        })
+}
+
+/// Opens the Library, in place of one already open.
+fn open_the_library(
+    open: On<OpenLibrary>,
+    mut commands: Commands,
+    panels: Query<Entity, With<LibraryPanel>>,
+    pack: Res<HomePack>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    despawn_library(&mut commands, &panels);
+    let card = open.card.clone().or_else(|| first_classic(&pack));
+    let look = CardLook {
+        theme: &theme,
+        text: &look.text,
+    };
+    spawn_library(&mut commands, &look, LibraryPanel::opened_on(card));
+}
+
+fn first_classic(pack: &HomePack) -> Option<String> {
+    let pack = pack.0.as_ref().ok()?;
+    pack.primers().first().map(|card| card.id.clone())
+}
+
+fn despawn_library(commands: &mut Commands, panels: &Query<Entity, With<LibraryPanel>>) {
+    for panel in panels {
+        commands.entity(panel).despawn();
+    }
+}
+
+/// Esc is spent here, so it neither puts the leads aside nor opens the pause menu.
+fn close_the_library_on_escape(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    panels: Query<Entity, With<LibraryPanel>>,
+    mut commands: Commands,
+) {
+    if keys.clear_just_pressed(KeyCode::Escape) {
+        despawn_library(&mut commands, &panels);
+    }
+}
+
+fn close_the_library(
+    _activate: On<Activate>,
+    panels: Query<Entity, With<LibraryPanel>>,
+    mut commands: Commands,
+) {
+    despawn_library(&mut commands, &panels);
+}
+
+/// The panel takes the pointer, so a click on it never reaches the Table below.
+fn spawn_library(commands: &mut Commands, look: &CardLook, panel: LibraryPanel) {
+    let root = Node {
+        position_type: PositionType::Absolute,
+        left: Val::Percent(50.0),
+        top: Val::Percent(50.0),
+        width: Val::Px(LIBRARY_WIDTH_PX),
+        max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
+        height: Val::Percent(LIBRARY_HEIGHT_PERCENT),
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(CARD_GAP_PX),
+        padding: UiRect::all(Val::Px(CARD_PAD_PX)),
+        ..default()
+    };
+    commands
+        .spawn((
+            HomeScene,
+            panel,
+            widgets::panel_at(root),
+            UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
+            GlobalZIndex(LIBRARY_Z),
+        ))
+        .insert(Pickable::default())
+        .with_children(|face| {
+            spawn_library_heading(face, look);
+            spawn_library_columns(face);
+        });
+}
+
+fn spawn_library_heading(face: &mut ChildSpawnerCommands, look: &CardLook) {
+    let bar = Node {
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(CARD_GAP_PX),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    let gap = Node {
+        flex_grow: 1.0,
+        ..default()
+    };
+    face.spawn((bar, Pickable::IGNORE)).with_children(|bar| {
+        bar.spawn(look.title(look.text.line("library.title"), TITLE_PX));
+        bar.spawn(look.quiet(look.text.line("library.place")));
+        bar.spawn((gap, Pickable::IGNORE));
+        let close = look.text.line("library.close");
+        bar.spawn(widgets::button(look.theme, close, CloseLibrary))
+            .observe(close_the_library);
+    });
+}
+
+/// The list on the left and the chosen card's page on the right, each scrolling by itself. The
+/// systems fill them.
+fn spawn_library_columns(face: &mut ChildSpawnerCommands) {
+    let columns = Node {
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_height: Val::Px(0.0),
+        column_gap: Val::Px(COLUMN_GAP_PX),
+        ..default()
+    };
+    let shelf = Node {
+        width: Val::Px(SHELF_WIDTH_PX),
+        flex_shrink: 0.0,
+        border: UiRect::right(Val::Px(SURFACE_BORDER_PX)),
+        padding: UiRect::right(Val::Px(COLUMN_PAD_PX)),
+        ..scroll_column()
+    };
+    let page = Node {
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_width: Val::Px(0.0),
+        ..scroll_column()
+    };
+    face.spawn((columns, Pickable::IGNORE))
+        .with_children(|columns| {
+            columns.spawn((
+                LibraryShelf::default(),
+                ScrollArea,
+                shelf,
+                BorderColor::all(UiTheme::PANEL_BORDER),
+                Pickable::default(),
+            ));
+            columns.spawn((
+                LibraryPage::default(),
+                ScrollArea,
+                page,
+                Pickable::default(),
+            ));
+        });
+}
+
+fn scroll_column() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+        overflow: Overflow::scroll_y(),
+        ..default()
+    }
+}
+
+/// Draws the list again when its rows change, as when the question is proved with the Library open.
+fn stock_the_shelf(
+    mut commands: Commands,
+    mut shelves: Query<(Entity, &mut LibraryShelf)>,
+    pack: Res<HomePack>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    let look = CardLook {
+        theme: &theme,
+        text: &look.text,
+    };
+    let wanted = shelf_rows(&pack, &game.sim, look.text);
+    for (entity, mut shelf) in &mut shelves {
+        if shelf.0 == wanted {
+            continue;
+        }
+        shelf.0.clone_from(&wanted);
+        commands
+            .entity(entity)
+            .despawn_children()
+            .with_children(|rows| {
+                for row in &wanted {
+                    spawn_shelf_row(rows, &look, row);
+                }
+            });
+    }
+}
+
+/// The classics, then the proved card; a line in place of what is not there.
+fn shelf_rows(pack: &HomePack, sim: &HomeSim, text: &HomeText) -> Vec<ShelfRow> {
+    let line = |key| text.line(key).to_owned();
+    let Ok(pack) = &pack.0 else {
+        return vec![ShelfRow::Note(line("library.no_pack"))];
+    };
+    let shelved = |card: &Card| ShelfRow::Card(ShelfCard::of(card, sim, text));
+    let classics = pack.primers();
+    let mut rows = if classics.is_empty() {
+        vec![ShelfRow::Note(line("library.no_classics"))]
+    } else {
+        vec![
+            ShelfRow::Note(line("library.hint")),
+            ShelfRow::Heading(line("library.classics")),
+        ]
+    };
+    rows.extend(classics.into_iter().map(shelved));
+    if let Some(card) = proved_card(sim.ledger()).and_then(|id| pack.card(id)) {
+        rows.push(ShelfRow::Heading(line("library.proved")));
+        rows.push(shelved(card));
+    }
+    rows
+}
+
+impl ShelfCard {
+    fn of(card: &Card, sim: &HomeSim, text: &HomeText) -> Self {
+        let founding = card
+            .game
+            .as_ref()
+            .and_then(|game| game.primer_of.as_deref());
+        let label = if founding.is_some() {
+            "primer_label"
+        } else {
+            "real_science"
+        };
+        Self {
+            id: card.id.clone(),
+            label: text.line(label).to_owned(),
+            name: card
+                .game
+                .as_ref()
+                .map_or_else(|| card.id.clone(), |game| game.name.clone()),
+            beside: founding.map(|id| beside_line(id, sim, text)),
+        }
+    }
+}
+
+fn beside_line(founding: &str, sim: &HomeSim, text: &HomeText) -> String {
+    let name = sim
+        .data()
+        .entry(founding)
+        .map_or(founding, |entry| entry.name.as_str());
+    text.line("library.beside").replace("{name}", name)
+}
+
+fn spawn_shelf_row(shelf: &mut ChildSpawnerCommands, look: &CardLook, row: &ShelfRow) {
+    match row {
+        ShelfRow::Heading(words) => {
+            shelf.spawn(look.heading(words));
+        }
+        ShelfRow::Note(words) => spawn_wrapped(shelf, look.quiet(words)),
+        ShelfRow::Card(card) => spawn_shelf_card(shelf, look, card),
+    }
+}
+
+fn spawn_shelf_card(shelf: &mut ChildSpawnerCommands, look: &CardLook, card: &ShelfCard) {
+    let node = Node {
+        row_gap: Val::Px(SHELF_LINE_GAP_PX),
+        padding: SHELF_CARD_PAD,
+        ..block()
+    };
+    shelf
+        .spawn((
+            Button,
+            ShelfItem(card.id.clone()),
+            Interactive,
+            Skin::Card { chosen: false },
+            node,
+        ))
+        .observe(choose_the_card)
+        .with_children(|face| {
+            spawn_label_pill(face, look.theme, LabelPillKind::Real, &card.label);
+            spawn_wrapped(face, look.body(&card.name));
+            if let Some(beside) = &card.beside {
+                spawn_wrapped(face, look.quiet(beside));
+            }
+        });
+}
+
+fn choose_the_card(
+    activate: On<Activate>,
+    items: Query<&ShelfItem>,
+    mut panels: Query<&mut LibraryPanel>,
+) {
+    let Ok(item) = items.get(activate.entity) else {
+        return;
+    };
+    for mut panel in &mut panels {
+        panel.turn_to(&item.0);
+    }
+}
+
+/// The card on the page wears the brass rim on the list.
+fn mark_the_chosen_card(panels: Query<&LibraryPanel>, mut items: Query<(&ShelfItem, &mut Skin)>) {
+    let Ok(panel) = panels.single() else {
+        return;
+    };
+    for (item, mut skin) in &mut items {
+        skin.set_if_neq(Skin::Card {
+            chosen: panel.card.as_ref() == Some(&item.0),
+        });
+    }
+}
+
+/// Draws the page again, from its top, when the panel turns to another card.
+fn show_the_page(
+    mut commands: Commands,
+    panels: Query<&LibraryPanel>,
+    mut pages: Query<(Entity, &mut LibraryPage, &mut ScrollPosition)>,
+    pack: Res<HomePack>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    let Ok(panel) = panels.single() else {
+        return;
+    };
+    for (entity, mut page, mut scroll) in &mut pages {
+        if page.0 == panel.card {
+            continue;
+        }
+        page.0.clone_from(&panel.card);
+        *scroll = ScrollPosition::default();
+        let mut column = commands.entity(entity);
+        column.despawn_children();
+        let Some(id) = &panel.card else {
+            continue;
+        };
+        let Some(card) = real_card(&pack, id) else {
+            warn!("Home library: the pack has no page for {id}");
+            continue;
+        };
+        info!("{}", opened_line(id));
+        let look = CardLook {
+            theme: &theme,
+            text: &look.text,
+        };
+        column.with_children(|column| spawn_page(column, &look, card));
+    }
+}
+
+/// The card `id`, when the pack loaded and holds it with the real half its page is made of.
+fn real_card<'a>(pack: &'a HomePack, id: &str) -> Option<&'a Card> {
+    let card = pack.0.as_ref().ok()?.card(id)?;
+    card.real.is_some().then_some(card)
+}
+
+/// The log line the walks read: "Home library: opened <card id>".
+fn opened_line(card: &str) -> String {
+    format!("Home library: opened {card}")
+}
+
+/// `card_page`'s lines in their order, with one heading over the terms and the uses side by side
+/// (MOCK Library).
+fn spawn_page(column: &mut ChildSpawnerCommands, look: &CardLook, card: &Card) {
+    let page = card_page(card, look.text);
+    let is_term = |line: &PageLine| matches!(line, PageLine::Term { .. });
+    let is_use = |line: &PageLine| matches!(line, PageLine::Use { .. });
+    let first_term = page.iter().position(is_term);
+    let first_use = page.iter().position(is_use).unwrap_or(page.len());
+    let (lines, uses) = page.split_at(first_use);
+    for (index, line) in lines.iter().enumerate() {
+        if Some(index) == first_term {
+            column.spawn(look.heading(look.text.line("heading_terms")));
+        }
+        spawn_page_line(column, look, line);
+    }
+    if uses.is_empty() {
+        return;
+    }
+    let row = Node {
+        column_gap: Val::Px(CARD_GAP_PX),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    column.spawn((row, Pickable::IGNORE)).with_children(|row| {
+        for line in uses {
+            spawn_page_line(row, look, line);
+        }
+    });
+}
+
+fn spawn_page_line(parent: &mut ChildSpawnerCommands, look: &CardLook, line: &PageLine) {
+    match line {
+        PageLine::Label { kind, text } => spawn_label_pill(parent, look.theme, *kind, text),
+        PageLine::Title(words) => spawn_wrapped(parent, look.title(words, PLAY_NAME_PX)),
+        PageLine::Byline(words) | PageLine::Status(words) => {
+            spawn_wrapped(parent, look.metadata(words));
+        }
+        PageLine::Section { heading, body } => spawn_section(parent, look, heading, body),
+        PageLine::FoldedAbstract { label, body } => {
+            spawn_folded_abstract(parent, look, label, body);
+        }
+        PageLine::Term { word, meaning } => {
+            spawn_wrapped(parent, look.body(&format!("{word}: {meaning}")));
+        }
+        PageLine::Note(words) | PageLine::Credit(words) => {
+            spawn_wrapped(parent, look.quiet(words));
+        }
+        PageLine::Link(url) => spawn_source_link(parent, look, url),
+        PageLine::Rule => spawn_rule(parent),
+        PageLine::Bridge(words) => spawn_wrapped(parent, look.body(words)),
+        PageLine::Use {
+            heading,
+            first_use,
+            measures,
+            weighed,
+        } => spawn_use(parent, look, heading, first_use, measures, weighed),
+    }
+}
+
+/// A column of a page or a list that keeps its height in the scrolling column around it.
+fn block() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
+fn spawn_section(parent: &mut ChildSpawnerCommands, look: &CardLook, heading: &str, body: &str) {
+    parent
+        .spawn((block(), Pickable::IGNORE))
+        .with_children(|section| {
+            section.spawn(look.heading(heading));
+            spawn_wrapped(section, look.body(body));
+        });
+}
+
+/// The thick line between the real half and the invented one.
+fn spawn_rule(parent: &mut ChildSpawnerCommands) {
+    let line = Node {
+        height: Val::Px(RULE_PX),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    parent.spawn((
+        line,
+        BackgroundColor(UiTheme::SECONDARY_TEXT),
+        Pickable::IGNORE,
+    ));
+}
+
+fn spawn_use(
+    row: &mut ChildSpawnerCommands,
+    look: &CardLook,
+    heading: &str,
+    first_use: &str,
+    measures: &str,
+    weighed: &str,
+) {
+    let mut node = Node {
+        flex_direction: FlexDirection::Column,
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_width: Val::Px(0.0),
+        row_gap: Val::Px(SHELF_LINE_GAP_PX),
+        padding: SHELF_CARD_PAD,
+        ..default()
+    };
+    let raised = surface(&card_spec(false, false), &mut node);
+    row.spawn((node, raised, Pickable::IGNORE))
+        .with_children(|face| {
+            spawn_wrapped(face, look.body(heading));
+            spawn_wrapped(face, look.quiet(first_use));
+            spawn_wrapped(face, look.metadata(measures));
+            spawn_wrapped(face, look.small(weighed, UiFont::Body, UiTheme::ACCENT));
+        });
+}
+
+/// The fold of the original abstract, closed: its button alone (owner decision 2026-12-11).
+fn spawn_folded_abstract(
+    parent: &mut ChildSpawnerCommands,
+    look: &CardLook,
+    label: &str,
+    body: &str,
+) {
+    let fold = Node {
+        row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+        ..block()
+    };
+    let button = Node {
+        align_self: AlignSelf::FlexStart,
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(PILL_GAP_PX),
+        padding: SHELF_CARD_PAD,
+        ..default()
+    };
+    parent
+        .spawn((fold, Pickable::IGNORE))
+        .with_children(|fold| {
+            fold.spawn((
+                Button,
+                AbstractToggle(body.to_owned()),
+                Interactive,
+                Skin::Button(ButtonLook::Slate),
+                button,
+            ))
+            .observe(toggle_the_abstract)
+            .with_children(|face| spawn_toggle_face(face, look, &CHEVRON_RIGHT, label));
+        });
+}
+
+fn spawn_toggle_face(
+    face: &mut ChildSpawnerCommands,
+    look: &CardLook,
+    chevron: &[Segment],
+    words: &str,
+) {
+    spawn_icon(face, StrokeIcon, chevron, UiTheme::PRIMARY_TEXT);
+    face.spawn(look.small(words, UiFont::BodyMedium, UiTheme::PRIMARY_TEXT));
+}
+
+fn toggle_the_abstract(_activate: On<Activate>, mut panels: Query<&mut LibraryPanel>) {
+    for mut panel in &mut panels {
+        panel.abstract_open = !panel.abstract_open;
+    }
+}
+
+/// Brings the fold in line with the panel. The button stays, so it keeps the keyboard focus, and so
+/// does the rest of the page with its scroll position.
+fn fold_the_abstract(
+    mut commands: Commands,
+    panels: Query<&LibraryPanel>,
+    toggles: Query<(Entity, &AbstractToggle, &ChildOf)>,
+    bodies: Query<Entity, With<AbstractBody>>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    let (Ok(panel), Ok((toggle, abstract_text, fold))) = (panels.single(), toggles.single()) else {
+        return;
+    };
+    let shown = !bodies.is_empty();
+    if shown == panel.abstract_open {
+        return;
+    }
+    let look = CardLook {
+        theme: &theme,
+        text: &look.text,
+    };
+    let (chevron, key) = if panel.abstract_open {
+        (&CHEVRON_DOWN, "hide_original_abstract")
+    } else {
+        (&CHEVRON_RIGHT, "show_original_abstract")
+    };
+    commands
+        .entity(toggle)
+        .despawn_children()
+        .with_children(|face| spawn_toggle_face(face, &look, chevron, look.text.line(key)));
+    for body in &bodies {
+        commands.entity(body).despawn();
+    }
+    if panel.abstract_open {
+        commands
+            .spawn((
+                ChildOf(fold.parent()),
+                AbstractBody,
+                look.body(&abstract_text.0),
+            ))
+            .insert(TextLayout::linebreak(LineBreak::WordBoundary));
+    }
+}
+
+/// The URL in full as a link, over the word that it opens in the browser.
+fn spawn_source_link(parent: &mut ChildSpawnerCommands, look: &CardLook, url: &str) {
+    let link = Node {
+        align_self: AlignSelf::FlexStart,
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(PILL_GAP_PX),
+        ..default()
+    };
+    parent
+        .spawn((block(), Pickable::IGNORE))
+        .with_children(|lines| {
+            lines
+                .spawn((Button, SourceLink(url.to_owned()), Interactive, link))
+                .observe(follow_the_source_link)
+                .with_children(|face| {
+                    spawn_icon(face, StrokeIcon, &LINK_ARROW, UiTheme::ACCENT);
+                    let words = look.small(url, UiFont::Mono, UiTheme::ACCENT);
+                    face.spawn(words)
+                        .insert(TextLayout::linebreak(LineBreak::WordOrCharacter));
+                });
+            lines.spawn(look.quiet(look.text.line("opens_in_browser")));
+        });
+}
+
+/// Follows the link and shows under it why it did not open, in place of an earlier click's reason.
+fn follow_the_source_link(
+    activate: On<Activate>,
+    links: Query<(&SourceLink, &ChildOf)>,
+    earlier: Query<Entity, With<LinkError>>,
+    playtest: Res<LibraryPlaytest>,
+    theme: Res<UiTheme>,
+    mut commands: Commands,
+) {
+    let Ok((link, lines)) = links.get(activate.entity) else {
+        return;
+    };
+    for error in &earlier {
+        commands.entity(error).despawn();
+    }
+    if let Err(error) = follow_link(&link.0, playtest.0) {
+        commands
+            .spawn((
+                ChildOf(lines.parent()),
+                LinkError,
+                widgets::label(
+                    &theme,
+                    error,
+                    widgets::SMALL_TEXT_PX,
+                    UiFont::Body,
+                    UiTheme::DANGER,
+                ),
+            ))
+            .insert(TextLayout::linebreak(LineBreak::WordBoundary));
+    }
+}
+
+/// The source links the pointer has just entered or left.
+type NewlyHoveredLinks<'w, 's> =
+    Query<'w, 's, (Entity, &'static Hovered), (With<SourceLink>, Changed<Hovered>)>;
+
+/// The link's words and icon take the hover colour with the pointer on them.
+fn light_the_hovered_link(
+    links: NewlyHoveredLinks,
+    children: Query<&Children>,
+    mut words: Query<&mut TextColor>,
+    mut bars: Query<&mut BackgroundColor, With<IconBar>>,
+) {
+    for (link, hovered) in &links {
+        let ink = if hovered.get() {
+            UiTheme::LINK_HOVER
+        } else {
+            UiTheme::ACCENT
+        };
+        for part in children.iter_descendants(link) {
+            if let Ok(mut colour) = words.get_mut(part) {
+                colour.0 = ink;
+            }
+            if let Ok(mut colour) = bars.get_mut(part) {
+                colour.0 = ink;
+            }
+        }
+    }
+}
+
 /// A pill saying whether the words beside it are real science or Aetherfall fiction (H51).
 #[derive(Component)]
 pub(super) struct LabelPill(pub LabelPillKind);
@@ -503,6 +1314,33 @@ const SPARK: [Segment; 8] = [
     [Vec2::new(5.5, 5.5), Vec2::new(7.0, 1.0)],
 ];
 
+const CHEVRON_RIGHT: [Segment; 2] = [
+    [Vec2::new(5.0, 2.5), Vec2::new(9.5, 7.0)],
+    [Vec2::new(9.5, 7.0), Vec2::new(5.0, 11.5)],
+];
+const CHEVRON_DOWN: [Segment; 2] = [
+    [Vec2::new(2.5, 5.0), Vec2::new(7.0, 9.5)],
+    [Vec2::new(7.0, 9.5), Vec2::new(11.5, 5.0)],
+];
+// An arrow leaving an open box: the arrow, then the box.
+const LINK_ARROW: [Segment; 7] = [
+    [Vec2::new(6.0, 8.0), Vec2::new(12.0, 2.0)],
+    [Vec2::new(8.0, 2.0), Vec2::new(12.0, 2.0)],
+    [Vec2::new(12.0, 2.0), Vec2::new(12.0, 6.0)],
+    [Vec2::new(5.5, 3.5), Vec2::new(2.5, 3.5)],
+    [Vec2::new(2.5, 3.5), Vec2::new(2.5, 11.5)],
+    [Vec2::new(2.5, 11.5), Vec2::new(10.5, 11.5)],
+    [Vec2::new(10.5, 11.5), Vec2::new(10.5, 8.5)],
+];
+
+/// A button's or a link's stroke icon.
+#[derive(Component)]
+struct StrokeIcon;
+
+/// One bar of an icon, drawn in the icon's ink.
+#[derive(Component)]
+struct IconBar;
+
 impl PillStroke {
     fn segments(self) -> &'static [Segment] {
         match self {
@@ -539,7 +1377,7 @@ pub(super) fn spawn_label_pill(
             Pickable::IGNORE,
         ))
         .with_children(|face| {
-            spawn_pill_stroke(face, paint.stroke, paint.ink);
+            spawn_icon(face, paint.stroke, paint.stroke.segments(), paint.ink);
             face.spawn(widgets::label(
                 theme,
                 text,
@@ -550,17 +1388,24 @@ pub(super) fn spawn_label_pill(
         });
 }
 
-fn spawn_pill_stroke(face: &mut ChildSpawnerCommands, stroke: PillStroke, ink: Color) {
+/// Spawns the icon that `marker` names, drawn with `segments` in `ink`.
+fn spawn_icon(
+    face: &mut ChildSpawnerCommands,
+    marker: impl Component,
+    segments: &[Segment],
+    ink: Color,
+) {
     let icon = Node {
         width: Val::Px(ICON_PX),
         height: Val::Px(ICON_PX),
         flex_shrink: 0.0,
         ..default()
     };
-    face.spawn((stroke, icon, Pickable::IGNORE))
+    face.spawn((marker, icon, Pickable::IGNORE))
         .with_children(|icon| {
-            for &segment in stroke.segments() {
+            for &segment in segments {
                 icon.spawn((
+                    IconBar,
                     segment_line(segment),
                     BackgroundColor(ink),
                     Pickable::IGNORE,
@@ -598,7 +1443,7 @@ pub(crate) mod question_homes {
         jobs::JobChoice,
         sim::{HomeSetup, HomeSim},
         testkit::{act, carried, home_with, refusal, run_to_tick, to_covenant},
-        time::dawn_of,
+        time::{dawn_of, dusk_of},
     };
     use af_sim::ids::Faction;
 
@@ -642,6 +1487,17 @@ pub(crate) mod question_homes {
         sim
     }
 
+    /// The first lead picked and proved at the dusk of day 25.
+    pub(crate) fn after_the_proof(pack: SlicePack) -> HomeSim {
+        let mut sim = at_the_trial(pack);
+        let card = sim.ledger().question.as_ref().unwrap().leads[0].clone();
+        let events = act(&mut sim, HomeAction::PickLead { card });
+        assert_eq!(refusal(&events), None);
+        run_to_tick(&mut sim, dusk_of(25) + 1);
+        assert!(sim.ledger().question.as_ref().unwrap().proved);
+        sim
+    }
+
     fn leads_open(sim: &HomeSim) -> bool {
         let prompts = &sim.ledger().prompts;
         prompts
@@ -654,6 +1510,11 @@ pub(crate) mod question_homes {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
+
+    /// Registers the module as a launch without flags does.
+    pub(crate) fn mount_library(app: &mut App) {
+        add_library(app, &crate::args::parse(&[]).unwrap());
+    }
 
     /// `root` and everything under it, depth first in child order.
     pub(crate) fn family(world: &World, root: Entity) -> Vec<Entity> {
@@ -733,7 +1594,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::{
-        fixtures::{assert_pill, family, texts_below},
+        fixtures::{assert_pill, family, mount_library, texts_below},
         question_homes::{at_the_trial, before_the_trial},
         *,
     };
@@ -749,7 +1610,7 @@ mod tests {
         "If neither is pressed by the next dawn, the first lead (Lead 1) is taken.";
 
     fn leads_app(sim: HomeSim) -> App {
-        let mut app = home_app_mounting(sim, add_library);
+        let mut app = home_app_mounting(sim, mount_library);
         app.insert_resource(HomePack(Ok(test_pack())));
         app.update();
         app
@@ -988,8 +1849,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pills_segments_run_between_their_points() {
-        for segment in BOOK.iter().chain(&SPARK) {
+    fn an_icons_segments_run_between_their_points() {
+        let icons = [
+            &BOOK[..],
+            &SPARK,
+            &CHEVRON_RIGHT,
+            &CHEVRON_DOWN,
+            &LINK_ARROW,
+        ];
+        for segment in &icons.concat() {
             let [from, to] = *segment;
             let (node, transform) = segment_line(*segment);
             let (Val::Px(left), Val::Px(top), Val::Px(width)) = (node.left, node.top, node.width)
@@ -1001,5 +1869,559 @@ mod tests {
             assert!((middle - reach).distance(from) < 0.01, "{segment:?}");
             assert!((middle + reach).distance(to) < 0.01, "{segment:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use af_cards::{pack::SlicePack, testkit::test_pack};
+    use af_home::{data::HomeData, testkit::home_with};
+    use bevy::{
+        camera::NormalizedRenderTarget,
+        input::{
+            mouse::{MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
+        },
+        picking::{
+            backend::HitData,
+            events::{Pointer, PointerScroll},
+            pointer::Location,
+        },
+        ui_widgets::ScrollAreaPlugin,
+        window::WindowRef,
+    };
+    use gt_camera::OrbitCamera;
+
+    use super::{
+        fixtures::{assert_pill, family, mount_library, texts_below},
+        question_homes::{SETUP, after_the_proof, at_the_trial},
+        *,
+    };
+    use crate::{
+        home::{
+            browser::launches,
+            home_app_mounting,
+            hud::{ProvedLineButton, add_hud},
+            live_home_app,
+        },
+        tests::{Scratch, tap},
+    };
+
+    const CLASSIC: &str = "Real science: a classic on a related question";
+    const ABSTRACT: &str = "Fixture abstract $alpha$.";
+    const SHOW: &str = "Show the original abstract";
+    const HIDE: &str = "Hide the original abstract";
+    const REAL_COLOURS: (Color, Color) = (UiTheme::REAL_PILL_BG, UiTheme::REAL_PILL_TEXT);
+
+    fn day_one() -> HomeSim {
+        home_with(HomeData::builtin().unwrap(), SETUP, Some(test_pack()))
+    }
+
+    fn library_app(sim: HomeSim) -> App {
+        app_on_the_test_pack(sim, mount_library)
+    }
+
+    fn app_on_the_test_pack(sim: HomeSim, mount: impl FnOnce(&mut App)) -> App {
+        let mut app = home_app_mounting(sim, mount);
+        app.insert_resource(HomePack(Ok(test_pack())));
+        app.update();
+        app
+    }
+
+    fn proved_id(app: &App) -> String {
+        let ledger = app.world().resource::<HomeGame>().sim.ledger();
+        proved_card(ledger).expect("a proved card").to_owned()
+    }
+
+    fn open_on(app: &mut App, card: Option<&str>) {
+        app.world_mut().trigger(OpenLibrary {
+            card: card.map(str::to_owned),
+        });
+        app.world_mut().flush();
+        app.update();
+    }
+
+    fn open_on_the_proved_card(app: &mut App) -> String {
+        let id = proved_id(app);
+        open_on(app, Some(&id));
+        id
+    }
+
+    fn click(app: &mut App, entity: Entity) {
+        app.world_mut().trigger(Activate { entity });
+        app.world_mut().flush();
+        app.update();
+    }
+
+    fn all<C: Component>(app: &mut App) -> Vec<Entity> {
+        let world = app.world_mut();
+        let mut found = world.query_filtered::<Entity, With<C>>();
+        found.iter(world).collect()
+    }
+
+    fn only<C: Component>(app: &mut App) -> Entity {
+        let found = all::<C>(app);
+        let [entity] = found[..] else {
+            panic!("expected one entity, found {}", found.len());
+        };
+        entity
+    }
+
+    fn words<C: Component>(app: &mut App) -> Vec<String> {
+        let root = only::<C>(app);
+        texts_below(app.world(), root)
+    }
+
+    /// The list's cards from the top, with their ids.
+    fn shelf_items(app: &mut App) -> Vec<(Entity, String)> {
+        let shelf = only::<LibraryShelf>(app);
+        let world = app.world();
+        family(world, shelf)
+            .into_iter()
+            .filter_map(|entity| Some((entity, world.get::<ShelfItem>(entity)?.0.clone())))
+            .collect()
+    }
+
+    fn choose(app: &mut App, id: &str) {
+        let items = shelf_items(app);
+        let (item, _) = items.iter().find(|(_, shelved)| shelved == id).unwrap();
+        click(app, *item);
+    }
+
+    fn click_the_toggle(app: &mut App) {
+        let toggle = only::<AbstractToggle>(app);
+        click(app, toggle);
+    }
+
+    fn shown_card(app: &mut App) -> Option<String> {
+        let panel = only::<LibraryPanel>(app);
+        let panel = app.world().get::<LibraryPanel>(panel).unwrap();
+        panel.card.clone()
+    }
+
+    fn page_pills(app: &mut App) -> Vec<Entity> {
+        let page = only::<LibraryPage>(app);
+        let world = app.world();
+        family(world, page)
+            .into_iter()
+            .filter(|&entity| world.get::<LabelPill>(entity).is_some())
+            .collect()
+    }
+
+    /// The words of a page with its abstract folded. The test pack's cards have one term each.
+    fn folded_page_words(pack: &SlicePack, id: &str) -> Vec<String> {
+        let text = HomeText::builtin().unwrap();
+        let page = card_page(pack.card(id).unwrap(), &text);
+        page.into_iter().flat_map(line_words).collect()
+    }
+
+    fn line_words(line: PageLine) -> Vec<String> {
+        match line {
+            PageLine::Label { text: words, .. }
+            | PageLine::FoldedAbstract { label: words, .. }
+            | PageLine::Title(words)
+            | PageLine::Byline(words)
+            | PageLine::Status(words)
+            | PageLine::Note(words)
+            | PageLine::Credit(words)
+            | PageLine::Bridge(words) => vec![words],
+            PageLine::Section { heading, body } => vec![heading, body],
+            PageLine::Term { word, meaning } => {
+                vec!["Terms".to_owned(), format!("{word}: {meaning}")]
+            }
+            PageLine::Link(url) => vec![url, "opens in your browser".to_owned()],
+            PageLine::Rule => Vec::new(),
+            PageLine::Use {
+                heading,
+                first_use,
+                measures,
+                weighed,
+            } => vec![heading, first_use, measures, weighed],
+        }
+    }
+
+    #[test]
+    fn the_library_lists_the_primers_from_the_first_minute() {
+        let scratch = Scratch::new("library-first-minute");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.insert_resource(HomePack(Ok(test_pack())));
+        let marker = only::<LibraryMarker>(&mut app);
+        assert_eq!(texts_below(app.world(), marker), ["Library"]);
+        click(&mut app, marker);
+
+        let pack = test_pack();
+        assert_eq!(
+            words::<LibraryShelf>(&mut app),
+            [
+                "Pick a card to read it on the right.",
+                "Classics",
+                CLASSIC,
+                play_name("test:p1", Some(&pack)),
+                "beside The Count",
+                CLASSIC,
+                play_name("test:p2", Some(&pack)),
+                "beside Storm Hold",
+            ]
+        );
+        let items = shelf_items(&mut app);
+        assert_eq!(items.len(), 2);
+        for (item, _) in items {
+            assert_pill(
+                app.world(),
+                item,
+                LabelPillKind::Real,
+                CLASSIC,
+                REAL_COLOURS,
+                PillStroke::Book,
+            );
+        }
+        assert_eq!(shown_card(&mut app).as_deref(), Some("test:p1"));
+    }
+
+    #[test]
+    fn the_proved_card_is_shelved_and_its_page_runs_in_order() {
+        let mut app = library_app(after_the_proof(test_pack()));
+        let id = open_on_the_proved_card(&mut app);
+
+        let pack = test_pack();
+        let shelf = words::<LibraryShelf>(&mut app);
+        let name = play_name(&id, Some(&pack));
+        assert_eq!(shelf[shelf.len() - 3..], ["Proved", "Real science", name]);
+        let (item, last) = shelf_items(&mut app).pop().unwrap();
+        assert_eq!(last, id);
+        assert_pill(
+            app.world(),
+            item,
+            LabelPillKind::Real,
+            "Real science",
+            REAL_COLOURS,
+            PillStroke::Book,
+        );
+
+        let page = words::<LibraryPage>(&mut app);
+        assert_eq!(page, folded_page_words(&pack, &id));
+        assert!(!page.iter().any(|line| line == ABSTRACT));
+        let unweighed = page.iter().filter(|line| *line == "not yet weighed");
+        assert_eq!(unweighed.count(), 3);
+    }
+
+    #[test]
+    fn the_library_page_renders_typed_real_and_fiction_pills() {
+        let mut app = library_app(after_the_proof(test_pack()));
+        open_on_the_proved_card(&mut app);
+        let [real, fiction] = page_pills(&mut app)[..] else {
+            panic!("a Real and a Fiction pill");
+        };
+        assert_pill(
+            app.world(),
+            real,
+            LabelPillKind::Real,
+            "Real science",
+            REAL_COLOURS,
+            PillStroke::Book,
+        );
+        assert_pill(
+            app.world(),
+            fiction,
+            LabelPillKind::Fiction,
+            "In Aetherfall (invented)",
+            (UiTheme::FICTION_PILL_BG, UiTheme::FICTION_PILL_TEXT),
+            PillStroke::Spark,
+        );
+        let page = only::<LibraryPage>(&mut app);
+        let world = app.world();
+        let lines: Vec<Entity> = world.get::<Children>(page).unwrap().iter().collect();
+        let rule = lines
+            .iter()
+            .position(|&line| world.get::<Node>(line).unwrap().height == Val::Px(RULE_PX))
+            .expect("the rule");
+        assert!(lines[..rule].contains(&real));
+        assert!(lines[rule..].contains(&fiction));
+
+        choose(&mut app, "test:p2");
+        let [classic] = page_pills(&mut app)[..] else {
+            panic!("a classic has one pill");
+        };
+        assert_pill(
+            app.world(),
+            classic,
+            LabelPillKind::Real,
+            CLASSIC,
+            REAL_COLOURS,
+            PillStroke::Book,
+        );
+    }
+
+    #[test]
+    fn original_abstract_is_folded_and_resets_on_card_change() {
+        let mut app = library_app(after_the_proof(test_pack()));
+        let id = open_on_the_proved_card(&mut app);
+        let folded = words::<LibraryPage>(&mut app);
+        let pack = test_pack();
+        let card = pack.card(&id).unwrap();
+        for line in [
+            "What was known",
+            "What was found",
+            "Why it matters",
+            SHOW,
+            "arXiv ID",
+            &card.prov.source_id,
+            "Paper licence",
+            card.prov.paper_licence_url.as_deref().unwrap(),
+        ] {
+            assert!(folded.iter().any(|shown| shown == line), "{line:?}");
+        }
+        assert!(!folded.iter().any(|line| line == ABSTRACT));
+
+        let page = only::<LibraryPage>(&mut app);
+        let read_to = ScrollPosition(Vec2::new(0.0, 40.0));
+        app.world_mut().entity_mut(page).insert(read_to);
+        click_the_toggle(&mut app);
+        let mut unfolded = folded.clone();
+        let toggle = folded.iter().position(|line| line == SHOW).unwrap();
+        unfolded.splice(toggle..=toggle, [HIDE.to_owned(), ABSTRACT.to_owned()]);
+        assert_eq!(words::<LibraryPage>(&mut app), unfolded);
+        app.update();
+        assert_eq!(
+            words::<LibraryPage>(&mut app),
+            unfolded,
+            "no update folds it"
+        );
+        click_the_toggle(&mut app);
+        assert_eq!(words::<LibraryPage>(&mut app), folded);
+        let scroll = app.world().get::<ScrollPosition>(page).unwrap();
+        assert_eq!(scroll.y, 40.0, "the fold leaves the scroll where it was");
+
+        click_the_toggle(&mut app);
+        choose(&mut app, "test:p1");
+        assert!(all::<AbstractToggle>(&mut app).is_empty());
+        let scroll = app.world().get::<ScrollPosition>(page).unwrap();
+        assert_eq!(scroll.y, 0.0, "another card starts at its top");
+        choose(&mut app, &id);
+        assert_eq!(words::<LibraryPage>(&mut app), folded);
+
+        click_the_toggle(&mut app);
+        open_on(&mut app, Some(&id));
+        assert_eq!(words::<LibraryPage>(&mut app), folded);
+    }
+
+    #[test]
+    fn a_link_click_under_agent_playtest_logs_and_opens_nothing() {
+        let mut flags = crate::args::parse(&[]).unwrap();
+        flags.agent_playtest = true;
+        let mut app = app_on_the_test_pack(day_one(), |app| add_library(app, &flags));
+        open_on(&mut app, None);
+        let link = only::<SourceLink>(&mut app);
+        let url = app.world().get::<SourceLink>(link).unwrap().0.clone();
+        assert!(url.starts_with("https://arxiv.org/abs/"), "{url}");
+
+        // `follow_link` logs "Home link: <url>" on both paths; `browser`'s own tests cover it.
+        click(&mut app, link);
+        assert!(launches().is_empty());
+        assert!(all::<LinkError>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_link_the_browser_refuses_says_why_under_it_once() {
+        let mut pack = test_pack();
+        for card in &mut pack.cards {
+            card.real.as_mut().unwrap().source_url = "http://example.org/1".to_owned();
+        }
+        let mut app = library_app(day_one());
+        app.insert_resource(HomePack(Ok(pack)));
+        open_on(&mut app, None);
+        let link = only::<SourceLink>(&mut app);
+        click(&mut app, link);
+        click(&mut app, link);
+
+        let error = only::<LinkError>(&mut app);
+        let world = app.world();
+        assert_eq!(
+            world.get::<Text>(error).unwrap().0,
+            "http://example.org/1: not an https link"
+        );
+        assert_eq!(
+            world.get::<ChildOf>(error).unwrap().parent(),
+            world.get::<ChildOf>(link).unwrap().parent()
+        );
+        assert!(launches().is_empty());
+    }
+
+    #[test]
+    fn a_hovered_link_takes_the_hover_colour() {
+        let mut app = library_app(day_one());
+        open_on(&mut app, None);
+        let link = only::<SourceLink>(&mut app);
+        for (hovered, ink) in [(true, UiTheme::LINK_HOVER), (false, UiTheme::ACCENT)] {
+            app.world_mut().entity_mut(link).insert(Hovered(hovered));
+            app.update();
+            let world = app.world();
+            let parts = family(world, link);
+            let bars = parts
+                .iter()
+                .filter(|&&part| world.get::<IconBar>(part).is_some());
+            let mut inks: Vec<Color> = bars
+                .map(|&bar| world.get::<BackgroundColor>(bar).unwrap().0)
+                .collect();
+            assert_eq!(inks.len(), LINK_ARROW.len());
+            inks.extend(
+                parts
+                    .iter()
+                    .filter_map(|&part| Some(world.get::<TextColor>(part)?.0)),
+            );
+            assert!(inks.iter().all(|&shown| shown == ink), "{inks:?}");
+        }
+    }
+
+    #[test]
+    fn the_board_shows_the_proved_line_and_opens_the_library_on_it() {
+        let mount = |app: &mut App| {
+            add_hud(app);
+            mount_library(app);
+        };
+        let mut unproved = app_on_the_test_pack(at_the_trial(test_pack()), mount);
+        assert!(all::<ProvedLineButton>(&mut unproved).is_empty());
+
+        let mut app = app_on_the_test_pack(after_the_proof(test_pack()), mount);
+        let id = proved_id(&app);
+        let name = play_name(&id, Some(&test_pack())).to_owned();
+        assert_eq!(
+            words::<ProvedLineButton>(&mut app),
+            [format!(
+                "Proved: {name}. Real science, shelved in the Library."
+            )]
+        );
+        let line = only::<ProvedLineButton>(&mut app);
+        click(&mut app, line);
+        assert_eq!(shown_card(&mut app), Some(id));
+        assert!(words::<LibraryPage>(&mut app).contains(&"Real science".to_owned()));
+    }
+
+    #[test]
+    fn a_library_with_no_pack_shows_the_empty_line() {
+        let mut app = library_app(day_one());
+        app.insert_resource(HomePack(Err("cards.ron: no such file".to_owned())));
+        open_on(&mut app, None);
+        assert_eq!(
+            words::<LibraryShelf>(&mut app),
+            ["The science pack did not load."]
+        );
+        assert!(all::<ShelfItem>(&mut app).is_empty());
+        assert!(words::<LibraryPage>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_pack_with_no_classics_says_so() {
+        let mut pack = test_pack();
+        pack.cards
+            .retain(|card| card.game.as_ref().unwrap().primer_of.is_none());
+        let mut app = library_app(day_one());
+        app.insert_resource(HomePack(Ok(pack)));
+        open_on(&mut app, None);
+        assert_eq!(
+            words::<LibraryShelf>(&mut app),
+            ["No classics in this pack."]
+        );
+        assert!(all::<ShelfItem>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn the_chosen_card_wears_the_rim_and_close_or_escape_closes_the_library_alone() {
+        let mut app = library_app(at_the_trial(test_pack()));
+        open_on(&mut app, None);
+        choose(&mut app, "test:p2");
+        assert_eq!(shown_card(&mut app).as_deref(), Some("test:p2"));
+        for (item, id) in shelf_items(&mut app) {
+            let chosen = id == "test:p2";
+            let skin = app.world().get::<Skin>(item);
+            assert!(skin == Some(&Skin::Card { chosen }), "{id}");
+        }
+        let close = only::<CloseLibrary>(&mut app);
+        click(&mut app, close);
+        assert!(all::<LibraryPanel>(&mut app).is_empty());
+
+        open_on(&mut app, None);
+        tap(&mut app, KeyCode::Escape);
+        assert!(all::<LibraryPanel>(&mut app).is_empty());
+        only::<LeadsCard>(&mut app);
+    }
+
+    #[test]
+    fn the_opened_line_names_the_card() {
+        assert_eq!(opened_line("test:p1"), "Home library: opened test:p1");
+    }
+
+    fn mouse_hit() -> HitData {
+        HitData::new(Entity::PLACEHOLDER, 0.0, None, None)
+    }
+
+    /// The wheel as the app gets it: the camera's message and picking's event on `under`.
+    fn wheel_over(app: &mut App, window: Entity, under: Entity, lines: f32) {
+        app.world_mut().write_message(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: lines,
+            window,
+            phase: TouchPhase::Moved,
+        });
+        let mut hover = app.world_mut().resource_mut::<HoverMap>();
+        hover.insert(
+            PointerId::Mouse,
+            [(under, mouse_hit())].into_iter().collect(),
+        );
+        let target = WindowRef::Entity(window).normalize(None).unwrap();
+        let location = Location {
+            target: NormalizedRenderTarget::Window(target),
+            position: Vec2::ZERO,
+        };
+        app.world_mut().trigger(PointerScroll {
+            entity: under,
+            pointer: Pointer::new(PointerId::Mouse, location),
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: lines,
+            hit: mouse_hit(),
+            phase: TouchPhase::Moved,
+        });
+        app.update();
+    }
+
+    fn camera_distance(app: &mut App) -> f32 {
+        let world = app.world_mut();
+        let mut cameras = world.query::<&OrbitCamera>();
+        cameras.single(world).unwrap().0.distance
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_page_and_not_the_camera() {
+        let scratch = Scratch::new("library-wheel");
+        let mut app = live_home_app(&scratch, |app| {
+            app.add_plugins(ScrollAreaPlugin)
+                .init_resource::<HoverMap>();
+        });
+        app.insert_resource(HomePack(Ok(test_pack())));
+        // A pointer event that nothing stops bubbles up to its window and ends at the `Window`.
+        let window = app.world_mut().spawn(Window::default()).id();
+        open_on(&mut app, None);
+        let page = only::<LibraryPage>(&mut app);
+        // The headless app lays out no UI, so the page gets its size here.
+        app.world_mut().entity_mut(page).insert(ComputedNode {
+            size: Vec2::new(800.0, 500.0),
+            content_size: Vec2::new(800.0, 900.0),
+            inverse_scale_factor: 1.0,
+            ..default()
+        });
+        let line = app.world().get::<Children>(page).unwrap()[0];
+
+        let before = camera_distance(&mut app);
+        wheel_over(&mut app, window, line, -1.0);
+        assert!(app.world().get::<ScrollPosition>(page).unwrap().y > 0.0);
+        assert_eq!(camera_distance(&mut app), before);
+
+        wheel_over(&mut app, window, window, 1.0);
+        assert!(
+            camera_distance(&mut app) < before,
+            "off the Library the wheel zooms as before"
+        );
     }
 }

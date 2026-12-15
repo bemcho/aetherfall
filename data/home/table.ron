@@ -61,6 +61,9 @@
             (-180, 46, 1618), (-180, 46, 1615), (-180, 46, 1612),
             (-180, 46, 1609), (-180, 46, 1606), (-180, 46, 1603),
         ],
+        // M16 Task 12 (H34): over the slab's middle, high enough to clear the nine names from the
+        // opening view, where the lowest of two overlapping labels hides the other.
+        library_marker: (-180, 40, 1690),
     ),
     vault: (
         light: (colour: "#FFD9A0", range_m: 60), // M11 Task 6
