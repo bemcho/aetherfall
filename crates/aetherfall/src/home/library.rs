@@ -1227,9 +1227,13 @@ fn follow_the_source_link(
     }
 }
 
+/// The source links the pointer has just entered or left.
+type NewlyHoveredLinks<'w, 's> =
+    Query<'w, 's, (Entity, &'static Hovered), (With<SourceLink>, Changed<Hovered>)>;
+
 /// The link's words and icon take the hover colour with the pointer on them.
 fn light_the_hovered_link(
-    links: Query<(Entity, &Hovered), (With<SourceLink>, Changed<Hovered>)>,
+    links: NewlyHoveredLinks,
     children: Query<&Children>,
     mut words: Query<&mut TextColor>,
     mut bars: Query<&mut BackgroundColor, With<IconBar>>,
