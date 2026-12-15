@@ -76,7 +76,7 @@ use super::{
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
-        UseButtonText, bench_panel, field_name, filed_line, panel_commands, say_card,
+        UseButtonText, area_name, bench_panel, field_name, filed_line, panel_commands, say_card,
         sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
         use_object_name, was_fixed_line,
     },
@@ -1043,9 +1043,16 @@ fn spawn_say_rows(
         });
         wrapped(label_cell);
         let lamp = label == text.line("say_card.lamp");
-        if lamp {
+        let value = if lamp {
             spawn_say_lamp(commands, row, covenant);
-        }
+            // At the Say the lamp is newly lit. Its capacity stays fixed even under Shorten.
+            text.line("say_card.lamp_lit")
+                .replace("{area}", area_name(covenant.area, text))
+                .replace("{left}", &covenant.rings_left.to_string())
+                .replace("{days}", &covenant.segments.to_string())
+        } else {
+            value.clone()
+        };
         let font = if lamp || label == text.line("say_card.tally_wall") {
             UiFont::Mono
         } else {
@@ -2622,6 +2629,10 @@ mod tests {
         let mut app = home_app_with(sim);
         add_cards(&mut app);
         app.update();
+
+        let lines = texts_under::<SayCard>(&mut app);
+        assert!(lines.iter().any(|line| line == "Lit, People, 15 / 30"));
+        assert!(lines.iter().any(|line| line.starts_with("15 days,")));
 
         let world = app.world_mut();
         let rings = world
