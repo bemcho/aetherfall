@@ -105,6 +105,11 @@
             notes: {},
             tally_line: None,
             closed: false,
+            age_seed: 1,
+            pack: None,
+            question: None,
+            draws: {},
+            cards_met: [],
         ),
     ),
 )
