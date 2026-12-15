@@ -213,7 +213,9 @@ run_walk() (
     printf '%s\n' "Retained Rock City motion evidence (Reduce Motion $motion) at $out"
 
     : > "$started"
-    "$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
+    # The game's private XDG runtime has no desktop audio socket. Give each
+    # launch its own playback server and require a connected stream via -A.
+    "$walk" -W -A -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
         -i "$wait_for_table $frame $captures $quit $wait_for_exit" ||
         fail "Rock City motion walker failed in $out"
 
