@@ -1,7 +1,7 @@
 //! Ask a question (HA 3.11, V3 11.2): when it is offered, what funding it does and what it costs.
 
 use af_cards::{
-    pack::SlicePack,
+    pack::{Pack, SlicePack},
     testkit::test_pack,
     use_row::{Area, Field},
 };
@@ -12,12 +12,15 @@ use af_home::{
     jobs::JobChoice,
     ledger::{Job, Project},
     question::{QuestionJob, last_day_to_ask},
-    sim::{HomeSetup, HomeSim},
+    save::{SaveFile, read_save, save_text, write_save},
+    sim::{HomeSetup, HomeSetupError, HomeSim},
     testkit::{
-        act, act_nothing, home_with, refusal, report, run_to_tick, start_day1, to_covenant,
-        with_purse,
+        act, act_logged, act_nothing, home_with, refusal, report, run_to_tick, start_day1,
+        to_covenant, to_gate_logged, with_purse,
     },
     time::{Day, dawn_of, dusk_of},
+    trace::{HomeLog, replay_steps},
+    weighing::WeighingReport,
 };
 use af_sim::{fixed::aether, ids::Faction, outcome::EndReason};
 
@@ -32,18 +35,21 @@ fn new_home(data: HomeData, pack: Option<SlicePack>) -> HomeSim {
     home_with(data, setup, pack)
 }
 
-/// Day 16 after a Tidewarden Say for `area`: Bench 1 is free, Bench 2 is on its nets round (H6).
-fn day16_with(data: HomeData, area: Area, pack: Option<SlicePack>) -> HomeSim {
-    let mut sim = new_home(data, pack);
-    let carried = report(
+fn carried_report() -> WeighingReport {
+    report(
         Some(Faction::Tidewardens),
         EndReason::CommandCore,
         (600, 300),
         (2, 0),
         (0, 0),
         (300, 0),
-    );
-    to_covenant(&mut sim, area, carried);
+    )
+}
+
+/// Day 16 after a Tidewarden Say for `area`: Bench 1 is free, Bench 2 is on its nets round (H6).
+fn day16_with(data: HomeData, area: Area, pack: Option<SlicePack>) -> HomeSim {
+    let mut sim = new_home(data, pack);
+    to_covenant(&mut sim, area, carried_report());
     sim
 }
 
@@ -117,6 +123,26 @@ fn leads_card(sim: &HomeSim) -> Prompt {
 /// The same home reloaded on the test pack's own stamp with `cards` in it.
 fn with_cards(sim: &HomeSim, cards: SlicePack) -> HomeSim {
     HomeSim::from_save(sim.data().clone(), sim.save(), Some(cards)).unwrap()
+}
+
+/// `save` loaded on the builtin data with `pack` installed.
+fn load(save: SaveFile, pack: Option<SlicePack>) -> Result<HomeSim, HomeSetupError> {
+    HomeSim::from_save(HomeData::builtin().unwrap(), save, pack)
+}
+
+/// The message `save` is refused with when `pack` is installed.
+fn load_refusal(save: SaveFile, pack: Option<SlicePack>) -> String {
+    load(save, pack).err().expect("the save is refused").message
+}
+
+/// The save of `sim` after a write to disk and a read back. `test` names the scratch folder.
+fn through_the_file(sim: &HomeSim, test: &str) -> SaveFile {
+    let dir = std::env::temp_dir().join(format!("aetherfall-af_home-question-{test}"));
+    let path = dir.join("save.ron");
+    write_save(&path, &sim.save()).unwrap();
+    let save = read_save(&path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    save
 }
 
 #[test]
@@ -478,4 +504,121 @@ fn the_question_job_never_moves_a_measure_the_lamp_the_docket_or_the_match() {
         (&b.covenant, &b.weighing, &b.tenders, &b.built, &b.marks)
     );
     assert_eq!(with.docket(), without.docket());
+}
+
+#[test]
+fn a_reload_between_the_trial_and_the_pick_shows_the_same_leads() {
+    // T11 (2)
+    let mut sim = asked("weather");
+    past_dawn(&mut sim, 19);
+    assert_eq!(question(&sim).leads, ["test:w2", "test:c1"]);
+    let mut loaded = load(through_the_file(&sim, "same_leads"), Some(test_pack())).unwrap();
+    assert_eq!(loaded.state_hash(), sim.state_hash());
+    assert_eq!(loaded.ledger().question, sim.ledger().question);
+    past_dawn(&mut sim, 26);
+    past_dawn(&mut loaded, 26);
+    assert_eq!(loaded.state_hash(), sim.state_hash());
+    assert_eq!(question(&loaded).pick.as_deref(), Some("test:w2"));
+}
+
+#[test]
+fn a_save_with_the_leads_card_open_reloads_with_the_same_card() {
+    let mut sim = asked("weather");
+    past_dawn(&mut sim, 19);
+    assert_accepted(&mut sim, pick("test:c1")); // picked, card not yet closed
+    let loaded = load(sim.save(), Some(test_pack())).unwrap();
+    assert!(loaded.ledger().prompts.contains(&leads_card(&sim)));
+    assert_eq!(loaded.ledger().prompts, sim.ledger().prompts);
+    assert_eq!(question(&loaded).pick.as_deref(), Some("test:c1"));
+}
+
+#[test]
+fn a_log_on_a_pack_replays_the_same_across_a_reload_between_trial_and_pick() {
+    let mut live = new_home(HomeData::builtin().unwrap(), Some(test_pack()));
+    let pack_hash = live.pack().map(|p| p.pack.content_hash.clone());
+    let mut log = HomeLog::new(live.data().hash(), pack_hash, live.setup().clone());
+    to_gate_logged(&mut live, Area::Science, &mut log);
+    for action in [
+        HomeAction::RecordWeighing(carried_report()),
+        HomeAction::Dismiss(Prompt::Say),
+        ask("weather"),
+    ] {
+        act_logged(&mut live, &mut log, action);
+    }
+    past_dawn(&mut live, 19);
+    let between = live.tick();
+    act_logged(&mut live, &mut log, pick("test:c1"));
+    past_dawn(&mut live, 26);
+
+    let log = HomeLog::from_text(&log.to_text()).unwrap();
+    assert_eq!(log.pack_hash, Some(test_pack().pack.content_hash));
+    let mut replayed = new_home(HomeData::builtin().unwrap(), Some(test_pack()));
+    replay_steps(&mut replayed, &log, between, |_, _| {});
+    assert_eq!(question(&replayed).leads.len(), 2);
+    assert_eq!(question(&replayed).pick, None);
+    let mut reloaded = load(replayed.save(), Some(test_pack())).unwrap();
+    replay_steps(&mut reloaded, &log, live.tick(), |_, _| {});
+    assert_eq!(question(&reloaded).pick.as_deref(), Some("test:c1"));
+    assert_eq!(
+        (reloaded.tick(), reloaded.state_hash()),
+        (live.tick(), live.state_hash())
+    );
+}
+
+#[test]
+fn a_save_from_another_pack_is_refused_naming_both_hashes() {
+    let packed = asked("weather").save();
+    let unpacked = day16_science(None).save();
+    let other = SlicePack {
+        pack: Pack {
+            content_hash: "sha256:00".into(),
+            ..test_pack().pack
+        },
+        ..test_pack()
+    };
+    let hash = test_pack().pack.content_hash;
+    for (save, installed, made_with, has) in [
+        (&packed, Some(other), hash.as_str(), "sha256:00"),
+        (&packed, None, hash.as_str(), "none"),
+        (&unpacked, Some(test_pack()), "none", hash.as_str()),
+    ] {
+        assert_eq!(
+            load_refusal(save.clone(), installed),
+            format!("save was made with pack {made_with}, the installed pack is {has}")
+        );
+    }
+    assert!(load(unpacked, None).is_ok());
+}
+
+#[test]
+fn with_purse_keeps_the_pack_and_the_stamp() {
+    let sim = day16_science(Some(test_pack()));
+    let other = with_purse(&sim, aether(200));
+    assert_eq!(
+        other.pack().map(SlicePack::stamp),
+        Some(test_pack().stamp())
+    );
+    assert_eq!(other.ledger().pack, Some(test_pack().stamp()));
+    assert_eq!(other.ledger().aether, aether(200));
+}
+
+#[test]
+fn the_save_holds_the_v3_fields() {
+    // R130 (V3 additions)
+    let mut sim = asked("climate");
+    past_dawn(&mut sim, 19);
+    let text = save_text(&sim.save());
+    for key in [
+        "age_seed",
+        "pack",
+        "question",
+        "leads",
+        "pick",
+        "draws",
+        "cards_met",
+    ] {
+        assert!(text.contains(&format!("{key}:")), "save lacks {key}");
+    }
+    let project = question_project(&sim);
+    assert_eq!(project.needed - project.done, 5); // 8 under Season Tables, 3 credited by day 18
 }
