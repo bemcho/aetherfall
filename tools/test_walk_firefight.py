@@ -90,13 +90,17 @@ WALKER = """
 
     if check_log:
         # Like waitlog, consume the staged log up through each matching line.
-        lines = iter((capture / "game.log").read_text().splitlines())
+        staged = (capture / "game.log").read_bytes().splitlines(keepends=True)
+        lines = enumerate(staged, 1)
     for step in steps:
         if step.startswith(("waitlog:", "shot:")):
             flush_input()
         if check_log and step.startswith("waitlog:"):
             pattern = re.compile(step.removeprefix("waitlog:").rsplit(":", 1)[0])
-            if not any(pattern.search(line) for line in lines):
+            for consumed, line in lines:
+                if pattern.search(line.decode().rstrip("\\r\\n")):
+                    break
+            else:
                 sys.exit(f"stub waitlog could not match {step}")
         elif step.startswith("shot:"):
             shot = step.removeprefix("shot:")
@@ -105,6 +109,12 @@ WALKER = """
                 subprocess.run([helpers / "capture.sh", "-id", "0x12", out / f"{tag}-start.png"], check=True)
             elif path.exists():
                 shutil.copyfile(path, out / f"{tag}-{shot}.png")
+            if check_log and shot == "contact" and "wait-zoom-volley" in steps:
+                # Publish only the lines available when the screenshot finishes.
+                count = consumed + int(os.environ.get("DURING_CONTACT", "0"))
+                (out / "game.log").write_bytes(b"".join(staged[:count]))
+        elif check_log and step.startswith("wait-zoom-"):
+            batch.append(step)
         elif check_x11 and not step.startswith("waitlog:"):
             batch.append(step)
     flush_input()
@@ -169,15 +179,27 @@ PYTHON_310_XINPUT = """
 """
 
 WAIT_FOR_LOG = """
-    # The staged log is complete by the time the test input reaches the barrier.
+    import os
+    from pathlib import Path
+
     def wait_for_log(path, offset, pattern, timeout):
-        assert timeout == 20
+        if "Sim 199:" in pattern.pattern:
+            assert timeout == 20
+        elif "SquadLost" in pattern.pattern:
+            assert timeout == 90
+        else:
+            assert "VolleyFired" in pattern.pattern
+            assert 0 < timeout <= 15
+            # Deliver the remaining events only once the real helper has armed.
+            staged = (Path(os.environ["CAPTURE"]) / "game.log").read_bytes()
+            with path.open("ab") as stream:
+                stream.write(staged[stream.tell():])
         with path.open("rb") as log:
             log.seek(offset)
             while line := log.readline():
                 if line.endswith(b"\\n") and pattern.search(line.decode()):
                     return log.tell()
-        raise ValueError(f"missing {pattern.pattern} in {path}")
+        raise ValueError(f"waitlog timed out waiting for {pattern.pattern} in {path}")
 """
 
 HEADLESS = """
@@ -387,8 +409,9 @@ class FirefightWalkTests(unittest.TestCase):
                 steps[contact:contact + 1] = [
                     r"waitlog:Sim\s3[3-5][0-9]\x3a\sUnderAttack\s\{\sseat\x3a\sWest,:15",
                     "shot:contact",
-                    r"waitlog:Sim\s3[7-9][0-9]\x3a\sVolleyFired:15", "shot:tracers",
+                    "wait-zoom-volley", "shot:tracers",
                 ]
+                steps[steps.index("shot:holding") + 1] = "wait-zoom-loss"
                 self.assertEqual(steps, args[12].split())
                 self.assertEqual(default_args[13:-3], args[13:-3])
                 self.assertEqual([str(out / "firefight.log"), "--script",
@@ -408,15 +431,58 @@ class FirefightWalkTests(unittest.TestCase):
             for events, missing in (
                 ((ZOOM_CONTACT.replace("334", "320"), ZOOM_VOLLEY,
                   ZOOM_VOLLEY.replace("334", "374")), "UnderAttack"),
-                ((ZOOM_VOLLEY, ZOOM_CONTACT, ZOOM_VOLLEY.replace("334", "354")), "VolleyFired"),
+                ((ZOOM_VOLLEY, ZOOM_CONTACT), "VolleyFired"),
+                ((ZOOM_CONTACT, ZOOM_VOLLEY.replace("334", "333"), ZOOM_VOLLEY), "VolleyFired"),
             ):
                 with self.subTest(zoom=zoom, missing=missing):
                     self.stage_zoom_capture(*events)
                     result = self.run_walk("--contact-zoom", zoom, WALK_CHECK_LOG="1")
                     self.assertEqual(1, result.returncode, result.stderr)
-                    self.assertIn("stub waitlog could not match", result.stderr)
+                    self.assertIn("stub waitlog could not match" if missing == "UnderAttack"
+                                  else "waitlog timed out", result.stderr)
                     self.assertIn(missing, result.stderr)
                     self.assertFalse(self.replay_calls.exists())
+
+    def test_zoom_volley_wait_tracks_contact_across_both_missed_windows(self):
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline tracer capture\n")
+        for zoom, early, delayed in (("200", 361, 451), ("1500", 355, 446)):
+            tag = f"firefight-{zoom}m"
+            out = self.out.parent / f"walk-{tag}"
+            contact = ZOOM_CONTACT.replace("334", "337")
+            first = ZOOM_VOLLEY.replace("334", str(early))
+            later = ZOOM_VOLLEY.replace("334", str(delayed))
+            for during, events, success in (
+                (0, (first,), True),
+                (1, (first, later), True),
+                (1, (first,), False),
+                (0, (), False),
+            ):
+                with self.subTest(zoom=zoom, during=during, events=events):
+                    self.stage_zoom_capture(contact, *events)
+                    result = self.run_walk("--contact-zoom", zoom, WALK_CHECK_LOG="1",
+                                           DURING_CONTACT=str(during))
+                    self.assertTrue((out / f"{tag}-contact.png").exists())
+                    self.assertEqual(success, (out / f"{tag}-tracers.png").exists())
+                    if success:
+                        self.assertEqual(0, result.returncode, result.stderr)
+                        self.assertEqual(self.expected_replays(out), self.read_replays())
+                        self.replay_calls.unlink()
+                    else:
+                        self.assertEqual(1, result.returncode, result.stderr)
+                        self.assertIn("waitlog timed out", result.stderr)
+                        self.assertFalse(self.replay_calls.exists())
+
+    def test_zoom_loss_must_follow_the_fresh_volley(self):
+        self.write_start_frame("battle-start.png")
+        (self.capture / "firefight-tracers.png").write_bytes(b"offline tracer capture\n")
+        self.stage_zoom_capture()
+        self.write_messages((*OPENING_MESSAGES, FIRST_INCOMING, PING, ZOOM_CONTACT,
+                             LOSS.replace("455", "355"), ZOOM_VOLLEY.replace("334", "451")))
+        result = self.run_x11_walk("--contact-zoom", "200")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("waitlog timed out", result.stderr)
+        self.assertIn("SquadLost", result.stderr)
+        self.assertFalse(self.replay_calls.exists())
 
     def test_contact_zoom_requires_attack_move_before_the_look(self):
         (self.capture / "firefight-tracers.png").write_bytes(b"offline capture\n")
