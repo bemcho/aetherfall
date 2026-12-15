@@ -65,11 +65,14 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
 
-Live Home saves to `aetherfall/home/save.ron` under the user's data directory,
-or to `--home-save FILE`, at its save points and on quit. `--home --continue`
-(or `--home` alone) loads that save; `--home --new` starts a new Month and
-leaves the file alone. A save that cannot be loaded is renamed to
-`<name>.bad.ron` and a new Month begins.
+Live Home saves to `$XDG_DATA_HOME/aetherfall/home/save.ron` (with
+`XDG_DATA_HOME` unset, `~/.local/share/aetherfall/home/save.ron`), or to
+`--home-save FILE`, at its save points and on quit. `--home --continue`
+(or `--home` alone) loads that save, paused where it was saved; `--home --new`
+starts a new Month and leaves the file alone. A save that cannot be loaded is
+renamed to `<name>.bad.ron` and a new Month begins. The log names each load and
+write as `Home <tick>: loaded <path> hash <16 hex>` and
+`Home <tick>: saved <path> hash <16 hex>`.
 
 `--home-record FILE` records a new Month's Home commands with a companion
 `.hashes` file. `--home-replay FILE` replays such a log without taking orders
@@ -85,10 +88,15 @@ cargo run -p aetherfall -- --home-replay crates/af_home/tests/fixtures/long_coun
 LOG=crates/af_home/tests/fixtures/home_clock_days.log
 cargo run -p af_headless -- home-replay "$LOG" --hashes "${LOG%.log}.hashes"
 cargo run -p af_headless -- home-run --log "$LOG" --until-day 5 --print hashes
+cargo run -p af_headless -- home-run --log "$LOG" --until-day 5 --save-to target/home-day5.ron
 ```
 
+`home-run --save-to FILE` writes a save of the Home where the run stopped and
+prints `home-run: saved FILE hash <16 hex>`. `--home --continue --home-save FILE`
+opens it in the game.
+
 `af-headless home-rerecord --all` rewrites the Home fixtures' hashes after a
-layout change.
+layout change, and the staged saves under `data/home/saves/` from their logs.
 
 ### Battle scenarios
 
