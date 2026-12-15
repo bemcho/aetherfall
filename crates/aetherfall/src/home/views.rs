@@ -1,4 +1,5 @@
-//! Read-only projections for the Home Table, and the hall rings and labels that show them live.
+//! Read-only projections for the Home Table, and the hall rings and labels and the Garden shelves
+//! that show them live.
 
 use std::f32::consts::TAU;
 
@@ -6,7 +7,9 @@ use super::{
     HomeScene, HomeSystems,
     driver::{HomeGame, HomeLook},
     layout::{Place, RingLayout, TableLayout},
-    scene::{box_size, label_at, map_point, mesh_box},
+    scene::{
+        PLACE_GREY, box_size, grounded_box, label_at, map_point, mesh_box, outline_bars, plot_top,
+    },
     text::{HomeText, area_name},
 };
 use crate::{AppState, ui_theme::UiTheme};
@@ -22,7 +25,7 @@ use af_home::{
     sim::HomeSim,
     time::BenchDays,
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 // A ring counts in brass on slate; an idle Bench's waiting segments sink to the panel colour.
 const RING_LIT: Color = UiTheme::ACCENT;
@@ -31,6 +34,10 @@ const RING_DIMMED: Color = UiTheme::PANEL_BG;
 // Each segment fills this share of its arc, so the gaps can be counted.
 const SEGMENT_FILL: f32 = 0.7;
 const SEGMENT_THICKNESS_M: f32 = 2.0;
+// A placed shelf is a pale outline on its Plot; a built one is a box in the places' grey.
+const PLACED_SHELF: Color = Color::srgb(0.78, 0.78, 0.74);
+// A shelf's label stands this far over the shelf, clear of the Plot's own label.
+const SHELF_LABEL_RISE_M: f32 = 30.0;
 
 pub fn ring_lit(done: BenchDays, needed: BenchDays, segments: u16) -> u16 {
     if needed == 0 {
@@ -157,8 +164,10 @@ impl RingMaterials {
 }
 
 /// Spawns the hall rings and labels on entering Home, then keeps them to the ledger in
-/// `HomeSystems::Sync`, only on frames where the Home game changed.
+/// `HomeSystems::Sync`, only on frames where the Home game changed. The Garden shelves follow
+/// the ledger the same way.
 pub(super) fn add_hall_views(app: &mut App) {
+    add_shelf_views(app);
     app.add_systems(
         OnEnter(AppState::Home),
         spawn_hall_views.run_if(resource_exists::<HomeGame>),
@@ -316,19 +325,19 @@ pub struct ShelfView {
     pub line: String,
 }
 
-pub fn shelf_views(sim: &HomeSim, _text: &HomeText) -> Vec<ShelfView> {
+pub fn shelf_views(sim: &HomeSim, text: &HomeText) -> Vec<ShelfView> {
     let delay = sim.data().shelf.appears_after_days;
     let mut views: Vec<_> = sim
         .ledger()
         .shelves
         .iter()
         .map(|shelf| {
-            // The shelf text keys arrive with the rest of the Table wiring.
             let line = if shelf.built {
-                "Garden shelf".into()
+                text.line("shelf.built").to_owned()
             } else {
                 let ready_day = shelf.placed_day + delay;
-                format!("Garden shelf: ready on day {ready_day}")
+                text.line("shelf.placed")
+                    .replace("{day}", &ready_day.to_string())
             };
             ShelfView {
                 plot: shelf.plot,
@@ -339,6 +348,121 @@ pub fn shelf_views(sim: &HomeSim, _text: &HomeText) -> Vec<ShelfView> {
         .collect();
     views.sort_unstable_by_key(|view| view.plot);
     views
+}
+
+/// A Garden shelf on its Plot (V2 L1528): a flat outline until it is built, then a grey box.
+#[derive(Component, Debug, PartialEq, Eq)]
+pub struct ShelfProp {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tests read which shelf stands on which Plot")
+    )]
+    pub plot: PlotId,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tests read whether the shelf is built")
+    )]
+    pub built: bool,
+}
+
+/// The label over a Garden shelf, with its `shelf_views` line.
+#[derive(Component)]
+pub struct ShelfLabel;
+
+/// The shelf views the Table shows now; the shelves are drawn again only when these change.
+#[derive(Resource, Default)]
+struct ShownShelves(Vec<ShelfView>);
+
+/// Draws the ledger's shelves on entering Home and again whenever their views change.
+fn add_shelf_views(app: &mut App) {
+    app.init_resource::<ShownShelves>()
+        .add_systems(
+            OnEnter(AppState::Home),
+            (
+                forget_shown_shelves,
+                show_shelves.run_if(resource_exists::<HomeGame>),
+            )
+                .chain(),
+        )
+        .add_systems(
+            Update,
+            show_shelves
+                .in_set(HomeSystems::Sync)
+                .run_if(resource_exists_and_changed::<HomeGame>),
+        );
+}
+
+/// The shelves drawn before despawned with the scene, so a new entry draws them all.
+fn forget_shown_shelves(mut shown: ResMut<ShownShelves>) {
+    shown.0.clear();
+}
+
+fn show_shelves(
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    mut shown: ResMut<ShownShelves>,
+    mut painter: ShelfPainter,
+) {
+    let views = shelf_views(&game.sim, &look.text);
+    if views != shown.0 {
+        painter.paint(&look.table, &views);
+        shown.0 = views;
+    }
+}
+
+/// What drawing the shelves needs: the drawn shelves to clear, and the meshes, materials and
+/// theme for the new ones.
+#[derive(SystemParam)]
+struct ShelfPainter<'w, 's> {
+    commands: Commands<'w, 's>,
+    drawn: Query<'w, 's, Entity, Or<(With<ShelfProp>, With<ShelfLabel>)>>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    theme: Res<'w, UiTheme>,
+}
+
+impl ShelfPainter<'_, '_> {
+    /// Replaces the drawn shelves with one prop and one label per view.
+    fn paint(&mut self, table: &TableLayout, views: &[ShelfView]) {
+        for entity in &self.drawn {
+            self.commands.entity(entity).despawn();
+        }
+        let cube = self.meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        let built = self.materials.add(PLACE_GREY);
+        let placed = self.materials.add(PLACED_SHELF);
+        let size = box_size(table.shelf_box_m);
+        for view in views {
+            let foot = plot_top(table, view.plot);
+            let parts = if view.built {
+                vec![mesh_box(&cube, &built, grounded_box(foot, size))]
+            } else {
+                outline_bars(foot, [size.x, size.z])
+                    .map(|bar| mesh_box(&cube, &placed, bar))
+                    .into()
+            };
+            self.commands
+                .spawn((
+                    ShelfProp {
+                        plot: view.plot,
+                        built: view.built,
+                    },
+                    HomeScene,
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                ))
+                .with_children(|prop| {
+                    for part in parts {
+                        prop.spawn(part);
+                    }
+                });
+            let over = foot + Vec3::Y * (size.y + SHELF_LABEL_RISE_M);
+            self.commands.spawn((
+                ShelfLabel,
+                HomeScene,
+                label_at(over, &self.theme, &view.line, UiTheme::PRIMARY_TEXT),
+            ));
+        }
+    }
 }
 
 /// One card on the tree wall: its id and tier, name, state in words, the common use's text and

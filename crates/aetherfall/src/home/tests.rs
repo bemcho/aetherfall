@@ -66,13 +66,17 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
     assert_eq!(count::<TidePlaneView>(world), usize::from(!home));
     // The Table has eleven place labels, including both Garden shelf plots, six district labels,
     // a live label over each of the two Bench halls and the nine Tally Wall names. Live Home play
-    // adds the Covenant lamp's plate, which shows the HUD's lamp line.
+    // adds the Covenant lamp's plate, which shows the HUD's lamp line. The Rock City preview
+    // seeds a Garden shelf on Plot 1, whose label shows its ready day (M10 Task 12); a new live
+    // Month has no shelf.
     const PLACE_LABELS: usize = 11;
     const DISTRICT_LABELS: usize = 6;
     const HALL_LABELS: usize = 2;
     const TALLY_NAMES: usize = 9;
     let lamp_plates = usize::from(hint == Some(LIVE_TO_BATTLE));
-    let table_labels = PLACE_LABELS + DISTRICT_LABELS + HALL_LABELS + TALLY_NAMES + lamp_plates;
+    let shelf_labels = usize::from(hint == Some(TO_BATTLE));
+    let table_labels =
+        PLACE_LABELS + DISTRICT_LABELS + HALL_LABELS + TALLY_NAMES + lamp_plates + shelf_labels;
     assert_eq!(
         count::<WorldAnchor>(world),
         if home { table_labels } else { 0 }
