@@ -72,18 +72,25 @@ NewsConfig(
     // A phrase matches as whole words in any ASCII case; punctuation only separates words (NEWS 4).
     keywords: KeywordRules(
         fields: {
-            ENG: ["engineering", "bridge monitoring", "energy storage"],              // M22 Task 2 Step 3 phrases
+            ENG: ["engineering", "bridge monitoring", "energy storage",               // M22 Task 2 Step 3 phrases
+                  "wind turbine", "wind turbines", "solar pv", "hydropower", "fusion energy", "biofuel", "biofuels",
+                  "green hydrogen", "renewable hydrogen", "hydrogen expansion", "renewable methanol",
+                  "e-bike batteries", "miniature robotics"],                        // R107 owner 2026-12-15: widened from the 2026-12-13 capture
             MAT: ["materials science", "perovskite", "perovskites",                   // M22 Task 2 Step 3 phrases; plural added (agent choice)
-                  "graphene", "metamaterial", "metamaterials", "superconductor", "superconductors", "superconductivity"], // R107: Hacker News coverage of a thin field
+                  "graphene", "metamaterial", "metamaterials", "superconductor", "superconductors", "superconductivity", // R107: Hacker News coverage of a thin field
+                  "advanced materials", "greener materials", "engineered fabric", "engineered fabrics"], // R107 owner 2026-12-15: widened from the 2026-12-13 capture
             PHY: ["quantum optics", "particle physics",                               // M22 Task 2 Step 3 phrases
                   "physics", "physicists", "quantum mechanics", "quantum entanglement", "particle accelerator"], // R107: Hacker News coverage of a thin field
             COM: ["machine learning", "artificial intelligence", "supercomputing", "supercomputer", "supercomputers", // M22 Task 2 Step 3 phrases; singular and plural added (agent choice)
                   "compiler", "compilers", "algorithm", "algorithms", "programming language", "programming languages",
                   "operating system", "operating systems", "cryptography", "neural network", "neural networks",
-                  "large language model", "large language models"],                  // R107: Hacker News replaces Phys.org computer sciences
+                  "large language model", "large language models",                   // R107: Hacker News replaces Phys.org computer sciences
+                  "encryption"],                                                    // R107 owner 2026-12-15: widened from the 2026-12-13 capture (no bare "AI": it tags job posts and media stories)
             BIO: ["biodiversity", "genomics", "genomic",                              // M22 Task 2 Step 3 phrases; adjective added (agent choice)
-                  "biology", "biologists", "dna", "protein", "proteins", "gene editing"], // R107: Hacker News coverage of a thin field
-            PLA: ["earth observation", "climate", "planetary science"],               // M22 Task 2 Step 3 phrases
+                  "biology", "biologists", "dna", "protein", "proteins", "gene editing", // R107: Hacker News coverage of a thin field
+                  "crop pests", "brain cancer", "dementia", "bird flu", "animal testing", "advanced therapies"], // R107 owner 2026-12-15: widened from the 2026-12-13 capture
+            PLA: ["earth observation", "climate", "planetary science",                // M22 Task 2 Step 3 phrases
+                  "el niño", "el nino", "la niña", "fire season", "vanishing beaches", "coastal erosion"], // R107 owner 2026-12-15: widened from the 2026-12-13 capture; "el nino" too: the tagger folds ASCII case only
         },
         exclude: [
             "staff", "vacancy", "vacancies", "recruitment",                           // NEWS 4: drop staff items
