@@ -13,6 +13,7 @@ use af_home::{
     ledger::Job,
     save::{default_save_path, save_text, write_save_text},
     sim::{HomeSetup, HomeSim},
+    summary::summary_lines,
     time::{Day, HomeTick, TICKS_PER_DAY, day_of},
     trace::{HomeLog, home_hashes_text},
 };
@@ -24,7 +25,7 @@ use bevy::{
 };
 use gt_settings::{SettingsSystems, settings_closed};
 
-use crate::{AppState, args::Flags, pause::pause_closed};
+use crate::{AppState, GameFlags, args::Flags, pause::pause_closed};
 
 pub(crate) use super::HomeSystems;
 use super::{
@@ -32,7 +33,7 @@ use super::{
     hud_alerts::HomeAlerts,
     hud_model::{Alert, AlertKind},
     layout::{TableLayout, check_table_plots, load_table},
-    save_slot::{Opened, SaveJob, loaded_line, open_home, written_line},
+    save_slot::{NEW_AFTER_CLOSED_LINE, Opened, SaveJob, loaded_line, open_home, written_line},
     text::{HomeText, save_failed_line, set_aside_line},
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
@@ -101,6 +102,18 @@ struct HomeStart {
     game: HomeGame,
     replay: Option<HomeReplay>,
     notice: Option<OpenedNotice>,
+}
+
+impl HomeStart {
+    fn insert_into(self, world: &mut World) {
+        if let Some(replay) = self.replay {
+            world.insert_resource(replay);
+        }
+        if let Some(notice) = self.notice {
+            world.insert_resource(notice);
+        }
+        world.insert_resource(self.game);
+    }
 }
 
 fn prepare_home(flags: &Flags) -> Result<HomeStart, String> {
@@ -253,21 +266,23 @@ pub fn build_look(flags: &Flags) -> Result<HomeLook, String> {
 }
 
 pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
-    let HomeStart {
-        game,
-        replay,
-        notice,
-    } = prepare_home(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    let start =
+        prepare_home(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     let look = build_look(flags).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
-    if let Some(replay) = replay {
-        app.insert_resource(replay);
-    }
-    if let Some(notice) = notice {
-        app.insert_resource(notice);
-    }
-    app.insert_resource(game)
-        .insert_resource(look)
+    start.insert_into(app.world_mut());
+    app.insert_resource(look)
         .add_message::<HomeEventMsg>()
+        .add_systems(
+            OnEnter(AppState::Menu),
+            drop_a_closed_month.run_if(resource_exists::<HomeGame>),
+        )
+        .add_systems(
+            OnTransition {
+                exited: AppState::Menu,
+                entered: AppState::Home,
+            },
+            open_the_month_for_the_table.run_if(not(resource_exists::<HomeGame>)),
+        )
         .configure_sets(Update, HomeSystems::Input.run_if(not(replaying)))
         .add_systems(
             PreUpdate,
@@ -294,6 +309,28 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
                 .in_set(HomeSystems::Sync)
                 .run_if(in_state(AppState::Home)),
         );
+}
+
+/// "Main menu" on the summary leaves the closed Month (M14 Task 10, HA 3.16): the menu holds no
+/// `HomeGame`. A Month that is not closed stays, as the Home clock only stops outside Home.
+fn drop_a_closed_month(mut commands: Commands, game: Res<HomeGame>) {
+    if game.sim.ledger().closed {
+        commands.remove_resource::<HomeGame>();
+    }
+}
+
+/// "The Table" from the menu with no `HomeGame` (M14 Task 10, HA 3.26): Home is built as at
+/// start-up, from the same flags and save path, so `--continue` reopens the save, and a closed
+/// save starts a new Month. It runs between leaving the menu and entering Home, so every
+/// `OnEnter(Home)` system finds the Month and what opening the save found. The old Month's
+/// alerts go with it. Home's build errors are fatal here as at start-up.
+fn open_the_month_for_the_table(world: &mut World) {
+    let start = prepare_home(&world.resource::<GameFlags>().0)
+        .unwrap_or_else(|error| panic!("aetherfall cannot open the Table: {error}"));
+    start.insert_into(world);
+    if let Some(mut alerts) = world.get_resource_mut::<HomeAlerts>() {
+        *alerts = HomeAlerts::default();
+    }
 }
 
 fn suppress_replay_preview_shortcuts(mut keys: ResMut<ButtonInput<KeyCode>>) {
@@ -336,7 +373,7 @@ fn apply_the_held_outbox(
         return false;
     }
     game.apply_held(messages);
-    submit_a_due_save(game, writer);
+    after_the_step(game, writer);
     raised_called(game.sim.events())
 }
 
@@ -349,7 +386,7 @@ fn step_the_due_ticks(
 ) -> bool {
     for _ in 0..game.steps_due() {
         let called = step_once(game, messages);
-        submit_a_due_save(game, writer.as_deref_mut());
+        after_the_step(game, writer.as_deref_mut());
         if called {
             return true;
         }
@@ -388,41 +425,80 @@ fn run_to_gate(game: &mut HomeGame, messages: &mut MessageWriter<HomeEventMsg>) 
     }
 }
 
-/// The save the Weighing is played from (R6, HA 3.16): written here and now, after any write in
-/// flight, before anything can leave Home. A failed write is an alert and Home keeps running.
+/// The save the Weighing is played from (R6, HA 3.16): written here and now, before anything can
+/// leave Home. A failed write is an alert and Home keeps running at the gate.
 fn write_the_gate_save(
     game: &HomeGame,
     writer: &mut SaveWriter,
     alerts: Option<&mut HomeAlerts>,
     text: &HomeText,
 ) {
+    // `write_the_save_now` has raised the alert of a failed write; the gate holds either way.
+    let _alerted = write_the_save_now(game, writer, alerts, text);
+}
+
+/// Writes Home's save here and now, after any write in flight. A failed write is one alert, and
+/// its error is returned so the caller can stay in Home.
+pub(super) fn write_the_save_now(
+    game: &HomeGame,
+    writer: &mut SaveWriter,
+    alerts: Option<&mut HomeAlerts>,
+    text: &HomeText,
+) -> Result<(), String> {
     let tick = game.sim.tick();
-    if let Err(error) = writer.flush(game.save_job())
-        && let Some(alerts) = alerts
-    {
-        alert_save_failed(alerts, text, tick, &error);
-    }
+    writer.flush(game.save_job()).inspect_err(|error| {
+        if let Some(alerts) = alerts {
+            alert_save_failed(alerts, text, tick, error);
+        }
+    })
 }
 
 fn raised_called(events: &[HomeEvent]) -> bool {
     events.contains(&HomeEvent::Called)
 }
 
-/// A day began, and the step only turns the save into text; the writer writes it off the step
-/// (HA 3.16, H8). The first dawn is skipped: its save would only hold a new Month. The gate's
-/// save is written by `step_home` after the run to the gate.
+/// What follows every step and held apply: the save that fell due goes to the writer, and a
+/// closed Month's summary goes to the log.
+fn after_the_step(game: &HomeGame, writer: Option<&mut SaveWriter>) {
+    submit_a_due_save(game, writer);
+    log_the_summary_of_a_closed_month(&game.sim);
+}
+
+/// A day began, or the Month closed, and the step only turns the save into text; the writer
+/// writes it off the step (HA 3.16, H8). The first dawn is skipped: its save would only hold a
+/// new Month. The gate's save is written by `step_home` after the run to the gate.
 fn submit_a_due_save(game: &HomeGame, writer: Option<&mut SaveWriter>) {
     let Some(writer) = writer else {
         return;
     };
-    let dawn = game
-        .sim
-        .events()
-        .iter()
-        .any(|event| matches!(event, HomeEvent::DayBegan { day } if *day > 1));
-    if dawn {
+    if save_falls_due(game.sim.events()) {
         writer.submit(game.save_job());
     }
+}
+
+fn save_falls_due(events: &[HomeEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(event, HomeEvent::DayBegan { day } if *day > 1) || *event == HomeEvent::MonthClosed
+    })
+}
+
+fn log_the_summary_of_a_closed_month(sim: &HomeSim) {
+    for line in closed_month_log_lines(sim) {
+        info!("{line}");
+    }
+}
+
+/// "Home summary: <line>" for each of `summary_lines` after the step that closed the Month (HA
+/// 3.12), and none after any other: a closed Month raises no event again.
+fn closed_month_log_lines(sim: &HomeSim) -> Vec<String> {
+    if !sim.events().contains(&HomeEvent::MonthClosed) {
+        return Vec::new();
+    }
+    let summary = sim.summary().expect("a closed Month has its summary");
+    summary_lines(&summary)
+        .iter()
+        .map(|line| format!("Home summary: {line}"))
+        .collect()
 }
 
 #[derive(Default)]
@@ -794,8 +870,9 @@ fn raise_alert(alerts: &mut HomeAlerts, text: String, day: Day) {
     alerts.0.push(alert);
 }
 
-/// Logs the loaded save and marks a gate save for the "Weighing was not finished" card, alerts a
-/// set-aside save and logs an ignored `--home-record`, once.
+/// Logs the loaded save and marks a gate save for the "Weighing was not finished" card, logs a
+/// closed save that started a new Month, alerts a set-aside save and logs an ignored
+/// `--home-record`, once.
 fn tell_what_opening_found(
     mut commands: Commands,
     notice: Res<OpenedNotice>,
@@ -810,6 +887,7 @@ fn tell_what_opening_found(
             info!("{}", loaded_line(game.sim.tick(), &game.save_path, *hash));
             *at_the_gate = LoadedAtTheGate::opened_on(&game.sim);
         }
+        Opened::NewAfterClosed => info!("{NEW_AFTER_CLOSED_LINE}"),
         Opened::SetAside { bad, reason } => {
             warn!("Home: {reason}; it was kept as {}", bad.display());
             raise_alert(&mut alerts, set_aside_line(bad, &look.text), game.sim.day());
@@ -847,7 +925,10 @@ mod tests {
         trace::{HOME_LAYOUT_VERSION, replay_steps, run_log},
     };
     use af_sim::fixed::aether;
-    use bevy::{ecs::message::MessageCursor, input_focus::InputFocus, time::TimeUpdateStrategy};
+    use bevy::{
+        ecs::message::MessageCursor, input_focus::InputFocus, time::TimeUpdateStrategy,
+        ui_widgets::Activate,
+    };
     use gt_settings::SettingsOpen;
 
     use super::*;
@@ -2057,6 +2138,149 @@ mod tests {
 
         let rock_city = flags(&[]);
         assert!(!reads_the_save(&rock_city) && !writes_the_save(&rock_city));
+    }
+
+    // M14 Task 10 (R090): the save at the close, the summary in the log, a closed save starting a
+    // new Month, and "Main menu" then "The Table".
+
+    fn closed(path: &Path) -> bool {
+        read_save(path).unwrap().state.ledger.closed
+    }
+
+    /// A scratch copy of the staged save `free_use_d46` with "Close the Month" pressed: the closed
+    /// save written at the close.
+    fn closed_save(scratch: &Scratch) -> PathBuf {
+        let path = staged_copy(scratch, "free_use_d46");
+        let mut sim = loaded(&path);
+        let events = af_home::testkit::act(&mut sim, HomeAction::CloseMonth);
+        assert!(events.contains(&HomeEvent::MonthClosed), "{events:?}");
+        write_save_text(&path, &save_text(&sim.save())).unwrap();
+        path
+    }
+
+    #[test]
+    fn month_closed_writes_the_save_and_logs_the_summary() {
+        let scratch = Scratch::new("home-close-save");
+        let mut app = continued_app(&scratch, "free_use_d46", &[]);
+        let save = scratch.0.join("save.ron");
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::Close));
+        assert!(!closed(&save));
+        assert!(closed_month_log_lines(&game(&app).sim).is_empty());
+
+        enqueue(&mut app, HomeAction::CloseMonth);
+        app.update();
+        assert!(game(&app).sim.ledger().closed);
+        let lines = closed_month_log_lines(&game(&app).sim);
+        for line in [
+            "Home summary: aim hearth 57 of 58 missed",
+            "Home summary: aim guard 61 of 60 met",
+            "Home summary: aim purse 1065 of 300 met",
+            "Home summary: aether 1065",
+        ] {
+            assert!(
+                lines.iter().any(|logged| logged == line),
+                "{line}: {lines:?}"
+            );
+        }
+        until_the_writer_is_idle(&mut app);
+        assert!(closed(&save));
+        assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+    }
+
+    #[test]
+    fn continue_on_a_closed_save_starts_a_new_month() {
+        let scratch = Scratch::new("home-continue-closed");
+        let save = closed_save(&scratch);
+        let before = fs::read_to_string(&save).unwrap();
+        let continued = flags(&[
+            "--home",
+            "--continue",
+            "--home-save",
+            save.to_str().unwrap(),
+        ]);
+        let start = prepare_home(&continued).unwrap();
+        assert_eq!(
+            start.notice.map(|notice| notice.opened),
+            Some(Opened::NewAfterClosed)
+        );
+        assert_eq!(
+            NEW_AFTER_CLOSED_LINE,
+            "Home: the saved Month was closed; a new Month begins"
+        );
+
+        let mut app = home_app_at(&save, &scratch, &["--home", "--continue"], &[]);
+        assert!(!app.world().contains_resource::<OpenedNotice>());
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        reach_tick(&mut app, 1);
+        let sim = &game(&app).sim;
+        assert_eq!(sim.day(), 1);
+        assert!(!sim.ledger().closed);
+        assert!(sim.ledger().prompts.contains(&Prompt::StartCard));
+        assert_eq!(fs::read_to_string(&save).unwrap(), before);
+    }
+
+    /// The menu has no rows on this base: "The Table" is the move to Home it makes (R075).
+    fn choose_the_table(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Home);
+        app.update();
+    }
+
+    fn state(app: &App) -> AppState {
+        *app.world().resource::<State<AppState>>().get()
+    }
+
+    #[test]
+    fn main_menu_then_the_table_starts_a_new_month() {
+        use crate::home::cards::{CloseMonthButton, MainMenuButton, SummaryDialog};
+
+        let scratch = Scratch::new("home-main-menu-table");
+        let save = staged_copy(&scratch, "free_use_d46");
+        let args = [
+            "--home",
+            "--continue",
+            "--home-save",
+            save.to_str().unwrap(),
+        ];
+        let mut app = launch_app_with(&scratch, &args, |_| {});
+        frames(&mut app, 2);
+        assert_eq!(state(&app), AppState::Home);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::Close));
+
+        let close = the_one::<CloseMonthButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: close });
+        frames(&mut app, 2);
+        assert!(game(&app).sim.ledger().closed);
+        assert_eq!(count::<SummaryDialog>(&mut app), 1);
+
+        let main_menu = the_one::<MainMenuButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: main_menu });
+        // The flush wrote the closed save before Home was left.
+        assert!(closed(&save));
+        app.update();
+        assert_eq!(state(&app), AppState::Menu);
+        assert!(!app.world().contains_resource::<HomeGame>());
+        assert_eq!(count::<SummaryDialog>(&mut app), 0);
+
+        choose_the_table(&mut app);
+        assert_eq!(state(&app), AppState::Home);
+        assert!(!app.world().contains_resource::<OpenedNotice>());
+        let sim = &game(&app).sim;
+        assert!(sim.tick() <= 1 && sim.day() == 1);
+        assert!(!sim.ledger().closed);
+        assert_eq!(count::<SummaryDialog>(&mut app), 0);
+        // The closed save stays until the new Month's first save replaces it.
+        assert!(closed(&save));
+    }
+
+    fn the_one<C: Component>(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<C>>()
+            .single(world)
+            .unwrap()
     }
 
     // M12 Task 11 (R062): the Call on screen and the run to the Weighing gate. The trip to the

@@ -17,6 +17,12 @@
 //! "Later" puts the panel aside until a fly to the Covenant lamp, which the free-use alert's click
 //! and Tab make, shows it again.
 //!
+//! The close dialog at the dawn of day 46 (M14 Task 10, MOCK SummaryCard; V2 L1578): while
+//! "Close the Month" waits, "The Month closes" shows the free-use rows, without "Later", over
+//! "Close the Month", which sends `CloseMonth`. The plain summary follows the closed Month (M18
+//! replaces it with the full card): the Say, the measures, the Aims and the purse, and "Main
+//! menu", which writes the closed save and leaves for the menu.
+//!
 //! The card a gate save opens on (M13 Task 9; HA 3.26 "A quit during the match"): while the gate
 //! waits for the Weighing's result, "The Weighing was not finished" offers "Go to the Cradle",
 //! which counts a new start of the Weighing (`StartWeighing`). The trip to the match that follows
@@ -60,14 +66,17 @@ use gt_settings::{SettingsSystems, settings_closed};
 
 use super::{
     BELOW_TOP_ROW_PX, HomeScene, HomeSystems,
-    driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed, replaying},
+    driver::{
+        HomeEventMsg, HomeGame, HomeLook, HomeSpeed, SaveWriter, replaying, write_the_save_now,
+    },
     hud::fly_to,
+    hud_alerts::HomeAlerts,
     layout::Place,
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
         UseButtonText, bench_panel, filed_line, panel_commands, say_card, sealing_lines,
-        tender_card_text, use_button_lines, use_object_name, was_fixed_line,
+        summary_dialog_lines, tender_card_text, use_button_lines, use_object_name, was_fixed_line,
     },
     views::confirm_label,
 };
@@ -76,7 +85,9 @@ use crate::{
     driver::LookAt,
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
-    ui_theme::{ACTION_HEIGHT_PX, ButtonLook, ButtonState, Elevation, UiFont, UiTheme},
+    ui_theme::{
+        ACTION_HEIGHT_PX, ButtonLook, ButtonState, Elevation, SURFACE_BORDER_PX, UiFont, UiTheme,
+    },
     widgets,
 };
 
@@ -115,6 +126,28 @@ const GATE_CARD_WIDTH_PX: f32 = 520.0;
 // Nadia's box takes Board 11's dialog width; the call banner, which no mockup draws, a narrower
 // panel that leaves the Cradle above it in view, hung this far under the door's point.
 const STORY_BOX_WIDTH_PX: f32 = 520.0;
+const SUMMARY_DIALOG_WIDTH_PX: f32 = 520.0;
+
+// The close dialog at 1280 x 720 (M14 Task 10): the first free-use row's button centred at y 300,
+// and "Close the Month" at y 460 once no row is left, where the walk clicks. The dialog hangs from
+// a fixed top, so the rows stay put as they go, and keeps a least height with its button at the
+// bottom; rows that do not fit push the button down.
+const CLOSE_DIALOG_WIDTH_PX: f32 = 520.0;
+const CLOSE_TITLE_BOX_PX: f32 = 32.0;
+const FREE_USE_ROW_RULE_PX: f32 = 1.0;
+const CLOSE_FIRST_ROW_BUTTON_Y_PX: f32 = 300.0;
+const CLOSE_BUTTON_Y_PX: f32 = 460.0;
+const CLOSE_DIALOG_TOP_PX: f32 = CLOSE_FIRST_ROW_BUTTON_Y_PX
+    - ACTION_HEIGHT_PX / 2.0
+    - CARD_GAP_PX
+    - FREE_USE_ROW_RULE_PX
+    - CARD_GAP_PX
+    - CLOSE_TITLE_BOX_PX
+    - CARD_PAD_PX
+    - SURFACE_BORDER_PX;
+const CLOSE_DIALOG_MIN_HEIGHT_PX: f32 =
+    CLOSE_BUTTON_Y_PX + ACTION_HEIGHT_PX / 2.0 + CARD_PAD_PX + SURFACE_BORDER_PX
+        - CLOSE_DIALOG_TOP_PX;
 const CALL_BANNER_WIDTH_PX: f32 = 420.0;
 const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
 // Above the HUD panels and the key hint chip.
@@ -210,6 +243,22 @@ struct LaterButton;
 #[derive(Resource, Default)]
 struct FreeUseLater(bool);
 
+/// The close dialog: it shows while "Close the Month" waits, with the free-use rows it carries.
+#[derive(Component)]
+pub struct CloseDialog;
+
+/// "Close the Month"; its Activate observer sends `CloseMonth` once.
+#[derive(Component)]
+pub struct CloseMonthButton;
+
+/// The plain summary of the closed Month, with "Main menu".
+#[derive(Component)]
+pub struct SummaryDialog;
+
+/// "Main menu" on the plain summary.
+#[derive(Component)]
+pub struct MainMenuButton;
+
 /// "The Weighing was not finished": it shows when Home opens on a gate save, until the player goes
 /// to the Cradle or the result is in.
 #[derive(Component)]
@@ -291,6 +340,8 @@ pub fn add_cards(app: &mut App) {
                 show_the_free_use_panel_again,
                 forget_later_once_the_free_use_closes,
                 show_the_free_use_panel,
+                show_the_close_dialog,
+                show_the_summary_dialog,
                 close_the_gate_card_once_the_result_is_in,
                 open_the_gate_card,
             )
@@ -1649,16 +1700,17 @@ fn free_use_rows(sim: &HomeSim, text: &HomeText) -> Vec<FreeUseRow> {
 }
 
 /// The panel shows the buttons while the free use is open and not put aside, after a load too,
-/// and is rebuilt when a build or the purse changes its rows.
+/// and is rebuilt when a build or the purse changes its rows. At the close the close dialog
+/// carries the rows in its place.
 fn show_the_free_use_panel(
     mut commands: Commands,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
     later: Res<FreeUseLater>,
-    shown: Query<(Entity, &FreeUseRows)>,
+    shown: Query<(Entity, &FreeUseRows), With<FreeUsePanel>>,
 ) {
-    let wanted = (free_use_open(&game.sim) && !later.0)
+    let wanted = (free_use_open(&game.sim) && !later.0 && !close_open(&game.sim))
         .then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)))
         .filter(|rows| !rows.0.is_empty());
     if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
@@ -1771,7 +1823,7 @@ fn spawn_free_use_row(
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(COLUMN_ROW_GAP_PX),
                 padding: UiRect::top(Val::Px(CARD_GAP_PX)),
-                border: UiRect::top(Val::Px(1.0)),
+                border: UiRect::top(Val::Px(FREE_USE_ROW_RULE_PX)),
                 ..default()
             },
             BorderColor::all(UiTheme::PANEL_BORDER),
@@ -1819,6 +1871,173 @@ fn spawn_free_use_row(
             UiTheme::SECONDARY_TEXT,
         ),
     )));
+}
+
+fn close_open(sim: &HomeSim) -> bool {
+    sim.ledger().prompts.contains(&Prompt::Close)
+}
+
+/// The close dialog shows while "Close the Month" waits, after a load too, and is rebuilt when a
+/// build or the purse changes its rows; "Later" does not put it aside.
+fn show_the_close_dialog(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    shown: Query<(Entity, &FreeUseRows), With<CloseDialog>>,
+) {
+    let wanted = close_open(&game.sim).then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)));
+    if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
+        return;
+    }
+    for (dialog, _) in &shown {
+        commands.entity(dialog).despawn();
+    }
+    if let Some(rows) = wanted {
+        spawn_close_dialog(&mut commands, &theme, &look.text, rows);
+    }
+}
+
+/// The title in a box of fixed height, one row per free-use button, then "Close the Month" at the
+/// bottom. It is not the default button: closing cannot be undone.
+fn spawn_close_dialog(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    rows: FreeUseRows,
+) {
+    let card = commands
+        .spawn((
+            CloseDialog,
+            HomeCard,
+            HomeScene,
+            widgets::panel_at(Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Px(CLOSE_DIALOG_TOP_PX),
+                width: Val::Px(CLOSE_DIALOG_WIDTH_PX),
+                max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
+                min_height: Val::Px(CLOSE_DIALOG_MIN_HEIGHT_PX),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(CARD_GAP_PX),
+                padding: UiRect::all(Val::Px(CARD_PAD_PX)),
+                ..default()
+            }),
+            UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+            GlobalZIndex(CARD_Z),
+        ))
+        .insert(Pickable::default())
+        .id();
+    commands.spawn((
+        ChildOf(card),
+        Node {
+            height: Val::Px(CLOSE_TITLE_BOX_PX),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        Pickable::IGNORE,
+        children![widgets::label(
+            theme,
+            text.line("close_title"),
+            TITLE_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        )],
+    ));
+    for row in &rows.0 {
+        spawn_free_use_row(commands, card, theme, text, row);
+    }
+    // The button's own node keeps the widget's look; this one pins it to the dialog's bottom.
+    let bottom = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                margin: UiRect::top(Val::Auto),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands
+        .spawn((
+            ChildOf(bottom),
+            widgets::button(theme, text.line("close_button"), CloseMonthButton),
+        ))
+        .observe(close_the_month);
+    commands.entity(card).insert(rows);
+}
+
+/// "Close the Month" sends `CloseMonth` once; a paused Home applies it at once.
+fn close_the_month(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
+    if !game.outbox.contains(&HomeAction::CloseMonth) {
+        game.outbox.push(HomeAction::CloseMonth);
+    }
+}
+
+/// The plain summary shows once the Month is closed.
+fn show_the_summary_dialog(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    shown: Query<(), With<SummaryDialog>>,
+) {
+    if !shown.is_empty() {
+        return;
+    }
+    if let Some(summary) = game.sim.summary() {
+        let lines = summary_dialog_lines(&summary, game.sim.data(), &look.text);
+        spawn_summary_dialog(&mut commands, &theme, &look.text, &lines);
+    }
+}
+
+fn spawn_summary_dialog(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    lines: &[String],
+) {
+    let card = spawn_card_root(commands, SUMMARY_DIALOG_WIDTH_PX, SummaryDialog);
+    for line in lines {
+        wrapped(commands.spawn((
+            ChildOf(card),
+            widgets::label(
+                theme,
+                line,
+                widgets::TEXT_PX,
+                UiFont::Body,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        )));
+    }
+    commands
+        .spawn((
+            ChildOf(card),
+            widgets::button(theme, text.line("main_menu"), MainMenuButton),
+            DefaultButton,
+        ))
+        .observe(go_to_the_main_menu);
+}
+
+/// "Main menu" writes the closed Month's save here and now, so it is on disk before Home is left
+/// (HA 3.16), then goes to the menu, which drops the closed Month. A failed write is one alert and
+/// Home stays, so the player sees it and can press again. The Rock City preview writes no save.
+fn go_to_the_main_menu(
+    _activate: On<Activate>,
+    game: Res<HomeGame>,
+    writer: Option<ResMut<SaveWriter>>,
+    alerts: Option<ResMut<HomeAlerts>>,
+    look: Res<HomeLook>,
+    mut next: ResMut<NextState<AppState>>,
+) {
+    if let Some(writer) = writer {
+        let alerts = alerts.map(ResMut::into_inner);
+        if write_the_save_now(&game, writer.into_inner(), alerts, &look.text).is_err() {
+            return;
+        }
+    }
+    next.set(AppState::Menu);
 }
 
 /// Long lines wrap at word boundaries; `widgets::label` keeps a line whole.
@@ -2199,9 +2418,21 @@ mod tests {
     }
 
     /// Home loaded from the staged save `free_use_d46`: the lamp out at the dawn of day 46, Season
-    /// Board readied, the purse able to pay for Fallow Trim.
+    /// Board readied, the purse able to pay for Fallow Trim. The close prompt is taken away, so the
+    /// free use stands as it does from the lamp going out until the close (the close dialog carries
+    /// the rows at the close, M14 Task 10).
     fn free_use_sim() -> HomeSim {
-        let sim = staged_save("free_use_d46");
+        let at_the_close = close_sim();
+        let mut state = state_of(&at_the_close);
+        state
+            .ledger
+            .prompts
+            .retain(|prompt| *prompt != Prompt::Close);
+        let sim = from_state(
+            at_the_close.data().clone(),
+            at_the_close.setup().clone(),
+            state,
+        );
         let ledger = sim.ledger();
         assert!(ledger.prompts.contains(&Prompt::FreeUse));
         assert!(
@@ -2215,6 +2446,15 @@ mod tests {
         sim
     }
 
+    /// Home loaded from the staged save `free_use_d46`: both the free use and "Close the Month"
+    /// wait at the dawn of day 46, the clock paused as a load leaves it.
+    fn close_sim() -> HomeSim {
+        let sim = staged_save("free_use_d46");
+        assert_eq!(sim.ledger().prompts, [Prompt::FreeUse, Prompt::Close]);
+        assert!(!sim.ledger().closed);
+        sim
+    }
+
     fn free_use_app(sim: HomeSim) -> App {
         let mut app = home_app_with(sim);
         add_cards(&mut app);
@@ -2222,23 +2462,23 @@ mod tests {
         app
     }
 
-    /// The free-use panel's descendants, depth first in child order: the order they show in.
-    fn panel_parts(app: &mut App) -> Vec<Entity> {
+    /// The descendants of the one `C` root, depth first in child order: the order they show in.
+    fn parts_of<C: Component>(app: &mut App) -> Vec<Entity> {
         fn walk(world: &World, entity: Entity, found: &mut Vec<Entity>) {
             for child in world.get::<Children>(entity).into_iter().flatten() {
                 found.push(*child);
                 walk(world, *child, found);
             }
         }
-        let panel = the_one::<FreeUsePanel>(app);
+        let root = the_one::<C>(app);
         let mut found = Vec::new();
-        walk(app.world(), panel, &mut found);
+        walk(app.world(), root, &mut found);
         found
     }
 
-    /// The panel's buttons in the order they show, with their use ids.
-    fn free_use_buttons(app: &mut App) -> Vec<(Entity, String)> {
-        let parts = panel_parts(app);
+    /// The free-use buttons under the one `C` root in the order they show, with their use ids.
+    fn free_use_buttons_of<C: Component>(app: &mut App) -> Vec<(Entity, String)> {
+        let parts = parts_of::<C>(app);
         let world = app.world();
         parts
             .into_iter()
@@ -2249,8 +2489,13 @@ mod tests {
             .collect()
     }
 
+    /// The free-use panel's buttons in the order they show, with their use ids.
+    fn free_use_buttons(app: &mut App) -> Vec<(Entity, String)> {
+        free_use_buttons_of::<FreeUsePanel>(app)
+    }
+
     fn panel_texts(app: &mut App) -> Vec<String> {
-        let parts = panel_parts(app);
+        let parts = parts_of::<FreeUsePanel>(app);
         let world = app.world();
         parts
             .into_iter()
@@ -2349,6 +2594,63 @@ mod tests {
         app.world_mut().write_message(to_the_lamp);
         frames(&mut app, 2);
         assert_eq!(count::<FreeUsePanel>(&mut app), 1);
+    }
+
+    #[test]
+    fn the_close_dialog_carries_the_free_use_rows_without_later() {
+        let mut app = free_use_app(close_sim());
+        assert_eq!(count::<FreeUsePanel>(&mut app), 0);
+        assert_eq!(count::<CloseDialog>(&mut app), 1);
+        assert_eq!(
+            ids(&free_use_buttons_of::<CloseDialog>(&mut app)),
+            ["PLA-2c.People", "PLA-2c.Planet"]
+        );
+        let texts = texts_under::<CloseDialog>(&mut app);
+        assert_eq!(texts.first().map(String::as_str), Some("The Month closes"));
+        assert_eq!(texts.last().map(String::as_str), Some("Close the Month"));
+        assert!(!texts.iter().any(|text| text == "Later"), "{texts:?}");
+
+        // A build moves Fallow Trim up to the first row, and the dialog stays.
+        let (board, _) = free_use_buttons_of::<CloseDialog>(&mut app)[0].clone();
+        app.world_mut().trigger(Activate { entity: board });
+        frames(&mut app, 3);
+        assert_eq!(
+            ids(&free_use_buttons_of::<CloseDialog>(&mut app)),
+            ["PLA-2c.Planet"]
+        );
+        assert_eq!(count::<CloseDialog>(&mut app), 1);
+    }
+
+    #[test]
+    fn close_the_month_pushes_close_month_and_shows_the_summary() {
+        let mut app = free_use_app(close_sim());
+        assert_eq!(count::<SummaryDialog>(&mut app), 0);
+        let close = the_one::<CloseMonthButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: close });
+        app.world_mut().trigger(Activate { entity: close });
+        assert_eq!(game(&app).outbox, [HomeAction::CloseMonth]);
+
+        // Paused at the close, the held apply closes the Month at once.
+        app.update();
+        let sim = &game(&app).sim;
+        assert!(sim.ledger().closed);
+        assert!(sim.events().contains(&HomeEvent::MonthClosed));
+        app.update();
+        assert_eq!(count::<CloseDialog>(&mut app), 0);
+        assert_eq!(count::<SummaryDialog>(&mut app), 1);
+        let texts = texts_under::<SummaryDialog>(&mut app);
+        for words in [
+            "The Say: Long Count, named for Science (Tidewardens)",
+            "Measure, Day 1, Day 46",
+            "Aims",
+            "Hearth 58 or more: 57, missed",
+            "Guard 60 or more: 61, met",
+            "300 Aether in the purse: 1065, met",
+            "Aether: 1065",
+        ] {
+            assert!(texts.iter().any(|text| text == words), "{words}: {texts:?}");
+        }
+        assert_eq!(texts.last().map(String::as_str), Some("Main menu"));
     }
 
     /// What the filing toasts up now say, one entry per toast.

@@ -1,6 +1,7 @@
 //! Opening the one Home save at start (HA 3.16, 3.27; M13 Task 9): a new Month, the saved Month,
-//! or a new Month beside a save set aside because it could not be loaded. Also the save's log lines
-//! and the write job the step hands to the app's `SaveWriter`. No Bevy here.
+//! a new Month after a closed one (M14 Task 10, H15), or a new Month beside a save set aside
+//! because it could not be loaded. Also the save's log lines and the write job the step hands to
+//! the app's `SaveWriter`. No Bevy here.
 
 use std::{
     fs,
@@ -21,6 +22,9 @@ pub enum Opened {
     New,
     /// The saved Month, whose state hashes to `hash`.
     Loaded { hash: u64 },
+    /// The saved Month was closed, so a new Month began; the file is left as it is until the new
+    /// Month's first save replaces it (H15, HA 3.16).
+    NewAfterClosed,
     /// The save could not be loaded for `reason`; it was renamed to `bad` and a new Month began.
     SetAside { bad: PathBuf, reason: String },
 }
@@ -36,8 +40,9 @@ pub struct SaveJob {
 }
 
 /// Opens Home from the save at `path` when `want_continue`, else starts a new Month and leaves the
-/// file alone. A save that cannot be read or loaded is never loaded in part and never overwritten:
-/// it is renamed to `set_aside_path(path)` and a new Month begins.
+/// file alone. A closed Month is never opened again: its save starts a new Month and stays as it
+/// is. A save that cannot be read or loaded is never loaded in part and never overwritten: it is
+/// renamed to `set_aside_path(path)` and a new Month begins.
 ///
 /// # Errors
 /// When the new Month cannot be set up, or a refused save cannot be renamed out of the way (it
@@ -52,6 +57,7 @@ pub fn open_home(
         return Ok((new_month(data, setup)?, Opened::New));
     }
     match load(path, data.clone()) {
+        Ok(sim) if sim.ledger().closed => Ok((new_month(data, setup)?, Opened::NewAfterClosed)),
         Ok(sim) => {
             let hash = sim.state_hash();
             Ok((sim, Opened::Loaded { hash }))
@@ -109,6 +115,9 @@ fn taken(path: &Path) -> bool {
     !matches!(path.try_exists(), Ok(false))
 }
 
+/// The log line of a closed save that started a new Month.
+pub const NEW_AFTER_CLOSED_LINE: &str = "Home: the saved Month was closed; a new Month begins";
+
 /// "Home <tick>: saved <path> hash <16 hex>".
 pub fn saved_line(tick: HomeTick, path: &Path, hash: u64) -> String {
     format!("Home {tick}: saved {} hash {hash:016x}", path.display())
@@ -134,12 +143,21 @@ pub fn written_line(job: &SaveJob, result: &Result<(), String>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use af_home::save::{save_text, write_save_text};
+    use af_home::{
+        save::{save_text, write_save_text},
+        testkit::replay_events,
+        time::dusk_of,
+        trace::HomeLog,
+    };
 
     use super::*;
     use crate::tests::Scratch;
 
     const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
+    const FREE_USE_CLOSE_LOG: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../af_home/tests/fixtures/free_use_close.log"
+    );
 
     fn setup() -> HomeSetup {
         HomeSetup {
@@ -238,6 +256,29 @@ mod tests {
             "second"
         );
         assert_eq!(set_aside_path(&path), scratch.0.join("save.bad-3.ron"));
+    }
+
+    #[test]
+    fn open_home_on_a_closed_save_starts_a_new_month() {
+        let scratch = Scratch::new("save-slot-closed");
+        let path = scratch.0.join("save.ron");
+        write_save_text(&path, &save_text(&closed_month().save())).unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        let (sim, opened) = open_home(&path, true, data(), &setup()).unwrap();
+        assert_eq!(opened, Opened::NewAfterClosed);
+        assert_eq!((sim.tick(), sim.day()), (0, 1));
+        assert!(!sim.ledger().closed);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        assert!(!scratch.0.join("save.bad.ron").exists());
+    }
+
+    /// `free_use_close` replayed to its close (M14 Task 8): the Month closed at tick 10,801.
+    fn closed_month() -> HomeSim {
+        let text = fs::read_to_string(FREE_USE_CLOSE_LOG).unwrap();
+        let log = HomeLog::from_text(&text).unwrap();
+        let (sim, _) = replay_events(&log, dusk_of(46));
+        assert!(sim.ledger().closed);
+        sim
     }
 
     #[test]
