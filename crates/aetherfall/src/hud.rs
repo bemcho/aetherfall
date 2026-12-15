@@ -22,7 +22,7 @@ use crate::{
     input::Selection,
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
-    sync::{SquadView, ViewSync},
+    sync::{SelectionRing, SquadView, ViewSync},
     text,
     ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
 };
@@ -32,6 +32,7 @@ const HUD_STRIP_PADDING: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(5.0));
 const WORLD_BADGE_PADDING: UiRect = UiRect::axes(Val::Px(5.0), Val::Px(2.0));
 const READOUT_WIDTH: f32 = 40.0;
 const READOUT_ROOT_WIDTH: f32 = 64.0;
+const COVER_OVERHANG: f32 = 11.0;
 // Reserve enough room for the chip with the Pinned line showing.
 const READOUT_ROOT_HEIGHT: f32 = 31.0;
 const READOUT_SEGMENT_GAP: f32 = 1.0;
@@ -82,6 +83,10 @@ struct LivingLabel(u8);
 
 #[derive(Component)]
 struct OverlayAnchor(Vec3);
+
+// Projected before UI layout, consumed by island labels after layout.
+#[derive(Resource, Default)]
+struct ReadoutBounds(Vec<Rect>);
 
 #[derive(Component)]
 struct TracerView {
@@ -226,11 +231,13 @@ type ReadoutOverlayQuery<'w, 's> = Query<
     'w,
     's,
     (
+        Entity,
+        &'static ReadoutView,
         &'static OverlayAnchor,
         &'static mut Node,
         &'static mut Visibility,
     ),
-    (With<ReadoutView>, Without<PingView>, Without<TracerView>),
+    (Without<PingView>, Without<TracerView>),
 >;
 type PingOverlayQuery<'w, 's> = Query<
     'w,
@@ -284,6 +291,7 @@ struct EdgeHudViews<'w, 's> {
 
 pub fn add_hud(app: &mut App) {
     app.init_resource::<PingLog>()
+        .init_resource::<ReadoutBounds>()
         .add_systems(OnEnter(AppState::Match), spawn_hud)
         .add_systems(OnExit(AppState::Match), |mut log: ResMut<PingLog>| {
             *log = PingLog::default();
@@ -566,7 +574,7 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
                 CoverLabel(id),
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(-11.0),
+                    left: Val::Px(-COVER_OVERHANG),
                     top: Val::Px(9.0),
                     width: Val::Px(10.0),
                     height: Val::Px(10.0),
@@ -700,11 +708,77 @@ fn expire_overlays(
     }
 }
 
+type RingQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ChildOf,
+        &'static Mesh3d,
+        &'static GlobalTransform,
+        &'static Visibility,
+    ),
+    (With<SelectionRing>, Without<Node>),
+>;
+
+#[derive(SystemParam)]
+struct SelectionRings<'w, 's> {
+    selection: Res<'w, Selection>,
+    meshes: Res<'w, Assets<Mesh>>,
+    squads: Query<'w, 's, (&'static SquadView, &'static Visibility), Without<Node>>,
+    rings: RingQuery<'w, 's>,
+}
+
+impl SelectionRings<'_, '_> {
+    fn projected_bounds(
+        &self,
+        camera: &Camera,
+        eye: &GlobalTransform,
+        viewport: Rect,
+        scale: f32,
+    ) -> Vec<Rect> {
+        // Sync has already oriented and scaled each deck or close-view annulus.
+        let mut occupied = Vec::new();
+        let view = Rect::from_corners(Vec2::ZERO, viewport.size() / scale);
+        for (parent, mesh, transform, visibility) in &self.rings {
+            let Ok((squad, squad_visibility)) = self.squads.get(parent.parent()) else {
+                continue;
+            };
+            if *visibility == Visibility::Hidden
+                || *squad_visibility == Visibility::Hidden
+                || !self.selection.0.contains(&squad.0)
+            {
+                continue;
+            }
+            if let Some(vertices) = self
+                .meshes
+                .get(&mesh.0)
+                .and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_POSITION))
+                .and_then(|positions| positions.as_float3())
+            {
+                let mut bounds = Rect::EMPTY;
+                for &vertex in vertices {
+                    let world = transform.transform_point(Vec3::from_array(vertex));
+                    if let Ok(point) = camera.world_to_viewport(eye, world) {
+                        bounds = bounds.union_point((point - viewport.min) / scale);
+                    }
+                }
+                // A visible arc can outlive its anchor at the viewport edge.
+                let bounds = bounds.intersect(view);
+                if !bounds.is_empty() {
+                    occupied.push(Rect::from_corners(bounds.min.floor(), bounds.max.ceil()));
+                }
+            }
+        }
+        occupied
+    }
+}
+
 fn project_overlays(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
-    clock: Res<Time<Virtual>>,
-    mut readouts: ReadoutOverlayQuery,
+    (game, clock): (Res<Match>, Res<Time<Virtual>>),
+    rings: SelectionRings,
+    (mut readouts, mut bounds): (ReadoutOverlayQuery, ResMut<ReadoutBounds>),
     mut pings: PingOverlayQuery,
     mut tracers: TracerOverlayQuery,
 ) {
@@ -713,17 +787,37 @@ fn project_overlays(
         .ok()
         .and_then(|(camera, transform)| Some((camera, transform, camera.logical_viewport_rect()?)));
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
-    let readout_offset = readout_top_offset(scale);
-    for (anchor, mut node, mut visibility) in &mut readouts {
+    let mut rows = Vec::new();
+    for (entity, view, anchor, _, mut visibility) in &mut readouts {
         if let Some((camera, transform, viewport)) = camera
+            && scale.is_finite()
+            && scale > 0.0
             && let Ok(point) = camera.world_to_viewport(transform, anchor.0)
             && viewport.contains(point)
         {
-            node.left = Val::Px((point.x - viewport.min.x) / scale);
-            node.top = Val::Px((point.y - viewport.min.y) / scale + readout_offset);
+            rows.push((view.0, entity, (point - viewport.min) / scale));
             visibility.set_if_neq(Visibility::Inherited);
         } else {
             visibility.set_if_neq(Visibility::Hidden);
+        }
+    }
+    bounds.0.clear();
+    if let Some((camera, eye, viewport)) = camera
+        && !rows.is_empty()
+    {
+        let occupied = rings.projected_bounds(camera, eye, viewport, scale);
+        bounds.0 = layout_readouts(
+            &mut rows,
+            &rings.selection.0,
+            viewport.size() / scale,
+            scale,
+            occupied,
+            |id| game.sim.cover(id) != Cover::None,
+        );
+        for (_, entity, position) in rows {
+            let (_, _, _, mut node, _) = readouts.get_mut(entity).unwrap();
+            node.left = Val::Px(position.x);
+            node.top = Val::Px(position.y);
         }
     }
     for (anchor, mut node, mut transform_ui, mut visibility) in &mut pings {
@@ -782,18 +876,88 @@ fn project_overlays(
     }
 }
 
+fn layout_readouts(
+    rows: &mut [(SquadId, Entity, Vec2)],
+    selected: &[SquadId],
+    view_size: Vec2,
+    scale: f32,
+    mut occupied: Vec<Rect>,
+    has_cover: impl Fn(SquadId) -> bool,
+) -> Vec<Rect> {
+    rows.sort_unstable_by_key(|(id, _, _)| (!selected.contains(id), *id));
+    let offset = Vec2::Y * readout_top_offset(scale);
+    // Even a lone chip can cross a compact selection marker after clamping.
+    for &(id, _, point) in rows.iter() {
+        if selected.contains(&id) {
+            let diameter = 2.0 * SELECTION_MARKER_RADIUS_PX / scale;
+            occupied.push(Rect::from_center_size(point, Vec2::splat(diameter)));
+        }
+    }
+    // Expand rings by the opposite edge of the shadow so we can still clamp
+    // the face to the viewport and pack neighbouring chips face to face.
+    let (before, after) = readout_shadow_extents();
+    for ring in &mut occupied {
+        ring.min -= after;
+        ring.max += before;
+    }
+    let mut painted = Vec::with_capacity(rows.len());
+    for (id, _, point) in rows {
+        // The badge extends only to the left. Keep the chip centred on its squad.
+        let extra = if has_cover(*id) { COVER_OVERHANG } else { 0.0 };
+        let size = Vec2::new(READOUT_ROOT_WIDTH + extra, READOUT_ROOT_HEIGHT);
+        let half_width = Vec2::X * (size.x * 0.5);
+        let chip_shift = Vec2::X * (extra * 0.5);
+        let anchor = *point + offset - chip_shift;
+        let limit = (view_size - size).max(Vec2::ZERO);
+        let origin = (anchor - half_width).clamp(Vec2::ZERO, limit);
+        let mut bounds = Rect::from_corners(origin, origin + size);
+        if occupied
+            .iter()
+            .any(|other| !bounds.intersect(*other).is_empty())
+        {
+            // Beyond three rows, keep the chip near its squad even if space runs out.
+            let reach = 3.0 * size.y;
+            let search = bounds.inflate(reach);
+            let nearby = occupied
+                .iter()
+                .copied()
+                .filter(|other| !search.intersect(*other).is_empty())
+                .collect::<Vec<_>>();
+            if let Some(free) = place_label(anchor, size, view_size, &nearby)
+                && free.min.distance(origin) <= reach
+            {
+                bounds = free;
+            }
+        }
+        *point = bounds.min + half_width + chip_shift;
+        occupied.push(bounds);
+        // The shadow starts at the chip face, not the protruding cover badge.
+        let face_min = bounds.min + Vec2::X * extra;
+        painted.push(Rect::from_corners(
+            bounds.min.min(face_min - before),
+            bounds.max + after,
+        ));
+    }
+    painted
+}
+
 fn readout_top_offset(scale: f32) -> f32 {
-    let shadow_overhang = Elevation::Chip
-        .spec()
-        .shadows
-        .iter()
-        .map(|shadow| {
-            // Bevy extends each side by three blur radii and scales vertical spread by aspect.
-            let half_spread = shadow.spread_px * (READOUT_ROOT_HEIGHT / READOUT_ROOT_WIDTH) * 0.5;
-            3.0 * shadow.blur_px + half_spread - shadow.y_px
-        })
-        .fold(0.0, f32::max);
-    READOUT_RING_CLEARANCE_PX / scale + shadow_overhang
+    let (before, _) = readout_shadow_extents();
+    READOUT_RING_CLEARANCE_PX / scale + before.y
+}
+
+fn readout_shadow_extents() -> (Vec2, Vec2) {
+    let mut before = Vec2::ZERO;
+    let mut after = Vec2::ZERO;
+    for shadow in Elevation::Chip.spec().shadows {
+        // Bevy extends each side by three blur radii and scales spread by aspect.
+        let aspect = Vec2::new(1.0, READOUT_ROOT_HEIGHT / READOUT_ROOT_WIDTH);
+        let margin = Vec2::splat(3.0 * shadow.blur_px) + aspect * (shadow.spread_px * 0.5);
+        let offset = Vec2::Y * shadow.y_px;
+        before = before.max(margin - offset);
+        after = after.max(margin + offset);
+    }
+    (before, after)
 }
 
 fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
@@ -1061,7 +1225,7 @@ fn project_world_text(
     selection: Res<Selection>,
     squads: Query<(&SquadView, &GlobalTransform, &Visibility), Without<WorldText>>,
     surfaces: Query<(&DeckSurface, &Transform)>,
-    hud: EdgeHudViews,
+    (hud, readouts): (EdgeHudViews, Res<ReadoutBounds>),
     mut texts: WorldTextQuery,
 ) {
     let Some((camera, eye, viewport)) = cameras
@@ -1077,7 +1241,6 @@ fn project_world_text(
     };
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
     let view_size = viewport.size() / scale;
-    let readout_bottom = readout_top_offset(scale) + READOUT_ROOT_HEIGHT;
     let project = |world_point| {
         let point = camera.world_to_viewport(eye, world_point).ok()?;
         viewport.contains(point).then_some(point)
@@ -1098,6 +1261,12 @@ fn project_world_text(
             }
         }
     }
+    occupied.extend(
+        readouts
+            .0
+            .iter()
+            .map(|bounds| bounds.inflate(WORLD_LABEL_GAP_PX)),
+    );
     for (squad, transform, visibility) in &squads {
         if *visibility == Visibility::Hidden || !selection.0.contains(&squad.0) {
             continue;
@@ -1116,13 +1285,8 @@ fn project_world_text(
         }
         let centre = (point - viewport.min) / scale;
         let radius = SELECTION_MARKER_RADIUS_PX / scale;
-        let half_width = radius.max(READOUT_ROOT_WIDTH * 0.5);
         occupied.push(
-            Rect {
-                min: centre - Vec2::new(half_width, radius),
-                max: centre + Vec2::new(half_width, radius.max(readout_bottom)),
-            }
-            .inflate(WORLD_LABEL_GAP_PX),
+            Rect::from_center_size(centre, Vec2::splat(2.0 * radius)).inflate(WORLD_LABEL_GAP_PX),
         );
     }
 
@@ -1161,7 +1325,7 @@ fn project_world_text(
                 .size
                 .max(flood.size + (flood.position - label.position))
         });
-        let bounds = place_island_label(label.position, size, view_size, &occupied);
+        let bounds = place_label(label.position, size, view_size, &occupied);
         let position = bounds.map(|bounds| Vec2::new(bounds.center().x, bounds.min.y));
         let (_, _, _, _, measured, transform, visibility) = texts.get_mut(label.entity).unwrap();
         set_world_text_position(measured, transform, visibility, position);
@@ -1215,12 +1379,7 @@ fn painted_hud_bounds(
     bounds
 }
 
-fn place_island_label(
-    anchor: Vec2,
-    size: Vec2,
-    view_size: Vec2,
-    occupied: &[Rect],
-) -> Option<Rect> {
+fn place_label(anchor: Vec2, size: Vec2, view_size: Vec2, occupied: &[Rect]) -> Option<Rect> {
     let limit = view_size - size;
     if limit.min_element() < 0.0 {
         return None;
@@ -1288,6 +1447,7 @@ mod tests {
     };
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo, Viewport},
+        ecs::system::RunSystemOnce,
         mesh::VertexAttributeValues,
         time::TimeUpdateStrategy,
     };
@@ -1295,7 +1455,6 @@ mod tests {
     use super::*;
     use crate::driver::LookAt;
     use crate::pause::MatchPhase;
-    use crate::sync::SelectionRing;
     use crate::tests::{
         FRAME, SKELETON_SCENARIO, Scratch, game_app, launch_app_with, sight_scenario, tap,
     };
@@ -1779,6 +1938,39 @@ mod tests {
         assert_eq!(measured_label_bounds(&mut app), labels);
     }
 
+    fn projected_chip(node: &Node) -> Rect {
+        let (Val::Px(x), Val::Px(y)) = (node.left, node.top) else {
+            panic!("expected a projected chip");
+        };
+        let size = Vec2::new(READOUT_ROOT_WIDTH, READOUT_ROOT_HEIGHT);
+        Rect::from_center_size(Vec2::new(x, y + size.y * 0.5), size)
+    }
+
+    fn projected_chip_paint(world: &World, entity: Entity) -> Rect {
+        let face = projected_chip(world.get::<Node>(entity).unwrap());
+        // Supply the missing headless layout measurement and use the spawned shadows.
+        let measured = ComputedNode {
+            size: face.size(),
+            inverse_scale_factor: 1.0,
+            ..default()
+        };
+        painted_hud_bounds(
+            &measured,
+            &UiGlobalTransform::from_translation(face.center()),
+            world.get::<BoxShadow>(entity).unwrap(),
+            VIGIL_PHYSICAL_SIZE.as_vec2(),
+        )
+    }
+
+    fn single_projected_chip(world: &mut World) -> Rect {
+        projected_chip(
+            world
+                .query_filtered::<&Node, With<ReadoutView>>()
+                .single(world)
+                .unwrap(),
+        )
+    }
+
     #[test]
     fn selecting_at_vigil_keeps_all_labels_clear_of_the_marker_and_readout() {
         let scratch = Scratch::new("vigil-label-selection");
@@ -1795,20 +1987,19 @@ mod tests {
         let physical_centre =
             (Vec2::new(ndc.x, -ndc.y) + Vec2::ONE) * 0.5 * VIGIL_PHYSICAL_SIZE.as_vec2();
         let centre = physical_centre / VIGIL_DISPLAY_SCALE;
-        // The 2× render uses a 32 px marker and reserves 128 × 62 px for a pinned readout.
+        // The 2× render uses a 32 px marker.
         let marker = Rect::from_center_size(centre, Vec2::splat(32.0) / VIGIL_DISPLAY_SCALE);
-        let readout = Rect::from_corners(
-            centre - Vec2::X * (64.0 / VIGIL_DISPLAY_SCALE),
-            centre + Vec2::new(64.0, 62.0) / VIGIL_DISPLAY_SCALE,
+        assert!(
+            before
+                .values()
+                .any(|label| !label.intersect(marker).is_empty())
         );
-        for (name, bounds) in [("marker", marker), ("readout", readout)] {
-            assert!(
-                before
-                    .values()
-                    .any(|label| !label.intersect(bounds).is_empty()),
-                "the unselected layout must cross the future {name}"
-            );
-        }
+        let readout = single_projected_chip(world);
+        assert!(
+            before
+                .values()
+                .all(|label| label.intersect(readout).is_empty())
+        );
 
         app.world_mut()
             .resource_mut::<Selection>()
@@ -1816,6 +2007,7 @@ mod tests {
             .push(SquadId(1));
         app.update();
         let after = measured_label_bounds(&mut app);
+        let readout = single_projected_chip(app.world_mut());
         assert_labels_fit_without_overlap(&after, VIGIL_DISPLAY_SCALE);
         for (id, label) in after {
             assert!(
@@ -1831,6 +2023,79 @@ mod tests {
         app.world_mut().resource_mut::<Selection>().0.clear();
         app.update();
         assert_eq!(measured_label_bounds(&mut app), before);
+    }
+
+    #[test]
+    fn island_label_clears_the_inward_edge_of_a_clamped_readout() {
+        let scratch = Scratch::new("clamped-readout-label");
+        let mut app = vigil_labels_app(&scratch, 1.0);
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let at = |x, y| {
+            camera
+                .viewport_to_world(eye, Vec2::new(x, y))
+                .unwrap()
+                .get_point(500.0)
+        };
+        let squad = at(718.0, 150.0);
+        let offscreen = at(730.0, 150.0);
+        // The first label ends at x=671, outside the original reservation (x>=683).
+        let label_point = at(620.0, 155.0 + readout_top_offset(1.0));
+        world.resource_mut::<Selection>().0.push(SquadId(1));
+        *world
+            .query_filtered::<&mut GlobalTransform, With<SquadView>>()
+            .single_mut(world)
+            .unwrap() = GlobalTransform::from_translation(squad);
+        let root = world
+            .query_filtered::<Entity, With<ReadoutView>>()
+            .single(world)
+            .unwrap();
+        world.get_mut::<OverlayAnchor>(root).unwrap().0 = squad;
+        let label = world
+            .query::<(Entity, &IslandLabel)>()
+            .iter(world)
+            .find(|(_, id)| id.0 == IslandId(0))
+            .unwrap()
+            .0;
+        let mut anchor = world.get_mut::<WorldText>(label).unwrap();
+        anchor.point = label_point;
+        anchor.offset_y = 0.0;
+        world.run_system_once(project_overlays).unwrap();
+        world.run_system_once(project_world_text).unwrap();
+        let chip = single_projected_chip(world);
+        let paint = projected_chip_paint(world, root);
+        assert_eq!(chip.max.x, 720.0);
+        let labels = measured_label_bounds(&mut app);
+        assert_labels_fit_without_overlap(&labels, 1.0);
+        assert!(labels[&IslandId(0)].intersect(paint).is_empty());
+
+        // Move below the face and its label gap, into the bottom shadow alone.
+        let world = app.world_mut();
+        world.get_mut::<WorldText>(label).unwrap().offset_y = READOUT_ROOT_HEIGHT + 5.0;
+        world.run_system_once(project_world_text).unwrap();
+        let labels = measured_label_bounds(&mut app);
+        assert!(labels[&IslandId(0)].intersect(paint).is_empty());
+
+        // Moving the anchor offscreen must free the clamped row's space this frame.
+        let world = app.world_mut();
+        world.get_mut::<OverlayAnchor>(root).unwrap().0 = offscreen;
+        world.run_system_once(project_overlays).unwrap();
+        world.run_system_once(project_world_text).unwrap();
+        let restored = measured_label_bounds(&mut app);
+        assert!(restored[&IslandId(0)].intersect(chip).is_empty());
+        assert!(!restored[&IslandId(0)].intersect(paint).is_empty());
+
+        let world = app.world_mut();
+        world.get_mut::<WorldText>(label).unwrap().offset_y = 0.0;
+        world.run_system_once(project_world_text).unwrap();
+        assert!(
+            !measured_label_bounds(&mut app)[&IslandId(0)]
+                .intersect(chip)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1996,6 +2261,210 @@ mod tests {
         advance(&mut app, 4_488);
         assert_eq!(text_of::<IslandLabel>(&mut app).len(), 6);
         assert!(text_of::<FloodBadge>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn overlapping_readouts_prioritise_selection_then_squad_id_in_any_query_order() {
+        let point = Vec2::new(640.0, 360.0);
+        let view = Vec2::new(1280.0, 720.0);
+        let mut rows = [4, 2, 8, 1, 5, 6, 3, 7].map(|id| (SquadId(id), Entity::PLACEHOLDER, point));
+        let mut reversed = rows;
+        reversed.reverse();
+        for batch in [&mut rows, &mut reversed] {
+            layout_readouts(
+                batch,
+                &[SquadId(8), SquadId(4)],
+                view,
+                1.0,
+                Vec::new(),
+                |_| false,
+            );
+        }
+        assert_eq!(rows, reversed);
+        assert_eq!(rows[0].0, SquadId(4));
+        assert_eq!(rows[0].2, point + Vec2::Y * readout_top_offset(1.0));
+        assert_eq!(rows[1].0, SquadId(8));
+        for (index, &(_, _, position)) in rows.iter().enumerate() {
+            assert!(position.distance(rows[0].2) <= 3.0 * READOUT_ROOT_HEIGHT);
+            for &(_, _, previous) in &rows[..index] {
+                let delta = (position - previous).abs();
+                assert!(delta.x >= READOUT_ROOT_WIDTH || delta.y >= READOUT_ROOT_HEIGHT);
+            }
+        }
+    }
+
+    #[test]
+    fn dense_readouts_stay_near_their_squad_when_free_space_runs_out() {
+        let point = Vec2::new(320.0, 180.0);
+        let anchor = point + Vec2::Y * readout_top_offset(1.0);
+        let mut rows = (1..=24)
+            .map(|id| (SquadId(id), Entity::PLACEHOLDER, point))
+            .collect::<Vec<_>>();
+        layout_readouts(
+            &mut rows,
+            &[],
+            Vec2::new(640.0, 360.0),
+            1.0,
+            Vec::new(),
+            |_| false,
+        );
+        for (_, _, position) in rows {
+            assert!(position.distance(anchor) <= 3.0 * READOUT_ROOT_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn separate_readouts_keep_their_scaled_projection_and_fit_at_the_edge() {
+        let view = Vec2::new(640.0, 360.0);
+        let point = Vec2::new(120.0, 90.0);
+        let mut rows = [
+            (SquadId(1), Entity::PLACEHOLDER, point),
+            (
+                SquadId(2),
+                Entity::PLACEHOLDER,
+                point + Vec2::X * READOUT_ROOT_WIDTH,
+            ),
+            (SquadId(3), Entity::PLACEHOLDER, view - Vec2::ONE),
+        ];
+        layout_readouts(&mut rows, &[], view, 2.0, Vec::new(), |_| false);
+        let expected = point + Vec2::Y * readout_top_offset(2.0);
+        assert_eq!(rows[0].2, expected);
+        assert_eq!(rows[1].2, expected + Vec2::X * READOUT_ROOT_WIDTH);
+        assert_eq!(
+            rows[2].2,
+            view - Vec2::new(READOUT_ROOT_WIDTH * 0.5, READOUT_ROOT_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn cover_badges_clear_the_left_edge_and_adjacent_chips() {
+        let point = Vec2::new(160.0, 90.0);
+        let mut rows = [
+            (SquadId(1), Entity::PLACEHOLDER, Vec2::new(1.0, 90.0)),
+            (SquadId(2), Entity::PLACEHOLDER, point),
+            (
+                SquadId(3),
+                Entity::PLACEHOLDER,
+                point + Vec2::X * READOUT_ROOT_WIDTH,
+            ),
+        ];
+        layout_readouts(
+            &mut rows,
+            &[],
+            Vec2::new(640.0, 360.0),
+            2.0,
+            Vec::new(),
+            |id| id != SquadId(2),
+        );
+        assert_eq!(rows[0].2.x, READOUT_ROOT_WIDTH * 0.5 + COVER_OVERHANG);
+        assert_eq!(rows[1].2, point + Vec2::Y * readout_top_offset(2.0));
+        assert_eq!(
+            rows[2].2,
+            rows[1].2 + Vec2::X * (READOUT_ROOT_WIDTH + COVER_OVERHANG)
+        );
+    }
+
+    #[test]
+    fn bottom_edge_clamping_keeps_a_lone_selected_readout_clear_of_its_ring() {
+        let point = Vec2::new(320.0, 340.0);
+        let view = Vec2::new(640.0, 360.0);
+        let mut rows = [(SquadId(1), Entity::PLACEHOLDER, point)];
+        layout_readouts(&mut rows, &[SquadId(1)], view, 1.0, Vec::new(), |_| false);
+        let size = Vec2::new(READOUT_ROOT_WIDTH, READOUT_ROOT_HEIGHT);
+        let chip = Rect::from_center_size(rows[0].2 + Vec2::Y * (size.y * 0.5), size);
+        let ring = Rect::from_center_size(point, Vec2::splat(2.0 * SELECTION_MARKER_RADIUS_PX));
+        assert!(chip.intersect(ring).is_empty());
+        assert!(chip.min.cmpge(Vec2::ZERO).all() && chip.max.cmple(view).all());
+    }
+
+    #[test]
+    fn offscreen_readout_still_leaves_its_visible_ring_arc_clear() {
+        let scratch = Scratch::new("offscreen-ring-arc");
+        let mut app = vigil_labels_app(&scratch, 1.0);
+        app.world_mut()
+            .resource_mut::<Selection>()
+            .0
+            .push(SquadId(1));
+        app.update();
+        let world = app.world_mut();
+        let (ring, mesh, visibility) = world
+            .query_filtered::<(Entity, &Mesh3d, &Visibility), With<SelectionRing>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(*visibility, Visibility::Inherited);
+        let mesh_id = mesh.0.id();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let at = |y| {
+            camera
+                .viewport_to_world(eye, Vec2::new(360.0, y))
+                .unwrap()
+                .get_point(150.0)
+        };
+        let outside = at(402.0);
+        let inside = at(380.0);
+        // Face the real annulus towards the camera just below the bottom edge.
+        let pose = GlobalTransform::from(
+            Transform::from_translation(outside).with_rotation(eye.rotation()),
+        );
+        let mesh = world.resource::<Assets<Mesh>>().get(mesh_id).unwrap();
+        let arc = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap()
+            .iter()
+            .map(|&vertex| {
+                camera
+                    .world_to_viewport(eye, pose.transform_point(Vec3::from_array(vertex)))
+                    .unwrap()
+            })
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap();
+        assert!(camera.logical_viewport_rect().unwrap().contains(arc));
+        *world.get_mut::<GlobalTransform>(ring).unwrap() = pose;
+        let (root, mut anchor) = world
+            .query_filtered::<(Entity, &mut OverlayAnchor), With<ReadoutView>>()
+            .single_mut(world)
+            .unwrap();
+        anchor.0 = outside;
+        let game = world.resource::<Match>();
+        let paint = ReadoutPaint::new(game, game.sim.squad(SquadId(1)).unwrap());
+        let neighbour = world
+            .spawn(readout_bundle(
+                SquadId(2),
+                inside,
+                paint,
+                TextFont::default(),
+            ))
+            .id();
+        world.run_system_once(project_overlays).unwrap();
+        assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Hidden));
+        assert_eq!(
+            world.get::<Visibility>(neighbour),
+            Some(&Visibility::Inherited)
+        );
+        let paint = projected_chip_paint(world, neighbour);
+        assert!(paint.max.y <= arc.y.floor());
+
+        *world.get_mut::<Visibility>(ring).unwrap() = Visibility::Hidden;
+        world.run_system_once(project_overlays).unwrap();
+        assert!(projected_chip(world.get::<Node>(neighbour).unwrap()).contains(arc));
+    }
+
+    #[test]
+    fn bottom_edge_clamping_clears_the_full_close_view_ring() {
+        let point = Vec2::new(320.0, 320.0);
+        let view = Vec2::new(640.0, 360.0);
+        let mut rows = [(SquadId(1), Entity::PLACEHOLDER, point)];
+        let ring = Rect::from_center_size(point, Vec2::splat(32.0));
+        layout_readouts(&mut rows, &[SquadId(1)], view, 1.0, vec![ring], |_| false);
+        let size = Vec2::new(READOUT_ROOT_WIDTH, READOUT_ROOT_HEIGHT);
+        let chip = Rect::from_center_size(rows[0].2 + Vec2::Y * (size.y * 0.5), size);
+        assert!(chip.intersect(ring).is_empty());
+        assert!(chip.min.cmpge(Vec2::ZERO).all() && chip.max.cmple(view).all());
     }
 
     fn readout_ids(app: &mut App) -> Vec<SquadId> {
