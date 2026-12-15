@@ -226,11 +226,13 @@ type ReadoutOverlayQuery<'w, 's> = Query<
     'w,
     's,
     (
+        Entity,
+        &'static ReadoutView,
         &'static OverlayAnchor,
         &'static mut Node,
         &'static mut Visibility,
     ),
-    (With<ReadoutView>, Without<PingView>, Without<TracerView>),
+    (Without<PingView>, Without<TracerView>),
 >;
 type PingOverlayQuery<'w, 's> = Query<
     'w,
@@ -703,6 +705,7 @@ fn expire_overlays(
 fn project_overlays(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
+    selection: Res<Selection>,
     clock: Res<Time<Virtual>>,
     mut readouts: ReadoutOverlayQuery,
     mut pings: PingOverlayQuery,
@@ -713,17 +716,28 @@ fn project_overlays(
         .ok()
         .and_then(|(camera, transform)| Some((camera, transform, camera.logical_viewport_rect()?)));
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
-    let readout_offset = readout_top_offset(scale);
-    for (anchor, mut node, mut visibility) in &mut readouts {
+    let mut rows = Vec::new();
+    for (entity, view, anchor, _, mut visibility) in &mut readouts {
         if let Some((camera, transform, viewport)) = camera
+            && scale.is_finite()
+            && scale > 0.0
             && let Ok(point) = camera.world_to_viewport(transform, anchor.0)
             && viewport.contains(point)
         {
-            node.left = Val::Px((point.x - viewport.min.x) / scale);
-            node.top = Val::Px((point.y - viewport.min.y) / scale + readout_offset);
+            rows.push((view.0, entity, (point - viewport.min) / scale));
             visibility.set_if_neq(Visibility::Inherited);
         } else {
             visibility.set_if_neq(Visibility::Hidden);
+        }
+    }
+    if let Some((_, _, viewport)) = camera
+        && !rows.is_empty()
+    {
+        layout_readouts(&mut rows, &selection.0, viewport.size() / scale, scale);
+        for (_, entity, position) in rows {
+            let (_, _, _, mut node, _) = readouts.get_mut(entity).unwrap();
+            node.left = Val::Px(position.x);
+            node.top = Val::Px(position.y);
         }
     }
     for (anchor, mut node, mut transform_ui, mut visibility) in &mut pings {
@@ -779,6 +793,53 @@ fn project_overlays(
         } else {
             visibility.set_if_neq(Visibility::Hidden);
         }
+    }
+}
+
+fn layout_readouts(
+    rows: &mut [(SquadId, Entity, Vec2)],
+    selected: &[SquadId],
+    view_size: Vec2,
+    scale: f32,
+) {
+    rows.sort_unstable_by_key(|(id, _, _)| (!selected.contains(id), *id));
+    let size = Vec2::new(READOUT_ROOT_WIDTH, READOUT_ROOT_HEIGHT);
+    let offset = Vec2::Y * readout_top_offset(scale);
+    let half_width = Vec2::X * (size.x * 0.5);
+    let limit = (view_size - size).max(Vec2::ZERO);
+    let mut occupied = Vec::new();
+    // Keep displaced rows off the compact selection markers.
+    for &(id, _, point) in rows.iter() {
+        if selected.contains(&id) {
+            let diameter = 2.0 * SELECTION_MARKER_RADIUS_PX / scale;
+            occupied.push(Rect::from_center_size(point, Vec2::splat(diameter)));
+        }
+    }
+    let marker_count = occupied.len();
+    for (_, _, point) in rows {
+        let anchor = *point + offset;
+        let origin = (anchor - half_width).clamp(Vec2::ZERO, limit);
+        let mut bounds = Rect::from_corners(origin, origin + size);
+        if occupied[marker_count..]
+            .iter()
+            .any(|other| !bounds.intersect(*other).is_empty())
+        {
+            // Beyond three rows, keep the chip near its squad even if space runs out.
+            let reach = 3.0 * size.y;
+            let search = bounds.inflate(reach);
+            let nearby = occupied
+                .iter()
+                .copied()
+                .filter(|other| !search.intersect(*other).is_empty())
+                .collect::<Vec<_>>();
+            if let Some(free) = place_label(anchor, size, view_size, &nearby)
+                && free.min.distance(origin) <= reach
+            {
+                bounds = free;
+            }
+        }
+        *point = bounds.min + half_width;
+        occupied.push(bounds);
     }
 }
 
@@ -1161,7 +1222,7 @@ fn project_world_text(
                 .size
                 .max(flood.size + (flood.position - label.position))
         });
-        let bounds = place_island_label(label.position, size, view_size, &occupied);
+        let bounds = place_label(label.position, size, view_size, &occupied);
         let position = bounds.map(|bounds| Vec2::new(bounds.center().x, bounds.min.y));
         let (_, _, _, _, measured, transform, visibility) = texts.get_mut(label.entity).unwrap();
         set_world_text_position(measured, transform, visibility, position);
@@ -1215,12 +1276,7 @@ fn painted_hud_bounds(
     bounds
 }
 
-fn place_island_label(
-    anchor: Vec2,
-    size: Vec2,
-    view_size: Vec2,
-    occupied: &[Rect],
-) -> Option<Rect> {
+fn place_label(anchor: Vec2, size: Vec2, view_size: Vec2, occupied: &[Rect]) -> Option<Rect> {
     let limit = view_size - size;
     if limit.min_element() < 0.0 {
         return None;
@@ -1996,6 +2052,65 @@ mod tests {
         advance(&mut app, 4_488);
         assert_eq!(text_of::<IslandLabel>(&mut app).len(), 6);
         assert!(text_of::<FloodBadge>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn overlapping_readouts_prioritise_selection_then_squad_id_in_any_query_order() {
+        let point = Vec2::new(640.0, 360.0);
+        let view = Vec2::new(1280.0, 720.0);
+        let mut rows = [4, 2, 8, 1, 5, 6, 3, 7].map(|id| (SquadId(id), Entity::PLACEHOLDER, point));
+        let mut reversed = rows;
+        reversed.reverse();
+        for batch in [&mut rows, &mut reversed] {
+            layout_readouts(batch, &[SquadId(8), SquadId(4)], view, 1.0);
+        }
+        assert_eq!(rows, reversed);
+        assert_eq!(rows[0].0, SquadId(4));
+        assert_eq!(rows[0].2, point + Vec2::Y * readout_top_offset(1.0));
+        assert_eq!(rows[1].0, SquadId(8));
+        for (index, &(_, _, position)) in rows.iter().enumerate() {
+            assert!(position.distance(rows[0].2) <= 3.0 * READOUT_ROOT_HEIGHT);
+            for &(_, _, previous) in &rows[..index] {
+                let delta = (position - previous).abs();
+                assert!(delta.x >= READOUT_ROOT_WIDTH || delta.y >= READOUT_ROOT_HEIGHT);
+            }
+        }
+    }
+
+    #[test]
+    fn dense_readouts_stay_near_their_squad_when_free_space_runs_out() {
+        let point = Vec2::new(320.0, 180.0);
+        let anchor = point + Vec2::Y * readout_top_offset(1.0);
+        let mut rows = (1..=24)
+            .map(|id| (SquadId(id), Entity::PLACEHOLDER, point))
+            .collect::<Vec<_>>();
+        layout_readouts(&mut rows, &[], Vec2::new(640.0, 360.0), 1.0);
+        for (_, _, position) in rows {
+            assert!(position.distance(anchor) <= 3.0 * READOUT_ROOT_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn separate_readouts_keep_their_scaled_projection_and_fit_at_the_edge() {
+        let view = Vec2::new(640.0, 360.0);
+        let point = Vec2::new(120.0, 90.0);
+        let mut rows = [
+            (SquadId(1), Entity::PLACEHOLDER, point),
+            (
+                SquadId(2),
+                Entity::PLACEHOLDER,
+                point + Vec2::X * READOUT_ROOT_WIDTH,
+            ),
+            (SquadId(3), Entity::PLACEHOLDER, view - Vec2::ONE),
+        ];
+        layout_readouts(&mut rows, &[], view, 2.0);
+        let expected = point + Vec2::Y * readout_top_offset(2.0);
+        assert_eq!(rows[0].2, expected);
+        assert_eq!(rows[1].2, expected + Vec2::X * READOUT_ROOT_WIDTH);
+        assert_eq!(
+            rows[2].2,
+            view - Vec2::new(READOUT_ROOT_WIDTH * 0.5, READOUT_ROOT_HEIGHT)
+        );
     }
 
     fn readout_ids(app: &mut App) -> Vec<SquadId> {
