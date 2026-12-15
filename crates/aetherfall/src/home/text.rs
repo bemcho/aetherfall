@@ -209,6 +209,17 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("unknown_licence", &[]),
     ("and_others", &[]),
     ("opens_in_browser", &[]),
+    // M16 Task 12's Library panel and the board's proved line (V3 L6057, L6058; MOCK Library).
+    ("library.title", &[]),
+    ("library.place", &[]),
+    ("library.hint", &[]),
+    ("library.classics", &[]),
+    ("library.proved", &[]),
+    ("library.beside", &["name"]),
+    ("library.no_pack", &[]),
+    ("library.no_classics", &[]),
+    ("library.close", &[]),
+    ("board_proved", &["name"]),
     // M12 Task 9's Tender card (MOCK TenderCard; V2 L1540, L1541, L1546).
     ("tender_card.title", &[]),
     ("tender_card.discovery", &["id", "name"]),
@@ -1501,6 +1512,13 @@ pub fn play_name<'a>(id: &'a str, pack: Option<&'a SlicePack>) -> &'a str {
     pack.and_then(|pack| pack.card(id))
         .and_then(|card| card.game.as_ref())
         .map_or(id, |game| game.name.as_str())
+}
+
+/// The board's line once the question is proved: "Proved: <play name>. Real science, shelved in the
+/// Library." (V3 L6057).
+pub fn board_proved_line(id: &str, pack: Option<&SlicePack>, text: &HomeText) -> String {
+    text.line("board_proved")
+        .replace("{name}", play_name(id, pack))
 }
 
 /// The id of the discovery in the tree whose uses hold `use_id`: "PLA-2c" for "PLA-2c.Science".

@@ -221,6 +221,8 @@ pub struct LampLayout {
 pub struct TallyWallLayout {
     /// Points in map x, map y, absolute altitude order, in metres.
     pub name_points: Vec<[i32; 3]>,
+    /// Where the "Library" label stands, over the slab, in the same order (H34).
+    pub library_marker: [i32; 3],
 }
 
 #[derive(Debug, Deserialize)]
@@ -612,6 +614,32 @@ impl TableLayout {
 
 impl TallyWallLayout {
     fn validate(&self, slab: &PlaceBox, deck_alt_m: i32) -> Result<(), TableLayoutError> {
+        self.validate_names(slab, deck_alt_m)?;
+        self.validate_library_marker(slab, deck_alt_m)
+    }
+
+    fn validate_library_marker(
+        &self,
+        slab: &PlaceBox,
+        deck_alt_m: i32,
+    ) -> Result<(), TableLayoutError> {
+        let [width, depth, height] = slab.size_m;
+        let top = Footprint::centred(slab.centre_m, [width, depth]);
+        let [x, y, alt] = self.library_marker.map(i64::from);
+        let over_the_slab = (top.min[0]..=top.max[0]).contains(&(x * 2))
+            && (top.min[1]..=top.max[1]).contains(&(y * 2))
+            && alt > i64::from(deck_alt_m) + i64::from(height);
+        if over_the_slab {
+            Ok(())
+        } else {
+            Err(table_error(
+                "tally_wall.library_marker",
+                "the marker must stand over the slab",
+            ))
+        }
+    }
+
+    fn validate_names(&self, slab: &PlaceBox, deck_alt_m: i32) -> Result<(), TableLayoutError> {
         let field = "tally_wall.name_points";
         if self.name_points.len() != 9 {
             return Err(table_error(field, "expected nine name points"));
@@ -1238,6 +1266,7 @@ mod tests {
             table.tally_wall.name_points,
             [1627, 1624, 1621, 1618, 1615, 1612, 1609, 1606, 1603].map(|alt| [-180, 46, alt])
         );
+        assert_eq!(table.tally_wall.library_marker, [-180, 40, 1690]);
         assert_eq!(table.fallow.island_offsets_m.len(), 7);
         assert_eq!(
             table.use_props,
@@ -1282,6 +1311,7 @@ mod tests {
                 "",
                 "watch_bounds_m",
             ),
+            ("library_marker: (-180, 40, 1690),", "", "library_marker"),
         ] {
             let error = parse_table(&TABLE_RON.replacen(original, replacement, 1))
                 .unwrap_err()
@@ -1313,6 +1343,16 @@ mod tests {
                 "(-180, 46, 1624)",
                 "(-180, 46, 1625)",
                 "tally_wall.name_points",
+            ),
+            (
+                "(-180, 40, 1690)",
+                "(-180, 40, 1630)",
+                "tally_wall.library_marker",
+            ),
+            (
+                "(-180, 40, 1690)",
+                "(-180, 47, 1690)",
+                "tally_wall.library_marker",
             ),
             (
                 "spot_m: (1500, -250)",

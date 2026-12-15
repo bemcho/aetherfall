@@ -241,6 +241,18 @@
     "and_others": (text: "and others", draft: true, source: "MOCK Library"),
     "opens_in_browser": (text: "opens in your browser", draft: true, source: "MOCK Library"),
 
+    // The Library panel and the board's line that opens it (M16 Task 12).
+    "library.title": (text: "Library", source: "V3 L6058; MOCK Library"),
+    "library.place": (text: "Tally Hall", draft: true, source: "MOCK Library"),
+    "library.hint": (text: "Pick a card to read it on the right.", draft: true, source: "MOCK Library"),
+    "library.classics": (text: "Classics", draft: true, source: "MOCK Library"),
+    "library.proved": (text: "Proved", draft: true, source: "MOCK Library"),
+    "library.beside": (text: "beside {name}", draft: true, source: "M16 Task 12, the Founding card a classic stands beside"),
+    "library.no_pack": (text: "The science pack did not load.", draft: true, source: "M16 Task 12"),
+    "library.no_classics": (text: "No classics in this pack.", draft: true, source: "M16 Task 12"),
+    "library.close": (text: "Close", draft: true, source: "M16 Task 12"),
+    "board_proved": (text: "Proved: {name}. Real science, shelved in the Library.", draft: true, source: "V3 L6057; MOCK Main"),
+
     // The science news digest at the workbench (M22 Task 6; NEWS 3 to 6). Source credits live in
     // data/news/feeds.ron; these are the app's own labels.
     "news.button": (text: "News from the fields", source: "NEWS 3"),
