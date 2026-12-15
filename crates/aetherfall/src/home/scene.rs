@@ -1864,6 +1864,20 @@ mod tests {
     }
 
     #[test]
+    fn the_cradle_stands_its_twenty_six_rigs_numbered_in_cradle_rigs_order() {
+        // V2 L1521, Addition A23: one rig per `cradle_rigs` point, spawned with the scene.
+        let scratch = Scratch::new("table-cradle-rigs");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        assert_eq!(table.cradle.rigs, 26);
+        assert_indices(
+            world.query::<&CradleRig>().iter(world).map(|rig| rig.0),
+            table.cradle.rigs,
+        );
+    }
+
+    #[test]
     fn raised_labels_use_home_text_and_mark_colours_at_the_top_centres() {
         let scratch = Scratch::new("table-labels");
         let mut app = table_app(&scratch);

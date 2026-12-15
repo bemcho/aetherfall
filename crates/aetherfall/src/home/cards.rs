@@ -993,10 +993,17 @@ pub(super) fn go_to_the_weighing(game: &mut HomeGame) {
     }
 }
 
+/// Nadia's box and the Call banner, the two views of a waiting Call.
+type CallViews<'w, 's, D> = Query<'w, 's, D, Or<(With<StoryBox>, With<CallBanner>)>>;
+
+/// The Home scene's 3D camera, which projects the Cradle door for the banner.
+type HomeCameras<'w, 's> =
+    Query<'w, 's, (&'static Camera, &'static GlobalTransform), (With<Camera3d>, With<HomeScene>)>;
+
 /// Nadia's box opens while the Call waits, after a load too, unless the banner already shows.
 fn open_nadias_box(
     mut commands: Commands,
-    views: Query<(), Or<(With<StoryBox>, With<CallBanner>)>>,
+    views: CallViews<()>,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
@@ -1010,7 +1017,7 @@ fn open_nadias_box(
 fn close_the_call_views_once_answered(
     mut commands: Commands,
     game: Res<HomeGame>,
-    views: Query<Entity, Or<(With<StoryBox>, With<CallBanner>)>>,
+    views: CallViews<Entity>,
 ) {
     if call_open(&game.sim) {
         return;
@@ -1105,7 +1112,7 @@ fn press_go_to_the_cradle(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
 /// The banner hangs under the Cradle door's point on the screen, clamped to the window (HA 3.26).
 /// Until the camera can project the door it stays where it is.
 fn hang_the_call_banner_at_the_door(
-    cameras: Query<(&Camera, &GlobalTransform), (With<Camera3d>, With<HomeScene>)>,
+    cameras: HomeCameras,
     look: Res<HomeLook>,
     scale: Option<Res<UiScale>>,
     mut banners: Query<(&ComputedNode, &mut Node, &mut UiTransform), With<CallBanner>>,
