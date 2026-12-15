@@ -6,7 +6,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 | Lead | Slots | First independent work | Follow-through |
 | --- | ---: | --- | --- |
-| [agent2] | 4 | Resume R103a after the review blocker clears. R107 saved feeds can run separately. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
+| [agent2] | 4 | R039 Primers in repair (Packsmith). R-HALL in progress. R113 next, after Tide Fall releases `pwq.json`. Packsmith R035–R037 live runs wait for a network go-ahead, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
 | [agent3] | 4 | Reconcile the M013–M015 pilot with M012 framing. Resume U019 and the M005/U001 reference audit before U003. | Dressed Table M012–M021, Tally R140/R146 and R161–R175, UI comparisons and all U boards. |
 | [agent4] | 3 | Reconcile B023/B028/B029 and B030 evidence. Check the existing template starter separately. Keep eligible F9 visual work alongside combat. | B through B116, M011 and the live battle adapters R012–R013, R059 and R063–R065. |
 
@@ -250,15 +250,6 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 
 - [ ] **[agent4]** **R012 Start and return via MatchRequest.** `home/mod.rs`, `flow.rs`. `pwq test` → return restores Home. M9 T11 · 1 Home HUD. M. Serial, B adapter. Use the B107 lifecycle and preserve the Home request contract.
 - [ ] **[agent4]** **R013 Wire the live F9 round trip.** `home/travel.rs`. `pwq test` → three-second fades through Match and Results, with Home held during travel and the same Table restored on return. M9 T12 · 1 Home HUD. M. Mount the fade overlay and travel guards on live Home and Match. Pure fade timing landed in `d954668`; the F9 preview and its proof reached main in `656ea41` and `46d33ce`. Further F9 battle handover and fade work requires the live transition. Retain the existing preview and its receipts.
-- [ ] **[agent2]** **R014 Register and prove the Home skeleton walk.** `pwq.json`. `pwq verify` → home-skeleton from ordinary startup, Home entry and exit, date and daylight, pan and zoom, and Home record/replay parity. M9 T13 · 1 Home HUD. M. Serial. Grey Table delivered in `b6ae1ef`. Use the evidence checker from `8af522b` for the live walk and document the proof. The planned live Home–Match–Home round trip, camera restoration and battle transition evidence are tracked with R012–R013.
-
-### [M10](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m10-ledger-benches-shelf.md) · 1 Home HUD
-
-- [ ] **[agent2]** **R023 Wire live Table selection and S.** `home/pick.rs`, `home/input.rs`. `pwq test` → hit and stop actions through live input. M10 T9 · 1 Home HUD. M. Project the pointer onto the Table via `place_under` and the shared test view, wire click and drag selection and hall feedback, and send ordered Stop actions through the outbox with focus and replay guards. Pure picking and Stop ordering landed in `7273087` and `dce6c7e`; plot data landed in `3ed617a`.
-- [ ] **[agent2]** **R024 Bind hall progress, the kite and the case in live Home.** `home/views.rs`. `pwq test` → Bench state transitions, hall rings, kite and completion pause. M10 T10 · 1 Home HUD. M. Spawn and bind the live hall rings, kite and case entities, and pause on completion outside replay. Hall and case projections landed in `531703e`, pure kite lifetime in `4d7e315`, and the Science Bench progress preview in `0053a25` via `c3a510e`.
-- [ ] **[agent2]** **R025 Mount tree-wall cards and live assignment.** `home/tree_wall.rs`. `pwq test` → exactly-once live hall and panel drops and secondary click. M10 T11 · 2 Tree wall. L. Mount the cards, pointer observers and drag ghost, and wire both drop targets and secondary click with replay guards. Single-use drag and secondary-click command helpers landed in `fb133f8` and `0f5b328`. The partial claim on `task/r026-dragproof` for public HomeSim tests of accepted and refused commands in both Benches, repeated assignment, LP hold and return, and replay parity landed in `286eaf7`. Retain the interactive exactly-once check for both drop targets and secondary click in the Long Count walk. Give the live Science Bench interaction priority as soon as the Home driver, picking and hall views are ready. Reuse the existing Home and widget interfaces.
-- [ ] **[agent2]** **R026 Wire B arming and Garden plot clicks in Home.** `home/input.rs`, `home/views.rs`. `pwq test` → invalid plot notice and valid shelf placement through live input. M10 T12 · 1 Home HUD. M. Bind B and plot clicks to the outbox, project shelf state into the two scene plots, and show refusal notices on the live HUD. Shelf views landed in `4506c7c`, refusal text in `be11db7`, and plot refusal coverage in `2c8e32d`.
-- [ ] **[agent2]** **R027 Queue and run the live Long Count proof.** `pwq.json`. `pwq verify` → home-long-count, one TrialHeld at tick 960, both ProjectDone events at 2340 and replay parity through 2400. Retain the day-ten HUD and sealed-case shots, both 40-line headless fixture replays and the interactive assignment, stop/resume and two Garden plot checks. M10 T13 · 1 Home HUD. M. Serial, milestone proof. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m10-pure.md) The walk adapter landed in `3866524`; the partial claim on `task/r027-proof` tracked in `eba5117` landed the offline replay evidence checker in `f18356b`. Use the Home-only R014 walk and live Home interactions for this closeout.
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · T1–3 landed · T10–14 in Packsmith
 
@@ -271,21 +262,13 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 
 ## Medium priority
 
-### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD · Use existing widgets for Home · T1 battle migration under M011
-
-- [ ] **[agent2]** **R050 Bind live Watch Stair and place selection.** `home/scene.rs`, `home/watch.rs`. `pwq test` → V and nine names on the live Table. M11 T11 · 1 Home HUD. M. Mount the place labels and selection, bind V to the camera and focus changes, and use the Home layout, scene roots, lamp view, camera and focus interfaces. Pure Watch Stair transitions landed in `ae4a5b6`, with grey Table labels and Watch Stair layout in `14293d3` and `fa19f8c`. Verify that releasing V restores the Table view and bounds. Defer the live Match boundary proof with R012.
-- [ ] **[agent2]** **R051 Accept T4.** `pwq.json`. `pwq verify` → home-board on the actual live board and staged ledger cases. M11 T12 · 1 Home HUD. M. Serial, milestone proof. needs: R050.
-
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
 - [ ] **[agent4]** **R059 Supply weighing request to B.** `flow.rs`. `pwq test` → T5 standard start. M12 T8 · 3 Tender. M. Coordinate Home call sites with [agent2].
 - [ ] **[agent2]** **[task/r060-tender-card]** **R060 Wire Tender and case.** `home/cards.rs`. `pwq test` → file choice seals. M12 T9 · 3 Tender. M.
-- [ ] **[agent2]** **R061 Expose Fallow, flagships and Vault.** `home/scene.rs`. `pwq test` → rival line and cards. M12 T10 · 3 Tender. M.
-- [ ] **[agent2]** **R062 Run the Home Call to the Weighing gate.** `home/script.rs`, `home/input.rs`. `pwq test` → Nadia, Sealing, Cradle and Enter/click enqueue once, reach `AwaitResult` from running and held input, and keep Home at the gate without a report. Match travel is tracked below. M12 T11 · 3 Tender. M.
 - [ ] **[agent4]** **R063 Add Back to Table and extra lines via B.** `screens.rs`, `menu.rs`. `pwq test` → battle-only results unchanged. M12 T12 · 3 Tender. M. Serial, results adapter. Coordinate Home call sites with [agent2].
 - [ ] **[agent4]** **R064 Record return in Home.** `home/travel.rs`. `pwq test` → observer applies two lines once. M12 T13 · 3 Tender. M. Live observer, capture and application on return require the live return interface.
 - [ ] **[agent4]** **R065 Expose visor lights and avatar text via B.** `readout.rs`, `data/text.ron`. `pwq verify` → visor. M12 T14 · 3 Tender. M. Coordinate Home call sites with [agent2].
-- [ ] **[agent2]** **R066 Accept the Home portion of Tender and the Call.** `pwq.json`. `pwq verify` → `home-call` reaches the gate from Home and retains the Tender, Nadia and Sealing shots. Prove report application and replay with separately labeled deterministic Home fixtures. Keep T5 live round-trip acceptance open. M12 T15 · 3 Tender. L. Serial, milestone proof.
 
 **M12 deferred battle scope.** Retain R053's `af_home/report.rs` work (`AnchorTally` and `report_from_match` on a real finished `Sim`), R058's `home-run --bots SEED` with a real bot Weighing, R059's standard East start and menu-start hash comparison, R062's actual match fade and handover, R063–R065's Results, return/observer and visor work, and R066's full live `home-call` walk through surrender and return. Keep the real end-to-end proofs open, including the two result lines, exactly-once recording at day 16, live app log versus headless replay hashes, and the bot proof through tick 3,840. Test and staged Home reports are explicit fixtures. Never substitute fixture outcomes for a real battle or a live report, including on ordinary startup, at the Call or when continuing a real save.
 
@@ -293,33 +276,9 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 
 Use deterministic Home reports from R053–R058 for the Say matrix, staged saves, replay and reload. The gate save and hold remain part of Home. Reloading it must preserve `AwaitResult`. The live “Go to the Cradle” restart, match quit/reload/return proof and any replay proof sourced from a real battle are deferred with M12 battle scope.
 
-- [ ] **[agent2]** **R075 Load --continue and save at checkpoints.** `home/save_slot.rs`. `pwq test` → reload preserves state, including the held gate. The live restart is deferred. M13 T9 · 6 Say. M.
-- [ ] **[agent2]** **R076 Present Say decisions.** `home/cards.rs`, `home/covenant_scene.rs`. `pwq test` → Cantor and Tally text. M13 T10 · 6 Say. M.
-- [ ] **[agent2]** **R077 Enable day 16 Bench controls.** `home/input.rs`. `pwq test` → 3× speed. M13 T11 · 6 Say. M.
-- [ ] **[agent2]** **R078 Bind use props and notice.** `home/covenant_scene.rs`. `pwq test` → ribbon status. M13 T12 · 6 Say. M.
-- [ ] **[agent2]** **R079 Expose covenant read model.** `home/hud_model.rs`. `pwq test` → lamp, Wall and Docket agree. M13 T13 · 6 Say. M.
-- [ ] **[agent2]** **R080 Accept covenant.** `pwq.json`. `pwq verify` → home-say and reload from deterministic Home report saves. M13 T14 · 6 Say. M. Serial, milestone proof.
-
 ### [M14](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m14-free-use-close.md) · 7 Summary
 
 - [ ] **[agent2]** **[task/r086-close-month]** **R086 Close Month.** `af_home/sim.rs`. `pwq test` → day 46 transition. M14 T6 · 7 Summary. M.
-- [ ] **[agent2]** **R087 Compute summary and Aims.** `af_home/summary.rs`. `pwq test` → T13 oracle. M14 T7 · 7 Summary. M.
-- [ ] **[agent2]** **R088 Stage free_use_close.** `data/home/saves/`, `af_headless/homes.rs`. `pwq test` → day 46 summary replay. M14 T8 · 7 Summary. M.
-- [ ] **[agent2]** **R089 Wire Ready and free-use panel.** `home/cards.rs`, `home/scene.rs`. `pwq test` → props and extinguished lamp. M14 T9 · 7 Summary. M.
-- [ ] **[agent2]** **R090 Deliver close dialog and saved summary.** `home/cards.rs`, `home/driver.rs`. `pwq verify` → home-free-use and closed reload using Home fixtures and M12–M13 Home rules. M14 T10 · 7 Summary. L. Serial, final save transition.
-
-### [M16](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m16-ask-a-question.md) · 4 Trial · test pack allowed while content is pending
-
-- [ ] **[agent2]** **R091 Pass pack through Home state.** `af_home/sim.rs`. `pwq test` → layout replay. M16 T1 · 4 Trial. L. Serial.
-- [ ] **[agent2]** **R094 Offer and fund a question.** `af_home/question.rs`. `pwq test` → cost and eligibility. M16 T4 · 2 Tree wall. M.
-- [ ] **[agent2]** **R095 Resolve Trial pick or default.** `af_home/question.rs`. `pwq test` → two leads and proof. M16 T5 · 4 Trial. M.
-- [ ] **[agent2]** **R096 Stamp saves.** `af_home/trace.rs`. `pwq test` → reload between Trial and pick with Home fixture logs. Keep the real M12 app-to-headless round-trip caller sweep deferred. M16 T6 · 4 Trial. M.
-- [ ] **[agent2]** **R097 Score fourth Aim.** `af_home/summary.rs`. `pwq test` → V3 lines. M16 T7 · 7 Summary. M.
-- [ ] **[agent2]** **R098 Expose draws CLI.** `af_headless/homes.rs`. `pwq test` → repeated seed output. M16 T8 · 4 Trial. M.
-- [ ] **[agent2]** **R099 Pass --age-seed and --pack.** `args.rs`, `home/driver.rs`. `pwq test` → log pack matches load. M16 T9 · 4 Trial. M.
-- [ ] **[agent2]** **R101 Bind question tile and leads.** `home/tree_wall.rs`, `home/library.rs`. `pwq test` → kite and fiction labels. M16 T11 · 4 Trial. M.
-- [ ] **[agent2]** **R102 Wire Library panel and link.** `home/library.rs`. `pwq test` → board line and link activation using existing widgets. M16 T12 · 5 Library. M.
-- [ ] **[agent2]** **R103 Deliver question_weather.** `af_home/tests/question.rs`, `pwq.json`. `pwq verify` → home-question-fund and home-question-reload, compare hashes. M16 T13 · 4 Trial. L. Serial. Use `test_pack()` for the golden and staged saves, and pass the generated test pack to both walks per M15 N6. Keep shipped-only checks for R104.
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library
 
@@ -327,8 +286,8 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ### [M22](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m22-news-digest.md) · 2 Tree wall
 
-- [ ] **[agent2]** **R107 Rerun the feed parse offline and close the release checkpoints.** `af_news`. `af-news parse` → the 2026-12-13 and 2026-12-14 live captures in `/home/bemcho/.local/state/dark-factory/r107-smoke.RzI1CpTM` parse with the integration-kept `target/playtest/af-news`. M22 T3 · 2 Tree wall. M. Before shipping, confirm the Horizon commercial headline-and-link terms and the Hacker News (Y Combinator) title-and-link terms, and record both results (NEWS spec §10 items 1 and 8).
 - [ ] **[agent2]** **R113 Accept digest.** `pwq.json`. `pwq verify` → home-news and home-news-europe with credits. M22 T9 · 2 Tree wall. M. Serial, after M16 before M17. needs: R103, R107.
+- [ ] **[agent2]** **R-HALL Each Bench hall offers only its own jobs.** `af_home/jobs.rs`, `data/home/home.ron`, `home/cards.rs`. `pwq verify` → home-free-use through the reopened Bench panel. Owner rule of 2026-12-15 (DF question 2aed85ef and the CLI clarification): the Bench 1 hall (bench 0) offers Long Count research and Ask a question; the Bench 2 hall (bench 1) offers Mending nets and Ready a use; the Bench panel reopens when a Bench frees; every home log and save is re-recorded on integration, in a commit naming the rule. Filter `offers` by a per-hall job list held as data in `home.ron`. Update the R077 Bench panel tests in `home/cards.rs` and `home/text.rs`, and any fixture or staged save whose Bench picks change. Check the home walks: home-question drops its tile on Bench 1, which stays valid; check home-say's untouched panel and home-free-use. L. Serial.
 
 ### [M17](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m17-town-life-events.md) · 1 Home HUD
 
@@ -361,6 +320,28 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 **M18 deferred battle scope.** Once live match returns work, collect real full-Month playtests and measures including five new testers for T9 and the learning test, T10 coverage from real Months, and the human T11 and T14 verdicts. Retain the planned full-Month listening at 1× and 3×, both battle crossfades, battle bed isolation and live return, and any replay transition proof that requires real battle. Fixture walks can prove Home behavior and the measures format only.
 
 ## Low priority
+
+### Home look defects found in walks and reviews (agent2, 2026-12-15)
+
+- [ ] **[agent2]** **R-LOOK-1 Covenant lamp has two labels on the Table.** `home/scene.rs` or `home/covenant_scene.rs`. A teal place label and a white label are stacked; expect one. home-long-count shot, verify fd4d5254, main 01cbf14.
+- [ ] **[agent2]** **R-LOOK-2 Empty dark panel beside the news switch.** `home/news_panel.rs`. An empty dark panel sits behind the “Science news from the web: On” banner at top centre. The Home Call walk reported it again, with the notice “Ironcrown files a rival Tender ...” drawn over an empty dark panel by the banner. Expect no empty panel. home-long-count shot, verify fd4d5254, main 01cbf14; `home-call-gate.png`, verify 81df88ff, 2026-12-15. Both shots show the same empty strip at x 404–604, y 53–97.
+- [ ] **[agent2]** **R-LOOK-3 Covenants panel is an empty box before day 16.** `home/hud.rs` or `home/covenant_scene.rs`. The “Covenants” panel at right is empty before day 16. home-long-count shot, verify fd4d5254, main 01cbf14.
+- [ ] **[agent2]** **R-LOOK-4 Sealed case at Bench 1's hall reads as a tiny brown box.** `home/scene.rs`, `table.ron` `case_offset_m`. Check its size against MOCK and V2. home-long-count shot, verify fd4d5254, main 01cbf14.
+- [ ] **[agent2]** **R-LOOK-5 Covenants panel covers a Fallow island.** `home/hud.rs`, covenant panel placement. In the Watch Stair view the empty panel at right overlaps the rightmost Fallow island. home-board shots, verify b6f5785b, main 78839a6.
+- [ ] **[agent2]** **R-LOOK-6 “The Roots” label draws over the Docket.** `home/scene.rs` place labels against the HUD. The world label crosses the Docket strip near day 40; labels under HUD panels should hide, or the panel should occlude them. home-board shots, verify b6f5785b, main 78839a6. Same layering as R-LOOK-7.
+- [ ] **[agent2]** **R-LOOK-7 “Watch Stair” label draws over the board panel's heading.** `home/scene.rs` place labels against the HUD. The label covers “The board”; place labels should sit below HUD panels. `home-question-reload-proved.png`, verify 1416f23c, integration 343ad68. Same layering as R-LOOK-6.
+- [ ] **[agent2]** **R-LOOK-8 Bench panel title ignores a busy Bench.** `home/cards.rs` Bench panel title. It reads “Both Benches are free” while Bench 2 is on Mending nets 5/10 and the HUD says “Benches busy 1 of 2”. Pick the title from the Benches' real state. home-say shots, verify 4049fc3a, main 6901d28.
+- [ ] **[agent2]** **R-LOOK-9 Close dialog keeps a large empty body.** `home/cards.rs`. After both uses are built the dialog keeps its fixed height, with a large empty body above “Close the Month”. Shrink it or show a line such as “Every use is built”. home-free-use `trim_paid` shot, verify f7f2fefc, main 80b00b7.
+- [ ] **[agent2]** **R-LOOK-10 Plain summary shows comma text and no title.** `home/cards.rs`. The measures read as “Hearth, 55, 57” where MOCK SummaryCard shows a three-row table, and the card has no title. M18 (R131) replaces the card; check it then. home-free-use shots, verify f7f2fefc, main 80b00b7.
+- [ ] **[agent2]** **R-LOOK-11 Alert stack overflows the window and covers the Docket.** `home/hud.rs` stack layout. At the gate the first chip along the bottom is clipped at the left edge (“he Weighing waits for its result, day 16”), and the stack row covers the Docket's rows 38–42. home-call shots, verify 07b26ef4, main e4635c5.
+- [ ] **[agent2]** **R-LOOK-12 Rival toast stays up into days 15 and 16.** `home/cards.rs`, `TOAST_SHOWN`. “Ironcrown files a rival Tender” is still shown on days 15 and 16 at 3x and `--speed 16`. Check that the 10 s toast clock is real time and is not paused by Home's own pause states. home-call shots, verify 07b26ef4, main e4635c5.
+- [ ] **[agent2]** **R-LOOK-13 Tree wall panel covers both Bench halls at 1280x720.** `home/tree_wall.rs`, `PANEL_MAX_HEIGHT_PERCENT`. The open panel (x 79–1201, y 112–544) covers both halls (y 392–442) and clips its own drop targets, although the constant's comment says the halls stay in view. A player must zoom or pan before dropping the question tile. Cap the height so the halls stay visible at 720p, or dock the panel away from them, then drop the walk's `scroll:16` step. Found 2026-12-15 by the R103c walk worker, launch-r103c-question-walk-attempt1-130804-nuz1s_q3.
+- [ ] **[agent2]** **R-LOOK-14 Test pack's Library page and link disagree on the arXiv ID.** `af_cards/testkit.rs` `card()`. The page cites “arXiv:2401.00003” and shows arXiv ID 2401.00003, but its link is https://arxiv.org/abs/0000.00003, because `source_url` is built from the card ID and the arXiv ID elsewhere. Test-pack data only. Make them agree so the walk's link check matches the page. `home-question-reload-library-from-board.png`, verify 1416f23c, integration 343ad68.
+- [ ] **[agent2]** **R-LOOK-15 Link test comment claims coverage that does not exist.** `home/library.rs`, the agent-playtest link test. Its comment says the browser tests check the `Home link:` log line, but they do not. Correct the comment. R102 review, 2026-12-15, launch-r102-library-panel-retry-2-*.
+- [ ] **[agent2]** **R-LOOK-16 Gap: Escape order between open Home panels is undefined.** `home/library.rs` and the Tender, Bench and news panels. Define which panel Escape closes first when the Library is open together with one of them. R102 review, 2026-12-15, launch-r102-library-panel-retry-2-*.
+- [ ] **[agent2]** **R-LOOK-17 Gap: Main menu after the summary draws nothing (needs B108).** `home/cards.rs`. “Main menu” lands on `AppState::Menu`, which has no rows yet, and Escape and F9 are inert, so closing the window is the only way out. Needs B108's menu with “The Table”. R090 review, 3a17822, 2026-12-15. needs: B108.
+- [ ] **[agent2]** **R-LOOK-18 Gap: Home entered without a HomeGame panics.** `home/driver.rs` (lines 279–285 at 3a17822). `HomeGame` is rebuilt only on Menu → Home. Once a battle can start from the menu, Match → Home and Results → Home with no `HomeGame` reach systems that read it and panic. Cover every entry to Home (HA 3.26). R090 review, 3a17822, 2026-12-15.
+- [ ] **[agent2]** **R-LOOK-19 Gap: A replay that closes the Month logs no summary.** `home/driver.rs` `step_replay`. It skips the `MonthClosed` hook, so no “Home summary:” lines are logged. R090 review, 3a17822, 2026-12-15.
 
 ### [M19](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m19-cut0-contact-sheet.md) · 9 Token sheet · independent after hash
 
