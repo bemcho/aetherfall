@@ -76,7 +76,8 @@ use super::{
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
         UseButtonText, bench_panel, filed_line, panel_commands, say_card, sealing_lines,
-        summary_dialog_lines, tender_card_text, use_button_lines, use_object_name, was_fixed_line,
+        summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
+        use_object_name, was_fixed_line,
     },
     views::confirm_label,
 };
@@ -1987,7 +1988,8 @@ fn show_the_summary_dialog(
         return;
     }
     if let Some(summary) = game.sim.summary() {
-        let lines = summary_dialog_lines(&summary, game.sim.data(), &look.text);
+        let mut lines = summary_dialog_lines(&summary, game.sim.data(), &look.text);
+        lines.extend(summary_v3_lines(&summary, game.sim.pack(), &look.text));
         spawn_summary_dialog(&mut commands, &theme, &look.text, &lines);
     }
 }
@@ -2647,6 +2649,8 @@ mod tests {
             "Guard 60 or more: 61, met",
             "300 Aether in the purse: 1065, met",
             "Aether: 1065",
+            "A question asked and answered: missed",
+            "Age seed: 0x0000000000000001",
         ] {
             assert!(texts.iter().any(|text| text == words), "{words}: {texts:?}");
         }
