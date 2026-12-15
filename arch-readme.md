@@ -208,6 +208,7 @@ The [Long Count walk](tools/walk_home_long_count.sh) replays
 [`check_home_long_count.py`](tools/check_home_long_count.py) then requires the
 Trial at tick 960, both `ProjectDone` lines at tick 2340 and none other,
 `Home replay done 2400`, and a tick-2400 hash equal to the fixture's.
+The [board walk](tools/walk_home_board.sh) replays the staged save `board_day8.log` at `--speed 8`, shoots `hud_day8`, `tab_alert`, `watch_stair` and `back_on_table`, and requires the `ShelfBuilt` event and alert lines and both Watch Stair lines.
 The [Rock City walk](tools/walk_rock_preview.sh) exercises lighting, sky,
 the Home panels and the return from battle. The [firefight walk](tools/walk_firefight.sh)
 checks squad selection and orders in Plateau Firefight.
