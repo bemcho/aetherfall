@@ -96,6 +96,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
         &["field", "tier", "aether", "lp"],
     ),
     ("bench_view.nets_detail", &["aether"]),
+    ("question_detail", &["tag", "aether"]),
     ("bench_view.stop", &[]),
     ("bench_view.fly_to", &[]),
     ("away.nursing", &["d"]),
@@ -165,6 +166,26 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tree_wall.no_areas", &[]),
     ("tree_wall.target", &["bench"]),
     ("tree_wall.close", &[]),
+    // M16 Task 11's question tile and leads card (MOCK TreeWall, TrialLeads).
+    ("tile_subtitle", &["tier"]),
+    ("tile_opens", &["day"]),
+    ("tile_purse", &["from", "to"]),
+    ("tile_last_day", &["day", "tables_day"]),
+    ("tile_cost", &["aether", "days"]),
+    ("tile_tables", &["days"]),
+    ("tile_hint", &[]),
+    ("tile_asked", &["tag"]),
+    ("tile_paused", &[]),
+    ("leads_title", &[]),
+    ("leads_intro", &[]),
+    ("leads_bench", &["bench", "day", "needed"]),
+    ("leads_first", &["n"]),
+    ("leads_next", &["n"]),
+    ("leads_missing", &[]),
+    ("leads_pick", &["name"]),
+    ("leads_default", &[]),
+    ("leads_picked", &["name"]),
+    ("leads_close", &[]),
     ("shelf.placed", &["day"]),
     ("shelf.built", &[]),
     // M16 Task 10's reading strings (V3 L6058 to L6064, MOCK Library).
@@ -282,7 +303,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("bench_panel.assign", &[]),
     ("bench_panel.notes.mending_nets", &["aether"]),
     ("bench_panel.notes.ready_use", &["aether"]),
-    ("bench_panel.notes.ask_question", &[]),
+    ("bench_panel.notes.ask_question", &["aether"]),
     // M14 Task 9's Ready a use rows, free-use panel and lamp-out plate (HA 4.7).
     ("ready_use_title", &["use"]),
     ("ready_use_meta", &["n"]),
@@ -759,6 +780,18 @@ pub fn nets_detail(t: &HomeText, data: &HomeData) -> String {
     let aether = data.jobs.mending_nets.pays_aether.to_string();
     t.line("bench_view.nets_detail")
         .replace("{aether}", &aether)
+}
+
+/// The question by its tag: "Ask a question: weather".
+pub fn question_label(tag: &str, t: &HomeText) -> String {
+    format!("{}: {tag}", t.line("jobs.ask_question"))
+}
+
+/// The Ask a question job's detail: "weather. 200 Aether, paid".
+pub fn question_detail(tag: &str, aether_paid: i64, t: &HomeText) -> String {
+    t.line("question_detail")
+        .replace("{tag}", tag)
+        .replace("{aether}", &aether_paid.to_string())
 }
 
 /// One column of the Tender card: a seal the finder may break and what its use would do.
@@ -1464,7 +1497,7 @@ pub fn summary_v3_lines(s: &Summary, pack: Option<&SlicePack>, text: &HomeText) 
 }
 
 /// A card's play name; its id when `pack` does not hold the card.
-fn play_name<'a>(id: &'a str, pack: Option<&'a SlicePack>) -> &'a str {
+pub fn play_name<'a>(id: &'a str, pack: Option<&'a SlicePack>) -> &'a str {
     pack.and_then(|pack| pack.card(id))
         .and_then(|card| card.game.as_ref())
         .map_or(id, |game| game.name.as_str())
@@ -1539,8 +1572,9 @@ pub fn was_fixed_line(data: &HomeData, t: &HomeText) -> String {
         .replace("{day}", &data.jobs.mending_nets.fixed_to_day.to_string())
 }
 
-/// An offered job's words: "Mending nets"; "Ready a use: Fallow Trim" over its bench-days.
-fn offered_job_words(sim: &HomeSim, job: &JobChoice, t: &HomeText) -> PickWords {
+/// An offered job's words: "Mending nets"; "Ask a question: weather"; "Ready a use: Fallow Trim"
+/// over its bench-days.
+pub fn offered_job_words(sim: &HomeSim, job: &JobChoice, t: &HomeText) -> PickWords {
     let data = sim.data();
     match job {
         JobChoice::Research { discovery } => PickWords::one_line(discovery_name(discovery, data)),
@@ -1553,7 +1587,7 @@ fn offered_job_words(sim: &HomeSim, job: &JobChoice, t: &HomeText) -> PickWords 
                 meta: Some(meta),
             }
         }
-        JobChoice::AskQuestion { .. } => PickWords::one_line(t.line("jobs.ask_question")),
+        JobChoice::AskQuestion { tag } => PickWords::one_line(question_label(tag, t)),
     }
 }
 
@@ -1666,7 +1700,9 @@ fn job_note(job: &JobChoice, data: &HomeData, t: &HomeText) -> Option<String> {
         JobChoice::ReadyUse { .. } => t
             .line("bench_panel.notes.ready_use")
             .replace("{aether}", &data.free_use.button_aether.to_string()),
-        JobChoice::AskQuestion { .. } => t.line("bench_panel.notes.ask_question").to_owned(),
+        JobChoice::AskQuestion { .. } => t
+            .line("bench_panel.notes.ask_question")
+            .replace("{aether}", &data.jobs.question.aether.to_string()),
     };
     Some(note)
 }
@@ -1718,7 +1754,10 @@ fn runs(running: &Job, job: &JobChoice) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save};
+    use crate::home::{
+        covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
+        library::question_homes::day16,
+    };
     use af_cards::testkit::test_pack;
     use af_home::{
         command::{HomeCommand, Prompt},
@@ -2863,6 +2902,38 @@ mod tests {
             words.meta.as_deref(),
             Some("5 bench-days, banked against the locked use")
         );
+    }
+
+    #[test]
+    fn the_bench_panel_offers_the_question_with_its_note() {
+        const NOTE: &str = "Ask a question costs 200 Aether, once per save; it changes no measure.";
+        let t = HomeText::builtin().unwrap();
+        let weather = Pick::Job(JobChoice::AskQuestion {
+            tag: "weather".into(),
+        });
+
+        let offered = bench_panel(&day16(Some(test_pack())), &t);
+        let words = offered.rows[0]
+            .options
+            .iter()
+            .find_map(|(pick, words)| (*pick == weather).then_some(words))
+            .expect("Bench 1 is offered the question on day 16");
+        assert_eq!(words.label, "Ask a question: weather");
+        assert_eq!(
+            offered.notes.iter().filter(|note| *note == NOTE).count(),
+            1,
+            "three tags share one note"
+        );
+
+        let without_a_pack = bench_panel(&day16(None), &t);
+        assert!(
+            without_a_pack
+                .rows
+                .iter()
+                .flat_map(|row| &row.options)
+                .all(|(pick, _)| !matches!(pick, Pick::Job(JobChoice::AskQuestion { .. })))
+        );
+        assert!(!without_a_pack.notes.iter().any(|note| note == NOTE));
     }
 
     #[test]
