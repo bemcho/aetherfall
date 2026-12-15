@@ -335,6 +335,7 @@ mod tests {
             assert_eq!(fs::read(&game.save_path).unwrap(), save_bytes);
         }
         assert_eq!(game(&with).log, game(&without).log);
+        assert_eq!(game(&with).save_job().text, game(&without).save_job().text);
     }
 
     fn copy_home_override(scratch: &Scratch) {
@@ -357,6 +358,8 @@ mod tests {
         let args = [
             "--home",
             "--new",
+            "--age-seed",
+            "7",
             "--home-save",
             save.to_str().unwrap(),
             "--data",
@@ -364,7 +367,8 @@ mod tests {
         ];
         let flags = args::parse(&args.map(str::to_owned)).unwrap();
         let mut app = base_app(scratch, &args);
-        app.insert_state(AppState::Loading);
+        app.insert_resource(Time::<Fixed>::from_hz(20.0))
+            .insert_state(AppState::Loading);
         if load_assets {
             app.add_plugins((WorldSerializationPlugin, MeshPlugin, GltfPlugin::default()))
                 .init_asset::<Image>()
