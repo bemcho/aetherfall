@@ -1109,6 +1109,7 @@ mod tests {
 
     use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{
+        command::HomeRefusal,
         data::HomeData,
         testkit::{home_with, run_to_tick, start_day1},
         time::dawn_of,
@@ -1129,6 +1130,7 @@ mod tests {
         home::{
             driver::HomePack,
             home_app_mounting,
+            hud::{HomeNotice, add_hud},
             input::test_view,
             library::{
                 PillStroke,
@@ -1136,6 +1138,8 @@ mod tests {
                 question_homes::{SETUP, ask, day16},
             },
             live_home_app,
+            refusal::home_refusal_line,
+            texts,
         },
         tests::Scratch,
     };
@@ -1756,13 +1760,18 @@ mod tests {
     /// The tree wall open over `sim`, the clock paused, and a window for pointer events.
     fn question_wall(sim: HomeSim) -> (App, Entity) {
         let mut app = home_app_mounting(sim, add_tree_wall);
+        let window = open_question_wall(&mut app);
+        (app, window)
+    }
+
+    /// Opens the wall on the test pack and returns the window its pointer events bubble to.
+    fn open_question_wall(app: &mut App) -> Entity {
         app.insert_resource(HomePack(Ok(test_pack())));
         app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
         app.update();
         // A pointer event bubbles from the root to its window and stops at the `Window` component;
         // without one it would be sent to this entity forever.
-        let window = app.world_mut().spawn(Window::default()).id();
-        (app, window)
+        app.world_mut().spawn(Window::default()).id()
     }
 
     /// Long Count under way on the test pack, at the dawn of day 10.
@@ -1894,6 +1903,30 @@ mod tests {
     }
 
     #[test]
+    fn a_drop_on_the_wrong_hall_shows_the_wrong_bench_notice() {
+        // Owner decision 2026-12-15 (R-HALL): Bench 2's hall asks no question.
+        let sim = day16(Some(test_pack()));
+        let before = sim.ledger().clone();
+        let mut app = home_app_mounting(sim, |app| {
+            add_hud(app);
+            add_tree_wall(app);
+        });
+        let window = open_question_wall(&mut app);
+        press(&mut app, "weather");
+        drop_the_tile(&mut app, window, BENCH_2);
+        assert_eq!(outbox(&app), [assign_question(BENCH_2, "weather")]);
+        for _ in 0..2 {
+            app.update();
+        }
+        assert!(outbox(&app).is_empty(), "the held apply took the order");
+        assert_eq!(app.world().resource::<HomeGame>().sim.ledger(), &before);
+        assert_eq!(
+            texts::<HomeNotice>(&mut app),
+            [home_refusal_line(HomeRefusal::WrongBench)]
+        );
+    }
+
+    #[test]
     fn a_drag_that_begins_on_a_tag_button_does_not_take_the_tile() {
         let (mut app, window) = question_wall(day16(Some(test_pack())));
         press(&mut app, "weather");
@@ -1946,7 +1979,7 @@ mod tests {
         ask(&mut sim, "weather");
         af_home::testkit::act(&mut sim, HomeAction::Stop { bench: BENCH_1 });
         let (mut app, window) = question_wall(sim);
-        let paused = "Paused. Drop the tile on a free Bench's hall to go on.";
+        let paused = "Paused. Drop the tile on Bench 1's hall to go on.";
         assert!(tile_words(&mut app).iter().any(|line| line == paused));
 
         drop_the_tile(&mut app, window, BENCH_1);

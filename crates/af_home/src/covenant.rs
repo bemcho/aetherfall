@@ -1394,7 +1394,8 @@ mod tests {
         // T7, V2 L1606
         let mut sim = testkit::home();
         testkit::to_covenant(&mut sim, Area::Science, testkit::carried(Tw));
-        testkit::act(&mut sim, ready(0, PEOPLE));
+        dawn_step_of(&mut sim, 21); // Bench 2's nets round ended at the dusk of day 20
+        assert_accepted(&testkit::act(&mut sim, ready(1, PEOPLE)));
         testkit::run_to_close(&mut sim);
         let b = sim.buttons();
         assert_eq!(
@@ -1416,10 +1417,11 @@ mod tests {
 
     #[test]
     fn the_buttons_open_at_lamp_out_free_if_readied_and_close_the_free_use_when_all_stand() {
-        // T7 at a Shorten lamp-out; Season Tables readies People in 4 bench-days (by day 19).
+        // T7 at a Shorten lamp-out; Season Tables readies People in 4 bench-days (by day 24).
         let mut sim = testkit::home();
         testkit::to_covenant(&mut sim, Area::Science, testkit::close(Tw));
-        assert_accepted(&testkit::act(&mut sim, ready(0, PEOPLE)));
+        dawn_step_of(&mut sim, 21);
+        assert_accepted(&testkit::act(&mut sim, ready(1, PEOPLE)));
         testkit::run_to_dawn(&mut sim, 31);
         assert!(sim.buttons().is_empty());
         testkit::act_nothing(&mut sim); // the dawn step of day 31
@@ -1489,9 +1491,11 @@ mod tests {
         assert_eq!(needed_on(&sim, 1), 10);
         dawn_step_of(&mut sim, 31);
         assert_accepted(&testkit::act(&mut sim, testkit::build(SCIENCE)));
-        assert_accepted(&testkit::act(&mut sim, mend(0)));
-        assert_eq!(needed_on(&sim, 0), 8);
         assert_eq!(needed_on(&sim, 1), 10);
+        let stop = HomeAction::Stop { bench: BenchId(1) };
+        assert_accepted(&testkit::act(&mut sim, stop));
+        assert_accepted(&testkit::act(&mut sim, ready(1, PEOPLE)));
+        assert_eq!(needed_on(&sim, 1), 4);
     }
 
     #[test]
@@ -1531,14 +1535,14 @@ mod tests {
 
     #[test]
     fn building_a_use_while_it_is_being_readied_frees_that_bench() {
-        // Review Focus 1: Bench 1 starts readying Fallow Trim on day 29 (needs 5; 2 done by the
+        // Review Focus 1: Bench 2 starts readying Fallow Trim on day 29 (needs 5; 2 done by the
         // dawn of 31) and Fallow Trim is then built from its button for 100.
         let mut sim = testkit::home();
         testkit::to_covenant(&mut sim, Area::People, testkit::close(Tw));
         dawn_step_of(&mut sim, 29);
-        assert_accepted(&testkit::act(&mut sim, ready(0, PLANET)));
+        assert_accepted(&testkit::act(&mut sim, ready(1, PLANET)));
         dawn_step_of(&mut sim, 31);
-        let project = sim.ledger().benches[0].project.unwrap();
+        let project = sim.ledger().benches[1].project.unwrap();
         assert_eq!(sim.ledger().projects[&project].done, 2);
         let fallow_trim = &sim.buttons()[0];
         assert_eq!(
@@ -1546,8 +1550,8 @@ mod tests {
             (PLANET, aether(100))
         );
         let ev = testkit::act(&mut sim, testkit::build(PLANET));
-        assert!(ev.contains(&HomeEvent::BenchFree { bench: BenchId(0) }));
-        assert!(sim.ledger().benches[0].project.is_none());
+        assert!(ev.contains(&HomeEvent::BenchFree { bench: BenchId(1) }));
+        assert!(sim.ledger().benches[1].project.is_none());
         assert!(!has_ready_project(&sim, PLANET));
         assert_eq!(
             sim.ledger()
@@ -1565,9 +1569,9 @@ mod tests {
         let mut sim = testkit::home();
         testkit::to_covenant(&mut sim, Area::People, testkit::close(Tw));
         dawn_step_of(&mut sim, 29);
-        assert_accepted(&testkit::act(&mut sim, ready(0, PLANET)));
+        assert_accepted(&testkit::act(&mut sim, ready(1, PLANET)));
         dawn_step_of(&mut sim, 30);
-        let stop = crate::command::HomeAction::Stop { bench: BenchId(0) };
+        let stop = crate::command::HomeAction::Stop { bench: BenchId(1) };
         assert_accepted(&testkit::act(&mut sim, stop));
         dawn_step_of(&mut sim, 31);
         let ev = testkit::act(&mut sim, testkit::build(PLANET));
@@ -1710,11 +1714,7 @@ mod tests {
     fn at_the_close_only_builds_and_close_are_accepted() {
         // Review Focus 4
         let mut sim = at_the_close();
-        let nets = HomeAction::Assign {
-            bench: BenchId(0),
-            job: crate::jobs::JobChoice::MendingNets,
-        };
-        let refused = testkit::refusal(&testkit::act(&mut sim, nets));
+        let refused = testkit::refusal(&testkit::act(&mut sim, mend(1)));
         assert_eq!(refused, Some(HomeRefusal::Blocked));
         assert_accepted(&testkit::act(&mut sim, testkit::build(PEOPLE)));
         let ev = testkit::act(&mut sim, HomeAction::CloseMonth);
@@ -1770,13 +1770,13 @@ mod tests {
 
     #[test]
     fn a_use_readied_at_the_dusk_of_day_45_is_free_at_the_dawn_of_46() {
-        // Review Focus 3: a People Say (Ready needs 5); Bench 1 readies Fallow Trim from day 41,
+        // Review Focus 3: a People Say (Ready needs 5); Bench 2 readies Fallow Trim from day 41,
         // credited at the dusks of 41 to 45, so it is readied at tick 10,740.
         let mut sim = testkit::home();
         testkit::to_covenant(&mut sim, Area::People, testkit::carried(Tw));
         dawn_step_of(&mut sim, 41);
-        assert_accepted(&testkit::act(&mut sim, ready(0, PLANET)));
-        assert_eq!(needed_on(&sim, 0), 5);
+        assert_accepted(&testkit::act(&mut sim, ready(1, PLANET)));
+        assert_eq!(needed_on(&sim, 1), 5);
         testkit::run_to_tick(&mut sim, crate::time::dusk_of(45));
         assert!(!sim.ledger().readied.contains(PLANET));
         testkit::act_nothing(&mut sim); // the dusk step of day 45

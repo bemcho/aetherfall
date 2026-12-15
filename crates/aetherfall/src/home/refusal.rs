@@ -16,7 +16,7 @@ pub fn home_refusal_line(reason: HomeRefusal) -> &'static str {
         HomeRefusal::MonthClosed => NOT_NOW,
         HomeRefusal::NotEnoughAether => "Not enough Aether",
         HomeRefusal::NotOffered => "That job is not offered now",
-        HomeRefusal::WrongBench => "Only Bench 1 can research Long Count",
+        HomeRefusal::WrongBench => "That hall does not do this job",
         HomeRefusal::BenchAway => "That Bench is away",
         HomeRefusal::BenchBusy => "That Bench is busy: press S to stop it first",
         HomeRefusal::UnknownProject => NOT_NOW,
@@ -46,15 +46,13 @@ mod tests {
     /// The plan's plain line, spelled out so the tests do not follow a change to `NOT_NOW`.
     const PLAIN: &str = "That cannot be done now";
 
-    /// The nine variants M10 raises, with the exact plan copy.
+    /// The nine variants M10 raises, with the exact plan copy. `WrongBench` has the general line of
+    /// the owner decision of 2026-12-15 (R-HALL): each hall does only its own jobs.
     const M10_LINES: [(HomeRefusal, &str); 9] = [
         (HomeRefusal::Blocked, "Answer the open card first"),
         (HomeRefusal::NotEnoughAether, "Not enough Aether"),
         (HomeRefusal::NotOffered, "That job is not offered now"),
-        (
-            HomeRefusal::WrongBench,
-            "Only Bench 1 can research Long Count",
-        ),
+        (HomeRefusal::WrongBench, "That hall does not do this job"),
         (HomeRefusal::BenchAway, "That Bench is away"),
         (
             HomeRefusal::BenchBusy,
