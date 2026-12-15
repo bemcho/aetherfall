@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 
 const PER_MILLE: i32 = 1_000;
 const HALF_TURN_MDEG: i32 = 180_000;
+const FULL_TURN_MDEG: i32 = 2 * HALF_TURN_MDEG;
 const QUARTER_TURN_MDEG: i32 = 90_000;
 /// A Braid's own individual parameters (ADD L688): ι0 places the key, ι1 shapes it, ι2 leans the
 /// risers back and ι3 scales the depth of both crowns.
@@ -481,6 +482,32 @@ impl<'a> Stage<'a> {
         })
     }
 
+    /// Keep each bit in order, drawing mirrored pairs towards the broad parts of
+    /// the outline. The full bead disc needs more room than the centre alone.
+    fn bead_angle_mdeg(&self, place: u32) -> i32 {
+        let mark = &self.data.mark;
+        let angle = mark.first_mdeg + mark.spacing_mdeg * place as i32;
+        let field = match &self.spec.braid {
+            None => self.spec.field,
+            Some(braid) if (QUARTER_TURN_MDEG..3 * QUARTER_TURN_MDEG).contains(&angle) => {
+                braid.stem.spec.field
+            }
+            Some(braid) => braid.graft.spec.field,
+        };
+        let outline = &self.data.outline;
+        let (peak, period, limit) = match field {
+            Field::BIO if (1..=FULL_TURN_MDEG as u32).contains(&outline.bio_lobes) => {
+                let period = FULL_TURN_MDEG / outline.bio_lobes as i32;
+                // Use the central quarter of each lobe, on either side of its peak.
+                (outline.bio_lobe_at_mdeg, period, period / 8)
+            }
+            Field::PLA => (QUARTER_TURN_MDEG, HALF_TURN_MDEG, mark.spacing_mdeg),
+            _ => return angle,
+        };
+        let offset = (angle - peak + period / 2).rem_euclid(period) - period / 2;
+        (angle - offset + offset.clamp(-limit, limit)).rem_euclid(FULL_TURN_MDEG)
+    }
+
     /// A bead at each set bit of the maker's mark (plan D6).
     fn bead_items(&self) -> Vec<Stamp<'a>> {
         let mark = &self.data.mark;
@@ -488,7 +515,7 @@ impl<'a> Stage<'a> {
         (0..mark.places)
             .filter(is_set)
             .map(|place| {
-                let theta_mdeg = mark.first_mdeg + mark.spacing_mdeg * place as i32;
+                let theta_mdeg = self.bead_angle_mdeg(place);
                 self.bead_item(self.point_on_ray(theta_mdeg, mark.on_tread_pm))
             })
             .collect()
@@ -1027,7 +1054,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "plan errata M19-T5-1: the opening erases a 1.2 mm pip (D3 vs D5)"]
     fn the_primary_tag_shows_k_pips() {
         let spec = TallySpec {
             primary_k: 4,
@@ -1042,6 +1068,11 @@ mod tests {
             .collect();
         let starts = raised.windows(2).filter(|pair| !pair[0] && pair[1]).count();
         assert_eq!(starts + usize::from(raised[0]), 4);
+        // The wider row can reach past the original sampling window. Check
+        // bare tread beyond both end caps as well as the original run count.
+        for angle in [198_000, 226_000] {
+            assert_eq!(z_at(&t, outline::unit_um(angle, centre_um)), TREAD);
+        }
     }
 
     /// A plateau of bare tread: whatever a stamp changes on it is the stamp's own.
@@ -1115,7 +1146,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "plan errata M19-T5-2: BIO seats at 248/292 deg leave the band"]
     fn tread_items_stay_on_their_band_for_every_outline() {
         let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
         let steps = &data.steps;
@@ -1125,6 +1155,7 @@ mod tests {
             steps.first_riser_pm,
         );
         let grid = SampleGrid::of(&bare_tread(&data), STEP_UM);
+        let mut failures = Vec::new();
         for field in FIELDS {
             for kind in [TallyKind::Real, TallyKind::Story] {
                 let spec = TallySpec {
@@ -1137,30 +1168,46 @@ mod tests {
                     ..cast_for("test:band")
                 };
                 let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
-                let mut tread = stage.seat_items();
-                tread.extend(stage.pip_items());
-                tread.push(stage.back_line_item());
-                let beads = stage.bead_items();
+                let groups = [
+                    ("seat", stage.seat_items(), tread_band),
+                    ("pip", stage.pip_items(), tread_band),
+                    ("back", vec![stage.back_line_item()], tread_band),
+                    ("bead", stage.bead_items(), bead_band),
+                ];
                 let mut footprints = Vec::new();
-                for (stamps, band) in [(&tread, tread_band), (&beads, bead_band)] {
-                    for stamp in stamps {
+                let mut names = Vec::new();
+                for ((name, stamps, band), expected) in groups.into_iter().zip([3, 12, 1, 8]) {
+                    assert_eq!(stamps.len(), expected, "{field:?} {kind:?} {name}");
+                    for (index, stamp) in stamps.iter().enumerate() {
+                        let label = format!("{name}[{index}]");
                         let footprint = stamped_alone(stamp, &data);
+                        assert!(!footprint.is_empty(), "{field:?} {kind:?} {label}");
                         let strays = outside_band(&stage, &grid, &footprint, band);
-                        assert!(
-                            strays.is_empty(),
-                            "{field:?} {kind:?}: s (per-mille) {strays:?} is outside {band:?}"
-                        );
+                        if let (Some(low), Some(high)) = (strays.iter().min(), strays.iter().max())
+                        {
+                            failures.push(format!(
+                                "{field:?} {kind:?} {label}: {} samples outside {band:?}, stray s {low}..={high} per mille",
+                                strays.len()
+                            ));
+                        }
+                        names.push(label);
                         footprints.push(footprint);
                     }
                 }
                 let width = data.size.raster_px as usize;
-                let pairs = touching(&footprints, width);
-                assert!(
-                    pairs.is_empty(),
-                    "{field:?} {kind:?}: items touch: {pairs:?}"
-                );
+                let pairs: BTreeSet<_> = touching(&footprints, width)
+                    .into_iter()
+                    .map(|(a, b)| (a.min(b), a.max(b)))
+                    .collect();
+                for (a, b) in pairs {
+                    failures.push(format!(
+                        "{field:?} {kind:?}: {} touches {}",
+                        names[a], names[b]
+                    ));
+                }
             }
         }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     // Braids (Task 8).

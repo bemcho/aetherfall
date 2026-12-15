@@ -65,9 +65,9 @@
         glyph_stroke_um: 1200, // ADD L658, L746
     ),
     pips: (
-        diameter_um: 1200, // ADD L752
+        diameter_um: 1500, // R140 M19-T5-1: survive the opening
         raise_um: 800,     // ADD L613
-        pitch_um: 2200,    // architect's call (M19 D5)
+        pitch_um: 2600,    // R140 M19-T5-1: leave a gap through the closing
     ),
     text: (
         letter_um: 4000,          // ADD L656, L748
