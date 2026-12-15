@@ -1,10 +1,13 @@
 //! The initial section, part, tide and lighting views for the match.
 
+mod deck;
+
 use af_sim::{
     AnchorId, Faction, IslandId, IslandKind, OutcropId, PillarId, Seat, SectionId, Sim,
     map::{Island, section_of},
 };
 use bevy::{
+    image::CompressedImageFormatSupport,
     light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster},
     prelude::*,
 };
@@ -88,6 +91,7 @@ pub struct DropLineView(pub IslandId);
 
 pub(crate) fn add_scene(app: &mut App) {
     app.add_systems(OnEnter(AppState::Match), spawn_scene)
+        .add_systems(Update, deck::finish_atlas.run_if(in_state(AppState::Match)))
         .add_systems(
             PostUpdate,
             adapt_scene_to_zoom
@@ -131,6 +135,8 @@ fn spawn_scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    asset_server: Option<Res<AssetServer>>,
+    compression: Option<Res<CompressedImageFormatSupport>>,
 ) {
     commands.spawn((
         DespawnOnExit(AppState::Match),
@@ -143,12 +149,14 @@ fn spawn_scene(
     ));
 
     let sim = &game.sim;
+    let atlas = deck::request_atlas(asset_server.as_deref(), compression.as_deref());
     let roots = spawn_sections(
         &mut commands,
         sim,
         &mut meshes,
         &mut materials,
         flags.0.fade_rock,
+        atlas.as_ref(),
     );
     spawn_parts(&mut commands, sim, &mut meshes, &mut materials, &roots);
     spawn_tide(&mut commands, sim, &mut meshes, &mut materials);
@@ -160,6 +168,7 @@ fn spawn_sections(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     fade_rock: bool,
+    atlas: Option<&Handle<Image>>,
 ) -> Vec<Entity> {
     let rock_material = materials.add(terrain_material(ROCK_COLOR, fade_rock));
     sim.sections()
@@ -169,7 +178,9 @@ fn spawn_sections(
             let slab = convert::section_slab(island, section);
             let [x, y, z] = slab.centre;
             let [width, thickness, depth] = slab.size;
-            let deck_material = materials.add(terrain_material(deck_color(island), fade_rock));
+            let mut deck_material = terrain_material(deck_color(island), fade_rock);
+            deck_material.perceptual_roughness = 0.82;
+            let deck_material = materials.add(deck_material);
             // A custom map can have a section only two cells deep.
             let rock_width = (width - 2.0 * ROCK_INSET_M).max(ROCK_INSET_M);
             let rock_depth = (depth - 2.0 * ROCK_INSET_M).max(ROCK_INSET_M);
@@ -189,11 +200,14 @@ fn spawn_sections(
                     Visibility::Inherited,
                 ))
                 .with_children(|parts| {
-                    parts.spawn((
-                        Mesh3d(meshes.add(Cuboid::new(width, thickness, depth))),
+                    let mut plate = parts.spawn((
+                        Mesh3d(meshes.add(deck::mesh(slab.size, section.half))),
                         MeshMaterial3d(deck_material),
                         Transform::from_xyz(0.0, -thickness / 2.0, 0.0),
                     ));
+                    if let Some(atlas) = atlas {
+                        plate.insert(deck::PendingAtlas(atlas.clone()));
+                    }
                     parts.spawn((
                         RockView(section.id),
                         Mesh3d(meshes.add(Cuboid::new(
@@ -596,8 +610,19 @@ mod tests {
             let mut sections = world.query_filtered::<Entity, With<SectionView>>();
             let mut rocks = world.query_filtered::<Entity, With<RockView>>();
             let mut pillars = world.query_filtered::<Entity, With<PillarView>>();
-            let decks = sections.iter(world).map(|root| deck_child(world, root));
-            for entity in decks.chain(rocks.iter(world)) {
+            for root in sections.iter(world) {
+                let deck = deck_child(world, root);
+                let section = world.get::<SectionView>(root).unwrap().0;
+                let sim = &world.resource::<Match>().sim;
+                let island = sim.sections()[usize::from(section.0)].island;
+                let tint = deck_color(&sim.islands()[usize::from(island.0)]);
+                let material = material(world, deck);
+                assert_eq!(material.base_color, tint.with_alpha(alpha));
+                assert_eq!(material.alpha_mode, mode);
+                assert!(material.base_color_texture.is_none());
+                assert!(world.get::<deck::PendingAtlas>(deck).is_none());
+            }
+            for entity in rocks.iter(world) {
                 let material = material(world, entity);
                 assert_eq!(material.alpha_mode, mode);
                 assert_eq!(material.base_color.alpha(), alpha);
