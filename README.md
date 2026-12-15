@@ -51,7 +51,18 @@ holding the clock at tick 1. Add `--home-debug` to unlock 3× from the start.
 cargo run -p aetherfall -- --home --new --home-debug
 ```
 
-At Home, Enter presses the start card's Begin. Space pauses or resumes, Minus
+`--home-script EVENTS` feeds Home actions at given home ticks, as
+`;`-separated `<tick> <HomeAction>` entries, with player input left on. It cannot
+be combined with `--home-replay`. This one starts Long Count on Bench 1:
+
+```sh
+cargo run -p aetherfall -- --home --new --home-script '1 Dismiss(StartCard);1 Assign(bench: 0, job: Research(discovery: "PLA-2c"))'
+```
+
+At Home, Enter presses the start card's Begin. At the Call on day 15, Enter
+passes Nadia's box, and Enter again on the Sealing banner answers the Call: Home
+runs to the Weighing gate and saves. The match that follows is not built yet, so
+Home holds at the gate. Space pauses or resumes, Minus
 sets 1× and Equal sets 3× (locked before day 16 without `--home-debug`). Arrows,
 the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 
