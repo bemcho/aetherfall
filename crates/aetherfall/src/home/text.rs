@@ -1,6 +1,7 @@
 //! Player-facing Home copy and clock labels.
 
 use af_cards::{
+    pack::SlicePack,
     tree::TreeEntry,
     use_row::{Area, Effect, Field, Measure, Object, Use},
 };
@@ -18,7 +19,7 @@ use af_home::{
     measures::{BuildFrom, Cause, CauseLine, Measures, TrustReason},
     rate::HomeSpeed,
     sim::HomeSim,
-    summary::{Aim, AimResult, Summary},
+    summary::{Aim, AimResult, Summary, format_seed},
     tender::TenderOption,
     time::{BenchDays, Day, DayPhase},
     weighing::{ResultName, WeighingReport, aether_home, dissent_to},
@@ -309,6 +310,10 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("summary_measures_head", &[]),
     ("summary_aims_head", &[]),
     ("main_menu", &[]),
+    // M16 Task 7's summary lines (HA 4.7).
+    ("aim_question", &[]),
+    ("sealed_line", &["name"]),
+    ("age_seed_line", &["seed"]),
     // M13 Task 9's save alerts and the card a gate save opens on (HA 3.16, 3.26).
     ("save.failed", &["error"]),
     ("save.set_aside", &["bad"]),
@@ -1416,8 +1421,8 @@ fn bench_row(sim: &HomeSim, bench: &Bench, now: &str, t: &HomeText) -> BenchRow 
 }
 
 /// The plain summary after "Close the Month" (M14 Task 10, MOCK SummaryCard's order and words): the
-/// Say, the measures at day 1 and at the close, the three Aims each met or missed, and the purse.
-/// A Month closed with no Say has no Say line.
+/// Say, the measures at day 1 and at the close, V2's three Aims each met or missed, and the purse.
+/// A Month closed with no Say has no Say line. The fourth Aim is `summary_v3_lines`'s.
 pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Vec<String> {
     let say = s.say.as_ref().map(|(holder, area, use_id)| {
         text.line("summary_say")
@@ -1432,13 +1437,37 @@ pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Ve
     lines.push(text.line("summary_measures_head").to_owned());
     lines.extend(measure_rows(&s.start, &s.end, text));
     lines.push(text.line("summary_aims_head").to_owned());
-    lines.extend(s.aims.iter().map(|aim| aim_result_line(aim, text)));
+    let v2_aims = s.aims.iter().filter(|a| a.aim != Aim::Question);
+    lines.extend(v2_aims.map(|aim| aim_result_line(aim, text)));
     lines.push(format!(
         "{}: {}",
         text.line("purse.aether"),
         whole_aether(s.aether)
     ));
     lines
+}
+
+/// What V3 adds to the summary (V3 L6060, L6061): the fourth Aim met or missed, the card sealed
+/// for next Month when a question was answered, and the Age seed.
+pub fn summary_v3_lines(s: &Summary, pack: Option<&SlicePack>, text: &HomeText) -> Vec<String> {
+    let question = s.aims.iter().filter(|a| a.aim == Aim::Question);
+    let mut lines: Vec<String> = question.map(|aim| question_aim_line(aim, text)).collect();
+    lines.extend(s.sealed.as_deref().map(|id| {
+        text.line("sealed_line")
+            .replace("{name}", play_name(id, pack))
+    }));
+    lines.push(
+        text.line("age_seed_line")
+            .replace("{seed}", &format_seed(s.age_seed)),
+    );
+    lines
+}
+
+/// A card's play name; its id when `pack` does not hold the card.
+fn play_name<'a>(id: &'a str, pack: Option<&'a SlicePack>) -> &'a str {
+    pack.and_then(|pack| pack.card(id))
+        .and_then(|card| card.game.as_ref())
+        .map_or(id, |game| game.name.as_str())
 }
 
 /// The id of the discovery in the tree whose uses hold `use_id`: "PLA-2c" for "PLA-2c.Science".
@@ -1465,17 +1494,31 @@ fn measure_rows(start: &Measures, end: &Measures, text: &HomeText) -> [String; 3
 
 /// "Hearth 58 or more: 57, missed"; "300 Aether in the purse: 1030, met" (V2 L1552).
 fn aim_result_line(a: &AimResult, text: &HomeText) -> String {
-    let aim = text.line(match a.aim {
+    format!(
+        "{}: {}, {}",
+        aim_label(a, text),
+        a.value,
+        aim_verdict(a, text)
+    )
+}
+
+/// "A question asked and answered: met": a yes or no, so it shows no count (V3 L6060).
+fn question_aim_line(a: &AimResult, text: &HomeText) -> String {
+    format!("{}: {}", aim_label(a, text), aim_verdict(a, text))
+}
+
+fn aim_label(a: &AimResult, text: &HomeText) -> String {
+    let key = match a.aim {
         Aim::Hearth => "aim_hearth",
         Aim::Guard => "aim_guard",
         Aim::Purse => "aim_purse",
-    });
-    let verdict = text.line(if a.met { "aim_met" } else { "aim_missed" });
-    format!(
-        "{}: {}, {verdict}",
-        aim.replace("{n}", &a.target.to_string()),
-        a.value
-    )
+        Aim::Question => "aim_question",
+    };
+    text.line(key).replace("{n}", &a.target.to_string())
+}
+
+fn aim_verdict<'a>(a: &AimResult, text: &'a HomeText) -> &'a str {
+    text.line(if a.met { "aim_met" } else { "aim_missed" })
 }
 
 /// The alert of a save that could not be written: "The Table could not be saved: <error>".
@@ -1676,6 +1719,7 @@ fn runs(running: &Job, job: &JobChoice) -> bool {
 mod tests {
     use super::*;
     use crate::home::covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save};
+    use af_cards::testkit::test_pack;
     use af_home::{
         command::{HomeCommand, Prompt},
         ids::PlotId,
@@ -2883,7 +2927,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_dialog_lines_show_the_say_the_measures_and_three_aims() {
+    fn summary_dialog_lines_show_the_say_the_measures_and_v2s_three_aims() {
         let s = free_use_close_summary();
         let l = summary_dialog_lines(
             &s,
@@ -2905,6 +2949,49 @@ mod tests {
                 "Aether: 1030",
             ]
         );
+    }
+
+    /// `free_use_close`'s summary as if its Month had proved `test:w1`.
+    fn answered_summary() -> Summary {
+        let mut s = free_use_close_summary();
+        let question = s.aims.iter_mut().find(|a| a.aim == Aim::Question).unwrap();
+        (question.value, question.met) = (1, true);
+        s.sealed = Some("test:w1".into());
+        s
+    }
+
+    #[test]
+    fn the_v3_summary_lines_name_the_sealed_card() {
+        let t = HomeText::builtin().unwrap();
+        let pack = test_pack();
+        let name = &pack.card("test:w1").unwrap().game.as_ref().unwrap().name;
+        assert_eq!(
+            summary_v3_lines(&answered_summary(), Some(&pack), &t),
+            [
+                "A question asked and answered: met".to_owned(),
+                format!("Sealed for next Month: {name}"),
+                "Age seed: 0x0000000000000001".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_v3_summary_lines_of_a_month_with_no_question_name_no_sealed_card() {
+        let t = HomeText::builtin().unwrap();
+        assert_eq!(
+            summary_v3_lines(&free_use_close_summary(), Some(&test_pack()), &t),
+            [
+                "A question asked and answered: missed",
+                "Age seed: 0x0000000000000001",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sealed_card_the_pack_does_not_hold_is_named_by_its_id() {
+        let t = HomeText::builtin().unwrap();
+        let lines = summary_v3_lines(&answered_summary(), None, &t);
+        assert_eq!(lines[1], "Sealed for next Month: test:w1");
     }
 
     #[test]

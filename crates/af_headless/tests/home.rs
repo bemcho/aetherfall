@@ -194,7 +194,7 @@ fn home_run_summary_appends_the_month_summary_once_closed() {
         0,
     );
     expect_summary(&out, "home run: tick 10801, day 46, Dawn, hash ");
-    // M14 Task 10 Step 6: the 14 lines of the Month's summary (HA 3.12).
+    // M14 Task 10 Step 6: the 14 lines of the Month's summary, then M16 Task 7's three (HA 3.12).
     assert_eq!(
         summary_after_run_line(&out),
         [
@@ -212,6 +212,9 @@ fn home_run_summary_appends_the_month_summary_once_closed() {
             "summary: notes PLA 3",
             "summary: mark none",
             "summary: tally day 15 PLA-2c WeighedClose 900 450",
+            "summary: aim question 0 of 1 missed",
+            "summary: sealed none",
+            "summary: age_seed 0x0000000000000001",
         ]
     );
 }
