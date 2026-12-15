@@ -570,9 +570,17 @@ impl<'a> Stage<'a> {
     fn back_line_item(&self) -> Stamp<'a> {
         let placed = self.placed_slots();
         let (data, glyphs) = (self.data, self.glyphs);
+        let bio = self.spec.braid.is_none() && self.spec.field == Field::BIO;
         Box::new(move |raster| {
             for (slot, frame) in &placed {
-                stamp_slot(raster, slot, frame, data, glyphs);
+                // At these frames a 3.10 mm H and a 3.26 mm Pylon cross
+                // the tread boundary. Keep the 0.9 mm stroke unchanged.
+                let height_um = match (bio, slot) {
+                    (true, Slot::Letter(_)) => 3_050,
+                    (true, Slot::Kind(_)) => 3_250,
+                    _ => data.text.letter_um,
+                };
+                stamp_slot(raster, slot, frame, height_um, data, glyphs);
             }
         })
     }
@@ -584,6 +592,13 @@ impl<'a> Stage<'a> {
         let text = &self.data.text;
         let kind = kind_glyph_of(self.spec.kind);
         let (slots, advance_um) = back_line(&self.casting.serial, kind, length_um, text);
+        if self.spec.braid.is_none() && self.casting.serial.len() <= 8 {
+            match self.spec.field {
+                Field::BIO => return BIO_BACK.place(slots),
+                Field::COM => return COM_BACK.place(slots),
+                _ => {}
+            }
+        }
         let offsets = centre_offsets_um(&slots, advance_um, text);
         slots
             .into_iter()
@@ -864,21 +879,99 @@ fn stamp_seat(
     }
 }
 
+/// V1 back-tread centres (x, y in µm) and clockwise reading tangent (degrees
+/// counter-clockwise from +x). The kind sits left of the Story notch. The
+/// serial uses the first eight stations going right, the word the last seven
+/// mirrored to the left, starting with its last letter nearest the kind.
+type BackStation = (i32, i32, i32);
+
+struct BackFit {
+    kind: BackStation,
+    stations: &'static [BackStation],
+}
+
+// Keep the full stroke caps clear of the rosette valleys and all eight beads.
+// The extra station lets FICTION reach the next lobe without crowding the Pylon.
+const BIO_BACK: BackFit = BackFit {
+    kind: (-3_450, 15_750, -25),
+    stations: &[
+        (3_450, 15_650, 25),
+        (6_650, 16_850, 0),
+        (9_450, 17_750, 0),
+        (12_950, 17_450, -35),
+        (14_050, 14_050, -75),
+        (14_000, 10_950, -85),
+        (13_750, 7_150, -90),
+        (13_450, 4_350, -90),
+        (16_750, 850, -45),
+    ],
+};
+
+// Follow the flats and bridge the stair corner on its diagonal.
+const COM_BACK: BackFit = BackFit {
+    kind: (-2_200, 17_900, 0),
+    stations: &[
+        (3_000, 18_000, 0),
+        (6_400, 18_000, 0),
+        (9_800, 18_000, 0),
+        (14_000, 14_000, -45),
+        (17_800, 9_910, -90),
+        (18_000, 6_610, -90),
+        (18_000, 3_310, -90),
+        (18_000, 0, -90),
+    ],
+};
+
+impl BackFit {
+    fn place(&self, slots: Vec<Slot>) -> Vec<(Slot, Frame)> {
+        let kind = slots
+            .iter()
+            .position(|s| matches!(s, Slot::Kind(_)))
+            .expect("back_line includes the kind glyph");
+        let word = &self.stations[self.stations.len() - "FICTION".len()..];
+        slots
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, slot)| {
+                // One space on either side of the kind, already in the spacing.
+                let (x, y, angle) = match slot {
+                    Slot::Space => return None,
+                    Slot::Kind(_) => self.kind,
+                    Slot::Letter(_) if i < kind => {
+                        let (x, y, angle) = word[kind - i - 2];
+                        (-x, y, -angle)
+                    }
+                    Slot::Letter(_) => self.stations[i - kind - 2],
+                };
+                let (tx, ty) = outline::unit_um(angle * 1_000, PER_MILLE);
+                let frame = Frame {
+                    origin_um: (x, y),
+                    tangent_pm: (tx, ty),
+                    normal_pm: (-ty, tx),
+                };
+                Some((slot, frame))
+            })
+            .collect()
+    }
+}
+
 /// One slot of the back line, engraved on the tread (plan D8).
-fn stamp_slot(raster: &mut HeightField, slot: &Slot, frame: &Frame, data: &StepA, glyphs: &Glyphs) {
-    let text = &data.text;
+fn stamp_slot(
+    raster: &mut HeightField,
+    slot: &Slot,
+    frame: &Frame,
+    height_um: i32,
+    data: &StepA,
+    glyphs: &Glyphs,
+) {
     let (glyph, grid, box_um) = match slot {
         Slot::Space => return,
         Slot::Letter(letter) => {
             let glyph = glyphs.letters.get(letter);
             let drawn = glyph.expect("every symbol of the serial alphabet is a drawn letter");
-            (drawn, LETTER_GRID, letter_box_um(text.letter_um))
+            (drawn, LETTER_GRID, letter_box_um(height_um))
         }
-        Slot::Kind(kind) => (
-            &glyphs.kinds[kind],
-            SYMBOL_GRID,
-            (text.letter_um, text.letter_um),
-        ),
+        Slot::Kind(kind) => (&glyphs.kinds[kind], SYMBOL_GRID, (height_um, height_um)),
     };
     engrave(raster, glyph, grid, box_um, frame, data);
 }
@@ -1189,6 +1282,41 @@ mod tests {
         pairs
     }
 
+    fn check_back_line(stage: &Stage, grid: &SampleGrid, footprint: &[usize]) {
+        let text = &stage.data.text;
+        let kind = kind_glyph_of(stage.spec.kind);
+        let (slots, _) = back_line(&stage.casting.serial, kind, text.full_line_um, text);
+        let placed = stage.placed_slots();
+        assert!(
+            placed
+                .iter()
+                .map(|&(slot, _)| slot)
+                .eq(slots.into_iter().filter(|s| *s != Slot::Space))
+        );
+        for pair in placed.windows(2) {
+            let (x, y) = pair[0].1.origin_um;
+            let (u, v) = pair[1].1.origin_um;
+            assert!(x * v < y * u, "back line must read clockwise");
+            assert!((x - u).pow(2) + (y - v).pow(2) >= text.min_advance_um.pow(2));
+        }
+
+        // A bare tread retains samples which the production raster would
+        // silently drop at a scallop or at the Story notch.
+        let width = stage.data.size.raster_px;
+        for &at in footprint {
+            let (x, y) = grid.centre_um(at as u32 % width, at as u32 / width);
+            let (theta, r) = outline::polar_um(x, y);
+            let edge = stage.edge_um(theta, stage.rho_um(theta));
+            assert!(
+                r <= edge,
+                "{:?} {:?} {} back sample ({x}, {y}) beyond cut edge {edge}",
+                stage.spec.field,
+                stage.spec.kind,
+                stage.casting.serial
+            );
+        }
+    }
+
     #[test]
     fn tread_items_stay_on_their_band_for_every_outline() {
         let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
@@ -1201,16 +1329,22 @@ mod tests {
         let grid = SampleGrid::of(&bare_tread(&data), STEP_UM);
         let mut failures = Vec::new();
         for field in FIELDS {
-            for kind in [TallyKind::Real, TallyKind::Story] {
+            let fitted = matches!(field, Field::BIO | Field::COM);
+            let cases = [(TallyKind::Real, None), (TallyKind::Story, None)];
+            let wide = fitted.then_some((TallyKind::Story, Some("HHHHHHHH")));
+            for (kind, serial) in cases.into_iter().chain(wide) {
                 let spec = TallySpec {
                     primary_k: 6,
                     second_k: Some(6),
                     ..plain(field, 3, kind)
                 };
-                let casting = Casting {
+                let mut casting = Casting {
                     mark: 255,
                     ..cast_for("test:band")
                 };
+                if let Some(serial) = serial {
+                    casting.serial = serial.to_owned();
+                }
                 let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
                 let groups = [
                     ("seat", stage.seat_items(), tread_band),
@@ -1226,6 +1360,9 @@ mod tests {
                         let label = format!("{name}[{index}]");
                         let footprint = stamped_alone(stamp, &data);
                         assert!(!footprint.is_empty(), "{field:?} {kind:?} {label}");
+                        if fitted && name == "back" {
+                            check_back_line(&stage, &grid, &footprint);
+                        }
                         let strays = outside_band(&stage, &grid, &footprint, band);
                         if let (Some(low), Some(high)) = (strays.iter().min(), strays.iter().max())
                         {
