@@ -132,7 +132,7 @@ mod tests {
         command::{HomeAction, HomeCommand, Prompt},
         rate::FIXED_STEPS_PER_HOME_TICK,
         time::HomeTick,
-        trace::run_log,
+        trace::{pack_for_log, run_log},
     };
     use bevy::{
         gltf::GltfPlugin, image::ImageLoader, mesh::MeshPlugin, state::app::StatesPlugin,
@@ -326,7 +326,11 @@ mod tests {
                     action: begin.clone()
                 }]
             );
-            assert_eq!(run_log(game.sim.data().clone(), &game.log, 120), hashes);
+            let pack = pack_for_log(&game.log, game.sim.pack().cloned()).unwrap();
+            assert_eq!(
+                run_log(game.sim.data().clone(), pack, &game.log, 120),
+                hashes
+            );
             assert_eq!(game.save_path, save_path);
             assert_eq!(fs::read(&game.save_path).unwrap(), save_bytes);
         }
