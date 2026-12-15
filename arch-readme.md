@@ -165,6 +165,14 @@ Choose a positive, reachable tick at the loaded data's hash cadence.
 regenerates staged saves. Rerecording refreshes a stale `data=` header after
 writing the generated output and preserves the log's other bytes.
 
+M13 adds the Say, the covenant and the save.
+- [`covenant.rs`](crates/af_home/src/covenant.rs) reads the Say at the dawn after the Weighing, applies the built uses' effects, burns one lamp ring at each dawn from day 17 (`RingBurned { left }`) and puts the lamp out.
+- [`save.rs`](crates/af_home/src/save.rs) holds the one save file's RON text, its atomic write and read, and the default path `$XDG_DATA_HOME/aetherfall/home/save.ron`.
+- The app's [`save_slot.rs`](crates/aetherfall/src/home/save_slot.rs) opens Home from that save (a new Month, the saved Month paused, or a new Month beside a bad save renamed to `<name>.bad.ron`) and writes the `Home <tick>: loaded|saved <path> hash <16 hex>` lines; the [driver](crates/aetherfall/src/home/driver.rs) writes the save at its save points and on quit.
+- The app's [`covenant_scene.rs`](crates/aetherfall/src/home/covenant_scene.rs) puts the use props, their ribbons, the notice board and the Tally Wall line on the Table.
+- [`homes.rs`](crates/af_headless/src/homes.rs) adds `home-run --save-to FILE`, which saves the Home where the run stopped, and the staged saves of `home-rerecord --all`: each `<name>.log` under [`data/home/saves/`](data/home/saves) is stepped to the tick in its `<name>.stage.ron`, or else to its first blocked tick, and written as `<name>.ron`.
+- The staged saves include `say_people_win.ron` (the Say waiting on day 16, tick 3601), `gate_planet.ron`, `call_planet.ron`, `board_day8.ron` and `free_use_d46.ron`.
+
 [Rock City](crates/aetherfall/src/home/mod.rs) mounts the
 [Home and Science Bench previews](crates/aetherfall/src/home/preview.rs)
 and the [news panel](crates/aetherfall/src/home/news_panel.rs).
@@ -209,6 +217,7 @@ The [Long Count walk](tools/walk_home_long_count.sh) replays
 Trial at tick 960, both `ProjectDone` lines at tick 2340 and none other,
 `Home replay done 2400`, and a tick-2400 hash equal to the fixture's.
 The [board walk](tools/walk_home_board.sh) replays the staged save `board_day8.log` at `--speed 8`, shoots `hud_day8`, `tab_alert`, `watch_stair` and `back_on_table`, and requires the `ShelfBuilt` event and alert lines and both Watch Stair lines.
+The [Say walk](tools/walk_home_say.sh) loads a copy of the staged save `say_people_win.ron` with `--home --continue --home-save` at `--speed 4`, shoots `say-card` and `bench-panel`, sets 3×, waits for `RingBurned { left: 29 }` at tick 3840 and `{ left: 28 }` at tick 4080, and shoots `lamp-and-board`. Its second run, `home-say-reload`, loads the same copy and requires the tick and hash of the first run's quit save, and its own quit save to match them.
 The [Rock City walk](tools/walk_rock_preview.sh) exercises lighting, sky,
 the Home panels and the return from battle. The [firefight walk](tools/walk_firefight.sh)
 checks squad selection and orders in Plateau Firefight.
