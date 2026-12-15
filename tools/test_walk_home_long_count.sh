@@ -22,7 +22,7 @@ printf 'fixture replay\n' > "$PWQ_TREE/$fixture.log"
 printf 'fixture hashes\n' > "$PWQ_TREE/$fixture.hashes"
 
 printf '%s\n' -t home-long-count -c "$PWQ_TREE" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i 'sleep:45 shot:day10_dusk' -s '0.5 1' -T 75 -- \
+    -r 'Home ready' -f -i 'waitlog:Home\sreplay\sdone\s2400:90 sleep:1 shot:tender_open key:Escape:0.1 sleep:1 shot:day10_dusk' -s '0.5 1' -T 75 -- \
     --home-replay "$fixture.log" --speed 16 > "$scratch/expected-args"
 
 cat > "$runner" <<'SH'
@@ -34,7 +34,8 @@ printf '%s\n' "$@" > "$WALK_TEST_ROOT/actual-args"
 diff -u "$WALK_TEST_ROOT/expected-args" "$WALK_TEST_ROOT/actual-args"
 
 out="$PWQ_TREE/target/playtest/walk-home-long-count"
-for path in data/aetherfall/settings.txt game.log frames.csv home-long-count-day10_dusk.png; do
+for path in data/aetherfall/settings.txt game.log frames.csv home-long-count-tender_open.png \
+    home-long-count-day10_dusk.png; do
     if [ -e "$out/$path" ]; then
         printf 'fake walker found stale output: %s\n' "$out/$path" >&2
         exit 1
@@ -69,7 +70,8 @@ PY
 run_case() {
     name=$1 runner_status=$2 checker_status=$3 write_game_log=$4 expected=$5
     rm -f -- "$scratch/runner-called" "$scratch/checker-called"
-    for path in data/aetherfall/settings.txt game.log frames.csv home-long-count-day10_dusk.png; do
+    for path in data/aetherfall/settings.txt game.log frames.csv home-long-count-tender_open.png \
+        home-long-count-day10_dusk.png; do
         printf 'stale\n' > "$out/$path"
     done
 

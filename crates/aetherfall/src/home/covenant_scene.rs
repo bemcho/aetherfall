@@ -1,0 +1,402 @@
+//! The covenant on the Table: the use props with their ribbons, the notice board and the board's
+//! line (M13 Task 12), and the Tally Wall line's text (M13 Task 10), which the Say card's last row
+//! and the Tally Wall (M13 Task 13) both show.
+
+use af_cards::use_row::Area;
+use af_home::{
+    data::HomeData,
+    ledger::{BuiltUse, Covenant, Ledger, TallyLine, Tender},
+    time::Day,
+};
+
+use super::{
+    layout::{CovenantPropLayout, Place, TableLayout},
+    text::{
+        HomeText, area_name, date_line, discovery_name, faction_name, grouped, result_name_text,
+        use_object_name,
+    },
+};
+
+/// What a built use's prop shows (V2 L1546, tree B L3424 to L3426).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PropKind {
+    /// A tall board of day-tiles; one more is flipped each covenant day.
+    SeasonBoard { tiles: u8, flipped: u8 },
+    /// The first `raised` Fallow island impostors drawn `step_m` higher, and their number.
+    FallowTrim { raised: u8, step_m: u32 },
+    /// A text line over a Bench hall.
+    SeasonTables { line: String },
+}
+
+/// One built use's prop: what it shows, where it stands and its ribbon's area, if it wears one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropView {
+    pub use_id: String,
+    pub kind: PropKind,
+    pub at_m: [i32; 2],
+    pub ribbon: Option<Area>,
+}
+
+/// One prop per built use, in build order.
+pub fn props(ledger: &Ledger, layout: &TableLayout, text: &HomeText) -> Vec<PropView> {
+    ledger
+        .built
+        .iter()
+        .map(|built| PropView {
+            use_id: built.use_id.clone(),
+            kind: prop_kind(built, ledger.day, layout, text),
+            at_m: prop_spot(&built.use_id, layout),
+            ribbon: ribbon(ledger.covenant.as_ref(), &built.use_id),
+        })
+        .collect()
+}
+
+fn prop_kind(built: &BuiltUse, today: Day, layout: &TableLayout, text: &HomeText) -> PropKind {
+    match *layout.covenant_prop(&built.use_id) {
+        CovenantPropLayout::SeasonBoard { tiles, .. } => PropKind::SeasonBoard {
+            tiles,
+            flipped: tiles_flipped(today, built.day, tiles),
+        },
+        CovenantPropLayout::FallowTrim { raised, step_m, .. } => {
+            PropKind::FallowTrim { raised, step_m }
+        }
+        CovenantPropLayout::SeasonTables { .. } => PropKind::SeasonTables {
+            line: text.line(&format!("use_lines.{}", built.use_id)).to_owned(),
+        },
+    }
+}
+
+/// The board's spot, the Fallow Trim's number, or the centre of the hall the tables hang over.
+fn prop_spot(use_id: &str, layout: &TableLayout) -> [i32; 2] {
+    match *layout.covenant_prop(use_id) {
+        CovenantPropLayout::SeasonBoard { at, .. } => at,
+        CovenantPropLayout::FallowTrim { number_at, .. } => layout.place_box(number_at).centre_m,
+        CovenantPropLayout::SeasonTables { over } => {
+            layout.place_box(Place::BenchHall(over)).centre_m
+        }
+    }
+}
+
+/// The covenant day, the build day being day 1, capped at the board's tiles.
+fn tiles_flipped(today: Day, built: Day, tiles: u8) -> u8 {
+    let covenant_day = today.saturating_sub(built).saturating_add(1);
+    u8::try_from(covenant_day).map_or(tiles, |day| day.min(tiles))
+}
+
+/// The covenant use wears a ribbon in its area while the lamp burns (V2 L1928, R28); a use built
+/// from a button never does.
+fn ribbon(covenant: Option<&Covenant>, use_id: &str) -> Option<Area> {
+    covenant
+        .filter(|covenant| covenant.use_id == use_id && !covenant.out)
+        .map(|covenant| covenant.area)
+}
+
+/// The notice board stands on the Table while a slice Mark is set (V2 L1547).
+pub fn notice_board(ledger: &Ledger, data: &HomeData) -> bool {
+    data.mark
+        .slice_marks
+        .iter()
+        .any(|mark| ledger.marks.contains(mark))
+}
+
+/// The lines the set Marks add under the board's measures: "Tide tables: posted" for Open
+/// Almanac (V2 L1547).
+pub fn board_lines(ledger: &Ledger, text: &HomeText) -> Vec<String> {
+    ledger
+        .marks
+        .iter()
+        .map(|mark| text.line(&format!("board_lines.{mark}")).to_owned())
+        .collect()
+}
+
+/// The Tally Wall's line for the Weighing (V2 L2073; MOCK SayCard): the head, then the Say
+/// holder's Tender and the other side's, which is cut in shallower letters (drawn at half alpha)
+/// unless the Weighing was a draw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TallyText {
+    pub head: String,
+    pub held: String,
+    pub lost: String,
+    pub lost_shallow: bool,
+}
+
+/// "Year 340, Month 1, day 15: Long Count, Carried, 1,050 to 450", the held Tender's Standing
+/// first, and the two Tenders.
+pub fn tally_text(line: &TallyLine, data: &HomeData, text: &HomeText) -> TallyText {
+    let (held, lost) = held_and_lost(line);
+    let head = text
+        .line("tally.head")
+        .replace("{date}", &date_line(&data.calendar, line.day))
+        .replace("{discovery}", discovery_name(&line.discovery, data))
+        .replace("{result}", result_name_text(line.result))
+        .replace("{first}", &grouped(line.standing.get(held.faction).into()))
+        .replace("{second}", &grouped(line.standing.get(lost.faction).into()));
+    TallyText {
+        head,
+        held: tender_words(held, data, text),
+        lost: tender_words(lost, data, text),
+        lost_shallow: line.say_holder.is_some(),
+    }
+}
+
+/// The Say holder's Tender, then the other. On a draw the finder's Tender (index 0) stands
+/// (R75, C19).
+fn held_and_lost(line: &TallyLine) -> (&Tender, &Tender) {
+    let [finder, rival] = &line.tenders;
+    if line.say_holder == Some(rival.faction) {
+        (rival, finder)
+    } else {
+        (finder, rival)
+    }
+}
+
+/// "Tidewardens: People, Season Board".
+fn tender_words(tender: &Tender, data: &HomeData, text: &HomeText) -> String {
+    text.line("tally.tender")
+        .replace("{faction}", faction_name(tender.faction, text))
+        .replace("{area}", area_name(tender.area, text))
+        .replace("{use}", use_object_name(tender_use_id(tender, data), data))
+}
+
+/// The use a Tender names: its discovery's row for the area. Loading validates the tree and a
+/// Tender names one of its uses, so a missing row is a broken ledger.
+fn tender_use_id<'a>(tender: &Tender, data: &'a HomeData) -> &'a str {
+    data.entry(&tender.discovery)
+        .and_then(|entry| entry.uses.iter().find(|row| row.area == tender.area))
+        .map(|row| row.id.as_str())
+        .unwrap_or_else(|| {
+            panic!(
+                "tree: {} has no use for {:?}",
+                tender.discovery, tender.area
+            )
+        })
+}
+
+/// Homes standing at the Say, for the Say card's and the Tally line's tests.
+#[cfg(test)]
+pub(crate) mod say_homes {
+    use std::{fs, path::Path};
+
+    use af_cards::pack::builtin_slice;
+    use af_home::{
+        command::{HomeAction, Prompt},
+        data::HomeData,
+        save::read_save,
+        sim::HomeSim,
+        testkit::SAY_FIXTURE_UNTIL,
+        trace::{HomeLog, replay_steps},
+    };
+
+    /// The eight fixtures of M13's Say matrix (af_home `tests/say_matrix.rs`).
+    pub(crate) const SAY_FIXTURES: [&str; 8] = [
+        "say_people_tidewardens",
+        "say_people_ironcrown",
+        "say_planet_tidewardens",
+        "say_planet_ironcrown",
+        "say_science_tidewardens",
+        "say_science_ironcrown",
+        "say_close_shorten",
+        "say_draw",
+    ];
+
+    /// The staged save `data/home/saves/<name>.ron`, loaded as `--continue` loads it.
+    pub(crate) fn staged_save(name: &str) -> HomeSim {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/home/saves")
+            .join(format!("{name}.ron"));
+        let save = read_save(&path).unwrap_or_else(|e| panic!("{e}"));
+        HomeSim::from_save(HomeData::builtin().unwrap(), save, builtin_slice().ok())
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The `say_*` fixture `name` replayed to the Say, its Dismiss left out so the Say stays open.
+    pub(crate) fn at_the_say(name: &str) -> HomeSim {
+        let mut log = fixture_log(name);
+        log.commands
+            .retain(|command| command.action != HomeAction::Dismiss(Prompt::Say));
+        let sim = replayed(&log);
+        assert!(
+            sim.ledger().prompts.contains(&Prompt::Say),
+            "{name} did not reach the Say"
+        );
+        sim
+    }
+
+    /// The `say_*` fixture `name` replayed whole: the Say dismissed and the clock on day 18.
+    pub(crate) fn after_the_say(name: &str) -> HomeSim {
+        replayed(&fixture_log(name))
+    }
+
+    fn fixture_log(name: &str) -> HomeLog {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../af_home/tests/fixtures")
+            .join(format!("{name}.log"));
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        HomeLog::from_text(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn replayed(log: &HomeLog) -> HomeSim {
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        replay_steps(&mut sim, log, SAY_FIXTURE_UNTIL, |_, _| {});
+        sim
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use af_home::{ids::BenchId, sim::HomeSim};
+
+    use super::{
+        super::layout::builtin_table,
+        say_homes::{after_the_say, at_the_say},
+        *,
+    };
+
+    fn text() -> HomeText {
+        HomeText::builtin().unwrap()
+    }
+
+    fn props_of(sim: &HomeSim) -> Vec<PropView> {
+        props(sim.ledger(), &builtin_table(), &text())
+    }
+
+    #[test]
+    fn the_people_say_puts_up_the_season_board_with_a_ribbon_and_the_notice_board() {
+        let sim = after_the_say("say_people_tidewardens");
+        assert_eq!(sim.day(), 18);
+        let p = props_of(&sim);
+        assert_eq!(p.len(), 1);
+        assert_eq!(
+            p[0].kind,
+            PropKind::SeasonBoard {
+                tiles: 30,
+                flipped: 3
+            }
+        );
+        assert_eq!(p[0].at_m, [125, -60]);
+        assert_eq!(p[0].ribbon, Some(Area::People));
+        assert!(notice_board(sim.ledger(), sim.data()));
+        assert_eq!(
+            board_lines(sim.ledger(), &text()),
+            vec!["Tide tables: posted".to_owned()]
+        );
+    }
+
+    #[test]
+    fn the_planet_say_raises_three_impostors_and_sets_no_notice_board() {
+        let sim = after_the_say("say_planet_tidewardens");
+        let p = props_of(&sim);
+        assert_eq!(p.len(), 1);
+        assert_eq!(
+            p[0].kind,
+            PropKind::FallowTrim {
+                raised: 3,
+                step_m: 20
+            }
+        );
+        assert_eq!(
+            p[0].at_m,
+            builtin_table().place_box(Place::WatchStair).centre_m
+        );
+        assert_eq!(p[0].ribbon, Some(Area::Planet));
+        assert!(!notice_board(sim.ledger(), sim.data()));
+        assert!(board_lines(sim.ledger(), &text()).is_empty());
+    }
+
+    #[test]
+    fn the_science_say_writes_the_tables_line_over_bench_1() {
+        let p = props_of(&after_the_say("say_science_tidewardens"));
+        assert_eq!(p.len(), 1);
+        assert!(
+            matches!(&p[0].kind, PropKind::SeasonTables { line } if line == "Count House tables: Planetary research 20% faster"),
+            "{:?}",
+            p[0].kind
+        );
+        assert_eq!(
+            p[0].at_m,
+            builtin_table()
+                .place_box(Place::BenchHall(BenchId(0)))
+                .centre_m
+        );
+        assert_eq!(p[0].ribbon, Some(Area::Science));
+    }
+
+    #[test]
+    fn the_ribbon_comes_off_when_the_lamp_goes_out() {
+        let sim = after_the_say("say_people_tidewardens");
+        let mut ledger = sim.ledger().clone();
+        ledger.covenant.as_mut().unwrap().out = true;
+        let p = props(&ledger, &builtin_table(), &text());
+        assert_eq!(p.len(), 1, "the prop stays");
+        assert!(matches!(p[0].kind, PropKind::SeasonBoard { .. }));
+        assert_eq!(p[0].ribbon, None);
+    }
+
+    #[test]
+    fn an_ironcrown_say_puts_up_its_own_use() {
+        let p = props_of(&after_the_say("say_people_ironcrown"));
+        assert_eq!(p.len(), 1);
+        assert!(matches!(p[0].kind, PropKind::SeasonTables { .. }));
+        assert_eq!(p[0].ribbon, Some(Area::Science));
+    }
+
+    #[test]
+    fn the_season_board_flips_one_tile_a_day_and_stops_at_its_last() {
+        assert_eq!(tiles_flipped(16, 16, 30), 1);
+        assert_eq!(tiles_flipped(45, 16, 30), 30);
+        assert_eq!(tiles_flipped(300, 16, 30), 30);
+    }
+
+    fn tally_of(fixture: &str) -> TallyText {
+        let sim = at_the_say(fixture);
+        let line = sim.ledger().tally_line.as_ref().unwrap();
+        tally_text(line, sim.data(), &HomeText::builtin().unwrap())
+    }
+
+    #[test]
+    fn the_tally_line_has_both_tenders_the_result_the_standing_and_the_date() {
+        let t = tally_of("say_people_tidewardens");
+        assert_eq!(
+            t.head,
+            "Year 340, Month 1, day 15: Long Count, Carried, 1,050 to 450"
+        );
+        assert_eq!(
+            (t.held.as_str(), t.lost.as_str(), t.lost_shallow),
+            (
+                "Tidewardens: People, Season Board",
+                "Ironcrown: Science, Season Tables",
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn the_rivals_win_puts_its_tender_and_standing_first() {
+        let t = tally_of("say_people_ironcrown");
+        assert_eq!(
+            t.head,
+            "Year 340, Month 1, day 15: Long Count, Carried, 1,050 to 450"
+        );
+        assert_eq!(
+            (t.held.as_str(), t.lost.as_str(), t.lost_shallow),
+            (
+                "Ironcrown: Science, Season Tables",
+                "Tidewardens: People, Season Board",
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn a_drawn_tally_line_cuts_both_tenders_full_depth() {
+        let t = tally_of("say_draw");
+        assert_eq!(
+            t.head,
+            "Year 340, Month 1, day 15: Long Count, Unweighed, 900 to 900"
+        );
+        assert!(t.held.starts_with("Tidewardens: Planet"), "{}", t.held);
+        assert!(t.lost.starts_with("Ironcrown: "), "{}", t.lost);
+        assert!(!t.lost_shallow);
+    }
+}

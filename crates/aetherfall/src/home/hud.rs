@@ -1,5 +1,7 @@
 //! The Home clock line, the start-card placeholder (M9 T10, R011), the purse and board (M11 T8),
-//! and the Docket strip and Covenant stack (M11 T9).
+//! and the Docket strip and Covenant stack (M11 T9). When the lamp goes out (M14 T9) the stack
+//! loses its row and the lamp reads "Out". A refused order shows its line in the bottom-centre
+//! notice (M10 T12).
 //!
 //! The driver supplies the simulation, speed and action outbox; `add_hud` mounts the whole HUD
 //! for live Home play.
@@ -8,7 +10,8 @@ use std::{collections::VecDeque, time::Duration};
 
 use af_cards::use_row::{Area, Measure};
 use af_home::{
-    command::{HomeAction, Prompt},
+    command::{HomeAction, HomeEvent, Prompt},
+    ledger::Ledger,
     rate::HomeSpeed,
     sim::HomeSim,
     time::Day,
@@ -18,14 +21,16 @@ use bevy::{
     prelude::*,
     ui_widgets::{Activate, Button},
 };
+use gt_hud::Notice;
 
 use super::{
     HomeLook, HomeScene,
-    driver::{HomeGame, HomeSystems},
+    driver::{HomeEventMsg, HomeGame, HomeSystems, replaying},
     hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, hud_model},
     layout::{Place, TableLayout},
     pick::HomeSelection,
+    refusal::home_refusal_line,
     text::{HomeText, clock_line, measure_name},
 };
 use crate::{
@@ -79,7 +84,7 @@ pub struct HudState(pub Option<HudModel>);
 
 /// One day's number on the Docket strip.
 #[derive(Component)]
-pub struct DocketDayNumber(pub Day);
+pub struct DocketDayNumber;
 
 /// One day's peg colour on the Docket strip.
 #[derive(Component)]
@@ -184,9 +189,22 @@ pub struct BoardValue(pub Measure);
 #[derive(Component)]
 pub struct BoardCause(pub Measure);
 
+/// The column of lines under the board's three measures (M13 Task 12).
+#[derive(Component)]
+struct BoardLines;
+
+/// One line under the board's measures, from a set Mark: "Tide tables: posted" (V2 L1547).
+#[derive(Component)]
+pub struct BoardLine;
+
 /// The centred start-card panel.
 #[derive(Component)]
 pub struct StartCardPlaceholder;
+
+/// The one text line at bottom centre that shows the latest refused Home order. The template's
+/// `Notice` holds it 3 s, slides it in and fades it, following Reduce Motion through `NoticeStyle`.
+#[derive(Component)]
+pub struct HomeNotice;
 
 /// The Begin button's hit target. The caller attaches the click observer here.
 #[derive(Component)]
@@ -304,8 +322,8 @@ pub fn enter_begins(
 }
 
 /// Register the date line and the start-card placeholder, the HUD's model, its purse, board,
-/// Docket and stack panels, the fly-to queue, and the selection panel and alerts bar that
-/// `hud_alerts` draws.
+/// Docket and stack panels, the refusal notice, the fly-to queue, and the selection panel and
+/// alerts bar that `hud_alerts` draws.
 pub(crate) fn add_hud(app: &mut App) {
     app.init_resource::<HudState>()
         .init_resource::<FlyQueue>()
@@ -325,6 +343,7 @@ pub(crate) fn add_hud(app: &mut App) {
                 update_hud_state.run_if(resource_exists::<HomeGame>),
                 sync_purse.after(update_hud_state),
                 sync_board.after(update_hud_state),
+                sync_board_lines.after(update_hud_state),
                 spawn_docket_rows.after(update_hud_state),
                 sync_docket_labels.after(spawn_docket_rows),
                 sync_docket_inks.after(spawn_docket_rows),
@@ -334,6 +353,8 @@ pub(crate) fn add_hud(app: &mut App) {
                 sync_stack_swatch.after(update_hud_state),
                 hide_stack_row.after(update_hud_state),
                 flash_stack_row.after(update_hud_state),
+                // A replay only shows what was recorded; its refusals stay in the log.
+                show_refusals.run_if(not(replaying)),
                 advance_fly_queue,
             )
                 .in_set(HomeSystems::Sync)
@@ -391,6 +412,62 @@ fn spawn_hud(mut commands: Commands, theme: Res<UiTheme>, look: Res<HomeLook>) {
     spawn_board(&mut commands, &theme, &look.text);
     spawn_stack(&mut commands, &theme, &look.text);
     spawn_docket(&mut commands, &theme, &look.text);
+    spawn_notice(&mut commands, &theme);
+}
+
+/// A click-through full-width row at the bottom that centres the notice. The row, not the notice,
+/// does the centring, so the notice's slide moves only its own offset.
+fn spawn_notice(commands: &mut Commands, theme: &UiTheme) {
+    commands.spawn((
+        HomeHud,
+        DespawnOnExit(AppState::Home),
+        notice_row(),
+        Pickable::IGNORE,
+        children![(
+            HomeHud,
+            HomeNotice,
+            Notice::default(),
+            Node {
+                padding: widgets::CHIP_PADDING,
+                ..default()
+            },
+            theme.font(UiFont::Body, widgets::TEXT_PX),
+            TextLayout::no_wrap(),
+        )],
+    ));
+}
+
+/// Below the alerts bar, which stands 50 px up at bottom centre.
+fn notice_row() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(0.0),
+        right: Val::Px(0.0),
+        bottom: Val::Px(widgets::PANEL_MARGIN_PX),
+        justify_content: JustifyContent::Center,
+        ..default()
+    }
+}
+
+/// Shows the frame's last refusal in the notice, replacing the line before; each write restarts
+/// the notice's hold. The driver logs every refusal as its event line.
+fn show_refusals(
+    mut events: MessageReader<HomeEventMsg>,
+    mut notices: Query<&mut Text, With<HomeNotice>>,
+) {
+    let Some(line) = events.read().filter_map(refusal_line).last() else {
+        return;
+    };
+    for mut notice in &mut notices {
+        notice.0 = line.to_owned();
+    }
+}
+
+fn refusal_line(message: &HomeEventMsg) -> Option<&'static str> {
+    match message.event {
+        HomeEvent::Refused { reason } => Some(home_refusal_line(reason)),
+        _ => None,
+    }
 }
 
 fn spawn_purse(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
@@ -501,6 +578,7 @@ fn spawn_board(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
     for measure in BOARD_MEASURES {
         spawn_measure_row(commands, theme, text, board, measure);
     }
+    commands.spawn((HomeHud, BoardLines, widgets::column(), ChildOf(board)));
 }
 
 fn spawn_measure_row(
@@ -765,7 +843,27 @@ pub(super) fn update_hud_state(
     look: Res<HomeLook>,
     mut state: ResMut<HudState>,
 ) {
-    state.0 = Some(hud_model(&game.sim, &look.text, &look.table, &selection));
+    let mut model = hud_model(&game.sim, &look.text, &look.table, &selection);
+    if lamp_is_out(game.sim.ledger()) {
+        show_the_lamp_out(&mut model, &look.text);
+    }
+    state.0 = Some(model);
+}
+
+/// Whether the Say's covenant has ended (V2 L1578). The ledger records it, so a reload shows it.
+fn lamp_is_out(ledger: &Ledger) -> bool {
+    ledger
+        .covenant
+        .as_ref()
+        .is_some_and(|covenant| covenant.out)
+}
+
+/// An out lamp lights no segment and its plate reads "Out". The stack lists running covenants
+/// only, so it loses the covenant's row.
+fn show_the_lamp_out(model: &mut HudModel, text: &HomeText) {
+    model.stack = None;
+    model.lamp.lit = 0;
+    model.lamp.plate = text.line("lamp_out_plate").to_owned();
 }
 
 /// The purse's four text lines, one query each.
@@ -825,6 +923,47 @@ pub(super) fn sync_board(state: Res<HudState>, mut rows: ParamSet<BoardRows>) {
     }
 }
 
+/// Draws the model's board lines under the three measures, respawning them only when they change.
+fn sync_board_lines(
+    mut commands: Commands,
+    state: Res<HudState>,
+    theme: Res<UiTheme>,
+    columns: Query<(Entity, Option<&Children>), With<BoardLines>>,
+    shown_lines: Query<&Text, With<BoardLine>>,
+) {
+    let Some(model) = state.0.as_ref() else {
+        return;
+    };
+    for (column, children) in &columns {
+        let shown = children
+            .into_iter()
+            .flat_map(|children| children.iter())
+            .filter_map(|line| shown_lines.get(line).ok())
+            .map(|text| text.0.as_str());
+        if shown.eq(model.board_lines.iter().map(String::as_str)) {
+            continue;
+        }
+        commands
+            .entity(column)
+            .despawn_children()
+            .with_children(|rows| {
+                for line in &model.board_lines {
+                    rows.spawn((
+                        HomeHud,
+                        BoardLine,
+                        widgets::label(
+                            &theme,
+                            line,
+                            widgets::SMALL_TEXT_PX,
+                            UiFont::BodyMedium,
+                            UiTheme::PRIMARY_TEXT,
+                        ),
+                    ));
+                }
+            });
+    }
+}
+
 fn arrow_colour(arrow: Arrow) -> Color {
     match arrow {
         Arrow::Up => UiTheme::SUCCESS,
@@ -877,7 +1016,7 @@ fn spawn_docket_row(column: &mut ChildSpawnerCommands, theme: &UiTheme, day: Day
                 Pickable::IGNORE,
                 children![(
                     HomeHud,
-                    DocketDayNumber(day),
+                    DocketDayNumber,
                     widgets::label(
                         theme,
                         day.to_string(),
@@ -1139,7 +1278,9 @@ fn frame_ms(delta: Duration) -> u32 {
     u32::try_from(delta.as_millis()).unwrap_or(u32::MAX)
 }
 
-fn area_ink(area: Area) -> Color {
+/// An area's UiTheme colour (owner call V2 16.1 #5): the stack row's swatch and the use
+/// prop's ribbon.
+pub(super) fn area_ink(area: Area) -> Color {
     match area {
         Area::War => UiTheme::WAR,
         Area::Science => UiTheme::SCIENCE,
@@ -1169,15 +1310,18 @@ mod tests {
     use std::{mem, time::Duration};
 
     use af_home::{
-        command::{HomeCommand, HomeEvent},
+        command::{HomeCommand, HomeEvent, HomeRefusal},
         data::HomeData,
-        docket::CovenantView,
+        docket::{CovenantView, projected_end, trial_day},
+        ids::{BenchId, PlotId},
+        ledger::{AwayReason, Bench, DiscoveryState, Job, Project},
+        measures::cause_of,
         rate::{FIXED_STEPS_PER_HOME_TICK, HomeRate},
         sim::HomeSetup,
-        testkit::{Staged, staged},
-        time::{TICKS_PER_DAY, dusk_of},
+        testkit::{Staged, act, refusal, run_to_tick, staged, state_of},
+        time::{TICKS_PER_DAY, dawn_of, dusk_of},
     };
-    use af_sim::ids::Faction;
+    use af_sim::{fixed::AETHER60_PER_AETHER, ids::Faction};
     use bevy::{
         camera::NormalizedRenderTarget,
         input::ButtonState,
@@ -1194,10 +1338,21 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            home_app_with, hud_format::whole_aether, hud_model::stack_row_of,
-            layout::builtin_table, live_home_app, texts,
+            covenant_scene::say_homes::staged_save,
+            driver::{HomeEventMsg, HomeReplay},
+            home_app_mounting, home_app_with,
+            hud_alerts::{
+                AlertText, BoardFixedLine, HomeAlerts, SelBenchDays, SelDetail, SelDue, SelTitle,
+            },
+            hud_format::{signed, thousands, whole_aether},
+            hud_model::{Alerts, stack_row_of},
+            layout::builtin_table,
+            live_home_app,
+            scene::{LampPlate, add_sealed_case},
+            text::{field_name, use_object_name},
+            texts,
         },
-        tests::{FRAME, Scratch, base_app, key},
+        tests::{FRAME, Scratch, base_app, key, launch_app_with},
         ui_theme::{CONTROL_LABEL_PADDING, add_ui_theme},
     };
 
@@ -1217,7 +1372,7 @@ mod tests {
                 fast_from_start: false,
             };
             Self {
-                sim: HomeSim::new(HomeData::builtin().unwrap(), &setup).unwrap(),
+                sim: HomeSim::new(HomeData::builtin().unwrap(), &setup, None).unwrap(),
                 outbox: Vec::new(),
             }
         }
@@ -1510,6 +1665,49 @@ mod tests {
     }
 
     #[test]
+    fn the_board_has_no_line_under_its_measures_before_a_mark() {
+        let mut app = home_app_with(staged(Staged::ShelfDayEight));
+        app.update();
+        assert!(texts::<BoardLine>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn the_board_draws_tide_tables_posted_under_its_measures_after_a_people_say() {
+        let mut app = home_app_with(staged(Staged::SayPeople));
+        app.update();
+        assert_eq!(texts::<BoardLine>(&mut app), ["Tide tables: posted"]);
+        assert_eq!(texts::<BoardValue>(&mut app).len(), 3);
+    }
+
+    #[test]
+    fn the_stack_row_and_lamp_follow_the_ledger_each_dawn() {
+        // R23, R36: People's Say won, dismissed, then one ring burns at the dawn of day 17.
+        let mut sim = staged_save("say_people_win");
+        assert_eq!(
+            refusal(&act(&mut sim, HomeAction::Dismiss(Prompt::Say))),
+            None
+        );
+        let mut app = home_app_with(sim);
+        app.update();
+        assert_eq!(texts::<StackDays>(&mut app), ["30 days left"]);
+        assert_eq!(lamp_lit(&app), 30);
+
+        run_to_tick(
+            &mut app.world_mut().resource_mut::<HomeGame>().sim,
+            dawn_of(17) + 1,
+        );
+        app.update();
+        assert_eq!(texts::<StackDays>(&mut app), ["29 days left"]);
+        assert_eq!(lamp_lit(&app), 29);
+    }
+
+    /// The lamp's lit segments as the HUD model hands them to the lamp.
+    fn lamp_lit(app: &App) -> u16 {
+        let model = app.world().resource::<HudState>().0.as_ref();
+        model.expect("Home has a HUD model").lamp.lit
+    }
+
+    #[test]
     fn the_purse_follows_the_sim_after_a_dusk() {
         let mut app = home_app_with(staged(Staged::DayOneWork));
         app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
@@ -1549,8 +1747,8 @@ mod tests {
         roots.sort_unstable();
         assert_eq!(
             roots.len(),
-            5,
-            "the date line, the purse, the board, the Docket and the stack"
+            6,
+            "the date line, the purse, the board, the Docket, the stack and the refusal notice"
         );
 
         let mut stack = roots;
@@ -1623,6 +1821,7 @@ mod tests {
             rings_left,
             segments: 30,
             shorten: false,
+            say_holder: Faction::Tidewardens,
         }
     }
 
@@ -1646,6 +1845,8 @@ mod tests {
                 text,
             })
             .insert_resource(HudState(Some(model)));
+        // `show_refusals` reads it; the driver registers it in the game.
+        app.add_message::<HomeEventMsg>();
         add_hud(&mut app);
         app.update();
         app.world_mut()
@@ -1786,6 +1987,16 @@ mod tests {
         app.update();
     }
 
+    /// Every event the driver sent, gathered each frame so none age out between the test's reads.
+    #[derive(Resource, Default)]
+    struct SentEvents(Vec<HomeEvent>);
+
+    fn gather_sent_events(mut sent: MessageReader<HomeEventMsg>, mut gathered: ResMut<SentEvents>) {
+        gathered
+            .0
+            .extend(sent.read().map(|message| message.event.clone()));
+    }
+
     fn dismissed_at_tick_1() -> [HomeCommand; 1] {
         [HomeCommand {
             tick: 1,
@@ -1826,6 +2037,8 @@ mod tests {
         let dismiss = HomeAction::Dismiss(Prompt::StartCard);
         let scratch = Scratch::new("home-hud-live-enter");
         let mut app = live_home_app(&scratch, |_| {});
+        app.init_resource::<SentEvents>()
+            .add_systems(Last, gather_sent_events);
         update_until(&mut app, |game| game.sim.tick() == 1);
         app.update();
         let begin = begin_button(&mut app);
@@ -1848,5 +2061,764 @@ mod tests {
         assert!(live_game(&app).outbox.is_empty());
         assert_eq!(live_game(&app).log.commands, dismissed_at_tick_1());
         assert!(live_game(&app).sim.ledger().prompts.is_empty());
+        assert!(
+            app.world()
+                .resource::<SentEvents>()
+                .0
+                .iter()
+                .all(|event| !matches!(event, HomeEvent::Refused { .. }))
+        );
+    }
+
+    const LONG_COUNT_LOG: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../af_home/tests/fixtures/long_count_day10.log"
+    );
+
+    /// The notice's line and whether it shows; fails unless Home has exactly one notice.
+    fn notice(app: &mut App) -> (String, Visibility) {
+        let world = app.world_mut();
+        let (text, visibility) = world
+            .query_filtered::<(&Text, &Visibility), With<HomeNotice>>()
+            .single(world)
+            .expect("one Home notice");
+        (text.0.clone(), *visibility)
+    }
+
+    /// Sends `reason` as the driver sends a refusal, at the current Home tick, and runs a frame.
+    fn refuse(app: &mut App, reason: HomeRefusal) {
+        let tick = app.world().resource::<HomeGame>().sim.tick();
+        app.world_mut().write_message(HomeEventMsg {
+            tick,
+            event: HomeEvent::Refused { reason },
+        });
+        app.update();
+    }
+
+    #[test]
+    fn a_refusal_shows_its_line_in_the_notice() {
+        let scratch = Scratch::new("home-hud-refusal-notice");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        assert_eq!(
+            notice(&mut app),
+            (String::new(), Visibility::Hidden),
+            "the notice waits, hidden, for a refusal"
+        );
+
+        refuse(&mut app, HomeRefusal::NotEnoughAether);
+        assert_eq!(
+            notice(&mut app),
+            ("Not enough Aether".to_owned(), Visibility::Inherited)
+        );
+
+        refuse(&mut app, HomeRefusal::PlotTaken);
+        assert_eq!(
+            notice(&mut app),
+            (
+                "That Plot already has a shelf".to_owned(),
+                Visibility::Inherited
+            ),
+            "the next refusal replaces the line"
+        );
+    }
+
+    #[test]
+    fn a_replay_shows_no_refusal_in_the_notice() {
+        let scratch = Scratch::new("home-hud-replay-notice");
+        let mut app = launch_app_with(&scratch, &["--home-replay", LONG_COUNT_LOG], |_| {});
+        app.update();
+        app.update();
+        assert!(app.world().contains_resource::<HomeReplay>());
+        assert_eq!(notice(&mut app), (String::new(), Visibility::Hidden));
+
+        refuse(&mut app, HomeRefusal::NotEnoughAether);
+        assert_eq!(
+            notice(&mut app),
+            (String::new(), Visibility::Hidden),
+            "a replay's refusals stay in the log"
+        );
+    }
+
+    // T4 (M11 Task 12, V2 L1603): every number on the Home HUD is read back against the ledger,
+    // the data and the Docket's own projections, never against `hud_model`, so the HUD is not
+    // checked against itself.
+
+    /// What the player has selected while the HUD is read.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Picked {
+        Nothing,
+        Bench(BenchId),
+        WeighHouse,
+    }
+
+    impl Picked {
+        const ALL: [Self; 4] = [
+            Self::Nothing,
+            Self::Bench(BenchId(0)),
+            Self::Bench(BenchId(1)),
+            Self::WeighHouse,
+        ];
+
+        fn selection(self) -> HomeSelection {
+            match self {
+                Self::Nothing => HomeSelection::default(),
+                Self::Bench(bench) => HomeSelection {
+                    benches: vec![bench],
+                    place: Some(Place::BenchHall(bench)),
+                },
+                Self::WeighHouse => HomeSelection {
+                    benches: Vec::new(),
+                    place: Some(Place::WeighHouse),
+                },
+            }
+        }
+    }
+
+    /// Whether the node `entity` carries one marker; the checked markers below are these.
+    type HasMarker = fn(&World, Entity) -> bool;
+
+    fn has<C: Component>(world: &World, entity: Entity) -> bool {
+        world.get::<C>(entity).is_some()
+    }
+
+    /// Every marker whose text `every_number_on_the_home_hud_matches_the_ledger` checks. A HUD
+    /// text with a digit must sit at or under one of them, or no test reads its number.
+    const CHECKED_MARKERS: &[(&str, HasMarker)] = &[
+        ("DateText", has::<DateText>),
+        ("PurseAether", has::<PurseAether>),
+        ("PurseIncome", has::<PurseIncome>),
+        ("PurseHeadroom", has::<PurseHeadroom>),
+        ("PurseBenches", has::<PurseBenches>),
+        ("BoardValue", has::<BoardValue>),
+        ("BoardCause", has::<BoardCause>),
+        ("DocketDays", has::<DocketDays>),
+        ("DocketDayNumber", has::<DocketDayNumber>),
+        ("DocketLabel", has::<DocketLabel>),
+        ("StackDays", has::<StackDays>),
+        ("LampPlate", has::<LampPlate>),
+        ("SelTitle", has::<SelTitle>),
+        ("SelDetail", has::<SelDetail>),
+        ("SelBenchDays", has::<SelBenchDays>),
+        ("SelDue", has::<SelDue>),
+        ("BoardFixedLine", has::<BoardFixedLine>),
+        ("AlertText", has::<AlertText>),
+        ("HomeNotice", has::<HomeNotice>),
+    ];
+
+    /// Home standing in a staged state with the HUD and the lamp plate mounted and `picked`
+    /// selected. Two of the driver's messages are sent at the staged tick, so the alerts bar and
+    /// the notice carry numbers too: the shelf's `ShelfBuilt` alert and the `WrongBench` refusal,
+    /// which names Long Count's Bench.
+    fn staged_hud_app(sim: HomeSim, picked: Picked) -> App {
+        let tick = sim.tick();
+        let mut app = home_app_mounting(sim, |app| {
+            add_hud(app);
+            add_sealed_case(app);
+        });
+        app.world_mut().resource_mut::<HomeAlerts>().0 = Alerts::default();
+        app.insert_resource(picked.selection());
+        let events = [
+            HomeEvent::ShelfBuilt { plot: PlotId(0) },
+            HomeEvent::Refused {
+                reason: HomeRefusal::WrongBench,
+            },
+        ];
+        for event in events {
+            app.world_mut().write_message(HomeEventMsg { tick, event });
+        }
+        app.update();
+        app.update();
+        app
+    }
+
+    #[test]
+    fn every_number_on_the_home_hud_matches_the_ledger() {
+        for which in Staged::ALL {
+            for picked in Picked::ALL {
+                let context = format!("{which:?}, {picked:?}");
+                let sim = staged(which);
+                let mut app = staged_hud_app(staged(which), picked);
+                assert_eq!(
+                    app.world().resource::<HomeGame>().sim.ledger(),
+                    sim.ledger(),
+                    "{context}: the HUD reads the staged Home"
+                );
+                let text = app.world().resource::<HomeLook>().text.clone();
+                assert_purse_reads_the_ledger(&mut app, &sim, &context);
+                assert_board_reads_the_ledger(&mut app, &sim, picked, &text, &context);
+                assert_docket_reads_the_ledger(&mut app, &sim, &text, &context);
+                assert_covenant_reads_the_ledger(&mut app, &sim, &text, &context);
+                assert_plate_reads_the_ledger(&mut app, &sim, &text, &context);
+                assert_selection_reads_the_ledger(&mut app, &sim, picked, &text, &context);
+                assert_clock_alert_and_notice_read_the_ledger(&mut app, &sim, &text, &context);
+            }
+        }
+    }
+
+    #[test]
+    fn every_hud_text_with_a_digit_is_checked() {
+        for which in Staged::ALL {
+            for picked in Picked::ALL {
+                let mut app = staged_hud_app(staged(which), picked);
+                let found = hud_digit_texts(&mut app);
+                let unchecked: Vec<&str> = found
+                    .iter()
+                    .filter(|(_, marker)| marker.is_none())
+                    .map(|(line, _)| line.as_str())
+                    .collect();
+                assert!(
+                    unchecked.is_empty(),
+                    "{which:?}, {picked:?}: numbers no test reads: {unchecked:?}"
+                );
+                // The sweep reaches a node's own text, a button's label and a notice.
+                for swept in ["DateText", "DocketDayNumber", "AlertText", "HomeNotice"] {
+                    assert!(
+                        found.iter().any(|(_, marker)| *marker == Some(swept)),
+                        "{which:?}, {picked:?}: the sweep found no {swept} text"
+                    );
+                }
+            }
+        }
+    }
+
+    fn assert_purse_reads_the_ledger(app: &mut App, sim: &HomeSim, context: &str) {
+        let ledger = sim.ledger();
+        let busy = ledger
+            .benches
+            .iter()
+            .filter(|bench| bench.project.is_some() || bench.away.is_some())
+            .count();
+        let income = signed(sim.income_per_day() / AETHER60_PER_AETHER);
+        assert_eq!(
+            texts::<PurseAether>(app),
+            [(ledger.aether / AETHER60_PER_AETHER).to_string()],
+            "{context}"
+        );
+        assert_eq!(
+            texts::<PurseIncome>(app),
+            [format!("{income} a day")],
+            "{context}"
+        );
+        assert_eq!(
+            texts::<PurseHeadroom>(app),
+            [held_headroom(ledger, sim.data())],
+            "{context}"
+        );
+        assert_eq!(
+            texts::<PurseBenches>(app),
+            [format!("{busy} of {}", ledger.benches.len())],
+            "{context}"
+        );
+    }
+
+    /// The purse's Headroom: the board's, holding Long Count's LP while its research runs.
+    fn held_headroom(ledger: &Ledger, data: &HomeData) -> String {
+        let headroom = format!("Headroom {}", data.board_fixed.headroom_lp);
+        let long_count = &data.jobs.long_count.discovery;
+        if ledger.discoveries.get(long_count) != Some(&DiscoveryState::Running) {
+            return headroom;
+        }
+        let cost = data
+            .entry(long_count)
+            .and_then(|entry| entry.cost)
+            .expect("Long Count has a cost");
+        format!("{headroom}, holding {} LP", cost.headroom_lp)
+    }
+
+    fn assert_board_reads_the_ledger(
+        app: &mut App,
+        sim: &HomeSim,
+        picked: Picked,
+        text: &HomeText,
+        context: &str,
+    ) {
+        let ledger = sim.ledger();
+        // The Weigh House panel draws a second board under the same markers.
+        let boards = if picked == Picked::WeighHouse { 2 } else { 1 };
+        let values = keyed_texts(app, |value: &BoardValue| value.0);
+        let causes = keyed_texts(app, |cause: &BoardCause| cause.0);
+        for measure in BOARD_MEASURES {
+            let rows = |shown: &[(Measure, String)]| {
+                shown.iter().filter(|(row, _)| *row == measure).count()
+            };
+            assert_eq!(rows(&values), boards, "{context}: {measure:?} values");
+            assert_eq!(rows(&causes), boards, "{context}: {measure:?} causes");
+        }
+        for (measure, shown) in &values {
+            assert_eq!(
+                *shown,
+                value_with_arrow(ledger, *measure),
+                "{context}: {measure:?}"
+            );
+        }
+        for (measure, shown) in &causes {
+            assert_cause_reads_the_ledger(shown, ledger, *measure, text, context);
+        }
+    }
+
+    /// "<value> <mark>": a board measure's value and the ASCII arrow of its last change's sign.
+    fn value_with_arrow(ledger: &Ledger, measure: Measure) -> String {
+        let value = ledger
+            .measures
+            .get(measure)
+            .expect("a board measure has a value");
+        let arrow = match cause_of(ledger, measure).map(|line| line.delta.signum()) {
+            Some(1) => '^',
+            Some(-1) => 'v',
+            _ => '=',
+        };
+        format!("{value} {arrow}")
+    }
+
+    /// A moved measure's cause ends with its signed change and its day; an unmoved one says so.
+    fn assert_cause_reads_the_ledger(
+        shown: &str,
+        ledger: &Ledger,
+        measure: Measure,
+        text: &HomeText,
+        context: &str,
+    ) {
+        match cause_of(ledger, measure) {
+            Some(line) => {
+                let numbers = format!(" {:+}, day {}", line.delta, line.day);
+                assert!(
+                    shown.ends_with(&numbers),
+                    "{context}: {measure:?} cause {shown:?} lacks {numbers:?}"
+                );
+            }
+            None => assert_eq!(shown, text.line("no_change"), "{context}: {measure:?}"),
+        }
+    }
+
+    fn assert_docket_reads_the_ledger(
+        app: &mut App,
+        sim: &HomeSim,
+        text: &HomeText,
+        context: &str,
+    ) {
+        let month = sim.data().clock.month_days;
+        let mut day_numbers: Vec<String> = (1..=month).map(|day| day.to_string()).collect();
+        day_numbers.sort();
+        assert_eq!(texts::<DocketDayNumber>(app), day_numbers, "{context}");
+        assert_eq!(
+            texts::<DocketDays>(app),
+            [text.line("docket.days").replace("{n}", &month.to_string())],
+            "{context}"
+        );
+        assert_eq!(
+            outlined_pegs(app),
+            [sim.ledger().day],
+            "{context}: Today's peg"
+        );
+        let pegs = projected_job_pegs(sim, text);
+        for (day, label) in keyed_texts(app, |label: &DocketLabel| label.0) {
+            let pegged: Vec<&str> = pegs
+                .iter()
+                .filter(|(peg_day, _)| *peg_day == day)
+                .map(|(_, words)| words.as_str())
+                .collect();
+            if shows_a_digit(&label) || !pegged.is_empty() {
+                assert!(
+                    pegged.contains(&label.as_str()),
+                    "{context}: day {day} reads {label:?}, the projects peg {pegged:?}"
+                );
+            }
+        }
+    }
+
+    fn outlined_pegs(app: &mut App) -> Vec<Day> {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&DocketPeg, With<Outline>>()
+            .iter(world)
+            .map(|peg| peg.0)
+            .collect()
+    }
+
+    /// The Docket's job pegs from its own projections of the ledger's projects: each job's end on
+    /// `projected_end` and its Trial on `trial_day` (HOME 3.13).
+    fn projected_job_pegs(sim: &HomeSim, text: &HomeText) -> Vec<(Day, String)> {
+        let (state, data) = (state_of(sim), sim.data());
+        let mut pegs = Vec::new();
+        for project in state.ledger.projects.values() {
+            let Some(bench) = project.bench else {
+                continue;
+            };
+            if let Some(end) = projected_end(&state, data, project.id) {
+                pegs.push((end, end_words(project, bench, data, text)));
+            }
+            if let Some(trial) = trial_day(&state, data, project.id) {
+                pegs.push((trial, bench_words("pegs.trial", bench, text)));
+            }
+        }
+        pegs
+    }
+
+    /// Mending nets ends paying its Aether; any other job ends done on its Bench.
+    fn end_words(project: &Project, bench: BenchId, data: &HomeData, text: &HomeText) -> String {
+        if matches!(project.job, Job::MendingNets) {
+            let pay = data.jobs.mending_nets.pays_aether.to_string();
+            text.line("pegs.nets_pay").replace("{aether}", &pay)
+        } else {
+            bench_words("pegs.job_done", bench, text)
+        }
+    }
+
+    /// A line naming a Bench by its number from 1: "Trial: Bench 1".
+    fn bench_words(key: &str, bench: BenchId, text: &HomeText) -> String {
+        let number = u16::from(bench.0) + 1;
+        text.line(key).replace("{n}", &number.to_string())
+    }
+
+    /// The covenant the stack row and the lamp show: the ledger's, while its lamp burns.
+    fn burning_covenant(sim: &HomeSim) -> Option<CovenantView> {
+        let burning = sim
+            .ledger()
+            .covenant
+            .as_ref()
+            .is_some_and(|covenant| !covenant.out);
+        sim.covenant_view().filter(|_| burning)
+    }
+
+    fn assert_covenant_reads_the_ledger(
+        app: &mut App,
+        sim: &HomeSim,
+        text: &HomeText,
+        context: &str,
+    ) {
+        let covenant = burning_covenant(sim);
+        let days_left = covenant
+            .as_ref()
+            .map_or_else(String::new, |view| rings_left_words(view.rings_left, text));
+        assert_eq!(texts::<StackDays>(app), [days_left], "{context}");
+        let row = row_entity(app);
+        let shown = if covenant.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        assert_eq!(
+            app.world().get::<Visibility>(row),
+            Some(&shown),
+            "{context}: the stack row"
+        );
+        assert_eq!(
+            lamp_lit(app),
+            covenant.as_ref().map_or(0, |view| view.rings_left),
+            "{context}: the lamp's lit segments"
+        );
+    }
+
+    fn rings_left_words(rings_left: u16, text: &HomeText) -> String {
+        if rings_left == 1 {
+            text.line("stack.day_left").to_owned()
+        } else {
+            text.line("stack.days_left")
+                .replace("{n}", &rings_left.to_string())
+        }
+    }
+
+    /// The plate names a burning covenant's discovery by its id and name; an out lamp reads "Out"
+    /// and an unlit one its own name.
+    fn assert_plate_reads_the_ledger(app: &mut App, sim: &HomeSim, text: &HomeText, context: &str) {
+        let plate = texts_under::<LampPlate>(app);
+        match burning_covenant(sim) {
+            Some(view) => {
+                let entry = sim
+                    .data()
+                    .entry(&view.discovery)
+                    .expect("a covenant's discovery is in the tree");
+                let head = format!("{} {}, ", view.discovery, entry.name);
+                assert!(
+                    plate.len() == 1 && plate[0].starts_with(&head),
+                    "{context}: the plate {plate:?} lacks {head:?}"
+                );
+            }
+            None if sim.covenant_view().is_some() => {
+                assert_eq!(plate, [text.line("lamp_out_plate")], "{context}");
+            }
+            None => assert_eq!(plate, [text.line("places.covenant_lamp")], "{context}"),
+        }
+    }
+
+    fn assert_selection_reads_the_ledger(
+        app: &mut App,
+        sim: &HomeSim,
+        picked: Picked,
+        text: &HomeText,
+        context: &str,
+    ) {
+        match picked {
+            Picked::Nothing => assert!(texts::<SelTitle>(app).is_empty(), "{context}: no panel"),
+            Picked::Bench(bench) => {
+                assert_bench_panel_reads_the_ledger(app, sim, bench, text, context);
+            }
+            Picked::WeighHouse => {
+                let shown: Vec<String> = keyed_texts(app, |line: &BoardFixedLine| line.0)
+                    .into_iter()
+                    .map(|(_, words)| words)
+                    .collect();
+                assert_eq!(shown, fixed_board_words(sim.data(), text), "{context}");
+            }
+        }
+    }
+
+    /// The Weigh House board's lift and load with their thousands grouped, then its Headroom
+    /// (V2 L1520).
+    fn fixed_board_words(data: &HomeData, text: &HomeText) -> [String; 3] {
+        let fixed = &data.board_fixed;
+        let grouped = |key: &str, lp: i32| text.line(key).replace("{lp}", &thousands(lp.into()));
+        [
+            grouped("board.lift", fixed.lift_lp),
+            grouped("board.load", fixed.load_lp),
+            format!("Headroom {}", fixed.headroom_lp),
+        ]
+    }
+
+    fn assert_bench_panel_reads_the_ledger(
+        app: &mut App,
+        sim: &HomeSim,
+        bench: BenchId,
+        text: &HomeText,
+        context: &str,
+    ) {
+        let (ledger, data) = (sim.ledger(), sim.data());
+        let shown_bench = ledger
+            .benches
+            .iter()
+            .find(|shown| shown.id == bench)
+            .expect("the staged Home has this Bench");
+        let project = project_on_show(ledger, data, shown_bench);
+        let bench_days = project.map_or_else(String::new, |project| {
+            format!("{} / {}", project.done, project.needed)
+        });
+        let detail = project.map_or_else(String::new, |project| detail_words(project, data, text));
+        assert_eq!(
+            texts::<SelTitle>(app),
+            [bench_words("bench_view.title", bench, text)],
+            "{context}"
+        );
+        assert_eq!(texts::<SelBenchDays>(app), [bench_days], "{context}");
+        assert_eq!(texts::<SelDetail>(app), [detail], "{context}");
+        assert_eq!(
+            texts::<SelDue>(app),
+            [due_words(sim, shown_bench, project, text)],
+            "{context}"
+        );
+    }
+
+    /// The project a Bench's panel speaks of: the one at work there, else, on Long Count's Bench,
+    /// the Research paused there.
+    fn project_on_show<'a>(
+        ledger: &'a Ledger,
+        data: &HomeData,
+        bench: &Bench,
+    ) -> Option<&'a Project> {
+        if let Some(id) = bench.project {
+            return ledger.projects.get(&id);
+        }
+        if bench.id != BenchId(data.jobs.long_count.bench) {
+            return None;
+        }
+        ledger
+            .projects
+            .values()
+            .find(|project| project.bench.is_none() && matches!(project.job, Job::Research { .. }))
+    }
+
+    /// What a job costs or pays: a Research's tier and held LP from the tree and the Aether its
+    /// project paid; Mending nets' pay from the data.
+    fn detail_words(project: &Project, data: &HomeData, text: &HomeText) -> String {
+        match &project.job {
+            Job::Research { discovery } => {
+                let entry = data
+                    .entry(discovery)
+                    .expect("a researched discovery is in the tree");
+                let cost = entry.cost.expect("a researched discovery has a cost");
+                text.line("bench_view.research_detail")
+                    .replace("{field}", field_name(entry.field, text))
+                    .replace("{tier}", &entry.tier.to_string())
+                    .replace(
+                        "{aether}",
+                        &(project.aether_paid / AETHER60_PER_AETHER).to_string(),
+                    )
+                    .replace("{lp}", &cost.headroom_lp.to_string())
+            }
+            Job::MendingNets => {
+                let pay = data.jobs.mending_nets.pays_aether.to_string();
+                text.line("bench_view.nets_detail")
+                    .replace("{aether}", &pay)
+            }
+            Job::ReadyUse { use_id } => use_object_name(use_id, data).to_owned(),
+            Job::AskQuestion => String::new(),
+        }
+    }
+
+    /// When a Bench's job ends: an away Bench's day back, "Paused" for a paused project, else
+    /// the dusk `projected_end` gives.
+    fn due_words(
+        sim: &HomeSim,
+        bench: &Bench,
+        project: Option<&Project>,
+        text: &HomeText,
+    ) -> String {
+        if let Some(away) = &bench.away {
+            return text
+                .line(away_key(away.reason))
+                .replace("{d}", &away.back_on.to_string());
+        }
+        let Some(project) = project else {
+            return String::new();
+        };
+        if project.bench.is_none() {
+            return text.line("bench_view.paused").to_owned();
+        }
+        let key = if matches!(project.job, Job::Research { .. }) {
+            "bench_view.proved_at"
+        } else {
+            "bench_view.done_at"
+        };
+        projected_end(&state_of(sim), sim.data(), project.id).map_or_else(String::new, |day| {
+            text.line(key).replace("{d}", &day.to_string())
+        })
+    }
+
+    fn away_key(reason: AwayReason) -> &'static str {
+        match reason {
+            AwayReason::Nursing => "away.nursing",
+            AwayReason::MendingTear => "away.mending_tear",
+            AwayReason::LanternNets => "away.lantern_nets",
+        }
+    }
+
+    /// The clock reads the ledger's date; the shelf's alert its day; the refusal Long Count's
+    /// Bench from the data.
+    fn assert_clock_alert_and_notice_read_the_ledger(
+        app: &mut App,
+        sim: &HomeSim,
+        text: &HomeText,
+        context: &str,
+    ) {
+        let (ledger, data) = (sim.ledger(), sim.data());
+        let date = data.calendar.date_of(ledger.day);
+        let date_words = format!(
+            "Year {}, Month {}, day {}, ",
+            date.year, date.month, date.day
+        );
+        let clock = texts::<DateText>(app);
+        assert!(
+            clock.len() == 1
+                && clock[0].starts_with(&date_words)
+                && clock[0].ends_with(text.line("clock.paused")),
+            "{context}: the clock {clock:?} lacks {date_words:?}"
+        );
+        assert_eq!(
+            texts_under::<AlertText>(app),
+            [text
+                .line("alerts.shelf_built")
+                .replace("{d}", &ledger.day.to_string())],
+            "{context}"
+        );
+        let research_bench = format!("Bench {}", data.jobs.long_count.bench + 1);
+        let notice = texts::<HomeNotice>(app);
+        assert!(
+            notice.len() == 1 && notice[0].contains(&research_bench),
+            "{context}: the notice {notice:?} lacks {research_bench:?}"
+        );
+    }
+
+    /// Each `C`'s text keyed by what its marker names, in key order.
+    fn keyed_texts<C: Component, K: Ord>(app: &mut App, key: impl Fn(&C) -> K) -> Vec<(K, String)> {
+        let world = app.world_mut();
+        let mut lines: Vec<(K, String)> = world
+            .query::<(&C, &Text)>()
+            .iter(world)
+            .map(|(marker, line)| (key(marker), line.0.clone()))
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    /// Every text at or under the nodes marked `C`, sorted: a button's or a chip's label sits
+    /// below its marker.
+    fn texts_under<C: Component>(app: &mut App) -> Vec<String> {
+        let world = app.world_mut();
+        let roots: Vec<Entity> = world
+            .query_filtered::<Entity, With<C>>()
+            .iter(world)
+            .collect();
+        let world: &World = world;
+        let mut lines: Vec<String> = roots
+            .into_iter()
+            .flat_map(|root| subtree(world, root))
+            .filter_map(|node| world.get::<Text>(node))
+            .map(|line| line.0.clone())
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    /// `root` and every node under it, parents first.
+    fn subtree(world: &World, root: Entity) -> Vec<Entity> {
+        let mut nodes = vec![root];
+        let mut next = 0;
+        while let Some(&node) = nodes.get(next) {
+            if let Some(children) = world.get::<Children>(node) {
+                nodes.extend(children.iter());
+            }
+            next += 1;
+        }
+        nodes
+    }
+
+    /// `node` and every node above it, up to its root.
+    fn up_from(world: &World, node: Entity) -> Vec<Entity> {
+        let mut chain = vec![node];
+        let mut current = node;
+        while let Some(parent) = world.get::<ChildOf>(current) {
+            current = parent.parent();
+            chain.push(current);
+        }
+        chain
+    }
+
+    fn shows_a_digit(line: &str) -> bool {
+        line.bytes().any(|byte| byte.is_ascii_digit())
+    }
+
+    /// Every HUD text that shows a digit, with the checked marker at or above it, if any. The HUD
+    /// is every node under a `HomeHud` root, and the lamp plate, which shows the HUD model's
+    /// words on the Table.
+    fn hud_digit_texts(app: &mut App) -> Vec<(String, Option<&'static str>)> {
+        let world = app.world_mut();
+        let shown: Vec<(Entity, String)> = world
+            .query::<(Entity, &Text)>()
+            .iter(world)
+            .filter(|(_, line)| shows_a_digit(&line.0))
+            .map(|(node, line)| (node, line.0.clone()))
+            .collect();
+        let world: &World = world;
+        shown
+            .into_iter()
+            .filter(|(node, _)| is_on_the_hud(world, *node))
+            .map(|(node, line)| (line, checked_marker(world, node)))
+            .collect()
+    }
+
+    fn is_on_the_hud(world: &World, node: Entity) -> bool {
+        up_from(world, node)
+            .into_iter()
+            .any(|above| has::<HomeHud>(world, above) || has::<LampPlate>(world, above))
+    }
+
+    /// The name of the checked marker at or nearest above `node`.
+    fn checked_marker(world: &World, node: Entity) -> Option<&'static str> {
+        up_from(world, node).into_iter().find_map(|above| {
+            CHECKED_MARKERS
+                .iter()
+                .find(|(_, marks)| marks(world, above))
+                .map(|(name, _)| *name)
+        })
     }
 }

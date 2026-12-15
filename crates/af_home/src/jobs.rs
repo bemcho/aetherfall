@@ -5,8 +5,10 @@ use crate::{
     ids::{BenchId, ProjectId},
     ledger::{DiscoveryState, HomeState, Job, Ledger, Project},
     purse,
+    question::{self, QuestionJob},
     time::BenchDays,
 };
+use af_cards::pack::SlicePack;
 use af_sim::fixed::{Aether60, aether};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -25,7 +27,14 @@ fn paused(state: &HomeState, job: &Job) -> Option<ProjectId> {
         .find(|p| p.bench.is_none() && &p.job == job)
         .map(|p| p.id)
 }
-pub fn offers(state: &HomeState, data: &HomeData, bench: BenchId) -> Vec<JobChoice> {
+/// What `bench` may take now. `pack` is the home's pack: without a card to lead with, the question
+/// is not offered (HA 3.11).
+pub fn offers(
+    state: &HomeState,
+    data: &HomeData,
+    pack: Option<&SlicePack>,
+    bench: BenchId,
+) -> Vec<JobChoice> {
     let l = &state.ledger;
     let Some(b) = l.benches.get(usize::from(bench.0)) else {
         return vec![];
@@ -55,6 +64,8 @@ pub fn offers(state: &HomeState, data: &HomeData, bench: BenchId) -> Vec<JobChoi
         choices.push(JobChoice::MendingNets);
     }
     choices.extend(ready_use_offers(state, data));
+    let tags = question::offered_tags(state, data, pack);
+    choices.extend(tags.into_iter().map(|tag| JobChoice::AskQuestion { tag }));
     choices
 }
 /// Ready a use for each locked use, from `jobs.ready_use.from_day` while a covenant stands, in
@@ -91,6 +102,7 @@ fn research_cost(data: &HomeData, id: &str) -> af_cards::tree::Cost {
 pub fn needed(data: &HomeData, job: &Job, tables: bool) -> BenchDays {
     let nets = &data.jobs.mending_nets;
     let ready = &data.jobs.ready_use;
+    let question = &data.jobs.question;
     match job {
         Job::Research { discovery } => research_cost(data, discovery).bench_days,
         Job::MendingNets => {
@@ -107,7 +119,13 @@ pub fn needed(data: &HomeData, job: &Job, tables: bool) -> BenchDays {
                 ready.bench_days
             }
         }
-        Job::AskQuestion => unreachable!("Ask a question is M16's; nothing offers it before"),
+        Job::AskQuestion => {
+            if tables {
+                question.tables_bench_days
+            } else {
+                question.bench_days
+            }
+        }
     }
 }
 fn price(state: &HomeState, data: &HomeData, choice: &JobChoice) -> Aether60 {
@@ -117,17 +135,27 @@ fn price(state: &HomeState, data: &HomeData, choice: &JobChoice) -> Aether60 {
         {
             aether(research_cost(data, discovery).aether.into())
         }
+        JobChoice::AskQuestion { .. } if state.ledger.question.is_none() => {
+            aether(data.jobs.question.aether.into())
+        }
         _ => 0,
     }
 }
 pub(crate) fn check_assign(
     state: &HomeState,
     data: &HomeData,
+    pack: Option<&SlicePack>,
     bench: BenchId,
     job: &JobChoice,
 ) -> Result<(), HomeRefusal> {
     if matches!(job, JobChoice::Research { .. }) && bench.0 != data.jobs.long_count.bench {
         return Err(HomeRefusal::WrongBench);
+    }
+    // A question nobody may ask is refused as such on any Bench, a busy one included (M16 T4).
+    if let JobChoice::AskQuestion { tag } = job
+        && !question::offered_tags(state, data, pack).contains(tag)
+    {
+        return Err(HomeRefusal::NotOffered);
     }
     let b = state
         .ledger
@@ -140,13 +168,25 @@ pub(crate) fn check_assign(
     if b.project.is_some() {
         return Err(HomeRefusal::BenchBusy);
     }
-    if !offers(state, data, bench).contains(job) {
+    if !offers(state, data, pack, bench).contains(job) {
         return Err(HomeRefusal::NotOffered);
     }
     if price(state, data, job) > state.ledger.aether {
         return Err(HomeRefusal::NotEnoughAether);
     }
     Ok(())
+}
+fn job_of(choice: &JobChoice) -> Job {
+    match choice {
+        JobChoice::Research { discovery } => Job::Research {
+            discovery: discovery.clone(),
+        },
+        JobChoice::MendingNets => Job::MendingNets,
+        JobChoice::ReadyUse { use_id } => Job::ReadyUse {
+            use_id: use_id.clone(),
+        },
+        JobChoice::AskQuestion { .. } => Job::AskQuestion,
+    }
 }
 pub(crate) fn assign(
     state: &mut HomeState,
@@ -156,12 +196,7 @@ pub(crate) fn assign(
     choice: JobChoice,
 ) -> Result<(), HomeRefusal> {
     let cost = price(state, data, &choice);
-    let job = match choice {
-        JobChoice::Research { discovery } => Job::Research { discovery },
-        JobChoice::MendingNets => Job::MendingNets,
-        JobChoice::ReadyUse { use_id } => Job::ReadyUse { use_id },
-        JobChoice::AskQuestion { .. } => return Err(HomeRefusal::NotOffered),
-    };
+    let job = job_of(&choice);
     if let Some(id) = paused(state, &job) {
         state.ledger.projects.get_mut(&id).unwrap().bench = Some(bench);
         state.ledger.benches[usize::from(bench.0)].project = Some(id);
@@ -169,8 +204,20 @@ pub(crate) fn assign(
         purse::pay(state, cost)?;
         let id = start(state, data, events, bench, job);
         state.ledger.projects.get_mut(&id).unwrap().aether_paid = cost;
+        if let JobChoice::AskQuestion { tag } = choice {
+            state.ledger.question = Some(QuestionJob::funded(id, tag));
+        }
     }
     Ok(())
+}
+/// The bench-days a job has done when its Trial comes: the Trial's bench-day minus one (HA 3.6).
+fn trial_after(state: &HomeState, data: &HomeData, job: &Job) -> Option<BenchDays> {
+    let trial_bench_day = match job {
+        Job::Research { .. } => data.jobs.long_count.trial_bench_day,
+        Job::AskQuestion => question::trial_bench_day(state, data),
+        Job::MendingNets | Job::ReadyUse { .. } => return None,
+    };
+    Some(trial_bench_day - 1)
 }
 pub(crate) fn start(
     state: &mut HomeState,
@@ -181,16 +228,14 @@ pub(crate) fn start(
 ) -> ProjectId {
     // The length is fixed when the job starts, so a running job keeps its own (H20).
     let length = needed(data, &job, covenant::tables_in_effect(state, data));
+    let trial_after = trial_after(state, data, &job);
     let l = &mut state.ledger;
     let id = ProjectId(l.next_project);
     l.next_project += 1;
-    let trial_after = if let Job::Research { discovery } = &job {
+    if let Job::Research { discovery } = &job {
         l.discoveries
             .insert(discovery.clone(), DiscoveryState::Running);
-        Some(data.jobs.long_count.trial_bench_day - 1)
-    } else {
-        None
-    };
+    }
     l.projects.insert(
         id,
         Project {
@@ -219,10 +264,16 @@ pub(crate) fn fixed_jobs_at_dawn(
         start(state, data, events, bench.id, Job::MendingNets);
     }
 }
-pub(crate) fn credit_at_dusk(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+pub(crate) fn credit_at_dusk(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+    pack: Option<&SlicePack>,
+) {
     for b in state.ledger.benches {
         if let Some(project) = b.project
             && b.away.is_none()
+            && !question::waits_for_a_lead(state, data, pack, project)
         {
             state.ledger.projects.get_mut(&project).unwrap().done += 1;
             events.push(HomeEvent::BenchDay {
@@ -245,6 +296,9 @@ pub(crate) fn complete_at_dusk(
     for (project, p) in finished {
         let bench = p.bench.expect("completed work has a Bench");
         state.ledger.benches[usize::from(bench.0)].project = None;
+        if p.job == Job::AskQuestion {
+            question::prove(state, events);
+        }
         events.push(HomeEvent::ProjectDone {
             project,
             job: p.job.clone(),
@@ -272,23 +326,41 @@ pub(crate) fn complete_at_dusk(
             Job::ReadyUse { use_id } => {
                 state.ledger.readied.insert(use_id);
             }
-            Job::AskQuestion => unreachable!("Ask a question is M16's"),
+            // Proved above: a default pick is told before the project's end.
+            Job::AskQuestion => {}
         }
         events.push(HomeEvent::BenchFree { bench });
     }
 }
 
+/// Holds each Trial that is due, once (H22). A question's Trial draws its leads from `pack`;
+/// while the pack has none to draw, that Trial waits (HA 3.11).
 pub(crate) fn trial_check_at_dawn(
     state: &mut HomeState,
-    _data: &HomeData,
+    data: &HomeData,
     events: &mut Vec<HomeEvent>,
+    pack: Option<&SlicePack>,
 ) {
-    for p in state.ledger.projects.values_mut() {
-        if !p.trial_fired && p.trial_after.is_some_and(|n| p.done >= n) {
-            p.trial_fired = true;
-            events.push(HomeEvent::TrialHeld { project: p.id });
+    for project in due_trials(&state.ledger) {
+        if state.ledger.projects[&project].job != Job::AskQuestion {
+            hold_trial(state, events, project);
+        } else if let Some(pack) = question::pack_with_a_lead(&data.jobs.question, pack) {
+            hold_trial(state, events, project);
+            question::draw_at_trial(state, data, events, pack);
         }
     }
+}
+fn due_trials(ledger: &Ledger) -> Vec<ProjectId> {
+    ledger
+        .projects
+        .values()
+        .filter(|p| !p.trial_fired && p.trial_after.is_some_and(|n| p.done >= n))
+        .map(|p| p.id)
+        .collect()
+}
+fn hold_trial(state: &mut HomeState, events: &mut Vec<HomeEvent>, project: ProjectId) {
+    state.ledger.projects.get_mut(&project).unwrap().trial_fired = true;
+    events.push(HomeEvent::TrialHeld { project });
 }
 pub(crate) fn check_stop(
     state: &HomeState,
@@ -762,7 +834,7 @@ mod tests {
         // F12: the day is `jobs.ready_use.from_day`, never a literal.
         let mut data = HomeData::builtin().unwrap();
         data.jobs.ready_use.from_day = 17;
-        let mut sim = home_with(data, home().setup().clone());
+        let mut sim = home_with(data, home().setup().clone(), None);
         to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
         assert!(ready_ids(&sim.offers(BenchId(0))).is_empty());
         run_to_tick(&mut sim, dawn_of(17) + 1);

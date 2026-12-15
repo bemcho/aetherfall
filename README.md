@@ -42,6 +42,73 @@ The battle has its own in-memory session. Both previews start fresh on restart.
 per side. You control the Ironcrown and can see enemies within friendly sight.
 The Tidewardens follow the simulation's idle combat rules.
 
+### Live Home
+
+`--home --new` starts live Home play on the Table, with the day-1 start card
+holding the clock at tick 1. Add `--home-debug` to unlock 3× from the start.
+
+```sh
+cargo run -p aetherfall -- --home --new --home-debug
+```
+
+`--home-script EVENTS` feeds Home actions at given home ticks, as
+`;`-separated `<tick> <HomeAction>` entries, with player input left on. It cannot
+be combined with `--home-replay`. This one starts Long Count on Bench 1:
+
+```sh
+cargo run -p aetherfall -- --home --new --home-script '1 Dismiss(StartCard);1 Assign(bench: 0, job: Research(discovery: "PLA-2c"))'
+```
+
+At Home, Enter presses the start card's Begin. At the Call on day 15, Enter
+passes Nadia's box, and Enter again on the Sealing banner answers the Call: Home
+runs to the Weighing gate and saves. The match that follows is not built yet, so
+Home holds at the gate. Space pauses or resumes, Minus
+sets 1× and Equal sets 3× (locked before day 16 without `--home-debug`). Arrows,
+the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
+
+| Input | Action at Home |
+|---|---|
+| Left click | Select a place such as a Bench hall. A click off every place clears the selection. While the Tender card's prompt is open, a click on the vault or the case opens the card. |
+| Left drag | Box-select Bench halls. |
+| S | Stop the selected Benches' projects. |
+| Hold V | Look from the Watch Stair over the Fallow. Let go to return to the Table. |
+| Left click on the tree-wall board | Open or close the tree wall. |
+| Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
+| Right click on a tree-wall card | Assign it to the one selected Bench. |
+
+Live Home saves to `$XDG_DATA_HOME/aetherfall/home/save.ron` (with
+`XDG_DATA_HOME` unset, `~/.local/share/aetherfall/home/save.ron`), or to
+`--home-save FILE`, at its save points and on quit. `--home --continue`
+(or `--home` alone) loads that save, paused where it was saved; `--home --new`
+starts a new Month and leaves the file alone. A save that cannot be loaded is
+renamed to `<name>.bad.ron` and a new Month begins. The log names each load and
+write as `Home <tick>: loaded <path> hash <16 hex>` and
+`Home <tick>: saved <path> hash <16 hex>`.
+
+`--home-record FILE` records a new Month's Home commands with a companion
+`.hashes` file. `--home-replay FILE` replays such a log without taking orders
+and pauses at its last hashed tick:
+
+```sh
+cargo run -p aetherfall -- --home-replay crates/af_home/tests/fixtures/long_count_day10.log --speed 16
+```
+
+`af-headless` replays and runs Home logs without a window:
+
+```sh
+LOG=crates/af_home/tests/fixtures/home_clock_days.log
+cargo run -p af_headless -- home-replay "$LOG" --hashes "${LOG%.log}.hashes"
+cargo run -p af_headless -- home-run --log "$LOG" --until-day 5 --print hashes
+cargo run -p af_headless -- home-run --log "$LOG" --until-day 5 --save-to target/home-day5.ron
+```
+
+`home-run --save-to FILE` writes a save of the Home where the run stopped and
+prints `home-run: saved FILE hash <16 hex>`. `--home --continue --home-save FILE`
+opens it in the game.
+
+`af-headless home-rerecord --all` rewrites the Home fixtures' hashes after a
+layout change, and the staged saves under `data/home/saves/` from their logs.
+
 ### Battle scenarios
 
 Pass `--scenario` to skip Rock City. [Skeleton](data/scenarios/skeleton.ron)

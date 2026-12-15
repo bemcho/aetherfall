@@ -1,7 +1,7 @@
 (
     format: 1,
     game: "aetherfall-home",
-    data_hash: 12983750773826949645,
+    data_hash: 8097651582944564994,
     setup: (
         age_seed: 1,
         fast_from_start: false,
@@ -204,6 +204,15 @@
                 say_holder: Some(Tidewardens),
             )),
             closed: false,
+            age_seed: 1,
+            pack: Some((
+                id: "slice",
+                version: (0, 0, 0),
+                content_hash: "sha256:2f554eda7b99c60fe75f3689c13d1085b4dfdf906ba4b1f5960dfba0698270ac",
+            )),
+            question: None,
+            draws: {},
+            cards_met: [],
         ),
     ),
 )
