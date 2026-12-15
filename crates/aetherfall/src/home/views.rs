@@ -298,7 +298,7 @@ fn job_label<'a>(job: &Job, data: &'a HomeData, text: &'a HomeText) -> &'a str {
         Job::Research { discovery } => &data.entry(discovery).expect("validated research row").name,
         Job::MendingNets => text.line("jobs.mending_nets"),
         Job::ReadyUse { .. } => text.line("jobs.ready_use"),
-        Job::AskQuestion => unreachable!("Ask a question is introduced in M16"),
+        Job::AskQuestion => text.line("jobs.ask_question"),
     }
 }
 
@@ -602,7 +602,13 @@ mod tests {
         time::{HomeTick, dawn_of, dusk_of},
     };
 
-    use crate::home::home_app_mounting;
+    use af_cards::testkit::test_pack;
+
+    use crate::home::{
+        driver::HomePack,
+        home_app_mounting,
+        library::question_homes::{ask, day16},
+    };
 
     fn hall_text() -> HomeText {
         HomeText::parse(
@@ -858,6 +864,22 @@ mod tests {
         assert_eq!(
             hall_label(&mut app, BenchId(1)),
             "Bench 2: Mending nets 3 / 10"
+        );
+    }
+
+    /// The question is funded and runs on Bench 1 while the live hall views draw its label.
+    #[test]
+    fn a_hall_running_the_question_names_it() {
+        let mut sim = day16(Some(test_pack()));
+        ask(&mut sim, "weather");
+        assert!(bench_works(&sim, BenchId(0)));
+        let mut app = home_app_mounting(sim, add_hall_views);
+        app.insert_resource(HomePack(Ok(test_pack())));
+        app.update();
+
+        assert_eq!(
+            hall_label(&mut app, BenchId(0)),
+            "Bench 1: Ask a question 0 / 10"
         );
     }
 
