@@ -267,7 +267,8 @@ fn measure_change(measure: Measure, value: i32, duration: Duration, text: &HomeT
 #[cfg(test)]
 mod tests {
     use super::*;
-    use af_cards::{testkit::test_pack, use_row::Measure};
+    use crate::home::browser::{Os, browser_command};
+    use af_cards::{pack::builtin_slice, testkit::test_pack, use_row::Measure};
 
     fn kind_name(line: &PageLine) -> &'static str {
         match line {
@@ -321,6 +322,27 @@ mod tests {
             assert_eq!(lead.tags, card.game.as_ref().unwrap().tags);
             assert!(lead.words <= 60, "{}: {} words", card.id, lead.words);
             assert!(lead.text.starts_with(&card.real.as_ref().unwrap().known));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the shipped slice pack: M15 Task 16"]
+    fn every_shipped_lead_is_at_most_60_words_and_every_link_is_arxiv() {
+        let text = HomeText::builtin().unwrap();
+        let lead_max_words = builtin_band().text.lead_max_words as usize; // 60, V3 L2839
+        let pack = builtin_slice().unwrap();
+        assert!(!pack.pool().is_empty());
+        for card in pack.pool() {
+            let lead = lead_view(card, &text).unwrap();
+            assert!(
+                lead.words <= lead_max_words,
+                "{}: {} words",
+                card.id,
+                lead.words
+            );
+            let url = &card.real.as_ref().unwrap().source_url;
+            assert!(url.starts_with("https://arxiv.org/abs/"), "{}", card.id); // V3 L6070
+            assert!(browser_command(url, Os::Linux).is_ok(), "{}", card.id);
         }
     }
 
