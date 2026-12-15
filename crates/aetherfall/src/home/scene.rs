@@ -15,7 +15,12 @@ use af_home::{
     sim::HomeSim,
 };
 use af_sim::ids::Faction;
-use bevy::{color::Srgba, light::NotShadowCaster, prelude::*};
+use bevy::{
+    color::Srgba,
+    light::NotShadowCaster,
+    prelude::*,
+    ui_widgets::{Activate, Button},
+};
 
 use super::{
     HomeScene, HomeSystems,
@@ -28,14 +33,15 @@ use super::{
         FallowLayout, Place, TableLayout, VaultLightLayout, cradle_rigs, segment_pose, slide_pm,
         slide_point,
     },
+    library::{LibraryMarker, OpenLibrary},
     pick::HomeSelection,
     text::{HomeText, vault_line},
     views::case_at_vault,
 };
 use crate::{
     AppState,
-    ui_feedback::{ReduceMotion, Tween},
-    ui_theme::{UiFont, UiTheme},
+    ui_feedback::{Interactive, ReduceMotion, Skin, Tween},
+    ui_theme::{ButtonLook, UiFont, UiTheme},
     widgets::{self, WorldAnchor},
 };
 
@@ -405,6 +411,7 @@ pub(crate) fn spawn_table(
     }
 
     spawn_tally_names(commands, labels, table, text, theme);
+    spawn_library_marker(commands, labels, table, text, theme);
     let mut fittings = Fittings {
         commands,
         materials,
@@ -446,6 +453,36 @@ fn spawn_tally_names(
             ),
         ));
     }
+}
+
+/// The "Library" label over the Tally Wall slab. A click on it opens the Library (H34).
+fn spawn_library_marker(
+    commands: &mut Commands,
+    labels: Entity,
+    table: &TableLayout,
+    text: &HomeText,
+    theme: &UiTheme,
+) {
+    let [x, south, altitude] = table.tally_wall.library_marker;
+    commands
+        .spawn((
+            ChildOf(labels),
+            LibraryMarker,
+            Button,
+            Interactive,
+            Skin::Button(ButtonLook::Slate),
+            label_at(
+                map_point([x, south], altitude as f32),
+                theme,
+                text.line("library.title"),
+                UiTheme::ACCENT,
+            ),
+        ))
+        // A label lets the pointer through to the Table; this one takes the click.
+        .insert(Pickable::default())
+        .observe(|_: On<Activate>, mut commands: Commands| {
+            commands.trigger(OpenLibrary { card: None });
+        });
 }
 
 /// What the Table's fixed fittings share while `spawn_table` builds them.
