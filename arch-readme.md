@@ -129,6 +129,32 @@ resume, Minus to 1× and Equal to 3× once unlocked. The driver resolves the
 `--home-record FILE` records Home commands, including actions applied at a
 held tick, and `--home-replay FILE` replays them and pauses at the last hashed
 tick when a companion `.hashes` file is present.
+The driver logs each step's events as `Home <tick>: <event Debug>`, where
+`<tick>` is the tick the step ran. At every hashed tick it logs
+`Home <tick> hash <hex>`, and a replay logs `Home replay done <tick>` when it
+pauses at its last hashed tick.
+
+M10 adds the Ledger, Bench jobs and the Garden shelf. In `af_cards`,
+[`use_row.rs`](crates/af_cards/src/use_row.rs) holds the use rows,
+[`tree.rs`](crates/af_cards/src/tree.rs) the Planetary tree rows and
+[`pattern.rs`](crates/af_cards/src/pattern.rs) the Pattern rows. In `af_home`,
+[`purse.rs`](crates/af_home/src/purse.rs) banks the daily income,
+[`jobs.rs`](crates/af_home/src/jobs.rs) offers, credits and completes Bench
+jobs and holds the kite Trial, [`shelf.rs`](crates/af_home/src/shelf.rs)
+places and builds Garden shelves, and
+[`pattern_book.rs`](crates/af_home/src/pattern_book.rs) checks a Kit's VP.
+[`testkit.rs`](crates/af_home/src/testkit.rs) holds the shared drive helpers
+behind the `testkit` feature. `HomeSim::step` runs dawn in this order: the
+Echo, the fixed jobs (Mending nets), the Trial check, shelves that are due,
+the Tender keepers and rival, the Weighing call, the Say, the Burn and the
+Month's close. At dusk it banks the income, credits Bench jobs and then
+completes them. The hashed layout is
+[`HOME_LAYOUT_VERSION`](crates/af_home/src/trace.rs) 6 on this base.
+In the app, [`pick.rs`](crates/aetherfall/src/home/pick.rs) picks places on
+the Table, selects them and stops selected Benches,
+[`views.rs`](crates/aetherfall/src/home/views.rs) draws the hall rings and
+labels, and [`tree_wall.rs`](crates/aetherfall/src/home/tree_wall.rs) shows the
+tree wall's cards and assigns them by drop or by secondary click.
 
 Use the integration build's `af-headless` from its checkout to maintain Home fixtures.
 `home-replay LOG --hashes FILE` verifies a fixture and prints both data hashes if
@@ -177,6 +203,11 @@ the Table, pan, zoom, night, day 2, pause and resume. It requires the
 the same setup and its one Begin command. It also replays `home_clock_days`
 through `af-headless home-replay`. The Home-Match round trip is not part of
 this walk.
+The [Long Count walk](tools/walk_home_long_count.sh) replays
+`long_count_day10.log` at `--speed 16` and shoots `day10_dusk` at 45 s.
+[`check_home_long_count.py`](tools/check_home_long_count.py) then requires the
+Trial at tick 960, both `ProjectDone` lines at tick 2340 and none other,
+`Home replay done 2400`, and a tick-2400 hash equal to the fixture's.
 The [Rock City walk](tools/walk_rock_preview.sh) exercises lighting, sky,
 the Home panels and the return from battle. The [firefight walk](tools/walk_firefight.sh)
 checks squad selection and orders in Plateau Firefight.

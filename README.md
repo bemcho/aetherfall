@@ -55,6 +55,30 @@ At Home, Enter presses the start card's Begin. Space pauses or resumes, Minus
 sets 1× and Equal sets 3× (locked before day 16 without `--home-debug`). Arrows,
 the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 
+| Input | Action at Home |
+|---|---|
+| Left click | Select a place such as a Bench hall. A click off every place clears the selection. While the Tender card's prompt is open, a click on the vault or the case opens the card. |
+| Left drag | Box-select Bench halls. |
+| S | Stop the selected Benches' projects. |
+| Hold V | Look from the Watch Stair over the Fallow. Let go to return to the Table. |
+| Left click on the tree-wall board | Open or close the tree wall. |
+| Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
+| Right click on a tree-wall card | Assign it to the one selected Bench. |
+
+Live Home saves to `aetherfall/home/save.ron` under the user's data directory,
+or to `--home-save FILE`, at its save points and on quit. `--home --continue`
+(or `--home` alone) loads that save; `--home --new` starts a new Month and
+leaves the file alone. A save that cannot be loaded is renamed to
+`<name>.bad.ron` and a new Month begins.
+
+`--home-record FILE` records a new Month's Home commands with a companion
+`.hashes` file. `--home-replay FILE` replays such a log without taking orders
+and pauses at its last hashed tick:
+
+```sh
+cargo run -p aetherfall -- --home-replay crates/af_home/tests/fixtures/long_count_day10.log --speed 16
+```
+
 `af-headless` replays and runs Home logs without a window:
 
 ```sh
