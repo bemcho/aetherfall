@@ -1759,7 +1759,9 @@ mod tests {
         app.insert_resource(HomePack(Ok(test_pack())));
         app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
         app.update();
-        let window = app.world_mut().spawn_empty().id();
+        // A pointer event bubbles from the root to its window and stops at the `Window` component;
+        // without one it would be sent to this entity forever.
+        let window = app.world_mut().spawn(Window::default()).id();
         (app, window)
     }
 
