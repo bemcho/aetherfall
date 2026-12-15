@@ -867,7 +867,7 @@ fn live_startup_refuses_a_table_whose_plot_count_differs_from_home_ron() {
         "--home-save",
         save.to_str().unwrap(),
     ];
-    launch_app_with(&scratch, &flags, |_| {});
+    let _never_started = launch_app_with(&scratch, &flags, |_| {});
 }
 
 #[test]
