@@ -12,35 +12,83 @@
 //! pick; "Assign both Benches" sends the picks' commands, which the driver applies at the held
 //! tick. Esc closes it with no commands.
 //!
+//! The free-use panel once the lamp is out (M14 Task 9; no mockup, V2 L1550, L1578): one row per
+//! free-use button, its price and what it moves; a button the purse cannot pay for is disabled.
+//! "Later" puts the panel aside until a fly to the Covenant lamp, which the free-use alert's click
+//! and Tab make, shows it again.
+//!
+//! The close dialog at the dawn of day 46 (M14 Task 10, MOCK SummaryCard; V2 L1578): while
+//! "Close the Month" waits, "The Month closes" shows the free-use rows, without "Later", over
+//! "Close the Month", which sends `CloseMonth`. The plain summary follows the closed Month (M18
+//! replaces it with the full card): the Say, the measures, the Aims and the purse, and "Main
+//! menu", which writes the closed save and leaves for the menu.
+//!
+//! The card a gate save opens on (M13 Task 9; HA 3.26 "A quit during the match"): while the gate
+//! waits for the Weighing's result, "The Weighing was not finished" offers "Go to the Cradle",
+//! which counts a new start of the Weighing (`StartWeighing`). The trip to the match that follows
+//! (`MatchRequest::weighing` and `Travel`) is M12's live remainder (R064), not built yet.
+//!
+//! The Call (M12 Task 11; V2 L1302, L1542, L1551; HA 3.26 "To the match"): while the Call waits,
+//! Nadia's box (`StoryBox`) shows first; its Continue shows the call banner (`CallBanner`) with the
+//! Sealing's three lines, hung under the Cradle door on the screen. "Go to the Cradle", Enter or a
+//! click on the Cradle pushes `GoToWeighing` once. Both views follow the ledger: they show while
+//! the Call is open, after a load too, and close when it closes (Decision M12-10). The driver runs
+//! Home to the Weighing gate on the `Called` that follows; the match trip is R064's.
+//!
+//! The filing toast (M12 Task 10; V2 L1540, L1541): when the Keepers or the rival file a Tender,
+//! its line shows at top centre for 10 s of real time. It asks nothing and the clock runs on. It
+//! is the one Home view that follows an event, so it is not rebuilt on entering Home, and a replay
+//! never shows it. It hangs under the top row and the news row, clear of the refusal notice and
+//! the alerts bar at bottom centre.
+//!
 //! Enter presses the default button of the topmost open card (HA 3.26 Keys).
+
+use std::time::Duration;
 
 use af_cards::use_row::Area;
 use af_home::{
     command::{HomeAction, HomeEvent, Prompt},
-    ledger::HomeState,
+    ledger::{HomeState, Ledger, Tender},
     sim::HomeSim,
     tender::{self, TenderOption},
 };
 use bevy::{
-    input::InputSystems, prelude::*, text::LineBreak, ui::InteractionDisabled, ui_widgets::Activate,
+    camera::CameraUpdateSystems,
+    input::InputSystems,
+    prelude::*,
+    text::LineBreak,
+    transform::TransformSystems,
+    ui::{InteractionDisabled, UiScale, UiSystems},
+    ui_widgets::Activate,
 };
 use gt_hud::keys_on_world;
 use gt_settings::{SettingsSystems, settings_closed};
 
 use super::{
-    HomeScene, HomeSystems,
-    driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
+    BELOW_TOP_ROW_PX, HomeScene, HomeSystems,
+    driver::{
+        HomeEventMsg, HomeGame, HomeLook, HomeSpeed, SaveWriter, replaying, write_the_save_now,
+    },
+    hud::fly_to,
+    hud_alerts::HomeAlerts,
+    layout::Place,
+    scene::map_point,
     text::{
-        BenchPanel, BenchRow, HomeText, Pick, SayCardText, TenderCardText, TenderColumn,
-        bench_panel, panel_commands, say_card, tender_card_text, was_fixed_line,
+        BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
+        UseButtonText, bench_panel, filed_line, panel_commands, say_card, sealing_lines,
+        summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
+        use_object_name, was_fixed_line,
     },
     views::confirm_label,
 };
 use crate::{
     AppState,
+    driver::LookAt,
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
-    ui_theme::{ButtonLook, ButtonState, Elevation, UiFont, UiTheme},
+    ui_theme::{
+        ACTION_HEIGHT_PX, ButtonLook, ButtonState, Elevation, SURFACE_BORDER_PX, UiFont, UiTheme,
+    },
     widgets,
 };
 
@@ -72,8 +120,44 @@ const BENCH_TITLE_PX: f32 = 20.0;
 const BENCH_HEADING_PX: f32 = 14.0;
 const OPTION_HEIGHT_PX: f32 = 48.0;
 const OPTION_PAD: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(6.0));
+const OPTION_LINE_GAP_PX: f32 = 2.0;
+// The free-use panel and the gate card have no mockup: they take Board 11's dialog width.
+const FREE_USE_PANEL_WIDTH_PX: f32 = 520.0;
+const GATE_CARD_WIDTH_PX: f32 = 520.0;
+// Nadia's box takes Board 11's dialog width; the call banner, which no mockup draws, a narrower
+// panel that leaves the Cradle above it in view, hung this far under the door's point.
+const STORY_BOX_WIDTH_PX: f32 = 520.0;
+const SUMMARY_DIALOG_WIDTH_PX: f32 = 520.0;
+
+// The close dialog at 1280 x 720 (M14 Task 10): the first free-use row's button centred at y 300,
+// and "Close the Month" at y 460 once no row is left, where the walk clicks. The dialog hangs from
+// a fixed top, so the rows stay put as they go, and keeps a least height with its button at the
+// bottom; rows that do not fit push the button down.
+const CLOSE_DIALOG_WIDTH_PX: f32 = 520.0;
+const CLOSE_TITLE_BOX_PX: f32 = 32.0;
+const FREE_USE_ROW_RULE_PX: f32 = 1.0;
+const CLOSE_FIRST_ROW_BUTTON_Y_PX: f32 = 300.0;
+const CLOSE_BUTTON_Y_PX: f32 = 460.0;
+const CLOSE_DIALOG_TOP_PX: f32 = CLOSE_FIRST_ROW_BUTTON_Y_PX
+    - ACTION_HEIGHT_PX / 2.0
+    - CARD_GAP_PX
+    - FREE_USE_ROW_RULE_PX
+    - CARD_GAP_PX
+    - CLOSE_TITLE_BOX_PX
+    - CARD_PAD_PX
+    - SURFACE_BORDER_PX;
+const CLOSE_DIALOG_MIN_HEIGHT_PX: f32 =
+    CLOSE_BUTTON_Y_PX + ACTION_HEIGHT_PX / 2.0 + CARD_PAD_PX + SURFACE_BORDER_PX
+        - CLOSE_DIALOG_TOP_PX;
+const CALL_BANNER_WIDTH_PX: f32 = 420.0;
+const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
 // Above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
+// The filing toast (M12 Task 10): 10 s of real time, under the date row and the news row at top
+// centre, above any card it might meet there; it takes no pointer.
+const TOAST_SHOWN: Duration = Duration::from_secs(10);
+const TOAST_TOP_PX: f32 = BELOW_TOP_ROW_PX + ACTION_HEIGHT_PX + widgets::PANEL_MARGIN_PX;
+const TOAST_Z: i32 = CARD_Z + 1;
 
 /// A home card's root: a centred, raised panel above the HUD. Cards stack by `GlobalZIndex`.
 #[derive(Component)]
@@ -135,8 +219,94 @@ struct BenchOption {
 #[derive(Component)]
 struct AssignButton;
 
+/// The free-use panel: it shows while `Prompt::FreeUse` is open and "Later" has not put it aside.
+#[derive(Component)]
+pub struct FreeUsePanel;
+
+/// A free-use button; its id is the use it builds. Its Activate observer sends `BuildUse`.
+#[derive(Component)]
+pub struct FreeUseButton(pub String);
+
+/// What the free-use panel shows; it is rebuilt when a build or the purse changes it.
+#[derive(Component, Clone, PartialEq, Eq, Debug)]
+struct FreeUseRows(Vec<FreeUseRow>);
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct FreeUseRow {
+    use_id: String,
+    words: UseButtonText,
+}
+
+#[derive(Component)]
+struct LaterButton;
+
+/// Whether "Later" has put the free-use panel aside.
+#[derive(Resource, Default)]
+struct FreeUseLater(bool);
+
+/// The close dialog: it shows while "Close the Month" waits, with the free-use rows it carries.
+#[derive(Component)]
+pub struct CloseDialog;
+
+/// "Close the Month"; its Activate observer sends `CloseMonth` once.
+#[derive(Component)]
+pub struct CloseMonthButton;
+
+/// The plain summary of the closed Month, with "Main menu".
+#[derive(Component)]
+pub struct SummaryDialog;
+
+/// "Main menu" on the plain summary.
+#[derive(Component)]
+pub struct MainMenuButton;
+
+/// "The Weighing was not finished": it shows when Home opens on a gate save, until the player goes
+/// to the Cradle or the result is in.
+#[derive(Component)]
+pub struct WeighingNotFinishedCard;
+
+#[derive(Component)]
+struct GoToTheCradleButton;
+
+/// Whether Home opened on a save made while the gate waited for the result, and the player has not
+/// yet gone back to the Cradle. Only then is the Weighing unfinished; in live play the player who
+/// just went to the Weighing sees no card (HA 3.26).
+#[derive(Resource, Default)]
+pub(crate) struct LoadedAtTheGate(bool);
+
+impl LoadedAtTheGate {
+    /// A Month loaded as `sim` opens on the card when it was saved at the gate.
+    pub(crate) fn opened_on(sim: &HomeSim) -> Self {
+        Self(gate_open(sim))
+    }
+}
+
+/// Nadia's box at the Call (V2 L1551, R87); its Continue shows the call banner.
+#[derive(Component)]
+pub struct StoryBox;
+
+/// The call banner at the Cradle door: the Sealing's lines, the hint and "Go to the Cradle".
+#[derive(Component)]
+pub struct CallBanner;
+
+#[derive(Component)]
+struct StoryContinueButton;
+
+#[derive(Component)]
+struct GoToWeighingButton;
+
+/// The filing toast, taken down once real time reaches `until`.
+#[derive(Component)]
+pub struct FiledToast {
+    until: Duration,
+}
+
 pub fn add_cards(app: &mut App) {
+    // The free-use panel reads the flies the alerts make; the HUD registers them in live play.
     app.add_message::<OpenTenderCard>()
+        .add_message::<LookAt>()
+        .init_resource::<FreeUseLater>()
+        .init_resource::<LoadedAtTheGate>()
         .add_systems(
             Update,
             press_the_default_button_on_enter
@@ -168,11 +338,116 @@ pub fn add_cards(app: &mut App) {
                 show_the_bench_picks,
                 hold_the_clock_while_the_bench_panel_is_open
                     .run_if(any_with_component::<BenchPanelCard>),
+                show_the_free_use_panel_again,
+                forget_later_once_the_free_use_closes,
+                show_the_free_use_panel,
+                show_the_close_dialog,
+                show_the_summary_dialog,
+                close_the_gate_card_once_the_result_is_in,
+                open_the_gate_card,
+            )
+                .chain()
+                .in_set(HomeSystems::Sync)
+                .run_if(resource_exists::<HomeGame>),
+        )
+        .add_systems(
+            Update,
+            (close_the_call_views_once_answered, open_nadias_box)
+                .chain()
+                .in_set(HomeSystems::Sync)
+                .run_if(resource_exists::<HomeGame>),
+        )
+        .add_systems(
+            PostUpdate,
+            hang_the_call_banner_at_the_door
+                .after(CameraUpdateSystems)
+                .after(TransformSystems::Propagate)
+                .before(UiSystems::Layout)
+                .run_if(any_with_component::<CallBanner>),
+        )
+        .add_systems(
+            Update,
+            (
+                show_the_filed_toast.run_if(not(replaying)),
+                take_down_the_filed_toast,
             )
                 .chain()
                 .in_set(HomeSystems::Sync)
                 .run_if(resource_exists::<HomeGame>),
         );
+}
+
+/// The Keepers' and the rival's filings of this frame, one line each in filing order, replace any
+/// toast still up.
+fn show_the_filed_toast(
+    mut commands: Commands,
+    mut events: MessageReader<HomeEventMsg>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    time: Res<Time<Real>>,
+    toasts: Query<Entity, With<FiledToast>>,
+) {
+    let ledger = game.sim.ledger();
+    let lines: Vec<String> = events
+        .read()
+        .filter_map(|message| filed_tender(message, ledger))
+        .filter_map(|tender| filed_line(tender, game.sim.data(), &look.text))
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    for toast in &toasts {
+        commands.entity(toast).despawn();
+    }
+    let until = time.elapsed() + TOAST_SHOWN;
+    spawn_filed_toast(&mut commands, &theme, lines.join("\n"), until);
+}
+
+/// The ledger's Tender a `TenderFiled` names; a faction files at most one Tender a Month.
+fn filed_tender<'a>(message: &HomeEventMsg, ledger: &'a Ledger) -> Option<&'a Tender> {
+    match &message.event {
+        HomeEvent::TenderFiled { faction, .. } => ledger
+            .tenders
+            .iter()
+            .find(|tender| tender.faction == *faction),
+        _ => None,
+    }
+}
+
+fn spawn_filed_toast(commands: &mut Commands, theme: &UiTheme, words: String, until: Duration) {
+    commands.spawn((
+        FiledToast { until },
+        HomeScene,
+        widgets::panel_at(Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(50.0),
+            top: Val::Px(TOAST_TOP_PX),
+            padding: UiRect::all(Val::Px(widgets::PANEL_PAD_PX)),
+            ..default()
+        }),
+        UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+        GlobalZIndex(TOAST_Z),
+        children![widgets::label(
+            theme,
+            words,
+            widgets::TEXT_PX,
+            UiFont::Body,
+            UiTheme::PRIMARY_TEXT
+        )],
+    ));
+}
+
+fn take_down_the_filed_toast(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    toasts: Query<(Entity, &FiledToast)>,
+) {
+    for (toast, shown) in &toasts {
+        if time.elapsed() >= shown.until {
+            commands.entity(toast).despawn();
+        }
+    }
 }
 
 /// Enter presses the enabled default button of the topmost card; a disabled one (Confirm before a
@@ -463,14 +738,16 @@ fn spawn_bench_options(
             Pickable::IGNORE,
         ))
         .id();
-    for (pick, label) in &row.options {
+    for (pick, words) in &row.options {
         let node = Node {
             min_height: Val::Px(OPTION_HEIGHT_PX),
             padding: OPTION_PAD,
-            align_items: AlignItems::Center,
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::Center,
+            row_gap: Val::Px(OPTION_LINE_GAP_PX),
             ..default()
         };
-        commands
+        let option = commands
             .spawn((
                 ChildOf(list),
                 BenchOption {
@@ -478,15 +755,36 @@ fn spawn_bench_options(
                     pick: pick.clone(),
                 },
                 choice_card(node, pick == row.default_pick()),
-                children![widgets::label(
-                    theme,
-                    label,
-                    widgets::TEXT_PX,
-                    UiFont::BodyMedium,
-                    UiTheme::PRIMARY_TEXT,
-                )],
             ))
-            .observe(pick_bench_option);
+            .observe(pick_bench_option)
+            .id();
+        spawn_pick_words(commands, option, theme, words);
+    }
+}
+
+/// The pick's label, and under it a Ready a use row's bench-days (MOCK SayCard).
+fn spawn_pick_words(commands: &mut Commands, option: Entity, theme: &UiTheme, words: &PickWords) {
+    commands.spawn((
+        ChildOf(option),
+        widgets::label(
+            theme,
+            &words.label,
+            widgets::TEXT_PX,
+            UiFont::BodyMedium,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    if let Some(meta) = &words.meta {
+        commands.spawn((
+            ChildOf(option),
+            widgets::label(
+                theme,
+                meta,
+                widgets::SMALL_TEXT_PX,
+                UiFont::Body,
+                UiTheme::SECONDARY_TEXT,
+            ),
+        ));
     }
 }
 
@@ -650,6 +948,256 @@ fn spawn_cantor_box(
             UiTheme::PRIMARY_TEXT,
         ),
     )));
+}
+
+fn gate_open(sim: &HomeSim) -> bool {
+    sim.ledger().prompts.contains(&Prompt::AwaitResult)
+}
+
+/// The card opens on a loaded gate save while the gate still waits, until the player has chosen to
+/// go to the Cradle.
+fn open_the_gate_card(
+    mut commands: Commands,
+    cards: Query<(), With<WeighingNotFinishedCard>>,
+    at_the_gate: Res<LoadedAtTheGate>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    if !cards.is_empty() || !at_the_gate.0 || !gate_open(&game.sim) {
+        return;
+    }
+    spawn_gate_card(&mut commands, &theme, &look.text);
+}
+
+fn close_the_gate_card_once_the_result_is_in(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    cards: Query<Entity, With<WeighingNotFinishedCard>>,
+    mut at_the_gate: ResMut<LoadedAtTheGate>,
+) {
+    if gate_open(&game.sim) {
+        return;
+    }
+    if at_the_gate.0 {
+        at_the_gate.0 = false;
+    }
+    for card in &cards {
+        commands.entity(card).despawn();
+    }
+}
+
+/// "Go to the Cradle" counts a new start of the Weighing; a paused Home applies it at once.
+fn go_to_the_cradle(
+    _activate: On<Activate>,
+    mut commands: Commands,
+    cards: Query<Entity, With<WeighingNotFinishedCard>>,
+    mut game: ResMut<HomeGame>,
+    mut at_the_gate: ResMut<LoadedAtTheGate>,
+) {
+    game.outbox.push(HomeAction::StartWeighing);
+    at_the_gate.0 = false;
+    for card in &cards {
+        commands.entity(card).despawn();
+    }
+}
+
+fn spawn_gate_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    let card = spawn_card_root(commands, GATE_CARD_WIDTH_PX, WeighingNotFinishedCard);
+    commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            text.line("weighing_not_finished.title"),
+            TITLE_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    commands
+        .spawn((
+            ChildOf(card),
+            widgets::button(
+                theme,
+                text.line("weighing_not_finished.button"),
+                GoToTheCradleButton,
+            ),
+            DefaultButton,
+        ))
+        .observe(go_to_the_cradle);
+}
+
+fn call_open(sim: &HomeSim) -> bool {
+    sim.ledger().prompts.contains(&Prompt::Call)
+}
+
+/// The Call waits for the player: it is open, and no `GoToWeighing` is in the outbox yet.
+fn call_waiting(game: &HomeGame) -> bool {
+    call_open(&game.sim) && !game.outbox.contains(&HomeAction::GoToWeighing)
+}
+
+/// Answers the Call: pushes `GoToWeighing` once while the Call waits, and nothing after, so a
+/// second press, a held Enter or a click during the run to the gate gives no second command. The
+/// banner's button, Enter on it and a click on the Cradle all come here.
+pub(super) fn go_to_the_weighing(game: &mut HomeGame) {
+    if call_waiting(game) {
+        game.outbox.push(HomeAction::GoToWeighing);
+    }
+}
+
+/// Nadia's box and the Call banner, the two views of a waiting Call.
+type CallViews<'w, 's, D> = Query<'w, 's, D, Or<(With<StoryBox>, With<CallBanner>)>>;
+
+/// The Home scene's 3D camera, which projects the Cradle door for the banner.
+type HomeCameras<'w, 's> =
+    Query<'w, 's, (&'static Camera, &'static GlobalTransform), (With<Camera3d>, With<HomeScene>)>;
+
+/// Nadia's box opens while the Call waits, after a load too, unless the banner already shows.
+fn open_nadias_box(
+    mut commands: Commands,
+    views: CallViews<()>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    if views.is_empty() && call_waiting(&game) {
+        spawn_nadias_box(&mut commands, &theme, &look.text);
+    }
+}
+
+/// Once the Call is answered (or was never open) neither Nadia's box nor the banner shows.
+fn close_the_call_views_once_answered(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    views: CallViews<Entity>,
+) {
+    if call_open(&game.sim) {
+        return;
+    }
+    for view in &views {
+        commands.entity(view).despawn();
+    }
+}
+
+fn spawn_nadias_box(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
+    let card = spawn_card_root(commands, STORY_BOX_WIDTH_PX, StoryBox);
+    wrapped(commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            text.line("nadia"),
+            widgets::TEXT_PX,
+            UiFont::Body,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    )));
+    commands
+        .spawn((
+            ChildOf(card),
+            widgets::button(theme, text.line("story_box.continue"), StoryContinueButton),
+            DefaultButton,
+        ))
+        .observe(continue_to_the_call_banner);
+}
+
+/// Continue closes Nadia's box and shows the call banner.
+fn continue_to_the_call_banner(
+    _activate: On<Activate>,
+    mut commands: Commands,
+    boxes: Query<Entity, With<StoryBox>>,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    for story in &boxes {
+        commands.entity(story).despawn();
+    }
+    let weighing = game
+        .sim
+        .ledger()
+        .weighing
+        .as_ref()
+        .expect("the Call opens only on the day of a Weighing");
+    let lines = sealing_lines(weighing, &look.text);
+    spawn_call_banner(&mut commands, &theme, &look.text, &lines);
+}
+
+/// The banner starts centred like any card; `hang_the_call_banner_at_the_door` moves it under the
+/// door once the camera can project it.
+fn spawn_call_banner(commands: &mut Commands, theme: &UiTheme, text: &HomeText, lines: &[String]) {
+    let card = spawn_card_root(commands, CALL_BANNER_WIDTH_PX, CallBanner);
+    for line in lines {
+        wrapped(commands.spawn((
+            ChildOf(card),
+            widgets::label(
+                theme,
+                line,
+                widgets::TEXT_PX,
+                UiFont::Body,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        )));
+    }
+    wrapped(commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            text.line("call_hint"),
+            widgets::SMALL_TEXT_PX,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ),
+    )));
+    commands
+        .spawn((
+            ChildOf(card),
+            widgets::button(theme, text.line("call_button"), GoToWeighingButton),
+            DefaultButton,
+        ))
+        .observe(press_go_to_the_cradle);
+}
+
+fn press_go_to_the_cradle(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
+    go_to_the_weighing(&mut game);
+}
+
+/// The banner hangs under the Cradle door's point on the screen, clamped to the window (HA 3.26).
+/// Until the camera can project the door it stays where it is.
+fn hang_the_call_banner_at_the_door(
+    cameras: HomeCameras,
+    look: Res<HomeLook>,
+    scale: Option<Res<UiScale>>,
+    mut banners: Query<(&ComputedNode, &mut Node, &mut UiTransform), With<CallBanner>>,
+) {
+    let Ok((camera, eye)) = cameras.single() else {
+        return;
+    };
+    let door = map_point(look.table.cradle.door, look.table.deck.top_alt_m as f32);
+    let (Some(viewport), Ok(point)) = (
+        camera.logical_viewport_rect(),
+        camera.world_to_viewport(eye, door),
+    ) else {
+        return;
+    };
+    let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
+    let door = (point - viewport.min) / scale;
+    let view = viewport.size() / scale;
+    for (measured, mut node, mut transform) in &mut banners {
+        let size = measured.size() * measured.inverse_scale_factor();
+        let at = banner_top_left(door, size, view);
+        let (left, top) = (Val::Px(at.x), Val::Px(at.y));
+        if node.left != left || node.top != top {
+            node.left = left;
+            node.top = top;
+        }
+        transform.set_if_neq(UiTransform::IDENTITY);
+    }
+}
+
+/// The top left corner of a banner of `size` centred under `door`, kept inside `view`.
+fn banner_top_left(door: Vec2, size: Vec2, view: Vec2) -> Vec2 {
+    let wanted = Vec2::new(door.x - size.x * 0.5, door.y + CALL_BANNER_BELOW_DOOR_PX);
+    wanted.clamp(Vec2::ZERO, (view - size).max(Vec2::ZERO))
 }
 
 fn tender_prompt_open(sim: &HomeSim) -> bool {
@@ -1133,6 +1681,367 @@ fn spawn_tender_buttons(commands: &mut Commands, footer: Entity, theme: &UiTheme
         .observe(confirm_seal);
 }
 
+fn free_use_open(sim: &HomeSim) -> bool {
+    sim.ledger().prompts.contains(&Prompt::FreeUse)
+}
+
+/// One row per free-use button, in the order the sim gives them.
+fn free_use_rows(sim: &HomeSim, text: &HomeText) -> Vec<FreeUseRow> {
+    let purse = sim.ledger().aether;
+    sim.buttons()
+        .iter()
+        .map(|button| {
+            let use_name = use_object_name(&button.use_id, sim.data());
+            FreeUseRow {
+                use_id: button.use_id.clone(),
+                words: use_button_lines(button, use_name, purse, text),
+            }
+        })
+        .collect()
+}
+
+/// The panel shows the buttons while the free use is open and not put aside, after a load too,
+/// and is rebuilt when a build or the purse changes its rows. At the close the close dialog
+/// carries the rows in its place.
+fn show_the_free_use_panel(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    later: Res<FreeUseLater>,
+    shown: Query<(Entity, &FreeUseRows), With<FreeUsePanel>>,
+) {
+    let wanted = (free_use_open(&game.sim) && !later.0 && !close_open(&game.sim))
+        .then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)))
+        .filter(|rows| !rows.0.is_empty());
+    if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
+        return;
+    }
+    for (panel, _) in &shown {
+        commands.entity(panel).despawn();
+    }
+    if let Some(rows) = wanted {
+        spawn_free_use_panel(&mut commands, &theme, &look.text, rows);
+    }
+}
+
+/// A fly to the Covenant lamp, which the free-use alert's click and Tab make (M11, H10), shows
+/// the panel again after "Later".
+fn show_the_free_use_panel_again(
+    mut flies: MessageReader<LookAt>,
+    look: Res<HomeLook>,
+    mut later: ResMut<FreeUseLater>,
+) {
+    let lamp = fly_to(&look.table, Place::CovenantLamp);
+    if flies.read().any(|fly| looks_at_the_same_spot(fly, &lamp)) && later.0 {
+        later.0 = false;
+    }
+}
+
+fn looks_at_the_same_spot(a: &LookAt, b: &LookAt) -> bool {
+    (a.x_m, a.y_m, a.distance_m) == (b.x_m, b.y_m, b.distance_m)
+}
+
+/// "Later" lasts only while the free use is open.
+fn forget_later_once_the_free_use_closes(game: Res<HomeGame>, mut later: ResMut<FreeUseLater>) {
+    if later.0 && !free_use_open(&game.sim) {
+        later.0 = false;
+    }
+}
+
+/// A button the purse can pay for sends its build once; a disabled one does nothing (V2 L1550).
+fn build_the_use(
+    activate: On<Activate>,
+    buttons: Query<&FreeUseButton, Without<InteractionDisabled>>,
+    mut game: ResMut<HomeGame>,
+) {
+    let Ok(button) = buttons.get(activate.entity) else {
+        return;
+    };
+    let build = HomeAction::BuildUse {
+        use_id: button.0.clone(),
+    };
+    if !game.outbox.contains(&build) {
+        game.outbox.push(build);
+    }
+}
+
+fn put_the_free_use_panel_aside(_activate: On<Activate>, mut later: ResMut<FreeUseLater>) {
+    later.0 = true;
+}
+
+/// The title, one row per button, then the note beside "Later", the default.
+fn spawn_free_use_panel(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    rows: FreeUseRows,
+) {
+    let card = spawn_card_root(commands, FREE_USE_PANEL_WIDTH_PX, FreeUsePanel);
+    commands.spawn((
+        ChildOf(card),
+        widgets::label(
+            theme,
+            text.line("free_use_title"),
+            TITLE_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    for row in &rows.0 {
+        spawn_free_use_row(commands, card, theme, text, row);
+    }
+    let footer = spawn_footer(
+        commands,
+        card,
+        theme,
+        &[text.line("free_use_note").to_owned()],
+    );
+    commands
+        .spawn((
+            ChildOf(footer),
+            widgets::button(theme, text.line("free_use_later"), LaterButton),
+            DefaultButton,
+        ))
+        .observe(put_the_free_use_panel_aside);
+    commands.entity(card).insert(rows);
+}
+
+/// A ruled row: the button, its price ("Not enough Aether" beside a price the purse cannot pay)
+/// and what the build moves.
+fn spawn_free_use_row(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    text: &HomeText,
+    row: &FreeUseRow,
+) {
+    let words = &row.words;
+    let ruled = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+                padding: UiRect::top(Val::Px(CARD_GAP_PX)),
+                border: UiRect::top(Val::Px(FREE_USE_ROW_RULE_PX)),
+                ..default()
+            },
+            BorderColor::all(UiTheme::PANEL_BORDER),
+            Pickable::IGNORE,
+        ))
+        .id();
+    let mut button = commands.spawn((
+        ChildOf(ruled),
+        widgets::button(theme, &words.title, FreeUseButton(row.use_id.clone())),
+    ));
+    button.observe(build_the_use);
+    if !words.affordable {
+        button.insert(InteractionDisabled);
+    }
+    let price = commands.spawn((ChildOf(ruled), widgets::row())).id();
+    commands.spawn((
+        ChildOf(price),
+        widgets::label(
+            theme,
+            &words.price,
+            widgets::TEXT_PX,
+            UiFont::Mono,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    if !words.affordable {
+        commands.spawn((
+            ChildOf(price),
+            widgets::label(
+                theme,
+                text.line("free_use_short"),
+                widgets::TEXT_PX,
+                UiFont::Body,
+                UiTheme::SECONDARY_TEXT,
+            ),
+        ));
+    }
+    wrapped(commands.spawn((
+        ChildOf(ruled),
+        widgets::label(
+            theme,
+            &words.effect,
+            widgets::TEXT_PX,
+            UiFont::Body,
+            UiTheme::SECONDARY_TEXT,
+        ),
+    )));
+}
+
+fn close_open(sim: &HomeSim) -> bool {
+    sim.ledger().prompts.contains(&Prompt::Close)
+}
+
+/// The close dialog shows while "Close the Month" waits, after a load too, and is rebuilt when a
+/// build or the purse changes its rows; "Later" does not put it aside.
+fn show_the_close_dialog(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    shown: Query<(Entity, &FreeUseRows), With<CloseDialog>>,
+) {
+    let wanted = close_open(&game.sim).then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)));
+    if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
+        return;
+    }
+    for (dialog, _) in &shown {
+        commands.entity(dialog).despawn();
+    }
+    if let Some(rows) = wanted {
+        spawn_close_dialog(&mut commands, &theme, &look.text, rows);
+    }
+}
+
+/// The title in a box of fixed height, one row per free-use button, then "Close the Month" at the
+/// bottom. It is not the default button: closing cannot be undone.
+fn spawn_close_dialog(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    rows: FreeUseRows,
+) {
+    let card = commands
+        .spawn((
+            CloseDialog,
+            HomeCard,
+            HomeScene,
+            widgets::panel_at(Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Px(CLOSE_DIALOG_TOP_PX),
+                width: Val::Px(CLOSE_DIALOG_WIDTH_PX),
+                max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
+                min_height: Val::Px(CLOSE_DIALOG_MIN_HEIGHT_PX),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(CARD_GAP_PX),
+                padding: UiRect::all(Val::Px(CARD_PAD_PX)),
+                ..default()
+            }),
+            UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+            GlobalZIndex(CARD_Z),
+        ))
+        .insert(Pickable::default())
+        .id();
+    commands.spawn((
+        ChildOf(card),
+        Node {
+            height: Val::Px(CLOSE_TITLE_BOX_PX),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        Pickable::IGNORE,
+        children![widgets::label(
+            theme,
+            text.line("close_title"),
+            TITLE_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        )],
+    ));
+    for row in &rows.0 {
+        spawn_free_use_row(commands, card, theme, text, row);
+    }
+    // The button's own node keeps the widget's look; this one pins it to the dialog's bottom.
+    let bottom = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                margin: UiRect::top(Val::Auto),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands
+        .spawn((
+            ChildOf(bottom),
+            widgets::button(theme, text.line("close_button"), CloseMonthButton),
+        ))
+        .observe(close_the_month);
+    commands.entity(card).insert(rows);
+}
+
+/// "Close the Month" sends `CloseMonth` once; a paused Home applies it at once.
+fn close_the_month(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
+    if !game.outbox.contains(&HomeAction::CloseMonth) {
+        game.outbox.push(HomeAction::CloseMonth);
+    }
+}
+
+/// The plain summary shows once the Month is closed.
+fn show_the_summary_dialog(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    shown: Query<(), With<SummaryDialog>>,
+) {
+    if !shown.is_empty() {
+        return;
+    }
+    if let Some(summary) = game.sim.summary() {
+        let mut lines = summary_dialog_lines(&summary, game.sim.data(), &look.text);
+        lines.extend(summary_v3_lines(&summary, game.sim.pack(), &look.text));
+        spawn_summary_dialog(&mut commands, &theme, &look.text, &lines);
+    }
+}
+
+fn spawn_summary_dialog(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    lines: &[String],
+) {
+    let card = spawn_card_root(commands, SUMMARY_DIALOG_WIDTH_PX, SummaryDialog);
+    for line in lines {
+        wrapped(commands.spawn((
+            ChildOf(card),
+            widgets::label(
+                theme,
+                line,
+                widgets::TEXT_PX,
+                UiFont::Body,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        )));
+    }
+    commands
+        .spawn((
+            ChildOf(card),
+            widgets::button(theme, text.line("main_menu"), MainMenuButton),
+            DefaultButton,
+        ))
+        .observe(go_to_the_main_menu);
+}
+
+/// "Main menu" writes the closed Month's save here and now, so it is on disk before Home is left
+/// (HA 3.16), then goes to the menu, which drops the closed Month. A failed write is one alert and
+/// Home stays, so the player sees it and can press again. The Rock City preview writes no save.
+fn go_to_the_main_menu(
+    _activate: On<Activate>,
+    game: Res<HomeGame>,
+    writer: Option<ResMut<SaveWriter>>,
+    alerts: Option<ResMut<HomeAlerts>>,
+    look: Res<HomeLook>,
+    mut next: ResMut<NextState<AppState>>,
+) {
+    if let Some(writer) = writer {
+        let alerts = alerts.map(ResMut::into_inner);
+        if write_the_save_now(&game, writer.into_inner(), alerts, &look.text).is_err() {
+            return;
+        }
+    }
+    next.set(AppState::Menu);
+}
+
 /// Long lines wrap at word boundaries; `widgets::label` keeps a line whole.
 fn wrapped(mut label: EntityCommands) {
     label.insert(TextLayout::linebreak(LineBreak::WordBoundary));
@@ -1157,15 +2066,17 @@ mod tests {
         ids::BenchId,
         jobs::JobChoice,
         ledger::DiscoveryState,
-        testkit::{home, run_to_tick, start_day1},
-        time::dusk_of,
+        testkit::{act, from_state, home, refusal, run_to_tick, start_day1, state_of},
+        time::{dawn_of, dusk_of},
     };
+    use af_sim::fixed::aether;
+    use bevy::time::TimeUpdateStrategy;
 
     use super::*;
     use crate::{
         home::{
             covenant_scene::say_homes::staged_save,
-            home_app_with,
+            home_app_with, reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
         },
         tests::tap,
@@ -1505,6 +2416,465 @@ mod tests {
         assert_eq!(
             game(&app).sim.ledger().discoveries["PLA-2c"],
             DiscoveryState::Sealed
+        );
+    }
+
+    /// Home loaded from the staged save `free_use_d46`: the lamp out at the dawn of day 46, Season
+    /// Board readied, the purse able to pay for Fallow Trim. The close prompt is taken away, so the
+    /// free use stands as it does from the lamp going out until the close (the close dialog carries
+    /// the rows at the close, M14 Task 10).
+    fn free_use_sim() -> HomeSim {
+        let at_the_close = close_sim();
+        let mut state = state_of(&at_the_close);
+        state
+            .ledger
+            .prompts
+            .retain(|prompt| *prompt != Prompt::Close);
+        let sim = from_state(
+            at_the_close.data().clone(),
+            at_the_close.setup().clone(),
+            state,
+        );
+        let ledger = sim.ledger();
+        assert!(ledger.prompts.contains(&Prompt::FreeUse));
+        assert!(
+            ledger
+                .covenant
+                .as_ref()
+                .is_some_and(|covenant| covenant.out)
+        );
+        assert_eq!(ledger.readied.iter().collect::<Vec<_>>(), ["PLA-2c.People"]);
+        assert!(ledger.aether >= aether(100));
+        sim
+    }
+
+    /// Home loaded from the staged save `free_use_d46`: both the free use and "Close the Month"
+    /// wait at the dawn of day 46, the clock paused as a load leaves it.
+    fn close_sim() -> HomeSim {
+        let sim = staged_save("free_use_d46");
+        assert_eq!(sim.ledger().prompts, [Prompt::FreeUse, Prompt::Close]);
+        assert!(!sim.ledger().closed);
+        sim
+    }
+
+    fn free_use_app(sim: HomeSim) -> App {
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.update();
+        app
+    }
+
+    /// The descendants of the one `C` root, depth first in child order: the order they show in.
+    fn parts_of<C: Component>(app: &mut App) -> Vec<Entity> {
+        fn walk(world: &World, entity: Entity, found: &mut Vec<Entity>) {
+            for child in world.get::<Children>(entity).into_iter().flatten() {
+                found.push(*child);
+                walk(world, *child, found);
+            }
+        }
+        let root = the_one::<C>(app);
+        let mut found = Vec::new();
+        walk(app.world(), root, &mut found);
+        found
+    }
+
+    /// The free-use buttons under the one `C` root in the order they show, with their use ids.
+    fn free_use_buttons_of<C: Component>(app: &mut App) -> Vec<(Entity, String)> {
+        let parts = parts_of::<C>(app);
+        let world = app.world();
+        parts
+            .into_iter()
+            .filter_map(|entity| {
+                let button = world.get::<FreeUseButton>(entity)?;
+                Some((entity, button.0.clone()))
+            })
+            .collect()
+    }
+
+    /// The free-use panel's buttons in the order they show, with their use ids.
+    fn free_use_buttons(app: &mut App) -> Vec<(Entity, String)> {
+        free_use_buttons_of::<FreeUsePanel>(app)
+    }
+
+    fn panel_texts(app: &mut App) -> Vec<String> {
+        let parts = parts_of::<FreeUsePanel>(app);
+        let world = app.world();
+        parts
+            .into_iter()
+            .filter_map(|entity| world.get::<Text>(entity).map(|text| text.0.clone()))
+            .collect()
+    }
+
+    fn ids(buttons: &[(Entity, String)]) -> Vec<&str> {
+        buttons.iter().map(|(_, id)| id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_free_use_panel_lists_both_buttons_in_order() {
+        let mut app = free_use_app(free_use_sim());
+        assert_eq!(count::<FreeUsePanel>(&mut app), 1);
+        let buttons = free_use_buttons(&mut app);
+        assert_eq!(ids(&buttons), ["PLA-2c.People", "PLA-2c.Planet"]);
+        let texts = panel_texts(&mut app);
+        for words in [
+            "Free use",
+            "Build Season Board",
+            "free (readied)",
+            "Build Fallow Trim",
+            "100 Aether",
+            "Hearth +1, Guard -1, Aether +3 a day. No Mark.",
+            "Built at once. Gains at half, rounded down; losses in full.",
+            "Later",
+        ] {
+            assert!(texts.iter().any(|text| text == words), "{words}: {texts:?}");
+        }
+        assert!(!texts.iter().any(|text| text == "Not enough Aether"));
+    }
+
+    #[test]
+    fn pressing_a_free_use_button_pushes_build_use() {
+        let mut app = free_use_app(free_use_sim());
+        let purse = game(&app).sim.ledger().aether;
+        let (first, _) = free_use_buttons(&mut app)[0].clone();
+        app.world_mut().trigger(Activate { entity: first });
+        app.world_mut().trigger(Activate { entity: first });
+        assert_eq!(
+            game(&app).outbox,
+            [HomeAction::BuildUse {
+                use_id: "PLA-2c.People".into()
+            }]
+        );
+        frames(&mut app, 5);
+        let sim = &game(&app).sim;
+        assert!(af_home::testkit::refusal(sim.events()).is_none());
+        assert!(
+            sim.ledger()
+                .built
+                .iter()
+                .any(|built| built.use_id == "PLA-2c.People")
+        );
+        assert_eq!(sim.ledger().aether, purse, "a readied use is free");
+        assert_eq!(ids(&free_use_buttons(&mut app)), ["PLA-2c.Planet"]);
+    }
+
+    #[test]
+    fn a_button_the_purse_cannot_pay_for_does_nothing() {
+        let sim = free_use_sim();
+        let mut state = state_of(&sim);
+        state.ledger.aether = aether(100) - 1;
+        let short = from_state(sim.data().clone(), sim.setup().clone(), state);
+        let mut app = free_use_app(short);
+        let buttons = free_use_buttons(&mut app);
+        let (trim, _) = buttons[1].clone();
+        assert!(app.world().get::<InteractionDisabled>(trim).is_some());
+        assert!(
+            app.world()
+                .get::<InteractionDisabled>(buttons[0].0)
+                .is_none()
+        );
+        assert!(
+            panel_texts(&mut app)
+                .iter()
+                .any(|text| text == "Not enough Aether")
+        );
+        app.world_mut().trigger(Activate { entity: trim });
+        assert!(game(&app).outbox.is_empty());
+    }
+
+    #[test]
+    fn later_puts_the_panel_aside_until_a_fly_to_the_lamp() {
+        let mut app = free_use_app(free_use_sim());
+        let later = the_one::<LaterButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: later });
+        frames(&mut app, 3);
+        assert_eq!(count::<FreeUsePanel>(&mut app), 0);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::FreeUse));
+        assert!(game(&app).outbox.is_empty());
+
+        let table = &app.world().resource::<HomeLook>().table;
+        let to_the_lamp = fly_to(table, Place::CovenantLamp);
+        app.world_mut().write_message(to_the_lamp);
+        frames(&mut app, 2);
+        assert_eq!(count::<FreeUsePanel>(&mut app), 1);
+    }
+
+    #[test]
+    fn the_close_dialog_carries_the_free_use_rows_without_later() {
+        let mut app = free_use_app(close_sim());
+        assert_eq!(count::<FreeUsePanel>(&mut app), 0);
+        assert_eq!(count::<CloseDialog>(&mut app), 1);
+        assert_eq!(
+            ids(&free_use_buttons_of::<CloseDialog>(&mut app)),
+            ["PLA-2c.People", "PLA-2c.Planet"]
+        );
+        let texts = texts_under::<CloseDialog>(&mut app);
+        assert_eq!(texts.first().map(String::as_str), Some("The Month closes"));
+        assert_eq!(texts.last().map(String::as_str), Some("Close the Month"));
+        assert!(!texts.iter().any(|text| text == "Later"), "{texts:?}");
+
+        // A build moves Fallow Trim up to the first row, and the dialog stays.
+        let (board, _) = free_use_buttons_of::<CloseDialog>(&mut app)[0].clone();
+        app.world_mut().trigger(Activate { entity: board });
+        frames(&mut app, 3);
+        assert_eq!(
+            ids(&free_use_buttons_of::<CloseDialog>(&mut app)),
+            ["PLA-2c.Planet"]
+        );
+        assert_eq!(count::<CloseDialog>(&mut app), 1);
+    }
+
+    #[test]
+    fn close_the_month_pushes_close_month_and_shows_the_summary() {
+        let mut app = free_use_app(close_sim());
+        assert_eq!(count::<SummaryDialog>(&mut app), 0);
+        let close = the_one::<CloseMonthButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: close });
+        app.world_mut().trigger(Activate { entity: close });
+        assert_eq!(game(&app).outbox, [HomeAction::CloseMonth]);
+
+        // Paused at the close, the held apply closes the Month at once.
+        app.update();
+        let sim = &game(&app).sim;
+        assert!(sim.ledger().closed);
+        assert!(sim.events().contains(&HomeEvent::MonthClosed));
+        app.update();
+        assert_eq!(count::<CloseDialog>(&mut app), 0);
+        assert_eq!(count::<SummaryDialog>(&mut app), 1);
+        let texts = texts_under::<SummaryDialog>(&mut app);
+        for words in [
+            "The Say: Long Count, named for Science (Tidewardens)",
+            "Measure, Day 1, Day 46",
+            "Aims",
+            "Hearth 58 or more: 57, missed",
+            "Guard 60 or more: 61, met",
+            "300 Aether in the purse: 1065, met",
+            "Aether: 1065",
+            "A question asked and answered: missed",
+            "Age seed: 0x0000000000000001",
+        ] {
+            assert!(texts.iter().any(|text| text == words), "{words}: {texts:?}");
+        }
+        assert_eq!(texts.last().map(String::as_str), Some("Main menu"));
+    }
+
+    /// What the filing toasts up now say, one entry per toast.
+    fn toast_lines(app: &mut App) -> Vec<String> {
+        let mut toasts = app
+            .world_mut()
+            .query_filtered::<&Children, With<FiledToast>>();
+        let world = app.world();
+        toasts
+            .iter(world)
+            .flat_map(|children| children.iter())
+            .filter_map(|child| world.get::<Text>(child).map(|text| text.0.clone()))
+            .collect()
+    }
+
+    /// Runs Home at speed One from `sim` until the dawn of day 11 has run, with the toast mounted.
+    fn through_the_dawn_of_day_eleven(sim: HomeSim) -> App {
+        assert_eq!(sim.tick(), dawn_of(11) - 1);
+        let mut app = tender_app(sim);
+        assert!(toast_lines(&mut app).is_empty());
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        reach_tick(&mut app, dawn_of(11) + 1);
+        assert_eq!(game(&app).sim.ledger().tenders.len(), 2);
+        app
+    }
+
+    #[test]
+    fn the_rivals_tender_shows_its_line_for_ten_seconds_and_the_clock_runs_on() {
+        let mut sim = staged_at(dusk_of(10) + 1);
+        let filed = act(&mut sim, HomeAction::FileTender { area: Area::Planet });
+        assert_eq!(refusal(&filed), None);
+        run_to_tick(&mut sim, dawn_of(11) - 1);
+        assert_eq!(sim.ledger().tenders.len(), 1);
+        let mut app = through_the_dawn_of_day_eleven(sim);
+        assert_eq!(
+            toast_lines(&mut app),
+            ["Ironcrown files a rival Tender: Long Count for People, Season Board."]
+        );
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+
+        // Real time, not the Home clock: up after 5 s more, down by 10 s from its first frame.
+        *app.world_mut().resource_mut::<TimeUpdateStrategy>() =
+            TimeUpdateStrategy::ManualDuration(Duration::from_secs(5));
+        app.update();
+        assert_eq!(toast_lines(&mut app).len(), 1);
+        app.update();
+        assert!(toast_lines(&mut app).is_empty());
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+    }
+
+    #[test]
+    fn an_idle_finder_hears_the_keepers_and_then_the_rival_on_one_toast() {
+        let sim = staged_at(dawn_of(11) - 1);
+        assert!(sim.ledger().prompts.contains(&Prompt::Tender));
+        assert!(sim.ledger().tenders.is_empty());
+        let mut app = through_the_dawn_of_day_eleven(sim);
+        assert!(game(&app).sim.ledger().tenders[0].by_keepers);
+        assert_eq!(
+            toast_lines(&mut app),
+            [concat!(
+                "No Tender came down by dawn. The Keepers file Planet for the Tidewardens.\n",
+                "Ironcrown files a rival Tender: Long Count for People, Season Board."
+            )]
+        );
+    }
+
+    #[test]
+    fn the_players_own_filing_shows_no_toast() {
+        let mut app = tender_app(staged_at(dusk_of(10) + 1));
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::FileTender { area: Area::Planet });
+        frames(&mut app, 5);
+        assert_eq!(game(&app).sim.ledger().tenders.len(), 1);
+        assert!(toast_lines(&mut app).is_empty());
+    }
+
+    /// Home loaded from the staged save `call_planet`: the Call open at the dawn of day 15, the
+    /// clock paused as a load leaves it, Nadia's box opened by the first update.
+    fn call_app() -> App {
+        let sim = staged_save("call_planet");
+        assert_eq!(sim.ledger().prompts, [Prompt::Call]);
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.update();
+        app
+    }
+
+    /// The texts of every node under the one `C` root, in child order.
+    fn texts_under<C: Component>(app: &mut App) -> Vec<String> {
+        let root = the_one::<C>(app);
+        let world = app.world_mut();
+        let mut children = world.query::<&Children>();
+        let mut texts = world.query::<&Text>();
+        let (children, texts) = (children.query(world), texts.query(world));
+        children
+            .iter_descendants_depth_first(root)
+            .filter_map(|entity| texts.get(entity).ok())
+            .map(|text| text.0.clone())
+            .collect()
+    }
+
+    fn go_to_weighings(app: &App) -> usize {
+        let logged = game(app)
+            .log
+            .commands
+            .iter()
+            .filter(|command| command.action == HomeAction::GoToWeighing);
+        let queued = game(app)
+            .outbox
+            .iter()
+            .filter(|action| **action == HomeAction::GoToWeighing);
+        logged.count() + queued.count()
+    }
+
+    #[test]
+    fn the_call_shows_nadia_then_the_banner() {
+        let mut app = call_app();
+        assert_eq!(count::<StoryBox>(&mut app), 1);
+        assert_eq!(count::<CallBanner>(&mut app), 0);
+        let nadia = app
+            .world()
+            .resource::<HomeLook>()
+            .text
+            .line("nadia")
+            .to_owned();
+        assert_eq!(
+            texts_under::<StoryBox>(&mut app),
+            [nadia, "Continue".to_owned()]
+        );
+
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(count::<StoryBox>(&mut app), 0);
+        assert_eq!(count::<CallBanner>(&mut app), 1);
+        assert_eq!(
+            texts_under::<CallBanner>(&mut app),
+            [
+                "The ground: Cinder Strait, Bare Ground.",
+                "The tide table: the Count House's posted tides for the Strait.",
+                "What is Long Count first used for?",
+                "Click the Cradle or press Enter to link in.",
+                "Go to the Cradle",
+            ]
+        );
+        // Continue answers nothing: the Call still waits, and Nadia does not come back.
+        assert!(game(&app).outbox.is_empty() && game(&app).log.commands.is_empty());
+        frames(&mut app, 5);
+        assert_eq!(
+            (count::<StoryBox>(&mut app), count::<CallBanner>(&mut app)),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn enter_before_the_call_does_nothing() {
+        // One step past the dawn tick, so the dawn of day 12 has run.
+        let mut app = tender_app(staged_at(dawn_of(12) + 1));
+        let sim = &game(&app).sim;
+        assert_eq!(sim.ledger().day, 12);
+        assert!(!sim.ledger().prompts.contains(&Prompt::Call));
+        assert_eq!(count::<HomeCard>(&mut app), 0);
+
+        tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::Enter);
+        assert!(game(&app).outbox.is_empty() && game(&app).log.commands.is_empty());
+        assert_eq!(
+            count::<StoryBox>(&mut app) + count::<CallBanner>(&mut app),
+            0
+        );
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+    }
+
+    #[test]
+    fn the_banners_button_pushes_go_to_weighing_once_and_the_gate_closes_the_call_views() {
+        let mut app = call_app();
+        tap(&mut app, KeyCode::Enter);
+        let button = the_one::<GoToWeighingButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: button });
+        app.world_mut().trigger(Activate { entity: button });
+        assert_eq!(game(&app).outbox, [HomeAction::GoToWeighing]);
+
+        // Paused at the Call, the held apply answers it and the run goes to the gate at once.
+        app.update();
+        let sim = &game(&app).sim;
+        assert_eq!(sim.tick(), dawn_of(16));
+        assert_eq!(sim.ledger().prompts, [Prompt::AwaitResult]);
+        assert_eq!(go_to_weighings(&app), 1);
+        assert_eq!(
+            count::<StoryBox>(&mut app) + count::<CallBanner>(&mut app),
+            0
+        );
+        // A press on a banner that is gone, or Enter, adds nothing.
+        go_to_the_weighing(&mut app.world_mut().resource_mut::<HomeGame>());
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(go_to_weighings(&app), 1);
+    }
+
+    #[test]
+    fn the_banner_hangs_centred_under_the_door_and_stays_in_the_window() {
+        let (size, view) = (Vec2::new(420.0, 200.0), Vec2::new(1_280.0, 720.0));
+        assert_eq!(
+            banner_top_left(Vec2::new(640.0, 300.0), size, view),
+            Vec2::new(430.0, 300.0 + CALL_BANNER_BELOW_DOOR_PX)
+        );
+        assert_eq!(
+            banner_top_left(Vec2::new(10.0, 700.0), size, view),
+            Vec2::new(0.0, 520.0)
+        );
+        assert_eq!(
+            banner_top_left(Vec2::new(1_300.0, -50.0), size, view),
+            Vec2::new(860.0, 0.0)
+        );
+        // A window narrower than the banner pins it to the left edge.
+        assert_eq!(
+            banner_top_left(Vec2::new(100.0, 0.0), size, Vec2::new(300.0, 150.0)),
+            Vec2::new(0.0, 0.0)
         );
     }
 }

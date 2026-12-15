@@ -10,7 +10,10 @@ use crate::{
     trace::{HomeLog, replay_steps, run_to_block},
     weighing::WeighingReport,
 };
-use af_cards::use_row::{Area, Measure};
+use af_cards::{
+    pack::SlicePack,
+    use_row::{Area, Measure},
+};
 use af_sim::{fixed::Aether60, ids::Faction, outcome::EndReason};
 
 /// A finished match with the given outcome and Standing, and zero report counters.
@@ -176,17 +179,18 @@ pub fn run_to_close(sim: &mut HomeSim) {
     );
 }
 
-/// The same home with `aether` in the purse, reloaded through its save (HA 3.19).
+/// The same home with `aether` in the purse, reloaded through its save on its own pack (HA 3.19).
 pub fn with_purse(sim: &HomeSim, aether: Aether60) -> HomeSim {
     let mut save = sim.save();
     save.state.ledger.aether = aether;
-    HomeSim::from_save(sim.data().clone(), save).unwrap_or_else(|e| panic!("{e}"))
+    HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned())
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Replays `log` on the builtin data as `run_log` does, keeping each event with the tick of the
 /// step that raised it (HA 3.19).
 pub fn replay_events(log: &HomeLog, until: HomeTick) -> (HomeSim, Vec<(HomeTick, HomeEvent)>) {
-    let mut sim = home_with(HomeData::builtin().unwrap(), log.setup.clone());
+    let mut sim = home_with(HomeData::builtin().unwrap(), log.setup.clone(), None);
     let mut events = vec![];
     replay_steps(&mut sim, log, until, |before, sim| {
         events.extend(sim.events().iter().map(|event| (before, event.clone())));
@@ -251,13 +255,15 @@ pub fn home() -> HomeSim {
             age_seed: 1,
             fast_from_start: false,
         },
+        None,
     )
 }
-pub fn home_with(data: HomeData, setup: HomeSetup) -> HomeSim {
-    HomeSim::new(data, &setup).unwrap()
+pub fn home_with(data: HomeData, setup: HomeSetup, pack: Option<SlicePack>) -> HomeSim {
+    HomeSim::new(data, &setup, pack).unwrap()
 }
+/// A home standing at `state`, with no pack: a bare state has no sim to take one from.
 pub fn from_state(data: HomeData, setup: HomeSetup, state: HomeState) -> HomeSim {
-    HomeSim::from_state(data, setup, state)
+    HomeSim::from_state(data, setup, state, None)
 }
 pub fn state_of(sim: &HomeSim) -> HomeState {
     HomeState {
@@ -640,7 +646,7 @@ mod tests {
         for which in PLAYED {
             let sim = staged(which);
             let log = played_log(which);
-            let hashes = run_log(sim.data().clone(), &log, sim.tick());
+            let hashes = run_log(sim.data().clone(), None, &log, sim.tick());
             let staged_hash = hash_line(sim.tick(), sim.state_hash());
             assert_eq!(hashes.last(), Some(&staged_hash), "{which:?}");
         }

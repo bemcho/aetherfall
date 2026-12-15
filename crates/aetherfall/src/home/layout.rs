@@ -1,6 +1,9 @@
 //! App data for the Table's grey-box scene and HUD.
 
-use af_home::ids::{BenchId, PlotId};
+use af_home::{
+    ids::{BenchId, PlotId},
+    time::{Day, HomeTick, dawn_of},
+};
 use af_sim::ids::{Faction, IslandId};
 use gt_camera::Orbit;
 use serde::Deserialize;
@@ -20,9 +23,20 @@ const MAX_TABLE_ZOOM_M: i32 = 1_500;
 
 #[derive(Debug)]
 pub enum TableLayoutError {
-    Read { path: PathBuf, source: io::Error },
+    Read {
+        path: PathBuf,
+        source: io::Error,
+    },
     Parse(ron::error::SpannedError),
-    InvalidField { field: String, message: String },
+    InvalidField {
+        field: String,
+        message: String,
+    },
+    /// The Table's Plots differ in number from the Plots `home.ron`'s `shelf.plots` rules on.
+    PlotCount {
+        table: usize,
+        home: u8,
+    },
 }
 
 impl fmt::Display for TableLayoutError {
@@ -33,6 +47,10 @@ impl fmt::Display for TableLayoutError {
             Self::InvalidField { field, message } => {
                 write!(formatter, "table.ron: {field}: {message}")
             }
+            Self::PlotCount { table, home } => write!(
+                formatter,
+                "table.ron: places: {table} Plots, but home.ron shelf.plots is {home}"
+            ),
         }
     }
 }
@@ -42,7 +60,7 @@ impl Error for TableLayoutError {
         match self {
             Self::Read { source, .. } => Some(source),
             Self::Parse(source) => Some(source),
-            Self::InvalidField { .. } => None,
+            Self::InvalidField { .. } | Self::PlotCount { .. } => None,
         }
     }
 }
@@ -62,6 +80,7 @@ pub struct TableLayout {
     pub lamp: LampLayout,
     pub tally_wall: TallyWallLayout,
     pub vault: VaultLayout,
+    pub cradle: CradleLayout,
     pub watch_stair: WatchStairLayout,
     pub fallow: FallowLayout,
     pub ring: RingLayout,
@@ -70,6 +89,32 @@ pub struct TableLayout {
     pub shelf_box_m: [i32; 3],
     pub use_props: BTreeMap<String, Place>,
     pub event_places: BTreeMap<String, Place>,
+    pub covenant_props: BTreeMap<String, CovenantPropLayout>,
+    pub notice_board: NoticeBoardLayout,
+}
+
+/// Where and how a covenant use's prop stands on the Table (HA 4.6), keyed by use id.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum CovenantPropLayout {
+    /// A tall board of day-tiles at `at`.
+    SeasonBoard { at: [i32; 2], tiles: u8 },
+    /// The first `raised` Fallow island impostors drawn `step_m` higher, and a number at
+    /// `number_at`.
+    FallowTrim {
+        raised: u8,
+        step_m: u32,
+        number_at: Place,
+    },
+    /// A text line over the hall of Bench `over`.
+    SeasonTables { over: BenchId },
+}
+
+/// The Open Almanac notice board's spot on the deck (V2 L1547).
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeBoardLayout {
+    pub at: [i32; 2],
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +137,9 @@ pub enum Place {
     WatchStair,
     Plot(PlotId),
 }
+
+/// The slice's three use ids, which every per-use map in `table.ron` names.
+const USE_IDS: [&str; 3] = ["PLA-2c.People", "PLA-2c.Planet", "PLA-2c.Science"];
 
 const REQUIRED_PLACES: [Place; 11] = [
     Place::WeighHouse,
@@ -179,6 +227,19 @@ pub struct TallyWallLayout {
 #[serde(deny_unknown_fields)]
 pub struct VaultLayout {
     pub light: VaultLightLayout,
+    /// Where the Tender cards hang, in ledger order: metres east, south and up from the Vault's
+    /// foot centre (V2 L1523, M12 Task 10).
+    pub card_offsets: [[i32; 3]; 2],
+}
+
+/// The Cradle's box rigs and its door (Addition A23). Its footprint stays
+/// `place_box(Place::Cradle)`; the door is a point on or inside it, in whole map metres.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CradleLayout {
+    pub rigs: u8,
+    pub rig_cols: u8,
+    pub door: [i32; 2],
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +262,16 @@ pub struct FallowLayout {
     pub island_offsets_m: Vec<[i32; 2]>,
     pub island_size_m: [i32; 3],
     pub view_distance_m: i32,
+    /// The two flagship impostors, Ironcrown's then the Tidewardens' (V2 L1312, M12 Task 10).
+    pub flagships: [FlagshipLayout; 2],
+}
+
+/// A flagship impostor's slide in map metres: from `rim` to `ring`, a point on the amber ring.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlagshipLayout {
+    pub rim: [i32; 2],
+    pub ring: [i32; 2],
 }
 
 #[derive(Debug, Deserialize)]
@@ -256,6 +327,13 @@ impl TableLayout {
             .unwrap_or_else(|| panic!("table.ron: places: missing {}", place.key()))
     }
 
+    /// The prop `table.ron` gives the use `use_id`; loading checks every slice use has one.
+    pub fn covenant_prop(&self, use_id: &str) -> &CovenantPropLayout {
+        self.covenant_props
+            .get(use_id)
+            .unwrap_or_else(|| panic!("table.ron: covenant_props: missing {use_id}"))
+    }
+
     /// Where the sealed case stands: Bench 1's hall centre moved by `case_offset_m`.
     pub fn case_centre_m(&self) -> [i32; 2] {
         let hall = self.place_box(Place::BenchHall(BenchId(0))).centre_m;
@@ -296,7 +374,8 @@ impl TableLayout {
         self.camera.validate(&deck, self.fallow.spot_m)?;
         self.validate_hud_layout()?;
         self.validate_bench_scene(&deck)?;
-        self.validate_shelf_box()
+        self.validate_shelf_box()?;
+        self.validate_covenant_props(&deck)
     }
 
     fn validate_places(&self) -> Result<(), TableLayoutError> {
@@ -381,14 +460,12 @@ impl TableLayout {
         {
             return Err(table_error("vault.light.colour", "expected #RRGGBB"));
         }
+        self.vault.validate_cards()?;
+        self.cradle.validate(self.place_box(Place::Cradle))?;
         self.tally_wall
             .validate(self.place_box(Place::TallyWall), self.deck.top_alt_m)?;
         self.fallow.validate(self.place_box(Place::WatchStair))?;
-        self.validate_place_map(
-            "use_props",
-            &self.use_props,
-            &["PLA-2c.People", "PLA-2c.Planet", "PLA-2c.Science"],
-        )?;
+        self.validate_place_map("use_props", &self.use_props, &USE_IDS)?;
         self.validate_place_map(
             "event_places",
             &self.event_places,
@@ -427,11 +504,7 @@ impl TableLayout {
             return Err(table_error("shelf_box_m", "dimensions must be positive"));
         }
         let [width, depth, _] = self.shelf_box_m;
-        let plots = self
-            .places
-            .iter()
-            .filter(|box_| matches!(box_.place, Place::Plot(_)));
-        for plot in plots {
+        for plot in self.plots() {
             let [plot_width, plot_depth, _] = plot.size_m;
             let plot_footprint = Footprint::centred(plot.centre_m, [plot_width, plot_depth]);
             let shelf_footprint = Footprint::centred(plot.centre_m, [width, depth]);
@@ -445,29 +518,95 @@ impl TableLayout {
         Ok(())
     }
 
+    fn plots(&self) -> impl Iterator<Item = &PlaceBox> {
+        self.places
+            .iter()
+            .filter(|box_| matches!(box_.place, Place::Plot(_)))
+    }
+
+    /// Refuses a Table with a different number of Plots than `home.ron`'s `shelf.plots`.
+    pub fn check_plot_count(&self, home_plots: u8) -> Result<(), TableLayoutError> {
+        let table = self.plots().count();
+        if table == usize::from(home_plots) {
+            Ok(())
+        } else {
+            Err(TableLayoutError::PlotCount {
+                table,
+                home: home_plots,
+            })
+        }
+    }
+
     fn validate_place_map(
         &self,
         field: &str,
         anchors: &BTreeMap<String, Place>,
         required: &[&str],
     ) -> Result<(), TableLayoutError> {
-        for &id in required {
-            if !anchors.contains_key(id) {
-                return Err(table_error(field, format!("missing {id}")));
-            }
-        }
-        for (id, place) in anchors {
-            if !required.contains(&id.as_str()) {
-                return Err(table_error(field, format!("unexpected {id}")));
-            }
-            if !self.places.iter().any(|box_| box_.place == *place) {
-                return Err(table_error(
-                    format!("{field}[{id}]"),
-                    format!("unknown place {}", place.key()),
-                ));
-            }
+        validate_ids(field, anchors, required)?;
+        for (id, &place) in anchors {
+            self.validate_known_place(&format!("{field}[{id}]"), place)?;
         }
         Ok(())
+    }
+
+    fn validate_known_place(&self, field: &str, place: Place) -> Result<(), TableLayoutError> {
+        if self.places.iter().any(|box_| box_.place == place) {
+            Ok(())
+        } else {
+            Err(table_error(field, format!("unknown place {}", place.key())))
+        }
+    }
+
+    /// Every slice use has a prop that stands on the deck, and the notice board stands there too.
+    fn validate_covenant_props(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
+        validate_ids("covenant_props", &self.covenant_props, &USE_IDS)?;
+        for (id, prop) in &self.covenant_props {
+            self.validate_covenant_prop(&format!("covenant_props[{id}]"), prop, deck)?;
+        }
+        if !deck.contains_point(self.notice_board.at) {
+            return Err(table_error("notice_board.at", "must lie on the deck"));
+        }
+        Ok(())
+    }
+
+    fn validate_covenant_prop(
+        &self,
+        field: &str,
+        prop: &CovenantPropLayout,
+        deck: &Footprint,
+    ) -> Result<(), TableLayoutError> {
+        match *prop {
+            CovenantPropLayout::SeasonBoard { at, tiles } => {
+                if !deck.contains_point(at) {
+                    return Err(table_error(format!("{field}.at"), "must lie on the deck"));
+                }
+                if tiles == 0 {
+                    return Err(table_error(format!("{field}.tiles"), "must be positive"));
+                }
+                Ok(())
+            }
+            CovenantPropLayout::FallowTrim {
+                raised,
+                step_m,
+                number_at,
+            } => {
+                let islands = self.fallow.island_offsets_m.len();
+                if raised == 0 || usize::from(raised) > islands {
+                    return Err(table_error(
+                        format!("{field}.raised"),
+                        format!("must be between 1 and the {islands} Fallow islands"),
+                    ));
+                }
+                if step_m == 0 {
+                    return Err(table_error(format!("{field}.step_m"), "must be positive"));
+                }
+                self.validate_known_place(&format!("{field}.number_at"), number_at)
+            }
+            CovenantPropLayout::SeasonTables { over } => {
+                self.validate_known_place(&format!("{field}.over"), Place::BenchHall(over))
+            }
+        }
     }
 }
 
@@ -511,7 +650,123 @@ impl TallyWallLayout {
     }
 }
 
+impl VaultLayout {
+    fn validate_cards(&self) -> Result<(), TableLayoutError> {
+        for (index, [_, _, up]) in self.card_offsets.iter().enumerate() {
+            if *up <= 0 {
+                return Err(table_error(
+                    format!("vault.card_offsets[{index}]"),
+                    "a card must hang above the deck",
+                ));
+            }
+        }
+        if self.card_offsets[0] == self.card_offsets[1] {
+            return Err(table_error(
+                "vault.card_offsets",
+                "the two cards must hang apart",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl CradleLayout {
+    /// The rigs fill whole columns from the left, and the door stands on the Cradle's footprint;
+    /// its edge counts as inside.
+    fn validate(&self, cradle: &PlaceBox) -> Result<(), TableLayoutError> {
+        if self.rig_cols == 0 {
+            return Err(table_error("cradle.rig_cols", "must be positive"));
+        }
+        let [width, depth, _] = cradle.size_m;
+        if !Footprint::centred(cradle.centre_m, [width, depth]).contains_point(self.door) {
+            return Err(table_error(
+                "cradle.door",
+                "must lie on the Cradle's footprint",
+            ));
+        }
+        Ok(())
+    }
+
+    fn rows(&self) -> u8 {
+        self.rigs.div_ceil(self.rig_cols)
+    }
+}
+
+/// The Cradle's `rigs` box rigs as map points (east, south) on a grid of `rig_cols` columns, each
+/// at the centre of its cell inside `place_box(Place::Cradle)`, row by row from the north west.
+pub fn cradle_rigs(layout: &TableLayout) -> Vec<[f32; 2]> {
+    let cradle = &layout.cradle;
+    let place = layout.place_box(Place::Cradle);
+    let [width, depth] = [place.size_m[0], place.size_m[1]].map(|metres| metres as f32);
+    let [east, south] = place.centre_m.map(|metres| metres as f32);
+    let cell = [
+        width / f32::from(cradle.rig_cols),
+        depth / f32::from(cradle.rows().max(1)),
+    ];
+    (0..cradle.rigs)
+        .map(|index| {
+            let (column, row) = (index % cradle.rig_cols, index / cradle.rig_cols);
+            [
+                east - width * 0.5 + (f32::from(column) + 0.5) * cell[0],
+                south - depth * 0.5 + (f32::from(row) + 0.5) * cell[1],
+            ]
+        })
+        .collect()
+}
+
 impl FallowLayout {
+    /// The amber ring's radius: how far the flagships' ring points lie from `spot_m`.
+    pub fn ring_radius_m(&self) -> f32 {
+        (self.squared_distance_m(self.flagships[0].ring) as f32).sqrt()
+    }
+
+    /// In `i128`, so that no pair of `i32` points can overflow it.
+    fn squared_distance_m(&self, point_m: [i32; 2]) -> i128 {
+        (0..2)
+            .map(|axis| (i128::from(point_m[axis]) - i128::from(self.spot_m[axis])).pow(2))
+            .sum()
+    }
+
+    /// Both ring points lie on one ring round the islands, and each rim point outside it.
+    fn validate_flagships(&self) -> Result<(), TableLayoutError> {
+        let ring_squared = self.squared_distance_m(self.flagships[0].ring);
+        if self.squared_distance_m(self.flagships[1].ring) != ring_squared {
+            return Err(table_error(
+                "fallow.flagships[1].ring",
+                "must lie as far from fallow.spot_m as fallow.flagships[0].ring",
+            ));
+        }
+        if !self.ring_encloses_the_islands(ring_squared) {
+            return Err(table_error(
+                "fallow.flagships[0].ring",
+                "the ring must enclose the Fallow islands",
+            ));
+        }
+        for (index, flagship) in self.flagships.iter().enumerate() {
+            if self.squared_distance_m(flagship.rim) <= ring_squared {
+                return Err(table_error(
+                    format!("fallow.flagships[{index}].rim"),
+                    "must lie outside the ring",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every island corner lies inside the ring. Doubled metres keep half-metre corners exact.
+    fn ring_encloses_the_islands(&self, ring_squared: i128) -> bool {
+        let [width, depth, _] = self.island_size_m.map(i128::from);
+        self.island_offsets_m.iter().all(|&[east, south]| {
+            let (east, south) = (i128::from(east) * 2, i128::from(south) * 2);
+            [(-1_i128, -1_i128), (-1, 1), (1, -1), (1, 1)]
+                .iter()
+                .all(|&(x, y)| {
+                    let (corner_east, corner_south) = (east + x * width, south + y * depth);
+                    corner_east.pow(2) + corner_south.pow(2) < ring_squared * 4
+                })
+        })
+    }
+
     fn validate(&self, watch_stair: &PlaceBox) -> Result<(), TableLayoutError> {
         if self.spot_m[0] <= watch_stair.centre_m[0] {
             return Err(table_error(
@@ -546,7 +801,8 @@ impl FallowLayout {
                 "dimensions must be positive",
             ));
         }
-        validate_zoom("fallow.view_distance_m", self.view_distance_m)
+        validate_zoom("fallow.view_distance_m", self.view_distance_m)?;
+        self.validate_flagships()
     }
 }
 
@@ -602,6 +858,21 @@ fn validate_zoom(field: &str, distance_m: i32) -> Result<(), TableLayoutError> {
     Ok(())
 }
 
+/// `entries` names exactly the ids in `required`.
+fn validate_ids<V>(
+    field: &str,
+    entries: &BTreeMap<String, V>,
+    required: &[&str],
+) -> Result<(), TableLayoutError> {
+    if let Some(id) = required.iter().find(|id| !entries.contains_key(**id)) {
+        return Err(table_error(field, format!("missing {id}")));
+    }
+    if let Some(id) = entries.keys().find(|id| !required.contains(&id.as_str())) {
+        return Err(table_error(field, format!("unexpected {id}")));
+    }
+    Ok(())
+}
+
 fn require_positive(fields: &[(&str, i32)]) -> Result<(), TableLayoutError> {
     for &(field, value) in fields {
         if value <= 0 {
@@ -638,6 +909,15 @@ pub(super) fn load_table(dir: Option<&Path>) -> Result<TableLayout, TableLayoutE
     parse_table(&text)
 }
 
+/// Loads the Table from `dir`, or the built-in one, and checks its Plots against `home_plots`,
+/// `home.ron`'s `shelf.plots` (M10 T12).
+pub(super) fn check_table_plots(
+    dir: Option<&Path>,
+    home_plots: u8,
+) -> Result<(), TableLayoutError> {
+    load_table(dir)?.check_plot_count(home_plots)
+}
+
 pub fn table_orbit(layout: &TableLayout) -> Orbit {
     let deck = &layout.deck;
     let camera_layout = &layout.camera;
@@ -652,6 +932,25 @@ pub fn table_orbit(layout: &TableLayout) -> Orbit {
     orbit.max_distance = MAX_TABLE_ZOOM_M as f32;
     orbit.focus_bounds = Some(camera::CameraBounds::table(layout).corners());
     orbit
+}
+
+/// How far a slide from the dawn of `from_day` to the dawn of `to_day` has gone at `tick`, in
+/// thousandths: 0 before it starts, 1000 once it ends, linear between, truncated. A slide that
+/// ends on or before its start day is already over.
+pub fn slide_pm(tick: HomeTick, from_day: Day, to_day: Day) -> u32 {
+    if from_day >= to_day {
+        return 1_000;
+    }
+    let (start, end) = (dawn_of(from_day), dawn_of(to_day));
+    let elapsed = u64::from(tick.clamp(start, end) - start);
+    let span = u64::from(end - start);
+    u32::try_from(elapsed * 1_000 / span).expect("a slide's thousandths fit in u32")
+}
+
+/// The point `pm` thousandths of the way from `rim` to `ring`.
+pub fn slide_point(rim: [f32; 2], ring: [f32; 2], pm: u32) -> [f32; 2] {
+    let fraction = pm as f32 / 1_000.0;
+    [0, 1].map(|axis| rim[axis] + (ring[axis] - rim[axis]) * fraction)
 }
 
 /// Centre, length and yaw for a strip whose long axis is +X in its local frame.
@@ -1084,6 +1383,100 @@ mod tests {
     }
 
     #[test]
+    fn the_builtin_table_has_the_m13_covenant_props_and_notice_board() {
+        let table = builtin_table();
+        assert_eq!(
+            table.covenant_props,
+            BTreeMap::from([
+                (
+                    "PLA-2c.People".to_owned(),
+                    CovenantPropLayout::SeasonBoard {
+                        at: [125, -60],
+                        tiles: 30
+                    }
+                ),
+                (
+                    "PLA-2c.Planet".to_owned(),
+                    CovenantPropLayout::FallowTrim {
+                        raised: 3,
+                        step_m: 20,
+                        number_at: Place::WatchStair
+                    }
+                ),
+                (
+                    "PLA-2c.Science".to_owned(),
+                    CovenantPropLayout::SeasonTables { over: BenchId(0) }
+                ),
+            ])
+        );
+        assert_eq!(table.notice_board, NoticeBoardLayout { at: [-45, -60] });
+    }
+
+    #[test]
+    fn m13_layout_fields_are_required_and_deny_unknown_fields() {
+        for (original, replacement, field) in [
+            ("notice_board: (at: (-45, -60)),", "", "notice_board"),
+            ("SeasonTables(over: 0)", "SeasonTables(above: 0)", "above"),
+            ("SeasonBoard(at:", "NoticeBoard(at:", "NoticeBoard"),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1))
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with("table.ron: (parse):"), "{error}");
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn malformed_m13_values_name_their_field() {
+        for (original, replacement, message) in [
+            (
+                "\"PLA-2c.Planet\": FallowTrim",
+                "\"PLA-2c.Moon\": FallowTrim",
+                "covenant_props: missing PLA-2c.Planet",
+            ),
+            (
+                "SeasonBoard(at: (125, -60)",
+                "SeasonBoard(at: (601, -60)",
+                "covenant_props[PLA-2c.People].at: must lie on the deck",
+            ),
+            (
+                "tiles: 30",
+                "tiles: 0",
+                "covenant_props[PLA-2c.People].tiles: must be positive",
+            ),
+            (
+                "raised: 3",
+                "raised: 8",
+                "covenant_props[PLA-2c.Planet].raised: must be between 1 and the 7 Fallow islands",
+            ),
+            (
+                "step_m: 20",
+                "step_m: 0",
+                "covenant_props[PLA-2c.Planet].step_m: must be positive",
+            ),
+            (
+                "number_at: WatchStair",
+                "number_at: Plot(2)",
+                "covenant_props[PLA-2c.Planet].number_at: unknown place plot_3",
+            ),
+            (
+                "SeasonTables(over: 0)",
+                "SeasonTables(over: 2)",
+                "covenant_props[PLA-2c.Science].over: unknown place bench_hall_3",
+            ),
+            (
+                "notice_board: (at: (-45, -60))",
+                "notice_board: (at: (-45, 401))",
+                "notice_board.at: must lie on the deck",
+            ),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            assert_eq!(error.to_string(), format!("table.ron: {message}"));
+        }
+    }
+
+    #[test]
     fn the_builtin_table_has_the_m10_scene_numbers() {
         let table = builtin_table();
         assert_eq!(table.ring.segments, 20);
@@ -1149,6 +1542,31 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn the_builtin_table_has_as_many_plots_as_the_shipped_home_ron() {
+        let home_plots = af_home::data::HomeData::builtin().unwrap().shelf.plots;
+        assert_eq!(home_plots, 2);
+        builtin_table().check_plot_count(home_plots).unwrap();
+        check_table_plots(None, home_plots).unwrap();
+    }
+
+    #[test]
+    fn a_plot_count_other_than_home_ron_is_refused_naming_both_files() {
+        let error = builtin_table().check_plot_count(3).unwrap_err();
+        assert!(
+            matches!(error, TableLayoutError::PlotCount { table: 2, home: 3 }),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "table.ron: places: 2 Plots, but home.ron shelf.plots is 3"
+        );
+        assert!(matches!(
+            check_table_plots(None, 1),
+            Err(TableLayoutError::PlotCount { table: 2, home: 1 })
+        ));
     }
 
     #[test]
@@ -1302,5 +1720,160 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    #[test]
+    fn the_flagships_slide_from_the_rim_at_dawn_of_day_eleven_to_the_ring_at_dawn_of_day_fifteen() {
+        assert_eq!(slide_pm(dawn_of(11) - 1, 11, 15), 0);
+        assert_eq!(slide_pm(dawn_of(11), 11, 15), 0);
+        assert_eq!(slide_pm(dawn_of(13), 11, 15), 500);
+        assert_eq!(slide_pm(dawn_of(15), 11, 15), 1000);
+        assert_eq!(slide_pm(dawn_of(15) + 999, 11, 15), 1000);
+        assert_eq!(slide_pm(dawn_of(15), 15, 15), 1000);
+        assert_eq!(slide_point([0.0, 0.0], [100.0, -40.0], 500), [50.0, -20.0]);
+    }
+
+    #[test]
+    fn a_slide_truncates_its_thousandths_and_a_late_start_is_already_over() {
+        // One tick of a four-day slide is 1000 / 960 thousandths, truncated to 1.
+        assert_eq!(slide_pm(dawn_of(11) + 1, 11, 15), 1);
+        assert_eq!(slide_pm(0, 16, 15), 1000);
+        assert_eq!(slide_point([10.0, 20.0], [30.0, 60.0], 0), [10.0, 20.0]);
+        assert_eq!(slide_point([10.0, 20.0], [30.0, 60.0], 1000), [30.0, 60.0]);
+    }
+
+    #[test]
+    fn the_builtin_table_has_the_m12_flagships_and_vault_cards() {
+        let table = builtin_table();
+        let slides: Vec<_> = table
+            .fallow
+            .flagships
+            .iter()
+            .map(|flagship| (flagship.rim, flagship.ring))
+            .collect();
+        assert_eq!(
+            slides,
+            [
+                ([1_280, -250], [1_360, -250]),
+                ([1_720, -250], [1_640, -250])
+            ]
+        );
+        assert_eq!(table.fallow.ring_radius_m(), 140.0);
+        assert_eq!(table.vault.card_offsets, [[0, 0, 56], [0, 0, 38]]);
+    }
+
+    #[test]
+    fn malformed_m12_values_name_their_field() {
+        for (replacements, field) in [
+            (
+                &[("ring: (1640, -250)", "ring: (1641, -250)")][..],
+                "fallow.flagships[1].ring",
+            ),
+            (
+                &[
+                    ("ring: (1360, -250)", "ring: (1380, -250)"),
+                    ("ring: (1640, -250)", "ring: (1620, -250)"),
+                ],
+                "fallow.flagships[0].ring",
+            ),
+            (
+                &[("rim: (1720, -250)", "rim: (1640, -250)")],
+                "fallow.flagships[1].rim",
+            ),
+            (&[("(0, 0, 38)", "(0, 0, 0)")], "vault.card_offsets[1]"),
+            (&[("(0, 0, 38)", "(0, 0, 56)")], "vault.card_offsets"),
+        ] {
+            let text =
+                replacements
+                    .iter()
+                    .fold(TABLE_RON.to_owned(), |text, (original, replacement)| {
+                        assert!(text.contains(original), "{original}");
+                        text.replacen(original, replacement, 1)
+                    });
+            let error = parse_table(&text).unwrap_err();
+            assert!(
+                matches!(&error, TableLayoutError::InvalidField { field: name, .. } if name == field),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn m12_layout_fields_are_required_and_hold_two_each() {
+        for (original, replacement, field) in [
+            (
+                "card_offsets: ((0, 0, 56), (0, 0, 38)),",
+                "",
+                "card_offsets",
+            ),
+            (
+                "card_offsets: ((0, 0, 56), (0, 0, 38)),",
+                "card_offsets: ((0, 0, 56)),",
+                "length 2",
+            ),
+            ("flagships: (", "fleet: (", "fleet"),
+            ("(rim: (1280, -250)", "(rim: (1280, -250), mast: 1", "mast"),
+        ] {
+            assert!(TABLE_RON.contains(original), "{original}");
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1))
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with("table.ron: (parse):"), "{error}");
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    /// Whether `p` lies on `b`'s footprint, its edge included.
+    fn inside(b: &PlaceBox, p: [f32; 2]) -> bool {
+        (0..2).all(|axis| (p[axis] - b.centre_m[axis] as f32).abs() <= b.size_m[axis] as f32 / 2.0)
+    }
+
+    #[test]
+    fn the_cradle_holds_twenty_six_rigs_inside_its_walls() {
+        let l = builtin_table();
+        let rigs = cradle_rigs(&l);
+        assert_eq!((rigs.len(), l.cradle.rigs, l.cradle.rig_cols), (26, 26, 13));
+        assert!(rigs.iter().all(|p| inside(l.place_box(Place::Cradle), *p)));
+        // Two rows of 13, one rig to a cell: no two rigs share a point.
+        let mut points: Vec<_> = rigs.iter().map(|p| p.map(f32::to_bits)).collect();
+        points.sort_unstable();
+        points.dedup();
+        assert_eq!(points.len(), 26);
+        // Row by row from the north west: rig 13 starts the second row under rig 0.
+        assert_eq!((rigs[0][1], rigs[13][1]), (5.0, 55.0));
+        assert_eq!(rigs[13][0], rigs[0][0]);
+        assert!(rigs[0][0] < rigs[12][0]);
+        assert!(inside(
+            l.place_box(Place::Cradle),
+            l.cradle.door.map(|m| m as f32)
+        ));
+    }
+
+    #[test]
+    fn a_cradle_with_no_columns_or_a_door_off_its_footprint_is_refused_naming_the_field() {
+        for (original, replacement, field) in [
+            ("rig_cols: 13", "rig_cols: 0", "cradle.rig_cols"),
+            ("door: (330, 80)", "door: (330, 81)", "cradle.door"),
+            ("door: (330, 80)", "door: (249, 30)", "cradle.door"),
+        ] {
+            assert!(TABLE_RON.contains(original), "{original}");
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            assert!(
+                matches!(&error, TableLayoutError::InvalidField { field: name, .. } if name == field),
+                "{error}"
+            );
+        }
+        // The footprint's edge counts as inside.
+        for door in ["door: (250, -20)", "door: (410, 80)"] {
+            let text = TABLE_RON.replacen("door: (330, 80)", door, 1);
+            assert!(parse_table(&text).is_ok(), "{door}");
+        }
+        let error = parse_table(&TABLE_RON.replacen("rig_cols: 13, ", "", 1))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("table.ron: (parse):") && error.contains("rig_cols"),
+            "{error}"
+        );
     }
 }

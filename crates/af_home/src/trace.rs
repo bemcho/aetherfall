@@ -4,11 +4,12 @@ use crate::{
     sim::{HomeSetup, HomeSim},
     time::HomeTick,
 };
+use af_cards::pack::SlicePack;
 use af_sim::trace::hash_line;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt::Write as _;
 
-pub const HOME_LAYOUT_VERSION: u32 = 6;
+pub const HOME_LAYOUT_VERSION: u32 = 7;
 const PREFIX: &str = "aetherfall-home-log 1 data=";
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct HomeLog {
@@ -123,8 +124,13 @@ pub fn replay_steps(
     }
 }
 
-pub fn run_log(data: HomeData, log: &HomeLog, until: HomeTick) -> Vec<String> {
-    let mut sim = HomeSim::new(data, &log.setup).unwrap_or_else(|e| panic!("{e}"));
+pub fn run_log(
+    data: HomeData,
+    pack: Option<SlicePack>,
+    log: &HomeLog,
+    until: HomeTick,
+) -> Vec<String> {
+    let mut sim = HomeSim::new(data, &log.setup, pack).unwrap_or_else(|e| panic!("{e}"));
     let mut lines = vec![];
     replay_steps(&mut sim, log, until, |before, sim| {
         lines.extend(hash_line_after(before, sim));
@@ -164,7 +170,7 @@ mod tests {
         testkit,
         time::dusk_of,
     };
-    use af_cards::use_row::Area;
+    use af_cards::{testkit::test_pack, use_row::Area};
     use af_sim::ids::Faction;
     fn log() -> HomeLog {
         HomeLog::new(
@@ -199,6 +205,19 @@ mod tests {
         assert_eq!(HomeLog::from_text(&text).unwrap(), log);
     }
     #[test]
+    fn a_home_log_carries_its_pack_hash() {
+        let sim = testkit::home_with(HomeData::builtin().unwrap(), log().setup, Some(test_pack()));
+        let pack_hash = sim.pack().map(|p| p.pack.content_hash.clone());
+        let log = HomeLog::new(sim.data().hash(), pack_hash, sim.setup().clone());
+        let text = log.to_text();
+        let header = text.lines().next().unwrap();
+        assert!(
+            header.ends_with(&format!(" pack={}", test_pack().pack.content_hash)),
+            "{header}"
+        );
+        assert_eq!(HomeLog::from_text(&text).unwrap(), log);
+    }
+    #[test]
     fn a_home_log_with_a_bad_line_names_it() {
         assert!(HomeLog::from_text("bad").unwrap_err().contains("line 1"));
         assert!(
@@ -215,14 +234,14 @@ mod tests {
     fn hash_lines_come_every_60_ticks_and_never_for_tick_0() {
         let mut log = log();
         log.push(dismiss(1, Prompt::StartCard));
-        let lines = run_log(HomeData::builtin().unwrap(), &log, 150);
+        let lines = run_log(HomeData::builtin().unwrap(), None, &log, 150);
         assert_eq!(lines.len(), 2);
         assert!(lines[0].starts_with("60 "));
         assert!(lines[1].starts_with("120 "));
     }
     #[test]
     fn run_log_stops_at_the_start_card_when_the_log_does_not_dismiss_it() {
-        assert!(run_log(HomeData::builtin().unwrap(), &log(), 720).is_empty());
+        assert!(run_log(HomeData::builtin().unwrap(), None, &log(), 720).is_empty());
     }
     #[test]
     fn a_refusal_and_an_unreachable_future_command_cannot_repeat_a_held_tick() {
@@ -231,13 +250,13 @@ mod tests {
         let mut log = log();
         log.push(dismiss(1, Prompt::Say));
         log.push(dismiss(2, Prompt::StartCard));
-        let lines = run_log(data, &log, 720);
+        let lines = run_log(data, None, &log, 720);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("1 "));
     }
     #[test]
     fn run_to_block_stops_at_a_block_or_after_the_limit() {
-        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log().setup).unwrap();
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log().setup, None).unwrap();
         run_to_block(&mut sim, 100);
         assert_eq!(sim.tick(), 1);
         sim.step(&[dismiss(1, Prompt::StartCard)]);
@@ -265,13 +284,13 @@ mod tests {
         let tick = sim.tick();
         run_to_block(&mut sim, 1_000);
         assert_eq!(sim.tick(), tick);
-        let lines = run_log(HomeData::builtin().unwrap(), &log, dusk_of(46));
+        let lines = run_log(HomeData::builtin().unwrap(), None, &log, dusk_of(46));
         let last = lines.last().expect("a month of hash lines");
         assert_eq!(*last, hash_line(10_800, hash_at_10_800(&log)));
     }
     /// The state hash a replay of `log` reaches at tick 10,800, the dawn of day 46.
     fn hash_at_10_800(log: &HomeLog) -> u64 {
-        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+        let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
         replay_steps(&mut sim, log, 10_800, |_, _| {});
         assert_eq!(sim.tick(), 10_800);
         sim.state_hash()

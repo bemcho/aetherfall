@@ -12,7 +12,8 @@ use bevy::{
 };
 
 use crate::AppState;
-use crate::home::scene::{HallView, SELECTED_HALL};
+use crate::home::layout::Place;
+use crate::home::scene::{PlaceView, SELECTED_HALL};
 
 const ATLAS_SIZE: u32 = 2048;
 const CELL_SIZE: f32 = 512.0;
@@ -171,7 +172,7 @@ fn apply_surfaces(
     mut surfaces: Query<(
         &Surface,
         &mut MeshMaterial3d<StandardMaterial>,
-        Has<HallView>,
+        Option<&PlaceView>,
     )>,
 ) {
     let Some(support) = support else {
@@ -193,27 +194,27 @@ fn apply_surfaces(
     let masonry = masonry.ready(&images, &mut materials);
     let metal = metal.ready(&images, &mut materials);
     // Keep the spawned grey material until all three maps for that finish are usable.
-    for (surface, mut material, hall) in &mut surfaces {
+    for (surface, mut material, place) in &mut surfaces {
         let ready = match surface {
             Surface::Masonry | Surface::Ashlar => masonry,
             Surface::Bronze => metal,
         };
         let Some(ready) = ready else { continue };
-        if hall {
-            finish_hall(&mut materials, &material.0, ready);
+        if matches!(place, Some(PlaceView(Place::BenchHall(_) | Place::Vault))) {
+            finish_private_material(&mut materials, &material.0, ready);
         } else if material.0 != *ready {
             material.0 = ready.clone();
         }
     }
 }
 
-// Selection edits the hall's private material. Never give it the shared deck handle.
-fn finish_hall(
+// Keep hall selection and Vault light on their own materials, off the shared deck.
+fn finish_private_material(
     materials: &mut Assets<StandardMaterial>,
-    hall: &Handle<StandardMaterial>,
+    private: &Handle<StandardMaterial>,
     atlas: &Handle<StandardMaterial>,
 ) {
-    let Some(current) = materials.get(hall) else {
+    let Some(current) = materials.get(private) else {
         return;
     };
     if current.base_color_texture.is_some() {
@@ -225,7 +226,8 @@ fn finish_hall(
     if current.base_color == SELECTED_HALL {
         finish.base_color = SELECTED_HALL;
     }
-    *materials.get_mut(hall).unwrap() = finish;
+    finish.emissive = current.emissive;
+    *materials.get_mut(private).unwrap() = finish;
 }
 
 #[cfg(test)]
@@ -243,10 +245,16 @@ mod tests {
         });
         let selected = materials.add(SELECTED_HALL);
         let idle = materials.add(crate::home::scene::PLACE_GREY);
-        for hall in [&selected, &idle] {
-            finish_hall(&mut materials, hall, &atlas);
-            assert!(materials.get(hall).unwrap().base_color_texture.is_some());
+        let vault = materials.add(StandardMaterial {
+            emissive: LinearRgba::WHITE,
+            ..default()
+        });
+        for handle in [&selected, &idle, &vault] {
+            finish_private_material(&mut materials, handle, &atlas);
+            assert!(materials.get(handle).unwrap().base_color_texture.is_some());
         }
+        assert_eq!(materials.get(&vault).unwrap().emissive, LinearRgba::WHITE);
+        assert_eq!(materials.get(&atlas).unwrap().emissive, LinearRgba::BLACK);
         assert_eq!(materials.get(&selected).unwrap().base_color, SELECTED_HALL);
         assert_eq!(materials.get(&idle).unwrap().base_color, Color::WHITE);
         assert_eq!(materials.get(&atlas).unwrap().base_color, Color::WHITE);

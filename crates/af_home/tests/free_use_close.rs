@@ -72,7 +72,7 @@ fn free_use_close_events_and_end_state() {
     assert_eq!(s.aether, aether(1_030));
     assert_eq!(
         s.aims.iter().map(|a| a.met).collect::<Vec<_>>(),
-        [false, true, true]
+        [false, true, true, false]
     );
     let trust = &sim.ledger().trust;
     assert_eq!((trust.tidewardens, trust.ironcrown), (51, 51));
@@ -81,7 +81,7 @@ fn free_use_close_events_and_end_state() {
 #[test]
 fn the_staged_save_free_use_d46_waits_at_the_close_with_one_free_and_one_paid_button() {
     let save = read_save(&crate_path("../../data/home/saves/free_use_d46.ron")).unwrap();
-    let sim = HomeSim::from_save(HomeData::builtin().unwrap(), save).unwrap();
+    let sim = HomeSim::from_save(HomeData::builtin().unwrap(), save, None).unwrap();
     assert!(sim.blocked() && sim.day() == 46);
     assert_eq!(
         sim.buttons()
@@ -173,7 +173,7 @@ fn print_text(tag: &str, text: &str) {
 #[ignore = "prints the free_use_close recording and the staged-save log free_use_d46"]
 fn record_free_use() {
     let close_log = free_use_close_log();
-    let hashes = run_log(HomeData::builtin().unwrap(), &close_log, dusk_of(46));
+    let hashes = run_log(HomeData::builtin().unwrap(), None, &close_log, dusk_of(46));
     print_text("free_use_close.log", &close_log.to_text());
     print_text("free_use_close.hashes", &home_hashes_text(&hashes));
     print_text("free_use_d46.log", &free_use_d46_log().to_text());

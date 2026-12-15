@@ -1,4 +1,5 @@
-//! Read-only projections for the Home Table, and the hall rings and labels that show them live.
+//! Read-only projections for the Home Table, and the hall rings and labels and the Garden shelves
+//! that show them live.
 
 use std::f32::consts::TAU;
 
@@ -6,19 +7,25 @@ use super::{
     HomeScene, HomeSystems,
     driver::{HomeGame, HomeLook},
     layout::{Place, RingLayout, TableLayout},
-    scene::{box_size, label_at, map_point, mesh_box},
+    scene::{
+        PLACE_GREY, box_size, grounded_box, label_at, map_point, mesh_box, outline_bars, plot_top,
+    },
     text::{HomeText, area_name},
 };
 use crate::{AppState, ui_theme::UiTheme};
-use af_cards::use_row::Area;
+use af_cards::{
+    tree::{Playable, TreeEntry},
+    use_row::Area,
+};
 use af_home::{
     data::HomeData,
     ids::{BenchId, PlotId},
-    ledger::{DiscoveryState, Job},
+    jobs::JobChoice,
+    ledger::{DiscoveryState, Job, Project},
     sim::HomeSim,
     time::BenchDays,
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 // A ring counts in brass on slate; an idle Bench's waiting segments sink to the panel colour.
 const RING_LIT: Color = UiTheme::ACCENT;
@@ -27,6 +34,10 @@ const RING_DIMMED: Color = UiTheme::PANEL_BG;
 // Each segment fills this share of its arc, so the gaps can be counted.
 const SEGMENT_FILL: f32 = 0.7;
 const SEGMENT_THICKNESS_M: f32 = 2.0;
+// A placed shelf is a pale outline on its Plot; a built one is a box in the places' grey.
+const PLACED_SHELF: Color = Color::srgb(0.78, 0.78, 0.74);
+// A shelf's label stands this far over the shelf, clear of the Plot's own label.
+const SHELF_LABEL_RISE_M: f32 = 30.0;
 
 pub fn ring_lit(done: BenchDays, needed: BenchDays, segments: u16) -> u16 {
     if needed == 0 {
@@ -58,7 +69,7 @@ pub fn hall_lines(sim: &HomeSim, text: &HomeText, segments: u16) -> [HallLine; 2
                 None
             }
         });
-        let number = (u16::from(bench.id.0) + 1).to_string();
+        let number = bench_number(bench.id);
         let (line, ring_lit) = match project {
             Some(project) => {
                 let key = if project.bench.is_some() {
@@ -153,8 +164,10 @@ impl RingMaterials {
 }
 
 /// Spawns the hall rings and labels on entering Home, then keeps them to the ledger in
-/// `HomeSystems::Sync`, only on frames where the Home game changed.
+/// `HomeSystems::Sync`, only on frames where the Home game changed. The Garden shelves follow
+/// the ledger the same way.
 pub(super) fn add_hall_views(app: &mut App) {
+    add_shelf_views(app);
     app.add_systems(
         OnEnter(AppState::Home),
         spawn_hall_views.run_if(resource_exists::<HomeGame>),
@@ -312,19 +325,19 @@ pub struct ShelfView {
     pub line: String,
 }
 
-pub fn shelf_views(sim: &HomeSim, _text: &HomeText) -> Vec<ShelfView> {
+pub fn shelf_views(sim: &HomeSim, text: &HomeText) -> Vec<ShelfView> {
     let delay = sim.data().shelf.appears_after_days;
     let mut views: Vec<_> = sim
         .ledger()
         .shelves
         .iter()
         .map(|shelf| {
-            // The shelf text keys arrive with the rest of the Table wiring.
             let line = if shelf.built {
-                "Garden shelf".into()
+                text.line("shelf.built").to_owned()
             } else {
                 let ready_day = shelf.placed_day + delay;
-                format!("Garden shelf: ready on day {ready_day}")
+                text.line("shelf.placed")
+                    .replace("{day}", &ready_day.to_string())
             };
             ShelfView {
                 plot: shelf.plot,
@@ -335,6 +348,248 @@ pub fn shelf_views(sim: &HomeSim, _text: &HomeText) -> Vec<ShelfView> {
         .collect();
     views.sort_unstable_by_key(|view| view.plot);
     views
+}
+
+/// A Garden shelf on its Plot (V2 L1528): a flat outline until it is built, then a grey box.
+#[derive(Component, Debug, PartialEq, Eq)]
+pub struct ShelfProp {
+    pub plot: PlotId,
+    pub built: bool,
+}
+
+/// The label over a Garden shelf, with its `shelf_views` line.
+#[derive(Component)]
+pub struct ShelfLabel;
+
+/// The shelf views the Table shows now; the shelves are drawn again only when these change.
+#[derive(Resource, Default)]
+struct ShownShelves(Vec<ShelfView>);
+
+/// Draws the ledger's shelves on entering Home and again whenever their views change.
+fn add_shelf_views(app: &mut App) {
+    app.init_resource::<ShownShelves>()
+        .add_systems(
+            OnEnter(AppState::Home),
+            (
+                forget_shown_shelves,
+                show_shelves.run_if(resource_exists::<HomeGame>),
+            )
+                .chain(),
+        )
+        .add_systems(
+            Update,
+            show_shelves
+                .in_set(HomeSystems::Sync)
+                .run_if(resource_exists_and_changed::<HomeGame>),
+        );
+}
+
+/// The shelves drawn before despawned with the scene, so a new entry draws them all.
+fn forget_shown_shelves(mut shown: ResMut<ShownShelves>) {
+    shown.0.clear();
+}
+
+fn show_shelves(
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    mut shown: ResMut<ShownShelves>,
+    mut painter: ShelfPainter,
+) {
+    let views = shelf_views(&game.sim, &look.text);
+    if views != shown.0 {
+        painter.paint(&look.table, &views);
+        shown.0 = views;
+    }
+}
+
+/// A shelf prop or its label: what a repaint of the shelves clears.
+type IsDrawnShelf = Or<(With<ShelfProp>, With<ShelfLabel>)>;
+
+/// What drawing the shelves needs: the drawn shelves to clear, and the meshes, materials and
+/// theme for the new ones.
+#[derive(SystemParam)]
+struct ShelfPainter<'w, 's> {
+    commands: Commands<'w, 's>,
+    drawn: Query<'w, 's, Entity, IsDrawnShelf>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    theme: Res<'w, UiTheme>,
+}
+
+impl ShelfPainter<'_, '_> {
+    /// Replaces the drawn shelves with one prop and one label per view.
+    fn paint(&mut self, table: &TableLayout, views: &[ShelfView]) {
+        for entity in &self.drawn {
+            self.commands.entity(entity).despawn();
+        }
+        let cube = self.meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        let built = self.materials.add(PLACE_GREY);
+        let placed = self.materials.add(PLACED_SHELF);
+        let size = box_size(table.shelf_box_m);
+        for view in views {
+            let foot = plot_top(table, view.plot);
+            let parts = if view.built {
+                vec![mesh_box(&cube, &built, grounded_box(foot, size))]
+            } else {
+                outline_bars(foot, [size.x, size.z])
+                    .map(|bar| mesh_box(&cube, &placed, bar))
+                    .into()
+            };
+            self.commands
+                .spawn((
+                    ShelfProp {
+                        plot: view.plot,
+                        built: view.built,
+                    },
+                    HomeScene,
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                ))
+                .with_children(|prop| {
+                    for part in parts {
+                        prop.spawn(part);
+                    }
+                });
+            let over = foot + Vec3::Y * (size.y + SHELF_LABEL_RISE_M);
+            self.commands.spawn((
+                ShelfLabel,
+                HomeScene,
+                label_at(over, &self.theme, &view.line, UiTheme::PRIMARY_TEXT),
+            ));
+        }
+    }
+}
+
+/// One card on the tree wall: its id and tier, name, state in words, the common use's text and
+/// the areas its uses name (M10 Task 11, MOCK TreeWall).
+#[derive(Debug, PartialEq, Eq)]
+pub struct CardView {
+    pub id: String,
+    pub name: String,
+    pub tier: u8,
+    pub state_line: String,
+    pub body: String,
+    pub areas: Vec<Area>,
+    pub can_pick_up: bool,
+}
+
+/// The tree wall's cards, in `tree_pla.ron` order.
+pub fn tree_cards(sim: &HomeSim, text: &HomeText) -> Vec<CardView> {
+    sim.data()
+        .tree
+        .iter()
+        .map(|entry| card_view(sim, entry, text))
+        .collect()
+}
+
+/// Whether some Bench offers the research of `discovery` now, so its card can be picked up (R22).
+pub fn can_pick_up(sim: &HomeSim, discovery: &str) -> bool {
+    let research = JobChoice::Research {
+        discovery: discovery.to_owned(),
+    };
+    sim.ledger()
+        .benches
+        .iter()
+        .any(|bench| sim.offers(bench.id).contains(&research))
+}
+
+/// Whether a card is data only this Month: lit but locked, never picked up (V2 L3381).
+pub fn is_locked(data: &HomeData, discovery: &str) -> bool {
+    data.entry(discovery)
+        .is_some_and(|entry| entry.first_playable == Playable::DataOnly)
+}
+
+/// The Tier 2 header, with Long Count's price and length from its tree row.
+pub fn tier2_header(data: &HomeData, text: &HomeText) -> String {
+    let long_count = data
+        .entry(&data.jobs.long_count.discovery)
+        .expect("validated research row");
+    let cost = long_count.cost.expect("a researched discovery has a cost");
+    text.line("tree_wall.tier2")
+        .replace("{aether}", &cost.aether.to_string())
+        .replace("{days}", &cost.bench_days.to_string())
+}
+
+/// A drop target's name: "Bench 1 - Bench hall 1".
+pub fn target_name(bench: BenchId, text: &HomeText) -> String {
+    text.line("tree_wall.target")
+        .replace("{bench}", &bench_number(bench))
+}
+
+fn card_view(sim: &HomeSim, entry: &TreeEntry, text: &HomeText) -> CardView {
+    let state = sim.ledger().discoveries[&entry.id];
+    CardView {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        tier: entry.tier,
+        state_line: card_state_line(sim, entry, state, text),
+        body: entry.common_use.first_use.clone(),
+        areas: card_areas(entry, state),
+        can_pick_up: can_pick_up(sim, &entry.id),
+    }
+}
+
+/// The card's state in words, so dim colour is only a second cue (V3 L422).
+fn card_state_line(
+    sim: &HomeSim,
+    entry: &TreeEntry,
+    state: DiscoveryState,
+    text: &HomeText,
+) -> String {
+    if is_locked(sim.data(), &entry.id) {
+        return text.line("tree_wall.locked").to_owned();
+    }
+    match state {
+        DiscoveryState::Free => text.line("tree_wall.held").to_owned(),
+        DiscoveryState::Open => text.line("tree_wall.open").to_owned(),
+        DiscoveryState::Running => running_line(research_project(sim, &entry.id), text),
+        DiscoveryState::Proved
+        | DiscoveryState::Sealed
+        | DiscoveryState::Docketed
+        | DiscoveryState::Weighed
+        | DiscoveryState::Covenanted => text.line("tree_wall.proved").to_owned(),
+    }
+}
+
+/// "Running - Bench 1, 3 of 10", or "Running - paused, 3 of 10" while it has no Bench.
+fn running_line(project: &Project, text: &HomeText) -> String {
+    let line = match project.bench {
+        Some(bench) => text
+            .line("tree_wall.running")
+            .replace("{bench}", &bench_number(bench)),
+        None => text.line("tree_wall.paused").to_owned(),
+    };
+    line.replace("{done}", &project.done.to_string())
+        .replace("{needed}", &project.needed.to_string())
+}
+
+fn research_project<'a>(sim: &'a HomeSim, discovery: &str) -> &'a Project {
+    let research = Job::Research {
+        discovery: discovery.to_owned(),
+    };
+    sim.ledger()
+        .projects
+        .values()
+        .find(|project| project.job == research)
+        .expect("a running discovery has its research project")
+}
+
+/// The areas a card's uses name, in row order. A held card is already known: it names none.
+fn card_areas(entry: &TreeEntry, state: DiscoveryState) -> Vec<Area> {
+    if state == DiscoveryState::Free {
+        return Vec::new();
+    }
+    let mut areas = Vec::new();
+    for area in entry.uses.iter().map(|row| row.area) {
+        if area != Area::Common && !areas.contains(&area) {
+            areas.push(area);
+        }
+    }
+    areas
+}
+
+fn bench_number(bench: BenchId) -> String {
+    (u16::from(bench.0) + 1).to_string()
 }
 
 #[cfg(test)]
@@ -360,6 +615,76 @@ mod tests {
             }"#,
         )
         .unwrap()
+    }
+
+    const LONG_COUNT: usize = 5;
+    const STORM_SALT: usize = 6;
+
+    #[test]
+    fn the_tree_wall_lists_seven_cards_and_only_long_count_can_be_picked_up() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        let text = HomeText::builtin().unwrap();
+        let cards = tree_cards(&sim, &text);
+
+        let ids: Vec<&str> = cards.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "PLA-1a", "PLA-1b", "PLA-1c", "PLA-2a", "PLA-2b", "PLA-2c", "PLA-2d"
+            ]
+        );
+        let pickable: Vec<&str> = cards
+            .iter()
+            .filter(|card| card.can_pick_up)
+            .map(|card| card.id.as_str())
+            .collect();
+        assert_eq!(pickable, ["PLA-2c"]);
+
+        let held = &cards[0];
+        assert_eq!(held.state_line, text.line("tree_wall.held"));
+        assert_eq!(
+            held.body,
+            "The tide timer in every match; the Count House bell."
+        );
+        assert!(held.areas.is_empty());
+        let long_count = &cards[LONG_COUNT];
+        assert_eq!(long_count.state_line, text.line("tree_wall.open"));
+        assert_eq!(
+            long_count.areas,
+            [Area::People, Area::Planet, Area::Science]
+        );
+        let storm_salt = &cards[STORM_SALT];
+        assert_eq!(storm_salt.state_line, text.line("tree_wall.locked"));
+        assert_eq!(storm_salt.areas, [Area::War, Area::Science, Area::Planet]);
+    }
+
+    #[test]
+    fn after_the_assign_long_count_reads_running() {
+        let mut sim = home();
+        let text = HomeText::builtin().unwrap();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dawn_of(4) + 1);
+
+        let running = &tree_cards(&sim, &text)[LONG_COUNT];
+        assert_eq!(running.state_line, "Running - Bench 1, 3 of 10");
+        assert!(!running.can_pick_up);
+
+        act(&mut sim, HomeAction::Stop { bench: BenchId(0) });
+        let paused = &tree_cards(&sim, &text)[LONG_COUNT];
+        assert_eq!(paused.state_line, "Running - paused, 3 of 10");
+        assert!(paused.can_pick_up, "a paused Long Count is offered again");
+    }
+
+    #[test]
+    fn the_tier_2_header_and_the_targets_read_their_figures_from_data() {
+        let sim = home();
+        let text = HomeText::builtin().unwrap();
+        assert_eq!(
+            tier2_header(sim.data(), &text),
+            "Tier 2 - an open card costs 200 Aether, 10 bench-days"
+        );
+        assert_eq!(target_name(BenchId(1), &text), "Bench 2 - Bench hall 2");
     }
 
     #[test]
@@ -615,6 +940,7 @@ mod tests {
                 age_seed: 1,
                 fast_from_start: false,
             },
+            None,
         );
         let text = HomeText::builtin().unwrap();
         dismiss_start_card(&mut sim);

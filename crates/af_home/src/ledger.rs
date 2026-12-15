@@ -2,10 +2,14 @@ use crate::{
     command::Prompt,
     ids::{BenchId, PerFaction, PlotId, ProjectId},
     measures::{BuildFrom, CauseLine, Measures},
+    question::QuestionJob,
     time::{BenchDays, Day, HomeTick},
     weighing::{ResultName, WeighingReport},
 };
-use af_cards::use_row::{Area, Field};
+use af_cards::{
+    pack::PackStamp,
+    use_row::{Area, Field},
+};
 use af_sim::{fixed::Aether60, ids::Faction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +53,15 @@ pub struct Ledger {
     pub tally_line: Option<TallyLine>,
     // M14. "Close the Month" pressed.
     pub closed: bool,
+    // M16. The seed and the installed pack are fixed when the home is created.
+    pub age_seed: u64,
+    pub pack: Option<PackStamp>,
+    /// One question per save in the slice (HA 3.4).
+    pub question: Option<QuestionJob>,
+    /// Trials drawn in this save by field and tier.
+    pub draws: BTreeMap<(Field, u8), u32>,
+    /// Card ids shown as leads or proved.
+    pub cards_met: BTreeSet<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum DiscoveryState {
@@ -293,6 +306,29 @@ mod tests {
     }
 
     #[test]
+    fn a_new_home_records_the_age_seed_and_the_pack_stamp() {
+        let pack = af_cards::pack::builtin_slice().unwrap();
+        let setup = HomeSetup {
+            age_seed: 0x0A37_F0E5_D00D_2026,
+            fast_from_start: false,
+        };
+        let sim = HomeSim::new(HomeData::builtin().unwrap(), &setup, Some(pack.clone())).unwrap();
+        let ledger = sim.ledger();
+        assert_eq!(ledger.age_seed, 0x0A37_F0E5_D00D_2026);
+        assert_eq!(ledger.pack, Some(pack.stamp()));
+        assert_eq!(sim.pack().map(|p| p.stamp()), Some(pack.stamp()));
+        assert_eq!(ledger.question, None);
+        assert!(ledger.draws.is_empty() && ledger.cards_met.is_empty());
+    }
+
+    #[test]
+    fn a_new_home_without_a_pack_has_no_stamp() {
+        let sim = testkit::home();
+        assert_eq!(sim.ledger().pack, None);
+        assert!(sim.pack().is_none());
+    }
+
+    #[test]
     fn a_new_home_starts_with_400_aether_two_idle_benches_and_the_held_rows_free() {
         let sim = HomeSim::new(
             HomeData::builtin().unwrap(),
@@ -300,6 +336,7 @@ mod tests {
                 age_seed: 1,
                 fast_from_start: false,
             },
+            None,
         )
         .unwrap();
         let l = sim.ledger();

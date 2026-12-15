@@ -1,5 +1,6 @@
 //! The Month's summary card as a model: the Say, the measures at the start and the end, the
-//! three Aims and the Month's counts (HA 3.12, V2 L1552 and L1553).
+//! four Aims, the Month's counts, the sealed card and the Age seed (HA 3.12, V2 L1552 and L1553,
+//! V3 L6060 and L6061).
 
 use crate::{
     data::{AimRules, HomeData},
@@ -14,12 +15,13 @@ use af_sim::{
     ids::Faction,
 };
 
-/// The targets the start card sets for the end of the Month (V2 L1552).
+/// The targets the start card sets for the end of the Month (V2 L1552, V3 L6060).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Aim {
     Hearth,
     Guard,
     Purse,
+    Question,
 }
 
 impl Aim {
@@ -29,6 +31,7 @@ impl Aim {
             Self::Hearth => "hearth",
             Self::Guard => "guard",
             Self::Purse => "purse",
+            Self::Question => "question",
         }
     }
 }
@@ -59,6 +62,9 @@ pub struct Summary {
     pub tally: Option<TallyLine>,
     /// Always 0 in the slice; shown as "Soundings built: 0 of 3" (H37).
     pub soundings_built: u8,
+    /// The proved card's id, "Sealed for next Month" (V3 L6061).
+    pub sealed: Option<String>,
+    pub age_seed: u64,
 }
 
 /// The summary of a closed Month; `None` until "Close the Month" is pressed.
@@ -67,17 +73,20 @@ pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
     if !ledger.closed {
         return None;
     }
+    let sealed = sealed_card(ledger);
+    let mut aims = aim_results(
+        &ledger.measures,
+        ledger.aether,
+        purse_target(state, data),
+        &data.aims,
+    );
+    aims.push(question_aim(sealed.as_deref()));
     Some(Summary {
         say: say_of(ledger),
         result: ledger.weighing.as_ref().and_then(|w| w.result),
         start: ledger.start_measures,
         end: ledger.measures,
-        aims: aim_results(
-            &ledger.measures,
-            ledger.aether,
-            purse_target(state, data),
-            &data.aims,
-        ),
+        aims,
         aether: ledger.aether,
         dissents: ledger.dissents,
         hands_lost: hands_lost_of(ledger),
@@ -85,12 +94,19 @@ pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
         mark: ledger.marks.iter().next().cloned(),
         tally: ledger.tally_line.clone(),
         soundings_built: 0,
+        sealed,
+        age_seed: ledger.age_seed,
     })
 }
 
-/// The whole Aether the purse Aim asks for. M16 lowers it once a question was funded (H21).
-pub fn purse_target(_state: &HomeState, data: &HomeData) -> i64 {
-    i64::from(data.aims.purse_aether)
+/// The whole Aether the purse Aim asks for, lowered once a question was funded (H21).
+pub fn purse_target(state: &HomeState, data: &HomeData) -> i64 {
+    let target = if state.ledger.question.is_some() {
+        data.aims.purse_with_question_aether
+    } else {
+        data.aims.purse_aether
+    };
+    i64::from(target)
 }
 
 /// The Hearth, Guard and Purse Aims, in that order (V2 L1552); the purse counts whole Aether.
@@ -107,6 +123,11 @@ pub fn aim_results(
     ]
 }
 
+/// "A question asked and answered": met once a card is proved (V3 L6060).
+fn question_aim(sealed: Option<&str>) -> AimResult {
+    aim_result(Aim::Question, sealed.is_some().into(), 1)
+}
+
 fn aim_result(aim: Aim, value: i64, target: i64) -> AimResult {
     AimResult {
         aim,
@@ -114,6 +135,12 @@ fn aim_result(aim: Aim, value: i64, target: i64) -> AimResult {
         target,
         met: value >= target,
     }
+}
+
+/// The picked card of a proved question.
+fn sealed_card(ledger: &Ledger) -> Option<String> {
+    let question = ledger.question.as_ref()?;
+    question.pick.clone().filter(|_| question.proved)
 }
 
 fn say_of(ledger: &Ledger) -> Option<(Faction, Area, String)> {
@@ -131,18 +158,27 @@ fn notes_pla_of(ledger: &Ledger) -> u16 {
     ledger.notes.get(&key).copied().unwrap_or(0)
 }
 
-/// The summary as plain lines for `af-headless` and the app log (HA 3.12). M16 and M18 append
-/// their lines after these and leave these unchanged.
+/// The Age seed as it is shown everywhere: "0x" and 16 upper-case hex digits (HA 3.12).
+pub fn format_seed(seed: u64) -> String {
+    format!("0x{seed:016X}")
+}
+
+/// The summary as plain lines for `af-headless` and the app log (HA 3.12): M14's lines, then
+/// M16's question, sealed card and Age seed.
 pub fn summary_lines(s: &Summary) -> Vec<String> {
     let mut lines = vec![say_line(s), result_line(s)];
     lines.extend(measure_lines(s));
-    lines.extend(s.aims.iter().map(aim_line));
+    let is_question = |a: &&AimResult| a.aim == Aim::Question;
+    lines.extend(s.aims.iter().filter(|a| !is_question(a)).map(aim_line));
     lines.push(format!("aether {}", s.aether / AETHER60_PER_AETHER));
     lines.push(per_faction_line("dissents", s.dissents));
     lines.push(per_faction_line("hands", s.hands_lost));
     lines.push(format!("notes PLA {}", s.notes_pla));
     lines.push(format!("mark {}", s.mark.as_deref().unwrap_or("none")));
     lines.push(tally_text(s.tally.as_ref()));
+    lines.extend(s.aims.iter().filter(is_question).map(aim_line));
+    lines.push(format!("sealed {}", s.sealed.as_deref().unwrap_or("none")));
+    lines.push(format!("age_seed {}", format_seed(s.age_seed)));
     lines
 }
 
@@ -339,7 +375,7 @@ mod tests {
             (s.start.hearth, s.start.guard, s.start.accord),
             (55, 60, 50)
         );
-        assert_eq!(s.aims.len(), 3);
+        assert_eq!(s.aims.len(), 4);
         assert_eq!(
             (
                 s.dissents.ironcrown,
@@ -373,12 +409,14 @@ mod tests {
             accord: 50,
         };
         let rules = HomeData::builtin().unwrap().aims;
+        let mut aims = aim_results(&at(58, 60), aether(299) + 59, 300, &rules);
+        aims.push(question_aim(Some("test:w2")));
         let s = Summary {
             say: Some((Faction::Tidewardens, Area::Science, "PLA-2c.Science".into())),
             result: Some(ResultName::WeighedClose),
             start: at(55, 60),
             end: at(58, 60),
-            aims: aim_results(&at(58, 60), aether(299) + 59, 300, &rules),
+            aims,
             aether: aether(299) + 59,
             dissents: PerFaction {
                 tidewardens: 0,
@@ -392,6 +430,8 @@ mod tests {
             mark: Some("Open Almanac".into()),
             tally: None,
             soundings_built: 0,
+            sealed: Some("test:w2".into()),
+            age_seed: 0x0A37_F0E5_D00D_2026,
         };
         assert_eq!(
             summary_lines(&s),
@@ -410,8 +450,17 @@ mod tests {
                 "notes PLA 3",
                 "mark Open Almanac",
                 "tally none",
+                "aim question 1 of 1 met",
+                "sealed test:w2",
+                "age_seed 0x0A37F0E5D00D2026",
             ]
         );
+    }
+
+    #[test]
+    fn the_age_seed_is_shown_as_16_upper_case_hex_digits() {
+        assert_eq!(format_seed(0x0A37_F0E5_D00D_2026), "0x0A37F0E5D00D2026"); // MOCK SummaryCard
+        assert_eq!(format_seed(1), "0x0000000000000001");
     }
 
     #[test]

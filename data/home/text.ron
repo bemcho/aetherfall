@@ -74,6 +74,9 @@
     "stack.days_left": (text: "{n} days left", source: "V2 L1935 to L1946"),
     "stack.day_left": (text: "1 day left", source: "V2 L1935 to L1946"),
     "stack.holder_you": (text: "{faction} (you)", draft: true, source: "V2 L1942; M11 Task 7, the player's own holder"),
+    "lamp_plate.discovery": (text: "{id} {discovery}, {area}: {use}", draft: true, source: "V2 L1925; M13 Task 13, the plate's discovery and use"),
+    "lamp_plate.say": (text: "Say: {faction}", draft: true, source: "V2 L1925; M13 Task 13, the plate's Say-holder"),
+    "lamp_plate.holders": (text: "First holders: {factions}", draft: true, source: "V2 L1925; M13 Task 13, the first holders' seals in words (HA section 8)"),
 
     "jobs.ask_question": (text: "Ask a question", source: "V3 ch. 11, L6054"),
     "jobs.mending_nets": (text: "Mending nets", source: "V2 L1539"),
@@ -305,6 +308,15 @@
     // The Tally Wall's line (V2 L2073; MOCK SayCard). The spec fixes the content, not the wording.
     "tally.head": (text: "{date}: {discovery}, {result}, {first} to {second}", draft: true, source: "V2 L2073; MOCK SayCard"),
     "tally.tender": (text: "{faction}: {area}, {use}", draft: true, source: "V2 L2073; MOCK SayCard"),
+    // The Vault's Tender cards, in the Tally Wall's Tender wording, and the toast when the Keepers or
+    // the rival file (M12 Task 10; V2 L1523, L1540, L1541).
+    "vault.by_keepers": (text: "{faction} (filed by the Keepers)", draft: true, source: "M12 Task 10; V2 L1523, L1540"),
+    "rival_line": (text: "Ironcrown files a rival Tender: Long Count for {area}, {use}.", draft: true, source: "M12, V2 L1541 asks for one scripted line"),
+    "keepers_line": (text: "No Tender came down by dawn. The Keepers file Planet for the Tidewardens.", draft: true, source: "M12"),
+    // The covenant use props on the Table and the board's line (M13 Task 12; tree B 4.4, V2 L1547).
+    "use_lines.PLA-2c.Science": (text: "Count House tables: Planetary research 20% faster", source: "V2 L3426"),
+    "trim_number": (text: "Relics trimmed this Month: {n}", draft: true, source: "V2 L3425; the number's meaning (n is the raised impostors) is M13 Task 12's"),
+    "board_lines.Open Almanac": (text: "Tide tables: posted", source: "V2 L1547"),
     // The day-16 Bench panel (M13 Task 11; MOCK SayCard, "Both Benches are free"; V2 L1569, R58).
     // The notes are keyed by job kind; a note shows only while a job of its kind is offered.
     "bench_panel.title": (text: "Both Benches are free", source: "V2 L1569; MOCK SayCard"),
@@ -316,4 +328,55 @@
     "bench_panel.notes.mending_nets": (text: "Mending nets pays {aether} Aether a round and can be repeated.", draft: true, source: "MOCK SayCard"),
     "bench_panel.notes.ready_use": (text: "A readied use is free when it opens; otherwise {aether} Aether.", draft: true, source: "MOCK SayCard; V2 L1550"),
     "bench_panel.notes.ask_question": (text: "Ask a question: weather, climate or giant planets, picked on the tree wall; two real findings at its Trial.", draft: true, source: "MOCK SayCard"),
+
+    // M14 Task 9: the Ready a use rows on the Bench panel (MOCK SayCard), the free-use panel once
+    // the lamp is out (no mockup; V2 L1550, L1578) and the lamp's plate when it is out (HA 4.7).
+    "ready_use_title": (text: "Ready a use: {use}", source: "MOCK SayCard"),
+    "ready_use_meta": (text: "{n} bench-days, banked against the locked use", source: "MOCK SayCard"),
+    "free_use_title": (text: "Free use", source: "V2 L1550"),
+    "free_use_note": (text: "Built at once. Gains at half, rounded down; losses in full.", draft: true, source: "V2 L1550"),
+    "free_use_later": (text: "Later", source: "M14 Task 9"),
+    "free_use_build": (text: "Build {use}", draft: true, source: "M14 Task 9, the button's title"),
+    "free_use_free": (text: "free (readied)", draft: true, source: "V2 L1550"),
+    "free_use_price": (text: "{n} Aether", source: "V2 L1550"),
+    "free_use_short": (text: "Not enough Aether", source: "M14 Task 9"),
+    "free_use_aether": (text: "Aether {delta} a day", draft: true, source: "V2 L1546, L1550"),
+    "free_use_no_measure": (text: "No measure moves.", draft: true, source: "V2 L1550 'Season Tables moves no measure'"),
+    "no_mark": (text: "No Mark.", source: "V2 L2026"),
+    "tables_effect": (text: "Every Bench job takes 20% fewer bench-days.", source: "V2 L1546"),
+    "lamp_out_plate": (text: "Out", draft: true, source: "M14 Task 9"),
+
+    // M14 Task 10: the close dialog at the dawn of day 46 and the plain summary after "Close the
+    // Month" (MOCK SummaryCard; V2 L1552, L1578). M18 replaces the summary with the full card.
+    "close_title": (text: "The Month closes", source: "MOCK SummaryCard"),
+    "close_button": (text: "Close the Month", source: "V2 L1578"),
+    "aim_hearth": (text: "Hearth {n} or more", source: "V2 L1552"),
+    "aim_guard": (text: "Guard {n} or more", source: "V2 L1552"),
+    "aim_purse": (text: "{n} Aether in the purse", source: "V2 L1552"),
+    "aim_met": (text: "met", source: "V2 L1552"),
+    "aim_missed": (text: "missed", source: "V2 L1552"),
+    "summary_say": (text: "The Say: {discovery}, named for {area} ({holder})", draft: true, source: "MOCK SummaryCard"),
+    "summary_measures_head": (text: "Measure, Day 1, Day 46", source: "MOCK SummaryCard"),
+    "summary_aims_head": (text: "Aims", source: "MOCK SummaryCard"),
+    "main_menu": (text: "Main menu", source: "M14 Task 10"),
+    // M16 Task 7: the summary's V3 lines, after M14's.
+    "aim_question": (text: "A question asked and answered", source: "V3 L6060"),
+    "sealed_line": (text: "Sealed for next Month: {name}", source: "V3 L6061"),
+    "age_seed_line": (text: "Age seed: {seed}", draft: true, source: "MOCK SummaryCard"),
+
+    // M13 Task 9: the save's alerts and the card a gate save opens on (HA 3.16, 3.26).
+    "save.failed": (text: "The Table could not be saved: {error}", draft: true, source: "M13"),
+    "save.set_aside": (text: "Your save could not be read and was kept as {bad}. A new Month has begun.", draft: true, source: "M13"),
+    "weighing_not_finished.title": (text: "The Weighing was not finished", draft: true, source: "M13"),
+    "weighing_not_finished.button": (text: "Go to the Cradle", draft: true, source: "M13"),
+
+    // M12 Task 11: the Call. Nadia's box, then the call banner at the Cradle door with the Sealing's
+    // three lines (V2 L5479), its hint and its default button (HA 3.26 Keys).
+    "nadia": (text: "The Cradle is ready, Steward. Cinder Strait is buoyed and both flagships are on the ring. Link in, and let the Strait answer the question; we will read the result as it falls.", draft: true, source: "M12; V2 L1551 asks for a box, L5997 names her"),
+    "story_box.continue": (text: "Continue", draft: true, source: "M12 Task 11: Continue closes Nadia's box and shows the call banner"),
+    "sealing.0": (text: "The ground: {ground}, Bare Ground.", draft: true, source: "M12, V2 L5479"),
+    "sealing.1": (text: "The tide table: the Count House's posted tides for the Strait.", draft: true, source: "M12, V2 L5479"),
+    "sealing.2": (text: "What is Long Count first used for?", draft: false, source: "V2 L5479"),
+    "call_button": (text: "Go to the Cradle", draft: true, source: "M12; HA 3.26 names the call banner's default button"),
+    "call_hint": (text: "Click the Cradle or press Enter to link in.", draft: true, source: "M12"),
 }

@@ -3,6 +3,7 @@
 //! nothing else.
 
 use super::{
+    covenant_scene::board_lines,
     hud_format::{
         benches_line, headroom_line, income_line, purse_aether, signed, thousands, whole_aether,
     },
@@ -48,6 +49,8 @@ pub struct HudModel {
     pub stack: Option<StackRow>,
     pub lamp: LampView,
     pub selection: Option<SelectionView>,
+    /// The lines under the board's three measures, from the set Marks (M13 Task 12).
+    pub board_lines: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +177,7 @@ pub fn hud_model(
             .map(|view| stack_row_of(view, data, text, layout)),
         lamp: lamp_view(covenant.as_ref(), data, text, layout),
         selection: selection_view(sim, text, selection),
+        board_lines: board_lines(sim.ledger(), text),
     }
 }
 
@@ -348,7 +352,7 @@ fn lamp_view(
         Some(view) => LampView {
             lit: view.rings_left,
             segments: view.segments,
-            plate: covenant_name(view, data),
+            plate: lamp_plate(view, data, text),
         },
         None => LampView {
             lit: 0,
@@ -356,6 +360,25 @@ fn lamp_view(
             plate: text.line("places.covenant_lamp").to_owned(),
         },
     }
+}
+
+/// The plate under a lit lamp (V2 L1925), three lines: "PLA-2c Long Count, Science: Season
+/// Tables", "Say: Ironcrown" and "First holders: Ironcrown, Tidewardens". The first holders' seals
+/// are their names in words, never a colour alone (HA section 8).
+fn lamp_plate(view: &CovenantView, data: &HomeData, text: &HomeText) -> String {
+    let named = text
+        .line("lamp_plate.discovery")
+        .replace("{id}", &view.discovery)
+        .replace("{discovery}", &tree_entry(data, &view.discovery).name)
+        .replace("{area}", area_name(view.area, text))
+        .replace("{use}", use_object_name(&view.use_id, data));
+    let say = text
+        .line("lamp_plate.say")
+        .replace("{faction}", faction_name(view.say_holder, text));
+    let holders = text
+        .line("lamp_plate.holders")
+        .replace("{factions}", &holders_line(&view.first_holders, None, text));
+    [named, say, holders].join("\n")
 }
 
 /// A place decides the panel when one is selected; else the first Bench of a box selection.
@@ -475,7 +498,7 @@ fn weigh_house_selection(sim: &HomeSim, text: &HomeText) -> SelectionView {
             headroom_line(fixed.headroom_lp, None),
         ],
         measures: board_rows(sim, text),
-        lines: Vec::new(),
+        lines: board_lines(sim.ledger(), text),
         factions: CARD_FACTIONS.map(|faction| faction_card(faction, text)),
         discoveries: owned_list("starting_discoveries", text),
     })
@@ -649,7 +672,9 @@ pub fn alert_for(
         | HomeEvent::AetherBanked { .. }
         | HomeEvent::RingBurned { .. }
         | HomeEvent::LampOut
-        | HomeEvent::MonthClosed => None,
+        | HomeEvent::MonthClosed
+        | HomeEvent::LeadsDrawn { .. }
+        | HomeEvent::LeadPicked { .. } => None,
     }
 }
 
@@ -747,7 +772,10 @@ fn completed_bench(step: &[HomeEvent], project: ProjectId) -> Option<BenchId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::layout::builtin_table;
+    use crate::home::{
+        covenant_scene::say_homes::{after_the_say, at_the_say},
+        layout::builtin_table,
+    };
     use af_home::{
         command::HomeAction,
         ids::{PlotId, ProjectId},
@@ -1031,6 +1059,25 @@ mod tests {
     }
 
     #[test]
+    fn the_board_and_the_weigh_house_show_tide_tables_posted_after_a_people_say() {
+        // R28, V2 L1547
+        let posted = vec!["Tide tables: posted".to_owned()];
+        let m = model_of(
+            &after_the_say("say_people_tidewardens"),
+            &at(Place::WeighHouse),
+        );
+        assert_eq!(m.board_lines, posted);
+        assert_eq!(weigh_house_board(m).lines, posted);
+
+        let m = model_of(
+            &after_the_say("say_planet_tidewardens"),
+            &at(Place::WeighHouse),
+        );
+        assert!(m.board_lines.is_empty());
+        assert!(weigh_house_board(m).lines.is_empty());
+    }
+
+    #[test]
     fn the_tally_wall_lists_the_nine_falls_in_order() {
         let m = model(Staged::DayOneWork, &at(Place::TallyWall));
         let Some(SelectionView::Place { title, lines }) = m.selection else {
@@ -1076,6 +1123,7 @@ mod tests {
             rings_left,
             segments: 30,
             shorten: false,
+            say_holder: Faction::Tidewardens,
         }
     }
 
@@ -1135,7 +1183,23 @@ mod tests {
         let view = covenant(24);
         let lamp = lamp_view(Some(&view), &data, &text, &builtin_table());
         assert_eq!((lamp.lit, lamp.segments), (24, 30));
-        assert_eq!(lamp.plate, "Long Count: Season Board");
+        assert_eq!(
+            lamp.plate,
+            "PLA-2c Long Count, People: Season Board\nSay: Tidewardens\nFirst holders: Tidewardens"
+        );
+    }
+
+    #[test]
+    fn the_lamp_plate_names_the_say_holder_and_the_first_holders() {
+        // R23, V2 L1925: People named, Ironcrown carried it, so the use is Science's.
+        let m = model_of(
+            &at_the_say("say_people_ironcrown"),
+            &HomeSelection::default(),
+        );
+        assert_eq!(
+            m.lamp.plate,
+            "PLA-2c Long Count, Science: Season Tables\nSay: Ironcrown\nFirst holders: Ironcrown, Tidewardens"
+        );
     }
 
     #[test]

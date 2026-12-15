@@ -57,6 +57,7 @@
         hearth: 58,                  // V2 L1552
         guard: 60,                   // V2 L1552
         purse_aether: 300,           // V2 L1552
+        purse_with_question_aether: 200, // V3 L6060; owner call V3 13.1 #12, exploration owner-confirm #4 (L1550)
     ),
     income: (glean_per_day_aether: 15), // V2 L1536, L1455
     shelf: (aether: 90, appears_after_days: 4, hearth: 1, plots: 2), // V2 L1528
@@ -65,6 +66,18 @@
         mending_nets: (bench_days: 10, tables_bench_days: 8, pays_aether: 60,     // V2 L1539, L1546
                        fixed_bench: 1, fixed_to_day: 15),                         // V2 L1539, L1509; owner call F12
         ready_use: (bench_days: 5, tables_bench_days: 4, from_day: 16),           // V2 L1539, L1546, L1569; owner calls F12 and V2 16.1 #7
+        question: (
+            aether: 200,                    // V3 L6054
+            bench_days: 10,                 // V3 L6054
+            tables_bench_days: 8,           // V3 L6054; V2 L1546 "every Bench job -20%"
+            trial_bench_day: 5,             // V3 L6055
+            tables_trial_bench_day: 4,      // V3 L6055
+            from_day: 16,                   // V3 L6054
+            offers: 1,                      // V3 L6054; owner call V3 13.1 #12 (L6244). 0 hides the job (stop rule, V3 L6106)
+            field: PLA, tier: 2,            // V3 L6054
+            tags: ["weather", "climate", "giant-planets"],   // V3 L6054, frame 3 L470-472
+            draw_weights: (primary: 8, second: 4, other: 1), // V3 L6056, L1403; frame 5.3 L583-590
+        ),
     ),
     clock: (
         month_days: 45,        // V2 L823 (one loop of 45 days), L1578 (the close at the dawn of day 46)

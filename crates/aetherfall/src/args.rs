@@ -4,7 +4,10 @@ use std::path::PathBuf;
 
 use af_sim::Seat;
 
-use crate::script::{self, ScriptAct, ScriptEvent};
+use crate::{
+    home::script as home_script,
+    script::{self, ScriptAct, ScriptEvent},
+};
 
 const MOCK_BOARDS: std::ops::RangeInclusive<u8> = 1..=11;
 
@@ -30,12 +33,15 @@ pub struct Flags {
     pub home_debug: bool,
     pub home_record: Option<PathBuf>,
     pub home_replay: Option<PathBuf>,
+    /// `--home-script EVENTS`, read by `home::script` (M12 Task 11).
+    pub home_script: Option<String>,
     pub(crate) battle_requested: bool,
 }
 
 enum HomeReplayConflict {
     Continue,
     Record,
+    Script,
 }
 
 impl From<HomeReplayConflict> for String {
@@ -43,6 +49,7 @@ impl From<HomeReplayConflict> for String {
         let flag = match conflict {
             HomeReplayConflict::Continue => "--continue",
             HomeReplayConflict::Record => "--home-record",
+            HomeReplayConflict::Script => "--home-script",
         };
         format!("--home-replay cannot be used with {flag}")
     }
@@ -70,6 +77,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         home_debug: false,
         home_record: None,
         home_replay: None,
+        home_script: None,
         battle_requested: false,
     };
     let mut seed_given = false;
@@ -109,6 +117,12 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             "--home-replay" => {
                 flags.home_replay = Some(value()?.into());
+                continue;
+            }
+            "--home-script" => {
+                let text = value()?;
+                home_script::parse(text).map_err(|error| format!("{flag}: {error}"))?;
+                flags.home_script = Some(text.to_owned());
                 continue;
             }
             "--mock-board" => {
@@ -190,6 +204,9 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         }
         if flags.home_record.is_some() {
             return Err(HomeReplayConflict::Record.into());
+        }
+        if flags.home_script.is_some() {
+            return Err(HomeReplayConflict::Script.into());
         }
         flags.home = true;
         flags.home_new = true;
@@ -342,6 +359,28 @@ mod tests {
             assert_eq!(
                 parse(&argv(args)).unwrap_err(),
                 "--home-replay cannot be used with --home-record"
+            );
+        }
+    }
+
+    #[test]
+    fn home_script_is_read_at_parse_and_refused_with_home_replay() {
+        let flags = parse(&argv(["--home", "--home-script", "1 Dismiss(StartCard)"])).unwrap();
+        assert_eq!(flags.home_script.as_deref(), Some("1 Dismiss(StartCard)"));
+        assert!(flags.home && !flags.battle_requested);
+        let error = parse(&argv([
+            "--home-script",
+            "1 Dismiss(StartCard);x GoToWeighing",
+        ]))
+        .unwrap_err();
+        assert!(error.starts_with("--home-script: entry 1 "), "{error}");
+        for args in [
+            ["--home-replay", "x.log", "--home-script", "1 GoToWeighing"],
+            ["--home-script", "1 GoToWeighing", "--home-replay", "x.log"],
+        ] {
+            assert_eq!(
+                parse(&argv(args)).unwrap_err(),
+                "--home-replay cannot be used with --home-script"
             );
         }
     }

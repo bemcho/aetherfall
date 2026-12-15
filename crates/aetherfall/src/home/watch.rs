@@ -1,13 +1,17 @@
-//! Watch Stair camera transitions and Table clicks.
+//! The Watch Stair view (R24, R31): holding V frames the Fallow, and letting go returns the
+//! Table's view and bounds. Home's looks land on the Table's orbit here.
 
-use gt_camera::Orbit;
+use bevy::prelude::*;
+use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems};
+use gt_settings::Actions;
 
-use super::{
-    layout::{Place, TableLayout},
-    pick::place_at,
-};
+use super::{HomeSystems, driver::HomeLook, hud::FlyQueue, layout::TableLayout};
+#[cfg(test)]
+use super::{layout::Place, pick::place_at};
+use crate::{Action, AppState, camera::CameraBounds, driver::LookAt};
 
-#[derive(Default)]
+/// The orbit's focus and distance from before V, while V is held.
+#[derive(Resource, Default)]
 pub struct WatchView {
     pub saved: Option<([f32; 3], f32)>,
 }
@@ -26,6 +30,9 @@ pub enum WatchTransition {
     Return(WatchCamera),
 }
 
+// The live Table click is input.rs's, which does not ask the Watch Stair yet; this rule stays
+// staged for it, compiled for test evidence.
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlaceClick {
     Ignored,
@@ -65,6 +72,7 @@ impl WatchView {
 
     /// Resolve a primary world click from its projected Table point. The caller
     /// supplies the world input gate. An allowed miss clears the selection.
+    #[cfg(test)]
     pub fn click_place(
         &self,
         table: &TableLayout,
@@ -78,10 +86,158 @@ impl WatchView {
     }
 }
 
+/// Mounts V on the Table camera, and lands Home's looks on the Table's orbit. V is a view, not a
+/// `HomeAction`: it works while the clock is paused, while replaying and with a card open, so it
+/// runs ahead of `HomeSystems::Input`, which the driver turns off during a replay.
+pub(crate) fn add_watch(app: &mut App) {
+    app.init_resource::<WatchView>()
+        .add_message::<LookAt>()
+        .add_systems(
+            Update,
+            hold_watch_stair
+                .before(HomeSystems::Input)
+                .run_if(in_state(AppState::Home))
+                .run_if(resource_exists::<CameraBounds>),
+        )
+        .add_systems(
+            OnExit(AppState::Home),
+            leave_watch_stair.run_if(resource_exists::<CameraBounds>),
+        )
+        .add_systems(
+            PostUpdate,
+            land_looks
+                .before(OrbitCameraSystems)
+                .run_if(in_state(AppState::Home)),
+        );
+}
+
+/// The Fallow from the Watch Stair: `fallow.spot_m` at `fallow.view_distance_m`, inside the
+/// widened `camera.watch_bounds_m`.
+fn fallow_view(table: &TableLayout) -> WatchCamera {
+    let [x_m, south_m] = table.fallow.spot_m.map(|metres| metres as f32);
+    WatchCamera {
+        focus_bounds: watch_bounds(table).corners(),
+        focus: [x_m, table.deck.top_alt_m as f32, south_m],
+        distance_m: table.fallow.view_distance_m as f32,
+    }
+}
+
+/// The Table's bounds widened to take in the Fallow, at the Table's focus altitude.
+fn watch_bounds(table: &TableLayout) -> CameraBounds {
+    bounds_at(watch_corners(table), table)
+}
+
+fn watch_corners(table: &TableLayout) -> [[f32; 2]; 2] {
+    table
+        .camera
+        .watch_bounds_m
+        .map(|corner| corner.map(|metres| metres as f32))
+}
+
+/// `corners` at the Table's focus altitude, as `CameraBounds::table` holds it.
+fn bounds_at(
+    [[min_x_m, min_y_m], [max_x_m, max_y_m]]: [[f32; 2]; 2],
+    table: &TableLayout,
+) -> CameraBounds {
+    CameraBounds {
+        min_x_m,
+        max_x_m,
+        min_y_m,
+        max_y_m,
+        focus_alt_m: CameraBounds::table(table).focus_alt_m,
+    }
+}
+
+fn look_at(view: WatchCamera) -> LookAt {
+    LookAt {
+        x_m: view.focus[0],
+        y_m: view.focus[2],
+        distance_m: view.distance_m,
+    }
+}
+
+/// Pressing V saves the view, widens the bounds, drops any queued fly-to and looks at the Fallow;
+/// letting go restores the Table's bounds first, then looks back at the saved view.
+fn hold_watch_stair(
+    actions: Res<Actions<Action>>,
+    look: Res<HomeLook>,
+    cameras: Query<&OrbitCamera>,
+    mut watch: ResMut<WatchView>,
+    mut bounds: ResMut<CameraBounds>,
+    fly_queue: Option<ResMut<FlyQueue>>,
+    mut looks: MessageWriter<LookAt>,
+) {
+    let Ok(camera) = cameras.single() else {
+        return;
+    };
+    let table = &look.table;
+    let held = actions.pressed(Action::WatchStair);
+    let view = match watch.update(held, table, &camera.0, Some(fallow_view(table))) {
+        Some(WatchTransition::Enter(view)) => {
+            if let Some(mut queue) = fly_queue {
+                queue.stops.clear();
+            }
+            info!("Home watch stair on");
+            view
+        }
+        Some(WatchTransition::Return(view)) => {
+            info!("Home watch stair off");
+            view
+        }
+        None => return,
+    };
+    *bounds = bounds_at(view.focus_bounds, table);
+    looks.write(look_at(view));
+}
+
+/// Leaving Home with V held restores the Table's bounds. The Table camera leaves with the scene,
+/// so no look follows: a stray look would move the next scene's camera.
+fn leave_watch_stair(
+    look: Res<HomeLook>,
+    mut watch: ResMut<WatchView>,
+    mut bounds: ResMut<CameraBounds>,
+) {
+    if let Some(WatchTransition::Return(view)) = watch.restore(&look.table) {
+        *bounds = bounds_at(view.focus_bounds, &look.table);
+        info!("Home watch stair off");
+    }
+}
+
+/// Moves the Table's orbit to the last look of the frame: the Watch Stair's and every fly-to's.
+/// The camera's `lock_view` then holds the focus inside the bounds at the deck's altitude.
+fn land_looks(mut looks: MessageReader<LookAt>, mut cameras: Query<&mut OrbitCamera>) {
+    let Some(look) = looks.read().last() else {
+        return;
+    };
+    for mut camera in &mut cameras {
+        camera.0.focus[0] = look.x_m;
+        camera.0.focus[2] = look.y_m;
+        camera.0.distance = look.distance_m;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use af_home::{
+        command::Prompt,
+        sim::HomeSim,
+        testkit::{Staged, act_nothing, home, staged},
+    };
+    use bevy::{
+        ecs::message::{MessageCursor, Messages},
+        input::ButtonState,
+    };
+
     use super::*;
-    use crate::home::layout::{builtin_table, table_orbit};
+    use crate::{
+        home::{
+            driver::HomeReplay,
+            home_app_mounting,
+            hud::{FLY_HOLD_MS, add_hud},
+            layout::{builtin_table, table_orbit},
+        },
+        tests::key,
+    };
 
     const FALLOW: WatchCamera = WatchCamera {
         focus_bounds: [[-600.0, -400.0], [1_200.0, 400.0]],
@@ -200,5 +356,125 @@ mod tests {
             watch.click_place(&table, point, false),
             PlaceClick::Select(Some(Place::WatchStair))
         );
+    }
+
+    /// Home standing at `sim` with the HUD and V mounted as the plugin mounts them, and a Table
+    /// camera at its opening view.
+    fn watch_app(sim: HomeSim) -> App {
+        let mut app = home_app_mounting(sim, |app| {
+            add_hud(app);
+            add_watch(app);
+            // camera::add_camera owns the bounds; the Watch Stair swaps them.
+            app.insert_resource(CameraBounds::table(&builtin_table()));
+        });
+        app.world_mut()
+            .spawn(OrbitCamera(table_orbit(&builtin_table())));
+        app.update();
+        app
+    }
+
+    fn orbit(app: &mut App) -> Orbit {
+        let world = app.world_mut();
+        world.query::<&OrbitCamera>().single(world).unwrap().0
+    }
+
+    fn bounds(app: &App) -> CameraBounds {
+        *app.world().resource::<CameraBounds>()
+    }
+
+    fn v(app: &mut App, state: ButtonState) {
+        key(app, KeyCode::KeyV, state);
+        app.update();
+    }
+
+    fn new_cursor(app: &App) -> MessageCursor<LookAt> {
+        app.world()
+            .resource::<Messages<LookAt>>()
+            .get_cursor_current()
+    }
+
+    /// The looks sent since `cursor`, as focus east, focus south and distance.
+    fn looks_since(app: &App, mut cursor: MessageCursor<LookAt>) -> Vec<[f32; 3]> {
+        cursor
+            .read(app.world().resource::<Messages<LookAt>>())
+            .map(|look| [look.x_m, look.y_m, look.distance_m])
+            .collect()
+    }
+
+    #[test]
+    fn holding_v_frames_the_fallow_and_widens_the_bounds() {
+        let table = builtin_table();
+        let mut app = watch_app(staged(Staged::ShelfDayEight));
+        let cursor = new_cursor(&app);
+
+        v(&mut app, ButtonState::Pressed);
+
+        assert_eq!(bounds(&app), watch_bounds(&table));
+        let [x_m, y_m] = table.fallow.spot_m.map(|metres| metres as f32);
+        let distance_m = table.fallow.view_distance_m as f32;
+        assert_eq!(looks_since(&app, cursor), [[x_m, y_m, distance_m]]);
+        let framed = orbit(&mut app);
+        assert_eq!((framed.focus[0], framed.focus[2]), (x_m, y_m));
+        assert_eq!(framed.distance, distance_m);
+        assert!(app.world().resource::<WatchView>().saved.is_some());
+    }
+
+    #[test]
+    fn releasing_v_restores_the_table_view_and_bounds_in_any_state() {
+        // Review Focus 5: the clock paused, a blocking prompt open, a fly-to pending, and a
+        // replay running (R31), which turns off HomeSystems::Input.
+        let paused = watch_app(staged(Staged::ShelfDayEight));
+        let mut start_card = home();
+        act_nothing(&mut start_card);
+        assert!(start_card.ledger().prompts.contains(&Prompt::StartCard));
+        let with_card = watch_app(start_card);
+        let mut flying = watch_app(staged(Staged::ShelfDayEight));
+        {
+            let mut queue = flying.world_mut().resource_mut::<FlyQueue>();
+            queue.stops.push_back(Place::WeighHouse);
+            queue.next_in_ms = FLY_HOLD_MS;
+        }
+        let mut replaying = watch_app(staged(Staged::ShelfDayEight));
+        replaying.insert_resource(HomeReplay { until: None });
+        let table = CameraBounds::table(&builtin_table());
+
+        for mut app in [paused, with_card, flying, replaying] {
+            let before = orbit(&mut app);
+            let cursor = new_cursor(&app);
+            v(&mut app, ButtonState::Pressed);
+            assert!(app.world().resource::<FlyQueue>().stops.is_empty());
+            v(&mut app, ButtonState::Released);
+
+            assert_eq!(bounds(&app), table);
+            let looks = looks_since(&app, cursor);
+            assert_eq!(looks.len(), 2, "one look out and one back: {looks:?}");
+            assert_eq!(
+                looks[1],
+                [before.focus[0], before.focus[2], before.distance]
+            );
+            let after = orbit(&mut app);
+            assert_eq!(
+                (after.focus, after.distance),
+                (before.focus, before.distance)
+            );
+            assert_eq!(app.world().resource::<WatchView>().saved, None);
+        }
+    }
+
+    #[test]
+    fn leaving_home_with_v_held_restores_the_bounds() {
+        let table = builtin_table();
+        let mut app = watch_app(staged(Staged::ShelfDayEight));
+        v(&mut app, ButtonState::Pressed);
+        assert_eq!(bounds(&app), watch_bounds(&table));
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Match);
+        app.update();
+
+        assert_ne!(bounds(&app), watch_bounds(&table));
+        assert_eq!(bounds(&app), CameraBounds::table(&table));
+        assert_eq!(app.world().resource::<WatchView>().saved, None);
     }
 }

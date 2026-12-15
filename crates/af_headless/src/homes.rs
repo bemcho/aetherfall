@@ -1,7 +1,12 @@
 use super::{RunError, fixture_logs, load_hashes, recorded_end};
+use af_cards::{
+    card::Card,
+    draw::{DrawStats, draw_stats},
+    pack::{PackError, SlicePack, builtin_slice, load_pack_dir},
+};
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, Prompt},
-    data::HomeData,
+    data::{HomeData, HomeDataError, QuestionRules},
     save::{write_save, write_save_text},
     sim::HomeSim,
     summary::summary_lines,
@@ -13,17 +18,18 @@ use af_home::{
 };
 use af_sim::trace::first_difference;
 use serde::Deserialize;
-use std::{collections::BTreeMap, fmt, fmt::Write as _, fs, path::Path};
+use std::{collections::BTreeMap, fmt, fmt::Write as _, fs, ops::RangeInclusive, path::Path};
 
 const FIXTURES: &str = "crates/af_home/tests/fixtures";
 const SAVES: &str = "data/home/saves";
-pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--save-to FILE]\n       af-headless home-replay LOG [--hashes FILE] [--data DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]\n       af-headless home-rerecord LOG --until TICK";
+pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--save-to FILE]\n       af-headless home-replay LOG [--hashes FILE] [--data DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]\n       af-headless home-rerecord LOG --until TICK\n       af-headless draws --tag TAG --seeds A..B [--pack DIR]";
 
 pub fn run_home(sub: &str, args: &[String]) -> Result<String, RunError> {
     match sub {
         "home-run" => run_home_run(args).map_err(|e| RunError::Input(e.to_string())),
         "home-replay" => replay(args),
         "home-rerecord" => rerecord(args).map_err(RunError::Input),
+        "draws" => draws(args),
         _ => Err(RunError::Input(USAGE.to_owned())),
     }
 }
@@ -151,7 +157,7 @@ fn home_run_observed(
     mut observe: impl FnMut(HomeTick, &HomeSim),
 ) -> (HomeSim, HomeRunOutcome) {
     let until = end_of_day(until_day);
-    let mut sim = HomeSim::new(data, &log.setup).unwrap_or_else(|e| panic!("{e}"));
+    let mut sim = HomeSim::new(data, &log.setup, None).unwrap_or_else(|e| panic!("{e}"));
     replay_steps(&mut sim, log, until, &mut observe);
     let recorded = match gate {
         GateSource::Report(report) if awaits_result(&sim) => {
@@ -420,7 +426,7 @@ fn month_summary_lines(sim: &HomeSim) -> Vec<String> {
 
 fn print_hashes(data: HomeData, log: &HomeLog, until: HomeTick) -> String {
     let mut out = String::new();
-    for line in run_log(data, log, until) {
+    for line in run_log(data, None, log, until) {
         writeln!(out, "{line}").unwrap();
     }
     out
@@ -453,7 +459,7 @@ fn replay(args: &[String]) -> Result<String, RunError> {
         ));
     }
     let until = replay_end(Path::new(hashes), &recorded)?;
-    let lines = run_log(data, &log, until);
+    let lines = run_log(data, None, &log, until);
     if let Some((tick, expected, actual)) = first_difference(&recorded, &lines) {
         return Err(failure(format!(
             "home replay mismatch at tick {tick}: recorded {} replayed {}",
@@ -576,7 +582,7 @@ fn rerecord_fixture(path: &Path, hashes: &Path, until: HomeTick) -> Result<Strin
             path.display()
         ));
     }
-    let lines = run_log(data, &log, until);
+    let lines = run_log(data, None, &log, until);
     if recorded_end(&lines) != Some(until) {
         return Err(format!(
             "{}: no home hash at the requested end tick {until}, keeping existing files",
@@ -636,7 +642,7 @@ enum NextStep {
 /// Steps the log from its setup, applying each command once at its stamped tick, until `stop`.
 /// `Err` is the reason no save can be made from the log.
 pub fn staged_sim(data: HomeData, log: &HomeLog, stop: StagedStop) -> Result<HomeSim, String> {
-    let mut sim = HomeSim::new(data, &log.setup).map_err(|e| e.to_string())?;
+    let mut sim = HomeSim::new(data, &log.setup, None).map_err(|e| e.to_string())?;
     let mut cursor = 0;
     loop {
         let rest = &log.commands[cursor..];
@@ -732,9 +738,167 @@ fn read_stage(path: &Path) -> Result<Stage, String> {
     ron::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The share of seeds on which the line's tag must supply a lead (V3 L6092 test 3).
+const MIN_SUPPLIED_PERCENT: u64 = 95;
+
+/// Why `draws` could not run; each exits 2.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum DrawsError {
+    /// The arguments do not match the usage.
+    Usage(String),
+    /// The built-in home data could not be read.
+    Data(HomeDataError),
+    /// The pack at `source` could not be loaded.
+    Pack { source: String, error: PackError },
+}
+
+impl fmt::Display for DrawsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Usage(message) => write!(f, "draws: {message}\n{USAGE}"),
+            Self::Data(error) => write!(f, "draws: {error}"),
+            Self::Pack { source, error } => write!(f, "draws: {source}: {error:?}"),
+        }
+    }
+}
+
+/// The parsed `draws` arguments; `pack_dir: None` draws from the built-in slice.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct DrawsArgs<'a> {
+    tag: &'a str,
+    seeds: RangeInclusive<u64>,
+    pack_dir: Option<&'a Path>,
+}
+
+fn parse_draws(args: &[String]) -> Result<DrawsArgs<'_>, DrawsError> {
+    let opts = options(args, &["--tag", "--seeds", "--pack"]).map_err(DrawsError::Usage)?;
+    let required = |flag: &str| {
+        opts.get(flag)
+            .copied()
+            .ok_or_else(|| DrawsError::Usage(format!("missing {flag}")))
+    };
+    Ok(DrawsArgs {
+        tag: required("--tag")?,
+        seeds: parse_seeds(required("--seeds")?)?,
+        pack_dir: opts.get("--pack").copied().map(Path::new),
+    })
+}
+
+/// `A..B`, both ends drawn; the number of seeds must fit the `u32` that `DrawStats` counts in.
+fn parse_seeds(value: &str) -> Result<RangeInclusive<u64>, DrawsError> {
+    value
+        .split_once("..")
+        .and_then(|(first, last)| Some((first.parse().ok()?, last.parse().ok()?)))
+        .filter(|&(first, last): &(u64, u64)| first <= last && last - first < u64::from(u32::MAX))
+        .map(|(first, last)| first..=last)
+        .ok_or_else(|| DrawsError::Usage(format!("invalid seeds: {value}")))
+}
+
+fn load_draws_pack(dir: Option<&Path>) -> Result<SlicePack, DrawsError> {
+    let (source, loaded) = match dir {
+        Some(dir) => (dir.display().to_string(), load_pack_dir(dir, false)),
+        None => ("built-in slice".to_owned(), builtin_slice()),
+    };
+    loaded.map_err(|error| DrawsError::Pack { source, error })
+}
+
+fn check_line_tag(data: &HomeData, tag: &str) -> Result<(), DrawsError> {
+    let tags = &data.jobs.question.tags;
+    if tags.iter().any(|known| known == tag) {
+        return Ok(());
+    }
+    Err(DrawsError::Usage(format!(
+        "unknown tag: {tag}, expected one of {}",
+        tags.join(", ")
+    )))
+}
+
+fn run_draws(args: &[String]) -> Result<(i32, String), DrawsError> {
+    let request = parse_draws(args)?;
+    let data = HomeData::builtin().map_err(DrawsError::Data)?;
+    check_line_tag(&data, request.tag)?;
+    let pack = load_draws_pack(request.pack_dir)?;
+    Ok(draws_text(&pack, &data, request.tag, request.seeds))
+}
+
+fn draws(args: &[String]) -> Result<String, RunError> {
+    match run_draws(args).map_err(|e| RunError::Input(e.to_string()))? {
+        (0, stdout) => Ok(stdout),
+        (_, stdout) => Err(RunError::CheckFailed { stdout }),
+    }
+}
+
+/// What `draws` prints, and its exit code: 0 when every candidate leads on some seed and the tag
+/// supplies a lead on enough of them, else 1.
+fn draws_text(
+    pack: &SlicePack,
+    data: &HomeData,
+    tag: &str,
+    seeds: RangeInclusive<u64>,
+) -> (i32, String) {
+    let question = &data.jobs.question;
+    let pool = pack.pool();
+    let mut out = format!("draws tag={tag} seeds={}..{}", seeds.start(), seeds.end());
+    let stats = draw_stats(
+        &pool,
+        question.field,
+        question.tier,
+        tag,
+        seeds,
+        &question.draw_weights,
+    );
+    writeln!(out, " runs={} pack={}", stats.runs, pack.pack.content_hash).unwrap();
+    let counts = lead_counts(&pool, question, &stats);
+    for (id, count) in &counts {
+        writeln!(out, "lead {id} {count}").unwrap();
+    }
+    writeln!(out, "supplied {} of {}", stats.supplied, stats.runs).unwrap();
+    match draws_failure(&counts, &stats) {
+        None => (0, out + "draws ok\n"),
+        Some(reason) => (1, out + &format!("draws check failed: {reason}\n")),
+    }
+}
+
+/// Every pool card the question can draw, by id, with the seeds it led on: zeros included.
+fn lead_counts<'a>(
+    pool: &[&'a Card],
+    question: &QuestionRules,
+    stats: &DrawStats,
+) -> BTreeMap<&'a str, u32> {
+    pool.iter()
+        .filter(|card| {
+            card.game
+                .as_ref()
+                .is_some_and(|game| game.field == question.field && game.tier == question.tier)
+        })
+        .map(|card| {
+            let count = stats.leads.get(&card.id).copied().unwrap_or(0);
+            (card.id.as_str(), count)
+        })
+        .collect()
+}
+
+/// The first part of test 3 that the counts fail, if any.
+fn draws_failure(counts: &BTreeMap<&str, u32>, stats: &DrawStats) -> Option<String> {
+    if counts.is_empty() {
+        return Some("no candidates".to_owned());
+    }
+    let never_led: Vec<_> = counts
+        .iter()
+        .filter(|&(_, &count)| count == 0)
+        .map(|(&id, _)| id)
+        .collect();
+    if !never_led.is_empty() {
+        return Some(format!("never led: {}", never_led.join(", ")));
+    }
+    let enough = u64::from(stats.supplied) * 100 >= MIN_SUPPLIED_PERCENT * u64::from(stats.runs);
+    (!enough).then(|| format!("the tag supplied a lead on under {MIN_SUPPLIED_PERCENT}% of seeds"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use af_cards::{pack::write_cards, testkit::test_pack, use_row::Area};
     use af_home::testkit;
     use af_sim::{ids::Faction, outcome::EndReason};
     use std::path::PathBuf;
@@ -900,8 +1064,7 @@ mod tests {
     fn at_the_close() -> (HomeSim, HomeLog) {
         let mut sim = testkit::home();
         let mut log = empty_log();
-        let science = ron::from_str("Science").expect("Science is an area");
-        testkit::to_gate_logged(&mut sim, science, &mut log);
+        testkit::to_gate_logged(&mut sim, Area::Science, &mut log);
         let carried = HomeAction::RecordWeighing(testkit::carried(Faction::Tidewardens));
         testkit::act_logged(&mut sim, &mut log, carried);
         testkit::act_logged(&mut sim, &mut log, HomeAction::Dismiss(Prompt::Say));
@@ -972,14 +1135,11 @@ mod tests {
         });
         log
     }
-    /// A home at the gate with Planet filed, and the log that played it. `af_cards`, which names
-    /// the areas, is not a dependency of this crate, so Planet is read as the type
-    /// `to_gate_logged` takes.
+    /// A home at the gate with Planet filed, and the log that played it.
     fn planet_at_the_gate() -> (HomeSim, HomeLog) {
         let mut sim = testkit::home();
         let mut log = empty_log();
-        let planet = ron::from_str("Planet").expect("Planet is an area");
-        testkit::to_gate_logged(&mut sim, planet, &mut log);
+        testkit::to_gate_logged(&mut sim, Area::Planet, &mut log);
         (sim, log)
     }
     fn repo_save(name: &str) -> PathBuf {
@@ -988,7 +1148,7 @@ mod tests {
             .join(name)
     }
     fn loaded(path: &Path) -> HomeSim {
-        HomeSim::from_save(builtin(), af_home::save::read_save(path).unwrap()).unwrap()
+        HomeSim::from_save(builtin(), af_home::save::read_save(path).unwrap(), None).unwrap()
     }
     fn rerecord_into(fixtures: &ScratchDir, saves: &ScratchDir) -> Result<String, RunError> {
         let all = [
@@ -1177,5 +1337,135 @@ mod tests {
         ];
         let message = input_error(cli(&run));
         assert!(message.contains(&path), "{message}");
+    }
+
+    fn draws_cli(values: &[&str]) -> Result<String, RunError> {
+        run_home("draws", &args(values))
+    }
+    /// `test_pack()` with only the cards `ids` names.
+    fn test_pack_of(ids: &[&str]) -> SlicePack {
+        let mut pack = test_pack();
+        pack.cards.retain(|card| ids.contains(&card.id.as_str()));
+        pack
+    }
+    #[test]
+    fn draws_prints_the_counts_and_passes_on_the_test_pack() {
+        let (code, out) = draws_text(&test_pack(), &builtin(), "weather", 0..=999);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.starts_with("draws tag=weather seeds=0..999 runs=1000 pack=sha256:"),
+            "{out}"
+        );
+        assert!(out.contains("\nlead test:w1 583\n"), "{out}");
+        assert!(out.contains("\nsupplied 996 of 1000\n"), "{out}");
+        assert!(out.ends_with("draws ok\n"), "{out}");
+    }
+    #[test]
+    fn draws_lists_every_tier_2_card_by_id_with_its_zeros() {
+        let (_, out) = draws_text(&test_pack(), &builtin(), "weather", 1..=1);
+        let leads: Vec<_> = out
+            .lines()
+            .filter(|line| line.starts_with("lead "))
+            .collect();
+        // Seed 1 leads with test:w2 and test:c1 (af_cards' draw tests).
+        assert_eq!(
+            leads,
+            [
+                "lead test:c1 1",
+                "lead test:c2 0",
+                "lead test:g1 0",
+                "lead test:g2 0",
+                "lead test:w1 0",
+                "lead test:w2 1",
+            ]
+        );
+    }
+    #[test]
+    fn draws_fails_when_a_card_never_leads() {
+        let (code, out) = draws_text(&test_pack(), &builtin(), "weather", 1..=1);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.ends_with("draws check failed: never led: test:c2, test:g1, test:g2, test:w1\n"),
+            "{out}"
+        );
+    }
+    #[test]
+    fn draws_fails_when_the_tag_supplies_too_few_leads() {
+        let pack = test_pack_of(&["test:c1", "test:g1"]);
+        let (code, out) = draws_text(&pack, &builtin(), "weather", 0..=9);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.ends_with(
+                "\nsupplied 0 of 10\ndraws check failed: the tag supplied a lead on under 95% of seeds\n"
+            ),
+            "{out}"
+        );
+    }
+    #[test]
+    fn draws_fails_without_candidates() {
+        let (code, out) = draws_text(&test_pack_of(&[]), &builtin(), "weather", 0..=9);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.ends_with("\nsupplied 0 of 10\ndraws check failed: no candidates\n"),
+            "{out}"
+        );
+    }
+    #[test]
+    fn the_draws_command_prints_the_same_text_for_a_pack_folder_each_time() {
+        let pack = test_pack();
+        let dir = ScratchDir::new("draws-pack");
+        fs::write(dir.join("pack.ron"), ron::to_string(&pack.pack).unwrap()).unwrap();
+        fs::write(dir.join("cards.ron"), write_cards(&pack.cards)).unwrap();
+        let run = [
+            "--tag",
+            "weather",
+            "--seeds",
+            "0..999",
+            "--pack",
+            dir.path(),
+        ];
+        let (_, expected) = draws_text(&pack, &builtin(), "weather", 0..=999);
+        assert_eq!(draws_cli(&run).unwrap(), expected);
+        assert_eq!(draws_cli(&run).unwrap(), expected);
+    }
+    #[test]
+    fn a_failed_draws_check_exits_1_with_its_printout() {
+        // One seed gives two leads at most, so the built-in slice fails whatever it holds.
+        let result = draws_cli(&["--tag", "weather", "--seeds", "0..0"]);
+        let Err(RunError::CheckFailed { stdout }) = result else {
+            panic!("expected a failed check (exit 1), got {result:?}");
+        };
+        assert!(stdout.contains("\ndraws check failed: "), "{stdout}");
+    }
+    #[test]
+    fn draws_refuses_a_tag_the_question_does_not_offer() {
+        let message = input_error(draws_cli(&["--tag", "recovery", "--seeds", "0..9"]));
+        assert!(
+            message
+                .contains("unknown tag: recovery, expected one of weather, climate, giant-planets"),
+            "{message}"
+        );
+    }
+    #[test]
+    fn draws_refuses_missing_flags_and_bad_seeds() {
+        let missing_tag = input_error(draws_cli(&["--seeds", "0..9"]));
+        assert!(missing_tag.contains("missing --tag"), "{missing_tag}");
+        let missing_seeds = input_error(draws_cli(&["--tag", "weather"]));
+        assert!(missing_seeds.contains("missing --seeds"), "{missing_seeds}");
+        for seeds in ["9", "9..0", "0..", "a..b", "0..=9", "0..4294967295"] {
+            let message = input_error(draws_cli(&["--tag", "weather", "--seeds", seeds]));
+            assert!(
+                message.contains(&format!("invalid seeds: {seeds}")),
+                "{message}"
+            );
+        }
+    }
+    #[test]
+    fn draws_names_a_pack_folder_it_cannot_load() {
+        let dir = ScratchDir::new("draws-no-pack");
+        let run = ["--tag", "weather", "--seeds", "0..9", "--pack", dir.path()];
+        let message = input_error(draws_cli(&run));
+        assert!(message.contains(dir.path()), "{message}");
+        assert!(message.contains("pack.ron"), "{message}");
     }
 }

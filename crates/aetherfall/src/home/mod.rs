@@ -11,7 +11,9 @@ pub mod layout;
 mod light;
 mod preview;
 mod preview_light;
+pub mod save_slot;
 mod scene;
+pub(crate) mod script;
 mod steam;
 pub mod text;
 mod views;
@@ -48,16 +50,8 @@ mod pick;
     reason = "the Library and the leads card mount these in M16 Tasks 11 and 12; compiled for test evidence"
 )]
 mod reading;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod refusal;
-#[allow(
-    dead_code,
-    reason = "the drag rules wait for the M10 app work; the news slot node ships with M22 Task 8"
-)]
 mod tree_wall;
-#[cfg(test)]
-#[allow(dead_code, reason = "unmounted until R007; compiled for test evidence")]
 mod watch;
 
 use bevy::{input::keyboard::KeyboardInput, prelude::*};
@@ -132,10 +126,16 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     views::add_hall_views(app);
     kite::add_kite(app);
     input::add_input(app);
+    tree_wall::add_tree_wall(app);
+    watch::add_watch(app);
+    script::add_home_script(app, flags);
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);
         input::add_begin_key(app);
+        if driver::writes_the_save(flags) {
+            driver::add_save_writer(app);
+        }
     }
     app.insert_resource(mode)
         .add_systems(OnEnter(AppState::Home), spawn_home)

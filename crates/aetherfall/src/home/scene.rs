@@ -1,25 +1,39 @@
-//! The Table preview and its world-anchored labels.
+//! The Table preview and its world-anchored labels, the sealed case, the covenant use props with
+//! their ribbons and the notice board (M13 Task 12), the Tally Wall's line (M13 Task 13), and the
+//! places of M11 Task 11: the Tally Wall names, the lit Vault, the Covenant lamp, the Watch Stair
+//! steps and the Fallow islands. B outlines both Plots (M10 Task 12). M12 Task 10 adds the
+//! Fallow's amber ring, the two sliding flagship impostors and the Vault's Tender cards. M12 Task
+//! 11 stands the Cradle's 26 box rigs on its roof (V2 L1521, Decision M12-5).
 
 use std::time::Duration;
 
+use af_cards::use_row::Area;
 use af_home::{
     command::HomeEvent,
-    ids::BenchId,
+    ids::{BenchId, PlotId},
     ledger::{DiscoveryState, Ledger},
+    sim::HomeSim,
 };
 use af_sim::ids::Faction;
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{color::Srgba, light::NotShadowCaster, prelude::*};
 
 use super::{
     HomeScene, HomeSystems,
     art::{glow::GlowInsert, surface::Surface},
+    covenant_scene::{PropKind, PropView, TallyText, notice_board, props, tally_text},
     driver::{HomeEventMsg, HomeGame, HomeLook},
-    layout::{Place, TableLayout, segment_pose},
+    hud::{HudState, area_ink, update_hud_state},
+    input::ShelfTool,
+    layout::{
+        FallowLayout, Place, TableLayout, VaultLightLayout, cradle_rigs, segment_pose, slide_pm,
+        slide_point,
+    },
     pick::HomeSelection,
-    text::HomeText,
+    text::{HomeText, vault_line},
     views::case_at_vault,
 };
 use crate::{
+    AppState,
     ui_feedback::{ReduceMotion, Tween},
     ui_theme::{UiFont, UiTheme},
     widgets::{self, WorldAnchor},
@@ -33,10 +47,38 @@ const SILHOUETTE_GREY: Color = Color::srgb(0.19, 0.19, 0.19);
 // The battle squads' selection ring colour (sync.rs RING_COLOR, private there) for selected halls.
 pub(super) const SELECTED_HALL: Color = Color::srgb(0.54, 0.96, 0.76);
 const STAIR_STRIP_HEIGHT_M: f32 = 1.0;
+// An armed Plot is outlined in the brass of the drag box and the focus ring (V2 L1340).
+const PLOT_OUTLINE: Color = UiTheme::ACCENT;
+// The bars of a flat outline: wide and tall enough to read from the opening view.
+const OUTLINE_BAR_M: f32 = 3.0;
+const OUTLINE_HEIGHT_M: f32 = 1.0;
 // The central window at (60 m east, 160 m south) in the opening view.
 const PREVIEW_AMBER_WINDOW: u8 = 25;
 
-pub(crate) const WATCH_STAIR_STEPS: u8 = 4;
+// The Vault (R20): its light hangs over the roof, and its door is inset half its depth in the south
+// face, narrower than the sealed case that stands there so their sides never share a plane.
+const VAULT_LIGHT_ABOVE_M: f32 = 10.0;
+const VAULT_DOOR_M: Vec3 = Vec3::new(10.0, 14.0, 1.0);
+// The Covenant lamp (R23): its segments stack on the post's roof, one every 0.8 m.
+const LAMP_SEGMENT_M: Vec3 = Vec3::new(4.0, 0.6, 4.0);
+const LAMP_SEGMENT_PITCH_M: f32 = 0.8;
+const LAMP_SEGMENT_DARK: Color = Color::srgb(0.24, 0.24, 0.24);
+// The Fallow islands (R24) glow a pale sea-green so the Watch Stair view finds them at dusk.
+const FALLOW_ISLAND_GREY: Color = Color::srgb(0.40, 0.46, 0.46);
+const FALLOW_GLOW: Color = Color::srgb(0.20, 0.45, 0.42);
+
+// The Fallow's amber ring (V2 L1312): a thin emissive hoop just above the islands' sea.
+const FALLOW_RING_AMBER: Color = Color::srgb(1.0, 0.62, 0.16);
+const FALLOW_RING_HALF_WIDTH_M: f32 = 2.0;
+const FALLOW_RING_LIFT_M: f32 = 1.0;
+// The flagship box impostors (V2 L1312): a slate hull, longer than an island is wide.
+const FLAGSHIP_M: Vec3 = Vec3::new(36.0, 12.0, 14.0);
+const FLAGSHIP_SLATE: Color = Color::srgb(0.28, 0.30, 0.34);
+
+// The Cradle's box rigs (V2 L1521): grey-box frames a little darker than the Cradle they stand on,
+// narrower than a grid cell so the rows read apart.
+const CRADLE_RIG_M: Vec3 = Vec3::new(6.0, 12.0, 8.0);
+const CRADLE_RIG_GREY: Color = Color::srgb(0.47, 0.47, 0.47);
 
 // The sealed case (V2 L1492): a grey-box chest in a muted brass, sized to read beside a hall.
 const CASE_BRASS: Color = Color::srgb(0.55, 0.45, 0.26);
@@ -44,20 +86,36 @@ const CASE_SIZE_M: Vec3 = Vec3::new(12.0, 8.0, 8.0);
 // M12 Task 9: a filed Tender carries the case from Bench 1's hall to the Vault door in 2 s.
 const CASE_MOVE: Duration = Duration::from_secs(2);
 
+// Grey-box look values for the covenant use props (M13 Task 12; MOCK Main). The Season Board is
+// sized to its day-tiles: six to a row, each 3 m square on a 4 m pitch, inside a 2 m margin.
+const SEASON_TILE_COLUMNS: u8 = 6;
+const SEASON_TILE_M: Vec3 = Vec3::new(3.0, 3.0, 0.4);
+const SEASON_TILE_PITCH_M: f32 = 4.0;
+const SEASON_BOARD_MARGIN_M: f32 = 2.0;
+const SEASON_BOARD_DEPTH_M: f32 = 3.0;
+const SEASON_BOARD_SLATE: Color = Color::srgb(0.30, 0.30, 0.32);
+const SEASON_TILE_GREY: Color = Color::srgb(0.46, 0.46, 0.46);
+// Tree B's "tiles that flip" (V2 L3424): a flipped tile is drawn in a lighter shade.
+const SEASON_TILE_FLIPPED: Color = Color::srgb(0.84, 0.84, 0.80);
+const NOTICE_BOARD_M: Vec3 = Vec3::new(12.0, 10.0, 2.0);
+const NOTICE_BOARD_WOOD: Color = Color::srgb(0.50, 0.38, 0.24);
+// The ribbon flies from a pole over its prop, clear of the hall and Watch Stair roofs.
+const RIBBON_POLE_M: Vec3 = Vec3::new(0.8, 40.0, 0.8);
+const RIBBON_FLAG_M: Vec3 = Vec3::new(10.0, 4.0, 0.6);
+// A prop's label stands above the hall ring's label (a 24 m hall roof, the ring 30 m over it).
+const PROP_LABEL_ALT_M: f32 = 70.0;
+// The losing Tender is cut in shallower letters (V2 L2073, R86): drawn at half alpha.
+const SHALLOW_LETTERS_ALPHA: f32 = 0.5;
+
 #[derive(Component)]
 pub struct TableDeck;
 
 #[derive(Component)]
-pub struct PlaceView(
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "R050 (M11 Task 11) reads the place to show the selected place"
-        )
-    )]
-    pub Place,
-);
+pub struct PlaceView(pub Place);
+
+/// A Plot's flat outline, shown while the shelf tool is armed.
+#[derive(Component)]
+pub struct PlotOutline;
 
 /// A Bench hall's box, which wears the selection colour while its Bench is selected.
 #[derive(Component)]
@@ -89,6 +147,50 @@ pub struct PlaceLabel(
 
 #[derive(Component)]
 pub struct SilhouetteLabel(
+    #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
+);
+
+/// One of the Nine Falls cut on the Tally Wall, by its `nine_falls` index, top first (R19).
+#[derive(Component)]
+pub struct TallyName(
+    #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
+);
+
+/// The Vault's warm light (R20, `vault.light`).
+#[derive(Component)]
+pub struct VaultLight;
+
+/// The door box on the Vault's south face (R20).
+#[derive(Component)]
+pub struct VaultDoor;
+
+/// The Covenant lamp's post: the lamp's place box (R23).
+#[derive(Component)]
+pub struct LampPost;
+
+/// One of the lamp's segments, counted up from the post; lit while below `HudState.lamp.lit`.
+#[derive(Component)]
+pub struct LampSegment(pub u16);
+
+/// The world-anchored plate under the lamp, showing `HudState.lamp.plate`.
+#[derive(Component)]
+pub struct LampPlate;
+
+/// One of the Watch Stair's steps, west first (R24).
+#[derive(Component)]
+pub struct WatchStep(
+    #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
+);
+
+/// One of the Cradle's box rigs, numbered in `cradle_rigs` order (V2 L1521).
+#[derive(Component)]
+pub struct CradleRig(
+    #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
+);
+
+/// One of the seven Fallow islands the Watch Stair looks out on (R24, V2 L1527).
+#[derive(Component)]
+pub struct FallowIsland(
     #[cfg_attr(not(test), expect(dead_code, reason = "stable layout index"))] pub u8,
 );
 
@@ -158,6 +260,7 @@ pub(crate) fn spawn_table(
         let foot = map_point(place.centre_m, deck_top);
         let size = box_size(place.size_m);
         if place.place == Place::WatchStair {
+            let steps = table.watch_stair.steps;
             commands
                 .spawn((
                     ChildOf(geometry),
@@ -166,15 +269,17 @@ pub(crate) fn spawn_table(
                     Visibility::Inherited,
                 ))
                 .with_children(|stair| {
-                    let step_width = size.x / f32::from(WATCH_STAIR_STEPS);
-                    for step in 0..WATCH_STAIR_STEPS {
+                    let step_width = size.x / f32::from(steps);
+                    for step in 0..steps {
                         let x = -size.x * 0.5 + (f32::from(step) + 0.5) * step_width;
-                        let height = size.y * f32::from(WATCH_STAIR_STEPS - step)
-                            / f32::from(WATCH_STAIR_STEPS);
-                        stair.spawn(ashlar_box(
-                            meshes,
-                            &place_material,
-                            grounded_box(Vec3::X * x, Vec3::new(step_width, height, size.z)),
+                        let height = size.y * f32::from(steps - step) / f32::from(steps);
+                        stair.spawn((
+                            WatchStep(step),
+                            ashlar_box(
+                                meshes,
+                                &place_material,
+                                grounded_box(Vec3::X * x, Vec3::new(step_width, height, size.z)),
+                            ),
                         ));
                     }
                 });
@@ -194,13 +299,24 @@ pub(crate) fn spawn_table(
                 ashlar_box(meshes, &hall_material, grounded_box(foot, size)),
             ));
         } else {
+            // The Vault owns its lit material (R20); the other places share the grey.
+            let material = if place.place == Place::Vault {
+                materials.add(vault_material(&table.vault.light))
+            } else {
+                place_material.clone()
+            };
             let mut building = commands.spawn((
                 ChildOf(geometry),
                 PlaceView(place.place),
-                ashlar_box(meshes, &place_material, grounded_box(foot, size)),
+                ashlar_box(meshes, &material, grounded_box(foot, size)),
             ));
             if place.place == Place::CovenantLamp {
-                building.with_child(glow_insert(&cube, GlowInsert::Teal, 0.18, 0.40));
+                building.insert(LampPost).with_child(glow_insert(
+                    &cube,
+                    GlowInsert::Teal,
+                    0.18,
+                    0.40,
+                ));
             }
         }
         commands.spawn((
@@ -214,6 +330,8 @@ pub(crate) fn spawn_table(
             ),
         ));
     }
+
+    spawn_plot_outlines(commands, geometry, table, &cube, materials);
 
     let window_material = materials.add(WINDOW_GREY);
     let window_size = box_size(table.window_box_size_m);
@@ -286,7 +404,160 @@ pub(crate) fn spawn_table(
         ));
     }
 
+    spawn_tally_names(commands, labels, table, text, theme);
+    let mut fittings = Fittings {
+        commands,
+        materials,
+        geometry,
+        cube: &cube,
+        table,
+    };
+    fittings.spawn_vault_fittings();
+    fittings.spawn_lamp_segments();
+    fittings.spawn_fallow_islands();
+    fittings.spawn_cradle_rigs();
+
     [geometry, labels]
+}
+
+/// The nine names on the Tally Wall's south face, in `nine_falls` order, top first (R19).
+fn spawn_tally_names(
+    commands: &mut Commands,
+    labels: Entity,
+    table: &TableLayout,
+    text: &HomeText,
+    theme: &UiTheme,
+) {
+    let names = text.list("nine_falls");
+    for (index, (name, &[x, south, altitude])) in names
+        .into_iter()
+        .zip(&table.tally_wall.name_points)
+        .enumerate()
+    {
+        let index = u8::try_from(index).expect("the Nine Falls fit in u8");
+        commands.spawn((
+            ChildOf(labels),
+            TallyName(index),
+            label_at(
+                map_point([x, south], altitude as f32),
+                theme,
+                name,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ));
+    }
+}
+
+/// What the Table's fixed fittings share while `spawn_table` builds them.
+struct Fittings<'a, 'w, 's> {
+    commands: &'a mut Commands<'w, 's>,
+    materials: &'a mut Assets<StandardMaterial>,
+    geometry: Entity,
+    cube: &'a Handle<Mesh>,
+    table: &'a TableLayout,
+}
+
+impl Fittings<'_, '_, '_> {
+    fn deck_point(&self, at_m: [i32; 2]) -> Vec3 {
+        map_point(at_m, self.table.deck.top_alt_m as f32)
+    }
+
+    /// The Vault's light over its roof and the door in its south face (R20).
+    fn spawn_vault_fittings(&mut self) {
+        let vault = self.table.place_box(Place::Vault);
+        let foot = self.deck_point(vault.centre_m);
+        let size = box_size(vault.size_m);
+        let light = &self.table.vault.light;
+        self.commands.spawn((
+            ChildOf(self.geometry),
+            VaultLight,
+            PointLight {
+                color: vault_colour(light),
+                range: light.range_m as f32,
+                ..default()
+            },
+            Transform::from_translation(foot + Vec3::Y * (size.y + VAULT_LIGHT_ABOVE_M)),
+        ));
+        let door = self.materials.add(SILHOUETTE_GREY);
+        let south_face = foot + Vec3::Z * size.z * 0.5;
+        self.commands.spawn((
+            ChildOf(self.geometry),
+            VaultDoor,
+            mesh_box(self.cube, &door, grounded_box(south_face, VAULT_DOOR_M)),
+        ));
+    }
+
+    /// The lamp's segments stacked on its post, each with its own material so each can light
+    /// alone (R23, `lamp.segments`).
+    fn spawn_lamp_segments(&mut self) {
+        let post = self.table.place_box(Place::CovenantLamp);
+        let roof = self.deck_point(post.centre_m) + Vec3::Y * box_size(post.size_m).y;
+        for index in 0..self.table.lamp.segments {
+            let material = self.materials.add(LAMP_SEGMENT_DARK);
+            let foot = roof + Vec3::Y * f32::from(index) * LAMP_SEGMENT_PITCH_M;
+            self.commands.spawn((
+                ChildOf(self.geometry),
+                LampSegment(index),
+                mesh_box(self.cube, &material, grounded_box(foot, LAMP_SEGMENT_M)),
+            ));
+        }
+    }
+
+    /// The seven lit Fallow islands at `fallow.spot_m` plus their offsets (R24, V2 L1527).
+    fn spawn_fallow_islands(&mut self) {
+        let fallow = &self.table.fallow;
+        let size = box_size(fallow.island_size_m);
+        let material = self.materials.add(StandardMaterial {
+            base_color: FALLOW_ISLAND_GREY,
+            emissive: FALLOW_GLOW.to_linear(),
+            ..default()
+        });
+        let [spot_x, spot_south] = fallow.spot_m;
+        for (index, &[east, south]) in fallow.island_offsets_m.iter().enumerate() {
+            let index = u8::try_from(index).expect("Fallow island index fits in u8");
+            let foot = self.deck_point([spot_x + east, spot_south + south]);
+            self.commands.spawn((
+                ChildOf(self.geometry),
+                FallowIsland(index),
+                mesh_box(self.cube, &material, grounded_box(foot, size)),
+            ));
+        }
+    }
+
+    /// The Cradle's box rigs on its roof, one per `cradle_rigs` point (V2 L1521).
+    fn spawn_cradle_rigs(&mut self) {
+        let cradle = self.table.place_box(Place::Cradle);
+        let roof = self.table.deck.top_alt_m as f32 + box_size(cradle.size_m).y;
+        let material = self.materials.add(CRADLE_RIG_GREY);
+        for (index, point) in cradle_rigs(self.table).into_iter().enumerate() {
+            let index = u8::try_from(index).expect("cradle.rigs is a u8");
+            self.commands.spawn((
+                ChildOf(self.geometry),
+                CradleRig(index),
+                mesh_box(
+                    self.cube,
+                    &material,
+                    grounded_box(map_point_f32(point, roof), CRADLE_RIG_M),
+                ),
+            ));
+        }
+    }
+}
+
+/// The Vault's light colour; `table.ron` validates it as `#RRGGBB`.
+fn vault_colour(light: &VaultLightLayout) -> Color {
+    Srgba::hex(&light.colour)
+        .expect("table.ron validates vault.light.colour as #RRGGBB")
+        .into()
+}
+
+/// The Vault's box glows in its light's colour (R20).
+fn vault_material(light: &VaultLightLayout) -> StandardMaterial {
+    StandardMaterial {
+        base_color: PLACE_GREY,
+        emissive: vault_colour(light).to_linear(),
+        ..default()
+    }
 }
 
 /// The sealed case Long Count's proof leaves on the Table; its place follows the ledger.
@@ -343,6 +614,8 @@ pub(super) fn on_the_case_at_the_hall(table: &TableLayout, (east, south): (f32, 
 }
 
 /// Places the sealed case from the ledger in `HomeSystems::Sync`, and moves it after a filing.
+/// The Tender's views and the covenant use props are mounted here too, beside the other
+/// ledger-placed Table props.
 pub(super) fn add_sealed_case(app: &mut App) {
     app.add_systems(
         Update,
@@ -351,6 +624,8 @@ pub(super) fn add_sealed_case(app: &mut App) {
             .in_set(HomeSystems::Sync)
             .run_if(resource_exists::<HomeGame>),
     );
+    add_tender_views(app);
+    add_covenant_props(app);
 }
 
 type Cases<'w, 's> =
@@ -458,6 +733,638 @@ fn move_sealed_case(
     }
 }
 
+/// The amber ring round the Fallow islands, lit while any Tender is filed (V2 L1312, R24).
+#[derive(Component)]
+pub struct FallowRing;
+
+/// One of the two flagship box impostors, its index in `fallow.flagships` (V2 L1312, R24).
+#[derive(Component)]
+pub struct FlagshipImpostor(pub u8);
+
+/// A Tender card on the Vault, its index in `ledger.tenders` (V2 L1523, R20).
+#[derive(Component)]
+pub struct VaultCard(pub u8);
+
+/// The line a Vault card shows, so that a changed ledger hangs the cards again.
+#[derive(Component)]
+struct VaultCardLine(String);
+
+/// The Fallow ring, the flagship impostors and the Vault's Tender cards follow the ledger and the
+/// tick in `HomeSystems::Sync`: on entering Home as after every step (Decision M12-10).
+fn add_tender_views(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            (spawn_missing_fallow_views, show_fallow_views).chain(),
+            hang_vault_cards,
+        )
+            .in_set(HomeSystems::Sync)
+            .run_if(resource_exists::<HomeGame>),
+    );
+}
+
+/// Where the two flagship impostors stand, or `None` while they are off the Fallow. They show
+/// from the rival's filing until the Weighing's report is in, each sliding in one straight line
+/// from its rim to its ring point between the dawn of the later of `impostors_from_day` and the
+/// rival's day and the dawn of `weighing_day` (V2 L1312, L1566).
+fn flagship_points(sim: &HomeSim, fallow: &FallowLayout) -> Option<[[f32; 2]; 2]> {
+    let weighing = sim
+        .ledger()
+        .weighing
+        .as_ref()
+        .filter(|weighing| weighing.report.is_none())?;
+    let rules = &sim.data().tender;
+    let [_, rival] = &weighing.tenders;
+    let from = rules.impostors_from_day.max(rival.day_filed);
+    let pm = slide_pm(sim.tick(), from, rules.weighing_day);
+    let metres = |point: [i32; 2]| point.map(|value| value as f32);
+    Some(
+        fallow
+            .flagships
+            .each_ref()
+            .map(|flagship| slide_point(metres(flagship.rim), metres(flagship.ring), pm)),
+    )
+}
+
+fn shown(on: bool) -> Visibility {
+    if on {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    }
+}
+
+/// The ring and both flagships, hidden until the ledger shows them: on entering Home.
+fn spawn_missing_fallow_views(
+    mut commands: Commands,
+    look: Res<HomeLook>,
+    rings: Query<(), With<FallowRing>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    if !rings.is_empty() {
+        return;
+    }
+    let fallow = &look.table.fallow;
+    let sea = look.table.deck.top_alt_m as f32;
+    let radius = fallow.ring_radius_m();
+    let hoop = meshes.add(Torus::new(
+        radius - FALLOW_RING_HALF_WIDTH_M,
+        radius + FALLOW_RING_HALF_WIDTH_M,
+    ));
+    let amber = materials.add(StandardMaterial {
+        base_color: FALLOW_RING_AMBER,
+        emissive: FALLOW_RING_AMBER.to_linear(),
+        ..default()
+    });
+    commands.spawn((
+        FallowRing,
+        HomeScene,
+        Mesh3d(hoop),
+        MeshMaterial3d(amber),
+        Transform::from_translation(map_point(fallow.spot_m, sea + FALLOW_RING_LIFT_M)),
+        Visibility::Hidden,
+    ));
+    let hull = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let slate = materials.add(FLAGSHIP_SLATE);
+    for (index, flagship) in fallow.flagships.iter().enumerate() {
+        let index = u8::try_from(index).expect("two flagships fit in u8");
+        commands.spawn((
+            FlagshipImpostor(index),
+            HomeScene,
+            Transform::from_translation(map_point(flagship.rim, sea)),
+            Visibility::Hidden,
+            children![mesh_box(
+                &hull,
+                &slate,
+                grounded_box(Vec3::ZERO, FLAGSHIP_M)
+            )],
+        ));
+    }
+}
+
+fn show_fallow_views(
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    mut rings: Query<&mut Visibility, With<FallowRing>>,
+    mut flagships: Query<(&FlagshipImpostor, &mut Transform, &mut Visibility), Without<FallowRing>>,
+) {
+    let lit = !game.sim.ledger().tenders.is_empty();
+    for mut visibility in &mut rings {
+        visibility.set_if_neq(shown(lit));
+    }
+    let points = flagship_points(&game.sim, &look.table.fallow);
+    let sea = look.table.deck.top_alt_m as f32;
+    for (flagship, mut transform, mut visibility) in &mut flagships {
+        let point = points.map(|points| points[usize::from(flagship.0)]);
+        visibility.set_if_neq(shown(point.is_some()));
+        if let Some(point) = point {
+            let at = map_point_f32(point, sea);
+            if transform.translation != at {
+                transform.translation = at;
+            }
+        }
+    }
+}
+
+/// Hangs one card per filed Tender on the Vault, in ledger order, again whenever the lines change.
+fn hang_vault_cards(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    cards: Query<(Entity, &VaultCard, &VaultCardLine)>,
+) {
+    let wanted: Vec<String> = game
+        .sim
+        .ledger()
+        .tenders
+        .iter()
+        .map(|tender| vault_line(tender, game.sim.data(), &look.text))
+        .collect();
+    let mut hung: Vec<(u8, &str)> = cards
+        .iter()
+        .map(|(_, card, line)| (card.0, line.0.as_str()))
+        .collect();
+    hung.sort_unstable();
+    if hung
+        .iter()
+        .map(|(_, line)| *line)
+        .eq(wanted.iter().map(String::as_str))
+    {
+        return;
+    }
+    for (card, ..) in &cards {
+        commands.entity(card).despawn();
+    }
+    let vault = look.table.place_box(Place::Vault);
+    let foot = map_point(vault.centre_m, look.table.deck.top_alt_m as f32);
+    // The rules file at most two Tenders, the finder's and the rival's (`Weighing::tenders`).
+    for (index, (line, &[east, south, up])) in wanted
+        .into_iter()
+        .zip(&look.table.vault.card_offsets)
+        .enumerate()
+    {
+        let index = u8::try_from(index).expect("two Vault cards fit in u8");
+        let point = foot + Vec3::new(east as f32, up as f32, south as f32);
+        commands.spawn((
+            HomeScene,
+            VaultCard(index),
+            label_at(point, &theme, &line, UiTheme::PRIMARY_TEXT),
+            VaultCardLine(line.clone()),
+        ));
+    }
+}
+
+/// A built use's prop on the Table (V2 L1546, R28): one per `ledger.built` entry, whether the
+/// Say or a free-use button built it (M14 Task 9).
+#[derive(Component)]
+pub struct UseProp;
+
+/// The Season Board's prop, the board of day-tiles beside the Weigh House (V2 L3424).
+#[derive(Component)]
+pub struct SeasonBoardProp;
+
+/// The covenant use's ribbon, in its area's colour, while the lamp burns (V2 L1928, R28).
+#[derive(Component)]
+pub struct Ribbon;
+
+/// The Open Almanac notice board (V2 L1547).
+#[derive(Component)]
+pub struct NoticeBoard;
+
+/// A prop's world label: the Season Tables line or the Fallow Trim's number.
+#[derive(Component)]
+pub struct PropLabel;
+
+/// The root of the covenant props, holding what they show; rebuilt when the ledger changes it.
+#[derive(Component, Default, PartialEq)]
+struct PropsOnTable {
+    props: Vec<PropView>,
+    notice_board: bool,
+}
+
+impl PropsOnTable {
+    fn of(game: &HomeGame, look: &HomeLook) -> Self {
+        let ledger = game.sim.ledger();
+        Self {
+            props: props(ledger, &look.table, &look.text),
+            notice_board: notice_board(ledger, game.sim.data()),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.props.is_empty() && !self.notice_board
+    }
+}
+
+/// Shows the built uses' props, their ribbons, the notice board and the Tally Wall's line from
+/// the ledger in `HomeSystems::Sync`: on entering Home, and again whenever a build, a Mark, a new
+/// day, the lamp or the Say changes what they show. In live Home play the Covenant lamp's
+/// segments and plate follow the HUD's read model too.
+fn add_covenant_props(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            (clear_stale_props, spawn_missing_props).chain(),
+            show_tally_line,
+        )
+            .in_set(HomeSystems::Sync)
+            .run_if(resource_exists::<HomeGame>),
+    )
+    .add_systems(
+        OnEnter(AppState::Home),
+        spawn_lamp_plate.run_if(resource_exists::<HudState>),
+    )
+    .add_systems(
+        Update,
+        (light_lamp_segments, show_lamp_plate)
+            .after(update_hud_state)
+            .in_set(HomeSystems::Sync)
+            .run_if(resource_exists::<HudState>),
+    );
+}
+
+/// Lights each lamp segment below `HudState.lamp.lit` in the covenant area's colour (R23).
+fn light_lamp_segments(
+    hud: Res<HudState>,
+    segments: Query<(&LampSegment, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(model) = &hud.0 else {
+        return;
+    };
+    let lit_ink = model
+        .stack
+        .as_ref()
+        .map_or(UiTheme::NEUTRAL, |row| area_ink(row.area))
+        .to_linear();
+    for (segment, material) in &segments {
+        let emissive = if segment.0 < model.lamp.lit {
+            lit_ink
+        } else {
+            LinearRgba::BLACK
+        };
+        // AssetMut marks a change only when written, so an unchanged segment stays quiet.
+        if let Some(mut current) = materials.get_mut(&material.0)
+            && current.emissive != emissive
+        {
+            current.emissive = emissive;
+        }
+    }
+}
+
+/// The plate hangs under the lamp post's south face; its words come from `HudState` each frame.
+fn spawn_lamp_plate(mut commands: Commands, look: Res<HomeLook>, theme: Res<UiTheme>) {
+    let post = look.table.place_box(Place::CovenantLamp);
+    let south_face = map_point(post.centre_m, look.table.deck.top_alt_m as f32)
+        + Vec3::Z * box_size(post.size_m).z * 0.5;
+    commands.spawn((
+        LampPlate,
+        HomeScene,
+        WorldAnchor(south_face),
+        UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+        widgets::chip_at(
+            Node {
+                position_type: PositionType::Absolute,
+                ..default()
+            },
+            widgets::label(
+                &theme,
+                "",
+                widgets::SMALL_TEXT_PX,
+                UiFont::BodyMedium,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ),
+    ));
+}
+
+fn show_lamp_plate(
+    hud: Res<HudState>,
+    plates: Query<&Children, With<LampPlate>>,
+    mut texts: Query<&mut Text>,
+) {
+    let Some(model) = &hud.0 else {
+        return;
+    };
+    for children in &plates {
+        if let Ok(mut text) = texts.get_mut(children[0])
+            && text.0 != model.lamp.plate
+        {
+            text.0.clone_from(&model.lamp.plate);
+        }
+    }
+}
+
+/// The Tally Wall's line for the Weighing (V2 L2073, R86), hung under the nine names: the head,
+/// the Say holder's Tender, then the other's. It holds the words it shows.
+#[derive(Component)]
+pub struct TallyWallLine(TallyText);
+
+/// Cuts the ledger's Tally line on the Tally Wall, and recuts it when the line changes.
+fn show_tally_line(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    shown: Query<(Entity, &TallyWallLine)>,
+) {
+    let wanted = game
+        .sim
+        .ledger()
+        .tally_line
+        .as_ref()
+        .map(|line| tally_text(line, game.sim.data(), &look.text));
+    if shown
+        .iter()
+        .any(|(_, line)| Some(&line.0) == wanted.as_ref())
+    {
+        return;
+    }
+    for (stale, _) in &shown {
+        commands.entity(stale).despawn();
+    }
+    if let Some(tally) = wanted {
+        commands.spawn(tally_line_at(under_the_names(&look.table), &theme, tally));
+    }
+}
+
+/// The foot of the last of the nine names: the line hangs from it, top edge first.
+fn under_the_names(table: &TableLayout) -> Vec3 {
+    let [x, south, altitude] = *table
+        .tally_wall
+        .name_points
+        .last()
+        .expect("table.ron holds the nine Tally Wall names");
+    map_point([x, south], altitude as f32)
+}
+
+/// Three Mono lines on one chip, as MOCK SayCard cuts them; the losing Tender is shallower.
+fn tally_line_at(point: Vec3, theme: &UiTheme, tally: TallyText) -> impl Bundle {
+    let lost_ink = if tally.lost_shallow {
+        UiTheme::PRIMARY_TEXT.with_alpha(SHALLOW_LETTERS_ALPHA)
+    } else {
+        UiTheme::PRIMARY_TEXT
+    };
+    let next_line = |words: &str, ink: Color| {
+        (
+            TextSpan::new(format!("\n{words}")),
+            theme.font(UiFont::Mono, widgets::SMALL_TEXT_PX),
+            TextColor(ink),
+            Pickable::IGNORE,
+        )
+    };
+    let cut = (
+        widgets::label(
+            theme,
+            tally.head.clone(),
+            widgets::SMALL_TEXT_PX,
+            UiFont::Mono,
+            UiTheme::PRIMARY_TEXT,
+        ),
+        children![
+            next_line(&tally.held, UiTheme::PRIMARY_TEXT),
+            next_line(&tally.lost, lost_ink),
+        ],
+    );
+    (
+        HomeScene,
+        WorldAnchor(point),
+        UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
+        widgets::chip_at(
+            Node {
+                position_type: PositionType::Absolute,
+                ..default()
+            },
+            cut,
+        ),
+        TallyWallLine(tally),
+    )
+}
+
+fn clear_stale_props(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    shown: Query<(Entity, &PropsOnTable)>,
+    labels: Query<Entity, With<PropLabel>>,
+) {
+    let wanted = PropsOnTable::of(&game, &look);
+    let stale: Vec<Entity> = shown
+        .iter()
+        .filter(|(_, props)| **props != wanted)
+        .map(|(root, _)| root)
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    for entity in stale.into_iter().chain(&labels) {
+        commands.entity(entity).despawn();
+    }
+}
+
+fn spawn_missing_props(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    shown: Query<(), With<PropsOnTable>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let wanted = PropsOnTable::of(&game, &look);
+    if !shown.is_empty() || wanted.is_empty() {
+        return;
+    }
+    let mut kit = PropKit {
+        commands: &mut commands,
+        materials: &mut materials,
+        cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        look: &look,
+        theme: &theme,
+    };
+    kit.spawn_props(wanted);
+}
+
+/// What the covenant prop spawners share.
+struct PropKit<'a, 'w, 's> {
+    commands: &'a mut Commands<'w, 's>,
+    materials: &'a mut Assets<StandardMaterial>,
+    cube: Handle<Mesh>,
+    look: &'a HomeLook,
+    theme: &'a UiTheme,
+}
+
+impl PropKit<'_, '_, '_> {
+    fn spawn_props(&mut self, shown: PropsOnTable) {
+        let root = self
+            .commands
+            .spawn((HomeScene, Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        for prop in &shown.props {
+            self.spawn_use_prop(root, prop);
+        }
+        if shown.notice_board {
+            self.spawn_notice_board(root);
+        }
+        self.commands.entity(root).insert(shown);
+    }
+
+    fn deck_point(&self, at_m: [i32; 2]) -> Vec3 {
+        map_point(at_m, self.look.table.deck.top_alt_m as f32)
+    }
+
+    fn spawn_use_prop(&mut self, root: Entity, prop: &PropView) {
+        let foot = self.deck_point(prop.at_m);
+        let entity = self
+            .commands
+            .spawn((
+                UseProp,
+                ChildOf(root),
+                Transform::from_translation(foot),
+                Visibility::Inherited,
+            ))
+            .id();
+        match &prop.kind {
+            PropKind::SeasonBoard { tiles, flipped } => {
+                self.commands.entity(entity).insert(SeasonBoardProp);
+                self.spawn_season_board(entity, *tiles, *flipped);
+            }
+            PropKind::FallowTrim { raised, step_m } => {
+                self.spawn_raised_islands(entity, foot, *raised, *step_m);
+                let number = self
+                    .look
+                    .text
+                    .line("trim_number")
+                    .replace("{n}", &raised.to_string());
+                self.spawn_label(foot, &number);
+            }
+            PropKind::SeasonTables { line } => self.spawn_label(foot, line),
+        }
+        if let Some(area) = prop.ribbon {
+            self.spawn_ribbon(entity, area);
+        }
+    }
+
+    /// The board, its first `flipped` day-tiles lighter, on its south face (V2 L3424).
+    fn spawn_season_board(&mut self, prop: Entity, tiles: u8, flipped: u8) {
+        let columns = tiles.min(SEASON_TILE_COLUMNS);
+        let rows = tiles.div_ceil(SEASON_TILE_COLUMNS);
+        let board = Vec3::new(
+            f32::from(columns) * SEASON_TILE_PITCH_M + SEASON_BOARD_MARGIN_M,
+            f32::from(rows) * SEASON_TILE_PITCH_M + SEASON_BOARD_MARGIN_M,
+            SEASON_BOARD_DEPTH_M,
+        );
+        let slate = self.materials.add(SEASON_BOARD_SLATE);
+        self.commands.spawn((
+            ChildOf(prop),
+            mesh_box(&self.cube, &slate, grounded_box(Vec3::ZERO, board)),
+        ));
+        let unflipped = self.materials.add(SEASON_TILE_GREY);
+        let lighter = self.materials.add(SEASON_TILE_FLIPPED);
+        for tile in 0..tiles {
+            let material = if tile < flipped { &lighter } else { &unflipped };
+            let column = f32::from(tile % SEASON_TILE_COLUMNS);
+            let row = f32::from(tile / SEASON_TILE_COLUMNS);
+            let centre = Vec3::new(
+                (column - f32::from(columns.saturating_sub(1)) * 0.5) * SEASON_TILE_PITCH_M,
+                board.y - SEASON_BOARD_MARGIN_M * 0.5 - (row + 0.5) * SEASON_TILE_PITCH_M,
+                (board.z + SEASON_TILE_M.z) * 0.5,
+            );
+            self.commands.spawn((
+                ChildOf(prop),
+                mesh_box(
+                    &self.cube,
+                    material,
+                    Transform::from_translation(centre).with_scale(SEASON_TILE_M),
+                ),
+            ));
+        }
+    }
+
+    /// The first `raised` Fallow island impostors, standing `step_m` above the deck (V2 L1546).
+    fn spawn_raised_islands(&mut self, prop: Entity, foot: Vec3, raised: u8, step_m: u32) {
+        let fallow = &self.look.table.fallow;
+        let size = box_size(fallow.island_size_m);
+        let lift = Vec3::Y * step_m as f32;
+        let islands: Vec<Vec3> = fallow
+            .island_offsets_m
+            .iter()
+            .take(usize::from(raised))
+            .map(|&[east, south]| {
+                let [x, z] = fallow.spot_m;
+                self.deck_point([x + east, z + south]) + lift - foot
+            })
+            .collect();
+        let grey = self.materials.add(PLACE_GREY);
+        for centre in islands {
+            self.commands.spawn((
+                ChildOf(prop),
+                mesh_box(&self.cube, &grey, grounded_box(centre, size)),
+            ));
+        }
+    }
+
+    /// A pole with a flag in the area's UiTheme colour (owner call V2 16.1 #5).
+    fn spawn_ribbon(&mut self, prop: Entity, area: Area) {
+        let pole = self.materials.add(STAIR_GREY);
+        let flag = self.materials.add(StandardMaterial {
+            base_color: area_ink(area),
+            unlit: true,
+            ..default()
+        });
+        let flag_centre = Vec3::new(
+            RIBBON_FLAG_M.x * 0.5,
+            RIBBON_POLE_M.y - RIBBON_FLAG_M.y * 0.5,
+            0.0,
+        );
+        self.commands.spawn((
+            Ribbon,
+            ChildOf(prop),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            children![
+                mesh_box(&self.cube, &pole, grounded_box(Vec3::ZERO, RIBBON_POLE_M)),
+                mesh_box(
+                    &self.cube,
+                    &flag,
+                    Transform::from_translation(flag_centre).with_scale(RIBBON_FLAG_M),
+                ),
+            ],
+        ));
+    }
+
+    fn spawn_notice_board(&mut self, root: Entity) {
+        let foot = self.deck_point(self.look.table.notice_board.at);
+        let wood = self.materials.add(NOTICE_BOARD_WOOD);
+        self.commands.spawn((
+            NoticeBoard,
+            ChildOf(root),
+            Transform::from_translation(foot),
+            Visibility::Inherited,
+            children![mesh_box(
+                &self.cube,
+                &wood,
+                grounded_box(Vec3::ZERO, NOTICE_BOARD_M)
+            )],
+        ));
+    }
+
+    fn spawn_label(&mut self, foot: Vec3, line: &str) {
+        self.commands.spawn((
+            PropLabel,
+            HomeScene,
+            label_at(
+                foot + Vec3::Y * PROP_LABEL_ALT_M,
+                self.theme,
+                line,
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ));
+    }
+}
+
 /// Tint selected halls and restore the original atlas or grey fallback on deselection.
 pub(super) fn show_selected_halls(
     selection: Res<HomeSelection>,
@@ -482,6 +1389,70 @@ pub(super) fn show_selected_halls(
     }
 }
 
+/// A brass outline over each Plot, hidden until B arms the shelf tool.
+fn spawn_plot_outlines(
+    commands: &mut Commands,
+    geometry: Entity,
+    table: &TableLayout,
+    cube: &Handle<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let brass = materials.add(PLOT_OUTLINE);
+    for place in &table.places {
+        let Place::Plot(plot) = place.place else {
+            continue;
+        };
+        let size = box_size(place.size_m);
+        commands
+            .spawn((
+                ChildOf(geometry),
+                PlotOutline,
+                Transform::IDENTITY,
+                Visibility::Hidden,
+            ))
+            .with_children(|outline| {
+                for bar in outline_bars(plot_top(table, plot), [size.x, size.z]) {
+                    outline.spawn((mesh_box(cube, &brass, bar), NotShadowCaster));
+                }
+            });
+    }
+}
+
+/// Shows both Plots' outlines while the shelf tool is armed, and hides them once it is not.
+pub(super) fn show_armed_plots(
+    tool: Res<ShelfTool>,
+    mut outlines: Query<&mut Visibility, With<PlotOutline>>,
+) {
+    let wanted = if tool.0 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut visibility in &mut outlines {
+        visibility.set_if_neq(wanted);
+    }
+}
+
+/// The middle of a Plot's top face, where its outline and its Garden shelf stand.
+pub(super) fn plot_top(table: &TableLayout, plot: PlotId) -> Vec3 {
+    let place = table.place_box(Place::Plot(plot));
+    map_point(place.centre_m, table.deck.top_alt_m as f32) + Vec3::Y * box_size(place.size_m).y
+}
+
+/// The four bars of a flat outline standing on `foot`, around a `width` by `depth` footprint.
+pub(super) fn outline_bars(foot: Vec3, [width, depth]: [f32; 2]) -> [Transform; 4] {
+    let inset = OUTLINE_BAR_M * 0.5;
+    let (half_width, half_depth) = (width * 0.5 - inset, depth * 0.5 - inset);
+    let along_east = Vec3::new(width, OUTLINE_HEIGHT_M, OUTLINE_BAR_M);
+    let along_south = Vec3::new(OUTLINE_BAR_M, OUTLINE_HEIGHT_M, depth);
+    [
+        grounded_box(foot - Vec3::Z * half_depth, along_east),
+        grounded_box(foot + Vec3::Z * half_depth, along_east),
+        grounded_box(foot - Vec3::X * half_width, along_south),
+        grounded_box(foot + Vec3::X * half_width, along_south),
+    ]
+}
+
 pub(super) fn bench_roof_anchor(table: &TableLayout, bench: BenchId) -> Vec3 {
     let hall = table.place_box(Place::BenchHall(bench));
     let size = box_size(hall.size_m);
@@ -494,11 +1465,15 @@ pub(super) fn map_point([x, south]: [i32; 2], altitude: f32) -> Vec3 {
     Vec3::new(x as f32, altitude, south as f32)
 }
 
+fn map_point_f32([x, south]: [f32; 2], altitude: f32) -> Vec3 {
+    Vec3::new(x, altitude, south)
+}
+
 pub(super) fn box_size([width, depth, height]: [i32; 3]) -> Vec3 {
     Vec3::new(width as f32, height as f32, depth as f32)
 }
 
-fn grounded_box(foot: Vec3, size: Vec3) -> Transform {
+pub(super) fn grounded_box(foot: Vec3, size: Vec3) -> Transform {
     Transform::from_translation(foot + Vec3::Y * size.y * 0.5).with_scale(size)
 }
 
@@ -562,9 +1537,24 @@ pub(super) fn label_at(point: Vec3, theme: &UiTheme, text: &str, colour: Color) 
 
 #[cfg(test)]
 mod tests {
+    use af_home::{
+        command::{HomeAction, Prompt},
+        sim::HomeSim,
+        testkit::{
+            Staged, act, from_state, home, refusal, run_to_tick, staged, start_day1, state_of,
+        },
+        time::{TICKS_PER_DAY, dawn_of, dusk_of},
+        trace::run_to_block,
+    };
     use bevy::{camera::primitives::MeshAabb, text::FontSize};
 
-    use super::super::layout::builtin_table;
+    use super::super::{
+        covenant_scene::say_homes::{after_the_say, staged_save},
+        home_app_mounting,
+        hud::{StackRowButton, add_hud},
+        hud_model::hud_model,
+        layout::builtin_table,
+    };
     use super::*;
     use crate::{
         tests::{Scratch, base_app},
@@ -806,6 +1796,169 @@ mod tests {
     }
 
     #[test]
+    fn the_tally_wall_carries_the_nine_falls_in_order() {
+        // R19, V2 L5558 to L5570: top first, at table.ron's name points.
+        let scratch = Scratch::new("table-tally-names");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        let mut names: Vec<(u8, Vec3, String)> = world
+            .query::<(&TallyName, &WorldAnchor, &Children)>()
+            .iter(world)
+            .map(|(name, anchor, children)| {
+                let text = world.get::<Text>(children[0]).unwrap().0.clone();
+                (name.0, anchor.0, text)
+            })
+            .collect();
+        names.sort_by_key(|(index, ..)| *index);
+        let text = HomeText::builtin().unwrap();
+        let expected: Vec<(u8, Vec3, String)> = text
+            .list("nine_falls")
+            .into_iter()
+            .zip(&table.tally_wall.name_points)
+            .enumerate()
+            .map(|(index, (name, &[x, south, altitude]))| {
+                let point = Vec3::new(x as f32, altitude as f32, south as f32);
+                (u8::try_from(index).unwrap(), point, name.to_owned())
+            })
+            .collect();
+        assert_eq!(expected.len(), 9);
+        assert_eq!(expected[0].2, "Highforge");
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn the_vault_is_lit_and_has_a_door() {
+        // R20: an emissive box, a PointLight in vault.light's colour and range, a south door.
+        let scratch = Scratch::new("table-vault");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        let lights: Vec<PointLight> = world
+            .query_filtered::<&PointLight, With<VaultLight>>()
+            .iter(world)
+            .cloned()
+            .collect();
+        assert_eq!(lights.len(), 1);
+        assert_eq!(lights[0].color, vault_colour(&table.vault.light));
+        assert_eq!(lights[0].range, table.vault.light.range_m as f32);
+        let door = world
+            .query_filtered::<&Transform, With<VaultDoor>>()
+            .single(world)
+            .unwrap();
+        let vault = table.place_box(Place::Vault);
+        let [x, south] = vault.centre_m;
+        let south_face = south as f32 + vault.size_m[1] as f32 * 0.5;
+        assert_eq!(door.translation.x, x as f32);
+        assert_eq!(door.translation.z, south_face);
+        let material = world
+            .query::<(&PlaceView, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(world)
+            .find_map(|(view, material)| (view.0 == Place::Vault).then(|| material.0.clone()))
+            .unwrap();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        assert_ne!(
+            materials.get(&material).unwrap().emissive,
+            LinearRgba::BLACK
+        );
+    }
+
+    #[test]
+    fn the_lamp_has_30_segments_lit_from_the_hud_state() {
+        // R23, V2 L1526: segments below HudState.lamp.lit glow; the rest stay dark.
+        let scratch = Scratch::new("table-lamp");
+        let mut app = table_app(&scratch);
+        let mut model = hud_model(
+            &staged(Staged::ShelfDayEight),
+            &HomeText::builtin().unwrap(),
+            &builtin_table(),
+            &HomeSelection::default(),
+        );
+        model.lamp.lit = 15;
+        app.insert_resource(HudState(Some(model)))
+            .add_systems(Update, light_lamp_segments);
+        app.update();
+        assert_eq!(count::<LampPost>(&mut app), 1);
+        assert_eq!(lit_segments(&mut app), (0..15).collect::<Vec<u16>>());
+
+        {
+            let mut hud = app.world_mut().resource_mut::<HudState>();
+            hud.0.as_mut().unwrap().lamp.lit = 0;
+        }
+        app.update();
+        assert_eq!(lit_segments(&mut app), Vec::<u16>::new());
+    }
+
+    /// Every lamp segment's index, checked to be 30, and the lit ones returned in order.
+    fn lit_segments(app: &mut App) -> Vec<u16> {
+        let world = app.world_mut();
+        let segments: Vec<(u16, Handle<StandardMaterial>)> = world
+            .query::<(&LampSegment, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(world)
+            .map(|(segment, material)| (segment.0, material.0.clone()))
+            .collect();
+        assert_eq!(segments.len(), usize::from(builtin_table().lamp.segments));
+        assert_eq!(segments.len(), 30);
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let mut lit: Vec<u16> = segments
+            .into_iter()
+            .filter(|(_, material)| materials.get(material).unwrap().emissive != LinearRgba::BLACK)
+            .map(|(index, _)| index)
+            .collect();
+        lit.sort_unstable();
+        lit
+    }
+
+    #[test]
+    fn the_watch_stair_has_its_table_ron_steps_and_seven_lit_islands() {
+        // R24, V2 L1527: the steps come from table.ron; the islands sit at the Fallow spot.
+        let scratch = Scratch::new("table-watch-fallow");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        assert_indices(
+            world.query::<&WatchStep>().iter(world).map(|step| step.0),
+            table.watch_stair.steps,
+        );
+        assert_eq!(table.watch_stair.steps, 4);
+        let mut islands: Vec<(u8, Vec3, Handle<StandardMaterial>)> = world
+            .query::<(&FallowIsland, &Transform, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(world)
+            .map(|(island, pose, material)| (island.0, pose.translation, material.0.clone()))
+            .collect();
+        islands.sort_by_key(|(index, ..)| *index);
+        assert_eq!(islands.len(), 7);
+        let [spot_x, spot_south] = table.fallow.spot_m;
+        let size = box_size(table.fallow.island_size_m);
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        for ((_, centre, material), &[east, south]) in
+            islands.iter().zip(&table.fallow.island_offsets_m)
+        {
+            let foot = Vec3::new(
+                (spot_x + east) as f32,
+                table.deck.top_alt_m as f32,
+                (spot_south + south) as f32,
+            );
+            assert_eq!(*centre, foot + Vec3::Y * size.y * 0.5);
+            assert_ne!(materials.get(material).unwrap().emissive, LinearRgba::BLACK);
+        }
+    }
+
+    #[test]
+    fn the_cradle_stands_its_twenty_six_rigs_numbered_in_cradle_rigs_order() {
+        // V2 L1521, Addition A23: one rig per `cradle_rigs` point, spawned with the scene.
+        let scratch = Scratch::new("table-cradle-rigs");
+        let mut app = table_app(&scratch);
+        let world = app.world_mut();
+        let table = builtin_table();
+        assert_eq!(table.cradle.rigs, 26);
+        assert_indices(
+            world.query::<&CradleRig>().iter(world).map(|rig| rig.0),
+            table.cradle.rigs,
+        );
+    }
+
+    #[test]
     fn raised_labels_use_home_text_and_mark_colours_at_the_top_centres() {
         let scratch = Scratch::new("table-labels");
         let mut app = table_app(&scratch);
@@ -869,5 +2022,397 @@ mod tests {
             Val2::percent(-50.0, -100.0)
         );
         assert_eq!(label.get::<Visibility>(), Some(&Visibility::Hidden));
+    }
+
+    /// Home standing at `sim`, the clock paused, with the Table's ledger-placed props mounted.
+    fn props_app(sim: HomeSim) -> App {
+        let mut app = home_app_mounting(sim, add_sealed_case);
+        app.update();
+        app
+    }
+
+    fn count<C: Component>(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world.query_filtered::<(), With<C>>().iter(world).count()
+    }
+
+    /// The ribbons hanging directly from a use prop.
+    fn prop_ribbons(app: &mut App) -> usize {
+        let mut props = app.world_mut().query_filtered::<&Children, With<UseProp>>();
+        let world = app.world();
+        props
+            .iter(world)
+            .flat_map(|children| children.iter())
+            .filter(|&child| world.get::<Ribbon>(child).is_some())
+            .count()
+    }
+
+    fn prop_label_lines(app: &mut App) -> Vec<String> {
+        let mut labels = app
+            .world_mut()
+            .query_filtered::<&Children, With<PropLabel>>();
+        let world = app.world();
+        labels
+            .iter(world)
+            .flat_map(|children| children.iter())
+            .filter_map(|child| world.get::<Text>(child).map(|text| text.0.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn the_say_spawns_one_prop_with_a_ribbon() {
+        let mut app = props_app(staged_save("say_people_win"));
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(prop_ribbons(&mut app), 1);
+        assert_eq!(count::<NoticeBoard>(&mut app), 1);
+        assert!(
+            prop_label_lines(&mut app).is_empty(),
+            "the board has no label"
+        );
+    }
+
+    #[test]
+    fn a_home_before_the_say_has_no_props_and_no_notice_board() {
+        let mut app = props_app(staged(Staged::ShelfDayEight));
+        assert_eq!(count::<UseProp>(&mut app), 0);
+        assert_eq!(count::<NoticeBoard>(&mut app), 0);
+        assert_eq!(count::<PropLabel>(&mut app), 0);
+        assert_eq!(count::<TallyWallLine>(&mut app), 0);
+    }
+
+    #[test]
+    fn the_tally_wall_shows_one_line_after_the_say() {
+        // R86, V2 L2073: under the nine names, the losing Tender cut in shallower letters.
+        let mut app = props_app(staged_save("say_people_win"));
+        let world = app.world_mut();
+        let mut lines = world.query_filtered::<(&WorldAnchor, &Children), With<TallyWallLine>>();
+        let (anchor, children) = lines.single(world).unwrap();
+        let (anchor, cut) = (anchor.0, children[0]);
+        let [x, south, altitude] = builtin_table().tally_wall.name_points[8];
+        assert_eq!(anchor, Vec3::new(x as f32, altitude as f32, south as f32));
+        assert_eq!(
+            world.get::<Text>(cut).unwrap().0,
+            "Year 340, Month 1, day 15: Long Count, Carried, 1,050 to 450"
+        );
+        let next_lines: Vec<(String, Color)> = world
+            .get::<Children>(cut)
+            .unwrap()
+            .iter()
+            .map(|span| {
+                (
+                    world.get::<TextSpan>(span).unwrap().0.clone(),
+                    world.get::<TextColor>(span).unwrap().0,
+                )
+            })
+            .collect();
+        assert_eq!(
+            next_lines,
+            [
+                (
+                    "\nTidewardens: People, Season Board".to_owned(),
+                    UiTheme::PRIMARY_TEXT
+                ),
+                (
+                    "\nIroncrown: Science, Season Tables".to_owned(),
+                    UiTheme::PRIMARY_TEXT.with_alpha(SHALLOW_LETTERS_ALPHA)
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_ribbon_comes_off_the_standing_prop_when_the_lamp_goes_out() {
+        let mut app = props_app(staged_save("say_people_win"));
+        {
+            let mut game = app.world_mut().resource_mut::<HomeGame>();
+            let mut state = state_of(&game.sim);
+            state.ledger.covenant.as_mut().unwrap().out = true;
+            let (data, setup) = (game.sim.data().clone(), game.sim.setup().clone());
+            game.sim = from_state(data, setup, state);
+        }
+        app.update();
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(prop_ribbons(&mut app), 0);
+        assert_eq!(count::<NoticeBoard>(&mut app), 1);
+    }
+
+    #[test]
+    fn the_planet_say_numbers_its_trim_on_the_watch_stair() {
+        let mut app = props_app(after_the_say("say_planet_tidewardens"));
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(prop_ribbons(&mut app), 1);
+        assert_eq!(count::<NoticeBoard>(&mut app), 0);
+        assert_eq!(prop_label_lines(&mut app), ["Relics trimmed this Month: 3"]);
+    }
+
+    #[test]
+    fn the_science_say_hangs_its_tables_line_over_bench_1() {
+        let mut app = props_app(after_the_say("say_science_tidewardens"));
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(
+            prop_label_lines(&mut app),
+            ["Count House tables: Planetary research 20% faster"]
+        );
+    }
+
+    /// Home loaded from the staged save `free_use_d46`: the lamp out at the dawn of day 46, the
+    /// Say's Season Tables standing and Season Board readied.
+    fn free_use_sim() -> HomeSim {
+        let sim = staged_save("free_use_d46");
+        let ledger = sim.ledger();
+        assert!(ledger.prompts.contains(&Prompt::FreeUse));
+        assert!(
+            ledger
+                .covenant
+                .as_ref()
+                .is_some_and(|covenant| covenant.out)
+        );
+        assert_eq!(ledger.built.len(), 1);
+        assert_eq!(ledger.built[0].use_id, "PLA-2c.Science");
+        assert!(ledger.marks.is_empty());
+        sim
+    }
+
+    #[test]
+    fn a_button_build_adds_its_prop_without_a_ribbon() {
+        let mut app = props_app(free_use_sim());
+        assert_eq!(count::<UseProp>(&mut app), 1);
+        assert_eq!(count::<SeasonBoardProp>(&mut app), 0);
+        // The Say's prop lost its ribbon when the lamp went out (V2 L1928).
+        assert_eq!(prop_ribbons(&mut app), 0);
+
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::BuildUse {
+                use_id: "PLA-2c.People".into(),
+            });
+        for _ in 0..5 {
+            app.update();
+        }
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert!(refusal(sim.events()).is_none());
+        assert_eq!(sim.ledger().built.len(), 2);
+        assert_eq!(count::<UseProp>(&mut app), 2);
+        assert_eq!(count::<SeasonBoardProp>(&mut app), 1);
+        assert_eq!(prop_ribbons(&mut app), 0);
+        // A button sets no Mark, so no notice board (V2 L2026).
+        assert_eq!(count::<NoticeBoard>(&mut app), 0);
+        assert_eq!(
+            prop_label_lines(&mut app),
+            ["Count House tables: Planetary research 20% faster"]
+        );
+    }
+
+    #[test]
+    fn a_lamp_that_is_out_shows_out_and_no_stack_row() {
+        let mut app = home_app_mounting(free_use_sim(), |app| {
+            add_hud(app);
+            add_sealed_case(app);
+        });
+        app.update();
+        let model = app.world().resource::<HudState>().0.as_ref().unwrap();
+        assert!(model.stack.is_none());
+        assert_eq!(model.lamp.lit, 0);
+        let world = app.world_mut();
+        let rows: Vec<Visibility> = world
+            .query_filtered::<&Visibility, With<StackRowButton>>()
+            .iter(world)
+            .copied()
+            .collect();
+        assert_eq!(rows, [Visibility::Hidden]);
+        let plate = world
+            .query_filtered::<&Children, With<LampPlate>>()
+            .single(world)
+            .unwrap()[0];
+        assert_eq!(world.get::<Text>(plate).unwrap().0, "Out");
+    }
+
+    /// Home with Long Count proved at the dusk of day 10 and the Tender card open, nothing filed.
+    fn tender_open() -> HomeSim {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dusk_of(10) + 1);
+        assert!(sim.ledger().prompts.contains(&Prompt::Tender));
+        assert!(sim.ledger().tenders.is_empty());
+        sim
+    }
+
+    /// `tender_open` with Planet filed by the player at the dusk of day 10.
+    fn planet_filed() -> HomeSim {
+        let mut sim = tender_open();
+        let events = act(&mut sim, HomeAction::FileTender { area: Area::Planet });
+        assert_eq!(refusal(&events), None);
+        assert_eq!(sim.ledger().tenders.len(), 1);
+        sim
+    }
+
+    /// `planet_filed`, run to noon of day 12: the rival filed at the dawn of day 11.
+    fn day_twelve() -> HomeSim {
+        let mut sim = planet_filed();
+        run_to_tick(&mut sim, dawn_of(12) + TICKS_PER_DAY / 2);
+        let ledger = sim.ledger();
+        assert_eq!(ledger.tenders.len(), 2);
+        assert_eq!(ledger.tenders[1].faction, Faction::Ironcrown);
+        assert_eq!(ledger.tenders[1].day_filed, 11);
+        assert!(ledger.weighing.as_ref().is_some_and(|w| w.report.is_none()));
+        sim
+    }
+
+    fn ring_visibility(app: &mut App) -> Visibility {
+        let world = app.world_mut();
+        *world
+            .query_filtered::<&Visibility, With<FallowRing>>()
+            .single(world)
+            .unwrap()
+    }
+
+    /// Each flagship impostor's visibility and its (east, south) point, in `fallow.flagships` order.
+    fn flagships(app: &mut App) -> Vec<(Visibility, [f32; 2])> {
+        let world = app.world_mut();
+        let mut found: Vec<(u8, Visibility, [f32; 2])> = world
+            .query::<(&FlagshipImpostor, &Visibility, &Transform)>()
+            .iter(world)
+            .map(|(flagship, visibility, transform)| {
+                let at = transform.translation;
+                (flagship.0, *visibility, [at.x, at.z])
+            })
+            .collect();
+        found.sort_by_key(|(index, ..)| *index);
+        assert_eq!(found.len(), 2);
+        found
+            .into_iter()
+            .map(|(_, visibility, point)| (visibility, point))
+            .collect()
+    }
+
+    /// Each Vault card's index and the text it shows, in index order.
+    fn vault_cards(app: &mut App) -> Vec<(u8, String)> {
+        let mut cards = app.world_mut().query::<(&VaultCard, &Children)>();
+        let world = app.world();
+        let mut found: Vec<(u8, String)> = cards
+            .iter(world)
+            .map(|(card, children)| {
+                let text = children
+                    .iter()
+                    .find_map(|child| world.get::<Text>(child))
+                    .expect("a Vault card shows its line");
+                (card.0, text.0.clone())
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn the_ring_lights_when_the_tender_is_filed() {
+        let mut app = props_app(tender_open());
+        assert_eq!(ring_visibility(&mut app), Visibility::Hidden);
+        assert!(vault_cards(&mut app).is_empty());
+
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::FileTender { area: Area::Planet });
+        for _ in 0..5 {
+            app.update();
+        }
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert_eq!(refusal(sim.events()), None);
+        assert_eq!(sim.ledger().tenders.len(), 1);
+        assert_eq!(ring_visibility(&mut app), Visibility::Visible);
+        // The flagships wait for the rival's Tender.
+        assert!(
+            flagships(&mut app)
+                .iter()
+                .all(|(visibility, _)| *visibility == Visibility::Hidden)
+        );
+        assert_eq!(
+            vault_cards(&mut app),
+            [(0, "Tidewardens: Planet, Fallow Trim".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_impostors_show_from_the_rival_and_stand_at_the_ring_at_the_call() {
+        // Noon of day 12 is 360 of the 960 ticks from the dawn of day 11 to the dawn of day 15:
+        // 375 thousandths of each 80 m slide, 30 m in from the rim.
+        let mut app = props_app(day_twelve());
+        assert_eq!(
+            flagships(&mut app),
+            [
+                (Visibility::Visible, [1_310.0, -250.0]),
+                (Visibility::Visible, [1_690.0, -250.0]),
+            ]
+        );
+        assert_eq!(ring_visibility(&mut app), Visibility::Visible);
+
+        let mut called = planet_filed();
+        run_to_block(&mut called, TICKS_PER_DAY * 5);
+        assert!(called.ledger().prompts.contains(&Prompt::Call));
+        assert!(called.tick() >= dawn_of(15));
+        let mut app = props_app(called);
+        let ring_points: Vec<_> = builtin_table()
+            .fallow
+            .flagships
+            .iter()
+            .map(|flagship| {
+                (
+                    Visibility::Visible,
+                    flagship.ring.map(|metres| metres as f32),
+                )
+            })
+            .collect();
+        assert_eq!(flagships(&mut app), ring_points);
+    }
+
+    #[test]
+    fn the_vault_carries_both_tender_cards_after_the_rival() {
+        let mut app = props_app(day_twelve());
+        assert_eq!(
+            vault_cards(&mut app),
+            [
+                (0, "Tidewardens: Planet, Fallow Trim".to_owned()),
+                (1, "Ironcrown: People, Season Board".to_owned()),
+            ]
+        );
+        let table = builtin_table();
+        let vault = table.place_box(Place::Vault);
+        let foot = map_point(vault.centre_m, table.deck.top_alt_m as f32);
+        let world = app.world_mut();
+        let mut anchors: Vec<(u8, Vec3)> = world
+            .query::<(&VaultCard, &WorldAnchor)>()
+            .iter(world)
+            .map(|(card, anchor)| (card.0, anchor.0))
+            .collect();
+        anchors.sort_by_key(|(index, _)| *index);
+        let hung: Vec<(u8, Vec3)> = table
+            .vault
+            .card_offsets
+            .iter()
+            .zip(0..)
+            .map(|(&[east, south, up], index)| {
+                (
+                    index,
+                    foot + Vec3::new(east as f32, up as f32, south as f32),
+                )
+            })
+            .collect();
+        assert_eq!(anchors, hung);
+    }
+
+    #[test]
+    fn the_flagships_leave_once_the_report_is_in_and_the_ring_and_cards_stay() {
+        let sim = staged_save("say_people_win");
+        let weighing = sim.ledger().weighing.as_ref().unwrap();
+        assert!(weighing.report.is_some());
+        let mut app = props_app(sim);
+        assert!(
+            flagships(&mut app)
+                .iter()
+                .all(|(visibility, _)| *visibility == Visibility::Hidden)
+        );
+        assert_eq!(ring_visibility(&mut app), Visibility::Visible);
+        assert_eq!(vault_cards(&mut app).len(), 2);
     }
 }
