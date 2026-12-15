@@ -15,9 +15,10 @@ use af_home::{
         Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Rider, TallyLine, Tender,
         Weighing,
     },
-    measures::{BuildFrom, Cause, CauseLine, TrustReason},
+    measures::{BuildFrom, Cause, CauseLine, Measures, TrustReason},
     rate::HomeSpeed,
     sim::HomeSim,
+    summary::{Aim, AimResult, Summary},
     tender::TenderOption,
     time::{BenchDays, Day, DayPhase},
     weighing::{ResultName, WeighingReport, aether_home, dissent_to},
@@ -296,6 +297,18 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("no_mark", &[]),
     ("tables_effect", &[]),
     ("lamp_out_plate", &[]),
+    // M14 Task 10's close dialog and plain summary (HA 4.7).
+    ("close_title", &[]),
+    ("close_button", &[]),
+    ("aim_hearth", &["n"]),
+    ("aim_guard", &["n"]),
+    ("aim_purse", &["n"]),
+    ("aim_met", &[]),
+    ("aim_missed", &[]),
+    ("summary_say", &["discovery", "area", "holder"]),
+    ("summary_measures_head", &[]),
+    ("summary_aims_head", &[]),
+    ("main_menu", &[]),
     // M13 Task 9's save alerts and the card a gate save opens on (HA 3.16, 3.26).
     ("save.failed", &["error"]),
     ("save.set_aside", &["bad"]),
@@ -1400,6 +1413,69 @@ fn bench_row(sim: &HomeSim, bench: &Bench, now: &str, t: &HomeText) -> BenchRow 
         was_fixed: bench.id.0 == nets.fixed_bench && sim.ledger().day > nets.fixed_to_day,
         options: keep.into_iter().chain([idle]).chain(jobs).collect(),
     }
+}
+
+/// The plain summary after "Close the Month" (M14 Task 10, MOCK SummaryCard's order and words): the
+/// Say, the measures at day 1 and at the close, the three Aims each met or missed, and the purse.
+/// A Month closed with no Say has no Say line.
+pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Vec<String> {
+    let say = s.say.as_ref().map(|(holder, area, use_id)| {
+        text.line("summary_say")
+            .replace(
+                "{discovery}",
+                discovery_name(discovery_of_use(use_id, data), data),
+            )
+            .replace("{area}", area_name(*area, text))
+            .replace("{holder}", faction_name(*holder, text))
+    });
+    let mut lines: Vec<String> = say.into_iter().collect();
+    lines.push(text.line("summary_measures_head").to_owned());
+    lines.extend(measure_rows(&s.start, &s.end, text));
+    lines.push(text.line("summary_aims_head").to_owned());
+    lines.extend(s.aims.iter().map(|aim| aim_result_line(aim, text)));
+    lines.push(format!(
+        "{}: {}",
+        text.line("purse.aether"),
+        whole_aether(s.aether)
+    ));
+    lines
+}
+
+/// The id of the discovery in the tree whose uses hold `use_id`: "PLA-2c" for "PLA-2c.Science".
+fn discovery_of_use<'a>(use_id: &str, data: &'a HomeData) -> &'a str {
+    &data
+        .tree
+        .iter()
+        .find(|entry| entry.rows().any(|row| row.id == use_id))
+        .unwrap_or_else(|| panic!("tree: {use_id}: no such use"))
+        .id
+}
+
+/// "Hearth, 55, 57": each board measure at day 1 and at the close, under "Measure, Day 1, Day 46".
+fn measure_rows(start: &Measures, end: &Measures, text: &HomeText) -> [String; 3] {
+    let row = |measure: Measure, at_start: i32, at_end: i32| {
+        format!("{}, {at_start}, {at_end}", measure_name(measure, text))
+    };
+    [
+        row(Measure::Hearth, start.hearth, end.hearth),
+        row(Measure::Guard, start.guard, end.guard),
+        row(Measure::Accord, start.accord, end.accord),
+    ]
+}
+
+/// "Hearth 58 or more: 57, missed"; "300 Aether in the purse: 1030, met" (V2 L1552).
+fn aim_result_line(a: &AimResult, text: &HomeText) -> String {
+    let aim = text.line(match a.aim {
+        Aim::Hearth => "aim_hearth",
+        Aim::Guard => "aim_guard",
+        Aim::Purse => "aim_purse",
+    });
+    let verdict = text.line(if a.met { "aim_met" } else { "aim_missed" });
+    format!(
+        "{}: {}, {verdict}",
+        aim.replace("{n}", &a.target.to_string()),
+        a.value
+    )
 }
 
 /// The alert of a save that could not be written: "The Table could not be saved: <error>".
@@ -2791,6 +2867,44 @@ mod tests {
             "Guard +1, Hearth -1, Aether -2 a day. No Mark."
         );
         assert!(use_button_lines(&trim, "Fallow Trim", aether(100), &t).affordable);
+    }
+
+    /// `free_use_close` replayed to its close (M14 Task 8): a Science Say the Tidewardens win close,
+    /// Season Board and Fallow Trim built from the buttons, the Month closed.
+    fn free_use_close_summary() -> af_home::summary::Summary {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../af_home/tests/fixtures/free_use_close.log"
+        );
+        let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let log = af_home::trace::HomeLog::from_text(&text).unwrap();
+        let (sim, _) = testkit::replay_events(&log, af_home::time::dusk_of(46));
+        sim.summary().expect("free_use_close closes the Month")
+    }
+
+    #[test]
+    fn summary_dialog_lines_show_the_say_the_measures_and_three_aims() {
+        let s = free_use_close_summary();
+        let l = summary_dialog_lines(
+            &s,
+            &HomeData::builtin().unwrap(),
+            &HomeText::builtin().unwrap(),
+        );
+        assert_eq!(
+            l,
+            [
+                "The Say: Long Count, named for Science (Tidewardens)",
+                "Measure, Day 1, Day 46",
+                "Hearth, 55, 57",
+                "Guard, 60, 61",
+                "Accord, 50, 50",
+                "Aims",
+                "Hearth 58 or more: 57, missed",
+                "Guard 60 or more: 61, met",
+                "300 Aether in the purse: 1030, met",
+                "Aether: 1030",
+            ]
+        );
     }
 
     #[test]
