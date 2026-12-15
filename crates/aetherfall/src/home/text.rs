@@ -305,8 +305,9 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("lamp_plate.discovery", &["id", "discovery", "area", "use"]),
     ("lamp_plate.say", &["faction"]),
     ("lamp_plate.holders", &["factions"]),
-    // M13 Task 11's day-16 Bench panel (MOCK SayCard, "Both Benches are free"; V2 L1569).
+    // M13 Task 11's Bench panel (MOCK SayCard, "Both Benches are free"; V2 L1569).
     ("bench_panel.title", &[]),
+    ("bench_panel.title_one", &["n"]),
     ("bench_panel.hint", &[]),
     ("bench_panel.was_fixed", &["job", "day"]),
     ("bench_panel.keep", &[]),
@@ -1417,7 +1418,8 @@ impl BenchRow {
     }
 }
 
-/// The day-16 Bench panel (MOCK SayCard, "Both Benches are free"; V2 L1569, R58).
+/// The Bench panel after the Say and whenever a job ends from then on (MOCK SayCard, "Both Benches
+/// are free"; V2 L1569, R58).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BenchPanel {
     pub title: String,
@@ -1438,10 +1440,22 @@ pub fn bench_panel(sim: &HomeSim, text: &HomeText) -> BenchPanel {
         std::array::from_fn(|index| bench_row(sim, &benches[index], &halls[index].line, text));
     let notes = job_notes(&rows, sim.data(), text);
     BenchPanel {
-        title: text.line("bench_panel.title").to_owned(),
+        title: bench_panel_title(benches, text),
         hint: text.line("bench_panel.hint").to_owned(),
         rows,
         notes,
+    }
+}
+
+/// "Both Benches are free", or "Bench 2 is free" while the other one works.
+fn bench_panel_title(benches: &[Bench; 2], text: &HomeText) -> String {
+    let idle: Vec<_> = benches
+        .iter()
+        .filter(|bench| bench.project.is_none())
+        .collect();
+    match idle.as_slice() {
+        [only] => bench_words(text, "bench_panel.title_one", only.id),
+        _ => text.line("bench_panel.title").to_owned(),
     }
 }
 
@@ -1774,7 +1788,7 @@ mod tests {
     use super::*;
     use crate::home::{
         covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
-        library::question_homes::day16,
+        library::question_homes::{ask, day16},
     };
     use af_cards::testkit::test_pack;
     use af_home::{
@@ -2738,13 +2752,15 @@ mod tests {
     }
 
     #[test]
-    fn choosing_mending_nets_for_bench_1_assigns_it() {
-        let sim = loaded_after_say();
+    fn choosing_the_question_for_bench_1_assigns_it() {
+        let ask = JobChoice::AskQuestion {
+            tag: "weather".into(),
+        };
         assert_eq!(
-            panel_commands(&sim, &[Pick::Job(JobChoice::MendingNets), Pick::Keep]),
+            panel_commands(&loaded_after_say(), &[Pick::Job(ask.clone()), Pick::Keep]),
             vec![HomeAction::Assign {
                 bench: BenchId(0),
-                job: JobChoice::MendingNets
+                job: ask
             }]
         );
     }
@@ -2777,17 +2793,59 @@ mod tests {
         );
     }
 
+    fn labels(row: &BenchRow) -> Vec<&str> {
+        row.options
+            .iter()
+            .map(|(_, words)| words.label.as_str())
+            .collect()
+    }
+
     #[test]
-    fn the_panel_lists_what_the_sim_offers() {
-        let sim = loaded_after_say();
+    fn the_panel_names_the_one_free_bench_and_lists_its_halls_jobs() {
+        // Owner decision 2026-12-15 (R-HALL): Bench 1 keeps its question, Bench 2 is free.
+        let mut sim = day16(Some(test_pack()));
+        ask(&mut sim, "weather");
+        testkit::run_to_tick(&mut sim, af_home::time::dusk_of(20) + 1);
         let p = bench_panel(&sim, &HomeText::builtin().unwrap());
-        assert!(
-            p.rows[0]
-                .options
-                .iter()
-                .any(|(k, _)| *k == Pick::Job(JobChoice::MendingNets))
+        assert_eq!(p.title, "Bench 2 is free");
+        assert_eq!(labels(&p.rows[0]), ["Keep its job", "Idle"]);
+        assert_eq!(
+            labels(&p.rows[1]),
+            [
+                "Idle",
+                "Mending nets",
+                "Ready a use: Fallow Trim",
+                "Ready a use: Season Tables"
+            ]
         );
-        assert!(p.rows[1].was_fixed && p.rows[1].options[0].0 == Pick::Keep);
+        assert!(p.rows[1].was_fixed);
+        assert_eq!(
+            p.notes,
+            [
+                "Mending nets pays 60 Aether a round and can be repeated.",
+                "A readied use is free when it opens; otherwise 100 Aether."
+            ]
+        );
+    }
+
+    #[test]
+    fn the_panel_says_both_benches_are_free_only_when_both_are_idle() {
+        let mut sim = day16(Some(test_pack()));
+        testkit::run_to_tick(&mut sim, af_home::time::dusk_of(20) + 1); // the nets round ended
+        let p = bench_panel(&sim, &HomeText::builtin().unwrap());
+        assert_eq!(p.title, "Both Benches are free");
+        assert_eq!(
+            labels(&p.rows[0]),
+            [
+                "Idle",
+                "Ready a use: Fallow Trim",
+                "Ready a use: Season Tables",
+                "Ask a question: weather",
+                "Ask a question: climate",
+                "Ask a question: giant-planets"
+            ]
+        );
+        assert_eq!(labels(&p.rows[1])[..2], ["Idle", "Mending nets"]);
     }
 
     #[test]
@@ -2795,11 +2853,11 @@ mod tests {
         let sim = loaded_after_say();
         let text = HomeText::builtin().unwrap();
         let p = bench_panel(&sim, &text);
-        assert_eq!(p.title, "Both Benches are free");
+        assert_eq!(p.title, "Bench 1 is free"); // Bench 2 still mends its nets
         assert_eq!(p.hint, "Choose one job for each Bench, then press Assign.");
-        // V2 L1569 writes the title; the rest is the mockup's or this task's wording.
+        // V2 L1569 writes the title of two free Benches; the rest is the mockup's or our wording.
         assert!(!text.entry("bench_panel.title").draft);
-        for key in ["hint", "was_fixed", "keep", "idle", "assign"] {
+        for key in ["title_one", "hint", "was_fixed", "keep", "idle", "assign"] {
             assert!(text.entry(&format!("bench_panel.{key}")).draft, "{key}");
         }
         assert_eq!(
@@ -2817,22 +2875,15 @@ mod tests {
             was_fixed_line(sim.data(), &text),
             "(was fixed on Mending nets to day 15)"
         );
-        let labels = |row: &BenchRow| -> Vec<String> {
-            row.options
-                .iter()
-                .map(|(_, words)| words.label.clone())
-                .collect()
-        };
-        let offered: Vec<String> = sim
-            .offers(BenchId(0))
-            .iter()
-            .map(|job| offered_job_words(&sim, job, &text).label)
-            .collect();
+        // The shipped pack has no card to lead with, so Bench 1's hall has no question to offer.
         assert_eq!(
             labels(&p.rows[0]),
-            [vec!["Idle".to_owned()], offered].concat()
+            [
+                "Idle",
+                "Ready a use: Fallow Trim",
+                "Ready a use: Season Tables"
+            ]
         );
-        assert!(labels(&p.rows[0]).contains(&"Ready a use: Fallow Trim".to_owned()));
         assert_eq!(labels(&p.rows[1]), ["Keep its job", "Idle"]);
         assert_eq!(
             (p.rows[0].default_pick(), p.rows[1].default_pick()),
@@ -2842,10 +2893,7 @@ mod tests {
         assert!(panel_commands(&sim, &defaults).is_empty());
         assert_eq!(
             p.notes,
-            [
-                "Mending nets pays 60 Aether a round and can be repeated.",
-                "A readied use is free when it opens; otherwise 100 Aether."
-            ]
+            ["A readied use is free when it opens; otherwise 100 Aether."]
         );
         for words in [&p.title, &p.hint]
             .into_iter()
@@ -3133,11 +3181,13 @@ mod tests {
     fn the_bench_panel_commands_apply_in_one_tick_after_the_say() {
         let mut s = loaded_after_say();
         let t = s.tick();
-        let cmds: Vec<HomeCommand> =
-            panel_commands(&s, &[Pick::Job(JobChoice::MendingNets), Pick::Idle])
-                .into_iter()
-                .map(|a| HomeCommand { tick: t, action: a })
-                .collect();
+        let ready = Pick::Job(JobChoice::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
+        });
+        let cmds: Vec<HomeCommand> = panel_commands(&s, &[ready, Pick::Idle])
+            .into_iter()
+            .map(|a| HomeCommand { tick: t, action: a })
+            .collect();
         assert_eq!(cmds.len(), 2);
         // The panel holds the clock paused: the driver's path (HA 3.26 "Paused input").
         s.apply_held(&cmds);

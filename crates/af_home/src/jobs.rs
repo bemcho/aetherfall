@@ -1,7 +1,7 @@
 use crate::{
     command::{HomeEvent, HomeRefusal},
     covenant,
-    data::HomeData,
+    data::{HomeData, JobKind},
     ids::{BenchId, ProjectId},
     ledger::{DiscoveryState, HomeState, Job, Ledger, Project},
     purse,
@@ -18,6 +18,16 @@ pub enum JobChoice {
     ReadyUse { use_id: String },
     AskQuestion { tag: String },
 }
+impl JobChoice {
+    pub fn kind(&self) -> JobKind {
+        match self {
+            Self::Research { .. } => JobKind::Research,
+            Self::MendingNets => JobKind::MendingNets,
+            Self::ReadyUse { .. } => JobKind::ReadyUse,
+            Self::AskQuestion { .. } => JobKind::AskQuestion,
+        }
+    }
+}
 
 fn paused(state: &HomeState, job: &Job) -> Option<ProjectId> {
     state
@@ -27,8 +37,8 @@ fn paused(state: &HomeState, job: &Job) -> Option<ProjectId> {
         .find(|p| p.bench.is_none() && &p.job == job)
         .map(|p| p.id)
 }
-/// What `bench` may take now. `pack` is the home's pack: without a card to lead with, the question
-/// is not offered (HA 3.11).
+/// What `bench` may take now, of the jobs its hall does. `pack` is the home's pack: without a card
+/// to lead with, the question is not offered (HA 3.11).
 pub fn offers(
     state: &HomeState,
     data: &HomeData,
@@ -42,31 +52,28 @@ pub fn offers(
     if b.away.is_some() || b.project.is_some() {
         return vec![];
     }
-    let long = &data.jobs.long_count;
-    let mut choices = vec![];
-    if bench.0 == long.bench {
-        let discovery = long.discovery.clone();
-        let status = l.discoveries[&discovery];
-        if status == DiscoveryState::Open
-            || (status == DiscoveryState::Running
-                && paused(
-                    state,
-                    &Job::Research {
-                        discovery: discovery.clone(),
-                    },
-                )
-                .is_some())
-        {
-            choices.push(JobChoice::Research { discovery });
-        }
-    }
+    let mut choices: Vec<_> = research_offer(state, data).into_iter().collect();
     if l.day > data.jobs.mending_nets.fixed_to_day {
         choices.push(JobChoice::MendingNets);
     }
     choices.extend(ready_use_offers(state, data));
     let tags = question::offered_tags(state, data, pack);
     choices.extend(tags.into_iter().map(|tag| JobChoice::AskQuestion { tag }));
+    choices.retain(|choice| data.jobs.hall_does(bench, choice.kind()));
     choices
+}
+/// Long Count while it is not started, or paused.
+fn research_offer(state: &HomeState, data: &HomeData) -> Option<JobChoice> {
+    let discovery = data.jobs.long_count.discovery.clone();
+    let job = Job::Research {
+        discovery: discovery.clone(),
+    };
+    let offered = match state.ledger.discoveries[&discovery] {
+        DiscoveryState::Open => true,
+        DiscoveryState::Running => paused(state, &job).is_some(),
+        _ => false,
+    };
+    offered.then_some(JobChoice::Research { discovery })
 }
 /// Ready a use for each locked use, from `jobs.ready_use.from_day` while a covenant stands, in
 /// the tree row's use order (H7). A paused Ready project is offered again, so it resumes.
@@ -148,14 +155,14 @@ pub(crate) fn check_assign(
     bench: BenchId,
     job: &JobChoice,
 ) -> Result<(), HomeRefusal> {
-    if matches!(job, JobChoice::Research { .. }) && bench.0 != data.jobs.long_count.bench {
-        return Err(HomeRefusal::WrongBench);
-    }
     // A question nobody may ask is refused as such on any Bench, a busy one included (M16 T4).
     if let JobChoice::AskQuestion { tag } = job
         && !question::offered_tags(state, data, pack).contains(tag)
     {
         return Err(HomeRefusal::NotOffered);
+    }
+    if !data.jobs.hall_does(bench, job.kind()) {
+        return Err(HomeRefusal::WrongBench);
     }
     let b = state
         .ledger
@@ -398,7 +405,7 @@ mod tests {
         trace::run_to_block,
     };
     use crate::{ledger::BuiltUse, measures::BuildFrom};
-    use af_cards::use_row::Area;
+    use af_cards::{testkit::test_pack, use_row::Area};
     use af_sim::{ids::Faction, outcome::EndReason};
     fn research(id: u8) -> HomeAction {
         HomeAction::Assign {
@@ -574,11 +581,7 @@ mod tests {
         // The draw builds the finder's Planet use, so the other two may be readied (H7).
         assert_eq!(
             sim.offers(BenchId(0)),
-            [
-                JobChoice::MendingNets,
-                ready("PLA-2c.People"),
-                ready("PLA-2c.Science")
-            ]
+            [ready("PLA-2c.People"), ready("PLA-2c.Science")]
         );
     }
     #[test]
@@ -632,7 +635,7 @@ mod tests {
         act(
             &mut sim,
             HomeAction::Assign {
-                bench: BenchId(0),
+                bench: BenchId(1),
                 job: JobChoice::MendingNets,
             },
         );
@@ -666,7 +669,16 @@ mod tests {
                 "tables_bench_days: 6",
                 "ready_use.tables_bench_days",
             ),
+            (", [MendingNets, ReadyUse]]", "]", "hall_jobs"),
+            ("[Research, AskQuestion, ReadyUse]", "[]", "hall_jobs"),
+            (
+                "[Research, AskQuestion, ReadyUse]",
+                "[AskQuestion, ReadyUse]",
+                "hall_jobs",
+            ),
+            ("[MendingNets, ReadyUse]", "[ReadyUse]", "hall_jobs"),
         ] {
+            assert!(text.contains(old), "home.ron must contain {old:?}");
             let err = HomeData::parse(&text.replace(old, new)).unwrap_err();
             assert_eq!(err.field, format!("jobs.{field}"));
         }
@@ -792,7 +804,10 @@ mod tests {
         });
         // Bench 2 holds the nets round started at the dusk of day 10 with needed 10
         let mut ev = vec![];
-        assign(&mut s, &d, &mut ev, BenchId(0), JobChoice::MendingNets).unwrap();
+        let question = JobChoice::AskQuestion {
+            tag: "weather".into(),
+        };
+        assign(&mut s, &d, &mut ev, BenchId(0), question).unwrap();
         assert_eq!(project_on(&s.ledger, BenchId(0)).needed, 8);
         assert_eq!(project_on(&s.ledger, BenchId(1)).needed, 10);
     }
@@ -807,6 +822,33 @@ mod tests {
             bench: BenchId(bench),
             job: ready(use_id),
         }
+    }
+    #[test]
+    fn each_hall_offers_only_its_own_jobs() {
+        // Owner decision 2026-12-15 (R-HALL): both halls ready a use.
+        let data = HomeData::builtin().unwrap();
+        let mut sim = home_with(data, home().setup().clone(), Some(test_pack()));
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+        act(&mut sim, stop_action(1)); // Bench 2's nets round is kept from day 15 (H6)
+        let question = |tag: &str| JobChoice::AskQuestion { tag: tag.into() };
+        assert_eq!(
+            sim.offers(BenchId(0)),
+            [
+                ready("PLA-2c.Planet"),
+                ready("PLA-2c.Science"),
+                question("weather"),
+                question("climate"),
+                question("giant-planets")
+            ]
+        );
+        assert_eq!(
+            sim.offers(BenchId(1)),
+            [
+                JobChoice::MendingNets,
+                ready("PLA-2c.Planet"),
+                ready("PLA-2c.Science")
+            ]
+        );
     }
     /// The ids of the `ReadyUse` offers, in order.
     fn ready_ids(offers: &[JobChoice]) -> Vec<&str> {

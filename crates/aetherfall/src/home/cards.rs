@@ -7,8 +7,9 @@
 //! of the Say, the day-16 consequences and the Cantor's box. It shows while the Say prompt waits,
 //! and Continue dismisses the Say.
 //!
-//! The day-16 Bench panel (M13 Task 11, MOCK SayCard "Both Benches are free"; V2 L1569, R58): it
-//! opens when Continue dismisses the Say and holds the clock paused (H23). Each Bench takes one
+//! The Bench panel (M13 Task 11, MOCK SayCard "Both Benches are free"; V2 L1569, R58): it opens
+//! on day 16 when Continue dismisses the Say, and again whenever a Bench finishes its job from then
+//! on (owner decision 2026-12-15, R-HALL). It holds the clock paused (H23). Each Bench takes one
 //! pick; "Assign both Benches" sends the picks' commands, which the driver applies at the held
 //! tick. Esc closes it with no commands.
 //!
@@ -52,6 +53,7 @@ use af_home::{
     ledger::{HomeState, Ledger, Tender},
     sim::HomeSim,
     tender::{self, TenderOption},
+    time::day_of,
 };
 use bevy::{
     camera::CameraUpdateSystems,
@@ -211,7 +213,7 @@ struct ContinueButton;
 #[derive(Component)]
 struct ClosesOnEscape;
 
-/// The day-16 Bench panel; `picks` are Bench 1's and Bench 2's picks, the defaults at first.
+/// The Bench panel; `picks` are Bench 1's and Bench 2's picks, the defaults at first.
 #[derive(Component)]
 pub struct BenchPanelCard {
     pub picks: [Pick; 2],
@@ -354,6 +356,7 @@ pub fn add_cards(app: &mut App) {
                 name_the_picked_seal_on_confirm,
                 close_say_card_when_the_say_is_dismissed,
                 open_say_card,
+                reopen_the_bench_panel_when_a_job_ends.run_if(not(replaying)),
                 show_the_bench_picks,
                 hold_the_clock_while_the_bench_panel_is_open
                     .run_if(any_with_component::<BenchPanelCard>),
@@ -650,6 +653,35 @@ fn open_bench_panel(
     let panel = bench_panel(&game.sim, text);
     let was_fixed = was_fixed_line(game.sim.data(), text);
     spawn_bench_panel(commands, theme, text, &panel, &was_fixed);
+}
+
+/// A job that ends once no Bench is fixed any more leaves its Bench idle, so the panel opens again:
+/// once for all the jobs that end together. A Bench the player stops, or frees by building the use
+/// it was readying, opens nothing. A replay never pauses itself, so it never opens the panel.
+fn reopen_the_bench_panel_when_a_job_ends(
+    mut commands: Commands,
+    mut events: MessageReader<HomeEventMsg>,
+    mut game: ResMut<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    let last_end = events
+        .read()
+        .filter(|message| leaves_a_bench_idle_today(message, &game.sim))
+        .last();
+    if let Some(end) = last_end {
+        info!("Home {}: Bench panel reopened", end.tick);
+        open_bench_panel(&mut commands, &mut game, &theme, &look.text);
+    }
+}
+
+/// Up to `fixed_to_day` the fixed nets start again by themselves. Rock City's F5 skips a whole day,
+/// and an end the clock has skipped past must not hold the skipping.
+fn leaves_a_bench_idle_today(message: &HomeEventMsg, sim: &HomeSim) -> bool {
+    let day = day_of(message.tick);
+    matches!(message.event, HomeEvent::ProjectDone { .. })
+        && day > sim.data().jobs.mending_nets.fixed_to_day
+        && day == sim.day()
 }
 
 /// The speed keys cannot start the clock while the panel is open.
@@ -2133,17 +2165,19 @@ fn free_use_rows(sim: &HomeSim, text: &HomeText) -> Vec<FreeUseRow> {
 }
 
 /// The panel shows the buttons while the free use is open and not put aside, after a load too,
-/// and is rebuilt when a build or the purse changes its rows. At the close the close dialog
-/// carries the rows in its place.
+/// and is rebuilt when a build or the purse changes its rows. It steps back while the Bench panel
+/// is open. At the close the close dialog carries the rows in its place.
 fn show_the_free_use_panel(
     mut commands: Commands,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
     later: Res<FreeUseLater>,
+    bench_panels: Query<(), With<BenchPanelCard>>,
     shown: Query<(Entity, &FreeUseRows), With<FreeUsePanel>>,
 ) {
-    let wanted = (free_use_open(&game.sim) && !later.0 && !close_open(&game.sim))
+    let covered = close_open(&game.sim) || !bench_panels.is_empty();
+    let wanted = (free_use_open(&game.sim) && !later.0 && !covered)
         .then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)))
         .filter(|rows| !rows.0.is_empty());
     if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
@@ -2493,15 +2527,18 @@ fn area_ink(area: Area) -> Color {
 
 #[cfg(test)]
 mod tests {
+    use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{
         command::HomeCommand,
         ids::BenchId,
         jobs::JobChoice,
         ledger::DiscoveryState,
-        testkit::{act, from_state, home, refusal, run_to_tick, start_day1, state_of},
+        testkit::{
+            act, close, from_state, home, refusal, run_to_tick, start_day1, state_of, to_covenant,
+        },
         time::{dawn_of, dusk_of},
     };
-    use af_sim::fixed::aether;
+    use af_sim::{fixed::aether, ids::Faction};
     use bevy::{
         input::ButtonState,
         input_focus::{InputDispatchPlugin, InputFocusPlugin},
@@ -2516,7 +2553,9 @@ mod tests {
         Action,
         home::{
             covenant_scene::say_homes::{at_the_say, staged_save},
-            home_app_with, reach_tick,
+            home_app_with,
+            library::question_homes::{ask, day16},
+            reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
         },
         tests::{mouse, tap},
@@ -2900,8 +2939,8 @@ mod tests {
     fn the_picked_jobs_are_assigned_at_the_says_tick() {
         let mut app = say_app();
         let tick = dismiss_the_say(&mut app);
-        let nets = Pick::Job(JobChoice::MendingNets);
-        let option = bench_option(&mut app, 0, &nets);
+        let ready = Pick::Job(ready_fallow_trim());
+        let option = bench_option(&mut app, 0, &ready);
         app.world_mut().trigger(Activate { entity: option });
         let option = bench_option(&mut app, 1, &Pick::Idle);
         app.world_mut().trigger(Activate { entity: option });
@@ -2916,7 +2955,7 @@ mod tests {
                 .collect()
         };
         picked.sort_by_key(|(row, _)| *row);
-        assert_eq!(picked, [(0, nets), (1, Pick::Idle)]);
+        assert_eq!(picked, [(0, ready), (1, Pick::Idle)]);
 
         let assign = the_one::<AssignButton>(&mut app);
         app.world_mut().trigger(Activate { entity: assign });
@@ -2929,7 +2968,7 @@ mod tests {
                 dismissed_at(tick),
                 at_tick(HomeAction::Assign {
                     bench: BenchId(0),
-                    job: JobChoice::MendingNets,
+                    job: ready_fallow_trim(),
                 }),
                 at_tick(HomeAction::Stop { bench: BenchId(1) }),
             ]
@@ -2952,6 +2991,130 @@ mod tests {
         assert_eq!(count::<BenchPanelCard>(&mut app), 0);
         assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
         assert!(game(&app).sim.ledger().benches[1].project.is_some());
+    }
+
+    /// Home with the cards mounted, run live from `sim` over the dusk of `day`.
+    fn app_over_the_dusk_of(sim: HomeSim, day: af_home::time::Day) -> App {
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        reach_tick(&mut app, dusk_of(day) + 1);
+        frames(&mut app, 2);
+        app
+    }
+
+    /// Day 16 on `pack` after the People Say, run to the dusk of `day`.
+    fn after_the_say_at_dusk(pack: Option<SlicePack>, day: af_home::time::Day) -> HomeSim {
+        let mut sim = day16(pack);
+        run_to_tick(&mut sim, dusk_of(day));
+        sim
+    }
+
+    fn assign_on_bench_2(sim: &mut HomeSim, job: JobChoice) {
+        let bench = BenchId(1);
+        assert_eq!(refusal(&act(sim, HomeAction::Assign { bench, job })), None);
+    }
+
+    fn ready_fallow_trim() -> JobChoice {
+        JobChoice::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
+        }
+    }
+
+    #[test]
+    fn the_bench_panel_reopens_paused_when_bench_2s_nets_round_ends_and_readies_a_use() {
+        // Owner decision 2026-12-15 (R-HALL)
+        let mut app = app_over_the_dusk_of(after_the_say_at_dusk(None, 20), 20);
+        let tick = dusk_of(20) + 1;
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        frames(&mut app, 20);
+        assert_eq!(game(&app).sim.tick(), tick);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+
+        let option = bench_option(&mut app, 1, &Pick::Job(ready_fallow_trim()));
+        app.world_mut().trigger(Activate { entity: option });
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert_eq!(
+            game(&app).log.commands,
+            [HomeCommand {
+                tick,
+                action: HomeAction::Assign {
+                    bench: BenchId(1),
+                    job: ready_fallow_trim(),
+                },
+            }]
+        );
+        assert!(refusal(game(&app).sim.events()).is_none());
+        assert!(game(&app).sim.ledger().benches[1].project.is_some());
+    }
+
+    #[test]
+    fn a_reopened_bench_panel_closed_with_escape_stays_closed() {
+        let mut app = app_over_the_dusk_of(after_the_say_at_dusk(None, 20), 20);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        reach_tick(&mut app, dawn_of(21) + 1);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert!(game(&app).log.commands.is_empty());
+    }
+
+    #[test]
+    fn two_jobs_ending_at_one_dusk_reopen_one_bench_panel() {
+        let mut sim = day16(Some(test_pack()));
+        ask(&mut sim, "weather"); // 10 bench-days: ends at the dusk of day 25
+        run_to_tick(&mut sim, dusk_of(20) + 1);
+        assign_on_bench_2(&mut sim, ready_fallow_trim()); // 5 bench-days: the same dusk
+        run_to_tick(&mut sim, dusk_of(25));
+        let mut app = app_over_the_dusk_of(sim, 25);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        let lines = texts_under::<BenchPanelCard>(&mut app);
+        assert!(lines.iter().any(|line| line == "Both Benches are free"));
+        tap(&mut app, KeyCode::Escape);
+        frames(&mut app, 5);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+    }
+
+    #[test]
+    fn jobs_ending_before_day_16_open_no_bench_panel() {
+        // Long Count and the first nets round both end at the dusk of day 10.
+        let mut app = app_over_the_dusk_of(staged_at(dusk_of(10)), 10);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert_eq!(count::<TenderCard>(&mut app), 1);
+    }
+
+    #[test]
+    fn stopping_a_bench_opens_no_bench_panel() {
+        let mut app = home_app_with(day16(None));
+        add_cards(&mut app);
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::Stop { bench: BenchId(1) });
+        frames(&mut app, 3);
+        assert_eq!(game(&app).sim.ledger().benches[1].project, None);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+    }
+
+    #[test]
+    fn the_free_use_panel_steps_back_while_the_bench_panel_is_open() {
+        // The lamp goes out at the dawn of day 31; Bench 2's nets round ends at its dusk.
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, close(Faction::Tidewardens));
+        run_to_tick(&mut sim, dawn_of(22));
+        assign_on_bench_2(&mut sim, JobChoice::MendingNets);
+        run_to_tick(&mut sim, dusk_of(31));
+        assert!(free_use_open(&sim));
+        let mut app = app_over_the_dusk_of(sim, 31);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        assert_eq!(count::<FreeUsePanel>(&mut app), 0);
+        tap(&mut app, KeyCode::Escape);
+        frames(&mut app, 2);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert_eq!(count::<FreeUsePanel>(&mut app), 1);
     }
 
     #[test]

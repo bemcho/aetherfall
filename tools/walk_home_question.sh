@@ -147,17 +147,21 @@ quit_hash=${quit_save#* }
 printf 'home-question-fund: weather funded, leads %s; quit save tick %s hash %s\n' \
     "$leads" "$quit_tick" "$quit_hash"
 
-# The save opens paused on the leads card. The proof is at the dusk of day 25 (tick 5940) and does
-# not pause Home, so Space holds the board still for its click. The Library opened from the marker
-# shows the first classic, which tells that opening from the proved line's.
+# The save opens paused on the leads card. The Bench panel reopens and pauses Home when Bench 2's
+# nets round ends at the dusk of day 20 (tick 4740) and again at the proof, the dusk of day 25 (tick
+# 5940); Return on the untouched panel sends nothing and closes it, and Home stays paused for the
+# board's click. The Library opened from the marker shows the first classic, which tells that opening
+# from the proved line's.
 reload_steps='waitlog:Home\s[0-9]+:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
 reload_steps="$reload_steps sleep:2 shot:trial"
 reload_steps="$reload_steps at:$lead_2_pick drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\s[0-9]+:\sLeadPicked\s:15 sleep:0.5 shot:picked"
 reload_steps="$reload_steps at:$leads_close drag:1:0:0:0.1 sleep:0.5 shot:leads-closed"
 reload_steps="$reload_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
-reload_steps="$reload_steps waitlog:Home\s5940:\sProjectDone\s.*AskQuestion:60"
-reload_steps="$reload_steps key:space:0.1 waitlog:Home\sspeed:\spaused\$:15 sleep:0.5 shot:proved"
+reload_steps="$reload_steps waitlog:Home\s4740:\sBench\spanel\sreopened:60 sleep:1 shot:bench-2-free"
+reload_steps="$reload_steps key:Return:0.1 sleep:1 key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+reload_steps="$reload_steps waitlog:Home\s5940:\sBench\spanel\sreopened:60 sleep:1"
+reload_steps="$reload_steps key:Return:0.1 sleep:1 shot:proved"
 reload_steps="$reload_steps at:$proved_line drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-board"
 reload_steps="$reload_steps at:$source_link drag:1:0:0:0.1"

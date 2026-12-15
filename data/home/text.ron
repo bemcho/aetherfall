@@ -198,9 +198,9 @@
     "tile_last_day": (text: "Last day to ask and still be answered inside the Month: day {day} (day {tables_day} under Season Tables). (slice only)", draft: true, source: "V3 L6060; MOCK TreeWall"),
     "tile_cost": (text: "{aether} Aether, {days} bench-days, one Bench", draft: true, source: "V3 L6054; MOCK TreeWall"),
     "tile_tables": (text: "{days} bench-days under Season Tables", draft: true, source: "V3 L6054; MOCK TreeWall"),
-    "tile_hint": (text: "Press a tag, then drop the tile on a free Bench's hall to fund the line.", draft: true, source: "MOCK TreeWall"),
+    "tile_hint": (text: "Press a tag, then drop the tile on Bench 1's hall to fund the line.", draft: true, source: "MOCK TreeWall; owner decision 2026-12-15 (R-HALL)"),
     "tile_asked": (text: "Asked: {tag}", draft: true, source: "M16 Task 11, a funded question"),
-    "tile_paused": (text: "Paused. Drop the tile on a free Bench's hall to go on.", draft: true, source: "M16 Task 11, a stopped question resumes on any free Bench (HA 3.6)"),
+    "tile_paused": (text: "Paused. Drop the tile on Bench 1's hall to go on.", draft: true, source: "M16 Task 11, a stopped question resumes in its own hall; owner decision 2026-12-15 (R-HALL)"),
 
     // M16 Task 11's leads card at the question's Trial (V3 L6055; MOCK TrialLeads).
     "leads_title": (text: "The Trial", source: "V3 L6055; MOCK TrialLeads"),
@@ -357,6 +357,7 @@
     // The day-16 Bench panel (M13 Task 11; MOCK SayCard, "Both Benches are free"; V2 L1569, R58).
     // The notes are keyed by job kind; a note shows only while a job of its kind is offered.
     "bench_panel.title": (text: "Both Benches are free", source: "V2 L1569; MOCK SayCard"),
+    "bench_panel.title_one": (text: "Bench {n} is free", draft: true, source: "Owner decision 2026-12-15 (R-HALL): while the other Bench works"),
     "bench_panel.hint": (text: "Choose one job for each Bench, then press Assign.", draft: true, source: "MOCK SayCard"),
     "bench_panel.was_fixed": (text: "(was fixed on {job} to day {day})", draft: true, source: "MOCK SayCard; V2 L1539"),
     "bench_panel.keep": (text: "Keep its job", draft: true, source: "M13 Task 11: Keep leaves a busy Bench on its job"),

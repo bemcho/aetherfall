@@ -1489,8 +1489,8 @@ mod tests {
         assert_eq!(needed_on(&sim, 1), 10);
         dawn_step_of(&mut sim, 31);
         assert_accepted(&testkit::act(&mut sim, testkit::build(SCIENCE)));
-        assert_accepted(&testkit::act(&mut sim, mend(0)));
-        assert_eq!(needed_on(&sim, 0), 8);
+        assert_accepted(&testkit::act(&mut sim, ready(0, PEOPLE)));
+        assert_eq!(needed_on(&sim, 0), 4);
         assert_eq!(needed_on(&sim, 1), 10);
     }
 
@@ -1710,11 +1710,7 @@ mod tests {
     fn at_the_close_only_builds_and_close_are_accepted() {
         // Review Focus 4
         let mut sim = at_the_close();
-        let nets = HomeAction::Assign {
-            bench: BenchId(0),
-            job: crate::jobs::JobChoice::MendingNets,
-        };
-        let refused = testkit::refusal(&testkit::act(&mut sim, nets));
+        let refused = testkit::refusal(&testkit::act(&mut sim, mend(1)));
         assert_eq!(refused, Some(HomeRefusal::Blocked));
         assert_accepted(&testkit::act(&mut sim, testkit::build(PEOPLE)));
         let ev = testkit::act(&mut sim, HomeAction::CloseMonth);

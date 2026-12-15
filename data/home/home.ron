@@ -66,6 +66,9 @@
         mending_nets: (bench_days: 10, tables_bench_days: 8, pays_aether: 60,     // V2 L1539, L1546
                        fixed_bench: 1, fixed_to_day: 15),                         // V2 L1539, L1509; owner call F12
         ready_use: (bench_days: 5, tables_bench_days: 4, from_day: 16),           // V2 L1539, L1546, L1569; owner calls F12 and V2 16.1 #7
+        // One list per Bench hall, Bench 1's first: the only jobs that hall does. Owner decision 2026-12-15 (R-HALL,
+        // question 991c9ad3, confirmed by c052720b: "Ready a use on both").
+        hall_jobs: [[Research, AskQuestion, ReadyUse], [MendingNets, ReadyUse]],
         question: (
             aether: 200,                    // V3 L6054
             bench_days: 10,                 // V3 L6054

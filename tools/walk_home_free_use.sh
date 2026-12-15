@@ -1,54 +1,48 @@
 #!/bin/sh
 # M14 free-use and close walk, and the closed reload (R090, M14 Task 10). pwq verify supplies the
-# playtest binary. Loads a scratch copy of the staged save free_use_d46 (the dawn of day 46, the
-# lamp out, Season Board readied, "Close the Month" waiting, clock paused), shoots the close
-# dialog, builds Season Board (free) and Fallow Trim (100 Aether) from its first row, presses
-# "Close the Month" and shoots the plain summary. The close queues the closed save and logs the
-# summary. A second run continues from that save, which must start a new Month at day 1.
+# playtest binary. The first run readies a use in both Bench halls (R-HALL, owner decision
+# 2026-12-15): from a scratch copy of the staged save say_people_win (day 16, the Say waiting) it
+# waits for the Bench panel to reopen when Bench 2's nets round ends, puts Ready a use on each Bench
+# there and waits until both uses are readied. The next run loads a scratch copy of the staged save
+# free_use_d46 (the dawn of day 46, the lamp out, Season Board readied on Bench 1 from day 16,
+# "Close the Month" waiting, clock paused), shoots the close dialog, builds Season Board (free) and
+# Fallow Trim (100 Aether) from its first row, presses "Close the Month" and shoots the plain
+# summary. The close queues the closed save and logs the summary. A third run continues from that
+# save, which must start a new Month at day 1.
 set -eu
 export LC_ALL=C
 
 tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
 cd "$tree"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+ready_out="$tree/target/playtest/walk-home-free-use-ready"
 out="$tree/target/playtest/walk-home-free-use"
 reload_out="$tree/target/playtest/walk-home-free-use-reload"
+ready_staged=data/home/saves/say_people_win.ron
 staged=data/home/saves/free_use_d46.ron
-# Both runs use this copy; the committed save is never written.
+# The runs use these copies; the committed saves are never written.
+ready_save="$ready_out/home-free-use-ready.ron"
 save="$out/home-free-use.ron"
-if [ ! -s "$staged" ]; then
-    printf 'home-free-use: missing or empty staged save: %s\n' "$staged" >&2
-    exit 1
-fi
+for file in "$ready_staged" "$staged"; do
+    if [ ! -s "$file" ]; then
+        printf 'home-free-use: missing or empty staged save: %s\n' "$file" >&2
+        exit 1
+    fi
+done
 
 # The walker gives each run a private XDG_DATA_HOME at <out>/data. A save the game could not load
 # would be renamed to home-free-use.bad*.ron, so old ones go too.
-rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
+rm -f -- "$ready_out/data/aetherfall/settings.txt" "$ready_out/game.log" "$ready_out/frames.csv" \
+    "$ready_out"/home-free-use-ready-*.png "$ready_save" "$ready_out"/home-free-use-ready.bad*.ron \
+    "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-free-use-close_open.png" "$out/home-free-use-board_free.png" \
     "$out/home-free-use-trim_paid.png" "$out/home-free-use-summary.png" \
     "$save" "$out"/home-free-use.bad*.ron \
     "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
     "$reload_out/home-free-use-reload-new-month.png"
-mkdir -p -- "$out"
+mkdir -p -- "$ready_out" "$out"
+cp -- "$ready_staged" "$ready_save"
 cp -- "$staged" "$save"
-
-# The save opens paused at tick 10801 on the close dialog (cards.rs show_the_close_dialog). At
-# 1280x720 its first row's button is centred at (640, 300) and "Close the Month" at (640, 460)
-# once no row is left. Both builds click the first row: after Season Board, Fallow Trim moves up.
-# The paused Home applies each click at once at the held tick.
-steps='waitlog:Home\s10801:\sloaded\s.*home-free-use\.ron\shash\s[0-9a-f]{16}:60'
-steps="$steps sleep:1 shot:close_open"
-steps="$steps at:640:300 drag:1:0:0:0.1"
-steps="$steps waitlog:Home\s10801:\sUseBuilt\s.*PLA-2c\.People.*Button:15 sleep:0.5 shot:board_free"
-steps="$steps at:640:300 drag:1:0:0:0.1"
-steps="$steps waitlog:Home\s10801:\sUseBuilt\s.*PLA-2c\.Planet.*Button:15 sleep:0.5 shot:trim_paid"
-steps="$steps at:640:460 drag:1:0:0:0.1"
-steps="$steps waitlog:Home\s10801:\sMonthClosed:15 sleep:0.5 shot:summary"
-
-ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
-    "$walk" -t home-free-use -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" "$@" -- \
-    --home --continue --home-save "$save" --no-sound
 
 # Fails the walk unless game log $1 has a line containing the fixed text $2.
 require_text() {
@@ -73,6 +67,61 @@ refuse_panics() {
         exit 1
     fi
 }
+
+# Return closes the Say card and Return on the untouched Bench panel sends nothing. Bench 2's nets
+# round ends at the dusk of day 20 (tick 4740), where the panel reopens and pauses Home (cards.rs
+# reopen_the_bench_panel_when_a_job_ends). Both Benches are idle and the shipped pack has no
+# question, so Bench 1 lists Idle, Ready Fallow Trim and Ready Season Tables, and Bench 2 Idle,
+# Mending nets, Ready Fallow Trim and Ready Season Tables. The three points are read from the layout
+# in cards.rs spawn_bench_panel at 1280x720. Each use takes 5 bench-days under a People Say: the
+# dusk of day 25 (tick 5940), where the panel reopens once for both. At --speed 4 and 3x a Home day
+# lasts 5 s.
+bench_1_fallow_trim=640:225    # Bench 1's second option, y 201-249
+bench_2_season_tables=640:530  # Bench 2's fourth option, y 506-554
+assign_button=640:642          # the panel's last child, y 620-664
+ready_steps='waitlog:Home\s3601:\sloaded\s.*home-free-use-ready\.ron\shash\s[0-9a-f]{16}:60'
+ready_steps="$ready_steps sleep:2 key:Return:0.1 sleep:1 key:Return:0.1 sleep:1"
+ready_steps="$ready_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+ready_steps="$ready_steps waitlog:Home\s4740:\sBench\spanel\sreopened:60 sleep:1 shot:panel-reopened"
+ready_steps="$ready_steps at:$bench_1_fallow_trim drag:1:0:0:0.1 sleep:0.5"
+ready_steps="$ready_steps at:$bench_2_season_tables drag:1:0:0:0.1 sleep:0.5 shot:ready-picked"
+ready_steps="$ready_steps at:$assign_button drag:1:0:0:0.1 sleep:0.5 shot:readying"
+ready_steps="$ready_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+ready_steps="$ready_steps waitlog:Home\s5940:\sBench\spanel\sreopened:60 sleep:1 shot:readied"
+
+ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+    "$walk" -t home-free-use-ready -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
+    -r 'Home ready' -f -i "$ready_steps" "$@" -- \
+    --home --continue --home-save "$ready_save" --speed 4 --no-sound
+
+ready_log="$ready_out/game.log"
+require_text "$ready_log" "Home 3601: loaded $ready_save hash "
+require_text "$ready_log" 'Home 4740: Bench panel reopened'
+# Bench 1's pick is assigned first, so its project has the lower id.
+require_text "$ready_log" \
+    'Home 5940: ProjectDone { project: ProjectId(4), job: ReadyUse { use_id: "PLA-2c.Planet" } }'
+require_text "$ready_log" \
+    'Home 5940: ProjectDone { project: ProjectId(5), job: ReadyUse { use_id: "PLA-2c.Science" } }'
+refuse_panics "$ready_log"
+printf 'home-free-use-ready: the Bench panel reopened on day 20 and both Benches readied a use\n'
+
+# The save opens paused at tick 10801 on the close dialog (cards.rs show_the_close_dialog). At
+# 1280x720 its first row's button is centred at (640, 300) and "Close the Month" at (640, 460)
+# once no row is left. Both builds click the first row: after Season Board, Fallow Trim moves up.
+# The paused Home applies each click at once at the held tick.
+steps='waitlog:Home\s10801:\sloaded\s.*home-free-use\.ron\shash\s[0-9a-f]{16}:60'
+steps="$steps sleep:1 shot:close_open"
+steps="$steps at:640:300 drag:1:0:0:0.1"
+steps="$steps waitlog:Home\s10801:\sUseBuilt\s.*PLA-2c\.People.*Button:15 sleep:0.5 shot:board_free"
+steps="$steps at:640:300 drag:1:0:0:0.1"
+steps="$steps waitlog:Home\s10801:\sUseBuilt\s.*PLA-2c\.Planet.*Button:15 sleep:0.5 shot:trim_paid"
+steps="$steps at:640:460 drag:1:0:0:0.1"
+steps="$steps waitlog:Home\s10801:\sMonthClosed:15 sleep:0.5 shot:summary"
+
+ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+    "$walk" -t home-free-use -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
+    -r 'Home ready' -f -i "$steps" "$@" -- \
+    --home --continue --home-save "$save" --no-sound
 
 log="$out/game.log"
 require_text "$log" 'Home ready'
