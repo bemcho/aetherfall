@@ -2505,7 +2505,8 @@ mod tests {
 
     #[test]
     fn enter_before_the_call_does_nothing() {
-        let mut app = tender_app(staged_at(dawn_of(12)));
+        // One step past the dawn tick, so the dawn of day 12 has run.
+        let mut app = tender_app(staged_at(dawn_of(12) + 1));
         let sim = &game(&app).sim;
         assert_eq!(sim.ledger().day, 12);
         assert!(!sim.ledger().prompts.contains(&Prompt::Call));
