@@ -80,6 +80,7 @@ pub struct TableLayout {
     pub lamp: LampLayout,
     pub tally_wall: TallyWallLayout,
     pub vault: VaultLayout,
+    pub cradle: CradleLayout,
     pub watch_stair: WatchStairLayout,
     pub fallow: FallowLayout,
     pub ring: RingLayout,
@@ -229,6 +230,16 @@ pub struct VaultLayout {
     /// Where the Tender cards hang, in ledger order: metres east, south and up from the Vault's
     /// foot centre (V2 L1523, M12 Task 10).
     pub card_offsets: [[i32; 3]; 2],
+}
+
+/// The Cradle's box rigs and its door (Addition A23). Its footprint stays
+/// `place_box(Place::Cradle)`; the door is a point on or inside it, in whole map metres.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CradleLayout {
+    pub rigs: u8,
+    pub rig_cols: u8,
+    pub door: [i32; 2],
 }
 
 #[derive(Debug, Deserialize)]
@@ -450,6 +461,7 @@ impl TableLayout {
             return Err(table_error("vault.light.colour", "expected #RRGGBB"));
         }
         self.vault.validate_cards()?;
+        self.cradle.validate(self.place_box(Place::Cradle))?;
         self.tally_wall
             .validate(self.place_box(Place::TallyWall), self.deck.top_alt_m)?;
         self.fallow.validate(self.place_box(Place::WatchStair))?;
@@ -656,6 +668,50 @@ impl VaultLayout {
         }
         Ok(())
     }
+}
+
+impl CradleLayout {
+    /// The rigs fill whole columns from the left, and the door stands on the Cradle's footprint;
+    /// its edge counts as inside.
+    fn validate(&self, cradle: &PlaceBox) -> Result<(), TableLayoutError> {
+        if self.rig_cols == 0 {
+            return Err(table_error("cradle.rig_cols", "must be positive"));
+        }
+        let [width, depth, _] = cradle.size_m;
+        if !Footprint::centred(cradle.centre_m, [width, depth]).contains_point(self.door) {
+            return Err(table_error(
+                "cradle.door",
+                "must lie on the Cradle's footprint",
+            ));
+        }
+        Ok(())
+    }
+
+    fn rows(&self) -> u8 {
+        self.rigs.div_ceil(self.rig_cols)
+    }
+}
+
+/// The Cradle's `rigs` box rigs as map points (east, south) on a grid of `rig_cols` columns, each
+/// at the centre of its cell inside `place_box(Place::Cradle)`, row by row from the north west.
+pub fn cradle_rigs(layout: &TableLayout) -> Vec<[f32; 2]> {
+    let cradle = &layout.cradle;
+    let place = layout.place_box(Place::Cradle);
+    let [width, depth] = [place.size_m[0], place.size_m[1]].map(|metres| metres as f32);
+    let [east, south] = place.centre_m.map(|metres| metres as f32);
+    let cell = [
+        width / f32::from(cradle.rig_cols),
+        depth / f32::from(cradle.rows().max(1)),
+    ];
+    (0..cradle.rigs)
+        .map(|index| {
+            let (column, row) = (index % cradle.rig_cols, index / cradle.rig_cols);
+            [
+                east - width * 0.5 + (f32::from(column) + 0.5) * cell[0],
+                south - depth * 0.5 + (f32::from(row) + 0.5) * cell[1],
+            ]
+        })
+        .collect()
 }
 
 impl FallowLayout {
@@ -1765,5 +1821,59 @@ mod tests {
             assert!(error.starts_with("table.ron: (parse):"), "{error}");
             assert!(error.contains(field), "{error}");
         }
+    }
+
+    /// Whether `p` lies on `b`'s footprint, its edge included.
+    fn inside(b: &PlaceBox, p: [f32; 2]) -> bool {
+        (0..2).all(|axis| (p[axis] - b.centre_m[axis] as f32).abs() <= b.size_m[axis] as f32 / 2.0)
+    }
+
+    #[test]
+    fn the_cradle_holds_twenty_six_rigs_inside_its_walls() {
+        let l = builtin_table();
+        let rigs = cradle_rigs(&l);
+        assert_eq!((rigs.len(), l.cradle.rigs, l.cradle.rig_cols), (26, 26, 13));
+        assert!(rigs.iter().all(|p| inside(l.place_box(Place::Cradle), *p)));
+        // Two rows of 13, one rig to a cell: no two rigs share a point.
+        let mut points: Vec<_> = rigs.iter().map(|p| p.map(f32::to_bits)).collect();
+        points.sort_unstable();
+        points.dedup();
+        assert_eq!(points.len(), 26);
+        // Row by row from the north west: rig 13 starts the second row under rig 0.
+        assert_eq!((rigs[0][1], rigs[13][1]), (5.0, 55.0));
+        assert_eq!(rigs[13][0], rigs[0][0]);
+        assert!(rigs[0][0] < rigs[12][0]);
+        assert!(inside(
+            l.place_box(Place::Cradle),
+            l.cradle.door.map(|m| m as f32)
+        ));
+    }
+
+    #[test]
+    fn a_cradle_with_no_columns_or_a_door_off_its_footprint_is_refused_naming_the_field() {
+        for (original, replacement, field) in [
+            ("rig_cols: 13", "rig_cols: 0", "cradle.rig_cols"),
+            ("door: (330, 80)", "door: (330, 81)", "cradle.door"),
+            ("door: (330, 80)", "door: (249, 30)", "cradle.door"),
+        ] {
+            assert!(TABLE_RON.contains(original), "{original}");
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
+            assert!(
+                matches!(&error, TableLayoutError::InvalidField { field: name, .. } if name == field),
+                "{error}"
+            );
+        }
+        // The footprint's edge counts as inside.
+        for door in ["door: (250, -20)", "door: (410, 80)"] {
+            let text = TABLE_RON.replacen("door: (330, 80)", door, 1);
+            assert!(parse_table(&text).is_ok(), "{door}");
+        }
+        let error = parse_table(&TABLE_RON.replacen("rig_cols: 13, ", "", 1))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("table.ron: (parse):") && error.contains("rig_cols"),
+            "{error}"
+        );
     }
 }
