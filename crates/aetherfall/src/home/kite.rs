@@ -208,7 +208,7 @@ mod tests {
             "../../../af_home/tests/fixtures/long_count_day10.log"
         ))
         .unwrap();
-        let sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup).unwrap();
+        let sim = HomeSim::new(HomeData::builtin().unwrap(), &log.setup, None).unwrap();
         (sim, log)
     }
 

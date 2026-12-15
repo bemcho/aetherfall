@@ -762,7 +762,7 @@ mod tests {
         // F12: the day is `jobs.ready_use.from_day`, never a literal.
         let mut data = HomeData::builtin().unwrap();
         data.jobs.ready_use.from_day = 17;
-        let mut sim = home_with(data, home().setup().clone());
+        let mut sim = home_with(data, home().setup().clone(), None);
         to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
         assert!(ready_ids(&sim.offers(BenchId(0))).is_empty());
         run_to_tick(&mut sim, dawn_of(17) + 1);

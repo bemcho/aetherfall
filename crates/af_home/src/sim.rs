@@ -12,6 +12,7 @@ use crate::{
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
     weighing,
 };
+use af_cards::pack::SlicePack;
 use af_sim::hash::Fnv64;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -37,9 +38,14 @@ pub struct HomeSim {
     setup: HomeSetup,
     state: HomeState,
     events: Vec<HomeEvent>,
+    pack: Option<SlicePack>,
 }
 impl HomeSim {
-    pub fn new(data: HomeData, setup: &HomeSetup) -> Result<Self, HomeSetupError> {
+    pub fn new(
+        data: HomeData,
+        setup: &HomeSetup,
+        pack: Option<SlicePack>,
+    ) -> Result<Self, HomeSetupError> {
         let measures = data.start.measures();
         let ledger = Ledger {
             day: 1,
@@ -83,17 +89,26 @@ impl HomeSim {
             notes: Default::default(),
             tally_line: None,
             closed: false,
+            age_seed: setup.age_seed,
+            pack: pack.as_ref().map(SlicePack::stamp),
+            question: None,
+            draws: Default::default(),
+            cards_met: Default::default(),
         };
         let state = HomeState { tick: 0, ledger };
-        Ok(Self::from_state(data, setup.clone(), state))
+        Ok(Self::from_state(data, setup.clone(), state, pack))
     }
 
     /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
     /// Refuses a save of another format or game, or one made with other home data (H48).
-    pub fn from_save(data: HomeData, save: SaveFile) -> Result<Self, HomeSetupError> {
+    pub fn from_save(
+        data: HomeData,
+        save: SaveFile,
+        pack: Option<SlicePack>,
+    ) -> Result<Self, HomeSetupError> {
         save.check_loadable(data.hash())
             .map_err(|message| HomeSetupError { message })?;
-        Ok(Self::from_state(data, save.setup, save.state))
+        Ok(Self::from_state(data, save.setup, save.state, pack))
     }
 
     /// The save file of this home as it stands now (HA 3.16).
@@ -107,13 +122,19 @@ impl HomeSim {
         }
     }
 
-    /// A sim standing at `state`, with no events yet.
-    pub(crate) fn from_state(data: HomeData, setup: HomeSetup, state: HomeState) -> Self {
+    /// A sim standing at `state` on `pack`, with no events yet.
+    pub(crate) fn from_state(
+        data: HomeData,
+        setup: HomeSetup,
+        state: HomeState,
+        pack: Option<SlicePack>,
+    ) -> Self {
         Self {
             data,
             setup,
             state,
             events: vec![],
+            pack,
         }
     }
 
@@ -190,6 +211,7 @@ impl HomeSim {
                 covenant::build_use(&mut self.state, &self.data, &mut self.events, use_id)?
             }
             HomeAction::CloseMonth => covenant::close_month(&mut self.state, &mut self.events),
+            HomeAction::PickLead { .. } => return Err(HomeRefusal::NotOffered),
         }
         Ok(())
     }
@@ -237,7 +259,7 @@ impl HomeSim {
                 jobs::check_assign(&self.state, &self.data, *bench, job)
             }
             HomeAction::FileTender { .. } => tender::check_file(&self.state, &self.data),
-            HomeAction::Dismiss(_) => Err(HomeRefusal::NotOffered),
+            HomeAction::Dismiss(_) | HomeAction::PickLead { .. } => Err(HomeRefusal::NotOffered),
             HomeAction::GoToWeighing => Err(HomeRefusal::NotCalled),
             HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => Err(HomeRefusal::NoGate),
         }
@@ -292,6 +314,10 @@ impl HomeSim {
     pub fn data(&self) -> &HomeData {
         &self.data
     }
+    /// The card pack this home runs on; `None` when it was started without one.
+    pub fn pack(&self) -> Option<&SlicePack> {
+        self.pack.as_ref()
+    }
     pub fn setup(&self) -> &HomeSetup {
         &self.setup
     }
@@ -331,6 +357,7 @@ mod tests {
                 age_seed: 1,
                 fast_from_start,
             },
+            None,
         )
         .unwrap()
     }

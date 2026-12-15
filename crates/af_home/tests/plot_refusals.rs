@@ -36,6 +36,7 @@ fn open_home() -> HomeSim {
             age_seed: 1,
             fast_from_start: false,
         },
+        None,
     )
     .unwrap();
     sim.step(&[]);

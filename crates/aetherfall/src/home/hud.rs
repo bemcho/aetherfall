@@ -1372,7 +1372,7 @@ mod tests {
                 fast_from_start: false,
             };
             Self {
-                sim: HomeSim::new(HomeData::builtin().unwrap(), &setup).unwrap(),
+                sim: HomeSim::new(HomeData::builtin().unwrap(), &setup, None).unwrap(),
                 outbox: Vec::new(),
             }
         }
