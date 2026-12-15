@@ -12,6 +12,7 @@ look_tick=0
 speed=2
 hold_delay=8
 late_delay=24
+loss_wait='waitlog:Sim\s[0-9]+\x3a\sSquadLost.*cause\x3a\sCombat:90'
 case ${1:-} in
     --contact-zoom)
         case ${2:-} in
@@ -67,39 +68,52 @@ for artifact in $artifacts; do
     rm -f -- "$out/$artifact"
 done
 
-# Clear the selection after storing group 1 so the recall must restore all four squads.
+# Pacing comes from the window and from input processed by the game. Keep each
+# key held through its acknowledgement so a slow frame can't swallow the press.
 steps='
-    resize:roadside:1280:720 sleep:0.5 shot:start
-    at:60:80 sleep:0.2 drag:1:1160:600:0.6
-    waitlog:Box\sselected\s4\ssquads:15 shot:selected
-    down:Control_L sleep:0.1 key:1:0.2 up:Control_L
-    at:1030:140 sleep:0.2 drag:1:100:60:0.4
-    waitlog:Box\sselected\s0\ssquads:15
-    key:1:0.2 waitlog:Selected\s4\ssquads:15 shot:recalled
-    at:640:360 sleep:0.2 key:a:0.2 shot:attack_mode
+    resize:roadside:1280:720
+    waitlog:(^|\x3a\S*\s)Game\sready$:15
+    waitlog:(^|\x3a\S*\s)Battle\sframe\spresented\sat\s1280x720$:15 shot:start
+    at:60:80 drag:1:1160:600:0.6
+    waitlog:(^|\x3a\S*\s)Box\sselected\s4\ssquads$:15 shot:selected
+    down:Control_L down:1
+    waitlog:(^|\x3a\S*\s)Control\sgroup\s1\sstored\s4\ssquads$:5
+    up:1 up:Control_L
+    at:1030:140 drag:1:100:60:0.4
+    waitlog:(^|\x3a\S*\s)Box\sselected\s0\ssquads$:15
+    down:1
+    waitlog:(^|\x3a\S*\s)Control\sgroup\s1\srecalled\s4\ssquads$:5 shot:recalled
+    up:1 at:640:360 down:a
+    waitlog:(^|\x3a\S*\s)Attack\smove\sarmed\sfor\s4\ssquads$:5 shot:attack_mode
+    up:a
 '
 if [ "$offscreen_ping" -eq 1 ]; then
-    # Pace the click from the mortar volley at 199. The 1.55 s wait, button
-    # hold and input overhead target about tick 235; the first hit followed
-    # the move by 20 ticks in the retained runs. At 1x each tick is 50 ms.
+    # Pace the click from the mortar volley at 199 using a separate log cursor.
     # Capture on the HUD event, then take a second shot while the marker blinks.
-    steps="$steps"'    waitlog:Sim\s199\x3a\sVolleyFired:20 sleep:1.55
+    steps="$steps"'    wait-ping-volley
     drag:1:0:0:0.2 shot:advancing
     waitlog:Ping\x3a\sunder\sattack\sSquad\(SquadId\([1-4]\)\)$:45 shot:ping
     sleep:0.2 shot:contact
 '
 else
     steps="$steps"'    drag:1:0:0:0.2 sleep:1 shot:advancing
-    waitlog:Ping\x3a\sunder\sattack:45 shot:contact
+    waitlog:Ping\x3a\sunder\sattack:45
 '
-fi
-if [ -n "$contact_zoom" ]; then
-    # Give the look time to reach the camera, then catch a volley at ticks 330–399.
-    steps="$steps"'    waitlog:Sim\s3[3-9][0-9]\x3a\sVolleyFired:15 shot:tracers
+    if [ -n "$contact_zoom" ]; then
+        # Leave at least ten ticks for the tick 320 look to reach the camera.
+        # Start a fresh log cursor after the contact capture. Keep the loss
+        # check on that cursor so it still requires a loss after the volley.
+        loss_wait=wait-zoom-loss
+        steps="$steps"'    waitlog:Sim\s3[3-5][0-9]\x3a\sUnderAttack\s\{\sseat\x3a\sWest,:15 shot:contact
+    wait-zoom-volley shot:tracers
 '
+    else
+        steps="$steps"'    shot:contact
+'
+    fi
 fi
 steps="$steps    sleep:$hold_delay key:h:0.2 sleep:0.5 shot:holding
-    waitlog:Sim\s[0-9]+\x3a\sSquadLost.*cause\x3a\sCombat:90
+    $loss_wait
     sleep:$late_delay shot:late
 "
 
@@ -111,7 +125,141 @@ if [ "$look_tick" -gt 0 ]; then
     script="$script; $look_tick look $look_view"
 fi
 script="$script; 900 cmd east $second_wave"
-ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+
+# Use the walker's X11 helper override so the start checkpoint blocks the next
+# input batch until the captured window contains a frame. A queued present can
+# still leave a blank window, even at the expected resolution.
+walk_dir=$(dirname "$(readlink -f "$walk")")
+x11=$(python3 "$walk_dir/x11_tools.py")
+helpers=$(mktemp -d)
+trap 'rm -rf -- "$helpers"' EXIT
+cat > "$helpers/capture.sh" <<'CAPTURE'
+#!/bin/sh
+for output do :; done
+case ${output##*/} in
+    "$FIREFIGHT_TAG-start.png") exec python3 - "$@" ;;
+    *) exec "$FIREFIGHT_X11/capture.sh" "$@" ;;
+esac <<'PYTHON'
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+from PIL import Image
+
+*selection, output = sys.argv[1:]
+output = Path(output)
+capture = Path(os.environ["FIREFIGHT_X11"]) / "capture.sh"
+deadline = time.monotonic() + 15
+try:
+    with TemporaryDirectory(dir=output.parent) as scratch:
+        probe = Path(scratch) / output.name
+        while (remaining := deadline - time.monotonic()) > 0:
+            shot = subprocess.run([capture, *selection, probe], check=True,
+                                  stdout=subprocess.PIPE, text=True, timeout=remaining)
+            with Image.open(probe, formats=("PNG",)) as frame:
+                # Sample the battle viewport away from window edges and HUD.
+                if frame.size == (1280, 720) and any(
+                    low != high for low, high in frame.crop((320, 180, 960, 540)).convert("RGB").getextrema()
+                ):
+                    probe.replace(output)
+                    print(shot.stdout.replace(str(probe), str(output)), end="")
+                    sys.exit(0)
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+except subprocess.TimeoutExpired:
+    pass
+except (OSError, subprocess.CalledProcessError) as error:
+    sys.exit(f"firefight: startup capture failed: {error}")
+sys.exit(f"firefight: no visible 1280x720 battle frame within 15 s for {output}")
+PYTHON
+CAPTURE
+chmod +x "$helpers/capture.sh"
+if [ "$offscreen_ping" -eq 1 ] || [ -n "$contact_zoom" ]; then
+    cat > "$helpers/xinput.py" <<'PYTHON'
+import os
+from pathlib import Path
+import runpy
+import sys
+
+source = Path(os.environ["FIREFIGHT_X11"]) / "xinput.py"
+args = sys.argv[1:]
+zoom_wait = args and args[0] in ("wait-zoom-volley", "wait-zoom-loss")
+if zoom_wait or "wait-ping-volley" in args:
+    import re
+    import time
+
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.environ["FIREFIGHT_WALK_DIR"])
+    from steps import wait_for_log
+
+    path = Path(os.environ["FIREFIGHT_OUT"]) / "game.log"
+
+if zoom_wait:
+    cursor = Path(__file__).with_name("volley-end")
+    try:
+        if args.pop(0) == "wait-zoom-volley":
+            # Events already written during the screenshot are stale, even
+            # if they follow the UnderAttack line that triggered it.
+            deadline = time.monotonic() + 15
+            volley = re.compile(r"(?:^|:\S*\s)Sim ([0-9]+): VolleyFired \{")
+            with path.open("rb") as log:
+                checkpoint = log.read()
+                offset = len(checkpoint)
+                tick = max(map(int, re.findall(rb"Sim ([0-9]+):", checkpoint)))
+                while (remaining := deadline - time.monotonic()) > 0:
+                    end = wait_for_log(path, offset, volley, remaining)
+                    line = log.read(end - offset).splitlines()[-1].decode(errors="replace")
+                    offset = end
+                    if int(volley.search(line)[1]) > tick:
+                        cursor.write_text(str(end))
+                        break
+                else:
+                    sys.exit(f"firefight: timed out waiting for VolleyFired after tick {tick}")
+        else:
+            loss = re.compile(r"Sim\s[0-9]+:\sSquadLost.*cause:\sCombat")
+            wait_for_log(path, int(cursor.read_text()), loss, 90)
+    except (OSError, ValueError) as error:
+        sys.exit(f"firefight: {error}")
+    if not args:
+        sys.exit(0)
+elif "wait-ping-volley" in args:
+    from datetime import datetime
+    import subprocess
+
+    barrier = args.index("wait-ping-volley")
+    # Deliver the A release before waiting. The arm step may have advanced the
+    # walker's cursor past the volley, so read from the fresh log's beginning.
+    subprocess.run([sys.executable, source, *args[:barrier]], check=True)
+    try:
+        end = wait_for_log(path, 0, re.compile(r"(?:^|:\S*\s)Sim 199: VolleyFired \{"), 20)
+        with path.open("rb") as log:
+            line = log.read(end).rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
+        timestamp = re.sub(rb"\x1b\[[0-9;]*m", b"", line).split()[0].decode()
+        # Python 3.10 needs a numeric UTC offset and can parse a date plus
+        # an offset as a naive datetime, so require a zone for the Z form.
+        has_utc_suffix = timestamp.endswith("Z")
+        volley_time = datetime.fromisoformat(timestamp[:-1] + "+00:00" if has_utc_suffix else timestamp)
+        if has_utc_suffix and volley_time.tzinfo is None:
+            raise ValueError(f"Invalid isoformat string: {timestamp!r}")
+        # At 1x the 1.55 s delay, button hold and input overhead target tick 235.
+        # If arming followed the volley, spend only the remaining time waiting.
+        delay = volley_time.timestamp() + 1.55 - time.time()
+    except (OSError, ValueError) as error:
+        sys.exit(f"firefight: tick-199 ping volley: {error}")
+    time.sleep(max(0, min(1.55, delay)))
+    args = args[barrier + 1:]
+
+sys.argv = [str(source), *args]
+runpy.run_path(str(source), run_name="__main__")
+PYTHON
+else
+    ln -s "$x11/xinput.py" "$helpers/xinput.py"
+fi
+FIREFIGHT_TAG="$tag" FIREFIGHT_X11="$x11" FIREFIGHT_WALK_DIR="$walk_dir" FIREFIGHT_OUT="$out" \
+X11_APP_SCREENSHOT="$helpers" \
+ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,aetherfall::input=debug,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
     -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed "$speed" \
     --scenario "$scenario" --record "$out/firefight.log" --script "$script"
@@ -154,22 +302,38 @@ if [ "$offscreen_ping" -eq 1 ] && ! awk -v look_tick="$look_tick" '
     exit 1
 fi
 
-# The initial box select also logs "Selected 4 squads". Recall must follow the
-# empty box and cannot be supplied by another box selection.
+# The initial box select also logs "Selected 4 squads". Require a group 1
+# acknowledgement for each key action in sequence, including the actual count.
 if ! awk '
-    /(^|:[^ ]* )Box selected [0-9]+ squads$/ {
-        boxes++
-        if (boxes == 1 && /Box selected 4 squads$/) next
-        if (boxes == 2 && /Box selected 0 squads$/) next
-        bad = 1
-    }
-    boxes == 2 && /(^|:[^ ]* )Selected [0-9]+ squads$/ && !recalled {
-        if (/Selected 4 squads$/) recalled = 1
+    /(^|:[^ ]* )Game ready$/ { ready = 1 }
+    /(^|:[^ ]* )Battle frame presented at 1280x720$/ {
+        if (ready && !stage) stage = 1
         else bad = 1
     }
-    END { exit !(boxes == 2 && recalled && !bad) }
+    /(^|:[^ ]* )Box selected [0-9]+ squads$/ {
+        if (stage == 1 && /Box selected 4 squads$/) stage = 2
+        else if (stage == 3 && /Box selected 0 squads$/) stage = 4
+        else bad = 1
+    }
+    /(^|:[^ ]* )Control group 1 stored [0-9]+ squads$/ {
+        if (stage == 2 && /stored 4 squads$/) stage = 3
+        else bad = 1
+    }
+    /(^|:[^ ]* )Control group 1 recalled [0-9]+ squads$/ {
+        if (stage == 4 && /recalled 4 squads$/) stage = 5
+        else bad = 1
+    }
+    /(^|:[^ ]* )Selected [0-9]+ squads$/ && (stage == 4 || stage == 5) {
+        if (stage == 5 && /Selected 4 squads$/) stage = 6
+        else bad = 1
+    }
+    /(^|:[^ ]* )Attack move armed for [0-9]+ squads$/ {
+        if (stage == 6 && /armed for 4 squads$/) stage = 7
+        else bad = 1
+    }
+    END { exit !(stage == 7 && !bad) }
 ' "$out/game.log"; then
-    printf 'firefight: expected box select 4, clear to 0, then recall 4 in %s\n' "$out/game.log" >&2
+    printf 'firefight: expected battle presentation, box select 4, group 1 store 4, clear to 0, recall 4 and attack-move arming in %s\n' "$out/game.log" >&2
     exit 1
 fi
 

@@ -80,7 +80,7 @@ const JOINT_PARENTS: [Option<usize>; JOINTS.len()] = [
     Some(17), // right leg
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellTier {
     High,
     Medium,
@@ -265,11 +265,20 @@ impl ShellAssets {
         }
     }
 
+    /// Resolve the actual tier even while its asset is still loading.
+    pub fn resolve(&self, requested: ShellTier) -> (ShellTier, &ShellAssetState) {
+        match (requested, self.state(requested)) {
+            (ShellTier::High, ShellAssetState::Failed(_)) => {
+                (ShellTier::Medium, self.state(ShellTier::Medium))
+            }
+            resolved => resolved,
+        }
+    }
+
     /// An absent ready asset leaves the caller's selectable capsule visible.
     pub fn ready(&self, requested: ShellTier) -> Option<&ReadyShell> {
-        match (requested, self.state(requested)) {
-            (_, ShellAssetState::Ready(asset)) => Some(asset),
-            (ShellTier::High, ShellAssetState::Failed(_)) => self.ready(ShellTier::Medium),
+        match self.resolve(requested).1 {
+            ShellAssetState::Ready(asset) => Some(asset),
             _ => None,
         }
     }
@@ -409,6 +418,10 @@ mod tests {
     };
 
     use super::*;
+    use crate::soldier_lod::{
+        HandCandidate, HandLod, LodTier, SkinBudget, SkinUsage, SwapReadiness, SwapRequestId,
+        select_hands,
+    };
 
     #[derive(Resource, Default)]
     struct Observed {
@@ -708,6 +721,248 @@ mod tests {
                     .unwrap()
                     .bind_instance(world, root, event)
             })
+    }
+
+    fn marker_hand(height_px: f32) -> HandCandidate<'static> {
+        HandCandidate {
+            squad: af_sim::SquadId(1),
+            selected: true,
+            living: 5,
+            height_px,
+            previous_preference: LodTier::Marker,
+            visible: LodTier::Marker,
+            pending: None,
+        }
+    }
+
+    fn advance_hand(
+        app: &App,
+        budget: SkinBudget,
+        hand: &mut HandCandidate<'_>,
+        readiness: &mut SwapReadiness,
+    ) -> (HandLod, Option<SwapRequestId>) {
+        let decision = select_hands(
+            app.world().resource::<ShellAssets>(),
+            budget,
+            SkinUsage::default(),
+            &[],
+            Some(hand.squad),
+            &[HandCandidate {
+                pending: readiness.pending(),
+                ..*hand
+            }],
+        )
+        .hands[0];
+        hand.previous_preference = decision.preferred;
+        hand.visible = decision.visible;
+        (decision, readiness.apply(decision, hand.living))
+    }
+
+    const SHELL_BUDGET: SkinBudget = SkinBudget {
+        max_skins: SkinUsage {
+            high: 10,
+            medium: 80,
+        },
+        max_triangles: 1_280_000,
+        high_triangles_per_skin: 80_000,
+        medium_triangles_per_skin: 6_000,
+    };
+
+    #[test]
+    fn soldiers_assets_late_medium_fallback_admits_only_survivors() {
+        use LodTier::{High, Marker, Medium};
+
+        let dir = Dir::default();
+        insert_rig(&dir, "medium.gltf", &CLIPS, &JOINTS);
+        let mut app = shell_app(&dir, Some(("missing.glb", "medium.gltf")));
+        // Keep the medium file out of the poller until casualties have been observed.
+        let medium_file =
+            std::mem::take(&mut app.world_mut().resource_mut::<ShellAssets>().medium.file);
+        update_until(&mut app, |world| {
+            matches!(
+                world.resource::<ShellAssets>().state(ShellTier::High),
+                ShellAssetState::Failed(ShellAssetError::File(_))
+            )
+        });
+        let assets = app.world().resource::<ShellAssets>();
+        assert!(matches!(
+            assets.resolve(ShellTier::High),
+            (ShellTier::Medium, ShellAssetState::Loading)
+        ));
+        assert!(assets.ready(ShellTier::High).is_none());
+        assert!(app.world().resource::<Assets<AnimationGraph>>().is_empty());
+
+        let mut hand = marker_hand(160.0);
+        let mut readiness = SwapReadiness::default();
+        for living in [5, 3] {
+            hand.living = living;
+            let (decision, request) = advance_hand(&app, SHELL_BUDGET, &mut hand, &mut readiness);
+            assert_eq!(decision.preferred, High);
+            assert_eq!(decision.allocated, Medium);
+            assert_eq!(
+                (decision.visible, decision.pending, request),
+                (Marker, None, None)
+            );
+        }
+        app.world_mut().resource_mut::<ShellAssets>().medium.file = medium_file;
+        wait_for_tiers(&mut app);
+
+        let budget = SkinBudget {
+            max_skins: SkinUsage {
+                high: 10,
+                medium: 3,
+            },
+            ..SHELL_BUDGET
+        };
+        let (_, request) = advance_hand(&app, budget, &mut hand, &mut readiness);
+        let cancelled = request.expect("room for three medium skins");
+        for insufficient in [
+            SkinBudget {
+                max_skins: SkinUsage {
+                    high: 10,
+                    medium: 2,
+                },
+                ..budget
+            },
+            SkinBudget {
+                max_triangles: 17_999,
+                ..budget
+            },
+        ] {
+            let (decision, request) = advance_hand(&app, insufficient, &mut hand, &mut readiness);
+            assert_eq!(decision.preferred, High);
+            assert_eq!(
+                (
+                    decision.allocated,
+                    decision.visible,
+                    decision.pending,
+                    request
+                ),
+                (Marker, Marker, None, None),
+            );
+            assert!(!readiness.report_ready(cancelled, 0));
+        }
+        let (decision, request) = advance_hand(&app, budget, &mut hand, &mut readiness);
+        let request = request.unwrap();
+        assert_ne!(request, cancelled);
+        assert_eq!(
+            (decision.allocated, decision.visible, decision.pending),
+            (Medium, Marker, Some(Medium))
+        );
+        let plan = select_hands(
+            app.world().resource::<ShellAssets>(),
+            budget,
+            SkinUsage::default(),
+            &[Medium],
+            Some(hand.squad),
+            &[HandCandidate {
+                pending: readiness.pending(),
+                ..hand
+            }],
+        );
+        assert_eq!(
+            plan.evict_oldest, 1,
+            "the pending Hand uses all three medium slots"
+        );
+        assert_eq!(plan.hands, [decision]);
+
+        let assets = app.world().resource::<ShellAssets>();
+        let medium = assets.ready(ShellTier::Medium).unwrap();
+        assert!(std::ptr::eq(assets.ready(ShellTier::High).unwrap(), medium));
+        let scene = medium.scene.clone();
+        let graph = medium.graph.clone();
+        let roots: [_; 3] =
+            std::array::from_fn(|_| app.world_mut().spawn(WorldAssetRoot(scene.clone())).id());
+        update_until(&mut app, |world| {
+            world.resource::<Observed>().ready.len() == roots.len()
+        });
+
+        for slot in 0..5 {
+            assert!(!readiness.report_ready(cancelled, slot));
+        }
+        for slot in 3..5 {
+            assert!(!readiness.report_ready(request, slot));
+        }
+        for slot in [2, 0, 1] {
+            let root = roots[usize::from(slot)];
+            let event = *app
+                .world()
+                .resource::<Observed>()
+                .ready
+                .iter()
+                .find(|event| event.entity == root)
+                .unwrap();
+            let rig = bind(&mut app, ShellTier::Medium, root, &event).unwrap();
+            assert_eq!(
+                app.world()
+                    .get::<AnimationGraphHandle>(rig.player)
+                    .unwrap()
+                    .0,
+                graph
+            );
+            assert!(readiness.report_ready(request, slot));
+            assert!(!readiness.report_ready(request, slot));
+            let (decision, new_request) = advance_hand(&app, budget, &mut hand, &mut readiness);
+            let expected = if slot == 1 {
+                (Medium, None)
+            } else {
+                (Marker, Some(Medium))
+            };
+            assert_eq!((decision.visible, decision.pending), expected);
+            assert!(new_request.is_none());
+        }
+        assert!(readiness.pending().is_none());
+        assert!(!readiness.report_ready(request, 0));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Assets<AnimationGraph>>().len(), 1);
+        assert_eq!(app.world().resource::<Observed>().failures, ["missing.glb"]);
+    }
+
+    #[test]
+    fn soldiers_assets_ready_high_is_admitted_without_promoting_medium() {
+        use LodTier::{High, Marker};
+
+        let dir = Dir::default();
+        insert_rig(&dir, "high.gltf", &CLIPS, &JOINTS);
+        let mut app = shell_app(&dir, Some(("high.gltf", "missing.glb")));
+        wait_for_tiers(&mut app);
+        let assets = app.world().resource::<ShellAssets>();
+        assert!(matches!(
+            assets.resolve(ShellTier::High),
+            (ShellTier::High, ShellAssetState::Ready(_))
+        ));
+        assert!(assets.ready(ShellTier::Medium).is_none());
+
+        let mut hand = marker_hand(100.0);
+        let mut readiness = SwapReadiness::default();
+        let (decision, request) = advance_hand(&app, SHELL_BUDGET, &mut hand, &mut readiness);
+        assert_eq!(
+            (
+                decision.allocated,
+                decision.visible,
+                decision.pending,
+                request
+            ),
+            (Marker, Marker, None, None)
+        );
+
+        hand.height_px = 160.0;
+        let (decision, request) = advance_hand(&app, SHELL_BUDGET, &mut hand, &mut readiness);
+        assert_eq!(
+            (decision.allocated, decision.visible, decision.pending),
+            (High, Marker, Some(High))
+        );
+        let request = request.unwrap();
+        for slot in 0..hand.living {
+            assert!(readiness.report_ready(request, slot));
+        }
+        let (decision, request) = advance_hand(&app, SHELL_BUDGET, &mut hand, &mut readiness);
+        assert_eq!(
+            (decision.visible, decision.pending, request),
+            (High, None, None)
+        );
     }
 
     #[test]

@@ -1,8 +1,12 @@
 """Offline regressions for the Vigil screenshot proof."""
 
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
-from check_vigil_ring import check_rings
+from check_vigil_ring import blank_world, check_rings
 
 
 BACKGROUND = (136, 143, 169)
@@ -45,6 +49,93 @@ def annulus(radius_x, radius_y, inner_fraction=0.45):
         for x in range(-radius_x, radius_x)
         if inner_fraction <= ((x + 0.5) / radius_x) ** 2 + ((y + 0.5) / radius_y) ** 2 <= 1
     }
+
+
+class VigilReadinessTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.tag = "vigil-300-1280x720-1x"
+        self.out = self.root / "target/playtest" / f"walk-{self.tag}"
+        (self.root / "tools").symlink_to(Path(__file__).resolve().parent)
+        # Clear corner, tide clock, island labels and a central squad overlay.
+        hud = ["convert", "-size", "1280x720", "xc:#0d0d12", "-fill", "#eeeeee",
+               "-draw", "rectangle 450,10 830,40 rectangle 270,360 370,370 rectangle 610,399 670,410"]
+        world = hud + ["-fill", "#426b99", "-draw", "rectangle 200,290 1080,670",
+                       "-fill", "#888fa9", "-draw", "rectangle 590,315 690,405"]
+        ring = world + ["-fill", "none", "-stroke", "#8af5c2", "-strokewidth", "2",
+                        "-draw", "ellipse 640,360 9,8 0,360"]
+        for name, args in (("blank", hud), ("world", world), ("ring", ring)):
+            subprocess.run([*args, self.root / f"{name}.png"], check=True)
+
+    def walk(self, *captures):
+        # Feed one image per requested checkpoint. Stop after the first case.
+        walker = self.root / "integrations/roadside/walk/walk.sh"
+        walker.parent.mkdir(parents=True)
+        walker.write_text("""#!/bin/sh
+set -eu
+tag=$2
+[ "$tag" = vigil-300-1280x720-1x ] || exit 42
+out="$PWQ_TREE/target/playtest/walk-$tag"
+while [ "$1" != -i ]; do shift; done
+echo "$2" >> "$PWQ_TREE/steps"
+echo "Guessed window scale factor: 1" > "$out/game.log"
+rm -f "$out"/*.png
+for step in $2; do
+  case "$step" in
+    shot:*)
+      name=$(head -1 "$PWQ_TREE/captures")
+      sed -i '1d' "$PWQ_TREE/captures"
+      cp "$PWQ_TREE/$name.png" "$out/$tag-${step#shot:}.png" ;;
+  esac
+done
+""")
+        walker.chmod(0o755)
+        (self.root / "captures").write_text("\n".join(captures) + "\n")
+        result = subprocess.run(
+            ["sh", self.root / "tools/walk_vigil.sh"],
+            env=dict(os.environ, PWQ_TREE=str(self.root), DF_FACTORY=str(self.root)),
+            text=True, capture_output=True,
+        )
+        self.steps = (self.root / "steps").read_text().splitlines()
+        return result
+
+    def test_hud_only_and_populated_world_without_ring(self):
+        self.assertTrue(blank_world(self.root / "blank.png", 1280, 720))
+        self.assertFalse(blank_world(self.root / "world.png", 1280, 720))
+
+    def test_persistent_blank_stops_after_one_retry(self):
+        result = self.walk("world", "blank", "blank")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("persistent blank world in deck", result.stderr)
+        self.assertEqual(len(self.steps), 2)
+        self.assertNotIn("shot:unselected", self.steps[1])
+
+    def test_populated_missing_ring_never_relaunches(self):
+        result = self.walk("world", "world", "world", "ring")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("deck ring 0 px", result.stderr)
+        self.assertEqual(len(self.steps), 2)
+
+    def test_populated_missing_ring_is_final_even_with_blank_baseline(self):
+        result = self.walk("world", "world", "blank", "world", "world")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("deck ring 0 px", result.stderr)
+        self.assertEqual(len(self.steps), 3)
+        self.assertIn("shot:unselected", self.steps[2])
+        self.assertNotIn("shot:selected", self.steps[2])
+
+    def test_both_launches_recover_and_preserve_initial_evidence(self):
+        result = self.walk("world", "blank", "ring", "blank", "blank", "world", "ring")
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertIn("expected hidden", result.stdout)
+        self.assertEqual(len(self.steps), 4)
+        for layer in ("deck", "selected"):
+            name = f"{self.tag}-{layer}.png"
+            self.assertEqual((self.out / f"initial-{layer}" / name).read_bytes(),
+                             (self.root / "blank.png").read_bytes())
+            self.assertEqual((self.out / name).read_bytes(), (self.root / "ring.png").read_bytes())
 
 
 class VigilRingTests(unittest.TestCase):
