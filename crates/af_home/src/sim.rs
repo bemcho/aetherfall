@@ -6,6 +6,7 @@ use crate::{
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
+    question,
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
     summary::{self, Summary},
     tender,
@@ -236,7 +237,7 @@ impl HomeSim {
         covenant::close_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
-        jobs::offers(&self.state, &self.data, bench)
+        jobs::offers(&self.state, &self.data, self.pack.as_ref(), bench)
     }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
         if self.ledger().closed {
@@ -256,7 +257,7 @@ impl HomeSim {
             }
             HomeAction::Stop { bench } => jobs::check_stop(&self.state, &self.data, *bench),
             HomeAction::Assign { bench, job } => {
-                jobs::check_assign(&self.state, &self.data, *bench, job)
+                jobs::check_assign(&self.state, &self.data, self.pack.as_ref(), *bench, job)
             }
             HomeAction::FileTender { .. } => tender::check_file(&self.state, &self.data),
             HomeAction::Dismiss(_) | HomeAction::PickLead { .. } => Err(HomeRefusal::NotOffered),
@@ -282,6 +283,18 @@ impl HomeSim {
     /// The Month's summary; `None` until "Close the Month" is pressed (HA 3.12).
     pub fn summary(&self) -> Option<Summary> {
         summary::summary(&self.state, &self.data)
+    }
+    /// The whole Aether the purse Aim asks for now (HA 3.12).
+    pub fn purse_target(&self) -> i64 {
+        summary::purse_target(&self.state, &self.data)
+    }
+    /// Whether Season Tables shortens the jobs started now (HA 3.9).
+    pub fn tables_in_effect(&self) -> bool {
+        covenant::tables_in_effect(&self.state, &self.data)
+    }
+    /// The last day a question can be asked and still be answered inside the Month (HA 3.11).
+    pub fn last_day_to_ask(&self) -> Day {
+        question::last_day_to_ask(&self.data, self.tables_in_effect())
     }
 
     pub fn income_per_day(&self) -> af_sim::fixed::Aether60 {

@@ -142,6 +142,14 @@ fn covenant_marks(covenant: &Covenant) -> Vec<(Day, PegMark)> {
         .collect()
 }
 
+/// Ask a question never marks the strip (R109, HA 3.11).
+fn has_pegs(job: &Job) -> bool {
+    match job {
+        Job::Research { .. } | Job::MendingNets | Job::ReadyUse { .. } => true,
+        Job::AskQuestion => false,
+    }
+}
+
 /// Days 1 through `month_days`. Within a day the marks run Past or
 /// Today, `JobDone`, `NetsPay`, `Trial`, `ShelfReady`, then the later marks, and
 /// Bench 1 comes before Bench 2 inside a kind.
@@ -169,13 +177,15 @@ pub fn docket(state: &HomeState, data: &HomeData) -> Vec<DocketDay> {
         let Some(project) = state.ledger.projects.get(&id) else {
             continue;
         };
+        if !has_pegs(&project.job) {
+            continue;
+        }
         let bench = bench.id;
         if let Some(end) = projected_end(state, data, id) {
-            match &project.job {
-                Job::MendingNets => nets_pay.push((end, PegMark::NetsPay { bench })),
-                Job::Research { .. } | Job::ReadyUse { .. } | Job::AskQuestion => {
-                    put(&mut days, end, PegMark::JobDone { bench });
-                }
+            if project.job == Job::MendingNets {
+                nets_pay.push((end, PegMark::NetsPay { bench }));
+            } else {
+                put(&mut days, end, PegMark::JobDone { bench });
             }
         }
         if let Some(day) = trial_day(state, data, id) {
@@ -481,18 +491,31 @@ mod tests {
         assert_eq!(docket(&state, sim.data())[4].marks, expected);
     }
     #[test]
-    fn bench_1_comes_before_bench_2_and_ask_a_question_is_a_job_done_peg() {
+    fn bench_1_comes_before_bench_2() {
         let sim = home();
         let mut state = state_of(&sim);
         let long_count_job = Job::Research {
             discovery: "PLA-2c".into(),
         };
-        working(&mut state, project(1, 1, Job::AskQuestion, 0, 3, None));
+        let ready_job = Job::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
+        };
+        working(&mut state, project(1, 1, ready_job, 0, 3, None));
         working(&mut state, project(2, 0, long_count_job, 0, 3, None));
         state.ledger.benches.swap(0, 1);
         let d = docket(&state, sim.data());
         assert_eq!(d[0].marks, [PegMark::Today]);
         assert_eq!(d[2].marks, [job_done(0), job_done(1)]);
+    }
+    #[test]
+    fn ask_a_question_has_no_job_done_and_no_trial_peg() {
+        // R109, HA 3.11
+        let sim = home();
+        let mut state = state_of(&sim);
+        let question = project(1, 0, Job::AskQuestion, 0, 10, Some(4));
+        working(&mut state, question);
+        assert_eq!(trial_day(&state, sim.data(), ProjectId(1)), Some(5));
+        assert!(pegs(&docket(&state, sim.data())).is_empty());
     }
     #[test]
     fn the_docket_ends_at_day_45() {

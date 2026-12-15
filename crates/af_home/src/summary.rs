@@ -88,9 +88,14 @@ pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
     })
 }
 
-/// The whole Aether the purse Aim asks for. M16 lowers it once a question was funded (H21).
-pub fn purse_target(_state: &HomeState, data: &HomeData) -> i64 {
-    i64::from(data.aims.purse_aether)
+/// The whole Aether the purse Aim asks for, lowered once a question was funded (H21).
+pub fn purse_target(state: &HomeState, data: &HomeData) -> i64 {
+    let target = if state.ledger.question.is_some() {
+        data.aims.purse_with_question_aether
+    } else {
+        data.aims.purse_aether
+    };
+    i64::from(target)
 }
 
 /// The Hearth, Guard and Purse Aims, in that order (V2 L1552); the purse counts whole Aether.
