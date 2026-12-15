@@ -264,10 +264,16 @@ pub(crate) fn fixed_jobs_at_dawn(
         start(state, data, events, bench.id, Job::MendingNets);
     }
 }
-pub(crate) fn credit_at_dusk(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
+pub(crate) fn credit_at_dusk(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+    pack: Option<&SlicePack>,
+) {
     for b in state.ledger.benches {
         if let Some(project) = b.project
             && b.away.is_none()
+            && !question::waits_for_a_lead(state, data, pack, project)
         {
             state.ledger.projects.get_mut(&project).unwrap().done += 1;
             events.push(HomeEvent::BenchDay {
@@ -290,6 +296,9 @@ pub(crate) fn complete_at_dusk(
     for (project, p) in finished {
         let bench = p.bench.expect("completed work has a Bench");
         state.ledger.benches[usize::from(bench.0)].project = None;
+        if p.job == Job::AskQuestion {
+            question::prove(state, events);
+        }
         events.push(HomeEvent::ProjectDone {
             project,
             job: p.job.clone(),
@@ -317,24 +326,41 @@ pub(crate) fn complete_at_dusk(
             Job::ReadyUse { use_id } => {
                 state.ledger.readied.insert(use_id);
             }
-            // The pick is proved here once a Trial can draw leads (M16 T5).
+            // Proved above: a default pick is told before the project's end.
             Job::AskQuestion => {}
         }
         events.push(HomeEvent::BenchFree { bench });
     }
 }
 
+/// Holds each Trial that is due, once (H22). A question's Trial draws its leads from `pack`;
+/// while the pack has none to draw, that Trial waits (HA 3.11).
 pub(crate) fn trial_check_at_dawn(
     state: &mut HomeState,
-    _data: &HomeData,
+    data: &HomeData,
     events: &mut Vec<HomeEvent>,
+    pack: Option<&SlicePack>,
 ) {
-    for p in state.ledger.projects.values_mut() {
-        if !p.trial_fired && p.trial_after.is_some_and(|n| p.done >= n) {
-            p.trial_fired = true;
-            events.push(HomeEvent::TrialHeld { project: p.id });
+    for project in due_trials(&state.ledger) {
+        if state.ledger.projects[&project].job != Job::AskQuestion {
+            hold_trial(state, events, project);
+        } else if let Some(pack) = question::pack_with_a_lead(&data.jobs.question, pack) {
+            hold_trial(state, events, project);
+            question::draw_at_trial(state, data, events, pack);
         }
     }
+}
+fn due_trials(ledger: &Ledger) -> Vec<ProjectId> {
+    ledger
+        .projects
+        .values()
+        .filter(|p| !p.trial_fired && p.trial_after.is_some_and(|n| p.done >= n))
+        .map(|p| p.id)
+        .collect()
+}
+fn hold_trial(state: &mut HomeState, events: &mut Vec<HomeEvent>, project: ProjectId) {
+    state.ledger.projects.get_mut(&project).unwrap().trial_fired = true;
+    events.push(HomeEvent::TrialHeld { project });
 }
 pub(crate) fn check_stop(
     state: &HomeState,

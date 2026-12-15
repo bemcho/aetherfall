@@ -60,12 +60,12 @@ pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
         HomeAction::PlaceShelf { .. }
         | HomeAction::Stop { .. }
         | HomeAction::Assign { .. }
-        | HomeAction::FileTender { .. }
-        | HomeAction::PickLead { .. } => false,
+        | HomeAction::FileTender { .. } => false,
         HomeAction::GoToWeighing => *prompt == Prompt::Call,
         HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => *prompt == Prompt::AwaitResult,
         HomeAction::BuildUse { .. } => *prompt == Prompt::FreeUse,
         HomeAction::CloseMonth => *prompt == Prompt::Close,
+        HomeAction::PickLead { .. } => matches!(prompt, Prompt::Leads { .. }),
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
