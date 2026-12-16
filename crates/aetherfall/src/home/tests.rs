@@ -113,7 +113,7 @@ fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
         .filter(|text| [TO_BATTLE, LIVE_TO_BATTLE, TO_ROCK_CITY].contains(text));
     assert!(hints.eq(hint));
     assert_preview_chip(world, state, hint);
-    assert!(audio_loops(world) <= 1);
+    assert!(ambience_players(world) <= 1);
 }
 
 fn assert_preview_chip(world: &mut World, state: AppState, hint: Option<&str>) {
@@ -144,11 +144,12 @@ fn assert_preview_chip(world: &mut World, state: AppState, hint: Option<&str>) {
     assert_eq!(label.get::<Pickable>(), Some(&Pickable::IGNORE));
 }
 
-fn audio_loops(world: &mut World) -> usize {
+/// One-shot cues despawn when they end, so every other player is an ambience bed.
+fn ambience_players(world: &mut World) -> usize {
     world
         .query::<&PlaybackSettings>()
         .iter(world)
-        .filter(|settings| matches!(settings.mode, PlaybackMode::Loop))
+        .filter(|settings| !matches!(settings.mode, PlaybackMode::Despawn))
         .count()
 }
 
@@ -426,7 +427,7 @@ fn repeated_f9_round_trips_keep_one_view_and_suspend_the_same_battle() {
         }
         assert_view(&mut app, AppState::Home, Some(TO_BATTLE));
         assert_eq!(tick(&app), before_home);
-        assert_eq!(audio_loops(app.world_mut()), 1);
+        assert_eq!(ambience_players(app.world_mut()), 1);
     }
 }
 
