@@ -137,9 +137,10 @@ const STORY_BOX_WIDTH_PX: f32 = 520.0;
 const SUMMARY_DIALOG_WIDTH_PX: f32 = 520.0;
 
 // The close dialog at 1280 x 720 (M14 Task 10): the first free-use row's button centred at y 300,
-// and "Close the Month" at y 460 once no row is left, where the walk clicks. The dialog hangs from
-// a fixed top, so the rows stay put as they go, and keeps a least height with its button at the
-// bottom; rows that do not fit push the button down.
+// and "Close the Month" at y 460 once no row is left, where the walk clicks. With rows the dialog
+// hangs from a fixed top, so they stay put as they go; with none its top comes down to leave only
+// the title over the button. Its bottom edge is never higher than the button at y 460 needs; rows
+// that do not fit push the button down.
 const CLOSE_DIALOG_WIDTH_PX: f32 = 520.0;
 const CLOSE_TITLE_BOX_PX: f32 = 32.0;
 const FREE_USE_ROW_RULE_PX: f32 = 1.0;
@@ -153,9 +154,14 @@ const CLOSE_DIALOG_TOP_PX: f32 = CLOSE_FIRST_ROW_BUTTON_Y_PX
     - CLOSE_TITLE_BOX_PX
     - CARD_PAD_PX
     - SURFACE_BORDER_PX;
-const CLOSE_DIALOG_MIN_HEIGHT_PX: f32 =
-    CLOSE_BUTTON_Y_PX + ACTION_HEIGHT_PX / 2.0 + CARD_PAD_PX + SURFACE_BORDER_PX
-        - CLOSE_DIALOG_TOP_PX;
+const COMPACT_CLOSE_DIALOG_TOP_PX: f32 = CLOSE_BUTTON_Y_PX
+    - ACTION_HEIGHT_PX / 2.0
+    - CARD_GAP_PX
+    - CLOSE_TITLE_BOX_PX
+    - CARD_PAD_PX
+    - SURFACE_BORDER_PX;
+const CLOSE_DIALOG_LEAST_BOTTOM_PX: f32 =
+    CLOSE_BUTTON_Y_PX + ACTION_HEIGHT_PX / 2.0 + CARD_PAD_PX + SURFACE_BORDER_PX;
 const CALL_BANNER_WIDTH_PX: f32 = 420.0;
 const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
 // Above the HUD panels and the key hint chip.
@@ -2365,6 +2371,14 @@ fn show_the_close_dialog(
     }
 }
 
+fn close_dialog_top_px(rows: &FreeUseRows) -> f32 {
+    if rows.0.is_empty() {
+        COMPACT_CLOSE_DIALOG_TOP_PX
+    } else {
+        CLOSE_DIALOG_TOP_PX
+    }
+}
+
 /// The title in a box of fixed height, one row per free-use button, then "Close the Month" at the
 /// bottom. It is not the default button: closing cannot be undone.
 fn spawn_close_dialog(
@@ -2373,6 +2387,7 @@ fn spawn_close_dialog(
     text: &HomeText,
     rows: FreeUseRows,
 ) {
+    let top_px = close_dialog_top_px(&rows);
     let card = commands
         .spawn((
             CloseDialog,
@@ -2381,10 +2396,10 @@ fn spawn_close_dialog(
             widgets::panel_at(Node {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(50.0),
-                top: Val::Px(CLOSE_DIALOG_TOP_PX),
+                top: Val::Px(top_px),
                 width: Val::Px(CLOSE_DIALOG_WIDTH_PX),
                 max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
-                min_height: Val::Px(CLOSE_DIALOG_MIN_HEIGHT_PX),
+                min_height: Val::Px(CLOSE_DIALOG_LEAST_BOTTOM_PX - top_px),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(CARD_GAP_PX),
                 padding: UiRect::all(Val::Px(CARD_PAD_PX)),
@@ -2540,11 +2555,19 @@ mod tests {
     };
     use af_sim::{fixed::aether, ids::Faction};
     use bevy::{
+        asset::AssetEventSystems,
+        camera::{CameraPlugin, RenderTarget, visibility::update_frusta},
+        image::{ImagePlugin, TextureAtlasPlugin},
         input::ButtonState,
         input_focus::{InputDispatchPlugin, InputFocusPlugin},
+        mesh::MeshPlugin,
+        picking::DefaultPickingPlugins,
+        render::{camera::camera_system, texture::ManualTextureViews},
+        text::TextPlugin,
         time::TimeUpdateStrategy,
+        ui::{IsDefaultUiCamera, UiGlobalTransform, UiPlugin},
         ui_widgets::ButtonPlugin,
-        window::PrimaryWindow,
+        window::{ExitCondition, PrimaryWindow},
     };
     use gt_settings::{Binding, Rebind};
 
@@ -2553,7 +2576,7 @@ mod tests {
         Action,
         home::{
             covenant_scene::say_homes::{at_the_say, staged_save},
-            home_app_with,
+            home_app_mounting, home_app_with,
             library::question_homes::{ask, day16},
             reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
@@ -3339,6 +3362,104 @@ mod tests {
             ["PLA-2c.Planet"]
         );
         assert_eq!(count::<CloseDialog>(&mut app), 1);
+    }
+
+    // Where tools/walk_home_free_use.sh clicks at 1280 x 720.
+    const WALK_FIRST_ROW_CLICK: Vec2 = Vec2::new(640.0, 300.0);
+    const WALK_CLOSE_CLICK: Vec2 = Vec2::new(640.0, 460.0);
+
+    /// Lays the UI out for a 1280 x 720 screen, without a window or a GPU. The theme's fonts are
+    /// not loaded, so texts take no room: assert only on what their size does not move.
+    fn add_ui_layout(app: &mut App) {
+        app.add_plugins((
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            },
+            CameraPlugin,
+            ImagePlugin::default(),
+            TextureAtlasPlugin,
+            MeshPlugin,
+            TextPlugin,
+            UiPlugin,
+            DefaultPickingPlugins,
+        ))
+        .init_resource::<ManualTextureViews>()
+        .add_systems(
+            PostUpdate,
+            camera_system
+                .in_set(CameraUpdateSystems)
+                .before(AssetEventSystems)
+                .before(update_frusta),
+        );
+        let size = UVec2::new(1280, 720);
+        app.world_mut()
+            .spawn((Camera2d, RenderTarget::None { size }, IsDefaultUiCamera));
+    }
+
+    fn laid_out_close_app() -> App {
+        let mut app = home_app_mounting(close_sim(), add_ui_layout);
+        add_cards(&mut app);
+        frames(&mut app, 2);
+        app
+    }
+
+    fn build_the_first_row(app: &mut App) {
+        let (button, _) = free_use_buttons_of::<CloseDialog>(app)[0].clone();
+        app.world_mut().trigger(Activate { entity: button });
+        frames(app, 3);
+    }
+
+    fn first_row_rect(app: &mut App) -> Rect {
+        let (button, _) = free_use_buttons_of::<CloseDialog>(app)[0].clone();
+        rect_of(app, button)
+    }
+
+    fn the_rect<C: Component>(app: &mut App) -> Rect {
+        let entity = the_one::<C>(app);
+        rect_of(app, entity)
+    }
+
+    fn rect_of(app: &App, entity: Entity) -> Rect {
+        let world = app.world();
+        let size = world.get::<ComputedNode>(entity).unwrap().size();
+        let centre = world.get::<UiGlobalTransform>(entity).unwrap().translation;
+        Rect::from_center_size(centre, size)
+    }
+
+    #[test]
+    fn the_close_dialog_without_rows_is_only_its_title_and_button() {
+        let mut app = laid_out_close_app();
+        build_the_first_row(&mut app);
+        build_the_first_row(&mut app);
+        assert!(free_use_buttons_of::<CloseDialog>(&mut app).is_empty());
+        assert_eq!(
+            the_rect::<CloseDialog>(&mut app),
+            Rect::new(380.0, 373.0, 900.0, 503.0)
+        );
+        assert_eq!(
+            the_rect::<CloseMonthButton>(&mut app).center(),
+            WALK_CLOSE_CLICK
+        );
+    }
+
+    #[test]
+    fn the_close_dialog_keeps_its_top_and_first_row_while_rows_are_left() {
+        let mut app = laid_out_close_app();
+        assert_eq!(the_rect::<CloseDialog>(&mut app).min.y, 200.0);
+        assert_eq!(first_row_rect(&mut app).center(), WALK_FIRST_ROW_CLICK);
+
+        build_the_first_row(&mut app);
+        assert_eq!(
+            the_rect::<CloseDialog>(&mut app),
+            Rect::new(380.0, 200.0, 900.0, 503.0)
+        );
+        assert_eq!(first_row_rect(&mut app).center(), WALK_FIRST_ROW_CLICK);
+        assert_eq!(
+            the_rect::<CloseMonthButton>(&mut app).center(),
+            WALK_CLOSE_CLICK
+        );
     }
 
     #[test]
