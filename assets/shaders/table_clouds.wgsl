@@ -77,15 +77,33 @@ fn fbm(p: vec2<f32>) -> f32 {
     return sum;
 }
 
-fn storm_plate(uv: vec2<f32>) -> vec4<f32> {
-    let bank = fbm(uv * vec2<f32>(6.2, 9.8) + vec2<f32>(6.0, 12.0));
-    let turbulence = fbm(uv * vec2<f32>(11.0, 18.0) + vec2<f32>(16.0, 3.0));
-    let horizon = smoothstep(0.26, 0.9, uv.y);
-    let slate = mix(STORM_BLUE * 0.48, HAZE_BLUE * 0.92, horizon * 0.42 + bank * 0.52);
-    let gap = length((uv - vec2<f32>(0.33, 0.17)) * vec2<f32>(2.7, 3.8));
-    let warm = (1.0 - smoothstep(0.07, 0.81, gap + (bank - 0.45) * 0.45))
-        * smoothstep(0.30, 0.66, 1.0 - turbulence);
-    return vec4<f32>(slate + warm * vec3<f32>(0.28, 0.16, 0.076), 1.0);
+// Project the viewing ray onto the lower sky dome. The same notch in the
+// mountains stays on the same compass bearing through a full orbit.
+fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
+    let dome = ray.xz / max(0.1, 1.0 - ray.y);
+    let bank = fbm(dome * 6.5 + vec2<f32>(6.0, 12.0));
+    let turbulence = fbm(dome * 16.0 + vec2<f32>(16.0, 3.0));
+    let horizon = exp(-abs(ray.y + 0.045) * 5.2);
+    let sun = normalize(vec3<f32>(-0.42, 0.12, -1.0));
+    let glow = max(dot(ray, sun), 0.0);
+    let break_light = smoothstep(0.24, 0.65, 1.0 - bank * 0.72 - turbulence * 0.28);
+    let amber = vec3<f32>(1.0, 0.55, 0.24);
+    let mist = vec3<f32>(0.28, 0.39, 0.46) + amber * pow(glow, 6.0) * 0.37;
+    var sky = mix(STORM_BLUE, HAZE_BLUE * 1.6, bank);
+    sky = mix(sky, mist, horizon * (0.50 + break_light * 0.45));
+    sky += amber * break_light * (pow(glow, 12.0) * 0.73 + pow(glow, 320.0) * 1.5);
+    // Two bands of jagged peaks dissolve into the cloud sea below the skyline.
+    if abs(ray.y) < 0.4 {
+        let bearing = normalize(ray.xz);
+        let far = fbm(bearing * 13.0) * 0.21 - 0.115;
+        let near = fbm(bearing * 22.0 + vec2<f32>(5.7)) * 0.175 - 0.17;
+        let fog = smoothstep(-0.4, -0.07, ray.y);
+        let far_mask = 1.0 - smoothstep(far - 0.002, far + 0.002, ray.y);
+        let near_mask = 1.0 - smoothstep(near - 0.002, near + 0.002, ray.y);
+        sky = mix(sky, mix(HAZE_BLUE, mist, 0.41), fog * far_mask * 0.85);
+        sky = mix(sky, mix(STORM_BLUE, HAZE_BLUE, bank), fog * near_mask * 0.83);
+    }
+    return vec4<f32>(sky, 1.0);
 }
 
 struct IslandLip {
@@ -161,15 +179,17 @@ fn cloud_plane(uv: vec2<f32>) -> vec4<f32> {
     let body = smoothstep(0.35, 0.63, density);
     let toward_light = fbm(p + LIGHT_DIR * 0.28);
     let lit = clamp(0.46 - (toward_light - density) * 3.1, 0.0, 1.0);
-    let shade = STORM_BLUE * 0.78;
-    let tint = mix(HAZE_BLUE, vec3<f32>(0.18, 0.22, 0.27), layer.seed * 0.5);
+    let shade = STORM_BLUE * 0.84;
+    let silver = mix(vec3<f32>(0.19, 0.29, 0.37), vec3<f32>(0.30, 0.40, 0.44), layer.seed);
+    let tint = silver + vec3<f32>(0.32, 0.17, 0.049) * smoothstep(0.72, 1.0, lit);
     let opacity_at_edge = 1.0 - smoothstep(0.62, 1.0, length(centred) * 2.0);
     return vec4<f32>(mix(shade, tint, lit), body * opacity_at_edge * layer.opacity);
 }
 
-fn shade_surface(uv: vec2<f32>) -> vec4<f32> {
+fn shade_surface(surface: Surface) -> vec4<f32> {
+    let uv = surface.uv;
     switch layer.kind {
-        case STORM: { return storm_plate(uv); }
+        case STORM: { return storm_plate(normalize(surface.world_position.xyz - view.world_position)); }
         case ISLAND: { return island_card(uv); }
         case WATERFALL: { return waterfall_strip(uv); }
         default: { return cloud_plane(uv); }
@@ -190,7 +210,7 @@ fn cliff_contact(surface: Surface, opaque_depth: f32) -> f32 {
 
 @fragment
 fn fragment(surface: Surface) -> @location(0) vec4<f32> {
-    return shade_surface(surface.uv);
+    return shade_surface(surface);
 }
 
 @fragment
