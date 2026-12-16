@@ -1,5 +1,6 @@
-//! Where the Table's walkers stand and how many show (V2 L1524, L1529): fixed paths with no path
-//! finding, flows or needs (V2 L1106). Points are map metres, east and south.
+//! Where the Table's walkers may walk and how many show (V2 L1524, L1529): the lanes along the
+//! stair-streets, the routes over them and the loops round the Bench halls. Points are map metres,
+//! east and south.
 
 use af_home::{
     ledger::Bench,
@@ -7,10 +8,28 @@ use af_home::{
 };
 use serde::Deserialize;
 
+use super::{
+    layout::{Place, PlaceBox, TableLayout},
+    walkers::life::LifeRules,
+};
+
 /// A day has four equal phases (V2 L481).
 pub(super) const TICKS_PER_PHASE: HomeTick = TICKS_PER_DAY / 4;
 
 const WHOLE_CROWD_PM: u32 = 1_000;
+
+/// How far a lane's edge keeps from a Place's walls, and a visitor's stop from a hall crew's loop.
+const CLEARANCE_M: f32 = 0.5;
+/// How far inside the plaza its gate stands: far enough that a party turns in and turns again
+/// without its inner file doubling back.
+const PLAZA_GATE_M: f32 = 8.0;
+/// Over how many metres beside a strip the ground rises from the deck to the strip's top.
+const KERB_RUN_M: f32 = 0.5;
+/// Points closer than this are one point.
+const SAME_POINT_M: f32 = 1e-3;
+
+/// A place on the map: metres east and south.
+pub type Point = [f32; 2];
 
 /// The thousandths of the street walkers that show in each phase.
 #[derive(Debug, Deserialize)]
@@ -44,7 +63,7 @@ pub struct WalkerRules {
     pub ramp_ticks: u32,
     /// How far outside a hall's walls its crew walks.
     pub hall_loop_offset_m: u32,
-    pub height_cm: u32,
+    pub life: LifeRules,
 }
 
 impl WalkerRules {
@@ -52,41 +71,10 @@ impl WalkerRules {
         self.speed_cm_s as f32 / 100.0
     }
 
-    pub fn height_m(&self) -> f32 {
-        self.height_cm as f32 / 100.0
-    }
-
     fn shown_during(&self, phase: DayPhase) -> i64 {
         let shown = u32::from(self.count) * u32::from(self.visible.during(phase)) / WHOLE_CROWD_PM;
         i64::from(shown)
     }
-}
-
-/// The stair segment `walker` keeps to.
-pub fn segment_of(walker: u16, segments: usize) -> usize {
-    usize::from(walker) % segments
-}
-
-/// Where `walker` is after `walk_s` seconds of walking there and back along `a` to `b`. Walkers
-/// start spread along the round trip, the odd ones from `b`.
-pub fn street_point(
-    a: [f32; 2],
-    b: [f32; 2],
-    walker: u16,
-    walk_s: f32,
-    speed_m_s: f32,
-) -> [f32; 2] {
-    let (start, end) = if walker.is_multiple_of(2) {
-        (a, b)
-    } else {
-        (b, a)
-    };
-    let length = (end[0] - start[0]).hypot(end[1] - start[1]);
-    let round_trip = length * 2.0;
-    let head_start = (u32::from(walker) * 37 % 100) as f32 / 100.0 * round_trip;
-    let walked = (head_start + walk_s * speed_m_s).rem_euclid(round_trip);
-    let from_start = walked.min(round_trip - walked);
-    between(start, end, from_start / length)
 }
 
 /// How many street walkers show at `tick_of_day`, which lies in `phase`.
@@ -126,6 +114,11 @@ pub fn hall_crew(bench: &Bench) -> HallCrew {
     }
 }
 
+/// How long the loop `offset_m` outside a hall's walls is.
+pub fn hall_loop_m(size: [f32; 2], offset_m: f32) -> f32 {
+    size.iter().map(|side| side + offset_m * 2.0).sum::<f32>() * 2.0
+}
+
 /// Where the walker in `slot` of a hall's `per_hall` is on the loop `offset_m` outside the hall's
 /// walls. Slots are evenly spaced; a crew that is not `moving` stands at them.
 #[expect(
@@ -143,7 +136,7 @@ pub fn hall_point(
     moving: bool,
 ) -> [f32; 2] {
     let [width, depth] = size.map(|side| side + offset_m * 2.0);
-    let perimeter = (width + depth) * 2.0;
+    let perimeter = hall_loop_m(size, offset_m);
     let slot_m = f32::from(slot) / f32::from(per_hall) * perimeter;
     let walked_m = if moving { walk_s * speed_m_s } else { 0.0 };
     let [east, south] = loop_point(width, depth, (slot_m + walked_m).rem_euclid(perimeter));
@@ -167,7 +160,550 @@ fn loop_point(width: f32, depth: f32, along: f32) -> [f32; 2] {
     }
 }
 
-fn between(from: [f32; 2], to: [f32; 2], fraction: f32) -> [f32; 2] {
+/// Where a trip may end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopKind {
+    StreetEnd,
+    /// Beside a Bench hall's loop, where the street comes nearest to it.
+    Hall,
+    /// The plaza's gate, from which a party goes on to its own spot.
+    Plaza,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stop {
+    pub node: usize,
+    pub kind: StopKind,
+}
+
+/// The middle line of a two-way lane between two nodes. Its sides are `half_width_m` away.
+#[derive(Debug)]
+pub struct Lane {
+    pub ends: [usize; 2],
+    pub path: Vec<Point>,
+}
+
+impl Lane {
+    pub fn length_m(&self) -> f32 {
+        path_length_m(&self.path)
+    }
+
+    /// The end that is not `node`, if `node` is one of the ends.
+    fn beyond(&self, node: usize) -> Option<usize> {
+        let [a, b] = self.ends;
+        if node == a {
+            Some(b)
+        } else if node == b {
+            Some(a)
+        } else {
+            None
+        }
+    }
+
+    /// The lane's path walked from `node`.
+    fn path_from(&self, node: usize) -> Vec<Point> {
+        let mut path = self.path.clone();
+        if self.ends[0] != node {
+            path.reverse();
+        }
+        path
+    }
+}
+
+/// The walkable network: the stair-streets led round every Place, and spurs from them to the
+/// Bench halls and into the plaza.
+#[derive(Debug)]
+pub struct Streets {
+    pub half_width_m: f32,
+    pub nodes: Vec<Point>,
+    pub lanes: Vec<Lane>,
+    pub stops: Vec<Stop>,
+    /// The raised stair strips as `scene.rs` draws them.
+    strips: Vec<Block>,
+}
+
+impl Streets {
+    pub fn of(table: &TableLayout) -> Self {
+        let half_width_m = table.stair_width_m as f32 * 0.5;
+        let keep_off_m = half_width_m + CLEARANCE_M;
+        let blocks: Vec<Block> = table
+            .places
+            .iter()
+            .map(|place| Block::under(place).grown([keep_off_m; 2]))
+            .collect();
+        let segments: Vec<[Point; 2]> = table
+            .stair_segments
+            .iter()
+            .map(|ends| ends.map(map_point))
+            .collect();
+        let spurs = spurs(table, &segments, keep_off_m);
+
+        let mut corners = Corners::default();
+        let mut lanes = Vec::new();
+        let mut stops: Vec<Stop> = Vec::new();
+        for segment in &segments {
+            for pair in split_at_spurs(segment, &spurs).windows(2) {
+                lanes.push(corners.lane(pair[0], pair[1], &blocks));
+            }
+            for &end in segment {
+                let node = corners.node(end);
+                if stops.iter().all(|stop| stop.node != node) {
+                    let kind = StopKind::StreetEnd;
+                    stops.push(Stop { node, kind });
+                }
+            }
+        }
+        for spur in &spurs {
+            let lane = corners.lane(spur.from, spur.to, &blocks);
+            stops.push(Stop {
+                node: lane.ends[1],
+                kind: spur.kind,
+            });
+            lanes.push(lane);
+        }
+        Self {
+            half_width_m,
+            nodes: corners
+                .0
+                .iter()
+                .map(|&corner| pushed_out(corner, &blocks))
+                .collect(),
+            lanes,
+            stops,
+            strips: segments
+                .iter()
+                .map(|segment| Block::strip(segment, half_width_m))
+                .collect(),
+        }
+    }
+
+    /// Whether more than two lanes meet at `node`.
+    pub fn is_junction(&self, node: usize) -> bool {
+        self.lanes
+            .iter()
+            .filter(|lane| lane.ends.contains(&node))
+            .count()
+            > 2
+    }
+
+    /// How far `at` is from the nearest lane's middle line.
+    pub fn off_lane_m(&self, at: Point) -> f32 {
+        self.lanes
+            .iter()
+            .flat_map(|lane| lane.path.windows(2))
+            .map(|leg| distance(at, nearest_on_leg(at, leg[0], leg[1])))
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// How far up from the deck to the strips' top the ground is at `at`, from 0 to 1.
+    pub fn strip_rise(&self, at: Point) -> f32 {
+        let outside_m = self
+            .strips
+            .iter()
+            .map(|strip| strip.outside_m(at))
+            .fold(f32::INFINITY, f32::min);
+        (1.0 - outside_m / KERB_RUN_M).clamp(0.0, 1.0)
+    }
+
+    /// The best ways from the node `from` to every node, when each lane costs `cost`.
+    pub fn ways_from(&self, from: usize, cost: impl Fn(usize) -> f32) -> Ways {
+        let mut ways = Ways {
+            cost: vec![f32::INFINITY; self.nodes.len()],
+            last_lane: vec![None; self.nodes.len()],
+        };
+        ways.cost[from] = 0.0;
+        let mut open: Vec<usize> = (0..self.nodes.len()).collect();
+        while let Some(next) =
+            (0..open.len()).min_by(|&a, &b| ways.cost[open[a]].total_cmp(&ways.cost[open[b]]))
+        {
+            let node = open.swap_remove(next);
+            for (index, lane) in self.lanes.iter().enumerate() {
+                let Some(other) = lane.beyond(node) else {
+                    continue;
+                };
+                let total = ways.cost[node] + cost(index);
+                if total < ways.cost[other] {
+                    ways.cost[other] = total;
+                    ways.last_lane[other] = Some(index);
+                }
+            }
+        }
+        ways
+    }
+
+    /// The paths along `ways` to the node `to`, in walking order, each with the node it leads to.
+    pub fn paths_to(&self, ways: &Ways, to: usize) -> Vec<(Vec<Point>, usize)> {
+        let mut paths = Vec::new();
+        let mut node = to;
+        while let Some(index) = ways.last_lane[node] {
+            let lane = &self.lanes[index];
+            let before = lane.beyond(node).expect("the last lane ends at its node");
+            paths.push((lane.path_from(before), node));
+            node = before;
+        }
+        paths.reverse();
+        paths
+    }
+}
+
+/// What it costs to reach each node, and the last lane on the best way there.
+pub struct Ways {
+    pub cost: Vec<f32>,
+    last_lane: Vec<Option<usize>>,
+}
+
+/// The points where lanes meet, as `table.ron` has them.
+#[derive(Default)]
+struct Corners(Vec<Point>);
+
+impl Corners {
+    fn node(&mut self, corner: Point) -> usize {
+        let known = self.0.iter().position(|&known| known == corner);
+        known.unwrap_or_else(|| {
+            self.0.push(corner);
+            self.0.len() - 1
+        })
+    }
+
+    fn lane(&mut self, from: Point, to: Point, blocks: &[Block]) -> Lane {
+        Lane {
+            ends: [from, to].map(|end| self.node(end)),
+            path: path_round(from, to, blocks),
+        }
+    }
+}
+
+/// A walk-only side path from a stair-street to a stop.
+struct Spur {
+    from: Point,
+    to: Point,
+    kind: StopKind,
+}
+
+fn spurs(table: &TableLayout, segments: &[[Point; 2]], keep_off_m: f32) -> Vec<Spur> {
+    let loop_offset_m = table.walkers.hall_loop_offset_m as f32;
+    let halls = table
+        .places
+        .iter()
+        .filter(|place| matches!(place.place, Place::BenchHall(_)))
+        .map(|hall| {
+            let hall_loop = Block::under(hall).grown([loop_offset_m; 2]);
+            let (street, approach) = nearest_to_block(segments, &hall_loop);
+            Spur {
+                from: street,
+                to: towards(approach, street, keep_off_m),
+                kind: StopKind::Hall,
+            }
+        });
+    let plaza = &table.town_anchors.plaza;
+    let centre = map_point(plaza.centre_m);
+    let (street, _) = nearest_to_block(
+        segments,
+        &Block {
+            min: centre,
+            max: centre,
+        },
+    );
+    let outside_m = (distance(street, centre) - plaza.radius_m as f32).max(0.0);
+    let gate = Spur {
+        from: street,
+        to: towards(street, centre, outside_m + PLAZA_GATE_M),
+        kind: StopKind::Plaza,
+    };
+    halls.chain([gate]).collect()
+}
+
+/// The closest pair of points on the segments and on `block`.
+fn nearest_to_block(segments: &[[Point; 2]], block: &Block) -> (Point, Point) {
+    segments
+        .iter()
+        .map(|segment| block.nearest_to(segment))
+        .min_by(|a, b| distance(a.0, a.1).total_cmp(&distance(b.0, b.1)))
+        .expect("table.ron has a stair segment")
+}
+
+/// The segment's ends with the spurs that leave it between them, in order.
+fn split_at_spurs(&[start, end]: &[Point; 2], spurs: &[Spur]) -> Vec<Point> {
+    let length = distance(start, end);
+    let mut between_ends: Vec<Point> = spurs
+        .iter()
+        .map(|spur| spur.from)
+        .filter(|&from| from != start && from != end)
+        .filter(|&from| distance(start, from) + distance(from, end) <= length + SAME_POINT_M)
+        .collect();
+    between_ends.sort_by(|&a, &b| distance(start, a).total_cmp(&distance(start, b)));
+    [vec![start], between_ends, vec![end]].concat()
+}
+
+/// The straight path from `from` to `to`, led round each block in its way. An end inside a block
+/// moves to the nearest point outside it.
+fn path_round(from: Point, to: Point, blocks: &[Block]) -> Vec<Point> {
+    let mut crossings: Vec<([f32; 2], &Block)> = blocks
+        .iter()
+        .filter_map(|block| Some((block.crossing(from, to)?, block)))
+        .collect();
+    crossings.sort_by(|(a, _), (b, _)| a[0].total_cmp(&b[0]));
+
+    let [start, end] = [from, to].map(|point| pushed_out(point, blocks));
+    let mut path = vec![start];
+    for ([entry, exit], block) in crossings {
+        let enters = if entry <= 0.0 {
+            start
+        } else {
+            between(from, to, entry)
+        };
+        let leaves = if exit >= 1.0 {
+            end
+        } else {
+            between(from, to, exit)
+        };
+        path.extend(block.walk_round(enters, leaves));
+    }
+    path.push(end);
+    path.dedup_by(|a, b| distance(*a, *b) < SAME_POINT_M);
+    path
+}
+
+fn pushed_out(point: Point, blocks: &[Block]) -> Point {
+    blocks
+        .iter()
+        .find(|block| block.contains(point))
+        .map_or(point, |block| block.nearest_edge_point(point))
+}
+
+/// A rectangle on the map, by its north-west and south-east corners.
+#[derive(Clone, Copy, Debug)]
+pub struct Block {
+    min: Point,
+    max: Point,
+}
+
+impl Block {
+    /// The ground a Place covers.
+    pub fn under(place: &PlaceBox) -> Self {
+        let centre = map_point(place.centre_m);
+        let [width, depth, _] = place.size_m;
+        let centred = Self {
+            min: centre,
+            max: centre,
+        };
+        centred.grown([width, depth].map(|side| side as f32 * 0.5))
+    }
+
+    /// The strip of pavement along a segment that runs due east or due south.
+    fn strip(&[a, b]: &[Point; 2], half_width_m: f32) -> Self {
+        let middle_line = Self {
+            min: [0, 1].map(|axis| a[axis].min(b[axis])),
+            max: [0, 1].map(|axis| a[axis].max(b[axis])),
+        };
+        middle_line.grown([0, 1].map(|axis| {
+            if a[axis] == b[axis] {
+                half_width_m
+            } else {
+                0.0
+            }
+        }))
+    }
+
+    fn grown(&self, by_m: [f32; 2]) -> Self {
+        Self {
+            min: [0, 1].map(|axis| self.min[axis] - by_m[axis]),
+            max: [0, 1].map(|axis| self.max[axis] + by_m[axis]),
+        }
+    }
+
+    /// Whether `point` is inside, not on the edge.
+    pub fn contains(&self, point: Point) -> bool {
+        (0..2).all(|axis| self.min[axis] < point[axis] && point[axis] < self.max[axis])
+    }
+
+    fn outside_m(&self, point: Point) -> f32 {
+        let [east, south] = [0, 1].map(|axis| {
+            (self.min[axis] - point[axis])
+                .max(point[axis] - self.max[axis])
+                .max(0.0)
+        });
+        east.hypot(south)
+    }
+
+    /// The fractions of the way from `from` to `to` where it enters and leaves the block.
+    fn crossing(&self, from: Point, to: Point) -> Option<[f32; 2]> {
+        let mut inside = [0.0_f32, 1.0];
+        for axis in 0..2 {
+            let run = to[axis] - from[axis];
+            if run == 0.0 {
+                if from[axis] <= self.min[axis] || self.max[axis] <= from[axis] {
+                    return None;
+                }
+                continue;
+            }
+            let a = (self.min[axis] - from[axis]) / run;
+            let b = (self.max[axis] - from[axis]) / run;
+            inside = [inside[0].max(a.min(b)), inside[1].min(a.max(b))];
+        }
+        (inside[0] < inside[1]).then_some(inside)
+    }
+
+    fn nearest_edge_point(&self, [east, south]: Point) -> Point {
+        [
+            [self.min[0], south],
+            [self.max[0], south],
+            [east, self.min[1]],
+            [east, self.max[1]],
+        ]
+        .into_iter()
+        .min_by(|&a, &b| distance([east, south], a).total_cmp(&distance([east, south], b)))
+        .expect("a block has four edges")
+    }
+
+    /// The closest pair of points on a segment that runs due east or due south and on the block.
+    fn nearest_to(&self, &[a, b]: &[Point; 2]) -> (Point, Point) {
+        let pairs = [0, 1].map(|axis| {
+            let (low, high) = (a[axis].min(b[axis]), a[axis].max(b[axis]));
+            let (from, to) = (low.max(self.min[axis]), high.min(self.max[axis]));
+            if from <= to {
+                [(from + to) * 0.5; 2]
+            } else if high < self.min[axis] {
+                [high, self.min[axis]]
+            } else {
+                [low, self.max[axis]]
+            }
+        });
+        (pairs.map(|pair| pair[0]), pairs.map(|pair| pair[1]))
+    }
+
+    /// The shorter way along the edge between two points on it, both included.
+    fn walk_round(&self, from: Point, to: Point) -> Vec<Point> {
+        let [width, depth] = [0, 1].map(|axis| self.max[axis] - self.min[axis]);
+        let perimeter = (width + depth) * 2.0;
+        let [start, end] = [from, to].map(|point| self.along_edge(point));
+        let clockwise = (end - start).rem_euclid(perimeter);
+        let anticlockwise = clockwise > perimeter * 0.5;
+        let (first, span) = if anticlockwise {
+            (end, perimeter - clockwise)
+        } else {
+            (start, clockwise)
+        };
+
+        let mut corners: Vec<(f32, f32)> = [0.0, width, width + depth, width * 2.0 + depth]
+            .map(|corner| ((corner - first).rem_euclid(perimeter), corner))
+            .into_iter()
+            .filter(|&(walked, _)| 0.0 < walked && walked < span)
+            .collect();
+        corners.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if anticlockwise {
+            corners.reverse();
+        }
+        let corners = corners.into_iter().map(|(_, corner)| {
+            let [east, south] = loop_point(width, depth, corner);
+            [self.min[0] + east, self.min[1] + south]
+        });
+        [from].into_iter().chain(corners).chain([to]).collect()
+    }
+
+    /// How far round the edge a point on it is, as `loop_point` counts.
+    fn along_edge(&self, point: Point) -> f32 {
+        let [width, depth] = [0, 1].map(|axis| self.max[axis] - self.min[axis]);
+        let [east, south] = [0, 1].map(|axis| point[axis] - self.min[axis]);
+        if south.abs() < SAME_POINT_M {
+            east
+        } else if (east - width).abs() < SAME_POINT_M {
+            width + south
+        } else if (south - depth).abs() < SAME_POINT_M {
+            width * 2.0 + depth - east
+        } else {
+            (width + depth) * 2.0 - south
+        }
+    }
+}
+
+/// A way over the lanes that walkers keep to the right of.
+#[derive(Debug)]
+pub struct Route {
+    points: Vec<Point>,
+    /// How far along the route each point is.
+    reached_m: Vec<f32>,
+    /// The direction of each leg.
+    headings: Vec<Point>,
+    /// From each point, the way to the file one metre to its right: the corners are mitred, so a
+    /// file neither breaks nor leaves its side of the lane.
+    rights: Vec<Point>,
+}
+
+impl Route {
+    pub fn through(mut points: Vec<Point>) -> Self {
+        points.dedup_by(|a, b| distance(*a, *b) < SAME_POINT_M);
+        let mut reached_m = vec![0.0];
+        let mut headings = Vec::new();
+        for leg in points.windows(2) {
+            let length = distance(leg[0], leg[1]);
+            reached_m.push(reached_m[reached_m.len() - 1] + length);
+            headings.push([0, 1].map(|axis| (leg[1][axis] - leg[0][axis]) / length));
+        }
+        let sides: Vec<Point> = headings
+            .iter()
+            .map(|[east, south]| [-south, *east])
+            .collect();
+        let mut rights = vec![sides[0]];
+        rights.extend(sides.windows(2).map(|pair| mitre(pair[0], pair[1])));
+        rights.push(sides[sides.len() - 1]);
+        Self {
+            points,
+            reached_m,
+            headings,
+            rights,
+        }
+    }
+
+    pub fn length_m(&self) -> f32 {
+        self.reached_m[self.reached_m.len() - 1]
+    }
+
+    /// The point `along_m` from the start and `right_m` to the right, and the way ahead there.
+    pub fn at(&self, along_m: f32, right_m: f32) -> (Point, Point) {
+        let along_m = along_m.clamp(0.0, self.length_m());
+        let inner_points = &self.reached_m[1..self.headings.len()];
+        let leg = inner_points.partition_point(|&reached_m| reached_m <= along_m);
+        let [from, to] = [leg, leg + 1].map(|index| {
+            [0, 1].map(|axis| self.points[index][axis] + self.rights[index][axis] * right_m)
+        });
+        let leg_m = self.reached_m[leg + 1] - self.reached_m[leg];
+        let walked = (along_m - self.reached_m[leg]) / leg_m;
+        (between(from, to, walked), self.headings[leg])
+    }
+}
+
+/// The corner of two files, each one metre along its own unit side.
+fn mitre(before: Point, after: Point) -> Point {
+    let spread = 1.0 + before[0] * after[0] + before[1] * after[1];
+    [0, 1].map(|axis| (before[axis] + after[axis]) / spread)
+}
+
+pub fn map_point(point_m: [i32; 2]) -> Point {
+    point_m.map(|metres| metres as f32)
+}
+
+pub fn path_length_m(path: &[Point]) -> f32 {
+    path.windows(2).map(|leg| distance(leg[0], leg[1])).sum()
+}
+
+pub fn distance(a: Point, b: Point) -> f32 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+/// The point `metres` from `from` on the way to `to`.
+fn towards(from: Point, to: Point, metres: f32) -> Point {
+    between(from, to, metres / distance(from, to))
+}
+
+fn nearest_on_leg(at: Point, a: Point, b: Point) -> Point {
+    let run = [0, 1].map(|axis| b[axis] - a[axis]);
+    let along = (at[0] - a[0]) * run[0] + (at[1] - a[1]) * run[1];
+    let fraction = along / (run[0] * run[0] + run[1] * run[1]);
+    between(a, b, fraction.clamp(0.0, 1.0))
+}
+
+pub fn between(from: Point, to: Point, fraction: f32) -> Point {
     [0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * fraction)
 }
 
@@ -191,45 +727,131 @@ mod tests {
         );
     }
 
-    fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
-        (b[0] - a[0]).hypot(b[1] - a[1])
-    }
-
     fn shown_at(tick: HomeTick) -> u16 {
         visible_walkers(&builtin_table().walkers, phase_of(tick), tick_of_day(tick))
     }
 
+    fn is_near(a: Point, b: Point) -> bool {
+        distance(a, b) < 0.01
+    }
+
+    fn streets() -> Streets {
+        Streets::of(&builtin_table())
+    }
+
+    fn lane_between(streets: &Streets, a: Point, b: Point) -> &Lane {
+        streets
+            .lanes
+            .iter()
+            .find(|lane| {
+                let [start, end] = lane.ends.map(|node| streets.nodes[node]);
+                is_near(start, a) && is_near(end, b) || is_near(start, b) && is_near(end, a)
+            })
+            .unwrap_or_else(|| panic!("no lane from {a:?} to {b:?}"))
+    }
+
     #[test]
-    fn a_walker_stays_on_its_segment() {
-        let (a, b) = ([-480.0, 320.0], [-400.0, 20.0]);
-        for walker in 0..200 {
-            for second in 0..600_u16 {
-                let at = street_point(a, b, walker, f32::from(second), SPEED_M_S);
-                // On the segment, the two parts add up to the whole.
-                assert_near(distance(a, at) + distance(at, b), distance(a, b));
+    fn no_point_of_any_lane_lies_in_a_place() {
+        let table = builtin_table();
+        let streets = streets();
+        for lane in &streets.lanes {
+            let there = Route::through(lane.path.clone());
+            let back = Route::through(lane.path.iter().rev().copied().collect());
+            for route in [there, back] {
+                for step in 0..=(route.length_m() * 4.0) as u16 {
+                    for file in 0..=6_u8 {
+                        let right_m = streets.half_width_m * f32::from(file) / 6.0;
+                        let (at, _) = route.at(f32::from(step) * 0.25, right_m);
+                        for place in &table.places {
+                            let inside = Block::under(place).contains(at);
+                            assert!(!inside, "{at:?} is in {}", place.place.key());
+                        }
+                    }
+                }
             }
         }
     }
 
     #[test]
-    fn even_walkers_start_from_a_and_odd_ones_from_b_and_both_turn_back() {
-        let (a, b) = ([0.0, 0.0], [100.0, 0.0]);
-        let east = |walker, walk_s| street_point(a, b, walker, walk_s, 1.0)[0];
-        assert_near(east(0, 0.0), 0.0);
-        assert_near(east(0, 60.0), 60.0);
-        assert_near(east(0, 130.0), 70.0);
-        assert_near(east(0, 200.0), 0.0);
-        // Walker 1 has a head start of 37 hundredths of the 200 m round trip.
-        assert_near(east(1, 0.0), 26.0);
-        assert_near(east(1, 10.0), 16.0);
+    fn the_streets_are_led_round_the_watch_stair_and_both_plots() {
+        let streets = streets();
+        let watch_stair = lane_between(&streets, [476.5, -280.0], [480.0, 20.0]);
+        assert!(watch_stair.path.contains(&[476.5, -216.5]));
+        let first_plot = lane_between(&streets, [0.0, 320.0], [-480.0, 320.0]);
+        let farthest_north = |lane: &Lane| {
+            lane.path
+                .iter()
+                .map(|point| point[1])
+                .fold(f32::INFINITY, f32::min)
+        };
+        assert_near(farthest_north(first_plot), 306.5);
+        let second_plot = lane_between(&streets, [150.0, 320.0], [0.0, 320.0]);
+        assert_near(farthest_north(second_plot), 316.5);
     }
 
     #[test]
-    fn the_walkers_are_dealt_over_every_segment() {
-        assert_eq!(
-            [0, 1, 11, 12, 199].map(|id| segment_of(id, 12)),
-            [0, 1, 11, 0, 7]
-        );
+    fn the_streets_stop_short_of_the_weigh_house() {
+        let nodes = streets().nodes;
+        assert!(nodes.contains(&[0.0, -103.5]));
+        assert!(nodes.contains(&[0.0, -16.5]));
+    }
+
+    #[test]
+    fn spurs_reach_both_halls_and_the_plaza_from_the_nearest_street() {
+        let streets = streets();
+        let spur_ends = |kind| -> Vec<Point> {
+            let of_kind = streets.stops.iter().filter(|stop| stop.kind == kind);
+            of_kind.map(|stop| streets.nodes[stop.node]).collect()
+        };
+        assert_eq!(spur_ends(StopKind::Hall).len(), 2);
+        assert_eq!(spur_ends(StopKind::Plaza).len(), 1);
+        assert_eq!(spur_ends(StopKind::StreetEnd).len(), 12);
+        lane_between(&streets, [0.0, 270.0], [-7.5, 270.0]);
+        lane_between(&streets, [150.0, 320.0], [150.0, 307.5]);
+        lane_between(&streets, [0.0, 100.0], [8.0, 100.0]);
+    }
+
+    #[test]
+    fn every_stop_can_be_reached_from_every_other() {
+        let streets = streets();
+        for from in &streets.stops {
+            let ways = streets.ways_from(from.node, |lane| streets.lanes[lane].length_m());
+            for to in &streets.stops {
+                assert!(ways.cost[to.node].is_finite());
+                let paths = streets.paths_to(&ways, to.node);
+                let mut at = streets.nodes[from.node];
+                for (path, node) in &paths {
+                    assert_eq!(path[0], at);
+                    at = streets.nodes[*node];
+                    assert_eq!(path[path.len() - 1], at);
+                }
+                assert_eq!(at, streets.nodes[to.node]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_route_keeps_its_files_to_the_right_round_a_corner() {
+        let route = Route::through(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]);
+        assert_near(route.length_m(), 20.0);
+        // South is the right of a walker heading east, and west of one heading south.
+        assert_eq!(route.at(0.0, 2.0), ([0.0, 2.0], [1.0, 0.0]));
+        assert_eq!(route.at(10.0, 2.0), ([8.0, 2.0], [0.0, 1.0]));
+        assert_eq!(route.at(20.0, 2.0), ([8.0, 10.0], [0.0, 1.0]));
+    }
+
+    #[test]
+    fn the_ground_rises_to_the_strip_at_its_kerb() {
+        let streets = streets();
+        for (at, rise) in [
+            ([-200.0, -280.0], 1.0),
+            ([-200.0, -277.0], 1.0),
+            ([-200.0, -276.75], 0.5),
+            ([-200.0, -276.5], 0.0),
+            ([40.0, 100.0], 0.0),
+        ] {
+            assert_near(streets.strip_rise(at), rise);
+        }
     }
 
     #[test]
