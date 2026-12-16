@@ -3,7 +3,7 @@
 //! V3 L6060 and L6061).
 
 use crate::{
-    data::{AimRules, HomeData},
+    data::HomeData,
     ids::PerFaction,
     ledger::{HomeState, Ledger, TallyLine},
     measures::Measures,
@@ -14,6 +14,9 @@ use af_sim::{
     fixed::{AETHER60_PER_AETHER, Aether60},
     ids::Faction,
 };
+
+/// The Question Aim's target, "a question asked and answered" (V3 L6060).
+const ONE_PROVED_QUESTION: i64 = 1;
 
 /// The targets the start card sets for the end of the Month (V2 L1552, V3 L6060).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,20 +76,12 @@ pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
     if !ledger.closed {
         return None;
     }
-    let sealed = sealed_card(ledger);
-    let mut aims = aim_results(
-        &ledger.measures,
-        ledger.aether,
-        purse_target(state, data),
-        &data.aims,
-    );
-    aims.push(question_aim(sealed.as_deref()));
     Some(Summary {
         say: say_of(ledger),
         result: ledger.weighing.as_ref().and_then(|w| w.result),
         start: ledger.start_measures,
         end: ledger.measures,
-        aims,
+        aims: aim_results(state, data),
         aether: ledger.aether,
         dissents: ledger.dissents,
         hands_lost: hands_lost_of(ledger),
@@ -94,7 +89,7 @@ pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
         mark: ledger.marks.iter().next().cloned(),
         tally: ledger.tally_line.clone(),
         soundings_built: 0,
-        sealed,
+        sealed: sealed_card(ledger),
         age_seed: ledger.age_seed,
     })
 }
@@ -109,23 +104,34 @@ pub fn purse_target(state: &HomeState, data: &HomeData) -> i64 {
     i64::from(target)
 }
 
-/// The Hearth, Guard and Purse Aims, in that order (V2 L1552); the purse counts whole Aether.
-pub fn aim_results(
-    end: &Measures,
-    aether: Aether60,
-    purse_target: i64,
-    rules: &AimRules,
-) -> Vec<AimResult> {
+/// What each Aim asks for, in the order the cards show them (V2 L1552, V3 L6060). The start card
+/// and the summary both read this list.
+pub fn aim_targets(state: &HomeState, data: &HomeData) -> Vec<(Aim, i64)> {
+    let rules = &data.aims;
     vec![
-        aim_result(Aim::Hearth, end.hearth.into(), rules.hearth.into()),
-        aim_result(Aim::Guard, end.guard.into(), rules.guard.into()),
-        aim_result(Aim::Purse, aether / AETHER60_PER_AETHER, purse_target),
+        (Aim::Hearth, rules.hearth.into()),
+        (Aim::Guard, rules.guard.into()),
+        (Aim::Purse, purse_target(state, data)),
+        (Aim::Question, ONE_PROVED_QUESTION),
     ]
 }
 
-/// "A question asked and answered": met once a card is proved (V3 L6060).
-fn question_aim(sealed: Option<&str>) -> AimResult {
-    aim_result(Aim::Question, sealed.is_some().into(), 1)
+/// Every Aim of `aim_targets` against what the Ledger holds.
+fn aim_results(state: &HomeState, data: &HomeData) -> Vec<AimResult> {
+    aim_targets(state, data)
+        .into_iter()
+        .map(|(aim, target)| aim_result(aim, aim_value(aim, &state.ledger), target))
+        .collect()
+}
+
+/// What the Month reached for `aim`: measure points, whole Aether or proved questions.
+fn aim_value(aim: Aim, ledger: &Ledger) -> i64 {
+    match aim {
+        Aim::Hearth => ledger.measures.hearth.into(),
+        Aim::Guard => ledger.measures.guard.into(),
+        Aim::Purse => ledger.aether / AETHER60_PER_AETHER,
+        Aim::Question => sealed_card(ledger).is_some().into(),
+    }
 }
 
 fn aim_result(aim: Aim, value: i64, target: i64) -> AimResult {
@@ -234,13 +240,14 @@ mod tests {
         command::HomeAction,
         ids::{BenchId, PlotId},
         jobs::JobChoice,
-        sim::HomeSim,
+        sim::{HomeSetup, HomeSim},
         testkit::{
-            act, act_nothing, build, carried, close, dismiss_start_card, home, refusal,
-            run_to_close, run_to_dawn, to_covenant,
+            act, act_nothing, build, carried, close, dismiss_start_card, home, home_with, refusal,
+            report, run_to_close, run_to_dawn, to_covenant,
         },
     };
-    use af_sim::fixed::aether;
+    use af_cards::testkit::test_pack;
+    use af_sim::{fixed::aether, outcome::EndReason};
 
     fn assert_accepted(sim: &mut HomeSim, action: HomeAction) {
         let refused = refusal(&act(sim, action.clone()));
@@ -252,23 +259,109 @@ mod tests {
         assert_accepted(sim, HomeAction::PlaceShelf { plot: PlotId(1) });
     }
 
+    /// A Month closed with no covenant and no question.
+    fn closed_month() -> HomeSim {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        run_to_close(&mut sim);
+        assert_accepted(&mut sim, HomeAction::CloseMonth);
+        sim
+    }
+
+    /// `closed_month` with these end values in its Ledger: no question, so the purse is
+    /// checked against 300.
+    fn summary_at(hearth: i32, guard: i32, purse: Aether60) -> Summary {
+        let mut sim = closed_month();
+        let ledger = &mut sim.state_mut().ledger;
+        ledger.measures.hearth = hearth;
+        ledger.measures.guard = guard;
+        ledger.aether = purse;
+        sim.summary().unwrap()
+    }
+
+    /// Day 16 of a Month on the test pack, with a weather question just funded.
+    fn month_with_a_funded_question() -> HomeSim {
+        let setup = HomeSetup {
+            age_seed: 7,
+            fast_from_start: false,
+        };
+        let mut sim = home_with(HomeData::builtin().unwrap(), setup, Some(test_pack()));
+        let won = report(
+            Some(Faction::Tidewardens),
+            EndReason::CommandCore,
+            (900, 450),
+            (2, 2),
+            (1, 1),
+            (200, 200),
+        );
+        to_covenant(&mut sim, Area::People, won);
+        let ask_about_weather = HomeAction::Assign {
+            bench: BenchId(0),
+            job: JobChoice::AskQuestion {
+                tag: "weather".into(),
+            },
+        };
+        assert_accepted(&mut sim, ask_about_weather);
+        sim
+    }
+
+    #[test]
+    fn the_aims_on_day_one_are_hearth_58_guard_60_purse_300_and_a_question() {
+        assert_eq!(
+            home().aim_targets(),
+            [
+                (Aim::Hearth, 58),
+                (Aim::Guard, 60),
+                (Aim::Purse, 300),
+                (Aim::Question, 1)
+            ]
+        ); // V2 L1552, V3 L6013
+    }
+
+    #[test]
+    fn funding_a_question_lowers_the_purse_aim_to_200() {
+        let sim = month_with_a_funded_question();
+        assert_eq!(sim.aim_targets()[2], (Aim::Purse, 200)); // V3 L6013; owner call V3 13.1 #12
+    }
+
+    #[test]
+    fn an_aim_exactly_at_its_target_is_met_and_one_below_is_not() {
+        let aims = summary_at(58, 59, aether(300)).aims;
+        assert_eq!(
+            aims.iter()
+                .map(|a| (a.value, a.target, a.met))
+                .collect::<Vec<_>>(),
+            [
+                (58, 58, true),
+                (59, 60, false),
+                (300, 300, true),
+                (0, 1, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_summary_aims_are_the_targets_in_the_same_order() {
+        let mut sim = month_with_a_funded_question();
+        run_to_close(&mut sim);
+        assert_accepted(&mut sim, HomeAction::CloseMonth);
+        let aims = sim.summary().unwrap().aims;
+        assert_eq!(
+            aims.iter().map(|a| (a.aim, a.target)).collect::<Vec<_>>(),
+            sim.aim_targets()
+        );
+    }
+
     #[test]
     fn aims_are_met_at_exactly_58_60_and_300() {
-        let r = HomeData::builtin().unwrap().aims; // no struct literal: M16 appends a field to AimRules
-        assert_eq!((r.hearth, r.guard, r.purse_aether), (58, 60, 300));
-        let m = |h, g| Measures {
-            hearth: h,
-            guard: g,
-            accord: 50,
-        };
-        assert!(
-            aim_results(&m(58, 60), aether(300), 300, &r)
-                .iter()
-                .all(|a| a.met)
-        );
-        let miss = aim_results(&m(57, 59), aether(300) - 1, 300, &r); // 299 and 59/60 is 299 whole
+        let met = summary_at(58, 60, aether(300)).aims;
+        assert!(met[..3].iter().all(|a| a.met));
+        let missed = summary_at(57, 59, aether(300) - 1).aims; // 299 and 59/60 is 299 whole
         assert_eq!(
-            miss.iter().map(|a| (a.value, a.met)).collect::<Vec<_>>(),
+            missed[..3]
+                .iter()
+                .map(|a| (a.value, a.met))
+                .collect::<Vec<_>>(),
             [(57, false), (59, false), (299, false)]
         );
     }
@@ -408,15 +501,17 @@ mod tests {
             guard,
             accord: 50,
         };
-        let rules = HomeData::builtin().unwrap().aims;
-        let mut aims = aim_results(&at(58, 60), aether(299) + 59, 300, &rules);
-        aims.push(question_aim(Some("test:w2")));
         let s = Summary {
             say: Some((Faction::Tidewardens, Area::Science, "PLA-2c.Science".into())),
             result: Some(ResultName::WeighedClose),
             start: at(55, 60),
             end: at(58, 60),
-            aims,
+            aims: vec![
+                aim_result(Aim::Hearth, 58, 58),
+                aim_result(Aim::Guard, 60, 60),
+                aim_result(Aim::Purse, 299, 300),
+                aim_result(Aim::Question, 1, 1),
+            ],
             aether: aether(299) + 59,
             dissents: PerFaction {
                 tidewardens: 0,
