@@ -13,6 +13,7 @@ use gt_camera::{
 };
 use gt_settings::{Actions, Dialog, settings_closed};
 
+use crate::convert::mix;
 use crate::driver::{LookAt, Match};
 use crate::home::{driver::HomeLook, layout::TableLayout};
 use crate::input::{MouseGestures, Selection};
@@ -40,6 +41,9 @@ const FOLLOW_HEIGHT_M: f32 = 0.825;
 // sync::position_squads puts the capsule centre 3 m above its local support point.
 const CAPSULE_VIEW_LIFT_M: f32 = 3.0;
 const CLEARANCE_M: f32 = 0.6;
+const ROOF_CLEARANCE_M: f32 = 2.0;
+/// How far outside a building the Home eye starts to rise to its roof.
+const ROOF_APPROACH_M: f32 = 15.0;
 const EDGE_PX: f32 = 8.0;
 const WHEEL_FACTOR: f32 = 0.9;
 pub(crate) const NEAR_M: f32 = 0.03;
@@ -253,6 +257,12 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     )
     .add_systems(
         PostUpdate,
+        clear_roofs
+            .in_set(OrbitCameraFloor)
+            .run_if(in_state(AppState::Home)),
+    )
+    .add_systems(
+        PostUpdate,
         lock_view
             .in_set(OrbitCameraAdjust)
             .before(bevy::camera::CameraUpdateSystems)
@@ -433,8 +443,13 @@ fn pan_requested(controls: &OrbitControls, input: &FollowInput, window: Option<&
 
 // Smoothstep in wheel space for free focus height, pitch limits and the near plane.
 pub(crate) fn strategy_weight(distance: f32) -> f32 {
-    let t =
-        ((distance / MIN_ZOOM_M).ln() / (STRATEGY_DISTANCE_M / MIN_ZOOM_M).ln()).clamp(0.0, 1.0);
+    smoothstep(
+        ((distance / MIN_ZOOM_M).ln() / (STRATEGY_DISTANCE_M / MIN_ZOOM_M).ln()).clamp(0.0, 1.0),
+    )
+}
+
+/// Eases `t` from 0 to 1, level at both ends.
+fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -488,7 +503,7 @@ fn constrain_battle_view(
         };
         state.distance = orbit.distance;
         if let Projection::Perspective(lens) = &mut *projection {
-            lens.near = crate::convert::mix(NEAR_M, STRATEGY_NEAR_M, weight);
+            lens.near = mix(NEAR_M, STRATEGY_NEAR_M, weight);
         }
     }
     if state.following.is_none() {
@@ -506,13 +521,37 @@ fn constrain_battle_view(
 fn clear_deck(surfaces: Query<(&DeckSurface, &Transform)>, mut cameras: Query<&mut OrbitView>) {
     for mut view in &mut cameras {
         let [x, _, z] = view.eye();
-        if let Some(height) = surface_height(&surfaces, x, z) {
-            view.floor = height;
-            view.clearance = Some(CLEARANCE_M);
-        } else {
-            view.clearance = None;
-        }
+        keep_above(&mut view, surface_height(&surfaces, x, z), CLEARANCE_M);
     }
+}
+
+/// Lifts the Home eye over the buildings, whose roofs it would orbit into from close up.
+fn clear_roofs(look: Res<HomeLook>, mut cameras: Query<&mut OrbitView>) {
+    for mut view in &mut cameras {
+        let [x, _, z] = view.eye();
+        keep_above(&mut view, roof_floor(&look.table, [x, z]), ROOF_CLEARANCE_M);
+    }
+}
+
+/// Keeps the eye `clearance_m` above `floor`, or exactly on its orbit where there is none.
+fn keep_above(view: &mut OrbitView, floor: Option<f32>, clearance_m: f32) {
+    view.clearance = floor.map(|_| clearance_m);
+    if let Some(height) = floor {
+        view.floor = height;
+    }
+}
+
+/// The height the eye has to clear at `at_m`: a roof's over its building, easing down to the
+/// deck's over the last `ROOF_APPROACH_M` outside it. None away from every building.
+fn roof_floor(table: &TableLayout, at_m: [f32; 2]) -> Option<f32> {
+    let deck_alt_m = table.deck.top_alt_m as f32;
+    table
+        .roofs()
+        .filter_map(|roof| {
+            let nearness = 1.0 - roof.outside_m(at_m) / ROOF_APPROACH_M;
+            (nearness > 0.0).then(|| mix(deck_alt_m, roof.alt_m, smoothstep(nearness)))
+        })
+        .max_by(f32::total_cmp)
 }
 
 fn surface_height(surfaces: &Query<(&DeckSurface, &Transform)>, x: f32, z: f32) -> Option<f32> {
@@ -591,6 +630,7 @@ pub(crate) mod wheel_tests {
 
 #[cfg(test)]
 mod tests {
+    use af_home::ids::BenchId;
     use bevy::asset::AssetApp;
     use bevy::input::ButtonState;
     use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
@@ -603,7 +643,7 @@ mod tests {
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
-    use crate::home::layout::{builtin_table, table_orbit};
+    use crate::home::layout::{Place as TablePlace, builtin_table, table_orbit};
     use crate::input::add_mouse_gestures;
     use crate::pick::tests::DECKS;
     use crate::tests::{Scratch, base_app, key, launch_app_with, mouse, shift_right_drag, tap};
@@ -664,6 +704,33 @@ mod tests {
     fn orbit(app: &mut App) -> Orbit {
         let world = app.world_mut();
         world.query::<&OrbitCamera>().single(world).unwrap().0
+    }
+
+    fn placed_eye(app: &mut App) -> Vec3 {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&Transform, With<OrbitCamera>>()
+            .single(world)
+            .unwrap()
+            .translation
+    }
+
+    /// Orbits the Home camera at 40 m with its eye over `at_m`, and gives the eye as placed.
+    fn home_eye_over(app: &mut App, at_m: [f32; 2], pitch_deg: f32) -> Vec3 {
+        let mut view = orbit(app);
+        view.distance = 40.0;
+        view.pitch = pitch_deg.to_radians();
+        view.focus = [at_m[0], view.focus[1], at_m[1]];
+        let [x, _, z] = view.eye();
+        view.focus[0] += at_m[0] - x;
+        view.focus[2] += at_m[1] - z;
+        let world = app.world_mut();
+        let mut cameras = world.query::<&mut OrbitCamera>();
+        cameras.single_mut(world).unwrap().0 = view;
+        app.update();
+        let eye = placed_eye(app);
+        assert!(eye.xz().abs_diff_eq(Vec2::from(at_m), 0.01), "{eye}");
+        eye
     }
 
     fn drag_frame(app: &mut App) {
@@ -779,12 +846,7 @@ mod tests {
         world.remove_resource::<DeckRects>();
         let mut cameras = world.query::<&mut OrbitCamera>();
         for (focus, distance, clamped_focus, clamped_distance) in [
-            (
-                [5_000.0, 0.0, 5_000.0],
-                50.0,
-                [600.0, 1_600.0, 400.0],
-                200.0,
-            ),
+            ([5_000.0, 0.0, 5_000.0], 10.0, [600.0, 1_600.0, 400.0], 40.0),
             (
                 [-5_000.0, 0.0, -5_000.0],
                 3_000.0,
@@ -811,15 +873,83 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_stops_at_200_and_2400_m_at_home() {
+    fn the_wheel_stops_at_40_and_2400_m_at_home() {
         let scratch = Scratch::new("camera-table-zoom");
         let mut app = home_app(&scratch);
-        wheel(&mut app, 100.0);
-        assert_eq!(orbit(&mut app).distance, 200.0);
-        wheel(&mut app, -100.0);
-        let view = orbit(&mut app);
-        assert_eq!(view.distance, 2_400.0);
-        assert_eq!(view.pitch, PITCH_DEG.to_radians());
+        for (lines, limit_m) in [(100.0, 40.0), (-100.0, 2_400.0)] {
+            wheel(&mut app, lines);
+            let view = orbit(&mut app);
+            assert_eq!(view.distance, limit_m);
+            assert_eq!(view.pitch, PITCH_DEG.to_radians());
+        }
+    }
+
+    #[test]
+    fn the_closest_home_eye_stays_2_m_above_the_roofs() {
+        let scratch = Scratch::new("camera-table-roofs");
+        let mut app = home_app(&scratch);
+        let table = builtin_table();
+        let weigh_house = table.place_box(TablePlace::WeighHouse);
+        let hall = table.place_box(TablePlace::BenchHall(BenchId(0)));
+        let window_box = [60, 160];
+        assert!(table.window_boxes.contains(&window_box));
+        for (centre_m, [_, _, height_m], pitch_deg) in [
+            (weigh_house.centre_m, weigh_house.size_m, PITCH_DEG),
+            (hall.centre_m, hall.size_m, 12.0),
+            (window_box, table.window_box_size_m, 12.0),
+        ] {
+            let eye = home_eye_over(&mut app, centre_m.map(|metres| metres as f32), pitch_deg);
+            let roof_m = (table.deck.top_alt_m + height_m) as f32;
+            assert!(orbit(&mut app).eye()[1] < roof_m, "nothing to clear");
+            assert!(eye.y >= roof_m + 2.0, "{eye} over a roof at {roof_m}");
+        }
+    }
+
+    #[test]
+    fn the_home_eye_rises_smoothly_over_the_weigh_houses_edge() {
+        let scratch = Scratch::new("camera-table-edge");
+        let mut app = home_app(&scratch);
+        for pitch_deg in [PITCH_DEG, 12.0] {
+            // The east wall is at 100 m.
+            let heights: Vec<f32> = (0..=30_u8)
+                .map(|step| [120.0 - f32::from(step), -60.0])
+                .map(|at_m| home_eye_over(&mut app, at_m, pitch_deg).y)
+                .collect();
+            assert_eq!(heights[0], orbit(&mut app).eye()[1]);
+            assert_eq!(heights[30], 1_642.0);
+            for pair in heights.windows(2) {
+                assert!((pair[1] - pair[0]).abs() <= 5.0, "{pair:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_home_eye_keeps_its_orbit_over_the_plaza() {
+        let scratch = Scratch::new("camera-table-plaza");
+        let mut app = home_app(&scratch);
+        let plaza_m = builtin_table().town_anchors.plaza.centre_m;
+        for pitch_deg in [PITCH_DEG, 12.0] {
+            let eye = home_eye_over(&mut app, plaza_m.map(|metres| metres as f32), pitch_deg);
+            assert_eq!(eye.to_array(), orbit(&mut app).eye());
+        }
+    }
+
+    #[test]
+    fn the_roof_floor_eases_to_the_deck_15_m_out_and_follows_the_tallest_roof() {
+        let mut table = builtin_table();
+        for (x, floor) in [
+            (40.0, Some(1_640.0)),
+            (100.0, Some(1_640.0)),
+            (107.5, Some(1_620.0)),
+            (115.0, None),
+        ] {
+            assert_eq!(roof_floor(&table, [x, -60.0]), floor, "at {x}");
+        }
+        let beside_the_wall = [104.0, -60.0];
+        let floor = roof_floor(&table, beside_the_wall);
+        table.window_boxes = vec![[110, -60]];
+        assert_eq!(roof_floor(&table, beside_the_wall), floor);
+        assert_eq!(roof_floor(&table, [116.0, -60.0]), Some(1_610.0));
     }
 
     #[test]

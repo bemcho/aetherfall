@@ -56,45 +56,51 @@ fn next_dusk(state: &HomeState) -> u32 {
     u32::from(today_of(state)) + u32::from(banked)
 }
 
-fn at_work(state: &HomeState, id: ProjectId) -> Option<&Project> {
-    let project = state.ledger.projects.get(&id)?;
+/// The day of the next dawn step. The Ledger day is stamped by that step, so at a
+/// dawn tick still to be stepped this is the day the clock already reads.
+fn next_dawn(state: &HomeState) -> u32 {
+    u32::from(state.ledger.day) + 1
+}
+
+/// The day whose dusk next banks a Bench day for `project`: the next dusk, or that
+/// of the day its Bench is back if that is later. `None` while it is paused.
+fn next_working_dusk(state: &HomeState, project: &Project) -> Option<u32> {
     let bench_id = project.bench?;
-    let bench = state
-        .ledger
-        .benches
-        .iter()
-        .find(|bench| bench.id == bench_id)?;
-    (bench.project == Some(id) && bench.away.is_none()).then_some(project)
+    let mut benches = state.ledger.benches.iter();
+    let bench = benches.find(|bench| bench.id == bench_id)?;
+    if bench.project != Some(project.id) {
+        return None;
+    }
+    let back_on = bench.away.map_or(0, |away| u32::from(away.back_on));
+    Some(next_dusk(state).max(back_on))
 }
 
 /// The day at whose dusk `project` completes, banking one Bench day a dusk and
-/// assuming no event (H10). `None` if it is unknown, paused, on an away Bench or
-/// has nothing left to do. A day past the month is returned as it is; the Docket
-/// gives it no peg.
+/// assuming no event (H10). With nothing left to do it still waits for a dusk with
+/// its Bench at work, as `jobs::complete_at_dusk` does. `None` if it is unknown or
+/// paused. A day past the month is returned as it is; the Docket gives it no peg.
 pub fn projected_end(state: &HomeState, _data: &HomeData, project: ProjectId) -> Option<Day> {
-    let project = at_work(state, project)?;
-    let remaining = project
-        .needed
-        .checked_sub(project.done)
-        .filter(|left| *left > 0)?;
-    let end = next_dusk(state) + u32::from(remaining) - 1;
+    let project = state.ledger.projects.get(&project)?;
+    let dusks = project.needed.saturating_sub(project.done).max(1);
+    let end = next_working_dusk(state, project)? + u32::from(dusks) - 1;
     Day::try_from(end).ok()
 }
 
 /// The dawn its Trial fires: the day after the dusk that brings `done` to
-/// `trial_after`. `None` if it is unknown, fired, has none, is paused or away.
-pub fn trial_day(state: &HomeState, _data: &HomeData, project: ProjectId) -> Option<Day> {
-    let project = at_work(state, project)?;
-    let after = project.trial_after?;
-    // A project that completes at the dusk it reaches `trial_after` is gone by
-    // the next dawn, and the dawn check never holds its Trial.
-    if project.trial_fired || after >= project.needed {
+/// `trial_after`, or the next dawn, its Bench away or not, if `done` is there
+/// already. `None` if it is unknown, fired, has none or is paused.
+pub fn trial_day(state: &HomeState, data: &HomeData, id: ProjectId) -> Option<Day> {
+    let project = state.ledger.projects.get(&id)?;
+    if project.trial_fired {
         return None;
     }
-    // At the dawn tick itself, an already-earned Trial can fire in that step.
-    let left = after.saturating_sub(project.done);
-    let dawn = next_dusk(state) + u32::from(left);
-    Day::try_from(dawn).ok()
+    let dawn = match project.trial_after?.saturating_sub(project.done) {
+        0 => next_dawn(state),
+        left => next_working_dusk(state, project)? + u32::from(left),
+    };
+    // A project that completes before that dawn is gone, and its Trial is never held.
+    let end = projected_end(state, data, id)?;
+    Day::try_from(dawn).ok().filter(|dawn| *dawn <= end)
 }
 
 /// The covenant the stack row and the lamp draw, copied from the Ledger; `Some` from the Say on,
@@ -430,20 +436,80 @@ mod tests {
             [(5, trial(0)), (10, job_done(0)), (10, nets_pay(1))]
         );
     }
-    #[test]
-    fn a_project_on_an_away_bench_has_no_projected_day() {
-        let sim = started();
-        let lc = long_count(&sim);
-        let mut state = state_of(&sim);
-        state.ledger.benches[0].away = Some(Away {
-            back_on: 4,
+    fn nursing_until(back_on: Day) -> Option<Away> {
+        Some(Away {
+            back_on,
             reason: AwayReason::Nursing,
             pay_on_return: 0,
-        });
-        let data = sim.data();
-        assert_eq!(projected_end(&state, data, lc), None);
-        assert_eq!(trial_day(&state, data, lc), None);
-        assert_eq!(pegs(&docket(&state, data)), [(10, nets_pay(1))]);
+        })
+    }
+    fn set_done(sim: &mut HomeSim, id: ProjectId, done: BenchDays) {
+        let projects = &mut sim.state_mut().ledger.projects;
+        projects.get_mut(&id).unwrap().done = done;
+    }
+    #[test]
+    fn a_project_on_an_away_bench_is_projected_from_the_day_the_bench_is_back() {
+        let mut sim = started();
+        for bench in &mut sim.state_mut().ledger.benches {
+            bench.away = nursing_until(4);
+        }
+        // Dusks 1 to 3 give nothing; the first of 10 bench-days is day 4's.
+        for tick in [2, dusk_of(3) + 1, dawn_of(4), dusk_of(4) + 1] {
+            run_to_tick(&mut sim, tick);
+            assert_eq!(
+                pegs(&sim.docket()),
+                [(8, trial(0)), (13, job_done(0)), (13, nets_pay(1))],
+                "tick {tick}"
+            );
+        }
+    }
+    #[test]
+    fn the_docket_moves_a_projected_job_end_by_the_days_away() {
+        let bench = BenchId(1);
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, report_a());
+        act_accepted(&mut sim, HomeAction::Stop { bench });
+        let job = JobChoice::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
+        };
+        act_accepted(&mut sim, HomeAction::Assign { bench, job });
+        assert_eq!(days_marked(&sim.docket(), job_done(1)), [20]);
+        open_event(&mut sim, "fever-on-a-terrace");
+        let nurse = HomeAction::AnswerEvent {
+            id: "fever-on-a-terrace".into(),
+            choice: "nurse".into(),
+            bench: Some(bench),
+            project: None,
+        };
+        act_accepted(&mut sim, nurse);
+        assert_eq!(days_marked(&sim.docket(), job_done(1)), [23]);
+    }
+    #[test]
+    fn a_job_with_all_its_days_is_projected_today_and_finishes_at_this_dusk() {
+        let mut sim = started();
+        let lc = long_count(&sim);
+        run_to_tick(&mut sim, dawn_of(3) + 1);
+        let Project { needed, job, .. } = sim.ledger().projects[&lc].clone();
+        set_done(&mut sim, lc, needed);
+        for tick in [dawn_of(3) + 1, dusk_of(3)] {
+            run_to_tick(&mut sim, tick);
+            let state = state_of(&sim);
+            assert_eq!(projected_end(&state, sim.data(), lc), Some(3));
+            // Gone before the next dawn, so its Trial is never held.
+            assert_eq!(trial_day(&state, sim.data(), lc), None);
+        }
+        let done = HomeEvent::ProjectDone { project: lc, job };
+        assert!(act_nothing(&mut sim).contains(&done));
+    }
+    #[test]
+    fn an_earned_trial_is_held_at_the_next_dawn_while_its_bench_is_away() {
+        let mut sim = started();
+        let lc = long_count(&sim);
+        sim.state_mut().ledger.benches[0].away = nursing_until(4);
+        set_done(&mut sim, lc, 4);
+        assert_eq!(trial_day(&state_of(&sim), sim.data(), lc), Some(2));
+        run_to_dawn(&mut sim, 2);
+        assert!(act_nothing(&mut sim).contains(&HomeEvent::TrialHeld { project: lc }));
     }
     #[test]
     fn a_placed_shelf_shows_its_ready_day_until_it_is_built() {

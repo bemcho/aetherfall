@@ -3,7 +3,7 @@ use crate::{
     covenant,
     data::{HomeData, JobKind},
     ids::{BenchId, ProjectId},
-    ledger::{DiscoveryState, HomeState, Job, Ledger, Project},
+    ledger::{Bench, DiscoveryState, HomeState, Job, Ledger, Project},
     purse,
     question::{self, QuestionJob},
     time::BenchDays,
@@ -290,21 +290,24 @@ pub(crate) fn credit_at_dusk(
         }
     }
 }
-/// The Bench that holds `project` with all its bench-days done. A paused project has none, so it
-/// waits for a Bench even when an event gave it its last days.
-fn finishing_bench(project: &Project) -> Option<BenchId> {
-    project.bench.filter(|_| project.done >= project.needed)
+/// The Bench on which `project` finishes at this dusk: one at work, with all the bench-days done.
+/// Even when an event gave it its last days, a paused project waits for a Bench, and one on an
+/// away Bench for the crew. `docket::projected_end` names this dusk in advance.
+fn finishing_bench(benches: &[Bench; 2], project: &Project) -> Option<BenchId> {
+    let bench = &benches[usize::from(project.bench?.0)];
+    (bench.away.is_none() && project.done >= project.needed).then_some(bench.id)
 }
 pub(crate) fn complete_at_dusk(
     state: &mut HomeState,
     data: &HomeData,
     events: &mut Vec<HomeEvent>,
 ) {
+    let benches = state.ledger.benches;
     let finished: Vec<_> = state
         .ledger
         .projects
-        .extract_if(.., |_, p| finishing_bench(p).is_some())
-        .filter_map(|(id, p)| Some((id, finishing_bench(&p)?, p)))
+        .extract_if(.., |_, p| finishing_bench(&benches, p).is_some())
+        .filter_map(|(id, p)| Some((id, finishing_bench(&benches, &p)?, p)))
         .collect();
     for (project, bench, p) in finished {
         state.ledger.benches[usize::from(bench.0)].project = None;
