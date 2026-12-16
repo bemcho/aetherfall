@@ -209,6 +209,11 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
             .before(OrbitCameraSystems)
             .run_if(in_state(AppState::Match).or_else(in_state(AppState::Home))),
     )
+    // The orbit controller reads raw mouse input even when a UI target stops propagation.
+    .configure_sets(
+        PostUpdate,
+        OrbitCameraMouse.run_if(crate::input::pointer_off_ui),
+    )
     .configure_sets(
         PostUpdate,
         OrbitCameraSystems
@@ -515,6 +520,73 @@ fn surface_height(surfaces: &Query<(&DeckSurface, &Transform)>, x: f32, z: f32) 
         .iter()
         .filter_map(|(deck, transform)| deck.height_at(transform, x, z))
         .max_by(f32::total_cmp)
+}
+
+#[cfg(test)]
+pub(crate) mod wheel_tests {
+    use bevy::{
+        camera::NormalizedRenderTarget,
+        input::{
+            mouse::{MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
+        },
+        picking::{
+            backend::HitData,
+            events::{Pointer, PointerScroll},
+            hover::HoverMap,
+            pointer::{Location, PointerId},
+        },
+        prelude::*,
+        window::WindowRef,
+    };
+    use gt_camera::OrbitCamera;
+
+    fn mouse_hit() -> HitData {
+        HitData::new(Entity::PLACEHOLDER, 0.0, None, None)
+    }
+
+    /// The wheel as the app gets it: the camera's message and picking's event on `under`.
+    pub(crate) fn wheel_over(
+        app: &mut App,
+        window: Entity,
+        under: Entity,
+        unit: MouseScrollUnit,
+        amount: f32,
+    ) {
+        app.world_mut().write_message(MouseWheel {
+            unit,
+            x: 0.0,
+            y: amount,
+            window,
+            phase: TouchPhase::Moved,
+        });
+        let mut hover = app.world_mut().resource_mut::<HoverMap>();
+        hover.insert(
+            PointerId::Mouse,
+            [(under, mouse_hit())].into_iter().collect(),
+        );
+        let target = WindowRef::Entity(window).normalize(None).unwrap();
+        let location = Location {
+            target: NormalizedRenderTarget::Window(target),
+            position: Vec2::ZERO,
+        };
+        app.world_mut().trigger(PointerScroll {
+            entity: under,
+            pointer: Pointer::new(PointerId::Mouse, location),
+            unit,
+            x: 0.0,
+            y: amount,
+            hit: mouse_hit(),
+            phase: TouchPhase::Moved,
+        });
+        app.update();
+    }
+
+    pub(crate) fn camera_distance(app: &mut App) -> f32 {
+        let world = app.world_mut();
+        let mut cameras = world.query::<&OrbitCamera>();
+        cameras.single(world).unwrap().0.distance
+    }
 }
 
 #[cfg(test)]

@@ -86,14 +86,23 @@ pub fn panel(corner: Corner) -> impl Bundle {
     (panel_at(node), transform)
 }
 
-pub fn panel_at(mut node: Node) -> impl Bundle {
-    let surface = Elevation::Panel.components(&mut node);
+pub fn panel_at(node: Node) -> impl Bundle {
+    raised_surface(node, Elevation::Panel, Pickable::IGNORE)
+}
+
+/// A raised dialog owns the entire face, including gaps between its controls.
+pub(crate) fn dialog_at(node: Node) -> impl Bundle {
+    raised_surface(node, Elevation::Dialog, Pickable::default())
+}
+
+fn raised_surface(mut node: Node, elevation: Elevation, picking: Pickable) -> impl Bundle {
+    let surface = elevation.components(&mut node);
     (
         node,
         surface,
         BackgroundColor(UiTheme::PANEL_BG),
         BorderColor::all(UiTheme::PANEL_BORDER),
-        Pickable::IGNORE,
+        picking,
     )
 }
 
@@ -153,6 +162,27 @@ struct ButtonMotion {
 
 /// Attach the Activate observer to the stationary hit target.
 pub fn button<M: Component>(theme: &UiTheme, text: impl Into<String>, marker: M) -> impl Bundle {
+    button_with_look(theme, text, marker, ButtonLook::Brass)
+}
+
+pub(crate) fn secondary_button<M: Component>(
+    theme: &UiTheme,
+    text: impl Into<String>,
+    marker: M,
+) -> impl Bundle {
+    button_with_look(theme, text, marker, ButtonLook::Slate)
+}
+
+fn button_with_look<M: Component>(
+    theme: &UiTheme,
+    text: impl Into<String>,
+    marker: M,
+    look: ButtonLook,
+) -> impl Bundle {
+    let (fill, ink) = match look {
+        ButtonLook::Brass => (UiTheme::ACCENT, UiTheme::ON_ACCENT),
+        ButtonLook::Slate => (UiTheme::PANEL_BG, UiTheme::PRIMARY_TEXT),
+    };
     let mut face = Node {
         min_width: px(ACTION_HEIGHT_PX),
         min_height: px(ACTION_HEIGHT_PX),
@@ -162,13 +192,13 @@ pub fn button<M: Component>(theme: &UiTheme, text: impl Into<String>, marker: M)
         flex_grow: 1.0,
         ..default()
     };
-    let surface = ButtonLook::Brass.components(ButtonState::Rest, &mut face);
+    let surface = look.components(ButtonState::Rest, &mut face);
     (
         Button,
         marker,
         Interactive,
         Lift::default(),
-        Skin::Button(ButtonLook::Brass),
+        Skin::Button(look),
         Node {
             min_width: face.min_width,
             min_height: face.min_height,
@@ -181,14 +211,8 @@ pub fn button<M: Component>(theme: &UiTheme, text: impl Into<String>, marker: M)
             ButtonMotion::default(),
             face,
             surface,
-            BackgroundColor(UiTheme::ACCENT),
-            children![label(
-                theme,
-                text,
-                ACTION_TEXT_PX,
-                UiFont::BodyMedium,
-                UiTheme::ON_ACCENT
-            )],
+            BackgroundColor(fill),
+            children![label(theme, text, ACTION_TEXT_PX, UiFont::BodyMedium, ink)],
         )],
     )
 }
@@ -882,6 +906,30 @@ mod tests {
         let font = world.get::<TextFont>(text).unwrap();
         assert_eq!(font.font, theme.font(UiFont::BodyMedium, 15.0).font);
         assert_eq!(font.font_size, FontSize::Px(15.0));
+    }
+
+    #[test]
+    fn slate_action_keeps_the_same_hit_target_and_uses_light_ink() {
+        #[derive(Component)]
+        struct Close;
+        let mut world = World::new();
+        let theme = theme("widget-secondary");
+        let target = world.spawn(secondary_button(&theme, "Close", Close));
+        assert!(matches!(
+            target.get::<Skin>(),
+            Some(Skin::Button(ButtonLook::Slate))
+        ));
+        assert_eq!(
+            target.get::<Node>().unwrap().min_height,
+            px(ACTION_HEIGHT_PX)
+        );
+        let face = target.get::<Children>().unwrap()[0];
+        assert!(world.get::<LiftVisual>(face).is_some());
+        let label = world.get::<Children>(face).unwrap()[0];
+        assert_eq!(
+            world.get::<TextColor>(label).unwrap().0,
+            UiTheme::PRIMARY_TEXT
+        );
     }
 
     #[test]
