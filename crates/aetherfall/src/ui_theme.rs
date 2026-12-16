@@ -499,7 +499,7 @@ pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
 mod tests {
     use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
     use bevy::text::LineHeight;
-    use bevy::ui::Gradient;
+    use bevy::ui::{Gradient, Pressed};
     use gt_settings::{
         Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogHint, DialogPanel, DialogRow,
         DialogRowNode, DialogTitle, Question,
@@ -800,6 +800,103 @@ mod tests {
         release_elsewhere(&mut app, dialog);
         assert_eq!(transform(&app, rows[0]).translation.y, px(-LIFT_PX));
         assert_eq!(choices.read(app.world().resource()).next(), None);
+    }
+
+    fn single_row_dialog(app: &mut App, label: &str, z: i32) -> Entity {
+        let mut style = app.world().resource::<DialogDefaults>().0.clone();
+        style.z = z;
+        let dialog = app
+            .world_mut()
+            .spawn((
+                Dialog {
+                    rows: vec![DialogRow::new(label)],
+                    ..default()
+                },
+                style,
+            ))
+            .id();
+        step(app, 0);
+        dialog
+    }
+
+    fn lower_row(app: &mut App, lower: Entity) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &DialogRowNode)>()
+            .iter(world)
+            .find(|(_, row)| row.dialog == lower && row.row == 0)
+            .expect("lower dialog row")
+            .0
+    }
+
+    #[test]
+    fn covering_a_held_dialog_row_cancels_the_click_after_uncovering() {
+        let scratch = Scratch::new("dialog-hold-uncover");
+        let mut app = ui_app(&scratch, &[], false);
+        let lower = single_row_dialog(&mut app, "Lower", 10);
+        let row = lower_row(&mut app, lower);
+        move_onto(&mut app, row);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+        press(&mut app, row);
+        assert!(app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+
+        let upper = single_row_dialog(&mut app, "Upper", 20);
+        let row = lower_row(&mut app, lower);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+
+        app.world_mut().despawn(upper);
+        step(&mut app, 0);
+        let row = lower_row(&mut app, lower);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        // Release over the original target, including the fixture's click event.
+        release(&mut app, row);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+    }
+
+    #[test]
+    fn covered_dialog_row_ignores_clicks_and_accepts_a_fresh_press_when_uncovered() {
+        let scratch = Scratch::new("dialog-covered-click");
+        let mut app = ui_app(&scratch, &[], false);
+        let lower = single_row_dialog(&mut app, "Lower", 10);
+        let upper = single_row_dialog(&mut app, "Upper", 20);
+        let row = lower_row(&mut app, lower);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+        move_onto(&mut app, row);
+        press(&mut app, row);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        release(&mut app, row);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+
+        app.world_mut().despawn(upper);
+        step(&mut app, 0);
+        let row = lower_row(&mut app, lower);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        move_onto(&mut app, row);
+        press(&mut app, row);
+        assert!(app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        release(&mut app, row);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        assert_eq!(
+            choices
+                .read(app.world().resource())
+                .copied()
+                .collect::<Vec<_>>(),
+            [DialogChosen {
+                dialog: lower,
+                choice: gt_settings::DialogChoice::Row(0),
+            }]
+        );
     }
 
     fn assert_disabled_dialog_face(app: &App, disabled: Entity) {
