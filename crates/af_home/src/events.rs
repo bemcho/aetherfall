@@ -6,7 +6,7 @@ use crate::{
     data::{EVENTS_FILE, HomeData, HomeDataError},
     ids::{BenchId, ProjectId},
     ledger::{Away, AwayReason, HomeState, Ledger, Project},
-    measures::Cause,
+    measures::{self, Cause},
     purse,
     time::{BenchDays, Day},
 };
@@ -87,6 +87,15 @@ pub enum Pending {
         aether_per_day: i32,
         id: String,
     },
+}
+
+impl Pending {
+    fn is_due(&self, today: Day) -> bool {
+        match *self {
+            Self::Measure { day, .. } => day == today,
+            Self::Income { until_day, .. } => until_day <= today,
+        }
+    }
 }
 
 pub fn event<'a>(data: &'a HomeData, id: &str) -> Option<&'a ScriptedEvent> {
@@ -186,6 +195,29 @@ pub(crate) fn open(state: &mut HomeState, data: &HomeData, events: &mut Vec<Home
     events.push(HomeEvent::PromptOpened(card(id)));
 }
 
+/// The choice taken on the card of event `id`, with the player's picks.
+struct Answer<'a> {
+    id: &'a str,
+    choice: &'a str,
+    bench: Option<BenchId>,
+    project: Option<ProjectId>,
+}
+
+impl Answer<'_> {
+    fn cause(&self) -> Cause {
+        Cause::Event {
+            id: self.id.to_owned(),
+            choice: self.choice.to_owned(),
+        }
+    }
+
+    fn ended(&self) -> Cause {
+        Cause::EventEnded {
+            id: self.id.to_owned(),
+        }
+    }
+}
+
 /// Takes `choice` on the open card of event `id`: all of its effects, or a refusal and none.
 pub(crate) fn answer(
     state: &mut HomeState,
@@ -197,8 +229,14 @@ pub(crate) fn answer(
     project: Option<ProjectId>,
 ) -> Result<(), HomeRefusal> {
     check_answer(state, data, id, choice, bench, project)?;
+    let answer = Answer {
+        id,
+        choice,
+        bench,
+        project,
+    };
     for effect in &open_choice(&state.ledger, data, id, choice)?.effects {
-        apply_effect(state, events, effect, bench, project)?;
+        apply_effect(state, data, events, effect, &answer)?;
     }
     let ledger = &mut state.ledger;
     ledger.prompts.retain(|prompt| *prompt != card(id));
@@ -212,30 +250,103 @@ pub(crate) fn answer(
 
 fn apply_effect(
     state: &mut HomeState,
+    data: &HomeData,
     events: &mut Vec<HomeEvent>,
     effect: &EventEffect,
-    bench: Option<BenchId>,
-    project: Option<ProjectId>,
+    answer: &Answer,
 ) -> Result<(), HomeRefusal> {
     match *effect {
         EventEffect::PayAether(amount) => purse::pay(state, aether(amount.into()))?,
         EventEffect::LoseBenchDaysMostProgress(days) => lose_bench_days(&mut state.ledger, days),
-        EventEffect::AddBenchDays(days) => add_bench_days(&mut state.ledger, project, days),
+        EventEffect::AddBenchDays(days) => {
+            add_bench_days(&mut state.ledger, answer.project, days);
+        }
         EventEffect::Nothing => {}
         EventEffect::BenchAway {
             days,
             reason,
             pay_on_return_aether,
         } => {
-            let bench = bench.expect("a checked answer that sends a Bench away names it");
+            let bench = answer
+                .bench
+                .expect("a checked answer that sends a Bench away names it");
             let pay_on_return = aether(pay_on_return_aether.into());
             send_away(state, events, bench, days, reason, pay_on_return);
         }
-        EventEffect::MeasureOn { .. }
-        | EventEffect::IncomeUntil { .. }
-        | EventEffect::MeasureUntil { .. } => todo!("M17 Task 4"),
+        EventEffect::MeasureOn {
+            measure,
+            delta,
+            day,
+        } => state.ledger.pending.push(Pending::Measure {
+            day,
+            measure,
+            delta,
+            cause: answer.cause(),
+        }),
+        EventEffect::IncomeUntil {
+            aether_per_day,
+            until_day,
+        } => state.ledger.pending.push(Pending::Income {
+            until_day,
+            aether_per_day,
+            id: answer.id.to_owned(),
+        }),
+        EventEffect::MeasureUntil {
+            measure,
+            delta,
+            until_day,
+        } => {
+            let applied = move_measure(state, data, events, measure, delta, answer.cause());
+            if applied != 0 {
+                state.ledger.pending.push(Pending::Measure {
+                    day: until_day,
+                    measure,
+                    delta: -applied,
+                    cause: answer.ended(),
+                });
+            }
+        }
     }
     Ok(())
+}
+
+/// Moves `measure` now and returns the change the clamp let through.
+fn move_measure(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+    measure: Measure,
+    delta: i32,
+    cause: Cause,
+) -> i32 {
+    let before = level(&state.ledger, measure);
+    measures::change(state, data, events, measure, delta, cause);
+    level(&state.ledger, measure) - before
+}
+
+fn level(ledger: &Ledger, measure: Measure) -> i32 {
+    let level = ledger.measures.get(measure);
+    level.expect("a checked event moves Hearth or Guard")
+}
+
+/// Takes out every effect due today: a measure moves, and an income ends before today's dusk.
+pub(crate) fn pending_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let today = state.ledger.day;
+    let pending = &mut state.ledger.pending;
+    let due: Vec<Pending> = pending
+        .extract_if(.., |effect| effect.is_due(today))
+        .collect();
+    for effect in due {
+        if let Pending::Measure {
+            measure,
+            delta,
+            cause,
+            ..
+        } = effect
+        {
+            measures::change(state, data, events, measure, delta, cause);
+        }
+    }
 }
 
 /// `bench` keeps its project and misses `days` dusks, today's the first (HA 3.4).
@@ -314,6 +425,7 @@ pub fn validate_events(
     events
         .iter()
         .try_for_each(|event| check_effect_days(event, month_days))?;
+    events.iter().try_for_each(check_days_away)?;
     events.iter().try_for_each(check_needs)
 }
 
@@ -476,6 +588,17 @@ fn check_effect_days(event: &ScriptedEvent, month_days: Day) -> Result<(), HomeD
     Ok(())
 }
 
+/// A Bench sent away for 0 days would be due on a dawn already past, and never come back.
+fn check_days_away(event: &ScriptedEvent) -> Result<(), HomeDataError> {
+    for (choice, effect) in event.effects() {
+        if matches!(effect, EventEffect::BenchAway { days: 0, .. }) {
+            let message = format!("choice {:?} sends a Bench away for 0 days", choice.id);
+            return Err(event.error("days", format!("{message}, expected at least 1")));
+        }
+    }
+    Ok(())
+}
+
 fn check_needs(event: &ScriptedEvent) -> Result<(), HomeDataError> {
     for (choice, effect) in event.effects() {
         let Some(pick) = effect.required_pick() else {
@@ -497,6 +620,7 @@ mod tests {
         docket,
         jobs::JobChoice,
         ledger::Bench,
+        measures::{CauseLine, Measures},
         sim::HomeSim,
         testkit::{self, act, act_accepted, act_nothing, run_to_dawn, run_to_tick},
         time::{dawn_of, dusk_of},
@@ -676,6 +800,17 @@ mod tests {
         assert_eq!(bench, "fever-on-a-terrace.needs");
         let project = refused_field(|events| events[4].choices[0].needs = ChoiceNeeds::Bench);
         assert_eq!(project, "old-script-found.needs");
+    }
+
+    #[test]
+    fn an_event_that_sends_a_bench_away_for_0_days_is_refused() {
+        let away = EventEffect::BenchAway {
+            days: 0,
+            reason: AwayReason::Nursing,
+            pay_on_return_aether: 0,
+        };
+        let field = refused_field(|events| events[1].choices[1].effects = vec![away]);
+        assert_eq!(field, "fever-on-a-terrace.days");
     }
 
     #[test]
@@ -1171,14 +1306,17 @@ mod tests {
         assert_eq!(times_done_at_dusk(&mut sim, 27, job), 1);
     }
 
+    fn reloaded(sim: &HomeSim) -> HomeSim {
+        HomeSim::from_save(sim.data().clone(), sim.save(), sim.pack().cloned()).unwrap()
+    }
+
     #[test]
     fn a_bench_away_over_a_reload_returns_and_is_paid_once() {
         let mut sim = at_event(Area::People, "lantern-bloom");
         act_accepted(&mut sim, lantern_nets(BENCH_2));
         run_to_dawn(&mut sim, 39);
         act_nothing(&mut sim);
-        let pack = sim.pack().cloned();
-        let mut sim = HomeSim::from_save(sim.data().clone(), sim.save(), pack).unwrap();
+        let mut sim = reloaded(&sim);
         let purse_before = sim.ledger().aether;
         let (mut returns, mut banked) = (vec![], 0);
         while sim.tick() < dawn_of(42) {
@@ -1256,5 +1394,193 @@ mod tests {
             .iter()
             .position(|event| *event == HomeEvent::EchoFired);
         assert!(back_at.is_some() && back_at < echo_at, "{events:?}");
+    }
+
+    fn leave_the_net() -> HomeAction {
+        answer_action("mist-net-tear", "leave", None, None)
+    }
+
+    /// Day 30 with the mist-net left torn. After a Science Say no Echo moves Hearth.
+    fn net_left_torn() -> HomeSim {
+        let mut sim = at_event(Area::Science, "mist-net-tear");
+        act_accepted(&mut sim, leave_the_net());
+        sim
+    }
+
+    fn answered(id: &str, choice: &str) -> Cause {
+        Cause::Event {
+            id: id.into(),
+            choice: choice.into(),
+        }
+    }
+
+    fn hearth_moved(day: Day, delta: i32, cause: Cause) -> CauseLine {
+        CauseLine {
+            day,
+            measure: Measure::Hearth,
+            delta,
+            cause,
+        }
+    }
+
+    /// Hearth given back at the dawn of day 40 (V2 L1572, H12).
+    fn hearth_given_back() -> CauseLine {
+        let id = "mist-net-tear".into();
+        hearth_moved(40, 1, Cause::EventEnded { id })
+    }
+
+    fn measure_moves(events: &[HomeEvent]) -> Vec<CauseLine> {
+        let moves = events.iter().filter_map(|event| match event {
+            HomeEvent::MeasureMoved(line) => Some(line.clone()),
+            _ => None,
+        });
+        moves.collect()
+    }
+
+    fn purse_rise_at_dusk(sim: &mut HomeSim, day: Day) -> Aether60 {
+        run_to_tick(sim, dusk_of(day));
+        let before = sim.ledger().aether;
+        act_nothing(sim);
+        sim.ledger().aether - before
+    }
+
+    #[test]
+    fn doing_nothing_about_the_fever_costs_1_hearth_on_day_29() {
+        let mut sim = at_event(Area::People, "fever-on-a-terrace");
+        act_accepted(
+            &mut sim,
+            answer_action("fever-on-a-terrace", "nothing", None, None),
+        );
+        let hearth = sim.ledger().measures.hearth;
+        run_to_dawn(&mut sim, 29);
+        assert_eq!(sim.ledger().measures.hearth, hearth);
+        let moves = measure_moves(&act_nothing(&mut sim));
+        let cause = answered("fever-on-a-terrace", "nothing");
+        assert_eq!(moves, [hearth_moved(29, -1, cause)]); // V2 L1571
+        assert_eq!(sim.ledger().measures.hearth, hearth - 1);
+        assert_eq!(sim.ledger().pending, []);
+    }
+
+    #[test]
+    fn leaving_the_net_costs_1_hearth_until_day_40_and_5_aether_a_day_until_then() {
+        let mut sim = at_event(Area::Science, "mist-net-tear");
+        let (hearth, income) = (sim.ledger().measures.hearth, sim.income_per_day());
+        let hearth_and_income =
+            |sim: &HomeSim| (sim.ledger().measures.hearth, sim.income_per_day());
+        let torn = (hearth - 1, income - aether(5)); // V2 L1572, H12
+        act_accepted(&mut sim, leave_the_net());
+        let cause = answered("mist-net-tear", "leave");
+        assert_eq!(measure_moves(sim.events()), [hearth_moved(30, -1, cause)]);
+        assert_eq!(hearth_and_income(&sim), torn);
+        assert_eq!(purse_rise_at_dusk(&mut sim, 35), income - aether(5));
+        run_to_dawn(&mut sim, 40);
+        assert_eq!(hearth_and_income(&sim), torn);
+        let moves = measure_moves(&act_nothing(&mut sim));
+        assert_eq!(moves, [hearth_given_back()]);
+        assert_eq!(hearth_and_income(&sim), (hearth, income));
+        assert_eq!(sim.ledger().pending, []);
+    }
+
+    #[test]
+    fn the_last_dusk_without_the_5_aether_is_day_39s() {
+        let mut sim = net_left_torn();
+        let purse_39 = purse_rise_at_dusk(&mut sim, 39);
+        let income_39 = sim.income_per_day();
+        let purse_40 = purse_rise_at_dusk(&mut sim, 40);
+        let income_40 = sim.income_per_day();
+        assert_eq!((purse_39, purse_40), (income_39, income_40));
+        assert_eq!(income_40 - income_39, aether(5));
+    }
+
+    #[test]
+    fn the_hearth_given_back_is_what_was_taken() {
+        let mut sim = at_event(Area::Science, "mist-net-tear");
+        let no_hearth = Measures {
+            hearth: 0,
+            ..sim.ledger().measures
+        };
+        testkit::set_measures(&mut sim, no_hearth);
+        act_accepted(&mut sim, leave_the_net());
+        assert_eq!(measure_moves(sim.events()), []);
+        let income_only = Pending::Income {
+            until_day: 40,
+            aether_per_day: -5,
+            id: "mist-net-tear".into(),
+        };
+        assert_eq!(sim.ledger().pending, [income_only]);
+        run_to_dawn(&mut sim, 40);
+        assert_eq!(measure_moves(&act_nothing(&mut sim)), []);
+        assert_eq!(sim.ledger().measures, no_hearth);
+    }
+
+    #[test]
+    fn pending_effects_survive_a_save_and_reload() {
+        let mut sim = net_left_torn();
+        run_to_dawn(&mut sim, 33);
+        act_nothing(&mut sim);
+        let saved = sim.ledger().pending.clone();
+        assert_eq!(saved.len(), 2);
+        let mut sim = reloaded(&sim);
+        assert_eq!(sim.ledger().pending, saved);
+        let torn_income = sim.income_per_day();
+        let mut moves = vec![];
+        while sim.tick() < dawn_of(42) {
+            moves.extend(measure_moves(&act_nothing(&mut sim)));
+        }
+        assert_eq!(moves, [hearth_given_back()]);
+        assert_eq!(sim.income_per_day(), torn_income + aether(5));
+    }
+
+    /// The same home where letting the bloom pass costs 3 Aether on day 38 alone.
+    fn with_a_costly_bloom(sim: &HomeSim) -> HomeSim {
+        let mut data = sim.data().clone();
+        let bloom = data.events.iter_mut().find(|e| e.id == "lantern-bloom");
+        let choices = &mut bloom.unwrap().choices;
+        let pass = choices.iter_mut().find(|choice| choice.id == "pass");
+        pass.unwrap().effects = vec![EventEffect::IncomeUntil {
+            aether_per_day: -3,
+            until_day: 39,
+        }];
+        assert_eq!(validate_events(&data.events, MONTH_DAYS, ECHO_DAY), Ok(()));
+        testkit::from_state(data, sim.setup().clone(), testkit::state_of(sim))
+    }
+
+    #[test]
+    fn two_events_hold_income_at_once_and_each_ends_on_its_own_day() {
+        let before = at_event(Area::Science, "mist-net-tear");
+        let mut sim = with_a_costly_bloom(&before);
+        let income = sim.income_per_day();
+        act_accepted(&mut sim, leave_the_net());
+        run_to_dawn(&mut sim, 38);
+        act_nothing(&mut sim);
+        testkit::open_event(&mut sim, "lantern-bloom");
+        act_accepted(&mut sim, answer_action("lantern-bloom", "pass", None, None));
+        for (day, held) in [(38, 8), (39, 5), (40, 0)] {
+            let rise = purse_rise_at_dusk(&mut sim, day);
+            assert_eq!(rise, income - aether(held), "day {day}");
+            assert_eq!(sim.income_per_day(), rise, "day {day}");
+        }
+    }
+
+    #[test]
+    fn a_pending_effect_comes_before_a_bench_comes_back() {
+        let mut sim = at_event(Area::People, "fever-on-a-terrace");
+        act_accepted(
+            &mut sim,
+            answer_action("fever-on-a-terrace", "nothing", None, None),
+        );
+        run_to_dawn(&mut sim, 26);
+        act_nothing(&mut sim);
+        testkit::open_event(&mut sim, "fever-on-a-terrace");
+        act_accepted(&mut sim, nurse(BENCH_2));
+        run_to_dawn(&mut sim, 29);
+        let events = act_nothing(&mut sim);
+        let moved_at = events
+            .iter()
+            .position(|event| matches!(event, HomeEvent::MeasureMoved(_)));
+        let back_at = events
+            .iter()
+            .position(|event| matches!(event, HomeEvent::BenchBack { .. }));
+        assert!(moved_at.is_some() && moved_at < back_at, "{events:?}");
     }
 }
