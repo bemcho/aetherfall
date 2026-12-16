@@ -23,18 +23,15 @@ save="$out/home-question-save.ron"
 # Screen points at 1280x720, as X:Y. The Table is seen from table.ron's opening camera, and a click
 # on it picks the footprint on the deck under the pointer, not the label above it (pick.rs).
 tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 398 to 402, below its label
-weather_tag=890:370       # tree_wall.rs spawn_open_question: the first tag button, x 741-1043, y 354-386
-tile_x=900 tile_y=243     # tree_wall.rs spawn_question_lines: the tile's subtitle, above its tags
-hall_x=380 hall_y=600     # table.ron BenchHall(0) at the closest zoom, below the panel's bottom edge at 544
+weather_tag=890:258       # tree_wall.rs spawn_open_question: the first tag button, x 741-1043, y 242-274
+tile_x=900 tile_y=226     # tree_wall.rs spawn_question_lines: the tile's subtitle, above its tags
+hall_x=584 hall_y=416     # table.ron BenchHall(0): its footprint's centre, rows 392 to 442, below the panel's end at 370
 lead_2_pick=874:495       # library.rs spawn_lead: the right column's button, y 473-517
 leads_close=640:543       # library.rs spawn_card_footer: the full-width button, y 521-565
 proved_line=1100:177      # hud.rs spawn_proved_line: two lines under "Tide tables: posted", y 161-193
 source_link=560:612       # library.rs spawn_source_link on test:c1's page: x 427-695, y 604-620
 library_close=1193:93     # library.rs spawn_library_heading: the panel's top right button
 library_marker=479:183    # table.ron library_marker; the label in rock-preview-home-start.png
-
-# The notches that reach the closest zoom, 200 m (layout.rs MIN_TABLE_ZOOM_M), with some to spare.
-zoom_to_closest=16
 
 # test_pack()'s draw on the save's age seed 1 (af_home tests/question.rs), and Lead 2's page.
 leads='test:w2 test:c1'
@@ -118,8 +115,8 @@ cp -- "$staged" "$save"
 write_test_pack
 
 # Return closes the Say card, and Return on the untouched Bench panel sends nothing, so Bench 1
-# stays idle. The open tree wall panel covers both halls from the opening camera; the wheel brings
-# Bench 1's hall out below it. At --speed 16 and 3x a Home day takes 1.25 s; the Trial is at the
+# stays idle. The open tree wall panel ends above both halls in the opening view, so the tile drops
+# on Bench 1's hall without a zoom. At --speed 16 and 3x a Home day takes 1.25 s; the Trial is at the
 # dawn of day 20 (tick 4560), where Home pauses on the leads card.
 fund_steps='waitlog:Home\s3601:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
 fund_steps="$fund_steps sleep:2 shot:say"
@@ -127,7 +124,7 @@ fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:bench-panel"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:day16"
 fund_steps="$fund_steps at:$tree_wall drag:1:0:0:0.1 sleep:0.5 shot:tree-wall"
 fund_steps="$fund_steps at:$weather_tag drag:1:0:0:0.1 sleep:0.5 shot:weather-pressed"
-fund_steps="$fund_steps at:$tile_x:$tile_y scroll:$zoom_to_closest sleep:0.5 shot:hall-in-view"
+fund_steps="$fund_steps at:$tile_x:$tile_y sleep:0.5 shot:hall-in-view"
 fund_steps="$fund_steps drag:1:$((hall_x - tile_x)):$((hall_y - tile_y)):0.8 sleep:0.5 shot:funded"
 fund_steps="$fund_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 fund_steps="$fund_steps waitlog:Home\s4560:\sLeadsDrawn\s:60 sleep:1 shot:leads"
