@@ -17,6 +17,7 @@ struct SkyUniform {
     cliff_fade_m: f32,
     haze: f32,
     waterfall_uv: vec4<f32>,
+    daylight: f32,
 }
 
 // Prefix of Bevy's view uniform through world_position.
@@ -33,6 +34,8 @@ struct View {
 }
 
 @group(3) @binding(0) var<uniform> layer: SkyUniform;
+@group(3) @binding(1) var cloud_art: texture_2d<f32>;
+@group(3) @binding(2) var cloud_sampler: sampler;
 @group(0) @binding(0) var<uniform> view: View;
 // The Rust pipeline chooses the entry point matching the view's depth binding.
 @group(0) @binding(20) var depth_single: texture_depth_2d;
@@ -43,7 +46,6 @@ const ISLAND: u32 = 1u;
 const WATERFALL: u32 = 2u;
 const CLOUD: u32 = 3u;
 const LIGHT_DIR: vec2<f32> = vec2<f32>(-0.6, -0.8);
-const STORM_BLUE: vec3<f32> = vec3<f32>(0.034, 0.052, 0.081);
 const HAZE_BLUE: vec3<f32> = vec3<f32>(0.100, 0.134, 0.173);
 
 // Hash integer lattice points. With a floating-point hash, fused operations
@@ -81,33 +83,30 @@ fn fbm(p: vec2<f32>) -> f32 {
     return sum;
 }
 
-// Project the viewing ray onto the lower sky dome. The same notch in the
-// mountains stays on the same compass bearing through a full orbit.
+// The painting is sRGB. Sampling gives linear colour, so dim its warm
+// highlights more than the blue shadows as the Table sun goes down.
+fn sky_light(color: vec3<f32>) -> vec3<f32> {
+    let night = color * vec3<f32>(0.064, 0.12, 0.26) + vec3<f32>(0.006, 0.009, 0.022);
+    return mix(night, color, layer.daylight);
+}
+
+fn painted_clouds(uv: vec2<f32>) -> vec3<f32> {
+    return textureSampleLevel(cloud_art, cloud_sampler, uv, 0.0).rgb;
+}
+
 fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
-    let dome = ray.xz / max(0.1, 1.0 - ray.y);
-    let bank = fbm(dome * 6.5 + vec2<f32>(6.0, 12.0));
-    let turbulence = fbm(dome * 16.0 + vec2<f32>(16.0, 3.0));
-    let horizon = exp(-abs(ray.y + 0.045) * 5.2);
-    let sun = normalize(vec3<f32>(-0.42, 0.12, -1.0));
-    let glow = max(dot(ray, sun), 0.0);
-    let break_light = smoothstep(0.24, 0.65, 1.0 - bank * 0.72 - turbulence * 0.28);
-    let amber = vec3<f32>(1.0, 0.55, 0.24);
-    let mist = vec3<f32>(0.28, 0.39, 0.46) + amber * pow(glow, 6.0) * 0.37;
-    var sky = mix(STORM_BLUE, HAZE_BLUE * 1.6, bank);
-    sky = mix(sky, mist, horizon * (0.50 + break_light * 0.45));
-    sky += amber * break_light * (pow(glow, 12.0) * 0.73 + pow(glow, 320.0) * 1.5);
-    // Two bands of jagged peaks dissolve into the cloud sea below the skyline.
-    if abs(ray.y) < 0.4 {
-        let bearing = normalize(ray.xz);
-        let far = fbm(bearing * 13.0) * 0.21 - 0.115;
-        let near = fbm(bearing * 22.0 + vec2<f32>(5.7)) * 0.175 - 0.17;
-        let fog = smoothstep(-0.4, -0.07, ray.y);
-        let far_mask = 1.0 - smoothstep(far - 0.002, far + 0.002, ray.y);
-        let near_mask = 1.0 - smoothstep(near - 0.002, near + 0.002, ray.y);
-        sky = mix(sky, mix(HAZE_BLUE, mist, 0.41), fog * far_mask * 0.85);
-        sky = mix(sky, mix(STORM_BLUE, HAZE_BLUE, bank), fog * near_mask * 0.83);
-    }
-    return vec4<f32>(sky, 1.0);
+    // A continuous direction projection keeps the horizon fixed through
+    // north and a full orbit. The reverse view favours the cooler bank.
+    let east = ray.x * 0.49 / (0.72 + 0.28 * abs(ray.x));
+    let horizon = vec2<f32>(
+        0.5 + east + 0.15 * max(ray.z, 0.0) * (1.0 - abs(ray.x)),
+        0.51 - 0.49 * tanh(2.0 * ray.y),
+    );
+    // Looking straight down, map both axes of the lower cloud deck instead
+    // of stretching the final row of the horizon across the entire view.
+    let below = vec2<f32>(0.47, 0.78) + ray.xz * vec2<f32>(0.54, 0.24);
+    let sea = mix(painted_clouds(horizon), painted_clouds(below), smoothstep(0.28, 0.78, -ray.y));
+    return vec4<f32>(sky_light(sea), 1.0);
 }
 
 struct IslandLip {
@@ -179,17 +178,23 @@ fn cloud_plane(uv: vec2<f32>) -> vec4<f32> {
     let drift_m = vec2<f32>(layer.phase, layer.phase * 0.22);
     let cell_m = mix(650.0, 390.0, layer.seed);
     let p = (local_metres + drift_m) / cell_m + vec2<f32>(41.0, 13.0) * layer.seed;
-    let curl = value_noise(p * 1.65) - 0.5;
-    let billow = p + vec2<f32>(curl * 0.46, -curl * 0.31);
+    // Drift detail through the two parallax layers. Keep the eddy itself
+    // anchored to the deck so it cannot slide out of frame over time.
+    let centre = mix(vec2<f32>(-840.0, -620.0), vec2<f32>(960.0, 360.0), layer.seed);
+    let delta = (local_metres - centre) / vec2<f32>(1500.0, 1050.0);
+    let spin = 2.8 * exp(-dot(delta, delta));
+    let rotated = vec2<f32>(delta.x * cos(spin) - delta.y * sin(spin),
+                            delta.x * sin(spin) + delta.y * cos(spin));
+    let billow = p + (rotated - delta) * 2.0;
     let density = fbm(billow);
-    let body = smoothstep(0.35, 0.63, density);
-    let toward_light = fbm(billow + LIGHT_DIR * 0.28);
-    let lit = clamp(0.46 - (toward_light - density) * 3.1, 0.0, 1.0);
-    let shade = STORM_BLUE * 0.84;
-    let silver = mix(vec3<f32>(0.19, 0.29, 0.37), vec3<f32>(0.30, 0.40, 0.44), layer.seed);
-    let tint = silver * 1.22 + vec3<f32>(0.44, 0.23, 0.094) * smoothstep(0.72, 1.0, lit);
+    let body = smoothstep(0.39, 0.74, density);
+    let slope = density - fbm(billow + LIGHT_DIR * 0.20);
+    let lit = smoothstep(-0.15, 0.22, slope);
+    let shadow = vec3<f32>(0.126, 0.105, 0.15);
+    let crest = mix(vec3<f32>(0.89, 0.47, 0.22), vec3<f32>(1.0, 0.78, 0.59), layer.seed);
+    let tint = mix(shadow, crest, lit);
     let opacity_at_edge = 1.0 - smoothstep(0.62, 1.0, length(centred) * 2.0);
-    return vec4<f32>(mix(shade, tint, lit), body * opacity_at_edge * layer.opacity);
+    return vec4<f32>(sky_light(tint), body * opacity_at_edge * layer.opacity * 0.65);
 }
 
 fn shade_surface(surface: Surface) -> vec4<f32> {

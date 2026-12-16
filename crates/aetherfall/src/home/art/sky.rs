@@ -11,10 +11,13 @@
 #[path = "archipelago.rs"]
 mod archipelago;
 
+use super::glow::{TableLight, UpdateGlow};
+use crate::home::light::NIGHT_PM;
 use bevy::{
-    asset::{AssetApp, AssetTrackingSystems},
+    asset::{AssetApp, AssetEventSystems, AssetTrackingSystems},
     camera::CameraUpdateSystems,
     core_pipeline::{core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED, prepass::DepthPrepass},
+    ecs::system::SystemParam,
     input::keyboard::KeyboardInput,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{
@@ -33,6 +36,7 @@ use gt_settings::{Actions, ReduceMotion, SettingsSystems, settings_closed};
 use crate::{Action, AetherfallPlugin, AppState, home::driver::HomeLook, pause::pause_closed};
 
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
+const CLOUD_ART: &str = "art/home/cistern-clouds.png";
 const CLIFF_DEPTH_M: f32 = 220.0;
 const CLIFF_FADE_M: f32 = 100.0;
 const BACKDROP_DEPTH: f32 = 0.9;
@@ -119,6 +123,14 @@ struct SkyRoot;
 #[derive(Resource)]
 struct SkyDeckAltitude(f32);
 
+#[derive(SystemParam)]
+struct SkyAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<SkyMaterial>>,
+    server: Res<'w, AssetServer>,
+    images: Option<Res<'w, Assets<Image>>>,
+}
+
 /// Tracks the sky's own prepass so cameras can keep a pre-existing prepass.
 #[derive(Component)]
 struct SkyDepthPrepass;
@@ -169,6 +181,7 @@ struct SkyUniform {
     haze: f32,
     // Origin and scale of the strip in the island's UV space.
     waterfall_uv: Vec4,
+    daylight: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -176,6 +189,9 @@ struct SkyUniform {
 struct SkyMaterial {
     #[uniform(0)]
     layer: SkyUniform,
+    #[texture(1)]
+    #[sampler(2)]
+    clouds: Option<Handle<Image>>,
     kind: LayerKind,
 }
 
@@ -192,7 +208,9 @@ impl SkyMaterial {
                 cliff_fade_m: CLIFF_FADE_M,
                 haze: 0.0,
                 waterfall_uv: Vec4::ZERO,
+                daylight: 1.0,
             },
+            clouds: None,
             kind,
         }
     }
@@ -296,6 +314,13 @@ impl AetherfallPlugin {
             )
             .add_systems(
                 PostUpdate,
+                light_sky
+                    .in_set(UpdateGlow)
+                    .before(AssetEventSystems)
+                    .run_if(in_state(AppState::Home)),
+            )
+            .add_systems(
+                PostUpdate,
                 frame_sky
                     .after(OrbitCameraSystems)
                     .after(CameraUpdateSystems)
@@ -314,13 +339,8 @@ fn fresh_sky_press(mut keys: MessageReader<KeyboardInput>) -> bool {
     pressed
 }
 
-fn open_sky(
-    mut commands: Commands,
-    deck: Res<SkyDeckAltitude>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SkyMaterial>>,
-) {
-    spawn_sky(&mut commands, &mut meshes, &mut materials, deck.0);
+fn open_sky(mut commands: Commands, deck: Res<SkyDeckAltitude>, assets: SkyAssets) {
+    spawn_sky(&mut commands, assets, deck.0);
 }
 
 fn toggle_sky(
@@ -329,8 +349,7 @@ fn toggle_sky(
     actions: Res<Actions<Action>>,
     deck: Res<SkyDeckAltitude>,
     roots: Query<Entity, With<SkyRoot>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SkyMaterial>>,
+    assets: SkyAssets,
 ) {
     if keys.just_pressed(KeyCode::F9) || actions.just_pressed(Action::Pause) {
         return;
@@ -341,17 +360,18 @@ fn toggle_sky(
         commands.entity(root).despawn();
         info!("Home sky disabled");
     } else {
-        spawn_sky(&mut commands, &mut meshes, &mut materials, deck.0);
+        spawn_sky(&mut commands, assets, deck.0);
         info!("Home sky enabled");
     }
 }
 
-fn spawn_sky(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<SkyMaterial>,
-    deck_m: f32,
-) {
+fn spawn_sky(commands: &mut Commands, assets: SkyAssets, deck_m: f32) {
+    // The backdrop owns the painting until F6 or Home exit. Headless
+    // wiring tests can still exercise the sky without an image loader.
+    let mut meshes = assets.meshes;
+    let mut materials = assets.materials;
+    let mut backdrop = SkyMaterial::new(LayerKind::Storm);
+    backdrop.clouds = assets.images.map(|_| assets.server.load(CLOUD_ART));
     let root = commands
         .spawn((
             Name::new("Table sky"),
@@ -369,7 +389,7 @@ fn spawn_sky(
         StormBackdrop,
         ChildOf(root),
         Mesh3d(card.clone()),
-        MeshMaterial3d(materials.add(SkyMaterial::new(LayerKind::Storm))),
+        MeshMaterial3d(materials.add(backdrop)),
         Pickable::IGNORE,
     ));
 
@@ -450,6 +470,24 @@ fn spawn_sky(
             ChildOf(root),
             Pickable::IGNORE,
         ));
+    }
+}
+
+fn light_sky(
+    light: Option<Res<TableLight>>,
+    layers: Query<&MeshMaterial3d<SkyMaterial>>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    let Some(light) = light else { return };
+    let daylight =
+        (light.daylight_pm.clamp(NIGHT_PM, 1_000) - NIGHT_PM) as f32 / (1_000 - NIGHT_PM) as f32;
+    for handle in &layers {
+        if let Some(mut material) = materials.get_mut(&handle.0)
+            && matches!(material.kind, LayerKind::Storm | LayerKind::Cloud)
+            && material.layer.daylight != daylight
+        {
+            material.layer.daylight = daylight;
+        }
     }
 }
 
@@ -1075,6 +1113,32 @@ mod tests {
                     assert!(down > 0.78, "mist fades inside the card");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn cloud_sea_and_backdrop_follow_the_same_light_on_reentry() {
+        let mut app = sky_app();
+        app.insert_resource(TableLight {
+            daylight_pm: NIGHT_PM,
+        });
+        app.update();
+        tap(&mut app, KeyCode::F6);
+        for (pm, expected) in [(NIGHT_PM, 0.0), (575, 0.5), (1_000, 1.0)] {
+            app.world_mut().resource_mut::<TableLight>().daylight_pm = pm;
+            app.update();
+            if pm == NIGHT_PM {
+                tap(&mut app, KeyCode::F6);
+                tap(&mut app, KeyCode::F6);
+            }
+            let layers: Vec<_> = app
+                .world()
+                .resource::<Assets<SkyMaterial>>()
+                .iter()
+                .filter(|(_, mat)| matches!(mat.kind, LayerKind::Cloud | LayerKind::Storm))
+                .map(|(_, mat)| mat.layer.daylight)
+                .collect();
+            assert_eq!(layers, [expected; 3]);
         }
     }
 
