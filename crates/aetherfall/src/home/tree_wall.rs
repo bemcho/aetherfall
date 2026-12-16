@@ -39,7 +39,9 @@ use crate::{
         ACTION_HEIGHT_PX, DISABLED_TEXT, Elevation, SURFACE_BORDER_PX, UiFont, UiTheme, card_spec,
         surface,
     },
-    widgets::{self, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX},
+    widgets::{
+        self, Draggable, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX, WindowHeader,
+    },
 };
 
 /// The panel stands below the news digest's title row, which keeps the row under the date line.
@@ -443,6 +445,7 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
         .spawn((
             TreeWallPanel,
             HomeScene,
+            Draggable("tree_wall"),
             GlobalZIndex(PANEL_LAYER),
             widgets::panel_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
@@ -494,7 +497,8 @@ fn scrolling_columns() -> impl Bundle {
 /// The title, Close, the hint and the two hall targets, which stay in view however far the columns
 /// are scrolled.
 fn spawn_header_row(panel: &mut ChildSpawnerCommands, wall: WallLook) {
-    panel.spawn(widgets::row()).with_children(|row| {
+    let header = (WindowHeader, widgets::row());
+    panel.spawn(header).with_children(|row| {
         row.spawn(widgets::label(
             wall.theme,
             wall.text.line("tree_wall.title"),
@@ -1216,6 +1220,7 @@ mod tests {
             texts,
         },
         tests::Scratch,
+        widgets::ui_fixtures::{header_of, window_named},
     };
 
     const LONG_COUNT: &str = "PLA-2c";
@@ -1641,6 +1646,24 @@ mod tests {
         drop_on(app, window, target, card);
         hover(app, &[target]);
         drag_end(app, window, card, Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_panel_moves_by_its_header_row() {
+        let scratch = Scratch::new("tree-wall-header");
+        let (mut app, _) = wall_app(&scratch);
+        let panel = panel_entity(&mut app);
+        assert_eq!(window_named(&mut app, "tree_wall"), panel);
+        let header = header_of(&mut app, panel);
+        assert!(
+            texts_below(app.world(), header).contains(
+                &app.world()
+                    .resource::<HomeLook>()
+                    .text
+                    .line("tree_wall.title")
+                    .to_owned()
+            )
+        );
     }
 
     #[test]
