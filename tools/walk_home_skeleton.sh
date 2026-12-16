@@ -160,11 +160,17 @@ run_headless "$out/headless.hashes" home-run --log "$out/debug.log" \
     --until-day "$until_day" --print hashes
 require_file "$out/headless.hashes"
 
+# life-plaza-close looks at Compass Plaza, 40 m east and 100 m north of the opening focus, at Dawn,
+# when all 200 people are out. A middle drag moves the ground 0.97 m a pixel at the opening 970 m;
+# 15 wheel lines reach the closest zoom, 200 m. Both are undone before the next shot.
+#
 # Let the lighting settle at night (tick 180) and dawn (tick 240) before taking shots.
 steps='
     resize:roadside:1280:720 center:roadside sleep:2
     waitlog:Home\s0\x3a\sPromptOpened\(StartCard\):15 shot:startcard
     key:Return:0.1 sleep:1 shot:table
+    at:640:360 drag:2:-41:103:0.5 sleep:0.3 scroll:15 sleep:5 shot:life-plaza-close
+    scroll:-15 sleep:0.3 at:640:360 drag:2:41:-103:0.5 at:640:360 sleep:0.5
     down:Right sleep:1 up:Right sleep:0.5 shot:panned
     scroll:3 sleep:1 shot:zoomed
     key:equal:0.1 waitlog:Home\sspeed\x3a\s3x$:15
@@ -183,6 +189,8 @@ ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall
 
 require_file "$log"
 check_log
+grep -E 'Home life: people 200 dogs [1-9][0-9]* groups [1-9][0-9]*$' "$log" ||
+    fail "missing the Home life line with 200 people, dogs and groups"
 require_file "$out/frames.csv"
 set -f
 for step in $steps; do

@@ -14,7 +14,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::crowd::{TICKS_PER_PHASE, WalkerRules};
+use super::{
+    crowd::{Streets, TICKS_PER_PHASE, WalkerRules},
+    walkers::life::{LifeRules, play_spots},
+};
 use crate::{camera, pick::DeckRect};
 
 const TABLE_RON: &str = include_str!("../../../../data/home/table.ron");
@@ -95,6 +98,7 @@ pub struct TableLayout {
     pub event_places: BTreeMap<String, Place>,
     pub covenant_props: BTreeMap<String, CovenantPropLayout>,
     pub notice_board: NoticeBoardLayout,
+    pub town_anchors: TownAnchors,
     pub walkers: WalkerRules,
     /// Each faction's name and cloak colour, as sRGB from 0 to 1.
     #[serde(deserialize_with = "named_colours")]
@@ -149,6 +153,35 @@ pub enum CovenantPropLayout {
 #[serde(deny_unknown_fields)]
 pub struct NoticeBoardLayout {
     pub at: [i32; 2],
+}
+
+/// Where the town's life gathers (LIFE-04).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TownAnchors {
+    pub plaza: PlazaLayout,
+    pub doors: Vec<DoorLayout>,
+}
+
+/// The round open ground of Compass Plaza.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlazaLayout {
+    pub centre_m: [i32; 2],
+    pub radius_m: i32,
+}
+
+/// A door walkers may use, with its points in metres east and south of its Place's centre.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorLayout {
+    /// The Place's `key()`.
+    pub place: String,
+    pub approach_m: [f32; 2],
+    pub sill_m: [f32; 2],
+    pub inside_m: [f32; 2],
+    /// The outward direction as `atan2(south, east)`: 0 faces east and 90 south.
+    pub facing_deg: f32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -418,6 +451,12 @@ impl TableLayout {
                     "endpoints must be distinct",
                 ));
             }
+            if segment[0][0] != segment[1][0] && segment[0][1] != segment[1][1] {
+                return Err(table_error(
+                    format!("stair_segments[{index}]"),
+                    "must run due east or due south",
+                ));
+            }
         }
         self.camera.validate(&deck, self.fallow.spot_m)?;
         self.validate_hud_layout()?;
@@ -425,6 +464,8 @@ impl TableLayout {
         self.validate_shelf_box()?;
         self.validate_covenant_props(&deck)?;
         self.validate_walkers()?;
+        self.validate_life()?;
+        self.validate_town_anchors(&deck)?;
         self.validate_faction_colours()
     }
 
@@ -618,7 +659,6 @@ impl TableLayout {
             ("per_hall", u32::from(rules.per_hall)),
             ("speed_cm_s", rules.speed_cm_s),
             ("ramp_ticks", rules.ramp_ticks),
-            ("height_cm", rules.height_cm),
         ] {
             if value == 0 {
                 return Err(table_error(format!("walkers.{field}"), "must be positive"));
@@ -637,12 +677,140 @@ impl TableLayout {
             ("commons_pm", visible.commons_pm),
             ("night_pm", visible.night_pm),
         ] {
-            if share_pm > 1_000 {
+            require_share(&format!("walkers.visible.{field}"), share_pm)?;
+        }
+        Ok(())
+    }
+
+    fn validate_life(&self) -> Result<(), TableLayoutError> {
+        let life = &self.walkers.life;
+        let LifeRules {
+            heights,
+            trips,
+            activities,
+            talk,
+            ..
+        } = life;
+        for (field, sizes) in [
+            ("household_size_pm", life.household_size_pm.as_slice()),
+            ("group_size_pm", life.group_size_pm.as_slice()),
+        ] {
+            if sizes.iter().map(|&share| u32::from(share)).sum::<u32>() != 1_000 {
                 return Err(table_error(
-                    format!("walkers.visible.{field}"),
-                    "must be at most 1000",
+                    format!("walkers.life.{field}"),
+                    "shares must add up to 1000",
                 ));
             }
+        }
+        for (field, share_pm) in [
+            ("heights.tall_pm", heights.tall_pm),
+            ("child_pm", life.child_pm),
+            ("dog_pm", life.dog_pm),
+            ("mixed_party_pm", life.mixed_party_pm),
+            ("trips.plaza_pm", trips.plaza_pm),
+            ("trips.hall_pm", trips.hall_pm),
+            ("activities.greet_pm", activities.greet_pm),
+            ("activities.play_pm", activities.play_pm),
+            ("talk.silence_pm", talk.silence_pm),
+        ] {
+            require_share(&format!("walkers.life.{field}"), share_pm)?;
+        }
+        if trips.plaza_pm + trips.hall_pm >= 1_000 {
+            return Err(table_error(
+                "walkers.life.trips.hall_pm",
+                "must leave a share of the trips to the streets",
+            ));
+        }
+        let [shortest_cm, median_cm, tallest_cm] = heights.adult_cm;
+        for (field, range) in [
+            ("heights.adult_cm", [shortest_cm, median_cm]),
+            ("heights.adult_cm", [median_cm, tallest_cm]),
+            ("heights.tall_cm", [tallest_cm, heights.tall_cm]),
+            ("heights.child_cm", heights.child_cm),
+            ("heights.dog_cm", heights.dog_cm),
+            ("trips.pause_s", trips.pause_s),
+            ("activities.stand_s", activities.stand_s),
+            ("activities.greet_s", activities.greet_s),
+            ("activities.play_s", activities.play_s),
+            ("talk.turn_s", talk.turn_s),
+            ("talk.gap_s", talk.gap_s),
+        ] {
+            if range[0] == 0 || range[0] > range[1] {
+                return Err(table_error(
+                    format!("walkers.life.{field}"),
+                    "must be positive and in rising order",
+                ));
+            }
+        }
+        if life.child_near_m == 0 {
+            return Err(table_error("walkers.life.child_near_m", "must be positive"));
+        }
+        Ok(())
+    }
+
+    fn validate_town_anchors(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
+        let plaza = &self.town_anchors.plaza;
+        require_positive(&[("town_anchors.plaza.radius_m", plaza.radius_m)])?;
+        let ground = Footprint::centred(plaza.centre_m, [plaza.radius_m.saturating_mul(2); 2]);
+        if !deck.contains(&ground) {
+            return Err(table_error(
+                "town_anchors.plaza.centre_m",
+                "the plaza must lie on the deck",
+            ));
+        }
+        if play_spots(self, &Streets::of(self)).is_empty() {
+            return Err(table_error(
+                "town_anchors.plaza.radius_m",
+                "leaves no room to play beside the streets",
+            ));
+        }
+        for (index, door) in self.town_anchors.doors.iter().enumerate() {
+            self.validate_door(&format!("town_anchors.doors[{index}]"), door)?;
+        }
+        Ok(())
+    }
+
+    /// The door belongs to a Place and leads into it.
+    fn validate_door(&self, field: &str, door: &DoorLayout) -> Result<(), TableLayoutError> {
+        let Some(place) = self
+            .places
+            .iter()
+            .find(|box_| box_.place.key() == door.place)
+        else {
+            return Err(table_error(
+                format!("{field}.place"),
+                format!("unknown place {}", door.place),
+            ));
+        };
+        for (name, point) in [
+            ("approach_m", door.approach_m),
+            ("sill_m", door.sill_m),
+            ("inside_m", door.inside_m),
+        ] {
+            if !point.iter().all(|metres| metres.is_finite()) {
+                return Err(table_error(format!("{field}.{name}"), "must be finite"));
+            }
+        }
+        let is_indoors = |point: [f32; 2]| {
+            (0..2).all(|axis| point[axis].abs() < place.size_m[axis] as f32 * 0.5)
+        };
+        if is_indoors(door.approach_m) {
+            return Err(table_error(
+                format!("{field}.approach_m"),
+                "must be outside the Place's walls",
+            ));
+        }
+        if !is_indoors(door.inside_m) {
+            return Err(table_error(
+                format!("{field}.inside_m"),
+                "must be inside the Place's walls",
+            ));
+        }
+        if !(0.0..360.0).contains(&door.facing_deg) {
+            return Err(table_error(
+                format!("{field}.facing_deg"),
+                "must be from 0 up to 360",
+            ));
         }
         Ok(())
     }
@@ -1009,6 +1177,13 @@ fn require_positive(fields: &[(&str, i32)]) -> Result<(), TableLayoutError> {
         if value <= 0 {
             return Err(table_error(field, "must be positive"));
         }
+    }
+    Ok(())
+}
+
+fn require_share(field: &str, share_pm: u16) -> Result<(), TableLayoutError> {
+    if share_pm > 1_000 {
+        return Err(table_error(field, "must be at most 1000"));
     }
     Ok(())
 }
@@ -2027,7 +2202,6 @@ mod tests {
         let rules = builtin_table().walkers;
         assert_eq!((rules.count, rules.per_hall), (200, 12)); // V2 L1529, L1524
         assert!((rules.speed_m_s() - 1.4).abs() < 1e-6);
-        assert!((rules.height_m() - 1.7).abs() < 1e-6);
         assert_eq!((rules.ramp_ticks, rules.hall_loop_offset_m), (20, 4));
     }
 
@@ -2039,7 +2213,6 @@ mod tests {
             ("speed_cm_s: 140", "speed_cm_s: 0", "walkers.speed_cm_s"),
             ("ramp_ticks: 20", "ramp_ticks: 0", "walkers.ramp_ticks"),
             ("ramp_ticks: 20", "ramp_ticks: 61", "walkers.ramp_ticks"),
-            ("height_cm: 170", "height_cm: 0", "walkers.height_cm"),
             ("work_pm: 400", "work_pm: 1001", "walkers.visible.work_pm"),
         ] {
             let error = refusal_of(original, replacement);
@@ -2048,6 +2221,125 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn malformed_life_rules_name_their_field() {
+        for (original, replacement, field) in [
+            ("tall_cm: 300", "tall_cm: 190", "heights.tall_cm"),
+            ("(150, 170, 200)", "(180, 170, 200)", "heights.adult_cm"),
+            (
+                "child_cm: (90, 140)",
+                "child_cm: (0, 140)",
+                "heights.child_cm",
+            ),
+            ("dog_cm: (30, 80)", "dog_cm: (80, 30)", "heights.dog_cm"),
+            (
+                "(250, 250, 180, 170, 100, 50)",
+                "(250, 250, 180, 170, 100, 51)",
+                "household_size_pm",
+            ),
+            (
+                "(300, 300, 190, 130, 80)",
+                "(300, 300, 190, 130, 0)",
+                "group_size_pm",
+            ),
+            ("dog_pm: 250", "dog_pm: 1001", "dog_pm"),
+            ("hall_pm: 200", "hall_pm: 550", "trips.hall_pm"),
+            ("play_s: (30, 60)", "play_s: (60, 30)", "activities.play_s"),
+            ("turn_s: (2, 6)", "turn_s: (0, 6)", "talk.turn_s"),
+            ("silence_pm: 250", "silence_pm: 1001", "talk.silence_pm"),
+            ("child_near_m: 5", "child_near_m: 0", "child_near_m"),
+        ] {
+            let error = refusal_of(original, replacement);
+            assert!(
+                error.starts_with(&format!("table.ron: walkers.life.{field}:")),
+                "{error}"
+            );
+        }
+    }
+
+    const DOOR: &str = "(place: \"weigh_house\", approach_m: (0, 46), sill_m: (0, 40), \
+                        inside_m: (0, 34.5), facing_deg: 90)";
+
+    fn with_door(door: &str) -> String {
+        assert!(TABLE_RON.contains("doors: []"));
+        TABLE_RON.replace("doors: []", &format!("doors: [{door}]"))
+    }
+
+    #[test]
+    fn the_builtin_town_has_the_plaza_and_waits_for_its_doors() {
+        let anchors = builtin_table().town_anchors;
+        let plaza = PlazaLayout {
+            centre_m: [40, 100],
+            radius_m: 44,
+        };
+        assert_eq!(anchors.plaza, plaza);
+        assert!(anchors.doors.is_empty());
+    }
+
+    #[test]
+    fn a_door_reads_its_place_points_and_facing() {
+        let table = parse_table(&with_door(DOOR)).unwrap();
+        let door = DoorLayout {
+            place: "weigh_house".to_owned(),
+            approach_m: [0.0, 46.0],
+            sill_m: [0.0, 40.0],
+            inside_m: [0.0, 34.5],
+            facing_deg: 90.0,
+        };
+        assert_eq!(table.town_anchors.doors, [door]);
+    }
+
+    #[test]
+    fn a_malformed_door_names_its_field() {
+        for (original, replacement, field) in [
+            ("weigh_house", "weigh_hose", "place"),
+            ("(0, 46)", "(0, 20)", "approach_m"),
+            ("(0, 40)", "(0, inf)", "sill_m"),
+            ("(0, 34.5)", "(0, 41)", "inside_m"),
+            ("facing_deg: 90", "facing_deg: 360", "facing_deg"),
+        ] {
+            assert!(DOOR.contains(original), "{original}");
+            let door = DOOR.replace(original, replacement);
+            let error = parse_table(&with_door(&door)).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("table.ron: town_anchors.doors[0].{field}:")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_plaza_names_its_field() {
+        for (original, replacement, field) in [
+            ("radius_m: 44", "radius_m: 0", "radius_m"),
+            ("radius_m: 44", "radius_m: 8", "radius_m"),
+            (
+                "centre_m: (40, 100), radius",
+                "centre_m: (580, 100), radius",
+                "centre_m",
+            ),
+        ] {
+            let error = refusal_of(original, replacement);
+            assert!(
+                error.starts_with(&format!("table.ron: town_anchors.plaza.{field}:")),
+                "{error}"
+            );
+        }
+        let error = refusal_of("radius_m: 44", "radius: 44");
+        assert!(
+            error.starts_with("table.ron: (parse):") && error.contains("radius"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_slanted_stair_segment_is_refused() {
+        assert_eq!(
+            refusal_of("((480, 20), (420, 20))", "((480, 20), (420, 30))"),
+            "table.ron: stair_segments[11]: must run due east or due south"
+        );
     }
 
     /// Why the built-in Table is refused with `original` replaced.
