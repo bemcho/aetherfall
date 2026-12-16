@@ -179,18 +179,70 @@ fn button_with_look<M: Component>(
     marker: M,
     look: ButtonLook,
 ) -> impl Bundle {
-    let (fill, ink) = match look {
-        ButtonLook::Brass => (UiTheme::ACCENT, UiTheme::ON_ACCENT),
-        ButtonLook::Slate => (UiTheme::PANEL_BG, UiTheme::PRIMARY_TEXT),
-    };
-    let mut face = Node {
+    let face = Node {
         min_width: px(ACTION_HEIGHT_PX),
         min_height: px(ACTION_HEIGHT_PX),
         padding: CONTROL_LABEL_PADDING,
+        ..default()
+    };
+    let words = label(
+        theme,
+        text,
+        ACTION_TEXT_PX,
+        UiFont::BodyMedium,
+        ink_on(look),
+    );
+    raised_button(marker, look, face, words)
+}
+
+/// A small-text button that takes no more room than a chip.
+pub(crate) fn chip_button<M: Component>(
+    theme: &UiTheme,
+    text: impl Into<String>,
+    marker: M,
+    look: ButtonLook,
+) -> impl Bundle {
+    let face = Node {
+        padding: CHIP_PADDING,
+        ..default()
+    };
+    let words = label(theme, text, SMALL_TEXT_PX, UiFont::BodyMedium, ink_on(look));
+    raised_button(marker, look, face, words)
+}
+
+/// A square slate button of `side_px` that shows a drawn icon.
+pub(crate) fn icon_button<M: Component>(marker: M, side_px: f32, icon: impl Bundle) -> impl Bundle {
+    let face = Node {
+        min_width: px(side_px),
+        min_height: px(side_px),
+        ..default()
+    };
+    raised_button(marker, ButtonLook::Slate, face, icon)
+}
+
+fn ink_on(look: ButtonLook) -> Color {
+    match look {
+        ButtonLook::Brass => UiTheme::ON_ACCENT,
+        ButtonLook::Slate => UiTheme::PRIMARY_TEXT,
+    }
+}
+
+/// The stationary hit target of every button, around the raised face that moves with its state.
+fn raised_button<M: Component>(
+    marker: M,
+    look: ButtonLook,
+    face: Node,
+    contents: impl Bundle,
+) -> impl Bundle {
+    let fill = match look {
+        ButtonLook::Brass => UiTheme::ACCENT,
+        ButtonLook::Slate => UiTheme::PANEL_BG,
+    };
+    let mut face = Node {
         justify_content: JustifyContent::Center,
         align_items: AlignItems::Center,
         flex_grow: 1.0,
-        ..default()
+        ..face
     };
     let surface = look.components(ButtonState::Rest, &mut face);
     (
@@ -212,7 +264,7 @@ fn button_with_look<M: Component>(
             face,
             surface,
             BackgroundColor(fill),
-            children![label(theme, text, ACTION_TEXT_PX, UiFont::BodyMedium, ink)],
+            children![contents],
         )],
     )
 }
@@ -282,6 +334,11 @@ fn own_the_pointer(mut world: DeferredWorld, header: HookContext) {
         .insert(Pickable::default());
 }
 
+/// Room a window keeps free on the screen to the right of its frame, for the buttons that hang
+/// there.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct RoomBeside(pub f32);
+
 /// A window that follows the pointer, with the corner it was taken at.
 #[derive(Component)]
 pub(crate) struct Dragged {
@@ -290,10 +347,29 @@ pub(crate) struct Dragged {
 
 /// Where the player has put each window, by its top left corner in UI pixels.
 #[derive(Resource, Default)]
-struct WindowPlaces {
+pub(crate) struct WindowPlaces {
     corners: BTreeMap<&'static str, Vec2>,
+    /// Windows held where they stand until they are let go, unless the player moves them.
+    pins: BTreeMap<&'static str, Vec2>,
     /// The drags so far. Each raises its window above those dragged before it.
     drags: i32,
+}
+
+impl WindowPlaces {
+    pub(crate) fn pin(&mut self, window: Draggable, corner: Vec2) {
+        self.pins.insert(window.0, corner);
+    }
+
+    /// The window returns to the place the player gave it, or else to its own.
+    pub(crate) fn unpin(&mut self, window: Draggable) {
+        self.pins.remove(window.0);
+    }
+
+    fn held_corner(&mut self, window: &Draggable) -> Option<&mut Vec2> {
+        self.corners
+            .get_mut(window.0)
+            .or_else(|| self.pins.get_mut(window.0))
+    }
 }
 
 /// Run condition: the pointer is free for the scene.
@@ -345,20 +421,27 @@ fn carry_the_window(
     }
 }
 
-/// Holds every window the player has moved at its place, with its whole header on the screen. It
+type PlacedWindows<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Draggable,
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        &'static ComputedUiRenderTargetInfo,
+        Option<&'static RoomBeside>,
+        &'static mut Node,
+        &'static mut UiTransform,
+    ),
+>;
+
+/// Holds every moved or pinned window at its place, with its whole header on the screen. It
 /// runs each frame, so a window built again or a smaller screen needs no case of its own.
 fn keep_moved_windows_in_place(
     mut places: ResMut<WindowPlaces>,
     headers: Query<(Entity, &ComputedNode, &UiGlobalTransform), With<WindowHeader>>,
     parents: Query<&ChildOf>,
-    mut windows: Query<(
-        &Draggable,
-        &ComputedNode,
-        &UiGlobalTransform,
-        &ComputedUiRenderTargetInfo,
-        &mut Node,
-        &mut UiTransform,
-    )>,
+    mut windows: PlacedWindows,
 ) {
     for (header, header_node, header_centre) in &headers {
         let Some(window) = iter::once(header)
@@ -367,16 +450,18 @@ fn keep_moved_windows_in_place(
         else {
             continue;
         };
-        let Ok((name, measured, centre, screen, mut node, mut transform)) = windows.get_mut(window)
+        let Ok((name, measured, centre, screen, room, mut node, mut transform)) =
+            windows.get_mut(window)
         else {
             continue;
         };
-        let Some(corner) = places.corners.get_mut(name.0) else {
+        let Some(corner) = places.held_corner(name) else {
             continue;
         };
         let face = ui_rect(measured, centre);
         let header_bottom = ui_rect(header_node, header_centre).max.y;
-        let kept_on_screen = Vec2::new(face.width(), header_bottom - face.min.y);
+        let room_beside = room.map_or(0.0, |room| room.0);
+        let kept_on_screen = Vec2::new(face.width() + room_beside, header_bottom - face.min.y);
         let furthest = (screen.logical_size() - kept_on_screen).max(Vec2::ZERO);
         *corner = corner.clamp(Vec2::ZERO, furthest);
 
@@ -419,7 +504,7 @@ fn forget_window_places(mut places: ResMut<WindowPlaces>) {
 }
 
 /// The node's place on the screen in UI pixels, as the last layout left it.
-fn ui_rect(node: &ComputedNode, centre: &UiGlobalTransform) -> Rect {
+pub(crate) fn ui_rect(node: &ComputedNode, centre: &UiGlobalTransform) -> Rect {
     let inverse_scale = node.inverse_scale_factor();
     Rect::from_center_size(
         centre.translation * inverse_scale,
@@ -570,6 +655,8 @@ fn project_anchors(
 /// Real pointer input over Bevy's own UI layout and picking, for tests that drag windows.
 #[cfg(test)]
 pub(crate) mod ui_fixtures {
+    use std::{fs, path::Path};
+
     use bevy::{
         asset::AssetEventSystems,
         camera::{CameraPlugin, visibility::update_frusta},
@@ -578,7 +665,7 @@ pub(crate) mod ui_fixtures {
         mesh::MeshPlugin,
         picking::DefaultPickingPlugins,
         render::{camera::camera_system, texture::ManualTextureViews},
-        text::TextPlugin,
+        text::{FontSource, TextPlugin},
         ui::{IsDefaultUiCamera, UiPlugin},
         window::{CursorMoved, ExitCondition, PrimaryWindow, WindowEvent, WindowResolution},
     };
@@ -623,6 +710,28 @@ pub(crate) mod ui_fixtures {
         let world = app.world_mut();
         world.spawn((Camera2d, IsDefaultUiCamera));
         world.spawn((window, PrimaryWindow)).id()
+    }
+
+    /// Reads the theme's fonts at once, so the layout does not wait for asset I/O.
+    pub(crate) fn load_theme_fonts(app: &mut App) {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let world = app.world_mut();
+        for role in [
+            UiFont::Heading,
+            UiFont::Body,
+            UiFont::BodyMedium,
+            UiFont::Mono,
+        ] {
+            let font = world.resource::<UiTheme>().font(role, TEXT_PX);
+            let FontSource::Handle(font) = font.font else {
+                panic!("expected a bundled font for {role:?}");
+            };
+            let path = assets.join(font.path().unwrap().path());
+            world
+                .resource_mut::<Assets<Font>>()
+                .get_or_insert_with(font.id(), || Font::from_bytes(fs::read(&path).unwrap()))
+                .unwrap();
+        }
     }
 
     pub(crate) fn point_at(app: &mut App, screen: Entity, position: Vec2) {
@@ -1180,6 +1289,44 @@ mod tests {
             app.world().get_entity(window).is_err(),
             "Close still closes"
         );
+    }
+
+    #[test]
+    fn a_pinned_window_holds_its_corner_until_it_is_let_go_or_moved() {
+        let (mut app, screen) = windows_app("window-pinned");
+        let corner = Vec2::new(300.0, 200.0);
+        let pinned_at = Vec2::new(100.0, 50.0);
+        let window = spawn_window(&mut app, "box", corner, ZIndex(0));
+        settle(&mut app);
+
+        app.world_mut()
+            .resource_mut::<WindowPlaces>()
+            .pin(Draggable("box"), pinned_at);
+        settle(&mut app);
+        assert_eq!(corner_of(&app, window), pinned_at);
+
+        let by = Vec2::new(40.0, 30.0);
+        drag(&mut app, screen, pinned_at + Vec2::new(25.0, 11.0), by);
+        assert_eq!(corner_of(&app, window), pinned_at + by);
+        app.world_mut()
+            .resource_mut::<WindowPlaces>()
+            .unpin(Draggable("box"));
+        settle(&mut app);
+        assert_eq!(corner_of(&app, window), pinned_at + by);
+    }
+
+    #[test]
+    fn a_dragged_window_keeps_the_room_beside_it_on_the_screen() {
+        let (mut app, screen) = windows_app("window-room-beside");
+        let corner = Vec2::new(300.0, 200.0);
+        let window = spawn_window(&mut app, "box", corner, ZIndex(0));
+        app.world_mut().entity_mut(window).insert(RoomBeside(45.0));
+        settle(&mut app);
+
+        let far_right = Vec2::new(900.0, 0.0);
+        drag(&mut app, screen, corner + Vec2::new(25.0, 11.0), far_right);
+        let face = rect_on_screen(&app, window);
+        assert_eq!(face.max.x, SCREEN.x as f32 - 45.0);
     }
 
     #[test]
