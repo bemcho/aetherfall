@@ -1418,8 +1418,8 @@ impl BenchRow {
     }
 }
 
-/// The Bench panel after the Say and whenever a job ends from then on (MOCK SayCard, "Both Benches
-/// are free"; V2 L1569, R58).
+/// The Bench panel while a Bench is idle, after the Say and whenever a job ends from then on (MOCK
+/// SayCard, "Both Benches are free"; V2 L1569, R58).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BenchPanel {
     pub title: String,
@@ -1432,30 +1432,32 @@ pub struct BenchPanel {
 const NO_RING_SEGMENTS: u16 = 0;
 
 /// The panel as the sim stands: each Bench's row lists Keep (when it has a project), Idle, and one
-/// Job per `sim.offers(bench)`; the notes explain each kind of job offered.
-pub fn bench_panel(sim: &HomeSim, text: &HomeText) -> BenchPanel {
-    let halls = hall_lines(sim, text, NO_RING_SEGMENTS);
+/// Job per `sim.offers(bench)`; the notes explain each kind of job offered. None while both
+/// Benches work.
+pub fn bench_panel(sim: &HomeSim, text: &HomeText) -> Option<BenchPanel> {
     let benches = &sim.ledger().benches;
+    let title = bench_panel_title(benches, text)?;
+    let halls = hall_lines(sim, text, NO_RING_SEGMENTS);
     let rows =
         std::array::from_fn(|index| bench_row(sim, &benches[index], &halls[index].line, text));
     let notes = job_notes(&rows, sim.data(), text);
-    BenchPanel {
-        title: bench_panel_title(benches, text),
+    Some(BenchPanel {
+        title,
         hint: text.line("bench_panel.hint").to_owned(),
         rows,
         notes,
-    }
+    })
 }
 
-/// "Both Benches are free", or "Bench 2 is free" while the other one works.
-fn bench_panel_title(benches: &[Bench; 2], text: &HomeText) -> String {
-    let idle: Vec<_> = benches
-        .iter()
-        .filter(|bench| bench.project.is_none())
-        .collect();
-    match idle.as_slice() {
-        [only] => bench_words(text, "bench_panel.title_one", only.id),
-        _ => text.line("bench_panel.title").to_owned(),
+/// "Both Benches are free", or "Bench 2 is free" while the other one works. None while both work.
+fn bench_panel_title(benches: &[Bench; 2], text: &HomeText) -> Option<String> {
+    let one_free = |bench: &Bench| bench_words(text, "bench_panel.title_one", bench.id);
+    let [first, second] = benches;
+    match (first.project, second.project) {
+        (None, None) => Some(text.line("bench_panel.title").to_owned()),
+        (None, Some(_)) => Some(one_free(first)),
+        (Some(_), None) => Some(one_free(second)),
+        (Some(_), Some(_)) => None,
     }
 }
 
@@ -2806,7 +2808,7 @@ mod tests {
         let mut sim = day16(Some(test_pack()));
         ask(&mut sim, "weather");
         testkit::run_to_tick(&mut sim, af_home::time::dusk_of(20) + 1);
-        let p = bench_panel(&sim, &HomeText::builtin().unwrap());
+        let p = bench_panel(&sim, &HomeText::builtin().unwrap()).unwrap();
         assert_eq!(p.title, "Bench 2 is free");
         assert_eq!(labels(&p.rows[0]), ["Keep its job", "Idle"]);
         assert_eq!(
@@ -2832,7 +2834,7 @@ mod tests {
     fn the_panel_says_both_benches_are_free_only_when_both_are_idle() {
         let mut sim = day16(Some(test_pack()));
         testkit::run_to_tick(&mut sim, af_home::time::dusk_of(20) + 1); // the nets round ended
-        let p = bench_panel(&sim, &HomeText::builtin().unwrap());
+        let p = bench_panel(&sim, &HomeText::builtin().unwrap()).unwrap();
         assert_eq!(p.title, "Both Benches are free");
         assert_eq!(
             labels(&p.rows[0]),
@@ -2852,7 +2854,7 @@ mod tests {
     fn the_panel_reads_as_the_mockup_and_opens_on_the_default_picks() {
         let sim = loaded_after_say();
         let text = HomeText::builtin().unwrap();
-        let p = bench_panel(&sim, &text);
+        let p = bench_panel(&sim, &text).unwrap();
         assert_eq!(p.title, "Bench 1 is free"); // Bench 2 still mends its nets
         assert_eq!(p.hint, "Choose one job for each Bench, then press Assign.");
         // V2 L1569 writes the title of two free Benches; the rest is the mockup's or our wording.
@@ -2951,7 +2953,7 @@ mod tests {
     #[test]
     fn the_bench_panel_shows_a_ready_offer_with_its_bench_days() {
         let sim = loaded_after_say();
-        let p = bench_panel(&sim, &HomeText::builtin().unwrap());
+        let p = bench_panel(&sim, &HomeText::builtin().unwrap()).unwrap();
         let ready = Pick::Job(JobChoice::ReadyUse {
             use_id: "PLA-2c.Planet".into(),
         });
@@ -2978,7 +2980,7 @@ mod tests {
             tag: "weather".into(),
         });
 
-        let offered = bench_panel(&day16(Some(test_pack())), &t);
+        let offered = bench_panel(&day16(Some(test_pack())), &t).unwrap();
         let words = offered.rows[0]
             .options
             .iter()
@@ -2991,7 +2993,7 @@ mod tests {
             "three tags share one note"
         );
 
-        let without_a_pack = bench_panel(&day16(None), &t);
+        let without_a_pack = bench_panel(&day16(None), &t).unwrap();
         assert!(
             without_a_pack
                 .rows
