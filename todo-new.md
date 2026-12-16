@@ -438,7 +438,7 @@ Wave 1 adopted the published elevation PIN `112e8e25204a1786341deaf32278cd8e6355
 
 In the normal hand run, compare Apply and Back at rest, hover and hold against boards 11 and 1. Check 120 ms control motion, 180 ms dialog rise and 240 ms notice slide. Apply Reduce Motion, reopen Settings and restart to check persistence and instant end states. Listen for one entry tick, suppressed rapid repeats and one confirm. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/elevation.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/elevation.md)
 
-Retain listening evidence for the 300 s `undertow-bass.ogg` battle loop and 384 s home ambience wrap, independent Ambience and master gain, Settings continuity, rapid resume, Results and Menu, and `--no-sound`. Repeat continuity through Home and research with R132 using ordinary startup and Home. Further battle loop, Results return and crossfade evidence are deferred. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md)
+Retain listening evidence for the 300 s `undertow-bass.ogg` battle loop and the random crossfades between the five home loops (`long-orbit-1.ogg` to `-4.ogg` and `piano-rain.ogg`), independent Ambience and master gain, Settings continuity, rapid resume, Results and Menu, and `--no-sound`. Repeat continuity through Home and research with R132 using ordinary startup and Home. Further battle loop, Results return and crossfade evidence are deferred. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ambience.md)
 
 # Line U: Elevated UI 1:1 with the mocks
 

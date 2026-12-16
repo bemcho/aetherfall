@@ -1,5 +1,13 @@
 # Audio sources
 
+`long-orbit-1.ogg` to `long-orbit-4.ogg` are the four consecutive quarters of
+*Long Orbit*, an original 15-minute composition synthesised in code for Aetherfall
+without samples. Each is 225 seconds, 48 kHz stereo Vorbis.
+
+`piano-rain.ogg` is *The Table at Dusk — Piano Rain*, an original Aetherfall
+composition. It is 96 seconds, 48 kHz stereo Vorbis. Its piano uses FluidR3_GM
+through FluidSynth and its other sounds are synthesised in code.
+
 `undertow-bass.ogg` is an original composition rendered for Aetherfall, with the
 owner selecting the bass version. It is copied from
 `reports/music-swell/undertow-bass.ogg`. It is 300 seconds, 48 kHz stereo Vorbis.
