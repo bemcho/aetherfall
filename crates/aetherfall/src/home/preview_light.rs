@@ -1,7 +1,15 @@
 //! Fixed lighting samples for the ordinary Rock City preview.
 
 use af_home::time::DUSK_TICK;
-use bevy::{camera::visibility::VisibilitySystems, input::keyboard::KeyboardInput, prelude::*};
+use bevy::{
+    camera::visibility::VisibilitySystems,
+    input::keyboard::KeyboardInput,
+    light::{CascadeShadowConfig, CascadeShadowConfigBuilder},
+    prelude::*,
+    render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
+    transform::TransformSystems,
+};
+use gt_camera::OrbitCameraPlace;
 use gt_settings::{Actions, settings_closed};
 
 use crate::{Action, AppState, pause::pause_closed, ui_feedback::settings_closed_at_frame_start};
@@ -22,11 +30,35 @@ const MODIFIERS: [KeyCode; 8] = [
     KeyCode::SuperLeft,
     KeyCode::SuperRight,
 ];
+const DAWN_ELEVATION: f32 = 12.0_f32.to_radians();
+const DAWN_TINT: Color = Color::srgb(1.0, 0.78, 0.55);
+const NIGHT_TINT: Color = Color::srgb(0.55, 0.70, 1.0);
+// Keep the shaded faces readable with a modest lift over Bevy's 80 cd/m² default.
+const DAWN_SKY_FILL: AmbientLight = AmbientLight {
+    color: Color::linear_rgb(0.72, 0.84, 1.0),
+    brightness: 125.0,
+    affects_lightmapped_meshes: true,
+};
+const NIGHT_SKY_FILL: AmbientLight = AmbientLight {
+    color: Color::linear_rgb(0.72, 0.83, 1.0),
+    brightness: 100.0,
+    affects_lightmapped_meshes: true,
+};
 
 enum Mode {
     Original,
-    Dawn,
-    Night,
+    Dawn { original_clear: ClearColorConfig },
+    Night { original_clear: ClearColorConfig },
+}
+
+struct SunLook {
+    transform: Transform,
+    color: Color,
+}
+
+struct SunShadows {
+    enabled: bool,
+    cascades: CascadeShadowConfig,
 }
 
 /// The Home camera owns the original look for this visit.
@@ -35,6 +67,9 @@ pub(super) struct PreviewLight {
     mode: Mode,
     illuminance: f32,
     sky: Color,
+    original_sun: Option<SunLook>,
+    original_shadows: Option<SunShadows>,
+    original_ambient: Option<AmbientLight>,
 }
 
 impl PreviewLight {
@@ -43,6 +78,9 @@ impl PreviewLight {
             mode: Mode::Original,
             illuminance,
             sky,
+            original_sun: None,
+            original_shadows: None,
+            original_ambient: None,
         }
     }
 
@@ -73,6 +111,8 @@ pub(super) fn add_samples(app: &mut App) {
     app.add_systems(
         PostUpdate,
         cycle_light
+            .after(OrbitCameraPlace)
+            .before(TransformSystems::Propagate)
             .before(UpdateGlow)
             .before(VisibilitySystems::VisibilityPropagate)
             .run_if(fresh_light_press)
@@ -81,6 +121,25 @@ pub(super) fn add_samples(app: &mut App) {
             .run_if(settings_closed())
             .run_if(settings_closed_at_frame_start),
     );
+
+    if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+        render_app.add_systems(ExtractSchedule, clear_removed_preview_ambient);
+    }
+}
+
+type PreviewWithoutAmbient = (With<PreviewLight>, Without<AmbientLight>);
+
+fn clear_removed_preview_ambient(
+    mut commands: Commands,
+    cameras: Extract<Query<&RenderEntity, PreviewWithoutAmbient>>,
+    render_overrides: Query<(), With<AmbientLight>>,
+) {
+    // Bevy 0.20.1 copies present overrides during extraction and leaves removed copies behind.
+    for camera in &cameras {
+        if render_overrides.contains(camera.id()) {
+            commands.entity(camera.id()).remove::<AmbientLight>();
+        }
+    }
 }
 
 fn fresh_light_press(mut keyboard: MessageReader<KeyboardInput>) -> bool {
@@ -92,11 +151,36 @@ fn fresh_light_press(mut keyboard: MessageReader<KeyboardInput>) -> bool {
     pressed
 }
 
+type PreviewCameras<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut Camera,
+        &'static Transform,
+        &'static mut PreviewLight,
+        Option<&'static AmbientLight>,
+    ),
+    Without<PreviewSun>,
+>;
+
+type PreviewSuns<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut DirectionalLight,
+        &'static mut Transform,
+        &'static mut CascadeShadowConfig,
+    ),
+    With<PreviewSun>,
+>;
+
 fn cycle_light(
+    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     actions: Res<Actions<Action>>,
-    mut cameras: Query<(&mut Camera, &mut PreviewLight)>,
-    mut suns: Query<&mut DirectionalLight, With<PreviewSun>>,
+    mut cameras: PreviewCameras,
+    mut suns: PreviewSuns,
     mut table_light: ResMut<TableLight>,
     mut inserts: Query<&mut Visibility, (With<GlowInsert>, Without<WindowBox>)>,
 ) {
@@ -110,25 +194,88 @@ fn cycle_light(
     {
         return;
     }
-    let (Ok((mut camera, mut look)), Ok(mut sun)) = (cameras.single_mut(), suns.single_mut())
+    let (
+        Ok((camera_entity, mut camera, camera_transform, mut look, ambient)),
+        Ok((mut sun, mut sun_transform, mut cascades)),
+    ) = (cameras.single_mut(), suns.single_mut())
     else {
         return;
     };
 
-    let (mode, sample, message) = match look.mode {
-        Mode::Original => (Mode::Dawn, Some(DAWN_TICKS / 2), "Home light dawn"),
-        Mode::Dawn => (
-            Mode::Night,
-            Some(DUSK_TICK + DUSK_FADE_TICKS),
-            "Home light night",
-        ),
-        Mode::Night => (Mode::Original, None, "Home light original"),
-    };
-    let (illuminance, sky) = sample.map_or((look.illuminance, look.sky), |tick| {
-        daylight_look(tick, look.illuminance, look.sky)
+    let SunLook { transform, color } = *look.original_sun.get_or_insert_with(|| SunLook {
+        transform: *sun_transform,
+        color: sun.color,
     });
+    let (mode, sample, message, sky_fill) = match look.mode {
+        Mode::Original => {
+            // Keep the opening view in the near cascade. At full zoom and any
+            // orbit angle the far rim is at most 2,400 m plus the deck diagonal
+            // (1,443 m) and the 40 m thickness from the camera.
+            let dawn_cascades = CascadeShadowConfigBuilder {
+                num_cascades: 2,
+                first_cascade_far_bound: 1_300.0,
+                maximum_distance: 3_900.0,
+                ..default()
+            }
+            .build();
+            look.original_shadows = Some(SunShadows {
+                enabled: sun.shadow_maps_enabled,
+                cascades: std::mem::replace(&mut *cascades, dawn_cascades),
+            });
+            sun.shadow_maps_enabled = true;
+            look.original_ambient = ambient.cloned();
+            (
+                Mode::Dawn {
+                    original_clear: camera.clear_color,
+                },
+                Some(DAWN_TICKS / 2),
+                "Home light dawn",
+                Some(DAWN_SKY_FILL),
+            )
+        }
+        Mode::Dawn { original_clear } => {
+            if let Some(original) = look.original_shadows.take() {
+                sun.shadow_maps_enabled = original.enabled;
+                *cascades = original.cascades;
+            }
+            (
+                Mode::Night { original_clear },
+                Some(DUSK_TICK + DUSK_FADE_TICKS),
+                "Home light night",
+                Some(NIGHT_SKY_FILL),
+            )
+        }
+        Mode::Night { original_clear } => {
+            camera.clear_color = original_clear;
+            (
+                Mode::Original,
+                None,
+                "Home light original",
+                look.original_ambient.take(),
+            )
+        }
+    };
+    let mut camera_commands = commands.entity(camera_entity);
+    if let Some(sky_fill) = sky_fill {
+        camera_commands.insert(sky_fill);
+    } else {
+        camera_commands.remove::<AmbientLight>();
+    }
+    let illuminance = if let Some(tick) = sample {
+        let (illuminance, sky) = daylight_look(tick, look.illuminance, look.sky);
+        camera.clear_color = ClearColorConfig::Custom(sky);
+        illuminance
+    } else {
+        look.illuminance
+    };
+    let (transform, color) = match mode {
+        Mode::Original => (transform, color),
+        Mode::Dawn { .. } => (dawn_sun(transform, camera_transform), DAWN_TINT),
+        Mode::Night { .. } => (transform, NIGHT_TINT),
+    };
+    *sun_transform = transform;
+    sun.color = color;
     sun.illuminance = illuminance;
-    camera.clear_color = ClearColorConfig::Custom(sky);
     table_light.daylight_pm = daylight_pm(sample.unwrap_or(DAWN_TICKS));
     let visibility = if sample.is_some() {
         Visibility::Inherited
@@ -140,4 +287,513 @@ fn cycle_light(
     }
     look.mode = mode;
     info!("{message}");
+}
+
+fn dawn_sun(sun: Transform, camera: &Transform) -> Transform {
+    let right = camera.right();
+    let horizontal_right = Vec3::new(right.x, 0.0, right.z).normalize_or(Vec3::X);
+    let (rise, run) = DAWN_ELEVATION.sin_cos();
+    let toward_sun = horizontal_right * run + Vec3::Y * rise;
+    // The light's forward vector points from the source toward the Table.
+    sun.looking_to(-toward_sun, Vec3::Y)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::FRAC_PI_2;
+
+    use bevy::{
+        camera::CameraProjection, ecs::system::RunSystemOnce, input::ButtonState,
+        light::DirectionalLightShadowMap, render::MainWorld,
+    };
+    use gt_camera::OrbitCamera;
+
+    use super::*;
+    use crate::{
+        home::driver::HomeLook,
+        tests::{Scratch, key, launch_app_with, tap},
+    };
+
+    fn preview_sun(world: &mut World) -> Entity {
+        world
+            .query_filtered::<Entity, With<PreviewSun>>()
+            .single(world)
+            .unwrap()
+    }
+
+    fn preview_camera(world: &mut World) -> Entity {
+        world
+            .query_filtered::<Entity, With<PreviewLight>>()
+            .single(world)
+            .unwrap()
+    }
+
+    fn ambient_values(light: &AmbientLight) -> (Color, u32, bool) {
+        (
+            light.color,
+            light.brightness.to_bits(),
+            light.affects_lightmapped_meshes,
+        )
+    }
+
+    fn lighting(world: &World, sun: Entity) -> (Transform, Color, u32) {
+        let transform = *world.get::<Transform>(sun).unwrap();
+        let light = world.get::<DirectionalLight>(sun).unwrap();
+        (transform, light.color, light.illuminance.to_bits())
+    }
+
+    fn set_baseline(world: &mut World, sun: Entity, transform: Transform, color: Color) {
+        *world.get_mut::<Transform>(sun).unwrap() = transform;
+        world.get_mut::<DirectionalLight>(sun).unwrap().color = color;
+    }
+
+    fn shadow_maps_enabled(world: &World, sun: Entity) -> bool {
+        world
+            .get::<DirectionalLight>(sun)
+            .unwrap()
+            .shadow_maps_enabled
+    }
+
+    fn cascades(world: &World, sun: Entity) -> &CascadeShadowConfig {
+        world.get::<CascadeShadowConfig>(sun).unwrap()
+    }
+
+    fn assert_cascades_eq(actual: &CascadeShadowConfig, expected: &CascadeShadowConfig) {
+        assert_eq!(actual.bounds, expected.bounds);
+        assert_eq!(
+            actual.minimum_distance.to_bits(),
+            expected.minimum_distance.to_bits()
+        );
+        assert_eq!(
+            actual.overlap_proportion.to_bits(),
+            expected.overlap_proportion.to_bits()
+        );
+    }
+
+    fn shadow_options(light: &DirectionalLight) -> (bool, u32, u32) {
+        (
+            light.contact_shadows_enabled,
+            light.shadow_depth_bias.to_bits(),
+            light.shadow_normal_bias.to_bits(),
+        )
+    }
+
+    #[test]
+    fn dawn_shadows_reach_the_visible_deck_at_opening_and_maximum_pan_depth() {
+        let scratch = Scratch::new("preview-dawn-shadow-reach");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+        let camera = preview_camera(app.world_mut());
+        tap(&mut app, KeyCode::F4);
+
+        let world = app.world();
+        assert!(shadow_maps_enabled(world, sun));
+        let deck = &world.resource::<HomeLook>().table.deck;
+        let [half_width, half_depth] = deck.size_m.map(|metres| metres as f32 * 0.5);
+        let top = deck.top_alt_m as f32;
+        let deck_points = [
+            Vec3::new(-half_width, top, -half_depth),
+            Vec3::new(half_width, top, -half_depth),
+            Vec3::new(0.0, top - deck.thickness_m as f32, half_depth),
+        ];
+
+        let Projection::Perspective(lens) = world.get::<Projection>(camera).unwrap() else {
+            panic!("expected a perspective Home camera");
+        };
+        // The headless camera has no render target to set the plan's 16:9 aspect ratio.
+        let mut lens = lens.clone();
+        lens.update(1920.0, 1080.0);
+        let clip_from_view = lens.get_clip_from_view();
+
+        let opening = world.get::<OrbitCamera>(camera).unwrap().0;
+        let mut far = opening;
+        // At the opening yaw, southward pan maximizes the north rim’s depth.
+        let [east, south] = far.focus_bounds.unwrap()[1];
+        far.focus[0] = east;
+        far.focus[2] = south;
+        far.distance = far.max_distance;
+
+        for (pose, orbit) in [("opening", opening), ("far pan and zoom", far)] {
+            app.world_mut().get_mut::<OrbitCamera>(camera).unwrap().0 = orbit;
+            app.update();
+            let world = app.world();
+            let camera_transform = world.get::<GlobalTransform>(camera).unwrap();
+            let view_from_world = camera_transform.affine().inverse();
+            let view_focus = view_from_world.transform_point3(orbit.focus.into());
+            assert!(view_focus.abs_diff_eq(Vec3::NEG_Z * orbit.distance, 0.01));
+
+            let far_bound = *cascades(world, sun).bounds.last().unwrap();
+            for point in deck_points {
+                let view = view_from_world.transform_point3(point);
+                let depth = -view.z;
+                let ndc = clip_from_view.project_point3(view);
+                assert!(
+                    ndc.truncate().abs().cmple(Vec2::ONE).all()
+                        && (0.0..=1.0).contains(&ndc.z)
+                        && (lens.near..=lens.far).contains(&depth),
+                    "{pose}: deck point {point:?} projects outside the view at {ndc:?}"
+                );
+                // Bevy selects the first cascade with a far bound strictly beyond -view.z.
+                assert!(
+                    depth < far_bound,
+                    "{pose}: deck point {point:?} at {depth:.1} m exceeds the {far_bound:.1} m shadow bound"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dawn_grazes_from_camera_right_on_the_frame_f4_is_pressed() {
+        let scratch = Scratch::new("preview-dawn-direction");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+        let camera = preview_camera(app.world_mut());
+
+        for turn in [0.0, FRAC_PI_2] {
+            app.world_mut()
+                .get_mut::<OrbitCamera>(camera)
+                .unwrap()
+                .0
+                .yaw += turn;
+            key(&mut app, KeyCode::F4, ButtonState::Pressed);
+            app.update();
+            let world = app.world();
+            let right = world.get::<Transform>(camera).unwrap().right();
+            let toward_sun = -*world.get::<GlobalTransform>(sun).unwrap().forward();
+            assert!(toward_sun.dot(*right) > 0.95);
+            assert!((0.1..0.3).contains(&toward_sun.y));
+
+            key(&mut app, KeyCode::F4, ButtonState::Released);
+            app.update();
+            tap(&mut app, KeyCode::F4);
+            tap(&mut app, KeyCode::F4);
+        }
+    }
+
+    #[test]
+    fn f4_restores_the_camera_clear_config_captured_for_each_cycle() {
+        let scratch = Scratch::new("preview-clear-color-cycles");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let camera = preview_camera(app.world_mut());
+        let look = app.world().get::<PreviewLight>(camera).unwrap();
+        let sample_skies = [DAWN_TICKS / 2, DUSK_TICK + DUSK_FADE_TICKS]
+            .map(|tick| daylight_look(tick, look.illuminance, look.sky).1);
+        let clear_color = |app: &App| app.world().get::<Camera>(camera).unwrap().clear_color;
+
+        for original in [
+            ClearColorConfig::None,
+            ClearColorConfig::Default,
+            ClearColorConfig::Custom(Color::linear_rgba(0.23, 0.63, 0.43, 0.8)),
+        ] {
+            app.world_mut()
+                .get_mut::<Camera>(camera)
+                .unwrap()
+                .clear_color = original;
+
+            for _ in 0..2 {
+                for expected in sample_skies {
+                    tap(&mut app, KeyCode::F4);
+                    let ClearColorConfig::Custom(sky) = clear_color(&app) else {
+                        panic!("expected a custom sky during the lighting sample");
+                    };
+                    assert_eq!(sky, expected);
+                }
+
+                tap(&mut app, KeyCode::F4);
+                let actual = clear_color(&app);
+                match (actual, original) {
+                    (ClearColorConfig::None, ClearColorConfig::None)
+                    | (ClearColorConfig::Default, ClearColorConfig::Default) => {}
+                    (ClearColorConfig::Custom(actual), ClearColorConfig::Custom(expected)) => {
+                        assert_eq!(actual, expected);
+                    }
+                    _ => panic!("expected {original:?}, got {actual:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn f4_sky_fill_restores_present_and_absent_overrides_over_repeated_cycles() {
+        let scratch = Scratch::new("preview-ambient-cycles");
+        let global = GlobalAmbientLight {
+            color: Color::srgb(0.6, 0.4, 0.3),
+            brightness: 29.0,
+            affects_lightmapped_meshes: false,
+        };
+        let mut app = launch_app_with(&scratch, &[], |app| {
+            app.insert_resource(global.clone());
+        });
+        app.update();
+        let camera = preview_camera(app.world_mut());
+        assert!(app.world().get::<AmbientLight>(camera).is_none());
+
+        let baseline = AmbientLight {
+            color: Color::linear_rgba(0.4, 0.3, 0.2, 0.7),
+            brightness: 37.25,
+            affects_lightmapped_meshes: false,
+        };
+        let unrelated = app.world_mut().spawn(baseline.clone()).id();
+        for original in [Some(baseline.clone()), None] {
+            {
+                let mut entity = app.world_mut().entity_mut(camera);
+                if let Some(light) = &original {
+                    entity.insert(light.clone());
+                } else {
+                    entity.remove::<AmbientLight>();
+                }
+            }
+
+            for _ in 0..2 {
+                for expected in [Some(DAWN_SKY_FILL), Some(NIGHT_SKY_FILL), original.clone()] {
+                    tap(&mut app, KeyCode::F4);
+                    let world = app.world();
+                    assert_eq!(
+                        world.get::<AmbientLight>(camera).map(ambient_values),
+                        expected.as_ref().map(ambient_values)
+                    );
+                    assert_eq!(
+                        world.get::<AmbientLight>(unrelated).map(ambient_values),
+                        Some(ambient_values(&baseline))
+                    );
+                    let ambient = world.resource::<GlobalAmbientLight>();
+                    assert_eq!(ambient.color, global.color);
+                    assert_eq!(ambient.brightness.to_bits(), global.brightness.to_bits());
+                    assert_eq!(
+                        ambient.affects_lightmapped_meshes,
+                        global.affects_lightmapped_meshes
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn render_extraction_removes_only_the_stale_home_override() {
+        let mut render_world = World::new();
+        let home = render_world.spawn(NIGHT_SKY_FILL).id();
+        let other = render_world.spawn(DAWN_SKY_FILL).id();
+        let mut main = MainWorld::default();
+        let camera = main
+            .spawn((
+                PreviewLight::new(1.0, Color::BLACK),
+                RenderEntity::from(home),
+                NIGHT_SKY_FILL,
+            ))
+            .id();
+        main.spawn((Camera::default(), RenderEntity::from(other)));
+        render_world.insert_resource(main);
+
+        render_world
+            .run_system_once(clear_removed_preview_ambient)
+            .unwrap();
+        assert!(render_world.get::<AmbientLight>(home).is_some());
+
+        render_world
+            .resource_mut::<MainWorld>()
+            .entity_mut(camera)
+            .remove::<AmbientLight>();
+        render_world
+            .run_system_once(clear_removed_preview_ambient)
+            .unwrap();
+        assert!(render_world.get::<AmbientLight>(home).is_none());
+        assert!(render_world.get::<AmbientLight>(other).is_some());
+    }
+
+    #[test]
+    fn dawn_and_night_tints_restore_the_actual_sun_exactly_over_repeated_cycles() {
+        let scratch = Scratch::new("preview-sun-cycles");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+        let transform = Transform::from_xyz(2.5, 1.25, -4.5)
+            .with_rotation(Quat::from_rotation_x(-0.4))
+            .with_scale(Vec3::new(0.5, 1.0, 2.0));
+        let color = Color::linear_rgba(0.23, 0.63, 0.43, 0.8);
+        set_baseline(app.world_mut(), sun, transform, color);
+        let original = lighting(app.world(), sun);
+
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::F4);
+            let (dawn, tint, _) = lighting(app.world(), sun);
+            let warm = tint.to_linear();
+            assert!(warm.red > warm.green && warm.green > warm.blue);
+            assert_ne!(dawn.rotation, transform.rotation);
+            assert_eq!(dawn.translation, transform.translation);
+            assert_eq!(dawn.scale, transform.scale);
+
+            tap(&mut app, KeyCode::F4);
+            let (night, tint, _) = lighting(app.world(), sun);
+            let cool = tint.to_linear();
+            assert!(cool.blue > cool.green && cool.green > cool.red);
+            assert_eq!(night, transform);
+
+            tap(&mut app, KeyCode::F4);
+            assert_eq!(lighting(app.world(), sun), original);
+        }
+    }
+
+    #[test]
+    fn f4_dawn_restores_default_and_overridden_shadows_over_repeated_cycles() {
+        let scratch = Scratch::new("preview-shadow-cycles");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let sun = preview_sun(app.world_mut());
+
+        for enabled in [false, true] {
+            if enabled {
+                app.world_mut().entity_mut(sun).insert(CascadeShadowConfig {
+                    bounds: vec![40.0, 110.0, 550.0],
+                    minimum_distance: 3.25,
+                    overlap_proportion: 0.125,
+                });
+                let mut light = app.world_mut().get_mut::<DirectionalLight>(sun).unwrap();
+                light.shadow_maps_enabled = true;
+                light.contact_shadows_enabled = true;
+                light.shadow_depth_bias = 0.875;
+                light.shadow_normal_bias = 2.25;
+            }
+            let original = cascades(app.world(), sun).clone();
+            let options = shadow_options(app.world().get::<DirectionalLight>(sun).unwrap());
+            assert_eq!(shadow_maps_enabled(app.world(), sun), enabled);
+
+            for _ in 0..2 {
+                tap(&mut app, KeyCode::F4);
+                assert!(shadow_maps_enabled(app.world(), sun));
+                assert_eq!(cascades(app.world(), sun).bounds.len(), 2);
+                assert_eq!(
+                    shadow_options(app.world().get::<DirectionalLight>(sun).unwrap()),
+                    options
+                );
+
+                for _ in 0..2 {
+                    tap(&mut app, KeyCode::F4);
+                    assert_eq!(shadow_maps_enabled(app.world(), sun), enabled);
+                    assert_cascades_eq(cascades(app.world(), sun), &original);
+                    assert_eq!(
+                        shadow_options(app.world().get::<DirectionalLight>(sun).unwrap()),
+                        options
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn f4_only_changes_the_marked_sun() {
+        let scratch = Scratch::new("preview-sun-isolation");
+        let mut app = launch_app_with(&scratch, &[], |app| {
+            app.insert_resource(DirectionalLightShadowMap { size: 1024 });
+        });
+        app.update();
+        let sun = preview_sun(app.world_mut());
+        let unrelated = app
+            .world_mut()
+            .spawn((
+                DirectionalLight {
+                    illuminance: 3_000.0,
+                    color: Color::srgb(0.2, 0.8, 0.4),
+                    ..default()
+                },
+                Transform::from_xyz(1.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+            ))
+            .id();
+        let original = lighting(app.world(), sun);
+        let unrelated_look = lighting(app.world(), unrelated);
+        let unrelated_cascades = cascades(app.world(), unrelated).clone();
+
+        for expected in [false, false, true] {
+            tap(&mut app, KeyCode::F4);
+            assert_eq!(lighting(app.world(), unrelated), unrelated_look);
+            assert_eq!(lighting(app.world(), sun) == original, expected);
+            assert!(!shadow_maps_enabled(app.world(), unrelated));
+            assert_cascades_eq(cascades(app.world(), unrelated), &unrelated_cascades);
+            assert_eq!(
+                app.world().resource::<DirectionalLightShadowMap>().size,
+                1024
+            );
+        }
+    }
+
+    #[test]
+    fn home_reentry_captures_a_fresh_baseline_after_leaving_at_dawn() {
+        let scratch = Scratch::new("preview-sun-reentry");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let first = preview_sun(app.world_mut());
+        let first_camera = preview_camera(app.world_mut());
+        app.world_mut()
+            .entity_mut(first_camera)
+            .insert(AmbientLight::default());
+        let startup = lighting(app.world(), first);
+        let startup_cascades = cascades(app.world(), first).clone();
+        set_baseline(app.world_mut(), first, Transform::IDENTITY, Color::BLACK);
+        app.world_mut()
+            .get_mut::<DirectionalLight>(first)
+            .unwrap()
+            .shadow_maps_enabled = true;
+        app.world_mut()
+            .get_mut::<CascadeShadowConfig>(first)
+            .unwrap()
+            .minimum_distance = 2.0;
+        tap(&mut app, KeyCode::F4);
+        tap(&mut app, KeyCode::F4);
+        assert_eq!(
+            app.world()
+                .get::<AmbientLight>(first_camera)
+                .map(ambient_values),
+            Some(ambient_values(&NIGHT_SKY_FILL))
+        );
+        tap(&mut app, KeyCode::F4);
+        tap(&mut app, KeyCode::F4);
+        assert_eq!(lighting(app.world(), first).1, DAWN_TINT);
+        assert!(shadow_maps_enabled(app.world(), first));
+        tap(&mut app, KeyCode::F9);
+        assert!(app.world().get_entity(first).is_err());
+        assert!(app.world().get_entity(first_camera).is_err());
+        let world = app.world_mut();
+        let battle_sun = world
+            .query_filtered::<Entity, With<DirectionalLight>>()
+            .single(world)
+            .unwrap();
+        let battle_look = lighting(world, battle_sun);
+        let battle_shadows = shadow_maps_enabled(world, battle_sun);
+        let battle_cascades = cascades(world, battle_sun).clone();
+        let battle_camera = world
+            .query_filtered::<Entity, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        assert!(world.get::<AmbientLight>(battle_camera).is_none());
+        tap(&mut app, KeyCode::F4);
+        assert_eq!(lighting(app.world(), battle_sun), battle_look);
+        assert_eq!(shadow_maps_enabled(app.world(), battle_sun), battle_shadows);
+        assert_cascades_eq(cascades(app.world(), battle_sun), &battle_cascades);
+        assert!(app.world().get::<AmbientLight>(battle_camera).is_none());
+
+        tap(&mut app, KeyCode::F9);
+        let second = preview_sun(app.world_mut());
+        let second_camera = preview_camera(app.world_mut());
+        assert!(app.world().get::<AmbientLight>(second_camera).is_none());
+        assert_eq!(lighting(app.world(), second), startup);
+        assert!(!shadow_maps_enabled(app.world(), second));
+        assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
+        let transform = Transform::from_rotation(Quat::from_rotation_z(0.6));
+        let color = Color::srgb(0.3, 0.6, 0.7);
+        set_baseline(app.world_mut(), second, transform, color);
+        let original = lighting(app.world(), second);
+        tap(&mut app, KeyCode::F4);
+        assert_eq!(lighting(app.world(), second).1, DAWN_TINT);
+        assert!(shadow_maps_enabled(app.world(), second));
+        tap(&mut app, KeyCode::F4);
+        assert!(!shadow_maps_enabled(app.world(), second));
+        assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
+        tap(&mut app, KeyCode::F4);
+        assert_eq!(lighting(app.world(), second), original);
+        assert!(!shadow_maps_enabled(app.world(), second));
+        assert_cascades_eq(cascades(app.world(), second), &startup_cascades);
+        assert!(app.world().get::<AmbientLight>(second_camera).is_none());
+    }
 }

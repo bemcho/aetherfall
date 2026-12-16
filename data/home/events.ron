@@ -1,0 +1,28 @@
+// The five scripted events of the home slice: V2 Home 14.2, L1570 to L1576 (Home 7, L1254: no deck).
+// Choice ids are binding (home architecture 4.4). In this file the playtest remedy (V2 L1612) changes only the five `day` values; its other half is home.ron covenant.default_rider.
+// Owner calls: none. H11 (every event has a choice with no Aether cost), H12 (details), H33 (Fever has three choices).
+[
+    ScriptedEvent(id: "proof-hall-failure", day: 19, choices: [                               // V2 L1570
+        EventChoice(id: "pay", needs: Nothing, effects: [PayAether(30)]),
+        EventChoice(id: "lose-days", needs: Nothing, effects: [LoseBenchDaysMostProgress(2)]), // H12: most done, ties to Bench 1
+    ]),
+    ScriptedEvent(id: "fever-on-a-terrace", day: 24, choices: [                               // V2 L1571
+        EventChoice(id: "courier", needs: Nothing, effects: [PayAether(40)]),
+        EventChoice(id: "nurse", needs: Bench, effects: [BenchAway(days: 3, reason: Nursing, pay_on_return_aether: 0)]),
+        EventChoice(id: "nothing", needs: Nothing, effects: [MeasureOn(measure: Hearth, delta: -1, day: 29)]),
+    ]),
+    ScriptedEvent(id: "mist-net-tear", day: 30, choices: [                                    // V2 L1572
+        EventChoice(id: "mend", needs: Bench, effects: [PayAether(20), BenchAway(days: 2, reason: MendingTear, pay_on_return_aether: 0)]),
+        EventChoice(id: "leave", needs: Nothing, effects: [                                    // H12, C6: given back at the dawn of day 40
+            IncomeUntil(aether_per_day: -5, until_day: 40),
+            MeasureUntil(measure: Hearth, delta: -1, until_day: 40),
+        ]),
+    ]),
+    ScriptedEvent(id: "lantern-bloom", day: 38, choices: [                                    // V2 L1575
+        EventChoice(id: "nets", needs: Bench, effects: [BenchAway(days: 3, reason: LanternNets, pay_on_return_aether: 45)]),   // H12: paid on return
+        EventChoice(id: "pass", needs: Nothing, effects: [Nothing]),
+    ]),
+    ScriptedEvent(id: "old-script-found", day: 42, choices: [                                 // V2 L1576
+        EventChoice(id: "give", needs: RunningProject, effects: [AddBenchDays(2)]),            // H12: none running, nothing happens
+    ]),
+]

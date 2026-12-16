@@ -84,6 +84,7 @@ use super::{
         sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
         use_object_name, was_fixed_line,
     },
+    ui_toggle::home_ui_shown,
     views::confirm_label,
 };
 use crate::{
@@ -95,7 +96,7 @@ use crate::{
         ACTION_HEIGHT_PX, ButtonLook, ButtonState, Elevation, SURFACE_BORDER_PX, UiFont, UiTheme,
         icons::ResearchPill,
     },
-    widgets,
+    widgets::{self, Draggable, MODAL_LAYER, WindowHeader},
 };
 
 // Look values from MOCK TenderCard: the panel's width and padding, the seal columns' gap, padding
@@ -168,10 +169,10 @@ const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
 // Above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
 // The filing toast (M12 Task 10): 10 s of real time, under the date row and the news row at top
-// centre, above any card it might meet there; it takes no pointer.
+// centre, above any card it might meet there, a modal too; it takes no pointer.
 const TOAST_SHOWN: Duration = Duration::from_secs(10);
 const TOAST_TOP_PX: f32 = BELOW_TOP_ROW_PX + ACTION_HEIGHT_PX + widgets::PANEL_MARGIN_PX;
-const TOAST_Z: i32 = CARD_Z + 1;
+const TOAST_Z: i32 = MODAL_LAYER + 1;
 
 /// A home card's root: a centred, raised panel above the HUD. Cards stack by `GlobalZIndex`.
 #[derive(Component)]
@@ -338,6 +339,7 @@ pub fn add_cards(app: &mut App) {
                 .run_if(keys_on_world())
                 .run_if(pause_closed)
                 .run_if(settings_closed())
+                .run_if(home_ui_shown)
                 .run_if(any_with_component::<HomeCard>),
         )
         .add_systems(
@@ -470,14 +472,17 @@ fn take_down_the_filed_toast(
 fn press_the_default_button_on_enter(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
-    cards: Query<(Entity, &GlobalZIndex), With<HomeCard>>,
+    cards: Query<(Entity, &GlobalZIndex, &ZIndex), With<HomeCard>>,
     children: Query<&Children>,
     defaults: Query<(), (With<DefaultButton>, Without<InteractionDisabled>)>,
 ) {
     if !keys.just_pressed(KeyCode::Enter) {
         return;
     }
-    let Some((topmost, _)) = cards.iter().max_by_key(|(_, z)| z.0) else {
+    let Some((topmost, ..)) = cards
+        .iter()
+        .max_by_key(|(_, layer, within)| (layer.0, within.0))
+    else {
         return;
     };
     let pressed = children
@@ -492,6 +497,14 @@ fn press_the_default_button_on_enter(
 /// never reaches the Table below.
 fn spawn_card_root(commands: &mut Commands, width_px: f32, card: impl Bundle) -> Entity {
     spawn_raised_card(commands, width_px, card, Elevation::Panel)
+}
+
+/// A card that refuses every other order until it is answered. It stands above the windows the
+/// player can drag, and cannot be dragged itself.
+fn spawn_modal_card(commands: &mut Commands, width_px: f32, card: impl Bundle) -> Entity {
+    let root = spawn_card_root(commands, width_px, card);
+    commands.entity(root).insert(GlobalZIndex(MODAL_LAYER));
+    root
 }
 
 fn spawn_raised_card(
@@ -741,11 +754,16 @@ fn spawn_bench_panel(
     let card = spawn_card_root(
         commands,
         BENCH_PANEL_WIDTH_PX,
-        (BenchPanelCard { picks }, ClosesOnEscape),
+        (
+            BenchPanelCard { picks },
+            ClosesOnEscape,
+            Draggable("bench_panel"),
+        ),
     );
     commands.entity(card).observe(despawn_on_escape);
     commands.spawn((
         ChildOf(card),
+        WindowHeader,
         widgets::label(
             theme,
             &panel.title,
@@ -924,7 +942,7 @@ fn spawn_say_card(
     covenant: &CovenantView,
 ) -> Entity {
     let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * CARD_PAD_PX;
-    let card = spawn_card_root(commands, width, SayCard);
+    let card = spawn_modal_card(commands, width, SayCard);
     let heading = commands
         .spawn((
             ChildOf(card),
@@ -1292,7 +1310,7 @@ fn go_to_the_cradle(
 }
 
 fn spawn_gate_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
-    let card = spawn_card_root(commands, GATE_CARD_WIDTH_PX, WeighingNotFinishedCard);
+    let card = spawn_modal_card(commands, GATE_CARD_WIDTH_PX, WeighingNotFinishedCard);
     commands.spawn((
         ChildOf(card),
         widgets::label(
@@ -1369,7 +1387,7 @@ fn close_the_call_views_once_answered(
 }
 
 fn spawn_nadias_box(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
-    let card = spawn_card_root(commands, STORY_BOX_WIDTH_PX, StoryBox);
+    let card = spawn_modal_card(commands, STORY_BOX_WIDTH_PX, StoryBox);
     wrapped(commands.spawn((
         ChildOf(card),
         widgets::label(
@@ -1414,7 +1432,7 @@ fn continue_to_the_call_banner(
 /// The banner starts centred like any card; `hang_the_call_banner_at_the_door` moves it under the
 /// door once the camera can project it.
 fn spawn_call_banner(commands: &mut Commands, theme: &UiTheme, text: &HomeText, lines: &[String]) {
-    let card = spawn_card_root(commands, CALL_BANNER_WIDTH_PX, CallBanner);
+    let card = spawn_modal_card(commands, CALL_BANNER_WIDTH_PX, CallBanner);
     for line in lines {
         wrapped(commands.spawn((
             ChildOf(card),
@@ -1665,7 +1683,11 @@ fn spawn_tender_card(
     let card = spawn_raised_card(
         commands,
         CARD_WIDTH_PX,
-        (TenderCard { picked: None }, ClosesOnEscape),
+        (
+            TenderCard { picked: None },
+            ClosesOnEscape,
+            Draggable("tender"),
+        ),
         Elevation::Dialog,
     );
     commands.entity(card).observe(despawn_on_escape);
@@ -1711,6 +1733,7 @@ fn spawn_tender_heading(
     let header = commands
         .spawn((
             ChildOf(card),
+            WindowHeader,
             Node {
                 justify_content: JustifyContent::SpaceBetween,
                 column_gap: px(CARD_GAP_PX),
@@ -2224,9 +2247,14 @@ fn spawn_free_use_panel(
     text: &HomeText,
     rows: FreeUseRows,
 ) {
-    let card = spawn_card_root(commands, FREE_USE_PANEL_WIDTH_PX, FreeUsePanel);
+    let card = spawn_card_root(
+        commands,
+        FREE_USE_PANEL_WIDTH_PX,
+        (FreeUsePanel, Draggable("free_use")),
+    );
     commands.spawn((
         ChildOf(card),
+        WindowHeader,
         widgets::label(
             theme,
             text.line("free_use_title"),
@@ -2381,7 +2409,7 @@ fn spawn_close_dialog(
                 ..default()
             }),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
-            GlobalZIndex(CARD_Z),
+            GlobalZIndex(MODAL_LAYER),
         ))
         .insert(Pickable::default())
         .id();
@@ -2456,7 +2484,7 @@ fn spawn_summary_dialog(
     text: &HomeText,
     lines: &[String],
 ) {
-    let card = spawn_card_root(commands, SUMMARY_DIALOG_WIDTH_PX, SummaryDialog);
+    let card = spawn_modal_card(commands, SUMMARY_DIALOG_WIDTH_PX, SummaryDialog);
     for line in lines {
         wrapped(commands.spawn((
             ChildOf(card),
@@ -2559,8 +2587,13 @@ mod tests {
             },
             reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
+            ui_toggle::add_ui_toggle,
         },
         tests::{mouse, tap},
+        widgets::{
+            add_widgets,
+            ui_fixtures::{self, drag, header_of, open_the_screen},
+        },
     };
 
     /// Home after the start card and Long Count's start, run to `tick`. Long Count is proved at the
@@ -3226,6 +3259,12 @@ mod tests {
         assert_eq!(count::<FreeUsePanel>(&mut app), 1);
     }
 
+    fn pick_the_planet(app: &mut App) {
+        let planet = seal(app, Area::Planet);
+        app.world_mut().trigger(Activate { entity: planet });
+        app.update();
+    }
+
     #[test]
     fn enter_confirms_the_picked_seal_and_not_before() {
         let mut app = tender_app(staged_at(dusk_of(10) + 1));
@@ -3234,9 +3273,33 @@ mod tests {
         assert!(game(&app).outbox.is_empty());
         assert_eq!(cards(&mut app).len(), 1);
 
-        let planet = seal(&mut app, Area::Planet);
-        app.world_mut().trigger(Activate { entity: planet });
+        pick_the_planet(&mut app);
+        tap(&mut app, KeyCode::Enter);
         app.update();
+        assert!(cards(&mut app).is_empty());
+        assert_eq!(
+            game(&app).sim.ledger().discoveries["PLA-2c"],
+            DiscoveryState::Sealed
+        );
+    }
+
+    #[test]
+    fn enter_files_no_tender_while_f1_hides_the_card() {
+        let mut app = tender_app(staged_at(dusk_of(10) + 1));
+        add_ui_toggle(&mut app);
+        open_card(&mut app);
+        pick_the_planet(&mut app);
+
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(cards(&mut app).len(), 1);
+        assert_ne!(
+            game(&app).sim.ledger().discoveries["PLA-2c"],
+            DiscoveryState::Sealed
+        );
+
+        tap(&mut app, KeyCode::F1);
         tap(&mut app, KeyCode::Enter);
         app.update();
         assert!(cards(&mut app).is_empty());
@@ -3512,6 +3575,54 @@ mod tests {
         let size = world.get::<ComputedNode>(entity).unwrap().size();
         let centre = world.get::<UiGlobalTransform>(entity).unwrap().translation;
         Rect::from_center_size(centre, size)
+    }
+
+    #[test]
+    fn a_drag_of_the_close_dialogs_title_moves_nothing() {
+        let mut app = home_app_mounting(close_sim(), |app| {
+            ui_fixtures::add_ui_layout(app);
+            add_widgets(app);
+        });
+        add_cards(&mut app);
+        let screen = open_the_screen(&mut app);
+        frames(&mut app, 3);
+        let before = the_rect::<CloseDialog>(&mut app);
+        let on_the_title = Vec2::new(before.center().x, before.min.y + CARD_PAD_PX + 10.0);
+        drag(&mut app, screen, on_the_title, Vec2::new(200.0, 100.0));
+        assert_eq!(the_rect::<CloseDialog>(&mut app), before);
+    }
+
+    fn assert_movable<C: Component>(app: &mut App) {
+        let card = the_one::<C>(app);
+        assert!(app.world().get::<Draggable>(card).is_some());
+        assert!(app.world().get::<GlobalZIndex>(card).unwrap().0 < MODAL_LAYER);
+        header_of(app, card);
+    }
+
+    fn assert_modal<C: Component>(app: &mut App) {
+        let card = the_one::<C>(app);
+        let world = app.world();
+        assert!(world.get::<Draggable>(card).is_none());
+        assert_eq!(
+            world.get::<GlobalZIndex>(card),
+            Some(&GlobalZIndex(MODAL_LAYER))
+        );
+    }
+
+    #[test]
+    fn only_the_cards_that_leave_home_open_to_other_orders_can_be_moved() {
+        let mut tender = tender_app(staged_at(dusk_of(10) + 1));
+        open_card(&mut tender);
+        assert_movable::<TenderCard>(&mut tender);
+        assert_movable::<FreeUsePanel>(&mut free_use_app(free_use_sim()));
+
+        let mut say = say_app();
+        assert_modal::<SayCard>(&mut say);
+        dismiss_the_say(&mut say);
+        assert_movable::<BenchPanelCard>(&mut say);
+
+        assert_modal::<CloseDialog>(&mut free_use_app(close_sim()));
+        assert_modal::<StoryBox>(&mut call_app());
     }
 
     #[test]

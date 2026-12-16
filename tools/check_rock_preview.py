@@ -63,13 +63,13 @@ def changed_percent(before, after, region=None):
     return 100 * changed / (before.width * before.height)
 
 
-def table_coverage(frame):
+def table_coverage(frame, region=TABLE, minimum=55):
     # Daylight stone is warm or neutral. The cool distant backdrop alone
     # cannot count as a rendered deck during startup.
-    crop = frame.crop(TABLE)
+    crop = frame.crop(region)
     channels = [channel.tobytes() for channel in crop.split()]
     stone = sum(
-        min(red, green, blue) >= 55 and red >= blue - 2
+        min(red, green, blue) >= minimum and red >= blue - 2
         for red, green, blue in zip(*channels, strict=True)
     )
     return 100 * stone / (crop.width * crop.height)

@@ -1,4 +1,4 @@
-//! Tiled kit finishes for the deck and window housings in the Table preview.
+//! Tiled atlas finishes for the deck, stone proxies, and window housings.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -12,6 +12,8 @@ use bevy::{
 };
 
 use crate::AppState;
+use crate::home::layout::Place;
+use crate::home::scene::{PlaceView, SELECTED_HALL};
 
 const ATLAS_SIZE: u32 = 2048;
 const CELL_SIZE: f32 = 512.0;
@@ -20,17 +22,19 @@ const GUTTER: f32 = 16.0;
 #[derive(Component, Clone, Copy)]
 pub(in crate::home) enum Surface {
     Masonry,
+    Ashlar,
     Bronze,
 }
 
 impl Surface {
     pub(in crate::home) fn mesh(self, size: Vec3, size_m: Vec3) -> Mesh {
-        let tile_m = match self {
-            Self::Masonry => 24.0, // Four pavers across the swatch.
-            Self::Bronze => 12.0,
+        // All three swatches are in the first row of their respective atlas.
+        let (column, tile_m) = match self {
+            Self::Masonry => (2.0, 24.0), // Four pavers across the swatch.
+            Self::Ashlar => (0.0, 24.0),  // Three staggered blocks per course.
+            Self::Bronze => (2.0, 12.0),
         };
-        // Paving and bronze both occupy column 2, row 0 of their respective atlas.
-        let swatch_min = (Vec2::new(2.0 * CELL_SIZE, 0.0) + GUTTER + 0.5) / ATLAS_SIZE as f32;
+        let swatch_min = (Vec2::new(column * CELL_SIZE, 0.0) + GUTTER + 0.5) / ATLAS_SIZE as f32;
         let uv_per_m = (CELL_SIZE - 2.0 * GUTTER - 1.0) / (ATLAS_SIZE as f32 * tile_m);
         let mut positions = Vec::new();
         let mut normals = Vec::new();
@@ -165,7 +169,11 @@ fn apply_surfaces(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut atlases: Local<Option<[Atlas; 2]>>,
     mut logged_fallback: Local<bool>,
-    mut surfaces: Query<(&Surface, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut surfaces: Query<(
+        &Surface,
+        &mut MeshMaterial3d<StandardMaterial>,
+        Option<&PlaceView>,
+    )>,
 ) {
     let Some(support) = support else {
         return;
@@ -186,15 +194,104 @@ fn apply_surfaces(
     let masonry = masonry.ready(&images, &mut materials);
     let metal = metal.ready(&images, &mut materials);
     // Keep the spawned grey material until all three maps for that finish are usable.
-    for (surface, mut material) in &mut surfaces {
+    for (surface, mut material, place) in &mut surfaces {
         let ready = match surface {
-            Surface::Masonry => masonry,
+            Surface::Masonry | Surface::Ashlar => masonry,
             Surface::Bronze => metal,
         };
-        if let Some(ready) = ready
-            && material.0 != *ready
-        {
+        let Some(ready) = ready else { continue };
+        if matches!(place, Some(PlaceView(Place::BenchHall(_) | Place::Vault))) {
+            finish_private_material(&mut materials, &material.0, ready);
+        } else if material.0 != *ready {
             material.0 = ready.clone();
+        }
+    }
+}
+
+// Keep hall selection and Vault light on their own materials, off the shared deck.
+fn finish_private_material(
+    materials: &mut Assets<StandardMaterial>,
+    private: &Handle<StandardMaterial>,
+    atlas: &Handle<StandardMaterial>,
+) {
+    let Some(current) = materials.get(private) else {
+        return;
+    };
+    if current.base_color_texture.is_some() {
+        return;
+    }
+    let Some(mut finish) = materials.get(atlas).cloned() else {
+        return;
+    };
+    if current.base_color == SELECTED_HALL {
+        finish.base_color = SELECTED_HALL;
+    }
+    finish.emissive = current.emissive;
+    *materials.get_mut(private).unwrap() = finish;
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::mesh::VertexAttributeValues;
+
+    use super::*;
+
+    #[test]
+    fn loading_the_atlas_keeps_hall_selection_private() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let atlas = materials.add(StandardMaterial {
+            base_color_texture: Some(Handle::default()),
+            ..default()
+        });
+        let selected = materials.add(SELECTED_HALL);
+        let idle = materials.add(crate::home::scene::PLACE_GREY);
+        let vault = materials.add(StandardMaterial {
+            emissive: LinearRgba::WHITE,
+            ..default()
+        });
+        for handle in [&selected, &idle, &vault] {
+            finish_private_material(&mut materials, handle, &atlas);
+            assert!(materials.get(handle).unwrap().base_color_texture.is_some());
+        }
+        assert_eq!(materials.get(&vault).unwrap().emissive, LinearRgba::WHITE);
+        assert_eq!(materials.get(&atlas).unwrap().emissive, LinearRgba::BLACK);
+        assert_eq!(materials.get(&selected).unwrap().base_color, SELECTED_HALL);
+        assert_eq!(materials.get(&idle).unwrap().base_color, Color::WHITE);
+        assert_eq!(materials.get(&atlas).unwrap().base_color, Color::WHITE);
+    }
+
+    #[test]
+    fn ashlar_uvs_stay_in_the_wall_cell_at_the_same_density_on_walls_and_steps() {
+        let inner_min = 16.5 / 2_048.0;
+        let inner_max = 495.5 / 2_048.0;
+        let uv_per_m = (inner_max - inner_min) / 24.0;
+        for size in [Vec3::new(120.0, 40.0, 80.0), Vec3::new(20.0, 7.5, 60.0)] {
+            let mesh = Surface::Ashlar.mesh(Vec3::ONE, size);
+            let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!("expected ashlar UVs");
+            };
+            let Some(VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("expected ashlar positions");
+            };
+            assert_eq!(uvs.len(), positions.len());
+            assert!(!uvs.is_empty());
+            for value in uvs.iter().flatten() {
+                assert!(value.is_finite() && (inner_min..=inner_max).contains(value));
+            }
+            let (uv_quads, remainder) = uvs.as_chunks::<4>();
+            let (position_quads, _) = positions.as_chunks::<4>();
+            assert!(remainder.is_empty());
+            for (uv, position) in uv_quads.iter().zip(position_quads) {
+                let origin = Vec3::from_array(position[0]);
+                for (axis, corner) in [(0, 1), (1, 3)] {
+                    let edge_m = ((Vec3::from_array(position[corner]) - origin) * size).length();
+                    let uv_span = uv[corner][axis] - uv[0][axis];
+                    assert!((uv_span - edge_m * uv_per_m).abs() < 0.000_001);
+                }
+            }
         }
     }
 }

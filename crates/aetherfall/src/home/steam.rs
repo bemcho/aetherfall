@@ -1,10 +1,12 @@
-//! Soft roof steam for the ordinary Rock City preview.
+//! Roof steam and hanging cloth for the ordinary Rock City preview.
+
+mod banners;
 
 use std::array;
 
 use af_home::ids::BenchId;
 use bevy::{
-    asset::RenderAssetUsages,
+    asset::{AssetEventSystems, RenderAssetUsages},
     camera::visibility::VisibilitySystems,
     ecs::system::SystemParam,
     image::ImageSampler,
@@ -39,6 +41,7 @@ const PREVIEW_CARD_SCALE: f32 = 3.5;
 #[derive(Resource)]
 struct SteamPool {
     clock: MotionClock,
+    banners: banners::Banners,
     mesh: Handle<Mesh>,
     mask: Handle<Image>,
     materials: [Handle<StandardMaterial>; OPACITY_LEVELS],
@@ -67,6 +70,7 @@ pub(super) fn add(app: &mut App) {
             PostUpdate,
             animate
                 .after(OrbitCameraPlace)
+                .before(AssetEventSystems)
                 .before(TransformSystems::Propagate)
                 .before(VisibilitySystems::VisibilityPropagate)
                 .run_if(in_state(AppState::Home)),
@@ -80,6 +84,8 @@ fn spawn(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let banners =
+        banners::Banners::spawn(&mut commands, &preview.table, &mut meshes, &mut materials);
     let mesh = meshes.add(Rectangle::new(1.0, 1.0));
     let mask = images.add(soft_mask());
     let materials = array::from_fn(|level| {
@@ -116,6 +122,7 @@ fn spawn(
     }
     commands.insert_resource(SteamPool {
         clock: MotionClock::default(),
+        banners,
         mesh,
         mask,
         materials,
@@ -123,12 +130,26 @@ fn spawn(
 }
 
 fn soft_mask() -> Image {
+    // Centers and radii in mask space, with a transparent margin around every lobe.
+    let lobes = [
+        (Vec2::ZERO, Vec2::new(0.74, 0.76), 1.0),
+        (Vec2::new(-0.43, -0.34), Vec2::new(0.53, 0.57), 0.85),
+        (Vec2::new(0.42, -0.20), Vec2::new(0.51, 0.54), 0.74),
+        (Vec2::new(0.22, 0.48), Vec2::new(0.54, 0.45), 0.70),
+    ];
     let mut pixels = Vec::with_capacity((MASK_SIZE * MASK_SIZE * 4) as usize);
     let axis = |pixel| 2.0 * pixel as f32 / (MASK_SIZE - 1) as f32 - 1.0;
     for y in 0..MASK_SIZE {
         for x in 0..MASK_SIZE {
-            let falloff = (1.0 - axis(x).powi(2) - axis(y).powi(2)).max(0.0);
-            pixels.extend_from_slice(&[255, 255, 255, (255.0 * falloff.powi(2)).round() as u8]);
+            let point = Vec2::new(axis(x), axis(y));
+            let mut transparency = 1.0;
+            for (center, radii, opacity) in lobes {
+                let offset = (point - center) / radii;
+                let falloff = (1.0 - offset.length_squared()).max(0.0);
+                transparency *= 1.0 - opacity * falloff.powi(2);
+            }
+            let alpha = (255.0 * (1.0 - transparency)).round() as u8;
+            pixels.extend_from_slice(&[255, 255, 255, alpha]);
         }
     }
     let mut image = Image::new(
@@ -149,6 +170,7 @@ fn soft_mask() -> Image {
 fn animate(
     timing: SteamTiming,
     mut pool: ResMut<SteamPool>,
+    mut meshes: ResMut<Assets<Mesh>>,
     camera: Single<&Transform, (With<PreviewLight>, Without<SteamCard>)>,
     mut cards: Query<(
         &SteamCard,
@@ -168,6 +190,7 @@ fn animate(
             flashes_enabled: false,
         },
     );
+    pool.banners.pose(&mut meshes, motion.banner_hem_m);
 
     for (card, mut transform, mut visibility, mut material) in &mut cards {
         let sample = motion.steam[card.workshop][card.slot];
@@ -198,6 +221,7 @@ fn release_assets(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    pool.banners.release(&mut meshes, &mut materials);
     for material in &pool.materials {
         materials.remove(material.id());
     }
@@ -210,6 +234,7 @@ fn release_assets(
 mod tests {
     use bevy::{
         camera::CameraProjection,
+        image::ImageFilterMode,
         input::{
             ButtonState,
             mouse::{MouseScrollUnit, MouseWheel},
@@ -224,6 +249,85 @@ mod tests {
         home::layout::Place,
         tests::{Scratch, key, launch_app_with, tap},
     };
+
+    #[test]
+    fn soft_mask_has_deterministic_asymmetric_falloff() {
+        let pixels = soft_mask().data.unwrap();
+        assert_eq!(pixels, soft_mask().data.unwrap());
+
+        let size = MASK_SIZE as usize;
+        let last = size - 1;
+        let alpha = |x: usize, y: usize| pixels[(y * size + x) * 4 + 3];
+        let mut asymmetric_x = false;
+        let mut asymmetric_y = false;
+        for y in 0..last {
+            for x in 0..last {
+                let here = alpha(x, y);
+                asymmetric_x |= here.abs_diff(alpha(last - x, y)) >= 24;
+                asymmetric_y |= here.abs_diff(alpha(x, last - y)) >= 24;
+
+                let horizontal_step = here.abs_diff(alpha(x + 1, y));
+                let vertical_step = here.abs_diff(alpha(x, y + 1));
+                assert!(
+                    horizontal_step.max(vertical_step) <= 64,
+                    "abrupt alpha step at ({x}, {y})"
+                );
+            }
+        }
+        assert!(asymmetric_x && asymmetric_y, "expected uneven billows");
+    }
+
+    #[test]
+    fn soft_mask_keeps_white_texels_a_clear_border_and_a_dense_center() {
+        let image = soft_mask();
+        let descriptor = &image.texture_descriptor;
+        assert_eq!(descriptor.size.width, 32);
+        assert_eq!(descriptor.size.height, 32);
+        assert_eq!(descriptor.size.depth_or_array_layers, 1);
+        assert_eq!(descriptor.dimension, TextureDimension::D2);
+        assert_eq!(descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        let ImageSampler::Descriptor(sampler) = &image.sampler else {
+            panic!("the steam mask needs its own sampler");
+        };
+        assert_eq!(sampler.min_filter, ImageFilterMode::Linear);
+        assert_eq!(sampler.mag_filter, ImageFilterMode::Linear);
+
+        let size = MASK_SIZE as usize;
+        let pixels = image.data.unwrap();
+        assert_eq!(pixels.len(), size * size * 4);
+        let (texels, _) = pixels.as_chunks::<4>();
+        let center = size / 2 - 1..=size / 2;
+        for (index, rgba) in texels.iter().enumerate() {
+            let (x, y) = (index % size, index / size);
+            assert_eq!(rgba[..3], [255; 3]);
+            if x == 0 || y == 0 || x == size - 1 || y == size - 1 {
+                assert_eq!(rgba[3], 0, "border texel ({x}, {y})");
+            }
+            if center.contains(&x) && center.contains(&y) {
+                assert!(rgba[3] >= 240, "center texel ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn soft_mask_keeps_alpha_coverage_within_ten_percent_of_the_radial_mask() {
+        let axis = |pixel| 2.0 * pixel as f32 / (MASK_SIZE - 1) as f32 - 1.0;
+        let mut radial_sum = 0;
+        for y in 0..MASK_SIZE {
+            for x in 0..MASK_SIZE {
+                let falloff = (1.0 - axis(x).powi(2) - axis(y).powi(2)).max(0.0);
+                radial_sum += (255.0 * falloff.powi(2)).round() as u32;
+            }
+        }
+
+        let pixels = soft_mask().data.unwrap();
+        let (texels, _) = pixels.as_chunks::<4>();
+        let alpha_sum = texels.iter().map(|rgba| u32::from(rgba[3])).sum::<u32>();
+        assert!(
+            10 * alpha_sum.abs_diff(radial_sum) <= radial_sum,
+            "billow alpha sum {alpha_sum} differs from radial alpha sum {radial_sum} by over 10%"
+        );
+    }
 
     fn card_ids(world: &mut World) -> Vec<Entity> {
         let mut ids: Vec<_> = world

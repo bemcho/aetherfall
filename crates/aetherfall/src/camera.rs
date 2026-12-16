@@ -19,6 +19,7 @@ use crate::input::{MouseGestures, Selection};
 use crate::pause::pause_closed;
 use crate::pick::{DeckRect, DeckSurface, nearest_deck};
 use crate::sync::SquadView;
+use crate::widgets::no_window_is_dragged;
 use crate::{Action, AppState};
 
 pub(crate) const PITCH_DEG: f32 = 60.0; // L3942
@@ -213,7 +214,9 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
         OrbitCameraSystems
             .run_if(pause_closed)
             .run_if(settings_closed())
-            .run_if(not(any_with_component::<Dialog>)),
+            .run_if(not(any_with_component::<Dialog>))
+            // The rig reads the raw mouse, so it would pan under a dragged window.
+            .run_if(no_window_is_dragged),
     )
     .add_systems(
         PostUpdate,
@@ -532,6 +535,7 @@ mod tests {
     use crate::input::add_mouse_gestures;
     use crate::pick::tests::DECKS;
     use crate::tests::{Scratch, base_app, key, launch_app_with, mouse, shift_right_drag, tap};
+    use crate::widgets::ui_fixtures::hold_a_window;
 
     fn setup_app(scratch: &Scratch, home: IslandId) -> App {
         let mut app = base_app(scratch, &[]);
@@ -1512,6 +1516,38 @@ mod tests {
         hold_key(&mut app, KeyCode::ArrowRight);
         shift_right_drag(&mut app, Vec2::splat(100.0));
         assert_eq!(orbit(&mut app), start);
+    }
+
+    #[test]
+    fn the_camera_holds_still_while_a_window_is_dragged_to_the_edge() {
+        let scratch = Scratch::new("camera-window-drag");
+        let mut app = home_app(&scratch);
+        let mut window = Window {
+            focused: true,
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(1.0, 300.0)));
+        app.world_mut().spawn((window, PrimaryWindow));
+        let start = orbit(&mut app);
+        app.update();
+        let panned = orbit(&mut app);
+        assert!(panned.focus[0] < start.focus[0], "the edge pans at Home");
+
+        hold_a_window(&mut app);
+        for button in [MouseButton::Middle, MouseButton::Right] {
+            mouse(&mut app, button, ButtonState::Pressed);
+        }
+        drag_frame(&mut app);
+        wheel(&mut app, 3.0);
+        assert_eq!(orbit(&mut app), panned);
+
+        for button in [MouseButton::Middle, MouseButton::Right, MouseButton::Left] {
+            mouse(&mut app, button, ButtonState::Released);
+        }
+        app.update();
+        app.update();
+        let resumed = orbit(&mut app);
+        assert!(resumed.focus[0] < panned.focus[0], "the edge pans again");
     }
 
     #[test]

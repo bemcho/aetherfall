@@ -24,6 +24,7 @@ INCOMPLETE_SHOTS = (
     ("hud-only", "Table missing"),
     ("buildings-without-deck", "Table missing"),
     ("sky-without-deck", "Table missing"),
+    ("deck-only", "lower platform missing"),
 )
 LIGHT_MESSAGES = ("Home light dawn", "Home light night", "Home light original")
 LIGHT_SHOTS = ("home-light-dawn", "home-light-night", "home-light-original")
@@ -54,6 +55,13 @@ SHOTS = (
 XSETTINGS_WARNING = (
     "2026-12-13T10:00:00Z  WARN winit::x11::xdisplay: error setting XSETTINGS"
 )
+HOME_FONTS = (
+    'Font audit run entity=1v0 line=0 run=0 face="Space Grotesk" weight=600 index=0',
+    'Font audit run entity=2v0 line=0 run=0 face="Inter" weight=400 index=0',
+    'Font audit run entity=3v0 line=0 run=0 face="Inter" weight=500 index=0',
+    'Font audit run entity=4v0 line=0 run=0 face="IBM Plex Mono" weight=500 index=0',
+)
+BATTLE_FONT = 'Font audit run entity=5v0 line=0 run=0 face="IBM Plex Mono" weight=500 index=0'
 
 STUB = r"""
     import json
@@ -73,6 +81,8 @@ STUB = r"""
     out.mkdir(parents=True, exist_ok=True)
     log = fixture["log"]
     (out / "game.log").write_text("\n".join(log) + "\n")
+    if os.environ.get("AF_FONT_AUDIT") != "1":
+        sys.exit("stub expected AF_FONT_AUDIT=1")
     if fixture["status"]:
         sys.exit(fixture["status"])
 
@@ -103,6 +113,18 @@ class RockPreviewWalkTests(unittest.TestCase):
         write_preview_frames(cls.frames)
         shutil.copyfile(cls.frames / "rock-preview-battle-1.png", cls.frames / f"rock-preview-{BATTLE_SELECTED}.png")
         startup_path = cls.frames / "rock-preview-home-start.png"
+        # The deck can fill the Table before the untextured platform draws.
+        shutil.copyfile(startup_path, cls.frames / "rock-preview-deck-only.png")
+        # F6 and the start of the vista walk retain the same foreground.
+        for path in (
+            *cls.frames.glob("rock-preview-home-*.png"),
+            cls.frames / "rock-preview-sky-off.png",
+            cls.frames / "rock-preview-sky-on.png",
+            cls.frames / "rock-preview-vista-start.png",
+        ):
+            with Image.open(path) as frame:
+                ImageDraw.Draw(frame).rectangle((182, 586, 1023, 670), fill=(51, 51, 51))
+                frame.save(path)
         for shot in WARMUP_SHOTS:
             shutil.copyfile(startup_path, cls.frames / f"rock-preview-{shot}.png")
         (cls.frames / "rock-preview-truncated.png").write_bytes(startup_path.read_bytes()[:-32])
@@ -132,7 +154,8 @@ class RockPreviewWalkTests(unittest.TestCase):
             startup.save(cls.frames / "rock-preview-rendered-mismatch.png")
 
     def run_walk(
-        self, markers=MARKERS, *, extra_log=(), missing=None, empty=None, stale=None, status=0, copies=None,
+        self, markers=MARKERS, *, home_audit=HOME_FONTS, extra_log=(),
+        missing=None, empty=None, stale=None, status=0, copies=None,
     ):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
@@ -142,10 +165,20 @@ class RockPreviewWalkTests(unittest.TestCase):
             walker.write_text(f"#!{sys.executable}\n" + textwrap.dedent(STUB))
             walker.chmod(0o755)
             fixture = root / "fixture.json"
-            marker_lines = [
-                f"2026-12-13T10:00:01Z  INFO aetherfall::preview: {message}"
-                for message in markers
-            ]
+            marker_lines = []
+            for message in markers:
+                if message == "Game ready":
+                    target = "gt_playtest::plugin"
+                elif message == "Home ready":
+                    target = "aetherfall::home"
+                else:
+                    target = "aetherfall::home::preview"
+                marker_lines.append(f"2026-12-13T10:00:01Z  INFO {target}: {message}")
+            if "Game ready" in markers:
+                first_match = markers.index("Game ready")
+                marker_lines[first_match:first_match + 1] = [
+                    *home_audit, marker_lines[first_match], BATTLE_FONT,
+                ]
             fixture.write_text(json.dumps({
                 "log": [XSETTINGS_WARNING, *marker_lines, *extra_log],
                 "missing": missing, "empty": empty, "status": status,
@@ -157,10 +190,14 @@ class RockPreviewWalkTests(unittest.TestCase):
                 old_shot = out / f"rock-preview-{stale}.png"
                 shutil.copyfile(self.frames / old_shot.name, old_shot)
                 os.utime(old_shot, (1, 1))
+            if status:
+                out.mkdir(parents=True, exist_ok=True)
+                (out / "font-audit.txt").write_text("stale audit")
             env = {
                 **os.environ,
                 "DF_FACTORY": str(root / "stub factory"),
                 "PWQ_TREE": str(tree),
+                "AF_FONT_AUDIT": "0",
                 "ROCK_PREVIEW_FIXTURE": str(fixture),
                 "ROADSIDE_WALK_OUT": str(root / "other walk"),
             }
@@ -170,6 +207,8 @@ class RockPreviewWalkTests(unittest.TestCase):
             args = json.loads(fixture.with_name("args.json").read_text())
             self.assertEqual(str(tree), args[args.index("-c") + 1])
             evidence = {path.name: path.stat().st_size for path in out.iterdir()}
+            if "font-audit.txt" in evidence:
+                self.assertIn((out / "font-audit.txt").read_text(), result.stdout)
             self.assertFalse((root / "other walk").exists())
             return result, args, evidence
 
@@ -221,13 +260,19 @@ class RockPreviewWalkTests(unittest.TestCase):
             "sleep:0.3", "key:Return:0.2", "sleep:0.5", "key:Right:0.2", "sleep:0.3", "key:Return:0.2",
         ]
         self.assertEqual(expected, steps.split())
-        self.assertEqual({"game.log", *(f"rock-preview-{name}.png" for name in SHOTS)}, evidence.keys())
+        self.assertEqual(
+            {"game.log", "font-audit.txt", *(f"rock-preview-{name}.png" for name in SHOTS)},
+            evidence.keys(),
+        )
         self.assertTrue(all(size > 0 for size in evidence.values()))
         self.assertEqual(list(MARKERS), result.stdout.splitlines()[-len(MARKERS) - 1:-1])
         self.assertIn("Rock City pixels: F6 restores sky", result.stdout)
         self.assertIn("Rock City pixels: F9 restores Home 2", result.stdout)
         self.assertIn("Rock City pixels: F9 Bench 1 retains progress", result.stdout)
         self.assertIn("Rock City pixels: F9 Bench 2 retains progress", result.stdout)
+        self.assertIn("Rock City startup font audit coverage=complete fallback=none-observed", result.stdout)
+        self.assertIn('OBSERVED body face="Inter" weight=400 index=0 runs=1', result.stdout)
+        self.assertIn('OBSERVED mono face="IBM Plex Mono" weight=500 index=0 runs=1', result.stdout)
         self.assertIn("completed two round trips and exited cleanly", result.stdout)
 
     def test_incomplete_warmup_recovers_and_retains_raw_captures(self):
@@ -243,7 +288,19 @@ class RockPreviewWalkTests(unittest.TestCase):
                     self.assertIn(f"{shot}: Table visible", result.stdout)
                 self.assertIn("Rock City pixels: F4 reset", result.stdout)
 
-    def test_rejects_missing_table_or_black_at_either_required_sample(self):
+    def test_partial_scene_at_one_second_keeps_complete_three_second_evidence(self):
+        result, _, _ = self.run_walk(copies={"home-warmup-early": "deck-only"})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("home-warmup-early: lower platform missing (100.00% Table coverage", result.stdout)
+        for target in ("home-start", "home-light-original"):
+            self.assertIn(f"Startup restoration (home-warmup-later -> {target})", result.stdout)
+
+    def test_rejects_platform_disappearing_during_warmup(self):
+        result, _, _ = self.run_walk(copies={"home-warmup-later": "deck-only"})
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("home-warmup-later: lower platform missing", result.stderr)
+
+    def test_rejects_incomplete_scene_at_either_required_sample(self):
         for source, status in INCOMPLETE_SHOTS:
             for failed in (STARTUP_SHOTS[2:], STARTUP_SHOTS[-1:]):
                 with self.subTest(source=source, failed=failed):
@@ -263,6 +320,14 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertIn(f"Startup restoration ({shot} -> home-start)", result.stderr)
                 self.assertIn("expected 0% to 2%", result.stderr)
 
+    def test_first_complete_frame_after_partial_scene_must_match(self):
+        result, _, _ = self.run_walk(copies={
+            "home-warmup-early": "deck-only", "home-warmup-later": "rendered-mismatch",
+        })
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("Startup restoration (home-warmup-later -> home-start)", result.stderr)
+        self.assertIn("expected 0% to 2%", result.stderr)
+
     def test_rendered_startup_mismatch_still_fails_f4_reset(self):
         copies = dict.fromkeys(WARMUP_SHOTS, "black")
         copies.update(dict.fromkeys(STARTUP_SHOTS[-2:], "rendered-mismatch"))
@@ -278,6 +343,25 @@ class RockPreviewWalkTests(unittest.TestCase):
                 result, _, _ = self.run_walk(copies={shot: "truncated"})
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn(f"rock-preview-{shot}.png: cannot decode PNG", result.stderr)
+
+    def test_absent_home_font_evidence_fails_after_existing_checks(self):
+        result, _, evidence = self.run_walk(home_audit=())
+
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertGreater(evidence["font-audit.txt"], 0)
+        self.assertIn("Rock City pixels: F9 Bench 1 retains progress", result.stdout)
+        self.assertIn("Rock City pixels: F9 Bench 2 retains progress", result.stdout)
+        self.assertIn("coverage=absent fallback=unassessed", result.stdout)
+        self.assertNotIn("exited cleanly", result.stdout)
+
+    def test_missing_home_mono_fails_even_with_battle_mono(self):
+        result, _, evidence = self.run_walk(home_audit=HOME_FONTS[:-1])
+
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertGreater(evidence["font-audit.txt"], 0)
+        self.assertIn("coverage=incomplete fallback=none-observed", result.stdout)
+        self.assertIn('MISSING mono face="IBM Plex Mono" weight=500 index=0 runs=0', result.stdout)
+        self.assertNotIn("exited cleanly", result.stdout)
 
     def test_fresh_duplicate_pixels_fail_the_walk_after_all_checkpoints(self):
         for shot, source, label in (
@@ -435,6 +519,7 @@ class RockPreviewWalkTests(unittest.TestCase):
         result, _, evidence = self.run_walk(status=37)
         self.assertEqual(37, result.returncode, result.stderr)
         self.assertGreater(evidence["game.log"], 0)
+        self.assertNotIn("font-audit.txt", evidence)
         self.assertNotIn("exited cleanly", result.stdout)
 
 

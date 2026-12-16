@@ -3,6 +3,7 @@ use crate::{
     covenant::{self, UseButton},
     data::HomeData,
     docket::{self, CovenantView, DocketDay},
+    events,
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
@@ -116,6 +117,8 @@ impl HomeSim {
             question: None,
             draws: Default::default(),
             cards_met: Default::default(),
+            pending: vec![],
+            events_done: vec![],
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state, pack))
@@ -243,6 +246,20 @@ impl HomeSim {
             HomeAction::PickLead { card } => {
                 question::pick(&mut self.state, &mut self.events, card)?
             }
+            HomeAction::AnswerEvent {
+                id,
+                choice,
+                bench,
+                project,
+            } => events::answer(
+                &mut self.state,
+                &self.data,
+                &mut self.events,
+                id,
+                choice,
+                *bench,
+                *project,
+            )?,
         }
         Ok(())
     }
@@ -294,6 +311,16 @@ impl HomeSim {
             HomeAction::Dismiss(Prompt::Leads { project }) => {
                 self.check_not_held(action)?;
                 question::check_dismiss_leads(&self.state, *project)
+            }
+            // An answer to the open card keeps its own refusals (HA 3.10).
+            HomeAction::AnswerEvent {
+                id,
+                choice,
+                bench,
+                project,
+            } => {
+                self.check_not_held(action)?;
+                events::check_answer(&self.state, &self.data, id, choice, *bench, *project)
             }
             _ if self.answers_an_open_prompt(action) => Ok(()),
             _ if self.blocked() => Err(HomeRefusal::Blocked),
@@ -356,6 +383,12 @@ impl HomeSim {
     #[cfg(test)]
     pub(crate) fn state_mut(&mut self) -> &mut HomeState {
         &mut self.state
+    }
+    /// Opens the card of event `id` now; `events()` then holds only what that raised.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn open_event(&mut self, id: &str) {
+        self.events.clear();
+        events::open(&mut self.state, &self.data, &mut self.events, id);
     }
     pub fn tick(&self) -> HomeTick {
         self.state.tick

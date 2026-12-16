@@ -29,7 +29,7 @@ use crate::{
     driver::LookAt,
     pause::pause_closed,
     ui_theme::{SURFACE_BORDER_PX, UiFont, UiTheme},
-    widgets::{self, Corner},
+    widgets::{self, Corner, Draggable, WindowHeader},
 };
 
 // Look values, chosen here and not yet confirmed by the owner: the panel is wide enough for the
@@ -270,6 +270,9 @@ fn sync_alerts_bar(
             DespawnOnExit(AppState::Home),
             AlertsBar,
             widgets::panel(Corner::AboveStrip),
+            Draggable("alerts"),
+            // The bar has no title, so the face around its buttons takes hold of it.
+            WindowHeader,
         ))
         .with_children(|bar| {
             for (index, alert) in list.iter().enumerate() {
@@ -312,6 +315,7 @@ fn sync_selection_panel(
             DespawnOnExit(AppState::Home),
             body,
             widgets::panel_at(panel_node()),
+            Draggable("selection"),
         ))
         .id();
     commands.entity(root).with_children(|panel| match body {
@@ -387,15 +391,20 @@ fn fixed_line(theme: &UiTheme, words: impl Into<String>, role: UiFont, ink: Colo
     )
 }
 
-fn spawn_bench_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &HomeText) {
-    let secondary = UiTheme::SECONDARY_TEXT;
-    panel.spawn(model_line(
+fn spawn_sel_title(panel: &mut ChildSpawnerCommands, theme: &UiTheme) {
+    let title = model_line(
         theme,
         SelTitle,
         widgets::TEXT_PX,
         UiFont::Heading,
         UiTheme::PRIMARY_TEXT,
-    ));
+    );
+    panel.spawn((WindowHeader, title));
+}
+
+fn spawn_bench_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &HomeText) {
+    let secondary = UiTheme::SECONDARY_TEXT;
+    spawn_sel_title(panel, theme);
     panel.spawn(model_line(
         theme,
         SelFaction,
@@ -468,13 +477,7 @@ fn spawn_bench_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &Ho
 
 fn spawn_weigh_house_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &HomeText) {
     let secondary = UiTheme::SECONDARY_TEXT;
-    panel.spawn(model_line(
-        theme,
-        SelTitle,
-        widgets::TEXT_PX,
-        UiFont::Heading,
-        UiTheme::PRIMARY_TEXT,
-    ));
+    spawn_sel_title(panel, theme);
     for line in 0..BOARD_FIXED_LINES {
         panel.spawn(model_line(
             theme,
@@ -582,13 +585,7 @@ fn spawn_faction_card(
 }
 
 fn spawn_place_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &HomeText) {
-    panel.spawn(model_line(
-        theme,
-        SelTitle,
-        widgets::TEXT_PX,
-        UiFont::Heading,
-        UiTheme::PRIMARY_TEXT,
-    ));
+    spawn_sel_title(panel, theme);
     panel
         .spawn((HomeHud, widgets::column()))
         .with_children(|lines| spawn_lines(lines, theme, text));
@@ -789,6 +786,7 @@ mod tests {
             texts,
         },
         tests::key,
+        widgets::ui_fixtures::{header_of, window_named},
     };
 
     fn at(index: u8) -> HomeSelection {
@@ -919,6 +917,9 @@ mod tests {
     #[test]
     fn selecting_bench_one_shows_its_job_and_bench_days() {
         let mut app = selecting(Staged::ShelfDayEight, at(0));
+        let window = window_named(&mut app, "selection");
+        let header = header_of(&mut app, window);
+        assert_eq!(header, single::<SelTitle>(&mut app));
         assert_eq!(texts::<SelTitle>(&mut app), ["Bench 1"]);
         assert_eq!(texts::<SelFaction>(&mut app), ["Tidewardens"]);
         assert_eq!(texts::<SelJob>(&mut app), ["Long Count"]);

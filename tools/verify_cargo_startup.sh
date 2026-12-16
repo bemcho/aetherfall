@@ -69,18 +69,61 @@ fi
 mkdir -- "$out"
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET BEVY_ASSET_ROOT
 
-# Check the client capture independently of Bevy's window trace.
-png_size() {
-  python3 - "$1" <<'PY'
-import struct
+# Validate the walker checkpoints independently of Bevy's window trace.
+check_captures() {
+  python3 - "$expected" "$@" <<'PY'
+from os import SEEK_END
+from pathlib import Path
+from stat import S_ISREG
 import sys
 
-with open(sys.argv[1], "rb") as image:
-    header = image.read(24)
-if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
-    raise SystemExit(f"{sys.argv[1]}: invalid PNG header")
-width, height = struct.unpack(">II", header[16:24])
-print(f"{width}x{height}")
+from PIL import Image
+
+PNG_IEND = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
+
+
+def capture_time(path, expected, launch_time):
+    try:
+        info = path.lstat()
+        if not S_ISREG(info.st_mode):
+            raise SystemExit(f"{path}: not a regular PNG file")
+        if info.st_mtime_ns <= launch_time:
+            raise SystemExit(f"{path}: capture was not written after this Cargo launch")
+        with path.open("rb") as capture:
+            with Image.open(capture, formats=("PNG",)) as image:
+                width, height = image.size
+                if f"{width}x{height}" != expected:
+                    raise SystemExit(f"{path}: expected {expected} PNG, got {width}x{height}")
+                image.verify()
+
+            # Pillow's verify stops before checking IEND and does not decode pixels.
+            capture.seek(-len(PNG_IEND), SEEK_END)
+            if capture.read(len(PNG_IEND)) != PNG_IEND:
+                raise ValueError("missing or damaged IEND chunk")
+            with Image.open(capture, formats=("PNG",)) as image:
+                image.load()
+    except FileNotFoundError:
+        raise SystemExit(f"{path}: missing PNG capture") from None
+    except (OSError, EOFError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise SystemExit(f"{path}: cannot decode PNG ({error})") from None
+    return info.st_mtime_ns
+
+
+expected = sys.argv[1]
+launch, startup, settings = map(Path, sys.argv[2:])
+try:
+    receipt = launch.lstat()
+except OSError as error:
+    raise SystemExit(f"{launch}: cannot read Cargo launch receipt ({error.strerror})") from None
+if not S_ISREG(receipt.st_mode) or not receipt.st_size:
+    raise SystemExit(f"{launch}: expected a nonempty regular Cargo launch receipt")
+
+# --launch writes this receipt before exec. The walker finishes each capture
+# before driving the next input step against the same client window.
+startup_time = capture_time(startup, expected, receipt.st_mtime_ns)
+settings_time = capture_time(settings, expected, receipt.st_mtime_ns)
+if settings_time <= startup_time:
+    raise SystemExit(f"{settings}: must be captured after {startup}")
 PY
 }
 
@@ -118,7 +161,7 @@ probe() {
   local startup_shot="$case_dir/cargo-$form-startup.png"
   local settings_shot="$case_dir/cargo-$form-settings.png"
   local display="Display settings: file=$settings mode=windowed size=$expected window=$expected"
-  local traces line shot dims
+  local traces line capture_error
   local steps='sleep:2 shot:startup key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:1 shot:settings'
   steps+=' key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 key:F9:0.2 waitlog:Game\sready:30'
 
@@ -168,13 +211,10 @@ probe() {
     fail "$form" "the saved display values were lost from $settings"
     return 1
   fi
-  for shot in "$startup_shot" "$settings_shot"; do
-    dims=$(png_size "$shot") || dims='missing or not a PNG'
-    if [[ $dims != "$expected" ]]; then
-      fail "$form" "the client window screenshot $shot is $dims, expected $expected"
-      return 1
-    fi
-  done
+  if ! capture_error=$(check_captures "$case_dir/launch.txt" "$startup_shot" "$settings_shot" 2>&1); then
+    fail "$form" "$capture_error"
+    return 1
+  fi
   if ! settings_panel_visible "$settings_shot"; then
     fail "$form" "the Settings Display panel was not detected in $settings_shot"
     return 1

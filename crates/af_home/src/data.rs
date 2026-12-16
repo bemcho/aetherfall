@@ -1,4 +1,5 @@
 use crate::{
+    events::{self, ScriptedEvent},
     ids::{BenchId, PerFaction},
     ledger::Rider,
     measures::{self, Measures},
@@ -19,6 +20,8 @@ const TREE_FILE: &str = "tree_pla.ron";
 const TREE_RON: &str = include_str!("../../../data/home/tree_pla.ron");
 const PATTERNS_FILE: &str = "pattern_book.ron";
 const PATTERNS_RON: &str = include_str!("../../../data/home/pattern_book.ron");
+pub(crate) const EVENTS_FILE: &str = "events.ron";
+const EVENTS_RON: &str = include_str!("../../../data/home/events.ron");
 const MONTHS_PER_YEAR: u16 = 12; // V2 L470
 const BENCH_HALLS: usize = 2;
 
@@ -59,6 +62,8 @@ pub struct HomeData {
     pub tree: Vec<TreeEntry>,
     #[serde(default)]
     pub patterns: Vec<PatternRow>,
+    #[serde(default)]
+    pub events: Vec<ScriptedEvent>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -243,7 +248,7 @@ pub struct HomeDataError {
     pub message: String,
 }
 impl HomeDataError {
-    fn at(file: &str, field: &str, message: impl ToString) -> Self {
+    pub(crate) fn at(file: &str, field: &str, message: impl ToString) -> Self {
         Self {
             file: file.into(),
             ..Self::new(field, message)
@@ -273,12 +278,22 @@ impl HomeData {
             fs::read_to_string(&path)
                 .map_err(|e| HomeDataError::at(file, "(read)", format!("{}: {e}", path.display())))
         };
-        Self::load(&read("home.ron")?, &read(TREE_FILE)?, &read(PATTERNS_FILE)?)
+        Self::load(
+            &read("home.ron")?,
+            &read(TREE_FILE)?,
+            &read(PATTERNS_FILE)?,
+            &read(EVENTS_FILE)?,
+        )
     }
     pub fn parse(home_ron: &str) -> Result<Self, HomeDataError> {
-        Self::load(home_ron, TREE_RON, PATTERNS_RON)
+        Self::load(home_ron, TREE_RON, PATTERNS_RON, EVENTS_RON)
     }
-    fn load(home_ron: &str, tree: &str, patterns: &str) -> Result<Self, HomeDataError> {
+    fn load(
+        home_ron: &str,
+        tree: &str,
+        patterns: &str,
+        events: &str,
+    ) -> Result<Self, HomeDataError> {
         let mut data: Self =
             ron::from_str(home_ron).map_err(|e| HomeDataError::new("(parse)", e))?;
         data.clock.validate()?;
@@ -308,6 +323,9 @@ impl HomeData {
         data.patterns =
             parse_patterns(patterns).map_err(|e| HomeDataError::at(PATTERNS_FILE, "(parse)", e))?;
         data.validate_patterns()?;
+        data.events =
+            ron::from_str(events).map_err(|e| HomeDataError::at(EVENTS_FILE, "(parse)", e))?;
+        events::validate_events(&data.events, data.clock.month_days, data.echo.day)?;
         Ok(data)
     }
     fn validate_patterns(&self) -> Result<(), HomeDataError> {
@@ -770,8 +788,9 @@ mod tests {
         };
         match file {
             "home.ron" => HomeData::parse(&replace(HOME_RON)),
-            TREE_FILE => HomeData::load(HOME_RON, &replace(TREE_RON), PATTERNS_RON),
-            PATTERNS_FILE => HomeData::load(HOME_RON, TREE_RON, &replace(PATTERNS_RON)),
+            TREE_FILE => HomeData::load(HOME_RON, &replace(TREE_RON), PATTERNS_RON, EVENTS_RON),
+            PATTERNS_FILE => HomeData::load(HOME_RON, TREE_RON, &replace(PATTERNS_RON), EVENTS_RON),
+            EVENTS_FILE => HomeData::load(HOME_RON, TREE_RON, PATTERNS_RON, &replace(EVENTS_RON)),
             _ => panic!("unknown Home data file: {file}"),
         }
     }
@@ -786,6 +805,30 @@ mod tests {
             assert_eq!(err.file, "pattern_book.ron");
             assert_eq!(err.field, format!("P-PLA-2d.{field}"));
         }
+    }
+    #[test]
+    fn an_event_outside_the_month_is_refused_naming_file_and_field() {
+        let err = data_with(EVENTS_FILE, "day: 19", "day: 50").unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.starts_with("events.ron: proof-hall-failure.day:"),
+            "{text}"
+        );
+    }
+    #[test]
+    fn an_event_on_the_echo_day_is_refused() {
+        let err = data_with(EVENTS_FILE, "day: 19", "day: 35").unwrap_err();
+        assert_eq!(err.file, "events.ron");
+        assert!(err.field.ends_with(".day"), "{err}");
+    }
+    #[test]
+    fn an_events_file_that_does_not_parse_names_the_file_and_the_position() {
+        let err = data_with(EVENTS_FILE, "PayAether(30)", "PayGold(30)").unwrap_err();
+        assert_eq!(
+            (err.file.as_str(), err.field.as_str()),
+            ("events.ron", "(parse)")
+        );
+        assert!(err.message.contains("6:"), "{err}");
     }
     #[test]
     fn builtin_data_holds_the_seven_rows_and_the_start_purse() {
@@ -850,6 +893,7 @@ mod tests {
         fs::write(dir.join("home/home.ron"), home).unwrap();
         fs::write(dir.join("home/pattern_book.ron"), PATTERNS_RON).unwrap();
         fs::write(dir.join("home/tree_pla.ron"), tree).unwrap();
+        fs::write(dir.join("home/events.ron"), EVENTS_RON).unwrap();
         let result = HomeData::from_dir(&dir);
         fs::remove_dir_all(dir).unwrap();
         result

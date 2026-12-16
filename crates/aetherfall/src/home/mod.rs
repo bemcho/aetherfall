@@ -1,10 +1,34 @@
 //! Home entry and the Rock City preview.
 
 mod art {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the typed kit handles and LODs are for the deferred pilot"
+        )
+    )]
+    mod assets;
     pub(super) mod glow;
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the validated catalogue, atlases and label offsets await presentation"
+        )
+    )]
+    mod layout;
     pub(super) mod motion;
+    #[cfg(test)]
+    #[expect(
+        dead_code,
+        reason = "pilot preparation and live LOD updates await the retained baseline"
+    )]
+    mod pilot;
+    pub(super) mod registration;
     pub(super) mod surface;
 }
+mod audio;
 pub mod cards;
 pub mod covenant_scene;
 mod crowd;
@@ -15,9 +39,12 @@ mod preview_light;
 pub mod save_slot;
 mod scene;
 pub(crate) mod script;
+mod sounds;
 mod steam;
 pub mod text;
 mod views;
+
+pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
 
 mod browser;
 pub mod driver;
@@ -45,6 +72,7 @@ mod pick;
 mod reading;
 mod refusal;
 mod tree_wall;
+mod ui_toggle;
 mod walkers;
 mod watch;
 
@@ -67,9 +95,9 @@ use self::{driver::HomeLook, scene::FactionMarks, text::HomeText};
 #[cfg(test)]
 use crate::tests::Scratch;
 
-const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom";
+const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
-const LIVE_TO_BATTLE: &str = "F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+const LIVE_TO_BATTLE: &str = "F1 Hide UI · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 // Leave the top row to the battle clock and tide status, or to the Home date line.
 const BELOW_TOP_ROW_PX: f32 = 52.0;
@@ -79,6 +107,11 @@ pub enum HomeSystems {
     Input,
     Step,
     Sync,
+}
+
+/// Home's light writers run before this set in `PostUpdate`.
+pub(crate) fn table_light_consumers() -> impl SystemSet {
+    art::glow::UpdateGlow
 }
 
 /// What a launch shows at Home: the owner's Rock City preview, or live Home play started with
@@ -105,13 +138,15 @@ impl HomeMode {
 pub struct HomeScene;
 
 /// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
-/// Tender card, the tree wall, the leads card, the Library, the walkers and the schedules used by
-/// Home systems. Live Home play also mounts the clock-driven daylight, the HUD and the start
-/// card's Enter key.
+/// Tender card, the tree wall, the leads card, the Library, the walkers, the F1 key that hides the
+/// windows and the schedules used by Home systems. Live Home play also mounts the clock-driven
+/// daylight, the HUD and the start card's Enter key.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
     escape::add_escape(app);
+    ui_toggle::add_ui_toggle(app);
+    art::registration::add(app, flags.data.as_deref());
     cards::add_cards(app);
     scene::add_sealed_case(app);
     views::add_hall_views(app);
@@ -125,6 +160,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);
+        audio::add_home_audio(app, flags);
         input::add_begin_key(app);
         if driver::writes_the_save(flags) {
             driver::add_save_writer(app);

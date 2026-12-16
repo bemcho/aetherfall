@@ -210,8 +210,13 @@ pub fn at(events: &[(HomeTick, HomeEvent)], tick: HomeTick, event: &HomeEvent) -
     events.contains(&(tick, event.clone()))
 }
 
+/// Opens the card of event `id` now, for tests that need a card off its day (HA 3.19).
+pub fn open_event(sim: &mut HomeSim, id: &str) {
+    sim.open_event(id);
+}
+
 /// Steps `action` at the current tick and asserts it was accepted.
-fn act_accepted(sim: &mut HomeSim, action: HomeAction) {
+pub fn act_accepted(sim: &mut HomeSim, action: HomeAction) {
     let tick = sim.tick();
     let refused = refusal(&act(sim, action.clone()));
     assert_eq!(refused, None, "{action:?} was refused at tick {tick}");

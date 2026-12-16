@@ -108,6 +108,16 @@
         "PLA-2c.Science": SeasonTables(over: 0), // V2 L3426 over Bench 1's hall; C9
     },
     notice_board: (at: (-45, -60)), // V2 L1547 a notice board on the Table; grey-box spot west of the Weigh House, M13 Task 12
+    // Where the town's life gathers, in Table metres (LIFE-04).
+    // Each door will be
+    //   (place: "weigh_house", approach_m: (x, z), sill_m: (x, z), inside_m: (x, z), facing_deg: N)
+    // with `place` as the Place's key and its points in metres from the Place's centre, x east and
+    // z south. `facing_deg` is the door's outward direction as atan2(z, x): 0 points +x (east), 90
+    // points +z (south).
+    town_anchors: (
+        plaza: (centre_m: (40, 100), radius_m: 44), // Compass Plaza, the study value from assets_3d
+        doors: [], // LIFE-05 supplies the Weigh House's and a Bench hall's; LIFE-06 uses them
+    ),
     walkers: (
         count: 200,            // V2 L1529, L1106
         per_hall: 12,          // V2 L1524
@@ -115,7 +125,42 @@
         visible: (dawn_pm: 1000, work_pm: 400, commons_pm: 1000, night_pm: 200),   // V2 L1529: denser in Dawn and Commons; the shares are architect's
         ramp_ticks: 20,        // architect's: 5 s of home time, so a phase change does not pop 120 walkers at once
         hall_loop_offset_m: 4, // architect's: the hall loop runs 4 m outside the hall's walls
-        height_cm: 170,        // architect's
+        life: ( // LIFE-04: households, groups and trips drawn at runtime; owner decisions 2026-12-16. Shares are thousandths; every value is tunable.
+            heights: (
+                adult_cm: (150, 170, 200), // shortest, median, tallest of the usual adults
+                tall_cm: 300,              // owner: up to 3 m; the rare tall tail runs from the usual tallest to here. Door clearance awaits the asset lead's check
+                tall_pm: 20,
+                child_cm: (90, 140),
+                dog_cm: (30, 80),          // at the shoulder
+            ),
+            household_size_pm: (250, 250, 180, 170, 100, 50), // 1 to 6 people
+            group_size_pm: (300, 300, 190, 130, 80),          // 1 to 5 people travelling together
+            child_pm: 350,       // each member after the first adult
+            dog_pm: 250,         // households with a dog
+            mixed_party_pm: 150, // neighbouring households that travel as one party, if 5 or fewer
+            trips: (
+                plaza_pm: 450,   // trips that end in the plaza; the rest end at a stair segment's end
+                hall_pm: 200,
+                detour_pm: 500,  // how much longer than it is a street may seem when a route is drawn
+                pause_s: (1, 3), // at a junction, once the last companion is there
+                lag_cm: 60,      // how far a companion falls behind before a junction
+            ),
+            activities: (
+                greet_pm: 250,
+                play_pm: 600,    // plaza visits of a party with a child or a dog
+                stand_s: (20, 60),
+                greet_s: (4, 10),
+                play_s: (30, 60),
+            ),
+            talk: (
+                turn_s: (2, 6),
+                gap_s: (1, 2),   // quiet after the longest turn
+                silence_pm: 250, // turns nobody takes
+            ),
+            child_near_m: 5,     // from the middle of the child's group
+            play_margin_m: 4,    // from the plaza's edge
+            play_clear_m: 2,     // from the lanes and the plaza's gate
+        ),
     ),
     faction_colours: [         // V2 L1431: faction-colour cloaks; six factions, V2 Frame 8 table (L601 to L606)
         ("Ironcrown", "#C99A3B"),     // battle AC40: Ironcrown brass, its `mark` colour

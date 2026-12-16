@@ -6,7 +6,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 | Lead | Slots | First independent work | Follow-through |
 | --- | ---: | --- | --- |
-| [agent2] | 4 | Delivered R-HALL and the Home look fixes R-LOOK-1 to 3, 5 to 7, 9, 11, 13, 15 and 19. R113, R-LOOK-4, 14 and 16 in flight. R-LOOK-8’s residue waits on a reproduction and owner text. R-LOOK-17 and 18 wait for B108. Packsmith R035–R037 live runs still wait for a network go-ahead, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
+| [agent2] | 4 | Delivered R113 and the Home look fixes R-LOOK-4, 8, 14, 16 and 18. R114 (M17 T1) and R122 (M17 T9 walkers) in flight. R-LOOK-10 waits for R131 and R-LOOK-17 for B108. Packsmith R035–R037 live runs still wait for a network go-ahead, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
 | [agent3] | 4 | Reconcile the M013–M015 pilot with M012 framing. Resume U019 and the M005/U001 reference audit before U003. | Dressed Table M012–M021, Tally R140/R146 and R161–R175, UI comparisons and all U boards. |
 | [agent4] | 3 | Verified and closed B023, B028, B029 and B118–B121. B030 still needs the M3 Task 13 hands-on playtest. B015 awaits approval to repair the template gate, blocking B016 and B017. | B through B116, M011 and the live battle adapters R012–R013, R059 and R063–R065. |
 
@@ -259,7 +259,6 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
 - [ ] **[agent4]** **R059 Supply weighing request to B.** `flow.rs`. `pwq test` → T5 standard start. M12 T8 · 3 Tender. M. Coordinate Home call sites with [agent2].
-- [ ] **[agent2]** **[task/r060-tender-card]** **R060 Wire Tender and case.** `home/cards.rs`. `pwq test` → file choice seals. M12 T9 · 3 Tender. M.
 - [ ] **[agent4]** **R063 Add Back to Table and extra lines via B.** `screens.rs`, `menu.rs`. `pwq test` → battle-only results unchanged. M12 T12 · 3 Tender. M. Serial, results adapter. Coordinate Home call sites with [agent2].
 - [ ] **[agent4]** **R064 Record return in Home.** `home/travel.rs`. `pwq test` → observer applies two lines once. M12 T13 · 3 Tender. M. Live observer, capture and application on return require the live return interface.
 - [ ] **[agent4]** **R065 Expose visor lights and avatar text via B.** `readout.rs`, `data/text.ron`. `pwq verify` → visor. M12 T14 · 3 Tender. M. Coordinate Home call sites with [agent2].
@@ -272,15 +271,11 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ### [M14](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m14-free-use-close.md) · 7 Summary
 
-- [ ] **[agent2]** **[task/r086-close-month]** **R086 Close Month.** `af_home/sim.rs`. `pwq test` → day 46 transition. M14 T6 · 7 Summary. M.
-
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library
 
 - [ ] **[agent2]** **R104 Switch installed slice after M16.** `af_cards/draw.rs`, `pwq.json`. `pwq verify` → home-question-reload on shipped stamp. M15 T16 · 5 Library. M. Serial, needs: R103, R040. Enable shipped checks, switch to `builtin_slice()`, re-record affected logs and staged saves and remove the test-pack walk override.
 
 ### [M22](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m22-news-digest.md) · 2 Tree wall
-
-- [ ] **[agent2]** **R113 Accept digest.** `pwq.json`. `pwq verify` → home-news and home-news-europe with credits. M22 T9 · 2 Tree wall. M. Serial, after M16 before M17. needs: R103, R107.
 
 ### [M17](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m17-town-life-events.md) · 1 Home HUD
 
@@ -317,13 +312,8 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ### Home look defects found in walks and reviews (agent2, 2026-12-15)
 
-- [ ] **[agent2]** **R-LOOK-4 Sealed case at Bench 1's hall reads as a tiny brown box.** `home/scene.rs`, `table.ron` `case_offset_m`. Check its size against MOCK and V2. home-long-count shot, verify fd4d5254, main 01cbf14.
-- [ ] **[agent2]** **R-LOOK-8 Bench panel title says both Benches are free when neither is.** `home/text.rs` `bench_panel_title`, `home/cards.rs` `continue_after_the_say`, `data/home/text.ron`. R-HALL fixed the case with one idle Bench (“Bench n is free”, `bench_panel.title_one`). Still open: with no idle Bench the title reads “Both Benches are free”. `continue_after_the_say` opens the panel unconditionally on day 16, when Bench 2 can still be on a 10-day nets round started by day 15 (`home.ron` `mending_nets` `fixed_to_day` 15) and Bench 1 can be on a job. Needs a reproduction (a log or test with both Benches busy at the Say) and an owner-chosen title for that case. Recheck on main 99f2274, 2026-12-16. S.
 - [ ] **[agent2]** **R-LOOK-10 Plain summary shows comma text and no title.** `home/cards.rs`. The measures read as “Hearth, 55, 57” where MOCK SummaryCard shows a three-row table, and the card has no title. M18 (R131) replaces the card; check it then. home-free-use shots, verify f7f2fefc, main 80b00b7.
-- [ ] **[agent2]** **R-LOOK-14 Test pack's Library page and link disagree on the arXiv ID.** `af_cards/testkit.rs` `card()`. The page cites “arXiv:2401.00003” and shows arXiv ID 2401.00003, but its link is https://arxiv.org/abs/0000.00003, because `source_url` is built from the card ID and the arXiv ID elsewhere. Test-pack data only. Make them agree so the walk's link check matches the page. `home-question-reload-library-from-board.png`, verify 1416f23c, integration 343ad68.
-- [ ] **[agent2]** **R-LOOK-16 Gap: Escape order between open Home panels is undefined.** `home/library.rs` and the Tender, Bench and news panels. Define which panel Escape closes first when the Library is open together with one of them. R102 review, 2026-12-15, launch-r102-library-panel-retry-2-*.
 - [ ] **[agent2]** **R-LOOK-17 Gap: Main menu after the summary draws nothing (needs B108).** `home/cards.rs`. “Main menu” lands on `AppState::Menu`, which has no rows yet, and Escape and F9 are inert, so closing the window is the only way out. Needs B108's menu with “The Table”. R090 review, 3a17822, 2026-12-15. needs: B108.
-- [ ] **[agent2]** **R-LOOK-18 Gap: Home entered without a HomeGame panics.** `home/driver.rs` (lines 279–285 at 3a17822). `HomeGame` is rebuilt only on Menu → Home. Once a battle can start from the menu, Match → Home and Results → Home with no `HomeGame` reach systems that read it and panic. Cover every entry to Home (HA 3.26). R090 review, 3a17822, 2026-12-15.
 
 ### [M19](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m19-cut0-contact-sheet.md) · 9 Token sheet · independent after hash
 

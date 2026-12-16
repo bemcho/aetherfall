@@ -1,4 +1,4 @@
-//! Daylight-driven emission for decorative Table inserts.
+//! Tinted glass and daylight-driven emission for decorative Table inserts.
 
 use bevy::{asset::AssetEventSystems, prelude::*};
 
@@ -8,6 +8,8 @@ const DAY_PM: u32 = 1_000;
 const DAY_GLOW: f32 = 0.35;
 const AMBER: [f32; 3] = [1.0, 0.52, 0.16];
 const TEAL: [f32; 3] = [0.10, 0.65, 0.60];
+const AMBER_GLASS: Color = Color::srgb(0.61, 0.41, 0.24);
+const TEAL_GLASS: Color = Color::srgb(0.22, 0.51, 0.47);
 
 /// Daylight input for decorative emission.
 #[derive(Resource)]
@@ -63,8 +65,8 @@ fn update_glow(
     let teal = emission(TEAL, strength);
     // Keep two shared handles across Home visits so re-entry only rebinds them.
     let shared = shared.get_or_insert_with(|| GlowMaterials {
-        amber: materials.add(insert_material(amber)),
-        teal: materials.add(insert_material(teal)),
+        amber: materials.add(insert_material(AMBER_GLASS, amber)),
+        teal: materials.add(insert_material(TEAL_GLASS, teal)),
     });
     for (handle, emissive) in [(&shared.amber, amber), (&shared.teal, teal)] {
         if let Some(mut material) = materials.get_mut(handle)
@@ -89,10 +91,15 @@ fn emission([red, green, blue]: [f32; 3], strength: f32) -> LinearRgba {
     LinearRgba::rgb(red * strength, green * strength, blue * strength)
 }
 
-fn insert_material(emissive: LinearRgba) -> StandardMaterial {
+fn insert_material(base_color: Color, emissive: LinearRgba) -> StandardMaterial {
     StandardMaterial {
-        base_color: Color::BLACK,
+        base_color,
         emissive,
+        alpha_mode: AlphaMode::Opaque,
+        metallic: 0.0,
+        // A broad, soft dielectric highlight keeps the tint legible in direct light.
+        perceptual_roughness: 0.38,
+        reflectance: 0.40,
         ..default()
     }
 }
@@ -211,14 +218,30 @@ mod tests {
             }
 
             let materials = world.resource::<Assets<StandardMaterial>>();
-            assert_eq!(materials.get(&unlit).unwrap().emissive, unlit_emission);
-            assert_eq!(materials.get(&lit).unwrap().emissive, lit_emission);
+            for (handle, expected) in [(&unlit, unlit_emission), (&lit, lit_emission)] {
+                let indexed = materials.get(handle).unwrap();
+                assert_eq!(indexed.emissive, expected);
+                assert_eq!(indexed.base_color, Color::WHITE);
+            }
+            let amber_glass = materials.get(glow_ids[0]).unwrap();
+            let teal_glass = materials.get(glow_ids[1]).unwrap();
+            assert_eq!(amber_glass.base_color, AMBER_GLASS);
+            assert_eq!(teal_glass.base_color, TEAL_GLASS);
+            assert_ne!(amber_glass.base_color, teal_glass.base_color);
+            for glass in [amber_glass, teal_glass] {
+                assert_ne!(glass.base_color, Color::BLACK);
+                assert!(!glass.unlit);
+                assert_eq!(glass.alpha_mode, AlphaMode::Opaque);
+                assert_eq!(glass.metallic, 0.0);
+                assert_eq!(glass.specular_transmission, 0.0);
+                assert_eq!(glass.diffuse_transmission, 0.0);
+            }
             assert_eq!(
-                materials.get(glow_ids[0]).unwrap().emissive,
+                amber_glass.emissive,
                 LinearRgba::rgb(strength, 0.52 * strength, 0.16 * strength)
             );
             assert_eq!(
-                materials.get(glow_ids[1]).unwrap().emissive,
+                teal_glass.emissive,
                 LinearRgba::rgb(0.10 * strength, 0.65 * strength, 0.60 * strength)
             );
             assert_eq!(world.resource::<ClearColor>().0, sky.0);
@@ -239,9 +262,13 @@ mod tests {
         let windows = [(0, LinearRgba::rgb(4.0, 2.6, 1.2)), (39, LinearRgba::BLACK)].map(
             |(index, emissive)| {
                 let world = app.world_mut();
-                let handle = world
-                    .resource_mut::<Assets<StandardMaterial>>()
-                    .add(insert_material(emissive));
+                let handle =
+                    world
+                        .resource_mut::<Assets<StandardMaterial>>()
+                        .add(StandardMaterial {
+                            emissive,
+                            ..default()
+                        });
                 let id = handle.id();
                 let entity = world
                     .spawn((WindowBox(index), GlowInsert::Amber, MeshMaterial3d(handle)))
