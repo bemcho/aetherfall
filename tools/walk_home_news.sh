@@ -27,19 +27,22 @@ digest='8 rows (6 fields), age 0 days'
 # newest day in Field order (select.rs row_key).
 physorg_link=https://phys.org/news/2026-12-fixture-18.html
 
-# Screen points at 1280x720, as X:Y, derived from the layout code. To confirm on the first queued
-# run. The news panel is 600 px wide and 40% of the window high, 16 px above its bottom edge
-# (news_panel.rs panel_node): x 340-940, y 416-704.
+# Screen points at 1280x720, as X:Y, derived from the layout code and checked against the shots of
+# the first queued run. The news panel is 600 px wide and 40% of the window high, 16 px above its
+# bottom edge (news_panel.rs panel_node): x 340-940, y 416-704.
 tree_wall=930:400       # table.ron TreeWall's footprint at the opening camera, as in walk_home_question.sh
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
 news_switch=739:75      # news_panel.rs spawn_slot: the title row's right button, x 605-874, y 53-97
 panel_close=874:451     # news_panel.rs spawn_panel: the fixed title row's last node, x 833-916, y 429-473
 panel_column=640:584    # news_panel.rs NewsScroll: the scrolling column, x 353-927, y 477-691
-physorg_open=640:626    # news_panel.rs spawn_row: the third row's full-width Open, y 604-648 after scroll_to_physorg
+physorg_open=640:588    # news_panel.rs spawn_row: the third row's full-width Open, y 566-610 after scroll_to_physorg
 
-# Wheel notches of 40 px (news_panel.rs SCROLL_LINE_PX). Three bring the first Phys.org row into the
-# column; thirty pass the end of the digest, where the scroll stops at the footer.
-scroll_to_physorg=-3
+# Wheel notches of 80 px: winit reads an X11 notch's press and its release as a line each, and a line
+# is 40 px (news_panel.rs SCROLL_LINE_PX). The 44 px Open buttons start at y 522 and 633 unscrolled,
+# the second row being 18 px taller for its arXiv sentence, and then every 93 px: the third is at
+# y 726-770. Two notches bring that whole row into the column, its Open 81 px clear of the bottom;
+# thirty pass the end of the digest, where the scroll stops at the footer.
+scroll_to_physorg=-2
 scroll_to_credits=-30
 
 fail() {
