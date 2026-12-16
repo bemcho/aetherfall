@@ -112,6 +112,8 @@ const RIBBON_FLAG_M: Vec3 = Vec3::new(10.0, 4.0, 0.6);
 const PROP_LABEL_ALT_M: f32 = 70.0;
 // The losing Tender is cut in shallower letters (V2 L2073, R86): drawn at half alpha.
 const SHALLOW_LETTERS_ALPHA: f32 = 0.5;
+// The Table's labels belong to the world, so every HUD panel (layer 0 and up) covers them.
+const TABLE_LABEL_LAYER: GlobalZIndex = GlobalZIndex(-1);
 
 #[derive(Component)]
 pub struct TableDeck;
@@ -152,13 +154,7 @@ pub struct SilhouetteView(
 );
 
 #[derive(Component)]
-pub struct PlaceLabel(
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "place identity for Home labels")
-    )]
-    pub Place,
-);
+pub struct PlaceLabel(pub Place);
 
 #[derive(Component)]
 pub struct SilhouetteLabel(
@@ -187,7 +183,8 @@ pub struct LampPost;
 #[derive(Component)]
 pub struct LampSegment(pub u16);
 
-/// The world-anchored plate under the lamp, showing `HudState.lamp.plate`.
+/// The world-anchored plate under the lamp, showing `HudState.lamp.plate`. It is the lamp's only
+/// label in live Home play (V2 L1526, R23).
 #[derive(Component)]
 pub struct LampPlate;
 
@@ -1018,7 +1015,7 @@ fn add_covenant_props(app: &mut App) {
     )
     .add_systems(
         Update,
-        (light_lamp_segments, show_lamp_plate)
+        (light_lamp_segments, show_lamp_plate, hide_lamp_place_label)
             .after(update_hud_state)
             .in_set(HomeSystems::Sync)
             .run_if(resource_exists::<HudState>),
@@ -1062,13 +1059,9 @@ fn spawn_lamp_plate(mut commands: Commands, look: Res<HomeLook>, theme: Res<UiTh
     commands.spawn((
         LampPlate,
         HomeScene,
-        WorldAnchor(south_face),
-        UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
-        widgets::chip_at(
-            Node {
-                position_type: PositionType::Absolute,
-                ..default()
-            },
+        table_label(
+            south_face,
+            Val2::percent(-50.0, 0.0),
             widgets::label(
                 &theme,
                 "",
@@ -1078,6 +1071,16 @@ fn spawn_lamp_plate(mut commands: Commands, look: Res<HomeLook>, theme: Res<UiTh
             ),
         ),
     ));
+}
+
+/// The plate names the lamp, so the lamp's place label leaves the layout. `project_anchors` owns
+/// the label's `Visibility` and would show it again.
+fn hide_lamp_place_label(mut labels: Query<(&PlaceLabel, &mut Node), Added<PlaceLabel>>) {
+    for (label, mut node) in &mut labels {
+        if label.0 == Place::CovenantLamp {
+            node.display = Display::None;
+        }
+    }
 }
 
 fn show_lamp_plate(
@@ -1170,15 +1173,7 @@ fn tally_line_at(point: Vec3, theme: &UiTheme, tally: TallyText) -> impl Bundle 
     );
     (
         HomeScene,
-        WorldAnchor(point),
-        UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
-        widgets::chip_at(
-            Node {
-                position_type: PositionType::Absolute,
-                ..default()
-            },
-            cut,
-        ),
+        table_label(point, Val2::percent(-50.0, 0.0), cut),
         TallyWallLine(tally),
     )
 }
@@ -1543,22 +1538,33 @@ pub(super) fn mesh_box(
     )
 }
 
+/// A one-line label standing on `point`.
 pub(super) fn label_at(point: Vec3, theme: &UiTheme, text: &str, colour: Color) -> impl Bundle {
+    table_label(
+        point,
+        Val2::percent(-50.0, -100.0),
+        widgets::label(
+            theme,
+            text,
+            widgets::SMALL_TEXT_PX,
+            UiFont::BodyMedium,
+            colour,
+        ),
+    )
+}
+
+/// A chip anchored to `point` on the Table, offset by `translation` and drawn below the HUD.
+fn table_label(point: Vec3, translation: Val2, contents: impl Bundle) -> impl Bundle {
     (
         WorldAnchor(point),
-        UiTransform::from_translation(Val2::percent(-50.0, -100.0)),
+        TABLE_LABEL_LAYER,
+        UiTransform::from_translation(translation),
         widgets::chip_at(
             Node {
                 position_type: PositionType::Absolute,
                 ..default()
             },
-            widgets::label(
-                theme,
-                text,
-                widgets::SMALL_TEXT_PX,
-                UiFont::BodyMedium,
-                colour,
-            ),
+            contents,
         ),
     )
 }
@@ -1579,7 +1585,7 @@ mod tests {
     use super::super::{
         covenant_scene::say_homes::{after_the_say, staged_save},
         home_app_mounting,
-        hud::{StackRowButton, add_hud},
+        hud::{HomeHud, StackRowButton, add_hud},
         hud_model::hud_model,
         layout::builtin_table,
     };
@@ -1597,25 +1603,54 @@ mod tests {
     fn table_app(scratch: &Scratch) -> App {
         let mut app = base_app(scratch, &[]);
         add_ui_theme(&mut app);
-        app.add_systems(
-            Startup,
-            |mut commands: Commands,
-             theme: Res<UiTheme>,
-             mut meshes: ResMut<Assets<Mesh>>,
-             mut materials: ResMut<Assets<StandardMaterial>>| {
-                spawn_table(
-                    &mut commands,
-                    &builtin_table(),
-                    &HomeText::builtin().unwrap(),
-                    &MARKS,
-                    &theme,
-                    &mut meshes,
-                    &mut materials,
-                );
-            },
-        );
+        app.add_systems(Startup, spawn_marked_table);
         app.update();
         app
+    }
+
+    fn spawn_marked_table(
+        mut commands: Commands,
+        theme: Res<UiTheme>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut materials: ResMut<Assets<StandardMaterial>>,
+    ) {
+        spawn_table(
+            &mut commands,
+            &builtin_table(),
+            &HomeText::builtin().unwrap(),
+            &MARKS,
+            &theme,
+            &mut meshes,
+            &mut materials,
+        );
+    }
+
+    /// Live Home standing at `sim`: the Table, its ledger-placed props and the HUD.
+    fn live_table_app(sim: HomeSim) -> App {
+        let mut app = home_app_mounting(sim, |app| {
+            add_hud(app);
+            add_sealed_case(app);
+            app.add_systems(OnEnter(AppState::Home), spawn_marked_table);
+        });
+        app.update();
+        app
+    }
+
+    /// The Table labels in the layout that read `words`.
+    fn laid_out_labels(app: &mut App, words: &str) -> Vec<Entity> {
+        let world = app.world_mut();
+        let mut labels = world.query_filtered::<(Entity, &Node, &Children), With<WorldAnchor>>();
+        let world: &World = world;
+        labels
+            .iter(world)
+            .filter(|(_, node, _)| node.display != Display::None)
+            .filter(|(_, _, children)| {
+                world
+                    .get::<Text>(children[0])
+                    .is_some_and(|text| text.0 == words)
+            })
+            .map(|(label, ..)| label)
+            .collect()
     }
 
     fn assert_indices(indices: impl Iterator<Item = u8>, count: u8) {
@@ -2182,6 +2217,49 @@ mod tests {
             .single(world)
             .unwrap()[0];
         assert_eq!(world.get::<Text>(plate).unwrap().0, "Out");
+    }
+
+    #[test]
+    fn the_covenant_lamp_has_one_label_its_plate_in_live_home() {
+        let mut app = live_table_app(home());
+        let labels = laid_out_labels(&mut app, "Covenant lamp");
+        assert_eq!(labels.len(), 1);
+        assert!(app.world().get::<LampPlate>(labels[0]).is_some());
+        assert_eq!(laid_out_labels(&mut app, "Vault").len(), 1);
+    }
+
+    #[test]
+    fn the_covenant_lamp_keeps_its_place_label_where_no_plate_hangs() {
+        let scratch = Scratch::new("table-lamp-label");
+        let mut app = table_app(&scratch);
+        let labels = laid_out_labels(&mut app, "Covenant lamp");
+        assert_eq!(labels.len(), 1);
+        assert!(app.world().get::<PlaceLabel>(labels[0]).is_some());
+    }
+
+    #[test]
+    fn every_table_label_is_drawn_below_every_hud_panel() {
+        // After the Say the Tally Wall's line hangs too, beside the place labels and the plate.
+        let mut app = live_table_app(staged_save("say_people_win"));
+        assert_eq!(count::<TallyWallLine>(&mut app), 1);
+        let world = app.world_mut();
+        let layer = |z: Option<&GlobalZIndex>| z.map_or(0, |z| z.0);
+        let top_label = world
+            .query_filtered::<Option<&GlobalZIndex>, With<WorldAnchor>>()
+            .iter(world)
+            .map(layer)
+            .max()
+            .expect("the Table has labels");
+        let lowest_panel = world
+            .query_filtered::<Option<&GlobalZIndex>, (With<HomeHud>, Without<ChildOf>)>()
+            .iter(world)
+            .map(layer)
+            .min()
+            .expect("live Home has HUD panels");
+        assert!(
+            top_label < lowest_panel,
+            "labels reach layer {top_label}, panels start at {lowest_panel}"
+        );
     }
 
     /// Home with Long Count proved at the dusk of day 10 and the Tender card open, nothing filed.
