@@ -181,8 +181,18 @@ pub fn run_to_close(sim: &mut HomeSim) {
 
 /// The same home with `aether` in the purse, reloaded through its save on its own pack (HA 3.19).
 pub fn with_purse(sim: &HomeSim, aether: Aether60) -> HomeSim {
+    reloaded_with(sim, |ledger| ledger.aether = aether)
+}
+
+/// Writes the measures with no cause line and no event, for tests and staging only (HA 3.19).
+pub fn set_measures(sim: &mut HomeSim, measures: Measures) {
+    *sim = reloaded_with(sim, |ledger| ledger.measures = measures);
+}
+
+/// The same home reloaded through its save on its own pack, its ledger changed by `edit`.
+fn reloaded_with(sim: &HomeSim, edit: impl FnOnce(&mut Ledger)) -> HomeSim {
     let mut save = sim.save();
-    save.state.ledger.aether = aether;
+    edit(&mut save.state.ledger);
     HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned())
         .unwrap_or_else(|e| panic!("{e}"))
 }
@@ -678,6 +688,15 @@ mod tests {
         let other = with_purse(&sim, aether(100));
         assert_eq!(other.ledger().aether, aether(100));
         assert_eq!(other.tick(), sim.tick());
+    }
+
+    #[test]
+    fn set_measures_writes_only_the_measures() {
+        let mut sim = home();
+        let mut expected = state_of(&sim);
+        expected.ledger.measures = measures(0, 100, 50);
+        set_measures(&mut sim, measures(0, 100, 50));
+        assert_eq!(state_of(&sim), expected);
     }
 
     #[test]
