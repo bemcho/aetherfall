@@ -34,8 +34,10 @@ use super::{
     news_fetch::{FetchEnd, FetchRequests, NewsFetch},
     text::HomeText,
     tree_wall::NewsSlot,
-    ui_toggle::{HomeWindows, home_ui_shown},
+    ui_toggle::{HeaderIsFull, HomeWindows, OpenInFull, WindowsInFull, home_ui_shown},
 };
+
+const NEWS_WINDOW: Draggable = Draggable("news");
 
 /// The panel's width: a small digest beside the tree wall, not a screen of its own (NEWS 3).
 const PANEL_WIDTH_PX: f32 = 600.0;
@@ -591,7 +593,8 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
             NewsPanel,
             HomeScene,
             ClosesOnEscape,
-            Draggable("news"),
+            NEWS_WINDOW,
+            HeaderIsFull,
             GlobalZIndex(NEWS_LAYER + 1),
             widgets::dialog_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
@@ -824,8 +827,10 @@ fn log_shown(shown: &Shown) {
     info!("Home news: shown {rows} rows ({field_count} fields), age {age} days{quiet}");
 }
 
-/// Reopens the panel, once the first visit's copy has been closed (NEWS 3).
+/// Reopens the panel, once the first visit's copy has been closed (NEWS 3), and brings one the
+/// player put away back in full.
 fn on_news_button(_activate: On<Activate>, mut ui: NewsUi, state: Res<NewsState>) {
+    ui.commands.trigger(OpenInFull(NEWS_WINDOW));
     if ui.panels.is_empty() {
         let look = PanelLook::new(&ui.theme, &ui.text);
         spawn_panel(&mut ui.commands, look, &state);
@@ -908,14 +913,15 @@ fn button_display(state: &NewsState) -> Display {
     }
 }
 
-/// The Settings screen's Escape writer skips while a news panel exists, so Esc only closes the
-/// panel (HARCH 3.26, M22-A9). Esc does not close a panel F1 hides, so Pause can open over one,
-/// and its Settings row must still work.
+/// The Settings screen's Escape writer skips while a news panel shows in full, so Esc only closes
+/// the panel (HARCH 3.26, M22-A9). Esc does not close a panel the player put away, so Pause can open
+/// over one, and its Settings row must still work.
 pub(crate) fn no_news_panel(
-    panels: Query<(), With<NewsPanel>>,
+    panels: Query<Entity, With<NewsPanel>>,
+    in_full: WindowsInFull,
     windows: Option<Res<HomeWindows>>,
 ) -> bool {
-    panels.is_empty() || !home_ui_shown(windows)
+    !home_ui_shown(windows) || !panels.iter().any(|panel| in_full.shows_panel(panel))
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -948,6 +954,7 @@ mod tests {
     use super::*;
     use crate::home::escape;
     use crate::home::library::{LibraryPanel, OpenLibrary};
+    use crate::home::ui_toggle::fixtures::{Showing, put_away, showing};
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, base_app, key, launch_app_with, tap};
     use crate::ui_theme::add_ui_theme;
@@ -1562,6 +1569,31 @@ mod tests {
         app.update();
         assert!(has_news_panel(&mut app), "the first visit opens the panel");
         (app, scratch)
+    }
+
+    #[test]
+    fn the_news_button_shows_a_put_away_panel_in_full() {
+        let (mut app, _scratch) = launched_on_the_news("put-away");
+        let panel = panel_root(&mut app);
+        for away in [Showing::Minimized, Showing::Hidden] {
+            put_away(&mut app, "news", away);
+            click_news_button(&mut app);
+            app.update();
+            assert_eq!(showing(&mut app, "news"), Showing::InFull);
+            assert_eq!(panel_root(&mut app), panel);
+        }
+    }
+
+    #[test]
+    fn esc_over_a_put_away_panel_opens_pause() {
+        for away in [Showing::Minimized, Showing::Hidden] {
+            let (mut app, _scratch) = launched_on_the_news(&format!("esc-{away:?}"));
+            put_away(&mut app, "news", away);
+
+            tap(&mut app, KeyCode::Escape);
+            assert!(has_news_panel(&mut app));
+            assert_eq!(phase(&app), MatchPhase::PauseMenu);
+        }
     }
 
     fn open_the_library(app: &mut App) {

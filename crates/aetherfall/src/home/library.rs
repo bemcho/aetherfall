@@ -34,6 +34,7 @@ use super::{
     pick::HomeSelection,
     reading::{LabelPillKind, LeadView, PageLine, card_page, lead_view},
     text::{HomeText, bench_title, play_name, question_label},
+    ui_toggle::{HoldsTheClock, OpenInFull, WindowButtonsSlot},
 };
 use crate::{
     AppState,
@@ -42,6 +43,9 @@ use crate::{
     ui_theme::{ButtonLook, PILL_RADIUS, SURFACE_BORDER_PX, UiFont, UiTheme, card_spec, surface},
     widgets::{self, Draggable, WindowHeader},
 };
+
+const LEADS_WINDOW: Draggable = Draggable("leads");
+const LIBRARY_WINDOW: Draggable = Draggable("library");
 
 // Look values from MOCK TrialLeads: the card's width, the gap between its columns and their
 // padding, and the play name's size. The title is Board 11's dialog title.
@@ -159,15 +163,16 @@ fn put_the_leads_aside_on_escape(_escape: On<EscapePressed>, mut view: ResMut<Le
 }
 
 /// A click on the hall of the question's Bench, or on any hall while the question is stopped,
-/// shows the card again. The click that places a shelf disarms the shelf tool; it selects nothing,
+/// shows the card again, in full. The click that places a shelf disarms the shelf tool; it selects nothing,
 /// so it does not count.
 fn show_the_leads_again_on_a_hall_click(
     selection: Res<HomeSelection>,
     tool: Res<ShelfTool>,
     game: Res<HomeGame>,
     mut view: ResMut<LeadsView>,
+    mut commands: Commands,
 ) {
-    if !view.hidden || !selection.is_changed() || tool.is_changed() {
+    if !selection.is_changed() || tool.is_changed() {
         return;
     }
     let Some(Place::BenchHall(clicked)) = selection.place else {
@@ -177,6 +182,7 @@ fn show_the_leads_again_on_a_hall_click(
         .is_some_and(|(_, project)| project.bench.is_none_or(|bench| bench == clicked));
     if at_its_hall {
         view.hidden = false;
+        commands.trigger(OpenInFull(LEADS_WINDOW));
     }
 }
 
@@ -338,7 +344,8 @@ fn spawn_leads_card(commands: &mut Commands, look: &CardLook, card: LeadsCard) {
             widgets::panel_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(CARD_Z),
-            Draggable("leads"),
+            LEADS_WINDOW,
+            HoldsTheClock,
         ))
         .insert(Pickable::default())
         .observe(put_the_leads_aside_on_escape)
@@ -603,6 +610,7 @@ fn open_the_library(
         theme: &theme,
         text: &look.text,
     };
+    commands.trigger(OpenInFull(LIBRARY_WINDOW));
     spawn_library(&mut commands, &look, LibraryPanel::opened_on(card));
 }
 
@@ -647,7 +655,7 @@ fn spawn_library(commands: &mut Commands, look: &CardLook, panel: LibraryPanel) 
             widgets::dialog_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(LIBRARY_Z),
-            Draggable("library"),
+            LIBRARY_WINDOW,
         ))
         .observe(despawn_on_escape)
         .with_children(|face| {
@@ -670,7 +678,7 @@ fn spawn_library_heading(face: &mut ChildSpawnerCommands, look: &CardLook) {
     face.spawn((WindowHeader, bar)).with_children(|bar| {
         bar.spawn(look.title(look.text.line("library.title"), TITLE_PX));
         bar.spawn(look.quiet(look.text.line("library.place")));
-        bar.spawn((gap, Pickable::IGNORE));
+        bar.spawn((gap, WindowButtonsSlot, Pickable::IGNORE));
         let close = look.text.line("library.close");
         bar.spawn(widgets::secondary_button(look.theme, close, CloseLibrary))
             .observe(close_the_library);
@@ -1560,6 +1568,10 @@ mod tests {
         home::{
             driver::{HomePack, HomeSpeed},
             home_app_mounting, reach_tick,
+            ui_toggle::{
+                add_ui_toggle,
+                fixtures::{Showing, put_away, showing},
+            },
         },
         tests::tap,
         widgets::ui_fixtures::{header_of, window_named},
@@ -1640,6 +1652,19 @@ mod tests {
         let mut pack = test_pack();
         pack.cards.retain(|card| card.id != id);
         pack
+    }
+
+    #[test]
+    fn a_hall_click_shows_a_put_away_leads_card_in_full() {
+        let mut app = leads_app(at_the_trial(test_pack()));
+        add_ui_toggle(&mut app);
+        app.update();
+        for away in [Showing::Minimized, Showing::Hidden] {
+            put_away(&mut app, "leads", away);
+            click_hall(&mut app, BenchId(0));
+            app.update();
+            assert_eq!(showing(&mut app, "leads"), Showing::InFull);
+        }
     }
 
     #[test]
@@ -1910,6 +1935,10 @@ mod panel_tests {
             home_app_mounting,
             hud::{ProvedLineButton, add_hud},
             live_home_app,
+            ui_toggle::{
+                add_ui_toggle,
+                fixtures::{Showing, put_away, showing},
+            },
         },
         tests::{Scratch, tap},
         widgets::ui_fixtures::{header_of, window_named},
@@ -2369,6 +2398,18 @@ mod panel_tests {
         let close = only::<CloseLibrary>(&mut app);
         let header = header_of(&mut app, panel);
         assert_eq!(app.world().get::<ChildOf>(close).unwrap().parent(), header);
+    }
+
+    #[test]
+    fn the_library_the_player_opens_again_shows_in_full() {
+        let mut app = library_app(day_one());
+        add_ui_toggle(&mut app);
+        open_on(&mut app, None);
+        for away in [Showing::Minimized, Showing::Hidden] {
+            put_away(&mut app, "library", away);
+            open_on(&mut app, None);
+            assert_eq!(showing(&mut app, "library"), Showing::InFull);
+        }
     }
 
     #[test]
