@@ -134,6 +134,7 @@ pub fn add_walkers(app: &mut App) {
             )
                 .chain()
                 .in_set(HomeSystems::Sync)
+                .run_if(resource_exists::<StreetLife>)
                 .run_if(resource_exists::<HomeGame>),
         );
 }
