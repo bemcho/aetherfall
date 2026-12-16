@@ -6,7 +6,7 @@ use af_home::{
 };
 use af_sim::ids::{Faction, IslandId};
 use gt_camera::Orbit;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
@@ -14,12 +14,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::crowd::{TICKS_PER_PHASE, WalkerRules};
 use crate::{camera, pick::DeckRect};
 
 const TABLE_RON: &str = include_str!("../../../../data/home/table.ron");
 // Home zoom range (V2 L1324, M9 Task 7).
 const MIN_TABLE_ZOOM_M: i32 = 200;
 const MAX_TABLE_ZOOM_M: i32 = 2_400;
+// The steward's faction, whose colours the Bench hall crews wear (V2 L1431, L1535).
+const HALL_CREW_FACTION: &str = "Tidewardens";
+const FACTION_COUNT: usize = 6; // V2 L601-L606
 
 #[derive(Debug)]
 pub enum TableLayoutError {
@@ -91,6 +95,36 @@ pub struct TableLayout {
     pub event_places: BTreeMap<String, Place>,
     pub covenant_props: BTreeMap<String, CovenantPropLayout>,
     pub notice_board: NoticeBoardLayout,
+    pub walkers: WalkerRules,
+    /// Each faction's name and cloak colour, as sRGB from 0 to 1.
+    #[serde(deserialize_with = "named_colours")]
+    pub faction_colours: Vec<(String, [f32; 3])>,
+}
+
+/// Reads `(name, "#RRGGBB")` pairs. The refusal names the entry.
+fn named_colours<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<(String, [f32; 3])>, D::Error> {
+    Vec::<(String, String)>::deserialize(deserializer)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, colour))| match srgb(&colour) {
+            Some(srgb) => Ok((name, srgb)),
+            None => Err(D::Error::custom(format!(
+                "faction_colours[{index}]: expected #RRGGBB"
+            ))),
+        })
+        .collect()
+}
+
+/// The sRGB channels of `#RRGGBB`, from 0 to 1.
+fn srgb(colour: &str) -> Option<[f32; 3]> {
+    let digits = colour.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, red, green, blue] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    Some([red, green, blue].map(|channel| f32::from(channel) / 255.0))
 }
 
 /// Where and how a covenant use's prop stands on the Table (HA 4.6), keyed by use id.
@@ -343,6 +377,18 @@ impl TableLayout {
         [0, 1].map(|axis| hall[axis].saturating_add(offset[axis]))
     }
 
+    /// The entry of `faction_colours` the Bench hall crews wear; loading checks there is one.
+    pub fn hall_crew_cloak(&self) -> usize {
+        self.hall_crew_colour()
+            .unwrap_or_else(|| panic!("table.ron: faction_colours: missing {HALL_CREW_FACTION}"))
+    }
+
+    fn hall_crew_colour(&self) -> Option<usize> {
+        self.faction_colours
+            .iter()
+            .position(|(faction, _)| faction == HALL_CREW_FACTION)
+    }
+
     fn validate(&self) -> Result<(), TableLayoutError> {
         if self.deck.size_m.iter().any(|&size| size <= 0) {
             return Err(table_error("deck.size_m", "dimensions must be positive"));
@@ -377,7 +423,9 @@ impl TableLayout {
         self.validate_hud_layout()?;
         self.validate_bench_scene(&deck)?;
         self.validate_shelf_box()?;
-        self.validate_covenant_props(&deck)
+        self.validate_covenant_props(&deck)?;
+        self.validate_walkers()?;
+        self.validate_faction_colours()
     }
 
     fn validate_places(&self) -> Result<(), TableLayoutError> {
@@ -455,11 +503,7 @@ impl TableLayout {
             ("vault.light.range_m", self.vault.light.range_m),
             ("watch_stair.steps", i32::from(self.watch_stair.steps)),
         ])?;
-        let colour = &self.vault.light.colour;
-        if !colour
-            .strip_prefix('#')
-            .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        {
+        if srgb(&self.vault.light.colour).is_none() {
             return Err(table_error("vault.light.colour", "expected #RRGGBB"));
         }
         self.vault.validate_cards()?;
@@ -558,6 +602,65 @@ impl TableLayout {
         } else {
             Err(table_error(field, format!("unknown place {}", place.key())))
         }
+    }
+
+    /// The street walkers have a street to walk, and no rule leaves them still or countless.
+    fn validate_walkers(&self) -> Result<(), TableLayoutError> {
+        if self.stair_segments.is_empty() {
+            return Err(table_error(
+                "stair_segments",
+                "the street walkers need at least one segment",
+            ));
+        }
+        let rules = &self.walkers;
+        for (field, value) in [
+            ("count", u32::from(rules.count)),
+            ("per_hall", u32::from(rules.per_hall)),
+            ("speed_cm_s", rules.speed_cm_s),
+            ("ramp_ticks", rules.ramp_ticks),
+            ("height_cm", rules.height_cm),
+        ] {
+            if value == 0 {
+                return Err(table_error(format!("walkers.{field}"), "must be positive"));
+            }
+        }
+        if rules.ramp_ticks > TICKS_PER_PHASE {
+            return Err(table_error(
+                "walkers.ramp_ticks",
+                format!("must fit in a phase of {TICKS_PER_PHASE} ticks"),
+            ));
+        }
+        let visible = &rules.visible;
+        for (field, share_pm) in [
+            ("dawn_pm", visible.dawn_pm),
+            ("work_pm", visible.work_pm),
+            ("commons_pm", visible.commons_pm),
+            ("night_pm", visible.night_pm),
+        ] {
+            if share_pm > 1_000 {
+                return Err(table_error(
+                    format!("walkers.visible.{field}"),
+                    "must be at most 1000",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// One cloak colour for each faction, the hall crews' among them.
+    fn validate_faction_colours(&self) -> Result<(), TableLayoutError> {
+        let field = "faction_colours";
+        let count = self.faction_colours.len();
+        if count != FACTION_COUNT {
+            return Err(table_error(
+                field,
+                format!("expected {FACTION_COUNT} entries, found {count}"),
+            ));
+        }
+        if self.hall_crew_colour().is_none() {
+            return Err(table_error(field, format!("missing {HALL_CREW_FACTION}")));
+        }
+        Ok(())
     }
 
     /// Every slice use has a prop that stands on the deck, and the notice board stands there too.
@@ -1917,5 +2020,87 @@ mod tests {
             error.starts_with("table.ron: (parse):") && error.contains("rig_cols"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn the_builtin_table_has_the_m17_walkers() {
+        let rules = builtin_table().walkers;
+        assert_eq!((rules.count, rules.per_hall), (200, 12)); // V2 L1529, L1524
+        assert!((rules.speed_m_s() - 1.4).abs() < 1e-6);
+        assert!((rules.height_m() - 1.7).abs() < 1e-6);
+        assert_eq!((rules.ramp_ticks, rules.hall_loop_offset_m), (20, 4));
+    }
+
+    #[test]
+    fn malformed_walker_rules_name_their_field() {
+        for (original, replacement, field) in [
+            ("count: 200", "count: 0", "walkers.count"),
+            ("per_hall: 12", "per_hall: 0", "walkers.per_hall"),
+            ("speed_cm_s: 140", "speed_cm_s: 0", "walkers.speed_cm_s"),
+            ("ramp_ticks: 20", "ramp_ticks: 0", "walkers.ramp_ticks"),
+            ("ramp_ticks: 20", "ramp_ticks: 61", "walkers.ramp_ticks"),
+            ("height_cm: 170", "height_cm: 0", "walkers.height_cm"),
+            ("work_pm: 400", "work_pm: 1001", "walkers.visible.work_pm"),
+        ] {
+            let error = refusal_of(original, replacement);
+            assert!(
+                error.starts_with(&format!("table.ron: {field}:")),
+                "{error}"
+            );
+        }
+    }
+
+    /// Why the built-in Table is refused with `original` replaced.
+    fn refusal_of(original: &str, replacement: &str) -> String {
+        assert!(TABLE_RON.contains(original), "{original}");
+        parse_table(&TABLE_RON.replace(original, replacement))
+            .unwrap_err()
+            .to_string()
+    }
+
+    // M17 Task 9's `the_battle_factions_cloaks_are_their_mark_colours` waits for battle M8: the
+    // app has no `TextData::faction(f).mark` yet to hold the Ironcrown and Tidewardens cloaks
+    // against. The pylon tints in `scene.rs` are placeholders in other colours.
+
+    #[test]
+    fn cloak_colours_are_read_as_srgb_fractions() {
+        let table = builtin_table();
+        let (name, rust) = &table.faction_colours[table.hall_crew_cloak()];
+        assert_eq!(name, "Tidewardens");
+        assert_eq!(
+            *rust,
+            [181.0, 84.0, 45.0].map(|channel: f32| channel / 255.0)
+        ); // #B5542D
+    }
+
+    #[test]
+    fn a_faction_colours_list_without_six_entries_is_refused() {
+        let error = parse_table(&without_lines_containing("\"Vesper\""))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "table.ron: faction_colours: expected 6 entries, found 5"
+        );
+    }
+
+    #[test]
+    fn a_faction_colours_list_without_the_hall_crews_faction_is_refused() {
+        assert_eq!(
+            refusal_of("\"Tidewardens\"", "\"Tidewarden\""),
+            "table.ron: faction_colours: missing Tidewardens"
+        );
+    }
+
+    #[test]
+    fn a_cloak_colour_without_its_hash_is_refused() {
+        for colour in ["\"7E62A8\"", "\"#7E62A\"", "\"#7E62AG\""] {
+            let error = refusal_of("\"#7E62A8\"", colour);
+            assert!(error.starts_with("table.ron:"), "{error}");
+            assert!(
+                error.contains("faction_colours[3]: expected #RRGGBB"),
+                "{error}"
+            );
+        }
     }
 }
