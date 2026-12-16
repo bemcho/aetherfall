@@ -388,11 +388,11 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
             drop_a_closed_month.run_if(resource_exists::<HomeGame>),
         )
         .add_systems(
-            OnTransition {
-                exited: AppState::Menu,
-                entered: AppState::Home,
-            },
-            open_the_month_for_the_table.run_if(not(resource_exists::<HomeGame>)),
+            StateTransition,
+            open_the_month_for_the_table
+                .in_set(TransitionSchedules::<AppState>::default())
+                .run_if(in_state(AppState::Home))
+                .run_if(not(resource_exists::<HomeGame>)),
         )
         .configure_sets(Update, HomeSystems::Input.run_if(not(replaying)))
         .add_systems(
@@ -436,9 +436,9 @@ fn drop_a_closed_month(mut commands: Commands, game: Res<HomeGame>) {
     }
 }
 
-/// "The Table" from the menu with no `HomeGame` (M14 Task 10, HA 3.26): Home is built as at
+/// Home entered from any state with no `HomeGame` (M14 Task 10, HA 3.26): Home is built as at
 /// start-up, from the same flags, pack and save path, so `--continue` reopens the save, and a closed
-/// save starts a new Month. It runs between leaving the menu and entering Home, so every
+/// save starts a new Month. It runs between leaving the old state and entering Home, so every
 /// `OnEnter(Home)` system finds the Month and what opening the save found. The old Month's
 /// alerts go with it. Home's build errors are fatal here as at start-up.
 fn open_the_month_for_the_table(world: &mut World) {
@@ -2576,12 +2576,16 @@ mod tests {
         assert_eq!(fs::read_to_string(&save).unwrap(), before);
     }
 
-    /// The menu has no rows on this base: "The Table" is the move to Home it makes (R075).
-    fn choose_the_table(app: &mut App) {
+    fn go_to(app: &mut App, state: AppState) {
         app.world_mut()
             .resource_mut::<NextState<AppState>>()
-            .set(AppState::Home);
+            .set(state);
         app.update();
+    }
+
+    /// The menu has no rows on this base: "The Table" is the move to Home it makes (R075).
+    fn choose_the_table(app: &mut App) {
+        go_to(app, AppState::Home);
     }
 
     fn state(app: &App) -> AppState {
@@ -2629,6 +2633,47 @@ mod tests {
         assert_eq!(count::<SummaryDialog>(&mut app), 0);
         // The closed save stays until the new Month's first save replaces it.
         assert!(closed(&save));
+    }
+
+    /// Leaves a closed Month for the menu, which drops it, then enters Home from `source`.
+    fn assert_home_entered_from_opens_a_new_month(source: AppState) {
+        let scratch = Scratch::new(&format!("home-entered-from-{source:?}"));
+        let save = closed_save(&scratch);
+        let args = [
+            "--home",
+            "--continue",
+            "--home-save",
+            save.to_str().unwrap(),
+        ];
+        let mut app = launch_app_with(&scratch, &args, |_| {});
+        frames(&mut app, 2);
+        stand_at(&mut app, loaded(&save), HomeSpeed::Paused);
+        go_to(&mut app, AppState::Menu);
+        go_to(&mut app, source);
+        assert_eq!(state(&app), source);
+        assert!(!app.world().contains_resource::<HomeGame>());
+
+        go_to(&mut app, AppState::Home);
+        assert_eq!(state(&app), AppState::Home);
+        assert!(!app.world().contains_resource::<OpenedNotice>());
+        let sim = &game(&app).sim;
+        assert!(sim.tick() <= 1 && sim.day() == 1);
+        assert!(!sim.ledger().closed);
+    }
+
+    #[test]
+    fn home_entered_from_loading_without_a_month_opens_one() {
+        assert_home_entered_from_opens_a_new_month(AppState::Loading);
+    }
+
+    #[test]
+    fn home_entered_from_the_match_without_a_month_opens_one() {
+        assert_home_entered_from_opens_a_new_month(AppState::Match);
+    }
+
+    #[test]
+    fn home_entered_from_the_results_without_a_month_opens_one() {
+        assert_home_entered_from_opens_a_new_month(AppState::Results);
     }
 
     fn the_one<C: Component>(app: &mut App) -> Entity {
