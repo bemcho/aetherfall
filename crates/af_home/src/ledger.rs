@@ -1,5 +1,6 @@
 use crate::{
     command::Prompt,
+    events::Pending,
     ids::{BenchId, PerFaction, PlotId, ProjectId},
     measures::{BuildFrom, CauseLine, Measures},
     question::QuestionJob,
@@ -62,6 +63,10 @@ pub struct Ledger {
     pub draws: BTreeMap<(Field, u8), u32>,
     /// Card ids shown as leads or proved.
     pub cards_met: BTreeSet<String>,
+    // M17. Timed event effects still to come or to end.
+    pub pending: Vec<Pending>,
+    /// (event id, choice id), in answer order.
+    pub events_done: Vec<(String, String)>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum DiscoveryState {

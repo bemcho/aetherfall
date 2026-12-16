@@ -116,6 +116,8 @@ impl HomeSim {
             question: None,
             draws: Default::default(),
             cards_met: Default::default(),
+            pending: vec![],
+            events_done: vec![],
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state, pack))

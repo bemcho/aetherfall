@@ -9,7 +9,7 @@ use af_sim::trace::hash_line;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt::Write as _;
 
-pub const HOME_LAYOUT_VERSION: u32 = 7;
+pub const HOME_LAYOUT_VERSION: u32 = 8;
 const PREFIX: &str = "aetherfall-home-log 1 data=";
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct HomeLog {

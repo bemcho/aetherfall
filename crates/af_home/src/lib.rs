@@ -5,6 +5,7 @@ pub mod command;
 pub mod covenant;
 pub mod data;
 pub mod docket;
+pub mod events;
 pub mod ids;
 pub mod jobs;
 pub mod ledger;
