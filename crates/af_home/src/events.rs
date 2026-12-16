@@ -5,7 +5,7 @@ use crate::{
     command::{HomeEvent, HomeRefusal, Prompt},
     data::{EVENTS_FILE, HomeData, HomeDataError},
     ids::{BenchId, ProjectId},
-    ledger::{AwayReason, HomeState, Ledger, Project},
+    ledger::{Away, AwayReason, HomeState, Ledger, Project},
     measures::Cause,
     purse,
     time::{BenchDays, Day},
@@ -198,7 +198,7 @@ pub(crate) fn answer(
 ) -> Result<(), HomeRefusal> {
     check_answer(state, data, id, choice, bench, project)?;
     for effect in &open_choice(&state.ledger, data, id, choice)?.effects {
-        apply_effect(state, effect, project)?;
+        apply_effect(state, events, effect, bench, project)?;
     }
     let ledger = &mut state.ledger;
     ledger.prompts.retain(|prompt| *prompt != card(id));
@@ -212,20 +212,63 @@ pub(crate) fn answer(
 
 fn apply_effect(
     state: &mut HomeState,
+    events: &mut Vec<HomeEvent>,
     effect: &EventEffect,
-    picked: Option<ProjectId>,
+    bench: Option<BenchId>,
+    project: Option<ProjectId>,
 ) -> Result<(), HomeRefusal> {
     match *effect {
         EventEffect::PayAether(amount) => purse::pay(state, aether(amount.into()))?,
         EventEffect::LoseBenchDaysMostProgress(days) => lose_bench_days(&mut state.ledger, days),
-        EventEffect::AddBenchDays(days) => add_bench_days(&mut state.ledger, picked, days),
+        EventEffect::AddBenchDays(days) => add_bench_days(&mut state.ledger, project, days),
         EventEffect::Nothing => {}
-        EventEffect::BenchAway { .. } => todo!("M17 Task 3"),
+        EventEffect::BenchAway {
+            days,
+            reason,
+            pay_on_return_aether,
+        } => {
+            let bench = bench.expect("a checked answer that sends a Bench away names it");
+            let pay_on_return = aether(pay_on_return_aether.into());
+            send_away(state, events, bench, days, reason, pay_on_return);
+        }
         EventEffect::MeasureOn { .. }
         | EventEffect::IncomeUntil { .. }
         | EventEffect::MeasureUntil { .. } => todo!("M17 Task 4"),
     }
     Ok(())
+}
+
+/// `bench` keeps its project and misses `days` dusks, today's the first (HA 3.4).
+pub(crate) fn send_away(
+    state: &mut HomeState,
+    events: &mut Vec<HomeEvent>,
+    bench: BenchId,
+    days: u16,
+    reason: AwayReason,
+    pay_on_return: Aether60,
+) {
+    let back_on = state.ledger.day + days;
+    state.ledger.benches[usize::from(bench.0)].away = Some(Away {
+        back_on,
+        reason,
+        pay_on_return,
+    });
+    events.push(HomeEvent::BenchAway { bench, back_on });
+}
+
+/// Each Bench due today is back and is paid for its time away, Bench 1 first.
+pub(crate) fn benches_back_at_dawn(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
+    let ledger = &mut state.ledger;
+    let today = ledger.day;
+    for bench in &mut ledger.benches {
+        if let Some(away) = bench.away.take_if(|away| away.back_on == today) {
+            ledger.aether += away.pay_on_return;
+            events.push(HomeEvent::BenchBack {
+                bench: bench.id,
+                paid: away.pay_on_return,
+            });
+        }
+    }
 }
 
 /// The project with the most progress loses up to `days`; with none running, nothing is lost.
@@ -451,10 +494,12 @@ mod tests {
     use super::*;
     use crate::{
         command::{HomeAction, HomeCommand},
+        docket,
         jobs::JobChoice,
+        ledger::Bench,
         sim::HomeSim,
         testkit::{self, act, act_accepted, act_nothing, run_to_dawn, run_to_tick},
-        time::dusk_of,
+        time::{dawn_of, dusk_of},
     };
     use af_cards::use_row::Area;
     use af_sim::{ids::Faction, outcome::EndReason};
@@ -980,5 +1025,236 @@ mod tests {
             answer_action("proof-hall-failure", "pay", None, None),
             HomeRefusal::Blocked,
         );
+    }
+
+    /// Nursing: 3 days away, unpaid (V2 L1571).
+    fn nurse(bench: BenchId) -> HomeAction {
+        answer_action("fever-on-a-terrace", "nurse", Some(bench), None)
+    }
+
+    /// The lantern nets: 3 days away, paid 45 Aether on return (V2 L1575).
+    fn lantern_nets(bench: BenchId) -> HomeAction {
+        answer_action("lantern-bloom", "nets", Some(bench), None)
+    }
+
+    /// The Benches that `events` bring back, with what each is paid.
+    fn benches_back(events: &[HomeEvent]) -> Vec<(BenchId, Aether60)> {
+        let returns = events.iter().filter_map(|event| match event {
+            HomeEvent::BenchBack { bench, paid } => Some((*bench, *paid)),
+            _ => None,
+        });
+        returns.collect()
+    }
+
+    fn banked_at_dusk(events: &[HomeEvent]) -> Aether60 {
+        let banked = events.iter().filter_map(|event| match event {
+            HomeEvent::Dusk { banked } => Some(*banked),
+            _ => None,
+        });
+        banked.sum()
+    }
+
+    fn projected_end(sim: &HomeSim, project: ProjectId) -> Option<Day> {
+        docket::projected_end(&testkit::state_of(sim), sim.data(), project)
+    }
+
+    #[test]
+    fn nursing_sends_the_picked_bench_away_for_3_days_and_its_job_loses_3_bench_days() {
+        let mut sim = at_event(Area::People, "fever-on-a-terrace");
+        let job = project_on(&sim, BENCH_2);
+        let before = done(&sim, job);
+        act_accepted(&mut sim, nurse(BENCH_2));
+        let sent = HomeEvent::BenchAway {
+            bench: BENCH_2,
+            back_on: 27,
+        };
+        assert!(sim.events().contains(&sent));
+        run_to_dawn(&mut sim, 27);
+        assert_eq!(done(&sim, job), before); // dusks 24, 25 and 26 give nothing (V2 L1571)
+        assert_eq!(benches_back(&act_nothing(&mut sim)), [(BENCH_2, 0)]);
+        assert_eq!(project_on(&sim, BENCH_2), job);
+        run_to_dawn(&mut sim, 28);
+        assert_eq!(done(&sim, job), before + 1);
+    }
+
+    #[test]
+    fn mending_the_net_costs_20_aether_and_2_bench_days() {
+        let mut sim = at_event(Area::People, "mist-net-tear");
+        let job = project_on(&sim, BENCH_2);
+        let (days_before, purse_before) = (done(&sim, job), sim.ledger().aether);
+        act_accepted(
+            &mut sim,
+            answer_action("mist-net-tear", "mend", Some(BENCH_2), None),
+        );
+        assert_eq!(purse_before - sim.ledger().aether, aether(20)); // V2 L1572
+        run_to_dawn(&mut sim, 32);
+        assert_eq!(done(&sim, job), days_before);
+        assert_eq!(benches_back(&act_nothing(&mut sim)), [(BENCH_2, 0)]);
+    }
+
+    #[test]
+    fn the_lantern_nets_cost_3_bench_days_and_pay_45_aether_on_the_dawn_the_bench_returns() {
+        let mut sim = at_event(Area::People, "lantern-bloom");
+        let job = project_on(&sim, BENCH_2);
+        let days_before = done(&sim, job);
+        act_accepted(&mut sim, lantern_nets(BENCH_2));
+        run_to_dawn(&mut sim, 41);
+        assert_eq!(done(&sim, job), days_before);
+        let purse_before = sim.ledger().aether;
+        act_nothing(&mut sim);
+        assert_eq!(sim.ledger().aether - purse_before, aether(45)); // V2 L1575, H12
+    }
+
+    #[test]
+    fn letting_the_bloom_pass_changes_nothing() {
+        let mut sim = at_event(Area::People, "lantern-bloom");
+        let mut expected = sim.ledger().clone();
+        expected.prompts.retain(|p| *p != card("lantern-bloom"));
+        let answered = ("lantern-bloom".to_owned(), "pass".to_owned());
+        expected.events_done.push(answered);
+        act_accepted(&mut sim, answer_action("lantern-bloom", "pass", None, None));
+        assert_eq!(*sim.ledger(), expected);
+    }
+
+    #[test]
+    fn an_away_bench_cannot_be_assigned() {
+        let mut sim = at_event(Area::People, "fever-on-a-terrace");
+        act_accepted(&mut sim, nurse(BENCH_2));
+        let assign = HomeAction::Assign {
+            bench: BENCH_2,
+            job: JobChoice::MendingNets,
+        };
+        assert_refused_unchanged(&mut sim, assign, HomeRefusal::BenchAway);
+    }
+
+    #[test]
+    fn an_away_bench_cannot_be_sent_again() {
+        let mut sim = at_event(Area::People, "fever-on-a-terrace");
+        act_accepted(&mut sim, nurse(BENCH_2));
+        run_to_dawn(&mut sim, 25);
+        act_nothing(&mut sim);
+        testkit::open_event(&mut sim, "lantern-bloom");
+        assert_refused_unchanged(&mut sim, lantern_nets(BENCH_2), HomeRefusal::BenchAway);
+    }
+
+    #[test]
+    fn a_job_on_an_away_bench_does_not_finish_while_away() {
+        let mut sim = at_event(Area::People, "fever-on-a-terrace");
+        let job = project_on(&sim, BENCH_2);
+        let project = running_project(&mut sim.state_mut().ledger, job);
+        project.done = project.needed - 1;
+        act_accepted(&mut sim, nurse(BENCH_2));
+        for day in 24..=26 {
+            assert_eq!(times_done_at_dusk(&mut sim, day, job), 0, "day {day}");
+        }
+        assert_eq!(times_done_at_dusk(&mut sim, 27, job), 1);
+    }
+
+    #[test]
+    fn a_job_given_its_last_days_on_an_away_bench_finishes_at_the_dusk_of_the_return_day() {
+        let mut sim = at_event(Area::People, "fever-on-a-terrace");
+        let job = project_on(&sim, BENCH_2);
+        let project = running_project(&mut sim.state_mut().ledger, job);
+        project.done = project.needed - 2;
+        act_accepted(&mut sim, nurse(BENCH_2));
+        testkit::open_event(&mut sim, "old-script-found");
+        act_accepted(
+            &mut sim,
+            answer_action("old-script-found", "give", None, Some(job)),
+        );
+        assert_eq!(done(&sim, job), sim.ledger().projects[&job].needed);
+        for day in 24..=26 {
+            assert_eq!(projected_end(&sim, job), Some(27), "day {day}");
+            assert_eq!(times_done_at_dusk(&mut sim, day, job), 0, "day {day}");
+        }
+        assert_eq!(projected_end(&sim, job), Some(27));
+        assert_eq!(times_done_at_dusk(&mut sim, 27, job), 1);
+    }
+
+    #[test]
+    fn a_bench_away_over_a_reload_returns_and_is_paid_once() {
+        let mut sim = at_event(Area::People, "lantern-bloom");
+        act_accepted(&mut sim, lantern_nets(BENCH_2));
+        run_to_dawn(&mut sim, 39);
+        act_nothing(&mut sim);
+        let pack = sim.pack().cloned();
+        let mut sim = HomeSim::from_save(sim.data().clone(), sim.save(), pack).unwrap();
+        let purse_before = sim.ledger().aether;
+        let (mut returns, mut banked) = (vec![], 0);
+        while sim.tick() < dawn_of(42) {
+            let events = act_nothing(&mut sim);
+            returns.extend(benches_back(&events));
+            banked += banked_at_dusk(&events);
+        }
+        assert_eq!(returns, [(BENCH_2, aether(45))]);
+        assert_eq!(sim.ledger().aether - purse_before, banked + aether(45));
+    }
+
+    /// Runs to the dawn of day 41, which brings Bench 2 back from the lantern nets of day 38 with
+    /// its pay and no job.
+    fn assert_bench_2_comes_back_idle_and_paid(sim: &mut HomeSim) {
+        run_to_dawn(sim, 41);
+        let purse_before = sim.ledger().aether;
+        assert_eq!(benches_back(&act_nothing(sim)), [(BENCH_2, aether(45))]);
+        assert_eq!(sim.ledger().aether - purse_before, aether(45));
+        let idle = Bench {
+            id: BENCH_2,
+            project: None,
+            away: None,
+        };
+        assert_eq!(sim.ledger().benches[1], idle);
+        assert!(!sim.offers(BENCH_2).is_empty());
+    }
+
+    #[test]
+    fn stopping_the_job_of_an_away_bench_pauses_it_and_the_bench_still_comes_back() {
+        let mut sim = at_event(Area::People, "lantern-bloom");
+        let job = project_on(&sim, BENCH_2);
+        let days_before = done(&sim, job);
+        act_accepted(&mut sim, lantern_nets(BENCH_2));
+        act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_2 });
+        assert_bench_2_comes_back_idle_and_paid(&mut sim);
+        let paused = &sim.ledger().projects[&job];
+        assert_eq!((paused.bench, paused.done), (None, days_before));
+    }
+
+    #[test]
+    fn a_bench_sent_away_with_no_job_comes_back_idle_and_is_paid() {
+        let mut sim = at_event_with_no_job(Area::People, "lantern-bloom");
+        act_accepted(&mut sim, lantern_nets(BENCH_2));
+        assert_bench_2_comes_back_idle_and_paid(&mut sim);
+    }
+
+    #[test]
+    fn two_benches_due_on_the_same_dawn_both_come_back_bench_1_first() {
+        let mut sim = at_event(Area::People, "fever-on-a-terrace");
+        act_accepted(&mut sim, nurse(BENCH_2));
+        testkit::open_event(&mut sim, "lantern-bloom");
+        act_accepted(&mut sim, lantern_nets(BENCH_1));
+        run_to_dawn(&mut sim, 27);
+        assert_eq!(
+            benches_back(&act_nothing(&mut sim)),
+            [(BENCH_1, aether(45)), (BENCH_2, 0)]
+        );
+    }
+
+    #[test]
+    fn a_bench_comes_back_before_the_echo() {
+        let mut sim = covenant_day16(Area::People);
+        run_to_dawn(&mut sim, ECHO_DAY - 3);
+        act_nothing(&mut sim);
+        testkit::open_event(&mut sim, "fever-on-a-terrace");
+        act_accepted(&mut sim, nurse(BENCH_2));
+        run_to_dawn(&mut sim, ECHO_DAY);
+        let events = act_nothing(&mut sim);
+        let back = HomeEvent::BenchBack {
+            bench: BENCH_2,
+            paid: 0,
+        };
+        let back_at = events.iter().position(|event| *event == back);
+        let echo_at = events
+            .iter()
+            .position(|event| *event == HomeEvent::EchoFired);
+        assert!(back_at.is_some() && back_at < echo_at, "{events:?}");
     }
 }
