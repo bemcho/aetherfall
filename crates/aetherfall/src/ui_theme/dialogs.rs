@@ -1,11 +1,11 @@
 use bevy::ecs::entity_disabling::Disabled;
-use bevy::picking::pointer::PointerId;
+use bevy::picking::events::PointerState;
 use bevy::prelude::*;
 use bevy::text::{FontSource, Justify, LineBreak, LineHeight};
 use bevy::ui::{InteractionDisabled, Pressed, UiSystems};
 use gt_settings::{
     Dialog, DialogCursor, DialogDefaults, DialogHint, DialogPanel, DialogRowNode, DialogStyle,
-    DialogTitle, SettingsOpen,
+    DialogSystems, DialogTitle, SettingsOpen,
 };
 
 use super::{ACTION_HEIGHT_PX, ACTION_TEXT_PX, CONTROL_LABEL_PADDING, SURFACE_BORDER_PX};
@@ -74,10 +74,12 @@ pub(super) fn add(app: &mut App) {
         (finish_layout, use_button_font).before(UiSystems::Prepare),
     )
     .add_observer(press_row)
-    .add_observer(release_row)
-    .add_observer(end_row_drag)
-    .add_observer(cancel_row_press)
-    .add_systems(PostUpdate, forget_cleared_holds.before(UiSystems::Prepare));
+    .add_observer(release_row_without_picking)
+    .add_systems(Update, end_row_holds.before(DialogSystems::Draw))
+    .add_systems(
+        PostUpdate,
+        cancel_cleared_row_presses.before(UiSystems::Prepare),
+    );
 }
 
 type PanelParts<'w, 's> = Query<
@@ -153,9 +155,7 @@ fn use_button_font(
 }
 
 #[derive(Component)]
-struct RowHold(PointerId);
-
-type RowHolds<'w, 's> = Query<'w, 's, (Entity, &'static RowHold), Allow<Disabled>>;
+struct RowHold;
 
 fn press_row(
     event: On<PointerPress>,
@@ -182,39 +182,65 @@ fn press_row(
     {
         commands
             .entity(event.entity)
-            .insert((Pressed, RowHold(event.pointer.id)));
+            .insert_if_new((Pressed, RowHold));
     }
 }
 
-fn release_row(event: On<PointerRelease>, holds: RowHolds, mut commands: Commands) {
-    if event.button == PointerButton::Primary {
-        end_hold(event.pointer.id, &holds, &mut commands);
+fn release_row_without_picking(
+    event: On<PointerRelease>,
+    pointers: Option<Res<PointerState>>,
+    rows: Query<Entity, ActiveRowHold>,
+    mut commands: Commands,
+) {
+    if pointers.is_none() && event.button == PointerButton::Primary {
+        for row in &rows {
+            commands.entity(row).remove::<(Pressed, RowHold)>();
+        }
     }
 }
 
-fn end_row_drag(event: On<PointerDragEnd>, holds: RowHolds, mut commands: Commands) {
-    if event.button == PointerButton::Primary {
-        end_hold(event.pointer.id, &holds, &mut commands);
-    }
+fn held_by_primary(pointers: &PointerState, row: Entity) -> bool {
+    pointers.pointer_buttons.iter().any(|((_, button), state)| {
+        *button == PointerButton::Primary && state.pressing.contains_key(&row)
+    })
 }
 
-fn cancel_row_press(event: On<PointerCancel>, holds: RowHolds, mut commands: Commands) {
-    end_hold(event.pointer.id, &holds, &mut commands);
-}
+type ActiveRowHold = (With<RowHold>, With<Pressed>, Allow<Disabled>);
 
-fn end_hold(pointer: PointerId, holds: &RowHolds, commands: &mut Commands) {
-    for (entity, hold) in holds {
-        if hold.0 == pointer {
-            commands.entity(entity).remove::<(Pressed, RowHold)>();
+fn end_row_holds(
+    rows: Query<Entity, ActiveRowHold>,
+    pointers: Option<Res<PointerState>>,
+    mut commands: Commands,
+) {
+    let Some(pointers) = pointers else {
+        return;
+    };
+    // Bevy clears a cancelled touch before dispatching events to hovered rows.
+    for row in &rows {
+        if !held_by_primary(&pointers, row) {
+            commands.entity(row).remove::<(Pressed, RowHold)>();
         }
     }
 }
 
 type ClearedRowHold = (With<RowHold>, Without<Pressed>, Allow<Disabled>);
 
-fn forget_cleared_holds(rows: Query<Entity, ClearedRowHold>, mut commands: Commands) {
-    // The template clears Pressed when a dialog loses input coverage.
+fn cancel_cleared_row_presses(
+    rows: Query<Entity, ClearedRowHold>,
+    mut pointers: Option<ResMut<PointerState>>,
+    mut commands: Commands,
+) {
+    // Losing coverage clears Pressed, but Bevy still uses the stored press to click on release.
     for row in &rows {
+        if let Some(state) = &mut pointers
+            && held_by_primary(state, row)
+        {
+            for ((_, button), press) in &mut state.pointer_buttons {
+                if *button == PointerButton::Primary {
+                    press.pressing.remove(&row);
+                }
+            }
+        }
         commands.entity(row).remove::<RowHold>();
     }
 }
