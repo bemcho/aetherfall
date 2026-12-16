@@ -7,6 +7,7 @@ mod art {
 }
 pub mod cards;
 pub mod covenant_scene;
+mod crowd;
 pub mod layout;
 mod light;
 mod preview;
@@ -44,6 +45,7 @@ mod pick;
 mod reading;
 mod refusal;
 mod tree_wall;
+mod walkers;
 mod watch;
 
 use bevy::{input::keyboard::KeyboardInput, prelude::*};
@@ -103,8 +105,9 @@ impl HomeMode {
 pub struct HomeScene;
 
 /// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
-/// Tender card, the tree wall, the leads card, the Library and the schedules used by Home systems.
-/// Live Home play also mounts the clock-driven daylight, the HUD and the start card's Enter key.
+/// Tender card, the tree wall, the leads card, the Library, the walkers and the schedules used by
+/// Home systems. Live Home play also mounts the clock-driven daylight, the HUD and the start
+/// card's Enter key.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
@@ -117,6 +120,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     tree_wall::add_tree_wall(app);
     library::add_library(app, flags);
     watch::add_watch(app);
+    walkers::add_walkers(app);
     script::add_home_script(app, flags);
     if mode == HomeMode::Live {
         light::add_light(app);

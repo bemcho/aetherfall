@@ -108,4 +108,21 @@
         "PLA-2c.Science": SeasonTables(over: 0), // V2 L3426 over Bench 1's hall; C9
     },
     notice_board: (at: (-45, -60)), // V2 L1547 a notice board on the Table; grey-box spot west of the Weigh House, M13 Task 12
+    walkers: (
+        count: 200,            // V2 L1529, L1106
+        per_hall: 12,          // V2 L1524
+        speed_cm_s: 140,       // architect's: walking pace
+        visible: (dawn_pm: 1000, work_pm: 400, commons_pm: 1000, night_pm: 200),   // V2 L1529: denser in Dawn and Commons; the shares are architect's
+        ramp_ticks: 20,        // architect's: 5 s of home time, so a phase change does not pop 120 walkers at once
+        hall_loop_offset_m: 4, // architect's: the hall loop runs 4 m outside the hall's walls
+        height_cm: 170,        // architect's
+    ),
+    faction_colours: [         // V2 L1431: faction-colour cloaks; six factions, V2 Frame 8 table (L601 to L606)
+        ("Ironcrown", "#C99A3B"),     // battle AC40: Ironcrown brass, its `mark` colour
+        ("Slatehand", "#8E8A80"),     // architect's: grey-box colour
+        ("Skyreach", "#6F9FD0"),      // architect's
+        ("Vesper", "#7E62A8"),        // architect's
+        ("Rootbound", "#5E8F4C"),     // architect's
+        ("Tidewardens", "#B5542D"),   // battle AC40: Tidewarden rust, its `mark` colour
+    ],
 )
