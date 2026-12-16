@@ -16,8 +16,9 @@ use bevy::{
     prelude::*,
     text::LineBreak,
     ui::UiScale,
-    ui_widgets::Activate,
+    ui_widgets::{Activate, ScrollArea},
 };
+use gt_camera::OrbitCameraMouse;
 
 use super::{
     BELOW_TOP_ROW_PX, HomeScene,
@@ -34,21 +35,40 @@ use super::{
 use crate::{
     AppState,
     ui_feedback::{Interactive, Lift, Skin},
-    ui_theme::{ACTION_HEIGHT_PX, DISABLED_TEXT, Elevation, UiFont, UiTheme, card_spec, surface},
+    ui_theme::{
+        ACTION_HEIGHT_PX, DISABLED_TEXT, Elevation, SURFACE_BORDER_PX, UiFont, UiTheme, card_spec,
+        surface,
+    },
     widgets::{self, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX},
 };
 
 /// The panel stands below the news digest's title row, which keeps the row under the date line.
 const PANEL_TOP_PX: f32 = BELOW_TOP_ROW_PX + ACTION_HEIGHT_PX + PANEL_MARGIN_PX;
-/// At most this share of the window, so the Bench halls near the bottom stay in view as drop
-/// places (M10 Task 11).
-const PANEL_MAX_HEIGHT_PERCENT: f32 = 60.0;
+/// The shortest window the panel clears the Bench halls in.
+const VIEW_HEIGHT_PX: f32 = 720.0;
+/// The screen row just above the rings over the halls, from `table.ron`'s opening camera in a
+/// window `VIEW_HEIGHT_PX` high. In a higher window the halls stand lower.
+const HALLS_TOP_PX: f32 = 370.0;
+/// The panel ends above both halls in the opening view, so they stay in view as drop places (M10
+/// Task 11). The cards, the tile and the fields scroll in the height that leaves.
+const PANEL_MAX_HEIGHT_PERCENT: f32 = (HALLS_TOP_PX - PANEL_TOP_PX) / VIEW_HEIGHT_PX * 100.0;
 const CARD_WIDTH_PX: f32 = 150.0;
 const FIELD_WIDTH_PX: f32 = 120.0;
 const TARGET_WIDTH_PX: f32 = 300.0;
 const TILE_WIDTH_PX: f32 = 320.0;
 const TAG_HEIGHT_PX: f32 = 32.0;
 const GAP_PX: f32 = 8.0;
+const COLUMN_GAP_PX: f32 = GAP_PX * 2.0;
+/// Tier 2 has the most cards of the two tiers.
+const CARDS_IN_WIDEST_TIER: f32 = 4.0;
+const PLANETARY_WIDTH_PX: f32 =
+    CARDS_IN_WIDEST_TIER * CARD_WIDTH_PX + (CARDS_IN_WIDEST_TIER - 1.0) * GAP_PX;
+/// The three columns side by side, inside the panel's padding and border.
+const PANEL_WIDTH_PX: f32 = PLANETARY_WIDTH_PX
+    + TILE_WIDTH_PX
+    + FIELD_WIDTH_PX
+    + COLUMN_GAP_PX * 2.0
+    + (PANEL_PAD_PX + SURFACE_BORDER_PX) * 2.0;
 const CARD_LINE_GAP_PX: f32 = 2.0;
 /// The panel sits above the home hint (z 1) and the preview panels (z 2), below the news digest
 /// (z 4 and 5); the dragged card's ghost rides above all of them and below the template dialogs.
@@ -272,7 +292,29 @@ pub fn add_tree_wall(app: &mut App) {
             )
                 .chain()
                 .in_set(HomeSystems::Sync),
+        )
+        // The camera reads the wheel whatever lies under the pointer, so the panel takes it here.
+        .configure_sets(
+            PostUpdate,
+            OrbitCameraMouse.run_if(not(pointer_over_the_panel)),
         );
+}
+
+fn pointer_over_the_panel(
+    hover: Option<Res<HoverMap>>,
+    panels: Query<(), With<TreeWallPanel>>,
+    parents: Query<&ChildOf>,
+) -> bool {
+    hover
+        .as_deref()
+        .and_then(|hover| hover.get(&PointerId::Mouse))
+        .is_some_and(|hits| {
+            hits.keys().any(|&hit| {
+                std::iter::once(hit)
+                    .chain(parents.iter_ancestors(hit))
+                    .any(|node| panels.contains(node))
+            })
+        })
 }
 
 /// The panel's scene nodes despawn with Home; the panel and any drag start fresh on return.
@@ -393,8 +435,8 @@ struct WallLook<'a> {
     ring_segments: u16,
 }
 
-/// Top to bottom: the title and Close, the hint, the Planetary column beside the question tile and
-/// the five dim fields, and the two hall targets (MOCK TreeWall).
+/// The header row, always in view, over the columns that scroll: the Planetary cards beside the
+/// question tile and the five dim fields (MOCK TreeWall).
 fn spawn_panel(commands: &mut Commands, wall: WallLook) {
     let cards = tree_cards(wall.sim, wall.text);
     commands
@@ -408,28 +450,13 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
         // The panel takes the pointer, so a release over it is never a release over the world.
         .insert(Pickable::default())
         .with_children(|panel| {
-            spawn_title_row(panel, wall);
-            spawn_wrapped(
-                panel,
-                widgets::label(
-                    wall.theme,
-                    wall.text.line("tree_wall.hint"),
-                    SMALL_TEXT_PX,
-                    UiFont::Body,
-                    UiTheme::SECONDARY_TEXT,
-                ),
-            );
-            panel.spawn(columns_row()).with_children(|columns| {
+            spawn_header_row(panel, wall);
+            panel.spawn(scrolling_columns()).with_children(|columns| {
                 spawn_planetary_column(columns, wall, &cards);
                 if let Some(stage) = QuestionStage::of(wall.sim) {
                     spawn_question_tile(columns, wall, stage);
                 }
                 spawn_field_columns(columns, wall);
-            });
-            panel.spawn(widgets::row()).with_children(|targets| {
-                for hall in hall_lines(wall.sim, wall.text, wall.ring_segments) {
-                    spawn_target(targets, wall, hall.bench, &hall.line);
-                }
             });
         });
 }
@@ -439,6 +466,7 @@ fn panel_node() -> Node {
         position_type: PositionType::Absolute,
         left: Val::Percent(50.0),
         top: Val::Px(PANEL_TOP_PX),
+        width: Val::Px(PANEL_WIDTH_PX),
         max_height: Val::Percent(PANEL_MAX_HEIGHT_PERCENT),
         flex_direction: FlexDirection::Column,
         padding: UiRect::all(Val::Px(PANEL_PAD_PX)),
@@ -448,18 +476,24 @@ fn panel_node() -> Node {
     }
 }
 
-fn columns_row() -> impl Bundle {
+/// The columns' row. It takes the pointer, so the wheel scrolls it between the cards too.
+fn scrolling_columns() -> impl Bundle {
     (
+        ScrollArea,
         Node {
             align_items: AlignItems::FlexStart,
-            column_gap: Val::Px(GAP_PX * 2.0),
+            column_gap: Val::Px(COLUMN_GAP_PX),
+            min_height: Val::Px(0.0),
+            overflow: Overflow::scroll_y(),
             ..default()
         },
-        Pickable::IGNORE,
+        Pickable::default(),
     )
 }
 
-fn spawn_title_row(panel: &mut ChildSpawnerCommands, wall: WallLook) {
+/// The title, Close, the hint and the two hall targets, which stay in view however far the columns
+/// are scrolled.
+fn spawn_header_row(panel: &mut ChildSpawnerCommands, wall: WallLook) {
     panel.spawn(widgets::row()).with_children(|row| {
         row.spawn(widgets::label(
             wall.theme,
@@ -474,18 +508,44 @@ fn spawn_title_row(panel: &mut ChildSpawnerCommands, wall: WallLook) {
             CloseTreeWall,
         ))
         .observe(close_panel);
+        spawn_hint(row, wall);
+        for hall in hall_lines(wall.sim, wall.text, wall.ring_segments) {
+            spawn_target(row, wall, hall.bench, &hall.line);
+        }
     });
+}
+
+/// The hint wraps in the width the rest of the header row leaves.
+fn spawn_hint(row: &mut ChildSpawnerCommands, wall: WallLook) {
+    let rest_of_the_row = Node {
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_width: Val::Px(0.0),
+        ..default()
+    };
+    row.spawn(widgets::label(
+        wall.theme,
+        wall.text.line("tree_wall.hint"),
+        SMALL_TEXT_PX,
+        UiFont::Body,
+        UiTheme::SECONDARY_TEXT,
+    ))
+    .insert((
+        TextLayout::linebreak(LineBreak::WordBoundary),
+        rest_of_the_row,
+    ));
 }
 
 fn close_panel(_activate: On<Activate>, mut open: ResMut<TreeWallOpen>) {
     open.0 = false;
 }
 
-/// The Planetary column: its header, then each tier's header over its row of cards.
+/// The Planetary column: its header, then each tier's header over its row of cards. Tier 2 is
+/// first, so its open card can be picked up before any scrolling.
 fn spawn_planetary_column(columns: &mut ChildSpawnerCommands, wall: WallLook, cards: &[CardView]) {
     let tiers = [
-        (1, wall.text.line("tree_wall.tier1").to_owned()),
         (2, tier2_header(wall.sim.data(), wall.text)),
+        (1, wall.text.line("tree_wall.tier1").to_owned()),
     ];
     columns.spawn(column(GAP_PX)).with_children(|planetary| {
         planetary.spawn(widgets::label(
@@ -663,12 +723,10 @@ fn spawn_question_lines(
     }
 }
 
-/// An open question: what funding it does to the purse Aim, the last day to ask, its tags, its cost
-/// and how to fund it (V3 L6054, L6060; MOCK TreeWall).
+/// An open question: its tags, what funding it does to the purse Aim, the last day to ask, its cost
+/// and how to fund it (V3 L6054, L6060; MOCK TreeWall). The tags are first, so one can be pressed
+/// before any scrolling.
 fn spawn_open_question(face: &mut ChildSpawnerCommands, wall: WallLook, tile: &QuestionTile) {
-    for line in question_terms(wall) {
-        spawn_tile_line(face, wall, line);
-    }
     face.spawn(column(CARD_LINE_GAP_PX)).with_children(|tags| {
         let rows = builtin_tags();
         for id in &wall.sim.data().jobs.question.tags {
@@ -678,7 +736,7 @@ fn spawn_open_question(face: &mut ChildSpawnerCommands, wall: WallLook, tile: &Q
             spawn_tag_button(tags, wall, tile, id, areas);
         }
     });
-    for line in question_costs(wall) {
+    for line in question_terms(wall).into_iter().chain(question_costs(wall)) {
         spawn_tile_line(face, wall, line);
     }
 }
@@ -817,6 +875,7 @@ fn spawn_field_column(fields: &mut ChildSpawnerCommands, wall: WallLook, field: 
 fn spawn_target(targets: &mut ChildSpawnerCommands, wall: WallLook, bench: BenchId, line: &str) {
     let mut node = Node {
         width: Val::Px(TARGET_WIDTH_PX),
+        flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
         padding: UiRect::all(Val::Px(GAP_PX)),
         row_gap: Val::Px(CARD_LINE_GAP_PX),
@@ -1105,7 +1164,7 @@ impl WorldUnderPointer<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{path::Path, time::Duration};
 
     use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{
@@ -1115,14 +1174,29 @@ mod tests {
         time::dawn_of,
     };
     use bevy::{
-        camera::NormalizedRenderTarget,
+        asset::AssetEventSystems,
+        camera::{
+            CameraPlugin, CameraUpdateSystems, NormalizedRenderTarget, RenderTarget,
+            visibility::update_frusta,
+        },
+        image::{ImagePlugin, TextureAtlasPlugin},
+        input::{
+            mouse::{MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
+        },
+        mesh::MeshPlugin,
         picking::{
+            DefaultPickingPlugins,
             backend::HitData,
             events::{Pointer, PointerState},
             pointer::Location,
         },
-        window::WindowRef,
+        render::{camera::camera_system, texture::ManualTextureViews},
+        text::{FontSource, TextPlugin},
+        ui::{IsDefaultUiCamera, UiGlobalTransform, UiPlugin},
+        window::{ExitCondition, WindowRef},
     };
+    use gt_camera::OrbitCamera;
     use gt_hud::WorldInput;
 
     use super::*;
@@ -1482,12 +1556,17 @@ mod tests {
 
     /// The screen point of a Table point (east, south) on the deck top.
     fn screen_point(app: &mut App, [east, south]: [i32; 2]) -> Vec2 {
-        let deck_top = app.world().resource::<HomeLook>().table.deck.top_alt_m as f32;
+        screen_point_above(app, [east, south], 0)
+    }
+
+    /// The screen point `rise_m` metres over a Table point (east, south).
+    fn screen_point_above(app: &mut App, [east, south]: [i32; 2], rise_m: i32) -> Vec2 {
+        let deck_top = app.world().resource::<HomeLook>().table.deck.top_alt_m;
         let world = app.world_mut();
         let mut cameras = world
             .query_filtered::<(&Camera, &GlobalTransform), (With<Camera3d>, With<HomeScene>)>();
         let (camera, eye) = cameras.single(world).expect("one home camera");
-        let point = Vec3::new(east as f32, deck_top, south as f32);
+        let point = Vec3::new(east as f32, (deck_top + rise_m) as f32, south as f32);
         camera
             .world_to_viewport(eye, point)
             .expect("the point is on screen")
@@ -1497,6 +1576,34 @@ mod tests {
         let table = &app.world().resource::<HomeLook>().table;
         let centre = table.place_box(Place::BenchHall(bench)).centre_m;
         screen_point(app, centre)
+    }
+
+    /// The screen row of the north edge of `bench`'s ring, the highest thing on its hall.
+    fn hall_top_row(app: &mut App, bench: BenchId) -> f32 {
+        let table = &app.world().resource::<HomeLook>().table;
+        let hall = table.place_box(Place::BenchHall(bench));
+        let [east, south] = hall.centre_m;
+        let [_, _, roof_m] = hall.size_m;
+        let north_edge = [east, south - table.ring.radius_m];
+        let rise_m = roof_m + table.ring.height_m;
+        screen_point_above(app, north_edge, rise_m).y
+    }
+
+    fn camera_distance(app: &mut App) -> f32 {
+        let world = app.world_mut();
+        let mut cameras = world.query::<&OrbitCamera>();
+        cameras.single(world).unwrap().0.distance
+    }
+
+    fn turn_the_wheel(app: &mut App, window: Entity) {
+        app.world_mut().write_message(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window,
+            phase: TouchPhase::Moved,
+        });
+        app.update();
     }
 
     fn outbox(app: &App) -> Vec<HomeAction> {
@@ -1755,6 +1862,25 @@ mod tests {
         assert_eq!(panels(&mut app), 1);
     }
 
+    #[test]
+    fn the_wheel_over_the_panel_does_not_zoom_the_camera() {
+        let scratch = Scratch::new("tree-wall-wheel");
+        let (mut app, window) = wall_app(&scratch);
+        let card = card_entity(&mut app, LONG_COUNT);
+        let before = camera_distance(&mut app);
+
+        hover(&mut app, &[card]);
+        turn_the_wheel(&mut app, window);
+        assert_eq!(camera_distance(&mut app), before);
+
+        hover(&mut app, &[window]);
+        turn_the_wheel(&mut app, window);
+        assert!(
+            camera_distance(&mut app) < before,
+            "off the panel the wheel zooms as before"
+        );
+    }
+
     // The question tile's tests. The sim runs on `test_pack()`, which has leads to draw.
 
     /// The tree wall open over `sim`, the clock paused, and a window for pointer events.
@@ -2011,5 +2137,113 @@ mod tests {
             (UiTheme::FICTION_PILL_BG, UiTheme::FICTION_PILL_TEXT),
             PillStroke::Spark,
         );
+    }
+
+    // The panel's layout tests. Bevy's own UI layout measures the panel with the game's fonts.
+
+    /// The view of `test_view` and of the walks, whose halls the panel must leave uncovered.
+    const VIEW: UVec2 = UVec2::new(1_280, 720);
+
+    /// The tree wall open over `sim` and laid out in `VIEW`.
+    fn laid_out_wall(sim: HomeSim) -> App {
+        let mut app = home_app_mounting(sim, |app| {
+            add_ui_layout(app);
+            add_tree_wall(app);
+        });
+        app.world_mut().spawn((
+            Camera2d,
+            RenderTarget::None { size: VIEW },
+            IsDefaultUiCamera,
+        ));
+        load_theme_fonts(&mut app);
+        app.update();
+        app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+        for _ in 0..2 {
+            app.update();
+        }
+        app
+    }
+
+    /// Bevy's UI layout without a GPU or a window, as in `preview.rs`'s tests.
+    fn add_ui_layout(app: &mut App) {
+        app.add_plugins((
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            },
+            CameraPlugin,
+            ImagePlugin::default(),
+            TextureAtlasPlugin,
+            MeshPlugin,
+            TextPlugin,
+            UiPlugin,
+            DefaultPickingPlugins,
+        ))
+        .init_resource::<ManualTextureViews>()
+        .add_systems(
+            PostUpdate,
+            camera_system
+                .in_set(CameraUpdateSystems)
+                .before(AssetEventSystems)
+                .before(update_frusta),
+        );
+    }
+
+    /// Loads the theme's fonts at once, so no layout waits for asset I/O.
+    fn load_theme_fonts(app: &mut App) {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let world = app.world_mut();
+        for role in [
+            UiFont::Heading,
+            UiFont::Body,
+            UiFont::BodyMedium,
+            UiFont::Mono,
+        ] {
+            let FontSource::Handle(font) = world.resource::<UiTheme>().font(role, TEXT_PX).font
+            else {
+                panic!("expected a bundled font for {role:?}");
+            };
+            let bytes = std::fs::read(assets.join(font.path().unwrap().path())).unwrap();
+            world
+                .resource_mut::<Assets<Font>>()
+                .insert(font.id(), Font::from_bytes(bytes))
+                .unwrap();
+        }
+    }
+
+    fn bounds(app: &App, entity: Entity) -> Rect {
+        let size = app.world().get::<ComputedNode>(entity).unwrap().size();
+        assert!(size.cmpgt(Vec2::ZERO).all(), "{entity} has no size");
+        let centre = app.world().get::<UiGlobalTransform>(entity).unwrap();
+        Rect::from_center_size(centre.translation, size)
+    }
+
+    #[test]
+    fn the_panel_ends_above_both_halls_with_its_targets_and_tags_in_view() {
+        let scratch = Scratch::new("tree-wall-above-the-halls");
+        let (mut table, _) = wall_app(&scratch);
+        let mut app = laid_out_wall(day16(Some(test_pack())));
+        let wall = panel_entity(&mut app);
+        let panel = bounds(&app, wall);
+        for bench in [BENCH_1, BENCH_2] {
+            let hall_top = hall_top_row(&mut table, bench);
+            assert!(
+                panel.max.y <= hall_top,
+                "the panel {panel:?} covers {bench:?}'s hall, whose top is at {hall_top}"
+            );
+        }
+
+        let rounding = 1.0;
+        let in_view = panel.inflate(rounding - PANEL_PAD_PX - SURFACE_BORDER_PX);
+        let targets = [BENCH_1, BENCH_2].map(|bench| target_entity(&mut app, bench));
+        let tags = tag_buttons(&mut app).into_iter().map(|(entity, _)| entity);
+        for entity in targets.into_iter().chain(tags) {
+            let node = bounds(&app, entity);
+            assert!(
+                in_view.contains(node.min) && in_view.contains(node.max),
+                "{entity} at {node:?} is clipped by the panel {panel:?}"
+            );
+        }
     }
 }
