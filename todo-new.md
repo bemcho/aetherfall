@@ -317,7 +317,7 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ### [M19](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m19-cut0-contact-sheet.md) · 9 Token sheet · independent after hash
 
-- [ ] **[agent3]** **R140 Resolve tag pip and tread geometry.** `af_tally/{glyph,height}.rs`, `data/tally/glyphs_v1.ron`. `pwq test` → re-enable and pass `the_primary_tag_shows_k_pips` and `tread_items_stay_on_their_band_for_every_outline`, with steps and back text coverage retained. M19 T5 · 9 Token sheet. M. The plinth, seats, mark, glyphs and back text landed in `592e419`. Resolve M19-T5-1/2 with the plan author so the pips and seat glyphs survive settling and BIO seats and PLA beads stay on their treads.
+- [ ] **[agent3]** **R140 Resolve tag pip and tread geometry.** Recovered geometry from `7104ac2` changes 29 of 64 sheet hashes. Review the sheet differences before updating any reference hashes. `af_tally/{glyph,height}.rs`, `data/tally/glyphs_v1.ron`. `pwq test` → re-enable and pass `the_primary_tag_shows_k_pips` and `tread_items_stay_on_their_band_for_every_outline`, with steps and back text coverage retained. M19 T5 · 9 Token sheet. M. The plinth, seats, mark, glyphs and back text landed in `592e419`. Resolve M19-T5-1/2 with the plan author so the pips and seat glyphs survive settling and BIO seats and PLA beads stay on their treads.
 - [ ] **[agent3]** **R146 Judge 64 px recognition.** `playtest/tally-sheet.md`, `playtest/tally-sheet-results.md`. The code half landed in `3333268`. The owner and two others judge blind under the protocol and complete the results record. If the owner misreads any cell's kind or misses the repeated casting, change the token before M21 unless the owner records a reason to override. M19 T11 · 9 Token sheet. M. Serial, block M21 on failure. needs: R140.
 
 ### [M20](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m20-cut1-braid-bench.md) · 8 Braid bench
@@ -371,6 +371,7 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ### [Elevation](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-template-ui-elevation.md) · 11 Elevation · apply hooks in Aetherfall · existing style and motion constraints
 
+- [ ] **[agent3]** **Cancel a held dialog choice when another dialog covers it.** In `ui_theme/dialogs.rs`, prevent release after uncovering from choosing the original row. Reproduced on 2026-12-16 in `covering_a_held_dialog_row_cancels_the_click_after_uncovering` on `4077ee7`. Keep ordinary click and keyboard choices working.
 - [ ] **[agent3]** **[task/m005-audit]** (partial, skeleton shaped-font evidence) **M005 Match heading, body, medium and mono roles using installed fonts.** `assets/fonts/`, `ui_theme.rs`. `pwq verify` → four roles displayed with correct glyphs and weights and no fallback using the existing UI from ordinary startup. Retain the skeleton proof already collected. Compare the final reference fonts during U001's Board 11 render. Elevation T2 fonts · 11 Elevation. M. Claimed on `task/m005-fonts`, pending proof.
 ### [M11](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m11-board-hud.md) · 1 Home HUD
 
