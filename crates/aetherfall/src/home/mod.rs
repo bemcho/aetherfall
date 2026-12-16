@@ -5,6 +5,7 @@ mod art {
     pub(super) mod motion;
     pub(super) mod surface;
 }
+mod audio;
 pub mod cards;
 pub mod covenant_scene;
 mod crowd;
@@ -15,6 +16,7 @@ mod preview_light;
 pub mod save_slot;
 mod scene;
 pub(crate) mod script;
+mod sounds;
 mod steam;
 pub mod text;
 mod views;
@@ -125,6 +127,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);
+        audio::add_home_audio(app, flags);
         input::add_begin_key(app);
         if driver::writes_the_save(flags) {
             driver::add_save_writer(app);
