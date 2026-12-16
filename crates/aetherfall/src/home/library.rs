@@ -2206,7 +2206,7 @@ mod panel_tests {
     }
 
     #[test]
-    fn a_link_click_under_agent_playtest_logs_and_opens_nothing() {
+    fn a_link_click_under_agent_playtest_opens_nothing() {
         let mut flags = crate::args::parse(&[]).unwrap();
         flags.agent_playtest = true;
         let mut app = app_on_the_test_pack(day_one(), |app| add_library(app, &flags));
@@ -2215,7 +2215,8 @@ mod panel_tests {
         let url = app.world().get::<SourceLink>(link).unwrap().0.clone();
         assert!(url.starts_with("https://arxiv.org/abs/"), "{url}");
 
-        // `follow_link` logs "Home link: <url>" on both paths; `browser`'s own tests cover it.
+        // No unit test reads the "Home link: <url>" log line; the walk
+        // `tools/walk_home_question.sh` requires it.
         click(&mut app, link);
         assert!(launches().is_empty());
         assert!(all::<LinkError>(&mut app).is_empty());
