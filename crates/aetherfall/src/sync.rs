@@ -404,16 +404,15 @@ fn place_ring(
     } else {
         (squad.transform_point(marker.translation), 1.0)
     };
-    let target_scale = match ring_scale(camera, eye, at, squad.rotation) {
-        Some(pixel_scale) => pixel_scale.max(min_scale),
-        // A sizing sample can cross behind the eye while the boots remain visible.
-        None if footprint.is_some() => min_scale,
-        None => return false,
-    };
+    // A sizing sample can cross behind the eye. Still refit the current
+    // footprint or capsule on the deck, even when the previous fit was offset.
+    let pixel_scale = ring_scale(camera, eye, at, squad.rotation);
+    let target_scale = pixel_scale.unwrap_or(min_scale).max(min_scale);
     let max_scale = max_radius / RING_OUTER_RADIUS_M;
     let constrained = target_scale > max_scale;
     let centre = squad.translation;
     if footprint.is_none()
+        && pixel_scale.is_some()
         && !constrained
         && let Ok(screen) = camera.world_to_viewport(eye, centre)
         && let Ok(right) =
@@ -1341,21 +1340,12 @@ mod tests {
         check_ring(world, 0.25);
     }
 
-    #[test]
-    fn soldiers_camera_ring_keeps_close_capsule_annulus_without_usable_slots() {
-        let scratch = Scratch::new("ring-slot-fallback");
-        let (mut app, _) = vigil_ring_app(&scratch, UVec2::new(1280, 720), 1.0);
-        look_at_vigil(&mut app, 8.0);
-        let (entity, centre) = view(&mut app);
-        let world = app.world_mut();
-        let (camera, eye) = world
-            .query_filtered::<(&Camera, &Transform), With<OrbitCamera>>()
-            .single(world)
-            .unwrap();
-        let parent = world.get::<Transform>(entity).unwrap();
-        let expected = close_ring(camera, &GlobalTransform::from(*eye), parent).unwrap();
-        assert_eq!(sync_selected_ring(world), expected);
-
+    fn check_capsule_transitions(
+        world: &mut World,
+        entity: Entity,
+        centre: Vec3,
+        expected: Transform,
+    ) {
         let slots = || living_slots(centre - Vec3::Y * CAPSULE_LIFT_M, Quat::IDENTITY);
         let mut invalid = slots();
         invalid.slots[4].as_mut().unwrap().pose.scale.x = 0.0;
@@ -1391,8 +1381,50 @@ mod tests {
             } else {
                 world.entity_mut(entity).remove::<SquadPick>();
             }
-            assert_eq!(sync_selected_ring(world), expected);
+            let capsule = sync_selected_ring(world);
+            assert_eq!(capsule, expected, "fallback {index}");
+            let radius = capsule.scale.x * RING_OUTER_RADIUS_M;
+            assert!(radius > 0.0 && radius <= 12.0, "fallback {index}: {radius}");
         }
+    }
+
+    #[test]
+    fn soldiers_camera_ring_keeps_close_capsule_annulus_without_usable_slots() {
+        let scratch = Scratch::new("ring-slot-fallback");
+        let (mut app, _) = vigil_ring_app(&scratch, UVec2::new(1280, 720), 1.0);
+        look_at_vigil(&mut app, 8.0);
+        let (entity, centre) = view(&mut app);
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &Transform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let parent = world.get::<Transform>(entity).unwrap();
+        let expected = close_ring(camera, &GlobalTransform::from(*eye), parent).unwrap();
+        assert_eq!(sync_selected_ring(world), expected);
+        check_capsule_transitions(world, entity, centre, expected);
+    }
+
+    #[test]
+    fn soldiers_camera_ring_restores_capsule_when_the_north_sample_is_behind_the_eye() {
+        let scratch = Scratch::new("ring-capsule-near-eye");
+        let (mut app, compact) = vigil_ring_app(&scratch, UVec2::new(1280, 720), 1.0);
+        look_at_vigil(&mut app, 8.0);
+        let (entity, centre) = view(&mut app);
+        let world = app.world_mut();
+        let feet = centre - Vec3::Y * CAPSULE_LIFT_M;
+        let at = feet + Vec3::Y * RING_LIFT_M;
+        let (camera, mut pose) = world
+            .query_filtered::<(&Camera, &mut Transform), With<OrbitCamera>>()
+            .single_mut(world)
+            .unwrap();
+        *pose = Transform::from_translation(feet - Vec3::Z * 0.75).looking_to(Vec3::Z, Vec3::Y);
+        let eye = GlobalTransform::from(*pose);
+        assert!(camera.world_to_viewport(&eye, at).is_ok());
+        assert!(camera.world_to_viewport(&eye, at - Vec3::Z).is_err());
+
+        check_capsule_transitions(world, entity, centre, deck_ring());
+        assert_eq!(world.get::<Node>(compact).unwrap().display, Display::None);
     }
 
     #[test]
