@@ -1317,37 +1317,96 @@ mod tests {
         }
     }
 
+    const MIN_NOTCH_CLEARANCE_UM: i32 = 400;
+
+    fn story_item_counts(base: &Stage) -> Vec<Option<u8>> {
+        let field = base.spec.field;
+        let data = base.data;
+        let mut occupied = vec![None; (data.size.raster_px as usize).pow(2)];
+        for count in 1..=6 {
+            let spec = TallySpec {
+                primary_k: count,
+                second_k: Some(count),
+                ..plain(field, 3, TallyKind::Story)
+            };
+            let stage = Stage::new(&spec, base.casting, &owner(), data, base.glyphs);
+            let mut items = stage.pip_items();
+            assert_eq!(items.len(), 2 * usize::from(count));
+            if count == 1 {
+                items.extend(stage.seat_items());
+                items.push(stage.back_line_item());
+            }
+            for stamp in items {
+                let footprint = stamped_alone(&stamp, data);
+                assert!(!footprint.is_empty(), "{field:?} {count} dots");
+                for at in footprint {
+                    // Any count that covers this sample witnesses the same clearance.
+                    occupied[at] = Some(count);
+                }
+            }
+        }
+        occupied
+    }
+
+    fn front_notch_samples(stage: &Stage, raster: &HeightField) -> Vec<usize> {
+        samples_covered(raster, STEP_UM, |(x, y)| {
+            if y >= 0 {
+                return false;
+            }
+            let (theta, r) = outline::polar_um(x, y);
+            // Front cuts depend only on angle. Skip uncut rays before tracing the outline.
+            let max_radius = stage.data.outline.max_radius_um;
+            if stage.edge_um(theta, max_radius) == max_radius {
+                return false;
+            }
+            let rho = stage.rho_um(theta);
+            r <= rho && r > stage.edge_um(theta, rho)
+        })
+    }
+
+    fn check_notch_clearance(
+        field: Field,
+        raster: &HeightField,
+        occupied: &[Option<u8>],
+        at: usize,
+    ) {
+        let grid = SampleGrid::of(raster, STEP_UM);
+        let reach = (MIN_NOTCH_CLEARANCE_UM / STEP_UM) as u32;
+        let nearby = |i: u32, size: u32| i.saturating_sub(reach)..=(i + reach).min(size - 1);
+        let col = at as u32 % raster.width;
+        let row = at as u32 / raster.width;
+        let (x, y) = grid.centre_um(col, row);
+        for item_row in nearby(row, raster.height) {
+            for item_col in nearby(col, raster.width) {
+                let Some(count) = occupied[raster.index(item_col, item_row)] else {
+                    continue;
+                };
+                let (ix, iy) = grid.centre_um(item_col, item_row);
+                let distance_squared = (ix - x).pow(2) + (iy - y).pow(2);
+                assert!(
+                    distance_squared >= MIN_NOTCH_CLEARANCE_UM.pow(2),
+                    "{field:?} {count} dots: item ({ix}, {iy}), notch ({x}, {y}) µm"
+                );
+            }
+        }
+    }
+
     #[test]
     fn story_seats_pips_and_back_line_clear_the_front_notches_on_every_field() {
         let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
-        let grid = SampleGrid::of(&bare_tread(&data), STEP_UM);
-        let width = data.size.raster_px;
+        let raster = bare_tread(&data);
         let casting = Casting {
             serial: "HHHHHHHH".to_owned(),
             ..cast_for("test:band")
         };
         for field in FIELDS {
-            let spec = TallySpec {
-                primary_k: 6,
-                second_k: Some(6),
-                ..plain(field, 3, TallyKind::Story)
-            };
+            let spec = plain(field, 3, TallyKind::Story);
             let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
-            let mut items = stage.seat_items();
-            items.extend(stage.pip_items());
-            items.push(stage.back_line_item());
-            for stamp in items {
-                let footprint = stamped_alone(&stamp, &data);
-                assert!(!footprint.is_empty());
-                for at in footprint {
-                    let (x, y) = grid.centre_um(at as u32 % width, at as u32 / width);
-                    if y >= 0 {
-                        continue; // Exclude the existing back notch at the Pylon.
-                    }
-                    let (theta, r) = outline::polar_um(x, y);
-                    let edge = stage.edge_um(theta, stage.rho_um(theta));
-                    assert!(r <= edge, "{field:?} sample ({x}, {y}) beyond edge {edge}");
-                }
+            let occupied = story_item_counts(&stage);
+            let removed = front_notch_samples(&stage, &raster);
+            assert!(!removed.is_empty(), "{field:?} missing front notches");
+            for at in removed {
+                check_notch_clearance(field, &raster, &occupied, at);
             }
         }
     }
