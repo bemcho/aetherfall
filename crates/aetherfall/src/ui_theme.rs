@@ -956,6 +956,52 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_the_only_touch_releases_the_dialog_row_without_choosing() {
+        let scratch = Scratch::new("dialog-cancel-touch");
+        let mut app = picking_app(&scratch);
+        let dialog = single_row_dialog(&mut app, "Lower", 10);
+        let row = lower_row(&mut app, dialog);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+
+        press_row(&mut app, row, TOUCH);
+        assert!(app.world().entity(row).contains::<Pressed>());
+        row_input(&mut app, Some(row), TOUCH, PointerAction::Cancel);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        assert_click_chooses_once(&mut app, dialog, row);
+    }
+
+    #[test]
+    fn cancelling_a_touch_keeps_the_dialog_row_pressed_until_mouse_release() {
+        let scratch = Scratch::new("dialog-cancel-touch-with-mouse");
+        let (mut app, dialog, row) = hold_row_with_mouse_and_touch(&scratch);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+
+        row_input(&mut app, Some(row), TOUCH, PointerAction::Cancel);
+        assert!(app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        release_row(&mut app, row, PointerId::Mouse);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        assert_eq!(
+            choices
+                .read(app.world().resource())
+                .copied()
+                .collect::<Vec<_>>(),
+            [DialogChosen {
+                dialog,
+                choice: gt_settings::DialogChoice::Row(0),
+            }]
+        );
+        assert_click_chooses_once(&mut app, dialog, row);
+    }
+
+    #[test]
     fn covering_a_row_held_by_mouse_and_touch_cancels_both_clicks() {
         let scratch = Scratch::new("dialog-hold-both");
         let (mut app, lower, row) = hold_row_with_mouse_and_touch(&scratch);
