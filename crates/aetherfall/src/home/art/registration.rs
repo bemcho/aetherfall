@@ -343,6 +343,7 @@ mod tests {
         let home = scratch.0.join("home");
         fs::create_dir(&home).unwrap();
         for file in [
+            "events.ron",
             "home.ron",
             "pattern_book.ron",
             "table.ron",

@@ -150,7 +150,7 @@ fn assert_preview_chip(world: &mut World, state: AppState, hint: Option<&str>) {
 }
 
 /// One-shot cues despawn when they end, so every other player is an ambience bed.
-fn ambience_players(world: &mut World) -> usize {
+pub(super) fn ambience_players(world: &mut World) -> usize {
     world
         .query::<&PlaybackSettings>()
         .iter(world)

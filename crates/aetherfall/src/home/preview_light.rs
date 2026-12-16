@@ -208,13 +208,13 @@ fn cycle_light(
     });
     let (mode, sample, message, sky_fill) = match look.mode {
         Mode::Original => {
-            // At the locked 60° pitch the north rim is 970 + 600 * cos(60°) = 1,270 m
-            // deep at opening and 1,500 + 800 * cos(60°) = 1,900 m at the south pan limit
-            // and maximum zoom. The 40 m deck thickness adds at most 35 m of view depth.
+            // Keep the opening view in the near cascade. At full zoom and any
+            // orbit angle the far rim is at most 2,400 m plus the deck diagonal
+            // (1,443 m) and the 40 m thickness from the camera.
             let dawn_cascades = CascadeShadowConfigBuilder {
                 num_cascades: 2,
                 first_cascade_far_bound: 1_300.0,
-                maximum_distance: 2_000.0,
+                maximum_distance: 3_900.0,
                 ..default()
             }
             .build();
@@ -408,7 +408,7 @@ mod tests {
 
         let opening = world.get::<OrbitCamera>(camera).unwrap().0;
         let mut far = opening;
-        // Home holds yaw at zero, so east-west pan has no effect on view depth.
+        // At the opening yaw, southward pan maximizes the north rim’s depth.
         let [east, south] = far.focus_bounds.unwrap()[1];
         far.focus[0] = east;
         far.focus[2] = south;

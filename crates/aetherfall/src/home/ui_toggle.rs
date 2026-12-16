@@ -265,7 +265,8 @@ mod tests {
     /// The Home clock after `key` and 200 running frames.
     fn clock_after(key: KeyCode) -> (HomeTick, u64) {
         let scratch = Scratch::new(&format!("ui-toggle-clock-{key:?}"));
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        // The F1 and control runs must start from the same Age.
+        let mut app = launch_app_with(&scratch, &["--age-seed", "7"], |_| {});
         app.update();
         let start = app.world().resource::<HomeGame>().sim.tick();
         tap(&mut app, key);

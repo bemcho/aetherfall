@@ -113,7 +113,7 @@ mod tests {
     use super::*;
     use crate::{
         args,
-        home::{driver::HomeGame, home_app_mounting, live_home_app},
+        home::{driver::HomeGame, home_app_mounting, live_home_app, tests::ambience_players},
         tests::{Scratch, launch_app_with},
     };
 
@@ -168,15 +168,6 @@ mod tests {
             assert_eq!(playing.count(), 1, "{sound:?}");
         }
         cues
-    }
-
-    fn loops(app: &mut App) -> usize {
-        let world = app.world_mut();
-        world
-            .query::<&PlaybackSettings>()
-            .iter(world)
-            .filter(|playback| matches!(playback.mode, PlaybackMode::Loop))
-            .count()
     }
 
     #[test]
@@ -263,7 +254,7 @@ mod tests {
             app.update();
         }
         assert_one_pulse_and_one_bell(&mut app);
-        assert_eq!(loops(&mut app), 1);
+        assert_eq!(ambience_players(app.world_mut()), 1);
     }
 
     #[test]
@@ -275,6 +266,6 @@ mod tests {
         app.update();
         begin_day(&mut app, 3);
         assert!(cues(&mut app).is_empty());
-        assert_eq!(loops(&mut app), 1);
+        assert_eq!(ambience_players(app.world_mut()), 1);
     }
 }
