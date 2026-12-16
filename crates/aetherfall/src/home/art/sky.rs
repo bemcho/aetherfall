@@ -1,12 +1,15 @@
 //! Storm backdrop, distant cutouts and the cloud sea for Home.
 //!
-//! The Rock City preview starts with the sky off. F6 toggles a sky framed by the
+//! The Rock City preview opens with the sky visible. F6 toggles a sky framed by the
 //! active Home perspective camera. Its root and descendants despawn on Home exit.
 //!
 //! Soft cloud contact against the lower cliff needs the camera's depth prepass. While Home is
 //! displaying the sky on a backend with depth texture support, the sky supplies a
 //! `DepthPrepass` if the active camera needs one. It releases its prepass on camera
 //! changes, when toggled off and on Home exit.
+
+#[path = "archipelago.rs"]
+mod archipelago;
 
 use bevy::{
     asset::{AssetApp, AssetTrackingSystems},
@@ -56,25 +59,25 @@ impl Island {
 // between the Watch Stair and Fallow has no island cards or falls.
 const ISLANDS: [Island; 4] = [
     Island {
-        offset: Vec3::new(-720.0, -315.0, -765.0),
+        offset: Vec3::new(-720.0, -315.0, -1_080.0),
         size: Vec2::new(510.0, 330.0),
         near: true,
         waterfall_x: Some(0.33),
     },
     Island {
-        offset: Vec3::new(760.0, -295.0, -820.0),
+        offset: Vec3::new(760.0, -295.0, -1_120.0),
         size: Vec2::new(440.0, 290.0),
         near: true,
         waterfall_x: Some(0.67),
     },
     Island {
-        offset: Vec3::new(-1_170.0, -520.0, -1_430.0),
+        offset: Vec3::new(-1_170.0, -520.0, -1_980.0),
         size: Vec2::new(630.0, 330.0),
         near: false,
         waterfall_x: None,
     },
     Island {
-        offset: Vec3::new(1_170.0, -565.0, -1_480.0),
+        offset: Vec3::new(1_170.0, -565.0, -2_090.0),
         size: Vec2::new(560.0, 390.0),
         near: false,
         waterfall_x: None,
@@ -93,14 +96,14 @@ struct CloudLayer {
 const CLOUDS: [CloudLayer; 2] = [
     CloudLayer {
         below_deck_m: 650.0,
-        size_m: 6_400.0,
+        size_m: 10_000.0,
         follow: 0.62,
         speed: 5.0,
         opacity: 0.76,
     },
     CloudLayer {
         below_deck_m: CLIFF_DEPTH_M - CLIFF_FADE_M,
-        size_m: 4_300.0,
+        size_m: 8_000.0,
         follow: 0.14,
         speed: 8.0,
         opacity: 0.55,
@@ -133,7 +136,10 @@ impl Parallax {
         let mut pose = Transform::from_translation(translation).with_scale(scale);
         if self.face_camera {
             let toward = camera - translation;
-            pose.rotation = Quat::from_rotation_y(toward.x.atan2(toward.z));
+            // Keep the distant silhouettes readable even at a near-vertical tilt.
+            let elevation = toward.y.atan2(toward.xz().length());
+            pose.rotation = Quat::from_rotation_y(toward.x.atan2(toward.z))
+                * Quat::from_rotation_x(-0.7 * elevation);
         }
         pose
     }
@@ -263,8 +269,14 @@ impl AetherfallPlugin {
             .add_systems(OnExit(AppState::Home), release_depth_prepass);
         }
 
+        if app.world().get_resource::<crate::home::HomeMode>()
+            == Some(&crate::home::HomeMode::RockCity)
+        {
+            app.add_systems(OnEnter(AppState::Home), open_sky);
+        }
         let deck = &app.world().resource::<HomeLook>().table.deck;
         app.insert_resource(SkyDeckAltitude(deck.top_alt_m as f32))
+            .add_systems(Update, archipelago::spawn.run_if(in_state(AppState::Home)))
             .add_systems(
                 PreUpdate,
                 toggle_sky
@@ -300,6 +312,15 @@ fn fresh_sky_press(mut keys: MessageReader<KeyboardInput>) -> bool {
     // Drain every frame, including while a modal owns input or the battle is active.
     keys.clear();
     pressed
+}
+
+fn open_sky(
+    mut commands: Commands,
+    deck: Res<SkyDeckAltitude>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    spawn_sky(&mut commands, &mut meshes, &mut materials, deck.0);
 }
 
 fn toggle_sky(
@@ -590,6 +611,8 @@ mod tests {
             app.init_asset::<Mesh>();
         });
         app.update();
+        assert_sky(&mut app, true);
+        tap(&mut app, KeyCode::F6);
         assert_sky(&mut app, false);
 
         for _ in 0..3 {
@@ -621,12 +644,11 @@ mod tests {
     }
 
     #[test]
-    fn f9_clears_sky_and_each_home_visit_starts_off() {
+    fn f9_clears_sky_and_each_home_visit_starts_on() {
         let scratch = Scratch::new("sky-round-trips");
         let mut app = launch_app_with(&scratch, &[], |_| {});
         app.update();
         for _ in 0..3 {
-            tap(&mut app, KeyCode::F6);
             assert_sky(&mut app, true);
             tap(&mut app, KeyCode::F9);
             assert_eq!(
@@ -645,7 +667,7 @@ mod tests {
                 app.world().resource::<State<AppState>>().get(),
                 &AppState::Home
             );
-            assert_sky(&mut app, false);
+            assert_sky(&mut app, true);
         }
     }
 
@@ -670,21 +692,21 @@ mod tests {
         tap(&mut app, KeyCode::Escape);
         key(&mut app, KeyCode::F6, ButtonState::Released);
         app.update();
-        assert_sky(&mut app, false);
+        assert_sky(&mut app, true);
         tap(&mut app, KeyCode::F6);
-        assert_sky(&mut app, false);
+        assert_sky(&mut app, true);
 
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);
         assert!(app.world().contains_resource::<SettingsOpen>());
         tap(&mut app, KeyCode::F6);
-        assert_sky(&mut app, false);
+        assert_sky(&mut app, true);
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().contains_resource::<SettingsOpen>());
         tap(&mut app, KeyCode::Escape);
 
         tap(&mut app, KeyCode::F6);
-        assert_sky(&mut app, true);
+        assert_sky(&mut app, false);
         app.world_mut().write_message(KeyboardInput {
             key_code: KeyCode::F6,
             logical_key: Key::Dead(None),
@@ -694,7 +716,7 @@ mod tests {
             window: Entity::PLACEHOLDER,
         });
         app.update();
-        assert_sky(&mut app, true);
+        assert_sky(&mut app, false);
     }
 
     fn sky_app() -> App {
@@ -709,6 +731,7 @@ mod tests {
         .insert_state(AppState::Home)
         .add_message::<bevy::window::WindowEvent>()
         .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
         .init_resource::<Actions<Action>>()
         .insert_resource(build_look(&flags).unwrap())
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(FRAME));
@@ -825,7 +848,7 @@ mod tests {
         let orbit = world.get::<OrbitCamera>(camera).unwrap().0;
         assert!(zoom == orbit.min_distance || zoom == orbit.max_distance);
 
-        tap(&mut app, KeyCode::F6);
+        app.update();
         assert_sky(&mut app, true);
         assert_eq!(layer_counts(app.world_mut()), [1, 4, 2, 2]);
         let lens = app.world().get::<Camera>(camera).unwrap();
@@ -904,13 +927,13 @@ mod tests {
     }
 
     #[test]
-    fn f6_sky_shows_parallax_at_200_m() {
+    fn sky_shows_parallax_at_200_m() {
         assert_table_sky_parallax(200.0);
     }
 
     #[test]
-    fn f6_sky_shows_parallax_at_1500_m() {
-        assert_table_sky_parallax(1500.0);
+    fn sky_shows_parallax_at_2400_m() {
+        assert_table_sky_parallax(2400.0);
     }
 
     #[test]
@@ -946,6 +969,19 @@ mod tests {
                 for zoom in [orbit.min_distance, orbit.max_distance] {
                     poses.push(camera_for([x, altitude, z], zoom));
                 }
+            }
+        }
+
+        for pitch in [orbit.min_pitch, orbit.max_pitch] {
+            for yaw in [1.4, 3.2, 5.0] {
+                let mut view = orbit;
+                view.pitch = pitch;
+                view.yaw = yaw;
+                view.distance = orbit.max_distance;
+                poses.push(
+                    Transform::from_translation(view.eye().into())
+                        .looking_at(view.focus.into(), Vec3::Y),
+                );
             }
         }
 
@@ -1104,7 +1140,6 @@ mod tests {
             app.init_asset::<Mesh>();
         });
         app.update();
-        tap(&mut app, KeyCode::F6);
         tap(&mut app, KeyCode::Escape);
         assert_eq!(
             app.world().resource::<State<MatchPhase>>().get(),
@@ -1201,6 +1236,7 @@ mod tests {
         let table = builtin_table();
         let mut orbit = table_orbit(&table);
         orbit.distance = orbit.max_distance;
+        orbit.pitch = orbit.min_pitch;
         let [_, [_, south]] = table.camera.focus_corners();
         orbit.focus[2] = south;
         let eye_z = orbit.eye()[2];

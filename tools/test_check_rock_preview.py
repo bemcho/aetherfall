@@ -29,7 +29,7 @@ def write_preview_frames(directory):
     def save(shot, image):
         image.save(shot_path(directory, shot))
 
-    startup = Image.new("RGB", SIZE, (15, 17, 22))
+    startup = Image.new("RGB", SIZE, (68, 87, 108))
     ImageDraw.Draw(startup).rectangle((25, 45, 1000, 480), fill=(146, 146, 146))
     save("home-start", startup)
 
@@ -61,13 +61,13 @@ def write_preview_frames(directory):
     save("home-pause-later", paused.point(lambda value: value + 3))
     save("home-resumed", restored)
 
+    left, top, right, _ = SKY
     sky = startup.copy()
-    ImageDraw.Draw(sky).rectangle((1010, 500, 1279, 719), fill=(68, 87, 108))
+    ImageDraw.Draw(sky).rectangle((left, top, right - 1, top + 23), fill=(98, 117, 138))
     save("sky-on", sky)
 
-    sky_off = restored.point(lambda value: value + 3)
-    left, top, _, _ = SKY
-    ImageDraw.Draw(sky_off).rectangle((left, top, left + 19, top + 19), fill=(68, 87, 108))
+    sky_off = Image.new("RGB", SIZE, (13, 13, 18))
+    sky_off.paste(startup.crop((25, 45, 1001, 481)), (25, 45))
     save("sky-off", sky_off)
 
     # Both panels use the same chrome and card fills. Home adds an income row.
@@ -115,6 +115,18 @@ def write_preview_frames(directory):
     for shot in ("battle-1", "battle-2"):
         save(shot, battle)
 
+    save("vista-start", restored)
+    for shot, city, shore in (
+        ("vista-wide", (430, 225, 840, 500), 430),
+        ("vista-low", (450, 320, 820, 480), 530),
+        ("vista-orbit", (380, 350, 670, 490), 480),
+    ):
+        vista = Image.new("RGB", SIZE, (68, 87, 108))
+        draw = ImageDraw.Draw(vista)
+        draw.rectangle((0, shore, 1279, 719), fill=(52, 94, 103))
+        draw.rectangle(city, fill=(146, 146, 146))
+        save(shot, vista)
+
 
 class RockPreviewPixelTests(unittest.TestCase):
     @classmethod
@@ -133,8 +145,9 @@ class RockPreviewPixelTests(unittest.TestCase):
     def test_accepts_visible_changes_and_restoration_with_small_drift(self):
         report = "\n".join(check_walk(self.frames))
         for label in (
-            "F4 reset", "F6 sky (", "F6 restores sky", "F7 Home opening", "F7 Home differs from F8 Bench",
+            "F4 reset", "F6 sky off", "F6 sky on", "F6 restores sky", "F7 Home opening", "F7 Home differs from F8 Bench",
             "F9 restores Home 1", "F9 restores Home 2", "F8 restores Bench panel",
+            "Bench closes before vista", "Wheel zooms out", "RMB lowers pitch", "RMB changes heading",
         ):
             self.assertIn(label, report)
         for hall in (1, 2):
@@ -205,14 +218,18 @@ class RockPreviewPixelTests(unittest.TestCase):
             ("home-start", "home-light-dawn", "F4 dawn"),
             ("home-light-dawn", "home-light-night", "F4 night on Table"),
             ("home-start", "home-light-night", "F4 night versus startup"),
-            ("home-light-original", "sky-on", "F6 sky"),
-            ("sky-off", "home-overview", "F7 Home opening"),
+            ("home-light-original", "sky-off", "F6 sky off"),
+            ("sky-off", "sky-on", "F6 sky on"),
+            ("sky-on", "home-overview", "F7 Home opening"),
             ("bench-open", "home-overview", "F7 Home differs from F8 Bench"),
             ("bench-progress", "home-overview", "F7 Home differs from F8 Bench"),
             ("home-light-original", "bench-open", "F8 Bench opening"),
             ("bench-open", "bench-progress", "F5 Bench 1 progress"),
             ("home-closed", "bench-progress", "F5 Bench panel stays open"),
             ("home-start", "home-light-night-before-battle", "F4 night before battle"),
+            ("vista-start", "vista-wide", "Wheel zooms out"),
+            ("vista-wide", "vista-low", "RMB lowers pitch"),
+            ("vista-low", "vista-orbit", "RMB changes heading"),
         )
         for source, shot, label in cases:
             with self.subTest(shot=shot, source=source):
@@ -224,7 +241,7 @@ class RockPreviewPixelTests(unittest.TestCase):
 
     def test_rejects_hint_only_overview(self):
         for source, label in (
-            ("sky-off", "F7 Home opening"),
+            ("sky-on", "F7 Home opening"),
             ("bench-open", "F7 Home differs from F8 Bench"),
         ):
             with self.subTest(source=source), Image.open(shot_path(self.frames, source)) as frame:
@@ -244,11 +261,26 @@ class RockPreviewPixelTests(unittest.TestCase):
         left, top, right, bottom = SKY
         with Image.open(shot_path(self.frames, "home-light-original")) as sky:
             ImageDraw.Draw(sky).rectangle(
-                (left, top, left + (right - left) // 3 - 1, bottom - 1), fill=(68, 87, 108),
+                (left, top, left + (right - left) // 3 - 1, bottom - 1), fill=(13, 13, 18),
             )
             sky.save(shot_path(self.frames, "sky-on"))
-            sky.save(shot_path(self.frames, "sky-off"))
         with self.assertRaisesRegex(ValueError, "F6 restores sky"):
+            check_walk(self.frames)
+
+    def test_sky_toggle_keeps_the_table(self):
+        for shot, label in (("sky-off", "F6 keeps Table with sky off"), ("sky-on", "F6 restores sky")):
+            with self.subTest(shot=shot), Image.open(shot_path(self.valid, shot)) as frame:
+                path = shot_path(self.frames, shot)
+                ImageDraw.Draw(frame).rectangle((500, 200, 649, 249), fill=(58, 51, 42))
+                frame.save(path)
+                with self.assertRaisesRegex(ValueError, rf"{label} \(home-light-original -> {shot}\)"):
+                    check_walk(self.frames)
+                shutil.copyfile(shot_path(self.valid, shot), path)
+
+    def test_rejects_empty_vista_after_camera_input(self):
+        path = shot_path(self.frames, "vista-orbit")
+        Image.new("RGB", SIZE, (68, 87, 108)).save(path)
+        with self.assertRaisesRegex(ValueError, "RMB changes heading .* expected visible landscape detail"):
             check_walk(self.frames)
 
     def test_rejects_light_leak_after_reset_and_each_return(self):
