@@ -39,10 +39,8 @@ use super::{
 use crate::{
     AppState,
     driver::LookAt,
-    ui_feedback::Interactive,
-    ui_theme::{
-        DISABLED_TEXT, FOCUS_RING_PX, RADIUS_BUTTON_PX, SURFACE_BORDER_PX, UiFont, UiTheme,
-    },
+    ui_feedback::{Interactive, Lift, LiftVisual, Skin},
+    ui_theme::{DISABLED_TEXT, FOCUS_RING_PX, UiFont, UiTheme, card_spec, surface},
     widgets::{self, Corner},
 };
 
@@ -756,25 +754,59 @@ fn stack_holders_row() -> Node {
     }
 }
 
+#[derive(Component)]
+struct StackFlash;
+
 fn stack_row_bundle(theme: &UiTheme) -> impl Bundle {
     (
         HomeHud,
         StackRowButton,
         Button,
         Interactive,
+        Lift::card(),
+        Skin::Card { chosen: false },
         Visibility::Inherited,
         Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(STACK_GAP_PX),
-            padding: UiRect::all(Val::Px(STACK_PAD_PX)),
-            border: UiRect::all(Val::Px(SURFACE_BORDER_PX)),
-            border_radius: BorderRadius::all(Val::Px(RADIUS_BUTTON_PX)),
             ..default()
         },
-        BorderColor::all(UiTheme::PANEL_BORDER),
-        BackgroundColor(UiTheme::PANEL_BG),
+        children![stack_row_face(theme)],
+    )
+}
+
+fn stack_row_face(theme: &UiTheme) -> impl Bundle {
+    let mut face = Node {
+        width: Val::Percent(100.0),
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(STACK_GAP_PX),
+        padding: UiRect::all(Val::Px(STACK_PAD_PX)),
+        ..default()
+    };
+    let skin = surface(&card_spec(false, false), &mut face);
+    // Paint the warning above the card gradient but below the labels, outside flex layout.
+    let flash = Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        right: px(0),
+        top: px(0),
+        bottom: px(0),
+        border_radius: face.border_radius,
+        ..default()
+    };
+    (
+        HomeHud,
+        LiftVisual,
+        face,
+        skin,
         children![
+            (
+                HomeHud,
+                StackFlash,
+                flash,
+                BackgroundColor(Color::NONE),
+                Pickable::IGNORE
+            ),
             (
                 HomeHud,
                 widgets::row(),
@@ -1378,12 +1410,14 @@ fn stack_visibility(state: &HudState) -> Visibility {
 fn flash_stack_row(
     state: Res<HudState>,
     time: Res<Time<Real>>,
-    mut rows: Query<&mut BackgroundColor, With<StackRowButton>>,
+    mut rows: Query<&mut BackgroundColor, With<StackFlash>>,
 ) {
     let Some(row) = state.0.as_ref().and_then(|model| model.stack.as_ref()) else {
         return;
     };
-    let ink = if row.flashing && flash_is_lit(time.elapsed()) {
+    let ink = if !row.flashing {
+        Color::NONE
+    } else if flash_is_lit(time.elapsed()) {
         area_ink(row.area)
     } else {
         UiTheme::PANEL_BG
@@ -2034,9 +2068,89 @@ mod tests {
             .unwrap()
     }
 
-    fn row_background(app: &mut App) -> Color {
-        let row = row_entity(app);
-        app.world().get::<BackgroundColor>(row).unwrap().0
+    fn flash_color(app: &mut App) -> Color {
+        let flash = sole::<StackFlash>(app);
+        app.world().get::<BackgroundColor>(flash).unwrap().0
+    }
+
+    #[test]
+    fn only_the_stack_face_lifts_and_reduced_motion_snaps_to_the_same_height() {
+        use crate::ui_feedback::{
+            ReduceMotion,
+            fixtures::{rest_on, step, ui_app},
+        };
+
+        let scratch = Scratch::new("home-stack-lift");
+        let mut app = ui_app(&scratch, &[], false);
+        let row = app
+            .world_mut()
+            .resource_scope(|world, theme: Mut<UiTheme>| {
+                world.spawn(stack_row_bundle(&theme)).id()
+            });
+        step(&mut app, 0);
+        let world = app.world();
+        let children = world.get::<Children>(row).unwrap();
+        assert_eq!(children.len(), 1);
+        let face = children[0];
+        assert!(world.get::<LiftVisual>(face).is_some());
+        assert!(world.get::<Button>(row).is_some());
+        assert_ne!(world.get::<Pickable>(row), Some(&Pickable::IGNORE));
+        for entity in subtree(world, face) {
+            assert_eq!(world.get::<Pickable>(entity), Some(&Pickable::IGNORE));
+        }
+        let check = |app: &App, y| {
+            let world = app.world();
+            assert_eq!(world.get::<UiTransform>(row), Some(&UiTransform::IDENTITY));
+            assert_eq!(world.get::<UiTransform>(face).unwrap().translation.y, px(y));
+        };
+        check(&app, 0);
+        rest_on(&mut app, Some(row));
+        check(&app, 0);
+        step(&mut app, 120);
+        check(&app, -3);
+        let hover = surface(&card_spec(true, false), &mut Node::default());
+        assert_eq!(app.world().get::<BoxShadow>(face), Some(&hover.shadow));
+
+        app.world_mut().resource_mut::<ReduceMotion>().setting = true;
+        rest_on(&mut app, None);
+        check(&app, 0);
+        rest_on(&mut app, Some(row));
+        check(&app, -3);
+    }
+
+    #[test]
+    fn stack_updates_reuse_the_face_labels_swatch_and_bar() {
+        let scratch = Scratch::new("home-stack-update");
+        let mut app = stack_app(&scratch, 24);
+        let row = row_entity(&mut app);
+        let original = subtree(app.world(), row);
+        let mut state = app.world_mut().resource_mut::<HudState>();
+        let model = state.0.as_mut().unwrap().stack.as_mut().unwrap();
+        model.area = Area::Science;
+        model.area_name = "Science".into();
+        model.days = "15 days left".into();
+        model.lit_pm = 500;
+        app.update();
+        app.update();
+
+        assert_eq!(row_entity(&mut app), row);
+        assert_eq!(subtree(app.world(), row), original);
+        assert_eq!(texts::<StackArea>(&mut app), ["Science"]);
+        assert_eq!(texts::<StackDays>(&mut app), ["15 days left"]);
+        let swatch = sole::<StackSwatch>(&mut app);
+        let bar = sole::<StackBar>(&mut app);
+        let world = app.world();
+        let fill = world.get::<Children>(bar).unwrap()[0];
+        assert_eq!(
+            world.get::<Node>(fill).unwrap().width,
+            px(STACK_BAR_PX / 2.0)
+        );
+        for entity in [swatch, fill] {
+            assert_eq!(
+                world.get::<BackgroundColor>(entity).unwrap().0,
+                UiTheme::SCIENCE
+            );
+        }
     }
 
     #[test]
@@ -2096,13 +2210,17 @@ mod tests {
         let scratch = Scratch::new("home-hud-flash");
         for (rings_left, flashes) in [(3, true), (4, false)] {
             let mut app = stack_app(&scratch, rings_left);
-            let before = row_background(&mut app);
+            let before = flash_color(&mut app);
             let frames = FLASH_PERIOD_MS / u64::try_from(FRAME.as_millis()).unwrap();
             for _ in 0..frames {
                 app.update();
             }
-            let after = row_background(&mut app);
-            assert_eq!(after != before, flashes, "{rings_left} days left");
+            let after = flash_color(&mut app);
+            if flashes {
+                assert_eq!([before, after], [UiTheme::PANEL_BG, UiTheme::PEOPLE]);
+            } else {
+                assert_eq!([before, after], [Color::NONE; 2]);
+            }
         }
     }
 
@@ -2310,6 +2428,16 @@ mod tests {
         );
         assert_eq!(texts::<StackRider>(&mut app), ["Shorten"]);
         let panel = sole::<StackPanel>(&mut app);
+        let row = row_entity(&mut app);
+        let face = app.world().get::<Children>(row).unwrap()[0];
+        assert_eq!(
+            screen_rect(app.world(), row),
+            screen_rect(app.world(), face)
+        );
+        assert_eq!(
+            app.world().get::<Node>(face).unwrap().row_gap,
+            px(STACK_GAP_PX)
+        );
         let world = app.world();
         let bounds = screen_rect(world, panel);
         for node in subtree(world, panel) {
