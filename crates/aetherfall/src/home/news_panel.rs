@@ -233,7 +233,7 @@ struct NewsUi<'w, 's> {
     slot_top: Res<'w, NewsSlotTop>,
     slots: Query<'w, 's, Entity, With<NewsSlot>>,
     panels: Query<'w, 's, Entity, With<NewsPanel>>,
-    buttons: Query<'w, 's, &'static mut Visibility, With<NewsButton>>,
+    buttons: Query<'w, 's, &'static mut Node, With<NewsButton>>,
 }
 
 /// Mounts the digest on the tree wall. `feeds.ron` is read here, as `build_home` reads its data:
@@ -496,13 +496,15 @@ fn sync_news(
     if change.switch || change.source_set {
         respawn_slot(&mut ui, &state);
     }
-    let shows = state.digest().is_some();
-    for mut visibility in &mut ui.buttons {
-        visibility.set_if_neq(visible_when(shows));
+    let display = button_display(&state);
+    for mut node in &mut ui.buttons {
+        if node.display != display {
+            node.display = display;
+        }
     }
 }
 
-/// Redraws the tree wall's title row after a setting changed: its button's visibility and its
+/// Redraws the tree wall's title row after a setting changed: its button's display and its
 /// switch label follow the digest (NEWS 3, 6).
 fn respawn_slot(ui: &mut NewsUi, state: &NewsState) {
     for slot in &ui.slots {
@@ -588,7 +590,7 @@ fn clear_panels(commands: &mut Commands, panels: &Query<Entity, With<NewsPanel>>
 
 /// The tree wall's title row: the "News from the fields" button and the mirrored switch (NEWS 3).
 fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState, top: NewsSlotTop) {
-    let shows = visible_when(state.digest().is_some());
+    let display = button_display(state);
     commands
         .spawn((
             NewsSlot,
@@ -606,11 +608,14 @@ fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState, top: 
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
         ))
         .with_children(|slot| {
-            slot.spawn((
-                widgets::button(look.theme, look.text.line("news.button"), NewsButton),
-                shows,
+            slot.spawn(widgets::button(
+                look.theme,
+                look.text.line("news.button"),
+                NewsButton,
             ))
-            .observe(on_news_button);
+            .observe(on_news_button)
+            .entry::<Node>()
+            .and_modify(move |mut node| node.display = display);
             slot.spawn(widgets::button(
                 look.theme,
                 news::switch_label(state.switch_on, look.text),
@@ -930,11 +935,13 @@ fn nearest_marked<M: Component>(
     }
 }
 
-fn visible_when(shown: bool) -> Visibility {
-    if shown {
-        Visibility::Inherited
+/// With no digest the button leaves the layout: a `Visibility::Hidden` one would keep its width as
+/// an empty stretch of the title row's panel.
+fn button_display(state: &NewsState) -> Display {
+    if state.digest().is_some() {
+        Display::Flex
     } else {
-        Visibility::Hidden
+        Display::None
     }
 }
 
@@ -1101,14 +1108,20 @@ mod tests {
         }
     }
 
-    fn visibility_of<M: Component>(app: &mut App) -> Visibility {
-        let world = app.world_mut();
-        let mut query = world.query_filtered::<&Visibility, With<M>>();
-        let found: Vec<Visibility> = query.iter(world).copied().collect();
-        match found.as_slice() {
-            [one] => *one,
-            _ => panic!("expected one visibility, found {}", found.len()),
-        }
+    fn display_of<M: Component>(app: &mut App) -> Display {
+        let entity = single_marked::<M>(app);
+        app.world().get::<Node>(entity).expect("a UI node").display
+    }
+
+    /// The title row's children that take up space in its panel, in document order.
+    fn laid_out_in_slot(app: &mut App) -> Vec<Entity> {
+        let slot = single_marked::<NewsSlot>(app);
+        let world = app.world();
+        let children = world.get::<Children>(slot).expect("the title row's nodes");
+        children
+            .iter()
+            .filter(|&child| world.get::<Node>(child).expect("a UI node").display != Display::None)
+            .collect()
     }
 
     fn descendants(world: &World, root: Entity) -> Vec<Entity> {
@@ -1606,7 +1619,24 @@ mod tests {
         let scratch = panel_scratch("no-cache");
         let mut app = panel_app(&scratch, "", &[]);
         assert!(!has_news_panel(&mut app));
-        assert_eq!(visibility_of::<NewsButton>(&mut app), Visibility::Hidden);
+        assert_eq!(display_of::<NewsButton>(&mut app), Display::None);
+    }
+
+    #[test]
+    fn with_no_digest_the_title_row_lays_out_only_the_switch() {
+        let scratch = panel_scratch("bare-slot");
+        let mut app = panel_app(&scratch, "", &[]);
+        let switch = single_marked::<NewsSwitchButton>(&mut app);
+        assert_eq!(laid_out_in_slot(&mut app), [switch]);
+    }
+
+    #[test]
+    fn with_a_digest_the_title_row_lays_out_the_button_and_the_switch() {
+        let (mut app, _scratch, _cache) =
+            open_fixture_panel("full-slot", SourceSet::World, &WORLD_FIXTURE_IDS);
+        let button = single_marked::<NewsButton>(&mut app);
+        let switch = single_marked::<NewsSwitchButton>(&mut app);
+        assert_eq!(laid_out_in_slot(&mut app), [button, switch]);
     }
 
     #[test]
@@ -1616,7 +1646,7 @@ mod tests {
             .expect("a broken cache file");
         let mut app = panel_app(&scratch, "", &[]);
         assert!(!has_news_panel(&mut app));
-        assert_eq!(visibility_of::<NewsButton>(&mut app), Visibility::Hidden);
+        assert_eq!(display_of::<NewsButton>(&mut app), Display::None);
     }
 
     /// The digest reads the cache file the app was given, never the developer's own (NEWS 6).
@@ -1655,7 +1685,7 @@ mod tests {
             Some("off")
         );
         assert!(!has_news_panel(&mut app));
-        assert_eq!(visibility_of::<NewsButton>(&mut app), Visibility::Hidden);
+        assert_eq!(display_of::<NewsButton>(&mut app), Display::None);
         assert!(has_text(&mut app, "Science news from the web: Off"));
         click_news_switch(&mut app);
         assert_eq!(
@@ -1664,7 +1694,7 @@ mod tests {
                 .game_value(news::NEWS_SETTING),
             Some("on")
         );
-        assert_eq!(visibility_of::<NewsButton>(&mut app), Visibility::Inherited);
+        assert_eq!(display_of::<NewsButton>(&mut app), Display::Flex);
         assert!(has_text(&mut app, "Science news from the web: On"));
     }
 
