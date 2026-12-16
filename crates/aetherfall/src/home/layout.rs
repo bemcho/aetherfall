@@ -21,9 +21,8 @@ use super::{
 use crate::{camera, pick::DeckRect};
 
 const TABLE_RON: &str = include_str!("../../../../data/home/table.ron");
-// Home zoom range (V2 L1324, M9 Task 7).
-const MIN_TABLE_ZOOM_M: i32 = 200;
-const MAX_TABLE_ZOOM_M: i32 = 2_400;
+const MIN_TABLE_ZOOM_M: i32 = 40; // Owner, 2026-12-16
+const MAX_TABLE_ZOOM_M: i32 = 2_400; // V2 L1324, M9 Task 7
 // The steward's faction, whose colours the Bench hall crews wear (V2 L1431, L1535).
 const HALL_CREW_FACTION: &str = "Tidewardens";
 const FACTION_COUNT: usize = 6; // V2 L601-L606
@@ -386,6 +385,28 @@ impl Footprint {
     fn overlaps(&self, other: &Self) -> bool {
         (0..2).all(|axis| self.min[axis] < other.max[axis] && other.min[axis] < self.max[axis])
     }
+
+    /// How far outside the footprint a point is, or 0 within it.
+    fn outside_m(&self, point_m: [f32; 2]) -> f32 {
+        let [east, south] = [0, 1].map(|axis| {
+            let [min_m, max_m] = [self.min, self.max].map(|corner| corner[axis] as f32 * 0.5);
+            (min_m - point_m[axis]).max(point_m[axis] - max_m).max(0.0)
+        });
+        east.hypot(south)
+    }
+}
+
+/// The top of a building on the deck.
+pub struct Roof {
+    footprint: Footprint,
+    pub alt_m: f32,
+}
+
+impl Roof {
+    /// How far outside the building's walls a point is, or 0 over it.
+    pub fn outside_m(&self, point_m: [f32; 2]) -> f32 {
+        self.footprint.outside_m(point_m)
+    }
 }
 
 impl TableLayout {
@@ -394,6 +415,23 @@ impl TableLayout {
             .iter()
             .find(|box_| box_.place == place)
             .unwrap_or_else(|| panic!("table.ron: places: missing {}", place.key()))
+    }
+
+    /// The roofs of the Places and the window boxes. Whatever needs the city's height reads it here.
+    pub fn roofs(&self) -> impl Iterator<Item = Roof> {
+        let deck_alt_m = self.deck.top_alt_m as f32;
+        let window_size_m = self.window_box_size_m;
+        let places = self.places.iter().map(|box_| (box_.centre_m, box_.size_m));
+        let windows = self
+            .window_boxes
+            .iter()
+            .map(move |&centre_m| (centre_m, window_size_m));
+        places
+            .chain(windows)
+            .map(move |(centre_m, [width, depth, height])| Roof {
+                footprint: Footprint::centred(centre_m, [width, depth]),
+                alt_m: deck_alt_m + height as f32,
+            })
     }
 
     /// The prop `table.ron` gives the use `use_id`; loading checks every slice use has one.
@@ -725,7 +763,8 @@ impl TableLayout {
         for (field, range) in [
             ("heights.adult_cm", [shortest_cm, median_cm]),
             ("heights.adult_cm", [median_cm, tallest_cm]),
-            ("heights.tall_cm", [tallest_cm, heights.tall_cm]),
+            ("heights.tall_cm", [tallest_cm, heights.tall_cm[0]]),
+            ("heights.tall_cm", heights.tall_cm),
             ("heights.child_cm", heights.child_cm),
             ("heights.dog_cm", heights.dog_cm),
             ("trips.pause_s", trips.pause_s),
@@ -1515,7 +1554,7 @@ mod tests {
             ("(600, 400)", "(600, 199)", "camera.start_focus_m"),
             (
                 "start_distance_m: 970",
-                "start_distance_m: 199",
+                "start_distance_m: 39",
                 "camera.start_distance_m",
             ),
             (
@@ -1908,7 +1947,7 @@ mod tests {
         assert_eq!(orbit.yaw, 0.0);
         assert_eq!(orbit.pitch, 60.0_f32.to_radians());
         assert_eq!(orbit.distance, 900.0);
-        assert_eq!(orbit.min_distance, 200.0);
+        assert_eq!(orbit.min_distance, 40.0);
         assert_eq!(orbit.max_distance, 2_400.0);
         assert_eq!(orbit.focus_bounds, Some([[-600.0, -400.0], [600.0, 400.0]]));
     }
@@ -2226,7 +2265,16 @@ mod tests {
     #[test]
     fn malformed_life_rules_name_their_field() {
         for (original, replacement, field) in [
-            ("tall_cm: 300", "tall_cm: 190", "heights.tall_cm"),
+            (
+                "tall_cm: (250, 300)",
+                "tall_cm: (190, 300)",
+                "heights.tall_cm",
+            ),
+            (
+                "tall_cm: (250, 300)",
+                "tall_cm: (300, 250)",
+                "heights.tall_cm",
+            ),
             ("(150, 170, 200)", "(180, 170, 200)", "heights.adult_cm"),
             (
                 "child_cm: (90, 140)",

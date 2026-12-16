@@ -128,8 +128,8 @@
         life: ( // LIFE-04: households, groups and trips drawn at runtime; owner decisions 2026-12-16. Shares are thousandths; every value is tunable.
             heights: (
                 adult_cm: (150, 170, 200), // shortest, median, tallest of the usual adults
-                tall_cm: 300,              // owner: up to 3 m; the rare tall tail runs from the usual tallest to here. Door clearance awaits the asset lead's check
-                tall_pm: 20,
+                tall_cm: (250, 300),       // owner: 3 to 5 of the 200 street people are this tall; hall crews never are. Door clearance awaits the asset lead's check
+                tall_pm: 46,               // gives 4 of the 200: heights follow from the walkers' ids, so 34 to 48 give 3 or 4 and 49 gives 6
                 child_cm: (90, 140),
                 dog_cm: (30, 80),          // at the shoulder
             ),

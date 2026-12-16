@@ -20,8 +20,9 @@
 # wide views. In each sky-on pan pair, track the same near and distant island
 # edges against the storm backdrop. The near edges should shift farther than
 # the distant edges, opposite the pan. Mark relative movement unproven where
-# both depths cannot be tracked, especially in the tight view. The clamps
-# determine the requested distances. The game log has no camera pose telemetry.
+# both depths cannot be tracked, especially in the tight view. The wide clamp
+# and the wheel steps in from it determine the requested distances. The game
+# log has no camera pose telemetry.
 set -eu
 
 fail() {
@@ -61,8 +62,9 @@ ready='waitlog:(?:^|:\s)Agent\splaytest\squit\sshortcut:\sF12$:30 waitlog:(?:^|:
 sky_on='key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1'
 sky_off='key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30'
 
-# Keep edge pan inactive. At the Home wheel factor of 0.9, 20 lines
-# traverse the camera range. Send 36 notches per sweep to reach each hard stop.
+# Keep edge pan inactive. Send 36 notches out to reach the 2,400 m hard stop.
+# Each notch is two lines at the Home wheel factor of 0.9, so 12 notches in
+# from there end at 191 m, short of the 40 m stop.
 # Capture the timed pair before cycling the lighting and panning east.
 # At the wide clamp push north and east before zooming in, then pan west.
 # The wide shots keep their existing zoom-1500 names for the comparison sheet.
@@ -73,7 +75,7 @@ key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:zoom-1
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:zoom-1500-sky-on-light-night
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:zoom-1500-sky-on-light-original-restored
 key:Right:0.30 sleep:1 shot:zoom-1500-sky-on-panned $sky_off
-key:Right:1.2 key:Up:1.2 scroll:36 sleep:1
+key:Right:1.2 key:Up:1.2 scroll:12 sleep:1
 shot:zoom-200-sky-off $sky_on shot:zoom-200-sky-on
 key:Left:0.6 sleep:1 shot:zoom-200-sky-on-panned $sky_off"
 
@@ -163,7 +165,7 @@ except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY
 
-printf '%s\n' 'Rock City sky captured at both zoom clamps, then exited cleanly via F12.' \
+printf '%s\n' 'Rock City sky captured at the wide zoom clamp and near 200 m, then exited cleanly via F12.' \
     'Inspect falling water and drifting clouds in the unpanned wide Original pair with a 3 s wait.' \
     'Compare the fixed wide sky-on frames at Original, Dawn, Night and restored Original by eye.' \
     'Camera framing, relative island motion, falls, fog and the east approach require rendered review.'

@@ -162,9 +162,11 @@ require_file "$out/headless.hashes"
 
 # life-plaza-close looks at Compass Plaza, 40 m east and 100 m north of the opening focus, at Dawn,
 # when all 200 people are out. A middle drag moves the ground 0.97 m a pixel at the opening 970 m.
-# Each X11 wheel notch is two winit lines, its press and its release, so scroll:7 zooms to 222 m.
-# Stay inside the 200-2,400 m limits: a clamped zoom would not return to 970 m, and the return drag,
-# which scales with distance, would miss the opening focus. Both are undone before the next shot.
+# Each X11 wheel notch is two winit lines, its press and its release, so scroll:7 zooms to 222 m and
+# a second one to 51 m for life-street-close, taken soon after so that Dawn's crowd is still out.
+# Stay inside the 40-2,400 m limits: a clamped zoom would not return to 970 m, and the return drag,
+# which scales with distance, would miss the opening focus. scroll:-14 undoes both zooms and the drag
+# its own before the next shot.
 #
 # Let the lighting settle at night (tick 180) and dawn (tick 240) before taking shots.
 steps='
@@ -172,7 +174,8 @@ steps='
     waitlog:Home\s0\x3a\sPromptOpened\(StartCard\):15 shot:startcard
     key:Return:0.1 sleep:1 shot:table
     at:640:360 drag:2:-41:103:0.5 sleep:0.3 scroll:7 sleep:5 shot:life-plaza-close
-    scroll:-7 sleep:0.3 at:640:360 drag:2:41:-103:0.5 at:640:360 sleep:0.5
+    scroll:7 sleep:2 shot:life-street-close
+    scroll:-14 sleep:0.3 at:640:360 drag:2:41:-103:0.5 at:640:360 sleep:0.5
     down:Right sleep:1 up:Right sleep:0.5 shot:panned
     scroll:3 sleep:1 shot:zoomed
     key:equal:0.1 waitlog:Home\sspeed\x3a\s3x$:15
