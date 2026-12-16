@@ -707,6 +707,109 @@ mod tests {
     }
 
     #[test]
+    fn soldiers_motion_focus_transfer_waits_for_capacity_and_both_whole_hands() {
+        use std::collections::BTreeMap;
+
+        use LodTier::{High, Medium};
+
+        type Hands = BTreeMap<SquadId, (HandCandidate<'static>, SwapReadiness)>;
+
+        let budget = budget(10, 80, 1_280_000);
+        let mut hands = Hands::new();
+        for id in 1..=18 {
+            let mut candidate = hand(id, 160.0);
+            candidate.visible = if id <= 2 { High } else { Medium };
+            hands.insert(candidate.squad, (candidate, SwapReadiness::default()));
+        }
+
+        let frame = |hands: &mut Hands,
+                     focus: u32,
+                     visible_high: &[u32],
+                     pending: Option<(u32, LodTier)>,
+                     expected_usage: (u32, u32, u64)| {
+            let candidates: Vec<_> = hands
+                .values()
+                .map(|(candidate, readiness)| HandCandidate {
+                    pending: readiness.pending(),
+                    ..*candidate
+                })
+                .collect();
+            let plan = select_hands(
+                budget,
+                SkinUsage::default(),
+                &[],
+                Some(SquadId(focus)),
+                &candidates,
+            );
+            assert_eq!(plan.hands.len(), hands.len());
+            let mut used = SkinUsage::default();
+            let mut started = None;
+            for decision in plan.hands {
+                let id = decision.squad.0;
+                let (candidate, readiness) = hands.get_mut(&decision.squad).unwrap();
+                let target = if id == 1 || id == focus { High } else { Medium };
+                let visible = if visible_high.contains(&id) {
+                    High
+                } else {
+                    Medium
+                };
+                assert_eq!(decision.allocated, target, "target for {id}");
+                assert_eq!(decision.visible, visible, "visible for {id}");
+                assert_eq!(
+                    decision.pending.map(|tier| (id, tier)),
+                    pending.filter(|&(squad, _)| squad == id)
+                );
+
+                candidate.previous_preference = decision.preferred;
+                candidate.visible = decision.visible;
+                if let Some(request) = readiness.apply(decision, candidate.living) {
+                    assert!(started.replace(request).is_none());
+                }
+                used.charge(candidate.visible, candidate.living.into());
+                if let Some(swap) = readiness.pending() {
+                    used.charge(swap.tier, swap.living.into());
+                }
+            }
+            let triangles = u64::from(used.high) * u64::from(budget.high_triangles_per_skin)
+                + u64::from(used.medium) * u64::from(budget.medium_triangles_per_skin);
+            assert_eq!((used.high, used.medium, triangles), expected_usage);
+            started
+        };
+
+        let ready = |hands: &mut Hands, request: SwapRequestId, slot| {
+            let (_, readiness) = hands.get_mut(&request.squad).unwrap();
+            assert!(readiness.report_ready(request, slot));
+        };
+
+        let full = (10, 80, 1_280_000);
+        assert_eq!(frame(&mut hands, 2, &[1, 2], None, full), None);
+        assert_eq!(frame(&mut hands, 3, &[1, 2], None, full), None);
+
+        hands.remove(&SquadId(18)).unwrap();
+        let demoting = Some((2, Medium));
+        let demotion = frame(&mut hands, 3, &[1, 2], demoting, full).unwrap();
+        for slot in 0..4 {
+            ready(&mut hands, demotion, slot);
+            assert_eq!(frame(&mut hands, 3, &[1, 2], demoting, full), None);
+        }
+        ready(&mut hands, demotion, 4);
+
+        let promoting = Some((3, High));
+        let promotion = frame(&mut hands, 3, &[1], promoting, full).unwrap();
+        for slot in 0..4 {
+            ready(&mut hands, promotion, slot);
+            assert_eq!(frame(&mut hands, 3, &[1], promoting, full), None);
+        }
+        ready(&mut hands, promotion, 4);
+        for _ in 0..3 {
+            assert_eq!(
+                frame(&mut hands, 3, &[1, 3], None, (10, 75, 1_250_000)),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn soldiers_motion_swap_ignores_late_callbacks_after_a_zoom_reversal() {
         use LodTier::{High, Medium};
 
