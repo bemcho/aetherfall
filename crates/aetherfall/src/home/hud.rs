@@ -64,7 +64,9 @@ const STACK_TOP_PX: f32 = 248.0;
 const STACK_WIDTH_PX: f32 = 280.0;
 const STACK_GAP_PX: f32 = 6.0;
 const STACK_PAD_PX: f32 = 6.0;
-const STACK_HIT_RADIUS: BorderRadius = BorderRadius::all(Val::Px(RADIUS_BUTTON_PX));
+fn stack_hit_radius() -> BorderRadius {
+    BorderRadius::all(Val::Px(RADIUS_BUTTON_PX))
+}
 const STACK_SWATCH_PX: f32 = 10.0;
 const STACK_BAR_PX: f32 = 120.0;
 const STACK_COLUMN_GAP_PX: f32 = 8.0;
@@ -787,7 +789,7 @@ fn stack_row_bundle(theme: &UiTheme) -> impl Bundle {
         Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            border_radius: STACK_HIT_RADIUS,
+            border_radius: stack_hit_radius(),
             ..default()
         },
         children![stack_row_face(theme)],
@@ -1415,8 +1417,8 @@ fn keep_stack_hit_radius(mut rows: Query<&mut Node, (With<StackRowButton>, Chang
     // Applying a skin copies the face's radius to its hit target. The stack keeps its
     // original rounded click area while the card face uses the shared panel radius.
     for mut row in &mut rows {
-        if row.border_radius != STACK_HIT_RADIUS {
-            row.border_radius = STACK_HIT_RADIUS;
+        if row.border_radius != stack_hit_radius() {
+            row.border_radius = stack_hit_radius();
         }
     }
 }
