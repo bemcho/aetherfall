@@ -453,7 +453,8 @@ mod tests {
         command::{HomeAction, HomeCommand},
         jobs::JobChoice,
         sim::HomeSim,
-        testkit::{self, act, act_accepted, act_nothing, run_to_dawn},
+        testkit::{self, act, act_accepted, act_nothing, run_to_dawn, run_to_tick},
+        time::dusk_of,
     };
     use af_cards::use_row::Area;
     use af_sim::{ids::Faction, outcome::EndReason};
@@ -795,6 +796,80 @@ mod tests {
         );
         assert_eq!(done(&sim, picked), picked_before + 2); // V2 L1576
         assert_eq!(done(&sim, other), other_before);
+    }
+
+    /// Day 16 with Bench 1's job, Ready `PLA-2c.Planet`, given its last 2 bench-days by the old
+    /// script and then stopped.
+    fn stopped_with_all_its_days() -> (HomeSim, ProjectId) {
+        let mut sim = covenant_day16(Area::People);
+        let given = project_on(&sim, BENCH_1);
+        let project = running_project(&mut sim.state_mut().ledger, given);
+        project.done = project.needed - 2;
+        testkit::open_event(&mut sim, "old-script-found");
+        act_accepted(
+            &mut sim,
+            answer_action("old-script-found", "give", None, Some(given)),
+        );
+        act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
+        assert_paused_with_all_its_days(&sim, given);
+        (sim, given)
+    }
+
+    fn assert_paused_with_all_its_days(sim: &HomeSim, project: ProjectId) {
+        let project = &sim.ledger().projects[&project];
+        assert_eq!((project.bench, project.done), (None, project.needed));
+    }
+
+    fn ready_on_bench_1(sim: &mut HomeSim, use_id: &str) {
+        let job = JobChoice::ReadyUse {
+            use_id: use_id.into(),
+        };
+        let bench = BENCH_1;
+        act_accepted(sim, HomeAction::Assign { bench, job });
+    }
+
+    /// How often `project` is done in the dusk step of `day`.
+    fn times_done_at_dusk(sim: &mut HomeSim, day: Day, project: ProjectId) -> usize {
+        run_to_tick(sim, dusk_of(day));
+        let events = act_nothing(sim);
+        let finished = events.iter().filter_map(|event| match event {
+            HomeEvent::ProjectDone { project, .. } => Some(*project),
+            _ => None,
+        });
+        finished.filter(|id| *id == project).count()
+    }
+
+    #[test]
+    fn a_stopped_job_given_all_its_days_stays_paused_at_dusk() {
+        let (mut sim, given) = stopped_with_all_its_days();
+        assert_eq!(times_done_at_dusk(&mut sim, 16, given), 0);
+        assert_paused_with_all_its_days(&sim, given);
+    }
+
+    #[test]
+    fn a_stopped_job_given_all_its_days_finishes_once_when_it_is_back_on_a_bench() {
+        let (mut sim, given) = stopped_with_all_its_days();
+        assert_eq!(times_done_at_dusk(&mut sim, 16, given), 0);
+        ready_on_bench_1(&mut sim, "PLA-2c.Planet");
+        assert_eq!(project_on(&sim, BENCH_1), given);
+        assert_eq!(times_done_at_dusk(&mut sim, 17, given), 1);
+        assert!(
+            sim.events()
+                .contains(&HomeEvent::BenchFree { bench: BENCH_1 })
+        );
+        assert_eq!(sim.ledger().benches[0].project, None);
+        assert!(sim.ledger().readied.contains("PLA-2c.Planet"));
+        assert_eq!(times_done_at_dusk(&mut sim, 18, given), 0);
+    }
+
+    #[test]
+    fn a_job_given_all_its_days_waits_while_its_bench_does_another() {
+        let (mut sim, given) = stopped_with_all_its_days();
+        ready_on_bench_1(&mut sim, "PLA-2c.Science");
+        let other = project_on(&sim, BENCH_1);
+        assert_eq!(times_done_at_dusk(&mut sim, 16, given), 0);
+        assert_eq!(done(&sim, other), 1);
+        assert_paused_with_all_its_days(&sim, given);
     }
 
     #[test]

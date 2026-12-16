@@ -290,6 +290,11 @@ pub(crate) fn credit_at_dusk(
         }
     }
 }
+/// The Bench that holds `project` with all its bench-days done. A paused project has none, so it
+/// waits for a Bench even when an event gave it its last days.
+fn finishing_bench(project: &Project) -> Option<BenchId> {
+    project.bench.filter(|_| project.done >= project.needed)
+}
 pub(crate) fn complete_at_dusk(
     state: &mut HomeState,
     data: &HomeData,
@@ -298,10 +303,10 @@ pub(crate) fn complete_at_dusk(
     let finished: Vec<_> = state
         .ledger
         .projects
-        .extract_if(.., |_, p| p.done >= p.needed)
+        .extract_if(.., |_, p| finishing_bench(p).is_some())
+        .filter_map(|(id, p)| Some((id, finishing_bench(&p)?, p)))
         .collect();
-    for (project, p) in finished {
-        let bench = p.bench.expect("completed work has a Bench");
+    for (project, bench, p) in finished {
         state.ledger.benches[usize::from(bench.0)].project = None;
         if p.job == Job::AskQuestion {
             question::prove(state, events);
