@@ -23,6 +23,7 @@ INCOMPLETE_SHOTS = (
     ("black", "black frame"),
     ("hud-only", "Table missing"),
     ("buildings-without-deck", "Table missing"),
+    ("sky-without-deck", "Table missing"),
 )
 LIGHT_MESSAGES = ("Home light dawn", "Home light night", "Home light original")
 LIGHT_SHOTS = ("home-light-dawn", "home-light-night", "home-light-original")
@@ -30,8 +31,8 @@ NIGHT_BEFORE_BATTLE = "home-light-night-before-battle"
 BOX_SELECTED = "Box selected 4 squads"
 BATTLE_SELECTED = "battle-1-selected"
 PREVIEW_MESSAGES = (
-    "Home sky enabled",
     "Home sky disabled",
+    "Home sky enabled",
     "Home overview opened",
     "Home overview closed",
     "Science Bench opened",
@@ -45,9 +46,10 @@ MARKERS = (
     "Science Bench opened", "Science Bench closed",
 )
 SHOTS = (
-    *STARTUP_SHOTS, *PAUSE_SAMPLES, *LIGHT_SHOTS, "sky-on", "sky-off", "home-overview",
+    *STARTUP_SHOTS, *PAUSE_SAMPLES, *LIGHT_SHOTS, "sky-off", "sky-on", "home-overview",
     "bench-open", "bench-progress", "home-closed", NIGHT_BEFORE_BATTLE, "battle-1",
     BATTLE_SELECTED, "home-return-1", "battle-2", "home-return-2", "bench-return",
+    "vista-start", "vista-wide", "vista-low", "vista-orbit",
 )
 XSETTINGS_WARNING = (
     "2026-12-13T10:00:00Z  WARN winit::x11::xdisplay: error setting XSETTINGS"
@@ -121,6 +123,9 @@ class RockPreviewWalkTests(unittest.TestCase):
         for x, y in buildings:
             draw.rectangle((x, y + 23, x + 96, y + 65), fill="grey")
         hud.save(cls.frames / "rock-preview-buildings-without-deck.png")
+        sky = Image.new("RGB", hud.size, (68, 87, 108))
+        ImageDraw.Draw(sky).rectangle((220, 100, 1050, 330), fill=(137, 148, 157))
+        sky.save(cls.frames / "rock-preview-sky-without-deck.png")
 
         with Image.open(startup_path) as startup:
             ImageDraw.Draw(startup).rectangle((390, 240, 560, 420), fill=(94, 88, 82))
@@ -191,7 +196,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             expected += [*light_step(message), "sleep:1", f"shot:{shot}"]
         for key, message, shot in zip(
             ("F6", "F6", "F7", "F7", "F8", "F5", "F8"), PREVIEW_MESSAGES,
-            ("sky-on", "sky-off", "home-overview", None, "bench-open", "bench-progress", "home-closed"),
+            ("sky-off", "sky-on", "home-overview", None, "bench-open", "bench-progress", "home-closed"),
             strict=True,
         ):
             pattern = message.replace(" ", r"\s")
@@ -209,6 +214,9 @@ class RockPreviewWalkTests(unittest.TestCase):
             "key:F9:0.2", r"waitlog:Home\sready:30", "sleep:1", "shot:home-return-2",
             "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sopened$:30", "sleep:1", "shot:bench-return",
             "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sclosed$:30",
+            "at:640:360", "sleep:0.5", "shot:vista-start", "scroll:-56", "sleep:1", "shot:vista-wide",
+            "drag:3:0:-225:0.8", "sleep:0.6", "shot:vista-low",
+            "at:640:360", "drag:3:280:0:0.8", "sleep:0.6", "shot:vista-orbit",
             "key:Escape:0.2", "sleep:0.5", "key:Down:0.2", "sleep:0.3", "key:Down:0.2",
             "sleep:0.3", "key:Return:0.2", "sleep:0.5", "key:Right:0.2", "sleep:0.3", "key:Return:0.2",
         ]
@@ -273,9 +281,10 @@ class RockPreviewWalkTests(unittest.TestCase):
 
     def test_fresh_duplicate_pixels_fail_the_walk_after_all_checkpoints(self):
         for shot, source, label in (
-            ("sky-off", "sky-on", "F6 restores sky"),
+            ("sky-on", "sky-off", "F6 sky on"),
             ("bench-progress", "bench-open", "F5 Bench 1 progress"),
             ("bench-return", "bench-open", "F9 Bench 1 retains progress"),
+            ("vista-orbit", "vista-low", "RMB changes heading"),
         ):
             with self.subTest(shot=shot):
                 result, _, evidence = self.run_walk(copies={shot: source})
@@ -395,6 +404,7 @@ class RockPreviewWalkTests(unittest.TestCase):
     def test_rejects_stale_shots_when_current_capture_is_missing(self):
         for shot in (
             *STARTUP_SHOTS, *PAUSE_SAMPLES, *LIGHT_SHOTS, NIGHT_BEFORE_BATTLE, "sky-off", BATTLE_SELECTED, "bench-return",
+            "vista-start", "vista-wide", "vista-low", "vista-orbit",
         ):
             with self.subTest(shot=shot):
                 result, _, evidence = self.run_walk(missing=shot, stale=shot)

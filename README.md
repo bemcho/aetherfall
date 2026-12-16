@@ -28,14 +28,16 @@ These keys work with Pause and Settings closed.
 |---|---|
 | F4 without modifiers | Cycle Dawn, Night and Original lighting without advancing the clock. |
 | F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. |
-| F6 | Toggle the sky and cloud sea. The sky starts off. |
+| Mouse wheel | Zoom from 200 to 2,400 m. |
+| Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
+| F6 | Toggle the surrounding islands, sky and cloud sea. They start visible. |
 | F7 | Toggle the Home overview. |
 | F8 | Toggle the Science Bench. |
 | F9 | Enter Plateau Firefight over Bellwether. Press F9 in the battle to return to Rock City, then press it again to resume the same battle. |
 
 The read-only Home and Science panels share an in-memory simulation. Closing
 or switching panels keeps their progress for the current visit. Returning from
-battle resets the panels, restores the original lighting and turns the sky off.
+battle resets the panels, restores the original lighting and restores the sky.
 The battle has its own in-memory session. Both previews start fresh on restart.
 
 [Plateau Firefight](data/scenarios/plateau_firefight.ron) starts with four squads
