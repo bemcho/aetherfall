@@ -373,7 +373,7 @@ impl<'a> Stage<'a> {
         }
     }
 
-    /// The tread of a Relic or Story Tally glows near its edge (ADD L762).
+    /// The EdgeGlow band glows blue on Relic and carries black paint on Story.
     fn glows_at(&self, r_um: i32, edge_um: i32) -> bool {
         let fiction = matches!(self.spec.kind, TallyKind::Relic | TallyKind::Story);
         fiction && r_um + self.data.kind_edge.glow_band_um >= edge_um
@@ -1314,6 +1314,41 @@ mod tests {
                 stage.spec.kind,
                 stage.casting.serial
             );
+        }
+    }
+
+    #[test]
+    fn story_seats_pips_and_back_line_clear_the_front_notches_on_every_field() {
+        let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
+        let grid = SampleGrid::of(&bare_tread(&data), STEP_UM);
+        let width = data.size.raster_px;
+        let casting = Casting {
+            serial: "HHHHHHHH".to_owned(),
+            ..cast_for("test:band")
+        };
+        for field in FIELDS {
+            let spec = TallySpec {
+                primary_k: 6,
+                second_k: Some(6),
+                ..plain(field, 3, TallyKind::Story)
+            };
+            let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
+            let mut items = stage.seat_items();
+            items.extend(stage.pip_items());
+            items.push(stage.back_line_item());
+            for stamp in items {
+                let footprint = stamped_alone(&stamp, &data);
+                assert!(!footprint.is_empty());
+                for at in footprint {
+                    let (x, y) = grid.centre_um(at as u32 % width, at as u32 / width);
+                    if y >= 0 {
+                        continue; // Exclude the existing back notch at the Pylon.
+                    }
+                    let (theta, r) = outline::polar_um(x, y);
+                    let edge = stage.edge_um(theta, stage.rho_um(theta));
+                    assert!(r <= edge, "{field:?} sample ({x}, {y}) beyond edge {edge}");
+                }
+            }
         }
     }
 
