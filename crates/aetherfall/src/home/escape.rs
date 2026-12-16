@@ -4,6 +4,7 @@
 use bevy::{input::InputSystems, prelude::*};
 use gt_settings::{SettingsSystems, settings_closed};
 
+use super::ui_toggle::home_ui_shown;
 use crate::{AppState, pause::pause_closed};
 
 /// A panel that Escape closes. It opens when it gets this marker and closes when it loses it.
@@ -30,6 +31,7 @@ pub(super) fn add_escape(app: &mut App) {
                 .after(InputSystems)
                 .before(SettingsSystems::Actions)
                 .run_if(in_state(AppState::Home))
+                .run_if(home_ui_shown)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         );
@@ -43,7 +45,8 @@ fn forget_the_closed_panel(closed: On<Remove<ClosesOnEscape>>, mut open: ResMut<
     open.0.retain(|&panel| panel != closed.entity);
 }
 
-/// The press is spent here, so it reaches neither another panel nor the pause menu.
+/// The press is spent here, so it reaches neither another panel nor the pause menu. While F1 hides
+/// the panels this does not run, and the press opens the pause menu.
 fn pass_escape_to_the_newest_panel(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     open: Res<OpenPanels>,

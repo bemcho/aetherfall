@@ -24,6 +24,7 @@ use super::{
     pick::{HomeSelection, is_click, place_at, table_point},
     scene::{on_the_case_at_the_hall, show_armed_plots, show_selected_halls},
     tree_wall::TreeWallOpen,
+    ui_toggle::home_ui_shown,
 };
 
 #[derive(Resource)]
@@ -136,7 +137,8 @@ pub(crate) fn add_begin_key(app: &mut App) {
             .in_set(HomeSystems::Input)
             .run_if(keys_on_world())
             .run_if(pause_closed)
-            .run_if(settings_closed()),
+            .run_if(settings_closed())
+            .run_if(home_ui_shown),
     );
 }
 
@@ -813,17 +815,45 @@ mod tests {
         assert!(app.world().resource::<HomeGame>().outbox.is_empty());
     }
 
-    /// Live Home past the start card, paused on day 1 so each order applies at once, with its
-    /// test view; returns the window. `prepare` runs before the game is added.
-    fn begun_live_home(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> (App, Entity) {
+    fn start_card_open(app: &App) -> bool {
+        let game = app.world().resource::<HomeGame>();
+        game.sim.ledger().prompts.contains(&Prompt::StartCard)
+    }
+
+    /// Live Home at the start card, paused on day 1 so each order applies at once. `prepare` runs
+    /// before the game is added.
+    fn live_home_at_the_start_card(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> App {
         let mut app = live_home_app(scratch, prepare);
         reach_tick(&mut app, 1);
-        let game = app.world().resource::<HomeGame>();
-        assert!(game.sim.ledger().prompts.contains(&Prompt::StartCard));
-        assert!(game.sim.ledger().shelves.is_empty());
+        assert!(start_card_open(&app));
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
+        app
+    }
+
+    #[test]
+    fn enter_leaves_the_start_card_alone_while_f1_hides_it() {
+        let scratch = Scratch::new("home-enter-hidden-start-card");
+        let mut app = live_home_at_the_start_card(&scratch, |_| {});
+
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert!(start_card_open(&app));
+        assert!(outbox(&app).is_empty());
+
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert!(!start_card_open(&app));
+    }
+
+    /// Live Home past the start card, still paused on day 1, with its test view; returns the
+    /// window. `prepare` runs before the game is added.
+    fn begun_live_home(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> (App, Entity) {
+        let mut app = live_home_at_the_start_card(scratch, prepare);
         let mut game = app.world_mut().resource_mut::<HomeGame>();
+        assert!(game.sim.ledger().shelves.is_empty());
         game.outbox.push(HomeAction::Dismiss(Prompt::StartCard));
-        game.speed = HomeSpeed::Paused;
         app.update();
         let game = app.world().resource::<HomeGame>();
         assert!(game.outbox.is_empty() && !game.sim.blocked());

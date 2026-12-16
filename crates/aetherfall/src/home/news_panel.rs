@@ -37,6 +37,7 @@ use super::{
     news_fetch::{FetchEnd, FetchRequests, NewsFetch},
     text::HomeText,
     tree_wall::NewsSlot,
+    ui_toggle::{HomeWindows, home_ui_shown},
 };
 
 /// The panel's width: a small digest beside the tree wall, not a screen of its own (NEWS 3).
@@ -517,11 +518,20 @@ fn stop_fetch_on_exit(mut exits: MessageReader<AppExit>, fetch: Res<NewsFetch>) 
 }
 
 /// The wheel scrolls the panel's middle column while the pointer is over the panel, so rows four
-/// to eight, the footer credits and the privacy line can be reached (NEWS 3).
+/// to eight, the footer credits and the privacy line can be reached (NEWS 3). A hidden panel keeps
+/// its place on the screen, but takes no wheel.
 fn scroll_news_panel(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut wheels: MessageReader<MouseWheel>,
-    mut columns: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition), With<NewsScroll>>,
+    mut columns: Query<
+        (
+            &InheritedVisibility,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &mut ScrollPosition,
+        ),
+        With<NewsScroll>,
+    >,
 ) {
     let Some(pointer) = windows.single().ok().and_then(Window::cursor_position) else {
         return;
@@ -530,8 +540,8 @@ fn scroll_news_panel(
     if delta == 0.0 {
         return;
     }
-    for (computed, transform, mut scroll) in &mut columns {
-        if !over_node(computed, transform, pointer) {
+    for (visibility, computed, transform, mut scroll) in &mut columns {
+        if !visibility.get() || !over_node(computed, transform, pointer) {
             continue;
         }
         let limit = scroll_limit(computed);
@@ -931,9 +941,13 @@ fn button_display(state: &NewsState) -> Display {
 }
 
 /// The Settings screen's Escape writer skips while a news panel exists, so Esc only closes the
-/// panel (HARCH 3.26, M22-A9).
-pub(crate) fn no_news_panel(panels: Query<(), With<NewsPanel>>) -> bool {
-    panels.is_empty()
+/// panel (HARCH 3.26, M22-A9). Esc does not close a panel F1 hides, so Pause can open over one,
+/// and its Settings row must still work.
+pub(crate) fn no_news_panel(
+    panels: Query<(), With<NewsPanel>>,
+    windows: Option<Res<HomeWindows>>,
+) -> bool {
+    panels.is_empty() || !home_ui_shown(windows)
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -955,8 +969,10 @@ mod tests {
     use af_news::cache::write;
     use af_news::date::iso_date;
     use af_news::parse::NewsItem;
+    use bevy::camera::visibility::VisibilityPlugin;
     use bevy::input::ButtonState;
     use bevy::input::touch::TouchPhase;
+    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
     use bevy::text::FontSource;
     use gt_settings::SettingsOpen;
 
@@ -1307,11 +1323,12 @@ mod tests {
         app.update();
     }
 
-    /// A window whose pointer sits at `at`, and the panel's column sized for scrolling.
+    /// A window whose pointer sits at `at`, and the panel's column in view and sized for scrolling.
     fn pointer_over_panel(app: &mut App, size: Vec2, at: Vec2, content_height: f32) -> Entity {
         let column = single_marked::<NewsScroll>(app);
         let world = app.world_mut();
         world.entity_mut(column).insert((
+            InheritedVisibility::VISIBLE,
             ComputedNode {
                 size,
                 content_size: Vec2::new(size.x, content_height),
@@ -1606,9 +1623,13 @@ mod tests {
 
     /// The real Home route with the digest's panel open from the first visit.
     fn launched_on_the_news(label: &str) -> (App, Scratch) {
+        launched_on_the_news_with(label, |_| {})
+    }
+
+    fn launched_on_the_news_with(label: &str, prepare: impl FnOnce(&mut App)) -> (App, Scratch) {
         let scratch = panel_scratch(label);
         stage_digest(&scratch, &WORLD_FIXTURE_IDS, day_of(news::now_s()));
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &[], prepare);
         app.update();
         assert!(has_news_panel(&mut app), "the first visit opens the panel");
         (app, scratch)
@@ -1649,6 +1670,19 @@ mod tests {
         tap(&mut app, KeyCode::Escape);
         assert_eq!(count::<LibraryPanel>(&mut app), 0);
         assert!(!pause_menu_open(&app), "both presses were spent on panels");
+    }
+
+    #[test]
+    fn pause_opens_settings_over_a_hidden_news_panel() {
+        let (mut app, _scratch) = launched_on_the_news("hidden-settings");
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(phase(&app), MatchPhase::PauseMenu);
+
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        assert!(settings_open(&app));
+        assert!(has_news_panel(&mut app));
     }
 
     #[test]
@@ -1948,6 +1982,35 @@ mod tests {
             0.0,
             "a wheel outside the panel leaves it"
         );
+    }
+
+    fn add_headless_visibility(app: &mut App) {
+        app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .add_plugins(VisibilityPlugin);
+    }
+
+    #[test]
+    fn the_wheel_leaves_a_hidden_panel_where_it_was() {
+        let (mut app, _scratch) =
+            launched_on_the_news_with("hidden-scroll", add_headless_visibility);
+        let column = pointer_over_panel(
+            &mut app,
+            Vec2::new(576.0, 288.0),
+            Vec2::new(640.0, 500.0),
+            900.0,
+        );
+        wheel(&mut app, -3.0);
+        let before = scroll_of(&app, column);
+        assert_eq!(before, 3.0 * SCROLL_LINE_PX);
+
+        tap(&mut app, KeyCode::F1);
+        wheel(&mut app, -3.0);
+        assert_eq!(scroll_of(&app, column), before);
+
+        tap(&mut app, KeyCode::F1);
+        assert_eq!(scroll_of(&app, column), before);
+        wheel(&mut app, -3.0);
+        assert_eq!(scroll_of(&app, column), 2.0 * before);
     }
 
     #[test]

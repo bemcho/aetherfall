@@ -84,6 +84,7 @@ use super::{
         sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
         use_object_name, was_fixed_line,
     },
+    ui_toggle::home_ui_shown,
     views::confirm_label,
 };
 use crate::{
@@ -338,6 +339,7 @@ pub fn add_cards(app: &mut App) {
                 .run_if(keys_on_world())
                 .run_if(pause_closed)
                 .run_if(settings_closed())
+                .run_if(home_ui_shown)
                 .run_if(any_with_component::<HomeCard>),
         )
         .add_systems(
@@ -2585,6 +2587,7 @@ mod tests {
             },
             reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
+            ui_toggle::add_ui_toggle,
         },
         tests::{mouse, tap},
         widgets::{
@@ -3256,6 +3259,12 @@ mod tests {
         assert_eq!(count::<FreeUsePanel>(&mut app), 1);
     }
 
+    fn pick_the_planet(app: &mut App) {
+        let planet = seal(app, Area::Planet);
+        app.world_mut().trigger(Activate { entity: planet });
+        app.update();
+    }
+
     #[test]
     fn enter_confirms_the_picked_seal_and_not_before() {
         let mut app = tender_app(staged_at(dusk_of(10) + 1));
@@ -3264,9 +3273,33 @@ mod tests {
         assert!(game(&app).outbox.is_empty());
         assert_eq!(cards(&mut app).len(), 1);
 
-        let planet = seal(&mut app, Area::Planet);
-        app.world_mut().trigger(Activate { entity: planet });
+        pick_the_planet(&mut app);
+        tap(&mut app, KeyCode::Enter);
         app.update();
+        assert!(cards(&mut app).is_empty());
+        assert_eq!(
+            game(&app).sim.ledger().discoveries["PLA-2c"],
+            DiscoveryState::Sealed
+        );
+    }
+
+    #[test]
+    fn enter_files_no_tender_while_f1_hides_the_card() {
+        let mut app = tender_app(staged_at(dusk_of(10) + 1));
+        add_ui_toggle(&mut app);
+        open_card(&mut app);
+        pick_the_planet(&mut app);
+
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(cards(&mut app).len(), 1);
+        assert_ne!(
+            game(&app).sim.ledger().discoveries["PLA-2c"],
+            DiscoveryState::Sealed
+        );
+
+        tap(&mut app, KeyCode::F1);
         tap(&mut app, KeyCode::Enter);
         app.update();
         assert!(cards(&mut app).is_empty());

@@ -1,9 +1,10 @@
 #!/bin/sh
 # M13 Say walk and reload (R080, M13 Task 14). pwq verify supplies the playtest binary.
 # Loads a scratch copy of the staged save say_people_win (day 16, the Say waiting, clock paused),
-# shoots the Say card and the Bench panel, sets 3x, waits for the lamp's rings to burn at the dawns
-# of days 17 and 18 and shoots the Table. The walker's F12 quit writes the save. A second run
-# loads that save and must log the quit save's tick and hash, still paused.
+# shoots the Say card and the Bench panel, hides every window with F1 and shows them back, sets 3x,
+# waits for the lamp's rings to burn at the dawns of days 17 and 18 and shoots the Table. The
+# walker's F12 quit writes the save. A second run loads that save and must log the quit save's tick
+# and hash, still paused.
 set -eu
 export LC_ALL=C
 
@@ -24,6 +25,7 @@ fi
 # would be renamed to home-say-save.bad*.ron, so old ones go too.
 rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-say-say-card.png" "$out/home-say-bench-panel.png" \
+    "$out/home-say-ui-hidden.png" "$out/home-say-ui-shown.png" \
     "$out/home-say-lamp-and-board.png" "$save" "$out"/home-say-save.bad*.ron \
     "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
     "$reload_out/home-say-reload-reloaded.png"
@@ -37,6 +39,7 @@ cp -- "$staged" "$save"
 steps='waitlog:Home\s3601:\sloaded\s.*home-say-save\.ron\shash\s[0-9a-f]{16}:60'
 steps="$steps sleep:2 shot:say-card"
 steps="$steps key:Return:0.1 sleep:1 shot:bench-panel"
+steps="$steps key:F1:0.1 sleep:1 shot:ui-hidden key:F1:0.1 sleep:1 shot:ui-shown"
 steps="$steps key:Return:0.1 sleep:1 key:equal:0.1"
 steps="$steps waitlog:Home\s3840:\sRingBurned\s\{\sleft:\s29\s\}:30"
 steps="$steps waitlog:Home\s4080:\sRingBurned\s\{\sleft:\s28\s\}:30"
