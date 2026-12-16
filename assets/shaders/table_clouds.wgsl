@@ -35,6 +35,8 @@ struct View {
 }
 
 @group(3) @binding(0) var<uniform> layer: SkyUniform;
+@group(3) @binding(1) var cloud_art: texture_2d<f32>;
+@group(3) @binding(2) var cloud_sampler: sampler;
 @group(0) @binding(0) var<uniform> view: View;
 // The Rust pipeline chooses the entry point matching the view's depth binding.
 @group(0) @binding(20) var depth_single: texture_depth_2d;
@@ -125,7 +127,7 @@ fn lightning_mask(uv: vec2<f32>) -> f32 {
 
 // Project the viewing ray onto the lower sky dome. The same notch in the
 // mountains stays on the same compass bearing through a full orbit.
-fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
+fn procedural_sky(ray: vec3<f32>) -> vec3<f32> {
     let dome = ray.xz / max(0.1, 1.0 - ray.y);
     let bank = fbm(dome * 6.5 + vec2<f32>(6.0, 12.0));
     let turbulence = fbm(dome * 16.0 + vec2<f32>(16.0, 3.0));
@@ -149,6 +151,48 @@ fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
         sky = mix(sky, mix(HAZE_BLUE, mist, 0.41), fog * far_mask * 0.85);
         sky = mix(sky, mix(STORM_BLUE, HAZE_BLUE, bank), fog * near_mask * 0.83);
     }
+    return sky;
+}
+
+// The painting is sRGB. Sampling gives linear colour, so dim its warm
+// highlights more than the blue shadows as the Table sun goes down.
+fn sky_light(color: vec3<f32>) -> vec3<f32> {
+    let night = color * vec3<f32>(0.064, 0.12, 0.26) + vec3<f32>(0.006, 0.009, 0.022);
+    return mix(night, color, layer.daylight);
+}
+
+fn painted_clouds(uv: vec2<f32>) -> vec3<f32> {
+    return textureSampleLevel(cloud_art, cloud_sampler, uv, 0.0).rgb;
+}
+
+fn storm_color(ray: vec3<f32>) -> vec3<f32> {
+    if textureDimensions(cloud_art, 0).x == 1u {
+        // Bevy binds a single white texel until the painting is available.
+        return procedural_sky(ray);
+    }
+
+    // A continuous direction projection keeps the horizon fixed through
+    // north and a full orbit. The reverse view favours the cooler bank.
+    let east = ray.x * 0.49 / (0.72 + 0.28 * abs(ray.x));
+    let horizon = vec2<f32>(
+        0.5 + east + 0.15 * max(ray.z, 0.0) * (1.0 - abs(ray.x)),
+        0.51 - 0.49 * tanh(2.0 * ray.y),
+    );
+    // Looking straight down, map both axes of the lower cloud deck instead
+    // of stretching the final row of the horizon across the entire view.
+    let below = vec2<f32>(0.47, 0.78) + ray.xz * vec2<f32>(0.54, 0.24);
+    return mix(painted_clouds(horizon), painted_clouds(below), smoothstep(0.28, 0.78, -ray.y));
+}
+
+fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
+    // The painting's ring is above the highest legal sightline. Project the
+    // Scar at 3.4–7.5 degrees in world space, below the 10.5 degree limit.
+    let distance_to_ring = abs(ray.y - 0.095 + 0.035 * ray.x);
+    let width = max(fwidth(distance_to_ring), 0.0007);
+    let core = 1.0 - smoothstep(0.0007, 0.0007 + width, distance_to_ring);
+    let dust = exp(-distance_to_ring * 145.0);
+    let scar = vec3<f32>(0.71, 0.79, 0.93) * (0.32 * core + 0.09 * dust);
+    var sky = sky_light(storm_color(ray)) + scar * (1.0 - layer.daylight);
     if layer.flash_opacity > 0.0 && ray.z < -0.5 {
         // Keep the lightning on a fixed bearing as the camera orbits.
         let crosswind = dot(ray.xz, vec2<f32>(0.94, 0.34));
@@ -265,25 +309,30 @@ fn cloud_plane(uv: vec2<f32>) -> vec4<f32> {
     let drift_m = vec2<f32>(layer.phase, layer.phase * 0.22);
     let cell_m = mix(650.0, 390.0, layer.seed);
     let p = (local_metres + drift_m) / cell_m + vec2<f32>(41.0, 13.0) * layer.seed;
-    let curl = value_noise(p * 1.65) - 0.5;
-    let billow = p + vec2<f32>(curl * 0.46, -curl * 0.31);
+    // Drift detail through the two parallax layers. Keep the eddy itself
+    // anchored to the deck so it cannot slide out of frame over time.
+    let centre = mix(vec2<f32>(-840.0, -620.0), vec2<f32>(960.0, 360.0), layer.seed);
+    let delta = (local_metres - centre) / vec2<f32>(1500.0, 1050.0);
+    let spin = 2.8 * exp(-dot(delta, delta));
+    let rotated = vec2<f32>(delta.x * cos(spin) - delta.y * sin(spin),
+                            delta.x * sin(spin) + delta.y * cos(spin));
+    let billow = p + (rotated - delta) * 2.0;
     let density = fbm(billow);
-    let body = smoothstep(0.35, 0.63, density);
-    let toward_light = fbm(billow + LIGHT_DIR * 0.28);
-    let thinning = density - toward_light;
-    let lit = clamp(0.46 + thinning * 3.1, 0.0, 1.0);
-    let shade = STORM_BLUE * 0.84;
-    let silver = mix(vec3<f32>(0.19, 0.29, 0.37), vec3<f32>(0.30, 0.40, 0.44), layer.seed);
-    let tint = silver * 1.22 + vec3<f32>(0.44, 0.23, 0.094) * smoothstep(0.72, 1.0, lit);
+    let body = smoothstep(0.39, 0.74, density);
+    let thinning = density - fbm(billow + LIGHT_DIR * 0.20);
+    let lit = smoothstep(-0.15, 0.22, thinning);
+    let shadow = vec3<f32>(0.126, 0.105, 0.15);
+    let crest = mix(vec3<f32>(0.89, 0.47, 0.22), vec3<f32>(1.0, 0.78, 0.59), layer.seed);
+    let tint = mix(shadow, crest, lit);
     // Catch silver where density drops toward the light at the translucent fringe.
     let fringe = smoothstep(0.39, 0.46, density) * (1.0 - smoothstep(0.47, 0.59, density));
     // sky.rs assigns seed 0 to the farther plane and 1 to the nearer plane.
     let rim_peak = mix(0.20, 0.12, layer.seed);
     let rim = fringe * smoothstep(0.01, rim_peak, thinning);
-    let lit_cloud = mix(shade, tint, lit) + rim * vec3<f32>(0.11, 0.12, 0.13);
+    let lit_cloud = tint + rim * vec3<f32>(0.11, 0.12, 0.13);
     let color = mix(lit_cloud, HAZE_BLUE, mix(0.55, 0.0, layer.seed));
     let opacity_at_edge = 1.0 - smoothstep(0.62, 1.0, length(centred) * 2.0);
-    return vec4<f32>(color, body * opacity_at_edge * layer.opacity);
+    return vec4<f32>(sky_light(color), body * opacity_at_edge * layer.opacity * 0.65);
 }
 
 fn shade_surface(surface: Surface) -> vec4<f32> {
@@ -297,6 +346,9 @@ fn shade_surface(surface: Surface) -> vec4<f32> {
 }
 
 fn apply_daylight(color: vec4<f32>) -> vec4<f32> {
+    if layer.kind == STORM || layer.kind == CLOUD {
+        return color;
+    }
     let night_tint = vec3<f32>(0.22, 0.34, 0.55);
     let tint = mix(night_tint, vec3<f32>(1.0), layer.daylight);
     return vec4<f32>(color.rgb * tint, color.a);
