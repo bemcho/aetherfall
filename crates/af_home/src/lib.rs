@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod ledger;
 pub mod measures;
 pub mod pattern_book;
+pub mod playtest;
 pub mod purse;
 pub mod question;
 pub mod rate;
