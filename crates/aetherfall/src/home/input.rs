@@ -9,7 +9,13 @@ use af_home::{
     ids::PlotId,
     sim::HomeSim,
 };
-use bevy::{prelude::*, ui::UiScale, window::PrimaryWindow};
+use bevy::{
+    ecs::system::SystemParam,
+    picking::{hover::HoverMap, pointer::PointerId},
+    prelude::*,
+    ui::UiScale,
+    window::PrimaryWindow,
+};
 use gt_hud::{WorldInput, keys_on_world};
 use gt_settings::{Actions, settings_closed};
 
@@ -199,15 +205,41 @@ fn log_speed(speed: HomeSpeed) {
     }
 }
 
+type IsUi = Or<(With<Node>, With<TextSpan>)>;
+
+/// WorldInput keeps a held press where it began. Check the current hit separately.
+#[derive(SystemParam)]
+struct MouseHover<'w, 's> {
+    hover: Option<Res<'w, HoverMap>>,
+    ui: Query<'w, 's, (), IsUi>,
+}
+
+impl MouseHover<'_, '_> {
+    fn over_ui(&self) -> bool {
+        self.hover
+            .as_deref()
+            .and_then(|map| map.get(&PointerId::Mouse))
+            .is_some_and(|hits| hits.keys().any(|&entity| self.ui.contains(entity)))
+    }
+}
+
 /// Follows the left button: a press on the world starts a gesture, the cursor moves it, and
 /// the release finishes it for this frame's click and selection systems.
 fn follow_left_button(
     mouse: Res<ButtonInput<MouseButton>>,
     world: Res<WorldInput>,
+    hover: MouseHover,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut gesture: ResMut<LeftGesture>,
 ) {
     let cursor = windows.single().ok().and_then(Window::cursor_position);
+    if (mouse.just_pressed(MouseButton::Left) || mouse.just_released(MouseButton::Left))
+        && cursor.is_some()
+        && hover.over_ui()
+    {
+        *gesture = LeftGesture::default();
+        return;
+    }
     if mouse.just_pressed(MouseButton::Left) {
         *gesture = LeftGesture {
             press: cursor.filter(|_| world.pointer),
@@ -356,12 +388,14 @@ fn place_shelf_on_click(
     }
 }
 
-/// A right click anywhere disarms the shelf tool.
+/// A right press on the world disarms the shelf tool.
 fn disarm_shelf_tool_on_right_click(
     mouse: Res<ButtonInput<MouseButton>>,
+    world: Res<WorldInput>,
+    hover: MouseHover,
     mut tool: ResMut<ShelfTool>,
 ) {
-    if mouse.just_pressed(MouseButton::Right) && tool.0 {
+    if mouse.just_pressed(MouseButton::Right) && tool.0 && world.pointer && !hover.over_ui() {
         tool.0 = false;
     }
 }
@@ -525,7 +559,7 @@ mod tests {
     use bevy::{
         ecs::message::{MessageCursor, Messages},
         input::{ButtonState, mouse::MouseMotion},
-        picking::{backend::HitData, events::PointerState, hover::HoverMap, pointer::PointerId},
+        picking::{backend::HitData, events::PointerState},
     };
 
     use super::*;
@@ -913,11 +947,14 @@ mod tests {
     }
 
     /// This frame's picking hits under the mouse, as picking's hover would leave them.
-    fn hover(app: &mut App, entity: Entity) {
-        let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+    fn hover(app: &mut App, entities: &[Entity]) {
+        let hits = entities
+            .iter()
+            .map(|&entity| (entity, HitData::new(Entity::PLACEHOLDER, 0.0, None, None)))
+            .collect();
         app.world_mut()
             .resource_mut::<HoverMap>()
-            .insert(PointerId::Mouse, [(entity, hit)].into_iter().collect());
+            .insert(PointerId::Mouse, hits);
     }
 
     #[test]
@@ -1021,6 +1058,7 @@ mod tests {
 
         mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
         app.update();
+        assert!(!armed(&app), "the world press disarms immediately");
         mouse(&mut app, MouseButton::Right, ButtonState::Released);
         app.update();
         assert!(!armed(&app));
@@ -1042,10 +1080,8 @@ mod tests {
         assert!(!plot_outlines_shown(&mut app));
     }
 
-    #[test]
-    fn a_click_on_the_tree_wall_panel_over_a_plot_places_no_shelf() {
-        let scratch = Scratch::new("home-b-tree-wall-panel");
-        let (mut app, window) = begun_live_home(&scratch, |app| {
+    fn armed_with_tree_wall(scratch: &Scratch) -> (App, Entity, Entity) {
+        let (mut app, window) = begun_live_home(scratch, |app| {
             app.init_resource::<HoverMap>()
                 .init_resource::<PointerState>();
         });
@@ -1056,16 +1092,87 @@ mod tests {
             let mut cards = world.query_filtered::<Entity, With<TreeCard>>();
             cards.iter(world).next().expect("the panel shows its cards")
         };
-        let plot = plot_screen_point(&mut app, PlotId(0));
         tap(&mut app, KeyCode::KeyB);
         assert!(armed(&app));
+        (app, window, card)
+    }
 
-        hover(&mut app, card);
+    #[test]
+    fn a_world_press_released_on_the_panel_cancels_the_click_and_drag() {
+        let scratch = Scratch::new("home-panel-release");
+        let (mut app, window, card) = armed_with_tree_wall(&scratch);
+        let plot = plot_screen_point(&mut app, PlotId(0));
+        hover(&mut app, &[window]);
+        press_left_at(&mut app, window, plot);
+        assert!(app.world().resource::<LeftGesture>().press.is_some());
+        hover(&mut app, &[card, window]);
+        release_left(&mut app);
+        assert!(app.world().resource::<WorldInput>().pointer);
+        assert!(armed(&app));
+        assert!(outbox(&app).is_empty());
+        assert!(app.world().resource::<LeftGesture>().press.is_none());
+
+        let hall = hall_screen_point(&mut app, 0);
+        let from = hall - Vec2::splat(20.0);
+        let to = hall + Vec2::splat(20.0);
+        hover(&mut app, &[window]);
+        press_left_at(&mut app, window, from);
+        drag_left_to(&mut app, window, from, to);
+        assert_eq!(drag_box_display(&mut app), Display::Flex);
+        hover(&mut app, &[card]);
+        release_left(&mut app);
+        assert_eq!(drag_box_display(&mut app), Display::None);
+        assert_eq!(*selection(&app), HomeSelection::default());
+        assert!(armed(&app));
+
+        hover(&mut app, &[window]);
+        left_drag(&mut app, window, plot, plot);
+        assert_eq!(outbox(&app), [HomeAction::PlaceShelf { plot: PlotId(0) }]);
+        assert!(!armed(&app));
+    }
+
+    #[test]
+    fn releasing_outside_the_window_keeps_the_last_world_position() {
+        let scratch = Scratch::new("home-release-outside");
+        let (mut app, window, _) = armed_with_tree_wall(&scratch);
+        let plot = plot_screen_point(&mut app, PlotId(0));
+        hover(&mut app, &[window]);
+        press_left_at(&mut app, window, plot);
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_physical_cursor_position(None);
+        hover(&mut app, &[]);
+        release_left(&mut app);
+        assert_eq!(outbox(&app), [HomeAction::PlaceShelf { plot: PlotId(0) }]);
+    }
+
+    #[test]
+    fn a_right_press_over_ui_keeps_the_tool_armed_even_with_a_world_hit() {
+        let scratch = Scratch::new("home-panel-right");
+        let (mut app, window, card) = armed_with_tree_wall(&scratch);
+        hover(&mut app, &[card, window]);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        assert!(app.world().resource::<WorldInput>().pointer);
+        assert!(armed(&app));
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
+        assert!(armed(&app));
+        assert!(outbox(&app).is_empty());
+    }
+
+    #[test]
+    fn a_click_on_the_tree_wall_panel_over_a_plot_places_no_shelf() {
+        let scratch = Scratch::new("home-b-tree-wall-panel");
+        let (mut app, window, card) = armed_with_tree_wall(&scratch);
+        let plot = plot_screen_point(&mut app, PlotId(0));
+        hover(&mut app, &[card]);
         left_drag(&mut app, window, plot, plot);
         assert!(outbox(&app).is_empty(), "the panel takes the click");
         assert!(armed(&app), "a click on the panel leaves the tool armed");
 
-        hover(&mut app, window);
+        hover(&mut app, &[window]);
         left_drag(&mut app, window, plot, plot);
         assert_eq!(
             outbox(&app),
