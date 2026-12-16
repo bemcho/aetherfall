@@ -20,6 +20,7 @@ use bevy::{
     picking::events::PointerClick,
     prelude::*,
     text::LineBreak,
+    ui::{ComputedUiRenderTargetInfo, UiGlobalTransform, UiSystems},
     ui_widgets::{Activate, Button},
 };
 use gt_hud::Notice;
@@ -27,7 +28,7 @@ use gt_hud::Notice;
 use super::{
     HomeLook, HomeScene,
     driver::{HomeEventMsg, HomeGame, HomeSystems, replaying},
-    hud_alerts,
+    hud_alerts::{self, AlertButton},
     hud_model::{Arrow, HudModel, PegKind, ProvedLine, hud_model},
     layout::{Place, TableLayout},
     library::OpenLibrary,
@@ -59,12 +60,15 @@ const DOCKET_NUMBER_PX: f32 = 20.0;
 const DOCKET_PEG_PX: f32 = 8.0;
 const DOCKET_TEXT_PX: f32 = 11.0;
 const STACK_TOP_PX: f32 = 248.0;
-const STACK_WIDTH_PX: f32 = 320.0;
+// Narrow enough to leave the Fallow's rightmost island in view from the Watch Stair at 1280x720.
+const STACK_WIDTH_PX: f32 = 280.0;
 const STACK_GAP_PX: f32 = 6.0;
 const STACK_PAD_PX: f32 = 6.0;
 const STACK_SWATCH_PX: f32 = 10.0;
 const STACK_BAR_PX: f32 = 120.0;
-// The board's proved line wraps at about the stack's inner width, so it does not widen the board.
+const STACK_COLUMN_GAP_PX: f32 = 8.0;
+const ALERT_ROW_GAP_PX: f32 = 8.0;
+// The board's proved line wraps here, so a long finding's name does not widen the board.
 const PROVED_LINE_WIDTH_PX: f32 = 288.0;
 
 /// Time at the lamp before the view flies on to the use (V2 L1946; look value).
@@ -97,6 +101,10 @@ pub struct DocketPeg(pub Day);
 /// One day's mark in words on the Docket strip.
 #[derive(Component)]
 pub struct DocketLabel(pub Day);
+
+/// The Covenant stack's panel, shown only while a covenant burns.
+#[derive(Component)]
+struct StackPanel;
 
 /// The Covenant stack's row: its click flies to the lamp, then to the use.
 #[derive(Component)]
@@ -132,6 +140,10 @@ struct StackSwatch;
 /// The stack row's lit-segments bar; its fill is the bar's only child.
 #[derive(Component)]
 struct StackBar;
+
+/// The Docket strip's panel.
+#[derive(Component)]
+struct DocketPanel;
 
 /// The Docket strip's `n days` header.
 #[derive(Component)]
@@ -364,13 +376,19 @@ pub(crate) fn add_hud(app: &mut App) {
                 sync_stack_lines.after(update_hud_state),
                 sync_stack_bar.after(update_hud_state),
                 sync_stack_swatch.after(update_hud_state),
-                hide_stack_row.after(update_hud_state),
+                (hide_stack_panel, hide_stack_row).after(update_hud_state),
                 flash_stack_row.after(update_hud_state),
                 // A replay only shows what was recorded; its refusals stay in the log.
                 show_refusals.run_if(not(replaying)),
                 advance_fly_queue,
             )
                 .in_set(HomeSystems::Sync)
+                .run_if(in_state(AppState::Home)),
+        )
+        .add_systems(
+            PostUpdate,
+            fit_alerts_beside_the_docket
+                .before(UiSystems::Layout)
                 .run_if(in_state(AppState::Home)),
         );
     hud_alerts::add(app);
@@ -653,6 +671,7 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
     let panel = commands
         .spawn((
             HomeHud,
+            DocketPanel,
             DespawnOnExit(AppState::Home),
             widgets::panel(Corner::Left),
         ))
@@ -693,6 +712,7 @@ fn spawn_stack(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
     let panel = commands
         .spawn((
             HomeHud,
+            StackPanel,
             DespawnOnExit(AppState::Home),
             widgets::panel_at(stack_panel_node()),
         ))
@@ -722,6 +742,16 @@ fn stack_panel_node() -> Node {
         flex_direction: FlexDirection::Column,
         padding: UiRect::all(Val::Px(widgets::PANEL_PAD_PX)),
         row_gap: Val::Px(STACK_GAP_PX),
+        ..default()
+    }
+}
+
+/// Two holders, the player's mark and the rider are wider together than the panel, so they wrap.
+fn stack_holders_row() -> Node {
+    Node {
+        flex_wrap: FlexWrap::Wrap,
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(STACK_COLUMN_GAP_PX),
         ..default()
     }
 }
@@ -810,7 +840,8 @@ fn stack_row_bundle(theme: &UiTheme) -> impl Bundle {
             ),
             (
                 HomeHud,
-                widgets::row(),
+                stack_holders_row(),
+                Pickable::IGNORE,
                 children![
                     (
                         HomeHud,
@@ -1209,6 +1240,44 @@ fn sync_docket_days(
     }
 }
 
+/// Holds the alerts bar, which `hud_alerts` centres on the window, clear of the Docket. The alerts
+/// that do not fit beside the newest ones wrap to rows below them, and the bar grows upward.
+fn fit_alerts_beside_the_docket(
+    dockets: Query<
+        (
+            &ComputedNode,
+            &UiGlobalTransform,
+            &ComputedUiRenderTargetInfo,
+        ),
+        With<DocketPanel>,
+    >,
+    alerts: Query<&ChildOf, With<AlertButton>>,
+    mut nodes: Query<&mut Node>,
+) {
+    let (Ok((docket, centre, window)), Some(alert)) = (dockets.single(), alerts.iter().next())
+    else {
+        return;
+    };
+    let Ok(mut bar) = nodes.get_mut(alert.parent()) else {
+        return;
+    };
+    let docket_right_px =
+        (centre.translation.x + docket.size().x / 2.0) * docket.inverse_scale_factor();
+    let fitted = Node {
+        max_width: Val::Px(centred_width_px(window.logical_size().x, docket_right_px)),
+        flex_wrap: FlexWrap::Wrap,
+        justify_content: JustifyContent::Center,
+        row_gap: Val::Px(ALERT_ROW_GAP_PX),
+        ..bar.clone()
+    };
+    bar.set_if_neq(fitted);
+}
+
+/// The widest a bar centred on the window can be and stay a panel margin right of `left_px`.
+fn centred_width_px(window_px: f32, left_px: f32) -> f32 {
+    (window_px - 2.0 * (left_px + widgets::PANEL_MARGIN_PX)).max(0.0)
+}
+
 /// The stack row's six labels; each carries exactly one of the column markers.
 /// The stack row's six text columns, one filtered query each, so no other text is touched.
 type StackLines = (
@@ -1283,16 +1352,26 @@ fn sync_stack_swatch(
     }
 }
 
+/// An empty stack is no panel at all: its title alone would head an empty box.
+fn hide_stack_panel(state: Res<HudState>, mut panels: Query<&mut Visibility, With<StackPanel>>) {
+    let target = stack_visibility(&state);
+    for mut visibility in &mut panels {
+        visibility.set_if_neq(target);
+    }
+}
+
 fn hide_stack_row(state: Res<HudState>, mut rows: Query<&mut Visibility, With<StackRowButton>>) {
-    let target = if state.0.as_ref().is_some_and(|model| model.stack.is_some()) {
+    let target = stack_visibility(&state);
+    for mut visibility in &mut rows {
+        visibility.set_if_neq(target);
+    }
+}
+
+fn stack_visibility(state: &HudState) -> Visibility {
+    if state.0.as_ref().is_some_and(|model| model.stack.is_some()) {
         Visibility::Inherited
     } else {
         Visibility::Hidden
-    };
-    for mut visibility in &mut rows {
-        if *visibility != target {
-            *visibility = target;
-        }
     }
 }
 
@@ -1388,7 +1467,7 @@ pub(super) fn write_text(text: &mut Mut<Text>, line: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::{mem, time::Duration};
+    use std::{mem, path::Path, time::Duration};
 
     use af_home::{
         command::{HomeCommand, HomeEvent, HomeRefusal},
@@ -1404,32 +1483,42 @@ mod tests {
     };
     use af_sim::{fixed::AETHER60_PER_AETHER, ids::Faction};
     use bevy::{
-        camera::NormalizedRenderTarget,
+        asset::AssetEventSystems,
+        camera::{
+            CameraPlugin, CameraProjection, CameraUpdateSystems, NormalizedRenderTarget,
+            RenderTarget, visibility::update_frusta,
+        },
+        image::{ImagePlugin, TextureAtlasPlugin},
         input::ButtonState,
+        mesh::MeshPlugin,
         picking::{
+            DefaultPickingPlugins,
             backend::HitData,
             events::{Pointer, PointerClick},
             pointer::{Location, PointerButton, PointerId},
         },
-        text::FontSize,
+        render::{camera::camera_system, texture::ManualTextureViews},
+        text::{FontSize, FontSource, TextPlugin},
         time::TimeUpdateStrategy,
+        ui::{IsDefaultUiCamera, UiPlugin},
         ui_widgets::Activate,
+        window::ExitCondition,
     };
 
     use super::*;
     use crate::{
         home::{
-            covenant_scene::say_homes::staged_save,
+            covenant_scene::say_homes::{after_the_say, staged_save},
             driver::{HomeEventMsg, HomeReplay},
             home_app_mounting, home_app_with,
             hud_alerts::{
                 AlertText, BoardFixedLine, HomeAlerts, SelBenchDays, SelDetail, SelDue, SelTitle,
             },
             hud_format::{signed, thousands, whole_aether},
-            hud_model::{Alerts, stack_row_of},
-            layout::builtin_table,
+            hud_model::{Alert, AlertKind, Alerts, MAX_ALERTS, stack_row_of},
+            layout::{builtin_table, table_orbit},
             live_home_app,
-            scene::{LampPlate, add_sealed_case},
+            scene::{LampPlate, add_sealed_case, box_size, grounded_box, map_point},
             text::{field_name, use_object_name},
             texts,
         },
@@ -2030,6 +2119,288 @@ mod tests {
         let world = app.world_mut();
         let mut all = world.query::<&Text>();
         assert!(all.iter(world).any(|text| text.0 == "Covenants"));
+    }
+
+    fn sole<C: Component>(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<C>>()
+            .single(world)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_covenants_panel_shows_only_while_a_covenant_burns() {
+        let mut before_the_say = home_app_with(staged(Staged::DayOneWork));
+        before_the_say.update();
+        let panel = sole::<StackPanel>(&mut before_the_say);
+        assert_eq!(
+            before_the_say.world().get::<Visibility>(panel),
+            Some(&Visibility::Hidden),
+            "no empty panel before any covenant"
+        );
+
+        let scratch = Scratch::new("home-hud-stack-panel");
+        let mut app = stack_app(&scratch, 24);
+        let panel = sole::<StackPanel>(&mut app);
+        assert_eq!(
+            app.world().get::<Visibility>(panel),
+            Some(&Visibility::Inherited)
+        );
+        let mut state = app.world_mut().resource_mut::<HudState>();
+        state.0.as_mut().unwrap().stack = None;
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(panel),
+            Some(&Visibility::Hidden),
+            "no empty panel once the lamp is out"
+        );
+    }
+
+    const SCREEN: UVec2 = UVec2::new(1280, 720);
+
+    /// The HUD over `sim`, laid out by Bevy's UI at `SCREEN` with the theme's own fonts.
+    fn laid_out_hud(sim: HomeSim) -> App {
+        let mut app = home_app_mounting(sim, |app| {
+            add_ui_layout(app);
+            add_hud(app);
+        });
+        app.world_mut().spawn((
+            Camera2d,
+            RenderTarget::None { size: SCREEN },
+            IsDefaultUiCamera,
+        ));
+        load_theme_fonts(&mut app);
+        settle_layout(&mut app);
+        app
+    }
+
+    /// Bevy's UI layout with its render-side camera update, without a window or a GPU.
+    fn add_ui_layout(app: &mut App) {
+        app.add_plugins((
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            },
+            CameraPlugin,
+            ImagePlugin::default(),
+            TextureAtlasPlugin,
+            MeshPlugin,
+            TextPlugin,
+            UiPlugin,
+            DefaultPickingPlugins,
+        ))
+        .init_resource::<ManualTextureViews>()
+        .add_systems(
+            PostUpdate,
+            camera_system
+                .in_set(CameraUpdateSystems)
+                .before(AssetEventSystems)
+                .before(update_frusta),
+        );
+    }
+
+    /// Reads the theme's fonts at once, so the layout does not wait for asset I/O.
+    fn load_theme_fonts(app: &mut App) {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let world = app.world_mut();
+        for role in [
+            UiFont::Heading,
+            UiFont::Body,
+            UiFont::BodyMedium,
+            UiFont::Mono,
+        ] {
+            let font = world.resource::<UiTheme>().font(role, widgets::TEXT_PX);
+            let FontSource::Handle(font) = font.font else {
+                panic!("expected a bundled font for {role:?}");
+            };
+            let path = assets.join(font.path().unwrap().path());
+            world
+                .resource_mut::<Assets<Font>>()
+                .get_or_insert_with(font.id(), || {
+                    Font::from_bytes(std::fs::read(&path).unwrap())
+                })
+                .unwrap();
+        }
+    }
+
+    /// The alerts bar is fitted to the last frame's Docket, so a change takes a few frames to settle.
+    fn settle_layout(app: &mut App) {
+        for _ in 0..3 {
+            app.update();
+        }
+    }
+
+    fn screen_rect(world: &World, entity: Entity) -> Rect {
+        let size = world.get::<ComputedNode>(entity).unwrap().size();
+        assert!(size.cmpgt(Vec2::ZERO).all(), "{entity} is laid out");
+        let centre = world.get::<UiGlobalTransform>(entity).unwrap().translation;
+        Rect::from_center_size(centre, size)
+    }
+
+    /// Where each Fallow island stands on the screen while V holds the Watch Stair view.
+    fn fallow_islands_on_screen(table: &TableLayout) -> Vec<Rect> {
+        let fallow = &table.fallow;
+        let [spot_x, spot_south] = fallow.spot_m;
+        let deck_alt = table.deck.top_alt_m as f32;
+        let mut orbit = table_orbit(table);
+        orbit.focus = map_point(fallow.spot_m, deck_alt).to_array();
+        orbit.distance = fallow.view_distance_m as f32;
+        let eye =
+            Transform::from_translation(orbit.eye().into()).looking_at(orbit.focus.into(), Vec3::Y);
+        let screen = SCREEN.as_vec2();
+        let mut lens = PerspectiveProjection::default();
+        lens.update(screen.x, screen.y);
+        let clip_from_world = lens.get_clip_from_view() * eye.to_matrix().inverse();
+        let on_screen = |point: Vec3| {
+            let ndc = clip_from_world.project_point3(point);
+            Vec2::new(1.0 + ndc.x, 1.0 - ndc.y) * 0.5 * screen
+        };
+        fallow
+            .island_offsets_m
+            .iter()
+            .map(|&[east, south]| {
+                let foot = map_point([spot_x + east, spot_south + south], deck_alt);
+                let island = grounded_box(foot, box_size(fallow.island_size_m));
+                unit_box_corners()
+                    .map(|corner| on_screen(island.transform_point(corner)))
+                    .fold(Rect::EMPTY, |rect, corner| rect.union_point(corner))
+            })
+            .collect()
+    }
+
+    fn unit_box_corners() -> impl Iterator<Item = Vec3> {
+        let sides = [-0.5, 0.5];
+        sides.into_iter().flat_map(move |x| {
+            sides
+                .into_iter()
+                .flat_map(move |y| sides.map(|z| Vec3::new(x, y, z)))
+        })
+    }
+
+    #[test]
+    fn the_filled_covenants_panel_leaves_every_fallow_island_in_view() {
+        let mut app = laid_out_hud(staged_save("say_people_win"));
+        let panel = sole::<StackPanel>(&mut app);
+        assert_eq!(
+            app.world().get::<Visibility>(panel),
+            Some(&Visibility::Inherited),
+            "the covenant burns"
+        );
+        let panel = screen_rect(app.world(), panel);
+        let islands = fallow_islands_on_screen(&builtin_table());
+        assert_eq!(islands.len(), 7);
+        for island in islands {
+            assert!(
+                panel.intersect(island).is_empty(),
+                "the panel {panel:?} covers the island {island:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_widest_covenant_row_stays_inside_its_panel() {
+        // Ironcrown holds the Say under Shorten, so the row names both holders, the player's mark
+        // and the rider.
+        let mut app = laid_out_hud(after_the_say("say_close_shorten"));
+        assert_eq!(
+            texts::<StackHolders>(&mut app),
+            ["Ironcrown, Tidewardens (you)"]
+        );
+        assert_eq!(texts::<StackRider>(&mut app), ["Shorten"]);
+        let panel = sole::<StackPanel>(&mut app);
+        let world = app.world();
+        let bounds = screen_rect(world, panel);
+        for node in subtree(world, panel) {
+            if world.get::<Text>(node).is_none_or(|text| text.0.is_empty()) {
+                continue;
+            }
+            let text = screen_rect(world, node);
+            assert!(
+                bounds.contains(text.min) && bounds.contains(text.max),
+                "the text {text:?} leaves the panel {bounds:?}"
+            );
+        }
+    }
+
+    /// The alerts of the Weighing gate on day 16, newest first (`home-call-gate.png`).
+    const GATE_ALERTS: [&str; MAX_ALERTS] = [
+        "The Weighing waits for its result, day 16",
+        "The Weighing is called, day 15",
+        "Bench 1 is free, day 10",
+        "Tender card open at the Vault, day 10",
+        "Long Count done, day 10",
+    ];
+
+    /// Lists alerts with these words, given newest first as the bar shows them.
+    fn raise_alerts(app: &mut App, newest_first: &[&str]) {
+        let mut alerts = app.world_mut().resource_mut::<HomeAlerts>();
+        for &words in newest_first.iter().rev() {
+            alerts.0.push(Alert {
+                kind: AlertKind::Prompt,
+                text: words.to_owned(),
+                place: None,
+                day: 16,
+            });
+        }
+    }
+
+    /// Each alert's button on the screen, newest first.
+    fn alert_rects(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        let mut buttons: Vec<(usize, Entity)> = world
+            .query::<(Entity, &AlertButton)>()
+            .iter(world)
+            .map(|(entity, button)| (button.0, entity))
+            .collect();
+        buttons.sort_unstable();
+        let world: &World = world;
+        buttons
+            .into_iter()
+            .map(|(_, entity)| screen_rect(world, entity))
+            .collect()
+    }
+
+    #[test]
+    fn a_full_alerts_bar_stays_in_the_window_and_clear_of_the_docket() {
+        let mut app = laid_out_hud(staged_save("gate_planet"));
+        raise_alerts(&mut app, &GATE_ALERTS);
+        settle_layout(&mut app);
+
+        let docket = sole::<DocketPanel>(&mut app);
+        let docket = screen_rect(app.world(), docket);
+        let window = Rect::from_corners(Vec2::ZERO, SCREEN.as_vec2());
+        let alerts = alert_rects(&mut app);
+        assert_eq!(alerts.len(), MAX_ALERTS);
+        for alert in &alerts {
+            assert!(
+                window.contains(alert.min) && window.contains(alert.max),
+                "the alert {alert:?} leaves the window"
+            );
+            assert!(
+                alert.min.x > docket.max.x,
+                "the alert {alert:?} covers the Docket {docket:?}"
+            );
+        }
+        let newest = alerts[0];
+        assert!(
+            alerts[1..]
+                .iter()
+                .all(|older| older.min.y > newest.min.y || older.min.x > newest.min.x),
+            "the newest alert leads the top row: {alerts:?}"
+        );
+    }
+
+    #[test]
+    fn a_short_alerts_bar_keeps_its_one_centred_row() {
+        let mut app = laid_out_hud(staged_save("gate_planet"));
+        raise_alerts(&mut app, &GATE_ALERTS[..1]);
+        settle_layout(&mut app);
+        let alerts = alert_rects(&mut app);
+        assert_eq!(alerts.len(), 1);
+        let middle = SCREEN.as_vec2().x / 2.0;
+        assert!((alerts[0].center().x - middle).abs() <= 1.0, "{alerts:?}");
     }
 
     fn live_game(app: &App) -> &HomeGame {
