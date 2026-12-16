@@ -229,8 +229,15 @@ pub fn edge_cut_um(kind: TallyKind, theta_mdeg: i32, rho_um: i32, rules: &KindEd
         TallyKind::Real => 0,
         TallyKind::Relic => scallop_cut_um(theta_mdeg, rules),
         TallyKind::Story => {
-            let notch_um = back_notch_cut_um(theta_mdeg, rho_um, rules);
-            scallop_cut_um(theta_mdeg, rules).max(notch_um)
+            let in_front_notch = rules.story_centres_mdeg.iter().any(|&centre| {
+                nearest_offset_mdeg(theta_mdeg - centre, FULL_TURN_MDEG).abs()
+                    <= rules.story_width_mdeg / 2
+            });
+            if in_front_notch {
+                rules.story_depth_um
+            } else {
+                back_notch_cut_um(theta_mdeg, rho_um, rules)
+            }
         }
         TallyKind::Braid => knurl_cut_um(theta_mdeg, rho_um, rules),
     }
@@ -543,6 +550,24 @@ mod tests {
         assert_eq!(edge_cut_um(TallyKind::Story, 90_000, 25_000, e), 2_000); // the back notch (D2)
         assert_eq!(edge_cut_um(TallyKind::Braid, 10_000, 25_000, e), 800); // a knurl notch's tip
         assert_eq!(edge_cut_um(TallyKind::Braid, 15_000, 25_000, e), 0); // between notches
+    }
+
+    #[test]
+    fn story_has_four_square_front_notches_on_an_otherwise_smooth_front() {
+        let rules = &StepA::builtin().kind_edge;
+        let cut = |angle| edge_cut_um(TallyKind::Story, angle, 25_000, rules);
+        for centre in [211_000, 232_500, 307_500, 329_000] {
+            assert_eq!(cut(centre), 1_200);
+            for side in [-1, 1] {
+                assert_eq!(cut(centre + side * 5_000), 1_200);
+                assert_eq!(cut(centre + side * 5_001), 0);
+            }
+        }
+        assert_eq!(cut(225_000), 0);
+        assert_eq!(cut(270_000), 0);
+        for angle in 180_000..=270_000 {
+            assert_eq!(cut(angle), cut(540_000 - angle), "{angle} mdeg");
+        }
     }
 
     #[test]
