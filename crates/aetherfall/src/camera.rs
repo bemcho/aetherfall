@@ -3,7 +3,7 @@
 use af_sim::{IslandId, Place, SquadId};
 use bevy::camera::RenderTarget;
 use bevy::ecs::system::SystemParam;
-use bevy::input::common_conditions::input_just_released;
+use bevy::input::common_conditions::{input_just_pressed, input_just_released};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowRef};
@@ -199,14 +199,14 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
     .add_systems(
         PostUpdate,
         (
-            capture_look,
+            capture_look.run_if(in_state(AppState::Match)),
             end_rotation.run_if(
                 input_just_released(MouseButton::Right)
                     .or_else(|mouse: Res<MouseGestures>| mouse.focus_lost),
             ),
         )
             .before(OrbitCameraSystems)
-            .run_if(in_state(AppState::Match)),
+            .run_if(in_state(AppState::Match).or_else(in_state(AppState::Home))),
     )
     .configure_sets(
         PostUpdate,
@@ -220,7 +220,15 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
         begin_rotation
             .in_set(OrbitCameraSystems)
             .before(OrbitCameraMouse)
-            .run_if(in_state(AppState::Match)),
+            .run_if(
+                in_state(AppState::Match)
+                    .and_then(|mouse: Res<MouseGestures>| mouse.start_rotation)
+                    .or_else(
+                        in_state(AppState::Home)
+                            .and_then(input_just_pressed(MouseButton::Right))
+                            .and_then(crate::input::pointer_off_ui),
+                    ),
+            ),
     )
     .add_systems(
         PostUpdate,
@@ -272,14 +280,9 @@ fn refresh_match_camera_for_window_size(
     }
 }
 
-fn begin_rotation(
-    mouse: Res<MouseGestures>,
-    mut cameras: Query<&mut OrbitControls, With<OrbitCamera>>,
-) {
-    if mouse.start_rotation {
-        for mut controls in &mut cameras {
-            controls.rotate_button = MouseButton::Right;
-        }
+fn begin_rotation(mut cameras: Query<&mut OrbitControls, With<OrbitCamera>>) {
+    for mut controls in &mut cameras {
+        controls.rotate_button = MouseButton::Right;
     }
 }
 
@@ -444,8 +447,7 @@ fn lock_view(
         match (bounds.focus_alt_m, state) {
             (FocusAlt::Fixed(altitude), _) => {
                 orbit.focus[1] = altitude;
-                orbit.yaw = 0.0;
-                orbit.pitch = PITCH_DEG.to_radians();
+                orbit.pitch = orbit.pitch.clamp(orbit.min_pitch, orbit.max_pitch);
                 orbit.cancel_turn();
             }
             (FocusAlt::NearestDeck, Some(state)) => {
@@ -709,9 +711,9 @@ mod tests {
             ),
             (
                 [-5_000.0, 0.0, -5_000.0],
-                2_000.0,
+                3_000.0,
                 [-600.0, 1_600.0, -400.0],
-                1_500.0,
+                2_400.0,
             ),
         ] {
             let mut camera = cameras.single_mut(app.world_mut()).unwrap();
@@ -726,22 +728,74 @@ mod tests {
             assert_eq!(view.focus, clamped_focus);
             assert_eq!(view.focus_bounds, Some(bounds.corners()));
             assert_eq!(view.distance, clamped_distance);
-            assert_eq!(view.yaw, 0.0);
-            assert_eq!(view.pitch, PITCH_DEG.to_radians());
+            assert_eq!(view.yaw, 0.25);
+            assert_eq!(view.pitch, 0.5);
             assert_eq!(view.pending_turn, 0.0);
         }
     }
 
     #[test]
-    fn the_wheel_stops_at_200_and_1500_m_at_home() {
+    fn the_wheel_stops_at_200_and_2400_m_at_home() {
         let scratch = Scratch::new("camera-table-zoom");
         let mut app = home_app(&scratch);
         wheel(&mut app, 100.0);
         assert_eq!(orbit(&mut app).distance, 200.0);
         wheel(&mut app, -100.0);
         let view = orbit(&mut app);
-        assert_eq!(view.distance, 1_500.0);
+        assert_eq!(view.distance, 2_400.0);
         assert_eq!(view.pitch, PITCH_DEG.to_radians());
+    }
+
+    #[test]
+    fn rock_city_right_drag_orbits_and_zoom_keeps_the_chosen_angle() {
+        let scratch = Scratch::new("rock-orbit");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let start = orbit(&mut app);
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        drag_frame(&mut app);
+        let turned = orbit(&mut app);
+        assert_ne!(turned.yaw, start.yaw);
+        assert_ne!(turned.pitch, start.pitch);
+        assert_eq!(turned.focus, start.focus);
+        for (dy, limit) in [(10000.0, 86.0_f32), (-10000.0, 12.0)] {
+            app.world_mut().write_message(MouseMotion {
+                delta: Vec2::new(0.0, dy),
+            });
+            app.update();
+            assert_eq!(orbit(&mut app).pitch, limit.to_radians());
+        }
+        mouse(&mut app, MouseButton::Right, ButtonState::Released);
+        app.update();
+        drag_frame(&mut app);
+        wheel(&mut app, -100.0);
+        let wide = orbit(&mut app);
+        assert_eq!(wide.distance, 2_400.0);
+        assert_eq!(wide.yaw, turned.yaw);
+        assert_eq!(wide.pitch, 12.0_f32.to_radians());
+    }
+
+    #[test]
+    fn a_right_press_over_ui_cannot_start_a_home_orbit() {
+        use bevy::picking::{backend::HitData, hover::HoverMap, pointer::PointerId};
+        let scratch = Scratch::new("rock-orbit-ui");
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let start = orbit(&mut app);
+        let node = app.world_mut().spawn(Node::default()).id();
+        app.init_resource::<HoverMap>();
+        app.world_mut().resource_mut::<HoverMap>().insert(
+            PointerId::Mouse,
+            [(node, HitData::new(Entity::PLACEHOLDER, 0.0, None, None))]
+                .into_iter()
+                .collect(),
+        );
+        mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+        app.update();
+        app.world_mut().resource_mut::<HoverMap>().clear();
+        drag_frame(&mut app);
+        assert_eq!(orbit(&mut app), start);
     }
 
     #[test]
