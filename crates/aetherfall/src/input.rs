@@ -1650,6 +1650,79 @@ mod tests {
     }
 
     #[test]
+    fn soldiers_camera_outer_boot_stops_selecting_the_hand_when_its_slot_disappears() {
+        let scratch = Scratch::new("input-outer-boots");
+        for scale in [1.0, 2.0] {
+            let (mut app, window) = projected_skeleton(&scratch, scale, true);
+            look_at(&mut app, -600.0, MIN_ZOOM_M);
+            let hand = squad_view_entity(&mut app, FIRST);
+            app.world_mut().entity_mut(hand).remove::<Mesh3d>();
+
+            for turned in [false, true] {
+                if turned {
+                    shift_right_drag(&mut app, Vec2::new(393.0, 0.0));
+                }
+                let world = app.world_mut();
+                let (camera_id, camera, eye, orbit) = world
+                    .query::<(Entity, &Camera, &GlobalTransform, &OrbitCamera)>()
+                    .single(world)
+                    .unwrap();
+                assert_eq!(orbit.0.distance, MIN_ZOOM_M);
+                if turned {
+                    assert!(orbit.0.yaw.cos().abs() < 0.01);
+                }
+
+                // At close zoom there is no ground allowance. Keep the soles well
+                // apart even at 2x DPI and in front of the deck at either yaw.
+                let size = camera.logical_viewport_size().unwrap();
+                let slots = [0.25, 0.75].map(|x| {
+                    let ray = camera
+                        .viewport_to_world(eye, size * Vec2::new(x, 0.65))
+                        .unwrap();
+                    SlotEnvelope {
+                        pose: Transform::from_translation(ray.get_point(6.0)),
+                        min: Vec3::new(-0.25, 0.0, -0.25),
+                        max: Vec3::new(0.25, 1.65, 0.25),
+                    }
+                });
+                let [left, right] = slots.map(|slot| {
+                    let boot = camera
+                        .world_to_viewport(eye, slot.pose.translation)
+                        .unwrap();
+                    (boot * scale).as_dvec2()
+                });
+                let fixed_eye = *eye;
+                let anchor = world.get::<GlobalTransform>(hand).unwrap().translation();
+                world.entity_mut(hand).insert(SquadPick {
+                    id: FIRST,
+                    anchor,
+                    slots: [Some(slots[0]), None, None, None, Some(slots[1])],
+                    glyph: None,
+                });
+
+                let check_click = |app: &mut App, pixel: DVec2, expected: &[SquadId]| {
+                    app.world_mut().resource_mut::<Selection>().0.clear();
+                    click_pixel(app, window, pixel);
+                    assert_eq!(
+                        app.world().get::<GlobalTransform>(camera_id),
+                        Some(&fixed_eye)
+                    );
+                    assert_eq!(
+                        selection(app),
+                        expected,
+                        "{scale}x, turned={turned}, {pixel}"
+                    );
+                };
+                check_click(&mut app, right, &[FIRST]);
+                check_click(&mut app, left, &[FIRST]);
+                app.world_mut().get_mut::<SquadPick>(hand).unwrap().slots[0] = None;
+                check_click(&mut app, left, &[]);
+                check_click(&mut app, right, &[FIRST]);
+            }
+        }
+    }
+
+    #[test]
     fn soldiers_camera_picker_selects_living_slots_in_front_of_the_deck() {
         let scratch = Scratch::new("input-soldier-slots");
         let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
