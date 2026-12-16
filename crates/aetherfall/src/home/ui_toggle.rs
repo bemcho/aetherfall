@@ -2,7 +2,8 @@
 //!
 //! A Home window is a root UI node that leaves with Home. Only its visibility changes, so it keeps
 //! its place and contents, and the Home clock runs on. Hidden UI takes no pointer events, so clicks
-//! and the wheel reach the Table. Pause, Settings and other dialogs do not belong to Home.
+//! and the wheel reach the Table. Keys follow the same rule: `home_ui_shown` keeps Escape and Enter
+//! from windows the player cannot see. Pause, Settings and other dialogs do not belong to Home.
 
 use bevy::{camera::visibility::VisibilitySystems, prelude::*, ui::UiSystems};
 use gt_settings::{Dialog, SettingsSystems, settings_closed};
@@ -11,7 +12,7 @@ use crate::{AppState, pause::pause_closed};
 
 /// What the last F1 press asked for.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum HomeWindows {
+pub(crate) enum HomeWindows {
     #[default]
     Shown,
     Hidden,
@@ -67,6 +68,11 @@ pub(super) fn add_ui_toggle(app: &mut App) {
                 .run_if(in_state(AppState::Home))
                 .run_if(resource_equals(HomeWindows::Hidden)),
         );
+}
+
+/// Whether the player sees the Home windows, so keys may act on them.
+pub(super) fn home_ui_shown(windows: Option<Res<HomeWindows>>) -> bool {
+    windows.is_none_or(|windows| *windows == HomeWindows::Shown)
 }
 
 fn toggle_windows_on_f1(keys: Res<ButtonInput<KeyCode>>, mut windows: ResMut<HomeWindows>) {
@@ -217,7 +223,11 @@ mod tests {
             .resource_mut::<NextState<MatchPhase>>()
             .set(phase);
         app.update();
-        assert_eq!(*app.world().resource::<State<MatchPhase>>().get(), phase);
+        assert_eq!(current_phase(app), phase);
+    }
+
+    fn current_phase(app: &App) -> MatchPhase {
+        *app.world().resource::<State<MatchPhase>>().get()
     }
 
     fn assert_f1_does_nothing(app: &mut App, modal: &str) {
@@ -316,16 +326,36 @@ mod tests {
         assert_eq!(windows(&mut app)[&window], Visibility::Inherited);
     }
 
+    fn open_panel(app: &mut App) -> Entity {
+        app.world_mut()
+            .spawn((HomeScene, Node::default(), ClosesOnEscape))
+            .observe(despawn_on_escape)
+            .id()
+    }
+
+    #[test]
+    fn escape_over_hidden_windows_opens_pause_and_closes_no_panel() {
+        let scratch = Scratch::new("ui-toggle-escape-hidden");
+        let mut app = rock_city(&scratch);
+        let panel = open_panel(&mut app);
+        tap(&mut app, KeyCode::F1);
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(windows(&mut app).contains_key(&panel));
+        assert_eq!(current_phase(&app), MatchPhase::PauseMenu);
+
+        set_phase(&mut app, MatchPhase::Running);
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::Escape);
+        assert!(!windows(&mut app).contains_key(&panel));
+        assert_eq!(current_phase(&app), MatchPhase::Running);
+    }
+
     #[test]
     fn escape_still_closes_the_newest_panel_first_after_showing_again() {
         let scratch = Scratch::new("ui-toggle-escape");
         let mut app = rock_city(&scratch);
-        let [older, newer] = [(); 2].map(|()| {
-            app.world_mut()
-                .spawn((HomeScene, Node::default(), ClosesOnEscape))
-                .observe(despawn_on_escape)
-                .id()
-        });
+        let [older, newer] = [(); 2].map(|()| open_panel(&mut app));
         tap(&mut app, KeyCode::F1);
         tap(&mut app, KeyCode::F1);
 
