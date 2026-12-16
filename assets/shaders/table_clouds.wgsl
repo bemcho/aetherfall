@@ -17,6 +17,8 @@ struct SkyUniform {
     cliff_fade_m: f32,
     haze: f32,
     waterfall_uv: vec4<f32>,
+    daylight: f32,
+    flash_opacity: f32,
 }
 
 // Prefix of Bevy's view uniform through world_position.
@@ -81,6 +83,46 @@ fn fbm(p: vec2<f32>) -> f32 {
     return sum;
 }
 
+fn segment_distance(p: vec2<f32>, start: vec2<f32>, end: vec2<f32>) -> f32 {
+    let edge = end - start;
+    let along = clamp(dot(p - start, edge) / dot(edge, edge), 0.0, 1.0);
+    return length(p - (start + along * edge));
+}
+
+fn lightning_mask(uv: vec2<f32>) -> f32 {
+    // A trunk and two thinner forks in the distant storm bank.
+    let p = (uv - vec2<f32>(0.77, 0.12)) * vec2<f32>(1.6, 1.0);
+    if abs(p.x) > 0.08 || p.y < -0.02 || p.y > 0.15 {
+        return 0.0;
+    }
+
+    let crown = vec2<f32>(0.008, 0.0);
+    let upper_bend = vec2<f32>(-0.017, 0.038);
+    let split = vec2<f32>(-0.006, 0.063);
+    let lower_bend = vec2<f32>(-0.032, 0.087);
+    let tip = vec2<f32>(-0.034, 0.128);
+    let trunk = min(
+        min(segment_distance(p, crown, upper_bend), segment_distance(p, upper_bend, split)),
+        min(segment_distance(p, split, lower_bend), segment_distance(p, lower_bend, tip)),
+    );
+
+    let left_bend = vec2<f32>(-0.043, 0.051);
+    let right_bend = vec2<f32>(0.026, 0.078);
+    let left = min(
+        segment_distance(p, upper_bend, left_bend),
+        segment_distance(p, left_bend, vec2<f32>(-0.064, 0.077)),
+    );
+    let right = min(
+        segment_distance(p, split, right_bend),
+        segment_distance(p, right_bend, vec2<f32>(0.049, 0.107)),
+    );
+
+    let forks = min(left, right);
+    let core = max(1.0 - smoothstep(0.0007, 0.0026, trunk), 0.65 * (1.0 - smoothstep(0.00035, 0.0018, forks)));
+    let glow = 1.0 - smoothstep(0.0015, 0.009, min(trunk, forks));
+    return mix(glow, core, 0.82);
+}
+
 // Project the viewing ray onto the lower sky dome. The same notch in the
 // mountains stays on the same compass bearing through a full orbit.
 fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
@@ -107,6 +149,13 @@ fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
         sky = mix(sky, mix(HAZE_BLUE, mist, 0.41), fog * far_mask * 0.85);
         sky = mix(sky, mix(STORM_BLUE, HAZE_BLUE, bank), fog * near_mask * 0.83);
     }
+    if layer.flash_opacity > 0.0 && ray.z < -0.5 {
+        // Keep the lightning on a fixed bearing as the camera orbits.
+        let crosswind = dot(ray.xz, vec2<f32>(0.94, 0.34));
+        let flash_uv = vec2<f32>(0.77 + crosswind * 0.7, 0.12 + (0.13 - ray.y) * 0.7);
+        let mask = lightning_mask(flash_uv) * layer.flash_opacity;
+        sky = mix(sky, vec3<f32>(0.31, 0.40, 0.54), mask);
+    }
     return vec4<f32>(sky, 1.0);
 }
 
@@ -129,18 +178,55 @@ fn island_card(uv: vec2<f32>) -> vec4<f32> {
     let x = uv.x * 2.0 - 1.0;
     let lip = island_lip(uv.x, seed);
     let keel = mix(-0.26, 0.26, hash21(vec2<f32>(seed, 2.0)));
-    let bottom = 0.92 - 0.63 * abs(x - keel) + (lip.strata - 0.5) * 0.09;
+    let rim_end = lip.top + 0.073;
+    let shoulder = 0.92 - 0.63 * abs(x - keel) + (lip.strata - 0.5) * 0.09;
+
+    // Broad ledges hold their depth across a column, then break at its right edge.
+    let offset = seed * 0.61;
+    let columns = uv.x * 8.0 + offset + (lip.ridge - 0.5) * 0.55;
+    let column = floor(columns);
+    let bevel = smoothstep(0.64, 0.92, fract(columns));
+    let ledge_x = (column + 0.5 + bevel - offset) * 0.25 - 1.0;
+    let fracture = mix(
+        hash21(vec2<f32>(column, seed)),
+        hash21(vec2<f32>(column + 1.0, seed)),
+        bevel,
+    );
+    let ledge = 0.84 - 0.60 * smoothstep(0.08, 1.08, abs(ledge_x - keel))
+        + (fracture - 0.5) * 0.20 + (lip.strata - 0.5) * 0.055;
+    // Keep the original thin shoulders where the lip meets the cutout.
+    let bottom = mix(
+        shoulder,
+        clamp(ledge, rim_end, 0.965),
+        smoothstep(rim_end, rim_end + 0.12, shoulder),
+    );
     if abs(x) > 0.95 || uv.y < lip.top || uv.y > bottom {
         discard;
     }
-    let rock = mix(
-        vec3<f32>(0.045, 0.048, 0.057),
-        vec3<f32>(0.089, 0.084, 0.076),
-        smoothstep(0.22, 0.68, fbm(uv * vec2<f32>(26.0, 5.0) + vec2<f32>(seed))),
+
+    let weathering = value_noise(uv * vec2<f32>(17.0, 6.0) + vec2<f32>(seed));
+    let face = fract(columns + (uv.y - bottom) * 0.46);
+    let cleft = 1.0 - smoothstep(0.05, 0.36, min(face, 1.0 - face));
+    let hanging = smoothstep(0.05, 0.32, uv.y - lip.top);
+    let stone = mix(
+        vec3<f32>(0.051, 0.055, 0.068),
+        vec3<f32>(0.082, 0.080, 0.075),
+        weathering,
     );
-    let rim = 1.0 - smoothstep(lip.top + 0.025, lip.top + 0.073, uv.y);
+    let shade = hanging * (0.26 + 0.67 * cleft);
+    let right_facet = smoothstep(0.54, 0.72, face) * (1.0 - smoothstep(0.83, 0.98, face));
+    let warm = right_facet * mix(0.25, 0.85, fracture) * (1.0 - 0.55 * hanging);
+    let rock = mix(stone, vec3<f32>(0.026, 0.031, 0.043), shade)
+        + warm * vec3<f32>(0.046, 0.025, 0.009);
+    let rim = 1.0 - smoothstep(lip.top + 0.025, rim_end, uv.y);
     let grass = vec3<f32>(0.105, 0.121, 0.104) * (0.65 + 0.47 * lip.ridge);
-    return vec4<f32>(mix(mix(rock, grass, rim), HAZE_BLUE, layer.haze), 1.0);
+
+    // UV y increases downwards. Weathering softens the mist above the lower ledges.
+    let mist_y = uv.y + (weathering - 0.5) * 0.06;
+    let mist = smoothstep(rim_end, rim_end + 0.40, mist_y);
+    let rock_haze = mix(0.65, 1.18, mist);
+    let haze = layer.haze * mix(rock_haze, 1.0, rim);
+    return vec4<f32>(mix(mix(rock, grass, rim), HAZE_BLUE, haze), 1.0);
 }
 
 fn waterfall_strip(uv: vec2<f32>) -> vec4<f32> {
@@ -184,12 +270,20 @@ fn cloud_plane(uv: vec2<f32>) -> vec4<f32> {
     let density = fbm(billow);
     let body = smoothstep(0.35, 0.63, density);
     let toward_light = fbm(billow + LIGHT_DIR * 0.28);
-    let lit = clamp(0.46 - (toward_light - density) * 3.1, 0.0, 1.0);
+    let thinning = density - toward_light;
+    let lit = clamp(0.46 + thinning * 3.1, 0.0, 1.0);
     let shade = STORM_BLUE * 0.84;
     let silver = mix(vec3<f32>(0.19, 0.29, 0.37), vec3<f32>(0.30, 0.40, 0.44), layer.seed);
     let tint = silver * 1.22 + vec3<f32>(0.44, 0.23, 0.094) * smoothstep(0.72, 1.0, lit);
+    // Catch silver where density drops toward the light at the translucent fringe.
+    let fringe = smoothstep(0.39, 0.46, density) * (1.0 - smoothstep(0.47, 0.59, density));
+    // sky.rs assigns seed 0 to the farther plane and 1 to the nearer plane.
+    let rim_peak = mix(0.20, 0.12, layer.seed);
+    let rim = fringe * smoothstep(0.01, rim_peak, thinning);
+    let lit_cloud = mix(shade, tint, lit) + rim * vec3<f32>(0.11, 0.12, 0.13);
+    let color = mix(lit_cloud, HAZE_BLUE, mix(0.55, 0.0, layer.seed));
     let opacity_at_edge = 1.0 - smoothstep(0.62, 1.0, length(centred) * 2.0);
-    return vec4<f32>(mix(shade, tint, lit), body * opacity_at_edge * layer.opacity);
+    return vec4<f32>(color, body * opacity_at_edge * layer.opacity);
 }
 
 fn shade_surface(surface: Surface) -> vec4<f32> {
@@ -200,6 +294,12 @@ fn shade_surface(surface: Surface) -> vec4<f32> {
         case WATERFALL: { return waterfall_strip(uv); }
         default: { return cloud_plane(uv); }
     }
+}
+
+fn apply_daylight(color: vec4<f32>) -> vec4<f32> {
+    let night_tint = vec3<f32>(0.22, 0.34, 0.55);
+    let tint = mix(night_tint, vec3<f32>(1.0), layer.daylight);
+    return vec4<f32>(color.rgb * tint, color.a);
 }
 
 // `opaque_depth` is reverse-Z: 0 where nothing opaque was drawn, larger when closer.
@@ -216,7 +316,7 @@ fn cliff_contact(surface: Surface, opaque_depth: f32) -> f32 {
 
 @fragment
 fn fragment(surface: Surface) -> @location(0) vec4<f32> {
-    return shade_surface(surface);
+    return apply_daylight(shade_surface(surface));
 }
 
 @fragment
@@ -224,7 +324,7 @@ fn fragment_depth(surface: Surface) -> @location(0) vec4<f32> {
     var color = cloud_plane(surface.uv);
     let depth = textureLoad(depth_single, vec2<i32>(surface.position.xy), 0);
     color.a *= cliff_contact(surface, depth);
-    return color;
+    return apply_daylight(color);
 }
 
 @fragment
@@ -237,5 +337,5 @@ fn fragment_depth_msaa(surface: Surface) -> @location(0) vec4<f32> {
         contact += cliff_contact(surface, textureLoad(depth_msaa, pixel, i32(index)));
     }
     color.a *= contact / f32(samples);
-    return color;
+    return apply_daylight(color);
 }

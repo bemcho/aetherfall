@@ -21,6 +21,8 @@ mod steam;
 pub mod text;
 mod views;
 
+pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
+
 mod browser;
 pub mod driver;
 mod escape;
@@ -82,6 +84,11 @@ pub enum HomeSystems {
     Input,
     Step,
     Sync,
+}
+
+/// Home's light writers run before this set in `PostUpdate`.
+pub(crate) fn table_light_consumers() -> impl SystemSet {
+    art::glow::UpdateGlow
 }
 
 /// What a launch shows at Home: the owner's Rock City preview, or live Home play started with
