@@ -36,7 +36,7 @@ library_marker=479:183    # table.ron library_marker; the label in rock-preview-
 # test_pack()'s draw on the save's age seed 1 (af_home tests/question.rs), and Lead 2's page.
 leads='test:w2 test:c1'
 picked=test:c1
-picked_url=https://arxiv.org/abs/0000.00003
+picked_url=https://arxiv.org/abs/2401.00003
 first_classic=test:p1
 
 fail() {
