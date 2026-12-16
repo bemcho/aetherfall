@@ -37,6 +37,8 @@ mod news;
 mod news_fetch;
 mod news_panel;
 
+pub(crate) use art::glow::{TableLight, UpdateGlow};
+pub(crate) use light::NIGHT_PM;
 #[cfg(test)]
 pub(crate) use news_panel::TestNewsCache;
 pub(crate) use news_panel::no_news_panel;

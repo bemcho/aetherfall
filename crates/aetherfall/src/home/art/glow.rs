@@ -29,7 +29,7 @@ struct GlowMaterials {
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(in crate::home) struct UpdateGlow;
+pub(crate) struct UpdateGlow;
 
 pub(crate) fn glow_strength(daylight_pm: u32) -> f32 {
     let daylight =

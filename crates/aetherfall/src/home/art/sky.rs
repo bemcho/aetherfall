@@ -11,8 +11,7 @@
 #[path = "archipelago.rs"]
 mod archipelago;
 
-use super::glow::{TableLight, UpdateGlow};
-use crate::home::light::NIGHT_PM;
+use crate::home::{NIGHT_PM, TableLight, UpdateGlow};
 use bevy::{
     asset::{AssetApp, AssetEventSystems, AssetTrackingSystems},
     camera::CameraUpdateSystems,
