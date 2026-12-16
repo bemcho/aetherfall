@@ -145,9 +145,9 @@ tools, directory, tag, started, motion = sys.argv[1:]
 sys.path.insert(0, tools)
 from check_rock_preview import brass_pixels, decode_png
 
-# Match the steam projection test. Allow a few pixels around each plume while
-# excluding the central banner area, HUD and settled Pause (starts at y=231).
-plumes = ((597, 104, 644, 188), (861, 104, 933, 188))
+# Score the left plume's core. The full projected card extends to x=644,
+# but pedestrians behind it can move from x=625 even with Reduce Motion on.
+plumes = ((597, 104, 622, 188), (861, 104, 933, 188))
 resume_fill = (530, 312, 750, 343)
 min_visible_pixels = 16
 

@@ -198,6 +198,7 @@ if fault == "marker-order":
     log.write_text(marker + log.read_text().replace(marker, ""))
 
 unrelated = {
+    "walker-only": (625, 112),
     "banner-only": (730, 132),
     "waterfall-only": (960, 173),
     "overlay-only": (620, 38),
@@ -489,6 +490,7 @@ class RockMotionWalkTests(unittest.TestCase):
             ("split-pause-motion", "Rooftop region changed during settled Pause ([8, 8] pixels"),
             ("frozen-home", "No visible Home motion"),
             ("one-plume-home", "No visible Home motion in both rooftop plumes ([160, 0] pixels"),
+            ("walker-only", "No visible Home motion in both rooftop plumes ([0, 0] pixels"),
             ("banner-only", "No visible Home motion"),
             ("waterfall-only", "No visible Home motion"),
             ("overlay-only", "No visible Home motion"),
