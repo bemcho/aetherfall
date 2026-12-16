@@ -1,15 +1,19 @@
-//! The five scripted events of the Month (HA 3.10, V2 Home 14.2): their types and the checks
-//! `events.ron` must pass.
+//! The five scripted events of the Month (HA 3.10, V2 Home 14.2): their types, the checks
+//! `events.ron` must pass, and the answer to an open event card.
 
 use crate::{
+    command::{HomeEvent, HomeRefusal, Prompt},
     data::{EVENTS_FILE, HomeData, HomeDataError},
-    ledger::AwayReason,
+    ids::{BenchId, ProjectId},
+    ledger::{AwayReason, HomeState, Ledger, Project},
     measures::Cause,
-    time::Day,
+    purse,
+    time::{BenchDays, Day},
 };
 use af_cards::use_row::Measure;
+use af_sim::fixed::{Aether60, aether};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{cmp::Reverse, collections::BTreeSet};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,6 +93,163 @@ pub fn event<'a>(data: &'a HomeData, id: &str) -> Option<&'a ScriptedEvent> {
     data.events.iter().find(|event| event.id == id)
 }
 
+/// The projects that hold a Bench, away or not, Bench 1's first.
+pub fn running_projects(ledger: &Ledger) -> Vec<ProjectId> {
+    let benches = ledger.benches.iter();
+    benches.filter_map(|bench| bench.project).collect()
+}
+
+/// The running project with the most bench-days done; a tie goes to Bench 1 (H12).
+pub fn most_progress(ledger: &Ledger) -> Option<ProjectId> {
+    // `min_by_key` keeps the first of equals, and Bench 1's project comes first.
+    running_projects(ledger)
+        .into_iter()
+        .min_by_key(|project| Reverse(ledger.projects[project].done))
+}
+
+/// Whether the open card of event `id` takes `choice` with these picks; the first failure wins
+/// (HA 3.10). A pick the choice does not need is ignored.
+pub fn check_answer(
+    state: &HomeState,
+    data: &HomeData,
+    id: &str,
+    choice: &str,
+    bench: Option<BenchId>,
+    project: Option<ProjectId>,
+) -> Result<(), HomeRefusal> {
+    let ledger = &state.ledger;
+    let choice = open_choice(ledger, data, id, choice)?;
+    match choice.needs {
+        ChoiceNeeds::Nothing => {}
+        ChoiceNeeds::Bench => check_bench_pick(ledger, bench)?,
+        ChoiceNeeds::RunningProject => check_project_pick(ledger, project)?,
+    }
+    if choice.price() > ledger.aether {
+        return Err(HomeRefusal::NotEnoughAether);
+    }
+    Ok(())
+}
+
+/// The choice `choice` of event `id`, while that event's card is open.
+fn open_choice<'a>(
+    ledger: &Ledger,
+    data: &'a HomeData,
+    id: &str,
+    choice: &str,
+) -> Result<&'a EventChoice, HomeRefusal> {
+    if !ledger.prompts.contains(&card(id)) {
+        return Err(HomeRefusal::UnknownEvent);
+    }
+    let choices = &event(data, id).ok_or(HomeRefusal::UnknownEvent)?.choices;
+    choices
+        .iter()
+        .find(|offered| offered.id == choice)
+        .ok_or(HomeRefusal::BadChoice)
+}
+
+fn card(id: &str) -> Prompt {
+    Prompt::Event { id: id.to_owned() }
+}
+
+fn check_bench_pick(ledger: &Ledger, pick: Option<BenchId>) -> Result<(), HomeRefusal> {
+    let pick = pick.ok_or(HomeRefusal::NeedsBench)?;
+    let bench = ledger
+        .benches
+        .get(usize::from(pick.0))
+        .ok_or(HomeRefusal::WrongBench)?;
+    if bench.away.is_some() {
+        return Err(HomeRefusal::BenchAway);
+    }
+    Ok(())
+}
+
+/// With no project running there is none to pick, and the choice is taken without one (H12).
+fn check_project_pick(ledger: &Ledger, pick: Option<ProjectId>) -> Result<(), HomeRefusal> {
+    let running = running_projects(ledger);
+    match pick {
+        Some(project) if running.contains(&project) => Ok(()),
+        Some(_) => Err(HomeRefusal::UnknownProject),
+        None if running.is_empty() => Ok(()),
+        None => Err(HomeRefusal::NeedsProject),
+    }
+}
+
+/// Opens the card of event `id`, which holds the clock until it is answered.
+#[cfg_attr(
+    not(any(test, feature = "testkit")),
+    expect(dead_code, reason = "M17 Task 5 opens the events at dawn")
+)]
+pub(crate) fn open(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>, id: &str) {
+    assert!(event(data, id).is_some(), "events.ron: no event {id:?}");
+    state.ledger.prompts.push(card(id));
+    events.push(HomeEvent::EventOpened { id: id.to_owned() });
+    events.push(HomeEvent::PromptOpened(card(id)));
+}
+
+/// Takes `choice` on the open card of event `id`: all of its effects, or a refusal and none.
+pub(crate) fn answer(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+    id: &str,
+    choice: &str,
+    bench: Option<BenchId>,
+    project: Option<ProjectId>,
+) -> Result<(), HomeRefusal> {
+    check_answer(state, data, id, choice, bench, project)?;
+    for effect in &open_choice(&state.ledger, data, id, choice)?.effects {
+        apply_effect(state, effect, project)?;
+    }
+    let ledger = &mut state.ledger;
+    ledger.prompts.retain(|prompt| *prompt != card(id));
+    ledger.events_done.push((id.to_owned(), choice.to_owned()));
+    events.push(HomeEvent::EventAnswered {
+        id: id.to_owned(),
+        choice: choice.to_owned(),
+    });
+    Ok(())
+}
+
+fn apply_effect(
+    state: &mut HomeState,
+    effect: &EventEffect,
+    picked: Option<ProjectId>,
+) -> Result<(), HomeRefusal> {
+    match *effect {
+        EventEffect::PayAether(amount) => purse::pay(state, aether(amount.into()))?,
+        EventEffect::LoseBenchDaysMostProgress(days) => lose_bench_days(&mut state.ledger, days),
+        EventEffect::AddBenchDays(days) => add_bench_days(&mut state.ledger, picked, days),
+        EventEffect::Nothing => {}
+        EventEffect::BenchAway { .. } => todo!("M17 Task 3"),
+        EventEffect::MeasureOn { .. }
+        | EventEffect::IncomeUntil { .. }
+        | EventEffect::MeasureUntil { .. } => todo!("M17 Task 4"),
+    }
+    Ok(())
+}
+
+/// The project with the most progress loses up to `days`; with none running, nothing is lost.
+fn lose_bench_days(ledger: &mut Ledger, days: BenchDays) {
+    if let Some(leading) = most_progress(ledger) {
+        let project = running_project(ledger, leading);
+        project.done = project.done.saturating_sub(days);
+    }
+}
+
+/// The picked project gains `days`; no pick means that none runs, and nothing is gained.
+fn add_bench_days(ledger: &mut Ledger, picked: Option<ProjectId>, days: BenchDays) {
+    if let Some(picked) = picked {
+        running_project(ledger, picked).done += days;
+    }
+}
+
+fn running_project(ledger: &mut Ledger, id: ProjectId) -> &mut Project {
+    ledger
+        .projects
+        .get_mut(&id)
+        .expect("a Bench's project is in the ledger")
+}
+
 /// Refuses the first rule broken, each rule read over every event before the next rule.
 pub fn validate_events(
     events: &[ScriptedEvent],
@@ -131,6 +292,17 @@ impl EventChoice {
         self.effects
             .iter()
             .any(|effect| matches!(effect, EventEffect::PayAether(_)))
+    }
+
+    /// The Aether the choice takes from the purse at once.
+    fn price(&self) -> Aether60 {
+        self.effects
+            .iter()
+            .map(|effect| match *effect {
+                EventEffect::PayAether(amount) => aether(amount.into()),
+                _ => 0,
+            })
+            .sum()
     }
 }
 
@@ -277,10 +449,20 @@ fn check_needs(event: &ScriptedEvent) -> Result<(), HomeDataError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit;
+    use crate::{
+        command::{HomeAction, HomeCommand},
+        jobs::JobChoice,
+        sim::HomeSim,
+        testkit::{self, act, act_accepted, act_nothing, run_to_dawn, run_to_tick},
+        time::dusk_of,
+    };
+    use af_cards::use_row::Area;
+    use af_sim::{ids::Faction, outcome::EndReason};
 
     const MONTH_DAYS: Day = 45;
     const ECHO_DAY: Day = 35;
+    const BENCH_1: BenchId = BenchId(0);
+    const BENCH_2: BenchId = BenchId(1);
 
     fn builtin_events() -> Vec<ScriptedEvent> {
         HomeData::builtin().unwrap().events
@@ -473,5 +655,330 @@ mod tests {
     fn a_new_home_has_no_pending_effect_and_no_event_answered() {
         let sim = testkit::home();
         assert!(sim.ledger().pending.is_empty() && sim.ledger().events_done.is_empty());
+    }
+
+    /// Day 16 after a Carried Weighing for `say`: Bench 1 readies the first locked use and
+    /// Bench 2 keeps its Mending nets round (H6).
+    fn covenant_day16(say: Area) -> HomeSim {
+        let mut sim = testkit::home();
+        let carried = testkit::report(
+            Some(Faction::Tidewardens),
+            EndReason::CommandCore,
+            (600, 300),
+            (0, 2),
+            (1, 3),
+            (180, 120),
+        );
+        testkit::to_covenant(&mut sim, say, carried);
+        put_to_work(&mut sim, BENCH_1);
+        sim
+    }
+
+    /// Puts `bench`, when it is free, on the first job its hall offers.
+    fn put_to_work(sim: &mut HomeSim, bench: BenchId) {
+        if sim.ledger().benches[usize::from(bench.0)].project.is_some() {
+            return;
+        }
+        let job = sim.offers(bench).into_iter().next();
+        let job = job.expect("the hall offers a free Bench a job");
+        act_accepted(sim, HomeAction::Assign { bench, job });
+    }
+
+    /// The day of event `id` with both Benches at work and its card still to open. Bench 1's hall
+    /// mends no nets (R-HALL) and has two uses to ready in all, so it takes the second only on
+    /// the event's day.
+    fn before_event(say: Area, id: &str) -> HomeSim {
+        let mut sim = covenant_day16(say);
+        let event_day = event(sim.data(), id).unwrap().day;
+        for day in 17..=event_day {
+            run_to_dawn(&mut sim, day);
+            act_nothing(&mut sim);
+            put_to_work(&mut sim, BENCH_2);
+        }
+        put_to_work(&mut sim, BENCH_1);
+        sim
+    }
+
+    fn at_event(say: Area, id: &str) -> HomeSim {
+        let mut sim = before_event(say, id);
+        testkit::open_event(&mut sim, id);
+        sim
+    }
+
+    fn at_event_with_no_job(say: Area, id: &str) -> HomeSim {
+        let mut sim = before_event(say, id);
+        for bench in [BENCH_1, BENCH_2] {
+            act_accepted(&mut sim, HomeAction::Stop { bench });
+        }
+        testkit::open_event(&mut sim, id);
+        sim
+    }
+
+    fn answer_action(
+        id: &str,
+        choice: &str,
+        bench: Option<BenchId>,
+        project: Option<ProjectId>,
+    ) -> HomeAction {
+        HomeAction::AnswerEvent {
+            id: id.into(),
+            choice: choice.into(),
+            bench,
+            project,
+        }
+    }
+
+    /// What `action` is refused with at the current tick; the clock stays, so the state hash
+    /// moves only if the action changed something.
+    fn refusal_held(sim: &mut HomeSim, action: HomeAction) -> Option<HomeRefusal> {
+        let tick = sim.tick();
+        sim.apply_held(&[HomeCommand { tick, action }]);
+        testkit::refusal(sim.events())
+    }
+
+    fn assert_refused_unchanged(sim: &mut HomeSim, action: HomeAction, reason: HomeRefusal) {
+        let hash_before = sim.state_hash();
+        assert_eq!(refusal_held(sim, action), Some(reason));
+        assert_eq!(sim.state_hash(), hash_before);
+    }
+
+    fn project_on(sim: &HomeSim, bench: BenchId) -> ProjectId {
+        let project = sim.ledger().benches[usize::from(bench.0)].project;
+        project.expect("a Bench at work")
+    }
+
+    fn done(sim: &HomeSim, project: ProjectId) -> BenchDays {
+        sim.ledger().projects[&project].done
+    }
+
+    #[test]
+    fn paying_for_the_proof_hall_costs_30_aether() {
+        let mut sim = at_event(Area::People, "proof-hall-failure");
+        let before = sim.ledger().aether;
+        act_accepted(
+            &mut sim,
+            answer_action("proof-hall-failure", "pay", None, None),
+        );
+        assert_eq!(before - sim.ledger().aether, aether(30)); // V2 L1570
+    }
+
+    #[test]
+    fn losing_days_takes_2_bench_days_from_the_job_with_most_progress() {
+        let mut sim = at_event(Area::People, "proof-hall-failure");
+        let leading = most_progress(sim.ledger()).unwrap();
+        let before = done(&sim, leading);
+        act_accepted(
+            &mut sim,
+            answer_action("proof-hall-failure", "lose-days", None, None),
+        );
+        assert_eq!(done(&sim, leading), before - 2); // V2 L1570
+    }
+
+    #[test]
+    fn the_courier_costs_40_aether() {
+        let mut sim = at_event(Area::People, "fever-on-a-terrace");
+        let before = sim.ledger().aether;
+        act_accepted(
+            &mut sim,
+            answer_action("fever-on-a-terrace", "courier", None, None),
+        );
+        assert_eq!(before - sim.ledger().aether, aether(40)); // V2 L1571
+    }
+
+    #[test]
+    fn the_old_script_gives_2_bench_days_to_the_picked_job() {
+        let mut sim = at_event(Area::People, "old-script-found");
+        let (other, picked) = (project_on(&sim, BENCH_1), project_on(&sim, BENCH_2));
+        let (other_before, picked_before) = (done(&sim, other), done(&sim, picked));
+        act_accepted(
+            &mut sim,
+            answer_action("old-script-found", "give", None, Some(picked)),
+        );
+        assert_eq!(done(&sim, picked), picked_before + 2); // V2 L1576
+        assert_eq!(done(&sim, other), other_before);
+    }
+
+    /// Day 16 with Bench 1's job, Ready `PLA-2c.Planet`, given its last 2 bench-days by the old
+    /// script and then stopped.
+    fn stopped_with_all_its_days() -> (HomeSim, ProjectId) {
+        let mut sim = covenant_day16(Area::People);
+        let given = project_on(&sim, BENCH_1);
+        let project = running_project(&mut sim.state_mut().ledger, given);
+        project.done = project.needed - 2;
+        testkit::open_event(&mut sim, "old-script-found");
+        act_accepted(
+            &mut sim,
+            answer_action("old-script-found", "give", None, Some(given)),
+        );
+        act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
+        assert_paused_with_all_its_days(&sim, given);
+        (sim, given)
+    }
+
+    fn assert_paused_with_all_its_days(sim: &HomeSim, project: ProjectId) {
+        let project = &sim.ledger().projects[&project];
+        assert_eq!((project.bench, project.done), (None, project.needed));
+    }
+
+    fn ready_on_bench_1(sim: &mut HomeSim, use_id: &str) {
+        let job = JobChoice::ReadyUse {
+            use_id: use_id.into(),
+        };
+        let bench = BENCH_1;
+        act_accepted(sim, HomeAction::Assign { bench, job });
+    }
+
+    /// How often `project` is done in the dusk step of `day`.
+    fn times_done_at_dusk(sim: &mut HomeSim, day: Day, project: ProjectId) -> usize {
+        run_to_tick(sim, dusk_of(day));
+        let events = act_nothing(sim);
+        let finished = events.iter().filter_map(|event| match event {
+            HomeEvent::ProjectDone { project, .. } => Some(*project),
+            _ => None,
+        });
+        finished.filter(|id| *id == project).count()
+    }
+
+    #[test]
+    fn a_stopped_job_given_all_its_days_stays_paused_at_dusk() {
+        let (mut sim, given) = stopped_with_all_its_days();
+        assert_eq!(times_done_at_dusk(&mut sim, 16, given), 0);
+        assert_paused_with_all_its_days(&sim, given);
+    }
+
+    #[test]
+    fn a_stopped_job_given_all_its_days_finishes_once_when_it_is_back_on_a_bench() {
+        let (mut sim, given) = stopped_with_all_its_days();
+        assert_eq!(times_done_at_dusk(&mut sim, 16, given), 0);
+        ready_on_bench_1(&mut sim, "PLA-2c.Planet");
+        assert_eq!(project_on(&sim, BENCH_1), given);
+        assert_eq!(times_done_at_dusk(&mut sim, 17, given), 1);
+        assert!(
+            sim.events()
+                .contains(&HomeEvent::BenchFree { bench: BENCH_1 })
+        );
+        assert_eq!(sim.ledger().benches[0].project, None);
+        assert!(sim.ledger().readied.contains("PLA-2c.Planet"));
+        assert_eq!(times_done_at_dusk(&mut sim, 18, given), 0);
+    }
+
+    #[test]
+    fn a_job_given_all_its_days_waits_while_its_bench_does_another() {
+        let (mut sim, given) = stopped_with_all_its_days();
+        ready_on_bench_1(&mut sim, "PLA-2c.Science");
+        let other = project_on(&sim, BENCH_1);
+        assert_eq!(times_done_at_dusk(&mut sim, 16, given), 0);
+        assert_eq!(done(&sim, other), 1);
+        assert_paused_with_all_its_days(&sim, given);
+    }
+
+    #[test]
+    fn with_no_job_running_losing_days_costs_nothing() {
+        let mut sim = at_event_with_no_job(Area::People, "proof-hall-failure");
+        let before = sim.ledger().projects.clone();
+        act_accepted(
+            &mut sim,
+            answer_action("proof-hall-failure", "lose-days", None, None),
+        );
+        assert_eq!(sim.ledger().projects, before);
+    }
+
+    #[test]
+    fn old_script_with_no_job_running_is_filed_in_the_roots() {
+        let mut sim = at_event_with_no_job(Area::People, "old-script-found");
+        let before = sim.ledger().projects.clone();
+        act_accepted(
+            &mut sim,
+            answer_action("old-script-found", "give", None, None),
+        );
+        let answered = HomeEvent::EventAnswered {
+            id: "old-script-found".into(),
+            choice: "give".into(),
+        };
+        assert_eq!(sim.events(), [answered]);
+        let filed = ("old-script-found".to_owned(), "give".to_owned());
+        assert_eq!(sim.ledger().events_done, [filed]);
+        assert_eq!(sim.ledger().projects, before);
+    }
+
+    #[test]
+    fn the_tie_for_most_progress_goes_to_bench_1() {
+        let mut sim = at_event(Area::People, "proof-hall-failure");
+        let (first, second) = (project_on(&sim, BENCH_1), project_on(&sim, BENCH_2));
+        assert!(first > second, "the lower ProjectId must not decide");
+        let ledger = &mut sim.state_mut().ledger;
+        running_project(ledger, first).done = 4;
+        running_project(ledger, second).done = 4;
+        assert_eq!(most_progress(sim.ledger()), Some(first));
+    }
+
+    #[test]
+    fn a_choice_the_purse_cannot_pay_is_refused_and_changes_nothing() {
+        let funded = at_event(Area::People, "proof-hall-failure");
+        let mut sim = testkit::with_purse(&funded, aether(20));
+        assert_refused_unchanged(
+            &mut sim,
+            answer_action("proof-hall-failure", "pay", None, None),
+            HomeRefusal::NotEnoughAether,
+        );
+        act_accepted(
+            &mut sim,
+            answer_action("proof-hall-failure", "lose-days", None, None),
+        );
+    }
+
+    #[test]
+    fn answering_a_closed_event_is_refused_unknown_event() {
+        let mut sim = at_event(Area::People, "proof-hall-failure");
+        let lose_days = answer_action("proof-hall-failure", "lose-days", None, None);
+        assert_eq!(refusal_held(&mut sim, lose_days.clone()), None);
+        assert!(!sim.blocked());
+        assert_refused_unchanged(&mut sim, lose_days, HomeRefusal::UnknownEvent);
+    }
+
+    #[test]
+    fn a_bad_choice_is_refused() {
+        let mut sim = at_event(Area::People, "proof-hall-failure");
+        assert_refused_unchanged(
+            &mut sim,
+            answer_action("proof-hall-failure", "fly", None, None),
+            HomeRefusal::BadChoice,
+        );
+    }
+
+    #[test]
+    fn old_script_with_a_job_running_needs_a_project() {
+        let mut sim = before_event(Area::People, "old-script-found");
+        let paused = project_on(&sim, BENCH_1);
+        act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
+        testkit::open_event(&mut sim, "old-script-found");
+        let give = |project| answer_action("old-script-found", "give", None, project);
+        assert_refused_unchanged(&mut sim, give(None), HomeRefusal::NeedsProject);
+        assert_refused_unchanged(&mut sim, give(Some(paused)), HomeRefusal::UnknownProject);
+    }
+
+    #[test]
+    fn an_open_event_card_refuses_other_actions_as_blocked() {
+        let mut sim = at_event(Area::People, "proof-hall-failure");
+        let (tick, hash) = (sim.tick(), sim.state_hash());
+        let assign = HomeAction::Assign {
+            bench: BENCH_2,
+            job: JobChoice::MendingNets,
+        };
+        let events = act(&mut sim, assign);
+        assert_eq!(testkit::refusal(&events), Some(HomeRefusal::Blocked));
+        assert_eq!((sim.tick(), sim.state_hash()), (tick, hash));
+    }
+
+    #[test]
+    fn answering_an_event_while_another_prompt_blocks_is_refused_as_blocked() {
+        let mut sim = testkit::home();
+        act_nothing(&mut sim);
+        assert_eq!(sim.ledger().prompts, [Prompt::StartCard]);
+        assert_refused_unchanged(
+            &mut sim,
+            answer_action("proof-hall-failure", "pay", None, None),
+            HomeRefusal::Blocked,
+        );
     }
 }

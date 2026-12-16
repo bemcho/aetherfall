@@ -708,7 +708,10 @@ pub fn alert_for(
         | HomeEvent::LampOut
         | HomeEvent::MonthClosed
         | HomeEvent::LeadsDrawn { .. }
-        | HomeEvent::LeadPicked { .. } => None,
+        | HomeEvent::LeadPicked { .. }
+        // The card's alert comes from its `PromptOpened`.
+        | HomeEvent::EventOpened { .. }
+        | HomeEvent::EventAnswered { .. } => None,
     }
 }
 

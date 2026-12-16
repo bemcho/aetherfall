@@ -18,16 +18,36 @@ pub struct HomeCommand {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum HomeAction {
     Dismiss(Prompt),
-    Assign { bench: BenchId, job: JobChoice },
-    Stop { bench: BenchId },
-    PlaceShelf { plot: PlotId },
-    FileTender { area: Area },
+    Assign {
+        bench: BenchId,
+        job: JobChoice,
+    },
+    Stop {
+        bench: BenchId,
+    },
+    PlaceShelf {
+        plot: PlotId,
+    },
+    FileTender {
+        area: Area,
+    },
     GoToWeighing,
     RecordWeighing(WeighingReport),
     StartWeighing,
-    BuildUse { use_id: String },
+    BuildUse {
+        use_id: String,
+    },
     CloseMonth,
-    PickLead { card: String },
+    PickLead {
+        card: String,
+    },
+    /// `bench` and `project` are the picks a choice may need; one it does not need is ignored.
+    AnswerEvent {
+        id: String,
+        choice: String,
+        bench: Option<BenchId>,
+        project: Option<ProjectId>,
+    },
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -66,6 +86,9 @@ pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
         HomeAction::BuildUse { .. } => *prompt == Prompt::FreeUse,
         HomeAction::CloseMonth => *prompt == Prompt::Close,
         HomeAction::PickLead { .. } => matches!(prompt, Prompt::Leads { .. }),
+        HomeAction::AnswerEvent { id, .. } => {
+            matches!(prompt, Prompt::Event { id: open } if open == id)
+        }
         HomeAction::Dismiss(p) => {
             p == prompt
                 && matches!(
@@ -178,5 +201,13 @@ pub enum HomeEvent {
         project: ProjectId,
         card: String,
         by_default: bool,
+    },
+    // M17: the scripted events (HA 3.14).
+    EventOpened {
+        id: String,
+    },
+    EventAnswered {
+        id: String,
+        choice: String,
     },
 }
