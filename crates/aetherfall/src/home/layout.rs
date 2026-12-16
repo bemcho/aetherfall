@@ -763,7 +763,8 @@ impl TableLayout {
         for (field, range) in [
             ("heights.adult_cm", [shortest_cm, median_cm]),
             ("heights.adult_cm", [median_cm, tallest_cm]),
-            ("heights.tall_cm", [tallest_cm, heights.tall_cm]),
+            ("heights.tall_cm", [tallest_cm, heights.tall_cm[0]]),
+            ("heights.tall_cm", heights.tall_cm),
             ("heights.child_cm", heights.child_cm),
             ("heights.dog_cm", heights.dog_cm),
             ("trips.pause_s", trips.pause_s),
@@ -2264,7 +2265,16 @@ mod tests {
     #[test]
     fn malformed_life_rules_name_their_field() {
         for (original, replacement, field) in [
-            ("tall_cm: 300", "tall_cm: 190", "heights.tall_cm"),
+            (
+                "tall_cm: (250, 300)",
+                "tall_cm: (190, 300)",
+                "heights.tall_cm",
+            ),
+            (
+                "tall_cm: (250, 300)",
+                "tall_cm: (300, 250)",
+                "heights.tall_cm",
+            ),
             ("(150, 170, 200)", "(180, 170, 200)", "heights.adult_cm"),
             (
                 "child_cm: (90, 140)",

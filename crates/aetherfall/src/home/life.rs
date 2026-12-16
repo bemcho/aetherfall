@@ -148,8 +148,9 @@ pub struct LifeRules {
 pub struct HeightRules {
     /// The shortest, the median and the tallest of the usual adults.
     pub adult_cm: [u16; 3],
-    /// The end of the rare tall tail, which starts at the usual tallest.
-    pub tall_cm: u16,
+    /// The shortest and the tallest of the rare tall adults on the streets.
+    pub tall_cm: [u16; 2],
+    /// The share of the adults on the streets who are tall.
     pub tall_pm: u16,
     pub child_cm: [u16; 2],
     pub dog_cm: [u16; 2],
@@ -285,24 +286,25 @@ fn splitmix(value: u64) -> u64 {
     mixed ^ (mixed >> 31)
 }
 
-/// The height of the walker numbered `id`.
-fn height_m(id: WalkerId, role: Role, heights: &HeightRules) -> f32 {
-    let draw = Draw::of(Topic::Height).nth(id.0.into());
+fn height_draw(id: WalkerId) -> Draw {
+    Draw::of(Topic::Height).nth(id.0.into())
+}
+
+/// The height of the street walker numbered `id`.
+fn street_height_m(id: WalkerId, role: Role, heights: &HeightRules) -> f32 {
+    let draw = height_draw(id);
     let height_cm = match role {
-        Role::Adult => adult_height_cm(draw, heights),
+        Role::Adult if draw.on(Topic::Tall).chance(heights.tall_pm) => draw.within(heights.tall_cm),
+        Role::Adult => usual_adult_height_cm(draw, heights),
         Role::Child => draw.within(heights.child_cm),
         Role::Dog => draw.within(heights.dog_cm),
     };
     height_cm / 100.0
 }
 
-/// Two draws added make the usual heights crowd round the median; a squared one thins out the tall
-/// tail.
-fn adult_height_cm(draw: Draw, heights: &HeightRules) -> f32 {
+/// Two draws added make the usual heights crowd round the median.
+fn usual_adult_height_cm(draw: Draw, heights: &HeightRules) -> f32 {
     let [shortest, median, tallest] = heights.adult_cm.map(f32::from);
-    if draw.on(Topic::Tall).chance(heights.tall_pm) {
-        return tallest + (f32::from(heights.tall_cm) - tallest) * draw.unit().powi(2);
-    }
     let off_median = draw.nth(1).unit() + draw.nth(2).unit() - 1.0;
     let side = if off_median < 0.0 {
         median - shortest
@@ -331,13 +333,13 @@ fn reach_m(walker: &Walker) -> f32 {
     walker.height_m * for_each_metre
 }
 
-/// Someone who works at a Bench hall: an adult of the crew, in no household or group.
+/// Someone who works at a Bench hall: an adult of a usual height, in no household or group.
 pub fn crew_member(id: WalkerId, rules: &LifeRules) -> Walker {
     Walker {
         id,
         role: Role::Adult,
         body: body_of(id, Role::Adult),
-        height_m: height_m(id, Role::Adult, &rules.heights),
+        height_m: usual_adult_height_cm(height_draw(id), &rules.heights) / 100.0,
         household: None,
         group: None,
         gait_offset: Draw::of(Topic::Gait).nth(id.0.into()).unit(),
@@ -473,7 +475,7 @@ impl Census {
                     id,
                     role,
                     body: body_of(id, role),
-                    height_m: height_m(id, role, &rules.heights),
+                    height_m: street_height_m(id, role, &rules.heights),
                     household: Some(household),
                     group: None,
                     gait_offset: 0.0,
@@ -1355,7 +1357,7 @@ mod tests {
         assert!(first.walkers().eq(second.walkers()));
         for walker in first.walkers() {
             let [low, high] = match walker.role {
-                Role::Adult => [heights.adult_cm[0], heights.tall_cm],
+                Role::Adult => [heights.adult_cm[0], heights.tall_cm[1]],
                 Role::Child => heights.child_cm,
                 Role::Dog => heights.dog_cm,
             };
@@ -1372,15 +1374,39 @@ mod tests {
     fn adults_are_about_170_cm_tall_and_a_rare_one_up_to_3_m() {
         let heights = builtin_table().walkers.life.heights;
         let mut adults: Vec<f32> = (0..10_000)
-            .map(|id| height_m(WalkerId(id), Role::Adult, &heights))
+            .map(|id| street_height_m(WalkerId(id), Role::Adult, &heights))
             .collect();
         adults.sort_by(f32::total_cmp);
         let median = adults[adults.len() / 2];
         assert!((median - 1.7).abs() < 0.02, "{median}");
         let tall = adults.iter().filter(|&&height| height > 2.0).count();
-        assert!((100..300).contains(&tall), "{tall}");
+        assert!((400..500).contains(&tall), "{tall}");
         let tallest = adults[adults.len() - 1];
         assert!(tallest > 2.9 && tallest <= 3.0, "{tallest}"); // the owner's ceiling
+    }
+
+    #[test]
+    fn three_to_five_of_the_street_people_are_2_5_to_3_m_tall_and_the_rest_at_most_2_m() {
+        let life = life();
+        let tall: Vec<&Walker> = life
+            .walkers()
+            .filter(|walker| walker.height_m > 2.0)
+            .collect();
+        assert!((3..=5).contains(&tall.len()), "{tall:?}"); // owner, 2026-12-16
+        for walker in tall {
+            assert_eq!(walker.role, Role::Adult);
+            assert!((2.5..=3.0).contains(&walker.height_m), "{walker:?}");
+        }
+    }
+
+    #[test]
+    fn no_hall_crew_member_is_taller_than_the_usual_tallest_adult() {
+        let rules = builtin_table().walkers.life;
+        let [shortest_m, _, tallest_m] = rules.heights.adult_cm.map(|cm| f32::from(cm) / 100.0);
+        for id in (0..10_000).map(WalkerId) {
+            let height_m = crew_member(id, &rules).height_m;
+            assert!((shortest_m..=tallest_m).contains(&height_m), "{id:?}");
+        }
     }
 
     #[test]
