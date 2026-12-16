@@ -46,10 +46,13 @@ const LIGHT_DIR: vec2<f32> = vec2<f32>(-0.6, -0.8);
 const STORM_BLUE: vec3<f32> = vec3<f32>(0.034, 0.052, 0.081);
 const HAZE_BLUE: vec3<f32> = vec3<f32>(0.100, 0.134, 0.173);
 
+// Hash integer lattice points. With a floating-point hash, fused operations
+// can give the same corner different values on opposite sides of a cell.
 fn hash21(p: vec2<f32>) -> f32 {
-    var q = fract(p * vec2<f32>(123.34, 456.21));
-    q += vec2<f32>(dot(q, q + vec2<f32>(45.32)));
-    return fract(q.x * q.y);
+    let cell = bitcast<vec2<u32>>(vec2<i32>(p));
+    let state = cell.x * 1597334677u + cell.y * 3812015801u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return f32((word >> 22u) ^ word) * (1.0 / 4294967296.0);
 }
 
 fn value_noise(p: vec2<f32>) -> f32 {
@@ -71,7 +74,8 @@ fn fbm(p: vec2<f32>) -> f32 {
     var q = p;
     for (var i = 0; i < 5; i++) {
         sum += amplitude * value_noise(q);
-        q = q * 2.03 + vec2<f32>(17.1, 9.2);
+        // Turn each octave to avoid a dominant horizontal or vertical grain.
+        q = vec2<f32>(0.8 * q.x - 0.6 * q.y, 0.6 * q.x + 0.8 * q.y) * 2.03 + vec2<f32>(17.1, 9.2);
         amplitude *= 0.5;
     }
     return sum;
@@ -175,13 +179,15 @@ fn cloud_plane(uv: vec2<f32>) -> vec4<f32> {
     let drift_m = vec2<f32>(layer.phase, layer.phase * 0.22);
     let cell_m = mix(650.0, 390.0, layer.seed);
     let p = (local_metres + drift_m) / cell_m + vec2<f32>(41.0, 13.0) * layer.seed;
-    let density = fbm(p);
+    let curl = value_noise(p * 1.65) - 0.5;
+    let billow = p + vec2<f32>(curl * 0.46, -curl * 0.31);
+    let density = fbm(billow);
     let body = smoothstep(0.35, 0.63, density);
-    let toward_light = fbm(p + LIGHT_DIR * 0.28);
+    let toward_light = fbm(billow + LIGHT_DIR * 0.28);
     let lit = clamp(0.46 - (toward_light - density) * 3.1, 0.0, 1.0);
     let shade = STORM_BLUE * 0.84;
     let silver = mix(vec3<f32>(0.19, 0.29, 0.37), vec3<f32>(0.30, 0.40, 0.44), layer.seed);
-    let tint = silver + vec3<f32>(0.32, 0.17, 0.049) * smoothstep(0.72, 1.0, lit);
+    let tint = silver * 1.22 + vec3<f32>(0.44, 0.23, 0.094) * smoothstep(0.72, 1.0, lit);
     let opacity_at_edge = 1.0 - smoothstep(0.62, 1.0, length(centred) * 2.0);
     return vec4<f32>(mix(shade, tint, lit), body * opacity_at_edge * layer.opacity);
 }
