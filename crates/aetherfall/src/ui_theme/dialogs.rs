@@ -155,10 +155,10 @@ fn use_button_font(
     }
 }
 
-#[derive(Component)]
-struct RowHold(PointerId);
+#[derive(Component, Default)]
+struct RowHold(Vec<PointerId>);
 
-type RowHolds<'w, 's> = Query<'w, 's, (Entity, &'static RowHold), Allow<Disabled>>;
+type RowHolds<'w, 's> = Query<'w, 's, (Entity, &'static mut RowHold), Allow<Disabled>>;
 
 fn press_row(
     event: On<PointerPress>,
@@ -183,31 +183,43 @@ fn press_row(
         && cursor.asking().is_none()
         && dialog.rows.get(row.row).is_some_and(|row| row.enabled)
     {
+        let pointer = event.pointer.id;
         commands
             .entity(event.entity)
-            .insert((Pressed, RowHold(event.pointer.id)));
+            .insert(Pressed)
+            .entry::<RowHold>()
+            .or_default()
+            .and_modify(move |mut hold| {
+                if !hold.0.contains(&pointer) {
+                    hold.0.push(pointer);
+                }
+            });
     }
 }
 
 fn release_row(event: On<PointerRelease>, holds: RowHolds, mut commands: Commands) {
     if event.button == PointerButton::Primary {
-        end_hold(event.pointer.id, &holds, &mut commands);
+        end_hold(event.pointer.id, holds, &mut commands);
     }
 }
 
 fn end_row_drag(event: On<PointerDragEnd>, holds: RowHolds, mut commands: Commands) {
     if event.button == PointerButton::Primary {
-        end_hold(event.pointer.id, &holds, &mut commands);
+        end_hold(event.pointer.id, holds, &mut commands);
     }
 }
 
 fn cancel_row_press(event: On<PointerCancel>, holds: RowHolds, mut commands: Commands) {
-    end_hold(event.pointer.id, &holds, &mut commands);
+    end_hold(event.pointer.id, holds, &mut commands);
 }
 
-fn end_hold(pointer: PointerId, holds: &RowHolds, commands: &mut Commands) {
-    for (entity, hold) in holds {
-        if hold.0 == pointer {
+fn end_hold(pointer: PointerId, mut holds: RowHolds, commands: &mut Commands) {
+    for (entity, mut hold) in &mut holds {
+        let Some(index) = hold.0.iter().position(|id| *id == pointer) else {
+            continue;
+        };
+        hold.0.swap_remove(index);
+        if hold.0.is_empty() {
             commands.entity(entity).remove::<(Pressed, RowHold)>();
         }
     }
@@ -223,10 +235,12 @@ fn cancel_cleared_row_presses(
     // Losing coverage clears Pressed, but Bevy still uses the stored press to click on release.
     for (row, hold) in &rows {
         if let Some(state) = pointers.as_deref_mut() {
-            state
-                .get_mut(hold.0, PointerButton::Primary)
-                .pressing
-                .remove(&row);
+            for &pointer in &hold.0 {
+                state
+                    .get_mut(pointer, PointerButton::Primary)
+                    .pressing
+                    .remove(&row);
+            }
         }
         commands.entity(row).remove::<RowHold>();
     }
