@@ -10,7 +10,7 @@ use crate::crown::{self, CrownInput, CrownPoint};
 use crate::data::{BraidRules, Glyph, Glyphs, KindGlyph, StepA, StepRules};
 use crate::glyph::{
     LETTER_GRID, SYMBOL_GRID, SampleGrid, Slot, back_line, centre_offsets_um, corner_frame,
-    letter_box_um, stamp_disc, stamp_strokes,
+    letter_box_um, stamp_disc, stamp_seat_glyph, stamp_strokes,
 };
 use crate::outline::{self, Frame};
 use crate::raster::{Half, HeightField, Region, settle};
@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 
 const PER_MILLE: i32 = 1_000;
 const HALF_TURN_MDEG: i32 = 180_000;
+const FULL_TURN_MDEG: i32 = 2 * HALF_TURN_MDEG;
 const QUARTER_TURN_MDEG: i32 = 90_000;
 /// A Braid's own individual parameters (ADD L688): ι0 places the key, ι1 shapes it, ι2 leans the
 /// risers back and ι3 scales the depth of both crowns.
@@ -408,13 +409,37 @@ impl<'a> Stage<'a> {
         }
     }
 
+    /// On the rosette, centre the seats on the three front peaks and the
+    /// six-pip rows in the intervening valleys. Braids have a blended outline.
+    fn front_angles(&self) -> ([i32; 3], [i32; 2]) {
+        let placement = &self.data.placement;
+        let outline = &self.data.outline;
+        if self.spec.field == Field::BIO
+            && self.spec.braid.is_none()
+            && (1..=FULL_TURN_MDEG as u32).contains(&outline.bio_lobes)
+        {
+            let front = outline.bio_lobe_at_mdeg;
+            let period = FULL_TURN_MDEG / outline.bio_lobes as i32;
+            return (
+                [front - period, front, front + period],
+                [front - period / 2, front + period / 2],
+            );
+        }
+        (
+            placement.seats_mdeg,
+            [placement.primary_tag_mdeg, placement.second_tag_mdeg],
+        )
+    }
+
     fn seat_items(&self) -> Vec<Stamp<'a>> {
         let Some(areas) = self.spec.areas else {
             return Vec::new();
         };
         let centre_pm = self.data.steps.tread_centre_pm;
-        let seats = self.data.placement.seats_mdeg.into_iter().zip(areas);
+        let (seats, _) = self.front_angles();
         seats
+            .into_iter()
+            .zip(areas)
             .map(|(theta_mdeg, area)| {
                 let centre_um = self.point_on_ray(theta_mdeg, centre_pm);
                 self.seat_item(centre_um, area)
@@ -428,10 +453,10 @@ impl<'a> Stage<'a> {
     }
 
     fn pip_items(&self) -> Vec<Stamp<'a>> {
-        let placement = &self.data.placement;
+        let (_, [primary, second]) = self.front_angles();
         let tags = [
-            (placement.primary_tag_mdeg, Some(self.primary_tag_k())),
-            (placement.second_tag_mdeg, self.spec.second_k),
+            (primary, Some(self.primary_tag_k())),
+            (second, self.spec.second_k),
         ];
         tags.into_iter()
             .filter_map(|(theta_mdeg, k)| k.map(|k| self.pip_row(theta_mdeg, k)))
@@ -481,6 +506,32 @@ impl<'a> Stage<'a> {
         })
     }
 
+    /// Keep each bit in order, drawing mirrored pairs towards the broad parts of
+    /// the outline. The full bead disc needs more room than the centre alone.
+    fn bead_angle_mdeg(&self, place: u32) -> i32 {
+        let mark = &self.data.mark;
+        let angle = mark.first_mdeg + mark.spacing_mdeg * place as i32;
+        let field = match &self.spec.braid {
+            None => self.spec.field,
+            Some(braid) if (QUARTER_TURN_MDEG..3 * QUARTER_TURN_MDEG).contains(&angle) => {
+                braid.stem.spec.field
+            }
+            Some(braid) => braid.graft.spec.field,
+        };
+        let outline = &self.data.outline;
+        let (peak, period, limit) = match field {
+            Field::BIO if (1..=FULL_TURN_MDEG as u32).contains(&outline.bio_lobes) => {
+                let period = FULL_TURN_MDEG / outline.bio_lobes as i32;
+                // Use the central quarter of each lobe, on either side of its peak.
+                (outline.bio_lobe_at_mdeg, period, period / 8)
+            }
+            Field::PLA => (QUARTER_TURN_MDEG, HALF_TURN_MDEG, mark.spacing_mdeg),
+            _ => return angle,
+        };
+        let offset = (angle - peak + period / 2).rem_euclid(period) - period / 2;
+        (angle - offset + offset.clamp(-limit, limit)).rem_euclid(FULL_TURN_MDEG)
+    }
+
     /// A bead at each set bit of the maker's mark (plan D6).
     fn bead_items(&self) -> Vec<Stamp<'a>> {
         let mark = &self.data.mark;
@@ -488,7 +539,7 @@ impl<'a> Stage<'a> {
         (0..mark.places)
             .filter(is_set)
             .map(|place| {
-                let theta_mdeg = mark.first_mdeg + mark.spacing_mdeg * place as i32;
+                let theta_mdeg = self.bead_angle_mdeg(place);
                 self.bead_item(self.point_on_ray(theta_mdeg, mark.on_tread_pm))
             })
             .collect()
@@ -519,9 +570,17 @@ impl<'a> Stage<'a> {
     fn back_line_item(&self) -> Stamp<'a> {
         let placed = self.placed_slots();
         let (data, glyphs) = (self.data, self.glyphs);
+        let bio = self.spec.braid.is_none() && self.spec.field == Field::BIO;
         Box::new(move |raster| {
             for (slot, frame) in &placed {
-                stamp_slot(raster, slot, frame, data, glyphs);
+                // At these frames a 3.10 mm H and a 3.26 mm Pylon cross
+                // the tread boundary. Keep the 0.9 mm stroke unchanged.
+                let height_um = match (bio, slot) {
+                    (true, Slot::Letter(_)) => 3_050,
+                    (true, Slot::Kind(_)) => 3_250,
+                    _ => data.text.letter_um,
+                };
+                stamp_slot(raster, slot, frame, height_um, data, glyphs);
             }
         })
     }
@@ -533,6 +592,13 @@ impl<'a> Stage<'a> {
         let text = &self.data.text;
         let kind = kind_glyph_of(self.spec.kind);
         let (slots, advance_um) = back_line(&self.casting.serial, kind, length_um, text);
+        if self.spec.braid.is_none() && self.casting.serial.len() <= 8 {
+            match self.spec.field {
+                Field::BIO => return BIO_BACK.place(slots),
+                Field::COM => return COM_BACK.place(slots),
+                _ => {}
+            }
+        }
         let offsets = centre_offsets_um(&slots, advance_um, text);
         slots
             .into_iter()
@@ -809,37 +875,103 @@ fn stamp_seat(
             ..UPRIGHT
         };
         let frame = corner_frame(&upright, box_um);
-        let stroke_um = seats.glyph_stroke_um;
-        let region = Region::Seat;
-        stamp_strokes(
-            raster,
-            glyph,
-            SYMBOL_GRID,
-            &frame,
-            box_um,
-            stroke_um,
-            recess,
-            region,
-            step_um,
-        );
+        stamp_seat_glyph(raster, glyph, &frame, seats, recess, step_um);
+    }
+}
+
+/// V1 back-tread centres (x, y in µm) and clockwise reading tangent (degrees
+/// counter-clockwise from +x). The kind sits left of the Story notch. The
+/// serial uses the first eight stations going right, the word the last seven
+/// mirrored to the left, starting with its last letter nearest the kind.
+type BackStation = (i32, i32, i32);
+
+struct BackFit {
+    kind: BackStation,
+    stations: &'static [BackStation],
+}
+
+// Keep the full stroke caps clear of the rosette valleys and all eight beads.
+// The extra station lets FICTION reach the next lobe without crowding the Pylon.
+const BIO_BACK: BackFit = BackFit {
+    kind: (-3_450, 15_750, -25),
+    stations: &[
+        (3_450, 15_650, 25),
+        (6_650, 16_850, 0),
+        (9_450, 17_750, 0),
+        (12_950, 17_450, -35),
+        (14_050, 14_050, -75),
+        (14_000, 10_950, -85),
+        (13_750, 7_150, -90),
+        (13_450, 4_350, -90),
+        (16_750, 850, -45),
+    ],
+};
+
+// Follow the flats and bridge the stair corner on its diagonal.
+const COM_BACK: BackFit = BackFit {
+    kind: (-2_200, 17_900, 0),
+    stations: &[
+        (3_000, 18_000, 0),
+        (6_400, 18_000, 0),
+        (9_800, 18_000, 0),
+        (14_000, 14_000, -45),
+        (17_800, 9_910, -90),
+        (18_000, 6_610, -90),
+        (18_000, 3_310, -90),
+        (18_000, 0, -90),
+    ],
+};
+
+impl BackFit {
+    fn place(&self, slots: Vec<Slot>) -> Vec<(Slot, Frame)> {
+        let kind = slots
+            .iter()
+            .position(|s| matches!(s, Slot::Kind(_)))
+            .expect("back_line includes the kind glyph");
+        let word = &self.stations[self.stations.len() - "FICTION".len()..];
+        slots
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, slot)| {
+                // One space on either side of the kind, already in the spacing.
+                let (x, y, angle) = match slot {
+                    Slot::Space => return None,
+                    Slot::Kind(_) => self.kind,
+                    Slot::Letter(_) if i < kind => {
+                        let (x, y, angle) = word[kind - i - 2];
+                        (-x, y, -angle)
+                    }
+                    Slot::Letter(_) => self.stations[i - kind - 2],
+                };
+                let (tx, ty) = outline::unit_um(angle * 1_000, PER_MILLE);
+                let frame = Frame {
+                    origin_um: (x, y),
+                    tangent_pm: (tx, ty),
+                    normal_pm: (-ty, tx),
+                };
+                Some((slot, frame))
+            })
+            .collect()
     }
 }
 
 /// One slot of the back line, engraved on the tread (plan D8).
-fn stamp_slot(raster: &mut HeightField, slot: &Slot, frame: &Frame, data: &StepA, glyphs: &Glyphs) {
-    let text = &data.text;
+fn stamp_slot(
+    raster: &mut HeightField,
+    slot: &Slot,
+    frame: &Frame,
+    height_um: i32,
+    data: &StepA,
+    glyphs: &Glyphs,
+) {
     let (glyph, grid, box_um) = match slot {
         Slot::Space => return,
         Slot::Letter(letter) => {
             let glyph = glyphs.letters.get(letter);
             let drawn = glyph.expect("every symbol of the serial alphabet is a drawn letter");
-            (drawn, LETTER_GRID, letter_box_um(text.letter_um))
+            (drawn, LETTER_GRID, letter_box_um(height_um))
         }
-        Slot::Kind(kind) => (
-            &glyphs.kinds[kind],
-            SYMBOL_GRID,
-            (text.letter_um, text.letter_um),
-        ),
+        Slot::Kind(kind) => (&glyphs.kinds[kind], SYMBOL_GRID, (height_um, height_um)),
     };
     engrave(raster, glyph, grid, box_um, frame, data);
 }
@@ -988,8 +1120,40 @@ mod tests {
     }
 
     #[test]
+    fn only_the_rosette_moves_the_front_seats_and_tags() {
+        let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
+        let casting = cast_for("test:band");
+        for field in FIELDS {
+            let spec = plain(field, 3, TallyKind::Real);
+            let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
+            let expected = if field == Field::BIO {
+                ([198_000, 270_000, 342_000], [234_000, 306_000])
+            } else {
+                ([248_000, 270_000, 292_000], [212_000, 328_000])
+            };
+            assert_eq!(stage.front_angles(), expected, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn every_area_glyph_stays_inside_its_six_mm_recess() {
+        let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
+        assert_eq!(data.seats.diameter_um, 6_000);
+        let centre = (0, 0);
+        let mut bare = bare_tread(&data);
+        stamp_disc(&mut bare, centre, 6_000, -60, false, Region::Seat, STEP_UM);
+        for &area in glyphs.areas.keys() {
+            let mut field = bare_tread(&data);
+            stamp_seat(&mut field, centre, area, &data, &glyphs);
+            assert!(field.region == bare.region, "{area:?} crosses the rim");
+            assert_eq!(field.z.iter().max(), Some(&TREAD), "{area:?}");
+            assert_ne!(field.z, bare.z, "{area:?} has no raised strokes");
+        }
+    }
+
+    #[test]
     fn seats_are_recessed_only_when_the_card_has_areas() {
-        // The lens (a ring round a dot) leaves the sample 1.1 mm beside the seat's centre bare.
+        // The open lens leaves the sample 1.1 mm beside the seat's centre bare.
         let (x_um, y_um) = outline::unit_um(248_000, CIRCLE_UM * 850 / PER_MILLE);
         let beside_the_glyph = (x_um + 1_100, y_um);
         let primer = TallySpec {
@@ -1027,7 +1191,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "plan errata M19-T5-1: the opening erases a 1.2 mm pip (D3 vs D5)"]
     fn the_primary_tag_shows_k_pips() {
         let spec = TallySpec {
             primary_k: 4,
@@ -1042,6 +1205,11 @@ mod tests {
             .collect();
         let starts = raised.windows(2).filter(|pair| !pair[0] && pair[1]).count();
         assert_eq!(starts + usize::from(raised[0]), 4);
+        // The wider row can reach past the original sampling window. Check
+        // bare tread beyond both end caps as well as the original run count.
+        for angle in [198_000, 226_000] {
+            assert_eq!(z_at(&t, outline::unit_um(angle, centre_um)), TREAD);
+        }
     }
 
     /// A plateau of bare tread: whatever a stamp changes on it is the stamp's own.
@@ -1114,8 +1282,42 @@ mod tests {
         pairs
     }
 
+    fn check_back_line(stage: &Stage, grid: &SampleGrid, footprint: &[usize]) {
+        let text = &stage.data.text;
+        let kind = kind_glyph_of(stage.spec.kind);
+        let (slots, _) = back_line(&stage.casting.serial, kind, text.full_line_um, text);
+        let placed = stage.placed_slots();
+        assert!(
+            placed
+                .iter()
+                .map(|&(slot, _)| slot)
+                .eq(slots.into_iter().filter(|s| *s != Slot::Space))
+        );
+        for pair in placed.windows(2) {
+            let (x, y) = pair[0].1.origin_um;
+            let (u, v) = pair[1].1.origin_um;
+            assert!(x * v < y * u, "back line must read clockwise");
+            assert!((x - u).pow(2) + (y - v).pow(2) >= text.min_advance_um.pow(2));
+        }
+
+        // A bare tread retains samples which the production raster would
+        // silently drop at a scallop or at the Story notch.
+        let width = stage.data.size.raster_px;
+        for &at in footprint {
+            let (x, y) = grid.centre_um(at as u32 % width, at as u32 / width);
+            let (theta, r) = outline::polar_um(x, y);
+            let edge = stage.edge_um(theta, stage.rho_um(theta));
+            assert!(
+                r <= edge,
+                "{:?} {:?} {} back sample ({x}, {y}) beyond cut edge {edge}",
+                stage.spec.field,
+                stage.spec.kind,
+                stage.casting.serial
+            );
+        }
+    }
+
     #[test]
-    #[ignore = "plan errata M19-T5-2: BIO seats at 248/292 deg leave the band"]
     fn tread_items_stay_on_their_band_for_every_outline() {
         let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
         let steps = &data.steps;
@@ -1125,42 +1327,68 @@ mod tests {
             steps.first_riser_pm,
         );
         let grid = SampleGrid::of(&bare_tread(&data), STEP_UM);
+        let mut failures = Vec::new();
         for field in FIELDS {
-            for kind in [TallyKind::Real, TallyKind::Story] {
+            let fitted = matches!(field, Field::BIO | Field::COM);
+            let cases = [(TallyKind::Real, None), (TallyKind::Story, None)];
+            let wide = fitted.then_some((TallyKind::Story, Some("HHHHHHHH")));
+            for (kind, serial) in cases.into_iter().chain(wide) {
                 let spec = TallySpec {
                     primary_k: 6,
                     second_k: Some(6),
                     ..plain(field, 3, kind)
                 };
-                let casting = Casting {
+                let mut casting = Casting {
                     mark: 255,
                     ..cast_for("test:band")
                 };
+                if let Some(serial) = serial {
+                    casting.serial = serial.to_owned();
+                }
                 let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
-                let mut tread = stage.seat_items();
-                tread.extend(stage.pip_items());
-                tread.push(stage.back_line_item());
-                let beads = stage.bead_items();
+                let groups = [
+                    ("seat", stage.seat_items(), tread_band),
+                    ("pip", stage.pip_items(), tread_band),
+                    ("back", vec![stage.back_line_item()], tread_band),
+                    ("bead", stage.bead_items(), bead_band),
+                ];
                 let mut footprints = Vec::new();
-                for (stamps, band) in [(&tread, tread_band), (&beads, bead_band)] {
-                    for stamp in stamps {
+                let mut names = Vec::new();
+                for ((name, stamps, band), expected) in groups.into_iter().zip([3, 12, 1, 8]) {
+                    assert_eq!(stamps.len(), expected, "{field:?} {kind:?} {name}");
+                    for (index, stamp) in stamps.iter().enumerate() {
+                        let label = format!("{name}[{index}]");
                         let footprint = stamped_alone(stamp, &data);
+                        assert!(!footprint.is_empty(), "{field:?} {kind:?} {label}");
+                        if fitted && name == "back" {
+                            check_back_line(&stage, &grid, &footprint);
+                        }
                         let strays = outside_band(&stage, &grid, &footprint, band);
-                        assert!(
-                            strays.is_empty(),
-                            "{field:?} {kind:?}: s (per-mille) {strays:?} is outside {band:?}"
-                        );
+                        if let (Some(low), Some(high)) = (strays.iter().min(), strays.iter().max())
+                        {
+                            failures.push(format!(
+                                "{field:?} {kind:?} {label}: {} samples outside {band:?}, stray s {low}..={high} per mille",
+                                strays.len()
+                            ));
+                        }
+                        names.push(label);
                         footprints.push(footprint);
                     }
                 }
                 let width = data.size.raster_px as usize;
-                let pairs = touching(&footprints, width);
-                assert!(
-                    pairs.is_empty(),
-                    "{field:?} {kind:?}: items touch: {pairs:?}"
-                );
+                let pairs: BTreeSet<_> = touching(&footprints, width)
+                    .into_iter()
+                    .map(|(a, b)| (a.min(b), a.max(b)))
+                    .collect();
+                for (a, b) in pairs {
+                    failures.push(format!(
+                        "{field:?} {kind:?}: {} touches {}",
+                        names[a], names[b]
+                    ));
+                }
             }
         }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     // Braids (Task 8).

@@ -524,6 +524,21 @@ def _summarize(out, report):
             len(activations) == 5 and empty == 5,
             "expected five synchronized activations and one empty frame per reset",
         )
+        require(
+            all(frame.steps == 0 for frame in frames if frame.active == 0),
+            "solver ran on an empty reset frame",
+        )
+        # Both halves of each reset must be inside the measured window.
+        require(
+            not frames[0].activation
+            and frames[-1].active == target
+            and all(
+                (current.active == target and current.activation == 1)
+                if previous.active == 0 else not current.activation
+                for previous, current in zip(frames, frames[1:])
+            ),
+            "activation does not match reset transition",
+        )
         # Each reset deliberately skips the containing render interval.
         discarded = sum(frame.frame_ms for frame in frames if frame.active == 0)
         if frames[0].active != 0:

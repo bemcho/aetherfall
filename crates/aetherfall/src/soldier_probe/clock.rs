@@ -29,19 +29,48 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
+    use bevy::time::TimeUpdateStrategy;
+
     use super::*;
+    use crate::{
+        driver::Match,
+        tests::{Scratch, app},
+    };
 
     #[test]
     fn soldiers_probe_partitions_one_second_exactly() {
-        for split_ms in [[16, 24, 10], [4, 45, 1], [1, 1, 48]] {
+        let scratch = Scratch::new("soldiers-probe-dual-clock");
+        let partitions: &[(&[u64], usize)] = &[
+            (&[16, 24, 10], 60),
+            (&[4, 45, 1], 60),
+            (&[1, 1, 48], 60),
+            (&[49, 51], 20),
+        ];
+        for &(split_ms, frames) in partitions {
+            let mut app = app(&scratch, &[]);
+            let start = app.world().resource::<Match>().sim.tick();
             let mut clock = Clock::default();
-            let mut physics_steps = 0;
-            for ms in split_ms.into_iter().cycle().take(60) {
-                let (steps, dropped) = clock.take(Duration::from_millis(ms), true);
+            let mut budgeted_steps = 0;
+            let mut elapsed_ms = 0;
+            for &ms in split_ms.iter().cycle().take(frames) {
+                let delta = Duration::from_millis(ms);
+                app.insert_resource(TimeUpdateStrategy::ManualDuration(delta));
+                app.update();
+                let (steps, dropped) = clock.take(delta, true);
                 assert_eq!(dropped, 0);
-                physics_steps += steps;
+                budgeted_steps += steps;
+
+                elapsed_ms += ms;
+                let advances = app.world().resource::<Match>().sim.tick() - start;
+                assert_eq!(
+                    u64::from(advances),
+                    elapsed_ms / 50,
+                    "{split_ms:?} at {elapsed_ms} ms"
+                );
             }
-            assert_eq!((physics_steps, clock.fraction), (120, 0));
+            assert_eq!(elapsed_ms, 1_000);
+            assert_eq!(app.world().resource::<Match>().sim.tick() - start, 20);
+            assert_eq!((budgeted_steps, clock.fraction), (120, 0));
         }
     }
 

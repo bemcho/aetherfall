@@ -25,9 +25,10 @@ use crate::{
     driver::Match,
     fog::{self, Viewer},
     input::Selection,
-    pick::{DeckSurface, ray_to_deck},
+    pick::{DeckSurface, ray_to_deck, to_pos2},
     scene::{DropLineView, IRONCROWN_PYLON, SectionView, TIDEWARDEN_PYLON, TidePlaneView},
     soldier_events::{CasualtyEvents, StepLosses, StepSample},
+    soldier_proxy::SquadPick,
 };
 
 const CAPSULE_RADIUS_M: f32 = 1.5;
@@ -244,6 +245,7 @@ type RingSquads<'w, 's> = Query<
     (
         &'static SquadView,
         &'static CompactRing,
+        Option<&'static SquadPick>,
         &'static Transform,
         &'static Visibility,
     ),
@@ -253,7 +255,7 @@ type RingSquads<'w, 's> = Query<
 fn update_selection_rings(
     cameras: RingCameras,
     squads: RingSquads,
-    surfaces: Query<(&DeckSurface, &Transform), Without<SelectionRing>>,
+    surfaces: Query<(&SectionView, &DeckSurface, &Transform), Without<SelectionRing>>,
     mut rings: Query<(&ChildOf, &Visibility, &mut Transform), With<SelectionRing>>,
     mut compact_rings: Query<&mut Node, With<CompactRingOf>>,
     game: Res<Match>,
@@ -265,7 +267,7 @@ fn update_selection_rings(
         .map(|(camera, eye)| (camera, GlobalTransform::from(*eye)));
     let ui_scale = ui_scale.as_deref().map_or(1.0, |scale| scale.0);
     for (parent, visibility, mut ring) in &mut rings {
-        let Ok((view, compact, squad, squad_visibility)) = squads.get(parent.parent()) else {
+        let Ok((view, compact, pick, squad, squad_visibility)) = squads.get(parent.parent()) else {
             continue;
         };
         let Ok(mut node) = compact_rings.get_mut(compact.0) else {
@@ -284,16 +286,42 @@ fn update_selection_rings(
             else {
                 return None;
             };
-            let size = game.sim.islands()[usize::from(island.0)].size;
-            let island_radius = metres(size.x.min(size.y)) * MAX_RING_RADIUS_FRACTION;
-            let max_radius = unsupported_edge_distance(&game.sim, island, pos)
-                .map_or(island_radius, |distance| {
-                    island_radius.min(metres(distance))
-                });
-            if !place_ring(camera, eye, squad, max_radius, &mut ring) {
+            let normal = squad.rotation * Vec3::Y;
+            let footprint = pick.filter(|pick| pick.id == view.0).and_then(|pick| {
+                Some(RingFootprint {
+                    centre: pick.anchor + normal * RING_LIFT_M,
+                    radius: pick.footprint_radius(normal)?,
+                })
+            });
+            let deck = &game.sim.islands()[usize::from(island.0)];
+            let cell = game.sim.grid(island, Layer::Deck).cell_at(pos)?;
+            let section_id = section_of(deck, cell);
+            let section = &game.sim.sections()[usize::from(section_id.0)];
+            let mut max_radius = metres(deck.size.x.min(deck.size.y)) * MAX_RING_RADIUS_FRACTION;
+            let at = if let Some(fit) = footprint {
+                // Undo the rendered section lean and translation, including interpolation.
+                let (_, surface, pose) = surfaces.iter().find(|(view, ..)| view.0 == section_id)?;
+                let offset = pose.rotation.inverse() * (fit.centre - pose.translation);
+                let local = surface.centre + offset.xz();
+                let half = Vec2::new(metres(deck.size.x), metres(deck.size.y)) * 0.5;
+                max_radius = max_radius.min((half - local.abs()).min_element().max(0.0));
+                to_pos2(local.to_array())
+            } else {
+                pos
+            };
+            if let Some(distance) = unsupported_edge_distance(&game.sim, section, at) {
+                max_radius = max_radius.min(metres(distance));
+            }
+            if !place_ring(camera, eye, squad, footprint, max_radius, &mut ring) {
                 return None;
             }
-            compact_ring_position(camera, eye, squad.translation, surfaces.iter())
+            let centre = footprint.map_or(squad.translation, |fit| fit.centre);
+            compact_ring_position(
+                camera,
+                eye,
+                centre,
+                surfaces.iter().map(|(_, surface, pose)| (surface, pose)),
+            )
         })();
         if let Some(position) = position {
             let diameter = RING_DIAMETER_PX / ui_scale;
@@ -314,11 +342,8 @@ fn update_selection_rings(
     }
 }
 
-fn unsupported_edge_distance(sim: &Sim, island_id: af_sim::IslandId, pos: Pos2) -> Option<Len> {
-    let island = &sim.islands()[usize::from(island_id.0)];
-    let cell = sim.grid(island_id, Layer::Deck).cell_at(pos)?;
-    let section_id = section_of(island, cell);
-    let section = &sim.sections()[usize::from(section_id.0)];
+fn unsupported_edge_distance(sim: &Sim, section: &Section, pos: Pos2) -> Option<Len> {
+    let island = &sim.islands()[usize::from(section.island.0)];
     let cells = section.cells;
     let x_min = Len::from(cells.min.col) * CELL_LEN - island.size.x / 2;
     let x_max = x_min + Len::from(cells.cols) * CELL_LEN;
@@ -326,11 +351,9 @@ fn unsupported_edge_distance(sim: &Sim, island_id: af_sim::IslandId, pos: Pos2) 
     let y_max = y_min + Len::from(cells.rows) * CELL_LEN;
     let mut distance = None;
 
-    for neighbour in sim
-        .sections()
-        .iter()
-        .filter(|other| other.island == island_id && !other.attached() && other.id != section_id)
-    {
+    for neighbour in sim.sections().iter().filter(|other| {
+        other.island == section.island && !other.attached() && other.id != section.id
+    }) {
         let other = neighbour.cells;
         let other_x_min = Len::from(other.min.col) * CELL_LEN - island.size.x / 2;
         let other_x_max = other_x_min + Len::from(other.cols) * CELL_LEN;
@@ -339,13 +362,13 @@ fn unsupported_edge_distance(sim: &Sim, island_id: af_sim::IslandId, pos: Pos2) 
         let overlaps_x = other_x_min < x_max && other_x_max > x_min;
         let overlaps_y = other_y_min < y_max && other_y_max > y_min;
         let edge = if other_x_max == x_min && overlaps_y {
-            Some((pos.x - x_min).abs())
+            Some((pos.x - x_min).max(0))
         } else if other_x_min == x_max && overlaps_y {
-            Some((pos.x - x_max).abs())
+            Some((x_max - pos.x).max(0))
         } else if other_y_max == y_min && overlaps_x {
-            Some((pos.y - y_min).abs())
+            Some((pos.y - y_min).max(0))
         } else if other_y_min == y_max && overlaps_x {
-            Some((pos.y - y_max).abs())
+            Some((y_max - pos.y).max(0))
         } else {
             None
         };
@@ -356,23 +379,41 @@ fn unsupported_edge_distance(sim: &Sim, island_id: af_sim::IslandId, pos: Pos2) 
     distance
 }
 
+#[derive(Clone, Copy)]
+struct RingFootprint {
+    centre: Vec3,
+    radius: f32,
+}
+
 // Returns whether the deck ring hit its cap before reaching its target size.
 fn place_ring(
     camera: &Camera,
     eye: &GlobalTransform,
     squad: &Transform,
+    footprint: Option<RingFootprint>,
     max_radius: f32,
     ring: &mut Mut<Transform>,
 ) -> bool {
     let mut marker = deck_ring();
-    let at = squad.transform_point(marker.translation);
-    let Some(target_scale) = ring_scale(camera, eye, at, squad.rotation) else {
-        return false;
+    let (at, min_scale) = if let Some(fit) = footprint {
+        // Slot poses are world-space. The annulus is a child of the rendered
+        // squad, whose origin may still be lifted to the capsule centre.
+        marker.translation =
+            squad.rotation.inverse() * (fit.centre - squad.translation) / squad.scale;
+        (fit.centre, fit.radius / RING_INNER_RADIUS_M)
+    } else {
+        (squad.transform_point(marker.translation), 1.0)
     };
+    // A sizing sample can cross behind the eye. Still refit the current
+    // footprint or capsule on the deck, even when the previous fit was offset.
+    let pixel_scale = ring_scale(camera, eye, at, squad.rotation);
+    let target_scale = pixel_scale.unwrap_or(min_scale).max(min_scale);
     let max_scale = max_radius / RING_OUTER_RADIUS_M;
     let constrained = target_scale > max_scale;
     let centre = squad.translation;
-    if !constrained
+    if footprint.is_none()
+        && pixel_scale.is_some()
+        && !constrained
         && let Ok(screen) = camera.world_to_viewport(eye, centre)
         && let Ok(right) =
             camera.world_to_viewport(eye, centre + *eye.right() * RING_OUTER_RADIUS_M)
@@ -384,6 +425,11 @@ fn place_ring(
     }
     let scale = target_scale.min(max_scale);
     marker.scale = Vec3::new(scale, scale, 1.0);
+    if footprint.is_some() {
+        // The annulus mesh's XY axes lie along the parent's X and -Z.
+        marker.scale.x /= squad.scale.x;
+        marker.scale.y /= squad.scale.z;
+    }
     ring.set_if_neq(marker);
     constrained
 }
@@ -445,7 +491,7 @@ fn ring_scale(camera: &Camera, eye: &GlobalTransform, at: Vec3, rotation: Quat) 
     }
     let stroke_scale = RING_STROKE_PX / (RING_OUTER_RADIUS_M - RING_INNER_RADIUS_M);
     let diameter_scale = RING_DIAMETER_PX / (2.0 * RING_OUTER_RADIUS_M);
-    Some((stroke_scale.max(diameter_scale) / pixels_per_m).max(1.0))
+    Some(stroke_scale.max(diameter_scale) / pixels_per_m)
 }
 
 fn capture_positions(
@@ -812,6 +858,7 @@ mod tests {
     };
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo, primitives::MeshAabb},
+        ecs::system::RunSystemOnce,
         time::TimeUpdateStrategy,
     };
     use gt_settings::{OpenSettings, SettingsOpen};
@@ -823,6 +870,7 @@ mod tests {
         pause::MatchPhase,
         scene::{PillarView, PylonView, RockView},
         soldier_events::Casualty,
+        soldier_proxy::SlotEnvelope,
         tests::{FRAME, SKELETON_SCENARIO, Scratch, app, game_app, sight_scenario},
     };
 
@@ -1231,6 +1279,260 @@ mod tests {
         app.update();
     }
 
+    fn living_slots(anchor: Vec3, rotation: Quat) -> SquadPick {
+        let slot = |x, z| {
+            Some(SlotEnvelope {
+                pose: Transform::from_translation(anchor + rotation * Vec3::new(x, 0.0, z))
+                    .with_rotation(rotation),
+                min: Vec3::new(-0.25, 0.0, -0.25),
+                max: Vec3::new(0.25, 1.65, 0.25),
+            })
+        };
+        SquadPick {
+            id: SquadId(1),
+            anchor,
+            slots: [slot(0.0, 0.0), None, None, None, slot(0.6, 0.6)],
+            glyph: None,
+        }
+    }
+
+    fn sync_selected_ring(world: &mut World) -> Transform {
+        world.run_system_once(update_selection_rings).unwrap();
+        let (ring, visibility) = world
+            .query_filtered::<(&Transform, &Visibility), With<SelectionRing>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(*visibility, Visibility::Inherited);
+        *ring
+    }
+
+    #[test]
+    fn soldiers_camera_ring_tracks_living_boots_on_tilted_support() {
+        let scratch = Scratch::new("ring-living-slots");
+        let (mut app, compact) = vigil_ring_app(&scratch, UVec2::new(1280, 720), 1.0);
+        look_at_vigil(&mut app, 8.0);
+        let (entity, centre) = view(&mut app);
+        let world = app.world_mut();
+        let rotation = Quat::from_rotation_x(3.0_f32.to_radians());
+        let parent = Transform::from_translation(centre)
+            .with_rotation(rotation)
+            .with_scale(Vec3::new(2.0, 1.0, 0.5));
+        let anchor = parent.transform_point(Vec3::new(0.4, -CAPSULE_LIFT_M, -0.2));
+        let normal = rotation * Vec3::Y;
+        let mut pick = living_slots(anchor, rotation);
+        // Height above the support must not inflate the projected footprint.
+        pick.slots[4].as_mut().unwrap().pose.translation += normal * 0.5;
+        world.entity_mut(entity).insert((parent, pick));
+        let check_ring = |world: &mut World, half: f32| {
+            let ring = sync_selected_ring(world);
+            let point = |p| parent.transform_point(ring.transform_point(p));
+            let at = point(Vec3::ZERO);
+            assert!(at.abs_diff_eq(anchor + normal * RING_LIFT_M, 1e-4));
+            for axis in [Vec3::X, Vec3::Y] {
+                let edge = point(axis * RING_INNER_RADIUS_M) - at;
+                assert!(edge.dot(normal).abs() < 1e-4);
+                assert!((edge.length() - half.hypot(half)).abs() < 1e-4);
+            }
+            assert_eq!(world.get::<Node>(compact).unwrap().display, Display::None);
+        };
+        check_ring(world, 0.85);
+        world.get_mut::<SquadPick>(entity).unwrap().slots[4] = None;
+        check_ring(world, 0.25);
+    }
+
+    fn check_capsule_transitions(
+        world: &mut World,
+        entity: Entity,
+        centre: Vec3,
+        expected: Transform,
+    ) {
+        let slots = || living_slots(centre - Vec3::Y * CAPSULE_LIFT_M, Quat::IDENTITY);
+        let mut invalid = slots();
+        invalid.slots[4].as_mut().unwrap().pose.scale.x = 0.0;
+        let fallbacks = [
+            None,
+            Some(SquadPick {
+                id: SquadId(2),
+                ..slots()
+            }),
+            Some(SquadPick {
+                slots: [None; 5],
+                ..slots()
+            }),
+            Some(invalid),
+            Some(SquadPick {
+                glyph: Some(Rect::new(20.0, 30.0, 60.0, 45.0)),
+                ..slots()
+            }),
+        ];
+        for (index, fallback) in fallbacks.into_iter().enumerate() {
+            let offset = (index + 1) as f32 * 0.1;
+            let anchor = slots().anchor + Vec3::X * offset;
+            world
+                .entity_mut(entity)
+                .insert(living_slots(anchor, Quat::IDENTITY));
+            let fitted = sync_selected_ring(world);
+            assert_eq!(fitted.rotation, deck_ring().rotation);
+            assert!((fitted.translation.x - offset).abs() < 1e-4);
+            assert_ne!(fitted, expected);
+
+            if let Some(pick) = fallback {
+                world.entity_mut(entity).insert(pick);
+            } else {
+                world.entity_mut(entity).remove::<SquadPick>();
+            }
+            let capsule = sync_selected_ring(world);
+            assert_eq!(capsule, expected, "fallback {index}");
+            let radius = capsule.scale.x * RING_OUTER_RADIUS_M;
+            assert!(radius > 0.0 && radius <= 12.0, "fallback {index}: {radius}");
+        }
+    }
+
+    #[test]
+    fn soldiers_camera_ring_keeps_close_capsule_annulus_without_usable_slots() {
+        let scratch = Scratch::new("ring-slot-fallback");
+        let (mut app, _) = vigil_ring_app(&scratch, UVec2::new(1280, 720), 1.0);
+        look_at_vigil(&mut app, 8.0);
+        let (entity, centre) = view(&mut app);
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &Transform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let parent = world.get::<Transform>(entity).unwrap();
+        let expected = close_ring(camera, &GlobalTransform::from(*eye), parent).unwrap();
+        assert_eq!(sync_selected_ring(world), expected);
+        check_capsule_transitions(world, entity, centre, expected);
+    }
+
+    #[test]
+    fn soldiers_camera_ring_restores_capsule_when_the_north_sample_is_behind_the_eye() {
+        let scratch = Scratch::new("ring-capsule-near-eye");
+        let (mut app, compact) = vigil_ring_app(&scratch, UVec2::new(1280, 720), 1.0);
+        look_at_vigil(&mut app, 8.0);
+        let (entity, centre) = view(&mut app);
+        let world = app.world_mut();
+        let feet = centre - Vec3::Y * CAPSULE_LIFT_M;
+        let at = feet + Vec3::Y * RING_LIFT_M;
+        let (camera, mut pose) = world
+            .query_filtered::<(&Camera, &mut Transform), With<OrbitCamera>>()
+            .single_mut(world)
+            .unwrap();
+        *pose = Transform::from_translation(feet - Vec3::Z * 0.75).looking_to(Vec3::Z, Vec3::Y);
+        let eye = GlobalTransform::from(*pose);
+        assert!(camera.world_to_viewport(&eye, at).is_ok());
+        assert!(camera.world_to_viewport(&eye, at - Vec3::Z).is_err());
+
+        check_capsule_transitions(world, entity, centre, deck_ring());
+        assert_eq!(world.get::<Node>(compact).unwrap().display, Display::None);
+    }
+
+    #[test]
+    fn soldiers_camera_ring_refits_when_the_north_sample_is_behind_the_eye() {
+        let scratch = Scratch::new("ring-slot-near-eye");
+        let (mut app, compact) = vigil_ring_app(&scratch, UVec2::new(1280, 720), 1.0);
+        look_at_vigil(&mut app, 8.0);
+        let (entity, centre) = view(&mut app);
+        let world = app.world_mut();
+        let parent = *world.get::<Transform>(entity).unwrap();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &Transform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let facing = close_ring(camera, &GlobalTransform::from(*eye), &parent).unwrap();
+        assert_eq!(sync_selected_ring(world), facing);
+
+        let feet = centre - Vec3::Y * CAPSULE_LIFT_M;
+        let anchor = feet + Vec3::X * 0.25;
+        let at = anchor + Vec3::Y * RING_LIFT_M;
+        let eye = Transform::from_translation(anchor - Vec3::Z * 0.75).looking_to(Vec3::Z, Vec3::Y);
+        let (camera, mut pose) = world
+            .query_filtered::<(&Camera, &mut Transform), With<OrbitCamera>>()
+            .single_mut(world)
+            .unwrap();
+        *pose = eye;
+        let eye = GlobalTransform::from(eye);
+        assert!(camera.world_to_viewport(&eye, at).is_ok());
+        assert!(camera.world_to_viewport(&eye, at - Vec3::Z).is_err());
+        world
+            .entity_mut(entity)
+            .insert(living_slots(anchor, Quat::IDENTITY));
+        let ring = sync_selected_ring(world);
+        assert!(
+            parent
+                .transform_point(ring.translation)
+                .abs_diff_eq(at, 1e-4)
+        );
+        assert_eq!(ring.rotation, deck_ring().rotation);
+        let scale = 0.85_f32.hypot(0.85) / RING_INNER_RADIUS_M;
+        assert!(ring.scale.abs_diff_eq(Vec3::new(scale, scale, 1.0), 1e-4));
+        assert_eq!(world.get::<Node>(compact).unwrap().display, Display::None);
+
+        let mut wide = living_slots(anchor, Quat::IDENTITY);
+        wide.slots[4].as_mut().unwrap().pose.translation.x += 15.0;
+        world.entity_mut(entity).insert(wide);
+        let capped = sync_selected_ring(world);
+        assert!((capped.scale.x * RING_OUTER_RADIUS_M - 12.0).abs() < 1e-3);
+        assert_eq!(capped.scale.x, capped.scale.y);
+    }
+
+    #[test]
+    fn soldiers_camera_ring_grows_to_pixel_floor_then_caps_at_vigil() {
+        let scratch = Scratch::new("ring-slot-floor");
+        let (mut app, compact) = vigil_ring_app(&scratch, UVec2::new(720, 400), 1.0);
+        let (entity, centre) = view(&mut app);
+        let anchor = centre - Vec3::Y * CAPSULE_LIFT_M + Vec3::X * 0.5;
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(living_slots(anchor, Quat::IDENTITY));
+        look_at_vigil(&mut app, 400.0);
+        let world = app.world_mut();
+        let ring = sync_selected_ring(world);
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let at = anchor + Vec3::Y * RING_LIFT_M;
+        let project = |p| camera.world_to_viewport(eye, p).unwrap();
+        let stroke = project(at).distance(project(at - Vec3::Z))
+            * ring.scale.x
+            * (RING_OUTER_RADIUS_M - RING_INNER_RADIUS_M);
+        assert!((stroke - RING_STROKE_PX).abs() < 0.05, "{stroke}");
+        assert_eq!(world.get::<Node>(compact).unwrap().display, Display::None);
+
+        look_at_vigil(&mut app, MAX_ZOOM_M);
+        let world = app.world_mut();
+        let ring = sync_selected_ring(world);
+        assert!((ring.scale.x * RING_OUTER_RADIUS_M - 12.0).abs() < 1e-3);
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let node = world.get::<Node>(compact).unwrap();
+        assert_eq!(node.display, Display::Flex);
+        let (Val::Px(left), Val::Px(top)) = (node.left, node.top) else {
+            panic!("expected a projected compact ring marker");
+        };
+        let marker = Vec2::new(left, top) + Vec2::splat(RING_DIAMETER_PX * 0.5);
+        assert!(marker.abs_diff_eq(camera.world_to_viewport(eye, at).unwrap(), 0.01));
+        // Move the rendered anchor to one metre inside Vigil's east rim.
+        let deck = &world.resource::<Match>().sim.islands()[2];
+        let east = metres(deck.centre.x + deck.size.x / 2);
+        let rim = Vec3::new(east - 1.0, anchor.y, anchor.z);
+        world
+            .entity_mut(entity)
+            .insert(living_slots(rim, Quat::IDENTITY));
+        let ring = sync_selected_ring(world);
+        assert!((ring.scale.x * RING_OUTER_RADIUS_M - 1.0).abs() < 1e-3);
+        assert_eq!(world.get::<Node>(compact).unwrap().display, Display::Flex);
+        world.resource_mut::<Selection>().0.clear();
+        app.update();
+        assert_eq!(
+            app.world().get::<Node>(compact).unwrap().display,
+            Display::None
+        );
+    }
+
     #[test]
     fn vigils_capped_ring_gets_a_readable_compact_annulus_at_both_display_scales() {
         let scratch = Scratch::new("compact-ring-scale");
@@ -1364,7 +1666,7 @@ mod tests {
             37
         );
         assert_eq!(
-            unsupported_edge_distance(&game.sim, island, pos),
+            unsupported_edge_distance(&game.sim, &game.sim.sections()[12], pos),
             Some(10_000),
             "the detached south section starts one metre from the squad"
         );
@@ -1434,6 +1736,15 @@ mod tests {
         };
         let marker = Vec2::new(left + width * 0.5, top + height * 0.5);
         assert!(marker.abs_diff_eq(expected, 0.01), "{marker} vs {expected}");
+
+        let anchor = expected_squad_position - Vec3::Y * CAPSULE_LIFT_M + Vec3::Z * 0.25;
+        world
+            .entity_mut(squad_view)
+            .insert(living_slots(anchor, Quat::IDENTITY));
+        let ring = sync_selected_ring(world);
+        assert!((ring.scale.x * RING_OUTER_RADIUS_M - 0.75).abs() < 1e-3);
+        assert!((ring.translation.z - 0.25).abs() < 1e-3);
+        assert_eq!(world.get::<Node>(compact).unwrap().display, Display::Flex);
     }
 
     #[test]

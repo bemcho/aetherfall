@@ -514,12 +514,13 @@ fn animate_lift(
         let Ok((lift, mut tween, interaction)) = lifts.get_mut(parent.parent()) else {
             continue;
         };
-        let target = match button_state(interaction) {
+        let state = button_state(interaction);
+        let target = match state {
             ButtonState::Disabled | ButtonState::Rest => 0.0,
             ButtonState::Pressed => PRESS_SINK_PX,
             ButtonState::Hover => -lift.rest_px,
         };
-        if reduced.on() {
+        if state == ButtonState::Disabled || reduced.on() {
             tween.snap(target);
         } else if target != tween.target {
             tween.to(target, now, MOTION_QUICK);
@@ -1753,6 +1754,64 @@ mod tests {
         step(&mut app, 180);
         assert_eq!(y(&app, b), Val::Px(-2.0));
         assert_eq!(*app.world().get::<Node>(b).unwrap(), node);
+    }
+
+    fn disable_and_expect_rest(app: &mut App, b: Entity) {
+        disabled(app, b);
+        for ms in [6, 60, 120] {
+            step(app, ms);
+            assert_eq!(y(app, b), Val::Px(0.0));
+            assert_eq!(
+                app.world().get::<UiTransform>(b),
+                Some(&UiTransform::IDENTITY)
+            );
+        }
+    }
+
+    #[test]
+    fn disabling_cancels_hover_and_enabling_lifts_from_rest() {
+        let scratch = Scratch::new("disable-hover");
+        let mut app = ui_app(&scratch, &[], false);
+        let b = button(&mut app, 0.0);
+        rest_on(&mut app, Some(b));
+        step(&mut app, 120);
+        assert_eq!(y(&app, b), Val::Px(-2.0));
+        disable_and_expect_rest(&mut app, b);
+
+        app.world_mut()
+            .entity_mut(b)
+            .remove::<InteractionDisabled>();
+        step(&mut app, 6);
+        assert_eq!(y(&app, b), Val::Px(0.0));
+        step(&mut app, 60);
+        near_midpoint(&app, b);
+        step(&mut app, 60);
+        assert_eq!(y(&app, b), Val::Px(-2.0));
+    }
+
+    #[test]
+    fn disabling_cancels_the_press_sink() {
+        let scratch = Scratch::new("disable-press");
+        let mut app = ui_app(&scratch, &[], false);
+        let b = button(&mut app, 0.0);
+        rest_on(&mut app, Some(b));
+        press(&mut app, b);
+        step(&mut app, 120);
+        assert_eq!(y(&app, b), Val::Px(1.0));
+        disable_and_expect_rest(&mut app, b);
+    }
+
+    #[test]
+    fn disabling_finishes_an_ongoing_return_to_rest() {
+        let scratch = Scratch::new("disable-return");
+        let mut app = ui_app(&scratch, &[], false);
+        let b = button(&mut app, 0.0);
+        rest_on(&mut app, Some(b));
+        step(&mut app, 120);
+        rest_on(&mut app, None);
+        step(&mut app, 60);
+        assert!(matches!(y(&app, b), Val::Px(px) if -2.0 < px && px < 0.0));
+        disable_and_expect_rest(&mut app, b);
     }
 
     #[test]

@@ -41,10 +41,6 @@ impl SquadPick {
     /// Radius in metres about `anchor` in the plane of the rendered support.
     /// `None` leaves sizing to the caller's existing fallback when the glyph
     /// replaces the slots or the full living footprint cannot be measured.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "live selection-ring sync is pending")
-    )]
     pub(crate) fn footprint_radius(&self, support_normal: Vec3) -> Option<f32> {
         if self.glyph.is_some() || !self.anchor.is_finite() {
             return None;
