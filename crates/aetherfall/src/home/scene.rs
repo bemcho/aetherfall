@@ -5,7 +5,7 @@
 //! Fallow's amber ring, the two sliding flagship impostors and the Vault's Tender cards. M12 Task
 //! 11 stands the Cradle's 26 box rigs on its roof (V2 L1521, Decision M12-5).
 
-use std::time::Duration;
+use std::{f32::consts::FRAC_PI_2, time::Duration};
 
 use af_cards::use_row::Area;
 use af_home::{
@@ -86,9 +86,40 @@ const FLAGSHIP_SLATE: Color = Color::srgb(0.28, 0.30, 0.34);
 const CRADLE_RIG_M: Vec3 = Vec3::new(6.0, 12.0, 8.0);
 const CRADLE_RIG_GREY: Color = Color::srgb(0.47, 0.47, 0.47);
 
-// The sealed case (V2 L1492): a grey-box chest in a muted brass, sized to read beside a hall.
-const CASE_BRASS: Color = Color::srgb(0.55, 0.45, 0.26);
-const CASE_SIZE_M: Vec3 = Vec3::new(12.0, 8.0, 8.0);
+// The sealed case (V2 L1492, MOCK Tender): a dark chest in brass bands with a round seal and a lit
+// amber strip on its south face. The size is the chest over its bands. Half its depth stands in
+// Bench 1's hall, so it is deep enough to show 15 m, yet stops short of the stair-street south.
+const CASE_SIZE_M: Vec3 = Vec3::new(40.0, 18.0, 30.0);
+const CASE_BODY_BRONZE: Color = Color::srgb(0.28, 0.21, 0.13);
+const CASE_BRASS: Color = UiTheme::ACCENT;
+const CASE_AMBER: Color = FALLOW_RING_AMBER;
+// How far the bands, the seal and the strip stand out from the body.
+const CASE_RELIEF_M: f32 = 1.0;
+const CASE_BODY_M: Vec3 = Vec3::new(
+    CASE_SIZE_M.x - 2.0 * CASE_RELIEF_M,
+    CASE_SIZE_M.y - CASE_RELIEF_M,
+    CASE_SIZE_M.z - 2.0 * CASE_RELIEF_M,
+);
+// Each band wraps the chest from front to back: one at either end and two between them.
+const CASE_BAND_M: Vec3 = Vec3::new(3.0, CASE_SIZE_M.y, CASE_SIZE_M.z);
+const CASE_END_BAND_EAST_M: f32 = (CASE_SIZE_M.x - CASE_BAND_M.x) * 0.5;
+const CASE_INNER_BAND_EAST_M: f32 = 8.0;
+const CASE_BANDS_EAST_M: [f32; 4] = [
+    -CASE_END_BAND_EAST_M,
+    -CASE_INNER_BAND_EAST_M,
+    CASE_INNER_BAND_EAST_M,
+    CASE_END_BAND_EAST_M,
+];
+// The middle of the relief on the south face, which looks at the opening view.
+const CASE_FRONT_RELIEF_SOUTH_M: f32 = (CASE_SIZE_M.z - CASE_RELIEF_M) * 0.5;
+// The seal sits between the inner bands, the strip between the two eastern ones.
+const CASE_SEAL_RADIUS_M: f32 = 6.0;
+const CASE_STRIP_M: Vec3 = Vec3::new(6.0, 5.0, CASE_RELIEF_M);
+const CASE_STRIP_EAST_M: f32 = (CASE_INNER_BAND_EAST_M + CASE_END_BAND_EAST_M) * 0.5;
+const CASE_STRIP_ABOVE_DECK_M: f32 = 9.0;
+// A click lands on the deck behind the raised point it was aimed at; from the opening view the
+// case's outer top edge lands almost 2 m outside its footprint.
+const CASE_PICK_MARGIN_M: f32 = 2.0;
 // M12 Task 9: a filed Tender carries the case from Bench 1's hall to the Vault door in 2 s.
 const CASE_MOVE: Duration = Duration::from_secs(2);
 
@@ -643,11 +674,11 @@ pub(super) fn case_point(table: &TableLayout, spot: CaseSpot) -> Vec3 {
     }
 }
 
-/// Whether a Table point (east, south) is on the case standing at Bench 1's hall.
+/// Whether a click at a Table point (east, south) is on the case standing at Bench 1's hall.
 pub(super) fn on_the_case_at_the_hall(table: &TableLayout, (east, south): (f32, f32)) -> bool {
     let centre = case_point(table, CaseSpot::BenchHall);
-    (east - centre.x).abs() <= CASE_SIZE_M.x * 0.5
-        && (south - centre.z).abs() <= CASE_SIZE_M.z * 0.5
+    (east - centre.x).abs() <= CASE_SIZE_M.x * 0.5 + CASE_PICK_MARGIN_M
+        && (south - centre.z).abs() <= CASE_SIZE_M.z * 0.5 + CASE_PICK_MARGIN_M
 }
 
 /// Places the sealed case from the ledger in `HomeSystems::Sync`, and moves it after a filing.
@@ -737,19 +768,52 @@ fn spawn_sealed_case(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    let material = materials.add(CASE_BRASS);
-    commands.spawn((
-        SealedCase,
-        HomeScene,
-        Transform::from_translation(at),
-        Visibility::Inherited,
-        children![mesh_box(
-            &mesh,
-            &material,
-            grounded_box(Vec3::ZERO, CASE_SIZE_M)
-        )],
-    ));
+    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let seal = meshes.add(Cylinder::new(CASE_SEAL_RADIUS_M, CASE_RELIEF_M));
+    let bronze = materials.add(CASE_BODY_BRONZE);
+    let brass = materials.add(CASE_BRASS);
+    let amber = materials.add(lit_material(CASE_AMBER));
+    commands
+        .spawn((
+            SealedCase,
+            HomeScene,
+            Transform::from_translation(at),
+            Visibility::Inherited,
+        ))
+        .with_children(|case| {
+            let body = grounded_box(Vec3::ZERO, CASE_BODY_M);
+            case.spawn(mesh_box(&cube, &bronze, body));
+            for east in CASE_BANDS_EAST_M {
+                let band = grounded_box(Vec3::X * east, CASE_BAND_M);
+                case.spawn(mesh_box(&cube, &brass, band));
+            }
+            case.spawn(mesh_box(&seal, &brass, case_seal_pose()));
+            case.spawn(mesh_box(&cube, &amber, case_strip_pose()));
+        });
+}
+
+/// The round seal, flat against the middle of the case's south face.
+fn case_seal_pose() -> Transform {
+    Transform::from_xyz(0.0, CASE_BODY_M.y * 0.5, CASE_FRONT_RELIEF_SOUTH_M)
+        .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
+}
+
+fn case_strip_pose() -> Transform {
+    let foot = Vec3::new(
+        CASE_STRIP_EAST_M,
+        CASE_STRIP_ABOVE_DECK_M,
+        CASE_FRONT_RELIEF_SOUTH_M,
+    );
+    grounded_box(foot, CASE_STRIP_M)
+}
+
+/// A material that glows in its own colour.
+fn lit_material(colour: Color) -> StandardMaterial {
+    StandardMaterial {
+        base_color: colour,
+        emissive: colour.to_linear(),
+        ..default()
+    }
 }
 
 fn move_sealed_case(
@@ -849,11 +913,7 @@ fn spawn_missing_fallow_views(
         radius - FALLOW_RING_HALF_WIDTH_M,
         radius + FALLOW_RING_HALF_WIDTH_M,
     ));
-    let amber = materials.add(StandardMaterial {
-        base_color: FALLOW_RING_AMBER,
-        emissive: FALLOW_RING_AMBER.to_linear(),
-        ..default()
-    });
+    let amber = materials.add(lit_material(FALLOW_RING_AMBER));
     commands.spawn((
         FallowRing,
         HomeScene,
@@ -1587,7 +1647,8 @@ mod tests {
         home_app_mounting,
         hud::{HomeHud, StackRowButton, add_hud},
         hud_model::hud_model,
-        layout::builtin_table,
+        layout::{builtin_table, table_orbit},
+        pick::table_point,
     };
     use super::*;
     use crate::{
@@ -2291,6 +2352,114 @@ mod tests {
         assert_eq!(ledger.tenders[1].day_filed, 11);
         assert!(ledger.weighing.as_ref().is_some_and(|w| w.report.is_none()));
         sim
+    }
+
+    /// Each part of the sealed case: its material and its bounds about the case's deck point.
+    fn case_parts(app: &mut App) -> Vec<(StandardMaterial, Vec3, Vec3)> {
+        let world = app.world_mut();
+        let children = world
+            .query_filtered::<&Children, With<SealedCase>>()
+            .single(world)
+            .unwrap();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        children
+            .iter()
+            .map(|part| {
+                let part = world.entity(part);
+                let mesh = meshes.get(&part.get::<Mesh3d>().unwrap().0).unwrap();
+                let material = &part.get::<MeshMaterial3d<StandardMaterial>>().unwrap().0;
+                let pose = part.get::<Transform>().unwrap();
+                let bounds = mesh.get_aabb().unwrap();
+                let centre = pose.transform_point(bounds.center.into());
+                let half = (pose.rotation * (pose.scale * Vec3::from(bounds.half_extents))).abs();
+                let material = materials.get(material).unwrap().clone();
+                (material, centre - half, centre + half)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_sealed_case_is_a_banded_chest_with_a_seal_and_a_lit_strip_on_its_south_face() {
+        let mut app = props_app(tender_open());
+        let parts = case_parts(&mut app);
+        let painted = |colour| {
+            parts
+                .iter()
+                .filter(move |(material, ..)| material.base_color == colour)
+        };
+        assert_eq!(painted(CASE_BODY_BRONZE).count(), 1);
+        assert_eq!(painted(CASE_BRASS).count(), CASE_BANDS_EAST_M.len() + 1);
+        assert_eq!(painted(CASE_AMBER).count(), 1);
+
+        let &(_, _, body_max) = painted(CASE_BODY_BRONZE).next().unwrap();
+        let (_, seal_min, seal_max) = painted(CASE_BRASS)
+            .find(|(_, min, max)| (max.x - min.x - 2.0 * CASE_SEAL_RADIUS_M).abs() < 0.01)
+            .expect("the case has a round seal");
+        let (strip, strip_min, strip_max) = painted(CASE_AMBER).next().unwrap();
+        assert_ne!(strip.emissive, LinearRgba::BLACK);
+        for (min, max) in [(seal_min, seal_max), (strip_min, strip_max)] {
+            assert!(min.z <= body_max.z + 0.01 && max.z > body_max.z, "{max}");
+            assert!(min.y > 0.0 && max.y < body_max.y, "{min} to {max}");
+        }
+    }
+
+    #[test]
+    fn the_case_parts_fill_the_case_size_and_stay_smaller_than_the_hall() {
+        let mut app = props_app(tender_open());
+        let (min, max) = case_parts(&mut app)
+            .into_iter()
+            .map(|(_, min, max)| (min, max))
+            .reduce(|(min, max), (part_min, part_max)| (min.min(part_min), max.max(part_max)))
+            .unwrap();
+        let half = CASE_SIZE_M * 0.5;
+        assert!(min.abs_diff_eq(Vec3::new(-half.x, 0.0, -half.z), 0.01));
+        assert!(max.abs_diff_eq(Vec3::new(half.x, CASE_SIZE_M.y, half.z), 0.01));
+
+        let hall = box_size(
+            builtin_table()
+                .place_box(Place::BenchHall(BenchId(0)))
+                .size_m,
+        );
+        assert!(CASE_SIZE_M.cmplt(hall).all());
+    }
+
+    #[test]
+    fn the_pick_bounds_cover_the_footprint_edges_of_the_case_and_end_just_past_them() {
+        let table = builtin_table();
+        let centre = case_point(&table, CaseSpot::BenchHall);
+        let on_case = |east: f32, south: f32| {
+            on_the_case_at_the_hall(&table, (centre.x + east, centre.z + south))
+        };
+        let half = CASE_SIZE_M * 0.5;
+        for (east, south) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+            assert!(on_case(east * half.x, south * half.z));
+            assert!(!on_case(east * (half.x + 3.0), 0.0));
+            assert!(!on_case(0.0, south * (half.z + 3.0)));
+        }
+    }
+
+    #[test]
+    fn a_click_on_any_visible_corner_of_the_case_from_the_opening_view_picks_it() {
+        let table = builtin_table();
+        let deck_top = table.deck.top_alt_m as f32;
+        let eye = Vec3::from(table_orbit(&table).eye());
+        let centre = case_point(&table, CaseSpot::BenchHall);
+        let hall = table.place_box(Place::BenchHall(BenchId(0)));
+        let hall_face = map_point(hall.centre_m, deck_top).z + box_size(hall.size_m).z * 0.5;
+        let half = CASE_SIZE_M * 0.5;
+        for east in [centre.x - half.x, centre.x + half.x] {
+            for south in [hall_face, centre.z + half.z] {
+                for altitude in [deck_top, deck_top + CASE_SIZE_M.y] {
+                    let corner = Vec3::new(east, altitude, south);
+                    let click = table_point(eye.into(), (corner - eye).into(), deck_top).unwrap();
+                    assert!(
+                        on_the_case_at_the_hall(&table, click),
+                        "{corner} picks {click:?}"
+                    );
+                }
+            }
+        }
     }
 
     fn ring_visibility(app: &mut App) -> Visibility {
