@@ -1813,10 +1813,12 @@ mod tests {
         let flags = flags(&["--data", scratch.0.to_str().unwrap()]);
         let pattern_book = include_str!("../../../../data/home/pattern_book.ron");
         let tree = include_str!("../../../../data/home/tree_pla.ron");
+        let events = include_str!("../../../../data/home/events.ron");
         let home = include_str!("../../../../data/home/home.ron");
         let table = include_str!("../../../../data/home/table.ron");
         fs::write(dir.join("pattern_book.ron"), pattern_book).unwrap();
         fs::write(dir.join("tree_pla.ron"), tree).unwrap();
+        fs::write(dir.join("events.ron"), events).unwrap();
         fs::write(
             dir.join("home.ron"),
             home.replace("hash_every_ticks: 60", "hash_every_ticks: 0"),
