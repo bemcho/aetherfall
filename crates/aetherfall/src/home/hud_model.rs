@@ -711,7 +711,9 @@ pub fn alert_for(
         | HomeEvent::LeadPicked { .. }
         // The card's alert comes from its `PromptOpened`.
         | HomeEvent::EventOpened { .. }
-        | HomeEvent::EventAnswered { .. } => None,
+        | HomeEvent::EventAnswered { .. }
+        | HomeEvent::BenchAway { .. }
+        | HomeEvent::BenchBack { .. } => None,
     }
 }
 
@@ -1432,6 +1434,11 @@ mod tests {
         assert_eq!(alert(&moved, &[]), None);
         assert_eq!(alert(&HomeEvent::DayBegan { day: 9 }, &[]), None);
         assert_eq!(alert(&HomeEvent::MonthClosed, &[]), None);
+        let bench = BenchId(0);
+        let away = HomeEvent::BenchAway { bench, back_on: 11 };
+        assert_eq!(alert(&away, &[]), None);
+        let back = HomeEvent::BenchBack { bench, paid: 0 };
+        assert_eq!(alert(&back, &[]), None);
     }
 
     #[test]
