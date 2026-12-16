@@ -84,7 +84,7 @@ use super::{
         sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
         use_object_name, was_fixed_line,
     },
-    ui_toggle::home_ui_shown,
+    ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
     views::confirm_label,
 };
 use crate::{
@@ -168,6 +168,8 @@ const CALL_BANNER_WIDTH_PX: f32 = 420.0;
 const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
 // Above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
+const TENDER_WINDOW: Draggable = Draggable("tender");
+const FREE_USE_WINDOW: Draggable = Draggable("free_use");
 // The filing toast (M12 Task 10): 10 s of real time, under the date row and the news row at top
 // centre, above any card it might meet there, a modal too; it takes no pointer.
 const TOAST_SHOWN: Duration = Duration::from_secs(10);
@@ -467,12 +469,13 @@ fn take_down_the_filed_toast(
     }
 }
 
-/// Enter presses the enabled default button of the topmost card; a disabled one (Confirm before a
-/// seal is picked) ignores it.
+/// Enter presses the enabled default button of the topmost card the player sees in full; a disabled
+/// one (Confirm before a seal is picked) ignores it.
 fn press_the_default_button_on_enter(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
     cards: Query<(Entity, &GlobalZIndex, &ZIndex), With<HomeCard>>,
+    in_full: WindowsInFull,
     children: Query<&Children>,
     defaults: Query<(), (With<DefaultButton>, Without<InteractionDisabled>)>,
 ) {
@@ -481,6 +484,7 @@ fn press_the_default_button_on_enter(
     }
     let Some((topmost, ..)) = cards
         .iter()
+        .filter(|(card, ..)| in_full.shows_panel(*card))
         .max_by_key(|(_, layer, within)| (layer.0, within.0))
     else {
         return;
@@ -758,6 +762,7 @@ fn spawn_bench_panel(
             BenchPanelCard { picks },
             ClosesOnEscape,
             Draggable("bench_panel"),
+            HoldsTheClock,
         ),
     );
     commands.entity(card).observe(despawn_on_escape);
@@ -1514,7 +1519,8 @@ fn tender_prompt_open(sim: &HomeSim) -> bool {
 // Image registration adds AssetEvent<Image>. Headless Home only installs image storage.
 type TenderImages<'w> = (Res<'w, AssetServer>, Res<'w, Messages<AssetEvent<Image>>>);
 
-/// The card opens when the Tender prompt opens or a click asks for it, while the prompt is open.
+/// The card opens when the Tender prompt opens or a click asks for it, while the prompt is open. The
+/// click shows it in full.
 fn open_tender_card(
     mut commands: Commands,
     mut requests: MessageReader<OpenTenderCard>,
@@ -1530,7 +1536,13 @@ fn open_tender_card(
         .filter(|message| matches!(message.event, HomeEvent::PromptOpened(Prompt::Tender)))
         .count()
         > 0;
-    if !(asked || prompted) || !cards.is_empty() || !tender_prompt_open(&game.sim) {
+    if !(asked || prompted) || !tender_prompt_open(&game.sim) {
+        return;
+    }
+    if asked {
+        commands.trigger(OpenInFull(TENDER_WINDOW));
+    }
+    if !cards.is_empty() {
         return;
     }
     let options = tender_options(&game.sim);
@@ -1686,7 +1698,9 @@ fn spawn_tender_card(
         (
             TenderCard { picked: None },
             ClosesOnEscape,
-            Draggable("tender"),
+            TENDER_WINDOW,
+            HeaderIsFull,
+            HoldsTheClock,
         ),
         Elevation::Dialog,
     );
@@ -2196,15 +2210,19 @@ fn show_the_free_use_panel(
 }
 
 /// A fly to the Covenant lamp, which the free-use alert's click and Tab make (M11, H10), shows
-/// the panel again after "Later".
+/// the panel again after "Later", in full.
 fn show_the_free_use_panel_again(
     mut flies: MessageReader<LookAt>,
     look: Res<HomeLook>,
+    game: Res<HomeGame>,
     mut later: ResMut<FreeUseLater>,
+    mut commands: Commands,
 ) {
     let lamp = fly_to(&look.table, Place::CovenantLamp);
-    if flies.read().any(|fly| looks_at_the_same_spot(fly, &lamp)) && later.0 {
+    let flown_to_the_lamp = flies.read().any(|fly| looks_at_the_same_spot(fly, &lamp));
+    if flown_to_the_lamp && free_use_open(&game.sim) {
         later.0 = false;
+        commands.trigger(OpenInFull(FREE_USE_WINDOW));
     }
 }
 
@@ -2250,7 +2268,7 @@ fn spawn_free_use_panel(
     let card = spawn_card_root(
         commands,
         FREE_USE_PANEL_WIDTH_PX,
-        (FreeUsePanel, Draggable("free_use")),
+        (FreeUsePanel, FREE_USE_WINDOW, HoldsTheClock),
     );
     commands.spawn((
         ChildOf(card),
@@ -2543,6 +2561,67 @@ fn area_ink(area: Area) -> Color {
     }
 }
 
+/// The homes whose cards more than one module's tests open.
+#[cfg(test)]
+pub(crate) mod card_homes {
+    use af_home::{
+        command::Prompt,
+        sim::HomeSim,
+        testkit::{from_state, home, run_to_tick, start_day1, state_of},
+        time::HomeTick,
+    };
+    use af_sim::fixed::aether;
+
+    use crate::home::covenant_scene::say_homes::staged_save;
+
+    /// Home after the start card and Long Count's start, run to `tick`. Long Count is proved at the
+    /// dusk of day 10, and the Tender card can be filed from the next tick.
+    pub(crate) fn staged_at(tick: HomeTick) -> HomeSim {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, tick);
+        sim
+    }
+
+    /// Home loaded from the staged save `free_use_d46`: the lamp out at the dawn of day 46, Season
+    /// Board readied, the purse able to pay for Fallow Trim. The close prompt is taken away, so the
+    /// free use stands as it does from the lamp going out until the close (the close dialog carries
+    /// the rows at the close, M14 Task 10).
+    pub(crate) fn free_use_sim() -> HomeSim {
+        let at_the_close = close_sim();
+        let mut state = state_of(&at_the_close);
+        state
+            .ledger
+            .prompts
+            .retain(|prompt| *prompt != Prompt::Close);
+        let sim = from_state(
+            at_the_close.data().clone(),
+            at_the_close.setup().clone(),
+            state,
+        );
+        let ledger = sim.ledger();
+        assert!(ledger.prompts.contains(&Prompt::FreeUse));
+        assert!(
+            ledger
+                .covenant
+                .as_ref()
+                .is_some_and(|covenant| covenant.out)
+        );
+        assert_eq!(ledger.readied.iter().collect::<Vec<_>>(), ["PLA-2c.People"]);
+        assert!(ledger.aether >= aether(100));
+        sim
+    }
+
+    /// Home loaded from the staged save `free_use_d46`: both the free use and "Close the Month"
+    /// wait at the dawn of day 46, the clock paused as a load leaves it.
+    pub(crate) fn close_sim() -> HomeSim {
+        let sim = staged_save("free_use_d46");
+        assert_eq!(sim.ledger().prompts, [Prompt::FreeUse, Prompt::Close]);
+        assert!(!sim.ledger().closed);
+        sim
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use af_cards::{pack::SlicePack, testkit::test_pack};
@@ -2551,9 +2630,7 @@ mod tests {
         ids::BenchId,
         jobs::JobChoice,
         ledger::DiscoveryState,
-        testkit::{
-            act, close, from_state, home, refusal, run_to_tick, start_day1, state_of, to_covenant,
-        },
+        testkit::{act, close, from_state, home, refusal, run_to_tick, state_of, to_covenant},
         time::{dawn_of, dusk_of},
     };
     use af_sim::{fixed::aether, ids::Faction};
@@ -2574,7 +2651,10 @@ mod tests {
     };
     use gt_settings::{Binding, Rebind};
 
-    use super::*;
+    use super::{
+        card_homes::{close_sim, free_use_sim, staged_at},
+        *,
+    };
     use crate::{
         Action,
         home::{
@@ -2587,7 +2667,10 @@ mod tests {
             },
             reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
-            ui_toggle::add_ui_toggle,
+            ui_toggle::{
+                add_ui_toggle,
+                fixtures::{Showing, put_away, showing},
+            },
         },
         tests::{mouse, tap},
         widgets::{
@@ -2595,15 +2678,6 @@ mod tests {
             ui_fixtures::{self, drag, header_of, open_the_screen},
         },
     };
-
-    /// Home after the start card and Long Count's start, run to `tick`. Long Count is proved at the
-    /// dusk of day 10, and the Tender card can be filed from the next tick.
-    fn staged_at(tick: af_home::time::HomeTick) -> HomeSim {
-        let mut sim = home();
-        start_day1(&mut sim);
-        run_to_tick(&mut sim, tick);
-        sim
-    }
 
     fn tender_app(sim: HomeSim) -> App {
         let mut app = home_app_with(sim);
@@ -3194,6 +3268,78 @@ mod tests {
     }
 
     #[test]
+    fn the_bench_panel_that_reopens_by_itself_stays_minimized_or_hidden() {
+        for away in [Showing::Minimized, Showing::Hidden] {
+            let mut app = app_over_the_dusk_of(after_the_say_at_dusk(None, 20), 20);
+            add_ui_toggle(&mut app);
+            app.update();
+            put_away(&mut app, "bench_panel", away);
+
+            let option = bench_option(&mut app, 1, &Pick::Job(ready_fallow_trim()));
+            app.world_mut().trigger(Activate { entity: option });
+            let assign = the_one::<AssignButton>(&mut app);
+            app.world_mut().trigger(Activate { entity: assign });
+            app.update();
+            assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+
+            app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+            reach_tick(&mut app, dusk_of(25) + 1); // Fallow Trim takes 5 bench-days
+            frames(&mut app, 2);
+            assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+            assert_eq!(showing(&mut app, "bench_panel"), away);
+            assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_case_shows_a_put_away_tender_card_in_full() {
+        let mut app = tender_app(staged_at(dusk_of(10) + 1));
+        add_ui_toggle(&mut app);
+        open_card(&mut app);
+        let card = the_one::<TenderCard>(&mut app);
+        for away in [Showing::Minimized, Showing::Hidden] {
+            put_away(&mut app, "tender", away);
+            open_card(&mut app);
+            assert_eq!(showing(&mut app, "tender"), Showing::InFull);
+            assert_eq!(the_one::<TenderCard>(&mut app), card);
+        }
+    }
+
+    #[test]
+    fn a_fly_to_the_lamp_shows_a_put_away_free_use_panel_in_full() {
+        let mut app = free_use_app(free_use_sim());
+        add_ui_toggle(&mut app);
+        app.update();
+        for away in [Showing::Minimized, Showing::Hidden] {
+            put_away(&mut app, "free_use", away);
+            let table = &app.world().resource::<HomeLook>().table;
+            let to_the_lamp = fly_to(table, Place::CovenantLamp);
+            app.world_mut().write_message(to_the_lamp);
+            frames(&mut app, 2);
+            assert_eq!(showing(&mut app, "free_use"), Showing::InFull);
+        }
+    }
+
+    #[test]
+    fn escape_skips_a_put_away_bench_panel_and_closes_the_library_under_it() {
+        for away in [Showing::Minimized, Showing::Hidden] {
+            let mut app = say_app_with_the_library();
+            add_ui_toggle(&mut app);
+            open_the_library(&mut app);
+            dismiss_the_say(&mut app);
+            put_away(&mut app, "bench_panel", away);
+
+            tap(&mut app, KeyCode::Escape);
+            assert_eq!(count::<LibraryPanel>(&mut app), 0);
+            assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+
+            tap(&mut app, KeyCode::Escape);
+            assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+            assert_eq!(showing(&mut app, "bench_panel"), away);
+        }
+    }
+
+    #[test]
     fn a_reopened_bench_panel_closed_with_escape_stays_closed() {
         let mut app = app_over_the_dusk_of(after_the_say_at_dusk(None, 20), 20);
         tap(&mut app, KeyCode::Escape);
@@ -3284,6 +3430,26 @@ mod tests {
     }
 
     #[test]
+    fn enter_files_no_tender_while_the_card_is_minimized_or_hidden() {
+        for away in [Showing::Minimized, Showing::Hidden] {
+            let mut app = tender_app(staged_at(dusk_of(10) + 1));
+            add_ui_toggle(&mut app);
+            open_card(&mut app);
+            pick_the_planet(&mut app);
+            put_away(&mut app, "tender", away);
+
+            tap(&mut app, KeyCode::Enter);
+            app.update();
+            assert_eq!(cards(&mut app).len(), 1);
+
+            open_card(&mut app);
+            tap(&mut app, KeyCode::Enter);
+            app.update();
+            assert!(cards(&mut app).is_empty());
+        }
+    }
+
+    #[test]
     fn enter_files_no_tender_while_f1_hides_the_card() {
         let mut app = tender_app(staged_at(dusk_of(10) + 1));
         add_ui_toggle(&mut app);
@@ -3307,44 +3473,6 @@ mod tests {
             game(&app).sim.ledger().discoveries["PLA-2c"],
             DiscoveryState::Sealed
         );
-    }
-
-    /// Home loaded from the staged save `free_use_d46`: the lamp out at the dawn of day 46, Season
-    /// Board readied, the purse able to pay for Fallow Trim. The close prompt is taken away, so the
-    /// free use stands as it does from the lamp going out until the close (the close dialog carries
-    /// the rows at the close, M14 Task 10).
-    fn free_use_sim() -> HomeSim {
-        let at_the_close = close_sim();
-        let mut state = state_of(&at_the_close);
-        state
-            .ledger
-            .prompts
-            .retain(|prompt| *prompt != Prompt::Close);
-        let sim = from_state(
-            at_the_close.data().clone(),
-            at_the_close.setup().clone(),
-            state,
-        );
-        let ledger = sim.ledger();
-        assert!(ledger.prompts.contains(&Prompt::FreeUse));
-        assert!(
-            ledger
-                .covenant
-                .as_ref()
-                .is_some_and(|covenant| covenant.out)
-        );
-        assert_eq!(ledger.readied.iter().collect::<Vec<_>>(), ["PLA-2c.People"]);
-        assert!(ledger.aether >= aether(100));
-        sim
-    }
-
-    /// Home loaded from the staged save `free_use_d46`: both the free use and "Close the Month"
-    /// wait at the dawn of day 46, the clock paused as a load leaves it.
-    fn close_sim() -> HomeSim {
-        let sim = staged_save("free_use_d46");
-        assert_eq!(sim.ledger().prompts, [Prompt::FreeUse, Prompt::Close]);
-        assert!(!sim.ledger().closed);
-        sim
     }
 
     fn free_use_app(sim: HomeSim) -> App {

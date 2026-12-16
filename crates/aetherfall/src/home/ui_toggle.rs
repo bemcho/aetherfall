@@ -1,14 +1,25 @@
-//! F1 hides every Home window and shows them back as they were (owner decision 2026-12-16).
+//! F1 hides every Home window and shows them back as they were (owner decision 2026-12-16). Each
+//! window is minimized or hidden on its own in [`windows`].
 //!
 //! A Home window is a root UI node that leaves with Home. Only its visibility changes, so it keeps
 //! its place and contents, and the Home clock runs on. Hidden UI takes no pointer events, so clicks
 //! and the wheel reach the Table. Keys follow the same rule: `home_ui_shown` keeps Escape and Enter
-//! from windows the player cannot see. Pause, Settings and other dialogs do not belong to Home.
+//! from windows the player cannot see, and `WindowsInFull` from one put away by itself. Pause,
+//! Settings and other dialogs do not belong to Home.
 
 use bevy::{camera::visibility::VisibilitySystems, prelude::*, ui::UiSystems};
 use gt_settings::{Dialog, SettingsSystems, settings_closed};
 
-use crate::{AppState, pause::pause_closed};
+use crate::{AppState, pause::pause_closed, widgets::Draggable};
+
+mod windows;
+
+use self::windows::PutAwayWindows;
+#[cfg(test)]
+pub(crate) use self::windows::fixtures;
+pub(crate) use self::windows::{
+    HeaderIsFull, HoldsTheClock, OpenInFull, WindowButtonsSlot, WindowsInFull,
+};
 
 /// What the last F1 press asked for.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,9 +38,9 @@ impl HomeWindows {
     }
 }
 
-/// A window F1 took off the screen.
+/// A window F1 or its own Hide button keeps off the screen.
 #[derive(Component)]
-struct HiddenByF1 {
+struct HiddenByPlayer {
     shown_as: Visibility,
 }
 
@@ -39,12 +50,14 @@ type RootNodes<'w, 's> = Query<
     (
         Entity,
         &'static DespawnOnExit<AppState>,
+        Option<&'static Draggable>,
         &'static mut Visibility,
     ),
     (With<Node>, Without<ChildOf>),
 >;
 
 pub(super) fn add_ui_toggle(app: &mut App) {
+    windows::add_window_buttons(app);
     app.init_resource::<HomeWindows>()
         .add_systems(
             PreUpdate,
@@ -53,7 +66,7 @@ pub(super) fn add_ui_toggle(app: &mut App) {
                     .run_if(pause_closed)
                     .run_if(settings_closed())
                     .run_if(not(any_with_component::<Dialog>)),
-                show_windows.run_if(resource_equals(HomeWindows::Shown)),
+                show_hidden_windows,
             )
                 .chain()
                 .after(SettingsSystems::Actions)
@@ -65,8 +78,7 @@ pub(super) fn add_ui_toggle(app: &mut App) {
                 // The Table labels' `project_anchors` sets their visibility just before layout.
                 .after(UiSystems::Layout)
                 .before(VisibilitySystems::VisibilityPropagate)
-                .run_if(in_state(AppState::Home))
-                .run_if(resource_equals(HomeWindows::Hidden)),
+                .run_if(in_state(AppState::Home)),
         );
 }
 
@@ -82,22 +94,32 @@ fn toggle_windows_on_f1(keys: Res<ButtonInput<KeyCode>>, mut windows: ResMut<Hom
     }
 }
 
-fn show_windows(
+/// Between this and `hide_windows` each window has the visibility its own systems give it, so a
+/// window with nothing to show can be told from one the player hid. Nothing is drawn or picked
+/// meanwhile.
+fn show_hidden_windows(
     mut commands: Commands,
-    mut windows: Query<(Entity, &mut Visibility, &HiddenByF1)>,
+    mut windows: Query<(Entity, &mut Visibility, &HiddenByPlayer)>,
 ) {
     for (window, mut visibility, hidden) in &mut windows {
         *visibility = hidden.shown_as;
-        commands.entity(window).remove::<HiddenByF1>();
+        commands.entity(window).remove::<HiddenByPlayer>();
     }
 }
 
-/// Runs on every hidden frame, so a window that opens or shows itself meanwhile is caught before
-/// it is drawn. A window already hidden for its own reasons is left alone.
-fn hide_windows(mut commands: Commands, mut roots: RootNodes) {
-    for (root, scope, mut visibility) in &mut roots {
-        if scope.0 == AppState::Home && *visibility != Visibility::Hidden {
-            commands.entity(root).insert(HiddenByF1 {
+/// Runs on every frame, so a window that opens or shows itself while hidden is caught before it is
+/// drawn. A window already hidden for its own reasons is left alone.
+fn hide_windows(
+    mut commands: Commands,
+    all: Res<HomeWindows>,
+    put_away: Res<PutAwayWindows>,
+    mut roots: RootNodes,
+) {
+    for (root, scope, window, mut visibility) in &mut roots {
+        let hidden =
+            *all == HomeWindows::Hidden || window.is_some_and(|window| put_away.hides(*window));
+        if hidden && scope.0 == AppState::Home && *visibility != Visibility::Hidden {
+            commands.entity(root).insert(HiddenByPlayer {
                 shown_as: *visibility,
             });
             *visibility = Visibility::Hidden;
@@ -113,13 +135,18 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use gt_settings::{OpenSettings, SettingsOpen};
 
-    use super::*;
+    use super::{
+        fixtures::{hide, minimize, press_the_chip_of},
+        *,
+    };
     use crate::{
         home::{
             HomeScene, LIVE_TO_BATTLE, TO_BATTLE,
             driver::HomeGame,
             escape::{ClosesOnEscape, despawn_on_escape},
+            library::OpenLibrary,
             live_home_app,
+            tree_wall::TreeWallOpen,
         },
         pause::MatchPhase,
         tests::{Scratch, launch_app_with, tap},
@@ -262,14 +289,17 @@ mod tests {
         assert_f1_does_nothing(&mut app, "Settings");
     }
 
-    /// The Home clock after `key` and 200 running frames.
-    fn clock_after(key: KeyCode) -> (HomeTick, u64) {
-        let scratch = Scratch::new(&format!("ui-toggle-clock-{key:?}"));
-        // The F1 and control runs must start from the same Age.
+    /// The Home clock after `act` on the open Library and tree wall, and 200 running frames.
+    fn clock_after(test: &str, act: impl FnOnce(&mut App)) -> (HomeTick, u64) {
+        let scratch = Scratch::new(&format!("ui-toggle-clock-{test}"));
+        // The runs that are compared must start from the same Age.
         let mut app = launch_app_with(&scratch, &["--age-seed", "7"], |_| {});
         app.update();
+        app.world_mut().trigger(OpenLibrary { card: None });
+        app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+        app.update();
         let start = app.world().resource::<HomeGame>().sim.tick();
-        tap(&mut app, key);
+        act(&mut app);
         for _ in 0..200 {
             app.update();
         }
@@ -281,7 +311,27 @@ mod tests {
     #[test]
     fn the_home_clock_runs_the_same_with_the_windows_hidden() {
         let unbound_key = KeyCode::F2;
-        assert_eq!(clock_after(KeyCode::F1), clock_after(unbound_key));
+        assert_eq!(
+            clock_after("f1", |app| tap(app, KeyCode::F1)),
+            clock_after("unbound", |app| tap(app, unbound_key))
+        );
+    }
+
+    #[test]
+    fn the_home_clock_runs_the_same_with_windows_minimized_hidden_and_brought_back() {
+        let touched = clock_after("window-buttons", |app| {
+            minimize(app, "library");
+            hide(app, "tree_wall");
+            press_the_chip_of(app, "tree_wall");
+            minimize(app, "tree_wall");
+            hide(app, "library");
+        });
+        let untouched = clock_after("no-window-buttons", |app| {
+            for _ in 0..5 {
+                app.update();
+            }
+        });
+        assert_eq!(touched, untouched);
     }
 
     #[test]
