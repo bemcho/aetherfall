@@ -20,8 +20,8 @@ key:Escape:0.2 sleep:1 shot:home-resumed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:home-light-dawn
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:home-light-original
-key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1 shot:sky-on
 key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30 sleep:1 shot:sky-off
+key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1 shot:sky-on
 key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sopened$:30 sleep:1 shot:home-overview
 key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sclosed$:30
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-open
@@ -35,7 +35,11 @@ key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-1
 key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-2
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-2
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-return
-key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30'
+key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30
+at:640:360 sleep:0.5 shot:vista-start
+scroll:-56 sleep:1 shot:vista-wide
+drag:3:0:-225:0.8 sleep:0.6 shot:vista-low
+at:640:360 drag:3:280:0:0.8 sleep:0.6 shot:vista-orbit'
 # F12 is active in battle. Quit from the final Rock City view via Pause.
 steps="$steps
 key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
@@ -72,8 +76,8 @@ Home ready
 Home light dawn
 Home light night
 Home light original
-Home sky enabled
 Home sky disabled
+Home sky enabled
 Home overview opened
 Home overview closed
 Science Bench opened
@@ -105,8 +109,9 @@ fi
 
 pause_samples='home-pause home-pause-later home-resumed'
 for shot in $startup_shots $pause_samples home-light-dawn home-light-night home-light-original \
-    sky-on sky-off home-overview bench-open bench-progress home-closed home-light-night-before-battle \
-    battle-1 battle-1-selected home-return-1 battle-2 home-return-2 bench-return; do
+    sky-off sky-on home-overview bench-open bench-progress home-closed home-light-night-before-battle \
+    battle-1 battle-1-selected home-return-1 battle-2 home-return-2 bench-return \
+    vista-start vista-wide vista-low vista-orbit; do
     path="$out/$tag-$shot.png"
     if [ ! -f "$path" ] || [ ! -s "$path" ]; then
         printf '%s\n' "Missing Rock City preview screenshot $path" >&2
@@ -131,11 +136,9 @@ python3 -B - "$tools_dir" "$out" $startup_shots <<'PY'
 import sys
 from pathlib import Path
 
-from PIL import Image
-
 tools, output, *shots = sys.argv[1:]
 sys.path.insert(0, tools)
-from check_rock_preview import MAX_RESTORED, SIZE, TABLE, changed_percent, check_walk, decode_png
+from check_rock_preview import MAX_RESTORED, TABLE, changed_percent, check_walk, decode_png, table_coverage
 
 directory = Path(output)
 warmup_shots = shots[:-2]
@@ -146,15 +149,13 @@ def load(shot):
 
 
 try:
-    # This is the ordinary Home camera's clear color at 1280x720. Require
-    # geometry across at least half the Table crop. Labels, plot lines and
-    # even the buildings can appear before the deck fills the crop.
-    clear = Image.new("RGB", SIZE, (13, 13, 18))
+    # Require deck coverage across at least half the Table crop. The sky,
+    # labels, plot lines and buildings can appear before the deck.
     rendered = {}
     for shot in shots:
         frame = load(shot)
         black = frame.getbbox() is None
-        coverage = 0.0 if black else changed_percent(frame, clear, TABLE)
+        coverage = table_coverage(frame)
         status = "Table visible"
         if black:
             status = "black frame"
@@ -178,7 +179,7 @@ try:
         if shot != "home-start":
             comparisons.append(("home-light-original", reset))
         for target, reference in comparisons:
-            changed = changed_percent(frame, reference)
+            changed = changed_percent(frame, reference, TABLE)
             result = f"Startup restoration ({shot} -> {target}): {changed:.2f}% changed"
             if changed > MAX_RESTORED:
                 raise ValueError(f"{result}, expected 0% to {MAX_RESTORED:g}%")
