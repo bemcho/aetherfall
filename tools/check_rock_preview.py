@@ -7,17 +7,19 @@ from PIL import Image, ImageChops
 
 
 SIZE = (1280, 720)
+VISTA_SHOTS = ("vista-start", "vista-wide", "vista-low", "vista-orbit")
 SHOTS = (
     "home-start", "home-light-dawn", "home-light-night", "home-light-original",
-    "sky-on", "sky-off", "home-overview", "bench-open", "bench-progress", "home-closed",
+    "sky-off", "sky-on", "home-overview", "bench-open", "bench-progress", "home-closed",
     "home-light-night-before-battle", "battle-1", "home-return-1", "battle-2", "home-return-2",
-    "bench-return",
+    "bench-return", *VISTA_SHOTS,
 )
 PAUSE_SHOTS = ("home-start-later", "home-pause", "home-pause-later", "home-resumed")
 
 # Regions of the ordinary startup camera and overlay at 1280x720.
 TABLE = (300, 60, 950, 460)
 SKY = (1024, 520, 1248, 704)
+VISTA = (240, 48, 1040, 680)
 BENCH = (16, 48, 480, 216)  # preview.rs panel, 464 px wide
 # Crop the 8 px tracks below the brass days-left captions.
 BENCH_BARS = ((44, 199, 231, 207), (265, 199, 452, 207))
@@ -32,6 +34,9 @@ CHANNEL_DELTA = 12
 MIN_CHANGED = 25.0
 MIN_PANEL_BODY_DIFFERENCE = 8.0  # Home and Bench share most of their slate surface.
 MAX_RESTORED = 2.0
+MAX_SKY_RESTORED = 20.0
+MAX_HOME_RESTORED = 5.0
+MIN_VISTA_CHANGE = 15.0
 MAX_PROGRESS_PANEL_CHANGE = 5.0
 MIN_BRASS_GAIN = 32  # About four columns of an eight-pixel-high fill.
 
@@ -58,6 +63,18 @@ def changed_percent(before, after, region=None):
     return 100 * changed / (before.width * before.height)
 
 
+def table_coverage(frame):
+    # Daylight stone is warm or neutral. The cool distant backdrop alone
+    # cannot count as a rendered deck during startup.
+    crop = frame.crop(TABLE)
+    channels = [channel.tobytes() for channel in crop.split()]
+    stone = sum(
+        min(red, green, blue) >= 55 and red >= blue - 2
+        for red, green, blue in zip(*channels, strict=True)
+    )
+    return 100 * stone / (crop.width * crop.height)
+
+
 def brass_pixels(image, region):
     # The preview uses the brass accent for the fill and slate for the track.
     channels = [channel.tobytes() for channel in image.crop(region).split()]
@@ -82,14 +99,23 @@ def check_walk(directory):
             raise ValueError(f"{result}, expected {minimum:g}% to {maximum:g}%")
         return result
 
+    def restore_home(before, after, label):
+        return [
+            compare(before, after, label, region=TABLE, maximum=MAX_RESTORED),
+            compare(before, after, f"{label} across view", maximum=MAX_HOME_RESTORED),
+            compare(before, after, f"{label} sky", region=SKY, maximum=MAX_SKY_RESTORED),
+        ]
+
     report = [
         compare("home-start", "home-light-dawn", "F4 dawn on Table", region=TABLE, minimum=MIN_CHANGED),
         compare("home-light-dawn", "home-light-night", "F4 night on Table", region=TABLE, minimum=MIN_CHANGED),
         compare("home-start", "home-light-night", "F4 night versus startup", region=TABLE, minimum=MIN_CHANGED),
-        compare("home-start", "home-light-original", "F4 reset", maximum=MAX_RESTORED),
-        compare("home-light-original", "sky-on", "F6 sky", region=SKY, minimum=MIN_CHANGED),
-        compare("home-light-original", "sky-off", "F6 restores sky", region=SKY, maximum=MAX_RESTORED),
-        compare("sky-off", "home-overview", "F7 Home opening", region=PANEL_BODY, minimum=MIN_CHANGED),
+        *restore_home("home-start", "home-light-original", "F4 reset"),
+        compare("home-light-original", "sky-off", "F6 sky off", region=SKY, minimum=MIN_CHANGED),
+        compare("home-light-original", "sky-off", "F6 keeps Table with sky off", region=TABLE, maximum=MAX_RESTORED),
+        compare("sky-off", "sky-on", "F6 sky on", region=SKY, minimum=MIN_CHANGED),
+        *restore_home("home-light-original", "sky-on", "F6 restores sky"),
+        compare("sky-on", "home-overview", "F7 Home opening", region=PANEL_BODY, minimum=MIN_CHANGED),
         compare("home-light-original", "bench-open", "F8 Bench opening", region=BENCH, minimum=MIN_CHANGED),
         compare(
             "home-overview", "bench-open", "F7 Home differs from F8 Bench",
@@ -118,7 +144,7 @@ def check_walk(directory):
         report.append(result)
 
     report.extend([
-        compare("home-start", "home-closed", "F8 after closing Bench", maximum=MAX_RESTORED),
+        *restore_home("home-start", "home-closed", "F8 after closing Bench"),
         compare(
             "home-light-night", "home-light-night-before-battle", "F4 night before battle",
             region=TABLE, maximum=MAX_RESTORED,
@@ -127,7 +153,7 @@ def check_walk(directory):
     for number in (1, 2):
         home = f"home-return-{number}"
         report.append(compare(f"battle-{number}", home, f"F9 leaves battle {number}", minimum=MIN_CHANGED))
-        report.append(compare("home-start", home, f"F9 restores Home {number}", maximum=MAX_RESTORED))
+        report.extend(restore_home("home-start", home, f"F9 restores Home {number}"))
 
     # Check the panel body so motion in the rest of Rock City cannot mask the result.
     report.append(compare(
@@ -135,7 +161,7 @@ def check_walk(directory):
     ))
 
     if has_pause_samples:
-        report.append(compare("home-start", "home-start-later", "Home before Pause", maximum=MAX_RESTORED))
+        report.extend(restore_home("home-start", "home-start-later", "Home before Pause"))
         before = brass_pixels(frames["home-start-later"], PAUSE_RESUME_FACE)
         opened = brass_pixels(frames["home-pause"], PAUSE_RESUME_FACE)
         result = f"Escape opens Pause (home-start-later -> home-pause): {before} -> {opened} Resume-face brass pixels"
@@ -144,7 +170,17 @@ def check_walk(directory):
         report.append(result)
         # Compare the entire settled frame so a fixed menu cannot hide changes in the visible Table.
         report.append(compare("home-pause", "home-pause-later", "Pause stays stable", maximum=0.0))
-        report.append(compare("home-start", "home-resumed", "Escape restores Home", maximum=MAX_RESTORED))
+        report.extend(restore_home("home-start", "home-resumed", "Escape restores Home"))
+
+    report.extend(restore_home("home-start", "vista-start", "Bench closes before vista"))
+    for before, after, label in zip(
+        VISTA_SHOTS[:-1], VISTA_SHOTS[1:], ("Wheel zooms out", "RMB lowers pitch", "RMB changes heading"), strict=True,
+    ):
+        # Reject empty captures even when their pixels differ from the prior view.
+        sample = frames[after].crop(VISTA).resize((16, 9))
+        if all(high - low < 24 for low, high in sample.getextrema()):
+            raise ValueError(f"{label} ({after}): expected visible landscape detail")
+        report.append(compare(before, after, label, region=VISTA, minimum=MIN_VISTA_CHANGE))
     return report
 
 
