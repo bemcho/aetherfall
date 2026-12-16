@@ -273,7 +273,7 @@ fn project_squads(
     projected.0.sort_unstable_by_key(|s| s.squad);
 }
 
-fn pointer_off_ui(hover: Option<Res<HoverMap>>, nodes: Query<(), With<Node>>) -> bool {
+pub(crate) fn pointer_off_ui(hover: Option<Res<HoverMap>>, nodes: Query<(), With<Node>>) -> bool {
     hover
         .as_deref()
         .and_then(|map| map.get(&PointerId::Mouse))
@@ -315,8 +315,8 @@ fn classify_mouse_gestures(
                         *gesture = LeftGesture::default();
                         // Either release may go to another window.
                         buttons.reset(MouseButton::Left);
-                        buttons.reset(MouseButton::Right);
                     }
+                    buttons.reset(MouseButton::Right);
                     mouse.focus_lost = true;
                 }
             }

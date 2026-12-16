@@ -19,7 +19,7 @@ use crate::{camera, pick::DeckRect};
 const TABLE_RON: &str = include_str!("../../../../data/home/table.ron");
 // Home zoom range (V2 L1324, M9 Task 7).
 const MIN_TABLE_ZOOM_M: i32 = 200;
-const MAX_TABLE_ZOOM_M: i32 = 1_500;
+const MAX_TABLE_ZOOM_M: i32 = 2_400;
 
 #[derive(Debug)]
 pub enum TableLayoutError {
@@ -958,6 +958,8 @@ pub fn table_orbit(layout: &TableLayout) -> Orbit {
     orbit.distance = camera_layout.start_distance_m as f32;
     orbit.min_distance = MIN_TABLE_ZOOM_M as f32;
     orbit.max_distance = MAX_TABLE_ZOOM_M as f32;
+    orbit.min_pitch = 12.0_f32.to_radians();
+    orbit.max_pitch = 86.0_f32.to_radians();
     orbit.focus_bounds = Some(camera::CameraBounds::table(layout).corners());
     orbit
 }
@@ -1240,7 +1242,7 @@ mod tests {
             ),
             (
                 "start_distance_m: 970",
-                "start_distance_m: 1501",
+                "start_distance_m: 2401",
                 "camera.start_distance_m",
             ),
         ] {
@@ -1368,7 +1370,7 @@ mod tests {
             ),
             (
                 "view_distance_m: 360",
-                "view_distance_m: 1501",
+                "view_distance_m: 2401",
                 "fallow.view_distance_m",
             ),
             ("(1500, 400)", "(1499, 400)", "camera.watch_bounds_m"),
@@ -1629,7 +1631,7 @@ mod tests {
         assert_eq!(orbit.pitch, 60.0_f32.to_radians());
         assert_eq!(orbit.distance, 900.0);
         assert_eq!(orbit.min_distance, 200.0);
-        assert_eq!(orbit.max_distance, 1_500.0);
+        assert_eq!(orbit.max_distance, 2_400.0);
         assert_eq!(orbit.focus_bounds, Some([[-600.0, -400.0], [600.0, 400.0]]));
     }
 
