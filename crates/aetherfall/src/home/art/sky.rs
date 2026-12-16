@@ -114,7 +114,7 @@ const CLOUDS: [CloudLayer; 2] = [
 ];
 
 #[derive(Component)]
-struct StormBackdrop;
+struct StormBackdrop(Option<Handle<Image>>);
 
 #[derive(Component)]
 struct SkyRoot;
@@ -313,7 +313,7 @@ impl AetherfallPlugin {
             )
             .add_systems(
                 PostUpdate,
-                light_sky
+                (bind_cloud_art, light_sky)
                     .in_set(UpdateGlow)
                     .before(AssetEventSystems)
                     .run_if(in_state(AppState::Home)),
@@ -369,8 +369,7 @@ fn spawn_sky(commands: &mut Commands, assets: SkyAssets, deck_m: f32) {
     // wiring tests can still exercise the sky without an image loader.
     let mut meshes = assets.meshes;
     let mut materials = assets.materials;
-    let mut backdrop = SkyMaterial::new(LayerKind::Storm);
-    backdrop.clouds = assets.images.map(|_| assets.server.load(CLOUD_ART));
+    let painting = assets.images.map(|_| assets.server.load(CLOUD_ART));
     let root = commands
         .spawn((
             Name::new("Table sky"),
@@ -385,10 +384,10 @@ fn spawn_sky(commands: &mut Commands, assets: SkyAssets, deck_m: f32) {
 
     commands.spawn((
         Name::new("Storm backdrop"),
-        StormBackdrop,
+        StormBackdrop(painting),
         ChildOf(root),
         Mesh3d(card.clone()),
-        MeshMaterial3d(materials.add(backdrop)),
+        MeshMaterial3d(materials.add(SkyMaterial::new(LayerKind::Storm))),
         Pickable::IGNORE,
     ));
 
@@ -469,6 +468,27 @@ fn spawn_sky(commands: &mut Commands, assets: SkyAssets, deck_m: f32) {
             ChildOf(root),
             Pickable::IGNORE,
         ));
+    }
+}
+
+// Never bind an unresolved image. Bevy can prepare the procedural sky with
+// its 1x1 fallback even when the PNG is missing, invalid or still loading.
+fn bind_cloud_art(
+    backdrops: Query<(&StormBackdrop, &MeshMaterial3d<SkyMaterial>)>,
+    images: Option<Res<Assets<Image>>>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    for (backdrop, handle) in &backdrops {
+        let ready = backdrop.0.as_ref().filter(|image| {
+            images
+                .as_ref()
+                .is_some_and(|images| images.contains(image.id()))
+        });
+        if let Some(mut material) = materials.get_mut(&handle.0)
+            && material.clouds.as_ref() != ready
+        {
+            material.clouds = ready.cloned();
+        }
     }
 }
 
@@ -1113,6 +1133,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unavailable_cloud_art_keeps_the_procedural_backdrop() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<SkyMaterial>>()
+            .add_systems(Update, bind_cloud_art);
+        let image = app.world().resource::<Assets<Image>>().reserve_handle();
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<SkyMaterial>>()
+            .add(SkyMaterial::new(LayerKind::Storm));
+        app.world_mut().spawn((
+            StormBackdrop(Some(image.clone())),
+            MeshMaterial3d(material.clone()),
+        ));
+        let bound = |app: &App| {
+            app.world()
+                .resource::<Assets<SkyMaterial>>()
+                .get(&material)
+                .unwrap()
+                .clouds
+                .clone()
+        };
+        app.update();
+        assert_eq!(bound(&app), None);
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(image.id(), Image::default())
+            .unwrap();
+        app.update();
+        assert_eq!(bound(&app), Some(image.clone()));
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .remove(image.id());
+        app.update();
+        assert_eq!(bound(&app), None);
     }
 
     #[test]

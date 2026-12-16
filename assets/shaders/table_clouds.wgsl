@@ -94,7 +94,16 @@ fn painted_clouds(uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(cloud_art, cloud_sampler, uv, 0.0).rgb;
 }
 
-fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
+fn storm_color(ray: vec3<f32>) -> vec3<f32> {
+    if textureDimensions(cloud_art, 0).x == 1u {
+        // Bevy binds a single white texel until the painting is available.
+        let dome = ray.xz / max(0.1, 1.0 - ray.y);
+        let bank = fbm(dome * 6.5 + vec2<f32>(6.0, 12.0));
+        let dusk = exp(-abs(ray.y + 0.045) * 5.2);
+        let haze = mix(HAZE_BLUE, vec3<f32>(0.35, 0.34, 0.41), bank);
+        return haze + vec3<f32>(0.82, 0.37, 0.12) * dusk * (1.0 - bank);
+    }
+
     // A continuous direction projection keeps the horizon fixed through
     // north and a full orbit. The reverse view favours the cooler bank.
     let east = ray.x * 0.49 / (0.72 + 0.28 * abs(ray.x));
@@ -105,8 +114,18 @@ fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
     // Looking straight down, map both axes of the lower cloud deck instead
     // of stretching the final row of the horizon across the entire view.
     let below = vec2<f32>(0.47, 0.78) + ray.xz * vec2<f32>(0.54, 0.24);
-    let sea = mix(painted_clouds(horizon), painted_clouds(below), smoothstep(0.28, 0.78, -ray.y));
-    return vec4<f32>(sky_light(sea), 1.0);
+    return mix(painted_clouds(horizon), painted_clouds(below), smoothstep(0.28, 0.78, -ray.y));
+}
+
+fn storm_plate(ray: vec3<f32>) -> vec4<f32> {
+    // The painting's ring is above the highest legal sightline. Project the
+    // Scar at 3.4–7.5 degrees in world space, below the 10.5 degree limit.
+    let distance_to_ring = abs(ray.y - 0.095 + 0.035 * ray.x);
+    let width = max(fwidth(distance_to_ring), 0.0007);
+    let core = 1.0 - smoothstep(0.0007, 0.0007 + width, distance_to_ring);
+    let dust = exp(-distance_to_ring * 145.0);
+    let scar = vec3<f32>(0.71, 0.79, 0.93) * (0.32 * core + 0.09 * dust);
+    return vec4<f32>(sky_light(storm_color(ray)) + scar * (1.0 - layer.daylight), 1.0);
 }
 
 struct IslandLip {
