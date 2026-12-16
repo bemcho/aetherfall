@@ -20,6 +20,7 @@ mod views;
 
 mod browser;
 pub mod driver;
+mod escape;
 mod hud;
 mod hud_alerts;
 mod hud_format;
@@ -107,6 +108,7 @@ pub struct HomeScene;
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
+    escape::add_escape(app);
     cards::add_cards(app);
     scene::add_sealed_case(app);
     views::add_hall_views(app);
@@ -364,6 +366,7 @@ pub(crate) fn home_app_mounting(sim: af_home::sim::HomeSim, mount: impl FnOnce(&
         .insert_resource(HomeScratch(scratch));
     add_ui_theme(&mut app);
     driver::add_driver(&mut app, &flags);
+    escape::add_escape(&mut app);
     mount(&mut app);
     app.update();
     app.world_mut()

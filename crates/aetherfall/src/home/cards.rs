@@ -66,13 +66,14 @@ use bevy::{
     ui_widgets::Activate,
 };
 use gt_hud::{HudSystems, keys_on_world};
-use gt_settings::{SettingsSystems, settings_closed};
+use gt_settings::settings_closed;
 
 use super::{
     BELOW_TOP_ROW_PX, HomeScene, HomeSystems,
     driver::{
         HomeEventMsg, HomeGame, HomeLook, HomeSpeed, SaveWriter, replaying, write_the_save_now,
     },
+    escape::{ClosesOnEscape, despawn_on_escape},
     hud::fly_to,
     hud_alerts::HomeAlerts,
     layout::Place,
@@ -215,10 +216,6 @@ struct SayLamp;
 #[derive(Component)]
 struct ContinueButton;
 
-/// A card that Esc closes without sending anything.
-#[derive(Component)]
-struct ClosesOnEscape;
-
 /// The Bench panel; `picks` are Bench 1's and Bench 2's picks, the defaults at first.
 #[derive(Component)]
 pub struct BenchPanelCard {
@@ -342,16 +339,6 @@ pub fn add_cards(app: &mut App) {
                 .run_if(pause_closed)
                 .run_if(settings_closed())
                 .run_if(any_with_component::<HomeCard>),
-        )
-        .add_systems(
-            PreUpdate,
-            close_card_on_escape
-                .after(InputSystems)
-                .before(SettingsSystems::Actions)
-                .run_if(in_state(AppState::Home))
-                .run_if(pause_closed)
-                .run_if(settings_closed())
-                .run_if(any_with_component::<ClosesOnEscape>),
         )
         .add_systems(
             Update,
@@ -754,6 +741,7 @@ fn spawn_bench_panel(
         BENCH_PANEL_WIDTH_PX,
         (BenchPanelCard { picks }, ClosesOnEscape),
     );
+    commands.entity(card).observe(despawn_on_escape);
     commands.spawn((
         ChildOf(card),
         widgets::label(
@@ -1562,22 +1550,6 @@ fn close_card_when_the_prompt_closes(
     }
 }
 
-/// Esc closes the Tender card or the Bench panel, sending nothing, and is spent here, so it does
-/// not also open the pause menu.
-fn close_card_on_escape(
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut commands: Commands,
-    cards: Query<Entity, With<ClosesOnEscape>>,
-) {
-    if !keys.just_pressed(KeyCode::Escape) {
-        return;
-    }
-    keys.clear_just_pressed(KeyCode::Escape);
-    for card in &cards {
-        commands.entity(card).despawn();
-    }
-}
-
 fn despawn_cards(commands: &mut Commands, cards: &Query<Entity, With<TenderCard>>) {
     for card in cards {
         commands.entity(card).despawn();
@@ -1694,6 +1666,7 @@ fn spawn_tender_card(
         (TenderCard { picked: None }, ClosesOnEscape),
         Elevation::Dialog,
     );
+    commands.entity(card).observe(despawn_on_escape);
     commands.spawn((
         ChildOf(card),
         Node {
@@ -2577,7 +2550,11 @@ mod tests {
         home::{
             covenant_scene::say_homes::{at_the_say, staged_save},
             home_app_mounting, home_app_with,
-            library::question_homes::{ask, day16},
+            library::{
+                LibraryPanel, OpenLibrary,
+                fixtures::mount_library,
+                question_homes::{ask, day16},
+            },
             reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
         },
@@ -3014,6 +2991,50 @@ mod tests {
         assert_eq!(count::<BenchPanelCard>(&mut app), 0);
         assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
         assert!(game(&app).sim.ledger().benches[1].project.is_some());
+    }
+
+    fn say_app_with_the_library() -> App {
+        let mut app = home_app_with(staged_save("say_people_win"));
+        add_cards(&mut app);
+        mount_library(&mut app);
+        app.update();
+        app
+    }
+
+    fn open_the_library(app: &mut App) {
+        app.world_mut().trigger(OpenLibrary { card: None });
+        app.update();
+        assert_eq!(count::<LibraryPanel>(app), 1);
+    }
+
+    #[test]
+    fn escape_closes_the_bench_panel_opened_over_the_library_first() {
+        let mut app = say_app_with_the_library();
+        open_the_library(&mut app);
+        dismiss_the_say(&mut app);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert_eq!(count::<LibraryPanel>(&mut app), 1);
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(count::<LibraryPanel>(&mut app), 0);
+    }
+
+    #[test]
+    fn escape_closes_the_library_opened_over_the_bench_panel_first() {
+        let mut app = say_app_with_the_library();
+        dismiss_the_say(&mut app);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        open_the_library(&mut app);
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(count::<LibraryPanel>(&mut app), 0);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
     }
 
     /// Home with the cards mounted, run live from `sim` over the dusk of `day`.
