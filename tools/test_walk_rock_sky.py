@@ -35,7 +35,7 @@ key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:zoom-
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:zoom-1500-sky-on-light-original-restored
 key:Right:0.30 sleep:1 shot:zoom-1500-sky-on-panned
 key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30
-key:Right:1.2 key:Up:1.2 scroll:36 sleep:1
+key:Right:1.2 key:Up:1.2 scroll:12 sleep:1
 shot:zoom-200-sky-off key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1
 shot:zoom-200-sky-on key:Left:0.6 sleep:1 shot:zoom-200-sky-on-panned
 key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30

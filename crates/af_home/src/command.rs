@@ -210,4 +210,12 @@ pub enum HomeEvent {
         id: String,
         choice: String,
     },
+    BenchAway {
+        bench: BenchId,
+        back_on: Day,
+    },
+    BenchBack {
+        bench: BenchId,
+        paid: af_sim::fixed::Aether60,
+    },
 }

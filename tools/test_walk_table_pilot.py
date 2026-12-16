@@ -15,9 +15,9 @@ SHOTS = ("opening", "hall-far", "hall-near", "rim-far", "rim-near")
 STEPS = r"""
 sleep:3 shot:opening
 scroll:-24 sleep:1 key:Down:1 sleep:0.3 key:Up:0.30 sleep:1 shot:hall-far
-scroll:13 sleep:1 shot:hall-near
+scroll:12 sleep:1 shot:hall-near
 scroll:-24 sleep:1 key:Down:1 sleep:0.3 key:Left:0.24 sleep:1 shot:rim-far
-scroll:16 sleep:1 shot:rim-near
+scroll:12 sleep:1 shot:rim-near
 key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
 sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2
 waitlog:^Table\spilot\sHome\sprocess\sexited\scleanly$:15

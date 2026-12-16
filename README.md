@@ -29,7 +29,7 @@ These keys work with Pause and Settings closed.
 | F1 | Hide every Home window, or show them back as they were. Also works in live Home. |
 | F4 without modifiers | Cycle Dawn, Night and Original lighting without advancing the clock. |
 | F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. |
-| Mouse wheel | Zoom from 200 to 2,400 m. |
+| Mouse wheel | Zoom from 40 to 2,400 m. |
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
 | F6 | Toggle the surrounding islands, sky and cloud sea. They start visible. |
 | F7 | Toggle the Home overview. |
