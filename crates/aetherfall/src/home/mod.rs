@@ -45,6 +45,7 @@ mod pick;
 mod reading;
 mod refusal;
 mod tree_wall;
+mod ui_toggle;
 mod walkers;
 mod watch;
 
@@ -67,9 +68,9 @@ use self::{driver::HomeLook, scene::FactionMarks, text::HomeText};
 #[cfg(test)]
 use crate::tests::Scratch;
 
-const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom";
+const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
-const LIVE_TO_BATTLE: &str = "F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+const LIVE_TO_BATTLE: &str = "F1 Hide UI · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 // Leave the top row to the battle clock and tide status, or to the Home date line.
 const BELOW_TOP_ROW_PX: f32 = 52.0;
@@ -105,13 +106,14 @@ impl HomeMode {
 pub struct HomeScene;
 
 /// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
-/// Tender card, the tree wall, the leads card, the Library, the walkers and the schedules used by
-/// Home systems. Live Home play also mounts the clock-driven daylight, the HUD and the start
-/// card's Enter key.
+/// Tender card, the tree wall, the leads card, the Library, the walkers, the F1 key that hides the
+/// windows and the schedules used by Home systems. Live Home play also mounts the clock-driven
+/// daylight, the HUD and the start card's Enter key.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
     escape::add_escape(app);
+    ui_toggle::add_ui_toggle(app);
     cards::add_cards(app);
     scene::add_sealed_case(app);
     views::add_hall_views(app);

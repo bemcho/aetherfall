@@ -1,0 +1,338 @@
+//! F1 hides every Home window and shows them back as they were (owner decision 2026-12-16).
+//!
+//! A Home window is a root UI node that leaves with Home. Only its visibility changes, so it keeps
+//! its place and contents, and the Home clock runs on. Hidden UI takes no pointer events, so clicks
+//! and the wheel reach the Table. Pause, Settings and other dialogs do not belong to Home.
+
+use bevy::{camera::visibility::VisibilitySystems, prelude::*, ui::UiSystems};
+use gt_settings::{Dialog, SettingsSystems, settings_closed};
+
+use crate::{AppState, pause::pause_closed};
+
+/// What the last F1 press asked for.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum HomeWindows {
+    #[default]
+    Shown,
+    Hidden,
+}
+
+impl HomeWindows {
+    fn toggled(self) -> Self {
+        match self {
+            Self::Shown => Self::Hidden,
+            Self::Hidden => Self::Shown,
+        }
+    }
+}
+
+/// A window F1 took off the screen.
+#[derive(Component)]
+struct HiddenByF1 {
+    shown_as: Visibility,
+}
+
+type RootNodes<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static DespawnOnExit<AppState>,
+        &'static mut Visibility,
+    ),
+    (With<Node>, Without<ChildOf>),
+>;
+
+pub(super) fn add_ui_toggle(app: &mut App) {
+    app.init_resource::<HomeWindows>()
+        .add_systems(
+            PreUpdate,
+            (
+                toggle_windows_on_f1
+                    .run_if(pause_closed)
+                    .run_if(settings_closed())
+                    .run_if(not(any_with_component::<Dialog>)),
+                show_windows.run_if(resource_equals(HomeWindows::Shown)),
+            )
+                .chain()
+                .after(SettingsSystems::Actions)
+                .run_if(in_state(AppState::Home)),
+        )
+        .add_systems(
+            PostUpdate,
+            hide_windows
+                // The Table labels' `project_anchors` sets their visibility just before layout.
+                .after(UiSystems::Layout)
+                .before(VisibilitySystems::VisibilityPropagate)
+                .run_if(in_state(AppState::Home))
+                .run_if(resource_equals(HomeWindows::Hidden)),
+        );
+}
+
+fn toggle_windows_on_f1(keys: Res<ButtonInput<KeyCode>>, mut windows: ResMut<HomeWindows>) {
+    if keys.just_pressed(KeyCode::F1) {
+        *windows = windows.toggled();
+        info!("Home windows: {:?}", *windows);
+    }
+}
+
+fn show_windows(
+    mut commands: Commands,
+    mut windows: Query<(Entity, &mut Visibility, &HiddenByF1)>,
+) {
+    for (window, mut visibility, hidden) in &mut windows {
+        *visibility = hidden.shown_as;
+        commands.entity(window).remove::<HiddenByF1>();
+    }
+}
+
+/// Runs on every hidden frame, so a window that opens or shows itself meanwhile is caught before
+/// it is drawn. A window already hidden for its own reasons is left alone.
+fn hide_windows(mut commands: Commands, mut roots: RootNodes) {
+    for (root, scope, mut visibility) in &mut roots {
+        if scope.0 == AppState::Home && *visibility != Visibility::Hidden {
+            commands.entity(root).insert(HiddenByF1 {
+                shown_as: *visibility,
+            });
+            *visibility = Visibility::Hidden;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, time::Duration};
+
+    use af_home::time::HomeTick;
+    use bevy::time::TimeUpdateStrategy;
+    use gt_settings::{OpenSettings, SettingsOpen};
+
+    use super::*;
+    use crate::{
+        home::{
+            HomeScene, LIVE_TO_BATTLE, TO_BATTLE,
+            driver::HomeGame,
+            escape::{ClosesOnEscape, despawn_on_escape},
+            live_home_app,
+        },
+        pause::MatchPhase,
+        tests::{Scratch, launch_app_with, tap},
+    };
+
+    type Shown = BTreeMap<Entity, Visibility>;
+
+    fn rock_city(scratch: &Scratch) -> App {
+        let mut app = launch_app_with(scratch, &[], |_| {});
+        app.update();
+        settle(&mut app);
+        app
+    }
+
+    fn live_home(scratch: &Scratch) -> App {
+        let mut app = live_home_app(scratch, |_| {});
+        settle(&mut app);
+        app
+    }
+
+    /// Lets the first windows open, then stops the clock so that only F1 changes them.
+    fn settle(app: &mut App) {
+        for _ in 0..10 {
+            app.update();
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.update();
+    }
+
+    fn windows(app: &mut App) -> Shown {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(Entity, &DespawnOnExit<AppState>, &Visibility), (With<Node>, Without<ChildOf>)>()
+            .iter(world)
+            .filter(|(_, scope, _)| scope.0 == AppState::Home)
+            .map(|(window, _, visibility)| (window, *visibility))
+            .collect()
+    }
+
+    fn scenery(app: &mut App) -> Shown {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(Entity, &Visibility), (With<HomeScene>, Without<Node>)>()
+            .iter(world)
+            .map(|(view, visibility)| (view, *visibility))
+            .collect()
+    }
+
+    fn window_reading(app: &mut App, words: &str) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(&Text, &ChildOf)>()
+            .iter(world)
+            .find_map(|(text, parent)| (text.0 == words).then_some(parent.parent()))
+            .unwrap()
+    }
+
+    fn assert_all_hidden(windows: &Shown) {
+        assert!(
+            windows.values().all(|shown| *shown == Visibility::Hidden),
+            "{windows:?}"
+        );
+    }
+
+    fn assert_f1_hides_and_restores(mut app: App, hint: &str) {
+        let already_hidden = app
+            .world_mut()
+            .spawn((HomeScene, Node::default(), Visibility::Hidden))
+            .id();
+        let hint = window_reading(&mut app, hint);
+        let windows_before = windows(&mut app);
+        let scenery_before = scenery(&mut app);
+        assert_eq!(windows_before[&hint], Visibility::Inherited);
+        assert!(!scenery_before.is_empty());
+
+        tap(&mut app, KeyCode::F1);
+        let hidden = windows(&mut app);
+        assert!(hidden.keys().eq(windows_before.keys()));
+        assert_all_hidden(&hidden);
+        assert_eq!(scenery(&mut app), scenery_before);
+
+        tap(&mut app, KeyCode::F1);
+        assert_eq!(windows(&mut app), windows_before);
+        assert_eq!(windows_before[&already_hidden], Visibility::Hidden);
+    }
+
+    #[test]
+    fn f1_hides_every_rock_city_window_and_shows_each_as_it_was() {
+        let scratch = Scratch::new("ui-toggle-rock-city");
+        assert_f1_hides_and_restores(rock_city(&scratch), TO_BATTLE);
+    }
+
+    #[test]
+    fn f1_hides_every_live_home_window_and_shows_each_as_it_was() {
+        let scratch = Scratch::new("ui-toggle-live-home");
+        assert_f1_hides_and_restores(live_home(&scratch), LIVE_TO_BATTLE);
+    }
+
+    fn set_phase(app: &mut App, phase: MatchPhase) {
+        app.world_mut()
+            .resource_mut::<NextState<MatchPhase>>()
+            .set(phase);
+        app.update();
+        assert_eq!(*app.world().resource::<State<MatchPhase>>().get(), phase);
+    }
+
+    fn assert_f1_does_nothing(app: &mut App, modal: &str) {
+        let before = windows(app);
+        tap(app, KeyCode::F1);
+        assert_eq!(windows(app), before, "{modal}");
+        assert_eq!(
+            *app.world().resource::<HomeWindows>(),
+            HomeWindows::Shown,
+            "{modal}"
+        );
+    }
+
+    #[test]
+    fn f1_does_nothing_while_a_modal_is_open() {
+        let scratch = Scratch::new("ui-toggle-modals");
+        let mut app = rock_city(&scratch);
+
+        set_phase(&mut app, MatchPhase::PauseMenu);
+        assert_f1_does_nothing(&mut app, "Pause");
+        set_phase(&mut app, MatchPhase::ConfirmQuit);
+        assert_f1_does_nothing(&mut app, "the quit confirmation");
+        set_phase(&mut app, MatchPhase::Running);
+
+        let dialog = app.world_mut().spawn(Dialog::default()).id();
+        assert_f1_does_nothing(&mut app, "a dialog");
+        app.world_mut().despawn(dialog);
+
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        assert!(app.world().contains_resource::<SettingsOpen>());
+        assert_f1_does_nothing(&mut app, "Settings");
+    }
+
+    /// The Home clock after `key` and 200 running frames.
+    fn clock_after(key: KeyCode) -> (HomeTick, u64) {
+        let scratch = Scratch::new(&format!("ui-toggle-clock-{key:?}"));
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        let start = app.world().resource::<HomeGame>().sim.tick();
+        tap(&mut app, key);
+        for _ in 0..200 {
+            app.update();
+        }
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert!(sim.tick() > start);
+        (sim.tick(), sim.state_hash())
+    }
+
+    #[test]
+    fn the_home_clock_runs_the_same_with_the_windows_hidden() {
+        let unbound_key = KeyCode::F2;
+        assert_eq!(clock_after(KeyCode::F1), clock_after(unbound_key));
+    }
+
+    #[test]
+    fn a_panel_opened_while_hidden_waits_for_f1() {
+        let scratch = Scratch::new("ui-toggle-opened-hidden");
+        let mut app = rock_city(&scratch);
+        tap(&mut app, KeyCode::F1);
+        let before = windows(&mut app);
+
+        // The Home overview spawns in PostUpdate, the latest a window can open.
+        tap(&mut app, KeyCode::F7);
+        let hidden = windows(&mut app);
+        assert_all_hidden(&hidden);
+        let opened: Vec<Entity> = hidden
+            .into_keys()
+            .filter(|window| !before.contains_key(window))
+            .collect();
+        let [overview] = opened[..] else {
+            panic!("expected the Home overview alone, got {opened:?}");
+        };
+
+        tap(&mut app, KeyCode::F1);
+        assert_eq!(windows(&mut app)[&overview], Visibility::Inherited);
+    }
+
+    #[test]
+    fn a_window_that_shows_itself_while_hidden_waits_for_f1() {
+        let scratch = Scratch::new("ui-toggle-shows-itself");
+        let mut app = rock_city(&scratch);
+        let window = app
+            .world_mut()
+            .spawn((HomeScene, Node::default(), Visibility::Hidden))
+            .id();
+        tap(&mut app, KeyCode::F1);
+
+        app.world_mut()
+            .entity_mut(window)
+            .insert(Visibility::Inherited);
+        app.update();
+        assert_eq!(windows(&mut app)[&window], Visibility::Hidden);
+
+        tap(&mut app, KeyCode::F1);
+        assert_eq!(windows(&mut app)[&window], Visibility::Inherited);
+    }
+
+    #[test]
+    fn escape_still_closes_the_newest_panel_first_after_showing_again() {
+        let scratch = Scratch::new("ui-toggle-escape");
+        let mut app = rock_city(&scratch);
+        let [older, newer] = [(); 2].map(|()| {
+            app.world_mut()
+                .spawn((HomeScene, Node::default(), ClosesOnEscape))
+                .observe(despawn_on_escape)
+                .id()
+        });
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::F1);
+
+        tap(&mut app, KeyCode::Escape);
+        let open = windows(&mut app);
+        assert!(open.contains_key(&older) && !open.contains_key(&newer));
+        tap(&mut app, KeyCode::Escape);
+        assert!(!windows(&mut app).contains_key(&older));
+    }
+}
