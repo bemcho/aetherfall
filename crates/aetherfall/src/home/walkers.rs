@@ -334,8 +334,10 @@ mod tests {
         assert_eq!(heights.fold(f32::NEG_INFINITY, f32::max), 1.0);
 
         let triangles: Vec<[Vec3; 3]> = corners
-            .chunks_exact(3)
-            .map(|corners| [0, 1, 2].map(|corner| Vec3::from(corners[corner])))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|triangle| triangle.map(Vec3::from))
             .collect();
         let cloak_centre = Vec3::Y * CLOAK_TOP * 0.25;
         let head_centre = Vec3::Y * HEAD_MIDDLE;
