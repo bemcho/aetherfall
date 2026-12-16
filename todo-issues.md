@@ -1,5 +1,15 @@
 # Open issues
 
+## B035 marker checker accepts unreadable badges
+
+During branch recovery on 2026-12-16, the review of `1fa87fa` showed that
+`tools/check_battle_marker_ink.py` accepts malformed strength pips, bisected
+count strokes and counts washed out by a light overlay. The latter two
+mutations passed on all 24 badges in the four Rock City frames. Check each
+pip position, stroke continuity and contrast inside the count slot. Add
+negative cases to `tools/test_check_battle_marker_ink.py` before relying on
+this checker for acceptance.
+
 ## Table kit exports overlapping top faces on two Medium modules
 
 - **Found** during the RC-05 Blender street study on 2026-12-16 at c062ca5.
