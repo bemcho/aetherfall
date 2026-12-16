@@ -1,4 +1,4 @@
-aetherfall-home-log 1 data=830587531d85008a pack=none
+aetherfall-home-log 1 data=b4e987f30d59964c pack=none
 (age_seed:1,fast_from_start:false)
 (tick:1,action:Dismiss(StartCard))
 (tick:1,action:PlaceShelf(plot:0))
