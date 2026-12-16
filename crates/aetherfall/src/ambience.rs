@@ -1,6 +1,12 @@
-//! Piano Rain → Futurescapes and Undertow share one player across state changes.
+//! The home loops and Undertow share one player across state changes.
 
-use std::{iter::Take, time::Duration};
+use std::{
+    f32::consts::FRAC_PI_2,
+    hash::{BuildHasher, RandomState},
+    iter::Take,
+    mem,
+    time::Duration,
+};
 
 use bevy::{
     audio::{AddAudioSource, AudioPlugin, ChannelCount, Decodable, Sample, SampleRate, Source},
@@ -17,8 +23,13 @@ pub(crate) const AMBIENCE: &str = "ambience";
 // M18 Task 8, A18-4 and the duration of one travel leg.
 const AMBIENT_VOLUME: f32 = 0.5;
 const FADE_SECONDS: f32 = 1.5;
-const HOME_FRAMES: usize = 18_432_000;
+const LONG_ORBIT_FRAMES: usize = 10_800_000;
+const PIANO_RAIN_FRAMES: usize = 4_608_000;
 const BATTLE_FRAMES: usize = 14_400_000;
+const CHANNELS: ChannelCount = ChannelCount::new(2).unwrap();
+const SAMPLE_RATE: SampleRate = SampleRate::new(48_000).unwrap();
+/// Home loops overlap for six seconds, because their edges do not line up in a random order.
+const CROSSFADE_FRAMES: usize = 6 * 48_000;
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum AmbienceKind {
@@ -42,85 +53,169 @@ pub(crate) fn add_ambience(app: &mut App, flags: &Flags) {
         // Headless apps can exercise the mixer without opening an audio device.
         app.init_resource::<Assets<AmbienceSource>>();
     }
-    let home = app
-        .world_mut()
-        .resource_mut::<Assets<AmbienceSource>>()
-        .add(clip(
-            include_bytes!("../../../assets/audio/home-ambience.ogg"),
-            HOME_FRAMES,
-        ));
-    let battle = app
-        .world_mut()
-        .resource_mut::<Assets<AmbienceSource>>()
-        .add(clip(
-            include_bytes!("../../../assets/audio/undertow-bass.ogg"),
-            BATTLE_FRAMES,
-        ));
+    let mut sources = app.world_mut().resource_mut::<Assets<AmbienceSource>>();
+    let home = sources.add(AmbienceSource(vec![
+        track(
+            include_bytes!("../../../assets/audio/long-orbit-1.ogg"),
+            LONG_ORBIT_FRAMES,
+        ),
+        track(
+            include_bytes!("../../../assets/audio/long-orbit-2.ogg"),
+            LONG_ORBIT_FRAMES,
+        ),
+        track(
+            include_bytes!("../../../assets/audio/long-orbit-3.ogg"),
+            LONG_ORBIT_FRAMES,
+        ),
+        track(
+            include_bytes!("../../../assets/audio/long-orbit-4.ogg"),
+            LONG_ORBIT_FRAMES,
+        ),
+        track(
+            include_bytes!("../../../assets/audio/piano-rain.ogg"),
+            PIANO_RAIN_FRAMES,
+        ),
+    ]));
+    let battle = sources.add(AmbienceSource(vec![track(
+        include_bytes!("../../../assets/audio/undertow-bass.ogg"),
+        BATTLE_FRAMES,
+    )]));
     app.insert_resource(AmbienceClips { home, battle })
         .add_systems(Update, mix_ambience);
 }
 
+/// Plays without end. A single track repeats, so it must wrap cleanly. Several
+/// tracks follow each other in a random order and crossfade.
 #[derive(Asset, TypePath)]
-struct AmbienceSource(AudioSource, usize);
+struct AmbienceSource(Vec<Track>);
 
-fn clip(bytes: &[u8], frames: usize) -> AmbienceSource {
-    AmbienceSource(
-        AudioSource {
+#[derive(Clone)]
+struct Track {
+    audio: AudioSource,
+    frames: usize,
+}
+
+type TrackSamples = Take<<AudioSource as Decodable>::Decoder>;
+
+fn track(bytes: &[u8], frames: usize) -> Track {
+    Track {
+        audio: AudioSource {
             bytes: bytes.into(),
         },
         frames,
-    )
+    }
+}
+
+impl Track {
+    fn samples(&self) -> TrackSamples {
+        // Vorbis decoders can yield trailing packet padding. Stop at each master's
+        // exact frame count.
+        self.audio.decoder().take(interleaved(self.frames))
+    }
+}
+
+fn interleaved(frames: usize) -> usize {
+    frames * usize::from(CHANNELS.get())
 }
 
 impl Decodable for AmbienceSource {
     type Decoder = AmbienceDecoder;
 
     fn decoder(&self) -> Self::Decoder {
-        let decoder = self.0.decoder();
-        let channels = decoder.channels();
-        let sample_rate = decoder.sample_rate();
-        // Vorbis decoders can yield trailing packet padding. Stop at each master's
-        // exact frame count so the loop wraps without an extra tail.
+        let current = random_index(self.0.len());
         AmbienceDecoder {
-            samples: decoder.take(self.1 * usize::from(channels.get())),
-            channels,
-            sample_rate,
-            duration: Duration::from_secs((self.1 / 48_000) as u64),
+            samples: self.0[current].samples(),
+            tracks: self.0.clone(),
+            current,
+            position: 0,
+            outgoing: None,
         }
     }
 }
 
+/// Picks any index below `count`. The standard library seeds every `RandomState` differently.
+fn random_index(count: usize) -> usize {
+    RandomState::new().hash_one(()) as usize % count
+}
+
+/// Picks the track after `current`, repeating it only when there is no other.
+fn following_track(current: usize, count: usize) -> usize {
+    if count == 1 {
+        current
+    } else {
+        (current + 1 + random_index(count - 1)) % count
+    }
+}
+
 struct AmbienceDecoder {
-    samples: Take<<AudioSource as Decodable>::Decoder>,
-    channels: ChannelCount,
-    sample_rate: SampleRate,
-    duration: Duration,
+    tracks: Vec<Track>,
+    current: usize,
+    samples: TrackSamples,
+    /// Samples already played from the current track.
+    position: usize,
+    /// The end of the previous track, fading out under the current one.
+    outgoing: Option<TrackSamples>,
+}
+
+impl AmbienceDecoder {
+    /// The position in the current track where the following one starts.
+    fn switch_position(&self) -> usize {
+        let overlap = if self.tracks.len() == 1 {
+            0
+        } else {
+            CROSSFADE_FRAMES
+        };
+        interleaved(self.tracks[self.current].frames - overlap)
+    }
+
+    fn start_following_track(&mut self) {
+        self.current = following_track(self.current, self.tracks.len());
+        let following = self.tracks[self.current].samples();
+        self.outgoing = Some(mem::replace(&mut self.samples, following));
+        self.position = 0;
+    }
 }
 
 impl Iterator for AmbienceDecoder {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Sample> {
-        self.samples.next()
+        if self.position == self.switch_position() {
+            self.start_following_track();
+        }
+        let incoming = self.samples.next()?;
+        let frame = self.position / usize::from(CHANNELS.get());
+        self.position += 1;
+        let Some(outgoing) = self.outgoing.as_mut().and_then(Iterator::next) else {
+            self.outgoing = None;
+            return Some(incoming);
+        };
+        Some(crossfaded(outgoing, incoming, frame))
     }
+}
+
+/// Equal-power mix, which keeps the level steady between unrelated tracks.
+fn crossfaded(outgoing: Sample, incoming: Sample, frame: usize) -> Sample {
+    let (rise, fall) = (FRAC_PI_2 * frame as f32 / CROSSFADE_FRAMES as f32).sin_cos();
+    outgoing * fall + incoming * rise
 }
 
 impl Source for AmbienceDecoder {
     fn current_span_len(&self) -> Option<usize> {
-        // Channel count and sample rate stay constant through the end of the clip.
+        // Every track has the same channel count and sample rate.
         None
     }
 
     fn channels(&self) -> ChannelCount {
-        self.channels
+        CHANNELS
     }
 
     fn sample_rate(&self) -> SampleRate {
-        self.sample_rate
+        SAMPLE_RATE
     }
 
     fn total_duration(&self) -> Option<Duration> {
-        Some(self.duration)
+        None
     }
 }
 
@@ -165,7 +260,8 @@ fn mix_ambience(
         commands.spawn((
             kind,
             AudioPlayer(source),
-            PlaybackSettings::LOOP,
+            // The source never ends. LOOP would keep every played sample in memory.
+            PlaybackSettings::ONCE,
             BaseVolume(step.min(AMBIENT_VOLUME)),
             VolumeChannel(AMBIENCE.into()),
         ));
@@ -179,21 +275,86 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_ambiences_decode_to_their_exact_stereo_master_lengths() {
+    fn every_track_decodes_to_its_exact_stereo_master_length() {
         let app = menu(&[]);
         let world = app.world();
         let clips = world.resource::<AmbienceClips>();
         let assets = world.resource::<Assets<AmbienceSource>>();
-        for (handle, frames) in [(&clips.home, HOME_FRAMES), (&clips.battle, BATTLE_FRAMES)] {
-            let decoder = assets.get(handle).unwrap().decoder();
-            assert_eq!(decoder.sample_rate().get(), 48_000);
-            assert_eq!(decoder.channels().get(), 2);
-            assert_eq!(
-                decoder.total_duration(),
-                Some(Duration::from_secs((frames / 48_000) as u64))
-            );
-            assert_eq!(decoder.count(), frames * 2);
+        let [home, battle] =
+            [&clips.home, &clips.battle].map(|handle| assets.get(handle).unwrap().0.as_slice());
+        let frames = |tracks: &[Track]| tracks.iter().map(|track| track.frames).collect::<Vec<_>>();
+        let orbit = LONG_ORBIT_FRAMES;
+        assert_eq!(
+            frames(home),
+            [orbit, orbit, orbit, orbit, PIANO_RAIN_FRAMES]
+        );
+        assert_eq!(frames(battle), [BATTLE_FRAMES]);
+        for track in home.iter().chain(battle) {
+            let decoder = track.audio.decoder();
+            assert_eq!(decoder.sample_rate(), SAMPLE_RATE);
+            assert_eq!(decoder.channels(), CHANNELS);
+            assert_eq!(track.samples().count(), track.frames * 2);
         }
+    }
+
+    #[test]
+    fn the_next_home_track_is_random_and_never_the_same_again() {
+        let mut heard = [[false; 5]; 5];
+        for _ in 0..500 {
+            for (current, followers) in heard.iter_mut().enumerate() {
+                followers[following_track(current, 5)] = true;
+            }
+        }
+        for (current, followers) in heard.iter().enumerate() {
+            for (next, heard) in followers.iter().enumerate() {
+                assert_eq!(*heard, next != current, "{current} to {next}");
+            }
+        }
+        assert_eq!(following_track(0, 1), 0);
+    }
+
+    /// The openings of `count` home loops, short enough to decode in a moment.
+    fn short_source(count: usize, frames: usize) -> AmbienceSource {
+        let app = menu(&[]);
+        let world = app.world();
+        let home = &world.resource::<AmbienceClips>().home;
+        let source = world.resource::<Assets<AmbienceSource>>().get(home);
+        let tracks = source.unwrap().0.iter().take(count);
+        AmbienceSource(
+            tracks
+                .map(|track| Track {
+                    audio: track.audio.clone(),
+                    frames,
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn home_loops_crossfade_into_another_loop() {
+        let source = short_source(2, 2 * CROSSFADE_FRAMES);
+        let mut decoder = source.decoder();
+        let overlap = CROSSFADE_FRAMES * 2;
+        let first: Vec<Sample> = source.0[decoder.current].samples().collect();
+        let second: Vec<Sample> = source.0[1 - decoder.current].samples().collect();
+
+        let alone: Vec<Sample> = decoder.by_ref().take(overlap).collect();
+        assert!(alone == first[..overlap]);
+        let mixed: Vec<Sample> = decoder.by_ref().take(overlap).collect();
+        assert_eq!(mixed[0], first[overlap]);
+        for index in (0..overlap).step_by(997) {
+            let expected = crossfaded(first[overlap + index], second[index], index / 2);
+            assert_eq!(mixed[index], expected, "sample {index}");
+        }
+        assert_eq!(decoder.total_duration(), None);
+    }
+
+    #[test]
+    fn a_single_track_repeats_without_a_gap_or_a_fade() {
+        let source = short_source(1, 4_800);
+        let once: Vec<Sample> = source.0[0].samples().collect();
+        let twice: Vec<Sample> = source.decoder().take(2 * once.len()).collect();
+        assert!(twice == [once.as_slice(), once.as_slice()].concat());
     }
 
     fn menu(args: &[String]) -> App {
@@ -221,7 +382,7 @@ mod tests {
         assert_eq!(player.get::<VolumeChannel>().unwrap().0, "ambience");
         assert_eq!(player.get::<BaseVolume>().unwrap().0, level);
         let playback = player.get::<PlaybackSettings>().unwrap();
-        assert!(matches!(playback.mode, PlaybackMode::Loop));
+        assert!(matches!(playback.mode, PlaybackMode::Once));
         assert_eq!(playback.start_position, None);
         assert_eq!(playback.duration, None);
         entity
