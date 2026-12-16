@@ -19,18 +19,18 @@ use bevy::{
     ui_widgets::Activate,
     window::PrimaryWindow,
 };
-use gt_settings::{SetGameValue, Settings, SettingsSystems, settings_closed};
+use gt_settings::{SetGameValue, Settings};
 
 use crate::{
     AppState,
     args::Flags,
-    pause::pause_closed,
     ui_theme::{PILL_RADIUS, UiFont, UiTheme},
     widgets::{self, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX},
 };
 
 use super::{
     BELOW_TOP_ROW_PX, HomeMode, HomeScene, browser,
+    escape::{ClosesOnEscape, despawn_on_escape},
     news::{self, NewsRowView},
     news_fetch::{FetchEnd, FetchRequests, NewsFetch},
     text::HomeText,
@@ -304,15 +304,8 @@ fn add_news_with_cache(app: &mut App, flags: &Flags, cache_path: PathBuf) {
     )
     .add_systems(
         PreUpdate,
-        (
-            close_panel_on_escape
-                .after(InputSystems)
-                .before(SettingsSystems::Actions)
-                .run_if(pause_closed)
-                .run_if(settings_closed())
-                .run_if(any_with_component::<NewsPanel>),
-            scroll_news_panel.after(InputSystems),
-        )
+        scroll_news_panel
+            .after(InputSystems)
             .run_if(in_state(AppState::Home)),
     )
     .add_systems(Last, stop_fetch_on_exit);
@@ -514,20 +507,6 @@ fn respawn_slot(ui: &mut NewsUi, state: &NewsState) {
     spawn_slot(&mut ui.commands, look, state, *ui.slot_top);
 }
 
-/// Esc closes the panel and is spent here, so it does not also reach the pause menu or Settings
-/// (NEWS 3, HARCH 3.26).
-fn close_panel_on_escape(
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    panels: Query<Entity, With<NewsPanel>>,
-    mut commands: Commands,
-) {
-    if !keys.just_pressed(KeyCode::Escape) {
-        return;
-    }
-    keys.clear_just_pressed(KeyCode::Escape);
-    clear_panels(&mut commands, &panels);
-}
-
 /// A quit stops the worker before its next request (NEWS 6).
 fn stop_fetch_on_exit(mut exits: MessageReader<AppExit>, fetch: Res<NewsFetch>) {
     if exits.read().next().is_some() {
@@ -635,10 +614,12 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
         .spawn((
             NewsPanel,
             HomeScene,
+            ClosesOnEscape,
             GlobalZIndex(NEWS_LAYER + 1),
             widgets::panel_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
         ))
+        .observe(despawn_on_escape)
         .id();
     log_shown(shown);
     commands.entity(root).with_children(|panel| {
@@ -976,6 +957,8 @@ mod tests {
     use gt_settings::SettingsOpen;
 
     use super::*;
+    use crate::home::escape;
+    use crate::home::library::{LibraryPanel, OpenLibrary};
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, base_app, key, launch_app_with, tap};
     use crate::ui_theme::add_ui_theme;
@@ -1015,6 +998,7 @@ mod tests {
         add_ui_theme(&mut app);
         app.insert_state(AppState::Loading);
         app.insert_resource(HomeText::builtin().expect("the home text"));
+        escape::add_escape(&mut app);
         add_news(&mut app, &flags_for(args));
         // Bevy runs the first state's OnEnter before PreStartup installs the theme, so the app
         // starts loading and enters Home on the next frame, as the game does.
@@ -1602,6 +1586,53 @@ mod tests {
             MatchPhase::PauseMenu,
             "Esc pauses with no panel"
         );
+    }
+
+    /// The real Home route with the digest's panel open from the first visit.
+    fn launched_on_the_news(label: &str) -> (App, Scratch) {
+        let scratch = panel_scratch(label);
+        stage_digest(&scratch, &WORLD_FIXTURE_IDS, day_of(news::now_s()));
+        let mut app = launch_app_with(&scratch, &[], |_| {});
+        app.update();
+        assert!(has_news_panel(&mut app), "the first visit opens the panel");
+        (app, scratch)
+    }
+
+    fn open_the_library(app: &mut App) {
+        app.world_mut().trigger(OpenLibrary { card: None });
+        app.update();
+        assert_eq!(count::<LibraryPanel>(app), 1);
+    }
+
+    #[test]
+    fn esc_closes_the_library_opened_over_the_news_first() {
+        let (mut app, _scratch) = launched_on_the_news("library-last");
+        open_the_library(&mut app);
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(count::<LibraryPanel>(&mut app), 0);
+        assert!(has_news_panel(&mut app));
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(!has_news_panel(&mut app));
+        assert!(!pause_menu_open(&app), "both presses were spent on panels");
+    }
+
+    #[test]
+    fn esc_closes_the_news_opened_over_the_library_first() {
+        let (mut app, _scratch) = launched_on_the_news("news-last");
+        tap(&mut app, KeyCode::Escape);
+        open_the_library(&mut app);
+        click_news_button(&mut app);
+        assert!(has_news_panel(&mut app));
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(!has_news_panel(&mut app));
+        assert_eq!(count::<LibraryPanel>(&mut app), 1);
+
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(count::<LibraryPanel>(&mut app), 0);
+        assert!(!pause_menu_open(&app), "both presses were spent on panels");
     }
 
     #[test]

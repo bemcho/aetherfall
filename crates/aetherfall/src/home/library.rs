@@ -17,7 +17,6 @@ use af_home::{
     sim::HomeSim,
 };
 use bevy::{
-    input::InputSystems,
     picking::{
         hover::{HoverMap, Hovered},
         pointer::PointerId,
@@ -27,12 +26,12 @@ use bevy::{
     ui_widgets::{Activate, Button, ScrollArea},
 };
 use gt_camera::OrbitCameraMouse;
-use gt_settings::{SettingsSystems, settings_closed};
 
 use super::{
     HomeScene, HomeSystems,
     browser::follow_link,
     driver::{HomeGame, HomeLook, HomePack},
+    escape::{ClosesOnEscape, EscapePressed, despawn_on_escape},
     hud_model::proved_card,
     input::ShelfTool,
     layout::Place,
@@ -43,7 +42,6 @@ use super::{
 use crate::{
     AppState,
     args::Flags,
-    pause::pause_closed,
     ui_feedback::{Interactive, Skin},
     ui_theme::{ButtonLook, PILL_RADIUS, SURFACE_BORDER_PX, UiFont, UiTheme, card_spec, surface},
     widgets,
@@ -81,7 +79,7 @@ const PILL_TEXT_PX: f32 = 12.0;
 const ICON_PX: f32 = 14.0;
 const STROKE_PX: f32 = 1.4;
 
-/// The leads card, with every word it shows; it is spawned again when one changes.
+/// The leads card, with every word it shows; it is written again when one changes.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct LeadsCard {
     subtitle: String,
@@ -132,16 +130,6 @@ fn add_leads_card(app: &mut App) {
         .init_resource::<ShelfTool>()
         .add_systems(OnExit(AppState::Home), forget_the_leads_view)
         .add_systems(
-            PreUpdate,
-            put_the_leads_aside_on_escape
-                .after(InputSystems)
-                .before(SettingsSystems::Actions)
-                .run_if(in_state(AppState::Home))
-                .run_if(pause_closed)
-                .run_if(settings_closed())
-                .run_if(any_with_component::<LeadsCard>),
-        )
-        .add_systems(
             Update,
             (show_the_leads_again_on_a_hall_click, show_the_leads)
                 .chain()
@@ -169,14 +157,9 @@ fn question_at_its_trial(ledger: &Ledger) -> Option<(&QuestionJob, &Project)> {
     Some((question, ledger.projects.get(&question.project)?))
 }
 
-/// Esc hides the card, sending nothing, and is spent here, so it does not also open the pause menu.
-fn put_the_leads_aside_on_escape(
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut view: ResMut<LeadsView>,
-) {
-    if keys.clear_just_pressed(KeyCode::Escape) {
-        view.hidden = true;
-    }
+/// Esc hides the card, sending nothing.
+fn put_the_leads_aside_on_escape(_escape: On<EscapePressed>, mut view: ResMut<LeadsView>) {
+    view.hidden = true;
 }
 
 /// A click on the hall of the question's Bench, or on any hall while the question is stopped,
@@ -224,15 +207,19 @@ fn show_the_leads(
     let wanted = trial
         .filter(|_| !view.hidden)
         .map(|(question, project)| LeadsCard::of(&game.sim, question, project, &look.text));
-    let shown = cards.iter().next().map(|(_, card)| card);
-    if shown == wanted.as_ref() {
+    let shown = cards.iter().next();
+    if shown.map(|(_, card)| card) == wanted.as_ref() {
         return;
     }
-    for (card, _) in &cards {
-        commands.entity(card).despawn();
-    }
-    if let Some(card) = wanted {
-        spawn_leads_card(&mut commands, &theme, &look.text, card);
+    let look = CardLook {
+        theme: &theme,
+        text: &look.text,
+    };
+    match (shown, wanted) {
+        (Some((root, _)), Some(card)) => rewrite_leads_card(&mut commands, &look, root, card),
+        (Some((root, _)), None) => commands.entity(root).despawn(),
+        (None, Some(card)) => spawn_leads_card(&mut commands, &look, card),
+        (None, None) => {}
     }
 }
 
@@ -336,8 +323,7 @@ impl CardLook<'_> {
 }
 
 /// The card takes the pointer, so a click on it never reaches the Table below.
-fn spawn_leads_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText, card: LeadsCard) {
-    let look = CardLook { theme, text };
+fn spawn_leads_card(commands: &mut Commands, look: &CardLook, card: LeadsCard) {
     let root = Node {
         position_type: PositionType::Absolute,
         left: Val::Percent(50.0),
@@ -349,18 +335,33 @@ fn spawn_leads_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText, c
         padding: UiRect::all(Val::Px(CARD_PAD_PX)),
         ..default()
     };
-    commands
+    let root = commands
         .spawn((
             HomeScene,
+            ClosesOnEscape,
             widgets::panel_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(CARD_Z),
         ))
         .insert(Pickable::default())
+        .observe(put_the_leads_aside_on_escape)
+        .id();
+    write_leads_card(commands, look, root, card);
+}
+
+/// New words are no new opening: the card keeps its root, and with it its place in Escape's order.
+fn rewrite_leads_card(commands: &mut Commands, look: &CardLook, root: Entity, card: LeadsCard) {
+    commands.entity(root).despawn_children();
+    write_leads_card(commands, look, root, card);
+}
+
+fn write_leads_card(commands: &mut Commands, look: &CardLook, root: Entity, card: LeadsCard) {
+    commands
+        .entity(root)
         .with_children(|face| {
-            spawn_card_heading(face, &look, &card);
-            spawn_lead_columns(face, &look, &card);
-            spawn_card_footer(face, &look, card.picked.as_deref());
+            spawn_card_heading(face, look, &card);
+            spawn_lead_columns(face, look, &card);
+            spawn_card_footer(face, look, card.picked.as_deref());
         })
         .insert(card);
 }
@@ -572,17 +573,6 @@ fn add_library_panel(app: &mut App, flags: &Flags) {
     app.insert_resource(LibraryPlaytest(flags.agent_playtest))
         .add_observer(open_the_library)
         .add_systems(
-            PreUpdate,
-            close_the_library_on_escape
-                .after(InputSystems)
-                .before(put_the_leads_aside_on_escape)
-                .before(SettingsSystems::Actions)
-                .run_if(in_state(AppState::Home))
-                .run_if(pause_closed)
-                .run_if(settings_closed())
-                .run_if(any_with_component::<LibraryPanel>),
-        )
-        .add_systems(
             Update,
             (
                 stock_the_shelf,
@@ -650,17 +640,6 @@ fn despawn_library(commands: &mut Commands, panels: &Query<Entity, With<LibraryP
     }
 }
 
-/// Esc is spent here, so it neither puts the leads aside nor opens the pause menu.
-fn close_the_library_on_escape(
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    panels: Query<Entity, With<LibraryPanel>>,
-    mut commands: Commands,
-) {
-    if keys.clear_just_pressed(KeyCode::Escape) {
-        despawn_library(&mut commands, &panels);
-    }
-}
-
 fn close_the_library(
     _activate: On<Activate>,
     panels: Query<Entity, With<LibraryPanel>>,
@@ -686,12 +665,14 @@ fn spawn_library(commands: &mut Commands, look: &CardLook, panel: LibraryPanel) 
     commands
         .spawn((
             HomeScene,
+            ClosesOnEscape,
             panel,
             widgets::panel_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(LIBRARY_Z),
         ))
         .insert(Pickable::default())
+        .observe(despawn_on_escape)
         .with_children(|face| {
             spawn_library_heading(face, look);
             spawn_library_columns(face);
@@ -1800,6 +1781,51 @@ mod tests {
         the_card(&mut app);
     }
 
+    fn open_the_library_over(app: &mut App) {
+        app.world_mut().trigger(OpenLibrary { card: None });
+        app.update();
+        assert!(library_is_open(app));
+    }
+
+    fn library_is_open(app: &mut App) -> bool {
+        let world = app.world_mut();
+        let mut panels = world.query_filtered::<(), With<LibraryPanel>>();
+        panels.iter(world).next().is_some()
+    }
+
+    #[test]
+    fn escape_puts_leads_brought_back_over_the_library_aside_first() {
+        let mut app = leads_app(at_the_trial(test_pack()));
+        tap(&mut app, KeyCode::Escape);
+        open_the_library_over(&mut app);
+        click_hall(&mut app, BenchId(0));
+        the_card(&mut app);
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(cards(&mut app).is_empty());
+        assert!(library_is_open(&mut app));
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(!library_is_open(&mut app));
+    }
+
+    #[test]
+    fn leads_rewritten_under_the_library_stay_behind_it_for_escape() {
+        let mut app = leads_app(at_the_trial(test_pack()));
+        open_the_library_over(&mut app);
+        let (pick, _) = pick_buttons(&mut app).remove(0);
+        activate(&mut app, pick);
+        settle(&mut app);
+        assert!(close_button(&mut app).is_some(), "the card shows the pick");
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(!library_is_open(&mut app));
+        the_card(&mut app);
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(cards(&mut app).is_empty());
+    }
+
     #[test]
     fn any_hall_brings_the_card_of_a_stopped_question_back() {
         let mut sim = at_the_trial(test_pack());
@@ -1830,7 +1856,11 @@ mod tests {
         app.world_mut()
             .run_system_once(
                 move |mut commands: Commands, theme: Res<UiTheme>, look: Res<HomeLook>| {
-                    spawn_leads_card(&mut commands, &theme, &look.text, card.clone());
+                    let look = CardLook {
+                        theme: &theme,
+                        text: &look.text,
+                    };
+                    spawn_leads_card(&mut commands, &look, card.clone());
                 },
             )
             .unwrap();
