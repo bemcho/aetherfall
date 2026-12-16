@@ -189,12 +189,13 @@ fn press_row(
 fn release_row_without_picking(
     event: On<PointerRelease>,
     pointers: Option<Res<PointerState>>,
-    holds: Query<(), With<RowHold>>,
+    rows: Query<Entity, ActiveRowHold>,
     mut commands: Commands,
 ) {
-    if pointers.is_none() && event.button == PointerButton::Primary && holds.contains(event.entity)
-    {
-        commands.entity(event.entity).remove::<(Pressed, RowHold)>();
+    if pointers.is_none() && event.button == PointerButton::Primary {
+        for row in &rows {
+            commands.entity(row).remove::<(Pressed, RowHold)>();
+        }
     }
 }
 
