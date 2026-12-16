@@ -1,8 +1,31 @@
 //! Home entry and the Rock City preview.
 
 mod art {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the typed kit handles and LODs are for the deferred pilot"
+        )
+    )]
+    mod assets;
     pub(super) mod glow;
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the validated catalogue, atlases and label offsets await presentation"
+        )
+    )]
+    mod layout;
     pub(super) mod motion;
+    #[cfg(test)]
+    #[expect(
+        dead_code,
+        reason = "pilot preparation and live LOD updates await the retained baseline"
+    )]
+    mod pilot;
+    pub(super) mod registration;
     pub(super) mod surface;
 }
 mod audio;
@@ -116,6 +139,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     driver::add_driver(app, flags);
     escape::add_escape(app);
     ui_toggle::add_ui_toggle(app);
+    art::registration::add(app, flags.data.as_deref());
     cards::add_cards(app);
     scene::add_sealed_case(app);
     views::add_hall_views(app);

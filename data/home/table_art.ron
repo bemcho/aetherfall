@@ -1,0 +1,16 @@
+// M9A T2 pilot. Module bounds and pivots are in (east, south, up) metres.
+// Bounds measured from the POSITION accessors of both shipped GLB tiers.
+(
+    modules: [
+        (id: hall_bay, atlas: Masonry, bounds_m: ((-18, -15, 0), (18, 15, 33)), pivot_m: (0, 0, 0)),
+        (id: tank, atlas: Metal, bounds_m: ((-14, -14, 0), (14, 14, 44)), pivot_m: (0, 0, 0)),
+    ],
+    instances: [
+        // The modeled door faces south at zero yaw.
+        (id: "weigh_house_pilot", module: hall_bay, anchor: Place(WeighHouse),
+            offset_m: (0, 0, 0), yaw_deg: 0, scale: 1),
+        // A pipe spans the gap to the slab so the tank's lower portion clears the south rim.
+        (id: "hanging_tank_pilot", module: tank, anchor: Underside,
+            offset_m: (-270, 380, -74), yaw_deg: 0, scale: 1),
+    ],
+)

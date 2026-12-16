@@ -5,6 +5,7 @@ import json
 import struct
 import subprocess
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,13 @@ CHANNELS = {
     "orm": (145, 134, 1),  # VK_FORMAT_BC7_UNORM_BLOCK, BC7 model, linear
 }
 ATTRIBUTES = {"POSITION": 3, "NORMAL": 3, "TEXCOORD_0": 2, "TANGENT": 4}
+# Pilot catalogue bounds from data/home/table_art.ron, in Bevy XYZ order.
+PILOT_BOUNDS = {
+    "hall_bay": ((-18, 0, -15), (18, 33, 15)),
+    "tank": ((-14, 0, -14), (14, 44, 14)),
+}
+PILOT_DIAMETERS = (39, 40, 41, 51, 52, 53)
+SAMPLES_PER_PIXEL = 8
 
 
 class AuditError(ValueError):
@@ -74,10 +82,15 @@ def accessor(doc, payload, index, width, scalar_type, dtype):
 
 @dataclass
 class MeshAudit:
-    triangles: int
+    positions: np.ndarray
+    faces: np.ndarray
     bounds: np.ndarray
     cells: set
     size: int
+
+    @property
+    def triangles(self):
+        return len(self.faces)
 
 
 def inspect_mesh(path, name, atlas):
@@ -160,7 +173,7 @@ def inspect_mesh(path, name, atlas):
         np.allclose(bounds, [position_accessor["min"], position_accessor["max"]]),
         "glTF bounds do not match vertices",
     )
-    return MeshAudit(len(faces), bounds, {tuple(cell) for cell in cells}, len(data))
+    return MeshAudit(positions, faces, bounds, {tuple(cell) for cell in cells}, len(data))
 
 
 def inspect_texture(path, boundary):
@@ -198,6 +211,75 @@ def checked(path, inspect, *args):
         return inspect(path, *args)
     except (ValueError, KeyError, OSError, struct.error, subprocess.CalledProcessError) as error:
         raise AuditError(f"{path}: {error}") from error
+
+
+def triangle_coverage(triangles, size):
+    """Union of filled triangles sampled at the centres of the raster cells."""
+    width, height = size
+    mask = np.zeros((height, width), dtype=bool)
+    for triangle in triangles:
+        a, b, c = triangle
+        ab, ac = b - a, c - a
+        area = ab[0] * ac[1] - ab[1] * ac[0]
+        if area == 0:
+            continue
+        left, top = np.floor(triangle.min(axis=0)).astype(int)
+        right, bottom = np.ceil(triangle.max(axis=0)).astype(int)
+        y, x = np.ogrid[top:bottom, left:right]
+        inside = np.ones((bottom - top, right - left), dtype=bool)
+        for start, end in ((a, b), (b, c), (c, a)):
+            dx, dy = end - start
+            edge = dx * (y + 0.5 - start[1]) - dy * (x + 0.5 - start[0])
+            inside &= edge * np.sign(area) >= 0
+        mask[top:bottom, left:right] |= inside
+    return mask
+
+
+def pilot_silhouettes(medium, low, bounds, diameter):
+    # Home yaw 0, pitch 60° (camera.rs). Screen Y increases down.
+    pitch = np.deg2rad(60)
+    screen = np.array(((1, 0, 0), (0, -np.cos(pitch), np.sin(pitch)))).T
+    corners = np.array(list(product(*np.asarray(bounds).T))) @ screen
+    # pilot.rs takes the maximum of the two screen spans of all eight corners.
+    scale = diameter * SAMPLES_PER_PIXEL / np.ptp(corners, axis=0).max()
+    triangles = [mesh.positions[mesh.faces] @ screen * scale for mesh in (medium, low)]
+    # Use their shared GLB origin. Pad the joint image to show protrusions from either tier.
+    lower = np.min([tri.min(axis=(0, 1)) for tri in triangles], axis=0)
+    upper = np.max([tri.max(axis=(0, 1)) for tri in triangles], axis=0)
+    origin = (np.floor(lower / SAMPLES_PER_PIXEL) - 1) * SAMPLES_PER_PIXEL
+    end = (np.ceil(upper / SAMPLES_PER_PIXEL) + 1) * SAMPLES_PER_PIXEL
+    size = (end - origin).astype(int)
+    return tuple(triangle_coverage(tri - origin, size) for tri in triangles)
+
+
+def compare_pilots(root, output):
+    from PIL import Image
+
+    output.mkdir(parents=True, exist_ok=True)
+    print("Pilot     Diameter  Medium only  Low only   XOR / union")
+    for name, bounds in PILOT_BOUNDS.items():
+        _, atlas = MODULES[name]
+        medium, low = (
+            checked(root / tier / f"{name}.glb", inspect_mesh, name, atlas)
+            for tier in ("medium", "low")
+        )
+        for diameter in PILOT_DIAMETERS:
+            near, far = pilot_silhouettes(medium, low, bounds, diameter)
+            near_only = (near & ~far).sum()
+            far_only = (far & ~near).sum()
+            union = (near | far).sum()
+            require(union > 0, f"{name}: empty silhouette at {diameter} px")
+            samples = SAMPLES_PER_PIXEL**2
+            print(f"{name:9} {diameter:5} px {near_only / samples:9.2f} px²"
+                  f" {far_only / samples:6.2f} px² {(near_only + far_only) / union:11.2%}")
+
+            # Left to right: medium, low, overlay. Shared pixels use grey.
+            medium_panel = near.astype(np.uint8)
+            low_panel = far.astype(np.uint8) * 2
+            image = Image.fromarray(np.hstack((medium_panel, low_panel, medium_panel + low_panel)))
+            image.putpalette([24, 28, 33, 230, 159, 0, 86, 180, 233, 204, 204, 204])
+            image.save(output / f"{name}-{diameter}px.png")
+    print(f"\nPaired silhouette PNGs: {output.resolve()}")
 
 
 def audit(root):
@@ -258,10 +340,15 @@ def audit(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--pilot-lod", type=Path, metavar="OUT_DIR",
+                        help="compare the hydrated pilot pairs and save PNGs to OUT_DIR")
     args = parser.parse_args()
     try:
-        audit(args.root)
-    except AuditError as error:
+        if args.pilot_lod is None:
+            audit(args.root)
+        else:
+            compare_pilots(args.root, args.pilot_lod)
+    except (AuditError, OSError) as error:
         parser.exit(1, f"Table kit audit failed: {error}\n")
 
 
