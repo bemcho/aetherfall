@@ -25,7 +25,9 @@ use crate::{
     AppState,
     args::Flags,
     ui_theme::{PILL_RADIUS, UiFont, UiTheme},
-    widgets::{self, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX},
+    widgets::{
+        self, Draggable, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX, WindowHeader,
+    },
 };
 
 use super::{
@@ -615,6 +617,7 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
             NewsPanel,
             HomeScene,
             ClosesOnEscape,
+            Draggable("news"),
             GlobalZIndex(NEWS_LAYER + 1),
             widgets::panel_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
@@ -623,7 +626,8 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
         .id();
     log_shown(shown);
     commands.entity(root).with_children(|panel| {
-        panel.spawn(widgets::row()).with_children(|title| {
+        let header = (WindowHeader, widgets::row());
+        panel.spawn(header).with_children(|title| {
             title.spawn(widgets::label(
                 look.theme,
                 view.title,
@@ -962,6 +966,7 @@ mod tests {
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, base_app, key, launch_app_with, tap};
     use crate::ui_theme::add_ui_theme;
+    use crate::widgets::ui_fixtures::{header_of, window_named};
 
     use super::news::fixtures::{
         ARXIV_FOOTER, EUROPE_FOOTERS, HACKER_NEWS_FOOTER, PHYSORG_FOOTER, WORLD_FIXTURE_IDS,
@@ -1499,6 +1504,17 @@ mod tests {
         go_to(&mut app, AppState::Loading);
         go_to(&mut app, AppState::Home);
         assert!(!has_news_panel(&mut app), "the panel opens once a session");
+    }
+
+    #[test]
+    fn the_panel_moves_by_its_title_row() {
+        let (mut app, _scratch, _cache) =
+            open_fixture_panel("header", SourceSet::World, &WORLD_FIXTURE_IDS);
+        let panel = panel_root(&mut app);
+        assert_eq!(window_named(&mut app, "news"), panel);
+        let close = single_marked::<NewsClose>(&mut app);
+        let header = header_of(&mut app, panel);
+        assert_eq!(app.world().get::<ChildOf>(close).unwrap().parent(), header);
     }
 
     #[test]

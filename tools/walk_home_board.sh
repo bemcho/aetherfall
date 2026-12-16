@@ -1,7 +1,8 @@
 #!/bin/sh
 # M11 board walk (R051, M11 Task 12). pwq verify supplies the playtest binary.
 # Replays the staged save board_day8.log and shoots the HUD on day 8, the alert Tab flies to,
-# the Watch Stair with V held, and the Table again once V is released.
+# the Watch Stair with V held, the Table again once V is released, and the Aether panel dragged by
+# its header over a camera that stays put.
 set -eu
 export LC_ALL=C
 
@@ -18,7 +19,8 @@ fi
 # The walker gives the game a private XDG_DATA_HOME at $out/data.
 rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-board-hud_day8.png" "$out/home-board-tab_alert.png" \
-    "$out/home-board-watch_stair.png" "$out/home-board-back_on_table.png"
+    "$out/home-board-watch_stair.png" "$out/home-board-back_on_table.png" \
+    "$out/home-board-board-window-dragged.png"
 
 # board_day8.log has no .hashes beside it, so the replay never pauses: after its last command the
 # clock runs on. At --speed 8 a Home day takes 7.5 s. The shelf placed on day 1 is built at the
@@ -29,6 +31,9 @@ steps='waitlog:Home\s[0-9]+:\sShelfBuilt:90'
 steps="$steps waitlog:Home\s[0-9]+:\sDayBegan\s.\sday:\s8\s:60 sleep:4 shot:hud_day8"
 steps="$steps key:Tab:0.1 sleep:1 shot:tab_alert"
 steps="$steps down:v sleep:1.5 shot:watch_stair up:v sleep:1.5 shot:back_on_table"
+# hud.rs spawn_purse: the Aether row is the panel's header, x 33-219, y 28-42.
+aether_header=80:35
+steps="$steps at:$aether_header sleep:0.2 drag:1:200:100:0.6 sleep:0.5 shot:board-window-dragged"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-board -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
@@ -50,4 +55,22 @@ require_line 'Home [0-9]+: ShelfBuilt'
 require_line 'Home alert shelf_built: '
 require_line 'Home watch stair on'
 require_line 'Home watch stair off'
+# The panel's corner starts at 16, 16; the pointer may end a few pixels off the step's 200 by 100.
+require_line 'Home window aether moved to 2[01][0-9](\.[0-9]+)?, 1[12][0-9](\.[0-9]+)?'
+
+# Table labels are placed by the camera, so the shelf's label holds its pixels only if it held still.
+python3 - "$out/home-board-back_on_table.png" "$out/home-board-board-window-dragged.png" <<'PY'
+import sys
+
+from PIL import Image
+
+GARDEN_SHELF_LABEL = (598, 274, 682, 292)
+
+before, after = (Image.open(path).convert("RGB").crop(GARDEN_SHELF_LABEL) for path in sys.argv[1:])
+if len(before.getcolors(maxcolors=before.width * before.height)) < 8:
+    raise SystemExit("home-board: no Garden shelf label where the camera check reads it")
+if before.tobytes() != after.tobytes():
+    raise SystemExit("home-board: the camera moved while the Aether panel was dragged")
+PY
+printf 'home-board: the Aether panel moved by its header and the camera did not\n'
 printf 'home-board: ShelfBuilt event and alert, Watch Stair on and off\n'

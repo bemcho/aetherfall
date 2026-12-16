@@ -20,7 +20,7 @@ use bevy::{
     picking::events::PointerClick,
     prelude::*,
     text::LineBreak,
-    ui::{ComputedUiRenderTargetInfo, UiGlobalTransform, UiSystems},
+    ui::{ComputedUiRenderTargetInfo, UiSystems},
     ui_widgets::{Activate, Button},
 };
 use gt_hud::Notice;
@@ -43,7 +43,7 @@ use crate::{
     ui_theme::{
         DISABLED_TEXT, FOCUS_RING_PX, RADIUS_BUTTON_PX, SURFACE_BORDER_PX, UiFont, UiTheme,
     },
-    widgets::{self, Corner},
+    widgets::{self, Corner, Draggable, MODAL_LAYER, WindowHeader},
 };
 
 pub(super) const BOARD_MEASURES: [Measure; 3] = [Measure::Hearth, Measure::Guard, Measure::Accord];
@@ -308,6 +308,7 @@ fn spawn_start_card(
             StartCardPlaceholder,
             widgets::panel_at(node),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
+            GlobalZIndex(MODAL_LAYER),
             children![widgets::label(
                 theme,
                 text.line("placeholder.start_card"),
@@ -506,9 +507,11 @@ fn spawn_purse(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         HomeHud,
         DespawnOnExit(AppState::Home),
         widgets::panel(Corner::TopLeft),
+        Draggable("aether"),
         children![
             (
                 HomeHud,
+                WindowHeader,
                 widgets::row(),
                 children![
                     (
@@ -593,10 +596,12 @@ fn spawn_board(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             HomeHud,
             DespawnOnExit(AppState::Home),
             widgets::panel(Corner::TopRight),
+            Draggable("board"),
         ))
         .id();
     commands.spawn((
         HomeHud,
+        WindowHeader,
         widgets::label(
             theme,
             text.line("board.title"),
@@ -674,11 +679,13 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             DocketPanel,
             DespawnOnExit(AppState::Home),
             widgets::panel(Corner::Left),
+            Draggable("docket"),
         ))
         .id();
     commands.entity(panel).with_children(|body| {
         body.spawn((
             HomeHud,
+            WindowHeader,
             widgets::row(),
             children![
                 (
@@ -715,10 +722,12 @@ fn spawn_stack(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             StackPanel,
             DespawnOnExit(AppState::Home),
             widgets::panel_at(stack_panel_node()),
+            Draggable("covenants"),
         ))
         .id();
     commands.spawn((
         HomeHud,
+        WindowHeader,
         widgets::label(
             theme,
             text.line("stack.title"),
@@ -1240,29 +1249,22 @@ fn sync_docket_days(
     }
 }
 
-/// Holds the alerts bar, which `hud_alerts` centres on the window, clear of the Docket. The alerts
-/// that do not fit beside the newest ones wrap to rows below them, and the bar grows upward.
+/// Holds the alerts bar, which `hud_alerts` centres on the window, clear of the Docket's own place,
+/// wherever the player has dragged it. The alerts that do not fit beside the newest ones wrap to
+/// rows below them, and the bar grows upward.
 fn fit_alerts_beside_the_docket(
-    dockets: Query<
-        (
-            &ComputedNode,
-            &UiGlobalTransform,
-            &ComputedUiRenderTargetInfo,
-        ),
-        With<DocketPanel>,
-    >,
+    dockets: Query<(&ComputedNode, &ComputedUiRenderTargetInfo), With<DocketPanel>>,
     alerts: Query<&ChildOf, With<AlertButton>>,
     mut nodes: Query<&mut Node>,
 ) {
-    let (Ok((docket, centre, window)), Some(alert)) = (dockets.single(), alerts.iter().next())
-    else {
+    let (Ok((docket, window)), Some(alert)) = (dockets.single(), alerts.iter().next()) else {
         return;
     };
     let Ok(mut bar) = nodes.get_mut(alert.parent()) else {
         return;
     };
     let docket_right_px =
-        (centre.translation.x + docket.size().x / 2.0) * docket.inverse_scale_factor();
+        widgets::PANEL_MARGIN_PX + docket.size().x * docket.inverse_scale_factor();
     let fitted = Node {
         max_width: Val::Px(centred_width_px(window.logical_size().x, docket_right_px)),
         flex_wrap: FlexWrap::Wrap,
@@ -1483,26 +1485,17 @@ mod tests {
     };
     use af_sim::{fixed::AETHER60_PER_AETHER, ids::Faction};
     use bevy::{
-        asset::AssetEventSystems,
-        camera::{
-            CameraPlugin, CameraProjection, CameraUpdateSystems, NormalizedRenderTarget,
-            RenderTarget, visibility::update_frusta,
-        },
-        image::{ImagePlugin, TextureAtlasPlugin},
+        camera::{CameraProjection, NormalizedRenderTarget, RenderTarget},
         input::ButtonState,
-        mesh::MeshPlugin,
         picking::{
-            DefaultPickingPlugins,
             backend::HitData,
             events::{Pointer, PointerClick},
             pointer::{Location, PointerButton, PointerId},
         },
-        render::{camera::camera_system, texture::ManualTextureViews},
-        text::{FontSize, FontSource, TextPlugin},
+        text::{FontSize, FontSource},
         time::TimeUpdateStrategy,
-        ui::{IsDefaultUiCamera, UiPlugin},
+        ui::IsDefaultUiCamera,
         ui_widgets::Activate,
-        window::ExitCondition,
     };
 
     use super::*;
@@ -1524,6 +1517,13 @@ mod tests {
         },
         tests::{FRAME, Scratch, base_app, key, launch_app_with},
         ui_theme::{CONTROL_LABEL_PADDING, add_ui_theme},
+        widgets::{
+            add_widgets,
+            ui_fixtures::{
+                SCREEN, add_ui_layout, drag, header_of, open_the_screen, rect_on_screen,
+                window_named,
+            },
+        },
     };
 
     #[derive(Component)]
@@ -1899,7 +1899,7 @@ mod tests {
     }
 
     #[test]
-    fn every_home_hud_node_is_marked_and_layout_nodes_ignore_the_pointer() {
+    fn every_home_hud_node_is_marked_and_only_headers_and_buttons_take_the_pointer() {
         let mut app = home_app_with(staged(Staged::DayOneWork));
         app.update();
         let world = app.world_mut();
@@ -1930,10 +1930,15 @@ mod tests {
                 "{entity:?} is marked"
             );
             if world.get::<Button>(entity).is_none() {
+                let wanted = if world.get::<WindowHeader>(entity).is_some() {
+                    Pickable::default()
+                } else {
+                    Pickable::IGNORE
+                };
                 assert_eq!(
                     world.get::<Pickable>(entity),
-                    Some(&Pickable::IGNORE),
-                    "{entity:?} ignores the pointer"
+                    Some(&wanted),
+                    "only a window's header takes the pointer, not {entity:?}"
                 );
             }
             if let Some(children) = world.get::<Children>(entity) {
@@ -2157,8 +2162,6 @@ mod tests {
         );
     }
 
-    const SCREEN: UVec2 = UVec2::new(1280, 720);
-
     /// The HUD over `sim`, laid out by Bevy's UI at `SCREEN` with the theme's own fonts.
     fn laid_out_hud(sim: HomeSim) -> App {
         let mut app = home_app_mounting(sim, |app| {
@@ -2173,32 +2176,6 @@ mod tests {
         load_theme_fonts(&mut app);
         settle_layout(&mut app);
         app
-    }
-
-    /// Bevy's UI layout with its render-side camera update, without a window or a GPU.
-    fn add_ui_layout(app: &mut App) {
-        app.add_plugins((
-            WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            },
-            CameraPlugin,
-            ImagePlugin::default(),
-            TextureAtlasPlugin,
-            MeshPlugin,
-            TextPlugin,
-            UiPlugin,
-            DefaultPickingPlugins,
-        ))
-        .init_resource::<ManualTextureViews>()
-        .add_systems(
-            PostUpdate,
-            camera_system
-                .in_set(CameraUpdateSystems)
-                .before(AssetEventSystems)
-                .before(update_frusta),
-        );
     }
 
     /// Reads the theme's fonts at once, so the layout does not wait for asset I/O.
@@ -2401,6 +2378,111 @@ mod tests {
         assert_eq!(alerts.len(), 1);
         let middle = SCREEN.as_vec2().x / 2.0;
         assert!((alerts[0].center().x - middle).abs() <= 1.0, "{alerts:?}");
+    }
+
+    /// The HUD over `sim` on a screen with a pointer.
+    fn hud_on_screen(sim: HomeSim) -> (App, Entity) {
+        let mut app = home_app_mounting(sim, |app| {
+            add_ui_layout(app);
+            add_widgets(app);
+            add_hud(app);
+        });
+        let screen = open_the_screen(&mut app);
+        load_theme_fonts(&mut app);
+        settle_layout(&mut app);
+        (app, screen)
+    }
+
+    fn header_point(app: &mut App, window: Entity) -> Vec2 {
+        let header = header_of(app, window);
+        rect_on_screen(app, header).center()
+    }
+
+    fn assert_moved(app: &App, window: Entity, before: Rect, by: Vec2) {
+        let now = rect_on_screen(app, window);
+        assert!(
+            (now.min - before.min - by).abs().max_element() <= 1.0,
+            "{before:?} moved by {by} is not {now:?}"
+        );
+    }
+
+    #[test]
+    fn each_hud_panel_follows_a_drag_of_its_header() {
+        let (mut app, screen) = hud_on_screen(staged_save("say_people_win"));
+        for (name, by) in [
+            ("aether", Vec2::new(200.0, 100.0)),
+            ("docket", Vec2::new(300.0, 50.0)),
+            ("board", Vec2::new(-200.0, 100.0)),
+            ("covenants", Vec2::new(-100.0, 150.0)),
+        ] {
+            let window = window_named(&mut app, name);
+            let before = rect_on_screen(&app, window);
+            let from = header_point(&mut app, window);
+            drag(&mut app, screen, from, by);
+            assert_moved(&app, window, before, by);
+        }
+    }
+
+    #[test]
+    fn the_alerts_bar_moves_by_its_face_and_stays_there_when_it_is_built_again() {
+        let (mut app, screen) = hud_on_screen(staged_save("gate_planet"));
+        raise_alerts(&mut app, &GATE_ALERTS[..1]);
+        settle_layout(&mut app);
+        let bar = window_named(&mut app, "alerts");
+        let before = rect_on_screen(&app, bar);
+        let left_of_the_button = Vec2::new(before.min.x + 5.0, before.center().y);
+        let by = Vec2::new(0.0, -120.0);
+        drag(&mut app, screen, left_of_the_button, by);
+        assert_moved(&app, bar, before, by);
+
+        raise_alerts(&mut app, &GATE_ALERTS[..1]);
+        settle_layout(&mut app);
+        let again = window_named(&mut app, "alerts");
+        assert_ne!(again, bar, "a new alert builds the bar again");
+        assert_moved(&app, again, before, by);
+    }
+
+    #[test]
+    fn home_entered_again_shows_its_windows_at_their_own_places() {
+        let (mut app, screen) = hud_on_screen(staged(Staged::DayOneWork));
+        let window = window_named(&mut app, "aether");
+        let own_place = rect_on_screen(&app, window);
+        let from = header_point(&mut app, window);
+        let by = Vec2::new(200.0, 100.0);
+        drag(&mut app, screen, from, by);
+        assert_moved(&app, window, own_place, by);
+
+        for state in [AppState::Menu, AppState::Home] {
+            app.world_mut()
+                .resource_mut::<NextState<AppState>>()
+                .set(state);
+            app.update();
+        }
+        settle_layout(&mut app);
+        let window = window_named(&mut app, "aether");
+        assert_eq!(rect_on_screen(&app, window), own_place);
+    }
+
+    #[test]
+    fn a_drag_leaves_the_home_clock_and_its_hash_alone() {
+        let after_a_drag_of = |by: Vec2| {
+            let (mut app, screen) = hud_on_screen(staged(Staged::DayOneWork));
+            app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+            let before = live_game(&app).sim.tick();
+            let window = window_named(&mut app, "aether");
+            let from = header_point(&mut app, window);
+            drag(&mut app, screen, from, by);
+            for _ in 0..40 {
+                app.update();
+            }
+            let sim = &live_game(&app).sim;
+            assert!(sim.tick() > before, "the clock runs");
+            (sim.tick(), sim.state_hash())
+        };
+        assert_eq!(
+            after_a_drag_of(Vec2::new(200.0, 100.0)),
+            after_a_drag_of(Vec2::ZERO)
+        );
     }
 
     fn live_game(app: &App) -> &HomeGame {

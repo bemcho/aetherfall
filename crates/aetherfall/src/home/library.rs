@@ -44,7 +44,7 @@ use crate::{
     args::Flags,
     ui_feedback::{Interactive, Skin},
     ui_theme::{ButtonLook, PILL_RADIUS, SURFACE_BORDER_PX, UiFont, UiTheme, card_spec, surface},
-    widgets,
+    widgets::{self, Draggable, WindowHeader},
 };
 
 // Look values from MOCK TrialLeads: the card's width, the gap between its columns and their
@@ -342,6 +342,7 @@ fn spawn_leads_card(commands: &mut Commands, look: &CardLook, card: LeadsCard) {
             widgets::panel_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(CARD_Z),
+            Draggable("leads"),
         ))
         .insert(Pickable::default())
         .observe(put_the_leads_aside_on_escape)
@@ -367,7 +368,10 @@ fn write_leads_card(commands: &mut Commands, look: &CardLook, root: Entity, card
 }
 
 fn spawn_card_heading(face: &mut ChildSpawnerCommands, look: &CardLook, card: &LeadsCard) {
-    face.spawn(look.title(look.text.line("leads_title"), TITLE_PX));
+    face.spawn((
+        WindowHeader,
+        look.title(look.text.line("leads_title"), TITLE_PX),
+    ));
     face.spawn(look.body(&card.subtitle));
     spawn_wrapped(face, look.quiet(look.text.line("leads_intro")));
     face.spawn(look.quiet(&card.progress));
@@ -670,6 +674,7 @@ fn spawn_library(commands: &mut Commands, look: &CardLook, panel: LibraryPanel) 
             widgets::panel_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(LIBRARY_Z),
+            Draggable("library"),
         ))
         .insert(Pickable::default())
         .observe(despawn_on_escape)
@@ -690,7 +695,7 @@ fn spawn_library_heading(face: &mut ChildSpawnerCommands, look: &CardLook) {
         flex_grow: 1.0,
         ..default()
     };
-    face.spawn((bar, Pickable::IGNORE)).with_children(|bar| {
+    face.spawn((WindowHeader, bar)).with_children(|bar| {
         bar.spawn(look.title(look.text.line("library.title"), TITLE_PX));
         bar.spawn(look.quiet(look.text.line("library.place")));
         bar.spawn((gap, Pickable::IGNORE));
@@ -1585,6 +1590,7 @@ mod tests {
             home_app_mounting, reach_tick,
         },
         tests::tap,
+        widgets::ui_fixtures::{header_of, window_named},
     };
 
     const DEFAULT_LINE: &str =
@@ -1662,6 +1668,16 @@ mod tests {
         let mut pack = test_pack();
         pack.cards.retain(|card| card.id != id);
         pack
+    }
+
+    #[test]
+    fn the_leads_card_moves_by_its_title() {
+        let mut app = leads_app(at_the_trial(test_pack()));
+        let card = the_card(&mut app);
+        assert_eq!(window_named(&mut app, "leads"), card);
+        let header = header_of(&mut app, card);
+        let title = app.world().resource::<HomeLook>().text.line("leads_title");
+        assert_eq!(app.world().get::<Text>(header).unwrap().0, title);
     }
 
     #[test]
@@ -1935,6 +1951,7 @@ mod panel_tests {
             live_home_app,
         },
         tests::{Scratch, tap},
+        widgets::ui_fixtures::{header_of, window_named},
     };
 
     const CLASSIC: &str = "Real science: a classic on a related question";
@@ -2421,6 +2438,17 @@ mod panel_tests {
         let world = app.world_mut();
         let mut cameras = world.query::<&OrbitCamera>();
         cameras.single(world).unwrap().0.distance
+    }
+
+    #[test]
+    fn the_library_moves_by_its_title_bar() {
+        let mut app = library_app(day_one());
+        open_on(&mut app, None);
+        let panel = only::<LibraryPanel>(&mut app);
+        assert_eq!(window_named(&mut app, "library"), panel);
+        let close = only::<CloseLibrary>(&mut app);
+        let header = header_of(&mut app, panel);
+        assert_eq!(app.world().get::<ChildOf>(close).unwrap().parent(), header);
     }
 
     #[test]
