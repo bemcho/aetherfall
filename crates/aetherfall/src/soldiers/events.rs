@@ -823,6 +823,70 @@ mod soldiers_events {
     }
 
     #[test]
+    fn interleaved_volleys_veto_origins_only_for_the_hand_hit_by_a_concealed_shooter() {
+        let a = FRIEND;
+        let b = SquadId(4);
+        let b_first = SquadId(6);
+        let b_last = SquadId(5);
+        let shooter = |x, visible| HandSample {
+            at: Pos3 {
+                x: metres(x),
+                ..Pos3::default()
+            },
+            ..hand(Seat::East, 5, visible)
+        };
+        let last = shooter(40, true);
+        let step = |tick, living_a, living_b| {
+            sample(
+                tick,
+                &[
+                    (a, hand(Seat::West, living_a, true)),
+                    (b, hand(Seat::West, living_b, true)),
+                    (ENEMY, shooter(10, true)),
+                    (OTHER, shooter(20, false)),
+                    (b_first, shooter(30, true)),
+                    (b_last, last),
+                ],
+            )
+        };
+        let before = step(10, 5, 4);
+        let after = step(11, 3, 1);
+
+        for (a_first, a_last) in [(ENEMY, OTHER), (OTHER, ENEMY)] {
+            let mut accounting = CasualtyEvents::default();
+            accounting.capture(
+                &before,
+                &after,
+                &[
+                    volley(b_first, b),
+                    volley(a_first, a),
+                    volley(b_last, b),
+                    volley(a_last, a),
+                ],
+            );
+            let batches: Vec<_> = accounting.drain().collect();
+            assert_eq!(batches.len(), 1);
+            let batch = &batches[0];
+            assert_eq!(batch.tick, 10);
+            assert_eq!(batch.changes.len(), 5);
+            assert_eq!(
+                falls(batch)
+                    .map(|fall| (fall.squad, fall.slot, fall.impact_from))
+                    .collect::<Vec<_>>(),
+                [
+                    (a, 4, None),
+                    (a, 3, None),
+                    (b, 3, Some(last.at)),
+                    (b, 2, Some(last.at)),
+                    (b, 1, Some(last.at)),
+                ],
+                "first shooter at A: {a_first:?}"
+            );
+            assert_eq!(accounting.drain().count(), 0);
+        }
+    }
+
+    #[test]
     fn a_skipped_step_repeated_capture_or_tick_gap_spends_nothing() {
         let five = hand(Seat::West, 5, true);
         let before = sample(5, &[(FRIEND, five)]);
