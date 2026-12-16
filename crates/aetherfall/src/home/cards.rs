@@ -2675,7 +2675,7 @@ mod tests {
         tests::{mouse, tap},
         widgets::{
             add_widgets,
-            ui_fixtures::{self, drag, header_of, open_the_screen},
+            ui_fixtures::{self, drag, header_of, load_theme_fonts, open_the_screen},
         },
     };
 
@@ -3645,8 +3645,9 @@ mod tests {
     const WALK_FIRST_ROW_CLICK: Vec2 = Vec2::new(640.0, 300.0);
     const WALK_CLOSE_CLICK: Vec2 = Vec2::new(640.0, 460.0);
 
-    /// Lays the UI out for a 1280 x 720 screen, without a window or a GPU. The theme's fonts are
-    /// not loaded, so texts take no room: assert only on what their size does not move.
+    /// Lays the UI out for a 1280 x 720 screen, without a window or a GPU. The theme's fonts come
+    /// from the asset server on any frame, so texts may or may not take room yet: assert only on
+    /// what their size does not move.
     fn add_ui_layout(app: &mut App) {
         app.add_plugins((
             WindowPlugin {
@@ -3713,6 +3714,7 @@ mod tests {
         });
         add_cards(&mut app);
         let screen = open_the_screen(&mut app);
+        load_theme_fonts(&mut app);
         frames(&mut app, 3);
         let before = the_rect::<CloseDialog>(&mut app);
         let on_the_title = Vec2::new(before.center().x, before.min.y + CARD_PAD_PX + 10.0);
