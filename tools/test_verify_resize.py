@@ -20,18 +20,20 @@ SHOTS = {
 }
 STEPS = {
     "resize": (
-        "sleep:2 key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:0.5 shot:before "
+        "sleep:2 at:0:0 key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:0.5 shot:before "
         "key:Down:0.1 key:Right:0.1 key:Right:0.1 key:Right:0.1 sleep:0.4 key:Down:0.1 "
-        "key:Down:0.1 key:Down:0.1 key:Return:0.1 sleep:1 shot:after-apply key:Up:0.1 "
-        "key:Return:0.1 sleep:0.5 shot:kept key:Escape:0.1 sleep:0.5 key:Escape:0.1 "
+        "key:Down:0.1 key:Down:0.1 key:Return:0.1 "
+        r"waitlog:Display\ssettings.*mode=windowed\ssize=1920x1080\swindow=1920x1080$:15 "
+        "sleep:0.5 shot:after-apply key:Up:0.1 key:Return:0.1 sleep:0.5 shot:kept "
+        "key:Escape:0.1 sleep:0.5 key:Escape:0.1 "
         "sleep:0.5 shot:resumed"
     ),
     "restart": (
-        "sleep:2 shot:match key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 "
+        "sleep:2 at:0:0 shot:match key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 "
         "sleep:1 shot:settings"
     ),
 }
-FORWARDED = ("-T", "90", "-e", "a value with spaces", "-f")
+FORWARDED = ("-T", "90", "-e", "a value with spaces", "-g")
 
 WALKER = r'''#!/usr/bin/env python3
 import json
@@ -47,9 +49,14 @@ args = sys.argv[1:]
 tag = args[args.index("-t") + 1]
 tree = Path(args[args.index("-c") + 1])
 out = tree / "target/playtest" / f"walk-{tag}"
-settings = out / "data/aetherfall/settings.txt"
+assert not os.environ.get("ROADSIDE_WALK_OUT"), "use the walker's tagged output directories"
+assert Path(os.environ["XDG_DATA_HOME"]) == out / "data"
+assert Path(os.environ["XDG_CONFIG_HOME"]) == out / "config"
+settings = Path(os.environ["XDG_DATA_HOME"]) / "aetherfall/settings.txt"
 settings.parent.mkdir(parents=True, exist_ok=True)
 (out / "args.json").write_text(json.dumps(args))
+with (tree / "walks.txt").open("a") as calls:
+    calls.write(tag + "\n")
 
 saved = os.environ["FAKE_SAVED"]
 if tag == "resize":
@@ -61,7 +68,35 @@ else:
 if os.environ["FAKE_SETTINGS_STAGE"] == tag:
     key = os.environ["FAKE_SETTINGS_KEY"]
     saved = "".join(line for line in saved.splitlines(keepends=True) if not line.startswith(key + " = "))
-settings.write_text(saved)
+
+fault = os.environ["FAKE_WALK_FAULT"] if tag == os.environ["FAKE_WALK_STAGE"] else ""
+if fault != "missing-save":
+    settings.write_text(saved)
+
+def trace(size):
+    return f"Display settings: file={settings} mode=windowed size={size} window={size}\n"
+
+log = "INFO Agent playtest quit shortcut: F12\nINFO Home ready\n"
+if fault == "battle":
+    log += "INFO Game ready\n"
+if tag == "resize":
+    log += trace("1280x720")
+if fault != "missing-display":
+    log += trace("1920x1080")
+if fault == "wrong-mode":
+    log = log.replace("mode=windowed", "mode=borderless")
+if fault == "wrong-size":
+    log = log.replace("size=1920x1080", "size=1280x720")
+if fault == "wrong-client":
+    log = log.replace("window=1920x1080", "window=1280x720")
+if fault == "wrong-path":
+    log = log.replace(str(settings), "/personal/settings.txt")
+if fault == "fallback-then-correct":
+    log += trace("1280x720") + trace("1920x1080")
+if fault != "missing-log":
+    (out / "game.log").write_text(log)
+if fault == "exit":
+    sys.exit(7)
 
 for step in args[args.index("-i") + 1].split():
     if not step.startswith("shot:"):
@@ -99,8 +134,17 @@ class VerifyResizeTests(unittest.TestCase):
         walk.parent.mkdir(parents=True)
         walk.write_text(WALKER)
         walk.chmod(0o755)
+        self.personal_data = Path(scratch.name) / "personal data"
+        self.personal_config = Path(scratch.name) / "personal config"
+        for folder in (self.personal_data, self.personal_config):
+            settings = folder / "aetherfall/settings.txt"
+            settings.parent.mkdir(parents=True)
+            settings.write_text("personal settings\n")
+        self.foreign_walk = Path(scratch.name) / "unrelated walk"
         self.env = dict(
             os.environ, PWQ_TREE=str(self.tree), DF_FACTORY=str(factory), FAKE_SAVED=SAVED,
+            ROADSIDE_WALK_OUT=str(self.foreign_walk), XDG_DATA_HOME=str(self.personal_data),
+            XDG_CONFIG_HOME=str(self.personal_config), FAKE_WALK_STAGE="", FAKE_WALK_FAULT="",
             FAKE_SHOT="", FAKE_SHOT_FAULT="", FAKE_SETTINGS_STAGE="", FAKE_SETTINGS_KEY="",
         )
 
@@ -110,11 +154,21 @@ class VerifyResizeTests(unittest.TestCase):
     def shot(self, name):
         return self.output(name.split("-", 1)[0]) / f"{name}.png"
 
-    def run_probe(self, **faults):
+    def run_probe(self, *walk_args, **faults):
         return subprocess.run(
-            ["bash", SCRIPT, *FORWARDED], cwd=self.tree, env=self.env | faults,
+            ["bash", SCRIPT, *walk_args], cwd=self.tree, env=self.env | faults,
             capture_output=True, text=True, timeout=15,
         )
+
+    def assert_walk_args(self, *forwarded):
+        for tag, steps in STEPS.items():
+            with self.subTest(tag=tag):
+                out = self.output(tag)
+                self.assertEqual(json.loads((out / "args.json").read_text()), [
+                    "-t", tag, "-c", str(self.tree), "-b", "target/playtest/aetherfall",
+                    "-S", "2560x1440", "-r", "Home ready", "-i", steps, *forwarded, "--",
+                ])
+        self.assertEqual((self.tree / "walks.txt").read_text(), "resize\nrestart\n")
 
     def assert_shot_rejected(self, result, name, reason):
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -132,20 +186,33 @@ class VerifyResizeTests(unittest.TestCase):
         result = self.run_probe()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        for tag, steps in STEPS.items():
+        self.assert_walk_args()
+        for tag in STEPS:
             with self.subTest(tag=tag):
                 out = self.output(tag)
-                self.assertEqual(json.loads((out / "args.json").read_text()), [
-                    "-t", tag, "-c", str(self.tree), "-b", "target/playtest/aetherfall",
-                    "-S", "2560x1440", "-r", "Game ready", "-i", steps, *FORWARDED,
-                    "--", "--skip-menu", "--scenario", "data/scenarios/skeleton.ron",
-                ])
-                self.assertEqual((out / "data/aetherfall/settings.txt").read_text(), SAVED)
+                self.assertEqual((out / "data/aetherfall/settings.txt").read_bytes(), SAVED.encode())
                 self.assertEqual((out / f"{tag}-extra.png").read_bytes(), b"unrelated capture")
                 self.assertEqual((out / "other.log").read_text(), "unrelated log\n")
-        self.assertEqual((self.output("restart") / "settings-on-entry.txt").read_text(), SAVED)
+        self.assertEqual((self.output("restart") / "settings-on-entry.txt").read_bytes(), SAVED.encode())
+        self.assertFalse(self.foreign_walk.exists())
+        for folder in (self.personal_data, self.personal_config):
+            self.assertEqual((folder / "aetherfall/settings.txt").read_text(), "personal settings\n")
         for name, (width, height) in SHOTS.items():
             self.assertIn(f"{self.shot(name)}: {width}x{height}", result.stdout)
+
+    def test_forwards_walker_options_without_game_args(self):
+        result = self.run_probe(*FORWARDED)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_walk_args(*FORWARDED)
+
+    def test_refuses_match_or_launcher_overrides(self):
+        for args in (("-f",), ("--", "--skip-menu"), ("-b", "another-binary")):
+            with self.subTest(args=args):
+                result = self.run_probe(*args)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.tree / "walks.txt").exists())
 
     def test_rejects_missing_capture(self):
         name = "resize-after-apply"
@@ -191,6 +258,58 @@ class VerifyResizeTests(unittest.TestCase):
                     self.assertNotIn(".png:", result.stdout)
                     if tag == "resize":
                         self.assertFalse((self.output("restart") / "args.json").exists())
+
+    def test_rejects_stale_settings_if_resize_does_not_save(self):
+        settings = self.output("resize") / "data/aetherfall/settings.txt"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(SAVED)
+
+        result = self.run_probe(FAKE_WALK_STAGE="resize", FAKE_WALK_FAULT="missing-save")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Expected saved windowed 1920x1080", result.stderr)
+        self.assertFalse(settings.exists())
+        self.assertFalse(self.output("restart").exists())
+
+    def test_requires_fresh_restart_display_trace(self):
+        log = self.output("restart") / "game.log"
+        log.parent.mkdir(parents=True)
+        settings = log.parent / "data/aetherfall/settings.txt"
+        log.write_text(
+            "INFO Agent playtest quit shortcut: F12\nINFO Home ready\n"
+            f"Display settings: file={settings} mode=windowed size=1920x1080 window=1920x1080\n"
+        )
+
+        result = self.run_probe(FAKE_WALK_STAGE="restart", FAKE_WALK_FAULT="missing-log")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Missing Home walk log", result.stderr)
+        self.assertFalse(log.exists())
+
+        result = self.run_probe(FAKE_WALK_STAGE="restart", FAKE_WALK_FAULT="missing-display")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Missing restart display trace", result.stderr)
+
+    def test_rejects_wrong_restart_display_even_with_correct_saved_values_and_pngs(self):
+        for fault in ("wrong-mode", "wrong-size", "wrong-client", "wrong-path", "fallback-then-correct"):
+            with self.subTest(fault=fault):
+                result = self.run_probe(FAKE_WALK_STAGE="restart", FAKE_WALK_FAULT=fault)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("observed Display settings:", result.stderr)
+
+    def test_rejects_leaving_home_or_failing_to_exit_cleanly(self):
+        result = self.run_probe(FAKE_WALK_STAGE="resize", FAKE_WALK_FAULT="battle")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Expected Home readiness and the F12 quit shortcut", result.stderr)
+        self.assertFalse(self.output("restart").exists())
+
+        result = self.run_probe(FAKE_WALK_STAGE="resize", FAKE_WALK_FAULT="exit")
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertFalse(self.output("restart").exists())
 
 
 if __name__ == "__main__":

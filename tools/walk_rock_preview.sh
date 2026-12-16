@@ -7,6 +7,7 @@ tag=rock-preview
 size=1280x720
 out="$tree/target/playtest/walk-$tag"
 log="$out/game.log"
+font_report="$out/font-audit.txt"
 tools_dir=$(dirname "$0")
 startup_shots='home-warmup-early home-warmup-later home-start home-start-later'
 
@@ -45,11 +46,12 @@ steps="$steps
 key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
 sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2"
 
-# A reused output directory can still contain screenshots from a prior run.
+# A reused output directory can still contain evidence from a prior run.
+rm -f -- "$font_report"
 started=$(mktemp)
 trap 'rm -f -- "$started"' EXIT
 # Let the Table-specific check judge startup, including any early black frame.
-ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+ROADSIDE_WALK_OUT= AF_FONT_AUDIT=1 NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" \
     -r 'Home ready' -F 0 -i "$steps"
 
@@ -142,6 +144,9 @@ from check_rock_preview import MAX_RESTORED, TABLE, changed_percent, check_walk,
 
 directory = Path(output)
 warmup_shots = shots[:-2]
+# Inside the untextured lower platform, below the Stillworks label and
+# outside the masonry deck. This strip stays clear until the gray meshes draw.
+LOWER_PLATFORM = (220, 630, 1020, 660)
 
 
 def load(shot):
@@ -156,12 +161,16 @@ try:
         frame = load(shot)
         black = frame.getbbox() is None
         coverage = table_coverage(frame)
+        platform = table_coverage(frame, LOWER_PLATFORM, minimum=40)
         status = "Table visible"
         if black:
             status = "black frame"
         elif coverage < 50:
             status = "Table missing"
-        print(f"Rock City startup: {shot}: {status} ({coverage:.2f}% Table coverage)")
+        elif platform < 50:
+            status = "lower platform missing"
+        print(f"Rock City startup: {shot}: {status} ({coverage:.2f}% Table coverage, "
+              f"{platform:.2f}% lower platform coverage)")
         if status == "Table visible":
             rendered[shot] = frame
         elif shot not in warmup_shots or rendered:
@@ -189,5 +198,6 @@ try:
 except ValueError as error:
     sys.exit(f"Rock City pixels: {error}")
 PY
+python3 "$tools_dir/check_font_audit.py" "$log" --home-strict --report "$font_report"
 
 printf '%s\n' "$actual" 'Rock City preview completed two round trips and exited cleanly.'

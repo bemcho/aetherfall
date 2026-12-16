@@ -44,17 +44,26 @@ with (out / "game.log").open("w") as log:
 if game.returncode:
     sys.exit(game.returncode)
 
-fault = os.environ.get("PROBE_FAULT", "") if form == "member" else ""
-for step in steps:
-    if not step.startswith("shot:"):
+fault = os.environ["PROBE_FAULT"] if form == os.environ["PROBE_FORM"] else ""
+launch_time = (out / "launch.txt").stat().st_mtime_ns
+shots = [step.removeprefix("shot:") for step in steps if step.startswith("shot:")]
+for index, name in enumerate(shots, start=1):
+    shot_fault = fault if name == os.environ["PROBE_SHOT"] else ""
+    if shot_fault == "missing":
         continue
-    name = step.removeprefix("shot:")
-    frame = name
-    if name == "settings":
-        if fault == "missing":
-            continue
-        frame = {"dimensions": "small", "pause": "pause", "home": "startup"}.get(fault, name)
-    shutil.copyfile(Path(os.environ["PROBE_FRAMES"]) / f"{frame}.png", out / f"{tag}-{name}.png")
+    frame = {"dimensions": "small", "pause": "pause", "home": "startup"}.get(shot_fault, name)
+    if shot_fault in ("header-only", "bad-pixels", "short-end", "bad-crc"):
+        frame = shot_fault
+    source = Path(os.environ["PROBE_FRAMES"]) / f"{frame}.png"
+    capture = out / f"{tag}-{name}.png"
+    if shot_fault == "symlink":
+        capture.symlink_to(source)
+        continue
+    shutil.copyfile(source, capture)
+    # Model the delays between captures without sleeping in the fake walk.
+    offsets = {"stale": -1_000_000_000, "out-of-order": 500_000_000}
+    timestamp = launch_time + offsets.get(shot_fault, index * 1_000_000_000)
+    os.utime(capture, ns=(timestamp, timestamp))
 sys.exit(23 if fault == "walk-exit" else 0)
 '''
 
@@ -89,7 +98,7 @@ if form == "root" and os.environ.get("PROBE_ROOT") in ("skip", "failed-after-sta
     print("error: `cargo run` could not determine which binary to run.")
     sys.exit(101)
 
-fault = os.environ.get("PROBE_FAULT", "") if form == "member" else ""
+fault = os.environ["PROBE_FAULT"] if form == os.environ["PROBE_FORM"] else ""
 window = "1280x720" if fault == "fallback" else "1920x1080"
 print(f"Display settings: file={settings} mode=windowed size=1920x1080 window={window}")
 print("Home ready")
@@ -101,7 +110,7 @@ if fault == "lost-settings":
 '''
 
 
-def write_frame(path, width=1920, faces=()):
+def write_frame(path, width=1920, faces=(), bad_pixels=False):
     def chunk(name, data):
         payload = name + data
         return struct.pack(">I", len(data)) + payload + struct.pack(">I", zlib.crc32(payload))
@@ -112,6 +121,8 @@ def write_frame(path, width=1920, faces=()):
         for y in range(top, top + face_height):
             offset = y * (1 + width * 3) + 1 + left * 3
             rows[offset:offset + face_width * 3] = bytes((214, 169, 71)) * face_width
+    if bad_pixels:
+        rows[0] = 255  # Invalid PNG scanline filter with correct chunk checksums.
     path.write_bytes(b"\x89PNG\r\n\x1a\n"
                      + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
@@ -129,6 +140,13 @@ class CargoStartupTests(unittest.TestCase):
         ))
         write_frame(cls.frames / "pause.png", faces=((720, 470, 480, 40),))
         write_frame(cls.frames / "small.png", width=1919)
+        write_frame(cls.frames / "bad-pixels.png", bad_pixels=True)
+        startup = (cls.frames / "startup.png").read_bytes()
+        (cls.frames / "header-only.png").write_bytes(startup[:24])
+        (cls.frames / "short-end.png").write_bytes(startup[:-4])
+        bad_crc = bytearray(startup)
+        bad_crc[-13] ^= 1  # Last byte of the IDAT checksum, before IEND.
+        (cls.frames / "bad-crc.png").write_bytes(bad_crc)
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -150,6 +168,7 @@ class CargoStartupTests(unittest.TestCase):
                         WAYLAND_DISPLAY="inherited", WAYLAND_SOCKET="3",
                         DBUS_SESSION_BUS_ADDRESS="inherited", BEVY_ASSET_ROOT="inherited",
                         PROBE_FRAMES=str(self.frames), PROBE_ROOT="", PROBE_FAULT="",
+                        PROBE_FORM="member", PROBE_SHOT="settings",
                         PATH=f"{scratch / 'bin'}:{os.environ['PATH']}")
         self.output = scratch / "output"
 
@@ -194,7 +213,7 @@ class CargoStartupTests(unittest.TestCase):
                 self.assertIn("PASS form=package", result.stdout)
 
     def test_rejects_missing_wrong_size_or_wrong_screen_settings_capture(self):
-        for fault, message in (("missing", "missing or not a PNG"), ("dimensions", "1919x1080"),
+        for fault, message in (("missing", "missing PNG capture"), ("dimensions", "1919x1080"),
                                ("pause", "Settings Display panel"), ("home", "Settings Display panel")):
             with self.subTest(fault=fault):
                 result = self.probe(self.output.with_name(fault), PROBE_FAULT=fault)
@@ -203,6 +222,30 @@ class CargoStartupTests(unittest.TestCase):
                 self.assertIn("cargo-member-settings.png", result.stderr)
                 self.assertIn(message, result.stderr)
                 self.assertIn("PASS form=package", result.stdout)
+
+    def test_requires_fresh_decodable_ordered_captures(self):
+        cases = (
+            ("member", "startup", "header-only", "cannot decode PNG"),
+            ("package", "settings", "short-end", "cannot decode PNG"),
+            ("package", "startup", "bad-pixels", "cannot decode PNG"),
+            ("member", "startup", "bad-crc", "cannot decode PNG"),
+            ("member", "settings", "symlink", "not a regular PNG file"),
+            ("package", "startup", "symlink", "not a regular PNG file"),
+            ("member", "startup", "stale", "not written after this Cargo launch"),
+            ("package", "settings", "stale", "not written after this Cargo launch"),
+            ("package", "settings", "out-of-order", "must be captured after"),
+            ("package", "startup", "dimensions", "1919x1080"),
+            ("member", "startup", "missing", "missing PNG capture"),
+        )
+        for form, name, fault, message in cases:
+            with self.subTest(form=form, name=name, fault=fault):
+                result = self.probe(self.output.with_name(f"{form}-{name}-{fault}"),
+                                    PROBE_FORM=form, PROBE_SHOT=name, PROBE_FAULT=fault)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"FAIL form={form}", result.stderr)
+                self.assertIn(f"cargo-{form}-{name}.png", result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn(f"PASS form={form}", result.stdout)
 
     def test_rejects_reuse_of_complete_previous_evidence(self):
         result = self.probe()

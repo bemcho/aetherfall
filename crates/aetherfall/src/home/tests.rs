@@ -8,7 +8,9 @@ use af_home::ids::PlotId;
 use af_sim::{Action, Seat};
 use bevy::audio::{AudioSource, PlaybackMode, PlaybackSettings};
 use bevy::{
-    camera::{CameraProjection, RenderTargetInfo, visibility::VisibilityPlugin},
+    camera::{
+        CameraProjection, RenderTargetInfo, primitives::MeshAabb, visibility::VisibilityPlugin,
+    },
     input::{
         ButtonState,
         keyboard::{Key, KeyboardInput},
@@ -23,7 +25,10 @@ use gt_settings::{OpenSettings, SettingsOpen};
 
 use super::{
     BELOW_TOP_ROW_PX, HomeScene, HomeSystems, LIVE_TO_BATTLE, TO_BATTLE, TO_ROCK_CITY,
-    art::glow::{GlowInsert, TableLight},
+    art::{
+        glow::{GlowInsert, TableLight},
+        surface::Surface,
+    },
     driver::{HomeGame, HomeSpeed, build_home},
     layout::Place,
     light::daylight_look,
@@ -460,24 +465,56 @@ fn assert_glow(app: &mut App, visible: bool, strength: f32) -> [AssetId<Standard
         &GlowInsert,
         &ChildOf,
         &Mesh3d,
+        &Transform,
         &MeshMaterial3d<StandardMaterial>,
         &InheritedVisibility,
         &Pickable,
     )>();
     let materials = world.resource::<Assets<StandardMaterial>>();
-    for (insert, parent, mesh, material, visibility, pickable) in inserts.iter(world) {
+    for (insert, parent, mesh, transform, material, visibility, pickable) in inserts.iter(world) {
         let parent = world.entity(parent.parent());
+        let parent_mesh = parent.get::<Mesh3d>().unwrap();
         let (index, colour) = match insert {
             GlowInsert::Amber => {
                 assert_eq!(parent.get::<WindowBox>().unwrap().0, 25);
+                assert_eq!(mesh.0, parent_mesh.0);
                 (0, Vec3::new(1.0, 0.52, 0.16))
             }
             GlowInsert::Teal => {
                 assert_eq!(parent.get::<PlaceView>().unwrap().0, Place::CovenantLamp);
+                assert!(matches!(parent.get::<Surface>(), Some(Surface::Ashlar)));
+                let meshes = world.resource::<Assets<Mesh>>();
+                let lamp_scale = parent.get::<Transform>().unwrap().scale;
+                for (name, handle, expected) in [
+                    (
+                        "teal insert",
+                        &mesh.0,
+                        Mesh::from(Cuboid::new(1.0, 1.0, 1.0)),
+                    ),
+                    (
+                        "lamp housing",
+                        &parent_mesh.0,
+                        Surface::Ashlar.mesh(Vec3::ONE, lamp_scale),
+                    ),
+                ] {
+                    let mesh = meshes.get(handle).expect(name);
+                    let bounds = mesh.get_aabb().expect(name);
+                    assert_eq!(Vec3::from(bounds.center), Vec3::ZERO, "{name}");
+                    assert_eq!(Vec3::from(bounds.half_extents), Vec3::splat(0.5), "{name}");
+                    assert_eq!(
+                        mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+                        expected.attribute(Mesh::ATTRIBUTE_UV_0),
+                        "{name}"
+                    );
+                }
+                // In parent space the insert straddles the south face below the label.
+                assert_eq!(
+                    *transform,
+                    Transform::from_xyz(0.0, 0.18, 0.51).with_scale(Vec3::new(0.8, 0.40, 0.04))
+                );
                 (1, Vec3::new(0.10, 0.65, 0.60))
             }
         };
-        assert_eq!(mesh.0, parent.get::<Mesh3d>().unwrap().0);
         assert_ne!(
             material.0,
             parent.get::<MeshMaterial3d<StandardMaterial>>().unwrap().0

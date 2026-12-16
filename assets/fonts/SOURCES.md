@@ -35,3 +35,62 @@ for platform, encoding, language in ((3, 1, 0x409), (1, 0, 0)):
 font.recalcTimestamp = False  # keep head.modified from the source, so the output hash is reproducible
 font.save(sys.argv[2])
 ```
+
+## Board 11 typography
+
+These samples follow the CSS, visible capitalization and card bindings in
+`project/Elevation.dc.html` from the 2026-12-11 research-screen mockups. Open
+the dialog and send a notice to see the samples from those states. Sizes are
+CSS pixels.
+
+| Visible text | Board element | Packaged `UiFont` role | Board family | Weight | Size |
+|---|---|---|---|---:|---:|
+| Elevation and motion | Board heading | `Heading` | Space Grotesk | 600 | 28 |
+| 0 · Flush | Elevation level heading | `Heading` | Space Grotesk | 600 | 18 |
+| Storm cells on hot Jupiters | Card title | `Heading` | Space Grotesk | 600 | 17 |
+| Break the seal on Long Count? | Dialog title | `Heading` | Space Grotesk | 600 | 24 |
+| ELEVATION SCALE | Section caption | `Body` | Inter | 400 | 12 |
+| hover, press, focus · ease out | Motion detail | `Body` | Inter | 400 | 13 |
+| The Sink floods at 520 m. Move squads off the lower decks. | Notice detail | `Body` | Inter | 400 | 13 |
+| Brass and slate, raised: light from above, layered shadows, short eased motion. Every effect maps to Bevy 0.20.1 UI. | Board subtitle | `Body` | Inter | 400 | 14 |
+| Flat (approved mocks) | Header toggle | `BodyMedium` | Inter | 500 | 13 |
+| Break the seal | Primary button | `BodyMedium` | Inter | 500 | 15 |
+| Not enough Aether | Disabled button | `BodyMedium` | Inter | 500 | 15 |
+| Real science | Card pill | `BodyMedium` | Inter | 500 | 12 |
+| Peak tide in 20 s | Notice title | `BodyMedium` | Inter | 500 | 14 |
+| 0 1 2 · 0 3 8 | Chip shadow sample | `Mono` | IBM Plex Mono | 500 | 12 |
+| reduce · 0 | Motion key | `Mono` | IBM Plex Mono | 500 | 13 |
+| 200 | Selected Long Count card cost and inline dialog price | `Mono` | IBM Plex Mono | 500 | 13 (card), 14 (dialog) |
+
+All four family and weight pairs match the packaged faces listed above. The
+mock's Google Fonts declaration also requests Space Grotesk 500 and Inter 600.
+Both are unused on Board 11 and have no corresponding packaged role. The mock
+declares web fonts by family and weight. Their binary identity with these
+pinned files remains unverified.
+
+`UiTheme::font(role, px)` takes the size at the call site. The current theme
+supplies the shared `NoticeStyle` with the `Body` font handle. Board 11 calls
+for two weights in that notice, with the title in Inter 500 and the detail in
+Inter 400.
+
+With local fontTools available, run the opt-in check and its focused tests from
+the repository root.
+
+```sh
+python3 -B tools/check_board_fonts.py
+python3 -B -m unittest discover -s tools -p test_check_board_fonts.py -v
+```
+
+The checker reads the packaged faces' family and subfamily names, OS/2
+weights and Unicode cmaps. It verifies that the faces are static and that
+every character in the table has a nonzero glyph mapping in its assigned
+face. The samples are transcribed in the checker, so it runs offline with
+only the packaged fonts and local tooling.
+
+The existing `tools/check_font_audit.py` checks shaped Bevy runs from the
+`AF_FONT_AUDIT=1` log. The earlier skeleton walk identified all four bundled
+faces with no observed fallback in that walk. Shaping and face selection for
+the final Board 11 specimens still need runtime evidence. M005 remains open.
+U001 must still capture the pinned browser reference and verify the loaded
+faces. The final pixel comparison against that reference remains pending
+for U014.
