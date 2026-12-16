@@ -115,7 +115,13 @@ class RockPreviewWalkTests(unittest.TestCase):
         startup_path = cls.frames / "rock-preview-home-start.png"
         # The deck can fill the Table before the untextured platform draws.
         shutil.copyfile(startup_path, cls.frames / "rock-preview-deck-only.png")
-        for path in cls.frames.glob("rock-preview-home-*.png"):
+        # F6 and the start of the vista walk retain the same foreground.
+        for path in (
+            *cls.frames.glob("rock-preview-home-*.png"),
+            cls.frames / "rock-preview-sky-off.png",
+            cls.frames / "rock-preview-sky-on.png",
+            cls.frames / "rock-preview-vista-start.png",
+        ):
             with Image.open(path) as frame:
                 ImageDraw.Draw(frame).rectangle((182, 586, 1023, 670), fill=(51, 51, 51))
                 frame.save(path)
