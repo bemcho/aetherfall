@@ -273,7 +273,7 @@ fn project_squads(
     projected.0.sort_unstable_by_key(|s| s.squad);
 }
 
-fn pointer_off_ui(hover: Option<Res<HoverMap>>, nodes: Query<(), With<Node>>) -> bool {
+pub(crate) fn pointer_off_ui(hover: Option<Res<HoverMap>>, nodes: Query<(), With<Node>>) -> bool {
     hover
         .as_deref()
         .and_then(|map| map.get(&PointerId::Mouse))

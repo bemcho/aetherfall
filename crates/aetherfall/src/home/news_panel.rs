@@ -10,14 +10,11 @@ use af_news::date::day_of;
 use af_news::{NewsConfig, SourceSet};
 use bevy::{
     ecs::system::SystemParam,
-    input::{
-        InputSystems,
-        mouse::{MouseScrollUnit, MouseWheel},
-    },
+    input::{InputSystems, mouse::MouseScrollUnit},
+    picking::events::PointerScroll,
     prelude::*,
     text::{Justify, LineBreak, TextLayout},
     ui_widgets::Activate,
-    window::PrimaryWindow,
 };
 use gt_settings::{SetGameValue, Settings, SettingsSystems, settings_closed};
 
@@ -304,15 +301,12 @@ fn add_news_with_cache(app: &mut App, flags: &Flags, cache_path: PathBuf) {
     )
     .add_systems(
         PreUpdate,
-        (
-            close_panel_on_escape
-                .after(InputSystems)
-                .before(SettingsSystems::Actions)
-                .run_if(pause_closed)
-                .run_if(settings_closed())
-                .run_if(any_with_component::<NewsPanel>),
-            scroll_news_panel.after(InputSystems),
-        )
+        close_panel_on_escape
+            .after(InputSystems)
+            .before(SettingsSystems::Actions)
+            .run_if(pause_closed)
+            .run_if(settings_closed())
+            .run_if(any_with_component::<NewsPanel>)
             .run_if(in_state(AppState::Home)),
     )
     .add_systems(Last, stop_fetch_on_exit);
@@ -535,45 +529,21 @@ fn stop_fetch_on_exit(mut exits: MessageReader<AppExit>, fetch: Res<NewsFetch>) 
     }
 }
 
-/// The wheel scrolls the panel's middle column while the pointer is over the panel, so rows four
-/// to eight, the footer credits and the privacy line can be reached (NEWS 3).
+/// Wheel events bubble from Open to the digest. Keep them here even at a scroll limit.
 fn scroll_news_panel(
-    windows: Query<&Window, With<PrimaryWindow>>,
-    mut wheels: MessageReader<MouseWheel>,
-    mut columns: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition), With<NewsScroll>>,
+    mut wheel: On<PointerScroll>,
+    mut columns: Query<(&ComputedNode, &mut ScrollPosition), With<NewsScroll>>,
 ) {
-    let Some(pointer) = windows.single().ok().and_then(Window::cursor_position) else {
+    wheel.propagate(false);
+    let Ok((computed, mut scroll)) = columns.get_mut(wheel.entity) else {
         return;
     };
-    let delta: f32 = wheels.read().map(wheel_px).sum();
-    if delta == 0.0 {
-        return;
-    }
-    for (computed, transform, mut scroll) in &mut columns {
-        if !over_node(computed, transform, pointer) {
-            continue;
-        }
-        let limit = scroll_limit(computed);
-        scroll.y = (scroll.y.clamp(0.0, limit) - delta).clamp(0.0, limit);
-    }
-}
-
-/// One wheel message in logical pixels, positive toward the top of the digest (NEWS 3).
-fn wheel_px(wheel: &MouseWheel) -> f32 {
-    match wheel.unit {
+    let delta = match wheel.unit {
         MouseScrollUnit::Line => wheel.y * SCROLL_LINE_PX,
         MouseScrollUnit::Pixel => wheel.y,
-    }
-}
-
-/// Whether `pointer` lies inside the node, both in the logical pixels a `Window` reports (NEWS 3).
-fn over_node(computed: &ComputedNode, transform: &UiGlobalTransform, pointer: Vec2) -> bool {
-    let inverse_scale = computed.inverse_scale_factor();
-    let rect = Rect::from_center_size(
-        transform.translation * inverse_scale,
-        computed.size() * inverse_scale,
-    );
-    rect.contains(pointer)
+    };
+    let limit = scroll_limit(computed);
+    scroll.y = (scroll.y.clamp(0.0, limit) - delta).clamp(0.0, limit);
 }
 
 /// How far the column may scroll: its content beyond its own height, never below zero (NEWS 3).
@@ -616,7 +586,7 @@ fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState, top: 
             .observe(on_news_button)
             .entry::<Node>()
             .and_modify(move |mut node| node.display = display);
-            slot.spawn(widgets::button(
+            slot.spawn(widgets::secondary_button(
                 look.theme,
                 news::switch_label(state.switch_on, look.text),
                 NewsSwitchButton,
@@ -636,7 +606,7 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
             NewsPanel,
             HomeScene,
             GlobalZIndex(NEWS_LAYER + 1),
-            widgets::panel_at(panel_node()),
+            widgets::dialog_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
         ))
         .id();
@@ -664,7 +634,7 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
                 ),
             ));
             title
-                .spawn(widgets::button(look.theme, view.close, NewsClose))
+                .spawn(widgets::secondary_button(look.theme, view.close, NewsClose))
                 .observe(on_news_close);
         });
         panel
@@ -678,8 +648,9 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
                     overflow: Overflow::scroll_y(),
                     ..default()
                 },
-                Pickable::IGNORE,
+                Pickable::default(),
             ))
+            .observe(scroll_news_panel)
             .with_children(|middle| {
                 if let Some(quiet) = view.quiet {
                     middle.spawn((NewsQuiet, note(look.theme, quiet, UiTheme::ACCENT)));
@@ -710,6 +681,7 @@ fn panel_node() -> Node {
         left: Val::Percent(50.0),
         bottom: Val::Px(PANEL_MARGIN_PX),
         width: Val::Px(PANEL_WIDTH_PX),
+        max_width: Val::Percent(96.0),
         max_height: Val::Percent(PANEL_MAX_HEIGHT_PERCENT),
         flex_direction: FlexDirection::Column,
         padding: UiRect::all(Val::Px(PANEL_PAD_PX)),
@@ -764,7 +736,7 @@ fn spawn_row(parent: &mut ChildSpawnerCommands, row: &NewsRowView, theme: &UiThe
                         row.date.clone(),
                         SMALL_TEXT_PX,
                         UiFont::Mono,
-                        UiTheme::SECONDARY_TEXT,
+                        UiTheme::ACCENT,
                     ),
                 ));
             });
@@ -790,12 +762,14 @@ fn spawn_row(parent: &mut ChildSpawnerCommands, row: &NewsRowView, theme: &UiThe
                     ),
                 ));
             }
-            root.spawn(widgets::button(
+            root.spawn(widgets::secondary_button(
                 theme,
                 open.to_owned(),
                 NewsOpen(row.link.clone()),
             ))
-            .observe(on_news_open);
+            .observe(on_news_open)
+            .entry::<Node>()
+            .and_modify(|mut node| node.align_self = AlignSelf::Center);
         });
 }
 
@@ -965,13 +939,14 @@ fn set_name(set: SourceSet) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use crate::camera::wheel_tests::{camera_distance, wheel_over};
     use af_news::Source;
     use af_news::builtin_config;
     use af_news::cache::write;
     use af_news::date::iso_date;
     use af_news::parse::NewsItem;
     use bevy::input::ButtonState;
-    use bevy::input::touch::TouchPhase;
+    use bevy::picking::hover::HoverMap;
     use bevy::text::FontSource;
     use gt_settings::SettingsOpen;
 
@@ -1305,45 +1280,6 @@ mod tests {
             .expect("a Phys.org row");
         let open = open_entity(app, &link);
         activate(app, open);
-    }
-
-    fn wheel(app: &mut App, lines: f32) {
-        app.world_mut().write_message(MouseWheel {
-            unit: MouseScrollUnit::Line,
-            x: 0.0,
-            y: lines,
-            window: Entity::PLACEHOLDER,
-            phase: TouchPhase::Moved,
-        });
-        app.update();
-    }
-
-    /// A window whose pointer sits at `at`, and the panel's column sized for scrolling.
-    fn pointer_over_panel(app: &mut App, size: Vec2, at: Vec2, content_height: f32) -> Entity {
-        let column = single_marked::<NewsScroll>(app);
-        let world = app.world_mut();
-        world.entity_mut(column).insert((
-            ComputedNode {
-                size,
-                content_size: Vec2::new(size.x, content_height),
-                inverse_scale_factor: 1.0,
-                ..default()
-            },
-            UiGlobalTransform::from_xy(at.x, at.y),
-        ));
-        world.spawn((Window::default(), PrimaryWindow));
-        move_pointer_to(app, at);
-        column
-    }
-
-    fn move_pointer_to(app: &mut App, at: Vec2) {
-        let world = app.world_mut();
-        let mut windows = world.query_filtered::<Entity, With<PrimaryWindow>>();
-        let window = windows.single(world).expect("the window");
-        world
-            .get_mut::<Window>(window)
-            .expect("the window")
-            .set_cursor_position(Some(at));
     }
 
     fn scroll_of(app: &App, column: Entity) -> f32 {
@@ -1875,32 +1811,61 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_scrolls_the_panels_middle_column() {
-        let (mut app, _scratch, _cache) =
-            open_fixture_panel("scroll", SourceSet::World, &WORLD_FIXTURE_IDS);
-        let column = pointer_over_panel(
-            &mut app,
-            Vec2::new(576.0, 288.0),
-            Vec2::new(640.0, 500.0),
-            900.0,
-        );
+    fn only_the_topmost_surface_gets_the_wheel() {
+        use MouseScrollUnit::{Line, Pixel};
 
-        wheel(&mut app, -3.0);
+        let scratch = panel_scratch("scroll");
+        stage_digest(&scratch, &WORLD_FIXTURE_IDS, day_of(news::now_s()));
+        let mut app = launch_app_with(&scratch, &[], |app| {
+            app.init_resource::<HoverMap>();
+        });
+        app.update();
+        let window = app.world_mut().spawn(Window::default()).id();
+        let column = single_marked::<NewsScroll>(&mut app);
+        let panel = panel_root(&mut app);
+        let link = open_links(&mut app).remove(0);
+        let open = open_entity(&mut app, &link);
+        for target in [panel, column] {
+            assert_eq!(
+                app.world().get::<Pickable>(target),
+                Some(&Pickable::default())
+            );
+        }
+        // The headless app has no layout pass.
+        app.world_mut().entity_mut(column).insert(ComputedNode {
+            size: Vec2::new(576.0, 288.0),
+            content_size: Vec2::new(576.0, 900.0),
+            inverse_scale_factor: 1.0,
+            ..default()
+        });
+
+        let before = camera_distance(&mut app);
+        wheel_over(&mut app, window, open, Line, -3.0);
         assert_eq!(scroll_of(&app, column), 3.0 * SCROLL_LINE_PX);
-
-        wheel(&mut app, -100.0);
+        assert_eq!(camera_distance(&mut app), before);
+        wheel_over(&mut app, window, column, Pixel, -7.0);
+        assert_eq!(scroll_of(&app, column), 3.0 * SCROLL_LINE_PX + 7.0);
+        wheel_over(&mut app, window, column, Line, -100.0);
+        wheel_over(&mut app, window, column, Line, -1.0);
         assert_eq!(scroll_of(&app, column), 612.0, "clamped to the last row");
-
-        wheel(&mut app, 100.0);
+        assert_eq!(camera_distance(&mut app), before);
+        wheel_over(&mut app, window, column, Line, 100.0);
+        wheel_over(&mut app, window, column, Line, 1.0);
         assert_eq!(scroll_of(&app, column), 0.0, "clamped at the first row");
+        assert_eq!(camera_distance(&mut app), before);
 
-        move_pointer_to(&mut app, Vec2::new(10.0, 10.0));
-        wheel(&mut app, -3.0);
-        assert_eq!(
-            scroll_of(&app, column),
-            0.0,
-            "a wheel outside the panel leaves it"
-        );
+        let cover = app
+            .world_mut()
+            .spawn(widgets::dialog_at(Node::default()))
+            .id();
+        for hit in [panel, cover] {
+            wheel_over(&mut app, window, hit, Line, -1.0);
+            assert_eq!(scroll_of(&app, column), 0.0);
+            assert_eq!(camera_distance(&mut app), before);
+        }
+        wheel_over(&mut app, window, window, Line, 1.0);
+        assert_eq!(scroll_of(&app, column), 0.0);
+        assert!(camera_distance(&mut app) < before, "the world still zooms");
     }
 
     #[test]

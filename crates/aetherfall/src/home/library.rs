@@ -18,15 +18,11 @@ use af_home::{
 };
 use bevy::{
     input::InputSystems,
-    picking::{
-        hover::{HoverMap, Hovered},
-        pointer::PointerId,
-    },
+    picking::hover::Hovered,
     prelude::*,
     text::LineBreak,
     ui_widgets::{Activate, Button, ScrollArea},
 };
-use gt_camera::OrbitCameraMouse;
 use gt_settings::{SettingsSystems, settings_closed};
 
 use super::{
@@ -595,30 +591,7 @@ fn add_library_panel(app: &mut App, flags: &Flags) {
                 .in_set(HomeSystems::Sync)
                 .run_if(any_with_component::<LibraryPanel>)
                 .run_if(resource_exists::<HomeGame>),
-        )
-        // The camera reads the wheel whatever lies under the pointer, so the Library takes it here.
-        .configure_sets(
-            PostUpdate,
-            OrbitCameraMouse.run_if(not(pointer_over_the_library)),
         );
-}
-
-fn pointer_over_the_library(
-    hover: Option<Res<HoverMap>>,
-    panels: Query<(), With<LibraryPanel>>,
-    parents: Query<&ChildOf>,
-) -> bool {
-    hover
-        .as_deref()
-        .and_then(|hover| hover.get(&PointerId::Mouse))
-        .is_some_and(|hits| {
-            hits.keys().any(|&hit| {
-                panels.contains(hit)
-                    || parents
-                        .iter_ancestors(hit)
-                        .any(|parent| panels.contains(parent))
-            })
-        })
 }
 
 /// Opens the Library, in place of one already open.
@@ -687,11 +660,10 @@ fn spawn_library(commands: &mut Commands, look: &CardLook, panel: LibraryPanel) 
         .spawn((
             HomeScene,
             panel,
-            widgets::panel_at(root),
+            widgets::dialog_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(LIBRARY_Z),
         ))
-        .insert(Pickable::default())
         .with_children(|face| {
             spawn_library_heading(face, look);
             spawn_library_columns(face);
@@ -714,7 +686,7 @@ fn spawn_library_heading(face: &mut ChildSpawnerCommands, look: &CardLook) {
         bar.spawn(look.quiet(look.text.line("library.place")));
         bar.spawn((gap, Pickable::IGNORE));
         let close = look.text.line("library.close");
-        bar.spawn(widgets::button(look.theme, close, CloseLibrary))
+        bar.spawn(widgets::secondary_button(look.theme, close, CloseLibrary))
             .observe(close_the_library);
     });
 }
@@ -1874,23 +1846,12 @@ mod tests {
 
 #[cfg(test)]
 mod panel_tests {
+    use crate::camera::wheel_tests::{camera_distance, wheel_over};
     use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{data::HomeData, testkit::home_with};
     use bevy::{
-        camera::NormalizedRenderTarget,
-        input::{
-            mouse::{MouseScrollUnit, MouseWheel},
-            touch::TouchPhase,
-        },
-        picking::{
-            backend::HitData,
-            events::{Pointer, PointerScroll},
-            pointer::Location,
-        },
-        ui_widgets::ScrollAreaPlugin,
-        window::WindowRef,
+        input::mouse::MouseScrollUnit, picking::hover::HoverMap, ui_widgets::ScrollAreaPlugin,
     };
-    use gt_camera::OrbitCamera;
 
     use super::{
         fixtures::{assert_pill, family, mount_library, texts_below},
@@ -2352,47 +2313,6 @@ mod panel_tests {
         assert_eq!(opened_line("test:p1"), "Home library: opened test:p1");
     }
 
-    fn mouse_hit() -> HitData {
-        HitData::new(Entity::PLACEHOLDER, 0.0, None, None)
-    }
-
-    /// The wheel as the app gets it: the camera's message and picking's event on `under`.
-    fn wheel_over(app: &mut App, window: Entity, under: Entity, lines: f32) {
-        app.world_mut().write_message(MouseWheel {
-            unit: MouseScrollUnit::Line,
-            x: 0.0,
-            y: lines,
-            window,
-            phase: TouchPhase::Moved,
-        });
-        let mut hover = app.world_mut().resource_mut::<HoverMap>();
-        hover.insert(
-            PointerId::Mouse,
-            [(under, mouse_hit())].into_iter().collect(),
-        );
-        let target = WindowRef::Entity(window).normalize(None).unwrap();
-        let location = Location {
-            target: NormalizedRenderTarget::Window(target),
-            position: Vec2::ZERO,
-        };
-        app.world_mut().trigger(PointerScroll {
-            entity: under,
-            pointer: Pointer::new(PointerId::Mouse, location),
-            unit: MouseScrollUnit::Line,
-            x: 0.0,
-            y: lines,
-            hit: mouse_hit(),
-            phase: TouchPhase::Moved,
-        });
-        app.update();
-    }
-
-    fn camera_distance(app: &mut App) -> f32 {
-        let world = app.world_mut();
-        let mut cameras = world.query::<&OrbitCamera>();
-        cameras.single(world).unwrap().0.distance
-    }
-
     #[test]
     fn the_wheel_scrolls_the_page_and_not_the_camera() {
         let scratch = Scratch::new("library-wheel");
@@ -2415,11 +2335,11 @@ mod panel_tests {
         let line = app.world().get::<Children>(page).unwrap()[0];
 
         let before = camera_distance(&mut app);
-        wheel_over(&mut app, window, line, -1.0);
+        wheel_over(&mut app, window, line, MouseScrollUnit::Line, -1.0);
         assert!(app.world().get::<ScrollPosition>(page).unwrap().y > 0.0);
         assert_eq!(camera_distance(&mut app), before);
 
-        wheel_over(&mut app, window, window, 1.0);
+        wheel_over(&mut app, window, window, MouseScrollUnit::Line, 1.0);
         assert!(
             camera_distance(&mut app) < before,
             "off the Library the wheel zooms as before"

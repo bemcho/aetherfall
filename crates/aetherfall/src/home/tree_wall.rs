@@ -18,7 +18,6 @@ use bevy::{
     ui::UiScale,
     ui_widgets::{Activate, ScrollArea},
 };
-use gt_camera::OrbitCameraMouse;
 
 use super::{
     BELOW_TOP_ROW_PX, HomeScene,
@@ -292,29 +291,7 @@ pub fn add_tree_wall(app: &mut App) {
             )
                 .chain()
                 .in_set(HomeSystems::Sync),
-        )
-        // The camera reads the wheel whatever lies under the pointer, so the panel takes it here.
-        .configure_sets(
-            PostUpdate,
-            OrbitCameraMouse.run_if(not(pointer_over_the_panel)),
         );
-}
-
-fn pointer_over_the_panel(
-    hover: Option<Res<HoverMap>>,
-    panels: Query<(), With<TreeWallPanel>>,
-    parents: Query<&ChildOf>,
-) -> bool {
-    hover
-        .as_deref()
-        .and_then(|hover| hover.get(&PointerId::Mouse))
-        .is_some_and(|hits| {
-            hits.keys().any(|&hit| {
-                std::iter::once(hit)
-                    .chain(parents.iter_ancestors(hit))
-                    .any(|node| panels.contains(node))
-            })
-        })
 }
 
 /// The panel's scene nodes despawn with Home; the panel and any drag start fresh on return.
@@ -502,7 +479,7 @@ fn spawn_header_row(panel: &mut ChildSpawnerCommands, wall: WallLook) {
             UiFont::Heading,
             UiTheme::PRIMARY_TEXT,
         ));
-        row.spawn(widgets::button(
+        row.spawn(widgets::secondary_button(
             wall.theme,
             wall.text.line("tree_wall.close"),
             CloseTreeWall,
@@ -1166,6 +1143,7 @@ impl WorldUnderPointer<'_, '_> {
 mod tests {
     use std::{path::Path, time::Duration};
 
+    use crate::camera::wheel_tests::camera_distance;
     use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{
         command::HomeRefusal,
@@ -1196,7 +1174,6 @@ mod tests {
         ui::{IsDefaultUiCamera, UiGlobalTransform, UiPlugin},
         window::{ExitCondition, WindowRef},
     };
-    use gt_camera::OrbitCamera;
     use gt_hud::WorldInput;
 
     use super::*;
@@ -1587,12 +1564,6 @@ mod tests {
         let north_edge = [east, south - table.ring.radius_m];
         let rise_m = roof_m + table.ring.height_m;
         screen_point_above(app, north_edge, rise_m).y
-    }
-
-    fn camera_distance(app: &mut App) -> f32 {
-        let world = app.world_mut();
-        let mut cameras = world.query::<&OrbitCamera>();
-        cameras.single(world).unwrap().0.distance
     }
 
     fn turn_the_wheel(app: &mut App, window: Entity) {
