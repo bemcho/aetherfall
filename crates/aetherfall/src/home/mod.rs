@@ -65,8 +65,7 @@ use self::{driver::HomeLook, scene::FactionMarks, text::HomeText};
 #[cfg(test)]
 use crate::tests::Scratch;
 
-const TO_BATTLE: &str =
-    "Right drag Orbit · Wheel Zoom · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
 const LIVE_TO_BATTLE: &str = "F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
