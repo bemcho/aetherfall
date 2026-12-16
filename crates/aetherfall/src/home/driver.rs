@@ -658,6 +658,7 @@ fn step_replay(
         // A blocking prompt can hold the tick after its recorded commands were consumed.
         progress.attempted = Some(tick);
         game.replay_step(&mut messages);
+        log_the_summary_of_a_closed_month(&game.sim);
     }
     let tick = game.sim.tick();
     if replay.until == Some(tick) {
@@ -1064,7 +1065,10 @@ mod tests {
     };
     use af_sim::fixed::aether;
     use bevy::{
-        ecs::message::MessageCursor, input_focus::InputFocus, time::TimeUpdateStrategy,
+        ecs::{message::MessageCursor, schedule::SingleThreadedExecutor},
+        input_focus::InputFocus,
+        log::tracing_subscriber::{self, util::SubscriberInitExt},
+        time::TimeUpdateStrategy,
         ui_widgets::Activate,
     };
     use gt_settings::SettingsOpen;
@@ -1092,6 +1096,12 @@ mod tests {
         "/../af_home/tests/fixtures/long_count_day10.log"
     );
     const LONG_COUNT_END: HomeTick = 2_400;
+    const FREE_USE_CLOSE_LOG: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../af_home/tests/fixtures/free_use_close.log"
+    );
+    /// The tick `free_use_close` closes the Month at, after the Close prompt of the last dawn.
+    const FREE_USE_CLOSE: HomeTick = 10_801;
     /// The tick after Long Count's proof at the dusk of day 10, when the Tender card is open.
     const TENDER_OPEN: HomeTick = 2_341;
 
@@ -2479,6 +2489,59 @@ mod tests {
         until_the_writer_is_idle(&mut app);
         assert!(closed(&save));
         assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+    }
+
+    /// What `run` logs on the calling thread.
+    fn logged_by(scratch: &Scratch, run: impl FnOnce()) -> String {
+        let path = scratch.0.join("captured.txt");
+        // With a single subscriber, tracing lets whichever thread logs a line first decide whether
+        // it is on, so a parallel test could turn it off here. A second one makes it ask them all.
+        let _second_subscriber = tracing_subscriber::registry().set_default();
+        let _capture = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(fs::File::create(&path).unwrap())
+            .set_default();
+        run();
+        fs::read_to_string(&path).unwrap()
+    }
+
+    /// A replay of `free_use_close` standing at the Close prompt, its logged `CloseMonth` next.
+    /// Its fixed steps run on the calling thread, where `logged_by` listens.
+    fn replay_at_the_close(scratch: &Scratch) -> App {
+        // Copied without its hashes, whose last line would end the replay before the close.
+        let path = scratch.0.join("close.log");
+        fs::copy(FREE_USE_CLOSE_LOG, &path).unwrap();
+        let mut app = home_app(scratch, &["--home-replay", path.to_str().unwrap()]);
+        assert_eq!(app.world().resource::<HomeReplay>().until, None);
+        app.edit_schedule(FixedUpdate, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+
+        let game = app.world_mut().resource_mut::<HomeGame>().into_inner();
+        replay_steps(&mut game.sim, &game.log, FREE_USE_CLOSE, |_, _| {});
+        assert_eq!(game.sim.tick(), FREE_USE_CLOSE);
+        assert!(game.sim.ledger().prompts.contains(&Prompt::Close));
+        app
+    }
+
+    #[test]
+    fn a_replay_that_closes_the_month_logs_its_summary_once() {
+        let scratch = Scratch::new("home-replay-close");
+        let mut app = replay_at_the_close(&scratch);
+
+        let log = logged_by(&scratch, || frames(&mut app, 3 * FIXED_STEPS_PER_HOME_TICK));
+
+        let sim = &game(&app).sim;
+        assert!(sim.ledger().closed);
+        let summary: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.find("Home summary: ").map(|start| &line[start..]))
+            .collect();
+        assert!(
+            summary.contains(&"Home summary: aim hearth 57 of 58 missed"),
+            "{log}"
+        );
+        assert_eq!(summary, closed_month_log_lines(sim));
     }
 
     #[test]
