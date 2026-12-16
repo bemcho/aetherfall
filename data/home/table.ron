@@ -115,7 +115,7 @@
         visible: (dawn_pm: 1000, work_pm: 400, commons_pm: 1000, night_pm: 200),   // V2 L1529: denser in Dawn and Commons; the shares are architect's
         ramp_ticks: 20,        // architect's: 5 s of home time, so a phase change does not pop 120 walkers at once
         hall_loop_offset_m: 4, // architect's: the hall loop runs 4 m outside the hall's walls
-        height_cm: 170,        // architect's
+        height_cm: 680,        // owner 2026-12-16 (72baf571): about 4x life size so the crowd reads at the Table view; true scale 170
     ),
     faction_colours: [         // V2 L1431: faction-colour cloaks; six factions, V2 Frame 8 table (L601 to L606)
         ("Ironcrown", "#C99A3B"),     // battle AC40: Ironcrown brass, its `mark` colour

@@ -2027,7 +2027,7 @@ mod tests {
         let rules = builtin_table().walkers;
         assert_eq!((rules.count, rules.per_hall), (200, 12)); // V2 L1529, L1524
         assert!((rules.speed_m_s() - 1.4).abs() < 1e-6);
-        assert!((rules.height_m() - 1.7).abs() < 1e-6);
+        assert!((rules.height_m() - 6.8).abs() < 1e-6);
         assert_eq!((rules.ramp_ticks, rules.hall_loop_offset_m), (20, 4));
     }
 
@@ -2039,7 +2039,7 @@ mod tests {
             ("speed_cm_s: 140", "speed_cm_s: 0", "walkers.speed_cm_s"),
             ("ramp_ticks: 20", "ramp_ticks: 0", "walkers.ramp_ticks"),
             ("ramp_ticks: 20", "ramp_ticks: 61", "walkers.ramp_ticks"),
-            ("height_cm: 170", "height_cm: 0", "walkers.height_cm"),
+            ("height_cm: 680", "height_cm: 0", "walkers.height_cm"),
             ("work_pm: 400", "work_pm: 1001", "walkers.visible.work_pm"),
         ] {
             let error = refusal_of(original, replacement);
