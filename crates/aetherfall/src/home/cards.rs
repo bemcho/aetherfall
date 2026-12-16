@@ -8,10 +8,10 @@
 //! and Continue dismisses the Say.
 //!
 //! The Bench panel (M13 Task 11, MOCK SayCard "Both Benches are free"; V2 L1569, R58): it opens
-//! on day 16 when Continue dismisses the Say, and again whenever a Bench finishes its job from then
-//! on (owner decision 2026-12-15, R-HALL). It holds the clock paused (H23). Each Bench takes one
-//! pick; "Assign both Benches" sends the picks' commands, which the driver applies at the held
-//! tick. Esc closes it with no commands.
+//! on day 16 when Continue dismisses the Say, unless both Benches work (owner decision 2026-12-16),
+//! and again whenever a Bench finishes its job from then on (owner decision 2026-12-15, R-HALL). It
+//! holds the clock paused (H23). Each Bench takes one pick; "Assign both Benches" sends the picks'
+//! commands, which the driver applies at the held tick. Esc closes it with no commands.
 //!
 //! The free-use panel once the lamp is out (M14 Task 9; no mockup, V2 L1550, L1578): one row per
 //! free-use button, its price and what it moves; a button the purse cannot pay for is disabled.
@@ -617,7 +617,7 @@ fn close_say_card_when_the_say_is_dismissed(
     }
 }
 
-/// Continue dismisses the Say, closes the card and opens the Bench panel.
+/// Continue dismisses the Say, closes the card and opens the Bench panel if a Bench is idle.
 fn continue_after_the_say(
     _activate: On<Activate>,
     mut commands: Commands,
@@ -630,20 +630,22 @@ fn continue_after_the_say(
     for card in &cards {
         commands.entity(card).despawn();
     }
-    open_bench_panel(&mut commands, &mut game, &theme, &look.text);
+    open_bench_panel_if_a_bench_is_idle(&mut commands, &mut game, &theme, &look.text);
 }
 
 /// The panel pauses home as it opens (H23), so the Say's dismissal and the panel's commands apply
-/// at the Say's tick.
-fn open_bench_panel(
+/// at the Say's tick. While both Benches work, home runs on and the next job's end opens the panel.
+fn open_bench_panel_if_a_bench_is_idle(
     commands: &mut Commands,
     game: &mut HomeGame,
     theme: &UiTheme,
     text: &HomeText,
 ) {
+    let Some(panel) = bench_panel(&game.sim, text) else {
+        return;
+    };
     game.speed = HomeSpeed::Paused;
     info!("Home speed: paused");
-    let panel = bench_panel(&game.sim, text);
     let was_fixed = was_fixed_line(game.sim.data(), text);
     spawn_bench_panel(commands, theme, text, &panel, &was_fixed);
 }
@@ -664,7 +666,7 @@ fn reopen_the_bench_panel_when_a_job_ends(
         .last();
     if let Some(end) = last_end {
         info!("Home {}: Bench panel reopened", end.tick);
-        open_bench_panel(&mut commands, &mut game, &theme, &look.text);
+        open_bench_panel_if_a_bench_is_idle(&mut commands, &mut game, &theme, &look.text);
     }
 }
 
@@ -3054,8 +3056,7 @@ mod tests {
         sim
     }
 
-    fn assign_on_bench_2(sim: &mut HomeSim, job: JobChoice) {
-        let bench = BenchId(1);
+    fn assign_on(sim: &mut HomeSim, bench: BenchId, job: JobChoice) {
         assert_eq!(refusal(&act(sim, HomeAction::Assign { bench, job })), None);
     }
 
@@ -3063,6 +3064,70 @@ mod tests {
         JobChoice::ReadyUse {
             use_id: "PLA-2c.Planet".into(),
         }
+    }
+
+    /// The Say waiting at `tick` of day 20 with both Benches busy: Bench 2's nets round ends at that
+    /// day's dusk, Bench 1's use a day later. Play leaves Bench 1 idle at the Say, so the Say is
+    /// opened again here.
+    fn at_the_say_with_both_benches_busy(tick: af_home::time::HomeTick) -> HomeSim {
+        let mut sim = after_the_say_at_dusk(None, 16);
+        run_to_tick(&mut sim, dusk_of(16) + 1);
+        assign_on(&mut sim, BenchId(0), ready_fallow_trim()); // 5 bench-days: the dusk of day 21
+        run_to_tick(&mut sim, tick);
+        let mut state = state_of(&sim);
+        state.ledger.prompts.push(Prompt::Say);
+        from_state(sim.data().clone(), sim.setup().clone(), state)
+    }
+
+    /// Home running at the Say that `sim` waits on, its Say card open.
+    fn running_say_app(sim: HomeSim) -> App {
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        app.update();
+        assert_eq!(count::<SayCard>(&mut app), 1);
+        app
+    }
+
+    fn assert_the_bench_panel_is_titled(app: &mut App, title: &str) {
+        assert_eq!(count::<BenchPanelCard>(app), 1);
+        let lines = texts_under::<BenchPanelCard>(app);
+        assert!(lines.iter().any(|line| line == title), "{lines:?}");
+    }
+
+    #[test]
+    fn dismissing_the_say_with_both_benches_busy_opens_the_bench_panel_at_the_first_jobs_end() {
+        // Owner decision 2026-12-16 (R-LOOK-8)
+        let mut app = running_say_app(at_the_say_with_both_benches_busy(dusk_of(20) - 2));
+        let tick = dismiss_the_say(&mut app);
+        assert_eq!(count::<SayCard>(&mut app), 0);
+        reach_tick(&mut app, dusk_of(20));
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
+
+        reach_tick(&mut app, dusk_of(20) + 1);
+        assert_the_bench_panel_is_titled(&mut app, "Bench 2 is free");
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+    }
+
+    #[test]
+    fn a_job_ending_on_the_tick_the_say_is_dismissed_opens_the_bench_panel() {
+        let mut app = running_say_app(at_the_say_with_both_benches_busy(dusk_of(20)));
+        let tick = dismiss_the_say(&mut app);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+
+        reach_tick(&mut app, tick + 1);
+        assert_the_bench_panel_is_titled(&mut app, "Bench 2 is free");
+        assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
+    }
+
+    #[test]
+    fn dismissing_the_say_with_one_bench_idle_names_it_on_the_bench_panel() {
+        let mut app = running_say_app(staged_save("say_people_win")); // Bench 2 mends its nets
+        dismiss_the_say(&mut app);
+        assert_the_bench_panel_is_titled(&mut app, "Bench 1 is free");
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
     }
 
     #[test]
@@ -3111,7 +3176,7 @@ mod tests {
         let mut sim = day16(Some(test_pack()));
         ask(&mut sim, "weather"); // 10 bench-days: ends at the dusk of day 25
         run_to_tick(&mut sim, dusk_of(20) + 1);
-        assign_on_bench_2(&mut sim, ready_fallow_trim()); // 5 bench-days: the same dusk
+        assign_on(&mut sim, BenchId(1), ready_fallow_trim()); // 5 bench-days: the same dusk
         run_to_tick(&mut sim, dusk_of(25));
         let mut app = app_over_the_dusk_of(sim, 25);
         assert_eq!(count::<BenchPanelCard>(&mut app), 1);
@@ -3149,7 +3214,7 @@ mod tests {
         let mut sim = home();
         to_covenant(&mut sim, Area::People, close(Faction::Tidewardens));
         run_to_tick(&mut sim, dawn_of(22));
-        assign_on_bench_2(&mut sim, JobChoice::MendingNets);
+        assign_on(&mut sim, BenchId(1), JobChoice::MendingNets);
         run_to_tick(&mut sim, dusk_of(31));
         assert!(free_use_open(&sim));
         let mut app = app_over_the_dusk_of(sim, 31);
