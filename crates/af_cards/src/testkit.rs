@@ -106,7 +106,7 @@ fn card(id: String, n: usize, game: GameHalf) -> Card {
         source_url: if primer {
             format!("https://www.wikidata.org/wiki/{source_id}")
         } else {
-            format!("https://arxiv.org/abs/{source_id}")
+            arxiv_url(source_id)
         },
         doi: None,
         known: "Wind speeds vary with altitude.".into(),
@@ -159,6 +159,10 @@ fn card(id: String, n: usize, game: GameHalf) -> Card {
         game: Some(game),
         prov,
     }
+}
+
+fn arxiv_url(source_id: &str) -> String {
+    format!("https://arxiv.org/abs/{source_id}")
 }
 
 fn row(id: &str, area: Area, effects: Vec<Effect>, measures: Vec<(Measure, i32, Duration)>) -> Use {
@@ -366,7 +370,8 @@ fn test_primer_game(number: usize, tag: &str, founding: &str) -> GameHalf {
     game
 }
 
-/// A Real card from arXiv whose `source_url` is `https://arxiv.org/abs/0000.0000<number>`.
+/// A Real card from arXiv whose `source_id` is `2401.<number>`, the number padded to five digits,
+/// and whose `source_url` links to that ID.
 fn test_card(id: &str, number: usize, game: GameHalf) -> Card {
     let primer = game.primer_of.is_some();
     let source_id = format!("2401.{number:05}");
@@ -383,7 +388,7 @@ fn test_card(id: &str, number: usize, game: GameHalf) -> Card {
         } else {
             Status::Preprint
         },
-        source_url: format!("https://arxiv.org/abs/0000.0000{number}"),
+        source_url: arxiv_url(&source_id),
         doi: None,
         known: KNOWN.into(),
         found: format!("{FOUND_FIRST} {FOUND_NEXT}"),
@@ -458,5 +463,19 @@ mod tests {
         assert_eq!(w1.real.as_ref().unwrap().terms.len(), 1);
         assert_eq!(w1.game.as_ref().unwrap().uses.len(), 3);
         assert_eq!(w1.prov.source_id, "2401.00001");
+    }
+
+    #[test]
+    fn every_test_pack_link_ends_with_its_cards_arxiv_id() {
+        for card in test_pack().cards {
+            assert_eq!(card.prov.source, "arXiv", "{}", card.id);
+            let url = card.real.unwrap().source_url;
+            let source_id = card.prov.source_id;
+            assert!(
+                url.ends_with(&format!("/{source_id}")),
+                "{}: {url} is not the link of {source_id}",
+                card.id
+            );
+        }
     }
 }
