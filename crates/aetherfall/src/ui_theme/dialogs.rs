@@ -1,5 +1,5 @@
 use bevy::ecs::entity_disabling::Disabled;
-use bevy::picking::pointer::PointerId;
+use bevy::picking::{events::PointerState, pointer::PointerId};
 use bevy::prelude::*;
 use bevy::text::{FontSource, Justify, LineBreak, LineHeight};
 use bevy::ui::{InteractionDisabled, Pressed, UiSystems};
@@ -77,7 +77,10 @@ pub(super) fn add(app: &mut App) {
     .add_observer(release_row)
     .add_observer(end_row_drag)
     .add_observer(cancel_row_press)
-    .add_systems(PostUpdate, forget_cleared_holds.before(UiSystems::Prepare));
+    .add_systems(
+        PostUpdate,
+        cancel_cleared_row_presses.before(UiSystems::Prepare),
+    );
 }
 
 type PanelParts<'w, 's> = Query<
@@ -210,11 +213,21 @@ fn end_hold(pointer: PointerId, holds: &RowHolds, commands: &mut Commands) {
     }
 }
 
-type ClearedRowHold = (With<RowHold>, Without<Pressed>, Allow<Disabled>);
+type ClearedRowHold = (Without<Pressed>, Allow<Disabled>);
 
-fn forget_cleared_holds(rows: Query<Entity, ClearedRowHold>, mut commands: Commands) {
-    // The template clears Pressed when a dialog loses input coverage.
-    for row in &rows {
+fn cancel_cleared_row_presses(
+    rows: Query<(Entity, &RowHold), ClearedRowHold>,
+    mut pointers: Option<ResMut<PointerState>>,
+    mut commands: Commands,
+) {
+    // Losing coverage clears Pressed, but Bevy still uses the stored press to click on release.
+    for (row, hold) in &rows {
+        if let Some(state) = pointers.as_deref_mut() {
+            state
+                .get_mut(hold.0, PointerButton::Primary)
+                .pressing
+                .remove(&row);
+        }
         commands.entity(row).remove::<RowHold>();
     }
 }
