@@ -19,6 +19,7 @@ use bevy::{
     asset::{AssetApp, AssetEventSystems, AssetTrackingSystems},
     camera::CameraUpdateSystems,
     core_pipeline::{core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED, prepass::DepthPrepass},
+    ecs::system::SystemParam,
     input::keyboard::KeyboardInput,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{
@@ -43,6 +44,7 @@ use crate::{
 
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
 const DAY_PM: u32 = 1_000;
+const CLOUD_ART: &str = "art/home/cistern-clouds.png";
 const CLIFF_DEPTH_M: f32 = 220.0;
 const CLIFF_FADE_M: f32 = 100.0;
 const BACKDROP_DEPTH: f32 = 0.9;
@@ -122,6 +124,7 @@ const CLOUDS: [CloudLayer; 2] = [
 
 #[derive(Component)]
 struct StormBackdrop {
+    painting: Option<Handle<Image>>,
     flashes_enabled: bool,
     flash_elapsed: Duration,
 }
@@ -135,6 +138,14 @@ struct SkyRoot;
 
 #[derive(Resource)]
 struct SkyDeckAltitude(f32);
+
+#[derive(SystemParam)]
+struct SkyAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<SkyMaterial>>,
+    server: Res<'w, AssetServer>,
+    images: Option<Res<'w, Assets<Image>>>,
+}
 
 /// Tracks the sky's own prepass so cameras can keep a pre-existing prepass.
 #[derive(Component)]
@@ -208,6 +219,9 @@ struct SkyUniform {
 struct SkyMaterial {
     #[uniform(0)]
     layer: SkyUniform,
+    #[texture(1)]
+    #[sampler(2)]
+    clouds: Option<Handle<Image>>,
     kind: LayerKind,
 }
 
@@ -227,6 +241,7 @@ impl SkyMaterial {
                 daylight: 1.0,
                 flash_opacity: 0.0,
             },
+            clouds: None,
             kind,
         }
     }
@@ -341,6 +356,7 @@ impl AetherfallPlugin {
                 (
                     sync_sky_daylight.in_set(table_light_consumers()),
                     sync_storm_flash,
+                    bind_cloud_art,
                 )
                     .before(AssetEventSystems)
                     .run_if(in_state(AppState::Home)),
@@ -357,13 +373,8 @@ fn fresh_sky_press(mut keys: MessageReader<KeyboardInput>) -> bool {
     pressed
 }
 
-fn open_sky(
-    mut commands: Commands,
-    deck: Res<SkyDeckAltitude>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SkyMaterial>>,
-) {
-    spawn_sky(&mut commands, &mut meshes, &mut materials, deck.0);
+fn open_sky(mut commands: Commands, deck: Res<SkyDeckAltitude>, assets: SkyAssets) {
+    spawn_sky(&mut commands, assets, deck.0);
 }
 
 fn toggle_sky(
@@ -372,8 +383,7 @@ fn toggle_sky(
     actions: Res<Actions<Action>>,
     deck: Res<SkyDeckAltitude>,
     roots: Query<Entity, With<SkyRoot>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SkyMaterial>>,
+    assets: SkyAssets,
 ) {
     if keys.just_pressed(KeyCode::F9) || actions.just_pressed(Action::Pause) {
         return;
@@ -384,17 +394,17 @@ fn toggle_sky(
         commands.entity(root).despawn();
         info!("Home sky disabled");
     } else {
-        spawn_sky(&mut commands, &mut meshes, &mut materials, deck.0);
+        spawn_sky(&mut commands, assets, deck.0);
         info!("Home sky enabled");
     }
 }
 
-fn spawn_sky(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<SkyMaterial>,
-    deck_m: f32,
-) {
+fn spawn_sky(commands: &mut Commands, assets: SkyAssets, deck_m: f32) {
+    // The backdrop owns the painting until F6 or Home exit. Headless
+    // wiring tests can still exercise the sky without an image loader.
+    let mut meshes = assets.meshes;
+    let mut materials = assets.materials;
+    let painting = assets.images.map(|_| assets.server.load(CLOUD_ART));
     let root = commands
         .spawn((
             Name::new("Table sky"),
@@ -410,6 +420,7 @@ fn spawn_sky(
     commands.spawn((
         Name::new("Storm backdrop"),
         StormBackdrop {
+            painting,
             flashes_enabled: sky_flashes_enabled(
                 std::env::var_os("AETHERFALL_SKY_FLASHES").as_deref(),
             ),
@@ -498,6 +509,27 @@ fn spawn_sky(
             ChildOf(root),
             Pickable::IGNORE,
         ));
+    }
+}
+
+// Never bind an unresolved image. Bevy can prepare the procedural sky with
+// its 1x1 fallback even when the PNG is missing, invalid or still loading.
+fn bind_cloud_art(
+    backdrops: Query<(&StormBackdrop, &MeshMaterial3d<SkyMaterial>)>,
+    images: Option<Res<Assets<Image>>>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    for (backdrop, handle) in &backdrops {
+        let ready = backdrop.painting.as_ref().filter(|image| {
+            images
+                .as_ref()
+                .is_some_and(|images| images.contains(image.id()))
+        });
+        if let Some(mut material) = materials.get_mut(&handle.0)
+            && material.clouds.as_ref() != ready
+        {
+            material.clouds = ready.cloned();
+        }
     }
 }
 
@@ -1334,6 +1366,74 @@ mod tests {
                     assert!(down > 0.78, "mist fades inside the card");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn unavailable_cloud_art_keeps_the_procedural_backdrop() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<SkyMaterial>>()
+            .add_systems(Update, bind_cloud_art);
+        let image = app.world().resource::<Assets<Image>>().reserve_handle();
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<SkyMaterial>>()
+            .add(SkyMaterial::new(LayerKind::Storm));
+        app.world_mut().spawn((
+            StormBackdrop {
+                painting: Some(image.clone()),
+                flashes_enabled: false,
+                flash_elapsed: Duration::ZERO,
+            },
+            MeshMaterial3d(material.clone()),
+        ));
+        let bound = |app: &App| {
+            app.world()
+                .resource::<Assets<SkyMaterial>>()
+                .get(&material)
+                .unwrap()
+                .clouds
+                .clone()
+        };
+        app.update();
+        assert_eq!(bound(&app), None);
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(image.id(), Image::default())
+            .unwrap();
+        app.update();
+        assert_eq!(bound(&app), Some(image.clone()));
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .remove(image.id());
+        app.update();
+        assert_eq!(bound(&app), None);
+    }
+
+    #[test]
+    fn cloud_sea_and_backdrop_follow_the_same_light_on_reentry() {
+        let mut app = sky_app();
+        app.insert_resource(TableLight {
+            daylight_pm: NIGHT_PM,
+        });
+        app.update();
+        tap(&mut app, KeyCode::F6);
+        for (pm, expected) in [(NIGHT_PM, 0.0), (575, 0.5), (1_000, 1.0)] {
+            app.world_mut().resource_mut::<TableLight>().daylight_pm = pm;
+            app.update();
+            if pm == NIGHT_PM {
+                tap(&mut app, KeyCode::F6);
+                tap(&mut app, KeyCode::F6);
+            }
+            let layers: Vec<_> = app
+                .world()
+                .resource::<Assets<SkyMaterial>>()
+                .iter()
+                .filter(|(_, mat)| matches!(mat.kind, LayerKind::Cloud | LayerKind::Storm))
+                .map(|(_, mat)| mat.layer.daylight)
+                .collect();
+            assert_eq!(layers, [expected; 3]);
         }
     }
 

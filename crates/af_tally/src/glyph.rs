@@ -3,7 +3,7 @@
 //! Integer only. A stamp changes every sample it covers once, however many strokes cross there,
 //! and never touches the table: a sample that is `Outside` the outline stays so.
 
-use crate::data::{Glyph, KindGlyph, TextRules};
+use crate::data::{Glyph, KindGlyph, SeatRules, TextRules};
 use crate::outline::Frame;
 use crate::raster::{HeightField, Region};
 use std::ops::Range;
@@ -103,22 +103,61 @@ pub fn stamp_strokes(
     region: Region,
     step_um: i32,
 ) {
+    let sampling = SampleGrid::of(field, step_um);
+    let marked = stroke_samples(&sampling, glyph, grid, frame, box_um, stroke_um);
+    apply(field, marked.into_iter().map(|at| (at, dz)), region);
+}
+
+/// Restore the tread height only inside the stamped recess. Round stroke
+/// caps near the corners of the drawing can extend past the circular rim.
+pub(crate) fn stamp_seat_glyph(
+    field: &mut HeightField,
+    glyph: &Glyph,
+    frame: &Frame,
+    seats: &SeatRules,
+    recess: i32,
+    step_um: i32,
+) {
+    let sampling = SampleGrid::of(field, step_um);
+    let side = seats.glyph_box_um;
+    let marked = stroke_samples(
+        &sampling,
+        glyph,
+        SYMBOL_GRID,
+        frame,
+        (side, side),
+        seats.glyph_stroke_um,
+    );
+    for at in marked {
+        if field.region[at] == Region::Seat {
+            field.z[at] += recess;
+        }
+    }
+}
+
+fn stroke_samples(
+    sampling: &SampleGrid,
+    glyph: &Glyph,
+    grid: (u8, u8),
+    frame: &Frame,
+    box_um: (i32, i32),
+    stroke_um: i32,
+) -> Vec<usize> {
     let placement = Placement {
         grid,
         frame,
         box_um,
     };
-    let sampling = SampleGrid::of(field, step_um);
     let mut marked: Vec<usize> = glyph
         .strokes
         .iter()
         .flat_map(|stroke| stroke.windows(2))
         .map(|pair| (placement.point(pair[0]), placement.point(pair[1])))
-        .flat_map(|segment| samples_near(&sampling, segment, stroke_um))
+        .flat_map(|segment| samples_near(sampling, segment, stroke_um))
         .collect();
     marked.sort_unstable();
     marked.dedup();
-    apply(field, marked.into_iter().map(|at| (at, dz)), region);
+    marked
 }
 
 /// Raises or engraves a disc by `dz`; a dome falls from `dz` at its centre to 0 at its rim as

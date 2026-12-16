@@ -45,7 +45,7 @@ VRAM_HEADER = (
 )
 
 
-def probe_row(i, trial):
+def probe_row(i, trial, resets=RESETS):
     """Window row `i` (0..599). Rows -5..-1 precede the window and 600 follows it.
 
     frame_ms is deliberately unrelated to the 50 ms spacing of age_s: the tool
@@ -56,8 +56,8 @@ def probe_row(i, trial):
     size = 0 if mode == "capsule" else {"close": 40, "wide": 200, "fixture": 1}.get(view, 40)
     falling = mode == "fall" and i >= 0
     target = int(count) if count.isdecimal() else 0
-    active = target if falling and i not in RESETS else 0
-    activating = falling and i - 1 in RESETS
+    active = target if falling and i not in resets else 0
+    activating = falling and i - 1 in resets
     age = 10 + i * 0.05
     return {
         "trial": trial,
@@ -109,9 +109,9 @@ def write_csv(path, columns, rows):
 class Evidence:
     """A mutable, fully valid synthetic trial. Tests break one property at a time."""
 
-    def __init__(self, trial=TRIAL):
+    def __init__(self, trial=TRIAL, *, resets=RESETS):
         self.columns = list(COLUMNS)
-        self.rows = [probe_row(i, trial) for i in range(-5, ROWS + 1)]
+        self.rows = [probe_row(i, trial, resets) for i in range(-5, ROWS + 1)]
         self.window = self.rows[5 : 5 + ROWS]  # The same dicts: edits show in both.
         blank = dict(self.rows[0], frame_index="990", age_s="")
         self.rows.insert(0, blank)
@@ -268,6 +268,11 @@ class ValidEvidenceTests(ProbeCase):
 
     def test_complete_control_is_within_thresholds(self):
         self.assertClean(self.summarize(Evidence.control()))
+        self.assertClean(self.summarize(Evidence("animated/medium/close/5/flat/idle")))
+
+    def test_window_can_start_occupied_and_end_on_activation(self):
+        evidence = Evidence(resets=(118, 238, 358, 478, 598))
+        self.assertClean(self.summarize(evidence))
 
     def test_rows_outside_the_window_and_blank_ages_are_not_measured(self):
         evidence = Evidence()
@@ -587,6 +592,44 @@ class InvalidEvidenceTests(ProbeCase):
                 report = self.summarize(evidence)
                 self.assertCode(report, 2)
                 self.assertIn(message, report.invalid)
+
+    def test_idle_solver_step_is_invalid_even_with_unchanged_total(self):
+        for reset in RESETS[:2]:
+            with self.subTest(reset=reset):
+                evidence = Evidence()
+                evidence.window[reset]["steps"] = "1"
+                evidence.window[reset + 1]["steps"] = "6"
+                report = self.summarize(evidence)
+                self.assertIn("solver steps 3575", report.lines[0])
+                self.assertCode(report, 2)
+                self.assertEqual(report.invalid, ["solver ran on an empty reset frame"])
+
+    def test_five_flags_must_match_the_reset_transitions(self):
+        for reset, offset in itertools.product(RESETS[:2], (0, 2)):
+            with self.subTest(reset=reset, offset=offset):
+                evidence = Evidence()
+                evidence.window[reset + 1]["activation"] = "0"
+                evidence.window[reset + offset]["activation"] = "1"
+                self.assertEqual(sum(int(row["activation"]) for row in evidence.window), 5)
+                report = self.summarize(evidence)
+                self.assertCode(report, 2)
+                self.assertEqual(report.invalid, ["activation does not match reset transition"])
+
+    def test_consecutive_resets_cannot_activate_an_empty_frame(self):
+        evidence = Evidence(resets=(0, 120, 121, 360, 480))
+        report = self.summarize(evidence)
+        self.assertCode(report, 2)
+        self.assertIn("activation does not match reset transition", report.invalid)
+        self.assertIn("flat cohort missed supported rest", report.invalid)
+
+    def test_reset_and_activation_cannot_wrap_across_window_boundaries(self):
+        # A reset just before the window flags row zero. The last reset's
+        # activation falls at age 40, outside the five measured flags.
+        evidence = Evidence(resets=(-1, 119, 239, 359, 479, 599))
+        report = self.summarize(evidence)
+        self.assertCode(report, 2)
+        self.assertIn("activation does not match reset transition", report.invalid)
+        self.assertIn("final flat cohort missed supported rest", report.invalid)
 
     def test_control_must_not_run_physics(self):
         for field, value in (("steps", "1"), ("activation", "1")):
