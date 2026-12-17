@@ -11,7 +11,6 @@ use af_home::{
     sim::HomeSim,
 };
 use bevy::{
-    camera::visibility::VisibilitySystems,
     ecs::system::SystemParam,
     input::mouse::MouseScrollPixelsPerLine,
     picking::{hover::HoverMap, pointer::PointerId},
@@ -294,17 +293,6 @@ pub fn add_tree_wall(app: &mut App) {
             fit_wall
                 .after(UiSystems::Propagate)
                 .before(UiSystems::Layout),
-        )
-        .add_systems(
-            PostUpdate,
-            (
-                whole_rows::show_fade
-                    .after(UiSystems::Layout)
-                    .before(VisibilitySystems::VisibilityPropagate),
-                whole_rows::cut_ink_at_fade
-                    .after(UiSystems::PostLayout)
-                    .after(whole_rows::show_fade),
-            ),
         )
         .add_systems(
             Update,
@@ -2210,6 +2198,7 @@ mod tests {
     fn laid_out_wall_at(sim: HomeSim, size: UVec2) -> App {
         let mut app = home_app_mounting(sim, |app| {
             add_ui_layout(app);
+            whole_rows::add_bottom_fades(app);
             // The game's menus fix the order of visibility and the last layout step.
             app.add_plugins((InputFocusPlugin, MenuPlugin));
             add_tree_wall(app);

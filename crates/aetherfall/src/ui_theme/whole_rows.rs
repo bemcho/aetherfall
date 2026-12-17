@@ -1,4 +1,9 @@
-use bevy::{prelude::*, text::TextLayoutInfo, ui::UiGlobalTransform};
+use bevy::{
+    camera::visibility::VisibilitySystems,
+    prelude::*,
+    text::TextLayoutInfo,
+    ui::{UiGlobalTransform, UiSystems},
+};
 
 use super::UiTheme;
 
@@ -91,9 +96,23 @@ pub(crate) fn bottom_fade(viewport: Entity, inset: f32, bottom: f32) -> impl Bun
     )
 }
 
+pub(crate) fn add_bottom_fades(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        (
+            show_fade
+                .after(UiSystems::Layout)
+                .before(VisibilitySystems::VisibilityPropagate),
+            cut_ink_at_fade
+                .after(UiSystems::PostLayout)
+                .after(show_fade),
+        ),
+    );
+}
+
 /// Shows the fade while anything lies below. Runs after layout and before visibility is
 /// propagated, so it is right in the same frame.
-pub(crate) fn show_fade(
+fn show_fade(
     mut fades: Query<(&BottomFade, &ComputedNode, &mut Visibility)>,
     views: Query<&ComputedNode>,
 ) {
@@ -113,7 +132,7 @@ pub(crate) fn show_fade(
 /// Stops the ink at the last complete line above the fade, in each column. Runs after
 /// `UiSystems::PostLayout`, where Bevy refreshes the inherited clips. The game propagates
 /// visibility before that set, so this cannot also decide whether the fade shows.
-pub(crate) fn cut_ink_at_fade(
+fn cut_ink_at_fade(
     fades: Query<(&BottomFade, &UiGlobalTransform, &ComputedNode, &Visibility)>,
     children: Query<&Children>,
     mut texts: Query<(

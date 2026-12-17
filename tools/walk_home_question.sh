@@ -27,11 +27,12 @@ tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 3
 weather_tag=898:251       # First tag below the question title at 1280x720.
 tile_x=898 tile_y=212     # Drag from the title, clear of the tag buttons.
 target_x=764 target_y=151 # Bench 1 in the fixed header.
-lead_2_pick=874:495       # library.rs spawn_lead: the right column's button, y 473-517
-leads_close=640:543       # library.rs spawn_card_footer: the full-width button, y 521-565
+lead_2_pick=873:500       # library.rs spawn_lead: right Pick, x 667-1078, y 478-522
+leads_close=640:547       # library.rs write_leads_card: full-width Close after picking, x 185-1095, y 525-569
 proved_line=1100:177      # hud.rs spawn_proved_line: two lines under "Tide tables: posted", y 161-193
-source_link=560:612       # library.rs spawn_source_link on test:c1's page: x 427-695, y 604-620
-library_close=1193:93     # library.rs spawn_library_heading: the panel's top right button
+abstract_button=830:544   # library.rs spawn_folded_abstract: test:c1's page, x 431-1229, y 522-566
+source_link=465:380       # library.rs spawn_source_link: at the end of test:c1's page, x 431-699, y about 372-388
+library_close=1188:97     # library.rs spawn_library_heading: top right Close, x 1147-1229, y 75-119
 library_marker=479:183    # table.ron library_marker; the label in rock-preview-home-start.png
 # The event cards' first choices; walk_home_event.sh and walk_home_free_use.sh tell how they come to y.
 pay_for_the_repair=640:352 # the Proof Hall's card: y 330-374
@@ -173,7 +174,10 @@ reload_steps="$reload_steps waitlog:Home\s5521:\sEventAnswered\s:15"
 reload_steps="$reload_steps waitlog:Home\s5940:\sBench\spanel\sreopened:60 sleep:1"
 reload_steps="$reload_steps key:Return:0.1 sleep:1 shot:proved"
 reload_steps="$reload_steps at:$proved_line drag:1:0:0:0.1"
+# Capture the preprint's author and review status before scrolling. The marker opens a classic.
 reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-board"
+reload_steps="$reload_steps at:$abstract_button drag:1:0:0:0.1 sleep:0.5 shot:abstract-open"
+reload_steps="$reload_steps scroll:-20 sleep:0.5"
 reload_steps="$reload_steps at:$source_link drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\slink:\s:15 sleep:0.5 shot:link-followed"
 reload_steps="$reload_steps at:$library_close drag:1:0:0:0.1 sleep:0.5 shot:library-closed"
