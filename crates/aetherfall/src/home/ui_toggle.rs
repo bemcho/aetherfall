@@ -275,7 +275,17 @@ mod tests {
 
         set_phase(&mut app, MatchPhase::PauseMenu);
         assert_f1_does_nothing(&mut app, "Pause");
-        set_phase(&mut app, MatchPhase::ConfirmQuit);
+        tap(&mut app, KeyCode::ArrowUp);
+        tap(&mut app, KeyCode::Enter);
+        let world = app.world_mut();
+        assert_eq!(
+            world
+                .query::<&gt_settings::PauseMenu>()
+                .single(world)
+                .unwrap()
+                .page(),
+            gt_settings::PausePage::ConfirmQuit
+        );
         assert_f1_does_nothing(&mut app, "the quit confirmation");
         set_phase(&mut app, MatchPhase::Running);
 
