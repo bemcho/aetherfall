@@ -156,6 +156,7 @@ pub fn written_line(job: &SaveJob, result: &Result<(), String>) -> String {
 mod tests {
     use af_cards::pack::builtin_slice;
     use af_home::{
+        ids::ProjectId,
         save::{SaveFile, save_text, write_save_text},
         testkit::replay_events,
         time::dusk_of,
@@ -163,7 +164,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::tests::Scratch;
+    use crate::{
+        home::{driver::HomeGame, hud_alerts::HomeAlerts},
+        tests::{Scratch, launch_app_with},
+    };
 
     const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
     const FREE_USE_CLOSE_LOG: &str = concat!(
@@ -243,6 +247,31 @@ mod tests {
             fs::read_to_string(scratch.0.join("save.bad.ron")).unwrap(),
             "(format: 1, game:"
         );
+    }
+
+    #[test]
+    fn the_game_starts_a_new_month_beside_a_save_that_reads_but_names_no_real_project() {
+        let scratch = Scratch::new("save-slot-no-such-project");
+        let path = staged_copy(&scratch, "board_day8");
+        edit_save(&path, |save| {
+            save.state.ledger.benches[0].project = Some(ProjectId(99));
+        });
+        let damaged = fs::read(&path).unwrap();
+
+        let args = ["--home", "--home-save", path.to_str().unwrap()];
+        let mut app = launch_app_with(&scratch, &args, |_| {});
+        app.update();
+        app.update();
+
+        assert!(app.world().resource::<HomeGame>().sim.tick() <= 1);
+        let bad = scratch.0.join("save.bad.ron");
+        assert_eq!(fs::read(&bad).unwrap(), damaged);
+        let notice = format!(
+            "Your save could not be read and was kept as {}. A new Month has begun.",
+            bad.display()
+        );
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        assert!(alerts.iter().any(|alert| alert.text == notice));
     }
 
     #[test]
