@@ -1780,11 +1780,55 @@ mod tests {
     }
 
     #[test]
+    fn short_settings_centers_display_and_caps_only_scrolling_pages() {
+        let scratch = Scratch::new("settings-short");
+        let fixed = UVec2::new(720, 390);
+        let (mut app, window) = settings_layout(&scratch, fixed, 0);
+        let display = settings_button(&mut app, "Display");
+        let panel = parent(&app, parent(&app, parent(&app, display)));
+        let sizing = |app: &App| {
+            let node = app.world().get::<Node>(panel).unwrap();
+            (node.height, node.max_height)
+        };
+        assert_page(&mut app, "Display", fixed, 16.0, 8.0);
+        // The 378 px page ends with a 16 px gap, 16 px padding and 1 px border.
+        for height in [240, 290] {
+            resize_settings(&mut app, window, UVec2::new(720, height));
+            assert_eq!(sizing(&app), (Val::Auto, Val::Auto));
+            let bottom = (height as f32 + 378.0) / 2.0 - 33.0;
+            for (name, end) in [("Apply", bottom - 52.0), ("Back", bottom)] {
+                let button = settings_button(&mut app, name);
+                let hit = rect_on_screen(&app, button);
+                assert_eq!((hit.min.y, hit.max.y), (end - 44.0, end));
+            }
+        }
+        for tab in ["Display", "Audio", "Graphics", "Controls", "Game"] {
+            if tab != "Display" {
+                tap(&mut app, KeyCode::Tab);
+            }
+            resize_settings(&mut app, window, fixed);
+            assert_eq!(sizing(&app), (px(496), percent(98)), "{tab}");
+            resize_settings(&mut app, window, UVec2::new(720, 389));
+            let cap = if matches!(tab, "Controls" | "Game") {
+                percent(98)
+            } else {
+                Val::Auto
+            };
+            assert_eq!(sizing(&app), (Val::Auto, cap), "{tab}");
+        }
+    }
+
+    #[test]
     fn both_display_answers_restore_compact_settings() {
         use gt_settings::{DisplayMode, DisplaySettings, KeepDisplay, RevertDisplay, SetDisplay};
-        for answer in ["Keep", "Revert"] {
+        for (answer, height) in [
+            ("Keep", 400),
+            ("Revert", 400),
+            ("Keep", 290),
+            ("Revert", 290),
+        ] {
             let scratch = Scratch::new("settings-small-confirm");
-            let (mut app, _) = settings_layout(&scratch, SMALL_SCREEN, 0);
+            let (mut app, window) = settings_layout(&scratch, SMALL_SCREEN, 0);
             app.world_mut().write_message(SetDisplay(DisplaySettings {
                 mode: DisplayMode::Borderless,
                 ..default()
@@ -1798,13 +1842,22 @@ mod tests {
             assert_inside(left, screen);
             assert_inside(right, screen);
             assert_eq!(right.min.x - left.max.x, 12.0);
+            resize_settings(&mut app, window, UVec2::new(720, height));
             if answer == "Keep" {
                 app.world_mut().write_message(KeepDisplay);
             } else {
                 app.world_mut().write_message(RevertDisplay);
             }
             app.update();
-            assert_page(&mut app, "Display", SMALL_SCREEN, 16.0, 8.0);
+            if height == 400 {
+                assert_page(&mut app, "Display", SMALL_SCREEN, 16.0, 8.0);
+                continue;
+            }
+            let back = settings_button(&mut app, "Back");
+            assert_eq!(rect_on_screen(&app, back).max.y, 301.0);
+            let panel = parent(&app, parent(&app, back));
+            let frame = app.world().get::<Node>(panel).unwrap();
+            assert_eq!((frame.height, frame.max_height), (Val::Auto, Val::Auto));
         }
     }
 

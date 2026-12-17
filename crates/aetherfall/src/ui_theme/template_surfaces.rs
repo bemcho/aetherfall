@@ -21,19 +21,23 @@ const LIST_CLEARANCE_PX: f32 = super::LIFT_PX + super::FOCUS_RING_PX + super::FO
 // The clip extends past the list by LIST_CLEARANCE_PX. Leave the sixth binding partly hidden.
 const PAGE_HEIGHT: Val = Val::Px(496.0);
 const PAGE_MAX_HEIGHT: Val = Val::Percent(98.0);
+const MIN_WINDOW_HEIGHT_FOR_FIXED_PAGE_PX: f32 = 390.0;
 const ROOMY_MIN_HEIGHT_PX: f32 = 480.0;
 
 #[derive(Resource, Clone, Copy, PartialEq)]
 struct Spacing {
+    height: Val,
     inset: f32,
     gap: f32,
 }
 
 const ROOMY: Spacing = Spacing {
+    height: PAGE_HEIGHT,
     inset: DIALOG_INSET_PX,
     gap: SECTION_GAP_PX,
 };
 const COMPACT: Spacing = Spacing {
+    height: PAGE_HEIGHT,
     inset: SETTINGS_FONT_PX,
     gap: ROW_GAP_PX,
 };
@@ -62,8 +66,16 @@ fn settings_spacing(
 ) {
     let Ok(window) = windows.single() else { return };
     let height = window.height() / scale.map_or(1.0, |scale| scale.0);
-    let roomy = height >= ROOMY_MIN_HEIGHT_PX;
-    spacing.set_if_neq(if roomy { ROOMY } else { COMPACT });
+    spacing.set_if_neq(if height >= ROOMY_MIN_HEIGHT_PX {
+        ROOMY
+    } else if height >= MIN_WINDOW_HEIGHT_FOR_FIXED_PAGE_PX {
+        COMPACT
+    } else {
+        Spacing {
+            height: Val::Auto,
+            ..COMPACT
+        }
+    });
     if style.row_gap != spacing.gap {
         style.row_gap = spacing.gap;
     }
@@ -287,9 +299,15 @@ impl SettingsLayout<'_, '_> {
         if column.flex_grow != 1.0 {
             column.flex_grow = 1.0;
         }
-        if frame.height != PAGE_HEIGHT || frame.max_height != PAGE_MAX_HEIGHT {
-            frame.height = PAGE_HEIGHT;
-            frame.max_height = PAGE_MAX_HEIGHT;
+        // The template gives only scrolling bodies a zero minimum height.
+        let max_height = if self.spacing.height == Val::Auto && column.min_height != px(0) {
+            Val::Auto
+        } else {
+            PAGE_MAX_HEIGHT
+        };
+        if frame.height != self.spacing.height || frame.max_height != max_height {
+            frame.height = self.spacing.height;
+            frame.max_height = max_height;
         }
 
         self.anchor_actions(body);
