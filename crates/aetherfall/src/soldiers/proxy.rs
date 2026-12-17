@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use crate::{
     pick::DeckHit,
-    select::{Candidate, outline_distance_squared},
+    select::{Candidate, Outline, outline},
 };
 
 #[derive(Clone, Copy)]
@@ -85,11 +85,11 @@ impl SquadPick {
         if !self.anchor.is_finite() {
             return None;
         }
-        let gap = if let Some(glyph) = self.glyph {
+        let hit = if let Some(glyph) = self.glyph {
             if !glyph.min.is_finite() || !glyph.max.is_finite() || glyph.is_empty() {
                 return None;
             }
-            Self::glyph_gap_squared(glyph, camera, cursor)
+            Self::glyph_outline(glyph, camera, cursor)
         } else {
             let mut slots = self
                 .slots
@@ -98,16 +98,16 @@ impl SquadPick {
                 .filter(|slot| slot.is_valid())
                 .peekable();
             slots.peek()?;
-            Self::screen_gap_squared(slots, camera, eye, cursor, deck)
+            Self::slot_outline(slots, camera, eye, cursor, deck)
         };
         Some(Candidate {
             id: self.id,
-            screen: gap.map(|gap| (gap, eye.translation().distance_squared(self.anchor))),
+            screen: hit.map(|hit| (hit, eye.translation().distance_squared(self.anchor))),
             ground_squared,
         })
     }
 
-    fn glyph_gap_squared(glyph: Rect, camera: &Camera, cursor: Vec2) -> Option<f32> {
+    fn glyph_outline(glyph: Rect, camera: &Camera, cursor: Vec2) -> Option<Outline> {
         let viewport = camera.logical_viewport_rect()?;
         if !viewport.min.is_finite() || !viewport.max.is_finite() || !viewport.contains(cursor) {
             return None;
@@ -116,24 +116,24 @@ impl SquadPick {
         if visible.is_empty() {
             return None;
         }
-        outline_distance_squared(
+        Some(outline(
             cursor,
-            &mut [
-                visible.min,
-                Vec2::new(visible.min.x, visible.max.y),
-                visible.max,
-                Vec2::new(visible.max.x, visible.min.y),
+            &[
+                visible.min.to_array(),
+                [visible.min.x, visible.max.y],
+                visible.max.to_array(),
+                [visible.max.x, visible.min.y],
             ],
-        )
+        ))
     }
 
-    fn screen_gap_squared<'a>(
+    fn slot_outline<'a>(
         slots: impl Iterator<Item = &'a SlotEnvelope>,
         camera: &Camera,
         eye: &GlobalTransform,
         cursor: Vec2,
         deck: Option<(Ray3d, DeckHit)>,
-    ) -> Option<f32> {
+    ) -> Option<Outline> {
         let viewport = camera.logical_viewport_rect()?;
         if !viewport.min.is_finite()
             || !viewport.max.is_finite()
@@ -164,10 +164,15 @@ impl SquadPick {
                             .map_or(0.0, |(hit, direction)| (hit - world).dot(*direction)),
                     }
                 });
-                let mut projected = project_slot(corners, viewport);
-                outline_distance_squared(cursor, &mut projected)
+                let projected = project_slot(corners, viewport);
+                let first = *projected.first()?;
+                let hit = outline(cursor, &projected);
+                // A clipped edge can contain repeated points but have no area.
+                // Only a valid silhouette contains its own first vertex.
+                (hit != Outline::Outside || gt_select::hits_outline(first, &projected, 0.0))
+                    .then_some(hit)
             })
-            .min_by(f32::total_cmp)
+            .min()
     }
 }
 
@@ -183,18 +188,18 @@ impl ClipPoint {
         self.position.w - self.position.z
     }
 
-    fn project(self, viewport: Rect) -> Option<Vec2> {
+    fn project(self, viewport: Rect) -> Option<[f32; 2]> {
         if self.position.w <= 0.0 || self.position.z < 0.0 {
             return None;
         }
         let ndc = Vec2::new(self.position.x, self.position.y) / self.position.w;
         let uv = (ndc * Vec2::new(1.0, -1.0) + Vec2::ONE) * 0.5;
         let pixel = viewport.min + uv * viewport.size();
-        pixel.is_finite().then_some(pixel)
+        pixel.is_finite().then_some(pixel.to_array())
     }
 }
 
-fn project_slot(corners: [ClipPoint; 8], viewport: Rect) -> Vec<Vec2> {
+fn project_slot(corners: [ClipPoint; 8], viewport: Rect) -> Vec<[f32; 2]> {
     let planes: [fn(ClipPoint) -> f32; 6] = [
         ClipPoint::near_distance,
         |point| point.deck_distance,
@@ -430,14 +435,14 @@ mod tests {
 
         for scale in [1.0, 2.0] {
             let camera = camera(scale);
-            for (cursor, gap, expected) in [
-                (bounds.center(), 0.0, Some(HAND)),
-                (edge, 0.0, Some(HAND)),
-                (edge + Vec2::X * 10.0, 100.0, Some(HAND)),
-                (edge + Vec2::X * 10.25, 10.25_f32.powi(2), None),
+            for (cursor, hit, expected) in [
+                (bounds.center(), Outline::Direct, Some(HAND)),
+                (edge, Outline::Direct, Some(HAND)),
+                (edge + Vec2::X * 10.0, Outline::Near, Some(HAND)),
+                (edge + Vec2::X * 10.25, Outline::Outside, None),
             ] {
                 let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
-                assert_eq!(candidate.screen.unwrap().0, gap);
+                assert_eq!(candidate.screen.unwrap().0, hit);
                 assert_eq!(
                     pick(std::iter::once(candidate)),
                     expected,
@@ -561,7 +566,7 @@ mod tests {
                     let boot = support.transform_point(at + Vec3::Y * 0.05);
                     let cursor = camera.world_to_viewport(&eye, boot).unwrap();
                     let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
-                    assert_eq!(candidate.screen.unwrap().0, 0.0);
+                    assert_eq!(candidate.screen.unwrap().0, Outline::Direct);
                     assert_eq!(pick(std::iter::once(candidate)), Some(HAND));
                 }
             }
@@ -577,10 +582,13 @@ mod tests {
         for scale in [1.0, 2.0] {
             let camera = camera(scale);
             let edge = camera.world_to_viewport(&eye, point).unwrap();
-            for (gap, expected) in [(9.0, Some(HAND)), (11.0, None)] {
+            for (gap, hit, expected) in [
+                (9.75, Outline::Near, Some(HAND)),
+                (10.25, Outline::Outside, None),
+            ] {
                 let cursor = edge + Vec2::X * gap;
                 let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
-                assert!((candidate.screen.unwrap().0 - gap * gap).abs() < 0.01);
+                assert_eq!(candidate.screen.unwrap().0, hit);
                 assert_eq!(pick(std::iter::once(candidate)), expected);
             }
         }
@@ -604,7 +612,7 @@ mod tests {
         let outside_far_face = Vec3::new(0.195, 0.08, -0.3);
         let cursor = camera.world_to_viewport(&eye, outside_far_face).unwrap();
         let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();
-        assert_eq!(candidate.screen.unwrap().0, 0.0);
+        assert_eq!(candidate.screen.unwrap().0, Outline::Direct);
 
         let behind = single(HAND, Transform::from_xyz(0.0, 0.0, 0.6));
         let candidate = behind.candidate(&camera, &eye, cursor, None, None).unwrap();
@@ -634,7 +642,7 @@ mod tests {
         let hidden = submerged
             .candidate(&camera, &eye, cursor, deck, None)
             .unwrap();
-        assert_eq!(visible.screen.unwrap().0, 0.0);
+        assert_eq!(visible.screen.unwrap().0, Outline::Direct);
         assert!(hidden.screen.is_none());
         assert_eq!(pick([hidden, visible].into_iter()), Some(HAND));
     }
