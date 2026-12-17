@@ -297,7 +297,7 @@ impl SettingsLayout<'_, '_> {
         let spacing = *self.spacing;
         let message = matches!(self.fonts.get(note), Ok((Some(text), _)) if !text.0.is_empty());
         let mut layout = frame.clone();
-        layout.padding = UiRect::all(px(spacing.inset));
+        layout.padding = super::FirstLine::CONTROL.padding(spacing.inset);
         layout.row_gap = px(if message { SETTINGS_FONT_PX } else { 0. });
         layout.align_self = AlignSelf::FlexStart;
         layout.top = px(((spacing.window - CONTROLS_HEIGHT_PX) / 2.0).max(spacing.window * 0.01));
@@ -426,6 +426,8 @@ impl SettingsLayout<'_, '_> {
         };
         let mut layout = panel_node.clone();
         dialogs::apply_panel_size(&mut layout);
+        layout.padding = super::FirstLine::body(dialogs::BODY_PX, dialogs::BODY_LINE_PX)
+            .padding(dialogs::PANEL_INSET_PX);
         layout.align_self = AlignSelf::Auto;
         layout.top = Val::Auto;
         layout.height = Val::Auto;

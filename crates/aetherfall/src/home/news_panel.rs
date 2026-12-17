@@ -19,6 +19,7 @@ use bevy::{
 };
 use gt_settings::{SetGameValue, Settings};
 
+use crate::ui_theme::FirstLine;
 use crate::{
     AppState,
     args::Flags,
@@ -579,6 +580,7 @@ fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState, top: 
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(SLOT_GAP_PX),
+                padding: FirstLine::CONTROL.padding(0.),
                 ..default()
             }),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
@@ -664,7 +666,7 @@ fn panel_node() -> Node {
         flex_direction: FlexDirection::Column,
         // Share any shortage between both insets instead of clipping the scroll viewport.
         justify_content: JustifyContent::Center,
-        padding: UiRect::all(px(DIALOG_INSET_PX)),
+        padding: FirstLine::CONTROL.padding(DIALOG_INSET_PX),
         overflow: Overflow::clip(),
         ..default()
     }
@@ -703,7 +705,7 @@ fn fit_news_panel(
             width: px(fitted_width),
             min_height,
             max_height,
-            padding: UiRect::all(px(inset)),
+            padding: FirstLine::CONTROL.padding(inset),
             ..panel.clone()
         };
         panel.set_if_neq(fitted);
@@ -773,7 +775,9 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, theme: &UiTheme, view: &news::
                 });
             header
                 .spawn(widgets::secondary_button(theme, &view.close, NewsClose))
-                .observe(on_news_close);
+                .observe(on_news_close)
+                .entry::<Node>()
+                .and_modify(|mut node| node.align_self = AlignSelf::Start);
         });
 }
 
@@ -1541,6 +1545,31 @@ mod tests {
         let window = app.world().get::<Window>(screen).unwrap();
         assert_eq!(window.physical_size(), size);
         (app, scratch)
+    }
+
+    #[test]
+    fn news_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase};
+        for (size, scale) in WINDOW_VIEWS {
+            let (mut app, _scratch) =
+                layout_digest(SourceSet::World, &WORLD_FIXTURE_IDS, size, scale);
+            let panel = single_marked::<NewsSlot>(&mut app);
+            let switch = single_marked::<NewsSwitchButton>(&mut app);
+            let button = crate::widgets::ui_fixtures::face(&app, switch);
+            WindowCase {
+                name: "News switch",
+                panel,
+                first: button,
+                content: button,
+                actions: button,
+                last: button,
+            }
+            .check(&mut app, &[]);
+            let panel = single_marked::<NewsPanel>(&mut app);
+            let close = single_marked::<NewsClose>(&mut app);
+            let scroll = single_marked::<NewsScroll>(&mut app);
+            WindowCase::header(&app, "News", panel, close).check(&mut app, &[scroll]);
+        }
     }
 
     fn marked_rect<M: Component>(app: &mut App) -> Rect {

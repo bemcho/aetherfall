@@ -80,7 +80,10 @@ pub fn panel(corner: Corner) -> impl Bundle {
             node.top = margin;
             node.padding = UiRect::axes(margin, Val::Px(10.0));
         }
-        Corner::TopRight => (node.right, node.top) = (margin, margin),
+        Corner::TopRight => {
+            (node.right, node.top) = (margin, margin);
+            node.padding = crate::ui_theme::FirstLine::label_heading(TEXT_PX).padding(PANEL_PAD_PX);
+        }
         Corner::BottomRight => (node.right, node.bottom) = (margin, margin),
         Corner::Left => (node.left, node.top) = (margin, Val::Px(DOCKET_TOP_PX)),
         Corner::TopCentre | Corner::AboveStrip => {
@@ -88,7 +91,11 @@ pub fn panel(corner: Corner) -> impl Bundle {
             node.flex_direction = FlexDirection::Row;
             node.column_gap = Val::Px(GAP_PX);
             node.align_items = AlignItems::Center;
-            node.padding = UiRect::axes(Val::Px(10.0), Val::Px(8.0));
+            node.padding = UiRect {
+                left: px(10),
+                right: px(10),
+                ..crate::ui_theme::FirstLine::CONTROL.padding(8.)
+            };
             transform = UiTransform::from_translation(Val2::percent(-50.0, 0.0));
             if corner == Corner::TopCentre {
                 node.top = margin;
@@ -927,6 +934,131 @@ pub(crate) mod ui_fixtures {
     use crate::tests::mouse;
 
     pub(crate) const SCREEN: UVec2 = UVec2::new(1280, 720);
+
+    pub(crate) const WINDOW_VIEWS: [(UVec2, f32); 4] = [
+        (UVec2::new(720, 400), 1.),
+        (SCREEN, 1.),
+        (UVec2::new(1920, 1080), 1.),
+        (UVec2::new(1920, 1080), 1.25),
+    ];
+
+    pub(crate) fn resize_view(app: &mut App, window: Entity, size: UVec2, scale: f32) {
+        app.insert_resource(bevy::ui::UiScale(scale));
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(size.x, size.y);
+        app.world_mut().write_message(bevy::window::WindowResized {
+            window,
+            width: size.x as f32,
+            height: size.y as f32,
+        });
+        app.update();
+        app.update();
+    }
+
+    pub(crate) fn parts(app: &App, entity: Entity) -> &[Entity] {
+        app.world().get::<Children>(entity).unwrap()
+    }
+
+    pub(crate) fn face(app: &App, hit: Entity) -> Entity {
+        parts(app, hit)[0]
+    }
+
+    fn physical(app: &App, entity: Entity) -> Rect {
+        let node = app.world().get::<ComputedNode>(entity).unwrap();
+        let centre = app
+            .world()
+            .get::<bevy::ui::UiGlobalTransform>(entity)
+            .unwrap();
+        assert!(node.size().y > 0., "empty node {entity}");
+        Rect::from_center_size(centre.translation, node.size())
+    }
+
+    fn first_edge(app: &App, first: Entity) -> f32 {
+        let top = physical(app, first).min.y;
+        if app.world().get::<Text>(first).is_none() {
+            return top;
+        }
+        let layout = app
+            .world()
+            .get::<bevy::text::TextLayoutInfo>(first)
+            .unwrap();
+        let ink = layout
+            .glyphs
+            .iter()
+            .filter(|glyph| glyph.line_index == 0 && glyph.atlas_info.rect.height() > 0.)
+            .map(|glyph| glyph.position.y - glyph.atlas_info.rect.height() / 2.)
+            .reduce(f32::min)
+            .expect("first line has ink");
+        top + ink
+    }
+
+    pub(crate) struct WindowCase {
+        pub name: &'static str,
+        pub panel: Entity,
+        pub first: Entity,
+        pub content: Entity,
+        pub actions: Entity,
+        pub last: Entity,
+    }
+
+    impl WindowCase {
+        // These windows close from the header. The lower edge belongs to
+        // the viewport, even when its contents are taller than the window.
+        pub(crate) fn header(app: &App, name: &'static str, panel: Entity, close: Entity) -> Self {
+            let frame = parts(app, panel);
+            let button = face(app, close);
+            Self {
+                name,
+                panel,
+                first: button,
+                content: parts(app, frame[0])[0],
+                actions: button,
+                last: frame[1],
+            }
+        }
+
+        pub(crate) fn check(&self, app: &mut App, scroll: &[Entity]) {
+            let frame = physical(app, self.panel);
+            let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
+            let scale = panel.inverse_scale_factor().recip();
+            let border = panel.border();
+            let top = first_edge(app, self.first) - frame.min.y - border.top;
+            for &column in scroll {
+                app.world_mut().get_mut::<ScrollPosition>(column).unwrap().y = 100_000.;
+            }
+            if !scroll.is_empty() {
+                app.update();
+                app.update();
+            }
+            let bottom =
+                physical(app, self.panel).max.y - border.bottom - physical(app, self.last).max.y;
+            let gap =
+                (physical(app, self.actions).min.y - physical(app, self.content).max.y).max(0.);
+            let tolerance = if app.world().get::<Text>(self.last).is_some() {
+                3.
+            } else {
+                1.
+            };
+            let view = app
+                .world()
+                .get::<ComputedUiRenderTargetInfo>(self.panel)
+                .unwrap();
+            let report = format!(
+                "{} {:?} @{scale} top={top} bottom={bottom} gap={gap}",
+                self.name,
+                view.physical_size()
+            );
+            println!("{report}");
+            assert!(
+                top >= 0. && bottom >= 0. && (top - bottom).abs() <= tolerance * scale,
+                "{report}"
+            );
+            assert!(gap <= 88. * scale, "{report}");
+        }
+    }
 
     /// Bevy's UI layout with its render-side camera update, without a window or a GPU.
     pub(crate) fn add_ui_layout(app: &mut App) {

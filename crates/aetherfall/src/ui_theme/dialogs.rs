@@ -17,13 +17,14 @@ pub(super) const TITLE_PX: f32 = 24.0;
 pub(super) const BODY_PX: f32 = 14.0;
 pub(super) const ACTIONS_TOP_PX: f32 = 22.0;
 pub(super) const ACTION_GAP_PX: f32 = 12.0;
-pub(super) const BODY_LINE_HEIGHT: LineHeight = LineHeight::Px(21.0);
+pub(super) const BODY_LINE_PX: f32 = 21.0;
+pub(super) const BODY_LINE_HEIGHT: LineHeight = LineHeight::Px(BODY_LINE_PX);
 
 pub(super) fn apply_panel_size(node: &mut Node) {
     node.width = px(PANEL_WIDTH_PX);
     node.max_width = PANEL_MAX_WIDTH;
     node.min_width = px(0);
-    node.padding = UiRect::all(px(PANEL_INSET_PX));
+    node.padding = super::FirstLine::TITLE.padding(PANEL_INSET_PX);
 }
 
 pub(super) fn apply_button_size(node: &mut Node) {
@@ -112,7 +113,9 @@ fn finish_layout(
                 continue;
             };
             if is_title {
-                commands.entity(part).insert(LineHeight::Px(30.0));
+                commands
+                    .entity(part)
+                    .insert(LineHeight::Px(super::DIALOG_TITLE_LINE_PX));
             } else if is_hint {
                 node.margin.top = px(8);
                 commands.entity(part).insert(BODY_LINE_HEIGHT);

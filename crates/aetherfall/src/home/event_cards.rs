@@ -34,6 +34,7 @@ use super::{
     tree_wall::TREE_WALL_WINDOW,
     ui_toggle::home_ui_shown,
 };
+use crate::ui_theme::FirstLine;
 use crate::{
     pause::pause_closed,
     ui_theme::{ACTION_HEIGHT_PX, UiFont, UiTheme},
@@ -187,7 +188,7 @@ fn card_node() -> Node {
         max_height: Val::Percent(CARD_MAX_HEIGHT_PERCENT),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(CARD_GAP_PX),
-        padding: UiRect::all(Val::Px(CARD_PAD_PX)),
+        padding: FirstLine::label_heading(TITLE_PX).padding(CARD_PAD_PX),
         ..default()
     }
 }
@@ -314,7 +315,7 @@ fn spawn_echo_line(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
                 top: Val::Px(ECHO_TOP_PX),
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(CARD_GAP_PX),
-                padding: UiRect::all(Val::Px(PANEL_PAD_PX)),
+                padding: FirstLine::CONTROL.padding(PANEL_PAD_PX),
                 ..default()
             }),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
@@ -699,6 +700,48 @@ mod tests {
         "lantern-bloom",
         "old-script-found",
     ];
+
+    #[test]
+    fn event_card_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts};
+        for (size, ui_scale) in WINDOW_VIEWS {
+            let mut shown = echo_home(View { size, ui_scale });
+            let app = &mut shown.app;
+            let panel = the_one::<EchoLine>(app);
+            let dismiss = the_one::<DismissEchoButton>(app);
+            let button = face(app, dismiss);
+            WindowCase {
+                name: "Echo",
+                panel,
+                first: button,
+                content: parts(app, panel)[0],
+                actions: button,
+                last: button,
+            }
+            .check(app, &[]);
+            for id in EVENT_IDS {
+                let mut shown = Shown::with_the_card(View { size, ui_scale }, id);
+                let app = &mut shown.app;
+                let panel = the_one::<EventCard>(app);
+                let column = the_one::<CardColumn>(app);
+                let rows = parts(app, column).to_vec();
+                assert!(rows.len() > 1);
+                let last = parts(app, *rows.last().unwrap())[1];
+                for pair in rows.windows(2) {
+                    let hit = parts(app, pair[1])[0];
+                    WindowCase {
+                        name: id,
+                        panel,
+                        first: parts(app, panel)[0],
+                        content: pair[0],
+                        actions: face(app, hit),
+                        last,
+                    }
+                    .check(app, &[column]);
+                }
+            }
+        }
+    }
 
     /// A window's size, and the scale its UI is drawn at.
     #[derive(Clone, Copy, Debug)]

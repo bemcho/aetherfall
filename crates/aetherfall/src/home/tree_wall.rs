@@ -33,6 +33,7 @@ use super::{
     ui_toggle::HeaderIsFull,
     views::{CardView, can_pick_up, hall_lines, is_locked, target_name, tier2_header, tree_cards},
 };
+use crate::ui_theme::FirstLine;
 use crate::{
     AppState,
     ui_feedback::{Interactive, Lift, Skin},
@@ -496,7 +497,11 @@ fn panel_node() -> Node {
         width: Val::Px(PANEL_WIDTH_PX),
         max_width: percent(PANEL_MAX_WIDTH_PERCENT),
         flex_direction: FlexDirection::Column,
-        padding: UiRect::axes(px(CARD_INSET_PX), px(SECTION_GAP_PX)),
+        padding: UiRect {
+            left: px(CARD_INSET_PX),
+            right: px(CARD_INSET_PX),
+            ..FirstLine::CONTROL.padding(SECTION_GAP_PX)
+        },
         row_gap: px(SECTION_GAP_PX),
         overflow: Overflow::clip(),
         ..default()
@@ -2331,6 +2336,22 @@ mod tests {
         let wall = panel_entity(&mut app);
         let body = bounds(&app, children(&app, wall)[1]);
         release_over_wall(&mut app, tile, body.center());
+    }
+
+    #[test]
+    fn tree_wall_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase};
+        for (size, scale) in WINDOW_VIEWS {
+            let mut app = laid_out_wall_at(day16(Some(test_pack())), size);
+            app.insert_resource(bevy::ui::UiScale(scale));
+            app.update();
+            app.update();
+            let panel = panel_entity(&mut app);
+            let scroll = children(&app, panel)[1];
+            let close = children(&app, children(&app, panel)[0])[1];
+            assert!(app.world().get::<CloseTreeWall>(close).is_some());
+            WindowCase::header(&app, "Tree wall", panel, close).check(&mut app, &[scroll]);
+        }
     }
 
     #[test]

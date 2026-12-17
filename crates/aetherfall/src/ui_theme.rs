@@ -27,6 +27,49 @@ pub enum UiFont {
     Mono,
 }
 
+/// Space above the capitals in the first line, in logical pixels.
+#[derive(Clone, Copy)]
+pub(crate) struct FirstLine(f32);
+
+impl FirstLine {
+    pub(crate) const CONTROL: Self = Self(0.);
+    pub(crate) const TITLE: Self = Self::heading(DIALOG_TITLE_PX, DIALOG_TITLE_LINE_PX);
+
+    // hhea ascent/descent and OS/2 cap height in units per em. The baseline
+    // includes half the line's extra leading. Ink starts at a whole pixel.
+    const fn capitals(size: f32, line: f32, ascent: f32, descent: f32, cap: f32) -> Self {
+        let baseline = (line + size * (ascent - descent)) / 2.;
+        Self((baseline - size * cap) as u32 as f32)
+    }
+
+    pub(crate) const fn heading(size: f32, line: f32) -> Self {
+        Self::capitals(size, line, 0.984, 0.292, 0.700)
+    }
+
+    pub(crate) const fn body(size: f32, line: f32) -> Self {
+        Self::capitals(size, line, 1984. / 2048., 494. / 2048., 1490. / 2048.)
+    }
+
+    pub(crate) const fn label_heading(size: f32) -> Self {
+        Self::heading(size, size * 1.2)
+    }
+
+    pub(crate) const fn label_body(size: f32) -> Self {
+        Self::body(size, size * 1.2)
+    }
+
+    pub(crate) const fn top(self, inset: f32) -> f32 {
+        inset - self.0
+    }
+
+    pub(crate) fn padding(self, inset: f32) -> UiRect {
+        UiRect {
+            top: px(self.top(inset)),
+            ..UiRect::all(px(inset))
+        }
+    }
+}
+
 #[derive(Resource)]
 pub struct UiTheme {
     heading: Handle<Font>,
@@ -661,12 +704,8 @@ mod tests {
         assert_eq!(app.world().get::<BoxShadow>(face).unwrap().0, before);
     }
 
-    #[test]
-    fn question_renders_board_11_type_and_answer_actions() {
-        let scratch = Scratch::new("question-layout");
-        let mut app = ui_app(&scratch, &[], false);
-        let root = app
-            .world_mut()
+    fn spawn_continue_question(app: &mut App) -> Entity {
+        app.world_mut()
             .spawn(Dialog {
                 rows: vec![DialogRow {
                     confirm: Some(Question {
@@ -679,7 +718,14 @@ mod tests {
                 }],
                 ..default()
             })
-            .id();
+            .id()
+    }
+
+    #[test]
+    fn question_renders_board_11_type_and_answer_actions() {
+        let scratch = Scratch::new("question-layout");
+        let mut app = ui_app(&scratch, &[], false);
+        let root = spawn_continue_question(&mut app);
         step(&mut app, 0);
         let panel = app.world().get::<Children>(root).unwrap()[0];
         let empty_actions = app.world().get::<Children>(panel).unwrap()[2];
@@ -693,7 +739,7 @@ mod tests {
         let world = app.world();
         let panel = world.get::<Children>(root).unwrap()[0];
         let parts = world.get::<Children>(panel).unwrap();
-        assert_dialog_panel(&app, panel);
+        assert_dialog_panel(&app, panel, 18.);
         assert!(world.get::<DialogTitle>(parts[0]).is_some());
         assert_eq!(world.get::<Text>(parts[0]).unwrap().0, "Continue?");
         assert_font(&app, parts[0], UiFont::Heading, 24.0);
@@ -1183,7 +1229,7 @@ mod tests {
             FlexDirection::Row
         };
         assert_action_group(app, list, direction);
-        assert_dialog_panel(app, panel);
+        assert_dialog_panel(app, panel, 18.);
         let mut selected_count = 0;
         for face in faces {
             assert_action(app, parent(app, face));
@@ -1204,12 +1250,18 @@ mod tests {
         assert_eq!(selected_count, 1, "selected row {selected}");
     }
 
-    fn assert_dialog_panel(app: &App, panel: Entity) {
+    fn assert_dialog_panel(app: &App, panel: Entity, top: f32) {
         let node = app.world().get::<Node>(panel).unwrap();
         assert_eq!(node.width, px(520));
         assert_eq!(node.min_width, px(0));
         assert_eq!(node.max_width, percent(96));
-        assert_eq!(node.padding, UiRect::all(px(24)));
+        assert_eq!(
+            node.padding,
+            UiRect {
+                top: px(top),
+                ..UiRect::all(px(24))
+            }
+        );
         assert_surface(app, panel, Elevation::Dialog.spec());
     }
 
@@ -1481,7 +1533,7 @@ mod tests {
         assert_action(&app, revert_hit);
 
         let panel = parent(&app, body);
-        assert_dialog_panel(&app, panel);
+        assert_dialog_panel(&app, panel, 19.);
         let world = app.world();
         let panel_node = world.get::<Node>(panel).unwrap();
         assert_eq!(panel_node.height, Val::Auto);
@@ -1781,6 +1833,136 @@ mod tests {
     }
 
     const FULL_HD: UVec2 = UVec2::new(1920, 1080);
+
+    fn dialog_layout(scratch: &Scratch, size: UVec2, scale: f32) -> App {
+        let mut app = crate::tests::game_app_with(scratch, &[], add_ui_layout);
+        let window = open_the_screen(&mut app);
+        app.update();
+        load_theme_fonts(&mut app);
+        crate::widgets::ui_fixtures::resize_view(&mut app, window, size, scale);
+        app
+    }
+
+    #[test]
+    fn question_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face};
+        for (size, scale) in WINDOW_VIEWS {
+            let scratch = Scratch::new("question-insets");
+            let mut app = dialog_layout(&scratch, size, scale);
+            let root = spawn_continue_question(&mut app);
+            app.update();
+            tap(&mut app, KeyCode::Enter);
+            step(&mut app, 240);
+            let panel = children_of(&app, root)[0];
+            let parts = children_of(&app, panel);
+            let answers = children_of(&app, parts[3]);
+            WindowCase {
+                name: "Continue?",
+                panel,
+                first: parts[0],
+                content: parts[1],
+                actions: face(&app, answers[0]),
+                last: face(&app, answers[1]),
+            }
+            .check(&mut app, &[]);
+        }
+    }
+
+    #[test]
+    fn pause_and_quit_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase};
+        for (size, scale) in WINDOW_VIEWS {
+            let scratch = Scratch::new("pause-insets");
+            let mut app = dialog_layout(&scratch, size, scale);
+            tap(&mut app, KeyCode::Escape);
+            for name in ["Pause", "Quit"] {
+                if name == "Quit" {
+                    tap(&mut app, KeyCode::ArrowDown);
+                    tap(&mut app, KeyCode::ArrowDown);
+                    tap(&mut app, KeyCode::Enter);
+                }
+                step(&mut app, 240);
+                let faces = dialog_faces(&mut app);
+                let panel = parent(&app, parent(&app, parent(&app, faces[0])));
+                let title = children_of(&app, panel)[0];
+                assert!(app.world().get::<DialogTitle>(title).is_some());
+                WindowCase {
+                    name,
+                    panel,
+                    first: title,
+                    content: title,
+                    actions: faces[0],
+                    last: *faces.last().unwrap(),
+                }
+                .check(&mut app, &[]);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_and_countdown_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face};
+        use gt_settings::{DisplayMode, DisplaySettings, SetDisplay};
+        const PAGES: [&str; 5] = ["Display", "Audio", "Graphics", "Controls", "Game"];
+        for (size, scale) in WINDOW_VIEWS {
+            let scratch = Scratch::new("settings-insets");
+            let (mut app, _) = settings_layout(&scratch, size);
+            app.insert_resource(UiScale(scale));
+            for (index, name) in PAGES.into_iter().enumerate() {
+                if index > 0 {
+                    tap(&mut app, KeyCode::Tab);
+                }
+                app.update();
+                app.update();
+                assert_selected_tab(&mut app, name);
+                let tab = settings_button(&mut app, name);
+                let tabs = parent(&app, tab);
+                let body = parent(&app, tabs);
+                let panel = parent(&app, body);
+                let apply = settings_button(&mut app, "Apply");
+                let back = settings_button(&mut app, "Back");
+                let buttons = children_of(&app, tabs);
+                assert_eq!(buttons.len(), PAGES.len());
+                let page = children_of(&app, body);
+                let (content, scroll) = if let &[_, viewport, _] = page {
+                    let list = children_of(&app, viewport)[0];
+                    (*children_of(&app, list).last().unwrap(), Some(viewport))
+                } else {
+                    (page[page.len() - 3], None)
+                };
+                WindowCase {
+                    name,
+                    panel,
+                    first: face(&app, buttons[(index + 1) % buttons.len()]),
+                    content,
+                    actions: face(&app, apply),
+                    last: face(&app, back),
+                }
+                .check(&mut app, scroll.as_slice());
+            }
+            app.world_mut().write_message(SetDisplay(DisplaySettings {
+                mode: DisplayMode::Borderless,
+                ..default()
+            }));
+            step(&mut app, 0);
+            step(&mut app, 120);
+            let keep = settings_button(&mut app, "Keep");
+            let panel = parent(&app, parent(&app, keep));
+            let note = children_of(&app, panel)[1];
+            assert!(!children_of(&app, note).is_empty());
+            // Revert is raised by keyboard focus. Keep marks the bottom of the row.
+            let button = face(&app, keep);
+            WindowCase {
+                name: "Keep/Revert",
+                panel,
+                first: note,
+                content: note,
+                actions: button,
+                last: button,
+            }
+            .check(&mut app, &[]);
+        }
+    }
 
     #[test]
     fn settings_tabs_fit_and_keep_the_same_top_edge() {

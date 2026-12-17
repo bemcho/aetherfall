@@ -87,6 +87,7 @@ use super::{
     ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
     views::confirm_label,
 };
+use crate::ui_theme::FirstLine;
 use crate::{
     AppState,
     driver::LookAt,
@@ -146,6 +147,7 @@ const SUMMARY_DIALOG_WIDTH_PX: f32 = 520.0;
 const CLOSE_DIALOG_WIDTH_PX: f32 = 520.0;
 const CLOSE_TITLE_BOX_PX: f32 = 32.0;
 const FREE_USE_ROW_RULE_PX: f32 = 1.0;
+const CLOSE_TITLE: FirstLine = FirstLine::heading(TITLE_PX, CLOSE_TITLE_BOX_PX);
 const CLOSE_FIRST_ROW_BUTTON_Y_PX: f32 = 300.0;
 const CLOSE_BUTTON_Y_PX: f32 = 460.0;
 const CLOSE_DIALOG_TOP_PX: f32 = CLOSE_FIRST_ROW_BUTTON_Y_PX
@@ -154,13 +156,13 @@ const CLOSE_DIALOG_TOP_PX: f32 = CLOSE_FIRST_ROW_BUTTON_Y_PX
     - FREE_USE_ROW_RULE_PX
     - CARD_GAP_PX
     - CLOSE_TITLE_BOX_PX
-    - CARD_PAD_PX
+    - CLOSE_TITLE.top(CARD_PAD_PX)
     - SURFACE_BORDER_PX;
 const COMPACT_CLOSE_DIALOG_TOP_PX: f32 = CLOSE_BUTTON_Y_PX
     - ACTION_HEIGHT_PX / 2.0
     - CARD_GAP_PX
     - CLOSE_TITLE_BOX_PX
-    - CARD_PAD_PX
+    - CLOSE_TITLE.top(CARD_PAD_PX)
     - SURFACE_BORDER_PX;
 const CLOSE_DIALOG_LEAST_BOTTOM_PX: f32 =
     CLOSE_BUTTON_Y_PX + ACTION_HEIGHT_PX / 2.0 + CARD_PAD_PX + SURFACE_BORDER_PX;
@@ -499,14 +501,24 @@ fn press_the_default_button_on_enter(
 
 /// A centred card root of `width_px`, raised above the HUD. It takes the pointer, so a click on it
 /// never reaches the Table below.
-fn spawn_card_root(commands: &mut Commands, width_px: f32, card: impl Bundle) -> Entity {
-    spawn_raised_card(commands, width_px, card, Elevation::Panel)
+fn spawn_card_root(
+    commands: &mut Commands,
+    width_px: f32,
+    first: FirstLine,
+    card: impl Bundle,
+) -> Entity {
+    spawn_raised_card(commands, width_px, first, card, Elevation::Panel)
 }
 
 /// A card that refuses every other order until it is answered. It stands above the windows the
 /// player can drag, and cannot be dragged itself.
-fn spawn_modal_card(commands: &mut Commands, width_px: f32, card: impl Bundle) -> Entity {
-    let root = spawn_card_root(commands, width_px, card);
+fn spawn_modal_card(
+    commands: &mut Commands,
+    width_px: f32,
+    first: FirstLine,
+    card: impl Bundle,
+) -> Entity {
+    let root = spawn_card_root(commands, width_px, first, card);
     commands.entity(root).insert(GlobalZIndex(MODAL_LAYER));
     root
 }
@@ -514,6 +526,7 @@ fn spawn_modal_card(commands: &mut Commands, width_px: f32, card: impl Bundle) -
 fn spawn_raised_card(
     commands: &mut Commands,
     width_px: f32,
+    first: FirstLine,
     card: impl Bundle,
     elevation: Elevation,
 ) -> Entity {
@@ -525,12 +538,16 @@ fn spawn_raised_card(
         max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(CARD_GAP_PX),
-        padding: UiRect::all(Val::Px(CARD_PAD_PX)),
+        padding: first.padding(CARD_PAD_PX),
         ..default()
     };
     // Keep the centred Tender below the Home clock at 1280×720, even with wrapped notices.
     if elevation == Elevation::Dialog {
-        node.padding = UiRect::axes(px(CARD_PAD_PX), px(12));
+        node.padding = UiRect {
+            left: px(CARD_PAD_PX),
+            right: px(CARD_PAD_PX),
+            ..first.padding(12.)
+        };
         node.row_gap = px(8);
     }
     let surface = elevation.components(&mut node);
@@ -758,6 +775,7 @@ fn spawn_bench_panel(
     let card = spawn_card_root(
         commands,
         BENCH_PANEL_WIDTH_PX,
+        FirstLine::label_heading(BENCH_TITLE_PX),
         (
             BenchPanelCard { picks },
             ClosesOnEscape,
@@ -947,7 +965,7 @@ fn spawn_say_card(
     covenant: &CovenantView,
 ) -> Entity {
     let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * CARD_PAD_PX;
-    let card = spawn_modal_card(commands, width, SayCard);
+    let card = spawn_modal_card(commands, width, FirstLine::heading(28., 34.), SayCard);
     let heading = commands
         .spawn((
             ChildOf(card),
@@ -1315,7 +1333,12 @@ fn go_to_the_cradle(
 }
 
 fn spawn_gate_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
-    let card = spawn_modal_card(commands, GATE_CARD_WIDTH_PX, WeighingNotFinishedCard);
+    let card = spawn_modal_card(
+        commands,
+        GATE_CARD_WIDTH_PX,
+        FirstLine::label_heading(TITLE_PX),
+        WeighingNotFinishedCard,
+    );
     commands.spawn((
         ChildOf(card),
         widgets::label(
@@ -1392,7 +1415,12 @@ fn close_the_call_views_once_answered(
 }
 
 fn spawn_nadias_box(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
-    let card = spawn_modal_card(commands, STORY_BOX_WIDTH_PX, StoryBox);
+    let card = spawn_modal_card(
+        commands,
+        STORY_BOX_WIDTH_PX,
+        FirstLine::label_body(widgets::TEXT_PX),
+        StoryBox,
+    );
     wrapped(commands.spawn((
         ChildOf(card),
         widgets::label(
@@ -1437,7 +1465,12 @@ fn continue_to_the_call_banner(
 /// The banner starts centred like any card; `hang_the_call_banner_at_the_door` moves it under the
 /// door once the camera can project it.
 fn spawn_call_banner(commands: &mut Commands, theme: &UiTheme, text: &HomeText, lines: &[String]) {
-    let card = spawn_modal_card(commands, CALL_BANNER_WIDTH_PX, CallBanner);
+    let card = spawn_modal_card(
+        commands,
+        CALL_BANNER_WIDTH_PX,
+        FirstLine::label_body(widgets::TEXT_PX),
+        CallBanner,
+    );
     for line in lines {
         wrapped(commands.spawn((
             ChildOf(card),
@@ -1695,6 +1728,7 @@ fn spawn_tender_card(
     let card = spawn_raised_card(
         commands,
         CARD_WIDTH_PX,
+        FirstLine::label_body(13.),
         (
             TenderCard { picked: None },
             ClosesOnEscape,
@@ -2268,6 +2302,7 @@ fn spawn_free_use_panel(
     let card = spawn_card_root(
         commands,
         FREE_USE_PANEL_WIDTH_PX,
+        FirstLine::label_heading(TITLE_PX),
         (FreeUsePanel, FREE_USE_WINDOW, HoldsTheClock),
     );
     commands.spawn((
@@ -2423,7 +2458,7 @@ fn spawn_close_dialog(
                 min_height: Val::Px(CLOSE_DIALOG_LEAST_BOTTOM_PX - top_px),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(CARD_GAP_PX),
-                padding: UiRect::all(Val::Px(CARD_PAD_PX)),
+                padding: CLOSE_TITLE.padding(CARD_PAD_PX),
                 ..default()
             }),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
@@ -2502,7 +2537,12 @@ fn spawn_summary_dialog(
     text: &HomeText,
     lines: &[String],
 ) {
-    let card = spawn_modal_card(commands, SUMMARY_DIALOG_WIDTH_PX, SummaryDialog);
+    let card = spawn_modal_card(
+        commands,
+        SUMMARY_DIALOG_WIDTH_PX,
+        FirstLine::label_body(widgets::TEXT_PX),
+        SummaryDialog,
+    );
     for line in lines {
         wrapped(commands.spawn((
             ChildOf(card),
@@ -2741,6 +2781,134 @@ mod tests {
     fn frames(app: &mut App, count: u32) {
         for _ in 0..count {
             app.update();
+        }
+    }
+
+    fn card_layout(sim: HomeSim, size: UVec2, scale: f32) -> App {
+        let mut app = home_app_mounting(sim, ui_fixtures::add_ui_layout);
+        let screen = open_the_screen(&mut app);
+        app.update();
+        load_theme_fonts(&mut app);
+        ui_fixtures::resize_view(&mut app, screen, size, scale);
+        app
+    }
+
+    fn check_card<C: Component, B: Component>(app: &mut App, name: &'static str) {
+        use crate::widgets::ui_fixtures::{WindowCase, face, parts};
+        let panel = the_one::<C>(app);
+        let hit = the_one::<B>(app);
+        let actions = face(app, hit);
+        let mut first = panel;
+        while app.world().get::<Text>(first).is_none() {
+            first = *parts(app, first)
+                .iter()
+                .find(|&&child| {
+                    app.world().get::<Node>(child).unwrap().position_type != PositionType::Absolute
+                })
+                .unwrap();
+        }
+        let parent = app.world().get::<ChildOf>(hit).unwrap().parent();
+        let column = if app.world().get::<SayCard>(panel).is_some() {
+            parent
+        } else {
+            panel
+        };
+        let rows = parts(app, column);
+        WindowCase {
+            name,
+            panel,
+            first,
+            content: rows[rows.len() - 2],
+            actions,
+            last: actions,
+        }
+        .check(app, &[]);
+    }
+
+    #[test]
+    fn home_card_insets() {
+        for (size, scale) in ui_fixtures::WINDOW_VIEWS {
+            let mount = |sim| {
+                let mut app = card_layout(sim, size, scale);
+                add_cards(&mut app);
+                frames(&mut app, 3);
+                app
+            };
+            let mut app = mount(staged_save("say_people_win"));
+            check_card::<SayCard, ContinueButton>(&mut app, "The Say");
+            dismiss_the_say(&mut app);
+            frames(&mut app, 3);
+            check_card::<BenchPanelCard, AssignButton>(&mut app, "Bench");
+
+            let mut app = mount(staged_save("call_planet"));
+            check_card::<StoryBox, StoryContinueButton>(&mut app, "Nadia");
+            tap(&mut app, KeyCode::Enter);
+            frames(&mut app, 2);
+            check_card::<CallBanner, GoToWeighingButton>(&mut app, "Call banner");
+
+            let mut app = mount(close_sim());
+            let entity = the_one::<CloseMonthButton>(&mut app);
+            app.world_mut().trigger(Activate { entity });
+            frames(&mut app, 3);
+            check_card::<SummaryDialog, MainMenuButton>(&mut app, "Summary");
+        }
+    }
+
+    #[test]
+    fn tender_insets() {
+        for (size, scale) in ui_fixtures::WINDOW_VIEWS {
+            let mut app = card_layout(staged_at(dusk_of(10) + 1), size, scale);
+            add_cards(&mut app);
+            app.update();
+            open_card(&mut app);
+            frames(&mut app, 2);
+            let planet = seal(&mut app, Area::Planet);
+            if size == ui_fixtures::SCREEN {
+                assert!(rect_of(&app, planet).contains(Vec2::new(640., 412.)));
+            }
+            check_card::<TenderCard, ConfirmButton>(&mut app, "Tender");
+            app.world_mut().trigger(Activate { entity: planet });
+            frames(&mut app, 2);
+            if size == ui_fixtures::SCREEN {
+                assert!(the_rect::<ConfirmButton>(&mut app).contains(Vec2::new(1100., 616.)));
+            }
+            check_card::<TenderCard, ConfirmButton>(&mut app, "Tender with seal");
+        }
+    }
+
+    #[test]
+    fn free_use_and_month_insets() {
+        use bevy::ecs::system::RunSystemOnce;
+        for (size, scale) in ui_fixtures::WINDOW_VIEWS {
+            for (count_rows, free, close) in [
+                (0, "Free use 0", "Month 0"),
+                (1, "Free use 1", "Month 1"),
+                (2, "Free use 2", "Month 2"),
+            ] {
+                let mut app = card_layout(close_sim(), size, scale);
+                // The live game hides the free-use panel when no uses remain.
+                app.world_mut()
+                    .run_system_once(
+                        move |mut commands: Commands,
+                              theme: Res<UiTheme>,
+                              look: Res<HomeLook>,
+                              game: Res<HomeGame>| {
+                            let mut rows = free_use_rows(&game.sim, &look.text);
+                            assert_eq!(rows.len(), 2);
+                            rows.truncate(count_rows);
+                            let rows = FreeUseRows(rows);
+                            spawn_free_use_panel(&mut commands, &theme, &look.text, rows.clone());
+                            spawn_close_dialog(&mut commands, &theme, &look.text, rows);
+                            spawn_gate_card(&mut commands, &theme, &look.text);
+                        },
+                    )
+                    .unwrap();
+                frames(&mut app, 3);
+                assert_eq!(count::<HomeCard>(&mut app), 3);
+                check_card::<FreeUsePanel, LaterButton>(&mut app, free);
+                check_card::<CloseDialog, CloseMonthButton>(&mut app, close);
+                check_card::<WeighingNotFinishedCard, GoToTheCradleButton>(&mut app, "Gate");
+            }
         }
     }
 
@@ -3776,7 +3944,7 @@ mod tests {
         assert!(free_use_buttons_of::<CloseDialog>(&mut app).is_empty());
         assert_eq!(
             the_rect::<CloseDialog>(&mut app),
-            Rect::new(380.0, 373.0, 900.0, 503.0)
+            Rect::new(380.0, 380.0, 900.0, 503.0)
         );
         assert_eq!(
             the_rect::<CloseMonthButton>(&mut app).center(),
@@ -3787,13 +3955,13 @@ mod tests {
     #[test]
     fn the_close_dialog_keeps_its_top_and_first_row_while_rows_are_left() {
         let mut app = laid_out_close_app();
-        assert_eq!(the_rect::<CloseDialog>(&mut app).min.y, 200.0);
+        assert_eq!(the_rect::<CloseDialog>(&mut app).min.y, 207.0);
         assert_eq!(first_row_rect(&mut app).center(), WALK_FIRST_ROW_CLICK);
 
         build_the_first_row(&mut app);
         assert_eq!(
             the_rect::<CloseDialog>(&mut app),
-            Rect::new(380.0, 200.0, 900.0, 503.0)
+            Rect::new(380.0, 207.0, 900.0, 503.0)
         );
         assert_eq!(first_row_rect(&mut app).center(), WALK_FIRST_ROW_CLICK);
         assert_eq!(
