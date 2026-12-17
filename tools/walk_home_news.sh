@@ -27,14 +27,14 @@ digest='8 rows (6 fields), age 0 days'
 # newest day in Field order (select.rs row_key).
 physorg_link=https://phys.org/news/2026-12-fixture-18.html
 
-# At 1280x720 the 600x360 panel spans x 340-940, y 344-704. The layout test
+# At 1280x720 the 720x288 panel spans x 280-1000, y 416-704. The layout test
 # walk_home_news_and_europe_hit_the_fixed_controls_and_physorg checks the panel targets.
-tree_wall=950:400       # table.ron TreeWall extends past x 940 at y 400, clear of the taller panel
+tree_wall=930:400       # TreeWall above the panel's top edge
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
 news_switch=739:75      # news_panel.rs spawn_slot: the title row's right button, x 605-874, y 53-97
-panel_close=874:400     # header ends at x 915, centred near y 400
-panel_column=640:560    # NewsScroll spans x 341-939, about y 442-679
-physorg_open=858:570    # third card's Open, x 817-898, centred near y 730 before scrolling
+panel_close=934:463     # Close spans about x 892-975, y 441-485
+panel_column=640:590    # NewsScroll spans x 281-999, y 485-679
+physorg_open=918:606    # third card's Open, x 877-958, centred near y 766 before scrolling
 
 # X11 sends two lines per notch at 40 px per line. Two notches lift the third card
 # by 160 px. Twenty exceed the full digest's scroll limit and stop at the footer.

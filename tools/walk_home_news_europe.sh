@@ -31,12 +31,12 @@ source_sets='world
 europe
 both'
 
-# At 1280x720 the 600x360 panel spans x 340-940, y 344-704. The layout test
+# At 1280x720 the 720x288 panel spans x 280-1000, y 416-704. The layout test
 # walk_home_news_and_europe_hit_the_fixed_controls_and_physorg checks the panel targets.
-tree_wall=950:400       # table.ron TreeWall extends past x 940 at y 400, clear of the taller panel
+tree_wall=930:400       # TreeWall above the panel's top edge
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
-panel_close=874:400     # header ends at x 915, centred near y 400
-panel_column=640:560    # NewsScroll spans x 341-939, about y 442-679
+panel_close=934:463     # Close spans about x 892-975, y 441-485
+panel_column=640:590    # NewsScroll spans x 281-999, y 485-679
 pause_settings=640:386  # pause.rs MENU: the second row, y 364-408 in skeleton-pause.png
 # gt_settings screen.rs: Settings always opens on Display, whose panel is y 170-550; the Game tab's
 # panel is y 68-652, its rows and buttons each 78 px clear of their column's ends (scroll_clearance).

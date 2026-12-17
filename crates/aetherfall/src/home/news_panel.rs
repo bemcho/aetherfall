@@ -24,9 +24,10 @@ use crate::{
     AppState,
     args::Flags,
     ui_theme::{
-        CAPTION_LINE_PX, CAPTION_PX, CARD_BODY_LINE_PX, CARD_BODY_PX, CARD_INSET_PX, CARD_TITLE_PX,
-        DIALOG_INSET_PX, DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX, Elevation, ROW_ACTION_GAP_PX,
-        SECTION_GAP_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme, card_spec, surface,
+        ACTION_HEIGHT_PX, CAPTION_LINE_PX, CAPTION_PX, CARD_BODY_LINE_PX, CARD_BODY_PX,
+        CARD_INSET_PX, CARD_TITLE_PX, DIALOG_INSET_PX, DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX,
+        Elevation, FOCUS_RING_OFFSET_PX, FOCUS_RING_PX, ROW_ACTION_GAP_PX, SECTION_GAP_PX,
+        TITLE_TEXT_GAP_PX, UiFont, UiTheme, card_spec, surface,
     },
     widgets::{self, BadgeFill, Draggable, PANEL_MARGIN_PX, WindowHeader, badge, wrapped_label},
 };
@@ -43,10 +44,14 @@ use super::{
 
 const NEWS_WINDOW: Draggable = Draggable("news");
 
-/// The panel's width: a small digest beside the tree wall, not a screen of its own (NEWS 3).
-const PANEL_WIDTH_PX: f32 = 600.0;
-const PANEL_HEIGHT_FRACTION: f32 = 0.5; // Owner 2026-12-17
-const PANEL_MIN_HEIGHT_PX: f32 = 240.0; // Owner 2026-12-17
+const PANEL_WIDTH_PX: f32 = 720.0;
+/// Reserve the external Minimize and Hide strip on both sides to keep the panel centred.
+const WINDOW_CONTROLS_PX: f32 = 48.0;
+/// Leave the Bench hall drop targets above the digest free.
+const PANEL_HEIGHT_FRACTION: f32 = 0.4;
+/// Keep room for a story on short screens while the Bench halls stay accessible above.
+const PANEL_MIN_HEIGHT_PX: f32 = 240.0;
+const FOCUSED_OPEN_PX: f32 = ACTION_HEIGHT_PX + 2.0 * (FOCUS_RING_OFFSET_PX + FOCUS_RING_PX);
 const CREDIT_GAP_PX: f32 = 8.0; // Owner 2026-12-17
 const FOOTER_GAP_PX: f32 = 4.0; // Owner 2026-12-17
 const SLOT_GAP_PX: f32 = 8.0;
@@ -655,12 +660,10 @@ fn panel_node() -> Node {
         left: percent(50),
         bottom: px(PANEL_MARGIN_PX),
         width: px(PANEL_WIDTH_PX),
-        max_width: percent(96),
         flex_direction: FlexDirection::Column,
         // Share any shortage between both insets instead of clipping the scroll viewport.
         justify_content: JustifyContent::Center,
         padding: UiRect::all(px(DIALOG_INSET_PX)),
-        row_gap: px(SECTION_GAP_PX),
         overflow: Overflow::clip(),
         ..default()
     }
@@ -672,22 +675,49 @@ fn fit_news_panel(
     scale: Option<Res<UiScale>>,
     in_full: WindowsInFull,
     mut panels: Query<(Entity, &mut Node), With<NewsPanel>>,
+    mut columns: Query<&mut Node, (With<NewsScroll>, Without<NewsPanel>)>,
 ) {
     let Ok(window) = windows.single() else { return };
-    let height = window.height() / scale.map_or(1.0, |scale| scale.0);
+    let scale = scale.map_or(1.0, |scale| scale.0);
+    let width = window.width() / scale;
+    let height = window.height() / scale;
+    let previous_width = (width * 0.96).min(600.0);
+    let fitted_width = (width - 2.0 * WINDOW_CONTROLS_PX).clamp(previous_width, PANEL_WIDTH_PX);
     let room = (height - 2.0 * PANEL_MARGIN_PX).max(0.0);
     let minimum = PANEL_MIN_HEIGHT_PX.min(room);
     let maximum = (height * PANEL_HEIGHT_FRACTION).clamp(minimum, room);
+    let (inset, gap) = if room < PANEL_MIN_HEIGHT_PX {
+        (SECTION_GAP_PX, TITLE_TEXT_GAP_PX)
+    } else {
+        (DIALOG_INSET_PX, SECTION_GAP_PX)
+    };
     for (entity, mut panel) in &mut panels {
         // Folding resets height to Auto. Its header must also be free of both limits.
-        let limits = if in_full.shows_panel(entity) {
+        let (min_height, max_height) = if in_full.shows_panel(entity) {
             (px(minimum), px(maximum))
         } else {
             (Val::Auto, Val::Auto)
         };
-        if (panel.min_height, panel.max_height) != limits {
-            (panel.min_height, panel.max_height) = limits;
-        }
+        let fitted = Node {
+            width: px(fitted_width),
+            min_height,
+            max_height,
+            padding: UiRect::all(px(inset)),
+            ..panel.clone()
+        };
+        panel.set_if_neq(fitted);
+    }
+    // Put the header gap inside the clip so the first card can cast its shadow into it.
+    for mut column in &mut columns {
+        let fitted = Node {
+            margin: UiRect::horizontal(px(-inset)),
+            padding: UiRect {
+                top: px(gap),
+                ..UiRect::horizontal(px(inset))
+            },
+            ..column.clone()
+        };
+        column.set_if_neq(fitted);
     }
 }
 
@@ -695,11 +725,7 @@ fn scroll_node() -> Node {
     Node {
         flex_direction: FlexDirection::Column,
         flex_grow: 1.0,
-        // Keep a full wheel line visible when the header wraps at double scale.
-        min_height: px(SCROLL_LINE_PX),
-        // Extend the clip through the dialog inset for the shadows, keeping the cards aligned.
-        margin: UiRect::horizontal(px(-DIALOG_INSET_PX)),
-        padding: UiRect::horizontal(px(DIALOG_INSET_PX)),
+        min_height: px(FOCUSED_OPEN_PX),
         row_gap: px(SECTION_GAP_PX),
         overflow: Overflow::scroll_y(),
         ..default()
@@ -733,7 +759,10 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, theme: &UiTheme, view: &news::
             header
                 .spawn((
                     Node {
-                        align_items: AlignItems::FlexStart,
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        align_items: AlignItems::Center,
+                        column_gap: px(SECTION_GAP_PX),
                         ..text_column()
                     },
                     Pickable::IGNORE,
@@ -1561,7 +1590,12 @@ mod tests {
         for part in [title, badge, close] {
             assert_inside(part, header);
         }
-        assert!(title.max.y + 6.0 <= badge.min.y);
+        if panel.width() == 720.0 {
+            assert_eq!(badge.min.x - title.max.x, 12.0);
+            assert!((title.center().y - badge.center().y).abs() <= 0.5);
+        } else {
+            assert!(title.max.y + 6.0 <= badge.min.y);
+        }
         assert!(title.max.x.max(badge.max.x) + 16.0 <= close.min.x);
     }
 
@@ -1588,10 +1622,10 @@ mod tests {
         open
     }
 
-    fn assert_cards(app: &mut App, column: Rect) {
+    fn assert_cards(app: &mut App, column: Rect, header_gap: f32) {
         let root = panel_root(app);
         let header = marked_rect::<WindowHeader>(app);
-        assert_eq!(column.min.y - header.max.y, 12.0);
+        assert_eq!(column.min.y, header.max.y);
         let cards: Vec<_> = descendants(app.world(), root)
             .into_iter()
             .filter(|&e| app.world().get::<NewsRowRoot>(e).is_some())
@@ -1606,8 +1640,29 @@ mod tests {
             if let Some((bottom, right, width)) = previous {
                 assert_eq!(bounds.min.y - bottom, 12.0);
                 assert_eq!((open.max.x, open.width()), (right, width));
+            } else {
+                assert_eq!(bounds.min.y - column.min.y, header_gap);
             }
             previous = Some((bounds.max.y, open.max.x, open.width()));
+        }
+    }
+
+    fn assert_open_rings_reachable(app: &mut App, column: Entity) {
+        let viewport = rect_on_screen(app, column);
+        let limit = scroll_limit(app.world().get::<ComputedNode>(column).unwrap());
+        let buttons: Vec<_> = descendants(app.world(), column)
+            .into_iter()
+            .filter(|&e| app.world().get::<NewsOpen>(e).is_some())
+            .collect();
+        assert_eq!(buttons.len(), 8);
+        for button in buttons {
+            let offset = rect_on_screen(app, button).center().y - viewport.center().y;
+            let target = (scroll_of(app, column) + offset).clamp(0.0, limit);
+            app.world_mut().get_mut::<ScrollPosition>(column).unwrap().y = target;
+            app.update();
+            let ring = rect_on_screen(app, button).inflate(5.0);
+            assert!(ring.height() >= 54.0);
+            assert_inside(ring, viewport);
         }
     }
 
@@ -1635,7 +1690,7 @@ mod tests {
         app.update();
         assert_eq!(count::<NewsRowRoot>(&mut app), 1);
         let panel = marked_rect::<NewsPanel>(&mut app);
-        assert!((240.0..360.0).contains(&panel.height()), "{panel:?}");
+        assert!((240.0..288.0).contains(&panel.height()), "{panel:?}");
         let column = single_marked::<NewsScroll>(&mut app);
         let viewport = rect_on_screen(&app, column);
         assert_inside(marked_rect::<NewsQuiet>(&mut app), viewport);
@@ -1661,10 +1716,14 @@ mod tests {
         activate(&mut app, close);
         click_news_button(&mut app);
         let panel = panel_root(&mut app);
-        assert_eq!(rect_on_screen(&app, panel).height(), 360.0);
+        assert_eq!(rect_on_screen(&app, panel).size(), Vec2::new(720.0, 288.0));
         let node = app.world().get::<Node>(panel).unwrap();
         assert_eq!(node.height, Val::Auto);
-        assert_eq!((node.min_height, node.max_height), (px(240), px(360)));
+        assert_eq!((node.min_height, node.max_height), (px(240), px(288)));
+        put_away(&mut app, "news", Showing::Minimized);
+        assert_eq!(rect_on_screen(&app, panel).height(), 94.0);
+        click_news_button(&mut app);
+        assert_eq!(rect_on_screen(&app, panel).height(), 288.0);
         app.world_mut()
             .get_mut::<Window>(screen)
             .unwrap()
@@ -1677,7 +1736,7 @@ mod tests {
         });
         app.update();
         let full = rect_on_screen(&app, panel).size();
-        assert_eq!(full.y, 300.0);
+        assert_eq!(full, Vec2::new(704.0, 240.0));
         let header = header_of(&mut app, panel);
         let frame = 2.0 * (DIALOG_INSET_PX + crate::ui_theme::SURFACE_BORDER_PX);
         let folded = Vec2::new(full.x, rect_on_screen(&app, header).height() + frame);
@@ -1701,10 +1760,10 @@ mod tests {
 
     #[test]
     fn news_layout_keeps_the_header_fixed_and_cards_in_the_column() {
-        for (size, scale) in [
-            (UVec2::new(1280, 720), 1.0),
-            (UVec2::new(720, 400), 1.0),
-            (UVec2::new(720, 400), 2.0),
+        for (size, scale, width, height, header_gap) in [
+            (UVec2::new(1280, 720), 1.0, 720.0, 288.0, 12.0),
+            (UVec2::new(720, 400), 1.0, 624.0, 240.0, 12.0),
+            (UVec2::new(720, 400), 2.0, 345.6, 168.0, 6.0),
         ] {
             for (set, ids) in [
                 (SourceSet::World, WORLD_FIXTURE_IDS),
@@ -1714,20 +1773,56 @@ mod tests {
                 let panel = marked_rect::<NewsPanel>(&mut app);
                 let screen = size.as_vec2() / scale;
                 assert!(panel.min.y >= 16.0 && panel.max.y <= screen.y - 16.0);
-                assert_eq!(
-                    panel.height(),
-                    (screen.y / 2.0).max(240.0).min(screen.y - 32.0)
-                );
+                assert_eq!(panel.height(), height);
+                assert!((panel.width() - width).abs() <= 0.5);
                 assert_header(&mut app, panel);
                 let column = single_marked::<NewsScroll>(&mut app);
                 let viewport = rect_on_screen(&app, column);
-                assert!(viewport.height() >= SCROLL_LINE_PX);
+                assert!(viewport.height() >= 54.0);
                 assert_inside(viewport, panel);
-                assert_cards(&mut app, viewport);
+                assert_cards(&mut app, viewport, header_gap);
+                assert_open_rings_reachable(&mut app, column);
                 scroll_to_footer(&mut app, column);
                 assert_header(&mut app, panel);
             }
         }
+    }
+
+    #[test]
+    fn full_world_digest_leaves_both_bench_halls_above_the_panel() {
+        let (mut app, _scratch) = layout_digest(
+            SourceSet::World,
+            &WORLD_FIXTURE_IDS,
+            UVec2::new(1280, 720),
+            1.0,
+        );
+        let panel = marked_rect::<NewsPanel>(&mut app);
+        assert_eq!(panel, Rect::new(280.0, 416.0, 1000.0, 704.0));
+        for hall in [Vec2::new(583.0, 392.0), Vec2::new(783.0, 392.0)] {
+            assert!(!panel.contains(hall));
+        }
+    }
+
+    #[test]
+    fn unbroken_headline_wraps_beside_open_in_a_narrow_card() {
+        let (mut app, _scratch) = layout_digest(
+            SourceSet::World,
+            &WORLD_FIXTURE_IDS,
+            UVec2::new(720, 400),
+            2.0,
+        );
+        let column = marked_rect::<NewsScroll>(&mut app);
+        let world = app.world_mut();
+        let headline = world
+            .query_filtered::<Entity, With<NewsHeadline>>()
+            .iter(world)
+            .next()
+            .unwrap();
+        let card = row_root(world, headline).unwrap();
+        world.get_mut::<Text>(headline).unwrap().0 = "W".repeat(200);
+        app.update();
+        assert!(rect_on_screen(&app, headline).height() > 200.0);
+        assert_card_layout(&app, card, column);
     }
 
     #[test]
@@ -1751,8 +1846,8 @@ mod tests {
                 scroll_limit(app.world().get::<ComputedNode>(column).unwrap())
                     < 20.0 * 2.0 * SCROLL_LINE_PX
             );
-            assert!(marked_rect::<NewsClose>(&mut app).contains(Vec2::new(874.0, 400.0)));
-            assert!(rect_on_screen(&app, column).contains(Vec2::new(640.0, 560.0)));
+            assert!(marked_rect::<NewsClose>(&mut app).contains(Vec2::new(934.0, 463.0)));
+            assert!(rect_on_screen(&app, column).contains(Vec2::new(640.0, 590.0)));
             if set == SourceSet::World {
                 let open = open_entity(&mut app, "https://phys.org/news/2026-12-fixture-18.html");
                 app.world_mut().get_mut::<ScrollPosition>(column).unwrap().y =
@@ -1760,7 +1855,7 @@ mod tests {
                 app.update();
                 let target = rect_on_screen(&app, open);
                 assert_inside(target, rect_on_screen(&app, column));
-                assert!(target.contains(Vec2::new(858.0, 570.0)), "{target:?}");
+                assert!(target.contains(Vec2::new(918.0, 606.0)), "{target:?}");
             }
             scroll_to_footer(&mut app, column);
         }
