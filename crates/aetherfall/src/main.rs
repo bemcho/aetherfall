@@ -3,12 +3,23 @@ use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{WgpuFeatures, WgpuSettings};
+use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, IoTaskPool, available_parallelism};
 
 fn main() -> AppExit {
     run(AetherfallPlugin::from_args(std::env::args())).unwrap_or_else(|error| {
         eprintln!("aetherfall cannot start: {error}");
         AppExit::error()
     })
+}
+
+fn task_pool_options(cores: usize) -> TaskPoolOptions {
+    let mut options = TaskPoolOptions::default();
+    // Bevy rounds both default quarter shares to nearest, then gives compute the rest.
+    let quarter = ((cores + 2) / 4).clamp(1, 4);
+    options.compute.min_threads = cores.saturating_sub(2 * quarter).max(1);
+    options.async_compute.percent = 0.5;
+    options.async_compute.max_threads = usize::MAX;
+    options
 }
 
 fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
@@ -38,19 +49,53 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
         ..default()
     };
     let mut app = App::new();
-    let mut plugins = DefaultPlugins.set(render).set(window);
+    let pools = TaskPoolPlugin {
+        task_pool_options: task_pool_options(available_parallelism()),
+    };
+    let mut plugins = DefaultPlugins.set(pools).set(render).set(window);
     if flags.mock_board.is_some() {
         if let Some(root) = std::env::var_os("AETHERFALL_MOCK_ASSET_DIR") {
             mock_ui::register_assets(&mut app, root.into());
         }
         plugins = plugins.disable::<AudioPlugin>();
     }
-    Ok(app.add_plugins(plugins).add_plugins(plugin).run())
+    app.add_plugins(plugins);
+    info!(
+        "Task pool threads: io {}, async compute {}, compute {}",
+        IoTaskPool::get().thread_num(),
+        AsyncComputeTaskPool::get().thread_num(),
+        ComputeTaskPool::get().thread_num(),
+    );
+    Ok(app.add_plugins(plugin).run())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipelines_get_half_the_cores_without_shrinking_io_or_compute() {
+        for cores in [1_usize, 2, 4, 12, 32] {
+            // TaskPoolThreadAssignmentPolicy::get_number_of_threads is private.
+            let counts = |options: TaskPoolOptions| {
+                let mut remaining = cores;
+                [options.io, options.async_compute, options.compute].map(|policy| {
+                    let desired = (cores as f32 * policy.percent).round() as usize;
+                    let threads = desired
+                        .min(remaining)
+                        .clamp(policy.min_threads, policy.max_threads);
+                    remaining = remaining.saturating_sub(threads);
+                    threads
+                })
+            };
+            let [io, background, compute] = counts(TaskPoolOptions::default());
+            assert_eq!(
+                counts(task_pool_options(cores)),
+                [io, background.max(cores.div_ceil(2)), compute],
+                "{cores} cores"
+            );
+        }
+    }
 
     #[test]
     fn unavailable_mock_exits_before_startup() {

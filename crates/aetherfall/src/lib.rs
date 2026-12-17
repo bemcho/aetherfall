@@ -7,10 +7,6 @@ mod convert;
 pub mod driver;
 mod fog;
 pub mod home;
-// Unit tests already mount this file through home/tests.rs.
-#[cfg(not(test))]
-#[path = "home/art/sky.rs"]
-mod home_sky;
 mod hud;
 mod input;
 pub mod mock_ui;

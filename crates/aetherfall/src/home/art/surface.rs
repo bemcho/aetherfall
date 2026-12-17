@@ -92,7 +92,20 @@ impl Surface {
 }
 
 pub(in crate::home) fn add(app: &mut App) {
-    app.add_systems(Update, apply_surfaces.run_if(in_state(AppState::Home)));
+    app.init_resource::<Atlases>()
+        .add_systems(Update, apply_surfaces.run_if(in_state(AppState::Home)));
+}
+
+#[derive(Resource, Default)]
+struct Atlases(Option<[Atlas; 2]>);
+
+pub(in crate::home) fn pending(world: &World) -> bool {
+    let Some(atlases) = &world.resource::<Atlases>().0 else {
+        return false;
+    };
+    let server = world.resource::<AssetServer>();
+    let images = world.resource::<Assets<Image>>();
+    atlases.iter().any(|atlas| atlas.pending(server, images))
 }
 
 struct Atlas {
@@ -121,6 +134,15 @@ impl Atlas {
             maps,
             material: None,
         }
+    }
+
+    fn pending(&self, server: &AssetServer, images: &Assets<Image>) -> bool {
+        self.material.is_none()
+            && !self
+                .maps
+                .iter()
+                .any(|map| server.load_state(map.id()).is_failed())
+            && self.maps.iter().any(|map| !images.contains(map.id()))
     }
 
     fn ready(
@@ -167,7 +189,7 @@ fn apply_surfaces(
     server: Res<AssetServer>,
     images: Res<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut atlases: Local<Option<[Atlas; 2]>>,
+    mut atlases: ResMut<Atlases>,
     mut logged_fallback: Local<bool>,
     mut surfaces: Query<(
         &Surface,
@@ -185,7 +207,7 @@ fn apply_surfaces(
         }
         return;
     }
-    let [masonry, metal] = atlases.get_or_insert_with(|| {
+    let [masonry, metal] = atlases.0.get_or_insert_with(|| {
         [
             Atlas::load(&server, "masonry"),
             Atlas::load(&server, "metal"),
@@ -235,6 +257,34 @@ mod tests {
     use bevy::mesh::VertexAttributeValues;
 
     use super::*;
+
+    #[test]
+    fn a_plain_surface_waits_for_missing_maps_unless_the_finish_failed() {
+        use crate::tests::{Scratch, base_app};
+
+        let scratch = Scratch::new("home-surface-fallback");
+        let mut app = base_app(&scratch, &[]);
+        let server = app.world().resource::<AssetServer>().clone();
+        let failed =
+            server.add_async(async { Err::<Image, _>(std::io::Error::other("missing base")) });
+        let maps = || {
+            let images = app.world().resource::<Assets<Image>>();
+            [
+                failed.clone(),
+                images.reserve_handle(),
+                images.reserve_handle(),
+            ]
+        };
+        let atlases = ["masonry", "metal"].map(|name| Atlas {
+            name,
+            maps: maps(),
+            material: None,
+        });
+        app.insert_resource(Atlases(Some(atlases)));
+        assert!(pending(app.world()));
+        crate::home::wait_for_failure(&mut app, failed.id());
+        assert!(!pending(app.world()));
+    }
 
     #[test]
     fn loading_the_atlas_keeps_hall_selection_private() {

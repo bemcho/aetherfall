@@ -46,6 +46,7 @@ pub use af_home::rate::{HomeRate, HomeSpeed};
 
 #[derive(Resource)]
 pub struct HomeGame {
+    pub(super) new_player_month: bool,
     pub sim: HomeSim,
     pub log: HomeLog,
     pub outbox: Vec<HomeAction>,
@@ -256,6 +257,7 @@ fn start_replay(
     let sim = HomeSim::new(data, &log.setup, pack)
         .map_err(|error| HomeReplayError::new(path, error).to_string())?;
     let game = HomeGame {
+        new_player_month: false,
         sim,
         log,
         outbox: Vec::new(),
@@ -288,6 +290,7 @@ fn open_month(
     let loaded = matches!(opened, Opened::Loaded { .. });
     let recording = if loaded { None } else { new_recording(flags)? };
     let game = HomeGame {
+        new_player_month: !loaded && flags.home_script.is_none(),
         log: new_log(&sim),
         sim,
         outbox: Vec::new(),
