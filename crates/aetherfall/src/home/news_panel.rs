@@ -13,18 +13,22 @@ use bevy::{
     input::mouse::MouseScrollUnit,
     picking::events::PointerScroll,
     prelude::*,
-    text::{Justify, LineBreak, TextLayout},
+    text::{Justify, LineBreak, LineHeight, TextLayout},
+    ui::{UiScale, UiSystems},
     ui_widgets::Activate,
+    window::PrimaryWindow,
 };
 use gt_settings::{SetGameValue, Settings};
 
 use crate::{
     AppState,
     args::Flags,
-    ui_theme::{PILL_RADIUS, UiFont, UiTheme},
-    widgets::{
-        self, Draggable, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX, WindowHeader,
+    ui_theme::{
+        BADGE_TEXT_PX, CAPTION_LINE_PX, CAPTION_PX, CARD_BODY_LINE_PX, CARD_BODY_PX, CARD_TITLE_PX,
+        DIALOG_INSET_PX, DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX, Elevation, RADIUS_BUTTON_PX,
+        UiFont, UiTheme, card_spec, surface,
     },
+    widgets::{self, Draggable, PANEL_MARGIN_PX, WindowHeader},
 };
 
 use super::{
@@ -41,14 +45,17 @@ const NEWS_WINDOW: Draggable = Draggable("news");
 
 /// The panel's width: a small digest beside the tree wall, not a screen of its own (NEWS 3).
 const PANEL_WIDTH_PX: f32 = 600.0;
-/// The panel stays within the lower part of the window it shares with the drop targets (NEWS 3).
-const PANEL_MAX_HEIGHT_PERCENT: f32 = 40.0;
-const ROW_GAP_PX: f32 = 4.0;
-/// A row's headline sits this close under its chip and credit line (NEWS 3).
-const ROW_LINE_GAP_PX: f32 = 2.0;
+const PANEL_HEIGHT_FRACTION: f32 = 0.5; // Owner 2026-12-17
+const PANEL_MIN_HEIGHT_PX: f32 = 240.0; // Owner 2026-12-17
+const SECTION_GAP_PX: f32 = 12.0; // Owner 2026-12-17
+const ACTION_GAP_PX: f32 = 16.0; // Owner 2026-12-17
+const CARD_INSET_PX: f32 = 16.0; // Owner 2026-12-17
+const CREDIT_GAP_PX: f32 = 8.0; // Owner 2026-12-17
+const DETAIL_GAP_PX: f32 = 6.0; // Elevation.dc.html L131, L179
+const FOOTER_GAP_PX: f32 = 4.0; // Owner 2026-12-17
+const FIELD_HIGHLIGHT: f32 = 0.15; // Owner 2026-12-17, lighten only the top.
 const SLOT_GAP_PX: f32 = 8.0;
-/// One wheel line scrolls the digest by about two rows, so a notch or two reaches the footer
-/// credits and the privacy line (NEWS 3).
+/// Distance per wheel line (NEWS 3).
 const SCROLL_LINE_PX: f32 = 40.0;
 /// The news UI sits above the home hint (z 1, M9) and the preview panels (z 2, M11), and below the
 /// template's dialogs and Settings screen (`DialogStyle::default` z 950, `SCREEN_Z` 1000).
@@ -141,7 +148,13 @@ pub struct NewsOpen(pub String);
 #[derive(Component)]
 pub struct NewsClose;
 
-/// The grey "In the news. Not reviewed by the Aetherfall team." pill (NEWS 3).
+#[derive(Component)]
+struct NewsTitle;
+
+#[derive(Component)]
+struct NewsRowText;
+
+/// The slate review disclaimer (NEWS 3).
 #[derive(Component)]
 struct NewsPill;
 
@@ -303,6 +316,12 @@ fn add_news_with_cache(app: &mut App, flags: &Flags, cache_path: PathBuf) {
         (poll_fetch, advance_fetch, sync_news)
             .chain()
             .run_if(in_state(AppState::Home)),
+    )
+    .add_systems(
+        PostUpdate,
+        fit_news_panel
+            .after(UiSystems::Propagate)
+            .before(UiSystems::Layout),
     )
     .add_systems(Last, stop_fetch_on_exit);
 }
@@ -603,45 +622,9 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
         .id();
     log_shown(shown);
     commands.entity(root).with_children(|panel| {
-        let header = (WindowHeader, widgets::row());
-        panel.spawn(header).with_children(|title| {
-            title.spawn(widgets::label(
-                look.theme,
-                view.title,
-                TEXT_PX,
-                UiFont::Heading,
-                UiTheme::PRIMARY_TEXT,
-            ));
-            title.spawn((
-                NewsPill,
-                badge(
-                    widgets::label(
-                        look.theme,
-                        view.pill,
-                        SMALL_TEXT_PX,
-                        UiFont::BodyMedium,
-                        UiTheme::PRIMARY_TEXT,
-                    ),
-                    UiTheme::PANEL_BORDER,
-                ),
-            ));
-            title
-                .spawn(widgets::secondary_button(look.theme, view.close, NewsClose))
-                .observe(on_news_close);
-        });
+        spawn_header(panel, look.theme, &view);
         panel
-            .spawn((
-                NewsScroll,
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_grow: 1.0,
-                    min_height: Val::Px(0.0),
-                    row_gap: Val::Px(ROW_GAP_PX),
-                    overflow: Overflow::scroll_y(),
-                    ..default()
-                },
-                Pickable::default(),
-            ))
+            .spawn((NewsScroll, scroll_node(), Pickable::default()))
             .observe(scroll_news_panel)
             .with_children(|middle| {
                 if let Some(quiet) = view.quiet {
@@ -653,16 +636,7 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
                 for row in &view.rows {
                     spawn_row(middle, row, look.theme, &view.open);
                 }
-                for credit in view.footer {
-                    middle.spawn((
-                        NewsFooterCredit,
-                        note(look.theme, credit, UiTheme::SECONDARY_TEXT),
-                    ));
-                }
-                middle.spawn((
-                    NewsPrivacy,
-                    note(look.theme, view.privacy, UiTheme::SECONDARY_TEXT),
-                ));
+                spawn_footer(middle, look.theme, view.footer, view.privacy);
             });
     });
 }
@@ -670,139 +644,275 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
 fn panel_node() -> Node {
     Node {
         position_type: PositionType::Absolute,
-        left: Val::Percent(50.0),
-        bottom: Val::Px(PANEL_MARGIN_PX),
-        width: Val::Px(PANEL_WIDTH_PX),
-        max_width: Val::Percent(96.0),
-        max_height: Val::Percent(PANEL_MAX_HEIGHT_PERCENT),
+        left: percent(50),
+        bottom: px(PANEL_MARGIN_PX),
+        width: px(PANEL_WIDTH_PX),
+        max_width: percent(96),
         flex_direction: FlexDirection::Column,
-        padding: UiRect::all(Val::Px(PANEL_PAD_PX)),
-        row_gap: Val::Px(ROW_GAP_PX),
+        // Share any shortage between both insets instead of clipping the scroll viewport.
+        justify_content: JustifyContent::Center,
+        padding: UiRect::all(px(DIALOG_INSET_PX)),
+        row_gap: px(SECTION_GAP_PX),
         overflow: Overflow::clip(),
         ..default()
     }
 }
 
-/// One digest row: the field chip, the source credit and the date, then the unchanged headline,
-/// arXiv's first sentence when it has one, and the "Open" link (NEWS 3).
-fn spawn_row(parent: &mut ChildSpawnerCommands, row: &NewsRowView, theme: &UiTheme, open: &str) {
-    parent
-        .spawn((
-            NewsRowRoot,
-            Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(ROW_LINE_GAP_PX),
-                ..default()
-            },
-            Pickable::IGNORE,
-        ))
-        .with_children(|root| {
-            root.spawn(widgets::row()).with_children(|line| {
-                line.spawn((
-                    NewsFieldChip(row.field),
-                    badge(
-                        widgets::label(
+// A fixed min_height would win over the available height on a scaled, short screen.
+fn fit_news_panel(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    scale: Option<Res<UiScale>>,
+    in_full: WindowsInFull,
+    mut panels: Query<(Entity, &mut Node), With<NewsPanel>>,
+) {
+    let Ok(window) = windows.single() else { return };
+    let height = window.height() / scale.map_or(1.0, |scale| scale.0);
+    let room = (height - 2.0 * PANEL_MARGIN_PX).max(0.0);
+    let target = px((height * PANEL_HEIGHT_FRACTION)
+        .max(PANEL_MIN_HEIGHT_PX)
+        .min(room));
+    for (entity, mut panel) in &mut panels {
+        if in_full.shows_panel(entity) && panel.height != target {
+            panel.height = target;
+        }
+    }
+}
+
+fn scroll_node() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        flex_grow: 1.0,
+        // Keep a full wheel line visible when the header wraps at double scale.
+        min_height: px(SCROLL_LINE_PX),
+        // Extend the clip through the dialog inset for the shadows, keeping the cards aligned.
+        margin: UiRect::horizontal(px(-DIALOG_INSET_PX)),
+        padding: UiRect::horizontal(px(DIALOG_INSET_PX)),
+        row_gap: px(SECTION_GAP_PX),
+        overflow: Overflow::scroll_y(),
+        ..default()
+    }
+}
+
+fn action_row() -> Node {
+    Node {
+        flex_shrink: 0.0,
+        align_items: AlignItems::Center,
+        column_gap: px(ACTION_GAP_PX),
+        ..default()
+    }
+}
+
+fn text_column() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        flex_grow: 1.0,
+        flex_basis: px(0),
+        min_width: px(0),
+        row_gap: px(DETAIL_GAP_PX),
+        ..default()
+    }
+}
+
+fn spawn_header(panel: &mut ChildSpawnerCommands, theme: &UiTheme, view: &news::NewsView) {
+    panel
+        .spawn((WindowHeader, action_row(), Pickable::default()))
+        .with_children(|header| {
+            header
+                .spawn((
+                    Node {
+                        align_items: AlignItems::FlexStart,
+                        ..text_column()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|left| {
+                    left.spawn((
+                        NewsTitle,
+                        wrapped_label(
                             theme,
-                            row.chip.clone(),
-                            SMALL_TEXT_PX,
-                            UiFont::BodyMedium,
-                            UiTheme::ON_ACCENT,
+                            &view.title,
+                            DIALOG_TITLE_PX,
+                            UiFont::Heading,
+                            UiTheme::PRIMARY_TEXT,
                         ),
-                        field_fill(row.field),
-                    ),
-                ));
-                line.spawn((
-                    NewsRowCredit,
-                    widgets::label(
-                        theme,
-                        row.source.clone(),
-                        SMALL_TEXT_PX,
-                        UiFont::Body,
-                        UiTheme::SECONDARY_TEXT,
-                    ),
-                ));
-                line.spawn((
-                    NewsRowDate,
-                    widgets::label(
-                        theme,
-                        row.date.clone(),
-                        SMALL_TEXT_PX,
-                        UiFont::Mono,
-                        UiTheme::ACCENT,
-                    ),
-                ));
-            });
-            root.spawn((
-                NewsHeadline,
-                wrapped_label(
-                    theme,
-                    row.headline.clone(),
-                    TEXT_PX,
-                    UiFont::Body,
-                    UiTheme::PRIMARY_TEXT,
-                ),
-            ));
-            if let Some(sentence) = &row.first_sentence {
-                root.spawn((
-                    NewsArxivSentence,
-                    wrapped_label(
-                        theme,
-                        sentence.clone(),
-                        SMALL_TEXT_PX,
-                        UiFont::Body,
-                        UiTheme::SECONDARY_TEXT,
-                    ),
-                ));
-            }
-            root.spawn(widgets::secondary_button(
-                theme,
-                open.to_owned(),
-                NewsOpen(row.link.clone()),
-            ))
-            .observe(on_news_open)
-            .entry::<Node>()
-            .and_modify(|mut node| node.align_self = AlignSelf::Center);
+                        LineHeight::Px(DIALOG_TITLE_LINE_PX),
+                    ));
+                    left.spawn((NewsPill, badge(theme, &view.pill, None)));
+                });
+            header
+                .spawn(widgets::secondary_button(theme, &view.close, NewsClose))
+                .observe(on_news_close);
         });
 }
 
-/// A flat badge with the theme's pill radius: the grey "not reviewed" pill and a field's name chip
-/// read as one coloured badge (NEWS 3, AC49).
-fn badge(contents: impl Bundle, fill: Color) -> impl Bundle {
+fn spawn_row(parent: &mut ChildSpawnerCommands, row: &NewsRowView, theme: &UiTheme, open: &str) {
+    let mut node = Node {
+        padding: UiRect::all(px(CARD_INSET_PX)),
+        ..action_row()
+    };
+    let paint = surface(&card_spec(false, false), &mut node);
+    parent
+        .spawn((NewsRowRoot, node, paint, Pickable::IGNORE))
+        .with_children(|card| {
+            card.spawn((NewsRowText, text_column(), Pickable::IGNORE))
+                .with_children(|text| {
+                    spawn_row_text(text, row, theme);
+                });
+            card.spawn(widgets::secondary_button(
+                theme,
+                open,
+                NewsOpen(row.link.clone()),
+            ))
+            .observe(on_news_open);
+        });
+}
+
+fn spawn_row_text(text: &mut ChildSpawnerCommands, row: &NewsRowView, theme: &UiTheme) {
+    let credit = Node {
+        flex_wrap: FlexWrap::Wrap,
+        align_items: AlignItems::Center,
+        column_gap: px(CREDIT_GAP_PX),
+        row_gap: px(CREDIT_GAP_PX),
+        margin: UiRect::bottom(px(CREDIT_GAP_PX - DETAIL_GAP_PX)),
+        ..default()
+    };
+    text.spawn((credit, Pickable::IGNORE))
+        .with_children(|line| {
+            line.spawn((
+                NewsFieldChip(row.field),
+                badge(theme, &row.chip, Some(row.field)),
+            ));
+            line.spawn((
+                NewsRowCredit,
+                note(theme, &row.source, UiTheme::SECONDARY_TEXT),
+            ));
+            line.spawn((
+                NewsRowDate,
+                widgets::label(
+                    theme,
+                    &row.date,
+                    CARD_BODY_PX,
+                    UiFont::Mono,
+                    UiTheme::ACCENT,
+                ),
+            ));
+        });
+    text.spawn((
+        NewsHeadline,
+        wrapped_label(
+            theme,
+            &row.headline,
+            CARD_TITLE_PX,
+            UiFont::Heading,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    ));
+    if let Some(sentence) = &row.first_sentence {
+        text.spawn((
+            NewsArxivSentence,
+            note(theme, sentence, UiTheme::SECONDARY_TEXT),
+        ));
+    }
+}
+
+fn badge(theme: &UiTheme, text: &str, field: Option<Field>) -> impl Bundle {
+    let mut node = Node {
+        max_width: percent(100),
+        padding: widgets::CHIP_PADDING,
+        align_items: AlignItems::Center,
+        ..default()
+    };
+    let mut paint = Elevation::Chip.components(&mut node);
+    node.border_radius = BorderRadius::all(px(RADIUS_BUTTON_PX));
+    let (fill, ink) = match field {
+        Some(field) => {
+            let fill = field_fill(field);
+            let top = fill.mix(&Color::WHITE, FIELD_HIGHLIGHT);
+            paint.fill =
+                LinearGradient::to_bottom(vec![ColorStop::auto(top), ColorStop::auto(fill)])
+                    .in_color_space(InterpolationColorSpace::Srgba)
+                    .into();
+            (fill, UiTheme::ON_ACCENT)
+        }
+        None => (UiTheme::PANEL_BG, UiTheme::PRIMARY_TEXT),
+    };
     (
-        Node {
-            padding: widgets::CHIP_PADDING,
-            align_items: AlignItems::Center,
-            border_radius: PILL_RADIUS,
-            ..default()
-        },
+        node,
+        paint,
         BackgroundColor(fill),
         Pickable::IGNORE,
-        children![contents],
+        children![wrapped_label(
+            theme,
+            text,
+            BADGE_TEXT_PX,
+            UiFont::BodyMedium,
+            ink
+        )],
     )
 }
 
-/// A text node that wraps at word boundaries: a headline is shown unchanged, never cut, while
-/// `widgets::label` keeps a HUD label on one line (NEWS 3).
+fn spawn_footer(
+    parent: &mut ChildSpawnerCommands,
+    theme: &UiTheme,
+    credits: Vec<String>,
+    privacy: String,
+) {
+    let mut node = Node {
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 0.0,
+        padding: UiRect::all(px(CARD_INSET_PX)),
+        row_gap: px(FOOTER_GAP_PX),
+        ..default()
+    };
+    let well = Elevation::Flush.components(&mut node);
+    parent
+        .spawn((node, well, Pickable::IGNORE))
+        .with_children(|footer| {
+            let caption = |text| {
+                (
+                    wrapped_label(
+                        theme,
+                        text,
+                        CAPTION_PX,
+                        UiFont::Body,
+                        UiTheme::SECONDARY_TEXT,
+                    ),
+                    LineHeight::Px(CAPTION_LINE_PX),
+                )
+            };
+            for credit in credits {
+                footer.spawn((NewsFooterCredit, caption(credit)));
+            }
+            footer.spawn((NewsPrivacy, caption(privacy)));
+        });
+}
+
 fn wrapped_label(
     theme: &UiTheme,
     text: impl Into<String>,
-    px: f32,
+    size: f32,
     role: UiFont,
     colour: Color,
 ) -> impl Bundle {
     (
         Text::new(text),
-        theme.font(role, px),
+        theme.font(role, size),
         TextColor(colour),
-        TextLayout::new(Justify::Left, LineBreak::WordBoundary),
+        TextLayout::new(Justify::Left, LineBreak::WordOrCharacter),
+        Node {
+            min_width: px(0),
+            max_width: percent(100),
+            ..default()
+        },
         Pickable::IGNORE,
     )
 }
 
-/// A small paragraph of the digest: the quiet and age lines, a footer credit or the privacy note,
-/// wrapped at word boundaries in the ink its line calls for (NEWS 3, 5.4).
 fn note(theme: &UiTheme, text: impl Into<String>, ink: Color) -> impl Bundle {
-    wrapped_label(theme, text, SMALL_TEXT_PX, UiFont::Body, ink)
+    (
+        wrapped_label(theme, text, CARD_BODY_PX, UiFont::Body, ink),
+        LineHeight::Px(CARD_BODY_LINE_PX),
+    )
 }
 
 /// The field chip's fill, from the area colours of HARCH 3.25 (NEWS 3).
@@ -865,27 +975,23 @@ fn on_news_close(
 /// (NEWS 3, M22-A8).
 fn on_news_open(
     activate: On<Activate>,
-    opens: Query<&NewsOpen>,
-    parents: Query<&ChildOf>,
-    rows: Query<(), With<NewsRowRoot>>,
+    opens: Query<(&NewsOpen, &ChildOf)>,
+    rows: Query<&Children, With<NewsRowRoot>>,
+    columns: Query<(), With<NewsRowText>>,
     playtest: Res<NewsPlaytest>,
     theme: Res<UiTheme>,
     mut commands: Commands,
 ) {
-    let Ok(open) = opens.get(activate.entity) else {
+    let Ok((open, parent)) = opens.get(activate.entity) else {
         return;
     };
     let Err(error) = browser::follow_link(&open.0, playtest.0) else {
         return;
     };
-    let line = wrapped_label(&theme, error, SMALL_TEXT_PX, UiFont::Body, UiTheme::DANGER);
-    match nearest_marked(activate.entity, &parents, &rows) {
-        Some(row) => {
-            commands.spawn((line, ChildOf(row)));
-        }
-        None => {
-            commands.spawn(line);
-        }
+    if let Ok(children) = rows.get(parent.parent())
+        && let Some(column) = children.iter().find(|&child| columns.contains(child))
+    {
+        commands.spawn((note(&theme, error, UiTheme::DANGER), ChildOf(column)));
     }
 }
 
@@ -958,7 +1064,9 @@ mod tests {
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, base_app, key, launch_app_with, tap};
     use crate::ui_theme::add_ui_theme;
-    use crate::widgets::ui_fixtures::{header_of, window_named};
+    use crate::widgets::ui_fixtures::{
+        add_ui_layout, header_of, load_theme_fonts, open_the_screen, rect_on_screen, window_named,
+    };
 
     use super::news::fixtures::{
         ARXIV_FOOTER, EUROPE_FOOTERS, HACKER_NEWS_FOOTER, PHYSORG_FOOTER, WORLD_FIXTURE_IDS,
@@ -990,8 +1098,18 @@ mod tests {
     /// The app tests' headless news app: `base_app` with the one UiTheme, the Home text and the
     /// digest, which reads `scratch`'s own cache file and stores its Settings in `scratch`.
     fn panel_app(scratch: &Scratch, settings: &str, args: &[&str]) -> App {
+        panel_app_with(scratch, settings, args, |_| {})
+    }
+
+    fn panel_app_with(
+        scratch: &Scratch,
+        settings: &str,
+        args: &[&str],
+        prepare: impl FnOnce(&mut App),
+    ) -> App {
         std::fs::write(scratch.0.join(SETTINGS_FILE), settings).expect("a staged settings file");
         let mut app = base_app(scratch, args);
+        prepare(&mut app);
         add_ui_theme(&mut app);
         app.insert_state(AppState::Loading);
         app.insert_resource(HomeText::builtin().expect("the home text"));
@@ -1139,7 +1257,7 @@ mod tests {
 
     fn theme_font(app: &App, role: UiFont) -> Handle<Font> {
         let theme = app.world().resource::<UiTheme>();
-        let font = theme.font(role, SMALL_TEXT_PX);
+        let font = theme.font(role, CARD_BODY_PX);
         let FontSource::Handle(handle) = font.font else {
             panic!("the theme's bundled font");
         };
@@ -1446,6 +1564,234 @@ mod tests {
         );
     }
 
+    fn layout_digest(set: SourceSet, ids: &[&str], size: UVec2, scale: f32) -> (App, Scratch) {
+        let scratch = panel_scratch(set_name(set));
+        stage_digest(&scratch, ids, day_of(news::now_s()));
+        let settings = format!("game.source_set = {}\n", set_name(set));
+        let mut app = panel_app_with(&scratch, &settings, &[], add_ui_layout);
+        let screen = open_the_screen(&mut app);
+        app.world_mut()
+            .get_mut::<Window>(screen)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(size.x, size.y);
+        app.insert_resource(UiScale(scale));
+        load_theme_fonts(&mut app);
+        app.update();
+        app.update();
+        (app, scratch)
+    }
+
+    fn marked_rect<M: Component>(app: &mut App) -> Rect {
+        let entity = single_marked::<M>(app);
+        rect_on_screen(app, entity)
+    }
+
+    fn assert_inside(inner: Rect, outer: Rect) {
+        assert!(
+            outer.contains(inner.min) && outer.contains(inner.max),
+            "{inner:?} outside {outer:?}"
+        );
+    }
+
+    fn assert_header(app: &mut App, panel: Rect) {
+        let header = marked_rect::<WindowHeader>(app);
+        let title = marked_rect::<NewsTitle>(app);
+        let badge = marked_rect::<NewsPill>(app);
+        let close = marked_rect::<NewsClose>(app);
+        assert_inside(header, panel);
+        let review = text_entity(app, PILL);
+        assert_inside(rect_on_screen(app, review), badge);
+        for part in [title, badge, close] {
+            assert_inside(part, header);
+        }
+        assert!(title.max.y + 6.0 <= badge.min.y);
+        assert!(title.max.x.max(badge.max.x) + 16.0 <= close.min.x);
+    }
+
+    fn assert_card_layout(app: &App, card: Entity, column: Rect) -> Rect {
+        let world = app.world();
+        let bounds = rect_on_screen(app, card);
+        assert!(bounds.min.x >= column.min.x && bounds.max.x <= column.max.x);
+        let children = descendants(world, card);
+        let button = children
+            .iter()
+            .copied()
+            .find(|&e| world.get::<NewsOpen>(e).is_some())
+            .unwrap();
+        let open = rect_on_screen(app, button);
+        assert_inside(open, bounds);
+        let button_parts = descendants(world, button);
+        for child in children {
+            if world.get::<Text>(child).is_some() && !button_parts.contains(&child) {
+                let text = rect_on_screen(app, child);
+                assert_inside(text, bounds);
+                assert!(text.max.x + 12.0 <= open.min.x, "{text:?} beside {open:?}");
+            }
+        }
+        open
+    }
+
+    fn assert_cards(app: &mut App, column: Rect) {
+        let root = panel_root(app);
+        let header = marked_rect::<WindowHeader>(app);
+        assert_eq!(column.min.y - header.max.y, 12.0);
+        let cards: Vec<_> = descendants(app.world(), root)
+            .into_iter()
+            .filter(|&e| app.world().get::<NewsRowRoot>(e).is_some())
+            .collect();
+        assert_eq!(cards.len(), 8);
+        let mut previous = None;
+        for card in cards {
+            let bounds = rect_on_screen(app, card);
+            assert_eq!(bounds.min.x, header.min.x);
+            assert_eq!(bounds.max.x, header.max.x);
+            let open = assert_card_layout(app, card, column);
+            if let Some((bottom, right, width)) = previous {
+                assert_eq!(bounds.min.y - bottom, 12.0);
+                assert_eq!((open.max.x, open.width()), (right, width));
+            }
+            previous = Some((bounds.max.y, open.max.x, open.width()));
+        }
+    }
+
+    fn scroll_to_footer(app: &mut App, column: Entity) {
+        let limit = scroll_limit(app.world().get::<ComputedNode>(column).unwrap());
+        assert!(limit > 0.0);
+        app.world_mut().get_mut::<ScrollPosition>(column).unwrap().y = limit;
+        app.update();
+        let privacy = marked_rect::<NewsPrivacy>(app);
+        let viewport = rect_on_screen(app, column);
+        // At double scale a multi-line note can exceed the viewport.
+        assert!(privacy.max.y <= viewport.max.y && privacy.max.y - 18.0 >= viewport.min.y);
+        assert!(privacy.min.x >= viewport.min.x && privacy.max.x <= viewport.max.x);
+    }
+
+    #[test]
+    fn news_layout_keeps_the_header_fixed_and_cards_in_the_column() {
+        for (size, scale) in [
+            (UVec2::new(1280, 720), 1.0),
+            (UVec2::new(720, 400), 1.0),
+            (UVec2::new(720, 400), 2.0),
+        ] {
+            for (set, ids) in [
+                (SourceSet::World, WORLD_FIXTURE_IDS),
+                (SourceSet::Europe, news::fixtures::EUROPE_FIXTURE_IDS),
+            ] {
+                let (mut app, _scratch) = layout_digest(set, &ids, size, scale);
+                let panel = marked_rect::<NewsPanel>(&mut app);
+                let screen = size.as_vec2() / scale;
+                assert!(panel.min.y >= 16.0 && panel.max.y <= screen.y - 16.0);
+                assert_eq!(
+                    panel.height(),
+                    (screen.y / 2.0).max(240.0).min(screen.y - 32.0)
+                );
+                assert_header(&mut app, panel);
+                let column = single_marked::<NewsScroll>(&mut app);
+                let viewport = rect_on_screen(&app, column);
+                assert!(viewport.height() >= SCROLL_LINE_PX);
+                assert_inside(viewport, panel);
+                assert_cards(&mut app, viewport);
+                scroll_to_footer(&mut app, column);
+                assert_header(&mut app, panel);
+            }
+        }
+    }
+
+    #[test]
+    fn walk_home_news_and_europe_hit_the_fixed_controls_and_physorg() {
+        let europe = [
+            "physorg-materials",
+            "arxiv-quant-ph",
+            "eso-press",
+            "horizon",
+            "cordis",
+            "jrc",
+        ];
+        for (set, ids) in [
+            (SourceSet::World, WORLD_FIXTURE_IDS.as_slice()),
+            (SourceSet::Europe, europe.as_slice()),
+            (SourceSet::Both, europe.as_slice()),
+        ] {
+            let (mut app, _scratch) = layout_digest(set, ids, UVec2::new(1280, 720), 1.0);
+            let column = single_marked::<NewsScroll>(&mut app);
+            assert!(
+                scroll_limit(app.world().get::<ComputedNode>(column).unwrap())
+                    < 20.0 * 2.0 * SCROLL_LINE_PX
+            );
+            assert!(marked_rect::<NewsClose>(&mut app).contains(Vec2::new(874.0, 400.0)));
+            assert!(rect_on_screen(&app, column).contains(Vec2::new(640.0, 560.0)));
+            if set == SourceSet::World {
+                let open = open_entity(&mut app, "https://phys.org/news/2026-12-fixture-18.html");
+                app.world_mut().get_mut::<ScrollPosition>(column).unwrap().y =
+                    2.0 * 2.0 * SCROLL_LINE_PX;
+                app.update();
+                let target = rect_on_screen(&app, open);
+                assert_inside(target, rect_on_screen(&app, column));
+                assert!(target.contains(Vec2::new(858.0, 570.0)), "{target:?}");
+            }
+            scroll_to_footer(&mut app, column);
+        }
+    }
+
+    #[test]
+    fn cards_and_badges_have_their_resting_surfaces() {
+        let (mut app, _scratch, _) =
+            open_fixture_panel("surfaces", SourceSet::World, &WORLD_FIXTURE_IDS);
+        let root = panel_root(&mut app);
+        for entity in descendants(app.world(), root) {
+            let face = app.world().entity(entity);
+            let card = face.contains::<NewsRowRoot>();
+            let field = face.get::<NewsFieldChip>();
+            if !card && field.is_none() && !face.contains::<NewsPill>() {
+                continue;
+            }
+            let mut node = Node::default();
+            let spec = if card {
+                card_spec(false, false)
+            } else {
+                Elevation::Chip.spec()
+            };
+            let expected = surface(&spec, &mut node);
+            let actual = face.get::<Node>().unwrap();
+            assert_eq!(actual.border, node.border);
+            assert_eq!(
+                actual.border_radius,
+                if card {
+                    node.border_radius
+                } else {
+                    BorderRadius::all(px(7))
+                }
+            );
+            assert_eq!(face.get::<BoxShadow>().unwrap().0, expected.shadow.0);
+            assert_eq!(face.get::<BorderGradient>().unwrap().0, expected.border.0);
+            let fill = face.get::<BackgroundGradient>().unwrap();
+            if let Some(chip) = field {
+                let [Gradient::Linear(gradient)] = fill.0.as_slice() else {
+                    panic!("expected a linear field gradient")
+                };
+                let [top, bottom] = gradient.stops.as_slice() else {
+                    panic!("expected two stops")
+                };
+                assert_eq!(bottom.color, field_fill(chip.0));
+                assert!(top.color.to_linear().luminance() > bottom.color.to_linear().luminance());
+                let label = face.get::<Children>().unwrap()[0];
+                let ink = app
+                    .world()
+                    .get::<TextColor>(label)
+                    .unwrap()
+                    .0
+                    .to_linear()
+                    .luminance();
+                for stop in [top, bottom] {
+                    assert!((stop.color.to_linear().luminance() + 0.05) / (ink + 0.05) >= 4.5);
+                }
+            } else {
+                assert_eq!(fill.0, expected.fill.0);
+            }
+        }
+    }
+
     #[test]
     fn the_panel_opens_once_on_the_first_tree_wall_visit() {
         let (mut app, _scratch, _cache) =
@@ -1479,7 +1825,7 @@ mod tests {
         assert_pill_node(
             &mut app,
             PILL,
-            UiTheme::PANEL_BORDER,
+            UiTheme::PANEL_BG,
             UiTheme::PRIMARY_TEXT,
             UiFont::BodyMedium,
         );
@@ -1510,7 +1856,7 @@ mod tests {
             SourceSet::Europe,
             &["eso-press", "arxiv-quant-ph"],
         );
-        assert_headline_node(&mut europe, "Ice on Europa’s crust", UiFont::Body);
+        assert_headline_node(&mut europe, "Ice on Europa’s crust", UiFont::Heading);
         assert_row_dates_and_fonts(&mut europe, &europe_cache, UiFont::Mono);
         assert_arxiv_sentence_is_visible(&mut europe);
     }
