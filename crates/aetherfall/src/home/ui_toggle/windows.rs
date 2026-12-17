@@ -793,7 +793,9 @@ mod tests {
             add_cards(app);
             mount_library(app);
             add_tree_wall(app);
-            add_news(app, &crate::args::parse(&[]).unwrap());
+            // The digest hangs in its Rock City place, clear of the windows under test.
+            let rock_city = ["--rock-city".to_owned()];
+            add_news(app, &crate::args::parse(&rock_city).unwrap());
             controls(app);
         });
         let screen = open_the_screen(&mut app);

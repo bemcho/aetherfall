@@ -77,13 +77,13 @@ mod ui_toggle;
 mod walkers;
 mod watch;
 
-use bevy::{input::keyboard::KeyboardInput, prelude::*};
+use bevy::{input::keyboard::KeyboardInput, input_focus::InputFocus, prelude::*};
 use gt_camera::OrbitCamera;
-use gt_settings::{Actions, SettingsSystems, settings_closed};
+use gt_settings::{Actions, Dialog, SettingsSystems, settings_closed};
 
 use crate::{
     Action, AppState,
-    args::Flags,
+    args::{Flags, LaunchScene},
     camera,
     pause::pause_closed,
     scene::{IRONCROWN_PYLON, TIDEWARDEN_PYLON},
@@ -91,14 +91,21 @@ use crate::{
     widgets::{self, PANEL_MARGIN_PX, WorldAnchorExclusion},
 };
 
-use self::{driver::HomeLook, scene::FactionMarks, text::HomeText};
+use self::{
+    driver::{HomeGame, HomeLook},
+    scene::FactionMarks,
+    text::HomeText,
+    ui_toggle::RockCityView,
+};
 
 #[cfg(test)]
 use crate::tests::Scratch;
 
 const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
-const LIVE_TO_BATTLE: &str = "F1 Hide UI · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+const LIVE_TO_BATTLE: &str =
+    "F1 Hide UI · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+const PREVIEW_TO_HOME: &str = "F3 Back to live Home · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 // Leave the top row to the battle clock and tide status, or to the Home date line.
 const BELOW_TOP_ROW_PX: f32 = 52.0;
@@ -115,22 +122,46 @@ pub(crate) fn table_light_consumers() -> impl SystemSet {
     art::glow::UpdateGlow
 }
 
-/// What a launch shows at Home: the owner's Rock City preview, or live Home play started with
-/// `--home`, `--new` or `--continue`.
+/// What Home shows. The launch sets it, and F3 switches a live game between `Live` and `Preview`.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HomeMode {
+    /// The Rock City preview of a `--rock-city` launch, on its own seeded Month.
     RockCity,
+    /// Live Home play on the player's Month.
     Live,
+    /// Rock City shown over the live Month, whose clock stands still meanwhile.
+    Preview,
 }
 
 impl HomeMode {
+    /// A battle or a mock board never enters Home, so it mounts no live play.
     pub(crate) fn of(flags: &Flags) -> Self {
-        if flags.home || flags.home_new || flags.home_continue {
-            Self::Live
-        } else {
-            Self::RockCity
+        match flags.scene() {
+            LaunchScene::LiveHome => Self::Live,
+            LaunchScene::RockCity | LaunchScene::Battle | LaunchScene::MockBoard => Self::RockCity,
         }
     }
+
+    /// The view F3 goes to. A `--rock-city` launch has no live Home to go to.
+    fn on_f3(self) -> Self {
+        match self {
+            Self::RockCity => Self::RockCity,
+            Self::Live => Self::Preview,
+            Self::Preview => Self::Live,
+        }
+    }
+
+    fn view_name(self) -> &'static str {
+        match self {
+            Self::RockCity | Self::Preview => "Rock City",
+            Self::Live => "live Home",
+        }
+    }
+}
+
+/// Whether F3 shows Rock City over the live Month.
+fn previewing(mode: Option<Res<HomeMode>>) -> bool {
+    mode.is_some_and(|mode| *mode == HomeMode::Preview)
 }
 
 /// A scene root that despawns with its descendants when Home exits.
@@ -172,14 +203,17 @@ pub fn add_home(app: &mut App, flags: &Flags) {
         .add_systems(OnEnter(AppState::Home), spawn_home)
         .configure_sets(
             FixedUpdate,
-            HomeSystems::Step.run_if(in_state(AppState::Home)),
+            HomeSystems::Step
+                .run_if(in_state(AppState::Home))
+                .run_if(not(previewing)),
         )
         .configure_sets(
             Update,
             (HomeSystems::Input, HomeSystems::Sync)
                 .chain()
                 .run_if(in_state(AppState::Home)),
-        );
+        )
+        .configure_sets(Update, HomeSystems::Input.run_if(not(previewing)));
     if flags.agent_playtest {
         app.add_systems(
             Update,
@@ -204,16 +238,40 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
                 .after(SettingsSystems::Actions)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
+        )
+        .add_systems(
+            OnEnter(AppState::Home),
+            log_the_view.after(preview::seed_rock_city),
         );
     preview::add(app);
     preview_light::add(app);
-    if HomeMode::of(flags) == HomeMode::RockCity {
-        app.add_systems(OnEnter(AppState::Home), preview::seed_rock_city);
-        preview_light::add_samples(app);
+    match HomeMode::of(flags) {
+        HomeMode::RockCity => {
+            app.add_systems(OnEnter(AppState::Home), preview::seed_rock_city);
+        }
+        HomeMode::Live | HomeMode::Preview => add_rock_city_key(app),
     }
     art::glow::add_glow(app);
     art::surface::add(app);
     steam::add(app);
+}
+
+/// F3, temporary: the owner asked on 2026-12-17 for a key that shows the Rock City preview in a
+/// playtest, since a plain launch opens live Home. It goes away with the preview.
+fn add_rock_city_key(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        (
+            show_the_other_view_on_f3
+                .run_if(pause_closed)
+                .run_if(settings_closed())
+                .run_if(not(any_with_component::<Dialog>)),
+            keep_the_alerts_key_from_the_preview.run_if(previewing),
+        )
+            .chain()
+            .after(SettingsSystems::Actions)
+            .run_if(in_state(AppState::Home)),
+    );
 }
 
 /// Shares the loaded Home text and registers the news digest's Settings rows on startup, so the
@@ -257,7 +315,7 @@ fn spawn_home(
         ironcrown: IRONCROWN_PYLON,
         tidewardens: TIDEWARDEN_PYLON,
     };
-    for root in scene::spawn_table(
+    let [geometry, labels] = scene::spawn_table(
         &mut commands,
         &look.table,
         &look.text,
@@ -265,9 +323,9 @@ fn spawn_home(
         &theme,
         &mut meshes,
         &mut materials,
-    ) {
-        commands.entity(root).insert(HomeScene);
-    }
+    );
+    commands.entity(geometry).insert(HomeScene);
+    commands.entity(labels).insert((HomeScene, RockCityView));
     info!("Home ready");
 }
 
@@ -294,9 +352,9 @@ impl KeyHint {
         }
     }
 
-    fn rock_city() -> Self {
+    fn rock_city(words: &'static str) -> Self {
         let margin = Val::Px(PANEL_MARGIN_PX);
-        Self::at_home(TO_BATTLE, |node| (node.left, node.top) = (margin, margin))
+        Self::at_home(words, |node| (node.left, node.top) = (margin, margin))
     }
 
     /// Live Home play keeps the top left corner for the HUD's purse.
@@ -321,6 +379,10 @@ impl KeyHint {
     }
 }
 
+/// The key hint on screen at Home. F3 hangs the other view's in its place.
+#[derive(Component)]
+struct HomeHint;
+
 fn spawn_hint(
     mut commands: Commands,
     state: Res<State<AppState>>,
@@ -329,7 +391,8 @@ fn spawn_hint(
 ) {
     let state = *state.get();
     let hint = match (state, *mode) {
-        (AppState::Home, HomeMode::RockCity) => KeyHint::rock_city(),
+        (AppState::Home, HomeMode::RockCity) => KeyHint::rock_city(TO_BATTLE),
+        (AppState::Home, HomeMode::Preview) => KeyHint::rock_city(PREVIEW_TO_HOME),
         (AppState::Home, HomeMode::Live) => KeyHint::live_home(),
         _ => KeyHint::battle(),
     };
@@ -348,10 +411,54 @@ fn spawn_hint(
         GlobalZIndex(1),
     ));
     if state == AppState::Home {
-        chip.insert(HomeScene);
+        chip.insert((HomeScene, HomeHint, RockCityView));
     } else {
         chip.insert(DespawnOnExit(state));
     }
+}
+
+/// The walks read from this line which view opened, and that the Month did not move under F3.
+fn log_the_view(mode: Res<HomeMode>, game: Res<HomeGame>) {
+    info!(
+        "Home view: {} at tick {} hash {:016x}",
+        mode.view_name(),
+        game.sim.tick(),
+        game.sim.state_hash()
+    );
+}
+
+/// Only the view changes: the Month, its speed and its open windows wait as they are.
+fn show_the_other_view_on_f3(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    actions: Res<Actions<Action>>,
+    focus: Option<ResMut<InputFocus>>,
+    hints: Query<Entity, With<HomeHint>>,
+    mut mode: ResMut<HomeMode>,
+) {
+    if !keys.just_pressed(KeyCode::F3)
+        || keys.just_pressed(KeyCode::F9)
+        || actions.just_pressed(Action::Pause)
+    {
+        return;
+    }
+    *mode = mode.on_f3();
+    // A focused button would still press itself on Enter while the preview hides it.
+    if let Some(mut focus) = focus {
+        focus.clear();
+    }
+    for hint in &hints {
+        commands.entity(hint).despawn();
+    }
+    commands.run_system_cached(spawn_hint);
+    commands.run_system_cached(preview_light::show_the_original_look);
+    commands.run_system_cached(preview::swap_the_panels);
+    commands.run_system_cached(log_the_view);
+}
+
+/// The alerts bar reads its key outside `HomeSystems::Input`.
+fn keep_the_alerts_key_from_the_preview(mut actions: ResMut<Actions<Action>>) {
+    actions.consume(Action::HomeAlerts);
 }
 
 fn agent_quit_outside_match(
@@ -399,7 +506,7 @@ pub(crate) fn home_app_mounting(sim: af_home::sim::HomeSim, mount: impl FnOnce(&
         "home-app-{}",
         std::thread::current().name().unwrap_or("test")
     ));
-    let mut flags = crate::args::parse(&[]).unwrap();
+    let mut flags = crate::args::parse(&["--new".to_owned()]).unwrap();
     flags.home_save = Some(scratch.0.join("home-save.ron"));
     let mut app = base_app(&scratch, &[]);
     app.insert_resource(Time::<Fixed>::from_hz(20.0))
