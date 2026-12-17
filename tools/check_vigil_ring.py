@@ -1,6 +1,6 @@
 """Verify the independently projected Vigil ring sizes from retained PNGs."""
 
-from math import hypot, pi, sin, tan
+from math import atan2, cos, hypot, log, pi, radians, sin, tan
 from pathlib import Path
 from subprocess import check_output
 import sys
@@ -23,8 +23,7 @@ def check_size(path, width, height):
 def blank_world(path, width, height):
     check_size(path, width, height)
     rgb = check_output(["convert", path, "+repage", "-depth", "8", "rgb:-"])
-    # Both zooms show water below and left of Vigil, clear of the HUD even
-    # at 2x. Only retry if the entire patch matches the clear top-left corner.
+    # Retry only if the entire lower-left world patch matches the clear corner.
     left, right = width // 4, 2 * width // 5
     clear_row = rgb[:3] * (right - left)
     return all(
@@ -39,29 +38,29 @@ def centre_rgb(path, width, height):
     return check_output(["convert", path, "+repage", "-crop", geometry, "-depth", "8", "rgb:-"])
 
 
-def intersects_deck_annulus(x, y, outer_radius):
+def intersects_deck_annulus(x, y, outer_radius, pitch_sin, offset_y):
     # At yaw zero the projected circle has a horizontal major axis and its
-    # minor radius is scaled by the pitch. Lift and perspective are subpixel.
+    # minor radius is scaled by the pitch. Allow for the lifted camera focus.
     # Compare the nearest and furthest corners of the pixel's footprint.
     dx = abs(x + 0.5 - CROP / 2)
-    dy = abs(y + 0.5 - CROP / 2)
-    nearest = hypot(dx - 0.5, (dy - 0.5) / PITCH_SIN)
-    furthest = hypot(dx + 0.5, (dy + 0.5) / PITCH_SIN)
+    dy = abs(y + 0.5 - CROP / 2 - offset_y)
+    nearest = hypot(dx - 0.5, (dy - 0.5) / pitch_sin)
+    furthest = hypot(dx + 0.5, (dy + 0.5) / pitch_sin)
     inner_radius = outer_radius * DECK_INNER_RADIUS / DECK_OUTER_RADIUS
     return nearest <= outer_radius and furthest >= inner_radius
 
 
-def mint_samples(base, shot, deck_radius=None):
+def mint_samples(base, shot, deck_radius=None, pitch_sin=PITCH_SIN, offset_y=0):
     pixels = []
     outside_pixels = []
-    recovered = 0
+    recovered = []
     for i in range(0, len(shot), 3):
         r, g, b = shot[i:i + 3]
         if g - r < 32 or b - r < 15 or g - b < 5:
             continue
         base_r, base_g, base_b = base[i:i + 3]
         y, x = divmod(i // 3, CROP)
-        on_ring = deck_radius is None or intersects_deck_annulus(x, y, deck_radius)
+        on_ring = deck_radius is None or intersects_deck_annulus(x, y, deck_radius, pitch_sin, offset_y)
         if g - base_g >= 8:
             (pixels if on_ring else outside_pixels).append((x, y))
         elif (
@@ -74,7 +73,7 @@ def mint_samples(base, shot, deck_radius=None):
         ):
             # Pale label ink can make the baseline brighter than a visible
             # deck pixel. Require a mint chroma gain at the projected stroke.
-            recovered += 1
+            recovered.append((x, y))
     return pixels, recovered, outside_pixels
 
 
@@ -127,49 +126,104 @@ def compact_dimensions(pixels):
     return min(diameters), min(strokes), closed
 
 
-def check_rings(before, deck, selected, width, height, scale, zoom):
-    # Bevy uses a 45 degree vertical FOV. Aetherfall uses a 60 degree pitch here.
-    # The ring targets 16 logical px or a 2.5 px stroke, with a radius cap of 60 m / 5.
-    pixels_per_m = height / (2 * tan(pi / 8) * zoom)
-    cap_px = 2 * 12 * pixels_per_m
-    stroke_px = 2 * DECK_OUTER_RADIUS * 2.5 / (DECK_OUTER_RADIUS - DECK_INNER_RADIUS)
-    styled_px = scale * max(16, stroke_px) / PITCH_SIN
-    expected_px = min(styled_px, cap_px)
-    deck_pixels, recovered, outside_pixels = mint_samples(before, deck, deck_radius=expected_px / 2)
-    compact_pixels, _, _ = mint_samples(deck, selected)
-    deck_count = len(deck_pixels) + recovered
-    compact_expected = expected_px + 0.01 < styled_px
+def missing_deck_sectors(pixels, expected_px, pitch_sin, offset_y, pixels_per_m):
+    # Undo foreshortening before dividing the annulus into equal angles.
+    sectors = 16
+    step = 2 * pi / sectors
+    seen = set()
+    for x, y in pixels:
+        angle = atan2((y + 0.5 - CROP / 2 - offset_y) / pitch_sin, x + 0.5 - CROP / 2)
+        seen.add(int((angle % (2 * pi)) / step))
+
+    # Only excuse directions where the projected capsule can reach the inner
+    # edge. Its axis runs from 1.5 to 4.5 m above the deck, the ring at 0.05 m.
+    inner = expected_px / 2 * DECK_INNER_RADIUS / DECK_OUTER_RADIUS
+    lift = pixels_per_m * (1 - pitch_sin ** 2) ** 0.5
+    missing = []
+    for sector in range(sectors):
+        angle = (sector + 0.5) * step
+        x = inner * cos(angle)
+        y = inner * sin(angle) * pitch_sin
+        axis_y = min(-1.45 * lift, max(-4.45 * lift, y))
+        if sector not in seen and hypot(x, y - axis_y) > 1.5 * pixels_per_m:
+            missing.append(sector)
+    return missing
+
+
+def check_deck(before, deck, expected_px, pitch_sin=PITCH_SIN, offset_y=0, pixels_per_m=0):
+    deck_pixels, recovered, outside_pixels = mint_samples(before, deck, expected_px / 2, pitch_sin, offset_y)
+    deck_count = len(deck_pixels) + len(recovered)
     # Measure width from green-gain samples that intersect the projected stroke.
     # Also check the full span so filtering cannot hide an oversized ring.
     deck_width = span([x for x, _ in deck_pixels])
     full_deck_width = span([x for x, _ in deck_pixels + outside_pixels])
-    compact_width = span([x for x, _ in compact_pixels])
     evidence = (
-        f"Vigil squad 1 at {zoom} m, {width}x{height} @ {scale}x: "
         f"deck ring {deck_width} px (projected {expected_px:.2f} px; "
-        f"12 m cap {cap_px:.2f} px; {deck_count} mint samples, {recovered} recovered; "
-        f"full green-gain span {full_deck_width} px), "
-        f"compact marker {compact_width} px "
-        f"(expected {'present' if compact_expected else 'hidden'}; {len(compact_pixels)} mint samples)"
+        f"{deck_count} mint samples, {len(recovered)} recovered; full green-gain span {full_deck_width} px)"
     )
-    if compact_expected:
-        short_diameter, stroke, closed = compact_dimensions(set(compact_pixels))
-        evidence += f", short diameter {short_diameter} px, minimum axial stroke {stroke} px"
     if deck_count < 8 or abs(deck_width - expected_px) > 2 or full_deck_width > expected_px + 2:
         raise ValueError(f"{evidence} (deck ring must match its independent projection)")
-    if compact_expected:
-        if len(compact_pixels) < 8 or abs(compact_width - scale * 16) > 4:
-            raise ValueError(f"{evidence} (compact marker must meet its independent display size)")
-        if not closed:
-            raise ValueError(f"{evidence} (compact marker must enclose a clear centre)")
-        if short_diameter < COMPACT_MIN_DIAMETER_PX:
-            raise ValueError(
-                f"{evidence} (compact marker must meet the {COMPACT_MIN_DIAMETER_PX} physical px short diameter floor)"
-            )
-        if stroke < COMPACT_MIN_STROKE_PX:
-            raise ValueError(f"{evidence} (compact marker must meet the {COMPACT_MIN_STROKE_PX} physical px stroke floor)")
-    elif compact_pixels:
-        raise ValueError(f"{evidence} (compact marker should be hidden while the deck ring is readable)")
+    missing = missing_deck_sectors(deck_pixels + recovered, expected_px, pitch_sin, offset_y, pixels_per_m)
+    if missing:
+        raise ValueError(f"{evidence} (deck ring must cover all visible sectors, missing {missing})")
+    return evidence
+
+
+def check_rings(before, deck, selected, width, height, scale, zoom):
+    # The single squad is centred. A ring already present before selection
+    # must fail even if another ring appears in the selected frame.
+    baseline, _, _ = mint_samples(bytes(len(before)), before)
+    if baseline:
+        raise ValueError("mint pixels on unselected squad")
+    compact_pixels, _, _ = mint_samples(deck, selected)
+    evidence = f"squad 1 at {zoom} m, {width}x{height} @ {scale}x: "
+    if zoom < 300:
+        # Independent projection of the 45 degree lens and eased orbit pitch.
+        t = min(1, log(zoom / 5) / log(200 / 5))
+        weight = t * t * (3 - 2 * t)
+        pitch = radians(12 + 48 * weight)
+        lift = 3 * (1 - weight) - 0.05
+        pixels_per_m = height / (2 * tan(pi / 8) * (zoom + lift * sin(pitch)))
+        stroke_px = 2 * DECK_OUTER_RADIUS * 2.5 / (DECK_OUTER_RADIUS - DECK_INNER_RADIUS)
+        styled_px = scale * max(16, stroke_px) / sin(pitch)
+        expected_px = max(2 * DECK_OUTER_RADIUS * pixels_per_m, styled_px)
+        cap_px = 24 * pixels_per_m
+        if expected_px >= cap_px:
+            raise ValueError("near view must clear Vigil's 12 m cap")
+        projection = expected_px, sin(pitch), lift * cos(pitch) * pixels_per_m, pixels_per_m
+        evidence += check_deck(before, deck, *projection)
+        check_deck(before, selected, *projection)
+        if compact_pixels:
+            raise ValueError(f"{evidence} (compact marker should be hidden)")
+        return f"{evidence}, 12 m cap {cap_px:.2f} px, compact marker expected hidden"
+
+    ground, _, _ = mint_samples(bytes(len(deck)), deck)
+    if ground:
+        raise ValueError(f"{evidence}ground ring must be absent under figures")
+    compact_width = span([x for x, _ in compact_pixels])
+    evidence += f"deck ring absent, compact marker {compact_width} px ({len(compact_pixels)} mint samples)"
+    short_diameter, stroke, closed = compact_dimensions(set(compact_pixels))
+    evidence += f", short diameter {short_diameter} px, minimum axial stroke {stroke} px"
+    if len(compact_pixels) < 8 or abs(compact_width - scale * 16) > 4:
+        raise ValueError(f"{evidence} (compact marker must meet its independent display size)")
+    # Reject a readable ring around a different squad in the crop.
+    xs, ys = zip(*compact_pixels)
+    centre_x = (min(xs) + max(xs) + 1) / 2
+    centre_y = (min(ys) + max(ys) + 1) / 2
+    # The capsule centre is 3 m above the deck at a 60 degree pitch.
+    anchor_y = CROP / 2 - 1.5 * height / (2 * tan(pi / 8) * (zoom - 3 * PITCH_SIN))
+    if abs(centre_x - CROP / 2) > 2 or abs(centre_y - anchor_y) > 2:
+        raise ValueError(f"{evidence} (compact marker must centre on the selected squad)")
+    if not closed:
+        raise ValueError(f"{evidence} (compact marker must enclose a clear centre)")
+    if abs(short_diameter - scale * 16) > 4:
+        raise ValueError(f"{evidence} (compact marker must meet its scaled short diameter)")
+    if short_diameter < COMPACT_MIN_DIAMETER_PX:
+        raise ValueError(
+            f"{evidence} (compact marker must meet the {COMPACT_MIN_DIAMETER_PX} physical px short diameter floor)"
+        )
+    if stroke < COMPACT_MIN_STROKE_PX:
+        raise ValueError(f"{evidence} (compact marker must meet the {COMPACT_MIN_STROKE_PX} physical px stroke floor)")
     return evidence
 
 
@@ -179,7 +233,7 @@ def main(out, tag, width, height, scale, zoom):
             centre_rgb(out / f"{tag}-{shot}.png", width, height)
             for shot in ("unselected", "deck", "selected")
         )
-        print(check_rings(before, deck, selected, width, height, scale, zoom))
+        print(tag, check_rings(before, deck, selected, width, height, scale, zoom))
     except ValueError as error:
         sys.exit(str(error))
 
