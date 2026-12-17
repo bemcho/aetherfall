@@ -1549,21 +1549,36 @@ mod tests {
         );
     }
 
+    fn resize_screen(app: &mut App, screen: Entity, size: UVec2) {
+        use bevy::window::WindowResized;
+
+        app.world_mut()
+            .get_mut::<Window>(screen)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(size.x, size.y);
+        app.world_mut().write_message(WindowResized {
+            window: screen,
+            width: size.x as f32,
+            height: size.y as f32,
+        });
+    }
+
     fn layout_digest(set: SourceSet, ids: &[&str], size: UVec2, scale: f32) -> (App, Scratch) {
         let scratch = panel_scratch(set_name(set));
         stage_digest(&scratch, ids, day_of(news::now_s()));
         let settings = format!("game.source_set = {}\n", set_name(set));
         let mut app = panel_app_with(&scratch, &settings, &[], add_ui_layout);
         let screen = open_the_screen(&mut app);
-        app.world_mut()
-            .get_mut::<Window>(screen)
-            .unwrap()
-            .resolution
-            .set_physical_resolution(size.x, size.y);
+        // Let gt_settings apply the saved window size before resizing for this case.
+        app.update();
+        resize_screen(&mut app, screen, size);
         app.insert_resource(UiScale(scale));
         load_theme_fonts(&mut app);
         app.update();
         app.update();
+        let window = app.world().get::<Window>(screen).unwrap();
+        assert_eq!(window.physical_size(), size);
         (app, scratch)
     }
 
@@ -1735,7 +1750,6 @@ mod tests {
     #[test]
     fn news_fits_on_the_first_frame_of_open_resize_and_restore() {
         use crate::home::ui_toggle::{add_ui_toggle, fixtures::press_the_chip_of};
-        use bevy::window::WindowResized;
 
         let scratch = panel_scratch("fit-news");
         stage_digest(&scratch, &WORLD_FIXTURE_IDS, day_of(news::now_s()));
@@ -1758,16 +1772,7 @@ mod tests {
         assert_eq!(rect_on_screen(&app, panel).height(), 94.0);
         click_news_button(&mut app);
         assert_eq!(rect_on_screen(&app, panel).height(), 288.0);
-        app.world_mut()
-            .get_mut::<Window>(screen)
-            .unwrap()
-            .resolution
-            .set(800.0, 600.0);
-        app.world_mut().write_message(WindowResized {
-            window: screen,
-            width: 800.0,
-            height: 600.0,
-        });
+        resize_screen(&mut app, screen, UVec2::new(800, 600));
         app.update();
         let full = rect_on_screen(&app, panel).size();
         assert_eq!(full, Vec2::new(704.0, 240.0));
