@@ -37,10 +37,11 @@ use crate::{
 pub(crate) use super::HomeSystems;
 use super::{
     HomeMode,
-    cards::LoadedAtTheGate,
+    cards::{FreeUseLater, LoadedAtTheGate},
     hud::FlyQueue,
     hud_alerts::HomeAlerts,
     hud_model::{Alert, AlertKind},
+    input::PreviousSpeed,
     kite::KiteLifetime,
     layout::{TableLayout, check_table_plots, load_table},
     pick::HomeSelection,
@@ -523,6 +524,8 @@ fn forget_the_old_month(world: &mut World) {
     reset::<HomeSelection>(world);
     reset::<KiteLifetime>(world);
     reset::<FlyQueue>(world);
+    reset::<PreviousSpeed>(world);
+    reset::<FreeUseLater>(world);
 }
 
 fn reset<R: Resource<Mutability = Mutable> + Default>(world: &mut World) {

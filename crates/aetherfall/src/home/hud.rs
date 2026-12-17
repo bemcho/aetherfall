@@ -42,7 +42,8 @@ use crate::{
     driver::LookAt,
     ui_feedback::{Interactive, Lift, LiftVisual, Skin, UiFeedbackSystems},
     ui_theme::{
-        DISABLED_TEXT, FOCUS_RING_PX, RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec, surface,
+        DISABLED_TEXT, FOCUS_RING_PX, FirstLine, RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec,
+        surface,
     },
     widgets::{self, Corner, Draggable, MODAL_LAYER, WindowHeader},
 };
@@ -303,7 +304,7 @@ fn spawn_start_card(
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::Center,
         row_gap: Val::Px(CARD_GAP_PX),
-        padding: UiRect::all(Val::Px(CARD_PAD_PX)),
+        padding: FirstLine::label_body(widgets::TEXT_PX).padding(CARD_PAD_PX),
         ..default()
     };
     let card = commands
@@ -2556,6 +2557,29 @@ mod tests {
         load_theme_fonts(&mut app);
         settle_layout(&mut app);
         (app, screen)
+    }
+
+    #[test]
+    fn start_card_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts, resize_view};
+        for (size, scale) in WINDOW_VIEWS {
+            let mut home = TestHome::new();
+            home.step();
+            let (mut app, screen) = hud_on_screen(home.sim);
+            resize_view(&mut app, screen, size, scale);
+            let panel = sole::<StartCardPlaceholder>(&mut app);
+            let title = parts(&app, panel)[0];
+            let begin = face(&app, parts(&app, panel)[1]);
+            WindowCase {
+                name: "Start",
+                panel,
+                first: title,
+                content: title,
+                actions: begin,
+                last: begin,
+            }
+            .check(&mut app, &[]);
+        }
     }
 
     fn header_point(app: &mut App, window: Entity) -> Vec2 {

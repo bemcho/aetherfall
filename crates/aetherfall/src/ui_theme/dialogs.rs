@@ -15,15 +15,16 @@ pub(super) const PANEL_MAX_WIDTH: Val = Val::Percent(96.0);
 pub(super) const PANEL_INSET_PX: f32 = 24.0;
 pub(super) const TITLE_PX: f32 = 24.0;
 pub(super) const BODY_PX: f32 = 14.0;
-pub(super) const ACTIONS_TOP_PX: f32 = 22.0;
+const MENU_TOP_PX: f32 = 22.0;
 pub(super) const ACTION_GAP_PX: f32 = 12.0;
-pub(super) const BODY_LINE_HEIGHT: LineHeight = LineHeight::Px(21.0);
+pub(super) const BODY_LINE_PX: f32 = 21.0;
+pub(super) const BODY_LINE_HEIGHT: LineHeight = LineHeight::Px(BODY_LINE_PX);
 
 pub(super) fn apply_panel_size(node: &mut Node) {
     node.width = px(PANEL_WIDTH_PX);
     node.max_width = PANEL_MAX_WIDTH;
     node.min_width = px(0);
-    node.padding = UiRect::all(px(PANEL_INSET_PX));
+    node.padding = super::FirstLine::TITLE.padding(PANEL_INSET_PX);
 }
 
 pub(super) fn apply_button_size(node: &mut Node) {
@@ -60,7 +61,7 @@ pub(super) fn apply_layout(style: &mut DialogStyle) {
     style.hint_under_title = true;
 
     style.buttons = action_group();
-    style.buttons.margin.top = px(ACTIONS_TOP_PX);
+    style.buttons.margin.top = px(ACTION_HEIGHT_PX);
     // The template sets the list's direction when it draws the panel.
     style.list = style.buttons.clone();
     apply_button_size(&mut style.row);
@@ -95,16 +96,16 @@ type PanelParts<'w, 's> = Query<
 
 fn finish_layout(
     defaults: Res<DialogDefaults>,
-    styles: Query<&DialogStyle>,
+    styles: Query<(&DialogStyle, &DialogCursor)>,
     panels: Query<(&ChildOf, &Children), Added<DialogPanel>>,
     mut nodes: PanelParts,
     mut commands: Commands,
 ) {
     for (parent, parts) in &panels {
-        if !styles
-            .get(parent.parent())
-            .is_ok_and(|style| style.panel == defaults.0.panel && style.list == defaults.0.list)
-        {
+        let Ok((style, cursor)) = styles.get(parent.parent()) else {
+            continue;
+        };
+        if style.panel != defaults.0.panel || style.list != defaults.0.list {
             continue;
         }
         for part in parts.iter() {
@@ -112,14 +113,17 @@ fn finish_layout(
                 continue;
             };
             if is_title {
-                commands.entity(part).insert(LineHeight::Px(30.0));
+                commands
+                    .entity(part)
+                    .insert(LineHeight::Px(super::DIALOG_TITLE_LINE_PX));
             } else if is_hint {
                 node.margin.top = px(8);
                 commands.entity(part).insert(BODY_LINE_HEIGHT);
-            } else if !has_children {
-                // Question-capable dialogs reserve a buttons node before they ask.
+            } else if !has_children || (cursor.asking().is_some() && Some(&part) != parts.last()) {
+                // Hide the empty answer group, or the underlying choices while asking.
                 node.display = Display::None;
             } else if node.flex_direction == FlexDirection::Column {
+                node.margin.top = px(MENU_TOP_PX);
                 node.flex_wrap = FlexWrap::NoWrap;
                 node.justify_content = JustifyContent::FlexStart;
             }

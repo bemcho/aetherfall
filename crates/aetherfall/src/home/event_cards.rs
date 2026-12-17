@@ -6,9 +6,9 @@
 //! nothing, on this card or on one it covers. Escape does not close it. In a window too small for
 //! it, what stands under the title scrolls, so that every choice stays in reach.
 //!
-//! The Echo line holds nothing up: it waits until it is dismissed. It stands under the top row, and
-//! at the foot of the screen while the filing toast, the tree wall or the news digest is there. With
-//! no room at either place it is out of sight until one of them goes.
+//! The Echo line holds nothing up: it waits until it is dismissed. It stands under the top row
+//! unless the filing toast, the tree wall or the news digest is in the way. Then it tries the foot
+//! of the screen. If neither place fits, it stays out of sight until there is room.
 
 use af_home::{
     command::{HomeAction, Prompt},
@@ -36,7 +36,7 @@ use super::{
 };
 use crate::{
     pause::pause_closed,
-    ui_theme::{ACTION_HEIGHT_PX, UiFont, UiTheme},
+    ui_theme::{ACTION_HEIGHT_PX, FirstLine, UiFont, UiTheme},
     widgets::{self, Draggable, MODAL_LAYER, PANEL_MARGIN_PX, PANEL_PAD_PX, ui_rect},
 };
 
@@ -187,7 +187,7 @@ fn card_node() -> Node {
         max_height: Val::Percent(CARD_MAX_HEIGHT_PERCENT),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(CARD_GAP_PX),
-        padding: UiRect::all(Val::Px(CARD_PAD_PX)),
+        padding: FirstLine::label_heading(TITLE_PX).padding(CARD_PAD_PX),
         ..default()
     }
 }
@@ -700,6 +700,34 @@ mod tests {
         "old-script-found",
     ];
 
+    #[test]
+    fn event_card_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts};
+        for (size, ui_scale) in WINDOW_VIEWS {
+            for id in EVENT_IDS {
+                let mut shown = Shown::with_the_card(View { size, ui_scale }, id);
+                let app = &mut shown.app;
+                let panel = the_one::<EventCard>(app);
+                let column = the_one::<CardColumn>(app);
+                let rows = parts(app, column).to_vec();
+                assert!(rows.len() > 1);
+                let last = parts(app, *rows.last().unwrap())[1];
+                for pair in rows.windows(2) {
+                    let hit = parts(app, pair[1])[0];
+                    WindowCase {
+                        name: id,
+                        panel,
+                        first: parts(app, panel)[0],
+                        content: pair[0],
+                        actions: face(app, hit),
+                        last,
+                    }
+                    .check(app, &[column]);
+                }
+            }
+        }
+    }
+
     /// A window's size, and the scale its UI is drawn at.
     #[derive(Clone, Copy, Debug)]
     struct View {
@@ -722,6 +750,7 @@ mod tests {
     }
 
     const FULL_VIEW: View = View::unscaled(SCREEN);
+    const DESKTOP: View = View::unscaled(UVec2::new(1920, 1080));
     const SMALL_VIEW: View = View::unscaled(SMALL_SCREEN);
     /// Settings has no UI scale. 2 is the largest the other Home layout tests use.
     const CARD_VIEWS: [View; 4] = [
@@ -1065,14 +1094,49 @@ mod tests {
     }
 
     #[test]
-    fn the_echo_line_is_clear_of_the_tree_wall_and_returns_when_it_closes() {
+    fn at_1920_by_1080_the_echo_fits_at_the_foot_until_the_wall_closes() {
+        let mut shown = echo_home(DESKTOP);
+        set_the_tree_wall(&mut shown, true);
+        let wall = tree_wall_rect(&mut shown);
+        assert_the_echo_is_clear_of(&mut shown, wall);
+        assert_eq!(shown.rect_of::<EchoLine>().max.y, 1080. - ECHO_FOOT_PX);
+        set_the_tree_wall(&mut shown, false);
+        assert_the_echo_is_in_its_own_place(&mut shown);
+    }
+
+    fn assert_the_echo_waits_for_the_tree_wall_to_close(shown: &mut Shown) {
+        assert!(!tree_wall_rect(shown).is_empty());
+        assert!(!shown.is_seen::<EchoLine>());
+        set_the_tree_wall(shown, false);
+        assert_the_echo_is_in_its_own_place(shown);
+    }
+
+    #[test]
+    fn at_1280_by_720_and_720_by_400_one_echo_waits_until_dismissed_even_after_another_line() {
         for view in ECHO_VIEWS {
             let mut shown = echo_home(view);
+            let echo = the_one::<EchoLine>(&mut shown.app);
             set_the_tree_wall(&mut shown, true);
-            let wall = tree_wall_rect(&mut shown);
-            assert_the_echo_is_clear_of(&mut shown, wall);
-            set_the_tree_wall(&mut shown, false);
+            assert!(!shown.is_seen::<EchoLine>());
+            raise_the_toast(&mut shown);
+            assert!(shown.is_seen::<FiledToast>());
+            // The filing line expires after ten real seconds. Echo has no
+            // deadline, so neither waiting nor reading consumes its lifetime.
+            shown
+                .app
+                .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                    std::time::Duration::from_secs(1),
+                ));
+            frames(&mut shown.app, 12);
+            assert!(all::<FiledToast>(&mut shown.app).is_empty());
+            assert_the_echo_waits_for_the_tree_wall_to_close(&mut shown);
+            frames(&mut shown.app, 12);
+            assert_eq!(the_one::<EchoLine>(&mut shown.app), echo);
             assert_the_echo_is_in_its_own_place(&mut shown);
+            let dismiss = the_one::<DismissEchoButton>(&mut shown.app);
+            press(&mut shown.app, dismiss);
+            shown.settle();
+            assert!(all::<EchoLine>(&mut shown.app).is_empty());
         }
     }
 
@@ -1101,15 +1165,19 @@ mod tests {
         assert!(all::<EchoLine>(&mut shown.app).is_empty());
     }
 
+    fn close_the_digest_with_the_tree_wall_open(view: View) -> Shown {
+        let mut shown = echo_home_with_the_digest(view);
+        set_the_tree_wall(&mut shown, true);
+        assert!(!shown.is_seen::<EchoLine>(), "{view:?}");
+        close_the_digest(&mut shown);
+        shown
+    }
+
     #[test]
     fn the_echo_line_is_out_of_sight_while_the_digest_and_another_panel_leave_no_room() {
         for view in ECHO_VIEWS {
-            let mut shown = echo_home_with_the_digest(view);
-            set_the_tree_wall(&mut shown, true);
-            assert!(!shown.is_seen::<EchoLine>(), "{view:?}");
-            close_the_digest(&mut shown);
-            let wall = tree_wall_rect(&mut shown);
-            assert_the_echo_is_clear_of(&mut shown, wall);
+            let mut shown = close_the_digest_with_the_tree_wall_open(view);
+            assert_the_echo_waits_for_the_tree_wall_to_close(&mut shown);
 
             let mut shown = echo_home_with_the_digest(view);
             raise_the_toast(&mut shown);
@@ -1119,7 +1187,7 @@ mod tests {
 
     #[test]
     fn at_the_foot_of_the_screen_the_echo_line_stands_over_the_alerts() {
-        let mut shown = echo_home(FULL_VIEW);
+        let mut shown = echo_home(DESKTOP);
         let mut alerts = shown.app.world_mut().resource_mut::<HomeAlerts>();
         alerts.0.push(Alert {
             kind: AlertKind::Prompt,
