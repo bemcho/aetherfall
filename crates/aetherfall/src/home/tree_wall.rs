@@ -12,11 +12,12 @@ use af_home::{
 };
 use bevy::{
     ecs::system::SystemParam,
+    input::mouse::MouseScrollPixelsPerLine,
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
     text::{LineBreak, LineHeight},
     ui::{ComputedUiRenderTargetInfo, UiScale, UiSystems},
-    ui_widgets::{Activate, ScrollArea},
+    ui_widgets::Activate,
 };
 
 use super::{
@@ -449,6 +450,7 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
         .with_children(|panel| {
             spawn_header_row(panel, wall);
             let mut scroll = panel.spawn(scrolling_columns());
+            scroll.observe(scroll_columns);
             scroll.with_children(|columns| {
                 let question = QuestionStage::of(wall.sim);
                 let has_question = question.is_some();
@@ -520,7 +522,6 @@ fn column_row() -> Node {
 /// The columns' row. It takes the pointer, so the wheel scrolls it between the cards too.
 fn scrolling_columns() -> impl Bundle {
     (
-        ScrollArea,
         Node {
             min_height: Val::Px(0.0),
             overflow: Overflow::scroll_y(),
@@ -528,6 +529,24 @@ fn scrolling_columns() -> impl Bundle {
         },
         Pickable::default(),
     )
+}
+
+/// Overlap successive clear views by a card title line, even on a short screen.
+fn scroll_columns(
+    mut event: On<PointerScroll>,
+    conversion: Res<MouseScrollPixelsPerLine>,
+    mut views: Query<(&ComputedNode, &mut ScrollPosition)>,
+) {
+    const LINE_PX: f32 = 22.;
+    let Ok((view, mut scroll)) = views.get_mut(event.entity) else {
+        return;
+    };
+    event.propagate(false);
+    let height = view.size().y * view.inverse_scale_factor;
+    let step = (height - whole_rows::FADE_PX - LINE_PX).max(0.);
+    let end = (view.content_size().y * view.inverse_scale_factor - height).max(0.);
+    let delta = event.to_pixels(&conversion).y.clamp(-step, step);
+    scroll.y = (scroll.y.min(end) - delta).clamp(0., end);
 }
 
 /// The title, Close, the hint and the two hall targets, which stay in view however far the columns
@@ -1214,6 +1233,7 @@ mod tests {
     };
     use bevy::{
         camera::NormalizedRenderTarget,
+        ecs::system::RunSystemOnce,
         input::{
             mouse::{MouseScrollUnit, MouseWheel},
             touch::TouchPhase,
@@ -2234,12 +2254,16 @@ mod tests {
         app.update();
     }
 
-    fn release_over_wall(app: &mut App, source: Entity, point: Vec2) {
+    fn primary_window(app: &mut App) -> Entity {
         let world = app.world_mut();
-        let screen = world
+        world
             .query_filtered::<Entity, With<bevy::window::PrimaryWindow>>()
             .single(world)
-            .unwrap();
+            .unwrap()
+    }
+
+    fn release_over_wall(app: &mut App, source: Entity, point: Vec2) {
+        let screen = primary_window(app);
         point_at(app, screen, point);
         let hits = &app.world().resource::<HoverMap>()[&PointerId::Mouse];
         assert!(hits.keys().any(|id| app.world().get::<Node>(*id).is_some()));
@@ -2255,27 +2279,57 @@ mod tests {
         assert_eq!(ghosts(app), 0);
     }
 
-    #[test]
-    fn the_wall_fade_and_header_beside_the_targets_take_no_job() {
-        let scratch = Scratch::new("tree-wall-covered-drop");
-        let (mut table, _) = wall_app(&scratch);
-        let hall = hall_screen_point(&mut table, BENCH_1);
+    fn day_one_wall() -> App {
         let mut sim = home_with(HomeData::builtin().unwrap(), SETUP, Some(test_pack()));
         af_home::testkit::dismiss_start_card(&mut sim);
-        let mut app = laid_out_wall(sim);
+        laid_out_wall(sim)
+    }
+
+    #[test]
+    fn only_the_uncovered_hall_takes_the_card() {
+        let mut app = day_one_wall();
+        app.world_mut()
+            .run_system_once(crate::home::spawn_home)
+            .unwrap();
+        app.update();
+        let card = card_entity(&mut app, LONG_COUNT);
+        let wall = panel_entity(&mut app);
+        let screen = primary_window(&mut app);
+        let hall = hall_screen_point(&mut app, BENCH_1);
+        app.world_mut().get_mut::<Node>(wall).unwrap().top = px(hall.y + 10.);
+        app.update();
+        assert!(!bounds(&app, wall).contains(hall));
+        point_at(&mut app, screen, hall);
+        drag_start(&mut app, screen, card);
+        drag_end(&mut app, screen, card, hall);
+        assert_eq!(outbox(&app), [assign(BENCH_1)]);
+        clear_outbox(&mut app);
+
+        app.world_mut().get_mut::<Node>(wall).unwrap().top = px(PANEL_TOP_PX);
+        app.update();
+        assert!(bounds(&app, wall).contains(hall));
+        assert_eq!(hall_screen_point(&mut app, BENCH_1), hall);
+        release_over_wall(&mut app, card, hall);
+    }
+
+    #[test]
+    fn the_wall_fade_and_header_beside_the_targets_take_no_job() {
+        let mut app = day_one_wall();
         let card = card_entity(&mut app, LONG_COUNT);
         let wall = panel_entity(&mut app);
         let fade = bounds(&app, children(&app, wall)[2]);
         let header = header_of(&mut app, wall);
         let hint = bounds(&app, children(&app, header)[2]);
-        for point in [hall, fade.center(), hint.center()] {
+        for point in [fade.center(), hint.center()] {
             release_over_wall(&mut app, card, point);
         }
 
         let mut app = laid_out_wall(day16(Some(test_pack())));
         press(&mut app, "weather");
         let tile = the_tile(&mut app);
-        release_over_wall(&mut app, tile, hall);
+        let wall = panel_entity(&mut app);
+        let body = bounds(&app, children(&app, wall)[1]);
+        release_over_wall(&mut app, tile, body.center());
     }
 
     #[test]
@@ -2317,7 +2371,7 @@ mod tests {
         }
     }
 
-    fn assert_fade_clear_of_ink(app: &mut App, scroll: Entity, fade: Entity) {
+    fn assert_fade_clear_of_ink(app: &mut App, scroll: Entity, fade: Entity) -> (Entity, Rect) {
         let strip = bounds(app, fade);
         let sign = children(app, fade)[0];
         assert!(app.world().get::<whole_rows::MoreBelow>(sign).is_some());
@@ -2339,7 +2393,7 @@ mod tests {
         }
         let world = app.world_mut();
         let mut hierarchy = world.query::<&Children>();
-        let mut checked = 0;
+        let mut hidden = None;
         let parts: Vec<_> = hierarchy.query(world).iter_descendants(scroll).collect();
         for entity in parts {
             let Some(layout) = app.world().get::<bevy::text::TextLayoutInfo>(entity) else {
@@ -2350,77 +2404,149 @@ mod tests {
             for run in &layout.run_geometry {
                 let line = run.bounds.translate(rect.min);
                 if line.max.y > strip.min.y && line.min.y < strip.max.y {
-                    checked += 1;
+                    hidden = Some((entity, run.bounds));
                     let start = Vec2::new(line.center().x, line.min.y + 0.5);
                     assert!(!clip.contains_point(start), "{line:?} in {strip:?}");
                 }
             }
         }
-        assert!(checked > 0);
+        hidden.expect("the fade hides at least one line")
     }
 
-    fn assert_lines_reachable(app: &mut App, scroll: Entity, card: Entity, clear: Rect) {
-        let end = scroll_range(app, scroll);
+    fn card_and_field_lines(app: &mut App) -> Vec<(Entity, Rect)> {
+        let world = app.world_mut();
+        let mut roots = world.query_filtered::<Entity, Or<(With<TreeCard>, With<FieldColumn>)>>();
+        let mut hierarchy = world.query::<&Children>();
+        let hierarchy = hierarchy.query(world);
         let mut lines = Vec::new();
-        for &part in children(app, card) {
-            let layout = app.world().get::<bevy::text::TextLayoutInfo>(part).unwrap();
-            assert!(!layout.run_geometry.is_empty());
-            let origin = bounds(app, part).min;
-            for run in &layout.run_geometry {
-                let offset = origin.y + run.bounds.center().y - clear.center().y;
-                lines.push((part, run.bounds, offset.min(end)));
+        assert_eq!(roots.iter(world).count(), 7 + 5);
+        for root in roots.iter(world) {
+            let before = lines.len();
+            for part in hierarchy.iter_descendants(root) {
+                if let Some(layout) = world.get::<bevy::text::TextLayoutInfo>(part) {
+                    assert!(!layout.run_geometry.is_empty());
+                    lines.extend(layout.run_geometry.iter().map(|run| (part, run.bounds)));
+                }
             }
+            assert!(lines.len() > before);
         }
-        for (part, line, offset) in lines {
-            scroll_to(app, scroll, offset);
-            let visible = if offset == end {
-                bounds(app, scroll)
-            } else {
-                clear
-            };
-            assert_inside(line.translate(bounds(app, part).min), visible);
+        lines
+    }
+
+    fn whole_line(app: &App, clear: Rect, (part, local): (Entity, Rect)) -> bool {
+        let line = local.translate(bounds(app, part).min);
+        let clip = app.world().get::<CalculatedClip>(part).unwrap();
+        clear.contains(line.min)
+            && clear.contains(line.max)
+            && clip.contains_point(line.min)
+            && clip.contains_point(line.max)
+    }
+
+    fn wheel(app: &mut App, unit: MouseScrollUnit, y: f32) {
+        let window = primary_window(app);
+        app.world_mut()
+            .write_message(bevy::window::WindowEvent::MouseWheel(MouseWheel {
+                unit,
+                x: 0.,
+                y,
+                window,
+                phase: TouchPhase::Moved,
+            }));
+        app.update();
+    }
+
+    fn laid_out_offset(app: &App, scroll: Entity) -> f32 {
+        let view = app.world().get::<ComputedNode>(scroll).unwrap();
+        view.scroll_position.y
+    }
+
+    fn read_to(app: &mut App, scroll: Entity, fade: Entity, destination: f32) {
+        let mut unread = card_and_field_lines(app);
+        let viewport = bounds(app, scroll);
+        let strip = bounds(app, fade);
+        let end = scroll_range(app, scroll);
+        let mut offset = laid_out_offset(app, scroll);
+        loop {
+            let mut clear = viewport;
+            let hidden = app.world().get::<Visibility>(fade) == Some(&Visibility::Hidden);
+            assert_eq!(hidden, offset == end);
+            if !hidden {
+                clear.max.y = strip.min.y;
+            }
+            unread.retain(|&line| !whole_line(app, clear, line));
+            if offset == destination {
+                break;
+            }
+            wheel(app, MouseScrollUnit::Line, (offset - destination).signum());
+            let next = laid_out_offset(app, scroll);
+            assert!((next - destination).abs() < (offset - destination).abs());
+            assert!((next - offset).abs() <= viewport.height() - strip.height() - 20.);
+            offset = next;
         }
+        assert!(
+            unread.is_empty(),
+            "skipped lines on the way to {destination}: {unread:?}"
+        );
     }
 
     #[test]
-    fn short_views_fade_below_whole_lines_and_scroll_to_the_first_held_row() {
-        for size in [VIEW, UVec2::new(720, 400)] {
-            let mut app = laid_out_wall_at(day16(Some(test_pack())), size);
-            let wall = panel_entity(&mut app);
-            let scroll = children(&app, wall)[1];
-            let fade = children(&app, wall)[2];
-            assert_fade_clear_of_ink(&mut app, scroll, fade);
-            let mut clear = bounds(&app, scroll);
-            clear.max.y = bounds(&app, fade).min.y;
-            let first = card_entity(&mut app, "PLA-1a");
-            let end = scroll_range(&app, scroll);
-            if size == VIEW {
-                for id in ["PLA-2a", "PLA-2b", "PLA-2c", "PLA-2d"] {
-                    let card = card_entity(&mut app, id);
-                    assert_inside(bounds(&app, card), clear);
-                }
-                scroll_to(&mut app, scroll, end);
-                clear = bounds(&app, scroll);
-                for id in ["PLA-1a", "PLA-1b", "PLA-1c"] {
-                    let card = card_entity(&mut app, id);
-                    assert_inside(bounds(&app, card), clear);
-                }
-                for &part in children(&app, first) {
-                    assert_inside(bounds(&app, part), clear);
-                }
-            } else {
-                assert_lines_reachable(&mut app, scroll, first, clear);
-                scroll_to(&mut app, scroll, end);
-            }
-            assert_eq!(
-                app.world().get::<Visibility>(fade),
-                Some(&Visibility::Hidden)
-            );
-            for bench in [BENCH_1, BENCH_2] {
-                let target = target_entity(&mut app, bench);
-                assert!(bounds(&app, target).max.y <= clear.min.y);
-            }
+    fn wheel_notches_show_every_card_and_field_line_in_both_directions() {
+        let mut app = laid_out_wall_at(day16(Some(test_pack())), UVec2::new(720, 400));
+        let wall = panel_entity(&mut app);
+        let scroll = children(&app, wall)[1];
+        let fade = children(&app, wall)[2];
+        let screen = primary_window(&mut app);
+        let centre = bounds(&app, scroll).center();
+        point_at(&mut app, screen, centre);
+        assert_fade_clear_of_ink(&mut app, scroll, fade);
+        let end = scroll_range(&app, scroll);
+        assert_eq!(laid_out_offset(&app, scroll), 0.);
+        read_to(&mut app, scroll, fade, end);
+        read_to(&mut app, scroll, fade, 0.);
+        wheel(&mut app, MouseScrollUnit::Pixel, -7.);
+        assert_eq!(app.world().get::<ScrollPosition>(scroll).unwrap().y, 7.);
+    }
+
+    #[test]
+    fn the_first_layout_at_the_end_restores_the_line_hidden_by_the_fade() {
+        let mut app = laid_out_wall(day16(Some(test_pack())));
+        let wall = panel_entity(&mut app);
+        let scroll = children(&app, wall)[1];
+        let fade = children(&app, wall)[2];
+        let hidden = assert_fade_clear_of_ink(&mut app, scroll, fade);
+        let viewport = bounds(&app, scroll);
+        let mut clear = viewport;
+        clear.max.y = bounds(&app, fade).min.y;
+        for id in ["PLA-2a", "PLA-2b", "PLA-2c", "PLA-2d"] {
+            let card = card_entity(&mut app, id);
+            assert_inside(bounds(&app, card), clear);
         }
+        let end = scroll_range(&app, scroll);
+        scroll_to(&mut app, scroll, end);
+        assert_eq!(
+            app.world().get::<Visibility>(fade),
+            Some(&Visibility::Hidden)
+        );
+        assert!(whole_line(&app, viewport, hidden));
+        for id in ["PLA-1a", "PLA-1b", "PLA-1c"] {
+            let card = card_entity(&mut app, id);
+            assert_inside(bounds(&app, card), viewport);
+        }
+        let first = card_entity(&mut app, "PLA-1a");
+        for &part in children(&app, first) {
+            assert_inside(bounds(&app, part), viewport);
+        }
+        for bench in [BENCH_1, BENCH_2] {
+            let target = target_entity(&mut app, bench);
+            assert!(bounds(&app, target).max.y <= viewport.min.y);
+        }
+        let screen = primary_window(&mut app);
+        point_at(&mut app, screen, viewport.center());
+        wheel(&mut app, MouseScrollUnit::Line, 1.);
+        assert_eq!(
+            app.world().get::<ScrollPosition>(scroll).unwrap().y,
+            end - 100.
+        );
     }
 
     #[test]
