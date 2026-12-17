@@ -366,6 +366,16 @@ pub(crate) struct WindowPlaces {
 }
 
 impl WindowPlaces {
+    /// A released window stays marked until PostUpdate. A later press still held
+    /// off a header belongs to the Table, even in that same frame.
+    pub(crate) fn drag_owns_press(
+        &self,
+        dragged: &Query<(), With<Dragged>>,
+        mouse: &ButtonInput<MouseButton>,
+    ) -> bool {
+        !dragged.is_empty() && (self.grab.is_some() || !mouse.pressed(MouseButton::Left))
+    }
+
     fn log_move(&self, &Draggable(name): &Draggable) {
         if let Some(at) = self.corners.get(name) {
             info!("Home window {name} moved to {}, {}", at.x, at.y);
@@ -822,7 +832,7 @@ pub(crate) mod ui_fixtures {
         }
     }
 
-    pub(super) fn queue_motion(app: &mut App, screen: Entity, position: Vec2) {
+    pub(crate) fn queue_motion(app: &mut App, screen: Entity, position: Vec2) {
         app.world_mut()
             .write_message(WindowEvent::CursorMoved(CursorMoved {
                 window: screen,
@@ -836,7 +846,7 @@ pub(crate) mod ui_fixtures {
         app.update();
     }
 
-    pub(super) fn queue_button(app: &mut App, screen: Entity, state: ButtonState) {
+    pub(crate) fn queue_button(app: &mut App, screen: Entity, state: ButtonState) {
         let event = MouseButtonInput {
             button: MouseButton::Left,
             state,
