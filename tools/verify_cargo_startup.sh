@@ -139,7 +139,7 @@ settings_panel_visible() {
         split($2, box, /[x+]/)
         w = box[1]; h = box[2]; left = box[3]; top = box[4]
         if (h < 28 || h > 58 || $4 < 0.65 * w * h) next
-        if (w >= 75 && w <= 110 && left <= 65 && top < 125) tab_top = top
+        if (w >= 60 && w <= 110 && left <= 65 && top < 125) tab_top = top
         if (w >= 480 && left <= 65) rows_at[++rows] = top
       }
       END {
