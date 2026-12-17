@@ -1,6 +1,6 @@
 use crate::{
     command::HomeEvent,
-    data::HomeData,
+    data::{HomeData, LitBoxRules},
     ids::{PerFaction, PlotId},
     ledger::{HomeState, Ledger},
     time::Day,
@@ -109,6 +109,21 @@ pub fn accord(trust: &PerFaction<i32>, others: i32, others_count: u8, lowest: u8
     let sum: i32 = values.iter().take(usize::from(lowest)).sum();
     let lowest = i32::from(lowest);
     (sum + lowest / 2) / lowest
+}
+
+/// The window boxes lit at night at `hearth`, a partly lit one rounded down. `rules` must be
+/// loaded ones; `HomeData` load refuses bands that overlap and counts out of order.
+pub fn lit_boxes(hearth: i32, rules: &LitBoxRules) -> u8 {
+    if hearth <= rules.low_top_hearth {
+        return rules.low_lit;
+    }
+    if hearth >= rules.high_from_hearth {
+        return rules.high_lit;
+    }
+    let band = rules.high_from_hearth - rules.low_top_hearth;
+    let more_lit = i32::from(rules.high_lit - rules.low_lit);
+    let lit_above_low = (hearth - rules.low_top_hearth) * more_lit / band;
+    rules.low_lit + u8::try_from(lit_above_low).expect("part of the u8 high_lit - low_lit")
 }
 
 /// The change `measure` last made, if it has made one.
@@ -304,6 +319,35 @@ mod tests {
         assert_eq!(accord(&t(52, 47), 50, 4, 5), 49); // 247 / 5 = 49.4
         assert_eq!(accord(&t(46, 47), 50, 4, 5), 49); // 243 / 5 = 48.6
         assert_eq!(accord(&t(0, 0), 50, 4, 5), 30);
+    }
+
+    fn shipped_lit_boxes(hearth: i32) -> u8 {
+        lit_boxes(hearth, &HomeData::builtin().unwrap().lit_boxes)
+    }
+
+    #[test]
+    fn hearth_50_and_60_light_25_and_32() {
+        // H9, T8
+        assert_eq!([50, 60].map(shipped_lit_boxes), [25, 32]);
+    }
+
+    #[test]
+    fn lit_boxes_keep_the_three_bands_of_home_10() {
+        // V2 L1377, H9
+        assert_eq!(
+            [0, 33, 34, 66, 67, 100].map(shipped_lit_boxes),
+            [13, 13, 13, 36, 37, 37]
+        );
+    }
+
+    #[test]
+    fn a_higher_hearth_never_lights_fewer_boxes() {
+        for hearth in 0..100 {
+            assert!(
+                shipped_lit_boxes(hearth) <= shipped_lit_boxes(hearth + 1),
+                "Hearth {hearth}"
+            );
+        }
     }
 
     #[test]
