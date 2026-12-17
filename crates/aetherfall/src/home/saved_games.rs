@@ -1074,7 +1074,7 @@ mod tests {
             (
                 FIRST,
                 "What you did since your last save is lost. The autosave then follows the loaded game. \
-                 To keep this one, save it to a slot first.",
+                 To keep the game you are in, save it to a slot first.",
             ),
         ] {
             let question = row(&mut app, slot).confirm.unwrap();
