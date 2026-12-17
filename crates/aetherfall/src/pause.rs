@@ -7,7 +7,9 @@ use gt_settings::{
     settings_closed,
 };
 
-use crate::{Action, AppState, home::no_news_panel, text};
+use crate::{
+    Action, AppState, home::no_news_panel, text, ui_feedback::settings_closed_at_frame_start,
+};
 
 #[derive(SubStates, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[source(AppState = AppState::Home | AppState::Match)]
@@ -29,6 +31,10 @@ pub(crate) fn add_pause(app: &mut App) {
                 .run_if(settings_closed()),
         )
         .add_systems(OnEnter(MatchPhase::PauseMenu), spawn_menu)
+        .configure_sets(
+            Update,
+            DialogSystems::Keys.run_if(settings_closed_at_frame_start),
+        )
         .add_systems(
             Update,
             (
