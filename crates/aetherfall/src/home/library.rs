@@ -19,7 +19,6 @@ use af_home::{
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
-    text::LineBreak,
     ui_widgets::{Activate, Button, ScrollArea},
 };
 
@@ -40,25 +39,20 @@ use crate::{
     AppState,
     args::Flags,
     ui_feedback::{Interactive, Skin},
-    ui_theme::{ButtonLook, PILL_RADIUS, SURFACE_BORDER_PX, UiFont, UiTheme, card_spec, surface},
-    widgets::{self, Draggable, WindowHeader},
+    ui_theme::{
+        CARD_INSET_PX, DIALOG_INSET_PX, PILL_RADIUS, SECTION_GAP_PX, SURFACE_BORDER_PX,
+        TITLE_TEXT_GAP_PX, UiFont, UiTheme, whole_rows,
+    },
+    widgets::{self, Draggable, TextStyle, WindowHeader},
 };
 
 const LEADS_WINDOW: Draggable = Draggable("leads");
 const LIBRARY_WINDOW: Draggable = Draggable("library");
 
-// Look values from MOCK TrialLeads: the card's width, the gap between its columns and their
-// padding, and the play name's size. The title is Board 11's dialog title.
+// The Trial dialog and the gap between its two leads.
 const CARD_WIDTH_PX: f32 = 960.0;
-const CARD_MAX_WIDTH_PERCENT: f32 = 96.0;
-const CARD_PAD_PX: f32 = 20.0;
-const CARD_GAP_PX: f32 = 12.0;
+const DIALOG_MAX_PERCENT: f32 = 96.0;
 const COLUMN_GAP_PX: f32 = 20.0;
-const COLUMN_PAD_PX: f32 = 16.0;
-const COLUMN_ROW_GAP_PX: f32 = 8.0;
-const TITLE_PX: f32 = 24.0;
-const PLAY_NAME_PX: f32 = 20.0;
-const LEAD_TEXT_PX: f32 = 15.0;
 // The home cards' height in the stack, above the HUD panels and the key hint chip.
 const CARD_Z: i32 = 10;
 
@@ -68,8 +62,6 @@ const LIBRARY_WIDTH_PX: f32 = 1300.0;
 const LIBRARY_HEIGHT_PERCENT: f32 = 86.0;
 const LIBRARY_Z: i32 = CARD_Z + 1;
 const SHELF_WIDTH_PX: f32 = 360.0;
-const SHELF_CARD_PAD: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(8.0));
-const SHELF_LINE_GAP_PX: f32 = 4.0;
 const RULE_PX: f32 = 2.0;
 
 // The pill fits the tree wall's narrow cards, so it is tighter than the mockups' pill.
@@ -287,40 +279,24 @@ struct CardLook<'a> {
 }
 
 impl CardLook<'_> {
-    fn title(&self, words: &str, px: f32) -> impl Bundle {
-        widgets::label(
-            self.theme,
-            words,
-            px,
-            UiFont::Heading,
-            UiTheme::PRIMARY_TEXT,
-        )
+    fn title(&self, words: &str) -> impl Bundle {
+        widgets::styled_text(self.theme, words, TextStyle::CardTitle)
     }
 
     fn body(&self, words: &str) -> impl Bundle {
-        widgets::label(
-            self.theme,
-            words,
-            LEAD_TEXT_PX,
-            UiFont::Body,
-            UiTheme::PRIMARY_TEXT,
-        )
+        widgets::styled_text(self.theme, words, TextStyle::Body)
     }
 
     fn quiet(&self, words: &str) -> impl Bundle {
-        self.small(words, UiFont::Body, UiTheme::SECONDARY_TEXT)
+        widgets::styled_text(self.theme, words, TextStyle::Note)
     }
 
     fn heading(&self, words: &str) -> impl Bundle {
-        self.small(words, UiFont::Heading, UiTheme::SECONDARY_TEXT)
+        widgets::styled_text(self.theme, words, TextStyle::Section)
     }
 
     fn metadata(&self, words: &str) -> impl Bundle {
-        self.small(words, UiFont::Mono, UiTheme::SECONDARY_TEXT)
-    }
-
-    fn small(&self, words: &str, role: UiFont, ink: Color) -> impl Bundle {
-        widgets::label(self.theme, words, widgets::SMALL_TEXT_PX, role, ink)
+        widgets::styled_text(self.theme, words, TextStyle::Figure)
     }
 }
 
@@ -331,23 +307,21 @@ fn spawn_leads_card(commands: &mut Commands, look: &CardLook, card: LeadsCard) {
         left: Val::Percent(50.0),
         top: Val::Percent(50.0),
         width: Val::Px(CARD_WIDTH_PX),
-        max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
-        flex_direction: FlexDirection::Column,
-        row_gap: Val::Px(CARD_GAP_PX),
-        padding: UiRect::all(Val::Px(CARD_PAD_PX)),
-        ..default()
+        max_height: percent(DIALOG_MAX_PERCENT),
+        max_width: Val::Percent(DIALOG_MAX_PERCENT),
+        padding: UiRect::all(px(DIALOG_INSET_PX)),
+        ..widgets::action_column()
     };
     let root = commands
         .spawn((
             HomeScene,
             ClosesOnEscape,
-            widgets::panel_at(root),
+            widgets::dialog_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(CARD_Z),
             LEADS_WINDOW,
             HoldsTheClock,
         ))
-        .insert(Pickable::default())
         .observe(put_the_leads_aside_on_escape)
         .id();
     write_leads_card(commands, look, root, card);
@@ -363,27 +337,44 @@ fn write_leads_card(commands: &mut Commands, look: &CardLook, root: Entity, card
     commands
         .entity(root)
         .with_children(|face| {
-            spawn_card_heading(face, look, &card);
-            spawn_lead_columns(face, look, &card);
-            spawn_card_footer(face, look, card.picked.as_deref());
+            face.spawn((
+                WindowHeader,
+                widgets::styled_text(
+                    look.theme,
+                    look.text.line("leads_title"),
+                    TextStyle::WindowTitle,
+                ),
+            ));
+            face.spawn((ScrollArea, scroll_column(), Pickable::default()))
+                .with_children(|body| {
+                    body.spawn(look.body(&card.subtitle));
+                    body.spawn(look.quiet(look.text.line("leads_intro")));
+                    body.spawn(look.quiet(&card.progress));
+                    spawn_lead_columns(body, look, &card);
+                    if let Some(name) = &card.picked {
+                        let words = look.text.line("leads_picked").replace("{name}", name);
+                        body.spawn(look.body(&words));
+                    } else {
+                        body.spawn(look.quiet(look.text.line("leads_default")));
+                    }
+                });
+            if card.picked.is_some() {
+                face.spawn(widgets::button(
+                    look.theme,
+                    look.text.line("leads_close"),
+                    CloseLeads,
+                ))
+                .observe(close_the_leads);
+            }
         })
         .insert(card);
-}
-
-fn spawn_card_heading(face: &mut ChildSpawnerCommands, look: &CardLook, card: &LeadsCard) {
-    face.spawn((
-        WindowHeader,
-        look.title(look.text.line("leads_title"), TITLE_PX),
-    ));
-    face.spawn(look.body(&card.subtitle));
-    spawn_wrapped(face, look.quiet(look.text.line("leads_intro")));
-    face.spawn(look.quiet(&card.progress));
 }
 
 fn spawn_lead_columns(face: &mut ChildSpawnerCommands, look: &CardLook, card: &LeadsCard) {
     let columns = Node {
         column_gap: Val::Px(COLUMN_GAP_PX),
-        ..default()
+        align_items: AlignItems::Stretch,
+        ..widgets::action_row()
     };
     face.spawn((columns, Pickable::IGNORE))
         .with_children(|columns| {
@@ -401,23 +392,36 @@ fn spawn_lead(
     card: &LeadsCard,
     lead: &LeadWords,
 ) {
-    let mut node = Node {
-        flex_direction: FlexDirection::Column,
+    let node = Node {
         flex_grow: 1.0,
-        flex_basis: Val::Px(0.0),
-        min_width: Val::Px(0.0),
-        row_gap: Val::Px(COLUMN_ROW_GAP_PX),
-        padding: UiRect::all(Val::Px(COLUMN_PAD_PX)),
-        ..default()
+        flex_basis: px(0),
+        min_width: px(0),
+        ..widgets::action_column()
     };
-    let raised = surface(&card_spec(false, false), &mut node);
     columns
-        .spawn((node, raised, Pickable::IGNORE))
+        .spawn(widgets::card_at(node))
         .with_children(|column| {
-            column.spawn(look.quiet(&lead.heading));
-            match &lead.view {
-                Some(view) => spawn_finding(column, look, view),
-                None => spawn_missing_lead(column, look, &lead.id),
+            // Keep the names aligned and absorb spare height above the description.
+            let details = Node {
+                flex_grow: 1.0,
+                ..block()
+            };
+            column
+                .spawn((details, Pickable::IGNORE))
+                .with_children(|group| {
+                    group.spawn(look.quiet(&lead.heading));
+                    if let Some(view) = &lead.view {
+                        spawn_label_pill(group, look.theme, LabelPillKind::Real, &view.label);
+                        group.spawn(look.title(&view.name));
+                        group.spawn(look.quiet(&view.tags.join(", ")));
+                    } else {
+                        group.spawn(look.title(&lead.id));
+                    }
+                });
+            if let Some(view) = &lead.view {
+                column.spawn(look.body(&view.text));
+            } else {
+                column.spawn(look.quiet(look.text.line("leads_missing")));
             }
             if card.picked.is_none() {
                 let words = look.text.line("leads_pick").replace("{name}", &lead.name);
@@ -430,42 +434,6 @@ fn spawn_lead(
                     .observe(pick_the_lead);
             }
         });
-}
-
-/// The Real pill, the play name, the tags and the lead's text (V3 L6055).
-fn spawn_finding(column: &mut ChildSpawnerCommands, look: &CardLook, view: &LeadView) {
-    spawn_label_pill(column, look.theme, LabelPillKind::Real, &view.label);
-    spawn_wrapped(column, look.title(&view.name, PLAY_NAME_PX));
-    spawn_wrapped(column, look.quiet(&view.tags.join(", ")));
-    spawn_wrapped(column, look.body(&view.text));
-}
-
-fn spawn_missing_lead(column: &mut ChildSpawnerCommands, look: &CardLook, id: &str) {
-    spawn_wrapped(column, look.title(id, PLAY_NAME_PX));
-    column.spawn(look.quiet(look.text.line("leads_missing")));
-}
-
-/// Before the pick, what happens without one; after it, the pick and Close.
-fn spawn_card_footer(face: &mut ChildSpawnerCommands, look: &CardLook, picked: Option<&str>) {
-    let Some(name) = picked else {
-        spawn_wrapped(face, look.quiet(look.text.line("leads_default")));
-        return;
-    };
-    let words = look.text.line("leads_picked").replace("{name}", name);
-    spawn_wrapped(face, look.body(&words));
-    face.spawn(widgets::button(
-        look.theme,
-        look.text.line("leads_close"),
-        CloseLeads,
-    ))
-    .observe(close_the_leads);
-}
-
-/// Spawns a label whose long lines wrap at word boundaries; `widgets::label` keeps a line whole.
-fn spawn_wrapped(parent: &mut ChildSpawnerCommands, label: impl Bundle) {
-    parent
-        .spawn(label)
-        .insert(TextLayout::linebreak(LineBreak::WordBoundary));
 }
 
 /// Sends the pick once; the card shows it when the sim has taken it.
@@ -640,12 +608,10 @@ fn spawn_library(commands: &mut Commands, look: &CardLook, panel: LibraryPanel) 
         left: Val::Percent(50.0),
         top: Val::Percent(50.0),
         width: Val::Px(LIBRARY_WIDTH_PX),
-        max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
+        max_width: Val::Percent(DIALOG_MAX_PERCENT),
         height: Val::Percent(LIBRARY_HEIGHT_PERCENT),
-        flex_direction: FlexDirection::Column,
-        row_gap: Val::Px(CARD_GAP_PX),
-        padding: UiRect::all(Val::Px(CARD_PAD_PX)),
-        ..default()
+        padding: UiRect::all(px(DIALOG_INSET_PX)),
+        ..widgets::action_column()
     };
     commands
         .spawn((
@@ -665,18 +631,17 @@ fn spawn_library(commands: &mut Commands, look: &CardLook, panel: LibraryPanel) 
 }
 
 fn spawn_library_heading(face: &mut ChildSpawnerCommands, look: &CardLook) {
-    let bar = Node {
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(CARD_GAP_PX),
-        flex_shrink: 0.0,
-        ..default()
-    };
+    let bar = widgets::action_row();
     let gap = Node {
         flex_grow: 1.0,
         ..default()
     };
     face.spawn((WindowHeader, bar)).with_children(|bar| {
-        bar.spawn(look.title(look.text.line("library.title"), TITLE_PX));
+        bar.spawn(widgets::styled_text(
+            look.theme,
+            look.text.line("library.title"),
+            TextStyle::WindowTitle,
+        ));
         bar.spawn(look.quiet(look.text.line("library.place")));
         bar.spawn((gap, WindowButtonsSlot, Pickable::IGNORE));
         let close = look.text.line("library.close");
@@ -697,41 +662,55 @@ fn spawn_library_columns(face: &mut ChildSpawnerCommands) {
     };
     let shelf = Node {
         width: Val::Px(SHELF_WIDTH_PX),
+        // Leave room for the classic pill on both sides at 720 px.
+        max_width: percent(52),
         flex_shrink: 0.0,
         border: UiRect::right(Val::Px(SURFACE_BORDER_PX)),
-        padding: UiRect::right(Val::Px(COLUMN_PAD_PX)),
-        ..scroll_column()
+        ..default()
     };
     let page = Node {
         flex_grow: 1.0,
         flex_basis: Val::Px(0.0),
         min_width: Val::Px(0.0),
-        ..scroll_column()
+        ..default()
     };
     face.spawn((columns, Pickable::IGNORE))
         .with_children(|columns| {
-            columns.spawn((
-                LibraryShelf::default(),
-                ScrollArea,
-                shelf,
-                BorderColor::all(UiTheme::PANEL_BORDER),
-                Pickable::default(),
-            ));
-            columns.spawn((
-                LibraryPage::default(),
-                ScrollArea,
-                page,
-                Pickable::default(),
-            ));
+            columns
+                .spawn((
+                    shelf,
+                    BorderColor::all(UiTheme::PANEL_BORDER),
+                    Pickable::IGNORE,
+                ))
+                .with_children(|frame| {
+                    spawn_scroll_column(frame, LibraryShelf::default(), CARD_INSET_PX);
+                });
+            columns
+                .spawn((page, Pickable::IGNORE))
+                .with_children(|frame| {
+                    spawn_scroll_column(frame, LibraryPage::default(), 0.0);
+                });
         });
+}
+
+fn spawn_scroll_column(frame: &mut ChildSpawnerCommands, column: impl Component, inset: f32) {
+    let body = Node {
+        width: percent(100),
+        min_width: px(0),
+        padding: UiRect::right(px(inset)),
+        ..scroll_column()
+    };
+    let viewport = frame
+        .spawn((column, ScrollArea, body, Pickable::default()))
+        .id();
+    frame.spawn(whole_rows::bottom_fade(viewport, 0.0, 0.0));
 }
 
 fn scroll_column() -> Node {
     Node {
-        flex_direction: FlexDirection::Column,
-        row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+        min_height: px(0),
         overflow: Overflow::scroll_y(),
-        ..default()
+        ..widgets::action_column()
     }
 }
 
@@ -823,33 +802,31 @@ fn beside_line(founding: &str, sim: &HomeSim, text: &HomeText) -> String {
 fn spawn_shelf_row(shelf: &mut ChildSpawnerCommands, look: &CardLook, row: &ShelfRow) {
     match row {
         ShelfRow::Heading(words) => {
-            shelf.spawn(look.heading(words));
+            spawn_heading(shelf, look, words);
         }
-        ShelfRow::Note(words) => spawn_wrapped(shelf, look.quiet(words)),
+        ShelfRow::Note(words) => {
+            shelf.spawn(look.quiet(words));
+        }
         ShelfRow::Card(card) => spawn_shelf_card(shelf, look, card),
     }
 }
 
 fn spawn_shelf_card(shelf: &mut ChildSpawnerCommands, look: &CardLook, card: &ShelfCard) {
-    let node = Node {
-        row_gap: Val::Px(SHELF_LINE_GAP_PX),
-        padding: SHELF_CARD_PAD,
-        ..block()
-    };
     shelf
         .spawn((
             Button,
             ShelfItem(card.id.clone()),
             Interactive,
             Skin::Card { chosen: false },
-            node,
+            widgets::card_at(block()),
         ))
+        .insert(Pickable::default())
         .observe(choose_the_card)
         .with_children(|face| {
             spawn_label_pill(face, look.theme, LabelPillKind::Real, &card.label);
-            spawn_wrapped(face, look.body(&card.name));
+            face.spawn(look.title(&card.name));
             if let Some(beside) = &card.beside {
-                spawn_wrapped(face, look.quiet(beside));
+                face.spawn(look.body(beside));
             }
         });
 }
@@ -930,24 +907,36 @@ fn opened_line(card: &str) -> String {
 /// (MOCK Library).
 fn spawn_page(column: &mut ChildSpawnerCommands, look: &CardLook, card: &Card) {
     let page = card_page(card, look.text);
-    let is_term = |line: &PageLine| matches!(line, PageLine::Term { .. });
-    let is_use = |line: &PageLine| matches!(line, PageLine::Use { .. });
-    let first_term = page.iter().position(is_term);
-    let first_use = page.iter().position(is_use).unwrap_or(page.len());
+    let first_use = page
+        .iter()
+        .position(|line| matches!(line, PageLine::Use { .. }))
+        .unwrap_or(page.len());
     let (lines, uses) = page.split_at(first_use);
-    for (index, line) in lines.iter().enumerate() {
-        if Some(index) == first_term {
-            column.spawn(look.heading(look.text.line("heading_terms")));
+    for group in lines.chunk_by(same_text_group) {
+        let terms = matches!(group[0], PageLine::Term { .. });
+        if group.len() == 1 && !terms {
+            spawn_page_line(column, look, &group[0]);
+            continue;
         }
-        spawn_page_line(column, look, line);
+        column
+            .spawn((block(), Pickable::IGNORE))
+            .with_children(|parent| {
+                if terms {
+                    spawn_heading(parent, look, look.text.line("heading_terms"));
+                }
+                for line in group {
+                    spawn_page_line(parent, look, line);
+                }
+            });
     }
     if uses.is_empty() {
         return;
     }
     let row = Node {
-        column_gap: Val::Px(CARD_GAP_PX),
-        flex_shrink: 0.0,
-        ..default()
+        flex_wrap: FlexWrap::Wrap,
+        align_items: AlignItems::Stretch,
+        row_gap: px(SECTION_GAP_PX),
+        ..widgets::action_row()
     };
     column.spawn((row, Pickable::IGNORE)).with_children(|row| {
         for line in uses {
@@ -956,26 +945,43 @@ fn spawn_page(column: &mut ChildSpawnerCommands, look: &CardLook, card: &Card) {
     });
 }
 
+fn same_text_group(above: &PageLine, below: &PageLine) -> bool {
+    use PageLine::*;
+    matches!(
+        (above, below),
+        (Title(_), Byline(_))
+            | (Byline(_), Status(_))
+            | (Term { .. }, Term { .. })
+            | (Note(_), Credit(_))
+    )
+}
+
 fn spawn_page_line(parent: &mut ChildSpawnerCommands, look: &CardLook, line: &PageLine) {
     match line {
         PageLine::Label { kind, text } => spawn_label_pill(parent, look.theme, *kind, text),
-        PageLine::Title(words) => spawn_wrapped(parent, look.title(words, PLAY_NAME_PX)),
+        PageLine::Title(words) => {
+            parent.spawn(look.title(words));
+        }
         PageLine::Byline(words) | PageLine::Status(words) => {
-            spawn_wrapped(parent, look.metadata(words));
+            parent
+                .spawn(look.metadata(words))
+                .insert(TextColor(UiTheme::SECONDARY_TEXT));
         }
         PageLine::Section { heading, body } => spawn_section(parent, look, heading, body),
         PageLine::FoldedAbstract { label, body } => {
             spawn_folded_abstract(parent, look, label, body);
         }
         PageLine::Term { word, meaning } => {
-            spawn_wrapped(parent, look.body(&format!("{word}: {meaning}")));
+            parent.spawn(look.body(&format!("{word}: {meaning}")));
         }
         PageLine::Note(words) | PageLine::Credit(words) => {
-            spawn_wrapped(parent, look.quiet(words));
+            parent.spawn(look.quiet(words));
         }
         PageLine::Link(url) => spawn_source_link(parent, look, url),
         PageLine::Rule => spawn_rule(parent),
-        PageLine::Bridge(words) => spawn_wrapped(parent, look.body(words)),
+        PageLine::Bridge(words) => {
+            parent.spawn(look.body(words));
+        }
         PageLine::Use {
             heading,
             first_use,
@@ -990,16 +996,21 @@ fn block() -> Node {
     Node {
         flex_direction: FlexDirection::Column,
         flex_shrink: 0.0,
+        row_gap: px(TITLE_TEXT_GAP_PX),
         ..default()
     }
+}
+
+fn spawn_heading(parent: &mut ChildSpawnerCommands, look: &CardLook, words: &str) {
+    parent.spawn(look.heading(words));
 }
 
 fn spawn_section(parent: &mut ChildSpawnerCommands, look: &CardLook, heading: &str, body: &str) {
     parent
         .spawn((block(), Pickable::IGNORE))
         .with_children(|section| {
-            section.spawn(look.heading(heading));
-            spawn_wrapped(section, look.body(body));
+            spawn_heading(section, look, heading);
+            section.spawn(look.body(body));
         });
 }
 
@@ -1025,23 +1036,27 @@ fn spawn_use(
     measures: &str,
     weighed: &str,
 ) {
-    let mut node = Node {
-        flex_direction: FlexDirection::Column,
+    let node = Node {
         flex_grow: 1.0,
-        flex_basis: Val::Px(0.0),
-        min_width: Val::Px(0.0),
-        row_gap: Val::Px(SHELF_LINE_GAP_PX),
-        padding: SHELF_CARD_PAD,
-        ..default()
+        // Stack uses when a third of the page would be too narrow to read.
+        flex_basis: px(200),
+        min_width: px(0),
+        ..block()
     };
-    let raised = surface(&card_spec(false, false), &mut node);
-    row.spawn((node, raised, Pickable::IGNORE))
-        .with_children(|face| {
-            spawn_wrapped(face, look.body(heading));
-            spawn_wrapped(face, look.quiet(first_use));
-            spawn_wrapped(face, look.metadata(measures));
-            spawn_wrapped(face, look.small(weighed, UiFont::Body, UiTheme::ACCENT));
-        });
+    row.spawn(widgets::card_at(node)).with_children(|face| {
+        spawn_heading(face, look, heading);
+        face.spawn(look.body(first_use));
+        face.spawn(look.metadata(measures));
+        face.spawn(look.quiet(weighed))
+            .insert(TextColor(UiTheme::ACCENT));
+    });
+}
+
+fn action_group() -> Node {
+    Node {
+        flex_shrink: 0.0,
+        ..widgets::action_column()
+    }
 }
 
 /// The fold of the original abstract, closed: its button alone (owner decision 2026-12-11).
@@ -1051,40 +1066,16 @@ fn spawn_folded_abstract(
     label: &str,
     body: &str,
 ) {
-    let fold = Node {
-        row_gap: Val::Px(COLUMN_ROW_GAP_PX),
-        ..block()
-    };
-    let button = Node {
-        align_self: AlignSelf::FlexStart,
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(PILL_GAP_PX),
-        padding: SHELF_CARD_PAD,
-        ..default()
-    };
     parent
-        .spawn((fold, Pickable::IGNORE))
+        .spawn((action_group(), Pickable::IGNORE))
         .with_children(|fold| {
-            fold.spawn((
-                Button,
+            fold.spawn(widgets::secondary_button(
+                look.theme,
+                label,
                 AbstractToggle(body.to_owned()),
-                Interactive,
-                Skin::Button(ButtonLook::Slate),
-                button,
             ))
-            .observe(toggle_the_abstract)
-            .with_children(|face| spawn_toggle_face(face, look, &CHEVRON_RIGHT, label));
+            .observe(toggle_the_abstract);
         });
-}
-
-fn spawn_toggle_face(
-    face: &mut ChildSpawnerCommands,
-    look: &CardLook,
-    chevron: &[Segment],
-    words: &str,
-) {
-    spawn_icon(face, StrokeIcon, chevron, UiTheme::PRIMARY_TEXT);
-    face.spawn(look.small(words, UiFont::BodyMedium, UiTheme::PRIMARY_TEXT));
 }
 
 fn toggle_the_abstract(_activate: On<Activate>, mut panels: Query<&mut LibraryPanel>) {
@@ -1098,7 +1089,8 @@ fn toggle_the_abstract(_activate: On<Activate>, mut panels: Query<&mut LibraryPa
 fn fold_the_abstract(
     mut commands: Commands,
     panels: Query<&LibraryPanel>,
-    toggles: Query<(Entity, &AbstractToggle, &ChildOf)>,
+    toggles: Query<(&Children, Ref<AbstractToggle>, &ChildOf)>,
+    children: Query<&Children>,
     bodies: Query<Entity, With<AbstractBody>>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
@@ -1107,7 +1099,7 @@ fn fold_the_abstract(
         return;
     };
     let shown = !bodies.is_empty();
-    if shown == panel.abstract_open {
+    if shown == panel.abstract_open && !abstract_text.is_added() {
         return;
     }
     let look = CardLook {
@@ -1119,21 +1111,36 @@ fn fold_the_abstract(
     } else {
         (&CHEVRON_RIGHT, "show_original_abstract")
     };
+    // Keep the shared button's moving face and label. Prepend the disclosure icon.
+    let face = toggle[0];
+    let parts = children.get(face).expect("the abstract button's label");
+    if let [icon, _] = &parts[..] {
+        commands.entity(*icon).despawn();
+    }
+    let label = *parts.last().unwrap();
     commands
-        .entity(toggle)
-        .despawn_children()
-        .with_children(|face| spawn_toggle_face(face, &look, chevron, look.text.line(key)));
+        .entity(label)
+        .insert(Text::new(look.text.line(key)));
+    let icon = commands
+        .spawn((
+            Node {
+                margin: UiRect::right(px(TITLE_TEXT_GAP_PX)),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|icon| spawn_icon(icon, StrokeIcon, chevron, UiTheme::PRIMARY_TEXT))
+        .id();
+    commands.entity(face).insert_child(0, icon);
     for body in &bodies {
         commands.entity(body).despawn();
     }
     if panel.abstract_open {
-        commands
-            .spawn((
-                ChildOf(fold.parent()),
-                AbstractBody,
-                look.body(&abstract_text.0),
-            ))
-            .insert(TextLayout::linebreak(LineBreak::WordBoundary));
+        commands.spawn((
+            ChildOf(fold.parent()),
+            AbstractBody,
+            look.body(&abstract_text.0),
+        ));
     }
 }
 
@@ -1141,21 +1148,20 @@ fn fold_the_abstract(
 fn spawn_source_link(parent: &mut ChildSpawnerCommands, look: &CardLook, url: &str) {
     let link = Node {
         align_self: AlignSelf::FlexStart,
+        max_width: percent(100),
         align_items: AlignItems::Center,
         column_gap: Val::Px(PILL_GAP_PX),
         ..default()
     };
     parent
-        .spawn((block(), Pickable::IGNORE))
+        .spawn((action_group(), Pickable::IGNORE))
         .with_children(|lines| {
             lines
                 .spawn((Button, SourceLink(url.to_owned()), Interactive, link))
                 .observe(follow_the_source_link)
                 .with_children(|face| {
                     spawn_icon(face, StrokeIcon, &LINK_ARROW, UiTheme::ACCENT);
-                    let words = look.small(url, UiFont::Mono, UiTheme::ACCENT);
-                    face.spawn(words)
-                        .insert(TextLayout::linebreak(LineBreak::WordOrCharacter));
+                    face.spawn(look.metadata(url));
                 });
             lines.spawn(look.quiet(look.text.line("opens_in_browser")));
         });
@@ -1181,15 +1187,9 @@ fn follow_the_source_link(
             .spawn((
                 ChildOf(lines.parent()),
                 LinkError,
-                widgets::label(
-                    &theme,
-                    error,
-                    widgets::SMALL_TEXT_PX,
-                    UiFont::Body,
-                    UiTheme::DANGER,
-                ),
+                widgets::styled_text(&theme, error, TextStyle::Note),
             ))
-            .insert(TextLayout::linebreak(LineBreak::WordBoundary));
+            .insert(TextColor(UiTheme::DANGER));
     }
 }
 
@@ -1945,7 +1945,10 @@ mod panel_tests {
             },
         },
         tests::{Scratch, tap},
-        widgets::ui_fixtures::{header_of, window_named},
+        widgets::ui_fixtures::{
+            add_ui_layout, header_of, load_theme_fonts, open_the_screen, rect_on_screen,
+            window_named,
+        },
     };
 
     const CLASSIC: &str = "Real science: a classic on a related question";
@@ -2066,9 +2069,9 @@ mod panel_tests {
             | PageLine::Note(words)
             | PageLine::Credit(words)
             | PageLine::Bridge(words) => vec![words],
-            PageLine::Section { heading, body } => vec![heading, body],
+            PageLine::Section { heading, body } => vec![heading.to_uppercase(), body],
             PageLine::Term { word, meaning } => {
-                vec!["Terms".to_owned(), format!("{word}: {meaning}")]
+                vec!["TERMS".to_owned(), format!("{word}: {meaning}")]
             }
             PageLine::Link(url) => vec![url, "opens in your browser".to_owned()],
             PageLine::Rule => Vec::new(),
@@ -2077,7 +2080,461 @@ mod panel_tests {
                 first_use,
                 measures,
                 weighed,
-            } => vec![heading, first_use, measures, weighed],
+            } => vec![heading.to_uppercase(), first_use, measures, weighed],
+        }
+    }
+
+    fn layout_app(sim: HomeSim, pack: SlicePack, size: UVec2) -> App {
+        let mut app = home_app_mounting(sim, |app| {
+            add_ui_layout(app);
+            whole_rows::add_bottom_fades(app);
+            mount_library(app);
+        });
+        app.insert_resource(HomePack(Ok(pack)));
+        let screen = open_the_screen(&mut app);
+        app.update();
+        app.world_mut()
+            .get_mut::<Window>(screen)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(size.x, size.y);
+        app.world_mut().write_message(bevy::window::WindowResized {
+            window: screen,
+            width: size.x as f32,
+            height: size.y as f32,
+        });
+        load_theme_fonts(&mut app);
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world().get::<Window>(screen).unwrap().physical_size(),
+            size
+        );
+        app
+    }
+
+    fn children_of(app: &App, parent: Entity) -> Vec<Entity> {
+        app.world()
+            .get::<Children>(parent)
+            .unwrap()
+            .iter()
+            .collect()
+    }
+
+    fn parent_of(app: &App, child: Entity) -> Entity {
+        app.world().get::<ChildOf>(child).unwrap().parent()
+    }
+
+    fn near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() <= 1.0, "{actual} vs {expected}");
+    }
+
+    fn check_font(app: &App, entity: Entity, role: UiFont, size: f32) {
+        let actual = app.world().get::<TextFont>(entity).unwrap();
+        let expected = app.world().resource::<UiTheme>().font(role, size);
+        assert_eq!(actual.font, expected.font);
+        assert_eq!(actual.font_size, expected.font_size);
+    }
+
+    fn inside(outer: Rect, inner: Rect) {
+        assert!(
+            outer.contains(inner.min) && outer.contains(inner.max),
+            "{inner:?} outside {outer:?}"
+        );
+    }
+
+    fn check_gaps(app: &App, group: Entity, gap: f32) {
+        for pair in children_of(app, group).windows(2) {
+            let above = rect_on_screen(app, pair[0]);
+            let below = rect_on_screen(app, pair[1]);
+            near(below.min.y - above.max.y, gap);
+        }
+    }
+
+    #[test]
+    fn the_trial_card_shows_both_picks_with_twelve_px_around_them() {
+        for size in [UVec2::new(1280, 720), UVec2::new(720, 400)] {
+            let mut pack = test_pack();
+            for card in &mut pack.cards {
+                if card.id == "test:w2" {
+                    card.real.as_mut().unwrap().known = "Winds vary.".into();
+                }
+            }
+            let mut app = layout_app(at_the_trial(pack.clone()), pack, size);
+            let screen = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+            let root = only::<LeadsCard>(&mut app);
+            let title = header_of(&mut app, root);
+            near(rect_on_screen(&app, title).height(), 30.0);
+            inside(screen, rect_on_screen(&app, root));
+            for pill in all::<LabelPill>(&mut app) {
+                near(rect_on_screen(&app, pill).height(), 21.0);
+            }
+            let scroll = only::<ScrollArea>(&mut app);
+            let viewport = rect_on_screen(&app, scroll);
+            if size.y == 400 {
+                app.world_mut().get_mut::<ScrollPosition>(scroll).unwrap().y = 1000.0;
+                app.update();
+            }
+            let picks = all::<PickButton>(&mut app);
+            assert_eq!(picks.len(), 2);
+            let first = rect_on_screen(&app, picks[0]);
+            for &pick in &picks {
+                let button = rect_on_screen(&app, pick);
+                inside(viewport, button);
+                near(button.height(), 44.0);
+                near(button.min.y, first.min.y);
+                let column = parent_of(&app, pick);
+                let parts = children_of(&app, column);
+                let name = children_of(&app, parts[0])[2];
+                near(rect_on_screen(&app, name).height(), 21.0);
+                check_font(&app, name, UiFont::Heading, 17.0);
+                check_font(&app, parts[1], UiFont::Body, 13.0);
+                let description = rect_on_screen(&app, parts[1]);
+                near(button.min.y - description.max.y, 12.0);
+                near(rect_on_screen(&app, column).max.y - button.max.y, 17.0);
+            }
+            if size.y == 720 {
+                for part in children_of(&app, scroll) {
+                    inside(viewport, rect_on_screen(&app, part));
+                }
+            }
+            click(&mut app, picks[0]);
+            app.update();
+            let close = only::<CloseLeads>(&mut app);
+            inside(screen, rect_on_screen(&app, close));
+            let title = header_of(&mut app, root);
+            inside(screen, rect_on_screen(&app, title));
+            check_gaps(&app, root, 12.0);
+        }
+    }
+
+    fn physical_rect(app: &App, part: Entity) -> Rect {
+        let node = app.world().get::<ComputedNode>(part).unwrap();
+        let at = app
+            .world()
+            .get::<bevy::ui::UiGlobalTransform>(part)
+            .unwrap();
+        Rect::from_center_size(at.translation, node.size())
+    }
+
+    fn text_lines(app: &App, body: Entity) -> Vec<(Entity, Rect)> {
+        let mut lines = Vec::new();
+        for part in family(app.world(), body) {
+            if let Some(layout) = app.world().get::<bevy::text::TextLayoutInfo>(part) {
+                let origin = physical_rect(app, part).min;
+                for run in &layout.run_geometry {
+                    lines.push((part, run.bounds.translate(origin)));
+                }
+            }
+        }
+        assert!(!lines.is_empty());
+        lines
+    }
+
+    fn check_fade(app: &App, body: Entity) -> bool {
+        let frame = parent_of(app, body);
+        let parts = children_of(app, frame);
+        assert_eq!(parts.len(), 2);
+        let fade = parts[1];
+        assert!(app.world().get::<whole_rows::BottomFade>(fade).is_some());
+        let sign = children_of(app, fade)[0];
+        assert!(app.world().get::<whole_rows::MoreBelow>(sign).is_some());
+        for part in family(app.world(), fade) {
+            assert_eq!(app.world().get::<Pickable>(part), Some(&Pickable::IGNORE));
+        }
+        let view = app.world().get::<ComputedNode>(body).unwrap();
+        let more = view.content_size().y > view.size().y + view.scroll_position.y + 1.;
+        let expected = if more {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        assert_eq!(app.world().get::<Visibility>(fade), Some(&expected));
+        if more {
+            let strip = physical_rect(app, fade);
+            let viewport = physical_rect(app, body);
+            assert_eq!(strip.max, viewport.max);
+            assert_eq!(strip.min.x, viewport.min.x);
+            near(rect_on_screen(app, fade).height(), 28.);
+            assert!(physical_rect(app, sign).center().distance(strip.center()) <= 1.);
+            let lines = text_lines(app, body);
+            for &(part, line) in &lines {
+                let clip = app.world().get::<CalculatedClip>(part).unwrap();
+                let shows = |y| clip.contains_point(Vec2::new(line.center().x, y));
+                if line.max.y > strip.min.y && line.min.y < strip.max.y {
+                    // The line above may overlap this one and stays whole.
+                    let start = lines
+                        .iter()
+                        .filter(|(text, above)| *text == part && above.center().y < line.min.y)
+                        .map(|(_, above)| above.max.y)
+                        .fold(line.min.y, f32::max);
+                    assert!(!shows(start + 0.5), "{line:?} in {strip:?}");
+                    for point in [line.center(), line.intersect(strip).center()] {
+                        assert!(!clip.contains_point(point), "{line:?} in {strip:?}");
+                    }
+                } else if line.min.y >= viewport.min.y && line.max.y <= strip.min.y {
+                    let ink = line.intersect(physical_rect(app, part));
+                    assert!(shows(ink.min.y + 0.5), "{line:?} above {strip:?}");
+                    assert!(shows(ink.max.y - 0.5), "{line:?} above {strip:?}");
+                }
+            }
+        }
+        more
+    }
+
+    fn check_column_positions(app: &App, shelf: Entity, page: Entity) {
+        let frame = parent_of(app, shelf);
+        let columns = rect_on_screen(app, parent_of(app, frame));
+        let list = rect_on_screen(app, frame);
+        let right = rect_on_screen(app, page);
+        let panel = rect_on_screen(app, parent_of(app, parent_of(app, frame)));
+        near(columns.max.y, panel.max.y - 25.);
+        for full_height in [list, rect_on_screen(app, shelf), right] {
+            near(full_height.min.y, columns.min.y);
+            near(full_height.max.y, columns.max.y);
+        }
+        near(list.min.x, columns.min.x);
+        near(list.width(), 360_f32.min(columns.width() * 0.52));
+        near(right.min.x - list.max.x, 20.);
+        near(right.max.x, columns.max.x);
+        let rule = app.world().get::<Node>(frame).unwrap();
+        assert_eq!(rule.border.right, px(1));
+        assert_eq!(
+            app.world().get::<BorderColor>(frame),
+            Some(&BorderColor::all(UiTheme::PANEL_BORDER))
+        );
+        let rows = children_of(app, shelf);
+        near(rect_on_screen(app, rows[0]).min.y, columns.min.y);
+        near(rect_on_screen(app, rows[1]).min.x, columns.min.x);
+        for row in rows {
+            if app.world().get::<ShelfItem>(row).is_some() {
+                let card = rect_on_screen(app, row);
+                near(card.min.x, list.min.x);
+                near(list.max.x - card.max.x, 17.);
+            }
+        }
+        let lines = children_of(app, page);
+        near(rect_on_screen(app, lines[0]).min.y, columns.min.y);
+        for block in [lines[1], lines[2]] {
+            let heading = children_of(app, block)[0];
+            near(rect_on_screen(app, heading).min.x, right.min.x);
+        }
+        check_gaps(app, shelf, 12.);
+        check_gaps(app, page, 12.);
+    }
+
+    fn check_last_line(app: &App, page: Entity) {
+        let (part, last) = text_lines(app, page)
+            .into_iter()
+            .max_by(|(_, a), (_, b)| a.max.y.total_cmp(&b.max.y))
+            .unwrap();
+        let line = last.intersect(physical_rect(app, part));
+        assert!(!line.is_empty());
+        inside(physical_rect(app, page), line);
+        let clip = app.world().get::<CalculatedClip>(part).unwrap();
+        assert!(clip.contains_point(line.min) && clip.contains_point(line.max));
+    }
+
+    fn scroll_through_a_line(app: &mut App, body: Entity) {
+        let view = app.world().get::<ComputedNode>(body).unwrap();
+        let bottom = physical_rect(app, body).max.y;
+        let (part, line) = text_lines(app, body)
+            .into_iter()
+            .find(|(_, line)| line.min.y > bottom)
+            .unwrap();
+        let offset = (line.center().y - bottom) * view.inverse_scale_factor + 14.;
+        app.world_mut().get_mut::<ScrollPosition>(body).unwrap().y = offset;
+        app.update();
+        assert!(check_fade(app, body));
+        let clip = app.world().get::<CalculatedClip>(part).unwrap();
+        let fade = children_of(app, parent_of(app, body))[1];
+        let point = Vec2::new(line.center().x, physical_rect(app, fade).center().y);
+        assert!(!clip.contains_point(point));
+    }
+
+    fn scroll_to_end(app: &mut App, body: Entity) {
+        app.world_mut().get_mut::<ScrollPosition>(body).unwrap().y = 100_000.;
+        app.update();
+        assert!(!check_fade(app, body));
+    }
+
+    #[test]
+    fn library_columns_keep_their_positions_and_signal_more_independently() {
+        for (width, height) in [(1920, 1080), (1280, 720), (720, 400)] {
+            for scale in [1., 1.25] {
+                let size = UVec2::new(width, height);
+                let mut app = layout_app(after_the_proof(test_pack()), test_pack(), size);
+                app.insert_resource(bevy::ui::UiScale(scale));
+                open_on_the_proved_card(&mut app);
+                let shelf = only::<LibraryShelf>(&mut app);
+                let page = only::<LibraryPage>(&mut app);
+                check_column_positions(&app, shelf, page);
+                let shelf_more = check_fade(&app, shelf);
+                let more = check_fade(&app, page);
+                if width == 1920 {
+                    assert!(!shelf_more);
+                } else {
+                    assert!(more);
+                }
+                if scale == 1. {
+                    assert_eq!(shelf_more, height == 400);
+                    assert_eq!(more, height < 1080);
+                }
+
+                let mut pack = test_pack();
+                for n in 0..8 {
+                    let mut extra = pack.card("test:p1").unwrap().clone();
+                    extra.id = format!("test:extra{n}");
+                    pack.cards.push(extra);
+                }
+                app.insert_resource(HomePack(Ok(pack)));
+                app.update();
+                assert!(check_fade(&app, shelf));
+                scroll_through_a_line(&mut app, shelf);
+                assert_eq!(check_fade(&app, page), more);
+                if width == 1280 {
+                    scroll_through_a_line(&mut app, page);
+                }
+                scroll_to_end(&mut app, page);
+                assert!(check_fade(&app, shelf));
+                check_last_line(&app, page);
+                scroll_to_end(&mut app, shelf);
+                assert!(!check_fade(&app, page));
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_fade_follows_the_abstract_and_a_new_card_on_the_first_layout() {
+        let sim = after_the_proof(test_pack());
+        let mut pack = test_pack();
+        let long = "Wind observations from the coast. ".repeat(300);
+        for card in &mut pack.cards {
+            let real = card.real.as_mut().unwrap();
+            if real.abstract_text.is_some() {
+                real.abstract_text = Some(long.clone());
+            }
+            if card.id == "test:p2" {
+                real.known = long.clone();
+            }
+        }
+        let mut app = layout_app(sim, pack, UVec2::new(1920, 1600));
+        let proved = open_on_the_proved_card(&mut app);
+        let page = only::<LibraryPage>(&mut app);
+        assert!(!check_fade(&app, page));
+        click_the_toggle(&mut app);
+        assert!(check_fade(&app, page));
+        click_the_toggle(&mut app);
+        assert!(!check_fade(&app, page));
+        click_the_toggle(&mut app);
+        scroll_to_end(&mut app, page);
+        click_the_toggle(&mut app);
+        assert!(!check_fade(&app, page));
+        let folded = app.world().get::<ComputedNode>(page).unwrap();
+        assert_eq!(folded.scroll_position.y, 0.);
+        choose(&mut app, "test:p2");
+        assert!(check_fade(&app, page));
+        choose(&mut app, &proved);
+        assert!(!check_fade(&app, page));
+    }
+
+    #[test]
+    fn the_library_page_and_shelf_use_the_mock_11_text_and_gaps() {
+        for size in [UVec2::new(1280, 720), UVec2::new(720, 400)] {
+            let mut pack = test_pack();
+            let longest = "Wind observations across the highest mountains of the northern coast";
+            for card in &mut pack.cards {
+                if card.id == "test:p2" {
+                    card.game.as_mut().unwrap().name = longest.into();
+                }
+            }
+            let mut app = layout_app(after_the_proof(test_pack()), pack, size);
+            open_on_the_proved_card(&mut app);
+            app.update();
+            let panel = only::<LibraryPanel>(&mut app);
+            let header = header_of(&mut app, panel);
+            let title = children_of(&app, header)[0];
+            near(rect_on_screen(&app, title).height(), 30.0);
+            let close = only::<CloseLibrary>(&mut app);
+            let dialog = rect_on_screen(&app, panel);
+            inside(Rect::from_corners(Vec2::ZERO, size.as_vec2()), dialog);
+            inside(dialog, rect_on_screen(&app, close));
+            let shelf = only::<LibraryShelf>(&mut app);
+            let page = only::<LibraryPage>(&mut app);
+            inside(dialog, rect_on_screen(&app, page));
+            inside(dialog, rect_on_screen(&app, shelf));
+            check_gaps(&app, shelf, 12.0);
+            assert!(texts_below(app.world(), shelf).iter().any(|s| s == longest));
+            for (item, _) in shelf_items(&mut app) {
+                check_gaps(&app, item, 6.0);
+                let card = rect_on_screen(&app, item);
+                let name = children_of(&app, item)[1];
+                check_font(&app, name, UiFont::Heading, 17.0);
+                if app.world().get::<Text>(name).unwrap().0 == longest {
+                    assert!(rect_on_screen(&app, name).height() >= 40.0);
+                }
+                for part in family(app.world(), item) {
+                    inside(card, rect_on_screen(&app, part));
+                }
+            }
+            for pill in all::<LabelPill>(&mut app) {
+                near(rect_on_screen(&app, pill).height(), 21.0);
+            }
+            for open in [false, true] {
+                if open {
+                    click_the_toggle(&mut app);
+                    app.update();
+                }
+                check_gaps(&app, page, 12.0);
+                let toggle = only::<AbstractToggle>(&mut app);
+                near(rect_on_screen(&app, toggle).height(), 44.0);
+                let fold = parent_of(&app, toggle);
+                assert_eq!(children_of(&app, fold).len(), if open { 2 } else { 1 });
+                check_gaps(&app, fold, 12.0);
+                let link = only::<SourceLink>(&mut app);
+                check_gaps(&app, parent_of(&app, link), 12.0);
+                let lines = children_of(&app, page);
+                check_gaps(&app, lines[1], 6.0);
+                check_gaps(&app, lines[2], 6.0);
+                let heading = children_of(&app, lines[1]);
+                near(rect_on_screen(&app, heading[0]).height(), 21.0);
+                check_font(&app, heading[0], UiFont::Heading, 17.0);
+                for line in [heading[1], heading[2]] {
+                    check_font(&app, line, UiFont::Mono, 13.0);
+                    assert_eq!(
+                        app.world().get::<TextColor>(line).unwrap().0,
+                        UiTheme::SECONDARY_TEXT
+                    );
+                }
+                let section = children_of(&app, lines[2]);
+                assert_eq!(
+                    app.world().get::<Text>(section[0]).unwrap().0,
+                    "WHAT WAS KNOWN"
+                );
+                check_font(&app, section[0], UiFont::Body, 12.0);
+                check_font(&app, section[1], UiFont::Body, 13.0);
+                let source = children_of(&app, parent_of(&app, link));
+                near(rect_on_screen(&app, source[1]).height(), 18.0);
+                let uses = *lines.last().unwrap();
+                for card in children_of(&app, uses) {
+                    check_gaps(&app, card, 6.0);
+                    for part in children_of(&app, card) {
+                        inside(rect_on_screen(&app, card), rect_on_screen(&app, part));
+                    }
+                }
+                let bounds = rect_on_screen(&app, page);
+                for part in family(app.world(), page) {
+                    // A bar's layout box ignores its turn; its icon's box is checked instead.
+                    if app.world().get::<IconBar>(part).is_some() {
+                        continue;
+                    }
+                    let rect = rect_on_screen(&app, part);
+                    assert!(
+                        rect.min.x >= bounds.min.x && rect.max.x <= bounds.max.x,
+                        "{rect:?} outside {bounds:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -2095,7 +2552,7 @@ mod panel_tests {
             words::<LibraryShelf>(&mut app),
             [
                 "Pick a card to read it on the right.",
-                "Classics",
+                "CLASSICS",
                 CLASSIC,
                 play_name("test:p1", Some(&pack)),
                 "beside The Count",
@@ -2127,7 +2584,7 @@ mod panel_tests {
         let pack = test_pack();
         let shelf = words::<LibraryShelf>(&mut app);
         let name = play_name(&id, Some(&pack));
-        assert_eq!(shelf[shelf.len() - 3..], ["Proved", "Real science", name]);
+        assert_eq!(shelf[shelf.len() - 3..], ["PROVED", "Real science", name]);
         let (item, last) = shelf_items(&mut app).pop().unwrap();
         assert_eq!(last, id);
         assert_pill(
@@ -2201,13 +2658,13 @@ mod panel_tests {
         let pack = test_pack();
         let card = pack.card(&id).unwrap();
         for line in [
-            "What was known",
-            "What was found",
-            "Why it matters",
+            "WHAT WAS KNOWN",
+            "WHAT WAS FOUND",
+            "WHY IT MATTERS",
             SHOW,
-            "arXiv ID",
+            "ARXIV ID",
             &card.prov.source_id,
-            "Paper licence",
+            "PAPER LICENCE",
             card.prov.paper_licence_url.as_deref().unwrap(),
         ] {
             assert!(folded.iter().any(|shown| shown == line), "{line:?}");
