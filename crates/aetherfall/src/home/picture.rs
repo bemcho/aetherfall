@@ -1,5 +1,6 @@
 //! What must be ready before showing the Table, and what can run while it loads.
 
+use crate::ui_theme::{UiFont, UiTheme};
 use bevy::{
     asset::UntypedAssetId,
     ecs::message::MessageCursor,
@@ -9,6 +10,7 @@ use bevy::{
     },
     prelude::*,
     render::RenderApp,
+    text::FontSource,
     window::WindowEvent,
 };
 use gt_camera::OrbitCameraPan;
@@ -26,7 +28,7 @@ use crate::{AppState, args::Flags, scene::HomeCover, widgets::WorldAnchor};
 pub(super) fn add(app: &mut App, flags: &Flags) {
     let rendered = app.get_sub_app(RenderApp).is_some();
     if !rendered || HomeMode::of(flags) == HomeMode::Live {
-        app.add_systems(OnEnter(AppState::Home), || info!("Home ready"));
+        app.add_systems(OnEnter(AppState::Home), super::log_home_ready);
     }
     if flags.battle_requested {
         return;
@@ -45,23 +47,38 @@ pub(super) fn add(app: &mut App, flags: &Flags) {
                 .run_if(in_state(AppState::Home)),
         );
     if rendered {
-        app.add_systems(
-            First,
-            (
-                discard_keys,
-                discard_clicks
-                    .run_if(in_state(AppState::Loading).or_else(any_with_component::<HomeCover>)),
-            ),
-        )
-        .configure_sets(
-            PostUpdate,
-            OrbitCameraPan.run_if(not(any_with_component::<HomeCover>)),
-        );
+        app.add_systems(First, (discard_keys, discard_clicks))
+            .configure_sets(
+                PostUpdate,
+                OrbitCameraPan.run_if(not(any_with_component::<HomeCover>)),
+            );
     }
 }
 
 pub(crate) fn picture_pending(world: &mut World) -> bool {
-    surface::pending(world) || sky::painting_pending(world)
+    surface::pending(world) || sky::painting_pending(world) || fonts_pending(world)
+}
+
+// Bevy registers newly loaded fonts before UI layout. The next clear
+// extraction follows another projection using that layout's measurements.
+fn fonts_pending(world: &World) -> bool {
+    let theme = world.resource::<UiTheme>();
+    [
+        UiFont::Heading,
+        UiFont::Body,
+        UiFont::BodyMedium,
+        UiFont::Mono,
+    ]
+    .into_iter()
+    .any(|role| match theme.font(role, UiTheme::HUD_TEXT_PX).font {
+        FontSource::Handle(font) => font_pending(world, font.id()),
+        _ => false,
+    })
+}
+
+fn font_pending(world: &World, id: AssetId<Font>) -> bool {
+    !world.resource::<Assets<Font>>().contains(id)
+        && !world.resource::<AssetServer>().load_state(id).is_failed()
 }
 
 pub(crate) fn picture_prepared(
@@ -158,30 +175,29 @@ fn restore_sizes(
 // Filter before InputSystems, settings and picking consume their separate
 // streams. Loading includes the PreUpdate before the first OnEnter(Home).
 fn discard_clicks(
+    state: Res<State<AppState>>,
+    covers: Query<(), With<HomeCover>>,
     mut buttons: ResMut<Messages<MouseButtonInput>>,
     mut wheel: ResMut<Messages<MouseWheel>>,
     mut events: ResMut<Messages<WindowEvent>>,
     mut cursor: Local<MessageCursor<WindowEvent>>,
+    mut mouse: Local<MessageCursor<MouseButtonInput>>,
 ) {
-    buttons.clear();
+    if *state.get() != AppState::Loading && covers.is_empty() {
+        cursor.clear(&events);
+        mouse.clear(&buttons);
+        return;
+    }
     wheel.clear();
-    // Picking reads the combined stream. Keep cursor positions and window events.
-    let keep: Vec<_> = cursor
-        .read(&events)
-        .filter(|event| {
-            !matches!(
-                event,
-                WindowEvent::MouseButtonInput(_)
-                    | WindowEvent::MouseWheel(_)
-                    | WindowEvent::KeyboardInput(_)
-                    | WindowEvent::TouchInput(_)
-            )
-        })
-        .cloned()
-        .collect();
-    events.clear();
-    events.write_batch(keep);
-    cursor.clear(&events);
+    discard(&mut buttons, &mut mouse, |button| button.state.is_pressed());
+    // Picking reads the combined stream, including releases for existing drags.
+    discard(&mut events, &mut cursor, |event| match event {
+        WindowEvent::MouseButtonInput(button) => button.state.is_pressed(),
+        WindowEvent::KeyboardInput(key) => key.state.is_pressed(),
+        WindowEvent::MouseWheel(_) => true,
+        WindowEvent::TouchInput(touch) => touch.phase == bevy::input::touch::TouchPhase::Started,
+        _ => false,
+    });
 }
 
 fn discard_keys(
@@ -197,27 +213,57 @@ fn discard_keys(
         cursor.clear(&keys);
         return;
     }
-    let mut keep = Vec::new();
-    let mut discarded = false;
-    for key in cursor.read(&keys) {
-        let quit = flags.0.agent_playtest && key.key_code == KeyCode::F12;
-        let from_cover = (key.repeat || !key.state.is_pressed()) && held.contains(&key.key_code);
-        let blocked = (covered && !quit) || from_cover;
-        if !key.repeat {
-            held.retain(|code| *code != key.key_code);
-            if blocked && key.state.is_pressed() {
-                held.push(key.key_code);
-            }
+    discard(&mut keys, &mut cursor, |key| {
+        let code = key.key_code;
+        let blocked =
+            covered && key.state.is_pressed() && !(flags.0.agent_playtest && code == KeyCode::F12);
+        if key.repeat && key.state.is_pressed() {
+            return blocked || held.contains(&code);
         }
+        held.retain(|held| *held != code);
         if blocked {
-            discarded = true;
-        } else {
-            keep.push(key.clone());
+            held.push(code);
         }
+        blocked
+    });
+}
+
+// Rewriting only unread messages avoids delivering last frame's releases twice.
+fn discard<M: Message + Clone>(
+    messages: &mut Messages<M>,
+    cursor: &mut MessageCursor<M>,
+    mut drop_message: impl FnMut(&M) -> bool,
+) {
+    let count = cursor.len(messages);
+    let keep: Vec<_> = cursor
+        .read(messages)
+        .filter(|m| !drop_message(m))
+        .cloned()
+        .collect();
+    if keep.len() != count {
+        messages.clear();
+        messages.write_batch(keep);
+        cursor.clear(messages);
     }
-    if discarded {
-        keys.clear();
-        keys.write_batch(keep);
-        cursor.clear(&keys);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_font_stops_holding_the_picture() {
+        let scratch = crate::tests::Scratch::new("cover-font-fallback");
+        let mut app = crate::tests::base_app(&scratch, &[]);
+        let server = app.world().resource::<AssetServer>().clone();
+        let missing =
+            server.add_async(async { Err::<Font, _>(std::io::Error::other("missing font")) });
+        assert!(font_pending(app.world(), missing.id()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !server.load_state(missing.id()).is_failed() {
+            app.update();
+            assert!(std::time::Instant::now() < deadline);
+        }
+        assert!(!font_pending(app.world(), missing.id()));
     }
 }

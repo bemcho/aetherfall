@@ -426,6 +426,10 @@ fn spawn_hint(
     }
 }
 
+pub(crate) fn log_home_ready() {
+    info!("Home ready");
+}
+
 /// The walks read from this line which view opened, and that the Month did not move under F3.
 fn log_the_view(mode: Res<HomeMode>, game: Res<HomeGame>) {
     info!(
