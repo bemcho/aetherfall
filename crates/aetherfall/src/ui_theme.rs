@@ -510,7 +510,7 @@ mod tests {
     use bevy::ui::{Gradient, Pressed};
     use gt_settings::{
         Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogHint, DialogPanel, DialogRow,
-        DialogRowNode, DialogTitle, Question,
+        DialogRowNode, DialogTitle, PauseMenu, PausePage, Question,
     };
 
     use super::*;
@@ -722,17 +722,17 @@ mod tests {
         let scratch = Scratch::new("pause-quit-elevation");
         let mut app = app(&scratch, &[]);
         tap(&mut app, KeyCode::Escape);
-        assert_dialog_rows(&mut app, MatchPhase::PauseMenu, PAUSE_RESUME);
+        assert_dialog_rows(&mut app, PausePage::Menu, PAUSE_RESUME);
         tap(&mut app, KeyCode::ArrowDown);
-        assert_dialog_rows(&mut app, MatchPhase::PauseMenu, PAUSE_SETTINGS);
+        assert_dialog_rows(&mut app, PausePage::Menu, PAUSE_SETTINGS);
 
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);
-        assert_dialog_rows(&mut app, MatchPhase::ConfirmQuit, PAUSE_CANCEL);
+        assert_dialog_rows(&mut app, PausePage::ConfirmQuit, PAUSE_CANCEL);
         tap(&mut app, KeyCode::ArrowRight);
-        assert_dialog_rows(&mut app, MatchPhase::ConfirmQuit, PAUSE_QUIT);
+        assert_dialog_rows(&mut app, PausePage::ConfirmQuit, PAUSE_QUIT);
         tap(&mut app, KeyCode::Escape);
-        assert_dialog_rows(&mut app, MatchPhase::PauseMenu, PAUSE_QUIT);
+        assert_dialog_rows(&mut app, PausePage::Menu, PAUSE_QUIT);
         assert!(app.should_exit().is_none());
     }
 
@@ -1137,16 +1137,23 @@ mod tests {
         rows.into_iter().map(|(_, face)| face).collect()
     }
 
-    fn assert_dialog_rows(app: &mut App, phase: MatchPhase, selected: &str) {
+    fn assert_dialog_rows(app: &mut App, page: PausePage, selected: &str) {
         let faces = dialog_faces(app);
         let world = app.world_mut();
-        assert_eq!(*world.resource::<State<MatchPhase>>().get(), phase);
+        assert_eq!(
+            *world.resource::<State<MatchPhase>>().get(),
+            MatchPhase::PauseMenu
+        );
+        assert_eq!(
+            world.query::<&PauseMenu>().single(world).unwrap().page(),
+            page
+        );
         let panel = world
             .query_filtered::<Entity, With<DialogPanel>>()
             .single(world)
             .unwrap();
         let list = parent(app, parent(app, faces[0]));
-        let direction = if phase == MatchPhase::PauseMenu {
+        let direction = if page == PausePage::Menu {
             FlexDirection::Column
         } else {
             FlexDirection::Row

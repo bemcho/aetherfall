@@ -84,6 +84,21 @@ fn escape_holds_the_sim_and_either_resume_key_restarts_it() {
 }
 
 #[test]
+fn opening_and_resuming_in_one_update_holds_only_that_frame() {
+    let scratch = Scratch::new("pause-immediate-resume");
+    let mut app = app(&scratch, &[]);
+    let paused_at = tick(&app);
+    key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+    key(&mut app, KeyCode::Enter, ButtonState::Pressed);
+    app.update();
+    assert_eq!(tick(&app), paused_at);
+    key(&mut app, KeyCode::Escape, ButtonState::Released);
+    key(&mut app, KeyCode::Enter, ButtonState::Released);
+    app.update();
+    assert_resumed(&mut app, paused_at);
+}
+
+#[test]
 fn opening_pause_consumes_only_its_shortcut() {
     let scratch = Scratch::new("pause-opening-down");
     let mut app = ui_app(&scratch, &[], false);
