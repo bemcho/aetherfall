@@ -206,16 +206,24 @@ pub(super) fn placement(
     let pixel_m = 2.0 * depth / (pixels * camera.clip_from_view().y_axis.y);
     let minimum = HEIGHT_M / HEIGHT_PX;
     let clearance = lift - 0.05;
+    // Each floor requires gain * fraction >= deficit. A low eye can
+    // shrink the screen floor fast enough, but caps travel at the real floor.
+    let screen = extent * pixel_m;
     let mut fraction = 0.0_f32;
-    if extent * pixel_m.max(minimum) > clearance {
-        if rise <= 0.0 {
+    let mut upper = 1.0_f32;
+    for (gain, deficit) in [
+        (rise + screen, screen - clearance),
+        (rise, extent * minimum - clearance),
+    ] {
+        if gain > 0.0 {
+            fraction = fraction.max(deficit / gain);
+        } else if gain < 0.0 {
+            upper = upper.min(deficit / gain);
+        } else if deficit > 0.0 {
             return None;
         }
-        let screen = (extent * pixel_m - clearance) / (rise + extent * pixel_m);
-        let real = (extent * minimum - clearance) / rise;
-        fraction = screen.max(real);
     }
-    if !(0.0..1.0).contains(&fraction) || !pixel_m.is_finite() || depth <= 0.0 {
+    if fraction > upper || fraction >= 1.0 || !pixel_m.is_finite() || depth <= 0.0 {
         return None;
     }
     let scale = minimum.max(pixel_m * (1.0 - fraction));
@@ -274,20 +282,79 @@ mod tests {
         assert_eq!(Shape::walking(6, &motion), Shape::walking(7, &motion));
     }
 
+    fn camera_720p(scale_factor: f32) -> Camera {
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = PerspectiveProjection {
+            aspect_ratio: 16.0 / 9.0,
+            ..default()
+        }
+        .get_clip_from_view();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1280, 720),
+            scale_factor,
+        });
+        camera
+    }
+
+    #[test]
+    fn a_low_eye_can_clear_the_deck_until_the_real_height_limits_travel() {
+        let camera = camera_720p(1.);
+        let squad = Transform::from_xyz(0., 3., 0.);
+        let eye_at = |height, distance| {
+            GlobalTransform::from(
+                Transform::from_xyz(0., height, distance).looking_at(squad.translation, Vec3::Y),
+            )
+        };
+        let eye = eye_at(2.5, 400.);
+        let height = projected_height_px(&camera, &eye, Vec3::ZERO, Vec3::Y * HEIGHT_M).unwrap();
+        assert!(height < MEDIUM_KEEP_PX);
+        let group = squad.mul_transform(placement(&camera, &eye, &squad, 3.).unwrap());
+        let mut bottom = f32::INFINITY;
+        let mut bounds = Rect::EMPTY;
+        for &v in vertices(&group_mesh(Shape::Standing, 5)) {
+            let point = group.transform_point(Vec3::from(v));
+            bottom = bottom.min(point.y);
+            bounds = bounds.union_point(camera.world_to_viewport(&eye, point).unwrap());
+        }
+        assert!((bottom - 0.05).abs() < 1e-4);
+        assert!(bounds.size().abs_diff_eq(Vec2::new(24., 18.), 0.01));
+
+        // The screen floor needs over 90% travel, the real floor permits only 64%.
+        assert!(placement(&camera, &eye_at(0.5, 1000.), &squad, 3.).is_none());
+    }
+
+    #[test]
+    fn steep_view_keeps_a_standing_figure_at_real_height_above_eleven_pixels() {
+        let camera = camera_720p(1.);
+        let rotation = Quat::from_rotation_x(-80_f32.to_radians());
+        let eye = GlobalTransform::from(
+            Transform::from_rotation(rotation).with_translation(rotation * Vec3::Z * 50.),
+        );
+        let foot = -Vec3::Y * 3.;
+        let height = projected_height_px(&camera, &eye, foot, foot + Vec3::Y * HEIGHT_M).unwrap();
+        assert!(height < MEDIUM_KEEP_PX);
+        let group = placement(&camera, &eye, &Transform::IDENTITY, 3.).unwrap();
+        let mut low = f32::INFINITY;
+        let mut high = f32::NEG_INFINITY;
+        let mut bounds = Rect::EMPTY;
+        for &v in vertices(&group_mesh(Shape::Standing, 1)) {
+            let point = group.transform_point(Vec3::from(v));
+            let up = point.dot(*eye.up());
+            low = low.min(up);
+            high = high.max(up);
+            bounds = bounds.union_point(camera.world_to_viewport(&eye, point).unwrap());
+        }
+        assert!((high - low - 1.65).abs() < 1e-5);
+        let expected_px = 1.65 * 360. * camera.clip_from_view().y_axis.y / 50.;
+        assert!(expected_px > 11.);
+        assert!((bounds.height() - expected_px).abs() < 0.01);
+    }
+
     #[test]
     fn projected_bounds_and_clearance_hold_at_both_pitches_on_leaning_decks() {
         let mesh = group_mesh(Shape::Standing, 5);
         for scale_factor in [1.0, 2.0] {
-            let mut camera = Camera::default();
-            camera.computed.clip_from_view = PerspectiveProjection {
-                aspect_ratio: 16.0 / 9.0,
-                ..default()
-            }
-            .get_clip_from_view();
-            camera.computed.target_info = Some(RenderTargetInfo {
-                physical_size: UVec2::new(1280, 720),
-                scale_factor,
-            });
+            let camera = camera_720p(scale_factor);
             for distance in [200., 1500.] {
                 for pitch in [35_f32, 80.] {
                     let rotation =
