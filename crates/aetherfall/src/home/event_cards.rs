@@ -449,7 +449,7 @@ mod tests {
                 fixtures::{WORLD_FIXTURE_IDS, staged_cache},
                 now_s,
             },
-            news_panel::add_news,
+            news_panel::{NewsClose, add_news},
             tree_wall::{TreeWallOpen, add_tree_wall},
         },
         tests::{Scratch, tap},
@@ -1078,12 +1078,27 @@ mod tests {
 
     #[test]
     fn the_echo_line_keeps_its_place_over_an_open_digest() {
-        for view in ECHO_VIEWS {
-            let mut shown = echo_home_with_the_digest(view);
-            let digest = shown.rect_of::<NewsPanel>();
-            assert_the_echo_is_clear_of(&mut shown, digest);
-            assert_the_echo_is_in_its_own_place(&mut shown);
-        }
+        let mut shown = echo_home_with_the_digest(FULL_VIEW);
+        let digest = shown.rect_of::<NewsPanel>();
+        assert_the_echo_is_clear_of(&mut shown, digest);
+        assert_the_echo_is_in_its_own_place(&mut shown);
+    }
+
+    #[test]
+    fn on_a_small_screen_the_echo_line_waits_out_of_sight_for_the_digest_to_close() {
+        let mut shown = echo_home_with_the_digest(SMALL_VIEW);
+        assert!(!shown.is_seen::<EchoLine>());
+
+        let close = shown.rect_of::<NewsClose>().center();
+        shown.click(close);
+        shown.settle();
+        assert!(all::<NewsPanel>(&mut shown.app).is_empty());
+        assert_the_echo_is_in_its_own_place(&mut shown);
+
+        let dismiss = shown.rect_of::<DismissEchoButton>().center();
+        shown.click(dismiss);
+        shown.settle();
+        assert!(all::<EchoLine>(&mut shown.app).is_empty());
     }
 
     #[test]
