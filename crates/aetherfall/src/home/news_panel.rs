@@ -1547,14 +1547,14 @@ mod tests {
 
     #[test]
     fn news_insets() {
-        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase};
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowInsets};
         for (size, scale) in WINDOW_VIEWS {
             let (mut app, _scratch) =
                 layout_digest(SourceSet::World, &WORLD_FIXTURE_IDS, size, scale);
             let panel = single_marked::<NewsPanel>(&mut app);
             let close = single_marked::<NewsClose>(&mut app);
             let scroll = single_marked::<NewsScroll>(&mut app);
-            WindowCase::header(&app, "News", panel, close).check(&mut app, &[scroll]);
+            WindowInsets::header(&app, "News", panel, close).check(&mut app, &[scroll]);
         }
     }
 

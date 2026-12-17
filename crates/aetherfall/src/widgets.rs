@@ -998,6 +998,29 @@ pub(crate) mod ui_fixtures {
     }
 
     impl WindowCase {
+        pub(crate) fn check(&self, app: &mut App, scroll: &[Entity]) {
+            WindowInsets {
+                name: self.name,
+                panel: self.panel,
+                first: self.first,
+                last: self.last,
+            }
+            .check(app, scroll);
+            let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
+            let gap = (physical(app, self.actions).min.y - physical(app, self.content).max.y)
+                * panel.inverse_scale_factor();
+            assert!((0.0..=88.0).contains(&gap), "{} gap={gap}", self.name);
+        }
+    }
+
+    pub(crate) struct WindowInsets {
+        name: &'static str,
+        panel: Entity,
+        first: Entity,
+        last: Entity,
+    }
+
+    impl WindowInsets {
         // These windows close from the header. The lower edge belongs to
         // the viewport, even when its contents are taller than the window.
         pub(crate) fn header(app: &App, name: &'static str, panel: Entity, close: Entity) -> Self {
@@ -1007,8 +1030,6 @@ pub(crate) mod ui_fixtures {
                 name,
                 panel,
                 first: button,
-                content: parts(app, frame[0])[0],
-                actions: button,
                 last: frame[1],
             }
         }
@@ -1029,8 +1050,6 @@ pub(crate) mod ui_fixtures {
             let bottom = physical(app, self.panel).max.y
                 - border.max_inset.y
                 - physical(app, self.last).max.y;
-            let gap =
-                (physical(app, self.actions).min.y - physical(app, self.content).max.y).max(0.);
             let tolerance = if app.world().get::<Text>(self.last).is_some() {
                 3.
             } else {
@@ -1041,7 +1060,7 @@ pub(crate) mod ui_fixtures {
                 .get::<ComputedUiRenderTargetInfo>(self.panel)
                 .unwrap();
             let report = format!(
-                "{} {:?} @{scale} top={top} bottom={bottom} gap={gap}",
+                "{} {:?} @{scale} top={top} bottom={bottom}",
                 self.name,
                 view.physical_size()
             );
@@ -1050,7 +1069,6 @@ pub(crate) mod ui_fixtures {
                 top >= 0. && bottom >= 0. && (top - bottom).abs() <= tolerance * scale,
                 "{report}"
             );
-            assert!(gap <= 88. * scale, "{report}");
         }
     }
 

@@ -2335,7 +2335,7 @@ mod tests {
 
     #[test]
     fn tree_wall_insets() {
-        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase};
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowInsets};
         for (size, scale) in WINDOW_VIEWS {
             let mut app = laid_out_wall_at(day16(Some(test_pack())), size);
             app.insert_resource(bevy::ui::UiScale(scale));
@@ -2345,7 +2345,7 @@ mod tests {
             let scroll = children(&app, panel)[1];
             let close = children(&app, children(&app, panel)[0])[1];
             assert!(app.world().get::<CloseTreeWall>(close).is_some());
-            WindowCase::header(&app, "Tree wall", panel, close).check(&mut app, &[scroll]);
+            WindowInsets::header(&app, "Tree wall", panel, close).check(&mut app, &[scroll]);
         }
     }
 

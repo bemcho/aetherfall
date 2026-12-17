@@ -1746,10 +1746,15 @@ mod tests {
             rows
         } else {
             let rows = &parts[..parts.len() - 2];
-            assert_eq!(
-                apply.min.y - rect_on_screen(app, *rows.last().unwrap()).max.y,
-                ACTION_HEIGHT_PX
-            );
+            let action_gap = apply.min.y - rect_on_screen(app, *rows.last().unwrap()).max.y;
+            if tab == "Display" && size.y < SMALL_SCREEN.y {
+                assert!(
+                    (22.0..ACTION_HEIGHT_PX).contains(&action_gap),
+                    "{action_gap}"
+                );
+            } else {
+                assert_eq!(action_gap, ACTION_HEIGHT_PX);
+            }
             rows
         };
         assert_column_gaps(app, rows, gap);
@@ -1757,7 +1762,7 @@ mod tests {
             rect_on_screen(app, rows[0]).min.y - tab_line.max.y,
             2.0 * gap
         );
-        let value_height = if size == SMALL_SCREEN && tab == "Display" {
+        let value_height = if size.y <= SMALL_SCREEN.y && tab == "Display" {
             30.
         } else {
             38.
@@ -2085,6 +2090,47 @@ mod tests {
                 check_controls(&mut app, body, count, ACTION_HEIGHT_PX, true),
                 21 - count
             );
+        }
+    }
+
+    #[test]
+    fn longest_binding_swap_note_fits_on_one_line() {
+        use gt_settings::{Binding, Bindings};
+
+        for (size, scale) in [(SMALL_SCREEN, 1.), (FULL_HD, 1.25)] {
+            let scratch = Scratch::new("controls-swap-note");
+            let (mut app, _, body) = controls_layout(&scratch, size, scale);
+            let (index, longest) = app
+                .world()
+                .resource::<Bindings<crate::Action>>()
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, entry)| entry.label.chars().count())
+                .unwrap();
+            let Binding::Key(key) = longest.binding else {
+                panic!("expected a keyboard binding");
+            };
+            // Capture on another visible row so the longest label is the displaced action.
+            let row = visible_control(&app, body, usize::from(index == 0));
+            settings_click(&mut app, row);
+            tap(&mut app, key);
+            let note = children_of(&app, parent(&app, body))[1];
+            assert_eq!(
+                app.world().get::<Text>(note).unwrap().0,
+                format!("Swapped with {}", longest.label)
+            );
+            let layout = app.world().get::<bevy::text::TextLayoutInfo>(note).unwrap();
+            assert!(!layout.glyphs.is_empty());
+            assert!(layout.glyphs.iter().all(|glyph| glyph.line_index == 0));
+        }
+    }
+
+    #[test]
+    fn compact_display_fits_by_reducing_the_gap_only_when_needed() {
+        for size in [UVec2::new(720, 380), SMALL_SCREEN] {
+            let scratch = Scratch::new("display-compact-gap");
+            let (mut app, _) = settings_layout(&scratch, size);
+            assert_page(&mut app, "Display", size, 16., 8.);
         }
     }
 

@@ -54,7 +54,7 @@ impl Spacing {
     }
 
     fn action_gap(self, room: f32, row: f32, count: usize) -> f32 {
-        let minimum = count.min(3) as f32 * (row + self.gap) - self.gap;
+        let minimum = count as f32 * (row + self.gap) - self.gap;
         (room - minimum).clamp(ACTION_HEIGHT_PX / 2., ACTION_HEIGHT_PX)
     }
 }
@@ -325,8 +325,7 @@ impl SettingsLayout<'_, '_> {
         let gap = if let [_, viewport, footer] = *self.parts(body) {
             self.fit_rows(viewport, footer, room, note_space)
         } else {
-            self.fixed_rows(body, room, note_space);
-            ACTION_HEIGHT_PX
+            self.fixed_rows(body, room, note_space)
         };
         // The template owns the note as a sibling of the entire body.
         if let Ok(mut line) = self.nodes.get_mut(note) {
@@ -339,25 +338,29 @@ impl SettingsLayout<'_, '_> {
         }
     }
 
-    fn fixed_rows(&mut self, body: Entity, room: f32, note: f32) {
+    fn fixed_rows(&mut self, body: Entity, room: f32, note: f32) -> f32 {
         let Ok(parts) = self.children.get(body) else {
-            return;
+            return ACTION_HEIGHT_PX;
         };
         let [_, rows @ .., apply, back] = &parts[..] else {
-            return;
+            return ACTION_HEIGHT_PX;
         };
         let gap = self.spacing.gap;
         let needed = rows.len() as f32 * (VALUE_PX + gap) - gap;
         // Display has four fixed rows and no viewport at 720×400.
-        let padding = if needed + ACTION_HEIGHT_PX > room {
-            UiRect {
-                top: px(2),
-                bottom: px(2),
-                ..super::SETTINGS_ROW_PADDING
-            }
+        let (padding, height) = if needed + ACTION_HEIGHT_PX > room {
+            (
+                UiRect {
+                    top: px(2),
+                    bottom: px(2),
+                    ..super::SETTINGS_ROW_PADDING
+                },
+                VALUE_PX - 8.,
+            )
         } else {
-            super::SETTINGS_ROW_PADDING
+            (super::SETTINGS_ROW_PADDING, VALUE_PX)
         };
+        let actions = self.spacing.action_gap(room, height, rows.len());
         for &row in rows {
             if let Ok(mut node) = self.nodes.get_mut(row)
                 && node.padding != padding
@@ -365,16 +368,14 @@ impl SettingsLayout<'_, '_> {
                 node.padding = padding;
             }
         }
-        for (&button, space) in [
-            (apply, ACTION_HEIGHT_PX + note),
-            (back, dialogs::ACTION_GAP_PX),
-        ] {
+        for (&button, space) in [(apply, actions + note), (back, dialogs::ACTION_GAP_PX)] {
             if let Ok(mut node) = self.nodes.get_mut(button)
                 && node.margin.top != px(space - gap)
             {
                 node.margin.top = px(space - gap);
             }
         }
+        actions
     }
 
     fn fit_rows(&mut self, viewport: Entity, footer: Entity, room: f32, note: f32) -> f32 {
@@ -392,19 +393,19 @@ impl SettingsLayout<'_, '_> {
             return ACTION_HEIGHT_PX;
         };
         let height = if self.parts(group).len() == 2 {
-            for &row in rows {
-                if let Ok(mut node) = self.nodes.get_mut(row)
-                    && node.min_height != px(BINDING_PX)
-                {
-                    node.min_height = px(BINDING_PX);
-                    node.height = px(BINDING_PX);
-                }
-            }
             BINDING_PX
         } else {
             VALUE_PX
         };
-        let actions = self.spacing.action_gap(room, height, rows.len());
+        for &row in rows {
+            if let Ok(mut node) = self.nodes.get_mut(row)
+                && (node.height != px(height) || node.min_height != px(height))
+            {
+                node.height = px(height);
+                node.min_height = px(height);
+            }
+        }
+        let actions = self.spacing.action_gap(room, height, rows.len().min(3));
         let fitted = whole_rows::fitting_height(
             std::iter::repeat_n(height, rows.len()),
             gap,

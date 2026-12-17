@@ -2153,7 +2153,7 @@ mod panel_tests {
 
     #[test]
     fn trial_and_library_insets() {
-        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts};
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, WindowInsets, face, parts};
         for (size, scale) in WINDOW_VIEWS {
             let pack = test_pack();
             let mut app = layout_app(at_the_trial(pack.clone()), pack, size);
@@ -2196,7 +2196,7 @@ mod panel_tests {
             let close = only::<CloseLibrary>(&mut app);
             let shelf = only::<LibraryShelf>(&mut app);
             let page = only::<LibraryPage>(&mut app);
-            WindowCase::header(&app, "Library", panel, close).check(&mut app, &[shelf, page]);
+            WindowInsets::header(&app, "Library", panel, close).check(&mut app, &[shelf, page]);
         }
     }
 
