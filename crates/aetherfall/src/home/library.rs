@@ -2268,9 +2268,9 @@ mod panel_tests {
                         .filter(|(text, above)| *text == part && above.center().y < line.min.y)
                         .map(|(_, above)| above.max.y)
                         .fold(line.min.y, f32::max);
-                    let in_strip = line.intersect(strip).center().y;
-                    for y in [start + 0.5, line.center().y, in_strip] {
-                        assert!(!shows(y), "{line:?} in {strip:?} at {y}");
+                    assert!(!shows(start + 0.5), "{line:?} in {strip:?}");
+                    for point in [line.center(), line.intersect(strip).center()] {
+                        assert!(!clip.contains_point(point), "{line:?} in {strip:?}");
                     }
                 } else if line.min.y >= viewport.min.y && line.max.y <= strip.min.y {
                     let ink = line.intersect(physical_rect(app, part));
