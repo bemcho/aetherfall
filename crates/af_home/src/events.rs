@@ -623,8 +623,9 @@ mod tests {
         command::{HomeAction, HomeCommand},
         docket,
         jobs::JobChoice,
-        ledger::Bench,
+        ledger::{Bench, EchoState},
         measures::{CauseLine, Measures},
+        save::save_text,
         sim::HomeSim,
         testkit::{
             self, act, act_accepted, act_nothing, answer_quietly, run_quietly_to_dawn,
@@ -876,13 +877,17 @@ mod tests {
     /// has two uses to ready in all, so it takes the second only now.
     fn on_the_eve_of(say: Area, id: &str) -> HomeSim {
         let mut sim = covenant_day16(say);
+        work_to_the_eve_of(&mut sim, id);
+        sim
+    }
+
+    fn work_to_the_eve_of(sim: &mut HomeSim, id: &str) {
         let event_day = event(sim.data(), id).unwrap().day;
         for day in 17..event_day {
-            run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
-            put_to_work(&mut sim, BENCH_2);
+            run_quietly_to_tick(sim, dawn_of(day) + 1);
+            put_to_work(sim, BENCH_2);
         }
-        put_to_work(&mut sim, BENCH_1);
-        sim
+        put_to_work(sim, BENCH_1);
     }
 
     /// Runs from the eve of event `id` to the card that its own dawn opens.
@@ -908,22 +913,26 @@ mod tests {
         sim
     }
 
-    /// The events the dawns open before tick `until`, each with the tick of its dawn step.
-    fn opened_ticks_until(sim: &mut HomeSim, until: HomeTick) -> Vec<(HomeTick, String)> {
-        let mut opened = vec![];
+    /// What every step before tick `until` raises, each with the tick of its step. The event cards
+    /// get their quiet answer between the steps.
+    fn raised_until(sim: &mut HomeSim, until: HomeTick) -> Vec<(HomeTick, HomeEvent)> {
+        let mut raised = vec![];
         while sim.tick() < until {
             let tick = sim.tick();
-            opened.extend(opened_by(&act_nothing(sim)).map(|id| (tick, id)));
+            raised.extend(act_nothing(sim).into_iter().map(|event| (tick, event)));
             answer_quietly(sim);
         }
-        opened
+        raised
     }
 
-    fn opened_by(events: &[HomeEvent]) -> impl Iterator<Item = String> {
-        events.iter().filter_map(|event| match event {
-            HomeEvent::EventOpened { id } => Some(id.clone()),
+    /// The events the dawns open before tick `until`, each with the tick of its dawn step.
+    fn opened_ticks_until(sim: &mut HomeSim, until: HomeTick) -> Vec<(HomeTick, String)> {
+        let raised = raised_until(sim, until).into_iter();
+        let opened = raised.filter_map(|(tick, event)| match event {
+            HomeEvent::EventOpened { id } => Some((tick, id)),
             _ => None,
-        })
+        });
+        opened.collect()
     }
 
     fn opened_at(openings: &[(HomeTick, &str)]) -> Vec<(HomeTick, String)> {
@@ -931,13 +940,20 @@ mod tests {
         openings.map(|&(tick, id)| (tick, id.to_owned())).collect()
     }
 
+    /// The same home, on the same day, with its scripted events changed by `edit`.
+    fn with_events(sim: &HomeSim, edit: impl FnOnce(&mut Vec<ScriptedEvent>)) -> HomeSim {
+        let mut data = sim.data().clone();
+        edit(&mut data.events);
+        testkit::from_state(data, sim.setup().clone(), testkit::state_of(sim))
+    }
+
     /// The same home, on the same day, with each event moved to its day in `days`.
     fn with_event_days(sim: &HomeSim, days: [Day; 5]) -> HomeSim {
-        let mut data = sim.data().clone();
-        for (event, day) in data.events.iter_mut().zip(days) {
-            event.day = day;
-        }
-        testkit::from_state(data, sim.setup().clone(), testkit::state_of(sim))
+        with_events(sim, |events| {
+            for (event, day) in events.iter_mut().zip(days) {
+                event.day = day;
+            }
+        })
     }
 
     #[test]
@@ -1438,8 +1454,24 @@ mod tests {
         assert_eq!(times_done_at_dusk(&mut sim, 27, job), 1);
     }
 
+    /// The same home read back from the text of its save file.
     fn reloaded(sim: &HomeSim) -> HomeSim {
-        HomeSim::from_save(sim.data().clone(), sim.save(), sim.pack().cloned()).unwrap()
+        let save = ron::from_str(&save_text(&sim.save())).unwrap();
+        HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned()).unwrap()
+    }
+
+    #[test]
+    fn a_save_at_an_open_event_card_reloads_to_the_same_hash_and_card() {
+        let sim = at_event(Area::People, "fever-on-a-terrace");
+        let mut again = reloaded(&sim);
+        assert_eq!(again.state_hash(), sim.state_hash());
+        assert_eq!(again.ledger().prompts, [card("fever-on-a-terrace")]);
+        act_nothing(&mut again);
+        assert_eq!(
+            (again.tick(), again.state_hash()),
+            (sim.tick(), sim.state_hash()),
+            "the card holds the clock"
+        );
     }
 
     #[test]
@@ -1666,16 +1698,16 @@ mod tests {
 
     /// The same home where letting the bloom pass costs 3 Aether on day 38 alone.
     fn with_a_costly_bloom(sim: &HomeSim) -> HomeSim {
-        let mut data = sim.data().clone();
-        let bloom = data.events.iter_mut().find(|e| e.id == "lantern-bloom");
-        let choices = &mut bloom.unwrap().choices;
-        let pass = choices.iter_mut().find(|choice| choice.id == "pass");
-        pass.unwrap().effects = vec![EventEffect::IncomeUntil {
-            aether_per_day: -3,
-            until_day: 39,
-        }];
-        assert_eq!(validate_events(&data.events, MONTH_DAYS, ECHO_DAY), Ok(()));
-        testkit::from_state(data, sim.setup().clone(), testkit::state_of(sim))
+        with_events(sim, |events| {
+            let bloom = events.iter_mut().find(|e| e.id == "lantern-bloom");
+            let choices = &mut bloom.unwrap().choices;
+            let pass = choices.iter_mut().find(|choice| choice.id == "pass");
+            pass.unwrap().effects = vec![EventEffect::IncomeUntil {
+                aether_per_day: -3,
+                until_day: 39,
+            }];
+            assert_eq!(validate_events(events, MONTH_DAYS, ECHO_DAY), Ok(()));
+        })
     }
 
     #[test]
@@ -1714,5 +1746,149 @@ mod tests {
             .iter()
             .position(|event| matches!(event, HomeEvent::BenchBack { .. }));
         assert!(moved_at.is_some() && moved_at < back_at, "{events:?}");
+    }
+
+    /// Day 16 after a People Say the Tidewardens win close: Open Almanac queues the Echo, and
+    /// Shorten puts the lamp out on day 31, before it.
+    fn shortened_people_covenant() -> HomeSim {
+        let mut sim = testkit::home();
+        let won_close = testkit::close(Faction::Tidewardens);
+        testkit::to_covenant(&mut sim, Area::People, won_close);
+        sim
+    }
+
+    /// The shortened covenant at the dawn of day 35, the cards of the days before it answered.
+    fn before_the_echo() -> HomeSim {
+        let mut sim = shortened_people_covenant();
+        run_quietly_to_dawn(&mut sim, ECHO_DAY);
+        sim
+    }
+
+    fn answered_ids(sim: &HomeSim) -> Vec<&str> {
+        let answered = sim.ledger().events_done.iter();
+        answered.map(|(id, _)| id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_echo_fires_on_day_35_after_a_shortened_covenant_with_the_events_answered() {
+        let mut sim = before_the_echo();
+        assert_eq!(
+            answered_ids(&sim),
+            ["proof-hall-failure", "fever-on-a-terrace", "mist-net-tear"]
+        );
+        let hearth = sim.ledger().measures.hearth;
+        let events = act_nothing(&mut sim);
+        assert!(events.contains(&HomeEvent::EchoFired));
+        assert_eq!(sim.ledger().measures.hearth, hearth + 1); // V2 L1548, L1574
+        assert_eq!(sim.ledger().echo, EchoState::Fired);
+        assert_eq!(sim.ledger().prompts, [Prompt::FreeUse, Prompt::Echo]);
+        assert!(!sim.blocked());
+    }
+
+    #[test]
+    fn the_echo_fires_once_in_a_month_with_every_card_answered() {
+        let mut sim = shortened_people_covenant();
+        let raised = raised_until(&mut sim, dawn_of(MONTH_DAYS + 1) + 1);
+        assert!(sim.ledger().prompts.contains(&Prompt::Close));
+        let scripted = sim.data().events.iter();
+        let scripted: Vec<&str> = scripted.map(|event| event.id.as_str()).collect();
+        assert_eq!(answered_ids(&sim), scripted);
+        let echoes = raised
+            .iter()
+            .filter(|(_, event)| *event == HomeEvent::EchoFired);
+        let echo_ticks: Vec<HomeTick> = echoes.map(|(tick, _)| *tick).collect();
+        assert_eq!(echo_ticks, [dawn_of(ECHO_DAY)]);
+    }
+
+    #[test]
+    fn dismissing_the_echo_line_closes_it_and_leaves_no_event_card_open() {
+        let mut sim = before_the_echo();
+        act_nothing(&mut sim);
+        act_accepted(&mut sim, HomeAction::Dismiss(Prompt::Echo));
+        assert_eq!(sim.ledger().prompts, [Prompt::FreeUse]);
+    }
+
+    /// One choice of one event played alone: what was read at the open card, and after every step
+    /// from the answer to the last night of the Month.
+    struct ChoiceReadings<T> {
+        choice: String,
+        at_the_card: T,
+        after: Vec<T>,
+    }
+
+    /// Reads the ledger through every choice `events.ron` offers.
+    fn readings_of_every_choice<T>(read: impl Fn(&Ledger) -> T) -> Vec<ChoiceReadings<T>> {
+        let mut readings = vec![];
+        for event in builtin_events() {
+            for choice in &event.choices {
+                readings.push(readings_of(&event, &choice.id, &read));
+            }
+        }
+        readings
+    }
+
+    fn readings_of<T>(
+        event: &ScriptedEvent,
+        choice: &str,
+        read: impl Fn(&Ledger) -> T,
+    ) -> ChoiceReadings<T> {
+        let mut sim = at_lone_event(event);
+        let at_the_card = read(sim.ledger());
+        let answer = answer_with_both_picks(&sim, &event.id, choice);
+        act_accepted(&mut sim, answer);
+        let mut after = vec![read(sim.ledger())];
+        while sim.tick() < dawn_of(MONTH_DAYS + 1) {
+            act_nothing(&mut sim);
+            after.push(read(sim.ledger()));
+        }
+        ChoiceReadings {
+            choice: format!("{}/{choice}", event.id),
+            at_the_card,
+            after,
+        }
+    }
+
+    /// The open card of `event` in a Month that has no other. After a Science Say no Echo comes,
+    /// and a full lamp burns to the close, so nothing but the event moves Trust or a measure.
+    fn at_lone_event(event: &ScriptedEvent) -> HomeSim {
+        let mut sim = with_events(&covenant_day16(Area::Science), |events| {
+            *events = vec![event.clone()];
+        });
+        work_to_the_eve_of(&mut sim, &event.id);
+        meet_the_card(&mut sim, &event.id);
+        sim
+    }
+
+    /// A choice ignores the pick it does not need, so Bench 2 and its job suit every choice.
+    fn answer_with_both_picks(sim: &HomeSim, id: &str, choice: &str) -> HomeAction {
+        answer_action(id, choice, Some(BENCH_2), Some(project_on(sim, BENCH_2)))
+    }
+
+    #[test]
+    fn no_choice_of_any_event_moves_trust() {
+        for trust in readings_of_every_choice(|ledger| ledger.trust) {
+            let kept = trust.after.iter().all(|now| *now == trust.at_the_card);
+            assert!(kept, "{}", trust.choice); // V2 L1233
+        }
+    }
+
+    #[test]
+    fn no_choice_of_any_event_moves_a_measure_by_more_than_one() {
+        for measures in readings_of_every_choice(|ledger| ledger.measures) {
+            let at_the_card = measures.at_the_card;
+            let kept = measures
+                .after
+                .iter()
+                .all(|now| furthest_move(at_the_card, *now) <= 1);
+            assert!(kept, "{}", measures.choice); // V2 L1233
+        }
+    }
+
+    /// How far the measure that moved most is from where it was.
+    fn furthest_move(before: Measures, now: Measures) -> u32 {
+        let hearth = now.hearth.abs_diff(before.hearth);
+        let guard = now.guard.abs_diff(before.guard);
+        let accord = now.accord.abs_diff(before.accord);
+        hearth.max(guard).max(accord)
     }
 }
