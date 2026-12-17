@@ -167,7 +167,7 @@ probe() {
 
   # Before launching the game, walk.sh reads a scratch-save seed from its incoming
   # data home. Point that read inside the job as well. -S always creates a new Xvfb.
-  # Capture ordinary Home and its Settings before editing anything. Return through
+  # Capture live Home and its Settings before editing anything. Return through
   # Pause to Home, then enter battle so the walker can quit with F12.
   if ! XDG_DATA_HOME="$out" XAUTHORITY=/dev/null PWQ_GPU_TARGET= ROADSIDE_WALK_OUT="$case_dir" \
     "$walk" -t "cargo-$form" -c "$tree" -b "$launcher" -S 2560x1440 \
@@ -189,6 +189,10 @@ probe() {
 
   if ! grep -Fq 'Home ready' "$log" || ! grep -Fq 'Game ready' "$log"; then
     fail "$form" "missing Home or Match readiness in $log"
+    return 1
+  fi
+  if ! grep -Eq 'Home view: live Home at tick [0-9]+ hash [0-9a-f]{16}$' "$log"; then
+    fail "$form" "the plain launch did not open live Home in $log"
     return 1
   fi
   if ! traces=$(sed -n 's/^.*Display settings: /Display settings: /p' "$log") || [[ -z $traces ]]; then

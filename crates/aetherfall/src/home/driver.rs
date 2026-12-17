@@ -29,7 +29,7 @@ use gt_settings::{SettingsSystems, settings_closed};
 
 use crate::{
     AppState, GameFlags,
-    args::{Flags, age_seed_for},
+    args::{Flags, LaunchScene, age_seed_for},
     pause::pause_closed,
 };
 
@@ -124,16 +124,31 @@ fn seed_ignored_line(saved_seed: u64) -> String {
     )
 }
 
-/// `--home --continue` and `--home` alone read the save (HA 3.27). `--home --new`, a replay (which
-/// implies `--new`) and the Rock City preview start a new Month and leave the save alone.
+/// Live Home reads the save (HA 3.27). `--new` and a replay (which implies it) start a new Month
+/// and leave the save alone, as `--rock-city` does with its preview's own.
 fn reads_the_save(flags: &Flags) -> bool {
-    flags.home && !flags.home_new
+    flags.scene() == LaunchScene::LiveHome && !flags.home_new
 }
 
-/// Live play started with `--home` writes the save at its save points; the Rock City preview and
-/// a replay write none (HA 3.16).
+/// Live Home writes the save at its save points; the `--rock-city` preview and a replay write none
+/// (HA 3.16).
 pub(crate) fn writes_the_save(flags: &Flags) -> bool {
-    flags.home && flags.home_replay.is_none()
+    flags.scene() == LaunchScene::LiveHome && flags.home_replay.is_none()
+}
+
+#[cfg(not(test))]
+fn players_save_path(_flags: &Flags) -> PathBuf {
+    default_save_path()
+}
+
+/// No test may open the developer's own save: one that opens live Home names its `--home-save`.
+#[cfg(test)]
+fn players_save_path(flags: &Flags) -> PathBuf {
+    assert!(
+        !reads_the_save(flags) && !writes_the_save(flags),
+        "a test of live Home must name its own --home-save"
+    );
+    default_save_path()
 }
 
 pub fn build_home(flags: &Flags) -> Result<HomeGame, String> {
@@ -209,7 +224,10 @@ fn prepare_home(flags: &Flags, pack: &HomePack) -> Result<HomeStart, HomeStartEr
     // Only here, where build_home and live startup both pass, are home.ron's rules in hand.
     check_table_plots(flags.data.as_deref(), data.shelf.plots)
         .map_err(|error| error.to_string())?;
-    let save_path = flags.home_save.clone().unwrap_or_else(default_save_path);
+    let save_path = flags
+        .home_save
+        .clone()
+        .unwrap_or_else(|| players_save_path(flags));
     match &flags.home_replay {
         Some(path) => start_replay(flags, path, data, pack.installed(), save_path),
         None => open_month(flags, data, pack.installed(), save_path),
@@ -940,8 +958,8 @@ fn log_written(job: &SaveJob, result: &Result<(), String>) {
     }
 }
 
-/// Registers the save points' writer, its quit save and the notice of what opening found, for live
-/// play started with `--home` (`writes_the_save`). The quit save runs in `OnAppExitSystems`, after
+/// Registers the save points' writer, its quit save and the notice of what opening found, for
+/// live Home play (`writes_the_save`). The quit save runs in `OnAppExitSystems`, after
 /// `bevy_window` sends a closed window's `AppExit` in `Last`, so closing the window saves too.
 pub(crate) fn add_save_writer(app: &mut App) {
     app.init_resource::<SaveWriter>()
@@ -1118,8 +1136,8 @@ mod tests {
         )
     }
 
-    /// A live Home app with its save at `save`, started with `start` (`--home` and `--new` or
-    /// `--continue`), entered once.
+    /// A live Home app with its save at `save`, started with `start` (nothing more, or `--home` and
+    /// `--new` or `--continue`), entered once.
     fn home_app_at(save: &Path, scratch: &Scratch, start: &[&str], extra: &[&str]) -> App {
         let home = ["--home-save", save.to_str().unwrap()];
         let args = [start, &home[..], extra].concat();
@@ -1769,7 +1787,7 @@ mod tests {
         for state in [AppState::Loading, AppState::Menu, AppState::Match] {
             let mut app = base_app(&scratch, &[]);
             app.insert_state(state);
-            add_home(&mut app, &flags(&[]));
+            add_home(&mut app, &flags(&["--rock-city"]));
             assert_eq!(game(&app).sim.tick(), 0);
             assert!(app.world().contains_resource::<HomeLook>());
         }
@@ -2323,8 +2341,79 @@ mod tests {
         frames(&mut app, 20);
         assert_eq!(game(&app).sim.tick(), expected.tick());
 
-        let home_alone = flags(&["--home"]);
-        assert!(reads_the_save(&home_alone) && writes_the_save(&home_alone));
+        for live in [&[][..], &["--home"], &["--continue"]] {
+            let live = flags(live);
+            assert!(reads_the_save(&live) && writes_the_save(&live));
+        }
+    }
+
+    #[test]
+    fn a_plain_launch_with_no_save_starts_a_month_at_the_start_card_and_saves_it() {
+        let scratch = Scratch::new("home-plain-no-save");
+        let save = scratch.0.join("save.ron");
+        let mut app = home_app_at(&save, &scratch, &[], &[]);
+        reach_tick(&mut app, 1);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::StartCard));
+        assert!(!save.exists());
+
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+    }
+
+    #[test]
+    fn a_plain_launch_opens_the_saved_month_paused_and_replaces_no_file() {
+        let scratch = Scratch::new("home-plain-saved");
+        let save = staged_copy(&scratch, "say_people_win");
+        let before = fs::read_to_string(&save).unwrap();
+        let expected = loaded(&save);
+        let mut app = home_app_at(&save, &scratch, &[], &[]);
+        frames(&mut app, 20);
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+        assert_eq!(game(&app).sim.tick(), expected.tick());
+        assert_eq!(game(&app).sim.state_hash(), expected.state_hash());
+        assert_eq!(fs::read_to_string(&save).unwrap(), before);
+        assert!(!scratch.0.join("save.bad.ron").exists());
+    }
+
+    #[test]
+    fn a_plain_launch_keeps_a_damaged_save_beside_the_new_one() {
+        const DAMAGED: &str = "(format: 1, game:";
+        let scratch = Scratch::new("home-plain-damaged");
+        let save = scratch.0.join("save.ron");
+        fs::write(&save, DAMAGED).unwrap();
+        let mut app = home_app_at(&save, &scratch, &[], &[]);
+        let bad = scratch.0.join("save.bad.ron");
+        let set_aside = format!(
+            "Your save could not be read and was kept as {}. A new Month has begun.",
+            bad.display()
+        );
+        assert!(
+            alert_texts(&app).contains(&set_aside),
+            "{:?}",
+            alert_texts(&app)
+        );
+
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert_eq!(loaded(&save).state_hash(), game(&app).sim.state_hash());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), DAMAGED);
+    }
+
+    #[test]
+    fn the_rock_city_preview_mounts_no_save_writer() {
+        let scratch = Scratch::new("home-rock-city-no-save");
+        let start = flags(&["--rock-city"]);
+        assert!(!reads_the_save(&start) && !writes_the_save(&start));
+        let app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        assert!(!app.world().contains_resource::<SaveWriter>());
+        assert!(!app.world().contains_resource::<OpenedNotice>());
+    }
+
+    #[test]
+    #[should_panic(expected = "must name its own --home-save")]
+    fn a_test_of_live_home_cannot_open_the_developers_save() {
+        drop(prepared(&[]));
     }
 
     #[test]
@@ -2431,7 +2520,7 @@ mod tests {
     }
 
     #[test]
-    fn new_leaves_the_save_alone_and_the_rock_city_preview_writes_none() {
+    fn new_leaves_the_save_alone() {
         let scratch = Scratch::new("home-new-ignores-save");
         let save = staged_copy(&scratch, "say_people_win");
         let before = fs::read_to_string(&save).unwrap();
@@ -2440,9 +2529,6 @@ mod tests {
         assert!(game(&app).sim.tick() <= 1);
         assert!(!app.world().contains_resource::<OpenedNotice>());
         assert_eq!(fs::read_to_string(&save).unwrap(), before);
-
-        let rock_city = flags(&[]);
-        assert!(!reads_the_save(&rock_city) && !writes_the_save(&rock_city));
     }
 
     // M14 Task 10 (R090): the save at the close, the summary in the log, a closed save starting a

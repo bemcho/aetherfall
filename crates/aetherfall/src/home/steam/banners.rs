@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn preview_banners_flank_the_loaded_weigh_house_south_face() {
         let scratch = Scratch::new("preview-banner-mounts");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         let mut preview = app.world_mut().resource_mut::<HomeLook>();
         preview.table.deck.top_alt_m = 1700;
         let hall = preview
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn preview_banner_meshes_hold_their_tops_through_a_sway_cycle() {
         let scratch = Scratch::new("preview-banner-sway");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let ids: [Entity; 2] = banner_ids(app.world_mut()).try_into().unwrap();
         let initial = vertices(app.world(), ids);
@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn preview_banner_meshes_freeze_and_rest_with_the_shared_motion_settings() {
         let scratch = Scratch::new("preview-banner-settings");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let ids: [Entity; 2] = banner_ids(app.world_mut()).try_into().unwrap();
         let pose = |app: &App| vertices(app.world(), ids);
@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn preview_banners_release_both_meshes_and_the_material_on_every_home_exit() {
         let scratch = Scratch::new("preview-banner-round-trips");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
 
         for _ in 0..2 {

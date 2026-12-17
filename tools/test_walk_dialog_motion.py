@@ -29,7 +29,7 @@ import os
 from pathlib import Path
 import sys
 
-assert sys.argv[1:] == []
+assert sys.argv[1:] == ["--rock-city"]
 data = Path(os.environ["XDG_DATA_HOME"])
 out = data.parent
 assert os.environ["DISPLAY"] == ":124"
@@ -232,7 +232,7 @@ class DialogMotionWalkTests(unittest.TestCase):
         for out in (keyboard, pointer):
             self.assertIn(str(out), result.stdout)
             self.assertEqual(len(list(out.glob("*.png"))), 2)
-            self.assertEqual(json.loads((out / "binary-argv.json").read_text()), [str(self.binary)])
+            self.assertEqual(json.loads((out / "binary-argv.json").read_text()), [str(self.binary), "--rock-city"])
             self.assertFalse((out / "launch-dialog-motion").exists())
         self.assertEqual(self.owner_settings.read_text(), "display.reduce_motion = on\n")
 

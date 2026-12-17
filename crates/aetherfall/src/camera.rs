@@ -671,7 +671,9 @@ mod tests {
     }
 
     fn home_app(scratch: &Scratch) -> App {
-        let mut app = launch_app_with(scratch, &["--home", "--new"], |_| {});
+        let save = scratch.0.join("home-save.ron");
+        let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()];
+        let mut app = launch_app_with(scratch, &flags, |_| {});
         assert_eq!(
             app.world().resource::<State<AppState>>().get(),
             &AppState::Loading
@@ -955,7 +957,7 @@ mod tests {
     #[test]
     fn rock_city_right_drag_orbits_and_zoom_keeps_the_chosen_angle() {
         let scratch = Scratch::new("rock-orbit");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let start = orbit(&mut app);
         mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
@@ -986,7 +988,7 @@ mod tests {
     fn a_right_press_over_ui_cannot_start_a_home_orbit() {
         use bevy::picking::{backend::HitData, hover::HoverMap, pointer::PointerId};
         let scratch = Scratch::new("rock-orbit-ui");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let start = orbit(&mut app);
         let node = app.world_mut().spawn(Node::default()).id();
@@ -1034,7 +1036,7 @@ mod tests {
     #[test]
     fn entering_the_match_restores_the_strait_bounds() {
         let scratch = Scratch::new("camera-table-to-strait");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let table = CameraBounds::table(&builtin_table());
         assert_eq!(*app.world().resource::<CameraBounds>(), table);

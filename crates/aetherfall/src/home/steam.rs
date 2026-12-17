@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn both_plumes_clear_the_roofs_at_startup_and_in_the_walk_crop() {
         let scratch = Scratch::new("preview-steam-projection");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let mut orbit = app
             .world_mut()
@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn preview_steam_reuses_24_cards_on_the_loaded_roofs() {
         let scratch = Scratch::new("preview-steam-pool");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         // Move the second hall and make it taller before entering Home.
         let mut preview = app.world_mut().resource_mut::<HomeLook>();
         let hall = preview
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn preview_steam_freezes_in_both_modals_and_honors_reduce_motion() {
         let scratch = Scratch::new("preview-steam-freeze");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let card = visible_card(app.world_mut());
         let pose = |app: &App| *app.world().get::<Transform>(card).unwrap();
@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn preview_steam_tears_down_cards_and_assets_on_every_f9_exit() {
         let scratch = Scratch::new("preview-steam-round-trips");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
 
         for _ in 0..2 {
