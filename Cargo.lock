@@ -113,6 +113,7 @@ dependencies = [
  "gt_gpu",
  "gt_hud",
  "gt_playtest",
+ "gt_save",
  "gt_select",
  "gt_settings",
  "gt_synth",
@@ -3187,6 +3188,16 @@ version = "0.1.0"
 source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
 dependencies = [
  "bevy",
+]
+
+[[package]]
+name = "gt_save"
+version = "0.1.0"
+source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
+dependencies = [
+ "bevy",
+ "ron",
+ "serde",
 ]
 
 [[package]]

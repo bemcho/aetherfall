@@ -360,6 +360,44 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("save.set_aside", &["bad"]),
     ("weighing_not_finished.title", &[]),
     ("weighing_not_finished.button", &[]),
+    // The Save and the Load window over Pause, and why Pause offers neither.
+    ("saves.save_hint", &[]),
+    ("saves.load_hint", &[]),
+    ("saves.none", &[]),
+    ("saves.slot", &["n"]),
+    ("saves.autosave", &[]),
+    ("saves.empty", &[]),
+    ("saves.month", &["month", "day", "phase", "age"]),
+    ("saves.earlier_rules", &["month"]),
+    ("saves.age.now", &[]),
+    ("saves.age.minute", &[]),
+    ("saves.age.minutes", &["n"]),
+    ("saves.age.hour", &[]),
+    ("saves.age.hours", &["n"]),
+    ("saves.age.day", &[]),
+    ("saves.age.days", &["n"]),
+    ("saves.age.unknown", &[]),
+    ("saves.refused.unreadable", &[]),
+    ("saves.refused.other_pack", &[]),
+    ("saves.refused.other_rules", &[]),
+    ("saves.refused.closed", &[]),
+    ("saves.ask_save", &["save"]),
+    ("saves.ask_save_hint", &[]),
+    ("saves.ask_load", &[]),
+    ("saves.ask_load_hint", &[]),
+    ("saves.ask_delete", &["save"]),
+    ("saves.ask_delete_hint", &[]),
+    ("saves.save", &[]),
+    ("saves.load", &[]),
+    ("saves.delete", &[]),
+    ("saves.cancel", &[]),
+    ("saves.save_failed", &["error"]),
+    ("saves.load_failed", &["error"]),
+    ("saves.delete_failed", &["error"]),
+    ("saves.not_in_battle", &[]),
+    ("saves.not_in_rock_city", &[]),
+    ("saves.not_in_replay", &[]),
+    ("saves.not_after_the_close", &[]),
     // M12 Task 11's Call: Nadia's box, the Sealing on the call banner, its hint and button.
     ("nadia_speaker", &[]),
     ("nadia", &[]),
@@ -3091,7 +3129,7 @@ mod tests {
             let title = format!("events.{}.title", event.id);
             let body = format!("events.{}.text", event.id);
             assert!(!text.entry(&title).draft, "{title} is V2's own name");
-            assert!(text.entry(&body).draft, "{body}");
+            assert!(!text.entry(&body).draft, "{body}");
             let choices = event.choices.iter();
             let labels = choices.map(|choice| format!("events.{}.{}", event.id, choice.id));
             for key in labels.chain([title, body]) {
