@@ -63,7 +63,14 @@ pub(super) fn add(app: &mut App, flags: &Flags) {
 }
 
 pub(crate) fn picture_pending(world: &mut World) -> bool {
-    surface::pending(world) || sky::painting_pending(world) || fonts_pending(world)
+    // Dawn opens the card before HUD sync and layout. As with fonts, keep
+    // the cover through that extraction and check again on the next one.
+    super::first_dawn_pending(
+        *world.resource::<HomeMode>(),
+        world.get_resource::<super::HomeGame>(),
+    ) || surface::pending(world)
+        || sky::painting_pending(world)
+        || fonts_pending(world)
 }
 
 // Bevy registers newly loaded fonts before UI layout. The next clear

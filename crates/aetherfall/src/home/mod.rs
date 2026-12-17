@@ -54,6 +54,8 @@ pub mod driver;
 mod escape;
 mod event_cards;
 mod hud;
+#[cfg(test)]
+pub(crate) use hud::StartCardPlaceholder;
 mod hud_alerts;
 mod hud_format;
 mod hud_model;
@@ -162,6 +164,19 @@ impl HomeMode {
     }
 }
 
+pub(crate) fn first_dawn_pending(mode: HomeMode, game: Option<&HomeGame>) -> bool {
+    mode == HomeMode::Live
+        && game.is_some_and(|game| game.sim.tick() == 0 && game.speed != driver::HomeSpeed::Paused)
+}
+
+fn can_step(
+    covers: Query<(), With<crate::scene::HomeCover>>,
+    mode: Res<HomeMode>,
+    game: Option<Res<HomeGame>>,
+) -> bool {
+    covers.is_empty() || first_dawn_pending(*mode, game.as_deref())
+}
+
 /// Whether F3 shows Rock City over the live Month.
 fn previewing(mode: Option<Res<HomeMode>>) -> bool {
     mode.is_some_and(|mode| *mode == HomeMode::Preview)
@@ -208,7 +223,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
         .configure_sets(
             FixedUpdate,
             HomeSystems::Step
-                .run_if(not(any_with_component::<crate::scene::HomeCover>))
+                .run_if(can_step)
                 .run_if(in_state(AppState::Home))
                 .run_if(not(previewing)),
         )

@@ -83,13 +83,18 @@ fn show(
     time: Res<Time<Real>>,
     state: Res<State<AppState>>,
     mode: Res<HomeMode>,
-    ready: Res<PictureReady>,
+    game: Option<Res<home::driver::HomeGame>>,
+    mut ready: ResMut<PictureReady>,
 ) {
     let (view, layer) = match state.get() {
         AppState::Home => (View::Home, i32::MAX),
         AppState::Match => (View::Battle, 2),
         _ => return,
     };
+    // A new Month can start on an already warm Table after a closed Month.
+    if view == View::Home && home::first_dawn_pending(*mode, game.as_deref()) {
+        ready.0.retain(|&seen| seen != View::Home);
+    }
     if ready.0.contains(&view) {
         view.shown(Duration::ZERO, *mode);
         return;
@@ -223,6 +228,10 @@ mod tests {
 
     use super::*;
     use crate::{
+        home::{
+            StartCardPlaceholder,
+            driver::{HomeGame, HomeSpeed},
+        },
         scene::DeckAtlas,
         tests::{Scratch, game_app, key, launch_app_with, mouse, tap},
         widgets::ui_fixtures::load_theme_fonts,
@@ -261,10 +270,93 @@ mod tests {
     }
 
     #[test]
+    fn new_month_waits_for_dawn_and_one_more_extraction_with_the_start_card() {
+        let scratch = Scratch::new("cover-home-dawn");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        load_theme_fonts(&mut app);
+        for _ in 0..4 {
+            app.update();
+            extract_ready(app.world_mut());
+            assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
+            assert!(entities::<StartCardPlaceholder>(app.world_mut()).is_empty());
+        }
+
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.resource::<HomeGame>().sim.tick(), 1);
+        let [card] = entities::<StartCardPlaceholder>(world)[..] else {
+            panic!("expected the start card at dawn");
+        };
+        extract_ready(world);
+        assert_eq!(entities::<HomeCover>(world).len(), 1);
+
+        app.update();
+        extract_ready(app.world_mut());
+        assert!(entities::<HomeCover>(app.world_mut()).is_empty());
+        assert_eq!(entities::<StartCardPlaceholder>(app.world_mut()), [card]);
+        assert_eq!(app.world().resource::<HomeGame>().sim.tick(), 1);
+
+        // The extra covered frame must not count towards the next tick.
+        app.world_mut().resource_mut::<HomeGame>().outbox.push(
+            af_home::command::HomeAction::Dismiss(af_home::command::Prompt::StartCard),
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<HomeGame>().sim.tick(), 1);
+        app.update();
+        assert_eq!(app.world().resource::<HomeGame>().sim.tick(), 2);
+    }
+
+    #[test]
+    fn a_warm_table_still_covers_a_new_month() {
+        let scratch = Scratch::new("cover-home-warm-dawn");
+        let save = scratch.0.join("home-save.ron");
+        let mut app = launch_app_with(
+            &scratch,
+            &["--home", "--new", "--home-save", save.to_str().unwrap()],
+            mock_renderer,
+        );
+        app.world_mut()
+            .resource_mut::<PictureReady>()
+            .0
+            .push(View::Home);
+        app.update();
+        assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
+    }
+
+    #[test]
+    fn paused_save_at_tick_zero_shows_without_waiting_for_dawn() {
+        let scratch = Scratch::new("cover-home-paused");
+        let save = scratch.0.join("home-save.ron");
+        let fresh = home::live_home_app(&scratch, |_| {});
+        let sim = &fresh.world().resource::<HomeGame>().sim;
+        af_home::save::write_save(&save, &sim.save()).unwrap();
+        let mut app = launch_app_with(
+            &scratch,
+            &["--home", "--home-save", save.to_str().unwrap()],
+            mock_renderer,
+        );
+        app.update();
+        load_theme_fonts(&mut app);
+        extract_ready(app.world_mut());
+        assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
+        app.update();
+        extract_ready(app.world_mut());
+        assert!(entities::<HomeCover>(app.world_mut()).is_empty());
+        assert!(entities::<StartCardPlaceholder>(app.world_mut()).is_empty());
+        let game = app.world().resource::<HomeGame>();
+        assert_eq!(game.speed, HomeSpeed::Paused);
+        assert_eq!(game.sim.tick(), 0);
+        assert_eq!(game.sim.state_hash(), sim.state_hash());
+    }
+
+    #[test]
     fn home_waits_for_mesh_material_texture_and_pipeline_then_shows_in_that_extraction() {
         let scratch = Scratch::new("cover-home");
         let mut app = home::live_home_app(&scratch, mock_renderer);
         load_theme_fonts(&mut app);
+        home::reach_tick(&mut app, 1);
         let world = app.world_mut();
         let [cover] = entities::<HomeCover>(world)[..] else {
             panic!("expected the Home cover");
@@ -303,6 +395,7 @@ mod tests {
         let scratch = Scratch::new("cover-home-font");
         let mut app = home::live_home_app(&scratch, mock_renderer);
         load_theme_fonts(&mut app);
+        home::reach_tick(&mut app, 1);
         let world = app.world_mut();
         let font = world
             .resource::<AssetServer>()
@@ -432,7 +525,6 @@ mod tests {
     #[test]
     fn covered_home_stops_a_running_month_and_discards_presses_even_across_release() {
         use bevy::input::keyboard::{Key, KeyboardInput};
-        use home::driver::{HomeGame, HomeSpeed};
 
         let scratch = Scratch::new("cover-home-input");
         let mut app = home::live_home_app(&scratch, mock_renderer);
