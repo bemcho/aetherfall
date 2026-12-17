@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import sys
 
-assert sys.argv[1:] in ([], ["--agent-playtest"])
+assert sys.argv[1:] in (["--rock-city"], ["--rock-city", "--agent-playtest"])
 out = Path(os.environ["AF_ROCK_MOTION_OUT"])
 assert os.environ["DISPLAY"] == ":124"
 assert "WAYLAND_DISPLAY" not in os.environ and "WAYLAND_SOCKET" not in os.environ

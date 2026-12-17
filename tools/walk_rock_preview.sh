@@ -53,7 +53,8 @@ trap 'rm -f -- "$started"' EXIT
 # Let the Table-specific check judge startup, including any early black frame.
 ROADSIDE_WALK_OUT= AF_FONT_AUDIT=1 NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" \
-    -r 'Home ready' -F 0 -i "$steps"
+    -r 'Home ready' -F 0 -i "$steps" \
+    -- --rock-city
 
 # Bevy reports shader and render failures at ERROR. Also catch diagnostics
 # printed outside tracing or logged as recoverable shader/pipeline failures.
