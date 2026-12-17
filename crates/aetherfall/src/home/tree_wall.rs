@@ -2445,6 +2445,10 @@ mod tests {
         lines
     }
 
+    fn line_end(app: &App, (part, local): (Entity, Rect)) -> f32 {
+        bounds(app, part).min.y + local.max.y
+    }
+
     fn whole_line(app: &App, clear: Rect, (part, local): (Entity, Rect)) -> bool {
         let part_box = bounds(app, part);
         // A line may hang past the text's box without ink: the space where it wraps, a title's top.
@@ -2593,6 +2597,11 @@ mod tests {
                 app.update();
             }
             assert!(!shown(&app), "{scale}: the end");
+            let lowest = card_and_field_lines(&mut app)
+                .into_iter()
+                .max_by(|a, b| line_end(&app, *a).total_cmp(&line_end(&app, *b)))
+                .unwrap();
+            assert!(whole_line(&app, bounds(&app, scroll), lowest), "{scale}");
         }
     }
 
