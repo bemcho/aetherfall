@@ -22,6 +22,7 @@ use af_home::{
 use af_sim::trace::{hash_line, read_fixture};
 use bevy::{
     app::OnAppExitSystems,
+    ecs::component::Mutable,
     prelude::*,
     tasks::{IoTaskPool, Task, block_on, poll_once},
 };
@@ -524,7 +525,7 @@ fn forget_the_old_month(world: &mut World) {
     reset::<FlyQueue>(world);
 }
 
-fn reset<R: Resource + Default>(world: &mut World) {
+fn reset<R: Resource<Mutability = Mutable> + Default>(world: &mut World) {
     if let Some(mut kept) = world.get_resource_mut::<R>() {
         *kept = R::default();
     }

@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(
             opened,
             Opened::Loaded {
-                path,
+                path: path.clone(),
                 hash: sim.state_hash()
             }
         );
