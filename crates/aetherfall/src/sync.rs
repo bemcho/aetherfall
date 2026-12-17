@@ -1797,7 +1797,7 @@ mod tests {
         use bevy::{input::ButtonState, window::PrimaryWindow};
 
         let scratch = Scratch::new("figures-pick");
-        let select = |distance_m, figures| {
+        let select = |distance_m, figures: bool| {
             let mut app = projected_squad(&scratch, UVec2::new(1280, 720));
             app.world_mut().write_message(LookAt {
                 x_m: -601.,
