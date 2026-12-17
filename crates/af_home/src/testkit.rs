@@ -1,6 +1,7 @@
 use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     data::HomeData,
+    events,
     ids::{BenchId, PerFaction, PlotId},
     jobs::JobChoice,
     ledger::{Away, AwayReason, HomeState, Ledger},
@@ -167,10 +168,20 @@ pub fn to_covenant(sim: &mut HomeSim, area: Area, report: WeighingReport) {
     act_accepted(sim, HomeAction::Dismiss(Prompt::Say));
 }
 
-/// Runs with no commands until the clock stops, and panics unless "Close the Month" is open.
+/// Runs to the close, answering each event card with `quiet_answer`, and panics unless "Close the
+/// Month" is open there.
 pub fn run_to_close(sim: &mut HomeSim) {
+    run_on_to_close(sim, |_| {});
+}
+
+/// `run_to_close`, pushing every answer on `log`, so the log replays to the close.
+pub fn run_to_close_logged(sim: &mut HomeSim, log: &mut HomeLog) {
+    run_on_to_close(sim, |answer| log.push(answer));
+}
+
+fn run_on_to_close(sim: &mut HomeSim, answered: impl FnMut(HomeCommand)) {
     let close_dawn = dawn_of(sim.data().clock.month_days + 1);
-    run_to_block(sim, close_dawn.saturating_sub(sim.tick()) + 1);
+    run_answering(sim, close_dawn + 1, answered);
     assert!(
         sim.ledger().prompts.contains(&Prompt::Close),
         "home blocked at tick {} before the close: {:?}",
@@ -218,6 +229,79 @@ pub fn build(use_id: &str) -> HomeAction {
 /// Whether the step at `tick` raised `event`.
 pub fn at(events: &[(HomeTick, HomeEvent)], tick: HomeTick, event: &HomeEvent) -> bool {
     events.contains(&(tick, event.clone()))
+}
+
+/// The "quiet" answer to the open event card, for tests that are not about events; `None` with no
+/// card open. The five cost 120 Aether in all, and give Old script's 2 bench-days to the oldest
+/// running project; Hearth and Guard are what they were by day 40 (V2 L1570 to L1576; HA 3.19).
+pub fn quiet_answer(sim: &HomeSim) -> Option<HomeAction> {
+    let ledger = sim.ledger();
+    let id = ledger.prompts.iter().find_map(|prompt| match prompt {
+        Prompt::Event { id } => Some(id),
+        _ => None,
+    })?;
+    let (choice, project) = match id.as_str() {
+        "proof-hall-failure" => ("pay", None),
+        "fever-on-a-terrace" => ("courier", None),
+        "mist-net-tear" => ("leave", None),
+        "lantern-bloom" => ("pass", None),
+        "old-script-found" => ("give", events::running_projects(ledger).into_iter().min()),
+        unknown => panic!("no quiet answer to event {unknown:?}"),
+    };
+    Some(HomeAction::AnswerEvent {
+        id: id.clone(),
+        choice: choice.to_owned(),
+        bench: None,
+        project,
+    })
+}
+
+/// Gives the open event card its `quiet_answer` at the held tick, so the clock runs on from there,
+/// and returns the command; `None` with no card open.
+pub fn answer_quietly(sim: &mut HomeSim) -> Option<HomeCommand> {
+    let command = HomeCommand {
+        tick: sim.tick(),
+        action: quiet_answer(sim)?,
+    };
+    sim.apply_held(std::slice::from_ref(&command));
+    let refused = refusal(sim.events());
+    assert_eq!(refused, None, "the quiet {command:?} was refused");
+    Some(command)
+}
+
+/// As `run_to_tick`, giving each event card its `quiet_answer`: no card is open at the end.
+pub fn run_quietly_to_tick(sim: &mut HomeSim, tick: HomeTick) {
+    run_on_to_tick(sim, tick, |_| {});
+}
+
+/// `run_quietly_to_tick`, pushing every answer on `log`.
+pub fn run_quietly_to_tick_logged(sim: &mut HomeSim, log: &mut HomeLog, tick: HomeTick) {
+    run_on_to_tick(sim, tick, |answer| log.push(answer));
+}
+
+pub fn run_quietly_to_dawn(sim: &mut HomeSim, day: Day) {
+    run_quietly_to_tick(sim, dawn_of(day));
+}
+
+fn run_on_to_tick(sim: &mut HomeSim, tick: HomeTick, answered: impl FnMut(HomeCommand)) {
+    run_answering(sim, tick, answered);
+    if sim.tick() < tick {
+        assert_the_clock_runs(sim);
+    }
+}
+
+/// Steps to `tick`, handing each event card's quiet answer to `answered`. Any other prompt that
+/// holds the clock ends it early, as a closed Month does.
+fn run_answering(sim: &mut HomeSim, tick: HomeTick, mut answered: impl FnMut(HomeCommand)) {
+    loop {
+        while let Some(answer) = answer_quietly(sim) {
+            answered(answer);
+        }
+        if sim.tick() >= tick || sim.blocked() || sim.ledger().closed {
+            return;
+        }
+        sim.step(&[]);
+    }
 }
 
 /// Opens the card of event `id` now, for tests that need a card off its day (HA 3.19).
@@ -306,15 +390,18 @@ pub fn dismiss_start_card(sim: &mut HomeSim) {
 /// never moves again.
 pub fn run_to_tick(sim: &mut HomeSim, tick: HomeTick) {
     while sim.tick() < tick {
-        assert!(!sim.ledger().closed, "month closed at tick {}", sim.tick());
-        assert!(
-            !sim.blocked(),
-            "home blocked at tick {}: {:?}",
-            sim.tick(),
-            sim.ledger().prompts
-        );
+        assert_the_clock_runs(sim);
         sim.step(&[]);
     }
+}
+fn assert_the_clock_runs(sim: &HomeSim) {
+    assert!(!sim.ledger().closed, "month closed at tick {}", sim.tick());
+    assert!(
+        !sim.blocked(),
+        "home blocked at tick {}: {:?}",
+        sim.tick(),
+        sim.ledger().prompts
+    );
 }
 pub fn run_to_dawn(sim: &mut HomeSim, day: Day) {
     run_to_tick(sim, dawn_of(day));

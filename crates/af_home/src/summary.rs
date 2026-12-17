@@ -243,7 +243,7 @@ mod tests {
         sim::{HomeSetup, HomeSim},
         testkit::{
             act, act_nothing, build, carried, close, dismiss_start_card, home, home_with, refusal,
-            report, run_to_close, run_to_dawn, to_covenant,
+            report, run_quietly_to_dawn, run_to_close, to_covenant,
         },
     };
     use af_cards::testkit::test_pack;
@@ -445,7 +445,7 @@ mod tests {
             },
         };
         assert_accepted(&mut sim, ready_season_board);
-        run_to_dawn(&mut sim, 31);
+        run_quietly_to_dawn(&mut sim, 31);
         act_nothing(&mut sim); // the dawn step of day 31
         assert_accepted(&mut sim, build("PLA-2c.People"));
         assert_accepted(&mut sim, build("PLA-2c.Planet"));

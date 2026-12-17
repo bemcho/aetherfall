@@ -1,4 +1,8 @@
-use af_home::trace::HOME_LAYOUT_VERSION;
+use af_home::{
+    testkit,
+    time::dawn_of,
+    trace::{HOME_LAYOUT_VERSION, HomeLog},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -68,6 +72,14 @@ impl Drop for Scratch {
 /// The fixture log cut before its first command, so the start card stays up at tick 1.
 fn log_that_never_dismisses_the_start_card() -> String {
     read("log").lines().take(2).collect::<Vec<_>>().join("\n")
+}
+/// The fixture log played on to the dawn of day 46, with the five events answered quietly.
+fn log_of_the_whole_month() -> String {
+    let mut log = HomeLog::from_text(&read("log")).unwrap();
+    let mut sim = testkit::home();
+    testkit::dismiss_start_card(&mut sim);
+    testkit::run_quietly_to_tick_logged(&mut sim, &mut log, dawn_of(46));
+    log.to_text()
 }
 fn changed_hashes() -> String {
     let mut text = read("hashes");
@@ -175,7 +187,9 @@ fn home_run_of_a_log_with_other_data_warns_and_runs() {
 }
 #[test]
 fn home_run_summary_reads_the_end_of_the_month() {
-    let (out, _) = check(&mut run(&fixture("log")), 0);
+    let dir = Scratch::new();
+    let log = dir.write("log", &log_of_the_whole_month());
+    let (out, _) = check(&mut run(&log), 0);
     expect_summary(&out, "home run: tick 10800, day 46, Dawn, hash ");
 }
 #[test]
@@ -195,6 +209,7 @@ fn home_run_summary_appends_the_month_summary_once_closed() {
     );
     expect_summary(&out, "home run: tick 10801, day 46, Dawn, hash ");
     // M14 Task 10 Step 6: the 14 lines of the Month's summary, then M16 Task 7's three (HA 3.12).
+    // The purse has paid the 120 of the quiet answers (V2 L1570 to L1576).
     assert_eq!(
         summary_after_run_line(&out),
         [
@@ -205,8 +220,8 @@ fn home_run_summary_appends_the_month_summary_once_closed() {
             "summary: accord 50 50",
             "summary: aim hearth 57 of 58 missed",
             "summary: aim guard 61 of 60 met",
-            "summary: aim purse 1030 of 300 met",
-            "summary: aether 1030",
+            "summary: aim purse 910 of 300 met",
+            "summary: aether 910",
             "summary: dissents tidewardens 0 ironcrown 1",
             "summary: hands tidewardens 2 ironcrown 3",
             "summary: notes PLA 3",
