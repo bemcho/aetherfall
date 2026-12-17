@@ -2009,7 +2009,7 @@ fn measure_rows(start: &Measures, end: &Measures, text: &HomeText) -> [String; 3
     ]
 }
 
-/// "Hearth 58 or more: 57, missed"; "300 Aether in the purse: 1030, met" (V2 L1552).
+/// "Hearth 58 or more: 57, missed"; "300 Aether in the purse: 910, met" (V2 L1552).
 fn aim_result_line(a: &AimResult, text: &HomeText) -> String {
     format!(
         "{}: {}, {}",
@@ -3605,7 +3605,7 @@ mod tests {
         // Owner decision 2026-12-15 (R-HALL): Bench 1 keeps its question, Bench 2 is free.
         let mut sim = day16(Some(test_pack()));
         ask(&mut sim, "weather");
-        testkit::run_to_tick(&mut sim, af_home::time::dusk_of(20) + 1);
+        testkit::run_quietly_to_tick(&mut sim, af_home::time::dusk_of(20) + 1);
         let p = bench_panel(&sim, &HomeText::builtin().unwrap()).unwrap();
         assert_eq!(p.title, "Bench 2 is free");
         assert_eq!(labels(&p.rows[0]), ["Keep its job", "Idle"]);
@@ -3631,7 +3631,7 @@ mod tests {
     #[test]
     fn the_panel_says_both_benches_are_free_only_when_both_are_idle() {
         let mut sim = day16(Some(test_pack()));
-        testkit::run_to_tick(&mut sim, af_home::time::dusk_of(20) + 1); // the nets round ended
+        testkit::run_quietly_to_tick(&mut sim, af_home::time::dusk_of(20) + 1); // the nets round ended
         let p = bench_panel(&sim, &HomeText::builtin().unwrap()).unwrap();
         assert_eq!(p.title, "Both Benches are free");
         assert_eq!(
@@ -3882,10 +3882,10 @@ mod tests {
                 "Aims",
                 "Hearth 58 or more: 57, missed",
                 "Guard 60 or more: 61, met",
-                "300 Aether in the purse: 1030, met",
-                "Aether: 1030",
+                "300 Aether in the purse: 910, met",
+                "Aether: 910",
             ]
-        );
+        ); // its purse has paid the 120 of the quiet answers (V2 L1570 to L1576)
     }
 
     /// `free_use_close`'s summary as if its Month had proved `test:w1`.
@@ -4077,7 +4077,7 @@ mod tests {
 
     #[test]
     fn every_story_box_fits_and_names_its_speaker() {
-        // Architect's call A18-5: the 60 words V3 L6008 allows a lead.
+        // Architect's call A18-5: the 60 words V3 L2033 allows a lead.
         const STORY_BOX_MAX_WORDS: usize = 60;
         let t = HomeText::builtin().unwrap();
         // The longest value each placeholder can take.

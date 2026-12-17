@@ -409,7 +409,7 @@
     "summary_card.mark_none": (text: "Mark: none", source: "V2 L1553 'the Mark or \"none\"'"),
     "summary_card.tally": (text: "Tally line: {head}", draft: true, source: "V2 L1553, L2073"),
     "summary_card.tally_none": (text: "Tally line: none", draft: true, source: "M18 Task 5, a Month without a Weighing"),
-    "summary_card.soundings": (text: "Soundings built: {built} of 3", source: "V3 L6014; HA H37"),
+    "summary_card.soundings": (text: "Soundings built: {built} of 3", source: "V3 L6061; HA H37"),
     "summary_card.quit": (text: "Quit", source: "HA H15"),
     "tallis_speaker": (text: "Dr. Imre Tallis", source: "V2 L5999"),
     "tallis": (text: "Under the plaster of the Tally Wall, Dr. Tallis has found older names.", source: "V2 L5635, L6203"),
