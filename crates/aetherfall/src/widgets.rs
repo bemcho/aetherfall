@@ -13,6 +13,7 @@ use bevy::{
         pointer::PointerButton,
     },
     prelude::*,
+    text::{Justify, LineBreak, TextLayout},
     transform::TransformSystems,
     ui::{ComputedUiRenderTargetInfo, InteractionDisabled, Pressed, UiScale, UiSystems},
     ui_widgets::Button,
@@ -22,8 +23,9 @@ use crate::{
     AppState,
     ui_feedback::{Interactive, Lift, LiftVisual, ReduceMotion, Skin, Tween, UiFeedbackSystems},
     ui_theme::{
-        ACTION_HEIGHT_PX, ACTION_TEXT_PX, ButtonLook, ButtonState, CONTROL_LABEL_PADDING,
-        Elevation, MOTION_QUICK, PRESS_SINK_PX, UiFont, UiTheme,
+        ACTION_HEIGHT_PX, ACTION_TEXT_PX, BADGE_HIGHLIGHT, BADGE_TEXT_PX, ButtonLook, ButtonState,
+        CONTROL_LABEL_PADDING, Elevation, MOTION_QUICK, PRESS_SINK_PX, RADIUS_BUTTON_PX, UiFont,
+        UiTheme,
     },
 };
 
@@ -126,6 +128,68 @@ pub fn label(
         TextColor(colour),
         TextLayout::no_wrap(),
         Pickable::IGNORE,
+    )
+}
+
+pub(crate) fn wrapped_label(
+    theme: &UiTheme,
+    text: impl Into<String>,
+    size: f32,
+    role: UiFont,
+    colour: Color,
+) -> impl Bundle {
+    (
+        Text::new(text),
+        theme.font(role, size),
+        TextColor(colour),
+        TextLayout::new(Justify::Left, LineBreak::WordOrCharacter),
+        Node {
+            min_width: px(0),
+            max_width: percent(100),
+            ..default()
+        },
+        Pickable::IGNORE,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BadgeFill {
+    Slate,
+    Tint(Color),
+}
+
+pub(crate) fn badge(theme: &UiTheme, text: &str, fill: BadgeFill) -> impl Bundle {
+    let mut node = Node {
+        max_width: percent(100),
+        padding: CHIP_PADDING,
+        align_items: AlignItems::Center,
+        ..default()
+    };
+    let mut paint = Elevation::Chip.components(&mut node);
+    node.border_radius = BorderRadius::all(px(RADIUS_BUTTON_PX));
+    let (fill, ink) = match fill {
+        BadgeFill::Tint(fill) => {
+            let top = fill.mix(&Color::WHITE, BADGE_HIGHLIGHT);
+            paint.fill =
+                LinearGradient::to_bottom(vec![ColorStop::auto(top), ColorStop::auto(fill)])
+                    .in_color_space(InterpolationColorSpace::Srgba)
+                    .into();
+            (fill, UiTheme::ON_ACCENT)
+        }
+        BadgeFill::Slate => (UiTheme::PANEL_BG, UiTheme::PRIMARY_TEXT),
+    };
+    (
+        node,
+        paint,
+        BackgroundColor(fill),
+        Pickable::IGNORE,
+        children![wrapped_label(
+            theme,
+            text,
+            BADGE_TEXT_PX,
+            UiFont::BodyMedium,
+            ink
+        )],
     )
 }
 
@@ -932,6 +996,60 @@ mod tests {
         assert_eq!(world.get::<Text>(child).unwrap().0, "F9 for Rock City");
         assert_eq!(world.get::<Pickable>(child), Some(&Pickable::IGNORE));
         assert!(world.get::<BoxShadow>(child).is_none());
+    }
+
+    #[test]
+    fn badges_keep_the_chip_surface_and_readable_medium_text() {
+        let theme = theme("widget-badge");
+        let mut world = World::new();
+        let mut chip = Node::default();
+        let paint = Elevation::Chip.components(&mut chip);
+        for fill in [
+            BadgeFill::Slate,
+            BadgeFill::Tint(UiTheme::PEOPLE),
+            BadgeFill::Tint(UiTheme::SCIENCE),
+            BadgeFill::Tint(UiTheme::HORIZON),
+            BadgeFill::Tint(UiTheme::PLANET),
+        ] {
+            let face = world.spawn(badge(&theme, "Badge", fill));
+            let node = face.get::<Node>().unwrap();
+            assert_eq!(node.border, chip.border);
+            assert_eq!(node.border_radius, BorderRadius::all(px(7)));
+            assert_eq!(node.padding, CHIP_PADDING);
+            assert_eq!(face.get::<BoxShadow>(), Some(&paint.shadow));
+            assert_eq!(face.get::<BorderGradient>(), Some(&paint.border));
+            let gradient = face.get::<BackgroundGradient>().unwrap();
+            let background = face.get::<BackgroundColor>().unwrap().0;
+            let label = face.get::<Children>().unwrap()[0];
+            let [Gradient::Linear(linear)] = gradient.0.as_slice() else {
+                panic!("expected a linear badge gradient")
+            };
+            let ink = match fill {
+                BadgeFill::Slate => {
+                    assert_eq!(background, UiTheme::PANEL_BG);
+                    assert_eq!(gradient, &paint.fill);
+                    UiTheme::PRIMARY_TEXT
+                }
+                BadgeFill::Tint(colour) => {
+                    assert_eq!(background, colour);
+                    let [top, bottom] = linear.stops.as_slice() else {
+                        panic!("expected two stops")
+                    };
+                    assert_eq!(bottom.color, colour);
+                    assert!(top.color.to_linear().luminance() > colour.to_linear().luminance());
+                    UiTheme::ON_ACCENT
+                }
+            };
+            for stop in &linear.stops {
+                let a = stop.color.to_linear().luminance();
+                let b = ink.to_linear().luminance();
+                assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+            }
+            let font = world.get::<TextFont>(label).unwrap();
+            assert_eq!(font.font_size, FontSize::Px(12.0));
+            assert_eq!(font.font, theme.font(UiFont::BodyMedium, 12.0).font);
+            assert_eq!(world.get::<TextColor>(label).unwrap().0, ink);
+        }
     }
 
     #[test]

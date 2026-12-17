@@ -213,6 +213,20 @@ const fn rgb(hex: u32) -> Color {
 
 // Elevation.dc.html L22, L26, L34–38, L43, L51 and L57–64
 pub const RADIUS_PANEL_PX: f32 = 8.0; // L26
+pub(crate) const DIALOG_INSET_PX: f32 = dialogs::PANEL_INSET_PX; // Elevation.dc.html L58
+pub(crate) const DIALOG_TITLE_PX: f32 = dialogs::TITLE_PX; // Elevation.dc.html L179
+pub(crate) const DIALOG_TITLE_LINE_PX: f32 = 30.0; // Elevation.dc.html L179
+pub(crate) const CARD_INSET_PX: f32 = 16.0; // Elevation.dc.html L50
+pub(crate) const TITLE_TEXT_GAP_PX: f32 = 6.0; // Elevation.dc.html L131, L179
+pub(crate) const SECTION_GAP_PX: f32 = 12.0; // Owner 2026-12-17, between cards or text and action
+pub(crate) const ROW_ACTION_GAP_PX: f32 = 16.0; // Owner 2026-12-17, before a trailing button
+pub(crate) const BADGE_HIGHLIGHT: f32 = 0.15; // Owner 2026-12-17, lighten only the top
+pub(crate) const CARD_TITLE_PX: f32 = 17.0; // Elevation.dc.html L128
+pub(crate) const CARD_BODY_PX: f32 = UiTheme::HUD_SMALL_PX; // Elevation.dc.html L129, L131
+pub(crate) const CARD_BODY_LINE_PX: f32 = 19.0; // Elevation.dc.html L131
+pub(crate) const BADGE_TEXT_PX: f32 = 12.0; // Elevation.dc.html L66
+pub(crate) const CAPTION_PX: f32 = 12.0; // Elevation.dc.html L160
+pub(crate) const CAPTION_LINE_PX: f32 = 18.0; // Elevation.dc.html L160
 pub const RADIUS_BUTTON_PX: f32 = 7.0; // L34
 pub const PILL_RADIUS: BorderRadius = BorderRadius::MAX; // BRIEF L48 and AC49
 pub const SURFACE_BORDER_PX: f32 = 1.0; // L26, L34

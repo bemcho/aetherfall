@@ -31,13 +31,12 @@ source_sets='world
 europe
 both'
 
-# Screen points at 1280x720, as X:Y, derived from the layout code. To confirm on the first queued
-# run. The news panel is 600 px wide and 40% of the window high, 16 px above its bottom edge
-# (news_panel.rs panel_node): x 340-940, y 416-704.
-tree_wall=930:400       # table.ron TreeWall's footprint at the opening camera, as in walk_home_question.sh
+# At 1280x720 the 720x288 panel spans x 280-1000, y 416-704. The layout test
+# walk_home_news_and_europe_hit_the_fixed_controls_and_physorg checks the panel targets.
+tree_wall=930:400       # TreeWall above the panel's top edge
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
-panel_close=874:451     # news_panel.rs spawn_panel: the fixed title row's last node, x 833-916, y 429-473
-panel_column=640:584    # news_panel.rs NewsScroll: the scrolling column, x 353-927, y 477-691
+panel_close=934:463     # Close spans about x 892-975, y 441-485
+panel_column=640:590    # NewsScroll spans x 281-999, y 485-679
 pause_settings=640:386  # pause.rs MENU: the second row, y 364-408 in skeleton-pause.png
 # gt_settings screen.rs: Settings always opens on Display, whose panel is y 170-550; the Game tab's
 # panel is y 68-652, its rows and buttons each 78 px clear of their column's ends (scroll_clearance).
@@ -45,9 +44,8 @@ game_tab=797:204        # spawn_tabs: the fifth tab, x 765-830, y 187-221 on the
 next_source=876:232     # spawn_row: the first row's right arrow, x 864-889, y 219-245
 apply=640:483           # spawn_scrollable_rows: the full-width button, y 461-505
 
-# Wheel notches of 40 px (news_panel.rs SCROLL_LINE_PX): past the end of the digest, where the
-# scroll stops at the footer.
-scroll_to_credits=-30
+# X11 sends two 40 px lines per notch. Twenty notches exceed both scroll limits.
+scroll_to_credits=-20
 
 fail() {
     printf 'home-news-europe: %s\n' "$*" >&2
