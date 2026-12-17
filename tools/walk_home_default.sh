@@ -34,7 +34,7 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$save" "$home_dir"/save.bad*.ron \
 plain_launch() {
     ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-        -r 'Home ready' -i "$1" || fail "Dark Factory walk failed"
+        -r 'Home shown after' -i "$1" || fail "Dark Factory walk failed"
     ! grep -Eq '(^|[[:space:]])ERROR[[:space:]]|panicked at' "$log" || fail "an error in $log"
 }
 

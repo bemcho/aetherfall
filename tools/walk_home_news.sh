@@ -83,7 +83,7 @@ steps="$steps at:$news_switch drag:1:0:0:0.1 waitlog:Home\snews:\sswitched\soff\
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-news -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" -- \
+    -r 'Home shown after' -f -i "$steps" -- \
     --home --new --agent-playtest --no-sound
 
 require_text 'Home news: source set world'

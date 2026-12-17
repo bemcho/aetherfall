@@ -190,7 +190,7 @@ impl Drift {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
-enum LayerKind {
+pub(in crate::home) enum LayerKind {
     Storm,
     Island,
     Waterfall,
@@ -216,12 +216,12 @@ struct SkyUniform {
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 #[bind_group_data(LayerKind)]
-struct SkyMaterial {
+pub(in crate::home) struct SkyMaterial {
     #[uniform(0)]
     layer: SkyUniform,
     #[texture(1)]
     #[sampler(2)]
-    clouds: Option<Handle<Image>>,
+    pub(in crate::home) clouds: Option<Handle<Image>>,
     kind: LayerKind,
 }
 
@@ -373,8 +373,36 @@ fn fresh_sky_press(mut keys: MessageReader<KeyboardInput>) -> bool {
     pressed
 }
 
-fn open_sky(mut commands: Commands, deck: Res<SkyDeckAltitude>, assets: SkyAssets) {
-    spawn_sky(&mut commands, assets, deck.0);
+pub(in crate::home) fn painting_pending(world: &mut World) -> bool {
+    world
+        .query::<(&StormBackdrop, &MeshMaterial3d<SkyMaterial>)>()
+        .iter(world)
+        .any(|(backdrop, handle)| {
+            backdrop.painting.as_ref().is_some_and(|image| {
+                !world
+                    .resource::<AssetServer>()
+                    .load_state(image.id())
+                    .is_failed()
+                    && world
+                        .resource::<Assets<SkyMaterial>>()
+                        .get(&handle.0)
+                        .is_none_or(|material| material.clouds.as_ref() != Some(image))
+            })
+        })
+}
+
+fn open_sky(
+    mut commands: Commands,
+    deck: Res<SkyDeckAltitude>,
+    assets: SkyAssets,
+    mut painting: Local<Option<Handle<Image>>>,
+) {
+    // Rock City returns with the sky on. Keep the painting resident through battle
+    // so bind_cloud_art can supply it in the first PostUpdate of the new visit.
+    if assets.images.is_some() && painting.is_none() {
+        *painting = Some(assets.server.load(CLOUD_ART));
+    }
+    spawn_sky(&mut commands, assets, deck.0, painting.clone());
 }
 
 fn toggle_sky(
@@ -394,17 +422,23 @@ fn toggle_sky(
         commands.entity(root).despawn();
         info!("Home sky disabled");
     } else {
-        spawn_sky(&mut commands, assets, deck.0);
+        let painting = assets
+            .images
+            .as_ref()
+            .map(|_| assets.server.load(CLOUD_ART));
+        spawn_sky(&mut commands, assets, deck.0, painting);
         info!("Home sky enabled");
     }
 }
 
-fn spawn_sky(commands: &mut Commands, assets: SkyAssets, deck_m: f32) {
-    // The backdrop owns the painting until F6 or Home exit. Headless
-    // wiring tests can still exercise the sky without an image loader.
+fn spawn_sky(
+    commands: &mut Commands,
+    assets: SkyAssets,
+    deck_m: f32,
+    painting: Option<Handle<Image>>,
+) {
     let mut meshes = assets.meshes;
     let mut materials = assets.materials;
-    let painting = assets.images.map(|_| assets.server.load(CLOUD_ART));
     let root = commands
         .spawn((
             Name::new("Table sky"),
@@ -822,6 +856,85 @@ mod tests {
             assert!(meshes.into_iter().all(|id| assets.get(id).is_none()));
             assert_eq!(world.query::<&DepthPrepass>().iter(world).count(), 0);
         }
+    }
+
+    #[test]
+    fn first_frame_back_projects_place_labels_and_uses_the_resident_painting() {
+        use crate::home::scene::PlaceLabel;
+        use bevy::camera::RenderTargetInfo;
+
+        let scratch = Scratch::new("sky-first-return");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
+            app.init_asset::<bevy::audio::AudioSource>();
+            app.add_systems(
+                Update,
+                |mut cameras: Query<(&mut Camera, &Projection), Added<Camera3d>>| {
+                    for (mut camera, projection) in &mut cameras {
+                        camera.computed.target_info = Some(RenderTargetInfo {
+                            physical_size: UVec2::new(1920, 1080),
+                            scale_factor: 1.0,
+                        });
+                        camera.computed.clip_from_view = projection.get_clip_from_view();
+                    }
+                },
+            );
+        });
+        app.update();
+        let world = app.world_mut();
+        let painting = world
+            .query::<&StormBackdrop>()
+            .single(world)
+            .unwrap()
+            .painting
+            .as_ref()
+            .unwrap()
+            .id();
+        world
+            .resource_mut::<Assets<Image>>()
+            .insert(painting, Image::default())
+            .unwrap();
+        // Supply the first visit's layout in this windowless app.
+        for mut node in world
+            .query_filtered::<&mut ComputedNode, With<PlaceLabel>>()
+            .iter_mut(world)
+        {
+            node.unrounded_size = Vec2::new(76.0, 24.0);
+            node.inverse_scale_factor = 1.0;
+        }
+        app.update();
+        tap(&mut app, KeyCode::F9);
+        for _ in 0..3 {
+            app.update();
+        }
+        key(&mut app, KeyCode::F9, ButtonState::Pressed);
+        app.update();
+        let world = app.world_mut();
+        let sky = world
+            .query_filtered::<&MeshMaterial3d<SkyMaterial>, With<StormBackdrop>>()
+            .single(world)
+            .unwrap();
+        let material = world.resource::<Assets<SkyMaterial>>().get(&sky.0).unwrap();
+        assert_eq!(material.clouds.as_ref().map(Handle::id), Some(painting));
+        assert_eq!(material.layer.daylight.to_bits(), 1.0_f32.to_bits());
+        let camera = world
+            .query_filtered::<&Camera, With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        assert!(
+            matches!(camera.clear_color, ClearColorConfig::Custom(color) if color == crate::camera::SKY)
+        );
+        let placed = world
+            .query_filtered::<(&Node, &Visibility), With<PlaceLabel>>()
+            .iter(world)
+            .filter(|(node, visibility)| {
+                **visibility == Visibility::Inherited
+                    && matches!((node.left, node.top), (Val::Px(_), Val::Px(_)))
+            })
+            .count();
+        assert!(
+            placed > 1,
+            "expected projected labels on the F9 press frame"
+        );
     }
 
     #[test]

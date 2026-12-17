@@ -47,7 +47,7 @@ steps="$steps sleep:1 shot:lamp-and-board"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-say -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" "$@" -- \
+    -r 'Home shown after' -f -i "$steps" "$@" -- \
     --home --continue --home-save "$save" --speed 4 --no-sound
 
 # Fails the walk unless game log $1 has a line containing the fixed text $2.
@@ -84,7 +84,7 @@ printf 'home-say: Say card, Bench panel, 3x, rings 29 and 28; quit save tick %s 
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-say-reload -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i 'waitlog:Home\s[0-9]+:\sloaded\s:60 sleep:2 shot:reloaded' "$@" -- \
+    -r 'Home shown after' -f -i 'waitlog:Home\s[0-9]+:\sloaded\s:60 sleep:2 shot:reloaded' "$@" -- \
     --home --continue --home-save "$save" --no-sound
 
 # The reload opens the quit save's exact state, paused, so its own quit save names the same state.

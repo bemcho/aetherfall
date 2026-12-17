@@ -26,6 +26,7 @@ mod art {
     )]
     mod pilot;
     pub(super) mod registration;
+    pub(super) mod sky;
     pub(super) mod surface;
 }
 mod audio;
@@ -34,6 +35,8 @@ pub mod covenant_scene;
 mod crowd;
 pub mod layout;
 mod light;
+mod picture;
+pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
 pub mod save_slot;
@@ -199,11 +202,13 @@ pub fn add_home(app: &mut App, flags: &Flags) {
             driver::add_save_writer(app);
         }
     }
+    picture::add(app, flags);
     app.insert_resource(mode)
         .add_systems(OnEnter(AppState::Home), spawn_home)
         .configure_sets(
             FixedUpdate,
             HomeSystems::Step
+                .run_if(not(any_with_component::<crate::scene::HomeCover>))
                 .run_if(in_state(AppState::Home))
                 .run_if(not(previewing)),
         )
@@ -213,7 +218,12 @@ pub fn add_home(app: &mut App, flags: &Flags) {
                 .chain()
                 .run_if(in_state(AppState::Home)),
         )
-        .configure_sets(Update, HomeSystems::Input.run_if(not(previewing)));
+        .configure_sets(
+            Update,
+            HomeSystems::Input
+                .run_if(not(previewing))
+                .run_if(not(any_with_component::<crate::scene::HomeCover>)),
+        );
     if flags.agent_playtest {
         app.add_systems(
             Update,
@@ -326,7 +336,6 @@ fn spawn_home(
     );
     commands.entity(geometry).insert(HomeScene);
     commands.entity(labels).insert((HomeScene, RockCityView));
-    info!("Home ready");
 }
 
 /// The key hint chip of one scene: its words, their size and its corner.

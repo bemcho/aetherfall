@@ -50,10 +50,6 @@ use crate::{
     widgets::{CHIP_PADDING, PANEL_MARGIN_PX, WorldAnchor, WorldAnchorExclusion},
 };
 
-// Test the recovered sky while runtime registration waits for the Table art.
-#[path = "art/sky.rs"]
-mod sky;
-
 fn scene(app: &App) -> AppState {
     *app.world().resource::<State<AppState>>().get()
 }

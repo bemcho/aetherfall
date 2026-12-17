@@ -1,8 +1,9 @@
-//! Hide the first battle frames while the renderer prepares the islands.
+//! Hide the first frames of each view until the renderer has its picture.
 
 use std::time::Duration;
 
 use bevy::{
+    asset::UntypedAssetId,
     pbr::PreparedMaterial,
     prelude::*,
     render::{
@@ -15,19 +16,51 @@ use bevy::{
 };
 
 use super::{DeckPlate, deck::PendingAtlas};
-use crate::{AppState, camera::SKY};
+use crate::{
+    AppState,
+    camera::SKY,
+    home::{self, HomeMode},
+};
 
 const LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Component)]
 pub(super) struct Cover {
+    view: View,
     started: Duration,
     atlas_clear: bool,
     pub(super) uploaded: Option<AssetId<Image>>,
 }
 
-#[derive(Resource)]
-struct PictureReady;
+#[derive(Component)]
+pub(crate) struct HomeCover;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Home,
+    Battle,
+}
+
+impl View {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Battle => "Battle",
+        }
+    }
+
+    fn shown(self, elapsed: Duration, mode: HomeMode) {
+        // Live Home logs ready before its start-card event. Rock City's walks
+        // take input directly from this marker, including the sky walk.
+        if self == Self::Home && mode == HomeMode::RockCity {
+            info!("Home ready");
+        }
+        info!("{} shown after {} ms", self.name(), elapsed.as_millis());
+    }
+}
+
+#[derive(Resource, Default)]
+struct PictureReady(Vec<View>);
 
 pub(super) fn add_cover(app: &mut App) {
     let Some(render) = app.get_sub_app_mut(RenderApp) else {
@@ -39,22 +72,36 @@ pub(super) fn add_cover(app: &mut App) {
             .before(RenderUiSystems::ExtractChanges)
             .run_if(|cover: Extract<Query<(), With<Cover>>>| !cover.is_empty()),
     );
-    app.add_systems(OnEnter(AppState::Match), show)
+    app.init_resource::<PictureReady>()
+        .add_systems(OnEnter(AppState::Match), show)
+        .add_systems(OnEnter(AppState::Home), show)
         .add_systems(Last, expire);
 }
 
-fn show(mut commands: Commands, time: Res<Time<Real>>, ready: Option<Res<PictureReady>>) {
-    if ready.is_some() {
-        info!("Battle shown after 0 ms");
+fn show(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    state: Res<State<AppState>>,
+    mode: Res<HomeMode>,
+    ready: Res<PictureReady>,
+) {
+    let (view, layer) = match state.get() {
+        AppState::Home => (View::Home, i32::MAX),
+        AppState::Match => (View::Battle, 2),
+        _ => return,
+    };
+    if ready.0.contains(&view) {
+        view.shown(Duration::ZERO, *mode);
         return;
     }
-    commands.spawn((
+    let mut node = commands.spawn((
         Cover {
+            view,
             started: time.elapsed(),
             atlas_clear: false,
             uploaded: None,
         },
-        DespawnOnExit(AppState::Match),
+        DespawnOnExit(*state.get()),
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),
@@ -62,23 +109,37 @@ fn show(mut commands: Commands, time: Res<Time<Real>>, ready: Option<Res<Picture
             ..default()
         },
         BackgroundColor(SKY),
-        GlobalZIndex(2),
+        GlobalZIndex(layer),
         Pickable::IGNORE,
         FocusPolicy::Pass,
     ));
+    if view == View::Home {
+        node.insert(HomeCover);
+    }
 }
 
-fn expire(mut commands: Commands, time: Res<Time<Real>>, covers: Query<(Entity, &Cover)>) {
+fn expire(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    mode: Res<HomeMode>,
+    covers: Query<(Entity, &Cover)>,
+) {
     for (entity, cover) in &covers {
         if time.elapsed() - cover.started >= LIMIT {
-            warn!("Battle loading cover expired after {LIMIT:?}");
+            warn!(
+                "{} loading cover expired after {LIMIT:?}",
+                cover.view.name()
+            );
+            if cover.view == View::Home {
+                cover.view.shown(time.elapsed() - cover.started, *mode);
+            }
             commands.entity(entity).despawn();
         }
     }
 }
 
 // Extraction sees the completed render frame even with pipelined rendering.
-// Remove the cover before UI extraction so this frame already shows the battle.
+// Remove the cover before UI extraction so this frame already shows the scene.
 fn check_renderer(
     mut main: ResMut<MainWorld>,
     pipelines: Res<PipelineCache>,
@@ -98,37 +159,62 @@ fn check_picture(
     world: &mut World,
     pipelines_ready: bool,
     uploaded: impl Fn(AssetId<Image>) -> bool,
-    prepared: impl Fn(AssetId<Mesh>, AssetId<StandardMaterial>) -> bool,
+    prepared: impl Fn(AssetId<Mesh>, UntypedAssetId) -> bool,
 ) {
+    let Ok((entity, cover)) = world.query::<(Entity, &Cover)>().single(world) else {
+        return;
+    };
+    let (view, started, atlas_clear) = (cover.view, cover.started, cover.atlas_clear);
+    let (drawable, pending, atlas) = match view {
+        View::Home => {
+            let pending = home::picture_pending(world);
+            (
+                home::picture_prepared(world, uploaded, prepared),
+                pending,
+                None,
+            )
+        }
+        View::Battle => {
+            let atlas = world
+                .query::<&PendingAtlas>()
+                .iter(world)
+                .next()
+                .map(|atlas| atlas.0.id());
+            (
+                plates_prepared(world, prepared),
+                atlas.is_some(),
+                atlas.filter(|&id| uploaded(id)),
+            )
+        }
+    };
+    // On the extraction that replaces a plain material the renderer can
+    // still report its previous version, especially for in-place changes.
+    if drawable && pipelines_ready && !pending && atlas_clear {
+        let elapsed = world.resource::<Time<Real>>().elapsed() - started;
+        view.shown(elapsed, *world.resource::<HomeMode>());
+        world.resource_mut::<PictureReady>().0.push(view);
+        world.despawn(entity);
+    } else {
+        let mut cover = world.get_mut::<Cover>(entity).unwrap();
+        cover.atlas_clear = !pending;
+        cover.uploaded = atlas;
+    }
+}
+
+fn plates_prepared(
+    world: &mut World,
+    prepared: impl Fn(AssetId<Mesh>, UntypedAssetId) -> bool,
+) -> bool {
     let mut plates = world.query_filtered::<
         (Option<&Mesh3d>, Option<&MeshMaterial3d<StandardMaterial>>),
         With<DeckPlate>,
     >();
     let mut plates = plates.iter(world).peekable();
-    let all_prepared = plates.peek().is_some()
+    plates.peek().is_some()
         && plates.all(|plate| match plate {
-            (Some(mesh), Some(material)) => prepared(mesh.0.id(), material.0.id()),
+            (Some(mesh), Some(material)) => prepared(mesh.0.id(), material.0.id().untyped()),
             _ => false,
-        });
-    let pending = world
-        .query::<&PendingAtlas>()
-        .iter(world)
-        .next()
-        .map(|atlas| atlas.0.id());
-    let Ok((entity, mut cover)) = world.query::<(Entity, &mut Cover)>().single_mut(world) else {
-        return;
-    };
-    // The first extraction without PendingAtlas can still see the plain material.
-    if all_prepared && pipelines_ready && pending.is_none() && cover.atlas_clear {
-        let started = cover.started;
-        let elapsed = world.resource::<Time<Real>>().elapsed() - started;
-        info!("Battle shown after {} ms", elapsed.as_millis());
-        world.insert_resource(PictureReady);
-        world.despawn(entity);
-    } else {
-        cover.atlas_clear = pending.is_none();
-        cover.uploaded = pending.filter(|&id| uploaded(id));
-    }
+        })
 }
 
 #[cfg(test)]
@@ -138,7 +224,7 @@ mod tests {
     use super::*;
     use crate::{
         scene::DeckAtlas,
-        tests::{Scratch, game_app, key, launch_app_with, tap},
+        tests::{Scratch, game_app, key, launch_app_with, mouse, tap},
     };
 
     fn entities<T: Component>(world: &mut World) -> Vec<Entity> {
@@ -148,13 +234,185 @@ mod tests {
             .collect()
     }
 
+    fn mock_renderer(app: &mut App) {
+        app.init_asset::<AudioSource>();
+        app.insert_sub_app(RenderApp, SubApp::new());
+    }
+
+    fn extract_ready(world: &mut World) {
+        check_picture(world, true, |_| true, |_, _| true);
+    }
+
     fn preview(scratch: &Scratch) -> App {
-        let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
-            app.init_asset::<AudioSource>();
-            app.insert_sub_app(RenderApp, SubApp::new());
-        });
+        let mut app = launch_app_with(scratch, &["--rock-city"], mock_renderer);
         app.update();
+        // This app has no image loader. Let the painting reach its fallback.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while home::picture_pending(app.world_mut()) {
+            app.update();
+            assert!(std::time::Instant::now() < deadline);
+        }
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        assert!(entities::<Cover>(app.world_mut()).is_empty());
         app
+    }
+
+    #[test]
+    fn home_waits_for_mesh_material_texture_and_pipeline_then_shows_in_that_extraction() {
+        let scratch = Scratch::new("cover-home");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        let world = app.world_mut();
+        let [cover] = entities::<HomeCover>(world)[..] else {
+            panic!("expected the Home cover");
+        };
+        assert_eq!(
+            world.get::<BackgroundColor>(cover),
+            Some(&BackgroundColor(SKY))
+        );
+        let (mesh, handle) = world
+            .query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(world)
+            .next()
+            .unwrap();
+        let (mesh, material) = (mesh.0.id(), handle.0.id());
+        extract_ready(world);
+        check_picture(world, true, |_| true, |id, _| id != mesh);
+        assert_eq!(entities::<Cover>(world), [cover]);
+        check_picture(world, true, |_| true, |_, id| id != material.untyped());
+        assert_eq!(entities::<Cover>(world), [cover]);
+        let texture = world.resource_mut::<Assets<Image>>().add(Image::default());
+        world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .get_mut(material)
+            .unwrap()
+            .normal_map_texture = Some(texture.clone());
+        check_picture(world, true, |id| id != texture.id(), |_, _| true);
+        assert_eq!(entities::<Cover>(world), [cover]);
+        check_picture(world, false, |_| true, |_, _| true);
+        assert_eq!(entities::<Cover>(world), [cover]);
+        extract_ready(world);
+        assert!(entities::<Cover>(world).is_empty());
+    }
+
+    #[test]
+    fn failed_painting_uses_the_procedural_sky_and_warm_home_skips_the_cover() {
+        let scratch = Scratch::new("cover-home-fallback");
+        let mut app = preview(&scratch);
+        enter(&mut app);
+        app.update();
+        key(&mut app, KeyCode::F9, ButtonState::Pressed);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+        assert!(entities::<Cover>(app.world_mut()).is_empty());
+    }
+
+    #[test]
+    fn home_expires_at_the_real_time_limit_without_marking_it_warm() {
+        use bevy::{
+            ecs::schedule::SingleThreadedExecutor,
+            log::tracing_subscriber::{self, util::SubscriberInitExt},
+        };
+        use std::fs;
+
+        let scratch = Scratch::new("cover-home-limit");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        app.edit_schedule(Last, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        let log = scratch.0.join("cover.log");
+        let _second_subscriber = tracing_subscriber::registry().set_default();
+        let _capture = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(fs::File::create(&log).unwrap())
+            .set_default();
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        let last = Duration::from_millis(1);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(LIMIT - last));
+        app.update();
+        assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(last));
+        app.update();
+        assert!(entities::<Cover>(app.world_mut()).is_empty());
+        assert!(app.world().resource::<PictureReady>().0.is_empty());
+        let lines = fs::read_to_string(log).unwrap();
+        assert!(
+            lines.lines().any(|line| line.contains("WARN")
+                && line.ends_with("Home loading cover expired after 3s"))
+        );
+        assert!(lines.contains("Home shown after 3000 ms"));
+    }
+
+    #[test]
+    fn agent_quit_still_works_while_home_is_covered() {
+        let scratch = Scratch::new("cover-home-quit");
+        let mut app = launch_app_with(
+            &scratch,
+            &["--rock-city", "--agent-playtest"],
+            mock_renderer,
+        );
+        app.update();
+        key(&mut app, KeyCode::F12, ButtonState::Pressed);
+        app.update();
+        assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
+    }
+
+    #[test]
+    fn covered_home_stops_a_running_month_and_discards_presses_even_across_release() {
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        use home::driver::{HomeGame, HomeSpeed};
+
+        let scratch = Scratch::new("cover-home-input");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        let mut sim = af_home::testkit::home();
+        af_home::testkit::start_day1(&mut sim);
+        let tick = sim.tick();
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.sim = sim;
+        game.speed = HomeSpeed::One;
+        key(&mut app, KeyCode::F9, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            200,
+        )));
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<HomeGame>().sim.tick(), tick);
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<MouseButton>>()
+                .pressed(MouseButton::Left)
+        );
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        assert!(entities::<Cover>(app.world_mut()).is_empty());
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::F9,
+            logical_key: Key::Dead(None),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: true,
+            window: Entity::PLACEHOLDER,
+        });
+        mouse(&mut app, MouseButton::Left, ButtonState::Released);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<MouseButton>>()
+                .just_released(MouseButton::Left)
+        );
+        key(&mut app, KeyCode::F9, ButtonState::Released);
+        app.update();
+        enter(&mut app);
     }
 
     fn enter(app: &mut App) {
@@ -201,7 +459,7 @@ mod tests {
         assert_eq!(entities::<Cover>(world), [cover]);
         check_picture(world, true, |_| true, |id, _| id != mesh);
         assert_eq!(entities::<Cover>(world), [cover]);
-        check_picture(world, true, |_| true, |_, id| id != material);
+        check_picture(world, true, |_| true, |_, id| id != material.untyped());
         assert_eq!(entities::<Cover>(world), [cover]);
         check_picture(world, false, |_| true, ready);
         assert_eq!(entities::<Cover>(world), [cover]);
