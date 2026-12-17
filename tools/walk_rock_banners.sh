@@ -43,8 +43,8 @@ banners = {
 }
 hall_edge = (1836, 507, 1884, 636)
 # The 1x UI stays centered at logical size when the window grows.
-resume_face = (size[0] // 2 - 110, size[1] // 2 - 48,
-               size[0] // 2 + 110, size[1] // 2 - 17)
+resume_face = (size[0] // 2 - 110, size[1] // 2 - 89,
+               size[0] // 2 + 110, size[1] // 2 - 58)
 phases = {"home": 4, "paused": 3, "resumed": 4}
 manual_review = "MANUAL VISUAL REVIEW REQUIRED"
 
@@ -339,7 +339,7 @@ frame='at:3200:1400 sleep:1'
 home='shot:home-1 sleep:0.8 shot:home-2 sleep:1.1 shot:home-3 sleep:1.3 shot:home-4'
 pause='key:Escape:0.2 sleep:1 shot:paused-1 sleep:1 shot:paused-2 sleep:1 shot:paused-3'
 resume='key:Escape:0.2 sleep:1 shot:resumed-1 sleep:0.8 shot:resumed-2 sleep:1.1 shot:resumed-3 sleep:1.3 shot:resumed-4'
-quit='key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
+quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 : > "$started"

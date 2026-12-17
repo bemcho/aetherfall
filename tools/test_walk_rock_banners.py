@@ -45,7 +45,7 @@ def draw_frame(
         draw.ellipse((2450, 383 + number * 4, 2550, 434 + number * 4), fill="white")
         draw.rectangle((51, 53, 162 + number * 7, 68), fill=gold)
         if show_pause:
-            draw.rectangle((1800, 1026, 2040, 1068), fill=gold)
+            draw.rectangle((1800, 985, 2040, 1027), fill=gold)
         for (name, (left, top, _, _)), hem in zip(CROPS.items(), hems, strict=True):
             if name == hide:
                 continue

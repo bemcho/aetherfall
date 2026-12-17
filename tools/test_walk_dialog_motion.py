@@ -17,8 +17,7 @@ OPEN_QUIT = [
     "at:0:0",
     "key:Escape:0.2",
     "sleep:1",
-    "key:Down:0.2",
-    "key:Down:0.2",
+    "key:Up:0.2",
     "key:Return:0.2",
     "sleep:2",
 ]

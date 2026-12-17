@@ -37,7 +37,11 @@ tree_wall=930:400       # TreeWall above the panel's top edge
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
 panel_close=934:463     # Close spans about x 892-975, y 441-485
 panel_column=640:590    # NewsScroll spans x 281-999, y 485-679
-pause_settings=640:386  # pause.rs MENU: the second row, y 364-408 in skeleton-pause.png
+# The Pause menu is centred in the window (gt_settings dialog.rs). From its top edge: border 1, padding
+# 24, the title 30, gap 22, then five rows of 44 with gaps of 12 (268), and the lower edge's 25. That is
+# 370 px, so it starts 185 above the middle. Settings, the fourth row, is centred 77 + 3 * 56 + 22 = 267
+# below the top edge: 82 px below the middle, 360 + 82 = 442.
+pause_settings=640:442
 # The Settings window, measured at 1280x720 in pictures of these very clicks. It opens on Display and
 # keeps its top edge and its tabs in place on every page.
 game_tab=790:48         # the fifth tab, x 758-822, y 32-64
