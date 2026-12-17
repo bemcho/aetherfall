@@ -14,6 +14,12 @@ SIZES = {"home-saves-large": (1920, 1080), "home-saves": (1280, 720), "home-save
 SHOTS = ("pause", "save-empty", "slot-saved", "ask-save", "load-list", "ask-load", "loaded-at-once",
          "loaded-3s", "ask-delete", "deleted")
 
+
+def shots(tag):
+    """The Save window scrolls in the small window only, which then shows its last slot too."""
+    return {*SHOTS, "save-last-slot"} if tag == "home-saves-small" else set(SHOTS)
+
+
 # Plays the game's part of one run: its log lines, its save files and the pictures. SAVES_FAULT names
 # the one thing that goes wrong.
 WALKER = r'''#!/usr/bin/env python3
@@ -103,26 +109,42 @@ if fault == "panic":
     print("thread 'main' panicked at x.rs:1", file=log, flush=True)
 width, height = map(int, size.split("x"))
 PANEL, SLATE, BRASS = (30, 37, 46), (46, 57, 68), (205, 160, 66)
-# The left edge and the top of each question's yes button, from the middle of the window. It ends at
-# 201, Cancel goes from 213 to 305, and both are 44 high.
-QUESTIONS = {"ask-save": (124, 109), "ask-load": (124, 49), "ask-delete": (113, 41)}
+# From the middle of the window: the top of a row of 44 px buttons, then the edges of the left and the
+# right one. The buttons of the Save window stand lower where it shows all six slots.
+QUESTIONS = {
+    "ask-save": (26, (123, 215), (227, 305)),
+    "ask-load": (37, (123, 215), (227, 305)),
+    "ask-delete": (26, (113, 205), (217, 305)),
+}
+LISTS = {"slot-saved": 126 if height == 400 else 176, "load-list": 76}
+# The same questions with the action left, as they stood before Cancel came first.
+ACTION_LEFT = {"ask-save": (123, 201), "ask-load": (123, 201), "ask-delete": (113, 201)}
+LIFT, RING = 2, (234, 208, 148)
 
 
 def picture_of(shot, shot_size):
     image = Image.new("RGB", shot_size, PANEL)
     draw = ImageDraw.Draw(image)
 
-    def button(left, right, top, fill):
-        x, y = width // 2, height // 2
-        draw.rounded_rectangle((x + left, y + top, x + right - 1, y + top + 43), radius=7, fill=fill)
+    def button(edges, top, lit):
+        left, right = (width // 2 + edge for edge in edges)
+        top += height // 2 - (LIFT if lit else 0)
+        if lit:
+            draw.rounded_rectangle((left - 5, top - 5, right + 4, top + 48), radius=12, outline=RING, width=2)
+        draw.rounded_rectangle((left, top, right - 1, top + 43), radius=7, fill=BRASS if lit else SLATE)
 
     if shot in QUESTIONS and fault != f"unasked-{tag}-{shot}":
-        left, top = QUESTIONS[shot]
-        yes, no = (SLATE, BRASS) if fault == "cancel-lit" else (BRASS, SLATE)
-        button(left, 201, top, yes)
-        button(213, 305, top, no)
+        top, left, right = QUESTIONS[shot]
+        if fault == f"action-left-{shot}":
+            left, right = ACTION_LEFT[shot], (213, 305)
+        action_lit = fault == f"action-lit-{shot}"
+        button(left, top, not action_lit)
+        button(right, top, action_lit)
+    if shot in LISTS:
+        button((127, 205), LISTS[shot], fault == f"back-lit-{shot}")
+        button((217, 305), LISTS[shot], False)
     if shot == "load-list" and fault == "asked-already":
-        button(124, 201, 49, BRASS)
+        button((123, 215), 37, True)
     return image
 
 
@@ -166,22 +188,35 @@ class HomeSavesWalkTests(unittest.TestCase):
                 self.assertEqual(len(result.stdout.splitlines()), len(SIZES))
                 for tag in SIZES:
                     self.assertEqual({path.name for path in self.out(tag).glob("*.png")},
-                                     {f"{tag}-{shot}.png" for shot in SHOTS})
+                                     {f"{tag}-{shot}.png" for shot in shots(tag)})
                 self.assertEqual(self.staged.read_text(), "state: ( tick: 1800, )")
+
+    def steps(self, tag):
+        return json.loads((self.out(tag) / "steps.json").read_text())
 
     def test_every_click_lands_inside_its_window(self):
         self.assertEqual(self.walk().returncode, 0)
         for tag, (width, height) in SIZES.items():
             with self.subTest(tag=tag):
-                steps = json.loads((self.out(tag) / "steps.json").read_text())
-                points = [tuple(map(int, step.split(":")[1:])) for step in steps if step.startswith("at:")]
+                slot_1, save_buttons = (-87, 148) if height == 400 else (-137, 198)
+                points = [tuple(map(int, step.split(":")[1:])) for step in self.steps(tag) if step.startswith("at:")]
                 self.assertEqual([(x - width // 2, y - height // 2) for x, y in points], [
-                    (0, -30), (0, -62),
-                    (0, -30), (0, -84), (260, 131),
-                    (0, 26), (0, 18), (170, 63),
-                    (0, 26), (0, 18), (260, 63), (170, 63),
+                    (0, -33), (0, slot_1),
+                    (0, -33), (0, slot_1), (166, 48), (166, save_buttons),
+                    (0, 23), (0, 13), (261, 59),
+                    (0, 23), (0, 13), (261, 98), (261, 48),
                 ])
                 self.assertTrue(all(0 < x < width and 0 < y < height for x, y in points))
+
+    def test_only_the_small_window_steps_down_to_the_last_slot(self):
+        self.assertEqual(self.walk().returncode, 0)
+        for tag in SIZES:
+            with self.subTest(tag=tag):
+                steps = self.steps(tag)
+                after_the_save = steps[steps.index("shot:slot-saved") + 1:]
+                down = ["key:Down:0.1"] * 5 + ["sleep:0.5", "shot:save-last-slot"]
+                expected = down if tag == "home-saves-small" else []
+                self.assertEqual(after_the_save[:len(expected) + 1], [*expected, "key:Escape:0.1"])
 
     def test_each_fault_fails_and_says_what_was_expected(self):
         for fault, message in (
@@ -200,7 +235,14 @@ class HomeSavesWalkTests(unittest.TestCase):
             ("saves-elsewhere", "got /home/player/save.ron"),
             ("stray-file", "expected no other save file"),
             ("stray-autosave", "expected no other save file"),
-            ("cancel-lit", "expected a lit yes button in"),
+            ("action-lit-ask-save", "expected Cancel lit in"),
+            ("action-lit-ask-load", "expected Cancel lit in"),
+            ("action-lit-ask-delete", "expected Cancel lit in"),
+            ("action-left-ask-save", "expected Cancel lit in"),
+            ("action-left-ask-load", "expected Cancel lit in"),
+            ("action-left-ask-delete", "expected Cancel lit in"),
+            ("back-lit-slot-saved", "expected Back not lit in"),
+            ("back-lit-load-list", "expected Back not lit in"),
             ("asked-already", "expected no question yet in"),
             ("missing-picture", "expected a 1920x1080 picture"),
             ("picture-size", "expected a 1920x1080 picture"),
@@ -217,7 +259,7 @@ class HomeSavesWalkTests(unittest.TestCase):
             with self.subTest(tag=tag, shot=shot):
                 result = self.walk(f"unasked-{tag}-{shot}")
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"expected a lit yes button in {self.out(tag)}/{tag}-{shot}.png", result.stderr)
+                self.assertIn(f"expected Cancel lit in {self.out(tag)}/{tag}-{shot}.png", result.stderr)
                 self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
 
     def test_it_is_the_last_command_of_verify_in_a_group_of_its_own(self):

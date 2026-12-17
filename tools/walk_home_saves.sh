@@ -3,7 +3,8 @@
 # runs, at 1920x1080, 1280x720 and 720x400, each continue a scratch copy of the staged save board_day8
 # (day 8, tick 1800, paused) and drive every window with real clicks:
 #   - Save game puts the Month in Slot 1. The Month then runs past the dawn of day 9, and a second save
-#     over Slot 1 is refused: the file must stay as it was.
+#     over Slot 1 is refused: the file must stay as it was. A click on Back then leads to Pause, where
+#     the next step begins.
 #   - Load game brings Slot 1 back. Its tick and state hash must be the saved ones, and F3 reads them
 #     again more than 3 s later: Home is live and paused. The Month then runs on.
 #   - Load game deletes Slot 1. The autosave must stay, still of the dawn of day 9.
@@ -15,7 +16,7 @@ tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
 cd "$tree"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 staged=data/home/saves/board_day8.ron
-shots='pause save-empty slot-saved ask-save load-list ask-load loaded-at-once loaded-3s ask-delete deleted'
+every_size_shots='pause save-empty slot-saved ask-save load-list ask-load loaded-at-once loaded-3s ask-delete deleted'
 
 fail() {
     printf 'home-saves: %s\n' "$*" >&2
@@ -35,45 +36,65 @@ hash_on_line() {
 # Every y below is measured from the middle of the window, where each dialog is centred, and every
 # dialog has a border of 1 (gt_settings dialog.rs, ui_theme/dialogs.rs).
 #
-# The Pause menu of live Home has no hint. From its top edge: border 1, padding 24, the title 30,
-# gap 22, then five rows of 44 with gaps of 12 (268), padding 24, border 1: 370 px, so it starts 185
-# above the middle. Row k, from 0, is centred 77 + 56k + 22 below the top edge, at -86 + 56k.
-pause_save_dy=-30
-pause_load_dy=26
+# The title's line of 30 has 6 px above its capitals, so the padding over it is 24 - 6 = 18.
 #
-# A slot window is 660 px wide (saved_games.rs window_style). From its top edge: border 1, padding 12,
-# the title 28.8 and the hint 16.8 (24 and 14 px at Bevy's line height of 1.2), gap 8, then rows of 30
-# with gaps of 4. So the first row is centred 81.6 below the top edge and the next one 34 further.
-# Under the rows come a gap of 8, the buttons of 44 (when a slot is used, or a question is asked), then
-# padding 12 and border 1.
-#   Save game, six empty slots: 287.6 high, Slot 1 at 81.6 - 143.8.
-empty_slot_1_dy=-62
-#   Save game, Slot 1 used: 331.6 high, Slot 1 at 81.6 - 165.8, the buttons'
-#   centre 35 above the lower edge.
-used_slot_1_dy=-84
-save_buttons_dy=131
-#   Load game, the autosave and Slot 1: 195.6 high, the autosave at -16 and
-#   Slot 1 at 81.6 + 34 - 97.8, the buttons' centre 35 above the lower edge.
-#   The load question's hint takes two lines, so its window is 212.4 high and
-#   its buttons are centred at 71. The same click is 8 px above that, on them.
-load_slot_1_dy=18
-load_buttons_dy=63
+# The Pause menu of live Home has no hint. From its top edge: border 1, padding 18, the title 30,
+# gap 22, then five rows of 44 with gaps of 12 (268), padding 24, border 1: 364 px, so it starts 182
+# above the middle. Row k, from 0, is centred 71 + 56k + 22 below the top edge, at -89 + 56k.
+pause_save_dy=-33
+pause_load_dy=23
+#
+# A slot window is 660 px wide (saved_games.rs WINDOW_WIDTH_PX). From its top edge: border 1, padding
+# 18, the title 30, gap 8, the hint 21, gap 12, then rows of 38 with gaps of 12. So the first row is
+# centred 109 below the top edge and the next one 50 further. Under the rows come a gap of 44, the
+# buttons of 44, padding 24 and border 1. With n rows in view it is 191 + 50n high, so Slot 1 or the
+# autosave on top is at 13.5 - 25n and the buttons are at 48.5 + 25n.
+#   Save game: see fit_the_save_window.
+#   Load game, the autosave and Slot 1: n = 2, the autosave at -36.5, Slot 1 at 13.5.
+load_slot_1_dy=13
+load_buttons_dy=98
+# A question has no rows: 78 to the end of a hint of one line, then the same 113 under it, 191 high.
+# Its buttons are centred 47 above the lower edge, at 48.5. The hint of the load question takes two
+# lines, so that window is 212 high and its buttons are at 59.
+ask_buttons_dy=48
+ask_load_buttons_dy=59
 # The buttons are right-aligned: their right edge is 660 / 2 - 25 = 305 from the middle. Each is its
-# text, 35 to 50 px, with 42 of padding and border. So the rightmost one (Cancel in a question, Delete
-# in the list) is centred about 260 from the middle, and the one before it (the yes of a question),
-# a gap of 12 further left, about 170.
-right_button_dx=260
-left_button_dx=170
-# The yes of a question is lit, so brass, from the moment it is asked: only an arrow key or a moving
-# pointer lights Cancel (gt_settings dialog.rs ask, plugin/dialog.rs hover_answer). It is proven on
-# the 20 px of padding right of its word. Cancel is 50 + 42 = 92 wide, so the yes ends at
-# 305 - 92 - 12 = 201, and inside its border of 1 the padding is 180 to 200. Without a question
-# nothing stands there: the list's one button, Delete, begins at 305 - 88 = 217.
-yes_padding_left=183
-yes_padding_right=197
+# text with 42 of padding and border: Cancel 92, Delete 88, Save, Load and Back 78. They stand 12 apart.
+#   Right: Delete from 217 to 305 in the list and as an answer, Load as an answer from 227.
+right_button_dx=261
+#   Left: Back from 127 to 205, Cancel from 123 to 215 beside Save or Load and from 113 to 205
+#   beside Delete.
+left_button_dx=166
+# Cancel is lit, so brass, from the moment a question is asked: only an arrow key or a moving pointer
+# lights the action (gt_settings dialog.rs ask, plugin/dialog.rs hover_answer). It is proven on two
+# columns of the padding right of its word, which ends at 194. They lie on Cancel in every question.
+# They are also right of an action that stands left and is lit first: that one ends at
+# 305 - 92 - 12 = 201, and its focus ring begins at 204. On Back they are padding too, and Back is
+# never brass.
+cancel_padding_left=202
+cancel_padding_right=204
 # The lit button is 44 high and 2 px lifted: from 24 above its centre to 20 below. So 12 px on either
-# side of the click lie on it, also in the load question, where it goes from 47 to 91.
-yes_padding_reach=12
+# side of the centre lie on it, clear of its round corners.
+cancel_padding_reach=12
+
+# Sets where the Save window has Slot 1 and its buttons at $height, and what is shown only there. It
+# may fill 98% of the height, at 400 px 392: that is room for four of the six slots, and the list
+# scrolls. save-empty then shows the sign that more lie below, save-last-slot the end of the list.
+fit_the_save_window() {
+    shots=$every_size_shots show_the_last_slot=
+    case $height in
+    400)
+        save_rows=4
+        shots="$shots save-last-slot"
+        # Slot 1 is lit, so five steps down light Slot 6.
+        show_the_last_slot=' key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Down:0.1'
+        show_the_last_slot="$show_the_last_slot sleep:0.5 shot:save-last-slot"
+        ;;
+    *) save_rows=6 ;;
+    esac
+    save_slot_1_dy=$((13 - 25 * save_rows))
+    save_buttons_dy=$((48 + 25 * save_rows))
+}
 
 # The steps of a real click $1 px right of the middle of the window and $2 px below it.
 press_at() {
@@ -123,18 +144,21 @@ list_steps() {
     steps='waitlog:Home\s1800:\sloaded\s.*\.ron\shash\s[0-9a-f]{16}:60'
     steps="$steps resize:roadside:$width:$height sleep:2 key:Escape:0.1 sleep:1 shot:pause"
     # Save into an empty slot: no question.
-    steps="$steps$(click_at 0 "$pause_save_dy") shot:save-empty$(click_at 0 "$empty_slot_1_dy")"
-    steps="$steps waitlog:Home\s1800:\ssaved\s.*$slot_hash:15 sleep:0.5 shot:slot-saved"
+    steps="$steps$(click_at 0 "$pause_save_dy") shot:save-empty$(click_at 0 "$save_slot_1_dy")"
+    steps="$steps waitlog:Home\s1800:\ssaved\s.*$slot_hash:15 sleep:0.5 shot:slot-saved$show_the_last_slot"
     # Close the window, then Pause. At --speed 4 and 1x the dawn of day 9 comes after 7.5 s.
     steps="$steps key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 key:minus:0.1"
     steps="$steps waitlog:Home\sspeed:\s1x\$:15 waitlog:Home\s1921:\ssaved\s.*\.ron\shash\s:60"
-    # Save over Slot 1, and answer no.
-    steps="$steps key:Escape:0.1 sleep:0.5$(click_at 0 "$pause_save_dy")$(click_at 0 "$used_slot_1_dy")"
-    steps="$steps shot:ask-save$(click_at "$right_button_dx" "$save_buttons_dy") key:Escape:0.1 sleep:0.5"
+    # Save over Slot 1, and answer no. Back must lead to Pause: the next click opens the Load window
+    # from there. On a Save window that stayed open it would save into another slot, and with Pause
+    # closed too it would open nothing; both fail the walk.
+    steps="$steps key:Escape:0.1 sleep:0.5$(click_at 0 "$pause_save_dy")$(click_at 0 "$save_slot_1_dy")"
+    steps="$steps shot:ask-save$(click_at "$left_button_dx" "$ask_buttons_dy")"
+    steps="$steps$(click_at "$left_button_dx" "$save_buttons_dy")"
     # Load Slot 1, and answer yes.
     steps="$steps$(click_at 0 "$pause_load_dy") shot:load-list$(click_at 0 "$load_slot_1_dy") shot:ask-load"
     # No pause after this click: loaded-at-once must show the first moment of the loaded Month.
-    steps="$steps$(press_at "$left_button_dx" "$load_buttons_dy")"
+    steps="$steps$(press_at "$right_button_dx" "$ask_load_buttons_dy")"
     steps="$steps waitlog:Home\s1800:\sloaded\s.*$slot_hash:15 shot:loaded-at-once sleep:3 shot:loaded-3s"
     # F3 logs the tick and the hash, and goes back. The clock ran at 1x before the load.
     steps="$steps key:F3:0.2 waitlog:Home\sview:\sRock\sCity\sat\stick\s1800\shash\s:15 sleep:1"
@@ -144,7 +168,7 @@ list_steps() {
     steps="$steps key:Escape:0.1 sleep:0.5$(click_at 0 "$pause_load_dy")"
     steps="$steps at:$((width / 2)):$((height / 2 + load_slot_1_dy)) sleep:0.5"
     steps="$steps$(click_at "$right_button_dx" "$load_buttons_dy") shot:ask-delete"
-    steps="$steps$(click_at "$left_button_dx" "$load_buttons_dy") sleep:1 shot:deleted"
+    steps="$steps$(click_at "$right_button_dx" "$ask_buttons_dy") sleep:1 shot:deleted"
 }
 
 check_the_refused_save() {
@@ -201,16 +225,17 @@ check_pictures() {
     done
 }
 
-# Each question shows its lit yes button, at a place that is dark in the list it was asked from.
+# Each question shows Cancel lit. In the list it was asked from the same place is dark, and so is Back,
+# which stands at the same columns in the list's own row of buttons.
 check_questions() {
-    python3 -B - "$tree/tools" "$out/$tag" "$yes_padding_left" "$yes_padding_right" "$yes_padding_reach" \
-        "$save_buttons_dy" "$load_buttons_dy" <<'PY'
+    python3 -B - "$tree/tools" "$out/$tag" "$cancel_padding_left" "$cancel_padding_right" "$cancel_padding_reach" \
+        "$save_buttons_dy" "$load_buttons_dy" "$ask_buttons_dy" "$ask_load_buttons_dy" <<'PY'
 import sys
 
 from PIL import Image
 
 tools, pictures = sys.argv[1:3]
-left, right, reach, save_dy, load_dy = map(int, sys.argv[3:])
+left, right, reach, save_dy, load_dy, ask_dy, ask_load_dy = map(int, sys.argv[3:])
 sys.path.insert(0, tools)
 from check_rock_preview import brass_pixels
 
@@ -218,23 +243,24 @@ area = (right - left) * 2 * reach
 lit = area * 3 // 4
 
 
-def brass_at(shot, dy):
+def check(shot, dy, is_lit, expected):
     path = f"{pictures}-{shot}.png"
     with Image.open(path) as picture:
         image = picture.convert("RGB")
     x, y = image.width // 2, image.height // 2 + dy
-    return path, brass_pixels(image, (x + left, y - reach, x + right, y + reach))
+    brass = brass_pixels(image, (x + left, y - reach, x + right, y + reach))
+    if (brass >= lit) != is_lit:
+        sys.exit(f"home-saves: expected {expected} in {path}, got {brass} of {area} pixels brass")
 
 
-for before, question, dy in (
-    ("slot-saved", "ask-save", save_dy), ("load-list", "ask-load", load_dy), ("load-list", "ask-delete", load_dy),
+for before, back_dy, question, cancel_dy in (
+    ("slot-saved", save_dy, "ask-save", ask_dy),
+    ("load-list", load_dy, "ask-load", ask_load_dy),
+    ("load-list", load_dy, "ask-delete", ask_dy),
 ):
-    path, brass = brass_at(before, dy)
-    if brass >= lit:
-        sys.exit(f"home-saves: expected no question yet in {path}, got {brass} of {area} pixels brass")
-    path, brass = brass_at(question, dy)
-    if brass < lit:
-        sys.exit(f"home-saves: expected a lit yes button in {path}, got {brass} of {area} pixels brass")
+    check(before, back_dy, False, "Back not lit")
+    check(before, cancel_dy, False, "no question yet")
+    check(question, cancel_dy, True, "Cancel lit")
 PY
 }
 
@@ -260,6 +286,7 @@ play() {
     printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" >"$settings"
     : >"$started"
 
+    fit_the_save_window
     list_steps
     keep_copies &
     copier=$!
