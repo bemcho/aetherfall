@@ -6,7 +6,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 | Lead | Slots | First independent work | Follow-through |
 | --- | ---: | --- | --- |
-| [agent2] | 4 | Delivered R113–R117, R125–R127 and R132, the event cards and Echo line of R123, the Home look fixes R-LOOK-4, 8, 14, 16 and 18, window minimize, hide and drag, the small-window fit of the event cards (`r-event-card-fit`) and the plain Home launch (`r-home-default`). R129 and the Braid rules R151 to R153 are written and reviewed and wait for their first test run. Next: R118. R-LOOK-10 waits for R131 and R-LOOK-17 for B108. Packsmith R035–R037: the owner approved the live run on 2026-12-17 (arXiv, Crossref, at most 15 dollars in AI checks); it is in work, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
+| [agent2] | 4 | Delivered R113–R117, R125–R127 and R132, the event cards and Echo line of R123, the Home look fixes R-LOOK-4, 8, 14, 16 and 18, window minimize, hide and drag, the small-window fit of the event cards (`r-event-card-fit`) and the plain Home launch (`r-home-default`). R118, the first half of R119, R129 and the Braid rules R151 to R153 are in main. Next: save and load, then R120. R-LOOK-10 waits for R131 and R-LOOK-17 for B108. Packsmith R035–R037: the owner approved the live run on 2026-12-17 (arXiv, Crossref, at most 15 dollars in AI checks); it is in work, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
 | [agent3] | 4 | Reconcile the M013–M015 pilot with M012 framing. Resume U019 and the M005/U001 reference audit before U003. | Dressed Table M012–M021, Tally R146 and R161–R175, UI comparisons and all U boards. |
 | [agent4] | 3 | Delivered B014 to B017. BT-07 in work. BT-02 waits for DF-orc-1's word. B030 still needs the M3 Task 13 hands-on playtest. | B through B116, M011 and the live battle adapters R012–R013, R059 and R063–R065. |
 
@@ -37,9 +37,9 @@ Read each arrow as a prerequisite for **completion**. A plus joins all listed in
 | Packsmith | R035 → R036 → R037 → R038. Prepare R039 separately, then check all eleven together. R038 + R039 → R040. R040 + R103 → R104. |
 | Questions and news | R090 → R091 → R094 → R095 → R096 + R097. Sequence R098 and R099 in the shared CLI. R095 + R099 → R101 → R102. R096 + R097 + R098 + R102 → R103. R103 + R107 → R113. |
 | Table art | M012 → M013 alongside private M014. Prepare loader fallback independently. M013 + M014 → M015. M015 + R023 → M016. Work on sky and light from agreed anchors beside city assembly. M017 + M018 → M019. M016 + M019 + R090 → M020 alongside the earlier Home walks. |
-| Town | R123 event cards → R118 → R119 → R120 → R121. An open event holds the Home clock, so no event may open before the player has a card to answer it. R122 and the 3D props of R123 wait for the new Rock City. M020 + R121 + R122 + R123 → R124 → M021. |
-| Month proof | R124 → R128 + R134. R129 → R130. R128 + R129 → R131. R130 + R131 → R133. R133 + R134 → R135. |
-| Braids | R104 + R135 → R147. Prepare R148 offline. R104 + R135 + R148 → R149. R147 + R149 → R150 → R151 → R152 → R153 → R154 → R155. Prepare R156 alongside the rules. R154 + R156 → R157 → R158 + R159. R155 + R158 + R159 → R160. |
+| Town | R119b, save step 0 → R120 → R121. The five scripted events open and are answered on their cards (R118). An open event holds the Home clock, so no event may open before the player has a card to answer it. R122 and the 3D props of R123 wait for the new Rock City. M020 + R121 + R122 + R123 → R124 → M021. |
+| Month proof | R124 → R128 + R134. R130 is free. R128 → R131. R130 + R131 → R133. R133 + R134 → R135. |
+| Braids | R104 + R135 → R147. Prepare R148 offline. R104 + R135 + R148 → R149. R147 + R149 → R150 → R154 → R155. R151 to R153 are in main. Prepare R156 alongside the rules. R154 + R156 → R157 → R158 + R159. R155 + R158 + R159 → R160. |
 | Tallies | M030 + R146 on the corrected sheet. R146 + R160 → R161. Respect both gates for M21. Run R161 → R170 alongside R162 + R163 → R164 → R165 → R166 → R167. R164 → R168 and R166 → R169. R167 + R168 + R170 → R171 → R172 → R173. R169 + R172 → R174. R173 + R174 → R175. |
 | UI | M005 and U001 share one font comparison. U003 and U004 share the first live mock capture. Split sibling boards within each U batch using agreed IDs. Live M022–M032 checks consume the matching screen or sheet evidence. Mock examples never wait for the live game. |
 
@@ -297,8 +297,7 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ### [M17](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m17-town-life-events.md) · 1 Home HUD
 
-- [ ] **[agent2]** **R118 Open dawn events.** `af_home/sim.rs`. `pwq test` → prior scripts answer. M17 T5 · 1 Home HUD. M.
-- [ ] **[agent2]** **R119 Exercise Echo and every choice.** `af_home/tests/`. `pwq test` → events_every_choice replay. M17 T6 · 1 Home HUD. M.
+- [ ] **[agent2]** **R119b Pin the Echo events.** `af_home` tests. `pwq test` → each event answers the choices made before it. M17 T6 · 1 Home HUD. S. The replay of every choice is in main `7d6f4ce1`.
 - [ ] **[agent2]** **R120 Stage Hearth lighting.** `af_home/measures.rs`, `data/home/saves/`. `pwq test` → night counts. M17 T7 · 1 Home HUD. M.
 - [ ] **[agent2]** **R121 Bind lit windows.** `home/town.rs`. `pwq test` → night and day changes. M17 T8 · 1 Home HUD. M.
 - [ ] **[agent2]** **R122 Route walkers.** `home/walkers.rs`. `pwq test` → 200 street and 24 hall walkers. M17 T9 · 1 Home HUD. M. Use Home layout and the specified faction colours. Compare against shared faction data already present and defer any check requiring unfinished M8 text or match wiring.
@@ -306,10 +305,15 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 - [ ] **[agent2]** **R124 Accept town life.** `pwq.json`. `pwq verify` → home-night-50, home-night-60 and home-night-fever. M17 T11 · 1 Home HUD. L. Serial, population proof needs: M020.
 - [ ] **[agent2]** **R-LIFE Give Rock City households destinations.** `home/crowd.rs`, `home/walkers.rs`. [LIFE-04, LIFE-06](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-16-3d-backlog.md) · M17. L. Start from R122 with stand-ins. Walk, greet, play and visit buildings together. Test household and dog continuity, 224 resident slots, phases, pause and away crews. Film entering, waiting inside and leaving both buildings after M-DOORS.
 
+### Save and load games (owner, 2026-12-17) · [plan](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/briefs/save-load-design.md)
+
+- [ ] **[agent2]** **R-SAVE-0 Load a save made with earlier rule numbers.** `af_home/save.rs`, `af_home/sim.rs`. A save loads when its format and card pack fit and everything it names still exists. Golden logs and replays stay strict. `pwq test` → a save from before a data change plays on. M. Before R120, which changes the rules.
+- [ ] **[agent2]** **R-SAVE-1 Save, load and delete a Month in the running game.** On `gt_save` slots and the `gt_settings` `Dialog`: two rows in Pause, a Save and a Load window, six slots and the autosave. `home/saved_games.rs`, `home/driver.rs`, `home/mod.rs`, `pause.rs`. `pwq test` and pictures for the owner. M. needs: R-SAVE-0.
+- [ ] **[agent2]** **R-SAVE-2 Playtest save and load with real clicks.** `tools/walk_home_saves.sh`, `pwq.json`. `pwq verify` → save, change, load, delete and reload at 720x400, 1280x720 and 3200x1800. S. needs: R-SAVE-1.
+
 ### [M18](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m18-aims-story-sound.md) · 7 Summary
 
 - [ ] **[agent2]** **R128 Run scripted Months with deterministic Home report fixtures.** `af_headless/tests/month.rs`. `pwq test` → six-run matrix and remedy. M18 T4 · 7 Summary. L.
-- [ ] **[agent2]** **R129 Author speaker and summary rows.** `data/home/text.ron`. `pwq test` → Tallis and speaker keys. M18 T5 · 7 Summary. M.
 - [ ] **[agent2]** **R130 Bind start and speaker cards.** `home/cards.rs`. `pwq test` → start dismissal. M18 T6 · 1 Home HUD. M.
 - [ ] **[agent2]** **R131 Wire summary actions and measures.** `home/cards.rs`, `home/driver.rs`. `pwq test` → both buttons and output. M18 T7 · 7 Summary. M.
 - [ ] **[agent2]** **R133 Prove start and both endings.** `pwq.json`. `pwq verify` → home-start and both Home endings via fixture-backed home-close-win and home-close-loss. M18 T9 · 7 Summary. M. Listen for the sound bed to continue through Home and research under the dawn pulse and bell.
@@ -335,9 +339,6 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 - [ ] **[agent2]** **R148 Harvest Engineering shortlist.** `tables/`, `harvest.py`. `python3 -m unittest discover -s tests -v` → Engineering tags and shortlist. M20 T2 · 8 Braid bench. M.
 - [ ] **[agent2]** **R149 Approve four Engineering cards.** `cards-src/`, `packs/slice/`. `pwq test` → pack version 0.2.0 and receipts. M20 T3 · 8 Braid bench. L.
 - [ ] **[agent2]** **R150 Load Braid tables.** `af_cards/braid/tables.rs`. `pwq test` → braid_v1.ron validation. M20 T4 · 8 Braid bench. M.
-- [ ] **[agent2]** **R151 Determine links.** `af_cards/braid/link.rs`. `pwq test` → parent combinations. M20 T5 · 8 Braid bench. M.
-- [ ] **[agent2]** **R152 Derive bond, tier and tags.** `af_cards/braid/mod.rs`. `pwq test` → key and area vectors. M20 T6 · 8 Braid bench. M.
-- [ ] **[agent2]** **R153 Generate uses and receipt.** `af_cards/braid/rows.rs`. `pwq test` → priced outputs. M20 T7 · 8 Braid bench. M.
 - [ ] **[agent2]** **R154 Name Braids and readings.** `af_cards/braid/name.rs`. `pwq test` → sentence and readings. M20 T8 · 8 Braid bench. M.
 - [ ] **[agent2]** **R155 Record Braid golden cases.** `af_cards/tests/braid_golden.rs`. `pwq test` → af-headless braids in band. M20 T9 · 8 Braid bench. M.
 - [ ] **[agent2]** **R156 Offer three questions.** `af_home/question.rs`. `pwq test` → Engineering option. M20 T10 · 2 Tree wall. M.
