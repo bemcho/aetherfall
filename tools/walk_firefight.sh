@@ -280,7 +280,9 @@ ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,aethe
 
 if [ -f "$out/game.log" ] && grep -q 'Battle loading cover expired after' "$out/game.log"; then
     printf '%s\n' 'firefight: the battle opened at the cover limit. A slow start (around 9 frames per second) can legitimately reach this limit. This run cannot verify renderer readiness and does not imply a cover fault.' >&2
-    exit 1
+    if [ "$walk_status" -eq 0 ]; then
+        exit 1
+    fi
 fi
 if [ "$walk_status" -ne 0 ]; then
     exit "$walk_status"

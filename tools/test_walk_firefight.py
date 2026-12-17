@@ -776,6 +776,13 @@ class FirefightWalkTests(unittest.TestCase):
         self.write_messages((*MESSAGES, EXPIRED))
         self.assert_rejected_before_replay("9 frames per second")
 
+    def test_limit_warning_preserves_walker_failure(self):
+        self.write_messages((*MESSAGES, EXPIRED))
+        result = self.run_walk(WALK_STATUS="37")
+        self.assertEqual(37, result.returncode, result.stderr)
+        self.assertIn("9 frames per second", result.stderr)
+        self.assertFalse(self.replay_calls.exists())
+
     def test_start_capture_and_drag_wait_for_visible_pixels_at_the_target_size(self):
         frames = ("wrong-size.png", "black-start.png", "battle-start.png")
         self.write_start_frame(frames[0], (1279, 720))

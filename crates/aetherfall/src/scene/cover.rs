@@ -149,7 +149,7 @@ mod tests {
     }
 
     fn preview(scratch: &Scratch) -> App {
-        let mut app = launch_app_with(scratch, &[], |app| {
+        let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
             app.init_asset::<AudioSource>();
             app.insert_sub_app(RenderApp, SubApp::new());
         });
