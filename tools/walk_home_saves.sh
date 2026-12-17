@@ -54,6 +54,8 @@ used_slot_1_dy=-84
 save_buttons_dy=131
 #   Load game, the autosave and Slot 1: 195.6 high, the autosave at -16 and
 #   Slot 1 at 81.6 + 34 - 97.8, the buttons' centre 35 above the lower edge.
+#   The load question's hint takes two lines, so its window is 212.4 high and
+#   its buttons are centred at 71. The same click is 8 px above that, on them.
 load_slot_1_dy=18
 load_buttons_dy=63
 # The buttons are right-aligned: their right edge is 660 / 2 - 25 = 305 from the middle. Each is its
@@ -62,6 +64,16 @@ load_buttons_dy=63
 # a gap of 12 further left, about 170.
 right_button_dx=260
 left_button_dx=170
+# The yes of a question is lit, so brass, from the moment it is asked: only an arrow key or a moving
+# pointer lights Cancel (gt_settings dialog.rs ask, plugin/dialog.rs hover_answer). It is proven on
+# the 20 px of padding right of its word. Cancel is 50 + 42 = 92 wide, so the yes ends at
+# 305 - 92 - 12 = 201, and inside its border of 1 the padding is 180 to 200. Without a question
+# nothing stands there: the list's one button, Delete, begins at 305 - 88 = 217.
+yes_padding_left=183
+yes_padding_right=197
+# The lit button is 44 high and 2 px lifted: from 24 above its centre to 20 below. So 12 px on either
+# side of the click lie on it, also in the load question, where it goes from 47 to 91.
+yes_padding_reach=12
 
 # The steps of a real click $1 px right of the middle of the window and $2 px below it.
 click_at() {
@@ -182,6 +194,43 @@ check_pictures() {
     done
 }
 
+# Each question shows its lit yes button, at a place that is dark in the list it was asked from.
+check_questions() {
+    python3 -B - "$tree/tools" "$out/$tag" "$yes_padding_left" "$yes_padding_right" "$yes_padding_reach" \
+        "$save_buttons_dy" "$load_buttons_dy" <<'PY'
+import sys
+
+from PIL import Image
+
+tools, pictures = sys.argv[1:3]
+left, right, reach, save_dy, load_dy = map(int, sys.argv[3:])
+sys.path.insert(0, tools)
+from check_rock_preview import brass_pixels
+
+area = (right - left) * 2 * reach
+lit = area * 3 // 4
+
+
+def brass_at(shot, dy):
+    path = f"{pictures}-{shot}.png"
+    with Image.open(path) as picture:
+        image = picture.convert("RGB")
+    x, y = image.width // 2, image.height // 2 + dy
+    return path, brass_pixels(image, (x + left, y - reach, x + right, y + reach))
+
+
+for before, question, dy in (
+    ("slot-saved", "ask-save", save_dy), ("load-list", "ask-load", load_dy), ("load-list", "ask-delete", load_dy),
+):
+    path, brass = brass_at(before, dy)
+    if brass >= lit:
+        sys.exit(f"home-saves: expected no question yet in {path}, got {brass} of {area} pixels brass")
+    path, brass = brass_at(question, dy)
+    if brass < lit:
+        sys.exit(f"home-saves: expected a lit yes button in {path}, got {brass} of {area} pixels brass")
+PY
+}
+
 # Plays and checks one run with tag $1 in a window of $2x$3.
 play() {
     tag=$1 width=$2 height=$3
@@ -224,6 +273,7 @@ play() {
     check_the_delete
     check_where_it_saved
     check_pictures
+    check_questions
     printf '%s: Slot 1 saved and loaded tick 1800 at hash %s, a refused save left it alone, and it was deleted\n' \
         "$tag" "$saved_hash"
 }

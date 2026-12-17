@@ -23,7 +23,7 @@ from pathlib import Path
 import sys
 import time
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 args = sys.argv[1:]
 args.remove("-f")
@@ -100,10 +100,34 @@ if fault == "error":
 if fault == "panic":
     print("thread 'main' panicked at x.rs:1", file=log, flush=True)
 width, height = map(int, size.split("x"))
+PANEL, SLATE, BRASS = (30, 37, 46), (46, 57, 68), (205, 160, 66)
+# The left edge and the top of each question's yes button, from the middle of the window. It ends at
+# 201, Cancel goes from 213 to 305, and both are 44 high.
+QUESTIONS = {"ask-save": (124, 109), "ask-load": (124, 49), "ask-delete": (113, 41)}
+
+
+def picture_of(shot, shot_size):
+    image = Image.new("RGB", shot_size, PANEL)
+    draw = ImageDraw.Draw(image)
+
+    def button(left, right, top, fill):
+        x, y = width // 2, height // 2
+        draw.rounded_rectangle((x + left, y + top, x + right - 1, y + top + 43), radius=7, fill=fill)
+
+    if shot in QUESTIONS and fault != f"unasked-{tag}-{shot}":
+        left, top = QUESTIONS[shot]
+        yes, no = (SLATE, BRASS) if fault == "cancel-lit" else (BRASS, SLATE)
+        button(left, 201, top, yes)
+        button(213, 305, top, no)
+    if shot == "load-list" and fault == "asked-already":
+        button(124, 201, 49, BRASS)
+    return image
+
+
 for step in steps:
     if step.startswith("shot:") and not (fault == "missing-picture" and step == "shot:loaded-at-once"):
         shot_size = (width, height - 1) if fault == "picture-size" else (width, height)
-        Image.new("RGB", shot_size).save(out / f"{tag}-{step[5:]}.png")
+        picture_of(step[5:], shot_size).save(out / f"{tag}-{step[5:]}.png")
 sys.exit(1 if fault == "walker" else 0)
 '''
 
@@ -121,6 +145,7 @@ class HomeSavesWalkTests(unittest.TestCase):
         walker.parent.mkdir(parents=True)
         walker.write_text(WALKER)
         walker.chmod(0o755)
+        (self.tree / "tools").symlink_to(TOOLS)
         self.env = dict(os.environ, PWQ_TREE=str(self.tree), DF_FACTORY=str(scratch / "factory"))
         self.env.pop("NO_COLOR", None)  # The walk itself must ask for a log without colours.
 
@@ -172,6 +197,8 @@ class HomeSavesWalkTests(unittest.TestCase):
             ("deletes-the-autosave", "expected the autosave beside the deleted slot"),
             ("saves-elsewhere", "got /home/player/save.ron"),
             ("stray-file", "expected no other save file"),
+            ("cancel-lit", "expected a lit yes button in"),
+            ("asked-already", "expected no question yet in"),
             ("missing-picture", "expected a 1920x1080 picture"),
             ("picture-size", "expected a 1920x1080 picture"),
         ):
@@ -179,6 +206,15 @@ class HomeSavesWalkTests(unittest.TestCase):
                 result = self.walk(fault)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+
+    def test_a_question_that_was_not_asked_fails(self):
+        # One question for each size, since every size runs the same check.
+        for tag, shot in zip(SIZES, ("ask-save", "ask-load", "ask-delete"), strict=True):
+            with self.subTest(tag=tag, shot=shot):
+                result = self.walk(f"unasked-{tag}-{shot}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"expected a lit yes button in {self.out(tag)}/{tag}-{shot}.png", result.stderr)
                 self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
 
     def test_it_is_the_last_command_of_verify_in_a_group_of_its_own(self):
