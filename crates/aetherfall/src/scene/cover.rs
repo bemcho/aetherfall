@@ -351,6 +351,82 @@ mod tests {
         assert_eq!(game.sim.state_hash(), sim.state_hash());
     }
 
+    fn reveal_at_tick_zero(scratch: &Scratch, flags: &[&str]) -> App {
+        let mut app = launch_app_with(scratch, flags, mock_renderer);
+        app.update();
+        load_theme_fonts(&mut app);
+        // Hold the picture long enough for a running clock to reach dawn.
+        for _ in 0..af_home::rate::FIXED_STEPS_PER_HOME_TICK {
+            app.update();
+        }
+        extract_ready(app.world_mut());
+        assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
+        app.update();
+        extract_ready(app.world_mut());
+        assert!(entities::<HomeCover>(app.world_mut()).is_empty());
+        assert_eq!(app.world().resource::<HomeGame>().sim.tick(), 0);
+        app
+    }
+
+    #[test]
+    fn scripted_month_carries_out_the_tick_zero_order_after_reveal() {
+        let scratch = Scratch::new("cover-home-script");
+        let save = scratch.0.join("home-save.ron");
+        let mut app = reveal_at_tick_zero(
+            &scratch,
+            &[
+                "--home",
+                "--new",
+                "--home-save",
+                save.to_str().unwrap(),
+                "--home-script",
+                r#"0 Assign(bench:0,job:Research(discovery:"PLA-2c"))"#,
+            ],
+        );
+        assert!(app.world().resource::<HomeGame>().outbox.is_empty());
+        home::reach_tick(&mut app, 1);
+        let game = app.world().resource::<HomeGame>();
+        assert_eq!(game.log.commands.len(), 1);
+        assert_eq!(game.log.commands[0].tick, 0);
+        assert!(game.sim.ledger().benches[0].project.is_some());
+    }
+
+    #[test]
+    fn replay_waits_for_reveal_before_its_first_step() {
+        let scratch = Scratch::new("cover-home-replay");
+        let log = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../af_home/tests/fixtures/long_count_day10.log"
+        );
+        let mut app = reveal_at_tick_zero(&scratch, &["--home-replay", log]);
+        home::reach_tick(&mut app, 1);
+    }
+
+    #[test]
+    fn resumed_tick_zero_save_returns_to_a_warm_table_without_a_cover() {
+        let scratch = Scratch::new("cover-home-resumed");
+        let save = scratch.0.join("home-save.ron");
+        let fresh = home::live_home_app(&scratch, |_| {});
+        let sim = &fresh.world().resource::<HomeGame>().sim;
+        af_home::save::write_save(&save, &sim.save()).unwrap();
+        let mut app =
+            reveal_at_tick_zero(&scratch, &["--home", "--home-save", save.to_str().unwrap()]);
+        assert_eq!(app.world().resource::<HomeGame>().speed, HomeSpeed::Paused);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        enter(&mut app);
+        app.update();
+        key(&mut app, KeyCode::F9, ButtonState::Pressed);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Home
+        );
+        assert!(entities::<HomeCover>(app.world_mut()).is_empty());
+        let game = app.world().resource::<HomeGame>();
+        assert_eq!(game.speed, HomeSpeed::One);
+        assert_eq!(game.sim.tick(), 0);
+    }
+
     #[test]
     fn home_waits_for_mesh_material_texture_and_pipeline_then_shows_in_that_extraction() {
         let scratch = Scratch::new("cover-home");

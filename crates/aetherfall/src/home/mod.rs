@@ -166,7 +166,9 @@ impl HomeMode {
 
 pub(crate) fn first_dawn_pending(mode: HomeMode, game: Option<&HomeGame>) -> bool {
     mode == HomeMode::Live
-        && game.is_some_and(|game| game.sim.tick() == 0 && game.speed != driver::HomeSpeed::Paused)
+        && game.is_some_and(|game| {
+            game.new_player_month && game.sim.tick() == 0 && game.speed != driver::HomeSpeed::Paused
+        })
 }
 
 fn can_step(
