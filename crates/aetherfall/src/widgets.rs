@@ -33,7 +33,7 @@ use crate::{
     AppState,
     ui_feedback::{Interactive, Lift, LiftVisual, ReduceMotion, Skin, Tween, UiFeedbackSystems},
     ui_theme::{
-        ACTION_GAP_PX, ACTION_HEIGHT_PX, ACTION_TEXT_PX, BADGE_HIGHLIGHT, BADGE_TEXT_PX,
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, ACTION_TEXT_PX, BADGE_SHADE_MIX, BADGE_TEXT_PX,
         ButtonLook, ButtonState, CAPTION_LINE_PX, CAPTION_PX, CARD_BODY_LINE_PX, CARD_BODY_PX,
         CARD_INSET_PX, CARD_TITLE_PX, CONTROL_LABEL_PADDING, DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX,
         Elevation, MOTION_QUICK, PRESS_SINK_PX, RADIUS_BUTTON_PX, SECTION_SPACING_PX,
@@ -236,39 +236,104 @@ pub(crate) enum BadgeFill {
     Tint(Color),
 }
 
-pub(crate) fn badge(theme: &UiTheme, text: &str, fill: BadgeFill) -> impl Bundle {
-    let mut node = Node {
-        max_width: percent(100),
-        padding: CHIP_PADDING,
-        align_items: AlignItems::Center,
-        ..default()
-    };
+const BADGE_FONT: UiFont = UiFont::BodyMedium;
+
+fn badge_face(mut node: Node, background: Color, stops: Option<[Color; 2]>) -> impl Bundle {
+    node.align_items = AlignItems::Center;
     let mut paint = Elevation::Chip.components(&mut node);
     node.border_radius = BorderRadius::all(px(RADIUS_BUTTON_PX));
-    let (fill, ink) = match fill {
+    if let Some([top, bottom]) = stops {
+        paint.fill = LinearGradient::to_bottom(vec![ColorStop::auto(top), ColorStop::auto(bottom)])
+            .in_color_space(InterpolationColorSpace::Srgba)
+            .into();
+    }
+    (node, paint, BackgroundColor(background), Pickable::IGNORE)
+}
+
+pub(crate) fn badge(theme: &UiTheme, text: &str, fill: BadgeFill) -> impl Bundle {
+    let node = Node {
+        max_width: percent(100),
+        padding: CHIP_PADDING,
+        ..default()
+    };
+    let (background, ink, stops) = match fill {
         BadgeFill::Tint(fill) => {
-            let top = fill.mix(&Color::WHITE, BADGE_HIGHLIGHT);
-            paint.fill =
-                LinearGradient::to_bottom(vec![ColorStop::auto(top), ColorStop::auto(fill)])
-                    .in_color_space(InterpolationColorSpace::Srgba)
-                    .into();
-            (fill, UiTheme::ON_ACCENT)
+            let top = fill.mix(&Color::WHITE, BADGE_SHADE_MIX);
+            (fill, UiTheme::ON_ACCENT, Some([top, fill]))
         }
-        BadgeFill::Slate => (UiTheme::PANEL_BG, UiTheme::PRIMARY_TEXT),
+        BadgeFill::Slate => (UiTheme::PANEL_BG, UiTheme::PRIMARY_TEXT, None),
     };
     (
-        node,
-        paint,
-        BackgroundColor(fill),
-        Pickable::IGNORE,
-        children![wrapped_label(
-            theme,
-            text,
-            BADGE_TEXT_PX,
-            UiFont::BodyMedium,
-            ink
-        )],
+        badge_face(node, background, stops),
+        children![wrapped_label(theme, text, BADGE_TEXT_PX, BADGE_FONT, ink)],
     )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BadgeSize {
+    Standard,
+    TreeCard,
+}
+
+/// The caller places its own icon before the unwrapped label.
+pub(crate) fn research_badge(
+    theme: &UiTheme,
+    text: &str,
+    background: Color,
+    ink: Color,
+    size: BadgeSize,
+) -> (impl Bundle, impl Bundle) {
+    let node = Node {
+        align_self: AlignSelf::FlexStart,
+        flex_shrink: 0.0,
+        column_gap: px(6),
+        padding: match size {
+            BadgeSize::Standard => CHIP_PADDING,
+            // Allow for the border and the wider icon gap inside the old footprint.
+            BadgeSize::TreeCard => UiRect::axes(px(4), px(2)),
+        },
+        ..default()
+    };
+    // The lightest stop must preserve the contrast of the original flat colour.
+    let bottom = background.mix(&Color::BLACK, BADGE_SHADE_MIX);
+    (
+        badge_face(node, background, Some([background, bottom])),
+        label(theme, text, BADGE_TEXT_PX, BADGE_FONT, ink),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn assert_research_badge(world: &World, face: Entity, background: Color) {
+    let mut chip = Node::default();
+    let paint = Elevation::Chip.components(&mut chip);
+    let node = world.get::<Node>(face).unwrap();
+    assert_eq!(node.border_radius, BorderRadius::all(px(7)));
+    assert_eq!(node.border, chip.border);
+    assert_eq!(node.column_gap, px(6));
+    assert_eq!(world.get::<BoxShadow>(face), Some(&paint.shadow));
+    assert_eq!(world.get::<BorderGradient>(face), Some(&paint.border));
+    let gradient = world.get::<BackgroundGradient>(face).unwrap();
+    let [Gradient::Linear(linear)] = gradient.0.as_slice() else {
+        panic!("expected a linear research badge gradient")
+    };
+    let [top, bottom] = linear.stops.as_slice() else {
+        panic!("expected two stops")
+    };
+    assert_eq!(top.color, background);
+    assert_eq!(bottom.color, background.mix(&Color::BLACK, 0.15));
+    let text = world.get::<Children>(face).unwrap()[1];
+    let ink = world
+        .get::<TextColor>(text)
+        .unwrap()
+        .0
+        .to_linear()
+        .luminance();
+    let lightest = top
+        .color
+        .to_linear()
+        .luminance()
+        .max(bottom.color.to_linear().luminance());
+    assert!((ink + 0.05) / (lightest + 0.05) >= 4.5);
 }
 
 pub fn bar(fraction_pm: PerMille, width_px: f32, colour: Color) -> impl Bundle {

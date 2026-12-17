@@ -2,8 +2,8 @@
 
 use bevy::prelude::*;
 
-use super::{PILL_RADIUS, UiFont, UiTheme};
-use crate::widgets::label;
+use super::{BADGE_ICON_PX, UiTheme};
+use crate::widgets::{BadgeSize, research_badge};
 
 /// A decorative stroke image that inherits the caller's ink color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,23 +60,10 @@ impl ResearchPill {
             ),
         };
 
-        // Elevation.dc.html .pill spacing and type, with the book/spark from BRIEF L32–36.
+        let (face, words) = research_badge(theme, text, background, ink, BadgeSize::Standard);
         (
-            Node {
-                align_self: AlignSelf::FlexStart,
-                align_items: AlignItems::Center,
-                column_gap: px(6),
-                padding: UiRect::axes(px(10), px(3)),
-                border_radius: PILL_RADIUS,
-                flex_shrink: 0.0,
-                ..default()
-            },
-            BackgroundColor(background),
-            Pickable::IGNORE,
-            children![
-                icon.bundle(assets, ink, 14.0),
-                label(theme, text, 12.0, UiFont::BodyMedium, ink),
-            ],
+            face,
+            children![icon.bundle(assets, ink, BADGE_ICON_PX), words],
         )
     }
 }
@@ -94,11 +81,11 @@ mod tests {
     use super::*;
     use crate::{
         tests::{Scratch, base_app},
-        ui_theme::add_ui_theme,
+        ui_theme::{UiFont, add_ui_theme},
     };
 
     #[test]
-    fn research_pills_spawn_visible_words_and_distinct_icons() {
+    fn research_badges_are_raised_rounded_rectangles() {
         let scratch = Scratch::new("research-pills");
         let mut app = base_app(&scratch, &[]);
         app.init_asset::<Image>()
@@ -133,7 +120,11 @@ mod tests {
             ),
         ] {
             let root = world.spawn(pill.bundle(theme, assets)).id();
-            assert_eq!(world.get::<Node>(root).unwrap().border_radius, PILL_RADIUS);
+            crate::widgets::assert_research_badge(&world, root, background);
+            assert_eq!(
+                world.get::<Node>(root).unwrap().padding,
+                crate::widgets::CHIP_PADDING
+            );
             assert_eq!(world.get::<BackgroundColor>(root).unwrap().0, background);
             let &[icon, text] = &**world.get::<Children>(root).unwrap() else {
                 panic!("expected an icon and label for {words}");
