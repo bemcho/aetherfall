@@ -2204,20 +2204,112 @@ mod panel_tests {
                 .unwrap();
             assert!(!layout.glyphs.is_empty());
             assert!(layout.size.x <= text.width() * layout.scale_factor);
-            assert_eq!(
-                app.world().get::<TextLayout>(label).unwrap().linebreak,
-                bevy::text::LineBreak::NoWrap
-            );
             assert_eq!(text.height(), 15.0);
             assert_eq!(face.height(), height);
             assert_eq!(text.min.x - image.max.x, 6.0);
             if parent == tree {
+                assert_eq!(
+                    app.world().get::<TextLayout>(label).unwrap().linebreak,
+                    bevy::text::LineBreak::NoWrap
+                );
                 // Before the bevel: 6x3 padding, a 14 px icon and a 5 px gap.
                 assert!(face.width() <= text.width() + 14.0 + 5.0 + 12.0);
                 assert!(face.height() <= text.height() + 6.0);
             } else {
                 assert_eq!(face.width(), text.width() + 14.0 + 6.0 + 22.0);
             }
+        }
+    }
+
+    fn check_standard_badge(app: &App, pill: Entity, lines: u32) {
+        let [icon, label] = children_of(app, pill)[..] else {
+            panic!("expected an icon and label")
+        };
+        let face = rect_on_screen(app, pill);
+        let image = rect_on_screen(app, icon);
+        let text = rect_on_screen(app, label);
+        inside(face, image);
+        inside(face, text);
+        assert_eq!(image.size(), Vec2::splat(ICON_PX));
+        assert_eq!(text.min.x - image.max.x, 6.0);
+        let layout = app
+            .world()
+            .get::<bevy::text::TextLayoutInfo>(label)
+            .unwrap();
+        assert_eq!(
+            layout.glyphs.iter().map(|glyph| glyph.line_index).max(),
+            Some(lines - 1)
+        );
+        assert!(layout.size.x <= text.width() * layout.scale_factor);
+        assert!(layout.size.y <= text.height() * layout.scale_factor);
+        assert_eq!(face.height(), text.height() + 10.0);
+        if lines == 1 {
+            assert_eq!(text.height(), 15.0);
+            assert_eq!(face.height(), 25.0);
+        } else {
+            assert!(text.height() > 15.0);
+        }
+    }
+
+    #[test]
+    fn classic_badges_fit_the_shelf_card_and_visible_page() {
+        for size in [
+            UVec2::new(720, 400),
+            UVec2::new(1280, 720),
+            UVec2::new(1920, 1080),
+        ] {
+            let mut app = layout_app(day_one(), test_pack(), size);
+            open_on(&mut app, Some("test:p1"));
+            app.update();
+            let page = only::<LibraryPage>(&mut app);
+            let shelf = only::<LibraryShelf>(&mut app);
+            let (card, _) = shelf_items(&mut app)
+                .into_iter()
+                .find(|(_, id)| id == "test:p1")
+                .unwrap();
+            let inset = CARD_INSET_PX + SURFACE_BORDER_PX;
+            let content = rect_on_screen(&app, card).inflate(-inset);
+            let list = rect_on_screen(&app, shelf);
+            let visible = rect_on_screen(&app, page);
+            inside(Rect::from_corners(Vec2::ZERO, size.as_vec2()), visible);
+            for (parent, bounds) in [(page, visible), (card, content.intersect(list))] {
+                let parts = children_of(&app, parent);
+                let pill = parts[0];
+                assert_eq!(texts_below(app.world(), pill), [CLASSIC]);
+                let face = rect_on_screen(&app, pill);
+                inside(bounds, face);
+                check_standard_badge(&app, pill, if size.x == 720 { 2 } else { 1 });
+                let title = if parent == page {
+                    children_of(&app, parts[1])[0]
+                } else {
+                    parts[1]
+                };
+                assert!(rect_on_screen(&app, title).min.y > face.max.y);
+            }
+        }
+    }
+
+    #[test]
+    fn the_tender_badge_stays_on_one_line() {
+        use crate::home::cards::{OpenTenderCard, TenderCard, add_cards, card_homes::staged_at};
+
+        for size in [UVec2::new(1280, 720), UVec2::new(720, 400)] {
+            let sim = staged_at(af_home::time::dusk_of(10) + 1);
+            let mut app = layout_app(sim, test_pack(), size);
+            add_cards(&mut app);
+            app.world_mut().write_message(OpenTenderCard);
+            app.update();
+            app.update();
+            let card = only::<TenderCard>(&mut app);
+            let label = family(app.world(), card)
+                .into_iter()
+                .find(|&part| {
+                    app.world()
+                        .get::<Text>(part)
+                        .is_some_and(|text| text.0 == "Aetherfall fiction")
+                })
+                .unwrap();
+            check_standard_badge(&app, parent_of(&app, label), 1);
         }
     }
 
@@ -2236,8 +2328,10 @@ mod panel_tests {
             let title = header_of(&mut app, root);
             near(rect_on_screen(&app, title).height(), 30.0);
             inside(screen, rect_on_screen(&app, root));
-            for pill in all::<LabelPill>(&mut app) {
-                near(rect_on_screen(&app, pill).height(), 25.0);
+            let pills = all::<LabelPill>(&mut app);
+            assert_eq!(pills.len(), 2);
+            for pill in pills {
+                check_standard_badge(&app, pill, 1);
             }
             let scroll = only::<ScrollArea>(&mut app);
             let viewport = rect_on_screen(&app, scroll);
@@ -2548,7 +2642,9 @@ mod panel_tests {
                 }
             }
             for pill in all::<LabelPill>(&mut app) {
-                near(rect_on_screen(&app, pill).height(), 25.0);
+                let classic = texts_below(app.world(), pill) == [CLASSIC];
+                let lines = if size.x == 720 && classic { 2 } else { 1 };
+                check_standard_badge(&app, pill, lines);
             }
             for open in [false, true] {
                 if open {
