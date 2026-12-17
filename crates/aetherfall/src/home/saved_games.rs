@@ -826,7 +826,7 @@ mod tests {
         testkit::{act, home_with, run_to_tick, start_day1},
         time::{HomeTick, dawn_of},
     };
-    use bevy::ui_widgets::ButtonPlugin;
+    use bevy::{picking::PickingSettings, ui_widgets::ButtonPlugin};
     use gt_settings::{DialogAnswer, PauseMenu};
 
     use super::*;
@@ -1840,11 +1840,99 @@ mod tests {
         }
     }
 
+    /// The question of a fast first click is drawn before the next one.
+    fn click_fast(app: &mut App, screen: Entity, place: Vec2) {
+        press_at(app, screen, place);
+        release(app, screen);
+    }
+
+    /// Until a click is no longer the second half of a double click.
+    fn wait_out_a_double_click(app: &mut App) {
+        let interval = app
+            .world()
+            .resource::<PickingSettings>()
+            .multi_click_interval;
+        let now = |app: &App| app.world().resource::<Time<Real>>().elapsed();
+        let end = now(app) + interval;
+        while now(app) <= end {
+            app.update();
+        }
+    }
+
+    fn click_and_wait(app: &mut App, screen: Entity, place: Vec2) {
+        click_fast(app, screen, place);
+        wait_out_a_double_click(app);
+    }
+
     fn click(app: &mut App, screen: Entity, button: Entity) {
         let middle = rect_on_screen(app, button).center();
-        press_at(app, screen, middle);
-        release(app, screen);
-        frames(app, 5);
+        click_and_wait(app, screen, middle);
+    }
+
+    /// Double clicks `opener` where the yes of its question then stands, and gives that place. The
+    /// key `asks` asks the same question.
+    fn double_click_under_the_yes(
+        app: &mut App,
+        screen: Entity,
+        opener: Entity,
+        asks: KeyCode,
+    ) -> Vec2 {
+        let opener = rect_on_screen(app, opener);
+        tap(app, asks);
+        let yes = Drawn::of(app).buttons[1];
+        let shared = opener.intersect(rect_on_screen(app, yes));
+        assert!(shared.size().min_element() > 10.0, "{shared:?}");
+        tap(app, KeyCode::Escape);
+        assert!(!is_asking(app));
+
+        let place = shared.center();
+        click_fast(app, screen, place);
+        click_and_wait(app, screen, place);
+        place
+    }
+
+    #[test]
+    fn a_double_click_on_delete_keeps_the_only_save() {
+        let scratch = Scratch::new("slots-double-click-delete");
+        let path = slot_path(&scratch, FIRST);
+        write_save(&path, &staged("board_day8")).unwrap();
+        let (mut app, screen) = home_on_screen(&scratch);
+        open_fully(&mut app, SlotList::Load);
+        assert_eq!(window(&mut app).0, [FIRST], "no autosave");
+        let delete = Drawn::of(&mut app).buttons[1];
+        let place = double_click_under_the_yes(&mut app, screen, delete, KeyCode::Delete);
+        assert!(is_asking(&mut app) && path.exists());
+
+        click_and_wait(&mut app, screen, place);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_double_click_on_a_row_saves_over_nothing_and_loads_nothing() {
+        for (list, slot) in [(SlotList::Save, Slot::Player(5)), (SlotList::Load, FOURTH)] {
+            let scratch = Scratch::new("slots-double-click-row");
+            fill_every_slot(&scratch);
+            let path = slot_path(&scratch, slot);
+            let (mut app, screen) = home_on_screen(&scratch);
+            stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+            let hashes = |app: &App| (hash_in(&path), game(app).sim.state_hash());
+            let (saved, running) = hashes(&app);
+            assert_ne!(saved, running);
+            open_fully(&mut app, list);
+            light(&mut app, slot);
+            let lit = window(&mut app).2;
+            let row = Drawn::of(&mut app).rows(&app)[lit];
+            let place = double_click_under_the_yes(&mut app, screen, row, KeyCode::Enter);
+            assert!(is_asking(&mut app), "{list:?}");
+            assert_eq!(hashes(&app), (saved, running), "{list:?}");
+
+            click_and_wait(&mut app, screen, place);
+            let kept = match list {
+                SlotList::Save => running,
+                SlotList::Load => saved,
+            };
+            assert_eq!(hashes(&app), (kept, kept), "{list:?}");
+        }
     }
 
     #[test]
