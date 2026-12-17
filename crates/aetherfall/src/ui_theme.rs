@@ -11,6 +11,7 @@ mod dialogs;
 mod font_audit;
 pub mod icons;
 mod template_surfaces;
+pub(crate) mod whole_rows;
 
 // BRIEF.md L37–38
 const HEADING_FONT: &str = "fonts/SpaceGrotesk-SemiBold.ttf";
@@ -1544,6 +1545,7 @@ mod tests {
     }
 
     fn resize_settings(app: &mut App, window: Entity, size: UVec2) {
+        app.update();
         app.world_mut()
             .get_mut::<Window>(window)
             .unwrap()
@@ -1555,6 +1557,14 @@ mod tests {
             height: size.y as f32,
         });
         app.update();
+        assert_eq!(
+            app.world()
+                .get::<Window>(window)
+                .unwrap()
+                .resolution
+                .physical_size(),
+            size
+        );
     }
 
     fn children_of(app: &App, entity: Entity) -> &[Entity] {
@@ -1645,7 +1655,7 @@ mod tests {
         parent(app, parent(app, label))
     }
 
-    fn assert_page(app: &mut App, tab: &str, size: UVec2, inset: f32, gap: f32) -> [Rect; 3] {
+    fn assert_page(app: &mut App, tab: &str, size: UVec2, inset: f32, gap: f32) -> Vec<Rect> {
         assert_selected_tab(app, tab);
         let selected = settings_button(app, tab);
         let tabs = parent(app, selected);
@@ -1655,8 +1665,13 @@ mod tests {
         let frame = rect_on_screen(app, panel);
         assert_inside(frame, screen);
         assert_eq!(frame.width(), 560.0);
-        let height = (screen.height() * 0.98).min(496.0);
-        assert!((frame.height() - height).abs() < 1.0);
+        let top = ((screen.height() - template_surfaces::CONTROLS_HEIGHT_PX) / 2.0)
+            .max(screen.height() * 0.01);
+        assert_eq!(frame.min.y, top.round());
+        assert!(frame.height() <= screen.height() * 0.98 + 1.0);
+        if tab == "Controls" && size.y == 1800 {
+            assert_eq!(frame.height(), template_surfaces::CONTROLS_HEIGHT_PX);
+        }
         let content = rect_on_screen(app, body);
         let note = rect_on_screen(app, children_of(app, panel)[1]);
         let border_and_inset = inset + 1.0;
@@ -1681,25 +1696,34 @@ mod tests {
         let apply = rect_on_screen(app, apply);
         let back = rect_on_screen(app, back);
         assert_eq!(back.min.y - apply.max.y, gap);
-        assert_eq!(note.min.y - back.max.y, 16.0);
+        assert_eq!(
+            note.min.y - back.max.y,
+            if size.y == 240 { 0.0 } else { 16.0 }
+        );
         let parts = &children_of(app, body)[1..];
-        let rows = if let &[viewport, _] = parts {
+        let rows = if let &[viewport, footer] = parts {
             let rows = children_of(app, children_of(app, viewport)[0]);
-            let edge = rect_on_screen(app, viewport).max.y;
-            assert_eq!(apply.min.y - edge, gap);
+            let visible = assert_whole_rows(app, viewport, footer, gap);
             if tab == "Controls" {
-                assert!(
-                    rows.iter().any(|&row| {
-                        let bounds = rect_on_screen(app, row);
-                        edge - bounds.min.y >= 6.0 && bounds.max.y - edge >= 6.0
-                    }),
-                    "no partially visible binding at {edge}"
+                assert_eq!(rows.len(), 21);
+                assert_eq!(
+                    visible,
+                    match size.y {
+                        400 => 4,
+                        720 => 9,
+                        1080 => 17,
+                        1800 => 21,
+                        _ => unreachable!(),
+                    }
                 );
             }
             rows
         } else {
             let rows = &parts[..parts.len() - 2];
-            assert!(rect_on_screen(app, *rows.last().unwrap()).max.y + gap <= apply.min.y);
+            assert_eq!(
+                apply.min.y - rect_on_screen(app, *rows.last().unwrap()).max.y,
+                2.0 * gap
+            );
             rows
         };
         assert_column_gaps(app, rows, gap);
@@ -1708,40 +1732,87 @@ mod tests {
             2.0 * gap
         );
         assert_settings_rows(app, rows, gap);
-        [tab_line, apply, back]
+        children_of(app, tabs)
+            .iter()
+            .map(|&hit| rect_on_screen(app, hit))
+            .collect()
     }
 
-    fn assert_scrolling(app: &mut App, window: Entity) {
+    fn assert_whole_rows(app: &App, viewport: Entity, footer: Entity, gap: f32) -> usize {
+        let view = rect_on_screen(app, viewport);
+        let rows = children_of(app, children_of(app, viewport)[0]);
+        let visible: Vec<_> = rows
+            .iter()
+            .map(|&row| rect_on_screen(app, row))
+            .filter(|row| row.min.y < view.max.y && row.max.y > view.min.y)
+            .collect();
+        let bottom = visible.last().unwrap().max.y;
+        let hidden = rect_on_screen(app, *rows.last().unwrap()).max.y > bottom;
+        let top = visible[0].min.y - view.min.y;
+        assert!(
+            top == 7.0 || (!hidden && top == -1.0),
+            "top clearance {top}"
+        );
+        assert_eq!(view.max.y - bottom, 7.0);
+        let actions = children_of(app, footer);
+        let apply = rect_on_screen(app, actions[0]);
+        assert_eq!(apply.min.y - bottom, 2.0 * gap);
+        let sign = actions
+            .iter()
+            .find(|&&id| app.world().get::<whole_rows::MoreBelow>(id).is_some());
+        assert_eq!(sign.is_some(), hidden);
+        if let Some(&sign) = sign {
+            let bounds = rect_on_screen(app, sign);
+            assert_eq!(bounds.center(), Vec2::new(apply.center().x, bottom + gap));
+            assert_eq!(bounds.size(), Vec2::new(10., 6.));
+            assert_eq!(app.world().get::<Pickable>(sign), Some(&Pickable::IGNORE));
+        }
+        visible.len()
+    }
+
+    fn assert_scrolling(app: &mut App, window: Entity, gap: f32) {
         use crate::camera::wheel_tests::wheel_over;
         use bevy::input::mouse::MouseScrollUnit::Pixel;
 
-        const LIST_CLEARANCE_PX: f32 = LIFT_PX + FOCUS_RING_PX + FOCUS_RING_OFFSET_PX;
-
         let apply = settings_button(app, "Apply");
-        let body = parent(app, parent(app, apply));
-        let viewport = children_of(app, body)[1];
+        let footer = parent(app, apply);
+        let viewport = children_of(app, parent(app, footer))[1];
         let view = rect_on_screen(app, viewport);
         let rows = children_of(app, children_of(app, viewport)[0]).to_vec();
-        for &row in rows.iter().take(3) {
-            assert_inside(rect_on_screen(app, row), view);
-        }
         let last = *rows.last().unwrap();
-        if rows.len() > 2 {
-            assert!(rect_on_screen(app, last).max.y > view.max.y);
+        if rect_on_screen(app, last).max.y > view.max.y {
+            wheel_over(app, window, viewport, Pixel, -40.0);
+            assert_whole_rows(app, viewport, footer, gap);
+            assert_eq!(rect_on_screen(app, rows[1]).min.y, view.min.y + 7.0);
+            let changed = app
+                .world()
+                .entity(viewport)
+                .get_ref::<ScrollPosition>()
+                .unwrap()
+                .last_changed();
+            app.update();
+            assert_eq!(
+                app.world()
+                    .entity(viewport)
+                    .get_ref::<ScrollPosition>()
+                    .unwrap()
+                    .last_changed(),
+                changed
+            );
             wheel_over(app, window, viewport, Pixel, -10000.0);
-            let bottom = rect_on_screen(app, last);
-            assert_inside(bottom, view);
-            assert_eq!(view.max.y - bottom.max.y, LIST_CLEARANCE_PX);
+            assert_whole_rows(app, viewport, footer, gap);
+            assert_inside(rect_on_screen(app, last), view);
             wheel_over(app, window, viewport, Pixel, 10000.0);
-            let top = rect_on_screen(app, rows[0]);
-            assert_inside(top, view);
-            assert_eq!(top.min.y - view.min.y, LIST_CLEARANCE_PX);
+            assert_whole_rows(app, viewport, footer, gap);
+            assert_eq!(rect_on_screen(app, rows[0]).min.y, view.min.y + 7.0);
         }
         for (index, &row) in rows.iter().enumerate() {
             if index > 0 {
                 tap(app, KeyCode::ArrowDown);
             }
-            assert_inside(rect_on_screen(app, row), view);
+            assert_whole_rows(app, viewport, footer, gap);
+            let hit = rect_on_screen(app, row);
+            assert!(hit.min.y >= view.min.y + 7.0 && hit.max.y <= view.max.y - 7.0);
             assert_eq!(
                 app.world().get::<Outline>(children_of(app, row)[0]),
                 Some(&focus_outline())
@@ -1749,9 +1820,16 @@ mod tests {
         }
     }
 
+    const TALL: UVec2 = UVec2::new(3200, 1800);
+
     #[test]
     fn settings_tabs_fit_at_both_spacings() {
-        for (size, inset, gap) in [(SCREEN, 24.0, 12.0), (SMALL_SCREEN, 16.0, 8.0)] {
+        for size in [SCREEN, SMALL_SCREEN, UVec2::new(1920, 1080), TALL] {
+            let (inset, gap) = if size == SMALL_SCREEN {
+                (16., 8.)
+            } else {
+                (24., 12.)
+            };
             let scratch = Scratch::new("settings-tabs");
             let (mut app, window) = settings_layout(&scratch, size, 0);
             let display = assert_page(&mut app, "Display", size, inset, gap);
@@ -1763,7 +1841,7 @@ mod tests {
                     "{tab}"
                 );
                 if matches!(tab, "Controls" | "Game") {
-                    assert_scrolling(&mut app, window);
+                    assert_scrolling(&mut app, window, gap);
                 }
             }
             let scratch = Scratch::new("settings-long-game");
@@ -1772,7 +1850,7 @@ mod tests {
                 tap(&mut app, KeyCode::Tab);
             }
             assert_eq!(assert_page(&mut app, "Game", size, inset, gap), display);
-            assert_scrolling(&mut app, window);
+            assert_scrolling(&mut app, window, gap);
         }
     }
 
@@ -1800,42 +1878,26 @@ mod tests {
     }
 
     #[test]
-    fn short_settings_centers_display_and_caps_only_scrolling_pages() {
-        let scratch = Scratch::new("settings-short");
-        let fixed = UVec2::new(720, 390);
-        let (mut app, window) = settings_layout(&scratch, fixed, 0);
-        let display = settings_button(&mut app, "Display");
-        let panel = parent(&app, parent(&app, parent(&app, display)));
-        let sizing = |app: &App| {
-            let node = app.world().get::<Node>(panel).unwrap();
-            (node.height, node.max_height)
-        };
-        assert_page(&mut app, "Display", fixed, 16.0, 8.0);
-        // The 378 px page ends with a 16 px gap, 16 px padding and 1 px border.
-        for height in [240, 290] {
-            resize_settings(&mut app, window, UVec2::new(720, height));
-            assert_eq!(sizing(&app), (Val::Auto, Val::Auto));
-            let bottom = (height as f32 + 378.0) / 2.0 - 33.0;
-            for (name, end) in [("Apply", bottom - 52.0), ("Back", bottom)] {
-                let button = settings_button(&mut app, name);
-                let hit = rect_on_screen(&app, button);
-                assert_eq!((hit.min.y, hit.max.y), (end - 44.0, end));
-            }
+    fn controls_follow_the_selection_across_resizes() {
+        let scratch = Scratch::new("controls-resize");
+        let (mut app, window) = settings_layout(&scratch, TALL, 0);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Tab);
         }
-        for tab in ["Display", "Audio", "Graphics", "Controls", "Game"] {
-            if tab != "Display" {
-                tap(&mut app, KeyCode::Tab);
-            }
-            resize_settings(&mut app, window, fixed);
-            assert_eq!(sizing(&app), (px(496), percent(98)), "{tab}");
-            resize_settings(&mut app, window, UVec2::new(720, 389));
-            let cap = if matches!(tab, "Controls" | "Game") {
-                percent(98)
-            } else {
-                Val::Auto
-            };
-            assert_eq!(sizing(&app), (Val::Auto, cap), "{tab}");
+        assert_page(&mut app, "Controls", TALL, 24., 12.);
+        for _ in 0..20 {
+            tap(&mut app, KeyCode::ArrowDown);
         }
+        for size in [SCREEN, TALL] {
+            resize_settings(&mut app, window, size);
+            let apply = settings_button(&mut app, "Apply");
+            let footer = parent(&app, apply);
+            let view = children_of(&app, parent(&app, footer))[1];
+            let rows = children_of(&app, children_of(&app, view)[0]);
+            assert_inside(rect_on_screen(&app, rows[20]), rect_on_screen(&app, view));
+            assert_whole_rows(&app, view, footer, 12.);
+        }
+        assert_page(&mut app, "Controls", TALL, 24., 12.);
     }
 
     #[test]
@@ -1846,6 +1908,7 @@ mod tests {
             ("Revert", 400),
             ("Keep", 290),
             ("Revert", 290),
+            ("Revert", 240),
         ] {
             let scratch = Scratch::new("settings-small-confirm");
             let (mut app, window) = settings_layout(&scratch, SMALL_SCREEN, 0);
@@ -1857,6 +1920,13 @@ mod tests {
             let keep = settings_button(&mut app, "Keep");
             let revert = settings_button(&mut app, "Revert");
             let screen = Rect::from_corners(Vec2::ZERO, SMALL_SCREEN.as_vec2());
+            let panel = parent(&app, parent(&app, keep));
+            assert!(
+                rect_on_screen(&app, panel)
+                    .center()
+                    .distance(screen.center())
+                    <= 1.0
+            );
             let left = rect_on_screen(&app, keep);
             let right = rect_on_screen(&app, revert);
             assert_inside(left, screen);
@@ -1869,15 +1939,10 @@ mod tests {
                 app.world_mut().write_message(RevertDisplay);
             }
             app.update();
-            if height == 400 {
-                assert_page(&mut app, "Display", SMALL_SCREEN, 16.0, 8.0);
-                continue;
+            assert_page(&mut app, "Display", UVec2::new(720, height), 16., 8.);
+            if height < 400 {
+                assert_scrolling(&mut app, window, 8.);
             }
-            let back = settings_button(&mut app, "Back");
-            assert_eq!(rect_on_screen(&app, back).max.y, 301.0);
-            let panel = parent(&app, parent(&app, back));
-            let frame = app.world().get::<Node>(panel).unwrap();
-            assert_eq!((frame.height, frame.max_height), (Val::Auto, Val::Auto));
         }
     }
 

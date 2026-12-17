@@ -129,9 +129,9 @@ PY
 
 settings_panel_visible() {
   # At the forced 1x scale, the Display tab, focused Mode row and Apply button
-  # give the centered Settings panel three brass faces. The Home Pause menu
+  # give the Settings panel three brass faces. The Home Pause menu
   # only highlights one row. Use the same brass mask as the dialog walk.
-  convert "$1" -gravity center -crop 600x520+0+0 +repage -colorspace sRGB \
+  convert "$1" -gravity north -crop 600x460+0+0 +repage -colorspace sRGB \
     -fx 'r >= 0.60 && r-g >= 0.06 && g-b >= 0.15 ? 1 : 0' \
     -depth 8 -colorspace gray -define connected-components:verbose=true \
     -connected-components 8 null: | awk '
@@ -139,12 +139,11 @@ settings_panel_visible() {
         split($2, box, /[x+]/)
         w = box[1]; h = box[2]; left = box[3]; top = box[4]
         if (h < 28 || h > 58 || $4 < 0.65 * w * h) next
-        # Display, Mode and Apply start at -223, -167 and +107 from center.
-        top -= 260
+        # Display, Mode and Apply start at y=36, 92 and 304 at 1920x1080.
         if (left < 35 || left > 55) next
-        if (w >= 60 && w <= 110 && top >= -233 && top <= -213) tab = 1
-        if (w >= 480 && top >= -177 && top <= -157) mode = 1
-        if (w >= 480 && top >= 97 && top <= 117) apply = 1
+        if (w >= 60 && w <= 110 && top >= 26 && top <= 46) tab = 1
+        if (w >= 480 && top >= 82 && top <= 102) mode = 1
+        if (w >= 480 && top >= 294 && top <= 314) apply = 1
       }
       END {
         if (!tab || !mode || !apply) exit 1
