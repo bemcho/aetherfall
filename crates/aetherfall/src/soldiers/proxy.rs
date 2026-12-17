@@ -583,8 +583,8 @@ mod tests {
             let camera = camera(scale);
             let edge = camera.world_to_viewport(&eye, point).unwrap();
             for (gap, hit, expected) in [
-                (9.0, Outline::Near, Some(HAND)),
-                (11.0, Outline::Outside, None),
+                (9.75, Outline::Near, Some(HAND)),
+                (10.25, Outline::Outside, None),
             ] {
                 let cursor = edge + Vec2::X * gap;
                 let candidate = hand.candidate(&camera, &eye, cursor, None, None).unwrap();

@@ -332,6 +332,49 @@ fn the_menu_owns_the_arrows_and_holds_match_input() {
 }
 
 #[test]
+fn mouse_pause_consumes_the_press_before_dialog_or_squad_input() {
+    use gt_settings::{Binding, DialogChosen, Rebind};
+
+    // Left would select the squad, right would order it across the deck.
+    for (button, local, selected) in [
+        (MouseButton::Left, [0.0, 0.0], vec![]),
+        (MouseButton::Right, [69.0, -0.5], vec![af_sim::SquadId(1)]),
+    ] {
+        let scratch = Scratch::new("pause-mouse-binding");
+        let mut app = app(&scratch, &["--scenario", super::SKELETON_SCENARIO]);
+        app.world_mut().write_message(Rebind {
+            action: crate::Action::Pause,
+            binding: Binding::Mouse(button),
+        });
+        app.update();
+
+        app.world_mut().resource_mut::<Selection>().0 = selected.clone();
+        app.insert_resource(crate::input::Pointer {
+            screen: Some(Vec2::splat(100.0)),
+            deck: Some(crate::pick::DeckHit {
+                island: af_sim::IslandId(0),
+                local,
+                distance: 540.0,
+            }),
+        });
+        let paused_at = tick(&app);
+        mouse(&mut app, button, ButtonState::Pressed);
+        app.update();
+        let root = menu(&mut app, 0);
+        let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+        assert!(!buttons.just_pressed(button));
+        assert!(app.world().resource::<Messages<DialogChosen>>().is_empty());
+        mouse(&mut app, button, ButtonState::Released);
+        app.update();
+        assert_eq!(menu(&mut app, 0), root);
+        assert!(!app.world().contains_resource::<SettingsOpen>());
+        assert_eq!(tick(&app), paused_at);
+        assert_eq!(app.world().resource::<Selection>().0, selected);
+        assert!(app.world().resource::<Match>().outbox.is_empty());
+    }
+}
+
+#[test]
 fn a_mouse_click_can_resume_the_match() {
     let scratch = Scratch::new("pause-click");
     let mut app = ui_app(&scratch, &[], false);

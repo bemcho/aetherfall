@@ -98,8 +98,12 @@ fn spawn_menu(mut commands: Commands) {
 
 fn set_settings_available(In(available): In<bool>, mut menus: Query<(&PauseMenu, &mut Dialog)>) {
     for (menu, mut dialog) in &mut menus {
-        if menu.page() == PausePage::Menu && dialog.rows[1].enabled != available {
-            dialog.rows[1].enabled = available;
+        if menu.page() == PausePage::Menu {
+            // The shared menu ends with Settings and Quit after any game rows.
+            let settings = dialog.rows.len() - 2;
+            if dialog.rows[settings].enabled != available {
+                dialog.rows[settings].enabled = available;
+            }
         }
     }
 }
