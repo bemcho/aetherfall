@@ -415,11 +415,11 @@ fn header_at(world: &mut World, location: &Location) -> Option<(Entity, Entity)>
     };
     let previous = set_location(world, Some(location.clone()));
     let mut hits = Messages::<PointerHits>::default();
-    std::mem::swap(&mut hits, world.resource_mut().into_inner());
+    std::mem::swap(&mut hits, &mut *world.resource_mut::<Messages<PointerHits>>());
     world
         .run_system_once(ui_picking)
         .expect("UI picking installed");
-    std::mem::swap(&mut hits, world.resource_mut().into_inner());
+    std::mem::swap(&mut hits, &mut *world.resource_mut::<Messages<PointerHits>>());
     let _ = set_location(world, previous);
 
     let (_, _, header) = hits
