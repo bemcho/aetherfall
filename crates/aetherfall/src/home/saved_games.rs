@@ -1166,7 +1166,7 @@ mod tests {
         assert!(shown.enabled);
         assert_eq!(
             shown.detail,
-            "Month 1, day 8, Commons, just now, made with earlier rules"
+            "Month 1, day 8, Commons, just now, with earlier rules"
         );
         load_from_the_open_window(&mut app, FIRST);
         assert_eq!(game(&app).sim.tick(), file.state.tick);
@@ -1278,14 +1278,23 @@ mod tests {
             IsDefaultUiCamera,
         ));
         load_theme_fonts(&mut app);
-        // The longest detail a row can show.
+        // The longest detail a row can show: the Commons of day 45, 59 minutes ago.
         let mut file = staged("board_day8");
         file.data_hash ^= 1;
-        write_save(&autosave_path(&scratch), &file).unwrap();
-        for slot in (1..=PLAYER_SLOTS).map(Slot::Player) {
-            write_save(&slot_path(&scratch, slot), &file).unwrap();
+        file.state.ledger.day = 45;
+        file.state.tick = dawn_of(45) + 120;
+        let written = SystemTime::now() - Duration::from_secs(59 * MINUTE);
+        let slots = (1..=PLAYER_SLOTS).map(|n| slot_path(&scratch, Slot::Player(n)));
+        for path in slots.chain([autosave_path(&scratch)]) {
+            write_save(&path, &file).unwrap();
+            let saved = fs::File::options().write(true).open(&path).unwrap();
+            saved.set_modified(written).unwrap();
         }
         open(&mut app, SlotList::Load);
+        assert_eq!(
+            row(&mut app, FIRST).detail,
+            "Month 2, day 15, Commons, 59 minutes ago, with earlier rules"
+        );
         // The panel eases in to its full size.
         frames(&mut app, 20);
 
@@ -1309,11 +1318,21 @@ mod tests {
         assert_inside(rect_on_screen(&app, panel), screen);
         for row in rows {
             let face = app.world().get::<Children>(row).unwrap()[0];
-            let room = rect_on_screen(&app, face);
+            let room = room_for_words(&app, face);
             for &words in app.world().get::<Children>(face).unwrap() {
                 assert_inside(rect_on_screen(&app, words), room);
             }
         }
+    }
+
+    /// What the border and the padding of `face` leave, with half a pixel for rounding.
+    fn room_for_words(app: &App, face: Entity) -> Rect {
+        let node = app.world().get::<ComputedNode>(face).unwrap();
+        let (inset, scale) = (node.content_inset(), node.inverse_scale_factor());
+        let mut room = rect_on_screen(app, face);
+        room.min += inset.min_inset * scale;
+        room.max -= inset.max_inset * scale;
+        room.inflate(0.5)
     }
 
     fn assert_inside(inner: Rect, outer: Rect) {

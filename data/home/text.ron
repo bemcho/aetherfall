@@ -434,7 +434,7 @@
     "saves.autosave": (text: "Autosave", draft: true, source: "owner 2026-12-17"),
     "saves.empty": (text: "Empty", draft: true, source: "owner 2026-12-17"),
     "saves.month": (text: "Month {month}, day {day}, {phase}, {age}", draft: true, source: "owner 2026-12-17"),
-    "saves.earlier_rules": (text: "{month}, made with earlier rules", draft: true, source: "owner 2026-12-17"),
+    "saves.earlier_rules": (text: "{month}, with earlier rules", draft: true, source: "owner 2026-12-17"),
     "saves.age.now": (text: "just now", draft: true, source: "owner 2026-12-17"),
     "saves.age.minute": (text: "1 minute ago", draft: true, source: "owner 2026-12-17"),
     "saves.age.minutes": (text: "{n} minutes ago", draft: true, source: "owner 2026-12-17"),
