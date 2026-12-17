@@ -102,7 +102,10 @@ pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
     } else {
         app.add_systems(
             PostUpdate,
-            ready.run_if(home_ready).before(SplashSystems::Advance),
+            home_ready
+                .pipe(ready)
+                .run_if(any_with_component::<Splash>)
+                .before(SplashSystems::Advance),
         )
         .add_systems(
             First,
@@ -128,16 +131,28 @@ fn dismiss(mut commands: Commands, roots: Query<Entity, With<Splash>>) {
 }
 
 fn ready(
+    In(home_ready): In<bool>,
+    time: Res<Time<Real>>,
+    mut first: Local<Option<Duration>>,
     mut commands: Commands,
     motion: Res<ReduceMotion>,
     mut roots: Query<(Entity, &mut Splash), Without<SplashReady>>,
     labels: Query<Entity, With<Loading>>,
 ) {
+    // Start on the same first PostUpdate as gt_splash, even while Home loads.
+    let start = *first.get_or_insert(time.elapsed());
+    if !home_ready {
+        return;
+    }
     for (root, mut splash) in &mut roots {
         if motion.on() {
             splash.fade = Duration::ZERO;
         }
         commands.entity(root).insert(SplashReady);
+        debug!(
+            "Splash ready after {} ms",
+            (time.elapsed() - start).as_millis()
+        );
         for label in &labels {
             commands.entity(label).despawn();
         }

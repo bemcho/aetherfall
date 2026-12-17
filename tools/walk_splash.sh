@@ -128,7 +128,7 @@ def check_picture(label, expected):
 
 def check_skip(duration, after_close):
     if duration >= 2000:
-        sys.exit(f"Escape left the splash visible for {duration} ms after the picture appeared")
+        sys.exit(f"Escape left the splash visible for {duration} ms after both picture and Home were ready")
     if 'Home view: Rock City at tick' not in after_close:
         sys.exit("F3 did not switch views after Escape")
     with Image.open(out / f"{tag}-skip-home.png") as home:
@@ -145,6 +145,7 @@ for label, picture in [('rock-city', 'rock-city'), ('oriel-lakes', 'oriel-lakes'
     path = out / f'{label}.log'
     log = path.read_text()
     picture_shown, = re.finditer(r'Splash picture shown after (\d+) ms: ([\w-]+)', log)
+    ready, = re.finditer(r'Splash ready after (\d+) ms', log)
     shown, = re.finditer(r'Home shown after (\d+) ms', log)
     closed, = re.finditer(r'Splash closed after (\d+) ms: ([\w-]+)', log)
     if picture_shown[2] != picture or picture_shown.start() >= closed.start():
@@ -153,7 +154,8 @@ for label, picture in [('rock-city', 'rock-city'), ('oriel-lakes', 'oriel-lakes'
         sys.exit(f'Expected Home followed by {picture} closing in {path}')
     duration = int(closed[1]) - int(picture_shown[1])
     if label == 'skip':
-        check_skip(duration, log[closed.end():])
+        start = max(int(picture_shown[1]), int(ready[1]))
+        check_skip(int(closed[1]) - start, log[closed.end():])
     else:
         if duration < 2600:
             sys.exit(f'Missing hold in {path}')
