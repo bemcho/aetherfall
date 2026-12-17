@@ -1,4 +1,4 @@
-//! Screen-space squad figures and shared standing-height thresholds.
+//! Screen-space squad figures.
 
 use af_sim::{Faction, Squad, Tick};
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
@@ -9,61 +9,30 @@ use crate::{
     scene::{IRONCROWN_PYLON, TIDEWARDEN_PYLON},
 };
 
-pub(super) const MEDIUM_ENTER_PX: f32 = 18.0;
-pub(super) const MEDIUM_KEEP_PX: f32 = 13.0;
-
-/// Project the nominal standing sole and crown on the rendered support pose.
-/// Use the shared standing height and apply Hand visibility and viewport culling separately.
-pub(super) fn projected_height_px(
-    camera: &Camera,
-    eye: &GlobalTransform,
-    foot: Vec3,
-    head: Vec3,
-) -> Option<f32> {
-    let viewport = camera.physical_viewport_size()?;
-    if viewport.x == 0 || viewport.y == 0 {
-        return None;
-    }
-    let foot = camera.world_to_ndc(eye, foot)?;
-    let head = camera.world_to_ndc(eye, head)?;
-    if !(0.0..=1.0).contains(&foot.z) || !(0.0..=1.0).contains(&head.z) {
-        return None;
-    }
-
-    let span_px = (head - foot).truncate() * viewport.as_vec2() * 0.5;
-    let height = span_px.length();
-    height.is_finite().then_some(height)
-}
-
-pub(super) const HEIGHT_M: f32 = 1.65;
+const HEIGHT_M: f32 = 1.65;
 const HEIGHT_PX: f32 = 11.0;
 const HALF_WIDTH: f32 = 12.0;
 const COLUMN_WIDTH: f32 = HALF_WIDTH * 2.0 / 25.0;
 const HALF_HEIGHT: f32 = 9.0;
 
-#[derive(Resource, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum SquadLook {
-    #[default]
-    Capsule,
-    Figures,
+#[derive(Component, Default)]
+pub(super) struct Figures {
+    // Remember the size decision even when this frame cannot be projected.
+    preferred: bool,
 }
 
-impl SquadLook {
-    pub(super) fn from_environment() -> Self {
-        match std::env::var("AF_SQUAD_LOOK") {
-            Ok(value) if value == "figures" => Self::Figures,
-            Ok(value) if value == "capsule" => Self::Capsule,
-            Err(std::env::VarError::NotPresent) => Self::Capsule,
-            other => {
-                warn!("Unknown AF_SQUAD_LOOK {other:?}, keeping capsules");
-                Self::Capsule
-            }
-        }
+impl Figures {
+    pub(super) fn prefer_figures(&mut self, capsule_px: f32) -> bool {
+        let group_px = 2.0 * HALF_HEIGHT;
+        let threshold = if self.preferred {
+            group_px
+        } else {
+            group_px - 2.0
+        };
+        self.preferred = capsule_px < threshold;
+        self.preferred
     }
 }
-
-#[derive(Component)]
-pub(super) struct Figures;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -188,10 +157,20 @@ fn group_mesh(shape: Shape, living: usize) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
 }
 
+pub(super) fn metres_per_pixel(camera: &Camera, eye: &GlobalTransform, at: Vec3) -> Option<f32> {
+    let size = camera.logical_viewport_size()?;
+    if size.min_element() <= 0.0 {
+        return None;
+    }
+    let depth = (at - eye.translation()).dot(*eye.forward());
+    let pixel_m = 2.0 * depth / (size.y * camera.clip_from_view().y_axis.y);
+    (depth > 0.0 && pixel_m.is_finite() && pixel_m > 0.0).then_some(pixel_m)
+}
+
 /// Pull the billboard along its centre ray. Its projected size depends on the
 /// remaining eye depth, so solve for clearance at both possible size floors.
 pub(super) fn placement(
-    camera: &Camera,
+    pixel_m: f32,
     eye: &GlobalTransform,
     squad: &Transform,
     lift: f32,
@@ -201,9 +180,6 @@ pub(super) fn placement(
         HALF_WIDTH * normal.dot(*eye.right()).abs() + HALF_HEIGHT * normal.dot(*eye.up()).abs();
     let toward_eye = eye.translation() - squad.translation;
     let rise = toward_eye.dot(normal);
-    let depth = toward_eye.dot(*eye.back());
-    let pixels = camera.logical_viewport_size()?.y;
-    let pixel_m = 2.0 * depth / (pixels * camera.clip_from_view().y_axis.y);
     let minimum = HEIGHT_M / HEIGHT_PX;
     let clearance = lift - 0.05;
     // Each floor requires gain * fraction >= deficit. A low eye can
@@ -223,7 +199,7 @@ pub(super) fn placement(
             return None;
         }
     }
-    if fraction > upper || fraction >= 1.0 || !pixel_m.is_finite() || depth <= 0.0 {
+    if fraction > upper || fraction >= 1.0 {
         return None;
     }
     let scale = minimum.max(pixel_m * (1.0 - fraction));
@@ -282,6 +258,25 @@ mod tests {
         assert_eq!(Shape::walking(6, &motion), Shape::walking(7, &motion));
     }
 
+    #[test]
+    fn only_a_strictly_shorter_capsule_can_yield_to_figures() {
+        let mut figures = Figures::default();
+        assert!(!figures.prefer_figures(16.0));
+        assert!(figures.prefer_figures(15.99));
+        assert!(figures.prefer_figures(17.99));
+        assert!(!figures.prefer_figures(18.0));
+    }
+
+    fn project_group(
+        camera: &Camera,
+        eye: &GlobalTransform,
+        squad: &Transform,
+        lift: f32,
+    ) -> Option<Transform> {
+        let pixel_m = metres_per_pixel(camera, eye, squad.translation)?;
+        placement(pixel_m, eye, squad, lift)
+    }
+
     fn camera_720p(scale_factor: f32) -> Camera {
         let mut camera = Camera::default();
         camera.computed.clip_from_view = PerspectiveProjection {
@@ -306,9 +301,7 @@ mod tests {
             )
         };
         let eye = eye_at(2.5, 400.);
-        let height = projected_height_px(&camera, &eye, Vec3::ZERO, Vec3::Y * HEIGHT_M).unwrap();
-        assert!(height < MEDIUM_KEEP_PX);
-        let group = squad.mul_transform(placement(&camera, &eye, &squad, 3.).unwrap());
+        let group = squad.mul_transform(project_group(&camera, &eye, &squad, 3.).unwrap());
         let mut bottom = f32::INFINITY;
         let mut bounds = Rect::EMPTY;
         for &v in vertices(&group_mesh(Shape::Standing, 5)) {
@@ -320,7 +313,7 @@ mod tests {
         assert!(bounds.size().abs_diff_eq(Vec2::new(24., 18.), 0.01));
 
         // The screen floor needs over 90% travel, the real floor permits only 64%.
-        assert!(placement(&camera, &eye_at(0.5, 1000.), &squad, 3.).is_none());
+        assert!(project_group(&camera, &eye_at(0.5, 1000.), &squad, 3.).is_none());
     }
 
     #[test]
@@ -330,10 +323,7 @@ mod tests {
         let eye = GlobalTransform::from(
             Transform::from_rotation(rotation).with_translation(rotation * Vec3::Z * 50.),
         );
-        let foot = -Vec3::Y * 3.;
-        let height = projected_height_px(&camera, &eye, foot, foot + Vec3::Y * HEIGHT_M).unwrap();
-        assert!(height < MEDIUM_KEEP_PX);
-        let group = placement(&camera, &eye, &Transform::IDENTITY, 3.).unwrap();
+        let group = project_group(&camera, &eye, &Transform::IDENTITY, 3.).unwrap();
         let mut low = f32::INFINITY;
         let mut high = f32::NEG_INFINITY;
         let mut bounds = Rect::EMPTY;
@@ -366,7 +356,7 @@ mod tests {
                     for lean in [-3_f32, 0., 3.] {
                         let squad =
                             Transform::from_rotation(Quat::from_rotation_x(lean.to_radians()));
-                        let local = placement(&camera, &eye, &squad, 3.).unwrap();
+                        let local = project_group(&camera, &eye, &squad, 3.).unwrap();
                         let group = squad.mul_transform(local);
                         assert!(group.scale.y * 11. >= HEIGHT_M - 1e-5);
                         let project = |p| camera.world_to_viewport(&eye, p).unwrap();

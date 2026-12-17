@@ -1,15 +1,41 @@
 //! Screen-space detail and render admission for a whole Hand.
 
 use af_sim::SquadId;
-
-use crate::{
-    soldier_assets::{ShellAssetState, ShellAssets, ShellTier},
-    soldier_figures::{MEDIUM_ENTER_PX, MEDIUM_KEEP_PX},
+use bevy::{
+    math::Vec3,
+    prelude::{Camera, GlobalTransform},
 };
+
+use crate::soldier_assets::{ShellAssetState, ShellAssets, ShellTier};
 
 const HIGH_ENTER_PX: f32 = 160.0;
 const HIGH_KEEP_PX: f32 = 130.0;
+const MEDIUM_ENTER_PX: f32 = 18.0;
+const MEDIUM_KEEP_PX: f32 = 13.0;
 const HAND_SLOTS: u8 = 5;
+
+/// Project the nominal standing sole and crown on the rendered support pose.
+/// Use the shared standing height and apply Hand visibility and viewport culling separately.
+pub(super) fn projected_height_px(
+    camera: &Camera,
+    eye: &GlobalTransform,
+    foot: Vec3,
+    head: Vec3,
+) -> Option<f32> {
+    let viewport = camera.physical_viewport_size()?;
+    if viewport.x == 0 || viewport.y == 0 {
+        return None;
+    }
+    let foot = camera.world_to_ndc(eye, foot)?;
+    let head = camera.world_to_ndc(eye, head)?;
+    if !(0.0..=1.0).contains(&foot.z) || !(0.0..=1.0).contains(&head.z) {
+        return None;
+    }
+
+    let span_px = (head - foot).truncate() * viewport.as_vec2() * 0.5;
+    let height = span_px.length();
+    height.is_finite().then_some(height)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum LodTier {
@@ -406,11 +432,10 @@ fn plan_hands(
 #[cfg(test)]
 mod tests {
     use bevy::camera::{CameraProjection, PerspectiveProjection, RenderTargetInfo};
-    use bevy::prelude::{Camera, GlobalTransform, UVec2, Vec3};
+    use bevy::math::UVec2;
 
     use super::*;
     use crate::soldier_assets::SHELL_HEIGHT_M;
-    use crate::soldier_figures::projected_height_px;
 
     fn select_hands(
         budget: SkinBudget,

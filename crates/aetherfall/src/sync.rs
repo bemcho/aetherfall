@@ -28,7 +28,7 @@ use crate::{
     pick::{DeckSurface, ray_to_deck, to_pos2},
     scene::{DropLineView, IRONCROWN_PYLON, SectionView, TIDEWARDEN_PYLON, TidePlaneView},
     soldier_events::{CasualtyEvents, StepLosses, StepSample},
-    soldier_figures::{self, FigureAssets, Figures, Shape, SquadLook},
+    soldier_figures::{self, FigureAssets, Figures, Shape},
     soldier_proxy::SquadPick,
 };
 
@@ -129,8 +129,7 @@ pub(crate) struct ViewSync;
 pub(crate) struct CasualtyPresentation;
 
 pub(crate) fn add_sync(app: &mut App) {
-    app.init_resource::<SquadLook>()
-        .add_message::<StepLosses>()
+    app.add_message::<StepLosses>()
         .add_systems(OnEnter(AppState::Match), (prepare_views, spawn_fog))
         .add_systems(
             OnExit(AppState::Match),
@@ -182,10 +181,7 @@ pub(crate) fn add_sync(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (
-                update_selection_rings,
-                update_figures.run_if(resource_exists::<FigureAssets>),
-            )
+            (update_selection_rings, update_figures)
                 .after(OrbitCameraSystems)
                 .after(CameraUpdateSystems)
                 .before(TransformSystems::Propagate)
@@ -196,7 +192,6 @@ pub(crate) fn add_sync(app: &mut App) {
 
 fn prepare_views(
     flags: Res<crate::GameFlags>,
-    mut look: ResMut<SquadLook>,
     game: Res<Match>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -219,12 +214,7 @@ fn prepare_views(
         section_leans: Vec::new(),
     });
     commands.init_resource::<CasualtyEvents>();
-    if flags.0.agent_playtest {
-        look.set_if_neq(SquadLook::from_environment());
-    }
-    if *look == SquadLook::Figures {
-        commands.insert_resource(FigureAssets::prepare(&mut meshes, &mut materials));
-    }
+    commands.insert_resource(FigureAssets::prepare(&mut meshes, &mut materials));
     commands.insert_resource(SquadAssets {
         // The two annuli can overlap at high DPI. Capture the deck alone too.
         compact_color: if flags.0.agent_playtest && std::env::var_os("AF_DECK_RING_ONLY").is_some()
@@ -549,7 +539,7 @@ fn sync_squad_views(
     mut commands: Commands,
     game: Res<Match>,
     positions: Res<TickPositions>,
-    (assets, figures): (Res<SquadAssets>, Option<Res<FigureAssets>>),
+    (assets, figures): (Res<SquadAssets>, Res<FigureAssets>),
     selection: Res<Selection>,
     views: Query<(Entity, &SquadView)>,
     mut existing: Local<Vec<SquadId>>,
@@ -573,39 +563,39 @@ fn sync_squad_views(
                 Faction::Ironcrown => &assets.ironcrown,
                 Faction::Tidewardens => &assets.tidewardens,
             };
-            let mut view = commands.spawn((
-                DespawnOnExit(AppState::Match),
-                SquadView(id),
-                Visibility::Hidden,
-                Mesh3d(assets.mesh.clone()),
-                MeshMaterial3d(material.clone()),
-            ));
-            if let Some(figures) = figures.as_deref() {
-                view.insert(RenderLayers::default()).with_child((
-                    Figures,
+            commands
+                .spawn((
+                    DespawnOnExit(AppState::Match),
+                    SquadView(id),
+                    Visibility::Hidden,
+                    Mesh3d(assets.mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    RenderLayers::default(),
+                ))
+                .with_child((
+                    Figures::default(),
                     Mesh3d(figures.mesh(Shape::Standing, 5).clone()),
                     figures.material(faction),
                     NotShadowCaster,
                     Visibility::Hidden,
+                ))
+                .with_child((
+                    SelectionRing,
+                    Mesh3d(assets.ring.clone()),
+                    MeshMaterial3d(assets.ring_material.clone()),
+                    NotShadowCaster,
+                    deck_ring(),
+                    selection.ring_visibility(id),
+                ))
+                .with_related::<CompactRingOf>((
+                    Node {
+                        display: Display::None,
+                        ..default()
+                    },
+                    BorderColor::all(assets.compact_color),
+                    GlobalZIndex(-1),
+                    Pickable::IGNORE,
                 ));
-            }
-            view.with_child((
-                SelectionRing,
-                Mesh3d(assets.ring.clone()),
-                MeshMaterial3d(assets.ring_material.clone()),
-                NotShadowCaster,
-                deck_ring(),
-                selection.ring_visibility(id),
-            ))
-            .with_related::<CompactRingOf>((
-                Node {
-                    display: Display::None,
-                    ..default()
-                },
-                BorderColor::all(assets.compact_color),
-                GlobalZIndex(-1),
-                Pickable::IGNORE,
-            ));
         }
     }
 }
@@ -628,11 +618,11 @@ type FigureChildren<'w, 's> = Query<
     's,
     (
         &'static ChildOf,
+        &'static mut Figures,
         &'static mut Mesh3d,
         &'static mut Transform,
         &'static mut Visibility,
     ),
-    With<Figures>,
 >;
 
 fn update_figures(
@@ -648,7 +638,7 @@ fn update_figures(
         .single()
         .ok()
         .map(|(camera, pose)| (camera, GlobalTransform::from(*pose)));
-    for (parent, mut mesh, mut transform, mut visibility) in &mut children {
+    for (parent, mut figures, mut mesh, mut transform, mut visibility) in &mut children {
         let Ok((view, pose, sight, mut layers)) = squads.get_mut(parent.parent()) else {
             continue;
         };
@@ -659,7 +649,7 @@ fn update_figures(
         let living = squad.living(data.unit(squad.unit));
         let placement = camera
             .as_ref()
-            .and_then(|(camera, eye)| figure_placement(camera, eye, pose, &layers));
+            .and_then(|(camera, eye)| figure_placement(camera, eye, pose, &mut figures));
         layers.set_if_neq(if placement.is_some() || living == 0 {
             RenderLayers::none()
         } else {
@@ -695,21 +685,15 @@ fn figure_placement(
     camera: &Camera,
     eye: &GlobalTransform,
     squad: &Transform,
-    layers: &RenderLayers,
+    figures: &mut Figures,
 ) -> Option<Transform> {
-    let normal = *squad.up();
-    let foot = squad.translation - normal * CAPSULE_LIFT_M;
-    let head = foot + normal * soldier_figures::HEIGHT_M;
-    let height = soldier_figures::projected_height_px(camera, eye, foot, head)?;
-    let limit = if *layers == RenderLayers::none() {
-        soldier_figures::MEDIUM_ENTER_PX
-    } else {
-        soldier_figures::MEDIUM_KEEP_PX
-    };
-    if height >= limit {
+    let pixel_m = soldier_figures::metres_per_pixel(camera, eye, squad.translation)?;
+    let axis = squad.up().cross(*eye.forward()).length() * CAPSULE_LENGTH_M;
+    let capsule_px = (axis + 2.0 * CAPSULE_RADIUS_M) / pixel_m;
+    if !figures.prefer_figures(capsule_px) {
         return None;
     }
-    soldier_figures::placement(camera, eye, squad, CAPSULE_LIFT_M)
+    soldier_figures::placement(pixel_m, eye, squad, CAPSULE_LIFT_M)
 }
 
 fn sync_visibility(game: Res<Match>, mut squads: Query<(&SquadView, &mut Visibility)>) {
@@ -1383,12 +1367,11 @@ mod tests {
         });
     }
 
-    fn projected_squad(scratch: &Scratch, look: SquadLook, size: UVec2) -> App {
+    fn projected_squad(scratch: &Scratch, size: UVec2) -> App {
         use bevy::window::{PrimaryWindow, WindowResolution};
 
         let mut app = game_app(scratch, &["--scenario", SKELETON_SCENARIO]);
-        app.insert_resource(look)
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         let window = app
             .world_mut()
             .spawn((Window::default(), PrimaryWindow))
@@ -1428,7 +1411,7 @@ mod tests {
     #[test]
     fn figures_clip_at_all_four_edges_even_when_the_centre_is_outside() {
         let scratch = Scratch::new("figures-edges");
-        let mut app = projected_squad(&scratch, SquadLook::Figures, UVec2::new(1280, 720));
+        let mut app = projected_squad(&scratch, UVec2::new(1280, 720));
         let (_, centre) = view(&mut app);
         let world = app.world_mut();
         for pixel in [
@@ -1457,7 +1440,7 @@ mod tests {
     #[test]
     fn a_foreground_deck_hides_even_the_lifted_group() {
         let scratch = Scratch::new("figures-occlusion");
-        let mut app = projected_squad(&scratch, SquadLook::Figures, UVec2::new(1280, 720));
+        let mut app = projected_squad(&scratch, UVec2::new(1280, 720));
         assert!(figures_drawn(app.world_mut()));
         let (parent, centre) = view(&mut app);
         let world = app.world_mut();
@@ -1490,7 +1473,7 @@ mod tests {
     #[test]
     fn a_paused_march_keeps_its_step_and_reduce_motion_holds_one_pose() {
         let scratch = Scratch::new("figures-march");
-        let mut app = projected_squad(&scratch, SquadLook::Figures, UVec2::new(1280, 720));
+        let mut app = projected_squad(&scratch, UVec2::new(1280, 720));
         app.world_mut()
             .resource_mut::<Match>()
             .outbox
@@ -1542,54 +1525,116 @@ mod tests {
     }
 
     #[test]
-    fn slow_zoom_crosses_each_physical_threshold_once() {
+    fn slow_zoom_crosses_each_logical_threshold_once() {
         let scratch = Scratch::new("figures-zoom");
         for height in [720, 1080] {
             let size = UVec2::new(height * 16 / 9, height);
-            let mut app = projected_squad(&scratch, SquadLook::Figures, size);
-            let (_, centre) = view(&mut app);
-            let world = app.world_mut();
-            let rotation = Quat::from_rotation_x(-35_f32.to_radians());
-            let mut previous = figures_drawn(world);
-            assert!(previous);
-            let mut changes = 0;
-            for metres in (40..=170).rev().chain(40..=170) {
-                let pose = Transform::from_rotation(rotation)
-                    .with_translation(centre + rotation * Vec3::Z * metres as f32);
-                let mut cameras =
-                    world.query_filtered::<(&Camera, &mut Transform), With<OrbitCamera>>();
-                let (camera, mut transform) = cameras.single_mut(world).unwrap();
-                *transform = pose;
-                let foot = centre - Vec3::Y * CAPSULE_LIFT_M;
-                let px = soldier_figures::projected_height_px(
-                    camera,
-                    &GlobalTransform::from(pose),
-                    foot,
-                    foot + Vec3::Y * 1.65,
-                )
-                .unwrap();
-                world.run_system_once(update_figures).unwrap();
-                let current = figures_drawn(world);
-                assert_eq!(current, px < if previous { 18. } else { 13. });
-                changes += usize::from(previous != current);
-                previous = current;
+            for scale in [1_u32, 2] {
+                let mut app = projected_squad(&scratch, size);
+                let (_, centre) = view(&mut app);
+                let world = app.world_mut();
+                set_viewport(world, size * scale, scale as f32);
+                // At 60 degrees the 3 m axis contributes 1.5 m beside the diameter.
+                let focal_px = height as f32 * 0.5 / 22.5_f32.to_radians().tan();
+                let mut zoom = |px: f32| {
+                    set_figure_depth(world, centre, 4.5 * focal_px / px);
+                    figures_drawn(world)
+                };
+                for outward in [true, false] {
+                    let mut previous = zoom(if outward { 19. } else { 15. });
+                    assert_ne!(previous, outward);
+                    let mut changes = 0;
+                    for step in 0..40 {
+                        let delta = (step as f32 + 0.5) / 10.;
+                        let px = if outward { 19. - delta } else { 15. + delta };
+                        let current = zoom(px);
+                        assert_eq!(current, px < if outward { 16. } else { 18. });
+                        changes += usize::from(previous != current);
+                        previous = current;
+                    }
+                    assert_eq!(changes, 1);
+                    for px in [17., 17., 16.1, 17.9, 17.] {
+                        assert_eq!(zoom(px), previous);
+                    }
+                }
             }
-            assert_eq!(changes, 2);
-            assert!(previous);
+        }
+    }
+
+    fn set_figure_depth(world: &mut World, centre: Vec3, depth: f32) {
+        let rotation = Quat::from_rotation_x(-60_f32.to_radians());
+        let mut cameras = world.query_filtered::<&mut Transform, With<OrbitCamera>>();
+        *cameras.single_mut(world).unwrap() = Transform::from_rotation(rotation)
+            .with_translation(centre + rotation * Vec3::Z * depth);
+        world.run_system_once(update_figures).unwrap();
+    }
+
+    #[test]
+    fn deck_lean_changes_the_projected_axis_and_a_low_eye_can_force_the_capsule() {
+        let scratch = Scratch::new("figures-lean");
+        let mut app = projected_squad(&scratch, UVec2::new(1280, 720));
+        let (parent, centre) = view(&mut app);
+        let world = app.world_mut();
+        for (lean, expected) in [(-3_f32, false), (3., true)] {
+            world.get_mut::<Transform>(parent).unwrap().rotation =
+                Quat::from_rotation_x(lean.to_radians());
+            set_figure_depth(world, centre, 200.);
+            assert!(!figures_drawn(world));
+            set_figure_depth(world, centre, 245.);
+            assert_eq!(figures_drawn(world), expected);
+        }
+
+        world.get_mut::<Transform>(parent).unwrap().rotation = Quat::IDENTITY;
+        let mut cameras = world.query_filtered::<&mut Transform, With<OrbitCamera>>();
+        *cameras.single_mut(world).unwrap() =
+            Transform::from_translation(centre + Vec3::new(0., -2.5, 1000.))
+                .looking_at(centre, Vec3::Y);
+        world.run_system_once(update_figures).unwrap();
+        assert!(!figures_drawn(world));
+    }
+
+    #[test]
+    fn failed_projection_preserves_both_choices_in_the_gap() {
+        let scratch = Scratch::new("figures-projection");
+        let size = UVec2::new(1280, 720);
+        let mut app = projected_squad(&scratch, size);
+        let (_, centre) = view(&mut app);
+        let world = app.world_mut();
+        for (depth, expected) in [(250., true), (210., false)] {
+            set_figure_depth(world, centre, depth);
+            assert_eq!(figures_drawn(world), expected);
+            set_figure_depth(world, centre, -230.);
+            set_figure_depth(world, centre, 230.);
+            assert_eq!(figures_drawn(world), expected);
+            world
+                .query_filtered::<&mut Camera, With<OrbitCamera>>()
+                .single_mut(world)
+                .unwrap()
+                .computed
+                .target_info = None;
+            world.run_system_once(update_figures).unwrap();
+            set_viewport(world, size, 1.);
+            world.run_system_once(update_figures).unwrap();
+            assert_eq!(figures_drawn(world), expected);
         }
     }
 
     #[test]
-    fn clicks_drag_boxes_and_rings_agree_at_maximum_zoom() {
+    fn clicks_drag_boxes_rings_and_orders_agree_across_the_border() {
         use crate::{input::OnScreenSquads, tests::mouse};
         use bevy::{input::ButtonState, window::PrimaryWindow};
 
         let scratch = Scratch::new("figures-pick");
-        let select = |look| {
-            let mut app = projected_squad(&scratch, look, UVec2::new(1280, 720));
-            if look == SquadLook::Figures {
-                assert!(figures_drawn(app.world_mut()));
-            }
+        let select = |distance_m, figures| {
+            let mut app = projected_squad(&scratch, UVec2::new(1280, 720));
+            app.world_mut().write_message(LookAt {
+                x_m: -601.,
+                y_m: -1.,
+                distance_m,
+            });
+            app.update();
+            app.update();
+            assert_eq!(figures_drawn(app.world_mut()), figures);
             let at = app.world().resource::<OnScreenSquads>().0[0].at;
             let cursor = |app: &mut App, point| {
                 let world = app.world_mut();
@@ -1614,12 +1659,36 @@ mod tests {
             mouse(&mut app, MouseButton::Left, ButtonState::Released);
             app.update();
             assert_eq!(app.world().resource::<Selection>().0, [SquadId(1)]);
+            let world = app.world_mut();
+            let (camera, eye) = world
+                .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+                .single(world)
+                .unwrap();
+            let target = camera
+                .world_to_viewport(eye, Vec3::new(-581., 460., -1.))
+                .unwrap();
+            cursor(&mut app, target);
+            mouse(&mut app, MouseButton::Right, ButtonState::Pressed);
+            mouse(&mut app, MouseButton::Right, ButtonState::Released);
+            app.update();
+            assert_eq!(
+                app.world().resource::<Match>().outbox,
+                [Action::Move {
+                    squads: vec![SquadId(1)],
+                    to: Dest {
+                        island: IslandId(0),
+                        layer: Layer::Deck,
+                        cell: Cell { col: 74, row: 64 },
+                    },
+                    attack: false,
+                }]
+            );
             ring
         };
-        assert_eq!(select(SquadLook::Capsule), select(SquadLook::Figures));
+        assert_eq!(select(218., false), select(250., true));
     }
 
-    fn flooding_squad(scratch: &Scratch, look: SquadLook) -> (App, Entity) {
+    fn flooding_squad(scratch: &Scratch, distance_m: f32) -> (App, Entity) {
         let mut app = game_app(scratch, &["--scenario", FALL_SCENARIO]);
         {
             let mut game = app.world_mut().resource_mut::<Match>();
@@ -1631,15 +1700,14 @@ mod tests {
             data.balance.tide.flood_hp_per_s = 2800;
             game.sim = Sim::new(data, setup).unwrap();
         }
-        app.insert_resource(look)
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.update();
         set_viewport(app.world_mut(), UVec2::new(1280, 720), 1.);
         let (parent, centre) = view(&mut app);
         app.world_mut().write_message(LookAt {
             x_m: centre.x,
             y_m: centre.z,
-            distance_m: 200.,
+            distance_m,
         });
         app.update();
         (app, parent)
@@ -1648,8 +1716,8 @@ mod tests {
     #[test]
     fn flood_removes_one_slot_per_frame_then_retires_the_group_without_changing_hashes() {
         let scratch = Scratch::new("figures-flood");
-        let run = |look| {
-            let (mut app, parent) = flooding_squad(&scratch, look);
+        let run = |distance, figures| {
+            let (mut app, parent) = flooding_squad(&scratch, distance);
             app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
             let mut hashes = Vec::new();
             for expected in (0..=5).rev() {
@@ -1658,7 +1726,10 @@ mod tests {
                 let squad = sim.squad(SquadId(1)).unwrap();
                 assert_eq!(squad.living(sim.data().unit(squad.unit)), expected);
                 hashes.push(sim.state_hash());
-                if look == SquadLook::Figures {
+                if expected > 0 {
+                    assert_eq!(figures_drawn(world), figures);
+                }
+                if figures {
                     let (mesh, vis) = world
                         .query_filtered::<(&Mesh3d, &Visibility), With<Figures>>()
                         .single(world)
@@ -1688,7 +1759,7 @@ mod tests {
             hashes.push(world.resource::<Match>().sim.state_hash());
             hashes
         };
-        assert_eq!(run(SquadLook::Capsule), run(SquadLook::Figures));
+        assert_eq!(run(200., false), run(300., true));
     }
 
     #[test]
@@ -1696,7 +1767,6 @@ mod tests {
         let scratch = Scratch::new("figures-sight");
         let scenario = sight_scenario(&scratch);
         let mut app = game_app(&scratch, &["--scenario", scenario.to_str().unwrap()]);
-        app.insert_resource(SquadLook::Figures);
         app.update();
         app.update();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
@@ -1717,7 +1787,7 @@ mod tests {
     #[test]
     fn returning_to_west_shows_the_loss_that_happened_out_of_sight() {
         let scratch = Scratch::new("figures-hidden-loss");
-        let (mut app, _) = flooding_squad(&scratch, SquadLook::Figures);
+        let (mut app, _) = flooding_squad(&scratch, 300.);
         let id = SquadId(1);
         assert_eq!(check_figure_sight(app.world_mut(), Seat::West)[&id], 5);
         app.world_mut().resource_mut::<Match>().human = Seat::East;
@@ -2527,8 +2597,8 @@ mod tests {
         assert_eq!(app.world().resource::<Match>().sim.tick(), 0);
         let (entity, at) = view(&mut app);
         let world = app.world_mut();
-        assert_eq!(world.query::<&Figures>().iter(world).count(), 0);
-        assert!(!world.contains_resource::<FigureAssets>());
+        assert_eq!(world.query::<&Figures>().iter(world).count(), 1);
+        assert!(world.contains_resource::<FigureAssets>());
         let mesh = app.world().get::<Mesh3d>(entity).unwrap();
         let meshes = app.world().resource::<Assets<Mesh>>();
         let bounds = meshes.get(&mesh.0).unwrap().get_aabb().unwrap();
@@ -2716,6 +2786,9 @@ mod tests {
         assert_eq!(rocks.iter(app.world()).count(), 0);
         assert!(app.world().get::<SquadView>(old_view).is_none());
         assert!(!app.world().contains_resource::<TickPositions>());
+        assert!(!app.world().contains_resource::<FigureAssets>());
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Figures>().iter(world).count(), 0);
         assert_eq!(app.world().resource::<ClearColor>().0, default_clear);
 
         let old_match = app.world().resource::<Match>();
