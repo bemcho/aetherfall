@@ -21,23 +21,24 @@ pub struct HomeSelection {
 }
 
 impl HomeSelection {
-    /// Apply a primary gesture using the caller's screen-to-Table projection.
+    /// Apply a primary gesture. `project_at` gives the Table point under a screen point at an
+    /// altitude, and each Place is asked for at the altitude of its own foot.
     /// A missed click clears selection. An incomplete drag projection leaves it intact.
-    pub fn select_gesture(
+    pub fn apply_gesture(
         &mut self,
         layout: &TableLayout,
         press: (f32, f32),
         release: (f32, f32),
         replaying: bool,
         consumed: bool,
-        mut project: impl FnMut((f32, f32)) -> Option<(f32, f32)>,
+        mut project_at: impl FnMut((f32, f32), f32) -> Option<(f32, f32)>,
     ) {
         if replaying || consumed {
             return;
         }
 
         if is_click(press, release) {
-            self.place = project(release).and_then(|point| place_at(layout, point));
+            self.place = place_under_pointer(layout, |alt_m| project_at(release, alt_m));
             self.benches.clear();
             if let Some(Place::BenchHall(bench)) = self.place {
                 self.benches.push(bench);
@@ -46,17 +47,14 @@ impl HomeSelection {
         }
 
         let screen_corners = [press, (release.0, press.1), release, (press.0, release.1)];
-        let [Some(a), Some(b), Some(c), Some(d)] = screen_corners.map(project) else {
-            return;
+        let corners_at = |alt_m| {
+            let [a, b, c, d] = screen_corners.map(|corner| project_at(corner, alt_m));
+            Some([a?, b?, c?, d?])
         };
-        self.place = None;
-        self.benches = places_in_box(layout, [a, b, c, d])
-            .into_iter()
-            .filter_map(|place| match place {
-                Place::BenchHall(bench) => Some(bench),
-                _ => None,
-            })
-            .collect();
+        if let Some(benches) = benches_in_box(layout, corners_at) {
+            self.place = None;
+            self.benches = benches;
+        }
     }
 
     /// Produce one action per selected Bench, lowest Bench ID first.
@@ -75,21 +73,58 @@ impl HomeSelection {
     }
 }
 
-/// Intersect the ray with deck altitude. World X and Z map to Table east and south.
-pub fn table_point(origin: [f32; 3], dir: [f32; 3], deck_alt_m: f32) -> Option<(f32, f32)> {
+/// Intersect the ray with an altitude. World X and Z map to Table east and south.
+pub fn table_point(origin: [f32; 3], dir: [f32; 3], alt_m: f32) -> Option<(f32, f32)> {
     let [x, y, z] = origin;
     let [dx, dy, dz] = dir;
     if dy == 0.0 || !dy.is_finite() {
         return None;
     }
 
-    let t = (deck_alt_m - y) / dy;
+    let t = (alt_m - y) / dy;
     if !t.is_finite() || t < 0.0 {
         return None;
     }
 
     let hit = (x + dx * t, z + dz * t);
     (hit.0.is_finite() && hit.1.is_finite()).then_some(hit)
+}
+
+/// The Place whose footprint is under the pointer at the altitude of its own foot. `point_at`
+/// gives the Table point under the pointer at an altitude. Where the pointer passes over one Place
+/// to a lower one, it meets the higher one first.
+pub fn place_under_pointer(
+    layout: &TableLayout,
+    mut point_at: impl FnMut(f32) -> Option<(f32, f32)>,
+) -> Option<Place> {
+    layout
+        .places
+        .iter()
+        .filter(|box_| {
+            point_at(layout.foot_alt_m(box_)).and_then(|point| place_at(layout, point))
+                == Some(box_.place)
+        })
+        .max_by_key(|box_| box_.foot_cm)
+        .map(|box_| box_.place)
+}
+
+/// The Benches whose hall centres lie in a drag box, in layout order. `corners_at` lays the box's
+/// corners on the Table at an altitude; `None` where one of them misses it.
+fn benches_in_box(
+    layout: &TableLayout,
+    mut corners_at: impl FnMut(f32) -> Option<[(f32, f32); 4]>,
+) -> Option<Vec<BenchId>> {
+    let mut benches = Vec::new();
+    for box_ in &layout.places {
+        let Place::BenchHall(bench) = box_.place else {
+            continue;
+        };
+        let corners = corners_at(layout.foot_alt_m(box_))?;
+        if places_in_box(layout, corners).contains(&box_.place) {
+            benches.push(bench);
+        }
+    }
+    Some(benches)
 }
 
 /// Pick a footprint including its edges. Halls take precedence, with ties in layout order.
@@ -143,8 +178,95 @@ pub fn places_in_box(layout: &TableLayout, corners: [(f32, f32); 4]) -> Vec<Plac
 mod tests {
     use af_home::{command::HomeAction, ids::BenchId};
 
-    use super::{HomeSelection, is_click, place_at, places_in_box, table_point};
-    use crate::home::layout::{Place, builtin_table};
+    use super::{
+        HomeSelection, is_click, place_at, place_under_pointer, places_in_box, table_point,
+    };
+    use crate::home::layout::{Place, TableLayout, builtin_table};
+
+    impl HomeSelection {
+        /// A gesture whose screen points lie over the same Table points at every altitude.
+        fn select_gesture(
+            &mut self,
+            layout: &TableLayout,
+            press: (f32, f32),
+            release: (f32, f32),
+            replaying: bool,
+            consumed: bool,
+            mut project: impl FnMut((f32, f32)) -> Option<(f32, f32)>,
+        ) {
+            self.apply_gesture(layout, press, release, replaying, consumed, |point, _| {
+                project(point)
+            });
+        }
+    }
+
+    fn table_with_raised(places: &[Place]) -> TableLayout {
+        let mut layout = builtin_table();
+        for box_ in &mut layout.places {
+            if places.contains(&box_.place) {
+                box_.foot_cm = 1_000;
+            }
+        }
+        layout
+    }
+
+    #[test]
+    fn a_click_on_a_place_raised_by_10_m_hits_it_where_the_flat_deck_would_miss_it() {
+        let raised = table_with_raised(&[Place::Vault]);
+        let flat = builtin_table();
+        // Seen from the south at 45 degrees. The Vault reaches from 205 m to 255 m south.
+        let place_seen = |layout: &TableLayout, south_at_1600_m: f32| {
+            let origin = [-330.0, 1_700.0, south_at_1600_m + 100.0];
+            place_under_pointer(layout, |alt_m| {
+                table_point(origin, [0.0, -1.0, -1.0], alt_m)
+            })
+        };
+        assert_eq!(place_seen(&raised, 200.0), Some(Place::Vault));
+        assert_eq!(place_seen(&flat, 200.0), None);
+        assert_eq!(place_seen(&raised, 250.0), None);
+        assert_eq!(place_seen(&flat, 250.0), Some(Place::Vault));
+    }
+
+    #[test]
+    fn the_pointer_meets_a_raised_place_before_the_lower_one_behind_it() {
+        let hall = Place::BenchHall(BenchId(0));
+        let point_at = |alt_m| table_point([-18.0, 1_611.0, 303.0], [0.0, -1.0, -33.0], alt_m);
+        assert_eq!(point_at(1_610.0), Some((-18.0, 270.0)));
+        assert_eq!(point_at(1_600.0), Some((-18.0, -60.0)));
+        assert_eq!(
+            place_under_pointer(&builtin_table(), point_at),
+            Some(Place::WeighHouse)
+        );
+        assert_eq!(
+            place_under_pointer(&table_with_raised(&[hall]), point_at),
+            Some(hall)
+        );
+    }
+
+    #[test]
+    fn a_drag_box_takes_each_hall_at_its_own_height() {
+        let halls = [BenchId(0), BenchId(1)];
+        // Screen points are the Table points at 1,600 m. Seen from the south at 45 degrees, they
+        // lie 10 m further south at 1,610 m. Both hall centres are 270 m south.
+        let boxed = |layout: &TableLayout, [north, south]: [f32; 2]| {
+            let mut selection = HomeSelection::default();
+            selection.apply_gesture(
+                layout,
+                (-100.0, north),
+                (200.0, south),
+                false,
+                false,
+                |(east, south), alt_m| Some((east, south + alt_m - 1_600.0)),
+            );
+            selection.benches
+        };
+        let both = table_with_raised(&halls.map(Place::BenchHall));
+        assert_eq!(boxed(&both, [255.0, 265.0]), halls);
+        assert!(boxed(&both, [265.0, 275.0]).is_empty());
+        let first = table_with_raised(&[Place::BenchHall(BenchId(0))]);
+        assert_eq!(boxed(&first, [255.0, 265.0]), [BenchId(0)]);
+        assert_eq!(boxed(&first, [265.0, 275.0]), [BenchId(1)]);
+    }
 
     #[test]
     fn ray_hits_deck_altitude_in_table_coordinates() {

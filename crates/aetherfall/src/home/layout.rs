@@ -16,6 +16,7 @@ use std::{
 
 use super::{
     crowd::{Streets, TICKS_PER_PHASE, WalkerRules},
+    ground::StreetGrid,
     walkers::life::{LifeRules, play_spots},
 };
 use crate::{camera, pick::DeckRect};
@@ -102,6 +103,9 @@ pub struct TableLayout {
     /// Each faction's name and cloak colour, as sRGB from 0 to 1.
     #[serde(deserialize_with = "named_colours")]
     pub faction_colours: Vec<(String, [f32; 3])>,
+    /// The heights of the city's streets. `table.ron` has none, so its ground is flat.
+    #[serde(skip)]
+    pub street_grid: Option<StreetGrid>,
 }
 
 /// Reads `(name, "#RRGGBB")` pairs. The refusal names the entry.
@@ -249,6 +253,12 @@ pub struct PlaceBox {
     pub place: Place,
     pub centre_m: [i32; 2],
     pub size_m: [i32; 3],
+    /// How far the foot stands over the city's root.
+    #[serde(default)]
+    pub foot_cm: i32,
+    /// How far the name label stands over the roof.
+    #[serde(default)]
+    pub label_cm: i32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -396,9 +406,10 @@ impl Footprint {
     }
 }
 
-/// The top of a building on the deck.
+/// The top of a building.
 pub struct Roof {
     footprint: Footprint,
+    pub foot_alt_m: f32,
     pub alt_m: f32,
 }
 
@@ -417,20 +428,27 @@ impl TableLayout {
             .unwrap_or_else(|| panic!("table.ron: places: missing {}", place.key()))
     }
 
+    /// The altitude of the ground `box_` stands on.
+    pub fn foot_alt_m(&self, box_: &PlaceBox) -> f32 {
+        self.root_height_m() + box_.foot_cm as f32 / 100.0
+    }
+
     /// The roofs of the Places and the window boxes. Whatever needs the city's height reads it here.
     pub fn roofs(&self) -> impl Iterator<Item = Roof> {
-        let deck_alt_m = self.deck.top_alt_m as f32;
-        let window_size_m = self.window_box_size_m;
-        let places = self.places.iter().map(|box_| (box_.centre_m, box_.size_m));
+        let places = self
+            .places
+            .iter()
+            .map(|box_| (box_.centre_m, box_.size_m, self.foot_alt_m(box_)));
         let windows = self
             .window_boxes
             .iter()
-            .map(move |&centre_m| (centre_m, window_size_m));
+            .map(|&centre_m| (centre_m, self.window_box_size_m, self.root_height_m()));
         places
             .chain(windows)
-            .map(move |(centre_m, [width, depth, height])| Roof {
+            .map(|(centre_m, [width, depth, height], foot_alt_m)| Roof {
                 footprint: Footprint::centred(centre_m, [width, depth]),
-                alt_m: deck_alt_m + height as f32,
+                foot_alt_m,
+                alt_m: foot_alt_m + height as f32,
             })
     }
 
@@ -924,21 +942,22 @@ impl TableLayout {
 
 impl TallyWallLayout {
     fn validate(&self, slab: &PlaceBox, deck_alt_m: i32) -> Result<(), TableLayoutError> {
-        self.validate_names(slab, deck_alt_m)?;
-        self.validate_library_marker(slab, deck_alt_m)
+        let foot_alt_cm = i64::from(deck_alt_m) * 100 + i64::from(slab.foot_cm);
+        self.validate_names(slab, foot_alt_cm)?;
+        self.validate_library_marker(slab, foot_alt_cm)
     }
 
     fn validate_library_marker(
         &self,
         slab: &PlaceBox,
-        deck_alt_m: i32,
+        foot_alt_cm: i64,
     ) -> Result<(), TableLayoutError> {
         let [width, depth, height] = slab.size_m;
         let top = Footprint::centred(slab.centre_m, [width, depth]);
         let [x, y, alt] = self.library_marker.map(i64::from);
         let over_the_slab = (top.min[0]..=top.max[0]).contains(&(x * 2))
             && (top.min[1]..=top.max[1]).contains(&(y * 2))
-            && alt > i64::from(deck_alt_m) + i64::from(height);
+            && alt * 100 > foot_alt_cm + i64::from(height) * 100;
         if over_the_slab {
             Ok(())
         } else {
@@ -949,20 +968,20 @@ impl TallyWallLayout {
         }
     }
 
-    fn validate_names(&self, slab: &PlaceBox, deck_alt_m: i32) -> Result<(), TableLayoutError> {
+    fn validate_names(&self, slab: &PlaceBox, foot_alt_cm: i64) -> Result<(), TableLayoutError> {
         let field = "tally_wall.name_points";
         if self.name_points.len() != 9 {
             return Err(table_error(field, "expected nine name points"));
         }
         let [width, depth, height] = slab.size_m;
         let face = Footprint::centred(slab.centre_m, [width, depth]);
-        let bottom = i64::from(deck_alt_m);
-        let top = bottom + i64::from(height);
-        for (index, &[x, y, alt]) in self.name_points.iter().enumerate() {
+        let top_alt_cm = foot_alt_cm + i64::from(height) * 100;
+        let altitude_cm = |index: usize| i64::from(self.name_points[index][2]) * 100;
+        for (index, &[x, y, _]) in self.name_points.iter().enumerate() {
             let x = i64::from(x) * 2;
             if !(face.min[0]..=face.max[0]).contains(&x)
                 || i64::from(y) * 2 != face.max[1]
-                || !(bottom..=top).contains(&i64::from(alt))
+                || !(foot_alt_cm..=top_alt_cm).contains(&altitude_cm(index))
             {
                 return Err(table_error(
                     format!("{field}[{index}]"),
@@ -970,18 +989,15 @@ impl TallyWallLayout {
                 ));
             }
         }
-        let span = top - bottom - 6;
-        if i64::from(self.name_points[0][2]) != top - 3
-            || i64::from(self.name_points[8][2]) != bottom + 3
-            || span <= 0
-            || self.name_points.windows(2).any(|pair| {
-                let step = i64::from(pair[0][2]) - i64::from(pair[1][2]);
-                step * 8 != span
-            })
+        let span_cm = top_alt_cm - foot_alt_cm - 600;
+        if altitude_cm(0) != top_alt_cm - 300
+            || altitude_cm(8) != foot_alt_cm + 300
+            || span_cm <= 0
+            || (0..8).any(|index| (altitude_cm(index) - altitude_cm(index + 1)) * 8 != span_cm)
         {
             return Err(table_error(
                 field,
-                "altitudes must descend evenly from 3 m below the top to 3 m above the deck",
+                "altitudes must descend evenly from 3 m below the top to 3 m above the foot",
             ));
         }
         Ok(())
@@ -1266,11 +1282,12 @@ pub(super) fn check_table_plots(
 pub fn table_orbit(layout: &TableLayout) -> Orbit {
     let deck = &layout.deck;
     let camera_layout = &layout.camera;
+    let start_focus_m = camera_layout.start_focus_m.map(|metres| metres as f32);
     let mut orbit = camera::start_orbit(&DeckRect {
         island: IslandId(0), // start_orbit only reads the centre and altitude.
-        centre: camera_layout.start_focus_m.map(|metres| metres as f32),
+        centre: start_focus_m,
         half: deck.size_m.map(|metres| metres as f32 / 2.0),
-        alt: deck.top_alt_m as f32,
+        alt: layout.ground_height_m(start_focus_m),
     });
     orbit.distance = camera_layout.start_distance_m as f32;
     orbit.min_distance = MIN_TABLE_ZOOM_M as f32;
@@ -1355,6 +1372,45 @@ mod tests {
             table.place_box(Place::BenchHall(BenchId(1))).centre_m,
             [150, 270]
         );
+    }
+
+    #[test]
+    fn the_builtin_places_stand_on_the_root_with_their_labels_at_the_roof() {
+        for box_ in &builtin_table().places {
+            assert_eq!(
+                (box_.foot_cm, box_.label_cm),
+                (0, 0),
+                "{}",
+                box_.place.key()
+            );
+        }
+    }
+
+    #[test]
+    fn a_raised_tally_wall_counts_its_names_from_its_foot() {
+        let size = "size_m: (100, 12, 30)";
+        let raised = TABLE_RON.replace(size, &format!("{size}, foot_cm: 1000, label_cm: 250"));
+        let error = parse_table(&raised).unwrap_err().to_string();
+        assert!(error.contains("tally_wall.name_points"), "{error}");
+
+        let names_raised = (1_603..=1_627).step_by(3).fold(raised, |table, alt_m| {
+            table.replace(
+                &format!("(-180, 46, {alt_m})"),
+                &format!("(-180, 46, {})", alt_m + 10),
+            )
+        });
+        let table = parse_table(&names_raised).unwrap();
+        let wall = table.place_box(Place::TallyWall);
+        assert_eq!(table.foot_alt_m(wall), 1_610.0);
+        assert_eq!(wall.label_cm, 250);
+    }
+
+    #[test]
+    fn the_opening_view_looks_at_the_ground_under_its_focus() {
+        let mut table = builtin_table();
+        let street = StreetGrid::new(table.camera.start_focus_m, 1, &[Some(7.5)]).unwrap();
+        table.street_grid = Some(street);
+        assert_eq!(table_orbit(&table).focus, [0.0, 1_607.5, 200.0]);
     }
 
     #[test]
