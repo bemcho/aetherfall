@@ -72,7 +72,7 @@ play() {
 
     ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "${width}x${height}" \
-        -r 'Home ready' -f -i "$steps" -- \
+        -r 'Home shown after' -f -i "$steps" -- \
         --home --continue --home-save "$save" --speed 4 --no-sound
 
     require_text "$log" "Home 3601: loaded $save hash "

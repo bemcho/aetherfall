@@ -59,7 +59,7 @@ tree = Path.cwd()
 assert args[-2:] == ["--", "--rock-city"], args
 assert args[2:-3] == [
     "-c", str(tree), "-b", "target/playtest/aetherfall",
-    "-S", "1280x720", "-r", "Home ready", "-i",
+    "-S", "1280x720", "-r", "Home shown after", "-i",
 ], args
 assert os.environ["ROADSIDE_WALK_OUT"] == ""
 assert not ({"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME",
@@ -124,6 +124,7 @@ save_receipt()
 if mode != "no-f12":
     emit("Agent playtest quit shortcut: F12", module="gt_playtest")
 emit("Home ready")
+emit("Home shown after 2500 ms")
 offset = shot_count = toggles = light_changes = 0
 for step in steps:
     if step == "key:F6:0.2":

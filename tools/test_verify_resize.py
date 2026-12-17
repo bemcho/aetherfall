@@ -79,6 +79,7 @@ def trace(size):
 
 log = "INFO Agent playtest quit shortcut: F12\nINFO Home ready\n"
 log += "INFO Home view: live Home at tick 0 hash 0123456789abcdef\n"
+log += "INFO Home shown after 2500 ms\n"
 if fault == "rock-city":
     log = log.replace("live Home", "Rock City")
 if fault == "battle":
@@ -170,7 +171,7 @@ class VerifyResizeTests(unittest.TestCase):
                 out = self.output(tag)
                 self.assertEqual(json.loads((out / "args.json").read_text()), [
                     "-t", tag, "-c", str(self.tree), "-b", "target/playtest/aetherfall",
-                    "-S", "2560x1440", "-r", "Home ready", "-i", steps, *forwarded, "--",
+                    "-S", "2560x1440", "-r", "Home shown after", "-i", steps, *forwarded, "--",
                 ])
         self.assertEqual((self.tree / "walks.txt").read_text(), "resize\nrestart\n")
 
