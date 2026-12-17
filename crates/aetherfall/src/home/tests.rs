@@ -22,7 +22,7 @@ use bevy::{
     window::{PrimaryWindow, WindowResolution},
 };
 use gt_camera::OrbitCamera;
-use gt_settings::{OpenSettings, SettingsOpen};
+use gt_settings::{OpenSettings, PauseMenu, PausePage, SettingsOpen};
 
 use super::{
     BELOW_TOP_ROW_PX, HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
@@ -721,6 +721,11 @@ fn f9_cleans_up_preview_light_and_each_home_visit_starts_at_original() {
     }
 }
 
+fn pause_page(app: &mut App) -> PausePage {
+    let world = app.world_mut();
+    world.query::<&PauseMenu>().single(world).unwrap().page()
+}
+
 #[test]
 fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     let scratch = Scratch::new("preview-pause-settings-quit");
@@ -748,15 +753,7 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
         *app.world().resource::<State<MatchPhase>>().get(),
         MatchPhase::PauseMenu
     );
-    let world = app.world_mut();
-    assert_eq!(
-        world
-            .query::<&gt_settings::PauseMenu>()
-            .single(world)
-            .unwrap()
-            .page(),
-        gt_settings::PausePage::ConfirmQuit
-    );
+    assert_eq!(pause_page(&mut app), PausePage::ConfirmQuit);
     tap(&mut app, KeyCode::ArrowRight);
     tap(&mut app, KeyCode::Enter);
     assert_eq!(app.should_exit(), Some(AppExit::Success));
@@ -949,14 +946,18 @@ fn f3_then_battle_and_back_ends_on_live_home_with_the_same_month() {
 fn f3_does_nothing_in_pause_or_settings_or_after_a_rock_city_launch() {
     let scratch = Scratch::new("f3-guards");
     let mut app = live_home_app(&scratch, |_| {});
-    for phase in [MatchPhase::PauseMenu, MatchPhase::ConfirmQuit] {
-        app.world_mut()
-            .resource_mut::<NextState<MatchPhase>>()
-            .set(phase);
-        app.update();
-        tap(&mut app, KeyCode::F3);
-        assert_eq!(mode(&app), HomeMode::Live, "{phase:?}");
-    }
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(pause_page(&mut app), PausePage::Menu);
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(mode(&app), HomeMode::Live, "the Pause page");
+
+    tap(&mut app, KeyCode::ArrowUp);
+    tap(&mut app, KeyCode::Enter);
+    assert_eq!(pause_page(&mut app), PausePage::ConfirmQuit);
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(mode(&app), HomeMode::Live, "the quit question");
+    assert_eq!(pause_page(&mut app), PausePage::ConfirmQuit);
+
     app.world_mut()
         .resource_mut::<NextState<MatchPhase>>()
         .set(MatchPhase::Running);
