@@ -9,7 +9,7 @@ use af_home::{
     jobs::JobChoice,
     sim::{HomeSetup, HomeSim},
     summary::{Aim, Summary, summary_lines},
-    testkit::{act, carried, home_with, refusal, run_to_close, run_to_tick, to_covenant},
+    testkit::{act, carried, home_with, refusal, run_quietly_to_tick, run_to_close, to_covenant},
     time::{Day, dawn_of},
 };
 use af_sim::ids::Faction;
@@ -25,9 +25,9 @@ fn day16(area: Area) -> HomeSim {
     sim
 }
 
-/// Runs the dawn step of `day` as well.
+/// Runs the dawn step of `day` as well, with the events answered quietly.
 fn past_dawn(sim: &mut HomeSim, day: Day) {
-    run_to_tick(sim, dawn_of(day) + 1);
+    run_quietly_to_tick(sim, dawn_of(day) + 1);
 }
 
 fn assert_accepted(sim: &mut HomeSim, action: HomeAction) {
@@ -84,6 +84,12 @@ fn a_month_with_no_question_keeps_the_purse_at_300_and_misses_the_fourth_aim() {
 fn a_question_funded_too_late_lowers_the_purse_aim_and_leaves_the_fourth_unticked() {
     let mut sim = day16(Area::People); // no Season Tables: the last day to ask is 36
     past_dawn(&mut sim, 37);
+    // The older job takes the 2 bench-days of day 42's Old script (V2 L1576).
+    let mend_the_nets = HomeAction::Assign {
+        bench: BenchId(1),
+        job: JobChoice::MendingNets,
+    };
+    assert_accepted(&mut sim, mend_the_nets);
     ask_about_weather(&mut sim);
     let s = closed_summary(sim);
     assert_eq!((s.aims[2].target, s.aims[3].met), (200, false)); // H21

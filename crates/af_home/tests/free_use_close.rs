@@ -12,10 +12,10 @@ use af_home::{
     save::read_save,
     sim::HomeSim,
     testkit::{
-        act_logged, act_nothing, at, build, carried, close, home, refusal, replay_events,
-        run_to_close, run_to_dawn, to_gate_logged,
+        act_logged, at, build, carried, close, home, refusal, replay_events,
+        run_quietly_to_tick_logged, run_to_close_logged, to_gate_logged,
     },
-    time::dusk_of,
+    time::{dawn_of, dusk_of},
     trace::{HomeLog, home_hashes_text, run_log},
     weighing::WeighingReport,
 };
@@ -69,7 +69,8 @@ fn free_use_close_events_and_end_state() {
     assert!(at(&events, 10_801, &HomeEvent::MonthClosed));
     let s = sim.summary().unwrap();
     assert_eq!((s.end.hearth, s.end.guard, s.end.accord), (57, 61, 50));
-    assert_eq!(s.aether, aether(1_030));
+    // 120 went to the quiet answers: 30, 40 and 10 days of 5 (V2 L1570 to L1576).
+    assert_eq!(s.aether, aether(910));
     assert_eq!(
         s.aims.iter().map(|a| a.met).collect::<Vec<_>>(),
         [false, true, true, false]
@@ -94,7 +95,7 @@ fn the_staged_save_free_use_d46_waits_at_the_close_with_one_free_and_one_paid_bu
     let ledger = sim.ledger();
     assert_eq!(
         (ledger.measures.hearth, ledger.measures.guard, ledger.aether),
-        (57, 61, aether(1_065))
+        (57, 61, aether(945)) // 120 of it went to the quiet answers (V2 L1570 to L1576)
     );
 }
 
@@ -123,15 +124,16 @@ fn logged_to_day_16(report: WeighingReport) -> (HomeSim, HomeLog) {
 }
 
 /// `free_use_close`'s play: Weighed close, Season Board (free) then Fallow Trim (100) built
-/// after the dawn step of day 31, and the Month closed at the held tick of day 46.
+/// after the dawn step of day 31, and the Month closed at the held tick of day 46. Both plays
+/// give the five events their quiet answers.
 fn free_use_close_log() -> HomeLog {
     let (mut sim, mut log) = logged_to_day_16(close(Faction::Tidewardens));
-    run_to_dawn(&mut sim, 31);
-    act_nothing(&mut sim); // the dawn step of day 31: the lamp goes out
+    // With the dawn step of day 31: the lamp goes out.
+    run_quietly_to_tick_logged(&mut sim, &mut log, dawn_of(31) + 1);
     assert_eq!(sim.tick(), 7_201, "Free Use did not open at tick 7,201");
     let both_uses = [build("PLA-2c.People"), build("PLA-2c.Planet")];
     act_together_logged(&mut sim, &mut log, both_uses);
-    run_to_close(&mut sim);
+    run_to_close_logged(&mut sim, &mut log);
     act_logged(&mut sim, &mut log, HomeAction::CloseMonth);
     assert!(sim.ledger().closed, "the Month did not close");
     log
@@ -157,8 +159,8 @@ fn act_together_logged<const N: usize>(
 
 /// `free_use_d46`'s play: Carried, nothing built, the log ending blocked at the Close prompt.
 fn free_use_d46_log() -> HomeLog {
-    let (mut sim, log) = logged_to_day_16(carried(Faction::Tidewardens));
-    run_to_close(&mut sim);
+    let (mut sim, mut log) = logged_to_day_16(carried(Faction::Tidewardens));
+    run_to_close_logged(&mut sim, &mut log);
     log
 }
 

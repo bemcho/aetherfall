@@ -247,8 +247,8 @@ mod tests {
         command::{HomeAction, HomeCommand, Prompt},
         ids::ProjectId,
         testkit::{
-            act_accepted, carried, close, dismiss_start_card, home, open_event, refusal, report_d,
-            run_to_close, run_to_dawn, to_covenant, to_gate,
+            act_accepted, carried, close, dismiss_start_card, home, quiet_answer, refusal,
+            report_d, run_to_close, run_to_dawn, to_covenant, to_gate,
         },
         time::Day,
         weighing::WeighingReport,
@@ -355,13 +355,16 @@ mod tests {
         speed.observe(before, sim, fast);
     }
 
-    /// Observes every step to the Close prompt, at 3x from the dawn of day `fast_from` on.
+    /// Observes every step to the Close prompt, at 3x from the dawn of day `fast_from` on. The step
+    /// that answers an event card quietly moves the clock, so it is observed like any other.
     fn run_to_close_observed(sim: &mut HomeSim, speed: &mut CovenantSpeed, fast_from: Day) {
-        while !sim.blocked() {
+        while sim.ledger().prompts.last() != Some(&Prompt::Close) {
+            let answer = quiet_answer(sim);
+            let goes_on = answer.is_some() || !sim.blocked();
+            assert!(goes_on, "held before the close: {:?}", sim.ledger().prompts);
             let fast = sim.day() >= fast_from;
-            step_observed(sim, speed, &[], fast);
+            step_observed(sim, speed, answer.as_slice(), fast);
         }
-        assert_eq!(sim.ledger().prompts.last(), Some(&Prompt::Close));
     }
 
     /// The speed of the covenant that `report` makes, observed from its first tick on: the step
@@ -501,14 +504,14 @@ mod tests {
         to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
         run_to_dawn(&mut sim, 19);
         let mut speed = CovenantSpeed::default();
-        step_observed(&mut sim, &mut speed, &[], true);
+        step_observed(&mut sim, &mut speed, &[], true); // opens the card of day 19
+        assert!(sim.blocked());
         let one_fast_tick = CovenantSpeed {
             ticks: 1,
             ticks_fast: 1,
         };
         assert_eq!(speed, one_fast_tick);
 
-        open_event(&mut sim, "proof-hall-failure");
         for fast in [true, false] {
             step_observed(&mut sim, &mut speed, &[], fast);
         }

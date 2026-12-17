@@ -609,7 +609,7 @@ mod tests {
     fn the_close_has_no_today_peg() {
         let mut sim = home();
         dismiss_start_card(&mut sim);
-        run_to_dawn(&mut sim, 46);
+        run_quietly_to_dawn(&mut sim, 46);
         assert_eq!(sim.ledger().day, 45);
         let at_dawn = sim.docket();
         assert_eq!(at_dawn.len(), 45);

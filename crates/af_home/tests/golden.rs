@@ -431,19 +431,22 @@ fn the_committed_tender_logs_are_what_tender_log_records() {
         assert_eq!(committed, tender_log(area).to_text(), "{area:?}");
     }
 }
-fn golden(area: Area) {
-    let log = tender_fixture_log(area);
-    let (layout, lines) =
-        read_fixture(&fixture(&format!("{}.hashes", tender_fixture(area)))).unwrap();
+/// Replays the fixture `name` to `until` and compares it with its `hash_lines` hashes.
+fn assert_golden(name: &str, until: HomeTick, hash_lines: usize) {
+    let log = HomeLog::from_text(&fixture(&format!("{name}.log"))).unwrap();
+    let (layout, lines) = read_fixture(&fixture(&format!("{name}.hashes"))).unwrap();
     assert_eq!(
         layout, HOME_LAYOUT_VERSION,
         "home state layout changed: run `af-headless home-rerecord --all` in its own commit"
     );
-    assert_eq!(lines.len(), TENDER_HASH_LINES);
+    assert_eq!(lines.len(), hash_lines, "{name}");
     assert_lines_match(
         &lines,
-        &run_log(HomeData::builtin().unwrap(), None, &log, gate_tick()),
+        &run_log(HomeData::builtin().unwrap(), None, &log, until),
     );
+}
+fn golden(area: Area) {
+    assert_golden(&tender_fixture(area), gate_tick(), TENDER_HASH_LINES);
 }
 #[test]
 fn golden_tender_each_area_people() {
@@ -473,17 +476,7 @@ const SAY_HASH_LINES: usize = 69;
 /// Replays a `say_*` fixture of the M13 matrix (recorded by `say_matrix::record_say_fixtures`)
 /// to `SAY_FIXTURE_UNTIL` and compares it with its hashes.
 fn golden_say(name: &str) {
-    let log = HomeLog::from_text(&fixture(&format!("{name}.log"))).unwrap();
-    let (layout, lines) = read_fixture(&fixture(&format!("{name}.hashes"))).unwrap();
-    assert_eq!(
-        layout, HOME_LAYOUT_VERSION,
-        "home state layout changed: run `af-headless home-rerecord --all` in its own commit"
-    );
-    assert_eq!(lines.len(), SAY_HASH_LINES, "{name}");
-    assert_lines_match(
-        &lines,
-        &run_log(HomeData::builtin().unwrap(), None, &log, SAY_FIXTURE_UNTIL),
-    );
+    assert_golden(name, SAY_FIXTURE_UNTIL, SAY_HASH_LINES);
 }
 #[test]
 fn golden_say_people_tidewardens() {
@@ -522,15 +515,23 @@ const FREE_USE_HASH_LINES: usize = 180;
 /// Replays `free_use_close` (recorded by `free_use_close::record_free_use`) to the Month's close.
 #[test]
 fn golden_free_use_close() {
-    let log = HomeLog::from_text(&fixture("free_use_close.log")).unwrap();
-    let (layout, lines) = read_fixture(&fixture("free_use_close.hashes")).unwrap();
-    assert_eq!(
-        layout, HOME_LAYOUT_VERSION,
-        "home state layout changed: run `af-headless home-rerecord --all` in its own commit"
-    );
-    assert_eq!(lines.len(), FREE_USE_HASH_LINES);
-    assert_lines_match(
-        &lines,
-        &run_log(HomeData::builtin().unwrap(), None, &log, dusk_of(46)),
-    );
+    assert_golden("free_use_close", dusk_of(46), FREE_USE_HASH_LINES);
+}
+/// One hash line every 60 ticks up to the dawn of day 43 (10,080 / 60).
+const EVENTS_HASH_LINES: usize = 168;
+/// Replays a Month recorded by `events_every_choice::record_events_every_choice`.
+fn golden_events(name: &str) {
+    assert_golden(name, dawn_of(43), EVENTS_HASH_LINES);
+}
+#[test]
+fn golden_events_every_choice_a() {
+    golden_events("events_every_choice_a");
+}
+#[test]
+fn golden_events_every_choice_b() {
+    golden_events("events_every_choice_b");
+}
+#[test]
+fn golden_events_every_choice_c() {
+    golden_events("events_every_choice_c");
 }

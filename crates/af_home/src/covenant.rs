@@ -1225,10 +1225,13 @@ mod tests {
         assert_eq!((c.rings_left, c.out, ev.len()), (0, true, 0));
     }
 
-    /// Runs `sim` to the dawn of `day` and returns the events of that dawn step.
+    /// Runs `sim` to the dawn of `day` and returns the events of that dawn step. The event cards
+    /// on the way, and one that this dawn opens, get their quiet answer.
     fn dawn_step_of(sim: &mut HomeSim, day: crate::time::Day) -> Vec<HomeEvent> {
-        testkit::run_to_dawn(sim, day);
-        testkit::act_nothing(sim)
+        testkit::run_quietly_to_dawn(sim, day);
+        let events = testkit::act_nothing(sim);
+        testkit::answer_quietly(sim);
+        events
     }
 
     /// A Science Say the Tidewardens win close: Shorten, so the lamp goes out at the dawn of 31.
@@ -1247,14 +1250,14 @@ mod tests {
     #[test]
     fn the_last_ring_burns_at_the_dawn_of_31_with_shorten_and_46_without() {
         let mut a = science_won_close_by_the_tidewardens();
-        testkit::run_to_dawn(&mut a, 31);
+        testkit::run_quietly_to_dawn(&mut a, 31);
         assert_eq!(a.ledger().covenant.as_ref().unwrap().rings_left, 1);
         let ev = testkit::act_nothing(&mut a); // the dawn step of day 31
         assert!(ev.contains(&HomeEvent::LampOut));
         assert!(a.ledger().covenant.as_ref().unwrap().out);
         let mut b = testkit::home();
         testkit::to_covenant(&mut b, Area::Science, testkit::carried(Tw));
-        testkit::run_to_dawn(&mut b, 46);
+        testkit::run_quietly_to_dawn(&mut b, 46);
         assert!(!b.ledger().covenant.as_ref().unwrap().out);
         assert_eq!(b.ledger().covenant.as_ref().unwrap().rings_left, 1);
         let ev = testkit::act_nothing(&mut b); // the dawn step of day 46
@@ -1288,12 +1291,12 @@ mod tests {
     fn a_tidewarden_say_pays_ironcrown_one_trust_at_lamp_out_once() {
         // Ironcrown took the Rider (Trust +0 at the Say) and did not hold the covenant first.
         let mut sim = science_won_close_by_the_tidewardens();
-        testkit::run_to_dawn(&mut sim, 31);
+        testkit::run_quietly_to_dawn(&mut sim, 31);
         let trust_before = sim.ledger().trust;
         testkit::act_nothing(&mut sim); // the dawn step of day 31
         assert_eq!(trust_before.ironcrown + 1, sim.ledger().trust.ironcrown); // V2 L1975; F2
         assert_eq!(trust_before.tidewardens, sim.ledger().trust.tidewardens);
-        testkit::run_to_dawn(&mut sim, 46); // and not again
+        testkit::run_quietly_to_dawn(&mut sim, 46); // and not again
         assert_eq!(trust_before.ironcrown + 1, sim.ledger().trust.ironcrown);
     }
 
@@ -1420,7 +1423,7 @@ mod tests {
         let mut sim = testkit::home();
         testkit::to_covenant(&mut sim, Area::Science, testkit::close(Tw));
         assert_accepted(&testkit::act(&mut sim, ready(0, PEOPLE)));
-        testkit::run_to_dawn(&mut sim, 31);
+        testkit::run_quietly_to_dawn(&mut sim, 31);
         assert!(sim.buttons().is_empty());
         testkit::act_nothing(&mut sim); // the dawn step of day 31
         let rules = &sim.data().free_use;
@@ -1474,6 +1477,7 @@ mod tests {
     fn button_glean_is_whole_and_adds_to_the_income() {
         // People Say (18 a day); Fallow Trim from the button: 18 - 2 = 16 a day (V2 L1546, L1550; H28)
         let mut sim = lamp_out_on_day_31(Area::People);
+        dawn_step_of(&mut sim, 40); // the net left torn on day 30 holds 5 a day until here (V2 L1572)
         assert_eq!(sim.income_per_day(), aether(18));
         assert_accepted(&testkit::act(&mut sim, testkit::build(PLANET)));
         assert_eq!(sim.income_per_day(), aether(16));
@@ -1598,7 +1602,7 @@ mod tests {
         // V2 L1548, L1574
         let mut sim = testkit::home();
         testkit::to_covenant(&mut sim, Area::People, testkit::carried(Tw));
-        testkit::run_to_dawn(&mut sim, 35);
+        testkit::run_quietly_to_dawn(&mut sim, 35);
         let hearth = sim.ledger().measures.hearth;
         let ev = testkit::act_nothing(&mut sim);
         assert!(ev.contains(&HomeEvent::EchoFired));
@@ -1637,6 +1641,7 @@ mod tests {
                 "Echo on day {}",
                 sim.day()
             );
+            testkit::answer_quietly(&mut sim);
         }
         assert_eq!(sim.ledger().echo, EchoState::NotQueued);
         assert!(!sim.ledger().prompts.contains(&Prompt::Echo));
@@ -1767,13 +1772,15 @@ mod tests {
     #[test]
     fn a_use_readied_at_the_dusk_of_day_45_is_free_at_the_dawn_of_46() {
         // Review Focus 3: a People Say (Ready needs 5); Bench 1 readies Fallow Trim from day 41,
-        // credited at the dusks of 41 to 45, so it is readied at tick 10,740.
+        // credited at the dusks of 41 to 45, so it is readied at tick 10,740. Bench 2's older nets
+        // round takes the 2 bench-days of day 42's Old script (V2 L1576).
         let mut sim = testkit::home();
         testkit::to_covenant(&mut sim, Area::People, testkit::carried(Tw));
         dawn_step_of(&mut sim, 41);
+        assert_accepted(&testkit::act(&mut sim, mend(1)));
         assert_accepted(&testkit::act(&mut sim, ready(0, PLANET)));
         assert_eq!(needed_on(&sim, 0), 5);
-        testkit::run_to_tick(&mut sim, crate::time::dusk_of(45));
+        testkit::run_quietly_to_tick(&mut sim, crate::time::dusk_of(45));
         assert!(!sim.ledger().readied.contains(PLANET));
         testkit::act_nothing(&mut sim); // the dusk step of day 45
         assert!(sim.ledger().readied.contains(PLANET));
