@@ -175,7 +175,7 @@ reload_steps="$reload_steps waitlog:Home\s5940:\sBench\spanel\sreopened:60 sleep
 reload_steps="$reload_steps key:Return:0.1 sleep:1 shot:proved"
 reload_steps="$reload_steps at:$proved_line drag:1:0:0:0.1"
 # Capture the preprint's author and review status before scrolling. The marker opens a classic.
-reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:0.5 shot:library-from-board"
+reload_steps="$reload_steps waitlog:Home\slibrary:\sopened\s:15 sleep:2 shot:library-from-board"
 reload_steps="$reload_steps at:$abstract_button drag:1:0:0:0.1 sleep:0.5 shot:abstract-open"
 reload_steps="$reload_steps scroll:-20 sleep:0.5"
 reload_steps="$reload_steps at:$source_link drag:1:0:0:0.1"
