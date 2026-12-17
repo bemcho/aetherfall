@@ -35,6 +35,7 @@ use super::{
     pick::HomeSelection,
     refusal::home_refusal_line,
     text::{HomeText, clock_line, measure_name},
+    ui_toggle::HeaderIsFull,
 };
 use crate::{
     AppState,
@@ -517,6 +518,7 @@ fn spawn_purse(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         DespawnOnExit(AppState::Home),
         widgets::panel(Corner::TopLeft),
         Draggable("aether"),
+        HeaderIsFull,
         children![
             (
                 HomeHud,
@@ -689,6 +691,7 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             DespawnOnExit(AppState::Home),
             widgets::panel(Corner::Left),
             Draggable("docket"),
+            HeaderIsFull,
         ))
         .id();
     commands.entity(panel).with_children(|body| {
@@ -1525,7 +1528,7 @@ pub(super) fn write_text(text: &mut Mut<Text>, line: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::{mem, path::Path, time::Duration};
+    use std::{mem, time::Duration};
 
     use af_home::{
         command::{HomeCommand, HomeEvent, HomeRefusal},
@@ -1549,7 +1552,7 @@ mod tests {
             hover::Hovered,
             pointer::{Location, PointerButton, PointerId},
         },
-        text::{FontSize, FontSource},
+        text::FontSize,
         time::TimeUpdateStrategy,
         ui::IsDefaultUiCamera,
         ui_widgets::Activate,
@@ -1577,8 +1580,8 @@ mod tests {
         widgets::{
             add_widgets,
             ui_fixtures::{
-                SCREEN, add_ui_layout, drag, header_of, open_the_screen, point_at, rect_on_screen,
-                window_named,
+                SCREEN, add_ui_layout, drag, header_of, load_theme_fonts, open_the_screen,
+                point_at, rect_on_screen, window_named,
             },
         },
     };
@@ -2352,30 +2355,6 @@ mod tests {
         load_theme_fonts(&mut app);
         settle_layout(&mut app);
         app
-    }
-
-    /// Reads the theme's fonts at once, so the layout does not wait for asset I/O.
-    fn load_theme_fonts(app: &mut App) {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let world = app.world_mut();
-        for role in [
-            UiFont::Heading,
-            UiFont::Body,
-            UiFont::BodyMedium,
-            UiFont::Mono,
-        ] {
-            let font = world.resource::<UiTheme>().font(role, widgets::TEXT_PX);
-            let FontSource::Handle(font) = font.font else {
-                panic!("expected a bundled font for {role:?}");
-            };
-            let path = assets.join(font.path().unwrap().path());
-            world
-                .resource_mut::<Assets<Font>>()
-                .get_or_insert_with(font.id(), || {
-                    Font::from_bytes(std::fs::read(&path).unwrap())
-                })
-                .unwrap();
-        }
     }
 
     /// The alerts bar is fitted to the last frame's Docket, so a change takes a few frames to settle.

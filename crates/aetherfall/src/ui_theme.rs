@@ -498,6 +498,14 @@ pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
 #[cfg(test)]
 mod tests {
     use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
+    use bevy::camera::NormalizedRenderTarget;
+    use bevy::picking::{
+        InteractionPlugin, PickingPlugin,
+        backend::{HitData, PointerHits},
+        pointer::{
+            Location, PointerAction, PointerButton, PointerId, PointerInput, PointerLocation,
+        },
+    };
     use bevy::text::LineHeight;
     use bevy::ui::{Gradient, Pressed};
     use gt_settings::{
@@ -510,7 +518,7 @@ mod tests {
     use crate::tests::{Scratch, app, tap};
     use crate::text::{PAUSE_CANCEL, PAUSE_QUIT, PAUSE_RESUME, PAUSE_SETTINGS};
     use crate::ui_feedback::fixtures::{
-        move_onto, press, release, release_elsewhere, step, ui_app, ui_tap,
+        move_onto, press, release, release_elsewhere, step, ui_app, ui_app_with, ui_tap,
     };
 
     fn assert_surface(app: &App, entity: Entity, spec: SurfaceSpec) {
@@ -829,18 +837,89 @@ mod tests {
             .0
     }
 
-    #[test]
-    fn covering_a_held_dialog_row_cancels_the_click_after_uncovering() {
-        let scratch = Scratch::new("dialog-hold-uncover");
-        let mut app = ui_app(&scratch, &[], false);
-        let lower = single_row_dialog(&mut app, "Lower", 10);
-        let row = lower_row(&mut app, lower);
-        move_onto(&mut app, row);
+    const ROW_LOCATION: Location = Location {
+        target: NormalizedRenderTarget::None {
+            width: 100,
+            height: 100,
+        },
+        position: Vec2::ZERO,
+    };
+
+    const TOUCH: PointerId = PointerId::Touch(1);
+
+    fn picking_app(scratch: &Scratch) -> App {
+        ui_app_with(scratch, &[], false, |app| {
+            app.add_plugins((PickingPlugin, InteractionPlugin));
+            for pointer in [PointerId::Mouse, TOUCH] {
+                app.world_mut()
+                    .spawn((pointer, PointerLocation::new(ROW_LOCATION)));
+            }
+        })
+    }
+
+    fn hit_row(app: &mut App, row: Entity, pointer: PointerId) {
+        let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+        app.world_mut()
+            .write_message(PointerHits::new(pointer, vec![(row, hit)], 0.0));
+    }
+
+    fn row_input(app: &mut App, row: Option<Entity>, pointer: PointerId, action: PointerAction) {
+        if let Some(row) = row {
+            hit_row(app, row, pointer);
+        }
+        app.world_mut()
+            .write_message(PointerInput::new(pointer, ROW_LOCATION, action));
+        step(app, 6);
+    }
+
+    fn press_row(app: &mut App, row: Entity, pointer: PointerId) {
+        let move_onto = PointerAction::Move { delta: Vec2::X };
+        row_input(app, Some(row), pointer, move_onto);
+        let press = PointerAction::Press(PointerButton::Primary);
+        row_input(app, Some(row), pointer, press);
+    }
+
+    fn release_row(app: &mut App, row: Entity, pointer: PointerId) {
+        // Bevy clicks on the previous frame's hits. Restore hover without starting a drag.
+        hit_row(app, row, pointer);
+        step(app, 6);
+        let release = PointerAction::Release(PointerButton::Primary);
+        row_input(app, Some(row), pointer, release);
+    }
+
+    fn assert_click_chooses_once(app: &mut App, dialog: Entity, row: Entity) {
         let mut choices = app
             .world()
             .resource::<Messages<DialogChosen>>()
             .get_cursor_current();
-        press(&mut app, row);
+        press_row(app, row, PointerId::Mouse);
+        assert!(app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        release_row(app, row, PointerId::Mouse);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        assert_eq!(
+            choices
+                .read(app.world().resource())
+                .copied()
+                .collect::<Vec<_>>(),
+            [DialogChosen {
+                dialog,
+                choice: gt_settings::DialogChoice::Row(0),
+            }]
+        );
+    }
+
+    #[test]
+    fn covering_a_held_dialog_row_cancels_the_click_after_uncovering() {
+        let scratch = Scratch::new("dialog-hold-uncover");
+        let mut app = picking_app(&scratch);
+        let lower = single_row_dialog(&mut app, "Lower", 10);
+        let row = lower_row(&mut app, lower);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+        press_row(&mut app, row, PointerId::Mouse);
         assert!(app.world().entity(row).contains::<Pressed>());
         assert_eq!(choices.read(app.world().resource()).next(), None);
 
@@ -854,9 +933,143 @@ mod tests {
         let row = lower_row(&mut app, lower);
         assert!(!app.world().entity(row).contains::<Pressed>());
         assert_eq!(choices.read(app.world().resource()).next(), None);
-        // Release over the original target, including the fixture's click event.
-        release(&mut app, row);
+        release_row(&mut app, row, PointerId::Mouse);
         assert_eq!(choices.read(app.world().resource()).next(), None);
+
+        assert_click_chooses_once(&mut app, lower, row);
+    }
+
+    fn hold_row_with_mouse_and_touch(scratch: &Scratch) -> (App, Entity, Entity) {
+        let mut app = picking_app(scratch);
+        let lower = single_row_dialog(&mut app, "Lower", 10);
+        let row = lower_row(&mut app, lower);
+        press_row(&mut app, row, PointerId::Mouse);
+        press_row(&mut app, row, TOUCH);
+        (app, lower, row)
+    }
+
+    fn cover_and_uncover(app: &mut App, row: Entity) {
+        let upper = single_row_dialog(app, "Upper", 20);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        app.world_mut().despawn(upper);
+        step(app, 0);
+    }
+
+    #[test]
+    fn cancelling_the_only_touch_releases_the_dialog_row_without_choosing() {
+        let scratch = Scratch::new("dialog-cancel-touch");
+        let mut app = picking_app(&scratch);
+        let dialog = single_row_dialog(&mut app, "Lower", 10);
+        let row = lower_row(&mut app, dialog);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+
+        press_row(&mut app, row, TOUCH);
+        assert!(app.world().entity(row).contains::<Pressed>());
+        row_input(&mut app, Some(row), TOUCH, PointerAction::Cancel);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        assert_click_chooses_once(&mut app, dialog, row);
+    }
+
+    #[test]
+    fn cancelling_a_touch_keeps_the_dialog_row_pressed_until_mouse_release() {
+        let scratch = Scratch::new("dialog-cancel-touch-with-mouse");
+        let (mut app, dialog, row) = hold_row_with_mouse_and_touch(&scratch);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+
+        row_input(&mut app, Some(row), TOUCH, PointerAction::Cancel);
+        assert!(app.world().entity(row).contains::<Pressed>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        release_row(&mut app, row, PointerId::Mouse);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        assert_eq!(
+            choices
+                .read(app.world().resource())
+                .copied()
+                .collect::<Vec<_>>(),
+            [DialogChosen {
+                dialog,
+                choice: gt_settings::DialogChoice::Row(0),
+            }]
+        );
+        assert_click_chooses_once(&mut app, dialog, row);
+    }
+
+    #[test]
+    fn covering_a_row_held_by_mouse_and_touch_cancels_both_clicks() {
+        let scratch = Scratch::new("dialog-hold-both");
+        let (mut app, lower, row) = hold_row_with_mouse_and_touch(&scratch);
+        cover_and_uncover(&mut app, row);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+        release_row(&mut app, row, PointerId::Mouse);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        release_row(&mut app, row, TOUCH);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        assert_click_chooses_once(&mut app, lower, row);
+    }
+
+    #[test]
+    fn covering_a_row_after_touch_drags_off_cancels_the_mouse_click() {
+        let scratch = Scratch::new("dialog-hold-touch-off");
+        let (mut app, lower, row) = hold_row_with_mouse_and_touch(&scratch);
+        let move_off = PointerAction::Move { delta: Vec2::X };
+        row_input(&mut app, None, TOUCH, move_off);
+        let release = PointerAction::Release(PointerButton::Primary);
+        row_input(&mut app, None, TOUCH, release);
+        assert!(app.world().entity(row).contains::<Pressed>());
+
+        cover_and_uncover(&mut app, row);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+        release_row(&mut app, row, PointerId::Mouse);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+        assert_click_chooses_once(&mut app, lower, row);
+    }
+
+    #[test]
+    fn settings_cancels_a_held_dialog_row_after_closing() {
+        let scratch = Scratch::new("dialog-hold-settings");
+        let mut app = picking_app(&scratch);
+        let dialog = single_row_dialog(&mut app, "Resume", 10);
+        let row = lower_row(&mut app, dialog);
+        let mut choices = app
+            .world()
+            .resource::<Messages<DialogChosen>>()
+            .get_cursor_current();
+        press_row(&mut app, row, PointerId::Mouse);
+        assert!(app.world().entity(row).contains::<Pressed>());
+
+        app.world_mut().write_message(gt_settings::OpenSettings);
+        step(&mut app, 6);
+        assert!(app.world().contains_resource::<gt_settings::SettingsOpen>());
+        step(&mut app, 6);
+        assert!(!app.world().entity(row).contains::<Pressed>());
+        ui_tap(&mut app, KeyCode::Escape);
+        assert!(!app.world().contains_resource::<gt_settings::SettingsOpen>());
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+
+        release_row(&mut app, row, PointerId::Mouse);
+        assert_eq!(choices.read(app.world().resource()).next(), None);
+    }
+
+    #[test]
+    fn ordinary_dialog_row_click_chooses_once() {
+        let scratch = Scratch::new("dialog-row-click");
+        let mut app = picking_app(&scratch);
+        let dialog = single_row_dialog(&mut app, "Resume", 10);
+        let row = lower_row(&mut app, dialog);
+        assert_click_chooses_once(&mut app, dialog, row);
     }
 
     #[test]

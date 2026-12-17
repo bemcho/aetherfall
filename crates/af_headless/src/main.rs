@@ -2,6 +2,7 @@
 #![deny(clippy::float_arithmetic)]
 
 mod homes;
+mod playtest;
 use std::{
     env,
     fmt::Write as _,
@@ -19,6 +20,8 @@ use af_sim::{
 
 const FIXTURES: &str = "crates/af_sim/tests/fixtures";
 const USAGE: &str = "usage: af-headless replay <LOG> [--hashes FILE] [--until TICK] [--data DIR]\n       af-headless rerecord <LOG> | --all [--fixtures DIR]";
+/// The subcommands that answer `--help`; another joins by its name.
+const WITH_HELP: [&str; 2] = ["home-run", "home-summary"];
 
 #[derive(Debug)]
 enum RunError {
@@ -67,14 +70,37 @@ fn run(args: &[String]) -> Result<String, RunError> {
         .split_first()
         .map(|(command, rest)| (command.as_str(), rest))
     {
+        Some((sub, args)) if WITH_HELP.contains(&sub) && asks_for_help(args) => {
+            Ok(usage_of(sub) + "\n")
+        }
         Some((
-            sub @ ("home-run" | "home-replay" | "home-rerecord" | "draws" | "test-pack"),
+            sub @ ("home-run" | "home-summary" | "home-replay" | "home-rerecord" | "draws"
+            | "test-pack"),
             args,
         )) => homes::run_home(sub, args),
         Some(("replay", args)) => replay(args),
         Some(("rerecord", args)) => rerecord(args).map_err(RunError::Input),
-        _ => Err(RunError::Input(format!("{USAGE}\n       {}", homes::USAGE))),
+        _ => Err(RunError::Input(usage())),
     }
+}
+
+fn asks_for_help(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--help")
+}
+
+fn usage() -> String {
+    format!("{USAGE}\n       {}", homes::USAGE)
+}
+
+/// The lines of `usage()` that show how to call `sub`.
+fn usage_of(sub: &str) -> String {
+    let usage = usage();
+    let forms: Vec<&str> = usage
+        .lines()
+        .map(|line| line.trim_start_matches("usage:").trim_start())
+        .filter(|form| form.split(' ').nth(1) == Some(sub))
+        .collect();
+    format!("usage: {}", forms.join("\n       "))
 }
 
 struct ReplayOptions<'a> {

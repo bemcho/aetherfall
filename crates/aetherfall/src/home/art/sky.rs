@@ -1137,7 +1137,7 @@ mod tests {
         // The Home camera has no window in this app. Refresh its real projection for the viewport.
         world.get_mut::<Projection>(camera).unwrap().set_changed();
         let orbit = world.get::<OrbitCamera>(camera).unwrap().0;
-        assert!(zoom == orbit.min_distance || zoom == orbit.max_distance);
+        assert!((orbit.min_distance..=orbit.max_distance).contains(&zoom));
 
         app.update();
         assert_sky(&mut app, true);

@@ -10,11 +10,14 @@ use af_home::{
     covenant::{SliceEffect, UseButton, slice_effect, tables_in_effect},
     data::{CalendarRules, HomeData, WeighRules},
     docket::PegMark,
-    ids::BenchId,
+    events::{
+        ChoiceNeeds, EventChoice, EventEffect, ScriptedEvent, most_progress, running_projects,
+    },
+    ids::{BenchId, ProjectId},
     jobs::{self, JobChoice},
     ledger::{
-        Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Rider, TallyLine, Tender,
-        Weighing,
+        Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Project, Rider, TallyLine,
+        Tender, Weighing,
     },
     measures::{BuildFrom, Cause, CauseLine, Measures, TrustReason},
     rate::HomeSpeed,
@@ -34,7 +37,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{covenant_scene::tally_text, hud_format::whole_aether, views::hall_lines};
+use super::{
+    covenant_scene::tally_text,
+    hud_format::{signed, whole_aether},
+    hud_model::job_name,
+    views::hall_lines,
+};
 
 const TEXT_RON: &str = include_str!("../../../../data/home/text.ron");
 
@@ -360,6 +368,45 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("sealing.2", &[]),
     ("call_button", &[]),
     ("call_hint", &[]),
+    // M17 Task 10's event cards, their rows' effects and the Echo line (V2 L1548, L1570 to L1576).
+    ("events.proof-hall-failure.title", &[]),
+    ("events.proof-hall-failure.text", &[]),
+    ("events.proof-hall-failure.pay", &[]),
+    ("events.proof-hall-failure.lose-days", &[]),
+    ("events.fever-on-a-terrace.title", &[]),
+    ("events.fever-on-a-terrace.text", &[]),
+    ("events.fever-on-a-terrace.courier", &[]),
+    ("events.fever-on-a-terrace.nurse", &["bench"]),
+    ("events.fever-on-a-terrace.nothing", &[]),
+    ("events.mist-net-tear.title", &[]),
+    ("events.mist-net-tear.text", &[]),
+    ("events.mist-net-tear.mend", &["bench"]),
+    ("events.mist-net-tear.leave", &[]),
+    ("events.lantern-bloom.title", &[]),
+    ("events.lantern-bloom.text", &[]),
+    ("events.lantern-bloom.nets", &["bench"]),
+    ("events.lantern-bloom.pass", &[]),
+    ("events.old-script-found.title", &[]),
+    ("events.old-script-found.text", &[]),
+    ("events.old-script-found.give", &["job", "bench"]),
+    ("events.file", &[]),
+    ("events.over", &[]),
+    ("events.a_bench", &[]),
+    ("events.a_job", &[]),
+    ("event_effects.pay", &["delta"]),
+    ("event_effects.lose", &["job", "bench", "n", "change"]),
+    ("event_effects.lose_none", &[]),
+    ("event_effects.gain", &["job", "bench", "n", "change"]),
+    ("event_effects.away", &["bench", "n", "d", "job"]),
+    ("event_effects.away_idle", &["bench", "n", "d"]),
+    ("event_effects.away_paid", &["away", "delta"]),
+    ("event_effects.measure_on", &["measure", "delta", "d"]),
+    ("event_effects.measure_until", &["measure", "delta", "d"]),
+    ("event_effects.measure_held", &["measure", "n"]),
+    ("event_effects.income_until", &["delta", "d"]),
+    ("event_effects.nothing", &[]),
+    ("echo_line", &[]),
+    ("echo_dismiss", &[]),
 ];
 const HUD_LISTS: &[(&str, usize)] = &[
     ("starting_discoveries", 12),
@@ -609,10 +656,8 @@ fn cause_words(cause: &Cause, t: &HomeText, data: &HomeData) -> String {
     match cause {
         Cause::Shelf { .. } => t.line("cause.shelf").to_owned(),
         Cause::Use { use_id, from } => use_words(use_id, *from, t, data),
-        // The event keys are M17's: M11 writes none, so these arms panic naming the key until M17
-        // adds them, as every other lookup in this file does.
-        Cause::Event { id, choice } => event_cause_words(id, &format!("events.{id}.{choice}"), t),
-        Cause::EventEnded { id } => event_cause_words(id, "events.over", t),
+        Cause::Event { id, choice } => event_cause_words(id, &unpicked_label(id, choice, t), t),
+        Cause::EventEnded { id } => event_cause_words(id, t.line("events.over"), t),
         Cause::Echo => t.line("cause.echo").to_owned(),
         Cause::Trust {
             faction,
@@ -647,9 +692,270 @@ pub fn use_object_name<'a>(use_id: &str, data: &'a HomeData) -> &'a str {
 }
 
 /// "<event title>: <detail>", the detail being a choice label or "over".
-fn event_cause_words(id: &str, detail_key: &str, t: &HomeText) -> String {
-    let title = t.line(&format!("events.{id}.title"));
-    format!("{title}: {}", t.line(detail_key))
+fn event_cause_words(id: &str, detail: &str, t: &HomeText) -> String {
+    format!("{}: {detail}", event_title(id, t))
+}
+
+/// An event's name: "Fever on a terrace".
+pub fn event_title<'a>(id: &str, t: &'a HomeText) -> &'a str {
+    t.line(&format!("events.{id}.title"))
+}
+
+/// What an event's card tells under its title.
+pub fn event_body<'a>(id: &str, t: &'a HomeText) -> &'a str {
+    t.line(&format!("events.{id}.text"))
+}
+
+fn choice_words<'a>(event: &str, choice: &str, t: &'a HomeText) -> &'a str {
+    t.line(&format!("events.{event}.{choice}"))
+}
+
+/// A choice's label where its pick is not known: a cause names the choice, not the Bench or job.
+fn unpicked_label(event: &str, choice: &str, t: &HomeText) -> String {
+    choice_words(event, choice, t)
+        .replace("{bench}", t.line("events.a_bench"))
+        .replace("{job}", t.line("events.a_job"))
+}
+
+/// One button of an event card: what it offers, what it will do, and the answer it sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceRow {
+    pub label: String,
+    pub detail: String,
+    pub enabled: bool,
+    pub action: HomeAction,
+}
+
+/// What the player picks by pressing a row, together with the choice itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowPick {
+    Nothing,
+    Bench(BenchId),
+    Project(ProjectId),
+    /// The choice asks for a running project, and none runs.
+    NoProject,
+}
+
+impl RowPick {
+    fn bench(self) -> Option<BenchId> {
+        match self {
+            Self::Bench(bench) => Some(bench),
+            Self::Nothing | Self::Project(_) | Self::NoProject => None,
+        }
+    }
+
+    fn project(self) -> Option<ProjectId> {
+        match self {
+            Self::Project(project) => Some(project),
+            Self::Nothing | Self::Bench(_) | Self::NoProject => None,
+        }
+    }
+}
+
+/// The home an effect would change, and the pick it would take.
+#[derive(Clone, Copy)]
+pub struct EffectContext<'a> {
+    pub sim: &'a HomeSim,
+    pub text: &'a HomeText,
+    pub pick: RowPick,
+}
+
+/// The rows of `event`'s card, in the order of its choices: one for each pick a choice can take.
+pub fn event_rows(sim: &HomeSim, event: &ScriptedEvent, text: &HomeText) -> Vec<ChoiceRow> {
+    let rows_of = |choice| {
+        row_picks(choice, sim.ledger())
+            .into_iter()
+            .map(move |pick| choice_row(&event.id, choice, &EffectContext { sim, text, pick }))
+    };
+    event.choices.iter().flat_map(rows_of).collect()
+}
+
+fn row_picks(choice: &EventChoice, ledger: &Ledger) -> Vec<RowPick> {
+    match choice.needs {
+        ChoiceNeeds::Nothing => vec![RowPick::Nothing],
+        ChoiceNeeds::Bench => {
+            let benches = ledger.benches.iter();
+            benches.map(|bench| RowPick::Bench(bench.id)).collect()
+        }
+        ChoiceNeeds::RunningProject => {
+            let running = running_projects(ledger);
+            if running.is_empty() {
+                return vec![RowPick::NoProject];
+            }
+            running.into_iter().map(RowPick::Project).collect()
+        }
+    }
+}
+
+fn choice_row(event: &str, choice: &EventChoice, ctx: &EffectContext) -> ChoiceRow {
+    let effects = choice.effects.iter();
+    let effects: Vec<String> = effects.map(|effect| effect_line(effect, ctx)).collect();
+    let action = HomeAction::AnswerEvent {
+        id: event.to_owned(),
+        choice: choice.id.clone(),
+        bench: ctx.pick.bench(),
+        project: ctx.pick.project(),
+    };
+    ChoiceRow {
+        label: row_label(event, &choice.id, ctx),
+        detail: effects.join("; "),
+        enabled: ctx.sim.check(&action).is_ok(),
+        action,
+    }
+}
+
+fn row_label(event: &str, choice: &str, ctx: &EffectContext) -> String {
+    let words = choice_words(event, choice, ctx.text);
+    match ctx.pick {
+        RowPick::Nothing => words.to_owned(),
+        RowPick::Bench(bench) => words.replace("{bench}", &bench_title(bench, ctx.text)),
+        RowPick::Project(project) => on_its_bench(words, &ctx.sim.ledger().projects[&project], ctx),
+        RowPick::NoProject => ctx.text.line("events.file").to_owned(),
+    }
+}
+
+/// `words` with a running project's job and the Bench it holds.
+fn on_its_bench(words: &str, project: &Project, ctx: &EffectContext) -> String {
+    let bench = project.bench.expect("a running project holds a Bench");
+    words
+        .replace("{job}", &job_name(&project.job, ctx.sim.data(), ctx.text))
+        .replace("{bench}", &bench_title(bench, ctx.text))
+}
+
+/// What `effect` will do if the card is answered now, as af_home's `events.rs` applies it.
+pub fn effect_line(effect: &EventEffect, ctx: &EffectContext) -> String {
+    let text = ctx.text;
+    match *effect {
+        EventEffect::PayAether(amount) => text
+            .line("event_effects.pay")
+            .replace("{delta}", &printed_sign(-amount)),
+        EventEffect::LoseBenchDaysMostProgress(days) => lost_days_line(days, ctx),
+        EventEffect::BenchAway {
+            days,
+            reason: _,
+            pay_on_return_aether,
+        } => bench_away_line(days, pay_on_return_aether, ctx),
+        EventEffect::MeasureOn {
+            measure,
+            delta,
+            day,
+        } => measure_move_line("event_effects.measure_on", measure, delta, day, text),
+        EventEffect::IncomeUntil {
+            aether_per_day,
+            until_day,
+        } => text
+            .line("event_effects.income_until")
+            .replace("{delta}", &printed_sign(aether_per_day))
+            .replace("{d}", &until_day.to_string()),
+        EventEffect::MeasureUntil {
+            measure,
+            delta,
+            until_day,
+        } => measure_until_line(measure, delta, until_day, ctx),
+        EventEffect::AddBenchDays(days) => gained_days_line(days, ctx),
+        EventEffect::Nothing => text.line("event_effects.nothing").to_owned(),
+    }
+}
+
+/// `n` with its sign, the minus as print sets it: "+45", "\u{2212}30".
+fn printed_sign(n: i32) -> String {
+    signed(n.into()).replace('-', "\u{2212}")
+}
+
+/// A job has no more bench-days to lose than it has done.
+fn lost_days_line(days: BenchDays, ctx: &EffectContext) -> String {
+    let ledger = ctx.sim.ledger();
+    let Some(leading) = most_progress(ledger) else {
+        return ctx.text.line("event_effects.lose_none").to_owned();
+    };
+    let project = &ledger.projects[&leading];
+    let lost = days.min(project.done);
+    bench_days_line(
+        "event_effects.lose",
+        project,
+        lost,
+        project.done - lost,
+        ctx,
+    )
+}
+
+/// With no job running there is none to gain the days.
+fn gained_days_line(days: BenchDays, ctx: &EffectContext) -> String {
+    let Some(picked) = ctx.pick.project() else {
+        return ctx.text.line("event_effects.nothing").to_owned();
+    };
+    let project = &ctx.sim.ledger().projects[&picked];
+    bench_days_line(
+        "event_effects.gain",
+        project,
+        days,
+        project.done + days,
+        ctx,
+    )
+}
+
+fn bench_days_line(
+    key: &str,
+    project: &Project,
+    days: BenchDays,
+    done_after: BenchDays,
+    ctx: &EffectContext,
+) -> String {
+    let change = format!("{} \u{2192} {done_after}", project.done);
+    on_its_bench(ctx.text.line(key), project, ctx)
+        .replace("{n}", &days.to_string())
+        .replace("{change}", &change)
+}
+
+fn bench_away_line(days: u16, pay_on_return_aether: i32, ctx: &EffectContext) -> String {
+    let bench = ctx.pick.bench();
+    let bench = bench.expect("a checked choice that sends a Bench away picks one");
+    let back_on = ctx.sim.ledger().day + days;
+    let away = away_and_its_job(bench, ctx)
+        .replace("{bench}", &bench_title(bench, ctx.text))
+        .replace("{n}", &days.to_string())
+        .replace("{d}", &back_on.to_string());
+    if pay_on_return_aether == 0 {
+        return away;
+    }
+    ctx.text
+        .line("event_effects.away_paid")
+        .replace("{away}", &away)
+        .replace("{delta}", &printed_sign(pay_on_return_aether))
+}
+
+fn away_and_its_job(bench: BenchId, ctx: &EffectContext) -> String {
+    let ledger = ctx.sim.ledger();
+    match ledger.benches[usize::from(bench.0)].project {
+        Some(project) => {
+            let job = job_name(&ledger.projects[&project].job, ctx.sim.data(), ctx.text);
+            ctx.text.line("event_effects.away").replace("{job}", &job)
+        }
+        None => ctx.text.line("event_effects.away_idle").to_owned(),
+    }
+}
+
+/// The measure moves now as far as its clamp lets it, and only that much is given back.
+fn measure_until_line(measure: Measure, delta: i32, until_day: Day, ctx: &EffectContext) -> String {
+    let now = ctx.sim.ledger().measures.get(measure);
+    let now = now.expect("a checked event moves Hearth or Guard");
+    let applied = ctx.sim.data().clamp.limit(now + delta) - now;
+    if applied == 0 {
+        return ctx
+            .text
+            .line("event_effects.measure_held")
+            .replace("{measure}", measure_name(measure, ctx.text))
+            .replace("{n}", &now.to_string());
+    }
+    let key = "event_effects.measure_until";
+    measure_move_line(key, measure, applied, until_day, ctx.text)
+}
+
+fn measure_move_line(key: &str, measure: Measure, delta: i32, day: Day, t: &HomeText) -> String {
+    t.line(key)
+        .replace("{measure}", measure_name(measure, t))
+        .replace("{delta}", &printed_sign(delta))
+        .replace("{d}", &day.to_string())
 }
 
 fn trust_words(faction: Faction, reason: TrustReason, t: &HomeText) -> String {
@@ -1790,6 +2096,8 @@ mod tests {
     use super::*;
     use crate::home::{
         covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
+        hud_model::alert_for,
+        layout::builtin_table,
         library::question_homes::{ask, day16},
     };
     use af_cards::testkit::test_pack;
@@ -1797,6 +2105,7 @@ mod tests {
         command::{HomeCommand, Prompt},
         ids::PlotId,
         testkit,
+        time::dawn_of,
     };
     use af_sim::fixed::aether;
 
@@ -1824,9 +2133,9 @@ mod tests {
         }
     }
 
-    /// One of every cause M11 writes: both ways to build a Use, and every Trust reason for both
-    /// factions. Event and EventEnded are M17's.
-    fn m11_causes() -> Vec<Cause> {
+    /// One of every cause: both ways to build a Use, every Trust reason for both factions, and
+    /// every event's choices and end.
+    fn every_cause(events: &[ScriptedEvent]) -> Vec<Cause> {
         let reasons = [
             TrustReason::AreaFavoured,
             TrustReason::AreaWary,
@@ -1844,7 +2153,19 @@ mod tests {
         for faction in [Faction::Ironcrown, Faction::Tidewardens] {
             causes.extend(reasons.map(|reason| trust_cause(faction, 1, reason)));
         }
+        causes.extend(events.iter().flat_map(event_causes));
         causes
+    }
+
+    fn event_causes(event: &ScriptedEvent) -> Vec<Cause> {
+        let choices = event.choices.iter().map(|choice| Cause::Event {
+            id: event.id.clone(),
+            choice: choice.id.clone(),
+        });
+        let ended = Cause::EventEnded {
+            id: event.id.clone(),
+        };
+        choices.chain([ended]).collect()
     }
 
     fn is_printable_ascii(text: &str) -> bool {
@@ -2022,7 +2343,7 @@ mod tests {
             assert!(is_printable_ascii(&entry.text), "{key}");
         }
         let data = HomeData::builtin().unwrap();
-        for cause in m11_causes() {
+        for cause in every_cause(&data.events) {
             let line = cause_line(&caused(Measure::Hearth, -1, 5, cause), &text, &data);
             assert!(is_printable_ascii(&line), "{line}");
         }
@@ -2282,48 +2603,320 @@ mod tests {
     }
 
     #[test]
-    fn every_trust_reason_and_non_event_cause_has_words() {
+    fn every_cause_has_words() {
         let text = HomeText::builtin().unwrap();
         let data = HomeData::builtin().unwrap();
-        for cause in m11_causes() {
-            match &cause {
-                // M17's keys: no M11 state holds such a line.
-                Cause::Event { .. } | Cause::EventEnded { .. } => {}
-                Cause::Shelf { .. } | Cause::Use { .. } | Cause::Echo | Cause::Trust { .. } => {
-                    let words = cause_words(&cause, &text, &data);
-                    assert!(!words.is_empty(), "{cause:?}");
-                    assert!(!words.contains(['{', '}']), "{cause:?}: {words}");
-                }
-            }
+        for cause in every_cause(&data.events) {
+            let words = cause_words(&cause, &text, &data);
+            assert!(!words.is_empty(), "{cause:?}");
+            assert!(!words.contains(['{', '}']), "{cause:?}: {words}");
         }
     }
 
     #[test]
-    fn event_causes_read_m17s_title_choice_and_over_keys() {
-        let text = HomeText::parse(
-            r#"{
-                "events.mist-net-tear.title": (text: "Mist-net tear"),
-                "events.mist-net-tear.courier": (text: "Send the courier"),
-                "events.over": (text: "over"),
-            }"#,
-        )
-        .unwrap();
+    fn event_causes_name_the_event_and_the_choice_or_its_end() {
+        let text = HomeText::builtin().unwrap();
         let data = HomeData::builtin().unwrap();
-        let chosen = Cause::Event {
-            id: "mist-net-tear".to_owned(),
-            choice: "courier".to_owned(),
+        let line = |measure, delta, day, cause| {
+            cause_line(&caused(measure, delta, day, cause), &text, &data)
+        };
+        let chosen = |id: &str, choice: &str| Cause::Event {
+            id: id.to_owned(),
+            choice: choice.to_owned(),
         };
         let ended = Cause::EventEnded {
             id: "mist-net-tear".to_owned(),
         };
         assert_eq!(
-            cause_line(&caused(Measure::Guard, 1, 20, chosen), &text, &data),
-            "Mist-net tear: Send the courier +1, day 20"
+            line(
+                Measure::Hearth,
+                -1,
+                29,
+                chosen("fever-on-a-terrace", "nothing")
+            ),
+            "Fever on a terrace: Do nothing -1, day 29"
         );
         assert_eq!(
-            cause_line(&caused(Measure::Guard, -1, 24, ended), &text, &data),
-            "Mist-net tear: over -1, day 24"
+            line(Measure::Hearth, 1, 40, ended),
+            "Mist-net tear: over +1, day 40"
         );
+        let nursed = cause_words(&chosen("fever-on-a-terrace", "nurse"), &text, &data);
+        assert_eq!(nursed, "Fever on a terrace: Put a Bench on nursing");
+    }
+
+    const BENCH_1: BenchId = BenchId(0);
+    const BENCH_2: BenchId = BenchId(1);
+
+    /// Puts `job`, with `done` of its 10 bench-days, on `bench`.
+    fn put_to_work(ledger: &mut Ledger, bench: BenchId, job: Job, done: BenchDays) {
+        let id = ProjectId(u32::from(bench.0) + 1);
+        let project = Project {
+            id,
+            job,
+            bench: Some(bench),
+            done,
+            needed: 10,
+            trial_after: None,
+            trial_fired: false,
+            aether_paid: 0,
+            started_day: 1,
+        };
+        ledger.projects.insert(id, project);
+        ledger.benches[usize::from(bench.0)].project = Some(id);
+    }
+
+    /// Bench 1 has 3 of its bench-days done and Bench 2, which leads, has 4.
+    fn put_both_to_work(ledger: &mut Ledger) {
+        let ready = Job::ReadyUse {
+            use_id: "PLA-2c.Planet".to_owned(),
+        };
+        put_to_work(ledger, BENCH_1, ready, 3);
+        put_to_work(ledger, BENCH_2, Job::MendingNets, 4);
+    }
+
+    /// A home on the day of event `id` with no job running, changed by `edit`, its card open.
+    fn home_at_event(id: &str, edit: impl FnOnce(&mut Ledger)) -> HomeSim {
+        let new_home = testkit::home();
+        let event = af_home::events::event(new_home.data(), id).unwrap();
+        let mut state = testkit::state_of(&new_home);
+        state.tick = dawn_of(event.day) + 1;
+        state.ledger.day = event.day;
+        edit(&mut state.ledger);
+        let (data, setup) = (new_home.data().clone(), new_home.setup().clone());
+        let mut sim = testkit::from_state(data, setup, state);
+        testkit::open_event(&mut sim, id);
+        sim
+    }
+
+    fn rows_at(sim: &HomeSim) -> Vec<ChoiceRow> {
+        let Some(Prompt::Event { id }) = sim.ledger().prompts.last() else {
+            panic!("no event card is open: {:?}", sim.ledger().prompts);
+        };
+        let event = af_home::events::event(sim.data(), id).unwrap();
+        event_rows(sim, event, &HomeText::builtin().unwrap())
+    }
+
+    fn rows_of(id: &str, edit: impl FnOnce(&mut Ledger)) -> Vec<ChoiceRow> {
+        rows_at(&home_at_event(id, edit))
+    }
+
+    fn details(rows: &[ChoiceRow]) -> Vec<&str> {
+        rows.iter().map(|row| row.detail.as_str()).collect()
+    }
+
+    fn labels_of(rows: &[ChoiceRow]) -> Vec<&str> {
+        rows.iter().map(|row| row.label.as_str()).collect()
+    }
+
+    fn enabled(rows: &[ChoiceRow]) -> Vec<bool> {
+        rows.iter().map(|row| row.enabled).collect()
+    }
+
+    #[test]
+    fn every_choice_row_names_the_number_its_rule_changes() {
+        // R93; V2 L1570 to L1576
+        for (id, expected) in [
+            (
+                "proof-hall-failure",
+                vec![
+                    "\u{2212}30 Aether",
+                    "Mending nets on Bench 2 loses 2 bench-days (4 \u{2192} 2)",
+                ],
+            ),
+            (
+                "fever-on-a-terrace",
+                vec![
+                    "\u{2212}40 Aether",
+                    "Bench 1 away 3 days, back on day 27: Ready a use loses 3 bench-days",
+                    "Bench 2 away 3 days, back on day 27: Mending nets loses 3 bench-days",
+                    "Hearth \u{2212}1 on day 29",
+                ],
+            ),
+            (
+                "mist-net-tear",
+                vec![
+                    "\u{2212}20 Aether; Bench 1 away 2 days, back on day 32: Ready a use loses 2 bench-days",
+                    "\u{2212}20 Aether; Bench 2 away 2 days, back on day 32: Mending nets loses 2 bench-days",
+                    "Aether income \u{2212}5 a day until day 40; Hearth \u{2212}1 until day 40",
+                ],
+            ),
+            (
+                "lantern-bloom",
+                vec![
+                    "Bench 1 away 3 days, back on day 41: Ready a use loses 3 bench-days, then +45 Aether",
+                    "Bench 2 away 3 days, back on day 41: Mending nets loses 3 bench-days, then +45 Aether",
+                    "Nothing changes",
+                ],
+            ),
+            (
+                "old-script-found",
+                vec![
+                    "Ready a use on Bench 1 gains 2 bench-days (3 \u{2192} 5)",
+                    "Mending nets on Bench 2 gains 2 bench-days (4 \u{2192} 6)",
+                ],
+            ),
+        ] {
+            assert_eq!(details(&rows_of(id, put_both_to_work)), expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_row_labels_name_the_bench_and_the_job_they_pick() {
+        assert_eq!(
+            labels_of(&rows_of("fever-on-a-terrace", put_both_to_work)),
+            [
+                "Send the courier to the Bower",
+                "Put Bench 1 on nursing",
+                "Put Bench 2 on nursing",
+                "Do nothing",
+            ]
+        );
+        assert_eq!(
+            labels_of(&rows_of("old-script-found", put_both_to_work)),
+            [
+                "Give it to Ready a use on Bench 1",
+                "Give it to Mending nets on Bench 2",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_sim_changes_bench_days_as_the_rows_say() {
+        for (id, row, bench, done) in [
+            ("proof-hall-failure", 1, BENCH_2, 2),
+            ("old-script-found", 0, BENCH_1, 5),
+            ("old-script-found", 1, BENCH_2, 6),
+        ] {
+            let mut sim = home_at_event(id, put_both_to_work);
+            let action = rows_at(&sim)[row].action.clone();
+            testkit::act_accepted(&mut sim, action);
+            let ledger = sim.ledger();
+            let project = ledger.benches[usize::from(bench.0)].project.unwrap();
+            assert_eq!(ledger.projects[&project].done, done, "{id}, row {row}");
+        }
+    }
+
+    #[test]
+    fn a_tie_for_most_progress_names_bench_1() {
+        let rows = rows_of("proof-hall-failure", |ledger| {
+            put_to_work(ledger, BENCH_1, Job::MendingNets, 4);
+            put_to_work(ledger, BENCH_2, Job::MendingNets, 4);
+        });
+        assert_eq!(
+            rows[1].detail,
+            "Mending nets on Bench 1 loses 2 bench-days (4 \u{2192} 2)"
+        );
+    }
+
+    #[test]
+    fn a_job_loses_no_more_bench_days_than_it_has_done() {
+        let rows = rows_of("proof-hall-failure", |ledger| {
+            put_to_work(ledger, BENCH_2, Job::MendingNets, 1);
+        });
+        assert_eq!(
+            rows[1].detail,
+            "Mending nets on Bench 2 loses 1 bench-days (1 \u{2192} 0)"
+        );
+    }
+
+    #[test]
+    fn a_measure_at_its_floor_is_said_to_stay() {
+        let mut sim = home_at_event("mist-net-tear", |ledger| ledger.measures.hearth = 0);
+        let leave = rows_at(&sim).pop().unwrap();
+        assert_eq!(
+            leave.detail,
+            "Aether income \u{2212}5 a day until day 40; Hearth stays at 0"
+        );
+        testkit::act_accepted(&mut sim, leave.action);
+        assert_eq!(sim.ledger().measures.hearth, 0);
+    }
+
+    #[test]
+    fn a_row_the_purse_cannot_pay_is_disabled() {
+        let short = |ledger: &mut Ledger| ledger.aether = aether(10);
+        let proof = rows_of("proof-hall-failure", short);
+        assert_eq!(enabled(&proof), [false, true]);
+        let fever = rows_of("fever-on-a-terrace", short);
+        assert_eq!(enabled(&fever), [false, true, true, true]);
+        let mist = rows_of("mist-net-tear", short);
+        assert_eq!(enabled(&mist), [false, false, true]);
+
+        let exact = rows_of("proof-hall-failure", |ledger| ledger.aether = aether(30));
+        assert_eq!(enabled(&exact), [true, true]);
+    }
+
+    #[test]
+    fn an_away_benchs_rows_are_disabled() {
+        let bench_1_away = |ledger: &mut Ledger| {
+            ledger.benches[0].away = Some(Away {
+                back_on: 40,
+                reason: AwayReason::Nursing,
+                pay_on_return: 0,
+            });
+        };
+        let fever = rows_of("fever-on-a-terrace", bench_1_away);
+        assert_eq!(enabled(&fever), [true, false, true, true]);
+        let mist = rows_of("mist-net-tear", bench_1_away);
+        assert_eq!(enabled(&mist), [false, true, true]);
+        let lantern = rows_of("lantern-bloom", bench_1_away);
+        assert_eq!(enabled(&lantern), [false, true, true]);
+    }
+
+    #[test]
+    fn the_rows_say_when_no_job_is_running() {
+        let idle = |_: &mut Ledger| {};
+        let proof = rows_of("proof-hall-failure", idle);
+        assert_eq!(proof[1].detail, "No job is running: nothing is lost");
+        let fever = rows_of("fever-on-a-terrace", idle);
+        assert_eq!(
+            fever[1].detail,
+            "Bench 1 away 3 days, back on day 27: no job to lose"
+        );
+        let script = rows_of("old-script-found", idle);
+        assert_eq!(labels_of(&script), ["File it in the Roots"]);
+        assert_eq!(details(&script), ["Nothing changes"]);
+        assert_eq!(enabled(&script), [true]);
+    }
+
+    #[test]
+    fn every_choice_has_a_label_and_every_event_a_title_and_a_body() {
+        let text = HomeText::builtin().unwrap();
+        let checked_at_load = |key: &str| HUD_LINES.iter().any(|(line, _)| *line == key);
+        for event in HomeData::builtin().unwrap().events {
+            let title = format!("events.{}.title", event.id);
+            let body = format!("events.{}.text", event.id);
+            assert!(!text.entry(&title).draft, "{title} is V2's own name");
+            assert!(text.entry(&body).draft, "{body}");
+            let choices = event.choices.iter();
+            let labels = choices.map(|choice| format!("events.{}.{}", event.id, choice.id));
+            for key in labels.chain([title, body]) {
+                assert!(checked_at_load(&key), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_opened_event_raises_an_alert_with_its_title() {
+        let text = HomeText::builtin().unwrap();
+        for (id, words) in [
+            ("proof-hall-failure", "Proof Hall failure, day 19"),
+            ("fever-on-a-terrace", "Fever on a terrace, day 24"),
+            ("mist-net-tear", "Mist-net tear, day 30"),
+            ("lantern-bloom", "Lantern bloom, day 38"),
+            ("old-script-found", "Old script found, day 42"),
+        ] {
+            let sim = home_at_event(id, |_| {});
+            let alerts: Vec<String> = sim
+                .events()
+                .iter()
+                .filter_map(|event| {
+                    let (ledger, data, table) = (sim.ledger(), sim.data(), builtin_table());
+                    alert_for(event, sim.events(), ledger.day, ledger, data, &text, &table)
+                })
+                .map(|alert| alert.text)
+                .collect();
+            assert_eq!(alerts, [words]);
+        }
     }
 
     #[test]

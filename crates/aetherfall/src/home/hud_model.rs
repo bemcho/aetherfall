@@ -465,7 +465,8 @@ fn shown_project<'a>(ledger: &'a Ledger, data: &HomeData, bench: &Bench) -> Opti
         .find(|project| project.bench.is_none() && matches!(project.job, Job::Research { .. }))
 }
 
-fn job_name(job: &Job, data: &HomeData, text: &HomeText) -> String {
+/// A job's name: "Long Count", "Mending nets".
+pub(super) fn job_name(job: &Job, data: &HomeData, text: &HomeText) -> String {
     match job {
         Job::Research { discovery } => tree_entry(data, discovery).name.clone(),
         Job::MendingNets => text.line("jobs.mending_nets").to_owned(),
@@ -711,7 +712,9 @@ pub fn alert_for(
         | HomeEvent::LeadPicked { .. }
         // The card's alert comes from its `PromptOpened`.
         | HomeEvent::EventOpened { .. }
-        | HomeEvent::EventAnswered { .. } => None,
+        | HomeEvent::EventAnswered { .. }
+        | HomeEvent::BenchAway { .. }
+        | HomeEvent::BenchBack { .. } => None,
     }
 }
 
@@ -1432,6 +1435,11 @@ mod tests {
         assert_eq!(alert(&moved, &[]), None);
         assert_eq!(alert(&HomeEvent::DayBegan { day: 9 }, &[]), None);
         assert_eq!(alert(&HomeEvent::MonthClosed, &[]), None);
+        let bench = BenchId(0);
+        let away = HomeEvent::BenchAway { bench, back_on: 11 };
+        assert_eq!(alert(&away, &[]), None);
+        let back = HomeEvent::BenchBack { bench, paid: 0 };
+        assert_eq!(alert(&back, &[]), None);
     }
 
     #[test]

@@ -39,6 +39,9 @@ const PANEL_WIDTH_PX: f32 = 420.0;
 const PANEL_GAP_PX: f32 = 3.0;
 const BENCH_BAR_PX: f32 = 160.0;
 
+/// Its place, and whether the player put it away, outlast the panel of one selection.
+pub(super) const SELECTION_WINDOW: Draggable = Draggable("selection");
+
 /// The board's fixed numbers: lift, load and headroom (V2 L1520).
 const BOARD_FIXED_LINES: u8 = 3;
 /// The five lines of a faction's card: field, method, blind spot, favours, wary of.
@@ -315,7 +318,7 @@ fn sync_selection_panel(
             DespawnOnExit(AppState::Home),
             body,
             widgets::panel_at(panel_node()),
-            Draggable("selection"),
+            SELECTION_WINDOW,
         ))
         .id();
     commands.entity(root).with_children(|panel| match body {

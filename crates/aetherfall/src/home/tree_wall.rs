@@ -29,6 +29,7 @@ use super::{
     pick::HomeSelection,
     reading::LabelPillKind,
     text::{HomeText, area_name, offered_job_words},
+    ui_toggle::HeaderIsFull,
     views::{CardView, can_pick_up, hall_lines, is_locked, target_name, tier2_header, tree_cards},
 };
 use crate::{
@@ -42,6 +43,8 @@ use crate::{
         self, Draggable, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX, WindowHeader,
     },
 };
+
+pub(super) const TREE_WALL_WINDOW: Draggable = Draggable("tree_wall");
 
 /// The panel stands below the news digest's title row, which keeps the row under the date line.
 const PANEL_TOP_PX: f32 = BELOW_TOP_ROW_PX + ACTION_HEIGHT_PX + PANEL_MARGIN_PX;
@@ -422,7 +425,8 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
         .spawn((
             TreeWallPanel,
             HomeScene,
-            Draggable("tree_wall"),
+            TREE_WALL_WINDOW,
+            HeaderIsFull,
             GlobalZIndex(PANEL_LAYER),
             widgets::panel_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
@@ -1145,7 +1149,7 @@ impl WorldUnderPointer<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, time::Duration};
+    use std::time::Duration;
 
     use crate::camera::wheel_tests::camera_distance;
     use af_cards::{pack::SlicePack, testkit::test_pack};
@@ -1174,7 +1178,7 @@ mod tests {
             pointer::Location,
         },
         render::{camera::camera_system, texture::ManualTextureViews},
-        text::{FontSource, TextPlugin},
+        text::TextPlugin,
         ui::{IsDefaultUiCamera, UiGlobalTransform, UiPlugin},
         window::{ExitCondition, WindowRef},
     };
@@ -1197,7 +1201,7 @@ mod tests {
             texts,
         },
         tests::Scratch,
-        widgets::ui_fixtures::{header_of, window_named},
+        widgets::ui_fixtures::{header_of, load_theme_fonts, window_named},
     };
 
     const LONG_COUNT: &str = "PLA-2c";
@@ -2182,28 +2186,6 @@ mod tests {
                 .before(AssetEventSystems)
                 .before(update_frusta),
         );
-    }
-
-    /// Loads the theme's fonts at once, so no layout waits for asset I/O.
-    fn load_theme_fonts(app: &mut App) {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let world = app.world_mut();
-        for role in [
-            UiFont::Heading,
-            UiFont::Body,
-            UiFont::BodyMedium,
-            UiFont::Mono,
-        ] {
-            let FontSource::Handle(font) = world.resource::<UiTheme>().font(role, TEXT_PX).font
-            else {
-                panic!("expected a bundled font for {role:?}");
-            };
-            let bytes = std::fs::read(assets.join(font.path().unwrap().path())).unwrap();
-            world
-                .resource_mut::<Assets<Font>>()
-                .insert(font.id(), Font::from_bytes(bytes))
-                .unwrap();
-        }
     }
 
     fn bounds(app: &App, entity: Entity) -> Rect {

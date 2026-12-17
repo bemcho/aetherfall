@@ -2,7 +2,7 @@
 # M11 board walk (R051, M11 Task 12). pwq verify supplies the playtest binary.
 # Replays the staged save board_day8.log and shoots the HUD on day 8, the alert Tab flies to,
 # the Watch Stair with V held, the Table again once V is released, and the Aether panel dragged by
-# its header over a camera that stays put.
+# its header over a camera that stays put, then minimized, restored, hidden and brought back.
 set -eu
 export LC_ALL=C
 
@@ -20,7 +20,10 @@ fi
 rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-board-hud_day8.png" "$out/home-board-tab_alert.png" \
     "$out/home-board-watch_stair.png" "$out/home-board-back_on_table.png" \
-    "$out/home-board-board-window-dragged.png"
+    "$out/home-board-board-window-dragged.png" \
+    "$out/home-board-board-window-minimized.png" \
+    "$out/home-board-board-window-hidden.png" \
+    "$out/home-board-board-window-restored.png"
 
 # board_day8.log has no .hashes beside it, so the replay never pauses: after its last command the
 # clock runs on. At --speed 8 a Home day takes 7.5 s. The shelf placed on day 1 is built at the
@@ -34,6 +37,16 @@ steps="$steps down:v sleep:1.5 shot:watch_stair up:v sleep:1.5 shot:back_on_tabl
 # hud.rs spawn_purse: the Aether row is the panel's header, x 33-219, y 28-42.
 aether_header=80:35
 steps="$steps at:$aether_header sleep:0.2 drag:1:200:100:0.6 sleep:0.5 shot:board-window-dragged"
+# ui_toggle/windows.rs: the buttons hang beside the dragged panel's top right corner, 436, 116. Each
+# is 20 px wide, Restore takes Minimize's place, and the chip stands in the tray at 220, 678. The
+# sleeps are short: the Tender card opens over the panel at the dawn of day 11.
+aether_minimize=448:127
+aether_hide=470:127
+aether_chip=245:691
+click='drag:1:0:0:0.1 sleep:0.4'
+steps="$steps at:$aether_minimize $click shot:board-window-minimized"
+steps="$steps at:$aether_minimize $click at:$aether_hide $click shot:board-window-hidden"
+steps="$steps at:$aether_chip $click shot:board-window-restored"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-board -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
@@ -57,6 +70,11 @@ require_line 'Home watch stair on'
 require_line 'Home watch stair off'
 # The panel's corner starts at 16, 16; the pointer may end a few pixels off the step's 200 by 100.
 require_line 'Home window aether moved to 2[01][0-9](\.[0-9]+)?, 1[12][0-9](\.[0-9]+)?'
+# One line for each press, so a lost click fails the walk.
+require_line 'Home window aether minimized$'
+require_line 'Home window aether restored$'
+require_line 'Home window aether hidden$'
+require_line 'Home window aether shown$'
 
 # Table labels are placed by the camera, so the shelf's label holds its pixels only if it held still.
 python3 - "$out/home-board-back_on_table.png" "$out/home-board-board-window-dragged.png" <<'PY'
@@ -73,4 +91,5 @@ if before.tobytes() != after.tobytes():
     raise SystemExit("home-board: the camera moved while the Aether panel was dragged")
 PY
 printf 'home-board: the Aether panel moved by its header and the camera did not\n'
+printf 'home-board: the Aether panel minimized, restored, hidden and shown again\n'
 printf 'home-board: ShelfBuilt event and alert, Watch Stair on and off\n'
