@@ -140,7 +140,7 @@ mod tests {
             );
             assert_eq!(
                 world.get::<TextLayout>(text).unwrap().linebreak,
-                LineBreak::NoWrap
+                LineBreak::WordOrCharacter
             );
             assert_eq!(world.get::<Visibility>(text), Some(&Visibility::Inherited));
             for entity in [root, icon, text] {
