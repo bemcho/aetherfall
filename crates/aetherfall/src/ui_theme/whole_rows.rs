@@ -22,6 +22,11 @@ pub(crate) fn fitting_height(
     height
 }
 
+/// Bevy may round the end of the scroll down by one physical pixel, so one pixel is still the end.
+pub(crate) fn lies_below(view: &ComputedNode) -> bool {
+    view.content_size().y - view.size().y - view.scroll_position.y > 1.0
+}
+
 #[derive(Component)]
 pub(crate) struct MoreBelow;
 
@@ -65,6 +70,19 @@ mod tests {
     fn only_complete_children_and_internal_gaps_count() {
         for (room, expected) in [(9., 0.), (10., 10.), (31., 10.), (32., 32.), (50., 32.)] {
             assert_eq!(fitting_height([10., 20.], 2., room), expected);
+        }
+    }
+
+    #[test]
+    fn a_pixel_lost_to_rounding_is_still_the_end() {
+        for (scrolled, expected) in [(0., true), (198., true), (199., false), (200., false)] {
+            let view = ComputedNode {
+                size: Vec2::new(50., 100.),
+                content_size: Vec2::new(50., 300.),
+                scroll_position: Vec2::new(0., scrolled),
+                ..default()
+            };
+            assert_eq!(lies_below(&view), expected, "scrolled {scrolled}");
         }
     }
 }

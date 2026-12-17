@@ -528,7 +528,7 @@ mod tests {
         },
     };
     use bevy::text::LineHeight;
-    use bevy::ui::{Gradient, Pressed};
+    use bevy::ui::{Gradient, Pressed, UiScale};
     use gt_settings::{
         Dialog, DialogAnswer, DialogChosen, DialogCursor, DialogHint, DialogPanel, DialogRow,
         DialogRowNode, DialogTitle, PauseMenu, PausePage, Question,
@@ -1719,14 +1719,8 @@ mod tests {
         let actions = children_of(app, footer);
         let apply = rect_on_screen(app, actions[0]);
         assert_eq!(apply.min.y - bottom, 2.0 * gap);
-        let sign = actions
-            .iter()
-            .find(|&&id| app.world().get::<whole_rows::MoreBelow>(id).is_some());
-        let &sign = sign.unwrap();
-        assert_eq!(
-            *app.world().get::<Visibility>(sign).unwrap() != Visibility::Hidden,
-            more_below
-        );
+        let sign = more_below_sign(app, footer);
+        assert_eq!(is_shown(app, sign), more_below);
         if more_below {
             let bounds = rect_on_screen(app, sign);
             assert_eq!(bounds.center(), Vec2::new(apply.center().x, bottom + gap));
@@ -1736,10 +1730,18 @@ mod tests {
         visible.len()
     }
 
-    fn scroll_to_end(app: &mut App, window: Entity, body: Entity, gap: f32) {
-        let view = children_of(app, body)[1];
-        let footer = children_of(app, body)[2];
-        let fixed = rect_on_screen(app, footer);
+    fn more_below_sign(app: &App, footer: Entity) -> Entity {
+        *children_of(app, footer)
+            .iter()
+            .find(|&&id| app.world().get::<whole_rows::MoreBelow>(id).is_some())
+            .unwrap()
+    }
+
+    fn is_shown(app: &App, entity: Entity) -> bool {
+        *app.world().get::<Visibility>(entity).unwrap() != Visibility::Hidden
+    }
+
+    fn wheel_past_the_end(app: &mut App, window: Entity, view: Entity) {
         crate::camera::wheel_tests::wheel_over(
             app,
             window,
@@ -1748,6 +1750,13 @@ mod tests {
             -10000.,
         );
         app.update();
+    }
+
+    fn scroll_to_end(app: &mut App, window: Entity, body: Entity, gap: f32) {
+        let view = children_of(app, body)[1];
+        let footer = children_of(app, body)[2];
+        let fixed = rect_on_screen(app, footer);
+        wheel_past_the_end(app, window, view);
         assert_whole_rows(app, view, footer, gap);
         assert_eq!(rect_on_screen(app, footer), fixed);
         let rows = children_of(app, children_of(app, view)[0]);
@@ -1797,6 +1806,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_sign_is_gone_at_the_end_at_a_fractional_ui_scale() {
+        let scratch = Scratch::new("settings-scale");
+        let (mut app, window) = settings_layout(&scratch, FULL_HD);
+        app.insert_resource(UiScale(1.75));
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Tab);
+        }
+        let tab = settings_button(&mut app, "Controls");
+        let body = parent(&app, parent(&app, tab));
+        let [_, view, footer] = *children_of(&app, body) else {
+            panic!("Controls scrolls");
+        };
+        let sign = more_below_sign(&app, footer);
+        assert!(is_shown(&app, sign));
+        wheel_past_the_end(&mut app, window, view);
+        assert!(!is_shown(&app, sign));
     }
 
     fn visible_control(app: &App, body: Entity, index: usize) -> Entity {
