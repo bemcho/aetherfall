@@ -88,17 +88,40 @@ pub struct TidePlaneView;
 #[derive(Component)]
 pub struct DropLineView(pub IslandId);
 
+#[derive(Component)]
+struct DeckPlate;
+
+// Keep the strong handle while Rock City replaces the battle entities.
+#[derive(Resource)]
+struct DeckAtlas(Option<Handle<Image>>);
+
+impl FromWorld for DeckAtlas {
+    fn from_world(world: &mut World) -> Self {
+        Self(deck::request_atlas(
+            world.get_resource::<AssetServer>(),
+            world.get_resource::<CompressedImageFormatSupport>(),
+        ))
+    }
+}
+
 pub(crate) fn add_scene(app: &mut App) {
     cover::add_cover(app);
-    app.add_systems(OnEnter(AppState::Match), spawn_scene)
-        .add_systems(Update, deck::finish_atlas.run_if(in_state(AppState::Match)))
-        .add_systems(
-            PostUpdate,
-            adapt_scene_to_zoom
-                .after(OrbitCameraSystems)
-                .before(bevy::transform::TransformSystems::Propagate)
-                .run_if(in_state(AppState::Match)),
-        );
+    app.add_systems(
+        OnEnter(AppState::Match),
+        (
+            |mut commands: Commands| commands.init_resource::<DeckAtlas>(),
+            spawn_scene,
+        )
+            .chain(),
+    )
+    .add_systems(Update, deck::finish_atlas.run_if(in_state(AppState::Match)))
+    .add_systems(
+        PostUpdate,
+        adapt_scene_to_zoom
+            .after(OrbitCameraSystems)
+            .before(bevy::transform::TransformSystems::Propagate)
+            .run_if(in_state(AppState::Match)),
+    );
 }
 
 fn shadow_cascades(weight: f32) -> CascadeShadowConfig {
@@ -135,8 +158,7 @@ fn spawn_scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    asset_server: Option<Res<AssetServer>>,
-    compression: Option<Res<CompressedImageFormatSupport>>,
+    atlas: Res<DeckAtlas>,
 ) {
     commands.spawn((
         DespawnOnExit(AppState::Match),
@@ -149,14 +171,13 @@ fn spawn_scene(
     ));
 
     let sim = &game.sim;
-    let atlas = deck::request_atlas(asset_server.as_deref(), compression.as_deref());
     let roots = spawn_sections(
         &mut commands,
         sim,
         &mut meshes,
         &mut materials,
         flags.0.fade_rock,
-        atlas.as_ref(),
+        atlas.0.as_ref(),
     );
     spawn_parts(&mut commands, sim, &mut meshes, &mut materials, &roots);
     spawn_tide(&mut commands, sim, &mut meshes, &mut materials);
@@ -201,6 +222,7 @@ fn spawn_sections(
                 ))
                 .with_children(|parts| {
                     let mut plate = parts.spawn((
+                        DeckPlate,
                         Mesh3d(meshes.add(deck::mesh(slab.size, section.half))),
                         MeshMaterial3d(deck_material),
                         Transform::from_xyz(0.0, -thickness / 2.0, 0.0),

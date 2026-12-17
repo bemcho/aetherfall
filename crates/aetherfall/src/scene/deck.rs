@@ -72,9 +72,10 @@ pub(super) fn finish_atlas(
                 if cover.is_some_and(|cover| cover.uploaded != Some(pending.0.id())) {
                     continue;
                 }
-                if let Some(mut material) = materials.get_mut(&material.0) {
-                    apply_atlas(&mut material, pending.0.clone());
-                }
+                let Some(mut material) = materials.get_mut(&material.0) else {
+                    continue;
+                };
+                apply_atlas(&mut material, pending.0.clone());
             }
             Some(LoadState::Failed(_)) => {}
             _ => continue,
