@@ -342,6 +342,9 @@ type Face = (
     &'static InheritedVisibility,
 );
 
+type ToastsAndDigests<'w, 's> =
+    Query<'w, 's, Face, Or<(With<FiledToast>, With<NewsPanel>)>>;
+
 type EchoLines<'w, 's> = Query<
     'w,
     's,
@@ -356,7 +359,7 @@ type EchoLines<'w, 's> = Query<
 >;
 
 fn keep_the_echo_line_clear(
-    panels: Query<Face, Or<(With<FiledToast>, With<NewsPanel>)>>,
+    toasts_and_digests: ToastsAndDigests,
     windows: Query<(&Draggable, Face)>,
     alerts: Query<Face, With<AlertButton>>,
     mut lines: EchoLines,
@@ -365,7 +368,7 @@ fn keep_the_echo_line_clear(
         .iter()
         .filter(|(window, _)| **window == TREE_WALL_WINDOW)
         .map(|(_, face)| face);
-    let in_the_way: Vec<Rect> = panels
+    let in_the_way: Vec<Rect> = toasts_and_digests
         .iter()
         .chain(tree_walls)
         .filter_map(rect_if_seen)
