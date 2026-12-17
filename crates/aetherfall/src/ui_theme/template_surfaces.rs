@@ -431,13 +431,13 @@ impl SettingsLayout<'_, '_> {
     }
 
     fn scroll_list(&mut self, viewport: Entity, list: Entity, footer: Entity, metrics: List) {
-        let Ok(mut scroll) = self.scrolls.get_mut(viewport) else {
-            return;
-        };
         let Ok(rows) = self.children.get(list) else {
             return;
         };
         let selected = self.selected_row(rows);
+        let Ok(mut scroll) = self.scrolls.get_mut(viewport) else {
+            return;
+        };
         let offset = if self.snap.previous == Some((viewport, metrics))
             && self.snap.selected == selected
             && self.snap.snapped == scroll.y
