@@ -429,6 +429,10 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 - [ ] **[agent3]** **M029 Match day 46 outcomes, R owns scores and restart.** `home/visuals/summary_card.rs`. `pwq verify` → home-close-win and home-close-loss screenshot vs SummaryCard.dc.html. M18 T7 · 7 Summary. M. needs: R133.
 
+### Settings look moves into the template (agent3, 2026-12-17)
+
+- [ ] **[agent3]** **Move the whole-row height, the sign for more, the centred rows and the fixed top edge of Settings into `gt_settings`.** Then take the new template revision and delete `ui_theme/whole_rows.rs`. S. needs: the owner's yes to the look of `ui-settings-spacing`, and that branch in main.
+
 ### Shared window placement · no owner lane yet
 
 - [ ] **[no lane yet]** **M036 Keep a moved or minimised Home window whole on the first frame after a resize.** `keep_moved_windows_in_place` (`widgets.rs` 496–540 at `d402a437`) keeps the header on the screen with the sizes of the previous frame’s layout. When the game window gets smaller and the header wraps onto a second line, it uses the old header height, so the header can stand up to about 9 px below the screen for one frame. The next frame corrects it. Found from the code by the review of `ui-news-window` `d402a437` (2026-12-17), not seen in a run. Steps: minimise the news window at 1280×720, then resize straight to 720×400. Cure: place after the layout, or a second layout pass, for all windows. `pwq test` → `add_widgets` installed and a minimised window. S.
