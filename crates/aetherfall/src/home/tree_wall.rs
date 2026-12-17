@@ -480,18 +480,8 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
         });
 }
 
-#[derive(Component)]
-struct HeldTierOne;
-
-#[derive(Component)]
-struct TreeColumns;
-
 // Leave the position and width to the window controls, including when folded.
-fn fit_wall(
-    mut panels: Query<(&ComputedUiRenderTargetInfo, &mut Node), With<TreeWallPanel>>,
-    columns: Query<&ComputedNode, With<TreeColumns>>,
-    mut held: Query<&mut Node, (With<HeldTierOne>, Without<TreeWallPanel>)>,
-) {
+fn fit_wall(mut panels: Query<(&ComputedUiRenderTargetInfo, &mut Node), With<TreeWallPanel>>) {
     let Ok((screen, mut panel)) = panels.single_mut() else {
         return;
     };
@@ -499,40 +489,6 @@ fn fit_wall(
     let limit = px(bottom - PANEL_TOP_PX);
     if panel.max_height != limit {
         panel.max_height = limit;
-    }
-
-    // Below a wrapped header a tall card cannot fit even on its own. Give each
-    // held discovery a full row for its id, name, state, common use and areas.
-    let Ok(view) = columns.single() else { return };
-    let height = view.size().y * view.inverse_scale_factor();
-    if height == 0. {
-        return;
-    }
-    // The tallest Tier 1 card is 288 logical pixels in the normal columns.
-    let compact = height < 288. + whole_rows::FADE_PX;
-    for mut card in &mut held {
-        if (card.display == Display::Grid) == compact {
-            continue;
-        }
-        if compact {
-            card.display = Display::Grid;
-            card.width = percent(100);
-            card.padding = UiRect::all(px(TITLE_TEXT_GAP_PX));
-            card.column_gap = px(TITLE_TEXT_GAP_PX);
-            card.grid_template_columns = vec![
-                GridTrack::px(72.),
-                GridTrack::px(108.),
-                GridTrack::px(64.),
-                GridTrack::flex(1.),
-                GridTrack::px(136.),
-            ];
-        } else {
-            card.display = Display::Flex;
-            card.width = px(CARD_WIDTH_PX);
-            card.padding = UiRect::all(px(CARD_INSET_PX));
-            card.column_gap = px(0);
-            card.grid_template_columns.clear();
-        }
     }
 }
 
@@ -564,7 +520,6 @@ fn column_row() -> Node {
 /// The columns' row. It takes the pointer, so the wheel scrolls it between the cards too.
 fn scrolling_columns() -> impl Bundle {
     (
-        TreeColumns,
         ScrollArea,
         Node {
             min_height: Val::Px(0.0),
@@ -697,11 +652,8 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
         row_gap: px(TITLE_TEXT_GAP_PX),
         ..default()
     };
-    let mut face = row.spawn((TreeCard(card.id.clone()), widgets::card_at(node)));
-    if card.tier == 1 {
-        face.insert(HeldTierOne);
-    }
-    face.insert(Pickable::default())
+    row.spawn((TreeCard(card.id.clone()), widgets::card_at(node)))
+        .insert(Pickable::default())
         .observe(pick_up_card)
         .observe(move_ghost)
         .observe(release_card)
@@ -2407,6 +2359,29 @@ mod tests {
         assert!(checked > 0);
     }
 
+    fn assert_lines_reachable(app: &mut App, scroll: Entity, card: Entity, clear: Rect) {
+        let end = scroll_range(app, scroll);
+        let mut lines = Vec::new();
+        for &part in children(app, card) {
+            let layout = app.world().get::<bevy::text::TextLayoutInfo>(part).unwrap();
+            assert!(!layout.run_geometry.is_empty());
+            let origin = bounds(app, part).min;
+            for run in &layout.run_geometry {
+                let offset = origin.y + run.bounds.center().y - clear.center().y;
+                lines.push((part, run.bounds, offset.min(end)));
+            }
+        }
+        for (part, line, offset) in lines {
+            scroll_to(app, scroll, offset);
+            let visible = if offset == end {
+                bounds(app, scroll)
+            } else {
+                clear
+            };
+            assert_inside(line.translate(bounds(app, part).min), visible);
+        }
+    }
+
     #[test]
     fn short_views_fade_below_whole_lines_and_scroll_to_the_first_held_row() {
         for size in [VIEW, UVec2::new(720, 400)] {
@@ -2417,30 +2392,26 @@ mod tests {
             assert_fade_clear_of_ink(&mut app, scroll, fade);
             let mut clear = bounds(&app, scroll);
             clear.max.y = bounds(&app, fade).min.y;
+            let first = card_entity(&mut app, "PLA-1a");
+            let end = scroll_range(&app, scroll);
             if size == VIEW {
                 for id in ["PLA-2a", "PLA-2b", "PLA-2c", "PLA-2d"] {
                     let card = card_entity(&mut app, id);
                     assert_inside(bounds(&app, card), clear);
                 }
-            }
-            let first = card_entity(&mut app, "PLA-1a");
-            let offset = bounds(&app, first).min.y - clear.min.y;
-            let end = scroll_range(&app, scroll);
-            scroll_to(&mut app, scroll, offset.min(end));
-            if offset >= end {
+                scroll_to(&mut app, scroll, end);
                 clear = bounds(&app, scroll);
-            }
-            assert_inside(bounds(&app, first), clear);
-            if size == VIEW {
-                for id in ["PLA-1b", "PLA-1c"] {
+                for id in ["PLA-1a", "PLA-1b", "PLA-1c"] {
                     let card = card_entity(&mut app, id);
                     assert_inside(bounds(&app, card), clear);
                 }
+                for &part in children(&app, first) {
+                    assert_inside(bounds(&app, part), clear);
+                }
+            } else {
+                assert_lines_reachable(&mut app, scroll, first, clear);
+                scroll_to(&mut app, scroll, end);
             }
-            for &part in children(&app, first) {
-                assert_inside(bounds(&app, part), clear);
-            }
-            scroll_to(&mut app, scroll, end);
             assert_eq!(
                 app.world().get::<Visibility>(fade),
                 Some(&Visibility::Hidden)

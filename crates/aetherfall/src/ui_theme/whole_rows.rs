@@ -57,7 +57,7 @@ pub(crate) fn more_below(center_y: f32) -> impl Bundle {
     )
 }
 
-pub(crate) const FADE_PX: f32 = 28.0;
+const FADE_PX: f32 = 28.0;
 
 #[derive(Component)]
 pub(crate) struct BottomFade(Entity);
