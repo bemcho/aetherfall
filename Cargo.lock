@@ -113,6 +113,7 @@ dependencies = [
  "gt_gpu",
  "gt_hud",
  "gt_playtest",
+ "gt_select",
  "gt_settings",
  "gt_synth",
  "ron",
@@ -3150,7 +3151,7 @@ dependencies = [
 [[package]]
 name = "gt_anim"
 version = "0.1.0"
-source = "git+https://github.com/bemcho/rust-game-template?rev=ad66bbb26f40a281a22212af0a4a399d5eb23105#ad66bbb26f40a281a22212af0a4a399d5eb23105"
+source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
 dependencies = [
  "bevy",
 ]
@@ -3158,7 +3159,7 @@ dependencies = [
 [[package]]
 name = "gt_camera"
 version = "0.1.0"
-source = "git+https://github.com/bemcho/rust-game-template?rev=ad66bbb26f40a281a22212af0a4a399d5eb23105#ad66bbb26f40a281a22212af0a4a399d5eb23105"
+source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
 dependencies = [
  "bevy",
 ]
@@ -3166,7 +3167,7 @@ dependencies = [
 [[package]]
 name = "gt_gpu"
 version = "0.1.0"
-source = "git+https://github.com/bemcho/rust-game-template?rev=ad66bbb26f40a281a22212af0a4a399d5eb23105#ad66bbb26f40a281a22212af0a4a399d5eb23105"
+source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
 dependencies = [
  "bevy",
  "wgpu-types",
@@ -3175,7 +3176,7 @@ dependencies = [
 [[package]]
 name = "gt_hud"
 version = "0.1.0"
-source = "git+https://github.com/bemcho/rust-game-template?rev=ad66bbb26f40a281a22212af0a4a399d5eb23105#ad66bbb26f40a281a22212af0a4a399d5eb23105"
+source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
 dependencies = [
  "bevy",
 ]
@@ -3183,7 +3184,15 @@ dependencies = [
 [[package]]
 name = "gt_playtest"
 version = "0.1.0"
-source = "git+https://github.com/bemcho/rust-game-template?rev=ad66bbb26f40a281a22212af0a4a399d5eb23105#ad66bbb26f40a281a22212af0a4a399d5eb23105"
+source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
+name = "gt_select"
+version = "0.1.0"
+source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
 dependencies = [
  "bevy",
 ]
@@ -3191,7 +3200,7 @@ dependencies = [
 [[package]]
 name = "gt_settings"
 version = "0.1.0"
-source = "git+https://github.com/bemcho/rust-game-template?rev=ad66bbb26f40a281a22212af0a4a399d5eb23105#ad66bbb26f40a281a22212af0a4a399d5eb23105"
+source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
 dependencies = [
  "bevy",
 ]
@@ -3199,7 +3208,7 @@ dependencies = [
 [[package]]
 name = "gt_synth"
 version = "0.1.0"
-source = "git+https://github.com/bemcho/rust-game-template?rev=ad66bbb26f40a281a22212af0a4a399d5eb23105#ad66bbb26f40a281a22212af0a4a399d5eb23105"
+source = "git+https://github.com/bemcho/rust-game-template?rev=00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738#00aa7ab6d6ff78b0f4d3c17d22c62c42b0aa5738"
 
 [[package]]
 name = "guillotiere"

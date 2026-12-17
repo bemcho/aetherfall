@@ -221,7 +221,7 @@ impl NewsSlotTop {
     fn of(mode: HomeMode) -> Self {
         match mode {
             HomeMode::RockCity => Self(PANEL_MARGIN_PX),
-            HomeMode::Live => Self(BELOW_TOP_ROW_PX),
+            HomeMode::Live | HomeMode::Preview => Self(BELOW_TOP_ROW_PX),
         }
     }
 }
@@ -920,8 +920,9 @@ pub(crate) fn no_news_panel(
     panels: Query<Entity, With<NewsPanel>>,
     in_full: WindowsInFull,
     windows: Option<Res<HomeWindows>>,
+    mode: Option<Res<HomeMode>>,
 ) -> bool {
-    !home_ui_shown(windows) || !panels.iter().any(|panel| in_full.shows_panel(panel))
+    !home_ui_shown(windows, mode) || !panels.iter().any(|panel| in_full.shows_panel(panel))
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -1540,7 +1541,7 @@ mod tests {
         let scratch = panel_scratch("esc");
         let cache = stage_digest(&scratch, &WORLD_FIXTURE_IDS, day_of(news::now_s()));
         assert!(!cache.items.is_empty(), "the staged digest has rows");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         assert!(has_news_panel(&mut app), "the first visit opens the panel");
 
@@ -1565,7 +1566,7 @@ mod tests {
     fn launched_on_the_news_with(label: &str, prepare: impl FnOnce(&mut App)) -> (App, Scratch) {
         let scratch = panel_scratch(label);
         stage_digest(&scratch, &WORLD_FIXTURE_IDS, day_of(news::now_s()));
-        let mut app = launch_app_with(&scratch, &[], prepare);
+        let mut app = launch_app_with(&scratch, &["--rock-city"], prepare);
         app.update();
         assert!(has_news_panel(&mut app), "the first visit opens the panel");
         (app, scratch)
@@ -1631,6 +1632,51 @@ mod tests {
         tap(&mut app, KeyCode::Escape);
         assert_eq!(count::<LibraryPanel>(&mut app), 0);
         assert!(!pause_menu_open(&app), "both presses were spent on panels");
+    }
+
+    #[test]
+    fn pause_disables_settings_until_the_visible_news_panel_closes() {
+        use gt_settings::{Binding, Dialog, DialogCursor, DialogRowNode, Rebind};
+
+        let (mut app, _scratch) = launched_on_the_news("visible-settings");
+        app.world_mut().write_message(Rebind {
+            action: crate::Action::Pause,
+            binding: Binding::Key(KeyCode::KeyP),
+        });
+        app.update();
+        assert_eq!(showing(&mut app, "news"), Showing::InFull);
+
+        key(&mut app, KeyCode::KeyP, ButtonState::Pressed);
+        app.update();
+        assert_eq!(phase(&app), MatchPhase::PauseMenu);
+        assert_eq!(showing(&mut app, "news"), Showing::InFull);
+        let world = app.world_mut();
+        let settings = *world
+            .query::<&DialogRowNode>()
+            .iter(world)
+            .find(|row| world.get::<Dialog>(row.dialog).unwrap().rows[row.row].name == "Settings")
+            .expect("Settings drawn on the opening frame");
+        let enabled = |app: &App| {
+            app.world().get::<Dialog>(settings.dialog).unwrap().rows[settings.row].enabled
+        };
+        assert!(!enabled(&app));
+        key(&mut app, KeyCode::KeyP, ButtonState::Released);
+        app.update();
+        tap(&mut app, KeyCode::ArrowDown);
+        let cursor = app.world().get::<DialogCursor>(settings.dialog).unwrap();
+        assert_eq!(cursor.lit(), settings.row);
+        tap(&mut app, KeyCode::Enter);
+        assert!(!settings_open(&app));
+
+        let close = single_marked::<NewsClose>(&mut app);
+        activate(&mut app, close);
+        assert!(!has_news_panel(&mut app));
+        assert!(!settings_open(&app));
+        app.update();
+        assert!(enabled(&app));
+        assert!(!settings_open(&app));
+        tap(&mut app, KeyCode::Enter);
+        assert!(settings_open(&app));
     }
 
     #[test]

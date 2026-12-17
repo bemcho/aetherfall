@@ -20,6 +20,7 @@ gt_camera = { workspace = true }
 gt_gpu = { workspace = true }
 gt_hud = { workspace = true }
 gt_synth = { workspace = true }
+gt_select = { workspace = true }
 
 [dev-dependencies]
 af_cards = { workspace = true, features = ["testkit"] }

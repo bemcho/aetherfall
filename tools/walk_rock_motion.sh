@@ -100,8 +100,8 @@ while True:
 PY
     probe=$!
     trap 'kill "$probe" 2>/dev/null || true; wait "$probe" 2>/dev/null || true' 0
-    # Keep the child in the walker's session and launch with no game arguments.
-    "$binary" "$@" || exit "$?"
+    # Keep the child in the walker's session and launch the preview alone.
+    "$binary" --rock-city "$@" || exit "$?"
     printf '%s\n' "$clean_exit"
     exit 0
 fi

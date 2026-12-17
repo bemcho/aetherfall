@@ -544,6 +544,8 @@ impl<'a> Palette<'a> {
         let drawn = |surface: Surface| Some(Material::without_glow(surface));
         match region {
             Region::Outside => None,
+            Region::Step if self.kind == TallyKind::Story => drawn(plinth.story_step.clone()),
+            Region::EdgeGlow if self.kind == TallyKind::Story => drawn(self.inlay_surface()),
             Region::Tread | Region::Step | Region::Seat => drawn(self.plinth_surface().clone()),
             Region::EdgeGlow => Some(Material {
                 surface: self.plinth_surface().clone(),
@@ -559,7 +561,8 @@ impl<'a> Palette<'a> {
         let plinth = &self.materials.plinth;
         match self.kind {
             TallyKind::Real => &plinth.real,
-            TallyKind::Relic | TallyKind::Story => &plinth.relic_story,
+            TallyKind::Relic => &plinth.relic,
+            TallyKind::Story => &plinth.story,
             TallyKind::Braid => &plinth.braid,
         }
     }
@@ -569,7 +572,8 @@ impl<'a> Palette<'a> {
         let inlay = &self.materials.inlay;
         let rgb = match self.kind {
             TallyKind::Real | TallyKind::Braid => inlay.real_braid,
-            TallyKind::Relic | TallyKind::Story => inlay.relic_story,
+            TallyKind::Relic => inlay.relic,
+            TallyKind::Story => inlay.story,
         };
         Surface {
             rgb,
@@ -974,15 +978,40 @@ mod tests {
         let tally = bare_tally(TallyKind::Relic, &[Field::PLA]);
         let palette = Palette::new(&tally, Look::Screen, materials);
         let edge = palette.material(Region::EdgeGlow).unwrap();
-        assert_eq!(edge.surface, materials.plinth.relic_story);
+        assert_eq!(edge.surface, materials.plinth.relic);
         assert_eq!(edge.emissive, materials.plinth.edge_glow);
         let inlay = colour_of(&palette, Region::Inlay);
-        assert_eq!(inlay, materials.inlay.relic_story);
+        assert_eq!(inlay, materials.inlay.relic);
         let [low, high] = materials.crown.pla.tones;
         let low_tone = colour_of(&palette, crown(Half::Whole, false));
         let high_tone = colour_of(&palette, crown(Half::Whole, true));
         assert_eq!(low_tone, rotate_hue(low, palette.hue_shift_mdeg));
         assert_eq!(high_tone, rotate_hue(high, palette.hue_shift_mdeg));
+    }
+
+    #[test]
+    fn story_has_a_yellow_tread_grey_steps_and_black_edge_and_inlay() {
+        let data = StepA::builtin();
+        let story = bare_tally(TallyKind::Story, &[Field::PLA]);
+        let relic = bare_tally(TallyKind::Relic, &[Field::PLA]);
+        let story = Palette::new(&story, Look::Screen, &data.materials);
+        let relic = Palette::new(&relic, Look::Screen, &data.materials);
+        for (region, rgb) in [
+            (Region::Tread, (255, 208, 32)),
+            (Region::Step, (70, 72, 78)),
+            (Region::EdgeGlow, (22, 22, 26)),
+            (Region::Inlay, (22, 22, 26)),
+        ] {
+            let material = story.material(region).unwrap();
+            assert_eq!(material.surface.rgb, rgb);
+            assert_eq!(material.surface.metallic_pm, 0);
+            assert_eq!(material.emissive, NO_GLOW);
+            assert_ne!(material.surface, relic.material(region).unwrap().surface);
+        }
+        assert_eq!(
+            story.material(Region::Seat).unwrap().surface,
+            story.material(Region::Tread).unwrap().surface
+        );
     }
 
     #[test]

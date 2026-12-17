@@ -1,8 +1,9 @@
 # Aetherfall
 
-Aetherfall is a real-time strategy game fought across floating islands. Its battle
+Aetherfall is a real-time strategy game fought across floating islands. It opens
+on live Home, where you run the Tidewardens' Month at the Table. Its battle
 preview pits the Ironcrown against the Tidewardens on Cinder Strait. The Rock
-City preview includes a Home overview and the Science Bench.
+City preview shows the city with a Home overview and the Science Bench.
 
 ## Run from source
 
@@ -14,7 +15,10 @@ from the repository root.
 cargo run -p aetherfall
 ```
 
-The game opens the Rock City Table. [Cargo's configuration](.cargo/config.toml)
+The game opens [live Home](#live-home): your saved Month, paused where you left
+it, or a new Month at its start card. F3 in the game shows the
+[Rock City preview](#rock-city-preview), and so does `--rock-city` at the start.
+[Cargo's configuration](.cargo/config.toml)
 sets the default asset root to the repository root. You can also launch with
 `cargo dev` for dynamic linking and file watching or `cargo playtest` for the
 optimized playtest profile. Pass game arguments after `--` with any of these
@@ -22,24 +26,38 @@ commands.
 
 ### Rock City preview
 
+Press F3 in live Home to see Rock City over your own Month, and F3 again to
+return. Home's windows and cards are out of sight and its clock stands still
+meanwhile, so the Month, its speed and its open windows are as you left them.
+
+`--rock-city` starts the game on the preview instead, with a sample Month of its
+own. It neither reads nor writes your save, and it cannot be combined with Home
+flags, battle flags or `--mock-board`. Both ways in are temporary, for playtests.
+
+```sh
+cargo run -p aetherfall -- --rock-city
+```
+
 These keys work with Pause and Settings closed.
 
 | Input | Action |
 |---|---|
 | F1 | Hide every Home window, or show them back as they were. Also works in live Home. |
+| F3 | In a game that opened on live Home, show the Rock City preview or return to Home. Does nothing after `--rock-city`. |
 | F4 without modifiers | Cycle Dawn, Night and Original lighting without advancing the clock. |
-| F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. |
+| F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. Does nothing in the F3 view. |
 | Mouse wheel | Zoom from 40 to 2,400 m. |
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
-| F6 | Toggle the surrounding islands, sky and cloud sea. They start visible. |
+| F6 | Toggle the surrounding islands, sky and cloud sea. They start visible with `--rock-city`, and hidden in live Home and its F3 view. |
 | F7 | Toggle the Home overview. |
 | F8 | Toggle the Science Bench. |
-| F9 | Enter Plateau Firefight over Bellwether. Press F9 in the battle to return to Rock City, then press it again to resume the same battle. |
+| F9 | Enter Plateau Firefight over Bellwether. Press F9 in the battle to return to the view you left, then press it again to resume the same battle. |
 
-The read-only Home and Science panels share an in-memory simulation. Closing
+The read-only Home and Science panels share one simulation. Closing
 or switching panels keeps their progress for the current visit. Returning from
-battle resets the panels, restores the original lighting and restores the sky.
-The battle has its own in-memory session. Both previews start fresh on restart.
+battle resets the panels and restores the original lighting, and with
+`--rock-city` the sky. The battle has its own in-memory session. The battle and
+the `--rock-city` Month start fresh on restart.
 
 [Plateau Firefight](data/scenarios/plateau_firefight.ron) starts with four squads
 per side. You control the Ironcrown and can see enemies within friendly sight.
@@ -47,8 +65,10 @@ The Tidewardens follow the simulation's idle combat rules.
 
 ### Live Home
 
-`--home --new` starts live Home play on the Table, with the day-1 start card
-holding the clock at tick 1. Add `--home-debug` to unlock 3× from the start.
+A launch without flags opens live Home play on the Table. `--home` means the
+same, and `--new` and `--continue` need no `--home` beside them. `--home --new`
+starts a new Month, with the day-1 start card holding the clock at tick 1. Add
+`--home-debug` to unlock 3× from the start.
 
 ```sh
 cargo run -p aetherfall -- --home --new --home-debug
@@ -81,9 +101,10 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 
 Live Home saves to `$XDG_DATA_HOME/aetherfall/home/save.ron` (with
 `XDG_DATA_HOME` unset, `~/.local/share/aetherfall/home/save.ron`), or to
-`--home-save FILE`, at its save points and on quit. `--home --continue`
-(or `--home` alone) loads that save, paused where it was saved; `--home --new`
-starts a new Month and leaves the file alone. A save that cannot be loaded is
+`--home-save FILE`, at its save points and on quit. A plain launch, `--home` or
+`--continue` loads that save, paused where it was saved. `--new` starts a new
+Month without reading the file, and that Month is saved over it at its first
+save point. A save that cannot be loaded is
 renamed to `<name>.bad.ron` and a new Month begins. The log names each load and
 write as `Home <tick>: loaded <path> hash <16 hex>` and
 `Home <tick>: saved <path> hash <16 hex>`.
@@ -114,7 +135,7 @@ layout change, and the staged saves under `data/home/saves/` from their logs.
 
 ### Battle scenarios
 
-Pass `--scenario` to skip Rock City. [Skeleton](data/scenarios/skeleton.ron)
+Pass `--scenario` to start in battle. [Skeleton](data/scenarios/skeleton.ron)
 starts with a Bulwark Squad on Stillhold. [Sink Flood and Fall](data/scenarios/sink_flood_and_fall.ron)
 stages structural hits, a section fall and a flood.
 
@@ -152,8 +173,8 @@ cargo run -p aetherfall -- --settings "$PWD/target/aetherfall-preview-settings.t
 | Arrows, screen edge, or middle drag | Pan the camera. Battle edge pan switches off within 25 m and during agent playtests. |
 | Shift + right drag | Turn and tilt the camera. Hold either Shift when starting the drag and release the mouse button to free the cursor. |
 | Mouse wheel | Zoom from 5 to 1,500 m. The view lowers as you zoom in. |
-| Escape | Open or close Pause in Rock City or battle. The menu offers Resume, Settings and Quit. Escape returns from Settings or the quit prompt to Pause. |
-| F12 | Quit from battle with `--agent-playtest`. |
+| Escape | Open or close Pause at Home, in Rock City or in battle. The menu offers Resume, Settings and Quit. Escape returns from Settings or the quit prompt to Pause. |
+| F12 | Quit from battle or Home with `--agent-playtest`. |
 
 Use **Settings → Controls** to rebind keyboard actions such as Stop, Hold
 position and Focus and follow. Shift + right drag is a fixed gesture.
@@ -162,6 +183,10 @@ position and Focus and follow. Shift + right drag is a fixed gesture.
 
 | Flag | Effect |
 |---|---|
+| `--home` | Open live Home, as a launch without flags does. |
+| `--new` | Open live Home on a new Month. |
+| `--continue` | Open live Home on the saved Month, as a launch without flags does. |
+| `--rock-city` | Temporary. Open the Rock City preview on a sample Month, without reading or writing the Home save. |
 | `--seat west` or `--seat east` | Choose the human seat. Defaults to west. |
 | `--seed N` | Set the match seed. Defaults to 1. |
 | `--scenario FILE` | Start directly in battle with a RON scenario. |
@@ -172,7 +197,7 @@ position and Focus and follow. Shift + right drag is a fixed gesture.
 | `--speed N` | Set a simulation speed multiplier from 1 to 64. Defaults to 1. |
 | `--fade-rock` | Fade the island decks and rock to reveal their supports. |
 | `--skip-menu` | Start directly in battle. |
-| `--agent-playtest` | Force reduced motion and enable F12 to quit in battle. |
+| `--agent-playtest` | Force reduced motion and enable F12 to quit at Home and in battle. |
 | `--trace-frames FILE` | Write one CSV row per match frame. This flag starts directly in battle. |
 | `--no-sound` | Disable ambience and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |

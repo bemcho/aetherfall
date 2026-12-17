@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use af_home::ids::PlotId;
+use af_home::{command::Prompt, ids::PlotId, time::HomeTick};
 use af_sim::{Action, Seat};
 use bevy::audio::{AudioSource, PlaybackMode, PlaybackSettings};
 use bevy::{
@@ -15,16 +15,18 @@ use bevy::{
         ButtonState,
         keyboard::{Key, KeyboardInput},
     },
+    input_focus::InputFocus,
     mesh::skinning::SkinnedMeshInverseBindposes,
     prelude::*,
     time::TimeUpdateStrategy,
     window::{PrimaryWindow, WindowResolution},
 };
 use gt_camera::OrbitCamera;
-use gt_settings::{OpenSettings, SettingsOpen};
+use gt_settings::{OpenSettings, PauseMenu, PausePage, SettingsOpen};
 
 use super::{
-    BELOW_TOP_ROW_PX, HomeScene, HomeSystems, LIVE_TO_BATTLE, TO_BATTLE, TO_ROCK_CITY,
+    BELOW_TOP_ROW_PX, HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
+    TO_ROCK_CITY,
     art::{
         glow::{GlowInsert, TableLight},
         surface::Surface,
@@ -34,6 +36,7 @@ use super::{
     light::daylight_look,
     live_home_app,
     preview_light::{PreviewLight, PreviewSun},
+    reach_tick,
     scene::{PlaceLabel, PlaceView, TableDeck, WindowBox},
 };
 use crate::{
@@ -132,7 +135,9 @@ fn assert_preview_chip(world: &mut World, state: AppState, hint: Option<&str>) {
     let margin = Val::Px(PANEL_MARGIN_PX);
     assert_eq!(node.position_type, PositionType::Absolute);
     match (state, hint) {
-        (AppState::Home, TO_BATTLE) => assert_eq!((node.left, node.top), (margin, margin)),
+        (AppState::Home, TO_BATTLE | PREVIEW_TO_HOME) => {
+            assert_eq!((node.left, node.top), (margin, margin));
+        }
         (AppState::Home, LIVE_TO_BATTLE) => {
             assert_eq!((node.right, node.bottom), (margin, margin));
         }
@@ -159,9 +164,9 @@ pub(super) fn ambience_players(world: &mut World) -> usize {
 }
 
 #[test]
-fn ordinary_launch_waits_in_rock_city_then_opens_and_resumes_a_playable_firefight() {
-    let scratch = Scratch::new("ordinary-home-launch");
-    for flags in [&[][..], &["--agent-playtest"]] {
+fn the_rock_city_launch_waits_then_opens_and_resumes_a_playable_firefight() {
+    let scratch = Scratch::new("rock-city-launch");
+    for flags in [&["--rock-city"][..], &["--rock-city", "--agent-playtest"]] {
         let mut app = launch_app_with(&scratch, flags, |_| {});
         let window = app
             .world_mut()
@@ -296,11 +301,16 @@ fn set_headless_viewport(world: &mut World, window: Entity) {
 }
 
 #[test]
-fn the_home_flag_goes_from_loading_to_home() {
-    let scratch = Scratch::new("home-flag");
+fn a_live_home_launch_goes_from_loading_to_home() {
+    let scratch = Scratch::new("live-home-launch");
+    let save = scratch.0.join("home-save.ron");
+    let save = save.to_str().unwrap();
     for flags in [
-        &["--home", "--new"][..],
-        &["--home", "--new", "--speed", "2"],
+        &["--home-save", save][..],
+        &["--home", "--home-save", save],
+        &["--new", "--home-save", save],
+        &["--continue", "--home-save", save],
+        &["--home", "--new", "--speed", "2", "--home-save", save],
     ] {
         let mut app = launch_app_with(&scratch, flags, |_| {});
         assert_eq!(scene(&app), AppState::Loading);
@@ -317,7 +327,7 @@ fn home_systems_run_in_order_and_stop_on_exit() {
     use HomeSystems::{Input, Step, Sync};
 
     let scratch = Scratch::new("home-system-sets");
-    let mut app = launch_app_with(&scratch, &[], |app| {
+    let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
         app.init_resource::<Visits>()
             .add_systems(
                 FixedUpdate,
@@ -359,7 +369,8 @@ fn f12_quits_at_home_only_under_agent_playtest() {
             &["--agent-playtest", "--home", "--new", "--home-save", save][..],
             1,
         ),
-        (&["--agent-playtest"][..], 1),
+        (&["--agent-playtest", "--home-save", save][..], 1),
+        (&["--agent-playtest", "--rock-city"][..], 1),
     ] {
         let mut app = launch_app_with(&scratch, flags, |_| {});
         app.update();
@@ -415,7 +426,7 @@ fn explicit_battle_launches_keep_their_path() {
 #[test]
 fn repeated_f9_round_trips_keep_one_view_and_suspend_the_same_battle() {
     let scratch = Scratch::new("preview-round-trips");
-    let mut app = launch_app_with(&scratch, &[], |app| {
+    let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
         app.init_asset::<AudioSource>();
     });
     app.update();
@@ -566,7 +577,7 @@ fn f4_cycles_fixed_light_samples_from_the_original_look() {
 
     let scratch = Scratch::new("preview-light-cycle");
     let global_clear = Color::srgb(0.7, 0.6, 0.5);
-    let mut app = launch_app_with(&scratch, &[], |app| {
+    let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
         add_headless_visibility(app);
         app.insert_resource(ClearColor(global_clear));
     });
@@ -616,7 +627,7 @@ fn f4_cycles_fixed_light_samples_from_the_original_look() {
 #[test]
 fn f4_requires_a_fresh_unmodified_press_outside_modals() {
     let scratch = Scratch::new("preview-light-guards");
-    let mut app = launch_app_with(&scratch, &[], |_| {});
+    let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
     app.update();
     let original = original_lighting();
     for modifier in [
@@ -681,7 +692,7 @@ fn f4_requires_a_fresh_unmodified_press_outside_modals() {
 #[test]
 fn f9_cleans_up_preview_light_and_each_home_visit_starts_at_original() {
     let scratch = Scratch::new("preview-light-round-trips");
-    let mut app = launch_app_with(&scratch, &[], add_headless_visibility);
+    let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
     app.update();
     let original = original_lighting();
     let glow_ids = assert_glow(&mut app, false, 0.35);
@@ -710,10 +721,15 @@ fn f9_cleans_up_preview_light_and_each_home_visit_starts_at_original() {
     }
 }
 
+fn pause_page(app: &mut App) -> PausePage {
+    let world = app.world_mut();
+    world.query::<&PauseMenu>().single(world).unwrap().page()
+}
+
 #[test]
 fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     let scratch = Scratch::new("preview-pause-settings-quit");
-    let mut app = launch_app_with(&scratch, &[], |_| {});
+    let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
     app.update();
     tap(&mut app, KeyCode::Escape);
     assert_eq!(
@@ -735,8 +751,9 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     tap(&mut app, KeyCode::Enter);
     assert_eq!(
         *app.world().resource::<State<MatchPhase>>().get(),
-        MatchPhase::ConfirmQuit
+        MatchPhase::PauseMenu
     );
+    assert_eq!(pause_page(&mut app), PausePage::ConfirmQuit);
     tap(&mut app, KeyCode::ArrowRight);
     tap(&mut app, KeyCode::Enter);
     assert_eq!(app.should_exit(), Some(AppExit::Success));
@@ -826,6 +843,162 @@ fn f4_leaves_the_clock_driven_light_alone_in_live_home_play() {
     let work = lighting(&mut app);
     tap(&mut app, KeyCode::F4);
     assert_eq!(lighting(&mut app), work);
+}
+
+/// What F3 must leave alone: the tick, the state hash, the purse and the speed setting.
+fn month(app: &App) -> (HomeTick, u64, i64, HomeSpeed) {
+    let game = app.world().resource::<HomeGame>();
+    let sim = &game.sim;
+    (
+        sim.tick(),
+        sim.state_hash(),
+        sim.ledger().aether,
+        game.speed,
+    )
+}
+
+fn mode(app: &App) -> HomeMode {
+    *app.world().resource::<HomeMode>()
+}
+
+fn assert_home_hint(app: &mut App, hint: &str) {
+    assert_eq!(scene(app), AppState::Home);
+    assert_preview_chip(app.world_mut(), AppState::Home, Some(hint));
+}
+
+/// The Home sun's place, tint and shadows, and whether the camera has a sky fill of its own.
+fn sun_and_fill(app: &mut App) -> (Transform, Color, bool, bool) {
+    let world = app.world_mut();
+    let (transform, sun) = world
+        .query_filtered::<(&Transform, &DirectionalLight), With<PreviewSun>>()
+        .single(world)
+        .unwrap();
+    let (transform, color, shadows) = (*transform, sun.color, sun.shadow_maps_enabled);
+    let filled = world
+        .query_filtered::<Has<AmbientLight>, With<PreviewLight>>()
+        .single(world)
+        .unwrap();
+    (transform, color, shadows, filled)
+}
+
+#[test]
+fn f3_shows_rock_city_over_a_month_that_stands_still_and_returns_to_it() {
+    let scratch = Scratch::new("f3-round-trip");
+    let mut app = live_home_app(&scratch, add_headless_visibility);
+    set_home_tick(&mut app, 200);
+    let night = lighting(&mut app);
+    let sun = sun_and_fill(&mut app);
+    assert_ne!(night, original_lighting());
+    app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+    let before = month(&app);
+
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(mode(&app), HomeMode::Preview);
+    assert_home_hint(&mut app, PREVIEW_TO_HOME);
+    assert_eq!(lighting(&mut app), original_lighting());
+    assert_glow(&mut app, false, 0.35);
+    tap(&mut app, KeyCode::F4);
+    let dawn = lighting(&mut app);
+    assert_ne!(dawn, original_lighting());
+    for _ in 0..200 {
+        app.update();
+    }
+    assert_eq!(lighting(&mut app), dawn);
+    assert_eq!(month(&app), before);
+
+    // Read the Month on the way back before its clock runs on.
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(mode(&app), HomeMode::Live);
+    assert_home_hint(&mut app, LIVE_TO_BATTLE);
+    assert_eq!(month(&app), before);
+    assert_eq!(lighting(&mut app), night);
+    assert_eq!(sun_and_fill(&mut app), sun);
+    assert_glow(&mut app, true, 1.0);
+
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+    reach_tick(&mut app, before.0 + 1);
+}
+
+#[test]
+fn f3_then_battle_and_back_ends_on_live_home_with_the_same_month() {
+    let scratch = Scratch::new("f3-battle");
+    let mut app = live_home_app(&scratch, |_| {});
+    set_home_tick(&mut app, 100);
+    let before = month(&app);
+
+    tap(&mut app, KeyCode::F3);
+    tap(&mut app, KeyCode::F9);
+    assert_eq!(scene(&app), AppState::Match);
+    tap(&mut app, KeyCode::F3);
+    tap(&mut app, KeyCode::F9);
+    assert_home_hint(&mut app, PREVIEW_TO_HOME);
+    assert_eq!(lighting(&mut app), original_lighting());
+    assert_eq!(month(&app), before);
+
+    tap(&mut app, KeyCode::F3);
+    assert_home_hint(&mut app, LIVE_TO_BATTLE);
+    assert_eq!(mode(&app), HomeMode::Live);
+    assert_eq!(month(&app), before);
+}
+
+#[test]
+fn f3_does_nothing_in_pause_or_settings_or_after_a_rock_city_launch() {
+    let scratch = Scratch::new("f3-guards");
+    let mut app = live_home_app(&scratch, |_| {});
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(pause_page(&mut app), PausePage::Menu);
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(mode(&app), HomeMode::Live, "the Pause page");
+
+    tap(&mut app, KeyCode::ArrowUp);
+    tap(&mut app, KeyCode::Enter);
+    assert_eq!(pause_page(&mut app), PausePage::ConfirmQuit);
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(mode(&app), HomeMode::Live, "the quit question");
+    assert_eq!(pause_page(&mut app), PausePage::ConfirmQuit);
+
+    app.world_mut()
+        .resource_mut::<NextState<MatchPhase>>()
+        .set(MatchPhase::Running);
+    app.update();
+    app.world_mut().write_message(OpenSettings);
+    app.update();
+    assert!(app.world().contains_resource::<SettingsOpen>());
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(mode(&app), HomeMode::Live);
+
+    let mut rock_city = launch_app_with(&scratch, &["--rock-city"], |_| {});
+    rock_city.update();
+    tap(&mut rock_city, KeyCode::F3);
+    assert_eq!(mode(&rock_city), HomeMode::RockCity);
+    assert_home_hint(&mut rock_city, TO_BATTLE);
+}
+
+#[test]
+fn the_live_homes_keys_do_nothing_behind_the_preview() {
+    let scratch = Scratch::new("f3-keys");
+    let mut app = live_home_app(&scratch, |_| {});
+    reach_tick(&mut app, 1);
+    let focused = app.world_mut().spawn_empty().id();
+    app.insert_resource(InputFocus::from_entity(focused));
+    let before = month(&app);
+
+    tap(&mut app, KeyCode::F3);
+    assert_eq!(app.world().resource::<InputFocus>().get(), None);
+    for code in [
+        KeyCode::Enter,
+        KeyCode::Space,
+        KeyCode::Equal,
+        KeyCode::Tab,
+        KeyCode::KeyB,
+    ] {
+        tap(&mut app, code);
+    }
+    let game = app.world().resource::<HomeGame>();
+    assert!(game.outbox.is_empty());
+    assert!(game.sim.ledger().prompts.contains(&Prompt::StartCard));
+    assert_eq!(month(&app), before);
 }
 
 const SHIPPED_DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data");

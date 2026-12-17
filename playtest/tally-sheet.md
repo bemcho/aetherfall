@@ -24,7 +24,7 @@
    |---|---|
    | Real | Smooth |
    | Relic | 24 scallops |
-   | Story | Scallops and a notch at the back |
+   | Story | Smooth rim with two square notches on each front side and a notch at the back |
    | Braid | Knurled on both halves |
 
 4. **Question 2. Tell the castings apart at 64 px.** Number the seven cells in
