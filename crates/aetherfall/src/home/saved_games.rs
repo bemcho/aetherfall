@@ -268,11 +268,11 @@ impl SavedGames<'_> {
         (SlotWindow { list, slots }, dialog)
     }
 
-    /// Reads the disk again for an open window, whose hint then tells `failure`, if any.
-    fn refresh(&self, window: &mut SlotWindow, dialog: &mut Dialog, failure: Option<String>) {
+    /// Reads the disk again for an open window, whose hint then is the line `failure`, if any.
+    fn refresh(&self, window: &mut SlotWindow, dialog: &mut Dialog, failure: Option<&str>) {
         (*window, *dialog) = self.window(window.list);
-        if let Some(failure) = failure {
-            dialog.hint = failure;
+        if let Some(key) = failure {
+            dialog.hint = self.words(key);
         }
     }
 
@@ -423,8 +423,12 @@ impl SavedGames<'_> {
         }
     }
 
-    fn failure(&self, key: &str, error: &str) -> String {
-        self.words(key).replace("{error}", error)
+    /// Deletes the save in `slot`, or gives the key of the line that says it is still there.
+    fn delete(&self, slot: Slot) -> Result<(), &'static str> {
+        self.slots.delete(slot).map_err(|error| {
+            warn!("Home: the save in {slot:?} was not deleted: {error}");
+            "saves.delete_failed"
+        })
     }
 
     fn words(&self, key: &str) -> String {
@@ -484,6 +488,7 @@ impl SlotRequests<'_> {
                 self.loaded.write(Loaded { slot, data });
             }
             Err(error) => {
+                warn!("Home: the autosave was not loaded: {error}");
                 self.load_failed.write(LoadFailed { slot, error });
             }
         }
@@ -513,10 +518,7 @@ fn act_on_the_choice(
                 asked: Asked::Delete,
                 yes: true,
             } => {
-                let deleted = saved.slots.delete(window.slots[row]);
-                let failure = deleted
-                    .err()
-                    .map(|error| saved.failure("saves.delete_failed", &error));
+                let failure = saved.delete(window.slots[row]).err();
                 saved.refresh(&mut window, &mut contents, failure);
             }
             DialogChoice::Answer { yes: false, .. } => {}
@@ -549,15 +551,15 @@ fn open_the_loaded_month(
             next_phase.set(MatchPhase::Running);
         }
         Err(refusal) => {
-            load_failed.write(LoadFailed {
-                slot: *slot,
-                error: saved.words(refusal.text_key()),
-            });
+            let (slot, error) = (*slot, saved.words(refusal.text_key()));
+            warn!("Home: the save in {slot:?} was not loaded: {error}");
+            load_failed.write(LoadFailed { slot, error });
         }
     }
 }
 
-/// Logs a written slot and shows in the open window what became of a save or a load.
+/// Logs a written slot and shows in the open window what became of a save or a load. Why one failed
+/// is already in the log.
 fn show_the_outcome(
     mut written: MessageReader<Saved>,
     mut save_failed: MessageReader<SaveFailed>,
@@ -571,18 +573,14 @@ fn show_the_outcome(
         let path = saved.path_of(*slot);
         info!("{}", saved_line(sim.tick(), &path, sim.state_hash()));
     }
-    let not_saved = save_failed
-        .read()
-        .map(|failed| saved.failure("saves.save_failed", &failed.error));
-    let not_loaded = load_failed
-        .read()
-        .map(|failed| saved.failure("saves.load_failed", &failed.error));
+    let not_saved = save_failed.read().map(|_| "saves.save_failed");
+    let not_loaded = load_failed.read().map(|_| "saves.load_failed");
     let failure = not_saved.chain(not_loaded).last();
     if nothing_written && failure.is_none() {
         return;
     }
     for (mut window, mut dialog) in &mut windows {
-        saved.refresh(&mut window, &mut dialog, failure.clone());
+        saved.refresh(&mut window, &mut dialog, failure);
     }
 }
 
@@ -884,11 +882,9 @@ mod tests {
         open(&mut app, SlotList::Save);
         fs::write(scratch.0.join("save-slots"), "a file, not a folder").unwrap();
         tap(&mut app, KeyCode::Enter);
-        let (_, dialog, _) = window(&mut app);
-        assert!(
-            dialog.hint.starts_with("The game was not saved. "),
-            "{}",
-            dialog.hint
+        assert_eq!(
+            window(&mut app).1.hint,
+            "The game was not saved. The file could not be written."
         );
     }
 
@@ -1118,24 +1114,44 @@ mod tests {
 
     #[test]
     fn a_save_damaged_while_the_window_is_open_changes_nothing() {
-        let scratch = Scratch::new("slots-damaged-late");
-        let mut app = live_home(&scratch, &[]);
-        let path = slot_path(&scratch, FIRST);
-        write_save(&path, &staged("board_day8")).unwrap();
-        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
-        let running = game(&app).sim.state_hash();
-        open(&mut app, SlotList::Load);
-        fs::write(&path, "(format: 1, game:").unwrap();
+        for slot in [Slot::Autosave, FIRST] {
+            let scratch = Scratch::new("slots-damaged-late");
+            let mut app = live_home(&scratch, &[]);
+            let path = match slot {
+                Slot::Autosave => autosave_path(&scratch),
+                Slot::Player(_) => slot_path(&scratch, slot),
+            };
+            write_save(&path, &staged("board_day8")).unwrap();
+            stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+            let running = game(&app).sim.state_hash();
+            open(&mut app, SlotList::Load);
+            fs::write(&path, "(format: 1, game:").unwrap();
 
-        load_from_the_open_window(&mut app, FIRST);
-        let (_, dialog, _) = window(&mut app);
-        assert!(
-            dialog.hint.starts_with("The game was not loaded. "),
-            "{}",
-            dialog.hint
+            load_from_the_open_window(&mut app, slot);
+            assert_eq!(
+                window(&mut app).1.hint,
+                "The game was not loaded. The save is missing or cannot be used."
+            );
+            assert!(!row(&mut app, slot).enabled);
+            assert_eq!(game(&app).sim.state_hash(), running);
+        }
+    }
+
+    #[test]
+    fn a_save_that_cannot_be_deleted_says_so_in_the_window() {
+        let scratch = Scratch::new("slots-delete-failed");
+        let mut app = live_home(&scratch, &[]);
+        // A folder is listed as a save that cannot be read, and is not removed as a file.
+        let folder = slot_path(&scratch, FIRST);
+        fs::create_dir_all(&folder).unwrap();
+        open(&mut app, SlotList::Load);
+        tap(&mut app, KeyCode::Delete);
+        answer_yes(&mut app);
+        assert_eq!(
+            window(&mut app).1.hint,
+            "The save was not deleted. The file could not be removed."
         );
-        assert!(!row(&mut app, FIRST).enabled);
-        assert_eq!(game(&app).sim.state_hash(), running);
+        assert!(folder.exists());
     }
 
     #[test]
