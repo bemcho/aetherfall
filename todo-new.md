@@ -187,6 +187,10 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 - [ ] **[agent4]** **B124 Light a row when Down reaches the greyed Settings row in Pause.** The Down key stops on the greyed Settings row and no row is lit until the next key. It shows only with Pause on another key than Escape and the Home news panel open. Found in hand playtest `7199be9a`, picture `b017-news-pause-down`. Cause and suggested fix: [/home/bemcho/Projects/RustWorld/rust-game-template/todo-issues.md](/home/bemcho/Projects/RustWorld/rust-game-template/todo-issues.md), “gt_settings: the cursor stops on a disabled dialog row and no row is lit”. The fix belongs to the template and reaches Aetherfall with the next template pin. `pwq verify` → Pause on P over the news panel, then Down: one row is lit. S.
 
+### Battle view defects found in reviews (agent4, 2026-12-17)
+
+- [ ] **[agent4]** **A neighbour's label can cover the last arc of a selection ring at the window's edge.** `hud.rs` (`SelectionRings`, the compact marker's room in `project_overlays` and in the world label placement), `sync.rs` (`compact_ring_position`). S. When the centre of a selected squad shown as figures lies less than 8 logical px outside the window, its bright 16 px ring still shows an arc of at most 8 px, and labels keep no room for it. Found by reading in the review of `2e04eb0` (BT-07), not seen in the game. Reproduce: 720 × 400, selected squad's centre at (360, 402), a second squad at (360, 380); its label may cover the arc from y 394 down. Wanted: both label paths keep clear of the visible part of the bright ring, whether or not its squad has a label.
+
 ### [M7](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m7-opponent-duels.md)
 
 - [ ] **[agent4]** **B083 Configure bot roles.** `data/balance.ron`, `af_bot/`. `pwq test` → interface smoke. M7 T1. M.

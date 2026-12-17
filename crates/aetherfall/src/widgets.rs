@@ -13,7 +13,7 @@ use bevy::{
         pointer::PointerButton,
     },
     prelude::*,
-    text::{Justify, LineBreak, TextLayout},
+    text::{Justify, LetterSpacing, LineBreak, LineHeight, TextLayout},
     transform::TransformSystems,
     ui::{ComputedUiRenderTargetInfo, InteractionDisabled, Pressed, UiScale, UiSystems},
     ui_widgets::Button,
@@ -23,9 +23,11 @@ use crate::{
     AppState,
     ui_feedback::{Interactive, Lift, LiftVisual, ReduceMotion, Skin, Tween, UiFeedbackSystems},
     ui_theme::{
-        ACTION_HEIGHT_PX, ACTION_TEXT_PX, BADGE_HIGHLIGHT, BADGE_TEXT_PX, ButtonLook, ButtonState,
-        CONTROL_LABEL_PADDING, Elevation, MOTION_QUICK, PRESS_SINK_PX, RADIUS_BUTTON_PX, UiFont,
-        UiTheme,
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, ACTION_TEXT_PX, BADGE_HIGHLIGHT, BADGE_TEXT_PX,
+        ButtonLook, ButtonState, CAPTION_LINE_PX, CAPTION_PX, CARD_BODY_LINE_PX, CARD_BODY_PX,
+        CARD_INSET_PX, CARD_TITLE_PX, CONTROL_LABEL_PADDING, DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX,
+        Elevation, MOTION_QUICK, PRESS_SINK_PX, RADIUS_BUTTON_PX, SECTION_SPACING_PX,
+        SECTION_TEXT_PX, UiFont, UiTheme,
     },
 };
 
@@ -92,6 +94,12 @@ pub fn panel_at(node: Node) -> impl Bundle {
     raised_surface(node, Elevation::Panel, Pickable::IGNORE)
 }
 
+pub(crate) fn card_at(mut node: Node) -> impl Bundle {
+    node.padding = UiRect::all(px(CARD_INSET_PX));
+    let paint = Elevation::Card.components(&mut node);
+    (node, paint, Pickable::IGNORE)
+}
+
 /// A raised dialog owns the entire face, including gaps between its controls.
 pub(crate) fn dialog_at(node: Node) -> impl Bundle {
     raised_surface(node, Elevation::Dialog, Pickable::default())
@@ -131,7 +139,71 @@ pub fn label(
     )
 }
 
-pub(crate) fn wrapped_label(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextStyle {
+    WindowTitle,
+    CardTitle,
+    Body,
+    Note,
+    Figure,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Mock 11 job 8 uses Library section headings")
+    )]
+    Section,
+}
+
+/// Override the ink with `.insert(TextColor(...))` on the spawned entity.
+pub(crate) fn styled_text(
+    theme: &UiTheme,
+    text: impl Into<String>,
+    style: TextStyle,
+) -> impl Bundle {
+    use LineHeight::Px;
+
+    let mut text = text.into();
+    let mut spacing = LetterSpacing::default();
+    let (role, size, line, ink) = match style {
+        TextStyle::WindowTitle => (
+            UiFont::Heading,
+            DIALOG_TITLE_PX,
+            Px(DIALOG_TITLE_LINE_PX),
+            UiTheme::PRIMARY_TEXT,
+        ),
+        TextStyle::CardTitle => (
+            UiFont::Heading,
+            CARD_TITLE_PX,
+            default(),
+            UiTheme::PRIMARY_TEXT,
+        ),
+        TextStyle::Body => (
+            UiFont::Body,
+            CARD_BODY_PX,
+            Px(CARD_BODY_LINE_PX),
+            UiTheme::SECONDARY_TEXT,
+        ),
+        TextStyle::Note => (
+            UiFont::Body,
+            CAPTION_PX,
+            Px(CAPTION_LINE_PX),
+            UiTheme::SECONDARY_TEXT,
+        ),
+        TextStyle::Figure => (UiFont::Mono, CARD_BODY_PX, default(), UiTheme::ACCENT),
+        TextStyle::Section => {
+            text = text.to_uppercase();
+            spacing = LetterSpacing::Px(SECTION_SPACING_PX);
+            (
+                UiFont::Body,
+                SECTION_TEXT_PX,
+                default(),
+                UiTheme::SECONDARY_TEXT,
+            )
+        }
+    };
+    (wrapped_label(theme, text, size, role, ink), line, spacing)
+}
+
+fn wrapped_label(
     theme: &UiTheme,
     text: impl Into<String>,
     size: f32,
@@ -331,6 +403,23 @@ fn raised_button<M: Component>(
             children![contents],
         )],
     )
+}
+
+pub(crate) fn action_row() -> Node {
+    Node {
+        flex_shrink: 0.0,
+        align_items: AlignItems::Center,
+        column_gap: px(ACTION_GAP_PX),
+        ..default()
+    }
+}
+
+pub(crate) fn action_column() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: px(ACTION_GAP_PX),
+        ..default()
+    }
 }
 
 pub fn row() -> impl Bundle {
@@ -996,6 +1085,102 @@ mod tests {
         assert_eq!(world.get::<Text>(child).unwrap().0, "F9 for Rock City");
         assert_eq!(world.get::<Pickable>(child), Some(&Pickable::IGNORE));
         assert!(world.get::<BoxShadow>(child).is_none());
+    }
+
+    #[test]
+    fn shared_styles_wrap_and_action_layouts_keep_their_spacing() {
+        use TextStyle::*;
+        use bevy::text::LineHeight::{Px, RelativeToFont};
+
+        let scratch = Scratch::new("shared-styles");
+        let mut app = base_app(&scratch, &[]);
+        add_ui_layout(&mut app);
+        add_ui_theme(&mut app);
+        open_the_screen(&mut app);
+        app.update();
+        ui_fixtures::load_theme_fonts(&mut app);
+
+        let primary = UiTheme::PRIMARY_TEXT;
+        let secondary = UiTheme::SECONDARY_TEXT;
+        let normal = RelativeToFont(1.2);
+        for (style, role, size, line, height, ink) in [
+            (WindowTitle, UiFont::Heading, 24., Px(30.), 30., primary),
+            (CardTitle, UiFont::Heading, 17., normal, 21., primary),
+            (Body, UiFont::Body, 13., Px(19.), 19., secondary),
+            (Note, UiFont::Body, 12., Px(18.), 18., secondary),
+            (Figure, UiFont::Mono, 13., normal, 16., UiTheme::ACCENT),
+            (Section, UiFont::Body, 12., normal, 15., secondary),
+        ] {
+            let parent = app
+                .world_mut()
+                .spawn(Node {
+                    width: px(571),
+                    align_items: AlignItems::Start,
+                    ..default()
+                })
+                .id();
+            let text = app
+                .world_mut()
+                .resource_scope(|world, theme: Mut<UiTheme>| {
+                    world
+                        .spawn((
+                            styled_text(&theme, "Sun Sun Sun Sun", style),
+                            ChildOf(parent),
+                        ))
+                        .id()
+                });
+            settle(&mut app);
+            let world = app.world();
+            let expected = world.resource::<UiTheme>().font(role, size);
+            let font = world.get::<TextFont>(text).unwrap();
+            assert_eq!(font.font, expected.font);
+            assert_eq!(font.font_size, expected.font_size);
+            assert_eq!(world.get::<TextColor>(text).unwrap().0, ink);
+            assert_eq!(*world.get::<LineHeight>(text).unwrap(), line);
+            if style == Section {
+                assert_eq!(world.get::<Text>(text).unwrap().0, "SUN SUN SUN SUN");
+                assert_eq!(
+                    *world.get::<LetterSpacing>(text).unwrap(),
+                    LetterSpacing::Px(0.96)
+                );
+            }
+            assert_eq!(rect_on_screen(&app, parent).width(), 571.);
+            assert_eq!(rect_on_screen(&app, text).height(), height, "{style:?}");
+
+            let mut node = app.world_mut().get_mut::<Node>(parent).unwrap();
+            node.width = px(60);
+            node.flex_direction = FlexDirection::Column;
+            settle(&mut app);
+            let narrow = rect_on_screen(&app, text);
+            assert_eq!(rect_on_screen(&app, parent).width(), 60.);
+            assert!(
+                narrow.width() > 20. && narrow.width() <= 60.,
+                "{style:?} {narrow:?}"
+            );
+            assert!(
+                narrow.height() > height && narrow.height() <= 4. * height,
+                "{style:?} {narrow:?}"
+            );
+        }
+
+        let child = || Node {
+            width: px(20),
+            height: px(20),
+            ..default()
+        };
+        for (layout, axis) in [(action_row(), 0), (action_column(), 1)] {
+            let card = app
+                .world_mut()
+                .spawn((card_at(layout), children![child(), child()]))
+                .id();
+            settle(&mut app);
+            let parts = app.world().get::<Children>(card).unwrap();
+            let first = rect_on_screen(&app, parts[0]);
+            let second = rect_on_screen(&app, parts[1]);
+            assert_eq!(second.min[axis] - first.max[axis], 12.);
+            let inset = first.min - rect_on_screen(&app, card).min;
+            assert_eq!(inset, Vec2::splat(16. + crate::ui_theme::SURFACE_BORDER_PX));
+        }
     }
 
     #[test]

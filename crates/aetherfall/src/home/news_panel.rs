@@ -13,7 +13,6 @@ use bevy::{
     input::mouse::MouseScrollUnit,
     picking::events::PointerScroll,
     prelude::*,
-    text::LineHeight,
     ui::{UiScale, UiSystems},
     ui_widgets::Activate,
     window::PrimaryWindow,
@@ -24,12 +23,12 @@ use crate::{
     AppState,
     args::Flags,
     ui_theme::{
-        ACTION_HEIGHT_PX, CAPTION_LINE_PX, CAPTION_PX, CARD_BODY_LINE_PX, CARD_BODY_PX,
-        CARD_INSET_PX, CARD_TITLE_PX, DIALOG_INSET_PX, DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX,
-        Elevation, FOCUS_RING_OFFSET_PX, FOCUS_RING_PX, ROW_ACTION_GAP_PX, SECTION_GAP_PX,
-        TITLE_TEXT_GAP_PX, UiFont, UiTheme, card_spec, surface,
+        ACTION_HEIGHT_PX, CARD_INSET_PX, DIALOG_INSET_PX, Elevation, FOCUS_RING_OFFSET_PX,
+        FOCUS_RING_PX, ROW_ACTION_GAP_PX, SECTION_GAP_PX, TITLE_TEXT_GAP_PX, UiTheme,
     },
-    widgets::{self, BadgeFill, Draggable, PANEL_MARGIN_PX, WindowHeader, badge, wrapped_label},
+    widgets::{
+        self, BadgeFill, Draggable, PANEL_MARGIN_PX, TextStyle, WindowHeader, badge, styled_text,
+    },
 };
 
 use super::{
@@ -629,10 +628,12 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
             .observe(scroll_news_panel)
             .with_children(|middle| {
                 if let Some(quiet) = view.quiet {
-                    middle.spawn((NewsQuiet, note(look.theme, quiet, UiTheme::ACCENT)));
+                    middle
+                        .spawn((NewsQuiet, styled_text(look.theme, quiet, TextStyle::Body)))
+                        .insert(TextColor(UiTheme::ACCENT));
                 }
                 if let Some(age) = view.age {
-                    middle.spawn((NewsAge, note(look.theme, age, UiTheme::SECONDARY_TEXT)));
+                    middle.spawn((NewsAge, styled_text(look.theme, age, TextStyle::Body)));
                 }
                 for row in &view.rows {
                     spawn_row(middle, row, look.theme, &view.open);
@@ -723,21 +724,17 @@ fn fit_news_panel(
 
 fn scroll_node() -> Node {
     Node {
-        flex_direction: FlexDirection::Column,
         flex_grow: 1.0,
         min_height: px(FOCUSED_OPEN_PX),
-        row_gap: px(SECTION_GAP_PX),
         overflow: Overflow::scroll_y(),
-        ..default()
+        ..widgets::action_column()
     }
 }
 
-fn action_row() -> Node {
+fn trailing_button_row() -> Node {
     Node {
-        flex_shrink: 0.0,
-        align_items: AlignItems::Center,
         column_gap: px(ROW_ACTION_GAP_PX),
-        ..default()
+        ..widgets::action_row()
     }
 }
 
@@ -754,7 +751,7 @@ fn text_column() -> Node {
 
 fn spawn_header(panel: &mut ChildSpawnerCommands, theme: &UiTheme, view: &news::NewsView) {
     panel
-        .spawn((WindowHeader, action_row(), Pickable::default()))
+        .spawn((WindowHeader, trailing_button_row(), Pickable::default()))
         .with_children(|header| {
             header
                 .spawn((
@@ -770,14 +767,7 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, theme: &UiTheme, view: &news::
                 .with_children(|left| {
                     left.spawn((
                         NewsTitle,
-                        wrapped_label(
-                            theme,
-                            &view.title,
-                            DIALOG_TITLE_PX,
-                            UiFont::Heading,
-                            UiTheme::PRIMARY_TEXT,
-                        ),
-                        LineHeight::Px(DIALOG_TITLE_LINE_PX),
+                        styled_text(theme, &view.title, TextStyle::WindowTitle),
                     ));
                     left.spawn((NewsPill, badge(theme, &view.pill, BadgeFill::Slate)));
                 });
@@ -788,13 +778,8 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, theme: &UiTheme, view: &news::
 }
 
 fn spawn_row(parent: &mut ChildSpawnerCommands, row: &NewsRowView, theme: &UiTheme, open: &str) {
-    let mut node = Node {
-        padding: UiRect::all(px(CARD_INSET_PX)),
-        ..action_row()
-    };
-    let paint = surface(&card_spec(false, false), &mut node);
     parent
-        .spawn((NewsRowRoot, node, paint, Pickable::IGNORE))
+        .spawn((NewsRowRoot, widgets::card_at(trailing_button_row())))
         .with_children(|card| {
             card.spawn((NewsRowText, text_column(), Pickable::IGNORE))
                 .with_children(|text| {
@@ -826,33 +811,22 @@ fn spawn_row_text(text: &mut ChildSpawnerCommands, row: &NewsRowView, theme: &Ui
             ));
             line.spawn((
                 NewsRowCredit,
-                note(theme, &row.source, UiTheme::SECONDARY_TEXT),
+                styled_text(theme, &row.source, TextStyle::Body),
             ));
             line.spawn((
                 NewsRowDate,
-                widgets::label(
-                    theme,
-                    &row.date,
-                    CARD_BODY_PX,
-                    UiFont::Mono,
-                    UiTheme::ACCENT,
-                ),
-            ));
+                styled_text(theme, &row.date, TextStyle::Figure),
+            ))
+            .insert(TextLayout::no_wrap());
         });
     text.spawn((
         NewsHeadline,
-        wrapped_label(
-            theme,
-            &row.headline,
-            CARD_TITLE_PX,
-            UiFont::Heading,
-            UiTheme::PRIMARY_TEXT,
-        ),
+        styled_text(theme, &row.headline, TextStyle::CardTitle),
     ));
     if let Some(sentence) = &row.first_sentence {
         text.spawn((
             NewsArxivSentence,
-            note(theme, sentence, UiTheme::SECONDARY_TEXT),
+            styled_text(theme, sentence, TextStyle::Body),
         ));
     }
 }
@@ -874,30 +848,14 @@ fn spawn_footer(
     parent
         .spawn((node, well, Pickable::IGNORE))
         .with_children(|footer| {
-            let caption = |text| {
-                (
-                    wrapped_label(
-                        theme,
-                        text,
-                        CAPTION_PX,
-                        UiFont::Body,
-                        UiTheme::SECONDARY_TEXT,
-                    ),
-                    LineHeight::Px(CAPTION_LINE_PX),
-                )
-            };
             for credit in credits {
-                footer.spawn((NewsFooterCredit, caption(credit)));
+                footer.spawn((
+                    NewsFooterCredit,
+                    styled_text(theme, credit, TextStyle::Note),
+                ));
             }
-            footer.spawn((NewsPrivacy, caption(privacy)));
+            footer.spawn((NewsPrivacy, styled_text(theme, privacy, TextStyle::Note)));
         });
-}
-
-fn note(theme: &UiTheme, text: impl Into<String>, ink: Color) -> impl Bundle {
-    (
-        wrapped_label(theme, text, CARD_BODY_PX, UiFont::Body, ink),
-        LineHeight::Px(CARD_BODY_LINE_PX),
-    )
 }
 
 /// The field chip's fill, from the area colours of HARCH 3.25 (NEWS 3).
@@ -976,7 +934,9 @@ fn on_news_open(
     if let Ok(children) = rows.get(parent.parent())
         && let Some(column) = children.iter().find(|&child| columns.contains(child))
     {
-        commands.spawn((note(&theme, error, UiTheme::DANGER), ChildOf(column)));
+        commands
+            .spawn((styled_text(&theme, error, TextStyle::Body), ChildOf(column)))
+            .insert(TextColor(UiTheme::DANGER));
     }
 }
 
@@ -1049,7 +1009,7 @@ mod tests {
     use crate::home::ui_toggle::fixtures::{Showing, put_away, showing};
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, base_app, key, launch_app_with, tap};
-    use crate::ui_theme::add_ui_theme;
+    use crate::ui_theme::{CARD_BODY_PX, UiFont, add_ui_theme, card_spec, surface};
     use crate::widgets::ui_fixtures::{
         add_ui_layout, header_of, load_theme_fonts, open_the_screen, rect_on_screen, window_named,
     };
