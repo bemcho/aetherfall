@@ -526,7 +526,7 @@ mod tests {
     // The Storm (V3 L4185) and the Twist (V3 L4168), worked by ADD 4.4
 
     #[test]
-    fn storm_on_twist_planet_is_pln_2b_and_people_is_pln_2a_the_no_effect_row() {
+    fn storm_on_twist_planet_is_pln_2b_and_people_is_peo_2a_the_no_effect_row() {
         let (storm, twist) = ("A Shrinking Storm", "Twist Before Breaking");
         // (b) drops PLN-2a, the Storm's own
         let planet = pick2(Area::Planet, storm, twist);
