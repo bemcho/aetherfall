@@ -104,7 +104,12 @@ pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
             PostUpdate,
             ready.run_if(home_ready).before(SplashSystems::Advance),
         )
-        .add_systems(First, log_picture.run_if(any_with_component::<Splash>))
+        .add_systems(
+            First,
+            log_picture
+                .after(bevy::time::TimeSystems)
+                .run_if(any_with_component::<Splash>),
+        )
         .add_systems(Last, (log_fade, log_closed));
     }
 }
@@ -141,16 +146,25 @@ fn ready(
 
 // Wait until the frame with the new picture has passed through extraction.
 fn log_picture(
+    time: Res<Time<Real>>,
+    mut first: Local<Option<Duration>>,
     name: Res<PictureName>,
     roots: Query<&Splash>,
     pictures: Query<(&ChildOf, &ImageNode), Added<ImageNode>>,
 ) {
+    // gt_splash measures from its first PostUpdate. Added images belong to the previous frame.
+    let start = *first.get_or_insert(time.elapsed());
     for (parent, image) in &pictures {
         if roots
             .get(parent.parent())
             .is_ok_and(|splash| splash.picture == image.image)
         {
-            debug!("Splash picture shown: {}", name.0);
+            let shown = time.elapsed() - time.delta() - start;
+            debug!(
+                "Splash picture shown after {} ms: {}",
+                shown.as_millis(),
+                name.0
+            );
         }
     }
 }
@@ -427,6 +441,31 @@ pub(crate) mod tests {
             advance(&mut app, 1);
             assert!(!has::<Splash>(&mut app));
         }
+    }
+
+    #[test]
+    fn escape_during_the_splash_alone_skips_without_pausing() {
+        let scratch = Scratch::new("splash-escape");
+        let mut app = loaded_home(&scratch);
+        uncover(&mut app);
+        advance(&mut app, 0);
+        assert!(has::<SplashReady>(&mut app));
+        assert!(!has::<Cover>(&mut app));
+
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        advance(&mut app, 0);
+        assert!(
+            app.world()
+                .resource::<Messages<bevy::input::keyboard::KeyboardInput>>()
+                .is_empty()
+        );
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        advance(&mut app, 400);
+        assert!(!has::<Splash>(&mut app));
+        assert_eq!(
+            *app.world().resource::<State<MatchPhase>>().get(),
+            MatchPhase::Running
+        );
     }
 
     #[test]

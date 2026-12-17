@@ -59,6 +59,7 @@ capture() {
     : > "$XAUTHORITY"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" \
         'display.reduce_motion = off' "$news" > "$settings"
+    # The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
     home="waitlog:^Home\scapture\sunlocked$:30 sleep:0.5 shot:$label-home"
     shots="$label $label-home"
     if [ "$label" = skip ]; then
@@ -68,8 +69,9 @@ capture() {
         steps="shot:$label waitlog:Splash\s(fading|closed\safter):30 shot:$label-fade $home"
         shots="$shots $label-fade"
     fi
+    # The picture log comes one presented frame early. 0.5 s covers frames up to 250 ms.
     "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" \
-        -r 'Splash picture shown: ' -i "$steps $quit"
+        -r 'Splash picture shown after ' -i "sleep:0.5 $steps $quit"
     log="$out/$label.log"
     cp "$out/game.log" "$log"
     grep -Fq "Display settings: file=$settings mode=windowed size=$size window=$size" "$log" &&
@@ -124,12 +126,9 @@ def check_picture(label, expected):
         sys.exit(f"Expected {expected} in {path}, mean errors {errors}")
 
 
-def check_skip(shown, elapsed, after_close):
-    if shown < 2000:
-        if elapsed >= 3000:
-            sys.exit(f"Early Home but Escape took {elapsed} ms to close the splash")
-    else:
-        print(f"Home shown at {shown} ms, skip timing inconclusive")
+def check_skip(duration, after_close):
+    if duration >= 2000:
+        sys.exit(f"Escape left the splash visible for {duration} ms after the picture appeared")
     if 'Home view: Rock City at tick' not in after_close:
         sys.exit("F3 did not switch views after Escape")
     with Image.open(out / f"{tag}-skip-home.png") as home:
@@ -145,21 +144,21 @@ for label, picture in [('rock-city', 'rock-city'), ('oriel-lakes', 'oriel-lakes'
     check_picture(label, picture)
     path = out / f'{label}.log'
     log = path.read_text()
-    picture_shown, = re.finditer(r'Splash picture shown: ([\w-]+)', log)
+    picture_shown, = re.finditer(r'Splash picture shown after (\d+) ms: ([\w-]+)', log)
     shown, = re.finditer(r'Home shown after (\d+) ms', log)
     closed, = re.finditer(r'Splash closed after (\d+) ms: ([\w-]+)', log)
-    if picture_shown[1] != picture or picture_shown.start() >= closed.start():
+    if picture_shown[2] != picture or picture_shown.start() >= closed.start():
         sys.exit(f'Expected {picture} before splash closure in {path}')
     if shown.start() >= closed.start() or closed[2] != picture:
         sys.exit(f'Expected Home followed by {picture} closing in {path}')
-    elapsed = int(closed[1])
+    duration = int(closed[1]) - int(picture_shown[1])
     if label == 'skip':
-        check_skip(int(shown[1]), elapsed, log[closed.end():])
+        check_skip(duration, log[closed.end():])
     else:
-        if elapsed < 3000:
+        if duration < 2600:
             sys.exit(f'Missing hold in {path}')
         saw_fade |= 'Splash fading' in log[shown.end():closed.start()]
-    print(f'{label} Home shown at {shown[1]} ms, {picture} closed at {elapsed} ms')
+    print(f'{label} Home shown at {shown[1]} ms, {picture} closed {duration} ms after appearing')
 if not saw_fade:
     sys.exit('No ordinary start logged a fade')
 PY

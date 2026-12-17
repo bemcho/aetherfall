@@ -49,6 +49,7 @@ chmod 700 "$launcher"
 # Ordinary Home has fixed yaw and pitch and no under-deck view. The deck can
 # occlude the tank. The zoom samples are framing evidence only. The near ones
 # are 12 wheel notches in from the 2,400 m stop, at 191 m.
+# The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
 steps='sleep:0.5 shot:opening
 scroll:-24 sleep:1 key:Down:1 sleep:0.3 key:Up:0.30 sleep:1 shot:hall-far
 scroll:12 sleep:1 shot:hall-near

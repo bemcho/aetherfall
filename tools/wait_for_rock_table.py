@@ -25,7 +25,7 @@ def wait_for_table(out):
     log = out / "game.log"
     while "Splash closed after" not in log.read_text(errors="replace"):
         time.sleep(0.05)
-    # Last logs closure before the uncovered frame is presented.
+    # The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
     earliest = time.time() + 0.5
     while not table_visible(out / "watch.jpg", earliest):
         time.sleep(0.25)
