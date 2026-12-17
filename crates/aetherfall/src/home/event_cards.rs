@@ -36,7 +36,7 @@ use super::{
 };
 use crate::{
     pause::pause_closed,
-    ui_theme::{ACTION_HEIGHT_PX, FirstLine, UiFont, UiTheme},
+    ui_theme::{ACTION_GAP_PX, ACTION_HEIGHT_PX, DIALOG_INSET_PX, FirstLine, UiFont, UiTheme},
     widgets::{self, Draggable, MODAL_LAYER, PANEL_MARGIN_PX, PANEL_PAD_PX, ui_rect},
 };
 
@@ -44,8 +44,7 @@ use crate::{
 const CARD_WIDTH_PX: f32 = 520.0;
 const CARD_MAX_WIDTH_PERCENT: f32 = 96.0;
 const CARD_MAX_HEIGHT_PERCENT: f32 = 96.0;
-const CARD_PAD_PX: f32 = 20.0;
-const CARD_GAP_PX: f32 = 12.0;
+const CARD_GAP_PX: f32 = ACTION_GAP_PX;
 const TITLE_PX: f32 = 24.0;
 const ROW_RULE_PX: f32 = 1.0;
 const ROW_GAP_PX: f32 = 6.0;
@@ -171,8 +170,8 @@ fn spawn_event_card(
     let column = commands.spawn((ChildOf(card), scrolling_column())).id();
     let body = event_body(&event.0, text);
     spawn_wrapped(commands, column, theme, body, UiTheme::PRIMARY_TEXT);
-    for row in &rows.0 {
-        spawn_choice_row(commands, column, theme, row);
+    for (index, row) in rows.0.iter().enumerate() {
+        spawn_choice_row(commands, column, theme, row, index == 0);
     }
     commands.entity(card).insert((event, rows));
 }
@@ -187,7 +186,7 @@ fn card_node() -> Node {
         max_height: Val::Percent(CARD_MAX_HEIGHT_PERCENT),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(CARD_GAP_PX),
-        padding: FirstLine::label_heading(TITLE_PX).padding(CARD_PAD_PX),
+        padding: FirstLine::label_heading(TITLE_PX).padding(DIALOG_INSET_PX),
         ..default()
     }
 }
@@ -225,13 +224,26 @@ fn pass_the_wheel_to_the_column(
 }
 
 /// A ruled row: the choice's button, and under it what the answer will do.
-fn spawn_choice_row(commands: &mut Commands, column: Entity, theme: &UiTheme, row: &ChoiceRow) {
+fn spawn_choice_row(
+    commands: &mut Commands,
+    column: Entity,
+    theme: &UiTheme,
+    row: &ChoiceRow,
+    first: bool,
+) {
+    // The column gap, rule and padding already separate the body from the button.
+    let extra = if first {
+        ACTION_HEIGHT_PX - 2. * CARD_GAP_PX - ROW_RULE_PX
+    } else {
+        0.
+    };
     let ruled = commands
         .spawn((
             ChildOf(column),
             Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(ROW_GAP_PX),
+                margin: UiRect::top(px(extra)),
                 padding: UiRect::top(Val::Px(CARD_GAP_PX)),
                 border: UiRect::top(Val::Px(ROW_RULE_PX)),
                 ..default()
@@ -712,8 +724,9 @@ mod tests {
                 let rows = parts(app, column).to_vec();
                 assert!(rows.len() > 1);
                 let last = parts(app, *rows.last().unwrap())[1];
-                for pair in rows.windows(2) {
+                for (index, pair) in rows.windows(2).enumerate() {
                     let hit = parts(app, pair[1])[0];
+                    let gap = if index == 0 { ACTION_HEIGHT_PX } else { 25. };
                     WindowCase {
                         name: id,
                         panel,
@@ -722,7 +735,7 @@ mod tests {
                         actions: face(app, hit),
                         last,
                     }
-                    .check(app, &[column]);
+                    .check_home(app, &[column], gap);
                 }
             }
         }
@@ -888,6 +901,20 @@ mod tests {
     fn inside(outer: Rect, inner: Rect) -> bool {
         let outer = outer.inflate(ROUNDING_PX);
         outer.contains(inner.min) && outer.contains(inner.max)
+    }
+
+    #[test]
+    fn event_walk_targets() {
+        let mut proof = Shown::with_the_card(FULL_VIEW, "proof-hall-failure");
+        let answers = proof.choice_rects();
+        let pay = answers[0];
+        assert!(pay.contains(Vec2::new(440., 360.)));
+        assert!(pay.contains(Vec2::new(640., 360.)));
+        assert!(answers[1].contains(Vec2::new(440., 452.)));
+        let mut small = Shown::with_the_card(SMALL_VIEW, "proof-hall-failure");
+        assert!(small.choice_rects()[1].contains(Vec2::new(160., 292.)));
+        let mut fever = Shown::with_the_card(FULL_VIEW, FEVER);
+        assert!(fever.choice_rects()[0].contains(Vec2::new(640., 255.)));
     }
 
     #[test]

@@ -40,8 +40,8 @@ use crate::{
     args::Flags,
     ui_feedback::{Interactive, Skin},
     ui_theme::{
-        CARD_INSET_PX, DIALOG_INSET_PX, FirstLine, PILL_RADIUS, SECTION_GAP_PX, SURFACE_BORDER_PX,
-        TITLE_TEXT_GAP_PX, UiFont, UiTheme, whole_rows,
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, CARD_INSET_PX, DIALOG_INSET_PX, FirstLine, PILL_RADIUS,
+        SECTION_GAP_PX, SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme, whole_rows,
     },
     widgets::{self, Draggable, TextStyle, WindowHeader},
 };
@@ -345,7 +345,11 @@ fn write_leads_card(commands: &mut Commands, look: &CardLook, root: Entity, card
                     TextStyle::WindowTitle,
                 ),
             ));
-            face.spawn((ScrollArea, scroll_column(), Pickable::default()))
+            let mut column = scroll_column();
+            if card.picked.is_some() {
+                column.margin.bottom = px(ACTION_HEIGHT_PX - ACTION_GAP_PX);
+            }
+            face.spawn((ScrollArea, column, Pickable::default()))
                 .with_children(|body| {
                     body.spawn(look.body(&card.subtitle));
                     body.spawn(look.quiet(look.text.line("leads_intro")));
@@ -2162,7 +2166,13 @@ mod panel_tests {
             app.update();
             let panel = only::<LeadsCard>(&mut app);
             let scroll = only::<ScrollArea>(&mut app);
-            let pick = all::<PickButton>(&mut app)[0];
+            let pick = all::<PickButton>(&mut app)
+                .into_iter()
+                .max_by_key(|&id| rect_on_screen(&app, id).center().x as i32)
+                .unwrap();
+            if size == crate::widgets::ui_fixtures::SCREEN {
+                assert!(rect_on_screen(&app, pick).contains(Vec2::new(873., 500.)));
+            }
             WindowCase {
                 name: "Trial",
                 panel,
@@ -2171,7 +2181,7 @@ mod panel_tests {
                 actions: face(&app, pick),
                 last: *parts(&app, scroll).last().unwrap(),
             }
-            .check(&mut app, &[scroll]);
+            .check_home(&mut app, &[scroll], ACTION_GAP_PX);
 
             click(&mut app, pick);
             app.update();
@@ -2186,7 +2196,10 @@ mod panel_tests {
                 actions: button,
                 last: button,
             }
-            .check(&mut app, &[scroll]);
+            .check_home(&mut app, &[scroll], ACTION_HEIGHT_PX);
+            if size == crate::widgets::ui_fixtures::SCREEN {
+                assert!(rect_on_screen(&app, close).contains(Vec2::new(640., 560.)));
+            }
 
             let mut app = layout_app(after_the_proof(test_pack()), test_pack(), size);
             app.insert_resource(bevy::ui::UiScale(scale));
@@ -2253,7 +2266,10 @@ mod panel_tests {
             inside(screen, rect_on_screen(&app, close));
             let title = header_of(&mut app, root);
             inside(screen, rect_on_screen(&app, title));
-            check_gaps(&app, root, 12.0);
+            let body = only::<ScrollArea>(&mut app);
+            let body = rect_on_screen(&app, body);
+            near(body.min.y - rect_on_screen(&app, title).max.y, 12.);
+            near(rect_on_screen(&app, close).min.y - body.max.y, 44.);
         }
     }
 

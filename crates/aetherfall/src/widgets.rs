@@ -988,6 +988,21 @@ pub(crate) mod ui_fixtures {
         top + ink
     }
 
+    fn check_frame(app: &App, panel: Entity, name: &str) -> UVec2 {
+        let size = app
+            .world()
+            .get::<ComputedUiRenderTargetInfo>(panel)
+            .unwrap()
+            .physical_size();
+        let view = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+        let frame = physical(app, panel);
+        assert!(
+            view.contains(frame.min) && view.contains(frame.max),
+            "{name} {frame:?} outside {view:?}"
+        );
+        size
+    }
+
     pub(crate) struct WindowCase {
         pub name: &'static str,
         pub panel: Entity,
@@ -998,6 +1013,38 @@ pub(crate) mod ui_fixtures {
     }
 
     impl WindowCase {
+        /// Check the resting slot, even if the button face lifts on focus.
+        pub(crate) fn check_home(&self, app: &mut App, scroll: &[Entity], expected_gap: f32) {
+            use crate::ui_theme::DIALOG_INSET_PX;
+
+            let frame = physical(app, self.panel);
+            let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
+            let scale = panel.inverse_scale_factor();
+            let border = panel.border();
+            let padding = panel.padding();
+            for side in [padding.min_inset.x, padding.max_inset.x] {
+                assert!(
+                    (side * scale - DIALOG_INSET_PX).abs() <= 1.,
+                    "{}",
+                    self.name
+                );
+            }
+            let size = check_frame(app, self.panel, self.name);
+            let top = (first_edge(app, self.first) - frame.min.y - border.min_inset.y) * scale;
+            self.check(app, scroll);
+            let bottom =
+                (frame.max.y - border.max_inset.y - physical(app, self.last).max.y) * scale;
+            let hit = app.world().get::<ChildOf>(self.actions).unwrap().parent();
+            let gap = rect_on_screen(app, hit).min.y - rect_on_screen(app, self.content).max.y;
+            assert!(
+                (top - DIALOG_INSET_PX).abs() <= 1.
+                    && (bottom - DIALOG_INSET_PX).abs() <= 1.
+                    && (gap - expected_gap).abs() <= 1.,
+                "{} {size:?} top={top} gap={gap} bottom={bottom}",
+                self.name
+            );
+        }
+
         pub(crate) fn check(&self, app: &mut App, scroll: &[Entity]) {
             WindowInsets {
                 name: self.name,
@@ -1024,6 +1071,7 @@ pub(crate) mod ui_fixtures {
         // These windows close from the header. The lower edge belongs to
         // the viewport, even when its contents are taller than the window.
         pub(crate) fn header(app: &App, name: &'static str, panel: Entity, close: Entity) -> Self {
+            check_frame(app, panel, name);
             let frame = parts(app, panel);
             let button = face(app, close);
             Self {

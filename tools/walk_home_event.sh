@@ -30,15 +30,13 @@ hash_on_line() {
     sed -n "s|^.*$2 hash \([0-9a-f]\{16\}\).*\$|\1|p" "$1" | head -n 1
 }
 
-# The card is centred in the window and 520 px wide (event_cards.rs card_node). From its top edge:
-# border 1, padding 20, the title's line 28.8 (24 px at Bevy's line height of 1.2), gap 12, the body's
-# two lines 33.6; then each row is gap 12, rule 1, padding 12, a button of 44, gap 6 and one line of
-# detail 16.8. With the lower edge's 21 the card is 300 px high, so it starts 150 px above the middle
-# and its two buttons are centred 8 px above the middle and 84 px below it. A body of one line or three
-# moves them by 8.4 px, which stays on the button. Each button fills the card's width, and 200 px left
-# of the middle is on it even if it does not. 720x400 leaves the card 384 px, so it does not scroll.
-pay_dy=-8
-lose_days_dy=84
+# The 520 px Proof Hall card is centred. From the top to the first button centre,
+# allow 1 border, 19 above the title box (24 to ink), 28.8 title, 12 gap, 33.6 body,
+# 44 to the first button including its rule, and half the button (22). The card
+# is about 322 px tall, so aim at mid-height. The next centre is 44 + 6 + 16.8
+# + 12 + 1 + 12 lower. Both rows fit at 720x400 and extend 235 px each side.
+pay_dy=0
+lose_days_dy=92
 button_dx=-200
 
 # Plays run $1 in a window of $2x$3 and answers with choice $4, whose button is $5 px below the middle.

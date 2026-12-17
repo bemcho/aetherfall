@@ -28,15 +28,15 @@ weather_tag=898:251       # First tag below the question title at 1280x720.
 tile_x=898 tile_y=212     # Drag from the title, clear of the tag buttons.
 target_x=764 target_y=151 # Bench 1 in the fixed header.
 lead_2_pick=873:500       # library.rs spawn_lead: right Pick, x 667-1078, y 478-522
-leads_close=640:547       # library.rs write_leads_card: full-width Close after picking, x 185-1095, y 525-569
+leads_close=640:560       # Full-width Close, 44 px below the picked lead notice.
 proved_line=1100:177      # hud.rs spawn_proved_line: two lines under "Tide tables: posted", y 161-193
 abstract_button=830:544   # library.rs spawn_folded_abstract: test:c1's page, x 431-1229, y 522-566
 source_link=465:380       # library.rs spawn_source_link: at the end of test:c1's page, x 431-699, y about 372-388
 library_close=1188:97     # library.rs spawn_library_heading: top right Close, x 1147-1229, y 75-119
 library_marker=479:183    # table.ron library_marker; the label in rock-preview-home-start.png
 # The event cards' first choices; walk_home_event.sh and walk_home_free_use.sh tell how they come to y.
-pay_for_the_repair=640:352 # the Proof Hall's card: y 330-374
-send_the_courier=640:248   # the Fever's card: centred between y 235 and 261, as its texts wrap
+pay_for_the_repair=640:360 # Proof Hall, first choice at mid-height
+send_the_courier=640:255   # Fever, first of four choices with wrapping details
 
 # test_pack()'s draw on the save's age seed 1 (af_home tests/question.rs), and Lead 2's page.
 leads='test:w2 test:c1'
