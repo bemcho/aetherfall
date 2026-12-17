@@ -2630,7 +2630,10 @@ mod tests {
         ids::BenchId,
         jobs::JobChoice,
         ledger::DiscoveryState,
-        testkit::{act, close, from_state, home, refusal, run_to_tick, state_of, to_covenant},
+        testkit::{
+            act, close, from_state, home, quiet_answer, refusal, run_quietly_to_tick, run_to_tick,
+            state_of, to_covenant,
+        },
         time::{dawn_of, dusk_of},
     };
     use af_sim::{fixed::aether, ids::Faction};
@@ -3156,11 +3159,19 @@ mod tests {
         app
     }
 
-    /// Day 16 on `pack` after the People Say, run to the dusk of `day`.
+    /// Day 16 on `pack` after the People Say, run to the dusk of `day`. The events on the way get
+    /// their quiet answers, as in every run here that passes the dawn of day 19.
     fn after_the_say_at_dusk(pack: Option<SlicePack>, day: af_home::time::Day) -> HomeSim {
         let mut sim = day16(pack);
-        run_to_tick(&mut sim, dusk_of(day));
+        run_quietly_to_tick(&mut sim, dusk_of(day));
         sim
+    }
+
+    /// Sends the open event card its quiet answer, as a press on the card does.
+    fn answer_the_event_quietly(app: &mut App) {
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        let answer = quiet_answer(&game.sim).expect("an event card is open");
+        game.outbox.push(answer);
     }
 
     fn assign_on(sim: &mut HomeSim, bench: BenchId, job: JobChoice) {
@@ -3180,7 +3191,7 @@ mod tests {
         let mut sim = after_the_say_at_dusk(None, 16);
         run_to_tick(&mut sim, dusk_of(16) + 1);
         assign_on(&mut sim, BenchId(0), ready_fallow_trim()); // 5 bench-days: the dusk of day 21
-        run_to_tick(&mut sim, tick);
+        run_quietly_to_tick(&mut sim, tick);
         let mut state = state_of(&sim);
         state.ledger.prompts.push(Prompt::Say);
         from_state(sim.data().clone(), sim.setup().clone(), state)
@@ -3283,6 +3294,8 @@ mod tests {
             assert_eq!(count::<BenchPanelCard>(&mut app), 0);
 
             app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+            reach_tick(&mut app, dawn_of(24) + 1);
+            answer_the_event_quietly(&mut app);
             reach_tick(&mut app, dusk_of(25) + 1); // Fallow Trim takes 5 bench-days
             frames(&mut app, 2);
             assert_eq!(count::<BenchPanelCard>(&mut app), 1);
@@ -3354,9 +3367,9 @@ mod tests {
     fn two_jobs_ending_at_one_dusk_reopen_one_bench_panel() {
         let mut sim = day16(Some(test_pack()));
         ask(&mut sim, "weather"); // 10 bench-days: ends at the dusk of day 25
-        run_to_tick(&mut sim, dusk_of(20) + 1);
+        run_quietly_to_tick(&mut sim, dusk_of(20) + 1);
         assign_on(&mut sim, BenchId(1), ready_fallow_trim()); // 5 bench-days: the same dusk
-        run_to_tick(&mut sim, dusk_of(25));
+        run_quietly_to_tick(&mut sim, dusk_of(25));
         let mut app = app_over_the_dusk_of(sim, 25);
         assert_eq!(count::<BenchPanelCard>(&mut app), 1);
         let lines = texts_under::<BenchPanelCard>(&mut app);
@@ -3392,9 +3405,9 @@ mod tests {
         // The lamp goes out at the dawn of day 31; Bench 2's nets round ends at its dusk.
         let mut sim = home();
         to_covenant(&mut sim, Area::People, close(Faction::Tidewardens));
-        run_to_tick(&mut sim, dawn_of(22));
+        run_quietly_to_tick(&mut sim, dawn_of(22));
         assign_on(&mut sim, BenchId(1), JobChoice::MendingNets);
-        run_to_tick(&mut sim, dusk_of(31));
+        run_quietly_to_tick(&mut sim, dusk_of(31));
         assert!(free_use_open(&sim));
         let mut app = app_over_the_dusk_of(sim, 31);
         assert_eq!(count::<BenchPanelCard>(&mut app), 1);
@@ -3813,8 +3826,9 @@ mod tests {
             "Aims",
             "Hearth 58 or more: 57, missed",
             "Guard 60 or more: 61, met",
-            "300 Aether in the purse: 1065, met",
-            "Aether: 1065",
+            // The staged save has paid the 120 of the quiet answers (V2 L1570 to L1576).
+            "300 Aether in the purse: 945, met",
+            "Aether: 945",
             "A question asked and answered: missed",
             "Age seed: 0x0000000000000001",
         ] {
