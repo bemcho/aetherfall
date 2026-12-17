@@ -1600,16 +1600,36 @@ mod tests {
         }
     }
 
+    fn line_center_y(app: &App, entity: Entity) -> f32 {
+        let layout = app
+            .world()
+            .get::<bevy::text::TextLayoutInfo>(entity)
+            .unwrap();
+        rect_on_screen(app, entity).min.y + layout.size.y / 2.0
+    }
+
     fn assert_settings_rows(app: &App, rows: &[Entity], gap: f32) {
         for &row in rows {
             assert_row_text(app, row, rect_on_screen(app, row));
-            if let [_, _, group] = children_of(app, row) {
-                let controls = children_of(app, *group);
-                assert!(matches!(controls.len(), 2 | 3));
+            if let &[_, label, group] = children_of(app, row) {
+                let controls = children_of(app, group);
+                let (value, height) = match *controls {
+                    [value, _] => (value, 36.0),
+                    [_, value, _] => (value, 38.0),
+                    _ => panic!("unexpected controls {controls:?}"),
+                };
+                assert_eq!(rect_on_screen(app, row).height(), height);
+                let label_y = line_center_y(app, label);
+                let value_y = line_center_y(app, value);
                 for pair in controls.windows(2) {
                     let left = rect_on_screen(app, pair[0]);
                     let right = rect_on_screen(app, pair[1]);
                     assert_eq!(right.min.x - left.max.x, gap);
+                    let button = if pair[0] == value { pair[1] } else { pair[0] };
+                    let face = children_of(app, button)[0];
+                    let center = rect_on_screen(app, face).center().y;
+                    assert!((label_y - center).abs() <= 1.0, "{label_y} vs {center}");
+                    assert!((value_y - center).abs() <= 1.0, "{value_y} vs {center}");
                 }
             }
         }
@@ -1666,7 +1686,7 @@ mod tests {
         let rows = if let &[viewport, _] = parts {
             let rows = children_of(app, children_of(app, viewport)[0]);
             let edge = rect_on_screen(app, viewport).max.y;
-            assert!(edge <= apply.min.y);
+            assert_eq!(apply.min.y - edge, gap);
             if tab == "Controls" {
                 assert!(
                     rows.iter().any(|&row| {

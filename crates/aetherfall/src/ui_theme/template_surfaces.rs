@@ -18,7 +18,7 @@ use super::{
 };
 
 const LIST_CLEARANCE_PX: f32 = super::LIFT_PX + super::FOCUS_RING_PX + super::FOCUS_RING_OFFSET_PX;
-// The clip extends past the list by LIST_CLEARANCE_PX. Leave the sixth binding partly hidden.
+// Leave the sixth binding partly hidden above the footer gap.
 const PAGE_HEIGHT: Val = Val::Px(496.0);
 const PAGE_MAX_HEIGHT: Val = Val::Percent(98.0);
 const MIN_WINDOW_HEIGHT_FOR_FIXED_PAGE_PX: f32 = 390.0;
@@ -213,6 +213,7 @@ struct SettingsLayout<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     nodes: Query<'w, 's, &'static mut Node>,
     fonts: Query<'w, 's, (Option<&'static Text>, &'static mut TextFont)>,
+    transforms: Query<'w, 's, &'static UiTransform>,
     heights: Query<'w, 's, &'static LineHeight>,
 }
 
@@ -324,8 +325,9 @@ impl SettingsLayout<'_, '_> {
                     self.nodes.get_many_mut([viewport, list, footer])
                 && actions.margin.top != Val::Auto
             {
-                // Extend the clip for the raised focus ring without moving either end row.
-                view.margin = UiRect::vertical(px(-LIST_CLEARANCE_PX));
+                // Keep the first row in place and stop the clip one gap above Apply.
+                view.margin = UiRect::top(px(-LIST_CLEARANCE_PX));
+                view.flex_grow = 1.0;
                 list.padding = UiRect::vertical(px(LIST_CLEARANCE_PX));
                 actions.padding = UiRect::ZERO;
                 actions.margin.top = Val::Auto;
@@ -339,16 +341,38 @@ impl SettingsLayout<'_, '_> {
     }
 
     fn control_spacing(&mut self, body: Entity) {
-        let style = &self.style;
-        let template_gap = px(style.font_size / 2.0);
-        if template_gap == px(style.row_gap) {
-            return;
-        }
-        for entity in self.children.iter_descendants(body) {
-            if let Ok(mut node) = self.nodes.get_mut(entity)
-                && node.column_gap == template_gap
-            {
-                node.column_gap = px(style.row_gap);
+        let gap = px(self.style.row_gap);
+        for row in self.children.iter_descendants(body) {
+            let Ok(&[_, label, group]) = self.children.get(row).map(Deref::deref) else {
+                continue;
+            };
+            let Ok([mut line, mut right]) = self.nodes.get_many_mut([row, group]) else {
+                continue;
+            };
+            if line.justify_content != JustifyContent::SpaceBetween {
+                continue;
+            }
+            if line.align_items != AlignItems::Center {
+                line.align_items = AlignItems::Center;
+            }
+            if right.align_items != AlignItems::Center || right.column_gap != gap {
+                right.align_items = AlignItems::Center;
+                right.column_gap = gap;
+            }
+
+            // The template lifts the row ink on focus. Let button faces follow it
+            // while keeping their hit areas fixed and their own press motion intact.
+            let (Ok(ink), Ok(controls)) = (self.transforms.get(label), self.children.get(group))
+            else {
+                continue;
+            };
+            for &control in controls {
+                if let Ok(&[face]) = self.children.get(control).map(Deref::deref)
+                    && let Ok(mut node) = self.nodes.get_mut(face)
+                    && node.top != ink.translation.y
+                {
+                    node.top = ink.translation.y;
+                }
             }
         }
     }
