@@ -308,7 +308,8 @@ impl<'a> Stage<'a> {
         }
         let rho_um = self.rho_um(theta_mdeg);
         let edge_um = self.edge_um(theta_mdeg, rho_um);
-        (r_um <= edge_um).then(|| self.plinth_level((x_um, y_um), r_um, rho_um, edge_um))
+        (r_um <= edge_um)
+            .then(|| self.plinth_level((x_um, y_um), (theta_mdeg, r_um), rho_um, edge_um))
     }
 
     /// The height and region at the point `at_um`, `r_um` from the centre where the outline is
@@ -316,12 +317,12 @@ impl<'a> Stage<'a> {
     fn plinth_level(
         &self,
         at_um: (i32, i32),
-        r_um: i32,
+        (theta_mdeg, r_um): (i32, i32),
         rho_um: i32,
         edge_um: i32,
     ) -> (i32, Region) {
         let steps = &self.data.steps;
-        let risers = 1..=self.spec.tier;
+        let mut risers = 1..=self.spec.tier;
         let climbed = |riser: u8| self.climbed_pm(riser, r_um, rho_um);
         let risers_um: i32 = risers
             .clone()
@@ -336,8 +337,14 @@ impl<'a> Stage<'a> {
             };
             return (floor + relief.height_10um, region);
         }
-        let started = risers.filter(|&riser| climbed(riser) > 0).count() as i32;
-        (floor, self.plinth_region(started, r_um, edge_um))
+        let region = if risers.any(|riser| climbed(riser) > 0) {
+            Region::Step
+        } else if self.glows_at(theta_mdeg, r_um, rho_um, edge_um) {
+            Region::EdgeGlow
+        } else {
+            Region::Tread
+        };
+        (floor, region)
     }
 
     /// The half of the crown holding `at_um` and what that half stands above its floor there,
@@ -362,21 +369,19 @@ impl<'a> Stage<'a> {
         (inside * i64::from(PER_MILLE) / run).clamp(0, i64::from(PER_MILLE)) as i32
     }
 
-    /// The region of a sample below the crown.
-    fn plinth_region(&self, risers: i32, r_um: i32, edge_um: i32) -> Region {
-        if risers > 0 {
-            Region::Step
-        } else if self.glows_at(r_um, edge_um) {
-            Region::EdgeGlow
-        } else {
-            Region::Tread
-        }
-    }
-
     /// The EdgeGlow band glows blue on Relic and carries black paint on Story.
-    fn glows_at(&self, r_um: i32, edge_um: i32) -> bool {
-        let fiction = matches!(self.spec.kind, TallyKind::Relic | TallyKind::Story);
-        fiction && r_um + self.data.kind_edge.glow_band_um >= edge_um
+    fn glows_at(&self, theta_mdeg: i32, r_um: i32, rho_um: i32, edge_um: i32) -> bool {
+        let rules = &self.data.kind_edge;
+        let reach_um = r_um + rules.glow_band_um;
+        match self.spec.kind {
+            TallyKind::Real | TallyKind::Braid => false,
+            TallyKind::Relic => reach_um >= edge_um,
+            TallyKind::Story => {
+                reach_um >= edge_um
+                    || (reach_um >= rho_um - rules.story_depth_um
+                        && outline::in_front_notch_band(theta_mdeg, r_um, rules))
+            }
+        }
     }
 
     // The items on the plinth (steps 4 to 7 of the plan).
@@ -1387,6 +1392,95 @@ mod tests {
                     distance_squared >= MIN_NOTCH_CLEARANCE_UM.pow(2),
                     "{field:?} {count} dots: item ({ix}, {iy}), notch ({x}, {y}) µm"
                 );
+            }
+        }
+    }
+
+    fn samples_near_front_notches(stage: &Stage, grid: &HeightField) -> BTreeSet<usize> {
+        const RANGE_UM: i32 = 500;
+        let reach = RANGE_UM / STEP_UM;
+        let mut nearby = BTreeSet::new();
+        for at in front_notch_samples(stage, grid) {
+            let (x, y) = sample_um(grid, at);
+            for dx in -reach..=reach {
+                for dy in -reach..=reach {
+                    let (dx, dy) = (dx * STEP_UM, dy * STEP_UM);
+                    if dx * dx + dy * dy <= RANGE_UM.pow(2) {
+                        nearby.insert(index_at_um(grid, (x + dx, y + dy), STEP_UM));
+                    }
+                }
+            }
+        }
+        nearby
+    }
+
+    #[test]
+    fn story_front_notches_have_a_continuous_black_band_on_every_field() {
+        let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
+        let casting = cast_for("test:band");
+        let grid = bare_tread(&data);
+        let rules = &data.kind_edge;
+        for field in FIELDS {
+            let spec = plain(field, 3, TallyKind::Story);
+            let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
+            let plinth = stage.plinth();
+            let mut painted = 0;
+            let mut beyond_band = 0;
+            for at in samples_near_front_notches(&stage, &grid) {
+                let region = plinth.region[at];
+                if matches!(
+                    region,
+                    Region::Outside | Region::Step | Region::Crown { .. }
+                ) {
+                    continue;
+                }
+                let (x, y) = sample_um(&grid, at);
+                let (theta, r) = outline::polar_um(x, y);
+                // On steep COM and BIO rays a 500 µm move can cross more than
+                // 600 µm of radial depth. Keep those samples on the tread.
+                if stage.rho_um(theta) - r > rules.story_depth_um + rules.glow_band_um {
+                    beyond_band += 1;
+                    assert_eq!(region, Region::Tread, "{field:?} ({x}, {y})");
+                } else {
+                    painted += 1;
+                    assert_eq!(region, Region::EdgeGlow, "{field:?} ({x}, {y})");
+                }
+            }
+            assert!(painted > 0, "{field:?} missing front notch band");
+            let expected = match field {
+                Field::COM => 298,
+                Field::BIO => 28,
+                _ => 0,
+            };
+            assert_eq!(beyond_band, expected, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn story_paints_only_the_band_beside_the_notch_and_between_notches() {
+        let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
+        let casting = cast_for("test:band");
+        let spec = plain(Field::PHY, 3, TallyKind::Story);
+        let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
+        let sample = |angle, inset| stage.plinth_at(outline::unit_um(angle, CIRCLE_UM - inset));
+        assert_eq!(sample(270_000, 4_000), Some((TREAD, Region::Tread)));
+        assert_eq!(sample(270_000, 600), Some((TREAD, Region::EdgeGlow)));
+        assert_eq!(sample(270_000, 601), Some((TREAD, Region::Tread)));
+        // At 24 mm radius, 1.4° and 1.5° from the 216° side span 586 and 628 µm.
+        assert_eq!(sample(217_400, 1_000), Some((TREAD, Region::EdgeGlow)));
+        assert_eq!(sample(217_500, 1_000), Some((TREAD, Region::Tread)));
+    }
+
+    #[test]
+    fn relic_keeps_its_radial_band_at_story_notch_angles() {
+        let (data, glyphs) = (StepA::builtin(), Glyphs::builtin());
+        let casting = cast_for("test:band");
+        let spec = plain(Field::PHY, 3, TallyKind::Relic);
+        let stage = Stage::new(&spec, &casting, &owner(), &data, &glyphs);
+        for centre in data.kind_edge.story_centres_mdeg {
+            for angle in [centre - 6_000, centre, centre + 6_000] {
+                let point = outline::unit_um(angle, stage.edge_um(angle, CIRCLE_UM) - 700);
+                assert_eq!(stage.plinth_at(point), Some((TREAD, Region::Tread)));
             }
         }
     }
