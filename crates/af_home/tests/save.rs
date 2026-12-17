@@ -1,16 +1,21 @@
 //! The one save file (M13 Task 7, HA 3.16): it reloads to the same hash, holds every V2 field,
-//! is written whole, and refuses saves of another format, game or data.
+//! is written whole, outlives a change of the rules' numbers, and refuses saves of another format,
+//! game or pack and those that the loaded rules do not fit.
 
-use af_cards::use_row::Area;
+use af_cards::{testkit::test_pack, use_row::Area};
 use af_home::{
     command::{HomeAction, Prompt},
     data::HomeData,
+    events::ScriptedEvent,
+    ids::{BenchId, PlotId, ProjectId},
+    jobs::JobChoice,
     save::{SaveFile, read_save, save_text, write_save},
     sim::HomeSim,
     testkit,
-    time::{TICKS_PER_DAY, dawn_of, dusk_of},
-    trace::run_to_block,
+    time::{Day, TICKS_PER_DAY, dawn_of, dusk_of},
+    trace::{HomeLog, run_log, run_to_block},
 };
+use af_sim::{ids::Faction, trace::read_fixture};
 use std::path::{Path, PathBuf};
 
 /// An empty scratch folder path for `test` under the system's temporary folder. The folder is
@@ -149,20 +154,6 @@ fn the_save_holds_every_v2_field() {
 }
 
 #[test]
-fn a_save_from_other_data_is_refused_naming_both_hashes() {
-    let sim = testkit::home();
-    let mut save = sim.save();
-    save.data_hash ^= 1;
-    let data = HomeData::builtin().unwrap();
-    let e = refusal(data.clone(), save.clone());
-    assert!(
-        e.contains(&format!("{:016x}", save.data_hash))
-            && e.contains(&format!("{:016x}", data.hash())),
-        "{e}"
-    );
-}
-
-#[test]
 fn a_save_of_another_format_or_game_is_refused() {
     let sim = testkit::home();
     let data = HomeData::builtin().unwrap();
@@ -220,4 +211,383 @@ fn a_missing_or_truncated_save_names_its_path() {
     std::fs::write(&truncated, &text[..40]).unwrap();
     let e = read_save(&truncated).unwrap_err();
     assert!(e.contains(&truncated.display().to_string()), "{e}");
+}
+
+/// `data/home` copied to a scratch folder with `old` in `home.ron` replaced by `new`, and loaded.
+fn scratch_rules(test: &str, old: &str, new: &str) -> HomeData {
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/home");
+    let dir = scratch(test);
+    let copy = dir.join("home");
+    std::fs::create_dir_all(&copy).unwrap();
+    for file in ["tree_pla.ron", "pattern_book.ron", "events.ron"] {
+        std::fs::copy(shipped.join(file), copy.join(file)).unwrap();
+    }
+    let home = std::fs::read_to_string(shipped.join("home.ron")).unwrap();
+    assert!(home.contains(old), "home.ron must contain {old:?}");
+    std::fs::write(copy.join("home.ron"), home.replacen(old, new, 1)).unwrap();
+    HomeData::from_dir(&dir).unwrap()
+}
+
+/// The builtin rules changed by `edit`.
+fn rules_with(edit: impl FnOnce(&mut HomeData)) -> HomeData {
+    let builtin = HomeData::builtin().unwrap();
+    let mut rules = builtin.clone();
+    edit(&mut rules);
+    assert_ne!(rules, builtin, "the edit changed no rule");
+    rules
+}
+
+fn event_of<'a>(rules: &'a mut HomeData, id: &str) -> &'a mut ScriptedEvent {
+    let mut events = rules.events.iter_mut();
+    events
+        .find(|event| event.id == id)
+        .expect("a shipped event")
+}
+
+fn rules_without_use(use_id: &str) -> HomeData {
+    rules_with(|rules| {
+        for entry in &mut rules.tree {
+            entry.uses.retain(|row| row.id != use_id);
+        }
+    })
+}
+
+fn rules_with_event_on(id: &str, day: Day) -> HomeData {
+    rules_with(|rules| event_of(rules, id).day = day)
+}
+
+fn load(rules: HomeData, save: SaveFile) -> HomeSim {
+    HomeSim::from_save(rules, save, None).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Long Count proved and People filed at the dusk of day 10, before the rival answers.
+fn filed_on_day_10() -> HomeSim {
+    let mut sim = testkit::home();
+    testkit::start_day1(&mut sim);
+    testkit::run_to_tick(&mut sim, dusk_of(10) + 1);
+    act_accepted(&mut sim, HomeAction::FileTender { area: Area::People });
+    sim
+}
+
+/// Day 16 under a 30-day covenant for People, with Open Almanac set.
+fn covenant_on_day_16() -> HomeSim {
+    let mut sim = testkit::home();
+    let won = testkit::carried(Faction::Tidewardens);
+    testkit::to_covenant(&mut sim, Area::People, won);
+    sim
+}
+
+/// The card of the event of day 19, the Proof Hall's, holds the clock.
+fn proof_hall_card_open() -> HomeSim {
+    let mut sim = covenant_on_day_16();
+    testkit::run_to_tick(&mut sim, dawn_of(19) + 1);
+    assert!(sim.blocked());
+    sim
+}
+
+/// Day 20, the Proof Hall's card answered with "pay".
+fn proof_hall_answered() -> HomeSim {
+    let mut sim = proof_hall_card_open();
+    testkit::run_quietly_to_tick(&mut sim, dawn_of(20) + 1);
+    sim
+}
+
+/// Plays a Month that stands before the dusk of day 10 to its close, and closes it.
+fn play_from_the_proof_to_the_close(sim: &mut HomeSim) {
+    testkit::run_to_tick(sim, dusk_of(10) + 1);
+    act_accepted(sim, HomeAction::FileTender { area: Area::People });
+    run_to_block(sim, TICKS_PER_DAY * 5);
+    act_accepted(sim, HomeAction::GoToWeighing);
+    run_to_block(sim, TICKS_PER_DAY);
+    let won = testkit::carried(Faction::Tidewardens);
+    act_accepted(sim, HomeAction::RecordWeighing(won));
+    act_accepted(sim, HomeAction::Dismiss(Prompt::Say));
+    testkit::run_to_close(sim);
+    act_accepted(sim, HomeAction::CloseMonth);
+}
+
+#[test]
+fn a_save_made_with_other_numbers_loads_as_it_was_and_plays_to_its_close() {
+    let mut sim = testkit::home();
+    testkit::start_day1(&mut sim);
+    act_accepted(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
+    testkit::run_to_tick(&mut sim, dawn_of(8) + 77);
+    let rules = scratch_rules("other_numbers", "pays_aether: 60", "pays_aether: 75");
+    let mut back = load(rules, sim.save());
+    assert_eq!(
+        (back.tick(), back.state_hash()),
+        (sim.tick(), sim.state_hash())
+    );
+    play_from_the_proof_to_the_close(&mut back);
+    assert!(back.ledger().closed && back.summary().is_some());
+}
+
+#[test]
+fn a_save_tells_whether_it_was_made_with_other_rules() {
+    let save = testkit::home().save();
+    let other = rules_with(|rules| rules.shelf.aether += 1);
+    assert!(!save.made_with_other_rules(&HomeData::builtin().unwrap()));
+    assert!(save.made_with_other_rules(&other));
+    let saved_again = load(other.clone(), save).save();
+    assert!(!saved_again.made_with_other_rules(&other));
+}
+
+#[test]
+fn a_running_job_keeps_its_own_length_when_the_rules_shorten_it() {
+    let mut sim = testkit::home();
+    testkit::start_day1(&mut sim);
+    testkit::run_to_tick(&mut sim, dawn_of(8));
+    let shorter = rules_with(|rules| {
+        rules.jobs.mending_nets.bench_days = 4;
+        rules.jobs.mending_nets.tables_bench_days = 4;
+    });
+    let mut back = load(shorter, sim.save());
+    let nets = back.ledger().projects[&ProjectId(1)].clone();
+    assert_eq!((nets.done, nets.needed), (7, 10));
+    testkit::run_to_tick(&mut back, dusk_of(10));
+    assert_eq!(back.ledger().nets_rounds, 0);
+    testkit::act_nothing(&mut back);
+    assert_eq!(back.ledger().nets_rounds, 1);
+}
+
+#[test]
+fn an_event_moved_to_a_day_already_past_is_not_held() {
+    let mut sim = covenant_on_day_16();
+    testkit::run_to_tick(&mut sim, dawn_of(18) + 1);
+    let mut back = load(rules_with_event_on("proof-hall-failure", 17), sim.save());
+    testkit::run_to_close(&mut back);
+    let answered = back.ledger().events_done.iter();
+    assert_eq!(
+        answered.map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        [
+            "fever-on-a-terrace",
+            "mist-net-tear",
+            "lantern-bloom",
+            "old-script-found"
+        ]
+    );
+}
+
+#[test]
+fn a_discovery_the_save_does_not_know_yet_starts_as_in_a_new_month() {
+    let before_storm_salt = rules_with(|rules| rules.tree.retain(|entry| entry.id != "PLA-2d"));
+    let setup = testkit::home().setup().clone();
+    let old = testkit::home_with(before_storm_salt, setup, None);
+    assert!(!old.ledger().discoveries.contains_key("PLA-2d"));
+    let back = load(HomeData::builtin().unwrap(), old.save());
+    assert_eq!(back.ledger(), testkit::home().ledger());
+}
+
+#[test]
+fn a_save_is_refused_naming_the_discovery_the_rules_lost() {
+    let rules = rules_with(|rules| rules.tree.retain(|entry| entry.id != "PLA-2d"));
+    assert_eq!(
+        refusal(rules, testkit::home().save()),
+        "the save holds discovery PLA-2d, which this game does not have"
+    );
+}
+
+#[test]
+fn a_save_is_refused_naming_the_use_the_rules_lost() {
+    let mut sim = covenant_on_day_16();
+    let ready_fallow_trim = HomeAction::Assign {
+        bench: BenchId(0),
+        job: JobChoice::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
+        },
+    };
+    act_accepted(&mut sim, ready_fallow_trim);
+    // Built by the Say, being readied on Bench 1, and named by the rival's Tender alone.
+    for use_id in ["PLA-2c.People", "PLA-2c.Planet", "PLA-2c.Science"] {
+        assert_eq!(
+            refusal(rules_without_use(use_id), sim.save()),
+            format!("the save holds use {use_id}, which this game does not have")
+        );
+    }
+}
+
+#[test]
+fn a_save_is_refused_naming_the_event_the_rules_lost() {
+    for sim in [proof_hall_card_open(), proof_hall_answered()] {
+        let rules = rules_with(|rules| rules.events.retain(|e| e.id != "proof-hall-failure"));
+        assert_eq!(
+            refusal(rules, sim.save()),
+            "the save holds event proof-hall-failure, which this game does not have"
+        );
+    }
+}
+
+#[test]
+fn a_save_is_refused_naming_the_choice_the_rules_lost() {
+    let rules = rules_with(|rules| {
+        let choices = &mut event_of(rules, "proof-hall-failure").choices;
+        choices.retain(|choice| choice.id != "pay");
+    });
+    assert_eq!(
+        refusal(rules, proof_hall_answered().save()),
+        "the save holds choice pay of event proof-hall-failure, which this game does not have"
+    );
+}
+
+#[test]
+fn a_save_is_refused_naming_the_mark_the_rules_lost() {
+    let rules = rules_with(|rules| rules.mark.slice_marks.clear());
+    assert_eq!(
+        refusal(rules, covenant_on_day_16().save()),
+        "the save holds Mark Open Almanac, which this game does not have"
+    );
+}
+
+#[test]
+fn a_save_is_refused_naming_the_question_tag_the_rules_lost() {
+    let setup = testkit::home().setup().clone();
+    let builtin = HomeData::builtin().unwrap();
+    let mut sim = testkit::home_with(builtin, setup, Some(test_pack()));
+    let won = testkit::carried(Faction::Tidewardens);
+    testkit::to_covenant(&mut sim, Area::People, won);
+    let ask_about_weather = HomeAction::Assign {
+        bench: BenchId(0),
+        job: JobChoice::AskQuestion {
+            tag: "weather".into(),
+        },
+    };
+    act_accepted(&mut sim, ask_about_weather);
+    let rules = rules_with(|rules| rules.jobs.question.tags.retain(|tag| tag != "weather"));
+    let error = HomeSim::from_save(rules, sim.save(), Some(test_pack())).err();
+    assert_eq!(
+        error.expect("the save is refused").message,
+        "the save holds question tag weather, which this game does not have"
+    );
+}
+
+#[test]
+fn a_save_is_refused_naming_the_plot_beyond_the_rules() {
+    let mut sim = testkit::home();
+    testkit::dismiss_start_card(&mut sim);
+    act_accepted(&mut sim, HomeAction::PlaceShelf { plot: PlotId(1) });
+    assert_eq!(
+        refusal(rules_with(|rules| rules.shelf.plots = 1), sim.save()),
+        "the save holds Plot 2, which this game does not have"
+    );
+}
+
+#[test]
+fn a_save_is_refused_naming_the_bench_beyond_the_rules() {
+    let mut sim = testkit::home();
+    testkit::start_day1(&mut sim);
+    let rules = rules_with(|rules| rules.jobs.hall_jobs.truncate(1));
+    assert_eq!(
+        refusal(rules, sim.save()),
+        "the save holds Bench 2, which this game does not have"
+    );
+}
+
+#[test]
+fn a_save_is_refused_when_an_answered_event_would_come_again() {
+    assert_eq!(
+        refusal(
+            rules_with_event_on("proof-hall-failure", 22),
+            proof_hall_answered().save()
+        ),
+        "the save has answered event proof-hall-failure, and this game holds it again on day 22"
+    );
+}
+
+#[test]
+fn a_save_is_refused_when_its_open_event_has_another_day() {
+    for day in [17, 22] {
+        assert_eq!(
+            refusal(
+                rules_with_event_on("proof-hall-failure", day),
+                proof_hall_card_open().save()
+            ),
+            format!(
+                "the save has event proof-hall-failure open on day 19, and this game holds it on day {day}"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_save_is_refused_when_its_day_is_past_the_close() {
+    let rules = rules_with(|rules| rules.clock.month_days = 19);
+    assert_eq!(
+        refusal(rules, proof_hall_answered().save()),
+        "the save is on day 20, and this game's Month ends on day 19"
+    );
+}
+
+#[test]
+fn a_month_waiting_at_its_close_still_closes_when_the_rules_moved_its_days() {
+    let mut sim = covenant_on_day_16();
+    testkit::run_to_close(&mut sim);
+    let rules = rules_with(|rules| {
+        rules.clock.month_days = 60;
+        event_of(rules, "old-script-found").day = 50;
+    });
+    let mut back = load(rules, sim.save());
+    act_accepted(&mut back, HomeAction::CloseMonth);
+    assert!(back.ledger().closed);
+}
+
+#[test]
+fn a_save_is_refused_when_its_weighing_has_another_day() {
+    let mut sim = filed_on_day_10();
+    testkit::run_to_tick(&mut sim, dawn_of(12));
+    let rules = rules_with(|rules| rules.tender.weighing_day = 18);
+    assert_eq!(
+        refusal(rules, sim.save()),
+        "the save has its Weighing on day 15, and this game has it on day 18"
+    );
+}
+
+#[test]
+fn a_save_is_refused_when_its_tender_can_no_longer_be_weighed() {
+    let rules = rules_with(|rules| rules.tender.weighing_day = 10);
+    assert_eq!(
+        refusal(rules, filed_on_day_10().save()),
+        "the save has a Tender unanswered on day 10, too late for this game's Weighing on day 10"
+    );
+}
+
+#[test]
+fn a_save_is_refused_when_the_month_works_on_another_discovery() {
+    let mut sim = testkit::home();
+    testkit::start_day1(&mut sim);
+    let rules = rules_with(|rules| rules.jobs.long_count.discovery = "PLA-2d".into());
+    assert_eq!(
+        refusal(rules, sim.save()),
+        "the save has worked on discovery PLA-2c, and this game's Month works on PLA-2d"
+    );
+}
+
+#[test]
+fn a_save_on_another_pack_is_refused_whatever_its_rules() {
+    let rules = rules_with(|rules| rules.shelf.aether += 1);
+    let error = HomeSim::from_save(rules, testkit::home().save(), Some(test_pack())).err();
+    assert_eq!(
+        error.expect("the save is refused").message,
+        format!(
+            "save was made with pack none, the installed pack is {}",
+            test_pack().pack.content_hash
+        )
+    );
+}
+
+/// A log starts a new Month and never passes through `from_save`: other data still shows in its
+/// header and in its hash lines.
+#[test]
+fn a_golden_log_on_other_data_still_differs_from_its_recording() {
+    let fixture = |name: &str| {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        std::fs::read_to_string(fixtures.join(name)).unwrap()
+    };
+    let log = HomeLog::from_text(&fixture("home_clock_days.log")).unwrap();
+    let (_, recorded) = read_fixture(&fixture("home_clock_days.hashes")).unwrap();
+    let builtin = HomeData::builtin().unwrap();
+    let other = rules_with(|rules| rules.start.aether += 1);
+    assert_eq!(log.data_hash, builtin.hash());
+    assert_ne!(log.data_hash, other.hash());
+    assert_eq!(run_log(builtin, None, &log, 720), recorded);
+    assert_ne!(run_log(other, None, &log, 720), recorded);
 }
