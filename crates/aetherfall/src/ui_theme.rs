@@ -32,7 +32,6 @@ pub enum UiFont {
 pub(crate) struct FirstLine(f32);
 
 impl FirstLine {
-    pub(crate) const CONTROL: Self = Self(0.);
     pub(crate) const TITLE: Self = Self::heading(DIALOG_TITLE_PX, DIALOG_TITLE_LINE_PX);
 
     // hhea ascent/descent and OS/2 cap height in units per em. The baseline

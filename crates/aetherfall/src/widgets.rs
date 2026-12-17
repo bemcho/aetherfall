@@ -80,10 +80,7 @@ pub fn panel(corner: Corner) -> impl Bundle {
             node.top = margin;
             node.padding = UiRect::axes(margin, Val::Px(10.0));
         }
-        Corner::TopRight => {
-            (node.right, node.top) = (margin, margin);
-            node.padding = crate::ui_theme::FirstLine::label_heading(TEXT_PX).padding(PANEL_PAD_PX);
-        }
+        Corner::TopRight => (node.right, node.top) = (margin, margin),
         Corner::BottomRight => (node.right, node.bottom) = (margin, margin),
         Corner::Left => (node.left, node.top) = (margin, Val::Px(DOCKET_TOP_PX)),
         Corner::TopCentre | Corner::AboveStrip => {
@@ -91,11 +88,7 @@ pub fn panel(corner: Corner) -> impl Bundle {
             node.flex_direction = FlexDirection::Row;
             node.column_gap = Val::Px(GAP_PX);
             node.align_items = AlignItems::Center;
-            node.padding = UiRect {
-                left: px(10),
-                right: px(10),
-                ..crate::ui_theme::FirstLine::CONTROL.padding(8.)
-            };
+            node.padding = UiRect::axes(Val::Px(10.0), Val::Px(8.0));
             transform = UiTransform::from_translation(Val2::percent(-50.0, 0.0));
             if corner == Corner::TopCentre {
                 node.top = margin;

@@ -35,13 +35,12 @@ use super::{
     text::{HomeText, bench_title, play_name, question_label},
     ui_toggle::{HoldsTheClock, OpenInFull, WindowButtonsSlot},
 };
-use crate::ui_theme::FirstLine;
 use crate::{
     AppState,
     args::Flags,
     ui_feedback::{Interactive, Skin},
     ui_theme::{
-        CARD_INSET_PX, DIALOG_INSET_PX, PILL_RADIUS, SECTION_GAP_PX, SURFACE_BORDER_PX,
+        CARD_INSET_PX, DIALOG_INSET_PX, FirstLine, PILL_RADIUS, SECTION_GAP_PX, SURFACE_BORDER_PX,
         TITLE_TEXT_GAP_PX, UiFont, UiTheme, whole_rows,
     },
     widgets::{self, Draggable, TextStyle, WindowHeader},
@@ -611,7 +610,7 @@ fn spawn_library(commands: &mut Commands, look: &CardLook, panel: LibraryPanel) 
         width: Val::Px(LIBRARY_WIDTH_PX),
         max_width: Val::Percent(DIALOG_MAX_PERCENT),
         height: Val::Percent(LIBRARY_HEIGHT_PERCENT),
-        padding: FirstLine::CONTROL.padding(DIALOG_INSET_PX),
+        padding: UiRect::all(px(DIALOG_INSET_PX)),
         ..widgets::action_column()
     };
     commands

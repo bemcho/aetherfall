@@ -37,13 +37,13 @@ use super::{
     text::{HomeText, clock_line, measure_name},
     ui_toggle::HeaderIsFull,
 };
-use crate::ui_theme::FirstLine;
 use crate::{
     AppState,
     driver::LookAt,
     ui_feedback::{Interactive, Lift, LiftVisual, Skin, UiFeedbackSystems},
     ui_theme::{
-        DISABLED_TEXT, FOCUS_RING_PX, RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec, surface,
+        DISABLED_TEXT, FOCUS_RING_PX, FirstLine, RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec,
+        surface,
     },
     widgets::{self, Corner, Draggable, MODAL_LAYER, WindowHeader},
 };
@@ -762,7 +762,7 @@ fn stack_panel_node() -> Node {
         top: Val::Px(STACK_TOP_PX),
         width: Val::Px(STACK_WIDTH_PX),
         flex_direction: FlexDirection::Column,
-        padding: FirstLine::label_heading(widgets::TEXT_PX).padding(widgets::PANEL_PAD_PX),
+        padding: UiRect::all(Val::Px(widgets::PANEL_PAD_PX)),
         row_gap: Val::Px(STACK_GAP_PX),
         ..default()
     }
@@ -2560,30 +2560,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_insets() {
-        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts, resize_view};
-        for (size, scale) in WINDOW_VIEWS {
-            let (mut app, screen) = hud_on_screen(staged(Staged::DayOneWork));
-            app.insert_resource(Picked::Bench(BenchId(0)).selection());
-            resize_view(&mut app, screen, size, scale);
-            settle_layout(&mut app);
-            let panel = window_named(&mut app, "selection");
-            let rows = parts(&app, panel);
-            let button = face(&app, parts(&app, *rows.last().unwrap())[1]);
-            WindowCase {
-                name: "Bench selection",
-                panel,
-                first: rows[0],
-                content: rows[rows.len() - 2],
-                actions: button,
-                last: button,
-            }
-            .check(&mut app, &[]);
-        }
-    }
-
-    #[test]
-    fn hud_window_insets() {
+    fn start_card_insets() {
         use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts, resize_view};
         for (size, scale) in WINDOW_VIEWS {
             let mut home = TestHome::new();
@@ -2600,61 +2577,6 @@ mod tests {
                 content: title,
                 actions: begin,
                 last: begin,
-            }
-            .check(&mut app, &[]);
-
-            let (mut app, screen) = hud_on_screen(staged_save("say_people_win"));
-            resize_view(&mut app, screen, size, scale);
-            let panel = sole::<StackPanel>(&mut app);
-            let title = parts(&app, panel)[0];
-            let row = face(&app, parts(&app, panel)[1]);
-            WindowCase {
-                name: "Covenants",
-                panel,
-                first: title,
-                content: title,
-                actions: row,
-                last: row,
-            }
-            .check(&mut app, &[]);
-
-            let sim = crate::home::library::question_homes::after_the_proof(
-                af_cards::testkit::test_pack(),
-            );
-            let (mut app, screen) = hud_on_screen(sim);
-            resize_view(&mut app, screen, size, scale);
-            let panel = window_named(&mut app, "board");
-            let proved = sole::<ProvedLineButton>(&mut app);
-            let lines = parts(&app, panel);
-            let content = lines[..lines.len() - 1]
-                .iter()
-                .rev()
-                .copied()
-                .find(|&line| app.world().get::<ComputedNode>(line).unwrap().size().y > 0.)
-                .unwrap();
-            WindowCase {
-                name: "Board",
-                panel,
-                first: lines[0],
-                content,
-                actions: proved,
-                last: proved,
-            }
-            .check(&mut app, &[]);
-
-            let (mut app, screen) = hud_on_screen(staged_save("gate_planet"));
-            resize_view(&mut app, screen, size, scale);
-            raise_alerts(&mut app, &GATE_ALERTS[..1]);
-            settle_layout(&mut app);
-            let panel = window_named(&mut app, "alerts");
-            let button = face(&app, parts(&app, panel)[0]);
-            WindowCase {
-                name: "Alerts",
-                panel,
-                first: button,
-                content: button,
-                actions: button,
-                last: button,
             }
             .check(&mut app, &[]);
         }

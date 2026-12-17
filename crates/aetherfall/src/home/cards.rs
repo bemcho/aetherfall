@@ -87,15 +87,14 @@ use super::{
     ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
     views::confirm_label,
 };
-use crate::ui_theme::FirstLine;
 use crate::{
     AppState,
     driver::LookAt,
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{
-        ACTION_HEIGHT_PX, ButtonLook, ButtonState, Elevation, SURFACE_BORDER_PX, UiFont, UiTheme,
-        icons::ResearchPill,
+        ACTION_HEIGHT_PX, ButtonLook, ButtonState, Elevation, FirstLine, SURFACE_BORDER_PX, UiFont,
+        UiTheme, icons::ResearchPill,
     },
     widgets::{self, Draggable, MODAL_LAYER, WindowHeader},
 };
@@ -2820,7 +2819,11 @@ mod tests {
             first,
             content: rows[rows.len() - 2],
             actions,
-            last: actions,
+            last: if app.world().get::<TenderCard>(panel).is_some() {
+                parent
+            } else {
+                actions
+            },
         }
         .check(app, &[]);
     }

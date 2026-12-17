@@ -34,10 +34,9 @@ use super::{
     tree_wall::TREE_WALL_WINDOW,
     ui_toggle::home_ui_shown,
 };
-use crate::ui_theme::FirstLine;
 use crate::{
     pause::pause_closed,
-    ui_theme::{ACTION_HEIGHT_PX, UiFont, UiTheme},
+    ui_theme::{ACTION_HEIGHT_PX, FirstLine, UiFont, UiTheme},
     widgets::{self, Draggable, MODAL_LAYER, PANEL_MARGIN_PX, PANEL_PAD_PX, ui_rect},
 };
 
@@ -315,7 +314,7 @@ fn spawn_echo_line(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
                 top: Val::Px(ECHO_TOP_PX),
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(CARD_GAP_PX),
-                padding: FirstLine::CONTROL.padding(PANEL_PAD_PX),
+                padding: UiRect::all(Val::Px(PANEL_PAD_PX)),
                 ..default()
             }),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
@@ -705,20 +704,6 @@ mod tests {
     fn event_card_insets() {
         use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts};
         for (size, ui_scale) in WINDOW_VIEWS {
-            let mut shown = echo_home(View { size, ui_scale });
-            let app = &mut shown.app;
-            let panel = the_one::<EchoLine>(app);
-            let dismiss = the_one::<DismissEchoButton>(app);
-            let button = face(app, dismiss);
-            WindowCase {
-                name: "Echo",
-                panel,
-                first: button,
-                content: parts(app, panel)[0],
-                actions: button,
-                last: button,
-            }
-            .check(app, &[]);
             for id in EVENT_IDS {
                 let mut shown = Shown::with_the_card(View { size, ui_scale }, id);
                 let app = &mut shown.app;

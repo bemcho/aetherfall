@@ -33,7 +33,6 @@ use super::{
     ui_toggle::HeaderIsFull,
     views::{CardView, can_pick_up, hall_lines, is_locked, target_name, tier2_header, tree_cards},
 };
-use crate::ui_theme::FirstLine;
 use crate::{
     AppState,
     ui_feedback::{Interactive, Lift, Skin},
@@ -497,11 +496,7 @@ fn panel_node() -> Node {
         width: Val::Px(PANEL_WIDTH_PX),
         max_width: percent(PANEL_MAX_WIDTH_PERCENT),
         flex_direction: FlexDirection::Column,
-        padding: UiRect {
-            left: px(CARD_INSET_PX),
-            right: px(CARD_INSET_PX),
-            ..FirstLine::CONTROL.padding(SECTION_GAP_PX)
-        },
+        padding: UiRect::axes(px(CARD_INSET_PX), px(SECTION_GAP_PX)),
         row_gap: px(SECTION_GAP_PX),
         overflow: Overflow::clip(),
         ..default()
