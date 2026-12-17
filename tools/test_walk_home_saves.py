@@ -95,6 +95,8 @@ if fault == "stray-file":
     stray = out / "data/aetherfall/home/save.ron"
     stray.parent.mkdir(parents=True, exist_ok=True)
     stray.write_text("a save")
+if fault == "stray-autosave":
+    slot.with_name("autosave.txt").write_text("a save")
 if fault == "error":
     say("no", level="ERROR", color=31)
 if fault == "panic":
@@ -197,6 +199,7 @@ class HomeSavesWalkTests(unittest.TestCase):
             ("deletes-the-autosave", "expected the autosave beside the deleted slot"),
             ("saves-elsewhere", "got /home/player/save.ron"),
             ("stray-file", "expected no other save file"),
+            ("stray-autosave", "expected no other save file"),
             ("cancel-lit", "expected a lit yes button in"),
             ("asked-already", "expected no question yet in"),
             ("missing-picture", "expected a 1920x1080 picture"),

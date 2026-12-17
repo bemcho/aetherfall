@@ -182,7 +182,7 @@ check_where_it_saved() {
         done
     # The walker's data folder is the player's folder to the game: a save there ignored --home-save.
     strays=$(find "$out/data" "$slots" "$tree/data/home" -newer "$started" \
-        \( -name '*.ron' -o -name 'save-*' -o -name '*.tmp' \) -print)
+        \( -name '*.ron' -o -name 'save-*' -o -name 'autosave*' -o -name '*.tmp' \) -print)
     [ -z "$strays" ] || fail "expected no other save file, found $strays"
 }
 
