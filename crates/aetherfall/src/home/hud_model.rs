@@ -465,7 +465,8 @@ fn shown_project<'a>(ledger: &'a Ledger, data: &HomeData, bench: &Bench) -> Opti
         .find(|project| project.bench.is_none() && matches!(project.job, Job::Research { .. }))
 }
 
-fn job_name(job: &Job, data: &HomeData, text: &HomeText) -> String {
+/// A job's name: "Long Count", "Mending nets".
+pub(super) fn job_name(job: &Job, data: &HomeData, text: &HomeText) -> String {
     match job {
         Job::Research { discovery } => tree_entry(data, discovery).name.clone(),
         Job::MendingNets => text.line("jobs.mending_nets").to_owned(),

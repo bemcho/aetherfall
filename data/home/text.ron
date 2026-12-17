@@ -417,4 +417,50 @@
     "sealing.2": (text: "What is Long Count first used for?", draft: false, source: "V2 L5479"),
     "call_button": (text: "Go to the Cradle", draft: true, source: "M12; HA 3.26 names the call banner's default button"),
     "call_hint": (text: "Click the Cradle or press Enter to link in.", draft: true, source: "M12"),
+
+    // M17 Task 10: the five event cards. The titles are V2's names; "events.a_bench" and
+    // "events.a_job" stand in a cause line, which does not know the Bench or job picked.
+    "events.proof-hall-failure.title": (text: "Proof Hall failure", source: "V2 L1570"),
+    "events.proof-hall-failure.text": (text: "A proof test failed with a bang at a Bench hall. The repair must be paid for, in Aether or in bench-days.", draft: true, source: "V2 L1570 'a bang at a Bench hall'"),
+    "events.proof-hall-failure.pay": (text: "Pay for the repair", draft: true, source: "V2 L1570 'Pay 30 Aether'"),
+    "events.proof-hall-failure.lose-days": (text: "Let the job take the loss", draft: true, source: "V2 L1570 'the job with the most progress loses 2 bench-days'"),
+    "events.fever-on-a-terrace.title": (text: "Fever on a terrace", source: "V2 L1571"),
+    "events.fever-on-a-terrace.text": (text: "Fever has come to one of the terraces. The people there need help.", draft: true, source: "V2 L1571"),
+    "events.fever-on-a-terrace.courier": (text: "Send the courier to the Bower", draft: true, source: "V2 L1571 'Send the courier to the Bower's silhouette for help'"),
+    "events.fever-on-a-terrace.nurse": (text: "Put {bench} on nursing", draft: true, source: "V2 L1571 'put a Bench on nursing for 3 days'"),
+    "events.fever-on-a-terrace.nothing": (text: "Do nothing", source: "V2 L1571"),
+    "events.mist-net-tear.title": (text: "Mist-net tear", source: "V2 L1572"),
+    "events.mist-net-tear.text": (text: "A mist-net has torn loose and streams off the rim. Volunteers can mend it in time, but a Bench is faster.", draft: true, source: "V2 L1572 'a net streams loose off the rim'"),
+    "events.mist-net-tear.mend": (text: "{bench} mends the net", draft: true, source: "V2 L1572 'A Bench mends it'"),
+    "events.mist-net-tear.leave": (text: "Leave it to the volunteers", draft: true, source: "V2 L1572 'leave it ... until volunteers finish on day 40'"),
+    "events.lantern-bloom.title": (text: "Lantern bloom", source: "V2 L1575"),
+    "events.lantern-bloom.text": (text: "A bloom of blue lanterns drifts over the storm. A Bench at the rim nets can gather Aether from it.", draft: true, source: "V2 L1575 'blue specks over the ring'; V2 L1239 'A drift of blue specks over the storm'"),
+    "events.lantern-bloom.nets": (text: "Send {bench} to the rim nets", draft: true, source: "V2 L1575 'Send a Bench to the rim nets for the 3 days'"),
+    "events.lantern-bloom.pass": (text: "Let it pass", source: "V2 L1575"),
+    "events.old-script-found.title": (text: "Old script found", source: "V2 L1576"),
+    "events.old-script-found.text": (text: "Archivists in the Roots have found an old script. It can help one running job along.", draft: true, source: "V2 L1576 'a text line from the Roots'; V2 L1246 'Archivists gathering at a stack'"),
+    "events.old-script-found.give": (text: "Give it to {job} on {bench}", draft: true, source: "V2 L1576 'Which running job gets 2 bench-days'"),
+    "events.file": (text: "File it in the Roots", draft: true, source: "V2 L1576; M17 Task 10, with no job running"),
+    "events.over": (text: "over", draft: true, source: "M17 Task 10, the cause line when an event's effect ends (V2 L1572)"),
+    "events.a_bench": (text: "a Bench", draft: true, source: "V2 L1571, L1572, L1575 'a Bench'"),
+    "events.a_job": (text: "a job", draft: true, source: "V2 L1576 'Which running job'"),
+
+    // What each choice does, under its button. ASCII per M11 A16: the code fills in the minus sign
+    // and the arrow of "{change}".
+    "event_effects.pay": (text: "{delta} Aether", draft: true, source: "M17 Task 10; V2 L1570 to L1572"),
+    "event_effects.lose": (text: "{job} on {bench} loses {n} bench-days ({change})", draft: true, source: "M17 Task 10; V2 L1570"),
+    "event_effects.lose_none": (text: "No job is running: nothing is lost", draft: true, source: "M17 Task 10"),
+    "event_effects.gain": (text: "{job} on {bench} gains {n} bench-days ({change})", draft: true, source: "M17 Task 10; V2 L1576"),
+    "event_effects.away": (text: "{bench} away {n} days, back on day {d}: {job} loses {n} bench-days", draft: true, source: "M17 Task 10; V2 L1571, L1572, L1575"),
+    "event_effects.away_idle": (text: "{bench} away {n} days, back on day {d}: no job to lose", draft: true, source: "M17 Task 10"),
+    "event_effects.away_paid": (text: "{away}, then {delta} Aether", draft: true, source: "M17 Task 10; V2 L1575"),
+    "event_effects.measure_on": (text: "{measure} {delta} on day {d}", draft: true, source: "M17 Task 10; V2 L1571"),
+    "event_effects.measure_until": (text: "{measure} {delta} until day {d}", draft: true, source: "M17 Task 10; V2 L1572"),
+    "event_effects.measure_held": (text: "{measure} stays at {n}", draft: true, source: "M17 Task 10, a measure already at its limit"),
+    "event_effects.income_until": (text: "Aether income {delta} a day until day {d}", draft: true, source: "M17 Task 10; V2 L1572"),
+    "event_effects.nothing": (text: "Nothing changes", draft: true, source: "M17 Task 10; V2 L1575"),
+
+    // The Echo line at the dawn of day 35, if Open Almanac is set (V2 L1548, L1574).
+    "echo_line": (text: "Table-folk are reading the tide for themselves", source: "V2 L1548"),
+    "echo_dismiss": (text: "Dismiss", draft: true, source: "M17 Task 10"),
 }
