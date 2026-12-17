@@ -15,7 +15,7 @@ use bevy::{
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
     text::{LineBreak, LineHeight},
-    ui::UiScale,
+    ui::{ComputedUiRenderTargetInfo, UiScale, UiSystems},
     ui_widgets::{Activate, ScrollArea},
 };
 
@@ -37,7 +37,7 @@ use crate::{
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{
         ACTION_HEIGHT_PX, CAPTION_LINE_PX, CARD_INSET_PX, DISABLED_TEXT, Elevation, SECTION_GAP_PX,
-        SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme,
+        SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme, whole_rows,
     },
     widgets::{
         self, Draggable, PANEL_MARGIN_PX, SMALL_TEXT_PX, TEXT_PX, TextStyle, WindowHeader,
@@ -49,10 +49,8 @@ pub(super) const TREE_WALL_WINDOW: Draggable = Draggable("tree_wall");
 
 /// The panel stands below the news digest's title row, which keeps the row under the date line.
 const PANEL_TOP_PX: f32 = BELOW_TOP_ROW_PX + ACTION_HEIGHT_PX + PANEL_MARGIN_PX;
-/// The row above the hall rings in the opening view at 1280 by 720.
-const HALLS_TOP_PX: f32 = 370.0;
-/// In shorter windows the header targets take over from the halls behind the panel.
-const PANEL_HEIGHT_PX: f32 = HALLS_TOP_PX - PANEL_TOP_PX;
+const KEY_LINE_ROOM_PX: f32 = 50.0;
+const SMALL_WINDOW_BOTTOM_PX: f32 = 370.0;
 const PANEL_MAX_WIDTH_PERCENT: f32 = 96.0;
 const CARD_WIDTH_PX: f32 = 150.0;
 const FIELD_WIDTH_PX: f32 = 120.0;
@@ -290,6 +288,18 @@ pub fn add_tree_wall(app: &mut App) {
         .init_resource::<TreeDrag>()
         .add_systems(OnExit(AppState::Home), close_on_leaving_home)
         .add_systems(
+            PostUpdate,
+            fit_wall
+                .after(UiSystems::Propagate)
+                .before(UiSystems::Layout),
+        )
+        .add_systems(
+            PostUpdate,
+            whole_rows::show_fade
+                .after(UiSystems::PostLayout)
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+        )
+        .add_systems(
             Update,
             (
                 mount_panel.run_if(resource_changed::<TreeWallOpen>),
@@ -438,7 +448,8 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
         .insert(Pickable::default())
         .with_children(|panel| {
             spawn_header_row(panel, wall);
-            panel.spawn(scrolling_columns()).with_children(|columns| {
+            let mut scroll = panel.spawn(scrolling_columns());
+            scroll.with_children(|columns| {
                 let question = QuestionStage::of(wall.sim);
                 let has_question = question.is_some();
                 if let Some(stage) = question {
@@ -460,7 +471,69 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
                 }
                 spawn_field_columns(columns, wall, has_question);
             });
+            let viewport = scroll.id();
+            panel.spawn(whole_rows::bottom_fade(
+                viewport,
+                CARD_INSET_PX,
+                SECTION_GAP_PX,
+            ));
         });
+}
+
+#[derive(Component)]
+struct HeldTierOne;
+
+#[derive(Component)]
+struct TreeColumns;
+
+// Leave the position and width to the window controls, including when folded.
+fn fit_wall(
+    mut panels: Query<(&ComputedUiRenderTargetInfo, &mut Node), With<TreeWallPanel>>,
+    columns: Query<&ComputedNode, With<TreeColumns>>,
+    mut held: Query<&mut Node, (With<HeldTierOne>, Without<TreeWallPanel>)>,
+) {
+    let Ok((screen, mut panel)) = panels.single_mut() else {
+        return;
+    };
+    let bottom = (screen.logical_size().y - KEY_LINE_ROOM_PX).max(SMALL_WINDOW_BOTTOM_PX);
+    let limit = px(bottom - PANEL_TOP_PX);
+    if panel.max_height != limit {
+        panel.max_height = limit;
+    }
+
+    // Below a wrapped header a tall card cannot fit even on its own. Give each
+    // held discovery a full row for its id, name, state, common use and areas.
+    let Ok(view) = columns.single() else { return };
+    let height = view.size().y * view.inverse_scale_factor();
+    if height == 0. {
+        return;
+    }
+    // The tallest Tier 1 card is 288 logical pixels in the normal columns.
+    let compact = height < 288. + whole_rows::FADE_PX;
+    for mut card in &mut held {
+        if (card.display == Display::Grid) == compact {
+            continue;
+        }
+        if compact {
+            card.display = Display::Grid;
+            card.width = percent(100);
+            card.padding = UiRect::all(px(TITLE_TEXT_GAP_PX));
+            card.column_gap = px(TITLE_TEXT_GAP_PX);
+            card.grid_template_columns = vec![
+                GridTrack::px(72.),
+                GridTrack::px(108.),
+                GridTrack::px(64.),
+                GridTrack::flex(1.),
+                GridTrack::px(136.),
+            ];
+        } else {
+            card.display = Display::Flex;
+            card.width = px(CARD_WIDTH_PX);
+            card.padding = UiRect::all(px(CARD_INSET_PX));
+            card.column_gap = px(0);
+            card.grid_template_columns.clear();
+        }
+    }
 }
 
 fn panel_node() -> Node {
@@ -470,8 +543,6 @@ fn panel_node() -> Node {
         top: Val::Px(PANEL_TOP_PX),
         width: Val::Px(PANEL_WIDTH_PX),
         max_width: percent(PANEL_MAX_WIDTH_PERCENT),
-        // Minimize clears height so the panel can fold down to its header.
-        height: px(PANEL_HEIGHT_PX),
         flex_direction: FlexDirection::Column,
         padding: UiRect::axes(px(CARD_INSET_PX), px(SECTION_GAP_PX)),
         row_gap: px(SECTION_GAP_PX),
@@ -493,6 +564,7 @@ fn column_row() -> Node {
 /// The columns' row. It takes the pointer, so the wheel scrolls it between the cards too.
 fn scrolling_columns() -> impl Bundle {
     (
+        TreeColumns,
         ScrollArea,
         Node {
             min_height: Val::Px(0.0),
@@ -625,8 +697,11 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
         row_gap: px(TITLE_TEXT_GAP_PX),
         ..default()
     };
-    row.spawn((TreeCard(card.id.clone()), widgets::card_at(node)))
-        .insert(Pickable::default())
+    let mut face = row.spawn((TreeCard(card.id.clone()), widgets::card_at(node)));
+    if card.tier == 1 {
+        face.insert(HeldTierOne);
+    }
+    face.insert(Pickable::default())
         .observe(pick_up_card)
         .observe(move_ghost)
         .observe(release_card)
@@ -1219,7 +1294,7 @@ mod tests {
         },
         tests::Scratch,
         widgets::ui_fixtures::{
-            add_ui_layout, header_of, load_theme_fonts, open_the_screen, window_named,
+            add_ui_layout, header_of, load_theme_fonts, open_the_screen, point_at, window_named,
         },
     };
 
@@ -1561,17 +1636,12 @@ mod tests {
 
     /// The screen point of a Table point (east, south) on the deck top.
     fn screen_point(app: &mut App, [east, south]: [i32; 2]) -> Vec2 {
-        screen_point_above(app, [east, south], 0)
-    }
-
-    /// The screen point `rise_m` metres over a Table point (east, south).
-    fn screen_point_above(app: &mut App, [east, south]: [i32; 2], rise_m: i32) -> Vec2 {
         let deck_top = app.world().resource::<HomeLook>().table.deck.top_alt_m;
         let world = app.world_mut();
         let mut cameras = world
             .query_filtered::<(&Camera, &GlobalTransform), (With<Camera3d>, With<HomeScene>)>();
         let (camera, eye) = cameras.single(world).expect("one home camera");
-        let point = Vec3::new(east as f32, (deck_top + rise_m) as f32, south as f32);
+        let point = Vec3::new(east as f32, deck_top as f32, south as f32);
         camera
             .world_to_viewport(eye, point)
             .expect("the point is on screen")
@@ -1581,17 +1651,6 @@ mod tests {
         let table = &app.world().resource::<HomeLook>().table;
         let centre = table.place_box(Place::BenchHall(bench)).centre_m;
         screen_point(app, centre)
-    }
-
-    /// The screen row of the north edge of `bench`'s ring, the highest thing on its hall.
-    fn hall_top_row(app: &mut App, bench: BenchId) -> f32 {
-        let table = &app.world().resource::<HomeLook>().table;
-        let hall = table.place_box(Place::BenchHall(bench));
-        let [east, south] = hall.centre_m;
-        let [_, _, roof_m] = hall.size_m;
-        let north_edge = [east, south - table.ring.radius_m];
-        let rise_m = roof_m + table.ring.height_m;
-        screen_point_above(app, north_edge, rise_m).y
     }
 
     fn turn_the_wheel(app: &mut App, window: Entity) {
@@ -2213,6 +2272,186 @@ mod tests {
         );
     }
 
+    fn scroll_range(app: &App, scroll: Entity) -> f32 {
+        let node = app.world().get::<ComputedNode>(scroll).unwrap();
+        node.content_size().y - node.size().y
+    }
+
+    fn scroll_to(app: &mut App, scroll: Entity, offset: f32) {
+        app.world_mut().get_mut::<ScrollPosition>(scroll).unwrap().y = offset;
+        app.update();
+    }
+
+    fn release_over_wall(app: &mut App, source: Entity, point: Vec2) {
+        let world = app.world_mut();
+        let screen = world
+            .query_filtered::<Entity, With<bevy::window::PrimaryWindow>>()
+            .single(world)
+            .unwrap();
+        point_at(app, screen, point);
+        let hits = &app.world().resource::<HoverMap>()[&PointerId::Mouse];
+        assert!(hits.keys().any(|id| app.world().get::<Node>(*id).is_some()));
+        assert!(
+            hits.keys()
+                .all(|id| app.world().get::<HallTarget>(*id).is_none())
+        );
+        drag_start(app, screen, source);
+        assert!(!drag_is_idle(app));
+        drag_end(app, screen, source, point);
+        assert!(drag_is_idle(app));
+        assert!(outbox(app).is_empty());
+        assert_eq!(ghosts(app), 0);
+    }
+
+    #[test]
+    fn the_wall_fade_and_header_beside_the_targets_take_no_job() {
+        let scratch = Scratch::new("tree-wall-covered-drop");
+        let (mut table, _) = wall_app(&scratch);
+        let hall = hall_screen_point(&mut table, BENCH_1);
+        let mut sim = home_with(HomeData::builtin().unwrap(), SETUP, Some(test_pack()));
+        af_home::testkit::dismiss_start_card(&mut sim);
+        let mut app = laid_out_wall(sim);
+        let card = card_entity(&mut app, LONG_COUNT);
+        let wall = panel_entity(&mut app);
+        let fade = bounds(&app, children(&app, wall)[2]);
+        let header = header_of(&mut app, wall);
+        let hint = bounds(&app, children(&app, header)[2]);
+        for point in [hall, fade.center(), hint.center()] {
+            release_over_wall(&mut app, card, point);
+        }
+
+        let mut app = laid_out_wall(day16(Some(test_pack())));
+        press(&mut app, "weather");
+        let tile = the_tile(&mut app);
+        release_over_wall(&mut app, tile, hall);
+    }
+
+    #[test]
+    fn both_desktops_show_all_three_columns_without_scrolling() {
+        for size in [UVec2::new(1920, 1080), UVec2::new(3200, 1800)] {
+            let mut app = laid_out_wall_at(day16(Some(test_pack())), size);
+            let wall = panel_entity(&mut app);
+            let scroll = children(&app, wall)[1];
+            let fade = children(&app, wall)[2];
+            let panel = bounds(&app, wall);
+            let viewport = bounds(&app, scroll);
+            assert_eq!(panel.width(), PANEL_WIDTH_PX);
+            assert_eq!(panel.min.y, 112.);
+            assert_eq!(panel.max.y, viewport.max.y + 13.);
+            assert_eq!(scroll_range(&app, scroll), 0.);
+            assert_eq!(
+                app.world().get::<Visibility>(fade),
+                Some(&Visibility::Hidden)
+            );
+            let tile = the_tile(&mut app);
+            let fields = children(&app, scroll)[1];
+            for column in [tile, fields] {
+                assert_inside(bounds(&app, column), viewport);
+                for &part in children(&app, column) {
+                    assert_inside(bounds(&app, part), viewport);
+                }
+            }
+            let world = app.world_mut();
+            let cards: Vec<_> = world
+                .query_filtered::<Entity, With<TreeCard>>()
+                .iter(world)
+                .collect();
+            assert_eq!(cards.len(), 7);
+            for card in cards {
+                assert_inside(bounds(&app, card), viewport);
+            }
+            let first = card_entity(&mut app, "PLA-1a");
+            assert_eq!(bounds(&app, first).max.y, viewport.max.y);
+        }
+    }
+
+    fn assert_fade_clear_of_ink(app: &mut App, scroll: Entity, fade: Entity) {
+        let strip = bounds(app, fade);
+        let sign = children(app, fade)[0];
+        assert!(app.world().get::<whole_rows::MoreBelow>(sign).is_some());
+        assert!(bounds(app, sign).center().distance(strip.center()) <= 1.);
+        assert_eq!(strip.height(), 28.);
+        assert_eq!(strip.max.y, bounds(app, scroll).max.y);
+        assert_eq!(
+            app.world().get::<Visibility>(fade),
+            Some(&Visibility::Inherited)
+        );
+        for part in [fade, sign]
+            .into_iter()
+            .chain(children(app, sign).iter().copied())
+        {
+            assert_eq!(
+                *app.world().get::<Pickable>(part).unwrap(),
+                Pickable::IGNORE
+            );
+        }
+        let world = app.world_mut();
+        let mut hierarchy = world.query::<&Children>();
+        let mut checked = 0;
+        let parts: Vec<_> = hierarchy.query(world).iter_descendants(scroll).collect();
+        for entity in parts {
+            let Some(layout) = app.world().get::<bevy::text::TextLayoutInfo>(entity) else {
+                continue;
+            };
+            let rect = bounds(app, entity);
+            let clip = app.world().get::<CalculatedClip>(entity).unwrap();
+            for run in &layout.run_geometry {
+                let line = run.bounds.translate(rect.min);
+                if line.max.y > strip.min.y && line.min.y < strip.max.y {
+                    checked += 1;
+                    let start = Vec2::new(line.center().x, line.min.y + 0.5);
+                    assert!(!clip.contains_point(start), "{line:?} in {strip:?}");
+                }
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn short_views_fade_below_whole_lines_and_scroll_to_the_first_held_row() {
+        for size in [VIEW, UVec2::new(720, 400)] {
+            let mut app = laid_out_wall_at(day16(Some(test_pack())), size);
+            let wall = panel_entity(&mut app);
+            let scroll = children(&app, wall)[1];
+            let fade = children(&app, wall)[2];
+            assert_fade_clear_of_ink(&mut app, scroll, fade);
+            let mut clear = bounds(&app, scroll);
+            clear.max.y = bounds(&app, fade).min.y;
+            if size == VIEW {
+                for id in ["PLA-2a", "PLA-2b", "PLA-2c", "PLA-2d"] {
+                    let card = card_entity(&mut app, id);
+                    assert_inside(bounds(&app, card), clear);
+                }
+            }
+            let first = card_entity(&mut app, "PLA-1a");
+            let offset = bounds(&app, first).min.y - clear.min.y;
+            let end = scroll_range(&app, scroll);
+            scroll_to(&mut app, scroll, offset.min(end));
+            if offset >= end {
+                clear = bounds(&app, scroll);
+            }
+            assert_inside(bounds(&app, first), clear);
+            if size == VIEW {
+                for id in ["PLA-1b", "PLA-1c"] {
+                    let card = card_entity(&mut app, id);
+                    assert_inside(bounds(&app, card), clear);
+                }
+            }
+            for &part in children(&app, first) {
+                assert_inside(bounds(&app, part), clear);
+            }
+            scroll_to(&mut app, scroll, end);
+            assert_eq!(
+                app.world().get::<Visibility>(fade),
+                Some(&Visibility::Hidden)
+            );
+            for bench in [BENCH_1, BENCH_2] {
+                let target = target_entity(&mut app, bench);
+                assert!(bounds(&app, target).max.y <= clear.min.y);
+            }
+        }
+    }
+
     #[test]
     fn the_tree_wall_fits_a_small_window() {
         let size = UVec2::new(720, 400);
@@ -2270,11 +2509,9 @@ mod tests {
             assert!(rect.min.x >= viewport.min.x && rect.max.x <= viewport.max.x);
         }
 
-        let node = app.world().get::<ComputedNode>(scroll).unwrap();
-        let end = node.content_size().y - node.size().y;
+        let end = scroll_range(&app, scroll);
         assert!(end > 0.0);
-        app.world_mut().get_mut::<ScrollPosition>(scroll).unwrap().y = end;
-        app.update();
+        scroll_to(&mut app, scroll, end);
         let last_line = *children(&app, tile).last().unwrap();
         assert_inside(bounds(&app, last_line), viewport);
         assert_inside(bounds(&app, fields), viewport);
@@ -2356,7 +2593,7 @@ mod tests {
         let room = app.world().get::<widgets::RoomBeside>(wall).unwrap();
         assert!(panel.min.x >= 16.0 && panel.max.x + room.0 <= 1264.0);
         assert_eq!(panel.min.y, 112.0);
-        assert_eq!(panel.max.y, 370.0);
+        assert_eq!(panel.max.y, 670.0);
         let header = header_of(&mut app, wall);
         let row = children(&app, header);
         let title = bounds(&app, row[0]);
@@ -2418,19 +2655,15 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_ends_above_both_halls_with_its_targets_and_tags_in_view() {
-        let scratch = Scratch::new("tree-wall-above-the-halls");
+    fn the_header_targets_and_tags_stay_in_view_above_the_covered_hall() {
+        let scratch = Scratch::new("tree-wall-over-hall");
         let (mut table, _) = wall_app(&scratch);
         let mut app = laid_out_wall(day16(Some(test_pack())));
         let wall = panel_entity(&mut app);
         let panel = bounds(&app, wall);
-        for bench in [BENCH_1, BENCH_2] {
-            let hall_top = hall_top_row(&mut table, bench);
-            assert!(
-                panel.max.y <= hall_top,
-                "the panel {panel:?} covers {bench:?}'s hall, whose top is at {hall_top}"
-            );
-        }
+        assert!(panel.contains(hall_screen_point(&mut table, BENCH_1)));
+        let target = target_entity(&mut app, BENCH_1);
+        assert!(bounds(&app, target).contains(Vec2::new(764., 151.)));
 
         let rounding = 1.0;
         let in_view = panel.inflate(rounding - SECTION_GAP_PX - SURFACE_BORDER_PX);

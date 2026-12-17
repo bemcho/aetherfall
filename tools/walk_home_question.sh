@@ -24,9 +24,9 @@ save="$out/home-question-save.ron"
 # Screen points at 1280x720, as X:Y. The Table is seen from table.ron's opening camera, and a click
 # on it picks the footprint on the deck under the pointer, not the label above it (pick.rs).
 tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 398 to 402, below its label
-weather_tag=890:258       # tree_wall.rs spawn_open_question: the first tag button, x 741-1043, y 242-274
-tile_x=900 tile_y=226     # tree_wall.rs spawn_question_lines: the tile's subtitle, above its tags
-hall_x=584 hall_y=416     # table.ron BenchHall(0): its footprint's centre, rows 392 to 442, below the panel's end at 370
+weather_tag=898:251       # First tag below the question title at 1280x720.
+tile_x=898 tile_y=212     # Drag from the title, clear of the tag buttons.
+target_x=764 target_y=151 # Bench 1 in the fixed header.
 lead_2_pick=874:495       # library.rs spawn_lead: the right column's button, y 473-517
 leads_close=640:543       # library.rs spawn_card_footer: the full-width button, y 521-565
 proved_line=1100:177      # hud.rs spawn_proved_line: two lines under "Tide tables: posted", y 161-193
@@ -119,8 +119,8 @@ cp -- "$staged" "$save"
 write_test_pack
 
 # Return closes the Say card, and Return on the untouched Bench panel sends nothing, so Bench 1
-# stays idle. The open tree wall panel ends above both halls in the opening view, so the tile drops
-# on Bench 1's hall without a zoom. At --speed 16 and 3x a Home day takes 1.25 s. The Proof Hall's
+# stays idle. The wall covers Bench 1's hall, so drop the tile on its header target.
+# At --speed 16 and 3x a Home day takes 1.25 s. The Proof Hall's
 # card opens at the dawn of day 19 (tick 4320) and holds the clock at tick 4321 until the click on its
 # first choice. The Trial is at the dawn of day 20 (tick 4560), where Home pauses on the leads card.
 fund_steps='waitlog:Home\s3601:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
@@ -129,8 +129,8 @@ fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:bench-panel"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:day16"
 fund_steps="$fund_steps at:$tree_wall drag:1:0:0:0.1 sleep:0.5 shot:tree-wall"
 fund_steps="$fund_steps at:$weather_tag drag:1:0:0:0.1 sleep:0.5 shot:weather-pressed"
-fund_steps="$fund_steps at:$tile_x:$tile_y sleep:0.5 shot:hall-in-view"
-fund_steps="$fund_steps drag:1:$((hall_x - tile_x)):$((hall_y - tile_y)):0.8 sleep:0.5 shot:funded"
+fund_steps="$fund_steps at:$tile_x:$tile_y sleep:0.5 shot:target-in-view"
+fund_steps="$fund_steps drag:1:$((target_x - tile_x)):$((target_y - tile_y)):0.8 sleep:0.5 shot:funded"
 fund_steps="$fund_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 fund_steps="$fund_steps waitlog:Home\s4320:\sEventOpened\s:60 sleep:1 shot:proof-hall"
 fund_steps="$fund_steps at:$pay_for_the_repair drag:1:0:0:0.1"

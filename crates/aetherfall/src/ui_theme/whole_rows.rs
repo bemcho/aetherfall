@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{prelude::*, text::TextLayoutInfo, ui::UiGlobalTransform};
 
 use super::UiTheme;
 
@@ -55,6 +55,88 @@ pub(crate) fn more_below(center_y: f32) -> impl Bundle {
         Pickable::IGNORE,
         children![stroke(-1.0, 45.0), stroke(4.0, -45.0)],
     )
+}
+
+pub(crate) const FADE_PX: f32 = 28.0;
+
+#[derive(Component)]
+pub(crate) struct BottomFade(Entity);
+
+/// A sibling of the scrolling body, inside the same padded panel.
+pub(crate) fn bottom_fade(viewport: Entity, inset: f32, bottom: f32) -> impl Bundle {
+    let colour = UiTheme::PANEL_BG;
+    let gradient: BackgroundGradient = LinearGradient::to_bottom(vec![
+        ColorStop::auto(colour.with_alpha(0.)),
+        ColorStop::auto(colour),
+    ])
+    .into();
+    (
+        BottomFade(viewport),
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(inset),
+            right: px(inset),
+            bottom: px(bottom),
+            height: px(FADE_PX),
+            ..default()
+        },
+        gradient,
+        Pickable::IGNORE,
+        children![more_below(FADE_PX / 2.)],
+    )
+}
+
+/// Fade the surfaces, but stop the ink at the last complete line in each
+/// column. Bevy refreshes inherited clips every layout, including at the end.
+pub(crate) fn show_fade(
+    mut fades: Query<(
+        &BottomFade,
+        &UiGlobalTransform,
+        &ComputedNode,
+        &mut Visibility,
+    )>,
+    views: Query<&ComputedNode>,
+    children: Query<&Children>,
+    mut texts: Query<(
+        &TextLayoutInfo,
+        &UiGlobalTransform,
+        &ComputedNode,
+        &mut CalculatedClip,
+    )>,
+) {
+    for (fade, centre, strip, mut visibility) in &mut fades {
+        let Ok(view) = views.get(fade.0) else {
+            continue;
+        };
+        let remaining = view.content_size().y - view.size().y - view.scroll_position.y;
+        if remaining <= 0.5 || view.size().y < strip.size().y {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        visibility.set_if_neq(Visibility::Inherited);
+        let edge = centre.translation.y - strip.size().y / 2.;
+        for child in children.iter_descendants(fade.0) {
+            let Ok((layout, at, node, mut clip)) = texts.get_mut(child) else {
+                continue;
+            };
+            let mut rect = node.border_box();
+            let top = at.translation.y + rect.min.y;
+            if top >= edge {
+                *clip = CalculatedClip::FullyClipped;
+            } else if let Some(run) = layout
+                .run_geometry
+                .iter()
+                .find(|run| top + run.bounds.max.y > edge)
+            {
+                rect.max.y = rect.min.y + run.bounds.min.y;
+                *clip = if rect.is_empty() {
+                    CalculatedClip::FullyClipped
+                } else {
+                    clip.with_rect(rect, at)
+                };
+            }
+        }
+    }
 }
 
 #[cfg(test)]
