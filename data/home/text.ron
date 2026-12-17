@@ -429,6 +429,7 @@
     // The Save and the Load window over Pause, and why Pause offers neither.
     "saves.save_hint": (text: "Pick a slot to save in.", draft: true, source: "owner 2026-12-17"),
     "saves.load_hint": (text: "Pick a saved game.", draft: true, source: "owner 2026-12-17"),
+    "saves.delete_hint": (text: "Del deletes the lit one.", draft: true, source: "DF-orc-1 for the owner 2026-12-17"),
     "saves.none": (text: "There is no saved game yet.", draft: true, source: "owner 2026-12-17"),
     "saves.slot": (text: "Slot {n}", draft: true, source: "owner 2026-12-17"),
     "saves.autosave": (text: "Autosave", draft: true, source: "owner 2026-12-17"),

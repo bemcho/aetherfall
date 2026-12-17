@@ -25,8 +25,8 @@ use gt_save::{
     SaveSlots, SaveTo, Saved, Slot, SlotEntry, SlotRow, save_rows,
 };
 use gt_settings::{
-    AnswerOrder, Asked, Dialog, DialogChoice, DialogChosen, DialogCursor, DialogDefaults,
-    DialogHint, DialogPanel, DialogRow, DialogRowNode, DialogStyle, DialogSystems, DialogViewport,
+    AnswerOrder, Asked, DeletePlace, Dialog, DialogChoice, DialogChosen, DialogCursor,
+    DialogDefaults, DialogHint, DialogPanel, DialogRow, DialogStyle, DialogSystems, DialogViewport,
     Question,
 };
 
@@ -50,8 +50,9 @@ use crate::{
 /// How many slots the player saves into.
 const PLAYER_SLOTS: u8 = 6;
 
-/// Wide enough for the longest line of a save.
-const WINDOW_WIDTH_PX: f32 = 660.0;
+/// Wide enough for the longest line of a save beside its row's Delete. Where the theme keeps the
+/// window narrower, that line takes two, which a row has room for.
+const WINDOW_WIDTH_PX: f32 = 710.0;
 /// As high as a row of Settings.
 const ROW_HEIGHT_PX: f32 = 38.0;
 /// The part of the screen's height that a slot window fills at most, as Settings does.
@@ -89,7 +90,7 @@ pub(super) fn add_saved_games(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                (widen_the_window, wrap_the_details, fit_the_list)
+                (widen_the_window, fit_the_list)
                     .chain()
                     // The theme lays the drawn dialog out before `Prepare`.
                     .after(UiSystems::Prepare)
@@ -215,14 +216,17 @@ pub(crate) fn open_slot_window(
     ));
 }
 
-/// The theme's dialog over the Pause menu, with names in a column and a list that scrolls. Its panel
-/// and list stay the theme's, or the theme does not lay the drawn dialog out
-/// (`ui_theme/dialogs.rs`); `widen_the_window` and `fit_the_list` change what was drawn.
+/// The theme's dialog over the Pause menu, with names in a column, details that wrap, a Delete on the
+/// lit row (a pointer on its way to a Delete below the list would light the rows it crosses) and a
+/// list that scrolls. Its panel and list stay the theme's, or the theme does not lay the drawn dialog
+/// out (`ui_theme/dialogs.rs`); `widen_the_window` and `fit_the_list` change what was drawn.
 fn window_style(theme: &DialogStyle, back: String) -> DialogStyle {
     let mut style = theme.clone();
     style.z += 1;
     style.answers = AnswerOrder::NoFirst;
     style.back_button = Some(back);
+    style.delete_place = DeletePlace::OnLitRow;
+    style.detail_linebreak = LineBreak::WordOrCharacter;
     style.viewport = Some(Node {
         flex_shrink: 0.0,
         ..default()
@@ -243,23 +247,6 @@ fn widen_the_window(
     for (window, mut panel) in &mut panels {
         if windows.contains(window.parent()) {
             panel.width = px(WINDOW_WIDTH_PX);
-        }
-    }
-}
-
-/// The template writes a detail on one line. On a narrow screen the longest takes two, which a row
-/// has room for.
-fn wrap_the_details(
-    windows: Query<(), With<SlotWindow>>,
-    rows: Query<(Entity, &DialogRowNode), Added<DialogRowNode>>,
-    children: Query<&Children>,
-    mut layouts: Query<&mut TextLayout>,
-) {
-    for (row, _) in rows.iter().filter(|(_, row)| windows.contains(row.dialog)) {
-        for part in children.iter_descendants(row) {
-            if let Ok(mut layout) = layouts.get_mut(part) {
-                layout.linebreak = LineBreak::WordOrCharacter;
-            }
         }
     }
 }
@@ -479,21 +466,32 @@ pub(crate) struct SavedGames<'w> {
 
 impl SavedGames<'_> {
     fn window(&self, list: SlotList) -> (SlotWindow, Dialog) {
-        let rows = self.rows(list);
-        let hint = match list {
+        let saves = self.rows(list);
+        let rows: Vec<_> = saves.iter().map(|row| self.dialog_row(list, row)).collect();
+        let dialog = Dialog {
+            title: list.label().into(),
+            hint: self.hint(list, &rows),
+            rows,
+            delete_button: Some(self.words("saves.delete")),
+            ..default()
+        };
+        let slots = saves.iter().map(SlotRow::slot).collect();
+        (SlotWindow { list, slots }, dialog)
+    }
+
+    /// What the window is for, and the Delete key while a row can be deleted.
+    fn hint(&self, list: SlotList, rows: &[DialogRow]) -> String {
+        let key = match list {
             SlotList::Save => "saves.save_hint",
             SlotList::Load if rows.is_empty() => "saves.none",
             SlotList::Load => "saves.load_hint",
         };
-        let dialog = Dialog {
-            title: list.label().into(),
-            hint: self.words(hint),
-            rows: rows.iter().map(|row| self.dialog_row(list, row)).collect(),
-            delete_button: Some(self.words("saves.delete")),
-            ..default()
-        };
-        let slots = rows.iter().map(SlotRow::slot).collect();
-        (SlotWindow { list, slots }, dialog)
+        let hint = self.words(key);
+        if rows.iter().any(|row| row.delete.is_some()) {
+            format!("{hint} {}", self.words("saves.delete_hint"))
+        } else {
+            hint
+        }
     }
 
     /// Reads the disk again for an open window, whose hint then is the line `failure`, if any.
@@ -827,7 +825,7 @@ mod tests {
         time::{HomeTick, dawn_of},
     };
     use bevy::{picking::PickingSettings, ui_widgets::ButtonPlugin};
-    use gt_settings::{DialogAnswer, PauseMenu};
+    use gt_settings::{DialogAnswer, DialogDelete, PauseMenu};
 
     use super::*;
     use crate::{
@@ -844,7 +842,7 @@ mod tests {
         tests::{Scratch, app as battle_app, launch_app_with, tap},
         widgets::ui_fixtures::{
             SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, face, load_theme_fonts,
-            open_the_screen, parts, press_at, rect_on_screen, release, resize_view,
+            open_the_screen, parts, point_at, press_at, rect_on_screen, release, resize_view,
         },
     };
 
@@ -1484,6 +1482,33 @@ mod tests {
         assert_eq!(window(&mut app).0, [Slot::Autosave, FIRST]);
     }
 
+    #[test]
+    fn the_hint_names_the_delete_key_only_where_a_save_can_be_deleted() {
+        let scratch = Scratch::new("slots-delete-hint");
+        let mut app = live_home(&scratch, &[]);
+        open(&mut app, SlotList::Save);
+        assert_eq!(window(&mut app).1.hint, "Pick a slot to save in.");
+        tap(&mut app, KeyCode::Escape);
+        tap(&mut app, KeyCode::Escape);
+
+        write_save(&slot_path(&scratch, FIRST), &staged("board_day8")).unwrap();
+        for (list, hint) in [
+            (
+                SlotList::Save,
+                "Pick a slot to save in. Del deletes the lit one.",
+            ),
+            (
+                SlotList::Load,
+                "Pick a saved game. Del deletes the lit one.",
+            ),
+        ] {
+            open(&mut app, list);
+            assert_eq!(window(&mut app).1.hint, hint);
+            tap(&mut app, KeyCode::Escape);
+            tap(&mut app, KeyCode::Escape);
+        }
+    }
+
     /// Whether Pause offers to save and to load, and its hint.
     fn pause_offer(app: &mut App) -> (bool, bool, String) {
         tap(app, KeyCode::Escape);
@@ -1564,6 +1589,17 @@ mod tests {
             assert_eq!(ListFit::new(rows, room), fit, "{rows} rows in {room}");
         }
     }
+
+    /// The three sizes and the scales the windows are measured at.
+    const SIZES: [(UVec2, f32); 5] = [
+        WINDOW_VIEWS[0],
+        (WINDOW_VIEWS[0].0, 1.25),
+        WINDOW_VIEWS[1],
+        WINDOW_VIEWS[2],
+        WINDOW_VIEWS[3],
+    ];
+    /// The rows of a full Load window in view at each of `SIZES`.
+    const LOAD_ROWS_IN_VIEW: [usize; 5] = [4, 2, 7, 7, 7];
 
     /// Live Home with real text on a screen of `SCREEN`, and that screen.
     fn home_on_screen(scratch: &Scratch) -> (App, Entity) {
@@ -1664,7 +1700,7 @@ mod tests {
             let frame = rect_on_screen(app, self.panel);
             let screen = Rect::from_corners(Vec2::ZERO, size.as_vec2() / scale);
             assert_inside(frame, screen);
-            assert_near(frame.width(), WINDOW_WIDTH_PX);
+            assert_near(frame.width(), self.width(app, screen));
             let buttons: Vec<_> = self
                 .buttons
                 .iter()
@@ -1678,6 +1714,28 @@ mod tests {
             for pair in buttons.windows(2) {
                 assert_near(pair[1].min.x - pair[0].max.x, ACTION_GAP_PX);
             }
+        }
+
+        /// `WINDOW_WIDTH_PX`, or less where the theme's share of `screen` is less.
+        fn width(&self, app: &App, screen: Rect) -> f32 {
+            let Val::Percent(share) = app.world().get::<Node>(self.panel).unwrap().max_width else {
+                panic!("the theme bounds the window by a share of the screen");
+            };
+            WINDOW_WIDTH_PX.min(screen.width() * share / 100.0)
+        }
+
+        /// The Delete on each row in view that has one, by the row's number.
+        fn deletes_in_view(&self, app: &App) -> Vec<(usize, Entity)> {
+            let in_view = self.rows_in_view(app);
+            let rows = self.rows(app).iter().enumerate();
+            rows.filter(|(_, row)| in_view.contains(*row))
+                .filter_map(|(number, &row)| {
+                    let parts = parts(app, face(app, row));
+                    let is_delete =
+                        |part: &&Entity| app.world().get::<DialogDelete>(**part).is_some();
+                    parts.iter().find(is_delete).map(|&delete| (number, delete))
+                })
+                .collect()
         }
 
         /// `count` whole rows from the hint to the gap, and the sign when more lie below.
@@ -1730,7 +1788,7 @@ mod tests {
             drawn.assert_rows(&app, count);
             let last = *drawn.rows_in_view(&app).last().unwrap();
             drawn.assert_frame(&mut app, last, size, scale);
-            assert_eq!(drawn.buttons.len(), 2, "Back and Delete");
+            assert_eq!(drawn.buttons.len(), 1, "Back alone");
         }
     }
 
@@ -1813,14 +1871,14 @@ mod tests {
         }
     }
 
-    /// At the larger scale the longest line takes two.
+    /// Where the window is narrower than its own width the longest line takes two.
     #[test]
-    fn the_words_of_a_row_stay_on_its_face() {
+    fn the_words_of_a_row_stay_on_its_face_clear_of_its_delete() {
         let scratch = Scratch::new("slots-layout-words");
         fill_every_slot(&scratch);
         let (mut app, screen) = home_on_screen(&scratch);
-        for (scale, count) in [(1.0, 4), (1.25, 2)] {
-            resize_view(&mut app, screen, WINDOW_VIEWS[0].0, scale);
+        for ((size, scale), count) in SIZES.into_iter().zip(LOAD_ROWS_IN_VIEW) {
+            resize_view(&mut app, screen, size, scale);
             open_fully(&mut app, SlotList::Load);
             assert_eq!(
                 row(&mut app, FIRST).detail,
@@ -1835,8 +1893,52 @@ mod tests {
                     assert_inside(rect_on_screen(&app, words), room);
                 }
             }
+            let deletes = drawn.deletes_in_view(&app);
+            assert_eq!(deletes.len(), count - 1, "all but the autosave");
+            for (number, delete) in deletes {
+                let face = face(&app, drawn.rows(&app)[number]);
+                let &[_name, detail_room, _delete] = parts(&app, face) else {
+                    panic!("a name, its detail and a Delete on row {number}");
+                };
+                let detail = rect_on_screen(&app, parts(&app, detail_room)[0]);
+                assert_inside(detail, rect_on_screen(&app, detail_room).inflate(0.5));
+                let Val::Px(gap) = app.world().get::<Node>(face).unwrap().column_gap else {
+                    panic!("the row parts its words from its Delete by a gap");
+                };
+                let apart = rect_on_screen(&app, delete).min.x - detail.max.x;
+                assert!(
+                    apart >= gap - 1.0,
+                    "{apart} on row {number} at {size} and {scale}"
+                );
+            }
             tap(&mut app, KeyCode::Escape);
             tap(&mut app, KeyCode::Escape);
+        }
+    }
+
+    /// Prints the places for the walk, from the middle of the game's window in its pixels.
+    #[test]
+    fn each_rows_delete_stands_at_its_right_end_in_the_middle_of_its_height() {
+        let scratch = Scratch::new("slots-layout-row-delete");
+        fill_every_slot(&scratch);
+        let (mut app, screen) = home_on_screen(&scratch);
+        open_fully(&mut app, SlotList::Load);
+        for (size, scale) in SIZES {
+            resize_view(&mut app, screen, size, scale);
+            let drawn = Drawn::of(&mut app);
+            let middle = size.as_vec2() / scale / 2.0;
+            for (number, delete) in drawn.deletes_in_view(&app) {
+                let face = face(&app, drawn.rows(&app)[number]);
+                let button = rect_on_screen(&app, delete);
+                assert_near(button.max.x, room_for_words(&app, face).max.x - 0.5);
+                assert_near(button.center().y, rect_on_screen(&app, face).center().y);
+                let place = (button.center() - middle) * scale;
+                let wide = button.size() * scale;
+                println!("{size} at {scale}: row {number}'s Delete {wide} at {place}");
+            }
+            let back = rect_on_screen(&app, drawn.buttons[0]);
+            let place = (back.center() - middle) * scale;
+            println!("{size} at {scale}: Back {} at {place}", back.size() * scale);
         }
     }
 
@@ -1874,10 +1976,9 @@ mod tests {
     fn double_click_under_the_yes(
         app: &mut App,
         screen: Entity,
-        opener: Entity,
+        opener: Rect,
         asks: KeyCode,
     ) -> Vec2 {
-        let opener = rect_on_screen(app, opener);
         tap(app, asks);
         let yes = Drawn::of(app).buttons[1];
         let shared = opener.intersect(rect_on_screen(app, yes));
@@ -1891,20 +1992,41 @@ mod tests {
         place
     }
 
+    /// The Delete on row `number` of the slot window.
+    fn row_delete(app: &mut App, number: usize) -> Entity {
+        let world = app.world_mut();
+        let mut deletes = world.query::<(Entity, &DialogDelete)>();
+        deletes
+            .iter(world)
+            .find_map(|(delete, on)| (on.row == Some(number)).then_some(delete))
+            .unwrap_or_else(|| panic!("no Delete on row {number}"))
+    }
+
+    /// Saves in `slots`, and their files.
+    fn saved_in(scratch: &Scratch, slots: &[Slot]) -> Vec<PathBuf> {
+        let paths: Vec<_> = slots.iter().map(|&slot| slot_path(scratch, slot)).collect();
+        for path in &paths {
+            write_save(path, &staged("board_day8")).unwrap();
+        }
+        paths
+    }
+
     #[test]
-    fn a_double_click_on_delete_keeps_the_only_save() {
+    fn a_double_click_on_a_rows_delete_keeps_the_save() {
         let scratch = Scratch::new("slots-double-click-delete");
-        let path = slot_path(&scratch, FIRST);
-        write_save(&path, &staged("board_day8")).unwrap();
+        let paths = saved_in(&scratch, &[FIRST, SECOND, THIRD]);
         let (mut app, screen) = home_on_screen(&scratch);
         open_fully(&mut app, SlotList::Load);
-        assert_eq!(window(&mut app).0, [FIRST], "no autosave");
-        let delete = Drawn::of(&mut app).buttons[1];
+        assert_eq!(window(&mut app).0, [FIRST, SECOND, THIRD], "no autosave");
+        // Of three rows, the Delete of the last stands where the yes of its question comes.
+        light(&mut app, THIRD);
+        let delete = row_delete(&mut app, 2);
+        let delete = rect_on_screen(&app, delete);
         let place = double_click_under_the_yes(&mut app, screen, delete, KeyCode::Delete);
-        assert!(is_asking(&mut app) && path.exists());
+        assert!(is_asking(&mut app) && paths[2].exists());
 
         click_and_wait(&mut app, screen, place);
-        assert!(!path.exists());
+        assert!(!paths[2].exists());
     }
 
     #[test]
@@ -1922,7 +2044,11 @@ mod tests {
             light(&mut app, slot);
             let lit = window(&mut app).2;
             let row = Drawn::of(&mut app).rows(&app)[lit];
-            let place = double_click_under_the_yes(&mut app, screen, row, KeyCode::Enter);
+            let delete = row_delete(&mut app, lit);
+            let mut right_of_its_delete = rect_on_screen(&app, row);
+            right_of_its_delete.min.x = rect_on_screen(&app, delete).max.x;
+            let place =
+                double_click_under_the_yes(&mut app, screen, right_of_its_delete, KeyCode::Enter);
             assert!(is_asking(&mut app), "{list:?}");
             assert_eq!(hashes(&app), (saved, running), "{list:?}");
 
@@ -1948,18 +2074,91 @@ mod tests {
         assert_eq!(phase(&app), MatchPhase::PauseMenu);
     }
 
+    /// Moves the pointer from `from` to `to` in steps of at most 8 px, a frame each, as a hand does.
+    fn move_in_steps(app: &mut App, screen: Entity, from: Vec2, to: Vec2) {
+        let steps = (from.distance(to) / 8.0).ceil().max(1.0);
+        for step in 0..=steps as u32 {
+            point_at(app, screen, from.lerp(to, step as f32 / steps));
+        }
+    }
+
+    /// Clicks the yes of the question asked.
+    fn click_yes(app: &mut App, screen: Entity) {
+        let yes = Drawn::of(app).buttons[1];
+        click(app, screen, yes);
+    }
+
     #[test]
-    fn the_mouse_deletes_the_lit_slot_after_a_question() {
-        let scratch = Scratch::new("slots-mouse-delete");
-        let path = slot_path(&scratch, FIRST);
-        write_save(&path, &staged("board_day8")).unwrap();
+    fn the_pointer_deletes_the_row_whose_delete_it_goes_to_over_the_others() {
+        let slots = [FIRST, SECOND, THIRD];
+        for (from, to) in [(0, 2), (2, 0)] {
+            let scratch = Scratch::new("slots-mouse-delete");
+            let paths = saved_in(&scratch, &slots);
+            let (mut app, screen) = home_on_screen(&scratch);
+            open_fully(&mut app, SlotList::Load);
+            assert_eq!(window(&mut app).0, slots, "no autosave");
+            let start = Drawn::of(&mut app).rows(&app)[from];
+            let delete = row_delete(&mut app, to);
+            let start = rect_on_screen(&app, start).center();
+            let delete = rect_on_screen(&app, delete).center();
+            move_in_steps(&mut app, screen, start, delete);
+            click_and_wait(&mut app, screen, delete);
+            assert_eq!(cursor(&mut app).asking(), Some((to, Asked::Delete)));
+            click_yes(&mut app, screen);
+            let kept: Vec<_> = paths.iter().map(|path| path.exists()).collect();
+            let wanted: Vec<_> = (0..slots.len()).map(|row| row != to).collect();
+            assert_eq!(kept, wanted, "from row {from} to the Delete of row {to}");
+        }
+    }
+
+    /// Left and right of it, on its middle line: the row lifts 2 px under the pointer, so a point 1 px
+    /// above or below the Delete could end up on it.
+    #[test]
+    fn a_click_one_pixel_beside_a_rows_delete_picks_the_row() {
+        let scratch = Scratch::new("slots-mouse-beside-delete");
+        let paths = saved_in(&scratch, &[FIRST]);
         let (mut app, screen) = home_on_screen(&scratch);
         open_fully(&mut app, SlotList::Load);
-        let delete = Drawn::of(&mut app).buttons[1];
-        click(&mut app, screen, delete);
-        assert!(is_asking(&mut app) && path.exists());
-        let yes = Drawn::of(&mut app).buttons[1];
-        click(&mut app, screen, yes);
+        let delete = row_delete(&mut app, 0);
+        let delete = rect_on_screen(&app, delete);
+        let line = delete.center().y;
+        for x in [delete.min.x - 1.0, delete.max.x + 1.0] {
+            click_and_wait(&mut app, screen, Vec2::new(x, line));
+            assert_eq!(cursor(&mut app).asking(), Some((0, Asked::Pick)), "at {x}");
+            tap(&mut app, KeyCode::Escape);
+        }
+        assert!(paths[0].exists());
+    }
+
+    #[test]
+    fn the_delete_key_asks_for_the_row_the_pointer_lit() {
+        let scratch = Scratch::new("slots-delete-key-pointer");
+        saved_in(&scratch, &[FIRST, SECOND]);
+        let (mut app, screen) = home_on_screen(&scratch);
+        open_fully(&mut app, SlotList::Load);
+        let second = Drawn::of(&mut app).rows(&app)[1];
+        let second = rect_on_screen(&app, second).center();
+        point_at(&mut app, screen, second);
+        assert_eq!(window(&mut app).2, 1);
+        tap(&mut app, KeyCode::Delete);
+        assert_eq!(cursor(&mut app).asking(), Some((1, Asked::Delete)));
+    }
+
+    #[test]
+    fn a_damaged_save_is_deleted_with_its_rows_delete() {
+        let scratch = Scratch::new("slots-mouse-delete-damaged");
+        let path = slot_path(&scratch, FIRST);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "not a save").unwrap();
+        let (mut app, screen) = home_on_screen(&scratch);
+        open_fully(&mut app, SlotList::Load);
+        assert!(!row(&mut app, FIRST).enabled);
+        let delete = row_delete(&mut app, 0);
+        let delete = rect_on_screen(&app, delete).center();
+        point_at(&mut app, screen, delete);
+        click_and_wait(&mut app, screen, delete);
+        assert_eq!(cursor(&mut app).asking(), Some((0, Asked::Delete)));
+        click_yes(&mut app, screen);
         assert!(!path.exists());
     }
 

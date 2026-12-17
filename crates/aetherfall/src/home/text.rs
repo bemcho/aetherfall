@@ -363,6 +363,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     // The Save and the Load window over Pause, and why Pause offers neither.
     ("saves.save_hint", &[]),
     ("saves.load_hint", &[]),
+    ("saves.delete_hint", &[]),
     ("saves.none", &[]),
     ("saves.slot", &["n"]),
     ("saves.autosave", &[]),
