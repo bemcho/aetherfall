@@ -228,19 +228,23 @@ pub fn edge_cut_um(kind: TallyKind, theta_mdeg: i32, rho_um: i32, rules: &KindEd
     match kind {
         TallyKind::Real => 0,
         TallyKind::Relic => scallop_cut_um(theta_mdeg, rules),
-        TallyKind::Story => {
-            let in_front_notch = rules.story_centres_mdeg.iter().any(|&centre| {
-                nearest_offset_mdeg(theta_mdeg - centre, FULL_TURN_MDEG).abs()
-                    <= rules.story_width_mdeg / 2
-            });
-            if in_front_notch {
-                rules.story_depth_um
-            } else {
-                back_notch_cut_um(theta_mdeg, rho_um, rules)
-            }
-        }
+        TallyKind::Story if in_front_notch(theta_mdeg, 0, rules) => rules.story_depth_um,
+        TallyKind::Story => back_notch_cut_um(theta_mdeg, rho_um, rules),
         TallyKind::Braid => knurl_cut_um(theta_mdeg, rho_um, rules),
     }
+}
+
+fn in_front_notch(theta_mdeg: i32, margin_mdeg: i32, rules: &KindEdgeRules) -> bool {
+    rules.story_centres_mdeg.iter().any(|&centre| {
+        nearest_offset_mdeg(theta_mdeg - centre, FULL_TURN_MDEG).abs()
+            <= rules.story_width_mdeg / 2 + margin_mdeg
+    })
+}
+
+/// Extend each side by one band width along the sample's own arc.
+pub(crate) fn in_front_notch_band(theta_mdeg: i32, r_um: i32, rules: &KindEdgeRules) -> bool {
+    let margin_mdeg = rounded(f64::from(rules.glow_band_um) / f64::from(r_um) / RAD_PER_MDEG);
+    in_front_notch(theta_mdeg, margin_mdeg, rules)
 }
 
 /// `depth · (1 − |sin(12θ)|)`: rounded lobes meeting in cusps. The pattern repeats every 180,000
