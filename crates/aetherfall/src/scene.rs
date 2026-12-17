@@ -95,24 +95,23 @@ struct DeckPlate;
 #[derive(Resource)]
 struct DeckAtlas(Option<Handle<Image>>);
 
-impl FromWorld for DeckAtlas {
-    fn from_world(world: &mut World) -> Self {
-        Self(deck::request_atlas(
-            world.get_resource::<AssetServer>(),
-            world.get_resource::<CompressedImageFormatSupport>(),
-        ))
-    }
+fn refresh_atlas(
+    mut commands: Commands,
+    server: Option<Res<AssetServer>>,
+    compression: Option<Res<CompressedImageFormatSupport>>,
+) {
+    // Request again while the old handle is held so failed loads retry on entry.
+    commands.insert_resource(DeckAtlas(deck::request_atlas(
+        server.as_deref(),
+        compression.as_deref(),
+    )));
 }
 
 pub(crate) fn add_scene(app: &mut App) {
     cover::add_cover(app);
     app.add_systems(
         OnEnter(AppState::Match),
-        (
-            |mut commands: Commands| commands.init_resource::<DeckAtlas>(),
-            spawn_scene,
-        )
-            .chain(),
+        (refresh_atlas, spawn_scene).chain(),
     )
     .add_systems(Update, deck::finish_atlas.run_if(in_state(AppState::Match)))
     .add_systems(

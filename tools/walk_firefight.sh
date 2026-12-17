@@ -142,12 +142,25 @@ case ${output##*/} in
 esac <<'PYTHON'
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 
 from PIL import Image
+
+# Release can precede presentation, so use a separate cursor for this wait.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["FIREFIGHT_WALK_DIR"])
+from steps import wait_for_log
+
+log = Path(os.environ["FIREFIGHT_OUT"]) / "game.log"
+try:
+    ready = wait_for_log(log, 0, re.compile(r"(?:^|:\S*\s)Game ready$"), 15)
+    wait_for_log(log, ready, re.compile(r"(?:^|:\S*\s)Battle shown after [0-9]+ ms$"), 15)
+except ValueError as error:
+    sys.exit(f"firefight: {error}")
 
 *selection, output = sys.argv[1:]
 output = Path(output)
@@ -257,12 +270,21 @@ PYTHON
 else
     ln -s "$x11/xinput.py" "$helpers/xinput.py"
 fi
+walk_status=0
 FIREFIGHT_TAG="$tag" FIREFIGHT_X11="$x11" FIREFIGHT_WALK_DIR="$walk_dir" FIREFIGHT_OUT="$out" \
 X11_APP_SCREENSHOT="$helpers" \
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,aetherfall::input=debug,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
     -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed "$speed" \
-    --scenario "$scenario" --record "$out/firefight.log" --script "$script"
+    --scenario "$scenario" --record "$out/firefight.log" --script "$script" || walk_status=$?
+
+if [ -f "$out/game.log" ] && grep -q 'Battle loading cover expired after' "$out/game.log"; then
+    printf '%s\n' 'firefight: the battle opened at the cover limit. A slow start (around 9 frames per second) can legitimately reach this limit. This run cannot verify renderer readiness and does not imply a cover fault.' >&2
+    exit 1
+fi
+if [ "$walk_status" -ne 0 ]; then
+    exit "$walk_status"
+fi
 
 for artifact in $artifacts; do
     if [ ! -f "$out/$artifact" ] || [ ! -s "$out/$artifact" ]; then
@@ -306,12 +328,16 @@ fi
 # acknowledgement for each key action in sequence, including the actual count.
 if ! awk '
     /(^|:[^ ]* )Game ready$/ { ready = 1 }
+    /(^|:[^ ]* )Battle shown after [0-9]+ ms$/ {
+        if (ready && !shown && stage < 2) shown = 1
+        else bad = 1
+    }
     /(^|:[^ ]* )Battle frame presented at 1280x720$/ {
         if (ready && !stage) stage = 1
         else bad = 1
     }
     /(^|:[^ ]* )Box selected [0-9]+ squads$/ {
-        if (stage == 1 && /Box selected 4 squads$/) stage = 2
+        if (stage == 1 && shown && /Box selected 4 squads$/) stage = 2
         else if (stage == 3 && /Box selected 0 squads$/) stage = 4
         else bad = 1
     }
@@ -333,7 +359,7 @@ if ! awk '
     }
     END { exit !(stage == 7 && !bad) }
 ' "$out/game.log"; then
-    printf 'firefight: expected battle presentation, box select 4, group 1 store 4, clear to 0, recall 4 and attack-move arming in %s\n' "$out/game.log" >&2
+    printf 'firefight: expected battle presentation and release, box select 4, group 1 store 4, clear to 0, recall 4 and attack-move arming in %s\n' "$out/game.log" >&2
     exit 1
 fi
 

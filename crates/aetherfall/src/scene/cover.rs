@@ -39,14 +39,15 @@ pub(super) fn add_cover(app: &mut App) {
             .before(RenderUiSystems::ExtractChanges)
             .run_if(|cover: Extract<Query<(), With<Cover>>>| !cover.is_empty()),
     );
-    app.add_systems(
-        OnEnter(AppState::Match),
-        show.run_if(not(resource_exists::<PictureReady>)),
-    )
-    .add_systems(Last, expire);
+    app.add_systems(OnEnter(AppState::Match), show)
+        .add_systems(Last, expire);
 }
 
-fn show(mut commands: Commands, time: Res<Time<Real>>) {
+fn show(mut commands: Commands, time: Res<Time<Real>>, ready: Option<Res<PictureReady>>) {
+    if ready.is_some() {
+        info!("Battle shown after 0 ms");
+        return;
+    }
     commands.spawn((
         Cover {
             started: time.elapsed(),
@@ -119,6 +120,9 @@ fn check_picture(
     };
     // The first extraction without PendingAtlas can still see the plain material.
     if all_prepared && pipelines_ready && pending.is_none() && cover.atlas_clear {
+        let started = cover.started;
+        let elapsed = world.resource::<Time<Real>>().elapsed() - started;
+        info!("Battle shown after {} ms", elapsed.as_millis());
         world.insert_resource(PictureReady);
         world.despawn(entity);
     } else {
@@ -239,13 +243,48 @@ mod tests {
         }
     }
 
+    // Supply the same in-memory image on each request without a KTX2 loader.
+    fn resident_atlas(app: &mut App) -> Handle<Image> {
+        let atlas = app.world().resource::<AssetServer>().add(Image::default());
+        let image = atlas.clone();
+        app.add_systems(
+            OnEnter(AppState::Match),
+            (move |mut atlas: ResMut<DeckAtlas>| atlas.0 = Some(image.clone()))
+                .after(crate::scene::refresh_atlas)
+                .before(crate::scene::spawn_scene),
+        );
+        atlas
+    }
+
+    #[test]
+    fn failed_atlas_is_loading_again_on_reentry() {
+        use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
+
+        let scratch = Scratch::new("cover-atlas-retry");
+        let mut app = preview(&scratch);
+        // No image loader is registered, so the path fails even without a fixture.
+        app.insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC));
+        tap(&mut app, KeyCode::F9);
+        let id = app.world().resource::<DeckAtlas>().0.as_ref().unwrap().id();
+        let server = app.world().resource::<AssetServer>().clone();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !server.load_state(id).is_failed() {
+            app.update();
+            assert!(std::time::Instant::now() < deadline);
+        }
+        app.world_mut()
+            .remove_resource::<CompressedImageFormatSupport>();
+        tap(&mut app, KeyCode::F9);
+        app.insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC));
+        enter(&mut app);
+        assert!(server.load_state(id).is_loading());
+    }
+
     #[test]
     fn warm_entry_has_textured_plates_and_no_cover_in_the_entry_frame() {
         let scratch = Scratch::new("cover-warm");
         let mut app = preview(&scratch);
-        let atlas = app.world().resource::<AssetServer>().add(Image::default());
-        let id = atlas.id();
-        app.insert_resource(DeckAtlas(Some(atlas)));
+        let id = resident_atlas(&mut app).id();
         tap(&mut app, KeyCode::F9);
         let extract = |app: &mut App, uploaded| {
             check_picture(app.world_mut(), true, |_| uploaded, |_, _| true)
@@ -296,8 +335,7 @@ mod tests {
     fn without_a_renderer_the_cpu_atlas_is_enough() {
         let scratch = Scratch::new("cover-headless");
         let mut app = game_app(&scratch, &[]);
-        let atlas = app.world().resource::<AssetServer>().add(Image::default());
-        app.insert_resource(DeckAtlas(Some(atlas.clone())));
+        let atlas = resident_atlas(&mut app);
         let missing = app
             .world_mut()
             .spawn((

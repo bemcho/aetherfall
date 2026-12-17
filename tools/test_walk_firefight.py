@@ -29,12 +29,14 @@ COMMANDS = (
 QUIT = "Agent playtest quit shortcut: F12"
 READY = "Game ready"
 PRESENTED = "Battle frame presented at 1280x720"
+SHOWN = "Battle shown after 840 ms"
+EXPIRED = "Battle loading cover expired after 3s"
 FIRST_VOLLEY = "Sim 99: VolleyFired { squad: SquadId(4), target: Squad(SquadId(7)) }"
 PING_VOLLEY = FIRST_VOLLEY.replace("99:", "199:")
 STORED = "Control group 1 stored 4 squads"
 RECALLED = "Control group 1 recalled 4 squads"
 ARMED = "Attack move armed for 4 squads"
-BOOT_MESSAGES = (QUIT, READY, FIRST_VOLLEY, PRESENTED)
+BOOT_MESSAGES = (QUIT, READY, FIRST_VOLLEY, PRESENTED, SHOWN)
 SELECTION_MESSAGES = (
     "Box selected 4 squads",
     "Selected 4 squads",
@@ -183,7 +185,9 @@ WAIT_FOR_LOG = """
     from pathlib import Path
 
     def wait_for_log(path, offset, pattern, timeout):
-        if "Sim 199:" in pattern.pattern:
+        if "Game ready" in pattern.pattern or "Battle shown" in pattern.pattern:
+            assert timeout == 15
+        elif "Sim 199:" in pattern.pattern:
             assert timeout == 20
         elif "SquadLost" in pattern.pattern:
             assert timeout == 90
@@ -750,6 +754,27 @@ class FirefightWalkTests(unittest.TestCase):
         self.assertTrue((self.out / "firefight-start.png").exists())
         self.assertTrue((self.out / "firefight-selected.png").exists())
         self.assertEqual(self.expected_replays(), self.read_replays())
+
+    def test_start_capture_requires_release_even_if_presented_first(self):
+        for marker in ("Battle shown after many ms", EXPIRED):
+            with self.subTest(marker=marker):
+                self.write_messages(marker if line == SHOWN else line for line in MESSAGES)
+                result = self.run_x11_walk()
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("9 frames per second" if marker == EXPIRED else "Battle shown", result.stderr)
+                self.assertFalse((self.out / "firefight-start.png").exists())
+                self.assertFalse(self.replay_calls.exists())
+
+    def test_release_can_precede_presentation(self):
+        self.write_start_frame("battle-start.png")
+        swapped = {PRESENTED: SHOWN, SHOWN: PRESENTED}
+        self.write_messages(swapped.get(line, line) for line in MESSAGES)
+        result = self.run_x11_walk()
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_limit_warning_fails_even_with_a_release_marker(self):
+        self.write_messages((*MESSAGES, EXPIRED))
+        self.assert_rejected_before_replay("9 frames per second")
 
     def test_start_capture_and_drag_wait_for_visible_pixels_at_the_target_size(self):
         frames = ("wrong-size.png", "black-start.png", "battle-start.png")
