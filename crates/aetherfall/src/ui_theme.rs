@@ -213,6 +213,23 @@ const fn rgb(hex: u32) -> Color {
 
 // Elevation.dc.html L22, L26, L34–38, L43, L51 and L57–64
 pub const RADIUS_PANEL_PX: f32 = 8.0; // L26
+pub(crate) const DIALOG_INSET_PX: f32 = dialogs::PANEL_INSET_PX; // Elevation.dc.html L58
+pub(crate) const DIALOG_TITLE_PX: f32 = dialogs::TITLE_PX; // Elevation.dc.html L179
+pub(crate) const DIALOG_TITLE_LINE_PX: f32 = 30.0; // Elevation.dc.html L179
+pub(crate) const CARD_INSET_PX: f32 = 16.0; // Elevation.dc.html L50
+pub(crate) const TITLE_TEXT_GAP_PX: f32 = 6.0; // Elevation.dc.html L131, L179
+pub(crate) const SECTION_GAP_PX: f32 = 12.0; // Owner 2026-12-17, between cards or text and action
+pub(crate) const ACTION_GAP_PX: f32 = dialogs::ACTION_GAP_PX;
+pub(crate) const ROW_ACTION_GAP_PX: f32 = 16.0; // Owner 2026-12-17, before a trailing button
+pub(crate) const BADGE_HIGHLIGHT: f32 = 0.15; // Owner 2026-12-17, lighten only the top
+pub(crate) const CARD_TITLE_PX: f32 = 17.0; // Elevation.dc.html L128
+pub(crate) const CARD_BODY_PX: f32 = UiTheme::HUD_SMALL_PX; // Elevation.dc.html L129, L131
+pub(crate) const CARD_BODY_LINE_PX: f32 = 19.0; // Elevation.dc.html L131
+pub(crate) const BADGE_TEXT_PX: f32 = 12.0; // Elevation.dc.html L66
+pub(crate) const CAPTION_PX: f32 = 12.0; // Elevation.dc.html L160
+pub(crate) const CAPTION_LINE_PX: f32 = 18.0; // Elevation.dc.html L160
+pub(crate) const SECTION_TEXT_PX: f32 = 12.0; // Elevation.dc.html L19
+pub(crate) const SECTION_SPACING_PX: f32 = SECTION_TEXT_PX * 0.08;
 pub const RADIUS_BUTTON_PX: f32 = 7.0; // L34
 pub const PILL_RADIUS: BorderRadius = BorderRadius::MAX; // BRIEF L48 and AC49
 pub const SURFACE_BORDER_PX: f32 = 1.0; // L26, L34
@@ -353,6 +370,7 @@ pub enum Elevation {
     Flush,
     Chip,
     Panel,
+    Card,
     Dialog,
 }
 
@@ -372,7 +390,7 @@ impl Elevation {
                 gradient(180.0, &[(0x6b7886, 0.0), (0x2a323c, 1.0)]),
                 const { &[shadow(1.0, 2.0, 0.0, 0x80), shadow(3.0, 8.0, 0.0, 0x59)] },
             ),
-            Self::Panel => (
+            Self::Panel | Self::Card => (
                 gradient(165.0, &[(0x2b3642, 0.0), (0x1b232c, 0.7)]),
                 gradient(180.0, &[(0x7d8b9a, 0.0), (0x2a323c, 0.6), (0x1a2028, 1.0)]),
                 &PANEL_SHADOWS,
@@ -471,7 +489,7 @@ impl ButtonLook {
 
 // Elevation.dc.html L51–52
 pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
-    let panel = Elevation::Panel.spec();
+    let panel = Elevation::Card.spec();
     if chosen {
         SurfaceSpec {
             fill: gradient(165.0, &[(0x323a3a, 0.0), (0x1d2329, 0.7)]),
