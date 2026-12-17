@@ -32,6 +32,7 @@ mod audio;
 pub mod cards;
 pub mod covenant_scene;
 mod crowd;
+pub mod ground;
 pub mod layout;
 mod light;
 mod preview;
