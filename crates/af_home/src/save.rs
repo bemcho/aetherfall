@@ -1,7 +1,7 @@
 //! The one Home save file (HA 3.16): its RON text, its atomic write and its read, beside
 //! M9's save location, which is resolved without touching the filesystem.
 
-use crate::{ledger::HomeState, sim::HomeSetup};
+use crate::{data::HomeData, ledger::HomeState, sim::HomeSetup};
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,8 +27,14 @@ pub struct SaveFile {
 }
 
 impl SaveFile {
-    /// Why a game with rules hashing to `data_hash` cannot load this save, if it cannot.
-    pub(crate) fn check_loadable(&self, data_hash: u64) -> Result<(), String> {
+    /// Whether the save was made under other rules than `data`. Such a save still loads when
+    /// `data` has all it names (HA 3.16).
+    pub fn made_with_other_rules(&self, data: &HomeData) -> bool {
+        self.data_hash != data.hash()
+    }
+
+    /// Why this game cannot read the save, whatever its rules are, if it cannot.
+    pub(crate) fn check_loadable(&self) -> Result<(), String> {
         if self.format != SAVE_FORMAT {
             return Err(format!(
                 "save format {}, this game reads {SAVE_FORMAT}",
@@ -39,12 +45,6 @@ impl SaveFile {
             return Err(format!(
                 "save of game {}, this game is {SAVE_GAME}",
                 self.game
-            ));
-        }
-        if self.data_hash != data_hash {
-            return Err(format!(
-                "save made with data {:016x}, this game has {data_hash:016x}",
-                self.data_hash
             ));
         }
         Ok(())
