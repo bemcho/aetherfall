@@ -14,7 +14,7 @@ use bevy::{
     ecs::system::SystemParam,
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
-    text::LineBreak,
+    text::{LineBreak, LineHeight},
     ui::UiScale,
     ui_widgets::{Activate, ScrollArea},
 };
@@ -36,7 +36,7 @@ use crate::{
     AppState,
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{
-        ACTION_HEIGHT_PX, CARD_INSET_PX, DISABLED_TEXT, Elevation, SECTION_GAP_PX,
+        ACTION_HEIGHT_PX, CAPTION_LINE_PX, CARD_INSET_PX, DISABLED_TEXT, Elevation, SECTION_GAP_PX,
         SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme,
     },
     widgets::{
@@ -49,18 +49,17 @@ pub(super) const TREE_WALL_WINDOW: Draggable = Draggable("tree_wall");
 
 /// The panel stands below the news digest's title row, which keeps the row under the date line.
 const PANEL_TOP_PX: f32 = BELOW_TOP_ROW_PX + ACTION_HEIGHT_PX + PANEL_MARGIN_PX;
-/// The shortest window the panel clears the Bench halls in.
-const VIEW_HEIGHT_PX: f32 = 720.0;
-/// The screen row just above the rings over the halls, from `table.ron`'s opening camera in a
-/// window `VIEW_HEIGHT_PX` high. In a higher window the halls stand lower.
+/// The row above the hall rings in the opening view at 1280 by 720.
 const HALLS_TOP_PX: f32 = 370.0;
-/// The panel ends above both halls in the opening view, so they stay in view as drop places (M10
-/// Task 11). The cards, the tile and the fields scroll in the height that leaves.
-const PANEL_MAX_HEIGHT_PERCENT: f32 = (HALLS_TOP_PX - PANEL_TOP_PX) / VIEW_HEIGHT_PX * 100.0;
+/// In shorter windows the header targets take over from the halls behind the panel.
+const PANEL_HEIGHT_PX: f32 = HALLS_TOP_PX - PANEL_TOP_PX;
+const PANEL_MAX_WIDTH_PERCENT: f32 = 96.0;
 const CARD_WIDTH_PX: f32 = 150.0;
 const FIELD_WIDTH_PX: f32 = 120.0;
 /// Leave two lines for the hint between Close and the first target.
 const TARGET_WIDTH_PX: f32 = 284.0;
+/// Wrap the targets before the hint gets squeezed into a narrow strip.
+const HINT_WIDTH_PX: f32 = 240.0;
 /// The centred panel leaves 61 px on either side at 1280, including room for
 /// the window controls that hang beyond its right edge.
 const TILE_WIDTH_PX: f32 = 336.0;
@@ -72,11 +71,11 @@ const COLUMN_GAP_PX: f32 = CARD_INSET_PX;
 const CARDS_IN_WIDEST_TIER: f32 = 4.0;
 const PLANETARY_WIDTH_PX: f32 =
     CARDS_IN_WIDEST_TIER * CARD_WIDTH_PX + (CARDS_IN_WIDEST_TIER - 1.0) * SECTION_GAP_PX;
+const CARDS_AND_TILE_WIDTH_PX: f32 = PLANETARY_WIDTH_PX + COLUMN_GAP_PX + TILE_WIDTH_PX;
 /// The three columns side by side, inside the panel's padding and border.
-const PANEL_WIDTH_PX: f32 = PLANETARY_WIDTH_PX
-    + TILE_WIDTH_PX
+const PANEL_WIDTH_PX: f32 = CARDS_AND_TILE_WIDTH_PX
     + FIELD_WIDTH_PX
-    + COLUMN_GAP_PX * 2.0
+    + COLUMN_GAP_PX
     + (CARD_INSET_PX + SURFACE_BORDER_PX) * 2.0;
 /// The panel sits above the home hint (z 1) and the preview panels (z 2), below the news digest
 /// (z 4 and 5); the dragged card's ghost rides above all of them and below the template dialogs.
@@ -440,11 +439,26 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
         .with_children(|panel| {
             spawn_header_row(panel, wall);
             panel.spawn(scrolling_columns()).with_children(|columns| {
-                spawn_planetary_column(columns, wall, &cards);
-                if let Some(stage) = QuestionStage::of(wall.sim) {
-                    spawn_question_tile(columns, wall, stage);
+                let question = QuestionStage::of(wall.sim);
+                let has_question = question.is_some();
+                if let Some(stage) = question {
+                    // Wrap the fields below both columns before the question wraps below the cards.
+                    let pair = Node {
+                        width: px(CARDS_AND_TILE_WIDTH_PX),
+                        max_width: percent(100),
+                        min_width: px(0),
+                        ..column_row()
+                    };
+                    columns
+                        .spawn((pair, Pickable::IGNORE))
+                        .with_children(|pair| {
+                            spawn_planetary_column(pair, wall, &cards);
+                            spawn_question_tile(pair, wall, stage);
+                        });
+                } else {
+                    spawn_planetary_column(columns, wall, &cards);
                 }
-                spawn_field_columns(columns, wall);
+                spawn_field_columns(columns, wall, has_question);
             });
         });
 }
@@ -455,11 +469,23 @@ fn panel_node() -> Node {
         left: Val::Percent(50.0),
         top: Val::Px(PANEL_TOP_PX),
         width: Val::Px(PANEL_WIDTH_PX),
-        max_height: Val::Percent(PANEL_MAX_HEIGHT_PERCENT),
+        max_width: percent(PANEL_MAX_WIDTH_PERCENT),
+        // Minimize clears height so the panel can fold down to its header.
+        height: px(PANEL_HEIGHT_PX),
         flex_direction: FlexDirection::Column,
         padding: UiRect::axes(px(CARD_INSET_PX), px(SECTION_GAP_PX)),
         row_gap: px(SECTION_GAP_PX),
         overflow: Overflow::clip(),
+        ..default()
+    }
+}
+
+fn column_row() -> Node {
+    Node {
+        flex_wrap: FlexWrap::Wrap,
+        align_items: AlignItems::FlexStart,
+        column_gap: px(COLUMN_GAP_PX),
+        row_gap: px(SECTION_GAP_PX),
         ..default()
     }
 }
@@ -469,11 +495,9 @@ fn scrolling_columns() -> impl Bundle {
     (
         ScrollArea,
         Node {
-            align_items: AlignItems::FlexStart,
-            column_gap: Val::Px(COLUMN_GAP_PX),
             min_height: Val::Px(0.0),
             overflow: Overflow::scroll_y(),
-            ..default()
+            ..column_row()
         },
         Pickable::default(),
     )
@@ -482,7 +506,7 @@ fn scrolling_columns() -> impl Bundle {
 /// The title, Close, the hint and the two hall targets, which stay in view however far the columns
 /// are scrolled.
 fn spawn_header_row(panel: &mut ChildSpawnerCommands, wall: WallLook) {
-    let header = (WindowHeader, widgets::action_row());
+    let header = (WindowHeader, wrapping_row());
     panel.spawn(header).with_children(|row| {
         row.spawn(styled_text(
             wall.theme,
@@ -497,17 +521,28 @@ fn spawn_header_row(panel: &mut ChildSpawnerCommands, wall: WallLook) {
         ))
         .observe(close_panel);
         spawn_hint(row, wall);
-        for hall in hall_lines(wall.sim, wall.text, wall.ring_segments) {
-            spawn_target(row, wall, hall.bench, &hall.line);
-        }
+        row.spawn((widgets::action_row(), Pickable::IGNORE))
+            .with_children(|targets| {
+                for hall in hall_lines(wall.sim, wall.text, wall.ring_segments) {
+                    spawn_target(targets, wall, hall.bench, &hall.line);
+                }
+            });
     });
+}
+
+fn wrapping_row() -> Node {
+    Node {
+        flex_wrap: FlexWrap::Wrap,
+        row_gap: px(SECTION_GAP_PX),
+        ..widgets::action_row()
+    }
 }
 
 /// The hint wraps in the width the rest of the header row leaves.
 fn spawn_hint(row: &mut ChildSpawnerCommands, wall: WallLook) {
     let rest_of_the_row = Node {
         flex_grow: 1.0,
-        flex_basis: Val::Px(0.0),
+        flex_basis: px(HINT_WIDTH_PX),
         min_width: Val::Px(0.0),
         ..default()
     };
@@ -523,23 +558,43 @@ fn close_panel(_activate: On<Activate>, mut open: ResMut<TreeWallOpen>) {
     open.0 = false;
 }
 
-/// The Planetary column: its header, then each tier's header over its row of cards. Tier 2 is
-/// first, so its open card can be picked up before any scrolling.
+/// Tier 2 shares the Planetary heading so its open card is in reach before scrolling.
 fn spawn_planetary_column(columns: &mut ChildSpawnerCommands, wall: WallLook, cards: &[CardView]) {
-    let tiers = [
-        (2, tier2_header(wall.sim.data(), wall.text)),
-        (1, wall.text.line("tree_wall.tier1").to_owned()),
-    ];
+    let column = Node {
+        width: px(PLANETARY_WIDTH_PX),
+        max_width: percent(100),
+        min_width: px(0),
+        ..widgets::action_column()
+    };
     columns
-        .spawn((widgets::action_column(), Pickable::IGNORE))
+        .spawn((column, Pickable::IGNORE))
         .with_children(|planetary| {
-            planetary.spawn(styled_text(
-                wall.theme,
-                wall.text.line("tree_wall.pla_header"),
-                TextStyle::Section,
-            ));
-            for (tier, header) in tiers {
-                planetary.spawn(styled_text(wall.theme, header, TextStyle::Note));
+            let heading = Node {
+                justify_content: JustifyContent::SpaceBetween,
+                ..wrapping_row()
+            };
+            planetary
+                .spawn((heading, Pickable::IGNORE))
+                .with_children(|row| {
+                    row.spawn(styled_text(
+                        wall.theme,
+                        wall.text.line("tree_wall.pla_header"),
+                        TextStyle::Section,
+                    ));
+                    row.spawn(styled_text(
+                        wall.theme,
+                        tier2_header(wall.sim.data(), wall.text),
+                        TextStyle::Note,
+                    ));
+                });
+            for tier in [2, 1] {
+                if tier == 1 {
+                    planetary.spawn(styled_text(
+                        wall.theme,
+                        wall.text.line("tree_wall.tier1"),
+                        TextStyle::Note,
+                    ));
+                }
                 planetary.spawn(cards_row()).with_children(|row| {
                     for card in cards.iter().filter(|card| card.tier == tier) {
                         spawn_card(row, wall, card);
@@ -553,13 +608,13 @@ fn cards_row() -> impl Bundle {
     (
         Node {
             align_items: AlignItems::Stretch,
-            ..widgets::action_row()
+            ..wrapping_row()
         },
         Pickable::IGNORE,
     )
 }
 
-/// One card: id and tier, name, Long Count's fiction label (R114), state, the common use's text
+/// One card: id, name, Long Count's fiction label (R114), state, the common use's text
 /// and the areas in words. Only the card node takes the pointer, so a drag that begins anywhere on
 /// it drags the card.
 fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
@@ -577,8 +632,8 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
         .observe(release_card)
         .observe(assign_on_secondary_click)
         .with_children(|face| {
-            let tier_line = format!("{} - Tier {}", card.id, card.tier);
-            face.spawn(styled_text(wall.theme, tier_line, TextStyle::Figure));
+            face.spawn(styled_text(wall.theme, card.id.clone(), TextStyle::Figure))
+                .insert((TextLayout::no_wrap(), LineHeight::Px(CAPTION_LINE_PX)));
             let mut name = face.spawn(styled_text(
                 wall.theme,
                 card.name.clone(),
@@ -809,12 +864,24 @@ fn press_tag(
 }
 
 /// The five ring fields, dim and empty in the slice (V2 L1525).
-fn spawn_field_columns(columns: &mut ChildSpawnerCommands, wall: WallLook) {
-    columns.spawn(column(GAP_PX)).with_children(|fields| {
-        for key in FIELD_KEYS {
-            spawn_field_column(fields, wall, FieldColumn(key));
-        }
-    });
+fn spawn_field_columns(columns: &mut ChildSpawnerCommands, wall: WallLook, has_question: bool) {
+    // At full width only one field fits per line. Below the question all five fit
+    // across, leaving the last question line visible at the end of the scroll.
+    let fields = Node {
+        width: px(FIELD_WIDTH_PX),
+        flex_grow: if has_question { 1.0 } else { 0.0 },
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: px(GAP_PX),
+        row_gap: px(GAP_PX),
+        ..default()
+    };
+    columns
+        .spawn((fields, Pickable::IGNORE))
+        .with_children(|fields| {
+            for key in FIELD_KEYS {
+                spawn_field_column(fields, wall, FieldColumn(key));
+            }
+        });
 }
 
 fn spawn_field_column(fields: &mut ChildSpawnerCommands, wall: WallLook, field: FieldColumn) {
@@ -845,7 +912,6 @@ fn spawn_target(targets: &mut ChildSpawnerCommands, wall: WallLook, bench: Bench
         flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
         justify_content: JustifyContent::Center,
-        row_gap: px(TITLE_TEXT_GAP_PX),
         ..default()
     };
     let mut target = targets.spawn((HallTarget(bench), widgets::card_at(node)));
@@ -867,17 +933,6 @@ fn spawn_target(targets: &mut ChildSpawnerCommands, wall: WallLook, bench: Bench
                 styled_text(wall.theme, line, TextStyle::Body),
             ));
         });
-}
-
-fn column(gap_px: f32) -> impl Bundle {
-    (
-        Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(gap_px),
-            ..default()
-        },
-        Pickable::IGNORE,
-    )
 }
 
 /// The jobs the panel hands out: a card's research, and the question on the tile's tag.
@@ -2108,6 +2163,10 @@ mod tests {
 
     /// The tree wall open over `sim` and laid out in `VIEW`.
     fn laid_out_wall(sim: HomeSim) -> App {
+        laid_out_wall_at(sim, VIEW)
+    }
+
+    fn laid_out_wall_at(sim: HomeSim, size: UVec2) -> App {
         let mut app = home_app_mounting(sim, |app| {
             add_ui_layout(app);
             add_tree_wall(app);
@@ -2118,11 +2177,11 @@ mod tests {
             .get_mut::<Window>(screen)
             .unwrap()
             .resolution
-            .set_physical_resolution(VIEW.x, VIEW.y);
+            .set_physical_resolution(size.x, size.y);
         app.world_mut().write_message(bevy::window::WindowResized {
             window: screen,
-            width: VIEW.x as f32,
-            height: VIEW.y as f32,
+            width: size.x as f32,
+            height: size.y as f32,
         });
         load_theme_fonts(&mut app);
         app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
@@ -2131,7 +2190,7 @@ mod tests {
         }
         assert_eq!(
             app.world().get::<Window>(screen).unwrap().physical_size(),
-            VIEW
+            size
         );
         app
     }
@@ -2152,6 +2211,112 @@ mod tests {
             outer.contains(inner.min) && outer.contains(inner.max),
             "{inner:?} outside {outer:?}"
         );
+    }
+
+    #[test]
+    fn the_tree_wall_fits_a_small_window() {
+        let size = UVec2::new(720, 400);
+        let mut app = laid_out_wall_at(day16(Some(test_pack())), size);
+        let wall = panel_entity(&mut app);
+        let panel = bounds(&app, wall);
+        assert_inside(panel, Rect::from_corners(Vec2::ZERO, size.as_vec2()));
+        assert!(panel.width() <= 0.96 * size.x as f32);
+        assert_eq!((panel.min.y, panel.max.y), (112.0, 370.0));
+
+        let header = header_of(&mut app, wall);
+        let targets = [BENCH_1, BENCH_2].map(|bench| target_entity(&mut app, bench));
+        let row = children(&app, header);
+        let parts = [
+            row[0],
+            row[1],
+            children(&app, row[2])[0],
+            targets[0],
+            targets[1],
+        ]
+        .map(|part| bounds(&app, part));
+        for (i, &part) in parts.iter().enumerate() {
+            assert_inside(part, panel);
+            for &other in &parts[..i] {
+                assert!(
+                    part.intersect(other).is_empty(),
+                    "{part:?} overlaps {other:?}"
+                );
+            }
+        }
+        assert_eq!(parts[3].min.y - parts[1].max.y, 12.0);
+        assert_eq!(parts[4].min.y, parts[3].min.y);
+        assert_eq!(parts[4].min.x - parts[3].max.x, 12.0);
+
+        let scroll = children(&app, wall)[1];
+        let viewport = bounds(&app, scroll);
+        assert_inside(viewport, panel);
+        let tile = the_tile(&mut app);
+        let fields = *children(&app, scroll).last().unwrap();
+        let question = bounds(&app, tile);
+        let field_row = bounds(&app, fields);
+        assert!(field_row.min.y >= question.max.y);
+        let world = app.world_mut();
+        let cards: Vec<_> = world
+            .query_filtered::<Entity, With<TreeCard>>()
+            .iter(world)
+            .collect();
+        assert_eq!(cards.len(), 7);
+        for card in cards {
+            let rect = bounds(&app, card);
+            assert!(rect.max.y <= question.min.y);
+            assert!(rect.min.x >= viewport.min.x && rect.max.x <= viewport.max.x);
+        }
+        for rect in [question, field_row] {
+            assert!(rect.min.x >= viewport.min.x && rect.max.x <= viewport.max.x);
+        }
+
+        let node = app.world().get::<ComputedNode>(scroll).unwrap();
+        let end = node.content_size().y - node.size().y;
+        assert!(end > 0.0);
+        app.world_mut().get_mut::<ScrollPosition>(scroll).unwrap().y = end;
+        app.update();
+        let last_line = *children(&app, tile).last().unwrap();
+        assert_inside(bounds(&app, last_line), viewport);
+        assert_inside(bounds(&app, fields), viewport);
+        for &field in children(&app, fields) {
+            assert_inside(bounds(&app, field), viewport);
+        }
+    }
+
+    #[test]
+    fn the_card_id_is_one_line() {
+        let mut app = laid_out_wall(day16(Some(test_pack())));
+        let wall = panel_entity(&mut app);
+        let scroll = children(&app, wall)[1];
+        let viewport = bounds(&app, scroll);
+        let columns = children(&app, scroll);
+        let planetary = children(&app, columns[0])[0];
+        let fields = bounds(&app, columns[1]);
+        assert_eq!(fields.min.y, viewport.min.y);
+        assert_eq!(fields.max.x, viewport.max.x);
+        assert_eq!(fields.width(), 120.0);
+        let heading = children(&app, children(&app, planetary)[0]);
+        let title = bounds(&app, heading[0]);
+        let tier = bounds(&app, heading[1]);
+        assert!(tier.min.x - title.max.x >= 12.0);
+        assert!((title.center().y - tier.center().y).abs() <= 1.0);
+        for id in [
+            "PLA-1a", "PLA-1b", "PLA-1c", "PLA-2a", "PLA-2b", "PLA-2c", "PLA-2d",
+        ] {
+            let card = card_entity(&mut app, id);
+            let face = children(&app, card);
+            assert_eq!(app.world().get::<Text>(face[0]).unwrap().0, id);
+            assert_eq!(bounds(&app, face[0]).height(), 18.0);
+            if id == "PLA-2a" {
+                let body = bounds(&app, face[3]);
+                let two_lines = 2.0 * crate::ui_theme::CARD_BODY_LINE_PX;
+                assert!(body.height() >= two_lines);
+                assert_inside(
+                    Rect::from_corners(body.min, Vec2::new(body.max.x, body.min.y + two_lines)),
+                    viewport,
+                );
+            }
+        }
     }
 
     #[test]
@@ -2203,12 +2368,21 @@ mod tests {
         assert_eq!(close.min.x - title.max.x, 12.0);
         assert_eq!(hint.min.x - close.max.x, 12.0);
         assert_eq!(bounds(&app, children(&app, row[2])[0]).height(), 36.0);
-        for &target in &row[3..] {
+        let targets = children(&app, row[3]);
+        assert_eq!(targets.len(), 2);
+        for &target in targets {
             let outer = bounds(&app, target);
             assert_eq!(outer.height(), 52.0);
-            for &line in children(&app, target) {
-                assert_inside(bounds(&app, line), outer);
-            }
+            let lines = children(&app, target);
+            assert_eq!(lines.len(), 2);
+            let name = bounds(&app, lines[0]);
+            let status = bounds(&app, lines[1]);
+            assert_inside(name, outer);
+            assert_inside(status, outer);
+            assert_eq!(name.max.y, status.min.y);
+            let above = name.min.y - outer.min.y;
+            let below = outer.max.y - status.max.y;
+            assert!((above - below).abs() <= 1.0);
         }
 
         for first in ["PLA-2a", "PLA-1a"] {
