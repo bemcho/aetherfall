@@ -18,6 +18,9 @@ use super::{
 };
 
 const LIST_CLEARANCE_PX: f32 = super::LIFT_PX + super::FOCUS_RING_PX + super::FOCUS_RING_OFFSET_PX;
+// The clip extends past the list by LIST_CLEARANCE_PX. Leave the sixth binding partly hidden.
+const PAGE_HEIGHT: Val = Val::Px(496.0);
+const PAGE_MAX_HEIGHT: Val = Val::Percent(98.0);
 const ROOMY_MIN_HEIGHT_PX: f32 = 480.0;
 
 #[derive(Resource, Clone, Copy, PartialEq)]
@@ -281,20 +284,39 @@ impl SettingsLayout<'_, '_> {
         if column.row_gap != px(self.spacing.gap) {
             column.row_gap = px(self.spacing.gap);
         }
-        // The template resets the height cap each time it spawns a scrolling page.
-        if frame.max_height == percent(100)
-            && let Ok(&[_, viewport, actions]) = self.children.get(body).map(Deref::deref)
-            && let Ok(&[list]) = self.children.get(viewport).map(Deref::deref)
-        {
-            frame.max_height = percent(98);
-            if let Ok([mut view, mut list, mut actions]) =
-                self.nodes.get_many_mut([viewport, list, actions])
+        if column.flex_grow != 1.0 {
+            column.flex_grow = 1.0;
+        }
+        if frame.height != PAGE_HEIGHT || frame.max_height != PAGE_MAX_HEIGHT {
+            frame.height = PAGE_HEIGHT;
+            frame.max_height = PAGE_MAX_HEIGHT;
+        }
+
+        self.anchor_actions(body);
+    }
+
+    fn anchor_actions(&mut self, body: Entity) {
+        let Ok(parts) = self.children.get(body).map(Deref::deref) else {
+            return;
+        };
+        // Scrolling pages wrap Apply and Back together. Other pages place them inline.
+        if let &[_, viewport, footer] = parts {
+            if let Ok(&[list]) = self.children.get(viewport).map(Deref::deref)
+                && let Ok([mut view, mut list, mut actions]) =
+                    self.nodes.get_many_mut([viewport, list, footer])
+                && actions.margin.top != Val::Auto
             {
                 // Extend the clip for the raised focus ring without moving either end row.
                 view.margin = UiRect::vertical(px(-LIST_CLEARANCE_PX));
                 list.padding = UiRect::vertical(px(LIST_CLEARANCE_PX));
                 actions.padding = UiRect::ZERO;
+                actions.margin.top = Val::Auto;
             }
+        } else if let &[.., apply, _] = parts
+            && let Ok(mut action) = self.nodes.get_mut(apply)
+            && action.margin.top != Val::Auto
+        {
+            action.margin.top = Val::Auto;
         }
     }
 
@@ -322,6 +344,8 @@ impl SettingsLayout<'_, '_> {
         };
         let mut layout = panel_node.clone();
         dialogs::apply_panel_size(&mut layout);
+        layout.height = Val::Auto;
+        layout.max_height = Val::Auto;
         layout.flex_direction = FlexDirection::ColumnReverse;
         layout.row_gap = px(dialogs::ACTIONS_TOP_PX);
         panel_node.set_if_neq(layout);

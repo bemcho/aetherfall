@@ -71,10 +71,10 @@ def read_capture(path, expected):
 
 
 def resolution_crop(frame, path, override):
-    # At 1x, allow 4 px around the Resolution row measured in the layout tests
-    # (pwq job 83638e67aa2a476e95f5556bde692a0b) for windows at least 480 px high.
+    # At 1x in the full-height panel, Resolution spans (-255, -117) to
+    # (+255, -79) from the window center. Include 4 px around each side.
     center_x, center_y = frame.width // 2, frame.height // 2
-    box = override or (center_x - 259, center_y - 84, center_x + 259, center_y - 38)
+    box = override or (center_x - 259, center_y - 121, center_x + 259, center_y - 75)
     left, top, right, bottom = box
     if not (0 <= left < right <= frame.width and 0 <= top < bottom <= frame.height):
         raise ValueError(f"{path}: crop {tuple(box)} lies outside the frame or is empty")
