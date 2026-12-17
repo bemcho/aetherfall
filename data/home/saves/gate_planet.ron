@@ -1,7 +1,7 @@
 (
     format: 1,
     game: "aetherfall-home",
-    data_hash: 13036100074371389004,
+    data_hash: 17277599409581055443,
     setup: (
         age_seed: 1,
         fast_from_start: false,
