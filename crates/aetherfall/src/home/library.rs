@@ -697,15 +697,21 @@ fn spawn_scroll_column(frame: &mut ChildSpawnerCommands, column: impl Component,
     let body = Node {
         width: percent(100),
         min_width: px(0),
-        min_height: px(0),
         padding: UiRect::right(px(inset)),
-        overflow: Overflow::scroll_y(),
-        ..widgets::action_column()
+        ..scroll_column()
     };
     let viewport = frame
         .spawn((column, ScrollArea, body, Pickable::default()))
         .id();
     frame.spawn(whole_rows::bottom_fade(viewport, 0.0, 0.0));
+}
+
+fn scroll_column() -> Node {
+    Node {
+        min_height: px(0),
+        overflow: Overflow::scroll_y(),
+        ..widgets::action_column()
+    }
 }
 
 /// Draws the list again when its rows change, as when the question is proved with the Library open.
