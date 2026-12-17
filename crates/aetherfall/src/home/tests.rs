@@ -735,7 +735,16 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     tap(&mut app, KeyCode::Enter);
     assert_eq!(
         *app.world().resource::<State<MatchPhase>>().get(),
-        MatchPhase::ConfirmQuit
+        MatchPhase::PauseMenu
+    );
+    let world = app.world_mut();
+    assert_eq!(
+        world
+            .query::<&gt_settings::PauseMenu>()
+            .single(world)
+            .unwrap()
+            .page(),
+        gt_settings::PausePage::ConfirmQuit
     );
     tap(&mut app, KeyCode::ArrowRight);
     tap(&mut app, KeyCode::Enter);
