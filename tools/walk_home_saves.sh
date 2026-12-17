@@ -76,8 +76,14 @@ yes_padding_right=197
 yes_padding_reach=12
 
 # The steps of a real click $1 px right of the middle of the window and $2 px below it.
+press_at() {
+    printf ' at:%s:%s drag:1:0:0:0.1' "$((width / 2 + $1))" "$((height / 2 + $2))"
+}
+
+# The same, and a pause in which the window answers.
 click_at() {
-    printf ' at:%s:%s drag:1:0:0:0.1 sleep:0.5' "$((width / 2 + $1))" "$((height / 2 + $2))"
+    press_at "$@"
+    printf ' sleep:0.5'
 }
 
 # Sleeps a moment for keep_copies, which ends with this script even if the script was killed.
@@ -127,7 +133,8 @@ list_steps() {
     steps="$steps shot:ask-save$(click_at "$right_button_dx" "$save_buttons_dy") key:Escape:0.1 sleep:0.5"
     # Load Slot 1, and answer yes.
     steps="$steps$(click_at 0 "$pause_load_dy") shot:load-list$(click_at 0 "$load_slot_1_dy") shot:ask-load"
-    steps="$steps at:$((width / 2 + left_button_dx)):$((height / 2 + load_buttons_dy)) drag:1:0:0:0.1"
+    # No pause after this click: loaded-at-once must show the first moment of the loaded Month.
+    steps="$steps$(press_at "$left_button_dx" "$load_buttons_dy")"
     steps="$steps waitlog:Home\s1800:\sloaded\s.*$slot_hash:15 shot:loaded-at-once sleep:3 shot:loaded-3s"
     # F3 logs the tick and the hash, and goes back. The clock ran at 1x before the load.
     steps="$steps key:F3:0.2 waitlog:Home\sview:\sRock\sCity\sat\stick\s1800\shash\s:15 sleep:1"
