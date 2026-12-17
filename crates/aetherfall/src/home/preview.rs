@@ -52,7 +52,7 @@ impl Panel {
 }
 
 #[derive(Resource, Default)]
-struct Session {
+pub(super) struct Session {
     selected: Option<Panel>,
     /// The panel of the view F3 left, which opens again on the way back.
     set_aside: Option<Panel>,
