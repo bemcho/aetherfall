@@ -621,6 +621,7 @@ mod tests {
     const FIRST: Slot = Slot::Player(1);
     const SECOND: Slot = Slot::Player(2);
     const THIRD: Slot = Slot::Player(3);
+    const FOURTH: Slot = Slot::Player(4);
     /// The smallest window the Pause dialogs are walked in.
     const SMALL_WINDOW: UVec2 = UVec2::new(720, 400);
 
@@ -1070,6 +1071,9 @@ mod tests {
         write_save(&slot_path(&scratch, SECOND), &other_pack).unwrap();
         write_save(&slot_path(&scratch, THIRD), &closed_month()).unwrap();
         fs::write(slot_path(&scratch, FIRST), "(format: 1, game:").unwrap();
+        let mut beyond_the_month = staged("board_day8");
+        beyond_the_month.state.tick = HomeTick::MAX;
+        write_save(&slot_path(&scratch, FOURTH), &beyond_the_month).unwrap();
         stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
         let running = game(&app).sim.state_hash();
 
@@ -1078,6 +1082,7 @@ mod tests {
             (FIRST, "This save cannot be read."),
             (SECOND, "This save was made with another card pack."),
             (THIRD, "The Month of this save is closed."),
+            (FOURTH, "This save does not fit the rules of this game."),
         ] {
             let refused = row(&mut app, slot);
             assert!(!refused.enabled, "{slot:?}");

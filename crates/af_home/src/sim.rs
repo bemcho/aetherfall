@@ -9,7 +9,7 @@ use crate::{
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
     question,
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
-    save_fit::fit_to_rules,
+    save_fit::{check_clock, fit_to_rules},
     summary::{self, Aim, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
@@ -133,8 +133,8 @@ impl HomeSim {
     }
 
     /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
-    /// Refuses a save of another format, game or pack (H48), and one made under other rules that
-    /// the loaded rules do not fit (HA 3.16).
+    /// Refuses a save of another format, game or pack (H48), one whose clock stands beyond the
+    /// Month, and one made under other rules that the loaded rules do not fit (HA 3.16).
     pub fn from_save(
         data: HomeData,
         save: SaveFile,
@@ -143,6 +143,7 @@ impl HomeSim {
         let refused = |message| HomeSetupError { message };
         save.check_loadable().map_err(refused)?;
         check_pack(save.state.ledger.pack.as_ref(), pack.as_ref())?;
+        check_clock(&save.state, &data).map_err(refused)?;
         let state = if save.made_with_other_rules(&data) {
             fit_to_rules(save.state, &data).map_err(refused)?
         } else {

@@ -1,6 +1,7 @@
-//! Whether a Month saved under earlier rules goes on under the loaded ones (HA 3.16). All it names
-//! must still exist, nothing it has had may come again, and its Weighing and its close must still
-//! be to come. The first misfit refuses the save; nothing in it is dropped or replaced.
+//! Whether a saved Month goes on under the loaded rules (HA 3.16). Its clock must stand within the
+//! Month. Under rules other than its own, all it names must still exist, nothing it has had may come
+//! again, and its Weighing must still be to come. The first misfit refuses the save; nothing in it
+//! is dropped or replaced.
 
 use crate::{
     command::Prompt,
@@ -10,8 +11,31 @@ use crate::{
     ledger::{DiscoveryState, HomeState, Job, Ledger, Tender},
     measures::Cause,
     sim::starting_discoveries,
+    time::dawn_of,
 };
 use std::fmt::Display;
+
+/// The clock of `state` stands within the Month, whatever rules it was saved under.
+///
+/// # Errors
+/// When its tick lies beyond the day it is on, or that day beyond the Month.
+pub(crate) fn check_clock(state: &HomeState, data: &HomeData) -> Result<(), String> {
+    check_the_tick_is_of_its_day(state)?;
+    if clock_runs_on(&state.ledger) {
+        check_the_close_is_to_come(&state.ledger, data)?;
+    }
+    Ok(())
+}
+
+/// The next dawn begins a new day, so no tick after it belongs to the last day begun.
+fn check_the_tick_is_of_its_day(state: &HomeState) -> Result<(), String> {
+    let (tick, day) = (state.tick, state.ledger.day);
+    let next_dawn = day.checked_add(1).map(dawn_of);
+    if next_dawn.is_none_or(|dawn| tick > dawn) {
+        return Err(format!("the save is at tick {tick}, beyond its day {day}"));
+    }
+    Ok(())
+}
 
 /// `state` as it goes on under `data`: unchanged, but for the discoveries its own rules did not
 /// have yet, which start as they do in a new Month.
@@ -201,7 +225,6 @@ fn clock_runs_on(ledger: &Ledger) -> bool {
 /// The Month can be played on to its close. `ledger.day` is the last day begun, so the next dawn
 /// is the day after it.
 fn check_course(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    check_the_close_is_to_come(ledger, data)?;
     check_open_cards_are_todays(ledger, data)?;
     check_no_event_comes_again(ledger, data)?;
     check_research(ledger, data)?;
@@ -281,4 +304,61 @@ fn check_the_weighing_is_to_come(ledger: &Ledger, data: &HomeData) -> Result<(),
 
 fn has_a_tender_to_weigh(ledger: &Ledger) -> bool {
     !ledger.tenders.is_empty() || ledger.prompts.contains(&Prompt::Tender)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        data::HomeData,
+        save::SaveFile,
+        sim::{HomeSetupError, HomeSim},
+        testkit,
+        time::{Day, HomeTick, TICKS_PER_DAY, dawn_of},
+    };
+
+    fn load(save: SaveFile) -> Result<HomeSim, HomeSetupError> {
+        HomeSim::from_save(HomeData::builtin().unwrap(), save, None)
+    }
+
+    fn refusal(save: SaveFile) -> String {
+        load(save).err().expect("the save is refused").message
+    }
+
+    fn save_at(day: Day, tick: HomeTick) -> SaveFile {
+        let mut save = testkit::home().save();
+        save.state.ledger.day = day;
+        save.state.tick = tick;
+        save
+    }
+
+    #[test]
+    fn a_save_loads_up_to_the_dawn_after_its_day() {
+        assert_eq!(load(save_at(1, dawn_of(2))).unwrap().day(), 2);
+    }
+
+    #[test]
+    fn a_save_whose_tick_lies_beyond_its_day_is_refused() {
+        for tick in [dawn_of(2) + 1, HomeTick::MAX] {
+            let refused = format!("the save is at tick {tick}, beyond its day 1");
+            let mut save = save_at(1, tick);
+            assert_eq!(refusal(save.clone()), refused);
+            save.data_hash ^= 1;
+            assert_eq!(refusal(save), refused, "under earlier rules");
+        }
+    }
+
+    #[test]
+    fn a_save_on_a_day_beyond_the_month_is_refused() {
+        assert_eq!(
+            refusal(save_at(46, dawn_of(46))),
+            "the save is on day 46, and this game's Month ends on day 45"
+        );
+    }
+
+    #[test]
+    fn a_closed_save_on_a_day_with_no_next_dawn_is_refused() {
+        let mut save = save_at(Day::MAX, dawn_of(Day::MAX) + TICKS_PER_DAY);
+        save.state.ledger.closed = true;
+        assert!(refusal(save).ends_with("beyond its day 65535"));
+    }
 }
