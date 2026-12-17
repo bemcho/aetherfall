@@ -2,9 +2,10 @@
 # M16 question walk and reload (R103c, M16 Task 13 Step 6). pwq verify supplies the playtest
 # binaries. Both runs play on af_cards' test_pack() until M15 Task 16 ships cards (M15 N6).
 # The first run continues a scratch copy of the staged save say_people_win_test_pack (day 16, the
-# Say waiting), funds the weather question on Bench 1 and quits on the leads card. The second run
-# must show the same leads, picks Lead 2, waits for its proof and opens the Library twice: from
-# the board's proved line, where it follows the source link, and from the Table's Library marker.
+# Say waiting), funds the weather question on Bench 1, pays for the Proof Hall's repair on day 19 and
+# quits on the leads card. The second run must show the same leads, picks Lead 2, sends the courier to
+# the fever of day 24, waits for the proof and opens the Library twice: from the board's proved line,
+# where it follows the source link, and from the Table's Library marker.
 set -eu
 export LC_ALL=C
 
@@ -32,6 +33,9 @@ proved_line=1100:177      # hud.rs spawn_proved_line: two lines under "Tide tabl
 source_link=560:612       # library.rs spawn_source_link on test:c1's page: x 427-695, y 604-620
 library_close=1193:93     # library.rs spawn_library_heading: the panel's top right button
 library_marker=479:183    # table.ron library_marker; the label in rock-preview-home-start.png
+# The event cards' first choices; walk_home_event.sh and walk_home_free_use.sh tell how they come to y.
+pay_for_the_repair=640:352 # the Proof Hall's card: y 330-374
+send_the_courier=640:248   # the Fever's card: centred between y 235 and 261, as its texts wrap
 
 # test_pack()'s draw on the save's age seed 1 (af_home tests/question.rs), and Lead 2's page.
 leads='test:w2 test:c1'
@@ -116,8 +120,9 @@ write_test_pack
 
 # Return closes the Say card, and Return on the untouched Bench panel sends nothing, so Bench 1
 # stays idle. The open tree wall panel ends above both halls in the opening view, so the tile drops
-# on Bench 1's hall without a zoom. At --speed 16 and 3x a Home day takes 1.25 s; the Trial is at the
-# dawn of day 20 (tick 4560), where Home pauses on the leads card.
+# on Bench 1's hall without a zoom. At --speed 16 and 3x a Home day takes 1.25 s. The Proof Hall's
+# card opens at the dawn of day 19 (tick 4320) and holds the clock at tick 4321 until the click on its
+# first choice. The Trial is at the dawn of day 20 (tick 4560), where Home pauses on the leads card.
 fund_steps='waitlog:Home\s3601:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
 fund_steps="$fund_steps sleep:2 shot:say"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:bench-panel"
@@ -127,11 +132,15 @@ fund_steps="$fund_steps at:$weather_tag drag:1:0:0:0.1 sleep:0.5 shot:weather-pr
 fund_steps="$fund_steps at:$tile_x:$tile_y sleep:0.5 shot:hall-in-view"
 fund_steps="$fund_steps drag:1:$((hall_x - tile_x)):$((hall_y - tile_y)):0.8 sleep:0.5 shot:funded"
 fund_steps="$fund_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+fund_steps="$fund_steps waitlog:Home\s4320:\sEventOpened\s:60 sleep:1 shot:proof-hall"
+fund_steps="$fund_steps at:$pay_for_the_repair drag:1:0:0:0.1"
+fund_steps="$fund_steps waitlog:Home\s4321:\sEventAnswered\s:15"
 fund_steps="$fund_steps waitlog:Home\s4560:\sLeadsDrawn\s:60 sleep:1 shot:leads"
 play home-question-fund "$fund_steps"
 
 log="$out/game.log"
 require_text "$log" "Home 3601: loaded $save hash "
+require_text "$log" 'Home 4321: EventAnswered { id: "proof-hall-failure", choice: "pay" }'
 require_text "$log" 'Home 4560: LeadsDrawn { project: ProjectId(4), leads: ["test:w2", "test:c1"] }'
 refuse_text "$log" 'LeadPicked'
 refuse_text "$log" 'panicked'
@@ -147,8 +156,9 @@ printf 'home-question-fund: weather funded, leads %s; quit save tick %s hash %s\
 # The save opens paused on the leads card. The Bench panel reopens and pauses Home when Bench 2's
 # nets round ends at the dusk of day 20 (tick 4740) and again at the proof, the dusk of day 25 (tick
 # 5940); Return on the untouched panel sends nothing and closes it, and Home stays paused for the
-# board's click. The Library opened from the marker shows the first classic, which tells that opening
-# from the proved line's.
+# board's click. Between the two, the Fever's card opens at the dawn of day 24 (tick 5520) and holds
+# the clock at tick 5521 until the click on its first choice. The Library opened from the marker shows
+# the first classic, which tells that opening from the proved line's.
 reload_steps='waitlog:Home\s[0-9]+:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
 reload_steps="$reload_steps sleep:2 shot:trial"
 reload_steps="$reload_steps at:$lead_2_pick drag:1:0:0:0.1"
@@ -157,6 +167,9 @@ reload_steps="$reload_steps at:$leads_close drag:1:0:0:0.1 sleep:0.5 shot:leads-
 reload_steps="$reload_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 reload_steps="$reload_steps waitlog:Home\s4740:\sBench\spanel\sreopened:60 sleep:1 shot:bench-2-free"
 reload_steps="$reload_steps key:Return:0.1 sleep:1 key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+reload_steps="$reload_steps waitlog:Home\s5520:\sEventOpened\s:60 sleep:1 shot:fever"
+reload_steps="$reload_steps at:$send_the_courier drag:1:0:0:0.1"
+reload_steps="$reload_steps waitlog:Home\s5521:\sEventAnswered\s:15"
 reload_steps="$reload_steps waitlog:Home\s5940:\sBench\spanel\sreopened:60 sleep:1"
 reload_steps="$reload_steps key:Return:0.1 sleep:1 shot:proved"
 reload_steps="$reload_steps at:$proved_line drag:1:0:0:0.1"
@@ -173,6 +186,10 @@ require_text "$reload_log" "Home $quit_tick: loaded $save hash $quit_hash"
 [ "$(first_leads "$reload_log")" = "$leads" ] || fail "the reload's leads are not $leads in $reload_log"
 require_text "$reload_log" \
     "Home $quit_tick: LeadPicked { project: ProjectId(4), card: \"$picked\", by_default: false }"
+# The quit save holds the answer of day 19, so that card does not open again.
+refuse_text "$reload_log" 'proof-hall-failure'
+require_text "$reload_log" \
+    'Home 5521: EventAnswered { id: "fever-on-a-terrace", choice: "courier" }'
 require_text "$reload_log" 'Home 5940: ProjectDone { project: ProjectId(4), job: AskQuestion }'
 # Only the board's proved line opens the Library on the proved card, so the first page also proves
 # that the board shows that line.
