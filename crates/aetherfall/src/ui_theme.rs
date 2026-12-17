@@ -158,7 +158,7 @@ fn install_ui_theme(
     screen.panel = UiTheme::PANEL_BG;
     screen.panel_border = UiTheme::PANEL_BORDER;
     screen.panel_border_width = SURFACE_BORDER_PX;
-    // The Settings template also uses this size for panel spacing.
+    // The template derives compact padding and control gaps from this size.
     screen.font_size = 16.0;
     screen.motion = motion();
     screen.raised = raised(Elevation::Dialog.spec());
@@ -537,6 +537,9 @@ mod tests {
     use crate::text::{PAUSE_CANCEL, PAUSE_QUIT, PAUSE_RESUME, PAUSE_SETTINGS};
     use crate::ui_feedback::fixtures::{
         move_onto, press, release, release_elsewhere, step, ui_app, ui_app_with, ui_tap,
+    };
+    use crate::widgets::ui_fixtures::{
+        SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen,
     };
 
     fn assert_surface(app: &App, entity: Entity, spec: SurfaceSpec) {
@@ -1368,7 +1371,7 @@ mod tests {
             Color::NONE
         );
 
-        assert_text(&mut app, "Audio", UiTheme::PRIMARY_TEXT, UiFont::Heading);
+        assert_text(&mut app, "Audio", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
         assert_text(&mut app, "1280x720", UiTheme::PRIMARY_TEXT, UiFont::Mono);
         assert_selected_tab(&mut app, "Display");
         let label = assert_text(&mut app, "Mode", UiTheme::ON_ACCENT, UiFont::Body);
@@ -1410,7 +1413,12 @@ mod tests {
         assert_settings_row(&mut app, "Resolution", false);
 
         tap(&mut app, KeyCode::Tab);
-        assert_text(&mut app, "Display", UiTheme::PRIMARY_TEXT, UiFont::Heading);
+        assert_text(
+            &mut app,
+            "Display",
+            UiTheme::PRIMARY_TEXT,
+            UiFont::BodyMedium,
+        );
         assert_selected_tab(&mut app, "Audio");
         assert_settings_row(&mut app, "Master", true);
         tap(&mut app, KeyCode::Tab);
@@ -1419,7 +1427,7 @@ mod tests {
         assert_settings_row(&mut app, crate::text::PAUSE_CONTROL, true);
         assert_settings_row(&mut app, "Stop the selection", false);
         let reset = assert_text(&mut app, "Reset", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
-        assert_font(&app, reset, UiFont::BodyMedium, 16.0);
+        assert_font(&app, reset, UiFont::BodyMedium, 15.0);
         assert_padding(&app, parent(&app, reset), UiRect::axes(px(8), px(2)));
         let apply = assert_text(&mut app, "Apply", UiTheme::ON_ACCENT, UiFont::BodyMedium);
         let back = assert_text(&mut app, "Back", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
@@ -1504,9 +1512,228 @@ mod tests {
         );
         let panel = world.get::<Node>(panel).unwrap();
         assert_eq!(panel.width, px(screen.panel_width));
-        assert_eq!(panel.padding, UiRect::all(px(16)));
+        assert_eq!(panel.padding, UiRect::all(px(24)));
         assert_eq!(panel.row_gap, px(16));
         assert_font(&app, note, UiFont::Body, 16.0);
+    }
+
+    const SMALL_SCREEN: UVec2 = UVec2::new(720, 400);
+
+    fn settings_layout(scratch: &Scratch, size: UVec2) -> (App, Entity) {
+        let mut app = crate::tests::base_app(scratch, &[]);
+        add_ui_layout(&mut app);
+        add_ui_theme(&mut app);
+        crate::home::add_news_settings(&mut app, crate::home::text::HomeText::builtin().unwrap());
+        let window = open_the_screen(&mut app);
+        app.update();
+        load_theme_fonts(&mut app);
+        resize_settings(&mut app, window, size);
+        app.world_mut().write_message(gt_settings::OpenSettings);
+        app.update();
+        (app, window)
+    }
+
+    fn resize_settings(app: &mut App, window: Entity, size: UVec2) {
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(size.x, size.y);
+        app.world_mut().write_message(bevy::window::WindowResized {
+            window,
+            width: size.x as f32,
+            height: size.y as f32,
+        });
+        app.update();
+    }
+
+    fn children_of(app: &App, entity: Entity) -> &[Entity] {
+        app.world()
+            .get::<Children>(entity)
+            .map_or(&[], |children| &children[..])
+    }
+
+    fn assert_inside(inner: Rect, outer: Rect) {
+        assert!(
+            outer.contains(inner.min) && outer.contains(inner.max),
+            "{inner:?} outside {outer:?}"
+        );
+    }
+
+    fn assert_row_text(app: &App, entity: Entity, row: Rect) {
+        if let Some(text) = app.world().get::<Text>(entity) {
+            let layout = app
+                .world()
+                .get::<bevy::text::TextLayoutInfo>(entity)
+                .unwrap();
+            let bounds = rect_on_screen(app, entity);
+            assert!(!layout.glyphs.is_empty(), "{}", text.0);
+            assert!(layout.size.y <= 21.0, "{} wraps", text.0);
+            assert!(
+                layout.size.x <= bounds.width() + 1.0,
+                "{} overflows",
+                text.0
+            );
+            assert_inside(bounds, row);
+            if text.0 == "Reset" {
+                assert_font(app, entity, UiFont::BodyMedium, 15.0);
+            }
+        }
+        for &child in children_of(app, entity) {
+            assert_row_text(app, child, row);
+        }
+    }
+
+    fn assert_column_gaps(app: &App, rows: &[Entity], gap: f32) {
+        for pair in rows.windows(2) {
+            let above = rect_on_screen(app, pair[0]);
+            let below = rect_on_screen(app, pair[1]);
+            assert_eq!(below.min.y - above.max.y, gap);
+        }
+    }
+
+    fn assert_settings_rows(app: &App, rows: &[Entity], gap: f32) {
+        assert_column_gaps(app, rows, gap);
+        for &row in rows {
+            assert_row_text(app, row, rect_on_screen(app, row));
+            if let [_, _, group] = children_of(app, row) {
+                let controls = children_of(app, *group);
+                assert!(matches!(controls.len(), 2 | 3));
+                for pair in controls.windows(2) {
+                    let left = rect_on_screen(app, pair[0]);
+                    let right = rect_on_screen(app, pair[1]);
+                    assert_eq!(right.min.x - left.max.x, gap);
+                }
+            }
+        }
+    }
+
+    fn settings_button(app: &mut App, caption: &str) -> Entity {
+        let world = app.world_mut();
+        let (label, _) = world
+            .query::<(Entity, &Text)>()
+            .iter(world)
+            .find(|(_, text)| text.0 == caption)
+            .unwrap();
+        parent(app, parent(app, label))
+    }
+
+    fn assert_page(app: &mut App, tab: &str, size: UVec2, inset: f32, gap: f32) {
+        assert_selected_tab(app, tab);
+        let selected = settings_button(app, tab);
+        let tabs = parent(app, selected);
+        let body = parent(app, tabs);
+        let panel = parent(app, body);
+        let screen = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+        let frame = rect_on_screen(app, panel);
+        assert_inside(frame, screen);
+        assert_eq!(frame.width(), 560.0);
+        let content = rect_on_screen(app, body);
+        let note = rect_on_screen(app, children_of(app, panel)[1]);
+        let border_and_inset = inset + 1.0;
+        assert_eq!(content.min - frame.min, Vec2::splat(border_and_inset));
+        assert_eq!(frame.max.x - content.max.x, border_and_inset);
+        assert_eq!(frame.max.y - note.max.y, border_and_inset);
+        let tab_line = rect_on_screen(app, tabs);
+        assert_eq!(children_of(app, tabs).len(), 5);
+        for &hit in children_of(app, tabs) {
+            let face = children_of(app, hit)[0];
+            assert_font(app, children_of(app, face)[0], UiFont::BodyMedium, 15.0);
+            assert_row_text(app, hit, tab_line);
+        }
+        let apply = settings_button(app, "Apply");
+        let back = settings_button(app, "Back");
+        for action in [apply, back] {
+            let hit = rect_on_screen(app, action);
+            assert_inside(hit, content);
+            assert_eq!(hit.height(), 44.0);
+            assert_row_text(app, action, hit);
+        }
+        assert_column_gaps(app, &[apply, back], gap);
+        let parts = children_of(app, body);
+        assert_column_gaps(app, parts, gap);
+        if matches!(tab, "Controls" | "Game") {
+            let viewport = parts[1];
+            let list = children_of(app, viewport)[0];
+            assert_settings_rows(app, children_of(app, list), gap);
+        } else {
+            assert_settings_rows(app, &parts[1..parts.len() - 2], gap);
+        }
+    }
+
+    fn assert_last_row_reachable(app: &mut App) {
+        let apply = settings_button(app, "Apply");
+        let body = parent(app, parent(app, apply));
+        let viewport = children_of(app, body)[1];
+        let list = children_of(app, viewport)[0];
+        let rows = children_of(app, list);
+        let last = *rows.last().unwrap();
+        let view = rect_on_screen(app, viewport);
+        assert!(rect_on_screen(app, last).max.y > view.max.y);
+        for _ in 1..rows.len() {
+            tap(app, KeyCode::ArrowDown);
+        }
+        assert_inside(rect_on_screen(app, last), view);
+    }
+
+    #[test]
+    fn settings_tabs_fit_at_both_spacings() {
+        for (size, inset, gap) in [(SCREEN, 24.0, 12.0), (SMALL_SCREEN, 16.0, 8.0)] {
+            let scratch = Scratch::new("settings-tabs");
+            let (mut app, _) = settings_layout(&scratch, size);
+            for tab in ["Display", "Audio", "Graphics", "Controls", "Game"] {
+                assert_page(&mut app, tab, size, inset, gap);
+                if size == SMALL_SCREEN && matches!(tab, "Controls" | "Game") {
+                    assert_last_row_reachable(&mut app);
+                }
+                tap(&mut app, KeyCode::Tab);
+            }
+        }
+    }
+
+    #[test]
+    fn open_settings_follows_window_height_in_ui_pixels() {
+        let scratch = Scratch::new("settings-resize");
+        let (mut app, window) = settings_layout(&scratch, SCREEN);
+        assert_page(&mut app, "Display", SCREEN, 24.0, 12.0);
+        resize_settings(&mut app, window, SMALL_SCREEN);
+        assert_page(&mut app, "Display", SMALL_SCREEN, 16.0, 8.0);
+        resize_settings(&mut app, window, SCREEN);
+        assert_page(&mut app, "Display", SCREEN, 24.0, 12.0);
+        for (scale, gap) in [(1.5, 12.0), (1.51, 8.0)] {
+            app.insert_resource(UiScale(scale));
+            app.update();
+            assert_eq!(app.world().resource::<ScreenStyle>().row_gap, gap);
+        }
+    }
+
+    #[test]
+    fn both_display_answers_restore_compact_settings() {
+        use gt_settings::{DisplayMode, DisplaySettings, KeepDisplay, RevertDisplay, SetDisplay};
+        for answer in ["Keep", "Revert"] {
+            let scratch = Scratch::new("settings-small-confirm");
+            let (mut app, _) = settings_layout(&scratch, SMALL_SCREEN);
+            app.world_mut().write_message(SetDisplay(DisplaySettings {
+                mode: DisplayMode::Borderless,
+                ..default()
+            }));
+            app.update();
+            let keep = settings_button(&mut app, "Keep");
+            let revert = settings_button(&mut app, "Revert");
+            let screen = Rect::from_corners(Vec2::ZERO, SMALL_SCREEN.as_vec2());
+            let left = rect_on_screen(&app, keep);
+            let right = rect_on_screen(&app, revert);
+            assert_inside(left, screen);
+            assert_inside(right, screen);
+            assert_eq!(right.min.x - left.max.x, 12.0);
+            if answer == "Keep" {
+                app.world_mut().write_message(KeepDisplay);
+            } else {
+                app.world_mut().write_message(RevertDisplay);
+            }
+            app.update();
+            assert_page(&mut app, "Display", SMALL_SCREEN, 16.0, 8.0);
+        }
     }
 
     fn assert_settings_row(app: &mut App, name: &str, selected: bool) -> Entity {
@@ -1537,16 +1764,7 @@ mod tests {
             .unwrap_or_else(|| panic!("missing Settings label {label}"));
         let theme = world.resource::<UiTheme>();
         let screen = world.resource::<ScreenStyle>();
-        let size = if role == UiFont::BodyMedium
-            && [
-                &screen.texts.apply,
-                &screen.texts.back,
-                &screen.texts.keep,
-                &screen.texts.revert,
-            ]
-            .iter()
-            .any(|caption| caption.as_str() == label)
-        {
+        let size = if role == UiFont::BodyMedium {
             ACTION_TEXT_PX
         } else {
             screen.font_size
@@ -1579,7 +1797,7 @@ mod tests {
     }
 
     fn assert_selected_tab(app: &mut App, name: &str) {
-        let label = assert_text(app, name, UiTheme::ON_ACCENT, UiFont::Heading);
+        let label = assert_text(app, name, UiTheme::ON_ACCENT, UiFont::BodyMedium);
         let face = parent(app, label);
         assert_padding(app, face, UiRect::axes(px(10), px(5)));
         assert_surface_paint(app, face, ButtonLook::Brass.spec(ButtonState::Hover));
