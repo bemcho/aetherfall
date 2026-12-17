@@ -709,13 +709,15 @@ fn choose_look<'a, 'b>(
         return SquadLook::Hidden;
     };
     let living = squad.living(game.sim.data().unit(squad.unit));
-    if living == 0 || sight == Visibility::Hidden {
+    if living == 0 {
         return SquadLook::Hidden;
     }
-    let Some((camera, eye)) = camera else {
-        return SquadLook::Capsule;
-    };
-    let Some(at) = figure_placement(camera, eye, pose, figures) else {
+    // Keep the zoom preference current even while fog hides the squad.
+    let placement = camera.and_then(|(camera, eye)| figure_placement(camera, eye, pose, figures));
+    if sight == Visibility::Hidden {
+        return SquadLook::Hidden;
+    }
+    let (Some((camera, eye)), Some(at)) = (camera, placement) else {
         return SquadLook::Capsule;
     };
     if !figure_visible(camera, eye, pose.translation, surfaces) {
@@ -755,7 +757,10 @@ fn sync_figure_pick(
     glyph: Option<Rect>,
 ) {
     if !pick.is_some_and(|p| {
-        p.id == id && p.anchor == anchor && p.glyph == glyph && p.slots.iter().all(Option::is_none)
+        p.id == id
+            && p.glyph == glyph
+            && (glyph.is_none() || p.anchor == anchor)
+            && p.slots.iter().all(Option::is_none)
     }) {
         commands.entity(parent).insert(SquadPick {
             id,
@@ -1577,10 +1582,8 @@ mod tests {
         assert_eq!(sync_selected_ring(world), ring);
     }
 
-    #[test]
-    fn a_paused_march_keeps_its_step_and_reduce_motion_holds_one_pose() {
-        let scratch = Scratch::new("figures-march");
-        let mut app = projected_squad(&scratch, UVec2::new(1280, 720));
+    fn marching_squad(scratch: &Scratch) -> App {
+        let mut app = projected_squad(scratch, UVec2::new(1280, 720));
         app.world_mut()
             .resource_mut::<Match>()
             .outbox
@@ -1593,6 +1596,39 @@ mod tests {
                 },
                 attack: false,
             });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        for _ in 0..3 {
+            app.update();
+        }
+        app
+    }
+
+    #[test]
+    fn a_hidden_march_keeps_the_empty_pick_until_the_first_visible_frame() {
+        let scratch = Scratch::new("figures-hidden-march");
+        let mut app = marching_squad(&scratch);
+        app.world_mut().resource_mut::<Match>().human = Seat::East;
+        app.update();
+        let (parent, before) = view(&mut app);
+        let empty_pick_tick = |app: &App| {
+            let pick = app.world().entity(parent).get_ref::<SquadPick>().unwrap();
+            assert!(pick.glyph.is_none() && pick.slots.iter().all(Option::is_none));
+            pick.last_changed()
+        };
+        let changed = empty_pick_tick(&app);
+        app.update();
+        assert_ne!(view(&mut app).1, before);
+        assert_eq!(empty_pick_tick(&app), changed);
+
+        app.world_mut().resource_mut::<Match>().human = Seat::West;
+        app.update();
+        assert!(figures_drawn(app.world_mut()));
+    }
+
+    #[test]
+    fn a_paused_march_keeps_its_step_and_reduce_motion_holds_one_pose() {
+        let scratch = Scratch::new("figures-march");
+        let mut app = marching_squad(&scratch);
         let check_pose = |app: &mut App, shape| {
             let world = app.world_mut();
             assert!(figures_drawn(world));
@@ -1602,10 +1638,6 @@ mod tests {
                 .unwrap();
             assert_eq!(&mesh.0, world.resource::<FigureAssets>().mesh(shape, 5));
         };
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
-        for _ in 0..3 {
-            app.update();
-        }
         check_pose(&mut app, Shape::Left);
         for _ in 0..5 {
             app.update();

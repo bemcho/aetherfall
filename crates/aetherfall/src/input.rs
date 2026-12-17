@@ -1921,6 +1921,45 @@ mod tests {
     }
 
     #[test]
+    fn zooming_in_fog_preserves_the_same_look_and_click_as_staying_visible() {
+        let scratch = Scratch::new("input-figure-fog-zoom");
+        let run = |start, turn, fog| {
+            let (mut app, window) = projected_skeleton(&scratch, 1., false);
+            look_at_skeleton_squad(&mut app, start);
+            if fog {
+                app.world_mut().resource_mut::<Match>().human = Seat::East;
+            }
+            look_at_skeleton_squad(&mut app, turn);
+            look_at_skeleton_squad(&mut app, 230.);
+            if fog {
+                let world = app.world_mut();
+                let (visibility, pick) = world
+                    .query_filtered::<(&Visibility, &SquadPick), With<SquadView>>()
+                    .single(world)
+                    .unwrap();
+                assert_eq!(*visibility, Visibility::Hidden);
+                assert!(pick.glyph.is_none() && pick.slots.iter().all(Option::is_none));
+                world.resource_mut::<Match>().human = Seat::West;
+            }
+            app.update();
+            let world = app.world_mut();
+            let figures = *world
+                .query_filtered::<&Visibility, With<crate::soldier_figures::Figures>>()
+                .single(world)
+                .unwrap()
+                == Visibility::Inherited;
+            let point = squad_pixel(&mut app, FIRST) + Vec2::new(20., 7.);
+            click_pixel(&mut app, window, point.as_dvec2());
+            (figures, selection(&app) == [FIRST])
+        };
+        for (start, turn, expected) in [(210., 250., true), (250., 210., false)] {
+            let seen = run(start, turn, false);
+            assert_eq!(seen, (expected, expected));
+            assert_eq!(run(start, turn, true), seen);
+        }
+    }
+
+    #[test]
     fn right_click_on_an_outer_leg_attacks_the_seen_enemy() {
         let scratch = Scratch::new("input-figure-attack");
         let path = write_scenario(&scratch, &enemy_visibility_scenario());
