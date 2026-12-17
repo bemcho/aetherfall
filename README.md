@@ -198,7 +198,7 @@ position and Focus and follow. Shift + right drag is a fixed gesture.
 | `--fade-rock` | Fade the island decks and rock to reveal their supports. |
 | `--skip-menu` | Start directly in battle. |
 | `--agent-playtest` | Force reduced motion and enable F12 to quit at Home and in battle. |
-| `--trace-frames FILE` | Write one CSV row per match frame. This flag starts directly in battle. |
+| `--trace-frames FILE` | Write one CSV row per frame of the state the launch opens: the battle, or Home with `--home`. Without `--home` this flag starts directly in battle. |
 | `--no-sound` | Disable ambience and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |
 | `--allow-slow-gpu` | Bypass the slow-GPU startup check. |
