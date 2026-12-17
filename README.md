@@ -228,4 +228,6 @@ to generate the offline Tally contact sheet in `target/tally-sheet`. Follow the
 
 See the [architecture guide](arch-readme.md) for the workspace layout, simulation rules and replay format.
 
-Aetherfall is released under the [MIT licence](LICENSE).
+The code of Aetherfall is released under the [MIT licence](LICENSE). The models,
+textures, pictures, icons, music and sounds have their [own licence](LICENSE-ASSETS.md):
+you may use them to play, build and work on this game; any other use needs permission.
