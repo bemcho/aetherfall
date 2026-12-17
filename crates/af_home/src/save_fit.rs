@@ -395,7 +395,8 @@ mod tests {
 
     #[test]
     fn a_save_naming_what_does_not_exist_is_refused_under_any_rules() {
-        let damages: [(fn(&mut Ledger), &str); 3] = [
+        type Damage = fn(&mut Ledger);
+        let damages: [(Damage, &str); 3] = [
             (
                 |ledger| ledger.benches[1].project = Some(ProjectId(99)),
                 "the save has Bench 2 at work on project 99, which it does not hold",
