@@ -987,8 +987,7 @@ fn block() -> Node {
 }
 
 fn spawn_heading(parent: &mut ChildSpawnerCommands, look: &CardLook, words: &str) {
-    // Keep the pack's spelling and case, including “arXiv ID”.
-    parent.spawn(look.heading(words)).insert(Text::new(words));
+    parent.spawn(look.heading(words));
 }
 
 fn spawn_section(parent: &mut ChildSpawnerCommands, look: &CardLook, heading: &str, body: &str) {
@@ -2051,9 +2050,9 @@ mod panel_tests {
             | PageLine::Note(words)
             | PageLine::Credit(words)
             | PageLine::Bridge(words) => vec![words],
-            PageLine::Section { heading, body } => vec![heading, body],
+            PageLine::Section { heading, body } => vec![heading.to_uppercase(), body],
             PageLine::Term { word, meaning } => {
-                vec!["Terms".to_owned(), format!("{word}: {meaning}")]
+                vec!["TERMS".to_owned(), format!("{word}: {meaning}")]
             }
             PageLine::Link(url) => vec![url, "opens in your browser".to_owned()],
             PageLine::Rule => Vec::new(),
@@ -2062,7 +2061,7 @@ mod panel_tests {
                 first_use,
                 measures,
                 weighed,
-            } => vec![heading, first_use, measures, weighed],
+            } => vec![heading.to_uppercase(), first_use, measures, weighed],
         }
     }
 
@@ -2252,6 +2251,10 @@ mod panel_tests {
                 check_font(&app, heading[0], UiFont::Heading, 17.0);
                 check_font(&app, heading[1], UiFont::Mono, 13.0);
                 let section = children_of(&app, lines[2]);
+                assert_eq!(
+                    app.world().get::<Text>(section[0]).unwrap().0,
+                    "WHAT WAS KNOWN"
+                );
                 check_font(&app, section[0], UiFont::Body, 12.0);
                 check_font(&app, section[1], UiFont::Body, 13.0);
                 let source = children_of(&app, parent_of(&app, link));
@@ -2289,7 +2292,7 @@ mod panel_tests {
             words::<LibraryShelf>(&mut app),
             [
                 "Pick a card to read it on the right.",
-                "Classics",
+                "CLASSICS",
                 CLASSIC,
                 play_name("test:p1", Some(&pack)),
                 "beside The Count",
@@ -2321,7 +2324,7 @@ mod panel_tests {
         let pack = test_pack();
         let shelf = words::<LibraryShelf>(&mut app);
         let name = play_name(&id, Some(&pack));
-        assert_eq!(shelf[shelf.len() - 3..], ["Proved", "Real science", name]);
+        assert_eq!(shelf[shelf.len() - 3..], ["PROVED", "Real science", name]);
         let (item, last) = shelf_items(&mut app).pop().unwrap();
         assert_eq!(last, id);
         assert_pill(
@@ -2395,13 +2398,13 @@ mod panel_tests {
         let pack = test_pack();
         let card = pack.card(&id).unwrap();
         for line in [
-            "What was known",
-            "What was found",
-            "Why it matters",
+            "WHAT WAS KNOWN",
+            "WHAT WAS FOUND",
+            "WHY IT MATTERS",
             SHOW,
-            "arXiv ID",
+            "ARXIV ID",
             &card.prov.source_id,
-            "Paper licence",
+            "PAPER LICENCE",
             card.prov.paper_licence_url.as_deref().unwrap(),
         ] {
             assert!(folded.iter().any(|shown| shown == line), "{line:?}");
