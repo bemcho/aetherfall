@@ -553,6 +553,7 @@ fn spawn_raised_card(
     commands
         .spawn((
             card,
+            first,
             HomeCard,
             HomeScene,
             node,
