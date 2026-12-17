@@ -235,7 +235,9 @@ fn real_tags<'t>(card: &Card, tags: &'t [TagRow]) -> Vec<&'t TagRow> {
 
 #[cfg(test)]
 mod fixtures {
-    use super::{bond_options, link::link, tables::BraidTables};
+    use super::bond_options;
+    use super::link::{eligible, link};
+    use super::tables::BraidTables;
     use crate::card::{Card, GameHalf};
     use crate::tags::{TagRow, builtin_tags, parse_tags};
 
@@ -279,12 +281,14 @@ mod fixtures {
         card
     }
 
-    /// Every stem, graft and bond the fixture cards that link can make, in both orders.
+    /// Every stem, graft and bond the fixture cards that may be parents and link can make, in both
+    /// orders.
     pub fn linked_readings() -> Vec<(Card, Card, Option<String>)> {
-        let (cards, tags, tables) = (cards(), tags(), tables());
+        let (tags, tables) = (tags(), tables());
+        let parents: Vec<Card> = cards().into_iter().filter(eligible).collect();
         let mut readings = Vec::new();
-        for stem in &cards {
-            for graft in cards.iter().filter(|graft| graft.id != stem.id) {
+        for stem in &parents {
+            for graft in parents.iter().filter(|graft| graft.id != stem.id) {
                 if link(stem, graft, &tags, &tables).is_none() {
                     continue;
                 }

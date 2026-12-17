@@ -175,9 +175,10 @@ impl Filled<'_> {
     }
 }
 
-/// Step 8 (ADD L250 to L256): the menu row for an area other than War, which takes [`drill`].
+/// Step 8 (ADD L250 to L256): the menu row for an area other than War.
 ///
-/// `None` when the menu holds no row of that area and tier: the tables of cut 1 stop at tier 2.
+/// `None` for War, whose use comes from [`drill`], and when the menu holds no row of that area and
+/// tier: the tables of cut 1 stop at tier 2.
 #[expect(
     clippy::too_many_arguments,
     reason = "the interface of M20 plan Task 7 is binding"
@@ -193,6 +194,9 @@ pub fn pick_row(
     field: Field,
     tables: &BraidTables,
 ) -> Option<UseReceipt> {
+    if area == Area::War {
+        return None;
+    }
     let legal = legal_rows(area, t, field, m, tables);
     let stems_use = use_in(stem, area);
     let lent = lent_kinds(graft, area);
@@ -650,6 +654,17 @@ mod tests {
         };
         assert!(at_tier(2).is_some());
         assert_eq!(at_tier(3), None);
+    }
+
+    #[test]
+    fn war_gets_no_picked_row_though_the_menu_holds_the_drill() {
+        // ADD L248: a Drill comes from `drill`
+        let drill_row = menu_row("DRILL");
+        assert_eq!((drill_row.area, drill_row.tier), (Area::War, 2));
+        let (mortar, water) = (fx("Self-healing Mortar"), fx("Water From Air"));
+        let (m, field, tables) = (Measure::Share, Field::MAT, tables());
+        let picked = pick_row(Area::War, 2, 1, &mortar, &water, OPEN, m, field, &tables);
+        assert_eq!(picked, None);
     }
 
     #[test]

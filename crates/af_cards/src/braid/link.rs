@@ -58,6 +58,10 @@ fn shared_tag(a: &Card, b: &Card, tags: &[TagRow], tables: &BraidTables) -> Opti
 }
 
 /// L2 (ADD L192). It reads `a`'s second tag and `needs`, then `b`'s.
+///
+/// The second tag of a card whose primary is a relic tag still links. That is a reading of ADD
+/// L182 and L192, taken before rule version 1 is shipped: L182 bars the relic tag itself, and the
+/// real tag behind it stays the card's second.
 fn cross_reference(
     a: &GameHalf,
     b: &GameHalf,
@@ -251,6 +255,27 @@ mod tests {
         });
         assert_eq!(link_of(&shares_the_tide, &storm), None);
         assert_eq!(link_of(&needs_the_tide, &storm), None);
+    }
+
+    #[test]
+    fn the_second_tag_behind_a_relic_primary_is_l2() {
+        // ADD L182, L192. Planetary science and Materials are no neighbours and the cards share no
+        // tag, so without the second tag nothing links them.
+        let storm_tagged = |tags: &[&str]| {
+            fx_with("A Shrinking Storm", |game| {
+                game.tags = tags.iter().map(|&id| id.into()).collect();
+            })
+        };
+        let water = fx("Water From Air");
+        assert_eq!(link_of(&storm_tagged(&["the-tide"]), &water), None);
+
+        let relic_first = storm_tagged(&["the-tide", "self-repair"]);
+        let expected = Some((
+            LinkClass::CrossRef,
+            "A Shrinking Storm uses self-repair (Materials)".to_string(),
+        ));
+        assert_eq!(link_of(&relic_first, &water), expected);
+        assert_eq!(link_of(&water, &relic_first), expected);
     }
 
     #[test]
