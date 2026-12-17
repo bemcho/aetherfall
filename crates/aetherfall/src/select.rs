@@ -5,7 +5,6 @@ use std::time::Duration;
 use af_sim::{SquadId, UnitTypeId};
 use bevy::math::{Rect, Vec2};
 
-pub(crate) const DRAG_PIXELS: f32 = 4.0;
 // Look value for double-click selection.
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(350);
 
@@ -13,10 +12,6 @@ pub(crate) struct OnScreen {
     pub squad: SquadId,
     pub unit: UnitTypeId,
     pub at: Vec2,
-}
-
-pub(crate) fn is_drag(from: Vec2, to: Vec2) -> bool {
-    from.distance_squared(to) >= DRAG_PIXELS.powi(2)
 }
 
 pub(crate) fn box_select(bounds: Rect, squads: &[OnScreen]) -> Vec<SquadId> {
@@ -78,10 +73,29 @@ pub(crate) fn prune(selection: &mut Vec<SquadId>, alive: impl Fn(SquadId) -> boo
 const PICK_REACH_M: f32 = 3.0;
 const PICK_SLACK_PX: f32 = 10.0;
 
+/// A projected miss still permits ground reach. A fully clipped proxy does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Outline {
+    Direct,
+    Near,
+    Outside,
+}
+
+pub(crate) fn outline(cursor: Vec2, vertices: &[[f32; 2]]) -> Outline {
+    let cursor = cursor.to_array();
+    if gt_select::hits_outline(cursor, vertices, 0.0) {
+        Outline::Direct
+    } else if gt_select::hits_outline(cursor, vertices, PICK_SLACK_PX) {
+        Outline::Near
+    } else {
+        Outline::Outside
+    }
+}
+
 pub(crate) struct Candidate {
     pub id: SquadId,
-    /// Squared logical pixel gap and squared camera distance in metres.
-    pub screen: Option<(f32, f32)>,
+    /// Projected outline result and squared camera distance in metres.
+    pub screen: Option<(Outline, f32)>,
     /// None for silhouette-only picks at close range or when the ray misses every deck.
     pub ground_squared: Option<f32>,
 }
@@ -89,68 +103,22 @@ pub(crate) struct Candidate {
 pub(crate) fn pick(squads: impl Iterator<Item = Candidate>) -> Option<SquadId> {
     squads
         .filter_map(|squad| {
-            let outline = squad
-                .screen
-                .filter(|&(gap, _)| gap <= PICK_SLACK_PX.powi(2));
-            // A neighbouring squad's allowance must never steal a visible hit.
-            if let Some((0.0, camera)) = outline {
-                return Some((false, camera, 0.0, squad.id));
-            }
-            if let Some(ground) = squad.ground_squared {
-                return (ground <= PICK_REACH_M.powi(2) || outline.is_some())
-                    .then_some((true, ground, 0.0, squad.id));
-            }
-            outline.map(|(gap, camera)| (true, camera, gap, squad.id))
+            let (priority, distance) = match (squad.screen, squad.ground_squared) {
+                (Some((Outline::Direct, camera)), _) => (Outline::Direct, camera),
+                (Some((Outline::Near, camera)), ground) => {
+                    (Outline::Near, ground.unwrap_or(camera))
+                }
+                (_, Some(ground)) if ground <= PICK_REACH_M.powi(2) => (Outline::Near, ground),
+                _ => return None,
+            };
+            Some((priority, distance, squad.id))
         })
         .min_by(|a, b| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.total_cmp(&b.1))
-                .then_with(|| a.2.total_cmp(&b.2))
-                .then_with(|| a.3.cmp(&b.3))
+                .then_with(|| a.2.cmp(&b.2))
         })
-        .map(|(_, _, _, id)| id)
-}
-
-/// Distance to the filled silhouette is zero anywhere inside the projected mesh.
-pub(crate) fn outline_distance_squared(hit: Vec2, vertices: &mut [Vec2]) -> Option<f32> {
-    vertices.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
-    let mut outline = Vec::new();
-    // Trace the two chains of the convex hull, removing collinear and interior points.
-    extend_outline(&mut outline, vertices.iter().copied());
-    extend_outline(&mut outline, vertices.iter().rev().skip(1).copied());
-    if outline.len() < 4 {
-        return None;
-    }
-
-    let mut inside = true;
-    let mut nearest = f32::INFINITY;
-    for edge in outline.windows(2) {
-        let start = edge[0];
-        let segment = edge[1] - start;
-        if segment == Vec2::ZERO {
-            continue;
-        }
-        let offset = hit - start;
-        inside &= segment.perp_dot(offset) >= 0.0;
-        let t = (segment.dot(offset) / segment.length_squared()).clamp(0.0, 1.0);
-        nearest = nearest.min(hit.distance_squared(start + t * segment));
-    }
-    Some(if inside { 0.0 } else { nearest })
-}
-
-fn extend_outline(outline: &mut Vec<Vec2>, points: impl Iterator<Item = Vec2>) {
-    let start = outline.len().saturating_sub(1);
-    for point in points {
-        while outline.len() >= start + 2 {
-            let a = outline[outline.len() - 2];
-            let b = outline[outline.len() - 1];
-            if (b - a).perp_dot(point - b) > 0.0 {
-                break;
-            }
-            outline.pop();
-        }
-        outline.push(point);
-    }
+        .map(|(_, _, id)| id)
 }
 
 #[cfg(test)]
@@ -233,33 +201,34 @@ mod tests {
 
     #[test]
     fn direct_hits_win_then_allowances_rank_by_ground() {
-        let candidate = |id, ground, gap| Candidate {
+        use Outline::{Direct, Near, Outside};
+        let candidate = |id, ground, hit| Candidate {
             id: SquadId(id),
             ground_squared: Some(ground),
-            screen: Some((gap, 100.0)),
+            screen: Some((hit, 100.0)),
         };
-        let squads = [candidate(1, 25.0, 0.0), candidate(2, 16.0, 100.0)];
+        let squads = [candidate(1, 25.0, Direct), candidate(2, 16.0, Near)];
         assert_eq!(pick(squads.into_iter()), Some(SquadId(1)));
-        let squads = [candidate(1, 25.0, 1.0), candidate(2, 16.0, 100.0)];
+        let squads = [candidate(1, 25.0, Near), candidate(2, 16.0, Near)];
         assert_eq!(pick(squads.into_iter()), Some(SquadId(2)));
-        let squads = [candidate(2, 9.0, 1.0), candidate(1, 9.0, 121.0)];
+        let squads = [candidate(2, 9.0, Near), candidate(1, 9.0, Outside)];
         assert_eq!(pick(squads.into_iter()), Some(SquadId(1)));
     }
 
     #[test]
-    fn over_sky_rank_allowances_by_camera_then_gap_then_id() {
+    fn over_sky_rank_allowances_by_camera_then_id() {
         let squads = [
-            (1, 0.5, 900.0),
-            (2, 100.0, 400.0),
-            (4, 1.0, 400.0),
-            (3, 1.0, 400.0),
-            (5, 101.0, 100.0),
+            (1, Outline::Near, 900.0),
+            (2, Outline::Near, 400.0),
+            (4, Outline::Near, 400.0),
+            (3, Outline::Near, 400.0),
+            (5, Outline::Outside, 100.0),
         ];
-        let picked = pick(squads.into_iter().map(|(id, gap, camera)| Candidate {
+        let picked = pick(squads.into_iter().map(|(id, hit, camera)| Candidate {
             id: SquadId(id),
-            screen: Some((gap, camera)),
+            screen: Some((hit, camera)),
             ground_squared: None,
         }));
-        assert_eq!(picked, Some(SquadId(3)));
+        assert_eq!(picked, Some(SquadId(2)));
     }
 }
