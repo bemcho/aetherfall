@@ -551,6 +551,11 @@ struct SquadPicker<'w, 's> {
     meshes: Res<'w, Assets<Mesh>>,
 }
 
+fn deck_blocks_glyph(anchor: Vec3, eye: &GlobalTransform, ray: Ray3d, hit: DeckHit) -> bool {
+    // The cursor hits the camera-facing group where the ray crosses its plane.
+    (ray.get_point(hit.distance) - anchor).dot(*eye.forward()) < 0.0
+}
+
 impl SquadPicker<'_, '_> {
     fn squad_at(
         &self,
@@ -564,7 +569,6 @@ impl SquadPicker<'_, '_> {
         // lies behind the near squad.
         let close = projection
             .is_some_and(|(_, (_, _, orbit))| orbit.0.distance <= crate::camera::CLOSE_VIEW_M);
-        let ground = pointer.deck.filter(|_| !close);
         let deck = projection.and_then(|(cursor, (camera, eye, _))| {
             let hit = pointer.deck?;
             let ray = camera.viewport_to_world(eye, cursor).ok()?;
@@ -577,8 +581,17 @@ impl SquadPicker<'_, '_> {
             .filter_map(|(view, mesh, transform, visibility, proxy)| {
                 let squad = game.sim.squad(view.0)?;
                 let (island, pos) = eligible(squad, *visibility)?;
-                if ground.is_some_and(|hit| hit.island != island) {
-                    return None;
+                let ground = pointer.deck.filter(|hit| hit.island == island && !close);
+                if pointer.deck.is_some_and(|hit| hit.island != island) {
+                    if let Some(group) = proxy.filter(|p| p.glyph.is_some()) {
+                        let (_, (_, eye, _)) = projection?;
+                        let (ray, hit) = deck?;
+                        if deck_blocks_glyph(group.anchor, eye, ray, hit) {
+                            return None;
+                        }
+                    } else if !close {
+                        return None;
+                    }
                 }
                 let ground_squared = ground.map(|hit| {
                     Vec2::from_array(hit.local)
@@ -1936,6 +1949,190 @@ mod tests {
                 target: Target::Squad(enemy),
             }]
         );
+    }
+
+    fn cursor_ray(app: &mut App, pixel: Vec2) -> Ray3d {
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        camera.viewport_to_world(eye, pixel).unwrap()
+    }
+
+    fn deck_patch(app: &mut App, island: IslandId, at: Vec3) {
+        app.world_mut().spawn((
+            DeckSurface {
+                island,
+                centre: Vec2::ZERO,
+                half: Vec2::splat(1.),
+            },
+            Transform::from_translation(at),
+        ));
+    }
+
+    #[test]
+    fn a_click_beside_a_blocked_centre_cannot_hit_the_undrawn_capsule() {
+        let scratch = Scratch::new("input-hidden-capsule");
+        for enemy in [false, true] {
+            let path = write_scenario(&scratch, &enemy_visibility_scenario());
+            let scenario = if enemy {
+                path.to_str().unwrap()
+            } else {
+                SKELETON_SCENARIO
+            };
+            let (mut app, window) =
+                projected_match(&scratch, scenario, UVec2::new(1280, 720), 1., false);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+            app.update();
+            freeze_clock(&mut app);
+            zoom_out(&mut app);
+            let target = if enemy { SquadId(3) } else { FIRST };
+            assert!(game(&app).sim.sees(Seat::West, target));
+            let centre = squad_pixel(&mut app, target);
+            let ray = cursor_ray(&mut app, centre);
+            deck_patch(&mut app, IslandId(1), ray.get_point(750.));
+            app.update();
+            let beside = centre + Vec2::X * 8.;
+            if enemy {
+                app.world_mut().resource_mut::<Selection>().0 = vec![FIRST];
+                cursor(&mut app, window, Some(beside));
+                click(&mut app, MouseButton::Right);
+                assert!(matches!(
+                    game(&app).outbox.as_slice(),
+                    [SimAction::Move { attack: false, .. }]
+                ));
+            } else {
+                click_pixel(&mut app, window, beside.as_dvec2());
+                assert!(selection(&app).is_empty());
+            }
+            assert_eq!(
+                app.world().resource::<Pointer>().deck.unwrap().island,
+                STILLHOLD
+            );
+        }
+    }
+
+    fn vigil_edge(scratch: &Scratch, enemy: bool, distance_m: f32) -> (App, Entity, SquadId) {
+        let mut scenario = two_bulwarks();
+        let edge = Dest {
+            island: IslandId(2),
+            layer: Layer::Deck,
+            cell: Cell { col: 23, row: 28 },
+        };
+        scenario.squads[0].at = edge;
+        let target = if enemy {
+            scenario.squads[0].at.cell.col = 9;
+            scenario.squads[1] = SquadSpawn {
+                seat: Seat::East,
+                unit: "Tideline Skirmishers".to_owned(),
+                at: edge,
+            };
+            SECOND
+        } else {
+            scenario.squads.truncate(1);
+            FIRST
+        };
+        let path = write_scenario(scratch, &scenario);
+        let (mut app, window) = projected_match(
+            scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1280, 720),
+            1.,
+            false,
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
+        freeze_clock(&mut app);
+        assert!(game(&app).sim.sees(Seat::West, target));
+        app.world_mut().write_message(LookAt {
+            x_m: -65.,
+            y_m: if distance_m == MAX_ZOOM_M { -160. } else { 27. },
+            distance_m,
+        });
+        app.update();
+        let world = app.world_mut();
+        let mut orbit = world.query::<&mut OrbitCamera>().single_mut(world).unwrap();
+        orbit.0.yaw = std::f32::consts::PI;
+        orbit.0.pitch = 35_f32.to_radians();
+        app.update();
+        (app, window, target)
+    }
+
+    #[test]
+    fn the_sink_only_blocks_a_vigil_head_when_in_front() {
+        let scratch = Scratch::new("input-vigil-head");
+        let sink = IslandId(6);
+        for enemy in [false, true] {
+            let (mut app, window, target) = vigil_edge(&scratch, enemy, MAX_ZOOM_M);
+            // The upper left soldier's first row lies over the north edge of The Sink.
+            let head = squad_pixel(&mut app, target) + Vec2::new(-4.8, -8.75);
+            let ray = cursor_ray(&mut app, head);
+            for front in [false, true] {
+                if front {
+                    deck_patch(&mut app, sink, ray.get_point(750.));
+                    app.update();
+                }
+                let world = app.world_mut();
+                let (_, pose, pick) = world
+                    .query::<(&SquadView, &GlobalTransform, &SquadPick)>()
+                    .iter(world)
+                    .find(|(view, _, _)| view.0 == target)
+                    .unwrap();
+                assert!(
+                    pose.translation()
+                        .abs_diff_eq(Vec3::new(-65., 383., 27.), 0.01)
+                );
+                assert!(pick.glyph.unwrap().contains(head));
+                if enemy {
+                    app.world_mut().resource_mut::<Selection>().0 = vec![FIRST];
+                    cursor(&mut app, window, Some(head));
+                    click(&mut app, MouseButton::Right);
+                    let orders = &game(&app).outbox;
+                    if front {
+                        assert!(matches!(orders.last(), Some(SimAction::Move { .. })));
+                    } else {
+                        assert_eq!(
+                            orders.as_slice(),
+                            [SimAction::Attack {
+                                squads: vec![FIRST],
+                                target: Target::Squad(target),
+                            }]
+                        );
+                    }
+                } else {
+                    click_pixel(&mut app, window, head.as_dvec2());
+                    if front {
+                        assert!(selection(&app).is_empty());
+                    } else {
+                        assert_eq!(selection(&app), &[target]);
+                    }
+                }
+                let hit = app.world().resource::<Pointer>().deck.unwrap();
+                assert_eq!(hit.island, sink);
+                assert_eq!(hit.distance < 1000., front);
+            }
+        }
+    }
+
+    #[test]
+    fn close_capsules_keep_their_depth_test_across_islands() {
+        let scratch = Scratch::new("input-vigil-close");
+        let (mut app, window, target) = vigil_edge(&scratch, false, 20.);
+        let centre = squad_pixel(&mut app, target);
+        let ray = cursor_ray(&mut app, centre);
+        for (depth, selected) in [(23., true), (10., false)] {
+            deck_patch(&mut app, IslandId(6), ray.get_point(depth));
+            click_pixel(&mut app, window, centre.as_dvec2());
+            let hit = app.world().resource::<Pointer>().deck.unwrap();
+            assert_eq!(hit.island, IslandId(6));
+            assert!((hit.distance - depth).abs() < 0.01);
+            if selected {
+                assert_eq!(selection(&app), &[target]);
+            } else {
+                assert!(selection(&app).is_empty());
+            }
+        }
     }
 
     #[test]

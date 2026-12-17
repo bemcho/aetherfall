@@ -643,46 +643,94 @@ fn update_figures(
         let Ok((view, pose, sight, mut layers, pick)) = squads.get_mut(parent.parent()) else {
             continue;
         };
-        let squad = game.sim.squad(view.0);
-        let living = squad.map_or(0, |s| s.living(game.sim.data().unit(s.unit)));
-        let placement = camera
-            .as_ref()
-            .and_then(|(camera, eye)| figure_placement(camera, eye, pose, figures));
-        layers.set_if_neq(if placement.is_some() || living == 0 {
-            RenderLayers::none()
-        } else {
-            RenderLayers::default()
-        });
-
-        let drawn = placement
-            .filter(|_| living > 0 && *sight != Visibility::Hidden)
-            .and_then(|at| {
-                let (camera, eye) = camera.as_ref()?;
-                if !figure_visible(camera, eye, pose.translation, surfaces.iter()) {
-                    return None;
-                }
-                let shape = Shape::for_squad(&game, squad?, &motion);
-                let rect = assets.glyph(shape, living, camera, eye, pose.mul_transform(at))?;
-                Some((at, shape, rect))
-            });
-        sync_figure_pick(
-            &mut commands,
-            parent.parent(),
-            pick,
+        let look = choose_look(
+            (&game, &assets, &motion),
+            camera.as_ref(),
+            surfaces.iter(),
             view.0,
-            pose.translation,
-            drawn.map(|(_, _, rect)| rect),
+            pose,
+            *sight,
+            figures,
         );
-        let Some((at, shape, _)) = drawn else {
+        let parent = parent.parent();
+        if matches!(look, SquadLook::Capsule) {
+            layers.set_if_neq(RenderLayers::default());
+            if pick.is_some() {
+                commands.entity(parent).remove::<SquadPick>();
+            }
             visibility.set_if_neq(Visibility::Hidden);
             continue;
-        };
-        let handle = assets.mesh(shape, living);
-        if mesh.0 != *handle {
-            mesh.0 = handle.clone();
         }
-        transform.set_if_neq(at);
-        visibility.set_if_neq(Visibility::Inherited);
+
+        layers.set_if_neq(RenderLayers::none());
+        let (anchor, glyph) = if let SquadLook::Group {
+            at,
+            handle,
+            origin,
+            rect,
+        } = look
+        {
+            if mesh.0 != *handle {
+                mesh.0 = handle.clone();
+            }
+            transform.set_if_neq(at);
+            visibility.set_if_neq(Visibility::Inherited);
+            (origin, Some(rect))
+        } else {
+            // An empty pick blocks capsule fallback when neither look is drawn.
+            visibility.set_if_neq(Visibility::Hidden);
+            (pose.translation, None)
+        };
+        sync_figure_pick(&mut commands, parent, pick, view.0, anchor, glyph);
+    }
+}
+
+enum SquadLook<'a> {
+    Capsule,
+    Hidden,
+    Group {
+        at: Transform,
+        handle: &'a Handle<Mesh>,
+        origin: Vec3,
+        rect: Rect,
+    },
+}
+
+fn choose_look<'a, 'b>(
+    (game, assets, motion): (&Match, &'a FigureAssets, &gt_settings::ReduceMotion),
+    camera: Option<&(&Camera, GlobalTransform)>,
+    surfaces: impl Iterator<Item = (&'b DeckSurface, &'b Transform)>,
+    id: SquadId,
+    pose: &Transform,
+    sight: Visibility,
+    figures: Mut<Figures>,
+) -> SquadLook<'a> {
+    let Some(squad) = game.sim.squad(id) else {
+        return SquadLook::Hidden;
+    };
+    let living = squad.living(game.sim.data().unit(squad.unit));
+    if living == 0 || sight == Visibility::Hidden {
+        return SquadLook::Hidden;
+    }
+    let Some((camera, eye)) = camera else {
+        return SquadLook::Capsule;
+    };
+    let Some(at) = figure_placement(camera, eye, pose, figures) else {
+        return SquadLook::Capsule;
+    };
+    if !figure_visible(camera, eye, pose.translation, surfaces) {
+        return SquadLook::Hidden;
+    }
+    let shape = Shape::for_squad(game, squad, motion);
+    let group = pose.mul_transform(at);
+    let Some(rect) = assets.glyph(shape, living, camera, eye, group) else {
+        return SquadLook::Hidden;
+    };
+    SquadLook::Group {
+        at,
+        handle: assets.mesh(shape, living),
+        origin: group.translation,
+        rect,
     }
 }
 
@@ -706,11 +754,9 @@ fn sync_figure_pick(
     anchor: Vec3,
     glyph: Option<Rect>,
 ) {
-    if glyph.is_none() {
-        if pick.is_some() {
-            commands.entity(parent).remove::<SquadPick>();
-        }
-    } else if !pick.is_some_and(|p| p.id == id && p.anchor == anchor && p.glyph == glyph) {
+    if !pick.is_some_and(|p| {
+        p.id == id && p.anchor == anchor && p.glyph == glyph && p.slots.iter().all(Option::is_none)
+    }) {
         commands.entity(parent).insert(SquadPick {
             id,
             anchor,
@@ -1515,11 +1561,20 @@ mod tests {
             .single(world)
             .unwrap();
         assert_eq!(*child, Visibility::Hidden);
-        assert!(world.get::<SquadPick>(parent).is_none());
+        let pick = world.get::<SquadPick>(parent).unwrap();
+        assert!(pick.glyph.is_none() && pick.slots.iter().all(Option::is_none));
+        assert_eq!(pick.footprint_radius(Vec3::Y), None);
         assert_eq!(
             *world.get::<RenderLayers>(parent).unwrap(),
             RenderLayers::none()
         );
+        *world
+            .query_filtered::<&mut Visibility, With<SelectionRing>>()
+            .single_mut(world)
+            .unwrap() = Visibility::Inherited;
+        let ring = sync_selected_ring(world);
+        world.entity_mut(parent).remove::<SquadPick>();
+        assert_eq!(sync_selected_ring(world), ring);
     }
 
     #[test]
@@ -1773,13 +1828,67 @@ mod tests {
         (app, parent)
     }
 
+    fn flood_click_window(world: &mut World) -> Entity {
+        use bevy::window::{PrimaryWindow, WindowResolution};
+
+        world
+            .spawn((
+                Window {
+                    focused: true,
+                    resolution: WindowResolution::new(1280, 720),
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id()
+    }
+
+    #[test]
+    fn zero_survivors_leave_no_clickable_capsule_at_either_zoom() {
+        use crate::tests::mouse;
+        use bevy::input::ButtonState;
+
+        let scratch = Scratch::new("figures-no-survivors");
+        for distance in [200., MAX_ZOOM_M] {
+            let (mut app, parent) = flooding_squad(&scratch, distance);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+            for _ in 0..5 {
+                app.update();
+            }
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+            let world = app.world_mut();
+            let window = flood_click_window(world);
+            let sim = &world.resource::<Match>().sim;
+            let squad = sim.squad(SquadId(1)).unwrap();
+            assert_eq!(squad.living(sim.data().unit(squad.unit)), 0);
+            assert_eq!(
+                *world.get::<RenderLayers>(parent).unwrap(),
+                RenderLayers::none()
+            );
+            let pick = world.get::<SquadPick>(parent).unwrap();
+            assert!(pick.glyph.is_none() && pick.slots.iter().all(Option::is_none));
+            let centre = world.get::<GlobalTransform>(parent).unwrap().translation();
+            let (camera, eye) = world
+                .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+                .single(world)
+                .unwrap();
+            let pixel = camera.world_to_viewport(eye, centre).unwrap();
+            world
+                .get_mut::<Window>(window)
+                .unwrap()
+                .set_cursor_position(Some(pixel));
+            mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+            mouse(&mut app, MouseButton::Left, ButtonState::Released);
+            app.update();
+            assert!(app.world().resource::<Selection>().0.is_empty());
+            assert!(app.world().get::<SquadView>(parent).is_some());
+        }
+    }
+
     #[test]
     fn the_last_survivor_has_only_its_own_width_and_click_allowance() {
         use crate::tests::mouse;
-        use bevy::{
-            input::ButtonState,
-            window::{PrimaryWindow, WindowResolution},
-        };
+        use bevy::input::ButtonState;
 
         let scratch = Scratch::new("figures-last-survivor");
         let (mut app, parent) = flooding_squad(&scratch, MAX_ZOOM_M);
@@ -1789,25 +1898,21 @@ mod tests {
         }
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         let world = app.world_mut();
-        let window = world
-            .spawn((
-                Window {
-                    focused: true,
-                    resolution: WindowResolution::new(1280, 720),
-                    ..default()
-                },
-                PrimaryWindow,
-            ))
-            .id();
+        let window = flood_click_window(world);
         let (camera, eye) = world
             .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
             .single(world)
             .unwrap();
         let pick = world.get::<SquadPick>(parent).unwrap();
         let centre = world.get::<GlobalTransform>(parent).unwrap().translation();
-        assert_eq!(pick.anchor, centre);
+        let anchor = pick.anchor;
         let origin = camera.world_to_viewport(eye, centre).unwrap();
         let rect = pick.glyph.unwrap();
+        let group = world
+            .query_filtered::<&GlobalTransform, With<Figures>>()
+            .single(world)
+            .unwrap();
+        assert!(anchor.abs_diff_eq(group.translation(), 0.001));
         assert!(rect.size().abs_diff_eq(Vec2::new(4.8, 11.), 0.01));
         assert!(rect.center().abs_diff_eq(origin + Vec2::Y * 3.5, 0.01));
         for (x, hit) in [(12.15, true), (12.65, false)] {
@@ -1838,7 +1943,7 @@ mod tests {
                 hashes.push(sim.state_hash());
                 assert_eq!(
                     world.get::<SquadPick>(parent).is_some(),
-                    figures && expected > 0
+                    figures || expected == 0
                 );
                 if expected > 0 {
                     assert_eq!(figures_drawn(world), figures);
@@ -1954,7 +2059,9 @@ mod tests {
                 "{seat:?} {id:?}"
             );
             assert_eq!(*visibility, expected, "{seat:?} {id:?}");
-            assert_eq!(parent.contains::<SquadPick>(), seen);
+            let pick = parent.get::<SquadPick>().unwrap();
+            assert_eq!(pick.glyph.is_some(), seen);
+            assert!(pick.slots.iter().all(Option::is_none));
             assert_eq!(*parent.get::<RenderLayers>().unwrap(), RenderLayers::none());
             if seen {
                 let squad = sim.squad(id).unwrap();
