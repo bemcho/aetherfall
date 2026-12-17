@@ -13,8 +13,12 @@ use af_home::{
     sim::HomeSim,
 };
 use bevy::{
-    camera::visibility::VisibilitySystems, ecs::system::SystemParam, prelude::*, text::LineHeight,
-    ui::UiSystems, window::PrimaryWindow,
+    camera::visibility::VisibilitySystems,
+    ecs::system::SystemParam,
+    prelude::*,
+    text::{LineBreak, LineHeight},
+    ui::UiSystems,
+    window::PrimaryWindow,
 };
 use gt_save::{
     AutosaveHold, LoadFailed, LoadFrom, Loaded, RonCodec, SaveCodec, SaveFailed, SavePlugin,
@@ -22,7 +26,8 @@ use gt_save::{
 };
 use gt_settings::{
     AnswerOrder, Asked, Dialog, DialogChoice, DialogChosen, DialogCursor, DialogDefaults,
-    DialogHint, DialogPanel, DialogRow, DialogStyle, DialogSystems, DialogViewport, Question,
+    DialogHint, DialogPanel, DialogRow, DialogRowNode, DialogStyle, DialogSystems, DialogViewport,
+    Question,
 };
 
 use super::{
@@ -84,7 +89,7 @@ pub(super) fn add_saved_games(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                (widen_the_window, fit_the_list)
+                (widen_the_window, wrap_the_details, fit_the_list)
                     .chain()
                     // The theme lays the drawn dialog out before `Prepare`.
                     .after(UiSystems::Prepare)
@@ -238,6 +243,23 @@ fn widen_the_window(
     for (window, mut panel) in &mut panels {
         if windows.contains(window.parent()) {
             panel.width = px(WINDOW_WIDTH_PX);
+        }
+    }
+}
+
+/// The template writes a detail on one line. On a narrow screen the longest takes two, which a row
+/// has room for.
+fn wrap_the_details(
+    windows: Query<(), With<SlotWindow>>,
+    rows: Query<(Entity, &DialogRowNode), Added<DialogRowNode>>,
+    children: Query<&Children>,
+    mut layouts: Query<&mut TextLayout>,
+) {
+    for (row, _) in rows.iter().filter(|(_, row)| windows.contains(row.dialog)) {
+        for part in children.iter_descendants(row) {
+            if let Ok(mut layout) = layouts.get_mut(part) {
+                layout.linebreak = LineBreak::WordOrCharacter;
+            }
         }
     }
 }
@@ -1791,24 +1813,30 @@ mod tests {
         }
     }
 
+    /// At the larger scale the longest line takes two.
     #[test]
     fn the_words_of_a_row_stay_on_its_face() {
         let scratch = Scratch::new("slots-layout-words");
         fill_every_slot(&scratch);
         let (mut app, screen) = home_on_screen(&scratch);
-        resize_view(&mut app, screen, WINDOW_VIEWS[0].0, 1.0);
-        open_fully(&mut app, SlotList::Load);
-        assert_eq!(
-            row(&mut app, FIRST).detail,
-            "Month 2, day 15, Commons, 59 minutes ago, with earlier rules"
-        );
-        let drawn = Drawn::of(&mut app);
-        for &row in drawn.rows(&app) {
-            let face = face(&app, row);
-            let room = room_for_words(&app, face);
-            for &words in parts(&app, face) {
-                assert_inside(rect_on_screen(&app, words), room);
+        for (scale, count) in [(1.0, 4), (1.25, 2)] {
+            resize_view(&mut app, screen, WINDOW_VIEWS[0].0, scale);
+            open_fully(&mut app, SlotList::Load);
+            assert_eq!(
+                row(&mut app, FIRST).detail,
+                "Month 2, day 15, Commons, 59 minutes ago, with earlier rules"
+            );
+            let drawn = Drawn::of(&mut app);
+            drawn.assert_rows(&app, count);
+            for &row in drawn.rows(&app) {
+                let face = face(&app, row);
+                let room = room_for_words(&app, face);
+                for &words in parts(&app, face) {
+                    assert_inside(rect_on_screen(&app, words), room);
+                }
             }
+            tap(&mut app, KeyCode::Escape);
+            tap(&mut app, KeyCode::Escape);
         }
     }
 
