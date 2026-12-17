@@ -39,6 +39,9 @@ mod soldier_burst;
 #[path = "soldiers/events.rs"]
 mod soldier_events;
 #[cfg(test)]
+#[path = "soldiers/figures.rs"]
+mod soldier_figures;
+#[cfg(test)]
 #[path = "soldiers/formation.rs"]
 mod soldier_formation;
 #[cfg(test)]
