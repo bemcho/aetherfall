@@ -950,7 +950,9 @@ fn spawn_page_line(parent: &mut ChildSpawnerCommands, look: &CardLook, line: &Pa
             parent.spawn(look.title(words));
         }
         PageLine::Byline(words) | PageLine::Status(words) => {
-            parent.spawn(look.metadata(words));
+            parent
+                .spawn(look.metadata(words))
+                .insert(TextColor(UiTheme::SECONDARY_TEXT));
         }
         PageLine::Section { heading, body } => spawn_section(parent, look, heading, body),
         PageLine::FoldedAbstract { label, body } => {
@@ -2253,7 +2255,13 @@ mod panel_tests {
                 let heading = children_of(&app, lines[1]);
                 near(rect_on_screen(&app, heading[0]).height(), 21.0);
                 check_font(&app, heading[0], UiFont::Heading, 17.0);
-                check_font(&app, heading[1], UiFont::Mono, 13.0);
+                for line in [heading[1], heading[2]] {
+                    check_font(&app, line, UiFont::Mono, 13.0);
+                    assert_eq!(
+                        app.world().get::<TextColor>(line).unwrap().0,
+                        UiTheme::SECONDARY_TEXT
+                    );
+                }
                 let section = children_of(&app, lines[2]);
                 assert_eq!(
                     app.world().get::<Text>(section[0]).unwrap().0,
@@ -2272,6 +2280,10 @@ mod panel_tests {
                 }
                 let bounds = rect_on_screen(&app, page);
                 for part in family(app.world(), page) {
+                    // A bar's layout box ignores its turn; its icon's box is checked instead.
+                    if app.world().get::<IconBar>(part).is_some() {
+                        continue;
+                    }
                     let rect = rect_on_screen(&app, part);
                     assert!(
                         rect.min.x >= bounds.min.x && rect.max.x <= bounds.max.x,
