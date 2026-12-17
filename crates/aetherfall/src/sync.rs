@@ -181,7 +181,8 @@ pub(crate) fn add_sync(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (update_selection_rings, update_figures)
+            (update_figures, update_selection_rings)
+                .chain()
                 .after(OrbitCameraSystems)
                 .after(CameraUpdateSystems)
                 .before(TransformSystems::Propagate)
@@ -216,7 +217,7 @@ fn prepare_views(
     commands.init_resource::<CasualtyEvents>();
     commands.insert_resource(FigureAssets::prepare(&mut meshes, &mut materials));
     commands.insert_resource(SquadAssets {
-        // The two annuli can overlap at high DPI. Capture the deck alone too.
+        // Isolate the deck to check both ground-ring size and absence.
         compact_color: if flags.0.agent_playtest && std::env::var_os("AF_DECK_RING_ONLY").is_some()
         {
             Color::NONE
@@ -248,6 +249,7 @@ type RingSquads<'w, 's> = Query<
     (
         &'static SquadView,
         &'static CompactRing,
+        &'static RenderLayers,
         Option<&'static SquadPick>,
         &'static Transform,
         &'static Visibility,
@@ -255,11 +257,23 @@ type RingSquads<'w, 's> = Query<
     Without<SelectionRing>,
 >;
 
+type GroundRings<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ChildOf,
+        &'static Visibility,
+        &'static mut Transform,
+        &'static mut RenderLayers,
+    ),
+    With<SelectionRing>,
+>;
+
 fn update_selection_rings(
     cameras: RingCameras,
     squads: RingSquads,
     surfaces: Query<(&SectionView, &DeckSurface, &Transform), Without<SelectionRing>>,
-    mut rings: Query<(&ChildOf, &Visibility, &mut Transform), With<SelectionRing>>,
+    mut rings: GroundRings,
     mut compact_rings: Query<&mut Node, With<CompactRingOf>>,
     game: Res<Match>,
     ui_scale: Option<Res<UiScale>>,
@@ -269,13 +283,18 @@ fn update_selection_rings(
         .ok()
         .map(|(camera, eye)| (camera, GlobalTransform::from(*eye)));
     let ui_scale = ui_scale.as_deref().map_or(1.0, |scale| scale.0);
-    for (parent, visibility, mut ring) in &mut rings {
-        let Ok((view, compact, pick, squad, squad_visibility)) = squads.get(parent.parent()) else {
+    for (parent, visibility, mut ring, mut layers) in &mut rings {
+        let Ok((view, compact, capsule, pick, squad, squad_visibility)) =
+            squads.get(parent.parent())
+        else {
             continue;
         };
         let Ok(mut node) = compact_rings.get_mut(compact.0) else {
             continue;
         };
+        // Input owns selection visibility. The ground mesh follows the capsule,
+        // keeping its fitted transform available for HUD label avoidance.
+        layers.set_if_neq(capsule.clone());
         let position = (|| {
             if *visibility == Visibility::Hidden || *squad_visibility == Visibility::Hidden {
                 return None;
@@ -315,7 +334,15 @@ fn update_selection_rings(
             if let Some(distance) = unsupported_edge_distance(&game.sim, section, at) {
                 max_radius = max_radius.min(metres(distance));
             }
-            if !place_ring(camera, eye, squad, footprint, max_radius, &mut ring) {
+            let capped = place_ring(camera, eye, squad, footprint, max_radius, &mut ring);
+            let show_overlay =
+                if footprint.is_some() || capsule.intersects(&RenderLayers::default()) {
+                    capped
+                } else {
+                    // An empty pick means the group itself is hidden.
+                    pick.is_some_and(|pick| pick.glyph.is_some())
+                };
+            if !show_overlay {
                 return None;
             }
             let centre = footprint.map_or(squad.translation, |fit| fit.centre);
@@ -581,6 +608,7 @@ fn sync_squad_views(
                 ))
                 .with_child((
                     SelectionRing,
+                    RenderLayers::default(),
                     Mesh3d(assets.ring.clone()),
                     MeshMaterial3d(assets.ring_material.clone()),
                     NotShadowCaster,
@@ -1573,13 +1601,9 @@ mod tests {
             *world.get::<RenderLayers>(parent).unwrap(),
             RenderLayers::none()
         );
-        *world
-            .query_filtered::<&mut Visibility, With<SelectionRing>>()
-            .single_mut(world)
-            .unwrap() = Visibility::Inherited;
-        let ring = sync_selected_ring(world);
-        world.entity_mut(parent).remove::<SquadPick>();
-        assert_eq!(sync_selected_ring(world), ring);
+        world.resource_mut::<Selection>().0.push(SquadId(1));
+        app.update();
+        assert_rings(app.world_mut(), false, false);
     }
 
     fn marching_squad(scratch: &Scratch) -> App {
@@ -1790,13 +1814,7 @@ mod tests {
             mouse(&mut app, MouseButton::Left, ButtonState::Released);
             app.update();
             assert_eq!(app.world().resource::<Selection>().0, [SquadId(1)]);
-            let ring = sync_selected_ring(app.world_mut());
-            if figures {
-                let (entity, _) = view(&mut app);
-                app.world_mut().entity_mut(entity).remove::<SquadPick>();
-                assert_eq!(sync_selected_ring(app.world_mut()), ring);
-                app.world_mut().run_system_once(update_figures).unwrap();
-            }
+            assert_rings(app.world_mut(), !figures, figures);
             app.world_mut().resource_mut::<Selection>().0.clear();
             cursor(&mut app, at - Vec2::splat(22.));
             mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
@@ -1830,9 +1848,9 @@ mod tests {
                     attack: false,
                 }]
             );
-            ring
         };
-        assert_eq!(select(218., false), select(250., true));
+        select(218., false);
+        select(250., true);
     }
 
     fn flooding_squad(scratch: &Scratch, distance_m: f32) -> (App, Entity) {
@@ -2154,6 +2172,22 @@ mod tests {
         }
     }
 
+    fn assert_rings(world: &mut World, ground: bool, overlay: bool) {
+        let (visibility, layers) = world
+            .query_filtered::<(&Visibility, &RenderLayers), With<SelectionRing>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(
+            *visibility != Visibility::Hidden && layers.intersects(&RenderLayers::default()),
+            ground
+        );
+        let compact = world.query::<&CompactRing>().single(world).unwrap();
+        assert_eq!(
+            world.get::<Node>(compact.0).unwrap().display == Display::Flex,
+            overlay
+        );
+    }
+
     fn sync_selected_ring(world: &mut World) -> Transform {
         world.run_system_once(update_selection_rings).unwrap();
         let (ring, visibility) = world
@@ -2403,10 +2437,18 @@ mod tests {
             (UVec2::new(720, 400), 2.0),
         ] {
             let (mut app, compact) = vigil_ring_app(&scratch, physical_size, scale_factor);
+            // Exercise the capped capsule independently of the far figure switch.
+            let world = app.world_mut();
+            let child = world
+                .query_filtered::<Entity, With<Figures>>()
+                .single(world)
+                .unwrap();
+            world.entity_mut(child).despawn();
             app.insert_resource(UiScale(ui_scale));
             look_at_vigil(&mut app, MAX_ZOOM_M);
 
             let world = app.world_mut();
+            assert_rings(world, true, true);
             let mut cameras = world.query::<(&Camera, &GlobalTransform, &OrbitCamera)>();
             let mut squads = world.query_filtered::<&GlobalTransform, With<SquadView>>();
             let mut rings =
@@ -2548,18 +2590,11 @@ mod tests {
             Display::Flex,
             "headless update_selection_rings did not show the constrained ring marker"
         );
-        let (ring, ring_visibility) = world
-            .query_filtered::<(&ChildOf, &Transform, &Visibility), With<SelectionRing>>()
-            .iter(world)
-            .find_map(|(parent, ring, visibility)| {
-                (parent.parent() == squad_view).then_some((*ring, *visibility))
-            })
+        assert_rings(world, false, true);
+        let ring = *world
+            .query_filtered::<&Transform, With<SelectionRing>>()
+            .single(world)
             .unwrap();
-        assert_eq!(
-            ring_visibility,
-            world.resource::<Selection>().ring_visibility(SquadId(1)),
-            "selected squad's ring is not visible"
-        );
         let radius = ring.scale.x * RING_OUTER_RADIUS_M;
         assert!(
             (radius - 1.0).abs() < 1e-3,
@@ -2608,23 +2643,40 @@ mod tests {
     }
 
     #[test]
-    fn the_compact_ring_hides_when_the_deck_ring_is_readable_or_deselected() {
+    fn selection_rings_switch_with_the_squad_in_one_update() {
         let scratch = Scratch::new("compact-ring-visibility");
-        let (mut app, compact) = vigil_ring_app(&scratch, UVec2::new(1_280, 720), 1.0);
-        for (distance, expected) in [
-            (MAX_ZOOM_M, Display::Flex),
-            (300.0, Display::None),
-            (MAX_ZOOM_M, Display::Flex),
+        let (mut app, _) = vigil_ring_app(&scratch, UVec2::new(1_280, 720), 1.0);
+        for (distance, figures) in [
+            (300., true),
+            (200., false),
+            (300., true),
+            (MAX_ZOOM_M, true),
         ] {
             look_at_vigil(&mut app, distance);
-            assert_eq!(app.world().get::<Node>(compact).unwrap().display, expected);
+            assert_eq!(figures_drawn(app.world_mut()), figures);
+            assert_rings(app.world_mut(), !figures, figures);
         }
         app.world_mut().resource_mut::<Selection>().0.clear();
         app.update();
-        assert_eq!(
-            app.world().get::<Node>(compact).unwrap().display,
-            Display::None
-        );
+        assert_rings(app.world_mut(), false, false);
+    }
+
+    #[test]
+    fn fog_hides_both_rings_on_a_large_island() {
+        let scratch = Scratch::new("figure-ring-fog");
+        let mut app = projected_squad(&scratch, UVec2::new(1280, 720));
+        app.world_mut()
+            .resource_mut::<Selection>()
+            .0
+            .push(SquadId(1));
+        app.update();
+        assert_rings(app.world_mut(), false, true);
+        let (entity, _) = view(&mut app);
+        let world = app.world_mut();
+        world.entity_mut(entity).insert(Visibility::Hidden);
+        world.run_system_once(update_figures).unwrap();
+        world.run_system_once(update_selection_rings).unwrap();
+        assert_rings(world, false, false);
     }
 
     #[test]
