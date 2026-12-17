@@ -62,15 +62,26 @@ pub(super) fn add(app: &mut App, flags: &Flags) {
     }
 }
 
-pub(crate) fn picture_pending(world: &mut World) -> bool {
+pub(crate) fn picture_pending(world: &mut World) -> Vec<&'static str> {
+    let mut pending = Vec::new();
     // Dawn opens the card before HUD sync and layout. As with fonts, keep
     // the cover through that extraction and check again on the next one.
-    super::first_dawn_pending(
+    if super::first_dawn_pending(
         *world.resource::<HomeMode>(),
         world.get_resource::<super::HomeGame>(),
-    ) || surface::pending(world)
-        || sky::painting_pending(world)
-        || fonts_pending(world)
+    ) {
+        pending.push("first dawn");
+    }
+    if surface::pending(world) {
+        pending.push("city surfaces");
+    }
+    if sky::painting_pending(world) {
+        pending.push("sky");
+    }
+    if fonts_pending(world) {
+        pending.push("fonts");
+    }
+    pending
 }
 
 // Bevy registers newly loaded fonts before UI layout. The next clear
@@ -98,37 +109,48 @@ fn font_pending(world: &World, id: AssetId<Font>) -> bool {
 pub(crate) fn picture_prepared(
     world: &mut World,
     uploaded: impl Fn(AssetId<Image>) -> bool,
-    prepared: impl Fn(AssetId<Mesh>, UntypedAssetId) -> bool,
-) -> bool {
+    mesh_ready: impl Fn(AssetId<Mesh>) -> bool,
+    material_ready: impl Fn(UntypedAssetId) -> bool,
+) -> [(&'static str, bool); 3] {
     let mut meshes = world.query::<(
         &Mesh3d,
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&MeshMaterial3d<SkyMaterial>>,
     )>();
     let mut meshes = meshes.iter(world).peekable();
-    meshes.peek().is_some()
-        && meshes.all(|(mesh, standard, sky)| {
-            if let Some(handle) = standard {
-                prepared(mesh.0.id(), handle.0.id().untyped())
-                    && world
-                        .resource::<Assets<StandardMaterial>>()
-                        .get(&handle.0)
-                        .is_some_and(|material| textures_uploaded(material, &uploaded))
-            } else if let Some(handle) = sky {
-                prepared(mesh.0.id(), handle.0.id().untyped())
-                    && world
-                        .resource::<Assets<SkyMaterial>>()
-                        .get(&handle.0)
-                        .is_some_and(|material| {
-                            material
-                                .clouds
-                                .as_ref()
-                                .is_none_or(|image| uploaded(image.id()))
-                        })
-            } else {
-                false
-            }
-        })
+    let mut meshes_ready = meshes.peek().is_some();
+    let mut materials_ready = true;
+    let mut textures_ready = true;
+    for (mesh, standard, sky) in meshes {
+        meshes_ready = meshes_ready && mesh_ready(mesh.0.id());
+        let (id, textures) = if let Some(handle) = standard {
+            let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
+            (
+                handle.0.id().untyped(),
+                material.map(|m| textures_uploaded(m, &uploaded)),
+            )
+        } else if let Some(handle) = sky {
+            let material = world.resource::<Assets<SkyMaterial>>().get(&handle.0);
+            (
+                handle.0.id().untyped(),
+                material.map(|m| m.clouds.as_ref().is_none_or(|image| uploaded(image.id()))),
+            )
+        } else {
+            materials_ready = false;
+            continue;
+        };
+        if let Some(uploaded) = textures {
+            materials_ready = materials_ready && material_ready(id);
+            textures_ready &= uploaded;
+        } else {
+            materials_ready = false;
+        }
+    }
+    [
+        ("meshes on the graphics card", meshes_ready),
+        ("materials on the graphics card", materials_ready),
+        ("textures on the graphics card", textures_ready),
+    ]
 }
 
 fn textures_uploaded(

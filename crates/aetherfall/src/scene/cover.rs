@@ -29,7 +29,27 @@ pub(super) struct Cover {
     view: View,
     started: Duration,
     assets_clear: bool,
+    frames: u32,
+    missing: Vec<&'static str>,
     pub(super) uploaded: Option<AssetId<Image>>,
+}
+
+impl Cover {
+    fn expiry_message(&self) -> String {
+        let view = self.view.name();
+        let frames = self.frames;
+        let unit = if frames == 1 { "frame" } else { "frames" };
+        let mut message = format!("{view} loading cover expired after {LIMIT:?}: {frames} {unit}");
+        if frames > 0 {
+            message.push_str(", waiting for ");
+            if self.missing.is_empty() {
+                message.push_str("one more frame");
+            } else {
+                message.push_str(&self.missing.join(", "));
+            }
+        }
+        message
+    }
 }
 
 #[derive(Component)]
@@ -104,6 +124,8 @@ fn show(
             view,
             started: time.elapsed(),
             assets_clear: false,
+            frames: 0,
+            missing: Vec::new(),
             uploaded: None,
         },
         DespawnOnExit(*state.get()),
@@ -131,10 +153,7 @@ fn expire(
 ) {
     for (entity, cover) in &covers {
         if time.elapsed() - cover.started >= LIMIT {
-            warn!(
-                "{} loading cover expired after {LIMIT:?}",
-                cover.view.name()
-            );
+            warn!("{}", cover.expiry_message());
             if cover.view == View::Home {
                 cover.view.shown(time.elapsed() - cover.started, *mode);
             }
@@ -156,55 +175,72 @@ fn check_renderer(
     // It may still read zero as pipelines queue, so read PipelineCache after the frame ends.
     check_picture(
         &mut main,
-        pipelines.waiting_pipelines().next().is_none(),
+        || pipelines.waiting_pipelines().next().is_none(),
         |id| images.get(id).is_some(),
-        |mesh, material| meshes.get(mesh).is_some() && materials.get(material).is_some(),
+        |mesh| meshes.get(mesh).is_some(),
+        |material| materials.get(material).is_some(),
     );
 }
 
 fn check_picture(
     world: &mut World,
-    pipelines_ready: bool,
+    pipelines_ready: impl FnOnce() -> bool,
     uploaded: impl Fn(AssetId<Image>) -> bool,
-    prepared: impl Fn(AssetId<Mesh>, UntypedAssetId) -> bool,
+    mesh_ready: impl Fn(AssetId<Mesh>) -> bool,
+    material_ready: impl Fn(UntypedAssetId) -> bool,
 ) {
     let Ok((entity, cover)) = world.query::<(Entity, &Cover)>().single(world) else {
         return;
     };
+    let pipelines_ready = pipelines_ready();
     let (view, started, assets_clear) = (cover.view, cover.started, cover.assets_clear);
-    let (drawable, pending, atlas) = match view {
+    // Only these assets need a confirming frame. GPU work can finish on the release frame.
+    let (mut missing, atlas) = pending_assets(world, view);
+    let clear_now = missing.is_empty();
+    let uploaded_atlas = atlas.filter(|&id| uploaded(id));
+    match view {
         View::Home => {
-            let pending = home::picture_pending(world);
-            (
-                home::picture_prepared(world, uploaded, prepared),
-                pending,
-                None,
-            )
+            for (name, ready) in home::picture_prepared(world, uploaded, mesh_ready, material_ready)
+            {
+                if !ready {
+                    missing.push(name);
+                }
+            }
         }
         View::Battle => {
-            let atlas = world
-                .query::<&PendingAtlas>()
-                .iter(world)
-                .next()
-                .map(|atlas| atlas.0.id());
-            (
-                plates_prepared(world, prepared),
-                atlas.is_some(),
-                atlas.filter(|&id| uploaded(id)),
-            )
+            if !plates_prepared(world, |mesh, material| {
+                mesh_ready(mesh) && material_ready(material)
+            }) {
+                missing.push("deck plates");
+            }
         }
-    };
+    }
+    if !pipelines_ready {
+        missing.push("pipelines");
+    }
     // On the extraction that replaces a plain material the renderer can
     // still report its previous version, especially for in-place changes.
-    if drawable && pipelines_ready && !pending && assets_clear {
+    if missing.is_empty() && assets_clear {
         let elapsed = world.resource::<Time<Real>>().elapsed() - started;
         view.shown(elapsed, *world.resource::<HomeMode>());
         world.resource_mut::<PictureReady>().0.push(view);
         world.despawn(entity);
     } else {
         let mut cover = world.get_mut::<Cover>(entity).unwrap();
-        cover.assets_clear = !pending;
-        cover.uploaded = atlas;
+        cover.frames += 1;
+        cover.missing = missing;
+        cover.assets_clear = clear_now;
+        cover.uploaded = uploaded_atlas;
+    }
+}
+
+fn pending_assets(world: &mut World, view: View) -> (Vec<&'static str>, Option<AssetId<Image>>) {
+    match view {
+        View::Home => (home::picture_pending(world), None),
+        View::Battle => match world.query::<&PendingAtlas>().iter(world).next() {
+            Some(atlas) => (vec!["deck texture"], Some(atlas.0.id())),
+            None => (Vec::new(), None),
+        },
     }
 }
 
@@ -252,7 +288,7 @@ mod tests {
     }
 
     fn extract_ready(world: &mut World) {
-        check_picture(world, true, |_| true, |_, _| true);
+        check_picture(world, || true, |_| true, |_| true, |_| true);
     }
 
     fn preview(scratch: &Scratch) -> App {
@@ -291,6 +327,14 @@ mod tests {
         };
         extract_ready(world);
         assert_eq!(entities::<HomeCover>(world).len(), 1);
+        assert_eq!(
+            world
+                .query::<&Cover>()
+                .single(world)
+                .unwrap()
+                .expiry_message(),
+            "Home loading cover expired after 3s: 5 frames, waiting for one more frame"
+        );
 
         app.update();
         extract_ready(app.world_mut());
@@ -450,20 +494,35 @@ mod tests {
             .unwrap();
         let (mesh, material) = (mesh.0.id(), handle.0.id());
         extract_ready(world);
-        check_picture(world, true, |_| true, |id, _| id != mesh);
-        assert_eq!(entities::<Cover>(world), [cover]);
-        check_picture(world, true, |_| true, |_, id| id != material.untyped());
-        assert_eq!(entities::<Cover>(world), [cover]);
+        check_picture(world, || true, |_| true, |id| id != mesh, |_| true);
+        assert_eq!(
+            world.get::<Cover>(cover).unwrap().missing,
+            ["meshes on the graphics card"]
+        );
+        check_picture(
+            world,
+            || true,
+            |_| true,
+            |_| true,
+            |id| id != material.untyped(),
+        );
+        assert_eq!(
+            world.get::<Cover>(cover).unwrap().missing,
+            ["materials on the graphics card"]
+        );
         let texture = world.resource_mut::<Assets<Image>>().add(Image::default());
         world
             .resource_mut::<Assets<StandardMaterial>>()
             .get_mut(material)
             .unwrap()
             .normal_map_texture = Some(texture.clone());
-        check_picture(world, true, |id| id != texture.id(), |_, _| true);
-        assert_eq!(entities::<Cover>(world), [cover]);
-        check_picture(world, false, |_| true, |_, _| true);
-        assert_eq!(entities::<Cover>(world), [cover]);
+        check_picture(world, || true, |id| id != texture.id(), |_| true, |_| true);
+        assert_eq!(
+            world.get::<Cover>(cover).unwrap().missing,
+            ["textures on the graphics card"]
+        );
+        check_picture(world, || false, |_| true, |_| true, |_| true);
+        assert_eq!(world.get::<Cover>(cover).unwrap().missing, ["pipelines"]);
         extract_ready(world);
         assert!(entities::<Cover>(world).is_empty());
     }
@@ -485,6 +544,8 @@ mod tests {
             .unwrap();
         extract_ready(world);
         extract_ready(world);
+        let cover = world.query::<&Cover>().single(world).unwrap();
+        assert_eq!(cover.missing, ["fonts"]);
         assert_eq!(entities::<HomeCover>(world).len(), 1);
         world
             .resource_mut::<Assets<Font>>()
@@ -522,6 +583,8 @@ mod tests {
         let painting = home::hold_sky_painting(world);
         extract_ready(world);
         extract_ready(world);
+        let cover = world.query::<&Cover>().single(world).unwrap();
+        assert_eq!(cover.missing, ["sky"]);
         assert_eq!(entities::<HomeCover>(world).len(), 1);
 
         world
@@ -550,16 +613,13 @@ mod tests {
         assert!(entities::<Cover>(app.world_mut()).is_empty());
     }
 
-    #[test]
-    fn home_expires_at_the_real_time_limit_without_marking_it_warm() {
+    fn expire_and_read_log(app: &mut App, scratch: &Scratch) -> String {
         use bevy::{
             ecs::schedule::SingleThreadedExecutor,
             log::tracing_subscriber::{self, util::SubscriberInitExt},
         };
         use std::fs;
 
-        let scratch = Scratch::new("cover-home-limit");
-        let mut app = home::live_home_app(&scratch, mock_renderer);
         app.edit_schedule(Last, |schedule| {
             schedule.set_executor(SingleThreadedExecutor::new());
         });
@@ -569,21 +629,65 @@ mod tests {
             .with_ansi(false)
             .with_writer(fs::File::create(&log).unwrap())
             .set_default();
-        app.world_mut().resource_mut::<Time<Virtual>>().pause();
         let last = Duration::from_millis(1);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(LIMIT - last));
         app.update();
-        assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
+        assert_eq!(entities::<Cover>(app.world_mut()).len(), 1);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(last));
         app.update();
         assert!(entities::<Cover>(app.world_mut()).is_empty());
-        assert!(app.world().resource::<PictureReady>().0.is_empty());
-        let lines = fs::read_to_string(log).unwrap();
+        fs::read_to_string(log).unwrap()
+    }
+
+    fn assert_warning(lines: &str, expected: &str) {
         assert!(
-            lines.lines().any(|line| line.contains("WARN")
-                && line.ends_with("Home loading cover expired after 3s"))
+            lines
+                .lines()
+                .any(|line| line.contains("WARN") && line.ends_with(expected)),
+            "{lines}"
+        );
+    }
+
+    #[test]
+    fn home_expires_at_the_real_time_limit_without_marking_it_warm() {
+        let scratch = Scratch::new("cover-home-limit");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        load_theme_fonts(&mut app);
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        let lines = expire_and_read_log(&mut app, &scratch);
+        assert!(app.world().resource::<PictureReady>().0.is_empty());
+        assert_warning(
+            &lines,
+            "Home loading cover expired after 3s: 2 frames, waiting for first dawn",
         );
         assert!(lines.contains("Home shown after 3000 ms"));
+    }
+
+    #[test]
+    fn unchecked_cover_expires_without_guessing_what_was_missing() {
+        let scratch = Scratch::new("cover-unchecked");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        let lines = expire_and_read_log(&mut app, &scratch);
+        assert_warning(&lines, "Home loading cover expired after 3s: 0 frames");
+    }
+
+    #[test]
+    fn battle_expiry_reports_the_last_check() {
+        let scratch = Scratch::new("cover-battle-limit");
+        let mut app = preview(&scratch);
+        let atlas = resident_atlas(&mut app);
+        enter(&mut app);
+        let world = app.world_mut();
+        extract_ready(world);
+        assert!(!entities::<PendingAtlas>(world).is_empty());
+        check_picture(world, || false, |id| id != atlas.id(), |_| false, |_| true);
+        let lines = expire_and_read_log(&mut app, &scratch);
+        assert_warning(
+            &lines,
+            "Battle loading cover expired after 3s: 2 frames, waiting for deck texture, deck plates, pipelines",
+        );
     }
 
     #[test]
@@ -734,19 +838,24 @@ mod tests {
         let mesh = world.get::<Mesh3d>(last).unwrap().0.id();
         let handle = world.get::<MeshMaterial3d<StandardMaterial>>(last).unwrap();
         let material = handle.0.id();
-        let ready = |_, _| true;
-        check_picture(world, true, |_| true, ready);
+        extract_ready(world);
         assert_eq!(entities::<Cover>(world), [cover]);
-        check_picture(world, true, |_| true, |id, _| id != mesh);
+        check_picture(world, || true, |_| true, |id| id != mesh, |_| true);
         assert_eq!(entities::<Cover>(world), [cover]);
-        check_picture(world, true, |_| true, |_, id| id != material.untyped());
+        check_picture(
+            world,
+            || true,
+            |_| true,
+            |_| true,
+            |id| id != material.untyped(),
+        );
         assert_eq!(entities::<Cover>(world), [cover]);
-        check_picture(world, false, |_| true, ready);
+        check_picture(world, || false, |_| true, |_| true, |_| true);
         assert_eq!(entities::<Cover>(world), [cover]);
         for plate in plates {
             world.entity_mut(plate).remove::<DeckPlate>();
         }
-        check_picture(world, true, |_| true, ready);
+        extract_ready(world);
         assert_eq!(entities::<Cover>(world), [cover]);
         let failed = world
             .resource::<AssetServer>()
@@ -754,7 +863,7 @@ mod tests {
         world
             .entity_mut(last)
             .insert((DeckPlate, PendingAtlas(failed)));
-        check_picture(world, true, |_| true, ready);
+        extract_ready(world);
         assert_eq!(entities::<Cover>(world), [cover]);
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while app.world().get::<PendingAtlas>(last).is_some() {
@@ -762,9 +871,9 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
         }
         let world = app.world_mut();
-        check_picture(world, true, |_| true, ready);
+        extract_ready(world);
         assert_eq!(entities::<Cover>(world), [cover]);
-        check_picture(world, true, |_| true, ready);
+        extract_ready(world);
         assert!(entities::<Cover>(world).is_empty());
     }
 
@@ -825,7 +934,7 @@ mod tests {
         let id = resident_atlas(&mut app).id();
         tap(&mut app, KeyCode::F9);
         let extract = |app: &mut App, uploaded| {
-            check_picture(app.world_mut(), true, |_| uploaded, |_, _| true)
+            check_picture(app.world_mut(), || true, |_| uploaded, |_| true, |_| true)
         };
         extract(&mut app, false);
         app.update();
