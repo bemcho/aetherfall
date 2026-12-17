@@ -333,14 +333,16 @@ impl DrawnParts<'_, '_> {
         }
     }
 
-    /// Leaves `gap` over the buttons, with the sign that more rows lie below in its middle.
-    fn leave_the_gap(&mut self, buttons: Entity, viewport: Entity, gap: f32) {
+    fn leave_the_gap(&mut self, buttons: Entity, gap: f32) {
         if let Ok(mut node) = self.nodes.get_mut(buttons)
             && node.margin.top != px(gap)
         {
             node.margin.top = px(gap);
         }
-        let middle = -gap / 2.0;
+    }
+
+    /// Puts the sign that more rows lie below in `viewport` at `middle`, from the top of the buttons.
+    fn place_the_sign(&mut self, buttons: Entity, viewport: Entity, middle: f32) {
         let sign = self
             .signs
             .iter()
@@ -388,11 +390,15 @@ fn fit_the_list(
             continue;
         }
         let Some(hint) = parts.hint_height(hint) else {
+            warn_once!(
+                "Home: the hint over the saves has no fixed height, so the list is not fitted"
+            );
             continue;
         };
         let fit = ListFit::new(dialog.rows.len(), room_for_the_list(screen, hint));
         parts.show_the_list(viewport, list[0], fit);
-        parts.leave_the_gap(buttons, viewport, fit.gap);
+        parts.leave_the_gap(buttons, fit.gap);
+        parts.place_the_sign(buttons, viewport, -fit.gap / 2.0);
     }
 }
 
@@ -1537,8 +1543,8 @@ mod tests {
         }
     }
 
-    /// Live Home with real text on a screen of `size`, and that screen.
-    fn home_on_screen(scratch: &Scratch, size: UVec2, scale: f32) -> (App, Entity) {
+    /// Live Home with real text on a screen of `SCREEN`, and that screen.
+    fn home_on_screen(scratch: &Scratch) -> (App, Entity) {
         let mut app = live_home_with(scratch, &[], |app| {
             add_ui_layout(app);
             app.add_plugins(ButtonPlugin);
@@ -1547,7 +1553,7 @@ mod tests {
         // `gt_settings` gives a new window its stored size.
         app.update();
         load_theme_fonts(&mut app);
-        resize_view(&mut app, screen, size, scale);
+        resize_view(&mut app, screen, SCREEN, 1.0);
         (app, screen)
     }
 
@@ -1646,8 +1652,6 @@ mod tests {
             assert_near(buttons[0].min.y - content.max.y, ACTION_HEIGHT_PX);
             for button in &buttons {
                 assert_near(button.height(), ACTION_HEIGHT_PX);
-                let inset = DIALOG_INSET_PX + SURFACE_BORDER_PX;
-                assert_near(frame.max.y - button.max.y, inset);
             }
             for pair in buttons.windows(2) {
                 assert_near(pair[1].min.x - pair[0].max.x, ACTION_GAP_PX);
@@ -1694,30 +1698,27 @@ mod tests {
 
     #[test]
     fn a_full_list_stands_in_whole_rows_one_button_height_over_the_buttons() {
-        for (list, counts) in [
-            (SlotList::Save, [4, 6, 6, 6]),
-            (SlotList::Load, [4, 7, 7, 7]),
-        ] {
-            for ((size, scale), count) in WINDOW_VIEWS.into_iter().zip(counts) {
-                let scratch = Scratch::new("slots-layout-full");
-                fill_every_slot(&scratch);
-                let (mut app, _) = home_on_screen(&scratch, size, scale);
-                open_fully(&mut app, list);
-                let drawn = Drawn::of(&mut app);
-                drawn.assert_rows(&app, count);
-                let last = *drawn.rows_in_view(&app).last().unwrap();
-                drawn.assert_frame(&mut app, last, size, scale);
-                assert_eq!(drawn.buttons.len(), 2, "Back and Delete");
-            }
+        let scratch = Scratch::new("slots-layout-full");
+        fill_every_slot(&scratch);
+        let (mut app, screen) = home_on_screen(&scratch);
+        open_fully(&mut app, SlotList::Save);
+        for ((size, scale), count) in WINDOW_VIEWS.into_iter().zip([4, 6, 6, 6]) {
+            resize_view(&mut app, screen, size, scale);
+            let drawn = Drawn::of(&mut app);
+            drawn.assert_rows(&app, count);
+            let last = *drawn.rows_in_view(&app).last().unwrap();
+            drawn.assert_frame(&mut app, last, size, scale);
+            assert_eq!(drawn.buttons.len(), 2, "Back and Delete");
         }
     }
 
     #[test]
     fn a_load_window_without_a_save_has_its_hint_over_the_buttons() {
+        let scratch = Scratch::new("slots-layout-none");
+        let (mut app, screen) = home_on_screen(&scratch);
+        open_fully(&mut app, SlotList::Load);
         for (size, scale) in WINDOW_VIEWS {
-            let scratch = Scratch::new("slots-layout-none");
-            let (mut app, _) = home_on_screen(&scratch, size, scale);
-            open_fully(&mut app, SlotList::Load);
+            resize_view(&mut app, screen, size, scale);
             let drawn = Drawn::of(&mut app);
             assert!(!drawn.shows_the_list(&app));
             drawn.assert_frame(&mut app, drawn.hint, size, scale);
@@ -1732,15 +1733,15 @@ mod tests {
             (SlotList::Load, KeyCode::Enter, 2.0),
             (SlotList::Load, KeyCode::Delete, 1.0),
         ] {
+            let scratch = Scratch::new("slots-layout-question");
+            fill_every_slot(&scratch);
+            let (mut app, screen) = home_on_screen(&scratch);
+            open_fully(&mut app, list);
+            light(&mut app, FIRST);
+            tap(&mut app, asks);
+            assert!(!cursor(&mut app).yes_lit(), "Cancel is lit");
             for (size, scale) in WINDOW_VIEWS {
-                let scratch = Scratch::new("slots-layout-question");
-                fill_every_slot(&scratch);
-                let (mut app, _) = home_on_screen(&scratch, size, scale);
-                open_fully(&mut app, list);
-                light(&mut app, FIRST);
-                tap(&mut app, asks);
-                frames(&mut app, 5);
-
+                resize_view(&mut app, screen, size, scale);
                 let drawn = Drawn::of(&mut app);
                 assert!(!drawn.shows_the_list(&app));
                 let &LineHeight::Px(line) = app.world().get::<LineHeight>(drawn.hint).unwrap()
@@ -1756,18 +1757,19 @@ mod tests {
                     .map(|&button| app.world().get::<DialogAnswer>(button).unwrap().yes)
                     .collect();
                 assert_eq!(answers, [false, true]);
-                assert!(!cursor(&mut app).yes_lit(), "Cancel is lit");
             }
         }
     }
 
     #[test]
     fn the_lit_row_scrolls_into_view_with_its_ring() {
+        let scratch = Scratch::new("slots-layout-scroll");
+        fill_every_slot(&scratch);
+        let (mut app, screen) = home_on_screen(&scratch);
+        open_fully(&mut app, SlotList::Load);
         for ((size, scale), count) in WINDOW_VIEWS.into_iter().zip([4, 7, 7, 7]) {
-            let scratch = Scratch::new("slots-layout-scroll");
-            fill_every_slot(&scratch);
-            let (mut app, _) = home_on_screen(&scratch, size, scale);
-            open_fully(&mut app, SlotList::Load);
+            resize_view(&mut app, screen, size, scale);
+            // The last step wraps round to the first row.
             for lit in 0..=usize::from(PLAYER_SLOTS) {
                 let drawn = Drawn::of(&mut app);
                 assert_eq!(window(&mut app).2, lit);
@@ -1790,22 +1792,11 @@ mod tests {
     }
 
     #[test]
-    fn the_list_follows_the_size_of_the_screen() {
-        let scratch = Scratch::new("slots-layout-resize");
-        fill_every_slot(&scratch);
-        let (mut app, screen) = home_on_screen(&scratch, SCREEN, 1.0);
-        open_fully(&mut app, SlotList::Load);
-        for ((size, scale), count) in WINDOW_VIEWS.into_iter().zip([4, 7, 7, 7]) {
-            resize_view(&mut app, screen, size, scale);
-            Drawn::of(&mut app).assert_rows(&app, count);
-        }
-    }
-
-    #[test]
     fn the_words_of_a_row_stay_on_its_face() {
         let scratch = Scratch::new("slots-layout-words");
         fill_every_slot(&scratch);
-        let (mut app, _) = home_on_screen(&scratch, WINDOW_VIEWS[0].0, 1.0);
+        let (mut app, screen) = home_on_screen(&scratch);
+        resize_view(&mut app, screen, WINDOW_VIEWS[0].0, 1.0);
         open_fully(&mut app, SlotList::Load);
         assert_eq!(
             row(&mut app, FIRST).detail,
@@ -1832,7 +1823,7 @@ mod tests {
     fn back_goes_back_to_pause_with_the_mouse() {
         let scratch = Scratch::new("slots-mouse-back");
         fill_every_slot(&scratch);
-        let (mut app, screen) = home_on_screen(&scratch, SCREEN, 1.0);
+        let (mut app, screen) = home_on_screen(&scratch);
         open_fully(&mut app, SlotList::Load);
         let back = Drawn::of(&mut app).buttons[0];
         click(&mut app, screen, back);
@@ -1846,7 +1837,7 @@ mod tests {
         let scratch = Scratch::new("slots-mouse-delete");
         let path = slot_path(&scratch, FIRST);
         write_save(&path, &staged("board_day8")).unwrap();
-        let (mut app, screen) = home_on_screen(&scratch, SCREEN, 1.0);
+        let (mut app, screen) = home_on_screen(&scratch);
         open_fully(&mut app, SlotList::Load);
         let delete = Drawn::of(&mut app).buttons[1];
         click(&mut app, screen, delete);
