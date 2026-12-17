@@ -189,6 +189,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 ### Pointer defects found in reviews (agent4, 2026-12-17)
 
 - [ ] **[agent4]** A battle click aims at the pointer’s final position in the frame. A button click can be lost when motion, press and release share a frame because release uses the previous frame’s hover map. Found by reading the code, only in frames long enough for a whole click (about 9 fps). Fix the slow frames. See `task/press-place` for why holding input back fails.
+- [ ] **[agent4]** **A selection box or double click can include a squad that just lost its last soldier.** `input.rs` (`project_squads`). S. The list of squads on the screen does not ask whether soldiers are left, so for one tick (50 ms), until the squad is removed, a box over its place selects it, and so does a double click on a squad of the same type. Found by reading in the review of `344b7f5` (BT-07), older than that branch, not seen in the game. Wanted: squads without soldiers are left out, as a direct click already does.
 
 ### [M7](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m7-opponent-duels.md)
 
