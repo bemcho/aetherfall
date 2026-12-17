@@ -106,7 +106,7 @@ steps="$steps $(open_game_tab) $(apply_next_set both) $(read_panel both)"
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-news-europe -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" -- \
+    -r 'Home shown after' -f -i "$steps" -- \
     --home --new --agent-playtest --no-sound
 
 require_text 'Home news: no fetch under --agent-playtest'

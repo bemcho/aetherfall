@@ -172,7 +172,7 @@ probe() {
   # Pause to Home, then enter battle so the walker can quit with F12.
   if ! XDG_DATA_HOME="$out" XAUTHORITY=/dev/null PWQ_GPU_TARGET= ROADSIDE_WALK_OUT="$case_dir" \
     "$walk" -t "cargo-$form" -c "$tree" -b "$launcher" -S 2560x1440 \
-      -r 'Home ready' -i "$steps" \
+      -r 'Home shown after' -i "$steps" \
       -- --launch "$form" --no-sound 2>&1 | tee "$walk_log"; then
     # A virtual workspace may reject bare cargo run before a game starts.
     if [[ $form == root && -s $case_dir/launch.txt ]] &&

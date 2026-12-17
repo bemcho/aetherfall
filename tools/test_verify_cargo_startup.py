@@ -30,7 +30,7 @@ assert os.environ["XDG_DATA_HOME"] == str(out.parent)
 assert os.environ["XAUTHORITY"] == "/dev/null"
 assert os.environ["PWQ_GPU_TARGET"] == ""
 assert "DISPLAY" not in os.environ and "WAYLAND_DISPLAY" not in os.environ
-assert options["-r"] == "Home ready" and options["-S"] == "2560x1440"
+assert options["-r"] == "Home shown after" and options["-S"] == "2560x1440"
 assert options["-b"] == str(tree / "tools/verify_cargo_startup.sh")
 assert args[12:] == ["--", "--launch", form, "--no-sound"]
 
@@ -104,6 +104,7 @@ print(f"Display settings: file={settings} mode=windowed size=1920x1080 window={w
 print("Home ready")
 view = "Rock City" if fault == "rock-city" else "live Home"
 print(f"Home view: {view} at tick 0 hash 0123456789abcdef")
+print("Home shown after 2500 ms")
 print("Game ready")
 if fault != "no-quit":
     print("Agent playtest quit shortcut: F12")

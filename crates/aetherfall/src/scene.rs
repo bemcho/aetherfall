@@ -1,6 +1,7 @@
 //! The initial section, part, tide and lighting views for the match.
 
 mod cover;
+pub(crate) use cover::HomeCover;
 mod deck;
 mod outcrop;
 mod pillar;

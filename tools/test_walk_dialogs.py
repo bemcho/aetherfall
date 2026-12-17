@@ -22,7 +22,7 @@ options = dict(zip(args[::2], args[1::2]))
 assert options["--"] == "--rock-city"
 assert options["-b"] == "target/playtest/aetherfall"
 assert options["-S"] == "720x400"
-assert options["-r"] == "Home ready"
+assert options["-r"] == "Home shown after"
 assert os.environ["ROADSIDE_WALK_OUT"] == ""
 assert os.environ["WINIT_X11_SCALE_FACTOR"] == "1"
 assert "winit::platform_impl::linux::x11::window=info" in os.environ["RUST_LOG"]
@@ -39,6 +39,7 @@ steps = options["-i"].split()
 fault = os.environ.get("DIALOG_FAULT", "")
 scale = 2 if fault == "scale" else 1
 log = f"Guessed window scale factor: {scale}\nAgent playtest quit shortcut: F12\nHome ready\n"
+log += "Home shown after 2500 ms\n"
 if fault == "match":
     log += "Game ready\n"
 for size in (start, "720x400"):

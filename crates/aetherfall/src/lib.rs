@@ -7,10 +7,6 @@ mod convert;
 pub mod driver;
 mod fog;
 pub mod home;
-// Unit tests already mount this file through home/tests.rs.
-#[cfg(not(test))]
-#[path = "home/art/sky.rs"]
-mod home_sky;
 mod hud;
 mod input;
 pub mod mock_ui;
@@ -73,7 +69,7 @@ use gt_settings::{
     SettingsPlugin,
 };
 
-use args::Flags;
+use args::{Flags, LaunchScene};
 use camera::DeckRects;
 use driver::{Match, add_driver, build_match};
 use show::COLUMNS;
@@ -155,7 +151,7 @@ impl Plugin for AetherfallPlugin {
             .insert_resource(DisplayTrace::from_args(args))
             .add_plugins((
                 AgentPlaytestPlugin::from_args(args.clone(), AppState::Match),
-                FrameTracePlugin::from_args(args.clone(), AppState::Match, COLUMNS.to_vec()),
+                frame_trace(args.clone(), &flags),
                 GpuCheckPlugin::from_args(args.clone()),
                 GpuGovernorPlugin::from_args(args.clone(), AppState::Match),
                 OrbitCameraPlugin::default(),
@@ -165,6 +161,21 @@ impl Plugin for AetherfallPlugin {
             .add_systems(Update, log_display_settings);
         add_game(app, flags, game);
     }
+}
+
+/// The state the launch enters after loading.
+fn first_state(flags: &Flags) -> AppState {
+    if flags.scene() == LaunchScene::Battle {
+        AppState::Match
+    } else {
+        AppState::Home
+    }
+}
+
+/// `--trace-frames FILE` records the frames of the state the launch opens and of no other: a run
+/// that starts in Home has no rows for a battle fought in between.
+fn frame_trace(args: Vec<String>, flags: &Flags) -> FrameTracePlugin<AppState> {
+    FrameTracePlugin::from_args(args, first_state(flags), COLUMNS.to_vec())
 }
 
 #[derive(Resource)]
@@ -233,13 +244,11 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     };
     let agent_playtest = flags.agent_playtest;
     home::add_home(app, &flags);
-    let first_scene = if flags.battle_requested {
-        AppState::Match
-    } else {
+    let first_state = first_state(&flags);
+    if first_state == AppState::Home {
         home::add_preview(app, &flags);
         AetherfallPlugin::add_home_sky(app);
-        AppState::Home
-    };
+    }
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
     ui_feedback::add_ui_feedback(app, &flags);
@@ -253,10 +262,10 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     input::add_input(app);
     sync::add_sync(app);
     hud::add_hud(app);
-    show::add_show(app);
+    show::add_show(app, first_state);
     app.add_systems(
         PreUpdate,
-        (move |mut next: ResMut<NextState<AppState>>| next.set(first_scene))
+        (move |mut next: ResMut<NextState<AppState>>| next.set(first_state))
             .run_if(in_state(AppState::Loading)),
     );
 }
@@ -473,14 +482,14 @@ pub(crate) mod tests {
             .map(str::to_owned)
             .collect::<Vec<_>>();
         let mut app = base_app(scratch, flags);
+        let flags = args::parse(&argv).unwrap();
         app.add_plugins((
             AgentPlaytestPlugin::from_args(argv.clone(), AppState::Match),
-            FrameTracePlugin::from_args(argv.clone(), AppState::Match, COLUMNS.to_vec()),
+            frame_trace(argv, &flags),
         ))
         .insert_resource(GpuFrameTime::default())
         .init_state::<AppState>();
         prepare(&mut app);
-        let flags = args::parse(&argv).unwrap();
         let game = build_match(&flags).unwrap();
         add_game(&mut app, flags, game);
         app

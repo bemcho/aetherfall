@@ -26,14 +26,19 @@ mod art {
     )]
     mod pilot;
     pub(super) mod registration;
+    pub(super) mod sky;
     pub(super) mod surface;
 }
+#[cfg(test)]
+pub(crate) use art::sky::hold_sky_painting;
 mod audio;
 pub mod cards;
 pub mod covenant_scene;
 mod crowd;
 pub mod layout;
 mod light;
+mod picture;
+pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
 pub mod save_slot;
@@ -51,6 +56,8 @@ pub mod driver;
 mod escape;
 mod event_cards;
 mod hud;
+#[cfg(test)]
+pub(crate) use hud::StartCardPlaceholder;
 mod hud_alerts;
 mod hud_format;
 mod hud_model;
@@ -159,6 +166,21 @@ impl HomeMode {
     }
 }
 
+pub(crate) fn first_dawn_pending(mode: HomeMode, game: Option<&HomeGame>) -> bool {
+    mode == HomeMode::Live
+        && game.is_some_and(|game| {
+            game.new_player_month && game.sim.tick() == 0 && game.speed != driver::HomeSpeed::Paused
+        })
+}
+
+fn can_step(
+    covers: Query<(), With<crate::scene::HomeCover>>,
+    mode: Res<HomeMode>,
+    game: Option<Res<HomeGame>>,
+) -> bool {
+    covers.is_empty() || first_dawn_pending(*mode, game.as_deref())
+}
+
 /// Whether F3 shows Rock City over the live Month.
 fn previewing(mode: Option<Res<HomeMode>>) -> bool {
     mode.is_some_and(|mode| *mode == HomeMode::Preview)
@@ -199,11 +221,13 @@ pub fn add_home(app: &mut App, flags: &Flags) {
             driver::add_save_writer(app);
         }
     }
+    picture::add(app, flags);
     app.insert_resource(mode)
         .add_systems(OnEnter(AppState::Home), spawn_home)
         .configure_sets(
             FixedUpdate,
             HomeSystems::Step
+                .run_if(can_step)
                 .run_if(in_state(AppState::Home))
                 .run_if(not(previewing)),
         )
@@ -213,7 +237,12 @@ pub fn add_home(app: &mut App, flags: &Flags) {
                 .chain()
                 .run_if(in_state(AppState::Home)),
         )
-        .configure_sets(Update, HomeSystems::Input.run_if(not(previewing)));
+        .configure_sets(
+            Update,
+            HomeSystems::Input
+                .run_if(not(previewing))
+                .run_if(not(any_with_component::<crate::scene::HomeCover>)),
+        );
     if flags.agent_playtest {
         app.add_systems(
             Update,
@@ -326,7 +355,6 @@ fn spawn_home(
     );
     commands.entity(geometry).insert(HomeScene);
     commands.entity(labels).insert((HomeScene, RockCityView));
-    info!("Home ready");
 }
 
 /// The key hint chip of one scene: its words, their size and its corner.
@@ -415,6 +443,10 @@ fn spawn_hint(
     } else {
         chip.insert(DespawnOnExit(state));
     }
+}
+
+pub(crate) fn log_home_ready() {
+    info!("Home ready");
 }
 
 /// The walks read from this line which view opened, and that the Month did not move under F3.
@@ -546,6 +578,31 @@ pub(crate) fn reach_tick(app: &mut App, target: af_home::time::HomeTick) {
         app.update();
     }
     assert_eq!(tick(app), target);
+}
+
+#[cfg(test)]
+pub(crate) fn wait_for_failure<A: Asset>(app: &mut App, id: AssetId<A>) {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::{Duration, Instant};
+
+    let server = app.world().resource::<AssetServer>().clone();
+    let previous = std::mem::replace(
+        &mut *app.world_mut().resource_mut::<TimeUpdateStrategy>(),
+        TimeUpdateStrategy::ManualDuration(Duration::ZERO),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.update();
+        if server.load_state(id).is_failed() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {id:?} to fail"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    app.insert_resource(previous);
 }
 
 /// A live `--home --new` launch with its save in the test's scratch folder, entered once.

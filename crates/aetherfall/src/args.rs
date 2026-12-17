@@ -264,7 +264,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
                 continue;
             }
             "--fade-rock" => flags.fade_rock = true,
-            "--trace-frames" => {} // The template reads the path and traces Match frames.
+            "--trace-frames" => {} // The template reads the path, see `frame_trace`.
             "--no-sound" => {
                 flags.no_sound = true;
                 continue;

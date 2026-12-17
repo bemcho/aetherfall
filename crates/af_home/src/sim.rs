@@ -9,15 +9,22 @@ use crate::{
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
     question,
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
+    save_fit::fit_to_rules,
     summary::{self, Aim, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
     weighing,
 };
-use af_cards::pack::{PackStamp, SlicePack};
+use af_cards::{
+    pack::{PackStamp, SlicePack},
+    tree::{DiscoveryKind, TreeEntry},
+};
 use af_sim::hash::Fnv64;
 use serde::{Deserialize, Serialize};
-use std::hash::{Hash, Hasher};
+use std::{
+    collections::BTreeMap,
+    hash::{Hash, Hasher},
+};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +63,18 @@ fn check_pack(
     })
 }
 
+/// Every discovery of the tree as a new Month holds it: the held rows are free (V2 L1668).
+pub(crate) fn starting_discoveries(data: &HomeData) -> BTreeMap<String, DiscoveryState> {
+    let state_of = |entry: &TreeEntry| match entry.kind {
+        DiscoveryKind::Held => DiscoveryState::Free,
+        _ => DiscoveryState::Open,
+    };
+    data.tree
+        .iter()
+        .map(|entry| (entry.id.clone(), state_of(entry)))
+        .collect()
+}
+
 pub struct HomeSim {
     data: HomeData,
     setup: HomeSetup,
@@ -75,18 +94,7 @@ impl HomeSim {
             fast_unlocked: setup.fast_from_start,
             prompts: vec![],
             aether: af_sim::fixed::aether(data.start.aether.into()),
-            discoveries: data
-                .tree
-                .iter()
-                .map(|entry| {
-                    let state = if entry.kind == af_cards::tree::DiscoveryKind::Held {
-                        DiscoveryState::Free
-                    } else {
-                        DiscoveryState::Open
-                    };
-                    (entry.id.clone(), state)
-                })
-                .collect(),
+            discoveries: starting_discoveries(&data),
             benches: [0, 1].map(|id| Bench {
                 id: BenchId(id),
                 project: None,
@@ -125,17 +133,22 @@ impl HomeSim {
     }
 
     /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
-    /// Refuses a save of another format or game, or one made with other home data or another
-    /// pack (H48).
+    /// Refuses a save of another format, game or pack (H48), and one made under other rules that
+    /// the loaded rules do not fit (HA 3.16).
     pub fn from_save(
         data: HomeData,
         save: SaveFile,
         pack: Option<SlicePack>,
     ) -> Result<Self, HomeSetupError> {
-        save.check_loadable(data.hash())
-            .map_err(|message| HomeSetupError { message })?;
+        let refused = |message| HomeSetupError { message };
+        save.check_loadable().map_err(refused)?;
         check_pack(save.state.ledger.pack.as_ref(), pack.as_ref())?;
-        Ok(Self::from_state(data, save.setup, save.state, pack))
+        let state = if save.made_with_other_rules(&data) {
+            fit_to_rules(save.state, &data).map_err(refused)?
+        } else {
+            save.state
+        };
+        Ok(Self::from_state(data, save.setup, state, pack))
     }
 
     /// The save file of this home as it stands now (HA 3.16).
