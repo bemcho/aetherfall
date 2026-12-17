@@ -144,7 +144,7 @@ pub(crate) fn wrapped_label(
         TextColor(colour),
         TextLayout::new(Justify::Left, LineBreak::WordOrCharacter),
         Node {
-            min_width: px(0),
+            // Bevy measures unstretched text at the minimum width if one is set.
             max_width: percent(100),
             ..default()
         },
@@ -996,6 +996,89 @@ mod tests {
         assert_eq!(world.get::<Text>(child).unwrap().0, "F9 for Rock City");
         assert_eq!(world.get::<Pickable>(child), Some(&Pickable::IGNORE));
         assert!(world.get::<BoxShadow>(child).is_none());
+    }
+
+    #[test]
+    fn news_title_and_badge_wrap_only_when_space_runs_out() {
+        use crate::ui_theme::{DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX};
+        use bevy::text::LineHeight;
+
+        let scratch = Scratch::new("wrapped-labels");
+        let mut app = base_app(&scratch, &[]);
+        add_ui_layout(&mut app);
+        add_ui_theme(&mut app);
+        open_the_screen(&mut app);
+        app.update();
+        ui_fixtures::load_theme_fonts(&mut app);
+        let parent = app
+            .world_mut()
+            .resource_scope(|world, theme: Mut<UiTheme>| {
+                world
+                    .spawn((
+                        Node {
+                            width: px(571),
+                            flex_wrap: FlexWrap::Wrap,
+                            align_items: AlignItems::Center,
+                            column_gap: px(12),
+                            ..default()
+                        },
+                        children![
+                            (
+                                wrapped_label(
+                                    &theme,
+                                    "News from the fields",
+                                    DIALOG_TITLE_PX,
+                                    UiFont::Heading,
+                                    UiTheme::PRIMARY_TEXT
+                                ),
+                                LineHeight::Px(DIALOG_TITLE_LINE_PX),
+                            ),
+                            badge(
+                                &theme,
+                                "In the news. Not reviewed by the Aetherfall team.",
+                                BadgeFill::Slate
+                            ),
+                        ],
+                    ))
+                    .id()
+            });
+        let parts = app.world().get::<Children>(parent).unwrap();
+        let (title, face) = (parts[0], parts[1]);
+        let disclaimer = app.world().get::<Children>(face).unwrap()[0];
+        for (direction, alignment) in [
+            (FlexDirection::Row, AlignItems::Center),
+            (FlexDirection::Column, AlignItems::Stretch),
+            (FlexDirection::Column, AlignItems::Start),
+        ] {
+            for width in [571.0, 60.0] {
+                let mut node = app.world_mut().get_mut::<Node>(parent).unwrap();
+                node.flex_direction = direction;
+                node.align_items = alignment;
+                node.width = px(width);
+                settle(&mut app);
+                let bounds = rect_on_screen(&app, parent);
+                let badge = rect_on_screen(&app, face);
+                assert_eq!(bounds.width(), width);
+                if direction == FlexDirection::Row && width == 571.0 {
+                    assert_eq!(bounds.height(), 30.0);
+                }
+                assert!(bounds.contains(badge.min) && bounds.contains(badge.max));
+                for (entity, container, line) in [(title, bounds, 30.0), (disclaimer, badge, 15.0)]
+                {
+                    let text = rect_on_screen(&app, entity);
+                    assert!(
+                        container.contains(text.min) && container.contains(text.max),
+                        "{text:?} outside {container:?}"
+                    );
+                    if width == 571.0 {
+                        assert!(text.width() > 200.0, "{text:?}");
+                        assert_eq!(text.height(), line);
+                    } else {
+                        assert!(text.width() > 0.0 && text.height() > line, "{text:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
