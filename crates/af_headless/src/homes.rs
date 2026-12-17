@@ -1,4 +1,4 @@
-use super::{RunError, fixture_logs, load_hashes, recorded_end};
+use super::{RunError, fixture_logs, load_hashes, playtest, recorded_end};
 use af_cards::{
     card::Card,
     draw::{DrawStats, draw_stats},
@@ -8,6 +8,7 @@ use af_cards::{
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     data::{HomeData, HomeDataError, QuestionRules},
+    playtest::{CovenantSpeed, MonthRow, append},
     save::{write_save, write_save_text},
     sim::HomeSim,
     summary::summary_lines,
@@ -31,11 +32,12 @@ use std::{
 
 const FIXTURES: &str = "crates/af_home/tests/fixtures";
 const SAVES: &str = "data/home/saves";
-pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--pack DIR] [--save-to FILE]\n       af-headless home-replay LOG [--hashes FILE] [--data DIR] [--pack DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]\n       af-headless home-rerecord LOG --until TICK\n       af-headless draws --tag TAG --seeds A..B [--pack DIR]\n       af-headless test-pack --out DIR";
+pub(super) const USAGE: &str = "af-headless home-run --log FILE [--until-day D] [--report FILE] [--print events|hashes|summary] [--data DIR] [--pack DIR] [--save-to FILE] [--measures FILE]\n       af-headless home-summary FILE...\n       af-headless home-replay LOG [--hashes FILE] [--data DIR] [--pack DIR]\n       af-headless home-rerecord --all [--fixtures DIR] [--saves DIR]\n       af-headless home-rerecord LOG --until TICK\n       af-headless draws --tag TAG --seeds A..B [--pack DIR]\n       af-headless test-pack --out DIR";
 
 pub fn run_home(sub: &str, args: &[String]) -> Result<String, RunError> {
     match sub {
-        "home-run" => run_home_run(args).map_err(|e| RunError::Input(e.to_string())),
+        "home-run" => run_home_run(args).map_err(RunError::from),
+        "home-summary" => playtest::home_summary(args).map_err(|e| RunError::Input(e.to_string())),
         "home-replay" => replay(args),
         "home-rerecord" => rerecord(args).map_err(RunError::Input),
         "draws" => draws(args),
@@ -271,17 +273,19 @@ fn recorded_weighing(sim: &HomeSim) -> bool {
         .any(|event| matches!(event, HomeEvent::WeighingRecorded { .. }))
 }
 
-/// Why `home-run` could not run; each exits 2.
+/// Why `home-run` failed. `MonthNotClosed` exits 1, every other case 2.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum HomeRunError {
     /// The arguments do not match the usage.
     Usage(String),
     /// `--bots SEED` needs the live bot Weighing, which is deferred with the M12 battle scope.
     BotsNotAvailable,
-    /// The log, the data or the report could not be read.
+    /// The log, the data or the report could not be read, or a result not written.
     File(String),
     /// The log cannot run on the pack at hand.
     Pack(String),
+    /// `--measures` has no row to write: the run, which printed `printed`, ended before the close.
+    MonthNotClosed { printed: String },
 }
 
 impl fmt::Display for HomeRunError {
@@ -293,6 +297,24 @@ impl fmt::Display for HomeRunError {
                 f,
                 "home-run: --bots SEED is not available yet (the live bot Weighing is deferred); pass --report FILE\n{USAGE}"
             ),
+            Self::MonthNotClosed { .. } => {
+                f.write_str("home-run: the Month did not close; no row written")
+            }
+        }
+    }
+}
+
+impl From<HomeRunError> for RunError {
+    fn from(error: HomeRunError) -> Self {
+        let message = error.to_string();
+        match error {
+            HomeRunError::MonthNotClosed { printed } => Self::CheckFailed {
+                stdout: format!("{printed}{message}\n"),
+            },
+            HomeRunError::Usage(_)
+            | HomeRunError::BotsNotAvailable
+            | HomeRunError::File(_)
+            | HomeRunError::Pack(_) => Self::Input(message),
         }
     }
 }
@@ -317,7 +339,7 @@ impl PrintMode {
     }
 }
 
-/// The parsed `home-run` arguments; `until_day: None` runs the whole month.
+/// The parsed `home-run` arguments.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct HomeRunArgs<'a> {
     log: &'a Path,
@@ -327,6 +349,16 @@ struct HomeRunArgs<'a> {
     report: Option<&'a Path>,
     print: PrintMode,
     save_to: Option<&'a Path>,
+    measures: Option<&'a Path>,
+}
+
+impl HomeRunArgs<'_> {
+    /// The last day to run: `--until-day`, else the last of the Month. `--measures` goes on by
+    /// default to the day after it, when the Month is closed.
+    fn last_day(&self, month_days: Day) -> Day {
+        let default = month_days + Day::from(self.measures.is_some());
+        self.until_day.unwrap_or(default)
+    }
 }
 
 fn parse_home_run(args: &[String]) -> Result<HomeRunArgs<'_>, HomeRunError> {
@@ -341,6 +373,7 @@ fn parse_home_run(args: &[String]) -> Result<HomeRunArgs<'_>, HomeRunError> {
             "--bots",
             "--print",
             "--save-to",
+            "--measures",
         ],
     )
     .map_err(HomeRunError::Usage)?;
@@ -363,6 +396,7 @@ fn parse_home_run(args: &[String]) -> Result<HomeRunArgs<'_>, HomeRunError> {
         report: opts.get("--report").copied().map(Path::new),
         print: PrintMode::parse(opts.get("--print").copied().unwrap_or("summary"))?,
         save_to: opts.get("--save-to").copied().map(Path::new),
+        measures: opts.get("--measures").copied().map(Path::new),
     })
 }
 
@@ -392,14 +426,22 @@ fn run_home_run(args: &[String]) -> Result<String, HomeRunError> {
         Some(path) => GateSource::Report(load_report(path)?),
         None => GateSource::None,
     };
-    let until_day = request.until_day.unwrap_or(data.clock.month_days);
+    let until_day = request.last_day(data.clock.month_days);
     let mut printer = RunPrinter::new(request.print);
+    let mut speed = CovenantSpeed::default();
     let (sim, outcome) = home_run_observed(data, pack, &log, until_day, &gate, |before, sim| {
-        printer.observe(before, sim)
+        printer.observe(before, sim);
+        speed.observe(before, sim, false);
     });
     let mut out = printer.finish(&sim, &outcome);
     if let Some(path) = request.save_to {
         out += &save_run(path, &sim)?;
+    }
+    if let Some(path) = request.measures {
+        match measure_run(path, &sim, &speed)? {
+            Some(line) => out += &line,
+            None => return Err(HomeRunError::MonthNotClosed { printed: out }),
+        }
     }
     Ok(out)
 }
@@ -412,6 +454,22 @@ fn save_run(path: &Path, sim: &HomeSim) -> Result<String, HomeRunError> {
         path.display(),
         sim.state_hash()
     ))
+}
+
+/// Appends the closed Month's row to `path` and names the file; `None` when the Month is open.
+fn measure_run(
+    path: &Path,
+    sim: &HomeSim,
+    speed: &CovenantSpeed,
+) -> Result<Option<String>, HomeRunError> {
+    let Some(row) = MonthRow::from_sim("headless", sim, speed) else {
+        return Ok(None);
+    };
+    append(path, &row).map_err(|e| file_error(path, e))?;
+    Ok(Some(format!(
+        "home-run: wrote one row to {}\n",
+        path.display()
+    )))
 }
 
 /// Collects what `home-run` prints: the `--print` lines, then the gate lines.
@@ -1757,6 +1815,29 @@ mod tests {
         ];
         let message = input_error(cli(&run));
         assert!(message.contains(&path), "{message}");
+    }
+    #[test]
+    fn home_run_measures_runs_to_the_close_unless_a_day_is_given() {
+        let last_day = |flags: &[&str]| {
+            let flags = args(&[&["--log", "x.log"], flags].concat());
+            parse_home_run(&flags).unwrap().last_day(45)
+        };
+        assert_eq!(last_day(&[]), 45);
+        assert_eq!(last_day(&["--measures", "m.csv"]), 46);
+        assert_eq!(last_day(&["--measures", "m.csv", "--until-day", "3"]), 3);
+    }
+    #[test]
+    fn home_run_measures_to_an_unwritable_path_exits_2_naming_it() {
+        let (_, log) = closed_month();
+        let log = ScratchFile::new("measured-month.log", &log.to_text());
+        let dir = ScratchDir::new("measures-missing-folder");
+        let path = dir.join("missing/m.csv");
+        let run = ["--log", log.path(), "--measures", path.to_str().unwrap()];
+        let message = input_error(cli(&run));
+        assert!(
+            message.starts_with(&format!("{}: ", path.display())),
+            "{message}"
+        );
     }
 
     fn draws_cli(values: &[&str]) -> Result<String, RunError> {
