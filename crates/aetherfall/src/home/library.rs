@@ -2257,15 +2257,17 @@ mod panel_tests {
             assert_eq!(strip.min.x, viewport.min.x);
             near(rect_on_screen(app, fade).height(), 28.);
             assert!(physical_rect(app, sign).center().distance(strip.center()) <= 1.);
+            // Lines of one text overlap by 2 px, above the ink of the lower one.
+            let ink_top = 2.5 / view.inverse_scale_factor;
             for (part, line) in text_lines(app, body) {
+                let clip = app.world().get::<CalculatedClip>(part).unwrap();
+                let shows = |y| clip.contains_point(Vec2::new(line.center().x, y));
                 if line.max.y > strip.min.y && line.min.y < strip.max.y {
-                    let clip = app.world().get::<CalculatedClip>(part).unwrap();
-                    assert!(!clip.contains_point(line.center()), "{line:?} in {strip:?}");
-                    let overlap = line.intersect(strip);
-                    assert!(
-                        !clip.contains_point(overlap.center()),
-                        "{line:?} in {strip:?}"
-                    );
+                    assert!(!shows(line.min.y + ink_top), "{line:?} in {strip:?}");
+                } else if line.min.y >= viewport.min.y && line.max.y <= strip.min.y {
+                    let ink = line.intersect(physical_rect(app, part));
+                    assert!(shows(ink.min.y + 0.5), "{line:?} above {strip:?}");
+                    assert!(shows(ink.max.y - 0.5), "{line:?} above {strip:?}");
                 }
             }
         }
@@ -2277,6 +2279,12 @@ mod panel_tests {
         let columns = rect_on_screen(app, parent_of(app, frame));
         let list = rect_on_screen(app, frame);
         let right = rect_on_screen(app, page);
+        let panel = rect_on_screen(app, parent_of(app, parent_of(app, frame)));
+        near(columns.max.y, panel.max.y - 25.);
+        for full_height in [list, rect_on_screen(app, shelf), right] {
+            near(full_height.min.y, columns.min.y);
+            near(full_height.max.y, columns.max.y);
+        }
         near(list.min.x, columns.min.x);
         near(list.width(), 360_f32.min(columns.width() * 0.52));
         near(right.min.x - list.max.x, 20.);
@@ -2354,12 +2362,10 @@ mod panel_tests {
                 let page = only::<LibraryPage>(&mut app);
                 check_column_positions(&app, shelf, page);
                 let shelf_more = check_fade(&app, shelf);
-                if width == 1920 {
-                    assert!(!shelf_more);
-                }
                 let more = check_fade(&app, page);
-                if width == 1280 {
-                    assert!(more);
+                if scale == 1. {
+                    assert_eq!(shelf_more, height == 400);
+                    assert_eq!(more, height < 1080);
                 }
 
                 let mut pack = test_pack();
@@ -2405,8 +2411,11 @@ mod panel_tests {
         assert!(!check_fade(&app, page));
         click_the_toggle(&mut app);
         assert!(check_fade(&app, page));
+        scroll_to_end(&mut app, page);
         click_the_toggle(&mut app);
         assert!(!check_fade(&app, page));
+        let folded = app.world().get::<ComputedNode>(page).unwrap();
+        assert_eq!(folded.scroll_position.y, 0.);
         choose(&mut app, "test:p2");
         assert!(check_fade(&app, page));
         choose(&mut app, &proved);
