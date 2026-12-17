@@ -208,14 +208,27 @@ class HomeSavesWalkTests(unittest.TestCase):
                 ])
                 self.assertTrue(all(0 < x < width and 0 < y < height for x, y in points))
 
-    def test_only_the_small_window_steps_down_to_the_last_slot(self):
+    def test_the_window_has_time_to_answer_each_click(self):
+        self.assertEqual(self.walk().returncode, 0)
+        for tag in SIZES:
+            with self.subTest(tag=tag):
+                steps = self.steps(tag)
+                unpaused = [at for at, step in enumerate(steps)
+                            if step.startswith("drag:") and steps[at + 1] != "sleep:1"]
+                self.assertEqual(len(unpaused), 1)
+                # Only the click that loads Slot 1: the game's log answers it, half a second before its picture.
+                answer, *picture = steps[unpaused[0] + 1:unpaused[0] + 4]
+                self.assertIn(r"\sloaded\s.*-slots/save-1", answer)
+                self.assertEqual(picture, ["sleep:0.5", "shot:loaded-at-once"])
+
+    def test_only_the_small_window_shows_the_last_slot(self):
         self.assertEqual(self.walk().returncode, 0)
         for tag in SIZES:
             with self.subTest(tag=tag):
                 steps = self.steps(tag)
                 after_the_save = steps[steps.index("shot:slot-saved") + 1:]
-                down = ["key:Down:0.1"] * 5 + ["sleep:0.5", "shot:save-last-slot"]
-                expected = down if tag == "home-saves-small" else []
+                last_slot = ["key:Up:0.1", "sleep:0.5", "shot:save-last-slot"]
+                expected = last_slot if tag == "home-saves-small" else []
                 self.assertEqual(after_the_save[:len(expected) + 1], [*expected, "key:Escape:0.1"])
 
     def test_each_fault_fails_and_says_what_was_expected(self):
