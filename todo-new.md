@@ -183,9 +183,25 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Low priority
 
+### Pointer defects found in reviews (agent4, 2026-12-17)
+
+- [ ] **[agent4]** A battle click aims at the pointer’s final position in the frame. A button click can be lost when motion, press and release share a frame because release uses the previous frame’s hover map. Found by reading the code, only in frames long enough for a whole click (about 9 fps). Fix the slow frames. See `task/press-place` for why holding input back fails.
+- [ ] **[agent4]** **Two left-button gestures in one frame around Home windows.** S. Found in review of `0d3133c`, unseen in play. (1) A motionless header click followed by motion onto the Table can trigger any Home click, as on main, including selecting a hall, placing a shelf with the tool armed or going to the Weighing with the call banner shown. (2) A window drag loses a following Table click only if the whole click fits in the release frame. (3) Releasing and pressing the same header again frees the camera for that frame.
+- [ ] **[agent4]** **Low priority: at the closest zoom the selection ring leaves the ground too early.** `sync.rs` (`place_ring`, `close_ring`). S. As soon as the ground ring would be wider than 96 px, a 32 px ring facing the camera takes its place on the capsule, also while the feet are still in the picture. Older than BT-07, seen by DF-orc-1 in the march pictures of verify `05339b9d` (`squad-march-step7.png`). Wanted: the ground ring stays as long as the feet are in the picture, the small ring only at eye level.
+- [ ] **[agent4]** **A selection box or double click can include a squad that just lost its last soldier.** `input.rs` (`project_squads`). S. The list of squads on the screen does not ask whether soldiers are left, so for one tick (50 ms), until the squad is removed, a box over its place selects it, and so does a double click on a squad of the same type. Found by reading in the review of `344b7f5` (BT-07), older than that branch, not seen in the game. Wanted: squads without soldiers are left out, as a direct click already does. The readout shows PINNED 0 for that tick (picture firefight-1500m-tracers of `pwq verify` 74510dc7).
+
+### Incomplete first pictures outside battle (agent4, 2026-12-17)
+
+- [ ] **[agent4]** **Rock City shows itself at the start before it is complete.** S. In at least 5 of 12 recorded starts of main `0e12c51a` the first 1 to 16 frames show the sky without the city, or the city with a black floor and walls. Hide it until everything is drawn, as `scene/cover.rs` does for the battle. Proof: recorded starts with an empty and a warm shader cache, as in `pwq verify` a0e8fada. Age unknown.
+- [ ] **[agent4]** **Coming back from battle with F9 flashes.** S. In 24 of 24 recorded returns the first 1 to 3 frames have a grey-blue sky and no place labels, then the evening sky and the labels jump in. Same cure and the same proof as the row above. Age unknown.
+
 ### [Shared](/home/bemcho/Projects/agentic/superpowers-docs/rust-game-template/plans/2026-12-12-shared-pause-and-selection.md) · template first, then Aetherfall
 
 - [ ] **[agent4]** **B124 Light a row when Down reaches the greyed Settings row in Pause.** The Down key stops on the greyed Settings row and no row is lit until the next key. It shows only with Pause on another key than Escape and the Home news panel open. Found in hand playtest `7199be9a`, picture `b017-news-pause-down`. Cause and suggested fix: [/home/bemcho/Projects/RustWorld/rust-game-template/todo-issues.md](/home/bemcho/Projects/RustWorld/rust-game-template/todo-issues.md), “gt_settings: the cursor stops on a disabled dialog row and no row is lit”. The fix belongs to the template and reaches Aetherfall with the next template pin. `pwq verify` → Pause on P over the news panel, then Down: one row is lit. S.
+
+### Battle view defects found in reviews (agent4, 2026-12-17)
+
+- [ ] **[agent4]** **A neighbour's label can cover the last arc of a selection ring at the window's edge.** `hud.rs` (`SelectionRings`, the compact marker's room in `project_overlays` and in the world label placement), `sync.rs` (`compact_ring_position`). S. When the centre of a selected squad shown as figures lies less than 8 logical px outside the window, its bright 16 px ring still shows an arc of at most 8 px, and labels keep no room for it. Found by reading in the review of `2e04eb0` (BT-07), not seen in the game. Reproduce: 720 × 400, selected squad's centre at (360, 402), a second squad at (360, 380); its label may cover the arc from y 394 down. Wanted: both label paths keep clear of the visible part of the bright ring, whether or not its squad has a label.
 
 ### [M7](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m7-opponent-duels.md)
 

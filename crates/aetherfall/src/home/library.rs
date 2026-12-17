@@ -1408,7 +1408,9 @@ pub(crate) mod question_homes {
         ids::BenchId,
         jobs::JobChoice,
         sim::{HomeSetup, HomeSim},
-        testkit::{act, carried, home_with, refusal, run_to_tick, to_covenant},
+        testkit::{
+            act, carried, home_with, refusal, run_quietly_to_tick, run_to_tick, to_covenant,
+        },
         time::{dawn_of, dusk_of},
     };
     use af_sim::ids::Faction;
@@ -1436,11 +1438,12 @@ pub(crate) mod question_homes {
         assert_eq!(refusal(&events), None);
     }
 
-    /// Weather asked on day 16, one step before its Trial at the dawn of day 20.
+    /// Weather asked on day 16, one step before its Trial at the dawn of day 20. The Proof Hall's
+    /// card of day 19 is answered quietly.
     pub(crate) fn before_the_trial(pack: SlicePack) -> HomeSim {
         let mut sim = day16(Some(pack));
         ask(&mut sim, "weather");
-        run_to_tick(&mut sim, dawn_of(20));
+        run_quietly_to_tick(&mut sim, dawn_of(20));
         assert!(!leads_open(&sim));
         sim
     }
@@ -1453,13 +1456,14 @@ pub(crate) mod question_homes {
         sim
     }
 
-    /// The first lead picked and proved at the dusk of day 25.
+    /// The first lead picked and proved at the dusk of day 25. The Fever's card of day 24 is
+    /// answered quietly.
     pub(crate) fn after_the_proof(pack: SlicePack) -> HomeSim {
         let mut sim = at_the_trial(pack);
         let card = sim.ledger().question.as_ref().unwrap().leads[0].clone();
         let events = act(&mut sim, HomeAction::PickLead { card });
         assert_eq!(refusal(&events), None);
-        run_to_tick(&mut sim, dusk_of(25) + 1);
+        run_quietly_to_tick(&mut sim, dusk_of(25) + 1);
         assert!(sim.ledger().question.as_ref().unwrap().proved);
         sim
     }

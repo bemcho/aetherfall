@@ -15,7 +15,7 @@
                 FreeUse,
                 Close,
             ],
-            aether: 63900,
+            aether: 56700,
             discoveries: {
                 "PLA-1a": Free,
                 "PLA-1b": Free,
@@ -68,11 +68,11 @@
             ),
             causes: [
                 (
-                    day: 20,
+                    day: 40,
                     measure: Hearth,
                     delta: 1,
-                    cause: Shelf(
-                        plot: 1,
+                    cause: EventEnded(
+                        id: "mist-net-tear",
                     ),
                 ),
                 (
@@ -211,7 +211,13 @@
             draws: {},
             cards_met: [],
             pending: [],
-            events_done: [],
+            events_done: [
+                ("proof-hall-failure", "pay"),
+                ("fever-on-a-terrace", "courier"),
+                ("mist-net-tear", "leave"),
+                ("lantern-bloom", "pass"),
+                ("old-script-found", "give"),
+            ],
         ),
     ),
 )
