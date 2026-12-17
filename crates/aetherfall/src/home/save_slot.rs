@@ -21,8 +21,8 @@ use af_home::{
 pub enum Opened {
     /// A new Month: `--new`, or no save file yet.
     New,
-    /// The saved Month, whose state hashes to `hash`.
-    Loaded { hash: u64 },
+    /// The Month saved at `path`, whose state hashes to `hash`.
+    Loaded { path: PathBuf, hash: u64 },
     /// The saved Month was closed, so a new Month began; the file is left as it is until the new
     /// Month's first save replaces it (H15, HA 3.16).
     NewAfterClosed,
@@ -63,8 +63,8 @@ pub fn open_home(
             Ok((new_month(data, setup, pack)?, Opened::NewAfterClosed))
         }
         Ok(sim) => {
-            let hash = sim.state_hash();
-            Ok((sim, Opened::Loaded { hash }))
+            let (path, hash) = (path.to_owned(), sim.state_hash());
+            Ok((sim, Opened::Loaded { path, hash }))
         }
         Err(reason) => {
             let bad = set_aside(path, &reason)?;
@@ -219,6 +219,7 @@ mod tests {
         assert_eq!(
             opened,
             Opened::Loaded {
+                path,
                 hash: sim.state_hash()
             }
         );
@@ -255,6 +256,7 @@ mod tests {
         assert_eq!(
             opened,
             Opened::Loaded {
+                path: path.clone(),
                 hash: sim.state_hash()
             }
         );

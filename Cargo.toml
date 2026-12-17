@@ -25,6 +25,7 @@ af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
 af_news = { path = "crates/af_news" }
 gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
+gt_save = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
 gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
 gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
 gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "99b13586a9de4728c844e854a486f2f8b5e9fddf" }
