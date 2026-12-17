@@ -3,7 +3,7 @@
 //! the Load window offers as the autosave.
 
 use std::{
-    fs,
+    fs, iter,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -12,14 +12,17 @@ use af_home::{
     save::{SaveFile, read_save},
     sim::HomeSim,
 };
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{
+    camera::visibility::VisibilitySystems, ecs::system::SystemParam, prelude::*, text::LineHeight,
+    ui::UiSystems, window::PrimaryWindow,
+};
 use gt_save::{
     AutosaveHold, LoadFailed, LoadFrom, Loaded, RonCodec, SaveCodec, SaveFailed, SavePlugin,
     SaveSlots, SaveTo, Saved, Slot, SlotEntry, SlotRow, save_rows,
 };
 use gt_settings::{
-    Asked, Dialog, DialogChoice, DialogChosen, DialogDefaults, DialogRow, DialogStyle,
-    DialogSystems, Question,
+    AnswerOrder, Asked, Dialog, DialogChoice, DialogChosen, DialogCursor, DialogDefaults,
+    DialogHint, DialogPanel, DialogRow, DialogStyle, DialogSystems, DialogViewport, Question,
 };
 
 use super::{
@@ -32,10 +35,27 @@ use crate::{
     AppState, GAME_ID,
     pause::MatchPhase,
     text::{PAUSE_LOAD, PAUSE_SAVE},
+    ui_theme::{
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, DIALOG_INSET_PX, DIALOG_TITLE_LINE_PX,
+        FOCUS_RING_OFFSET_PX, FOCUS_RING_PX, FirstLine, LIFT_PX, SECTION_GAP_PX, SURFACE_BORDER_PX,
+        whole_rows,
+    },
 };
 
 /// How many slots the player saves into.
 const PLAYER_SLOTS: u8 = 6;
+
+/// Wide enough for the longest line of a save.
+const WINDOW_WIDTH_PX: f32 = 660.0;
+/// As high as a row of Settings.
+const ROW_HEIGHT_PX: f32 = 38.0;
+/// The part of the screen's height that a slot window fills at most, as Settings does.
+const SCREEN_SHARE: f32 = 0.98;
+/// The gap over the buttons gives way to show this many rows, and never below its least height.
+const ROWS_BEFORE_THE_GAP: usize = 3;
+const LEAST_GAP_PX: f32 = ACTION_HEIGHT_PX / 2.0;
+/// What the ring around a lit and lifted row needs inside the list, which clips it.
+const RING_ROOM_PX: f32 = LIFT_PX + FOCUS_RING_OFFSET_PX + FOCUS_RING_PX;
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
@@ -60,6 +80,21 @@ pub(super) fn add_saved_games(app: &mut App) {
                 .chain()
                 .after(DialogSystems::Input)
                 .before(DialogSystems::Draw),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                (widen_the_window, fit_the_list)
+                    .chain()
+                    // The theme lays the drawn dialog out before `Prepare`.
+                    .after(UiSystems::Prepare)
+                    .before(UiSystems::Propagate)
+                    .before(UiSystems::Stack),
+                whole_rows::show_signs
+                    .after(UiSystems::Layout)
+                    .before(VisibilitySystems::VisibilityPropagate),
+            )
+                .run_if(any_with_component::<SlotWindow>),
         );
 }
 
@@ -170,30 +205,195 @@ pub(crate) fn open_slot_window(
 ) {
     commands.spawn((
         saved.window(list),
-        window_style(&defaults.0),
+        window_style(&defaults.0, saved.words("saves.back")),
         DespawnOnExit(MatchPhase::PauseMenu),
     ));
 }
 
-/// The theme's dialog over the Pause menu, with names in a column, and low rows so that the
-/// autosave, all slots and the delete button fit a window 400 px high.
-fn window_style(theme: &DialogStyle) -> DialogStyle {
+/// The theme's dialog over the Pause menu, with names in a column and a list that scrolls. Its panel
+/// and list stay the theme's, or the theme does not lay the drawn dialog out
+/// (`ui_theme/dialogs.rs`); `widen_the_window` and `fit_the_list` change what was drawn.
+fn window_style(theme: &DialogStyle, back: String) -> DialogStyle {
     let mut style = theme.clone();
     style.z += 1;
-    style.panel.width = px(660);
-    style.panel.padding = UiRect::axes(px(24), px(12));
-    style.list.margin.top = px(8);
-    style.list.row_gap = px(4);
-    style.list.flex_wrap = FlexWrap::NoWrap;
-    style.list.justify_content = JustifyContent::FlexStart;
-    style.row.min_height = px(30);
-    style.buttons.margin.top = px(8);
+    style.answers = AnswerOrder::NoFirst;
+    style.back_button = Some(back);
+    style.viewport = Some(Node {
+        flex_shrink: 0.0,
+        ..default()
+    });
+    style.row.min_height = px(ROW_HEIGHT_PX);
     style.name = Some(Node {
         width: px(72),
         flex_shrink: 0.0,
         ..default()
     });
     style
+}
+
+fn widen_the_window(
+    windows: Query<(), With<SlotWindow>>,
+    mut panels: Query<(&ChildOf, &mut Node), Added<DialogPanel>>,
+) {
+    for (window, mut panel) in &mut panels {
+        if windows.contains(window.parent()) {
+            panel.width = px(WINDOW_WIDTH_PX);
+        }
+    }
+}
+
+/// How high the list stands, in whole rows, and the gap between it and the buttons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ListFit {
+    height: f32,
+    gap: f32,
+}
+
+impl ListFit {
+    /// Shares `room` between the list of `rows` and the gap.
+    fn new(rows: usize, room: f32) -> Self {
+        let whole_rows_in = |rows, room| {
+            whole_rows::fitting_height(iter::repeat_n(ROW_HEIGHT_PX, rows), ACTION_GAP_PX, room)
+        };
+        let wanted = whole_rows_in(rows.min(ROWS_BEFORE_THE_GAP), f32::INFINITY);
+        let mut height = whole_rows_in(rows, room - ACTION_HEIGHT_PX);
+        if height < wanted {
+            height = whole_rows_in(rows, room - LEAST_GAP_PX);
+        }
+        Self {
+            height,
+            gap: (room - height).clamp(LEAST_GAP_PX, ACTION_HEIGHT_PX),
+        }
+    }
+}
+
+/// What a window on a screen of `screen` px has for its list and the gap, under a hint that takes
+/// `hint` px.
+fn room_for_the_list(screen: f32, hint: f32) -> f32 {
+    let frame = 2.0 * SURFACE_BORDER_PX + FirstLine::TITLE.top(DIALOG_INSET_PX) + DIALOG_INSET_PX;
+    screen * SCREEN_SHARE - frame - DIALOG_TITLE_LINE_PX - hint - SECTION_GAP_PX - ACTION_HEIGHT_PX
+}
+
+/// The game's window, measured as the UI is.
+#[derive(SystemParam)]
+struct Screen<'w, 's> {
+    window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    scale: Option<Res<'w, UiScale>>,
+}
+
+impl Screen<'_, '_> {
+    fn height(&self) -> Option<f32> {
+        let scale = self.scale.as_ref().map_or(1.0, |scale| scale.0);
+        Some(self.window.single().ok()?.height() / scale)
+    }
+}
+
+/// What `fit_the_list` changes of a drawn window.
+#[derive(SystemParam)]
+struct DrawnParts<'w, 's> {
+    nodes: Query<'w, 's, &'static mut Node>,
+    line_heights: Query<'w, 's, &'static LineHeight, With<DialogHint>>,
+    signs: Query<'w, 's, (Entity, &'static whole_rows::SignOf)>,
+    commands: Commands<'w, 's>,
+}
+
+impl DrawnParts<'_, '_> {
+    /// The height of a hint of one line and the gap over it, as the theme set them.
+    fn hint_height(&self, hint: Entity) -> Option<f32> {
+        let Val::Px(gap) = self.nodes.get(hint).ok()?.margin.top else {
+            return None;
+        };
+        let LineHeight::Px(line) = self.line_heights.get(hint).ok()? else {
+            return None;
+        };
+        Some(gap + line)
+    }
+
+    /// Shows the list in `viewport` at the height of `fit`. The room for the ring lies inside the
+    /// viewport, and the margins take it back.
+    fn show_the_list(&mut self, viewport: Entity, list: Entity, fit: ListFit) {
+        let Ok([mut view, mut column]) = self.nodes.get_many_mut([viewport, list]) else {
+            return;
+        };
+        let mut layout = view.clone();
+        layout.height = px(fit.height + 2.0 * RING_ROOM_PX);
+        layout.margin.top = px(SECTION_GAP_PX - RING_ROOM_PX);
+        layout.margin.bottom = px(-RING_ROOM_PX);
+        view.set_if_neq(layout);
+        let mut layout = column.clone();
+        layout.padding = UiRect::vertical(px(RING_ROOM_PX));
+        column.set_if_neq(layout);
+    }
+
+    fn hide_the_list(&mut self, viewport: Entity) {
+        if let Ok(mut view) = self.nodes.get_mut(viewport)
+            && view.display != Display::None
+        {
+            view.display = Display::None;
+        }
+    }
+
+    /// Leaves `gap` over the buttons, with the sign that more rows lie below in its middle.
+    fn leave_the_gap(&mut self, buttons: Entity, viewport: Entity, gap: f32) {
+        if let Ok(mut node) = self.nodes.get_mut(buttons)
+            && node.margin.top != px(gap)
+        {
+            node.margin.top = px(gap);
+        }
+        let middle = -gap / 2.0;
+        let sign = self
+            .signs
+            .iter()
+            .find_map(|(sign, list)| (list.0 == viewport).then_some(sign));
+        let Some(sign) = sign else {
+            self.commands
+                .entity(buttons)
+                .with_child((whole_rows::more_below(middle), whole_rows::SignOf(viewport)));
+            return;
+        };
+        if let Ok(mut node) = self.nodes.get_mut(sign)
+            && node.top != whole_rows::sign_top(middle)
+        {
+            node.top = whole_rows::sign_top(middle);
+        }
+    }
+}
+
+/// Gives the list as many whole rows as the game's window has room for. A window that is drawn again
+/// has new parts, and the player may resize the game, so this looks at every frame.
+fn fit_the_list(
+    screen: Screen,
+    windows: Query<(&Dialog, &DialogCursor), With<SlotWindow>>,
+    viewports: Query<(Entity, &DialogViewport, &ChildOf, &Children)>,
+    panels: Query<&Children, With<DialogPanel>>,
+    mut parts: DrawnParts,
+) {
+    let Some(screen) = screen.height() else {
+        return;
+    };
+    for (viewport, shown, panel, list) in &viewports {
+        let Ok((dialog, cursor)) = windows.get(shown.dialog) else {
+            continue;
+        };
+        // The theme hides the list under a question.
+        if cursor.asking().is_some() {
+            continue;
+        }
+        let Ok(&[_title, hint, _viewport, buttons]) = panels.get(panel.parent()).map(|it| &it[..])
+        else {
+            continue;
+        };
+        if dialog.rows.is_empty() {
+            parts.hide_the_list(viewport);
+            continue;
+        }
+        let Some(hint) = parts.hint_height(hint) else {
+            continue;
+        };
+        let fit = ListFit::new(dialog.rows.len(), room_for_the_list(screen, hint));
+        parts.show_the_list(viewport, list[0], fit);
+        parts.leave_the_gap(buttons, viewport, fit.gap);
+    }
 }
 
 /// A save that was read, and when it was written.
@@ -598,8 +798,8 @@ mod tests {
         testkit::{act, home_with, run_to_tick, start_day1},
         time::{HomeTick, dawn_of},
     };
-    use bevy::{camera::RenderTarget, ui::IsDefaultUiCamera, ui_widgets::ButtonPlugin};
-    use gt_settings::{DialogCursor, DialogPanel, DialogRowNode, PauseMenu};
+    use bevy::ui_widgets::ButtonPlugin;
+    use gt_settings::{DialogAnswer, PauseMenu};
 
     use super::*;
     use crate::{
@@ -614,7 +814,10 @@ mod tests {
             reach_tick,
         },
         tests::{Scratch, app as battle_app, launch_app_with, tap},
-        widgets::ui_fixtures::{add_ui_layout, load_theme_fonts, rect_on_screen},
+        widgets::ui_fixtures::{
+            SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, face, load_theme_fonts,
+            open_the_screen, parts, press_at, rect_on_screen, release, resize_view,
+        },
     };
 
     const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
@@ -626,8 +829,6 @@ mod tests {
     const SECOND: Slot = Slot::Player(2);
     const THIRD: Slot = Slot::Player(3);
     const FOURTH: Slot = Slot::Player(4);
-    /// The smallest window the Pause dialogs are walked in.
-    const SMALL_WINDOW: UVec2 = UVec2::new(720, 400);
 
     fn autosave_path(scratch: &Scratch) -> PathBuf {
         scratch.0.join("save.ron")
@@ -743,6 +944,16 @@ mod tests {
         dialog.rows[row.unwrap_or_else(|| panic!("no row for {slot:?}"))].clone()
     }
 
+    fn cursor(app: &mut App) -> DialogCursor {
+        let world = app.world_mut();
+        let mut cursors = world.query_filtered::<&DialogCursor, With<SlotWindow>>();
+        *cursors.single(world).expect("one slot window")
+    }
+
+    fn is_asking(app: &mut App) -> bool {
+        cursor(app).asking().is_some()
+    }
+
     fn light(app: &mut App, slot: Slot) {
         let (slots, _, mut lit) = window(app);
         assert!(slots.contains(&slot), "{slots:?}");
@@ -753,11 +964,12 @@ mod tests {
     }
 
     fn answer_yes(app: &mut App) {
+        tap(app, KeyCode::ArrowRight);
         tap(app, KeyCode::Enter);
     }
 
+    /// Cancel is lit when a question is asked.
     fn answer_no(app: &mut App) {
-        tap(app, KeyCode::ArrowRight);
         tap(app, KeyCode::Enter);
     }
 
@@ -873,6 +1085,33 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         answer_yes(&mut app);
         assert_eq!(hash_in(&path), game(&app).sim.state_hash());
+    }
+
+    #[test]
+    fn enter_twice_changes_nothing() {
+        for (list, asks) in [
+            (SlotList::Save, KeyCode::Enter),
+            (SlotList::Load, KeyCode::Enter),
+            (SlotList::Load, KeyCode::Delete),
+        ] {
+            let scratch = Scratch::new("slots-enter-twice");
+            let mut app = live_home(&scratch, &[]);
+            let path = slot_path(&scratch, FIRST);
+            write_save(&path, &staged("board_day8")).unwrap();
+            let saved = fs::read(&path).unwrap();
+            stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+            let running = game(&app).sim.state_hash();
+            open(&mut app, list);
+
+            tap(&mut app, asks);
+            assert!(is_asking(&mut app));
+            tap(&mut app, KeyCode::Enter);
+            assert!(!is_asking(&mut app));
+            frames(&mut app, 2);
+            assert_eq!(fs::read(&path).unwrap(), saved, "{list:?} {asks:?}");
+            assert_eq!(game(&app).sim.state_hash(), running);
+            assert_eq!(phase(&app), MatchPhase::PauseMenu);
+        }
     }
 
     #[test]
@@ -1000,6 +1239,7 @@ mod tests {
         open(&mut app, SlotList::Load);
         light(&mut app, FIRST);
         tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::ArrowRight);
 
         let in_flight = game(&app).save_job();
         stand_at(&mut app, month_at(dawn_of(8) + 60), HomeSpeed::Paused);
@@ -1008,7 +1248,7 @@ mod tests {
         writer.submit(in_flight);
         assert_eq!(writer.start_next(), None);
         writer.submit(queued);
-        answer_yes(&mut app);
+        tap(&mut app, KeyCode::Enter);
         app.update();
         assert_eq!(game(&app).sim.state_hash(), saved.state_hash());
 
@@ -1282,63 +1522,338 @@ mod tests {
     }
 
     #[test]
-    fn the_autosave_and_every_slot_fit_the_smallest_window() {
-        let scratch = Scratch::new("slots-layout");
-        let mut app = live_home_with(&scratch, &[], |app| {
+    fn the_gap_gives_way_only_to_show_a_third_row() {
+        for (rows, room, height, gap) in [
+            (7, 400.0, 338.0, 44.0),
+            (7, 233.0, 188.0, 44.0),
+            (7, 182.0, 138.0, 44.0),
+            (7, 170.0, 138.0, 32.0),
+            (7, 160.0, 138.0, 22.0),
+            (7, 159.0, 88.0, 44.0),
+            (2, 120.0, 88.0, 32.0),
+        ] {
+            let fit = ListFit { height, gap };
+            assert_eq!(ListFit::new(rows, room), fit, "{rows} rows in {room}");
+        }
+    }
+
+    /// Live Home with real text on a screen of `size`, and that screen.
+    fn home_on_screen(scratch: &Scratch, size: UVec2, scale: f32) -> (App, Entity) {
+        let mut app = live_home_with(scratch, &[], |app| {
             add_ui_layout(app);
             app.add_plugins(ButtonPlugin);
         });
-        app.world_mut().spawn((
-            Camera2d,
-            RenderTarget::None { size: SMALL_WINDOW },
-            IsDefaultUiCamera,
-        ));
+        let screen = open_the_screen(&mut app);
+        // `gt_settings` gives a new window its stored size.
+        app.update();
         load_theme_fonts(&mut app);
-        // The longest detail a row can show: the Commons of day 45, 59 minutes ago.
+        resize_view(&mut app, screen, size, scale);
+        (app, screen)
+    }
+
+    /// Opens the window of `list` and waits until it has eased in to its full size.
+    fn open_fully(app: &mut App, list: SlotList) {
+        open(app, list);
+        frames(app, 20);
+    }
+
+    /// Saves with the longest detail a row can show: the Commons of day 45, 59 minutes ago.
+    fn fill_every_slot(scratch: &Scratch) {
         let mut file = staged("board_day8");
         file.data_hash ^= 1;
         file.state.ledger.day = 45;
         file.state.tick = dawn_of(45) + 120;
         let written = SystemTime::now() - Duration::from_secs(59 * MINUTE);
-        let slots = (1..=PLAYER_SLOTS).map(|n| slot_path(&scratch, Slot::Player(n)));
-        for path in slots.chain([autosave_path(&scratch)]) {
+        let slots = (1..=PLAYER_SLOTS).map(|n| slot_path(scratch, Slot::Player(n)));
+        for path in slots.chain([autosave_path(scratch)]) {
             write_save(&path, &file).unwrap();
             let saved = fs::File::options().write(true).open(&path).unwrap();
             saved.set_modified(written).unwrap();
         }
-        open(&mut app, SlotList::Load);
+    }
+
+    /// The parts of the drawn slot window, from the top.
+    struct Drawn {
+        panel: Entity,
+        title: Entity,
+        hint: Entity,
+        viewport: Entity,
+        buttons: Vec<Entity>,
+        sign: Option<Entity>,
+    }
+
+    impl Drawn {
+        fn of(app: &mut App) -> Self {
+            let world = app.world_mut();
+            let mut windows = world.query_filtered::<Entity, With<SlotWindow>>();
+            let dialog = windows.single(world).unwrap();
+            let panel = parts(app, dialog)[0];
+            let &[title, hint, viewport, footer] = parts(app, panel) else {
+                panic!("a title, a hint, a list and buttons");
+            };
+            let is_sign = |part: &Entity| app.world().get::<whole_rows::SignOf>(*part).is_some();
+            let (signs, buttons): (Vec<_>, Vec<_>) =
+                parts(app, footer).iter().copied().partition(is_sign);
+            Self {
+                panel,
+                title,
+                hint,
+                viewport,
+                buttons,
+                sign: signs.first().copied(),
+            }
+        }
+
+        fn rows<'a>(&self, app: &'a App) -> &'a [Entity] {
+            parts(app, parts(app, self.viewport)[0])
+        }
+
+        fn rows_in_view(&self, app: &App) -> Vec<Entity> {
+            let view = rect_on_screen(app, self.viewport);
+            let in_view = |row: &Entity| {
+                let row = rect_on_screen(app, *row);
+                row.min.y < view.max.y && row.max.y > view.min.y
+            };
+            self.rows(app).iter().copied().filter(in_view).collect()
+        }
+
+        fn shows_the_list(&self, app: &App) -> bool {
+            app.world().get::<Node>(self.viewport).unwrap().display != Display::None
+        }
+
+        /// The insets that every window has, and a row of buttons one button height under `content`.
+        fn assert_frame(&self, app: &mut App, content: Entity, size: UVec2, scale: f32) {
+            let last = *self.buttons.last().unwrap();
+            WindowCase {
+                name: "Saved games",
+                panel: self.panel,
+                first: self.title,
+                content,
+                actions: face(app, self.buttons[0]),
+                last: face(app, last),
+            }
+            .check(app, &[]);
+            let frame = rect_on_screen(app, self.panel);
+            let screen = Rect::from_corners(Vec2::ZERO, size.as_vec2() / scale);
+            assert_inside(frame, screen);
+            assert_near(frame.width(), WINDOW_WIDTH_PX);
+            let buttons: Vec<_> = self
+                .buttons
+                .iter()
+                .map(|&button| rect_on_screen(app, button))
+                .collect();
+            let content = rect_on_screen(app, content);
+            assert_near(buttons[0].min.y - content.max.y, ACTION_HEIGHT_PX);
+            for button in &buttons {
+                assert_near(button.height(), ACTION_HEIGHT_PX);
+                let inset = DIALOG_INSET_PX + SURFACE_BORDER_PX;
+                assert_near(frame.max.y - button.max.y, inset);
+            }
+            for pair in buttons.windows(2) {
+                assert_near(pair[1].min.x - pair[0].max.x, ACTION_GAP_PX);
+            }
+        }
+
+        /// `count` whole rows from the hint to the gap, and the sign when more lie below.
+        fn assert_rows(&self, app: &App, count: usize) {
+            let in_view = self.rows_in_view(app);
+            assert_eq!(in_view.len(), count);
+            let rows: Vec<_> = in_view
+                .iter()
+                .map(|&row| rect_on_screen(app, row))
+                .collect();
+            for row in &rows {
+                assert_near(row.height(), ROW_HEIGHT_PX);
+            }
+            for pair in rows.windows(2) {
+                assert_near(pair[1].min.y - pair[0].max.y, ACTION_GAP_PX);
+            }
+            let (first, last) = (rows[0], rows[count - 1]);
+            let hint = rect_on_screen(app, self.hint);
+            assert_near(first.min.y - hint.max.y, SECTION_GAP_PX);
+            let view = rect_on_screen(app, self.viewport);
+            assert_near(first.min.y - view.min.y, RING_ROOM_PX);
+            assert_near(view.max.y - last.max.y, RING_ROOM_PX);
+
+            let more_below = in_view.last() != self.rows(app).last();
+            let sign = self.sign.expect("a sign that more rows lie below");
+            let shown = *app.world().get::<Visibility>(sign).unwrap() != Visibility::Hidden;
+            assert_eq!(shown, more_below);
+            let gap = (last.max.y + rect_on_screen(app, self.buttons[0]).min.y) / 2.0;
+            assert_near(rect_on_screen(app, sign).center().y, gap);
+        }
+    }
+
+    /// Bevy lays out in whole physical pixels.
+    fn assert_near(measured: f32, expected: f32) {
+        assert!(
+            (measured - expected).abs() <= 1.0,
+            "{measured}, not {expected}"
+        );
+    }
+
+    #[test]
+    fn a_full_list_stands_in_whole_rows_one_button_height_over_the_buttons() {
+        for (list, counts) in [
+            (SlotList::Save, [4, 6, 6, 6]),
+            (SlotList::Load, [4, 7, 7, 7]),
+        ] {
+            for ((size, scale), count) in WINDOW_VIEWS.into_iter().zip(counts) {
+                let scratch = Scratch::new("slots-layout-full");
+                fill_every_slot(&scratch);
+                let (mut app, _) = home_on_screen(&scratch, size, scale);
+                open_fully(&mut app, list);
+                let drawn = Drawn::of(&mut app);
+                drawn.assert_rows(&app, count);
+                let last = *drawn.rows_in_view(&app).last().unwrap();
+                drawn.assert_frame(&mut app, last, size, scale);
+                assert_eq!(drawn.buttons.len(), 2, "Back and Delete");
+            }
+        }
+    }
+
+    #[test]
+    fn a_load_window_without_a_save_has_its_hint_over_the_buttons() {
+        for (size, scale) in WINDOW_VIEWS {
+            let scratch = Scratch::new("slots-layout-none");
+            let (mut app, _) = home_on_screen(&scratch, size, scale);
+            open_fully(&mut app, SlotList::Load);
+            let drawn = Drawn::of(&mut app);
+            assert!(!drawn.shows_the_list(&app));
+            drawn.assert_frame(&mut app, drawn.hint, size, scale);
+            assert_eq!(drawn.buttons.len(), 1, "Back alone");
+        }
+    }
+
+    #[test]
+    fn a_question_has_cancel_left_and_lit_one_button_height_under_its_hint() {
+        for (list, asks, lines) in [
+            (SlotList::Save, KeyCode::Enter, 1.0),
+            (SlotList::Load, KeyCode::Enter, 2.0),
+            (SlotList::Load, KeyCode::Delete, 1.0),
+        ] {
+            for (size, scale) in WINDOW_VIEWS {
+                let scratch = Scratch::new("slots-layout-question");
+                fill_every_slot(&scratch);
+                let (mut app, _) = home_on_screen(&scratch, size, scale);
+                open_fully(&mut app, list);
+                light(&mut app, FIRST);
+                tap(&mut app, asks);
+                frames(&mut app, 5);
+
+                let drawn = Drawn::of(&mut app);
+                assert!(!drawn.shows_the_list(&app));
+                let &LineHeight::Px(line) = app.world().get::<LineHeight>(drawn.hint).unwrap()
+                else {
+                    panic!("the theme sets the hint's line height");
+                };
+                let hint = rect_on_screen(&app, drawn.hint);
+                assert_near(hint.height(), lines * line);
+                drawn.assert_frame(&mut app, drawn.hint, size, scale);
+                let answers: Vec<_> = drawn
+                    .buttons
+                    .iter()
+                    .map(|&button| app.world().get::<DialogAnswer>(button).unwrap().yes)
+                    .collect();
+                assert_eq!(answers, [false, true]);
+                assert!(!cursor(&mut app).yes_lit(), "Cancel is lit");
+            }
+        }
+    }
+
+    #[test]
+    fn the_lit_row_scrolls_into_view_with_its_ring() {
+        for ((size, scale), count) in WINDOW_VIEWS.into_iter().zip([4, 7, 7, 7]) {
+            let scratch = Scratch::new("slots-layout-scroll");
+            fill_every_slot(&scratch);
+            let (mut app, _) = home_on_screen(&scratch, size, scale);
+            open_fully(&mut app, SlotList::Load);
+            for lit in 0..=usize::from(PLAYER_SLOTS) {
+                let drawn = Drawn::of(&mut app);
+                assert_eq!(window(&mut app).2, lit);
+                drawn.assert_rows(&app, count);
+                let row = drawn.rows(&app)[lit];
+                assert!(drawn.rows_in_view(&app).contains(&row), "row {lit}");
+                let ring = FOCUS_RING_OFFSET_PX + FOCUS_RING_PX;
+                let ringed = rect_on_screen(&app, face(&app, row)).inflate(ring);
+                let view = rect_on_screen(&app, drawn.viewport);
+                let panel = rect_on_screen(&app, drawn.panel);
+                let free = Rect {
+                    min: Vec2::new(panel.min.x, view.min.y),
+                    max: Vec2::new(panel.max.x, view.max.y),
+                };
+                assert_inside(ringed, free.inflate(1.0));
+                tap(&mut app, KeyCode::ArrowDown);
+                frames(&mut app, 5);
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_follows_the_size_of_the_screen() {
+        let scratch = Scratch::new("slots-layout-resize");
+        fill_every_slot(&scratch);
+        let (mut app, screen) = home_on_screen(&scratch, SCREEN, 1.0);
+        open_fully(&mut app, SlotList::Load);
+        for ((size, scale), count) in WINDOW_VIEWS.into_iter().zip([4, 7, 7, 7]) {
+            resize_view(&mut app, screen, size, scale);
+            Drawn::of(&mut app).assert_rows(&app, count);
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_row_stay_on_its_face() {
+        let scratch = Scratch::new("slots-layout-words");
+        fill_every_slot(&scratch);
+        let (mut app, _) = home_on_screen(&scratch, WINDOW_VIEWS[0].0, 1.0);
+        open_fully(&mut app, SlotList::Load);
         assert_eq!(
             row(&mut app, FIRST).detail,
             "Month 2, day 15, Commons, 59 minutes ago, with earlier rules"
         );
-        // The panel eases in to its full size.
-        frames(&mut app, 20);
-
-        let world = app.world_mut();
-        let dialog = world
-            .query_filtered::<Entity, With<SlotWindow>>()
-            .single(world)
-            .unwrap();
-        let panel = world
-            .query_filtered::<(Entity, &ChildOf), With<DialogPanel>>()
-            .iter(world)
-            .find_map(|(panel, parent)| (parent.parent() == dialog).then_some(panel))
-            .unwrap();
-        let rows: Vec<Entity> = world
-            .query::<(Entity, &DialogRowNode)>()
-            .iter(world)
-            .filter_map(|(entity, row)| (row.dialog == dialog).then_some(entity))
-            .collect();
-        assert_eq!(rows.len(), usize::from(PLAYER_SLOTS) + 1);
-        let screen = Rect::from_corners(Vec2::ZERO, SMALL_WINDOW.as_vec2());
-        assert_inside(rect_on_screen(&app, panel), screen);
-        for row in rows {
-            let face = app.world().get::<Children>(row).unwrap()[0];
+        let drawn = Drawn::of(&mut app);
+        for &row in drawn.rows(&app) {
+            let face = face(&app, row);
             let room = room_for_words(&app, face);
-            for &words in app.world().get::<Children>(face).unwrap() {
+            for &words in parts(&app, face) {
                 assert_inside(rect_on_screen(&app, words), room);
             }
         }
+    }
+
+    fn click(app: &mut App, screen: Entity, button: Entity) {
+        let middle = rect_on_screen(app, button).center();
+        press_at(app, screen, middle);
+        release(app, screen);
+        frames(app, 5);
+    }
+
+    #[test]
+    fn back_goes_back_to_pause_with_the_mouse() {
+        let scratch = Scratch::new("slots-mouse-back");
+        fill_every_slot(&scratch);
+        let (mut app, screen) = home_on_screen(&scratch, SCREEN, 1.0);
+        open_fully(&mut app, SlotList::Load);
+        let back = Drawn::of(&mut app).buttons[0];
+        click(&mut app, screen, back);
+        assert_eq!(count::<SlotWindow>(&mut app), 0);
+        assert_eq!(count::<PauseMenu>(&mut app), 1);
+        assert_eq!(phase(&app), MatchPhase::PauseMenu);
+    }
+
+    #[test]
+    fn the_mouse_deletes_the_lit_slot_after_a_question() {
+        let scratch = Scratch::new("slots-mouse-delete");
+        let path = slot_path(&scratch, FIRST);
+        write_save(&path, &staged("board_day8")).unwrap();
+        let (mut app, screen) = home_on_screen(&scratch, SCREEN, 1.0);
+        open_fully(&mut app, SlotList::Load);
+        let delete = Drawn::of(&mut app).buttons[1];
+        click(&mut app, screen, delete);
+        assert!(is_asking(&mut app) && path.exists());
+        let yes = Drawn::of(&mut app).buttons[1];
+        click(&mut app, screen, yes);
+        assert!(!path.exists());
     }
 
     /// What the border and the padding of `face` leave, with half a pixel for rounding.

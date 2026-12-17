@@ -458,6 +458,7 @@
     "saves.load": (text: "Load", draft: true, source: "owner 2026-12-17"),
     "saves.delete": (text: "Delete", draft: true, source: "owner 2026-12-17"),
     "saves.cancel": (text: "Cancel", draft: true, source: "owner 2026-12-17"),
+    "saves.back": (text: "Back", draft: true, source: "owner 2026-12-17"),
     "saves.save_failed": (text: "The game was not saved. The file could not be written.", draft: true, source: "owner 2026-12-17"),
     "saves.load_failed": (text: "The game was not loaded. The save is missing or cannot be used.", draft: true, source: "owner 2026-12-17"),
     "saves.delete_failed": (text: "The save was not deleted. The file could not be removed.", draft: true, source: "owner 2026-12-17"),

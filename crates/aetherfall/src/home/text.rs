@@ -392,6 +392,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("saves.load", &[]),
     ("saves.delete", &[]),
     ("saves.cancel", &[]),
+    ("saves.back", &[]),
     ("saves.save_failed", &[]),
     ("saves.load_failed", &[]),
     ("saves.delete_failed", &[]),
