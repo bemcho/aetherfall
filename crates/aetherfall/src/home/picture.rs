@@ -3,11 +3,12 @@
 use crate::ui_theme::{UiFont, UiTheme};
 use bevy::{
     asset::UntypedAssetId,
-    ecs::message::MessageCursor,
+    ecs::message::{MessageCursor, MessageUpdateSystems},
     input::{
         keyboard::KeyboardInput,
         mouse::{MouseButtonInput, MouseWheel},
     },
+    picking::PickingSystems,
     prelude::*,
     render::RenderApp,
     text::FontSource,
@@ -47,11 +48,16 @@ pub(super) fn add(app: &mut App, flags: &Flags) {
                 .run_if(in_state(AppState::Home)),
         );
     if rendered {
-        app.add_systems(First, (discard_keys, discard_clicks))
-            .configure_sets(
-                PostUpdate,
-                OrbitCameraPan.run_if(not(any_with_component::<HomeCover>)),
-            );
+        app.add_systems(
+            First,
+            (discard_keys, discard_clicks)
+                .after(MessageUpdateSystems)
+                .before(PickingSystems::Input),
+        )
+        .configure_sets(
+            PostUpdate,
+            OrbitCameraPan.run_if(not(any_with_component::<HomeCover>)),
+        );
     }
 }
 
@@ -259,11 +265,84 @@ mod tests {
         let missing =
             server.add_async(async { Err::<Font, _>(std::io::Error::other("missing font")) });
         assert!(font_pending(app.world(), missing.id()));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while !server.load_state(missing.id()).is_failed() {
-            app.update();
-            assert!(std::time::Instant::now() < deadline);
-        }
+        crate::home::wait_for_failure(&mut app, missing.id());
         assert!(!font_pending(app.world(), missing.id()));
+    }
+
+    #[test]
+    fn picking_ignores_covered_presses_and_delivers_each_release_once() {
+        use crate::{
+            tests::{Scratch, base_app, key},
+            widgets::ui_fixtures::{add_ui_layout, open_the_screen, point_at, queue_button},
+        };
+        use bevy::{
+            app::SubApp,
+            input::ButtonState::{Pressed, Released},
+            picking::events::{PointerClick, PointerRelease},
+            ui_widgets::Button,
+        };
+
+        #[derive(Resource, Default)]
+        struct Received {
+            clicks: usize,
+            releases: usize,
+        }
+
+        let scratch = Scratch::new("cover-picking");
+        let mut app = base_app(&scratch, &[]);
+        add_ui_layout(&mut app);
+        let screen = open_the_screen(&mut app);
+        app.insert_sub_app(RenderApp, SubApp::new());
+        let flags = crate::args::parse(&[crate::GAME_ID.to_owned()]).unwrap();
+        add(&mut app, &flags);
+        app.insert_state(AppState::Home)
+            .insert_resource(crate::GameFlags(flags))
+            .init_resource::<Received>();
+        app.world_mut()
+            .spawn((
+                Button,
+                Node {
+                    width: px(100),
+                    height: px(100),
+                    ..default()
+                },
+            ))
+            .observe(|_: On<PointerClick>, mut events: ResMut<Received>| events.clicks += 1)
+            .observe(|_: On<PointerRelease>, mut events: ResMut<Received>| events.releases += 1);
+        let counts = |app: &App| {
+            let events = app.world().resource::<Received>();
+            (events.clicks, events.releases)
+        };
+        app.update();
+        app.update();
+        point_at(&mut app, screen, Vec2::splat(50.0));
+
+        let cover = app.world_mut().spawn(HomeCover).id();
+        queue_button(&mut app, screen, Pressed);
+        app.update();
+        queue_button(&mut app, screen, Released);
+        app.update();
+        assert_eq!(counts(&app), (0, 1));
+        app.world_mut().despawn(cover);
+        app.update();
+        assert_eq!(counts(&app), (0, 1));
+
+        queue_button(&mut app, screen, Pressed);
+        app.update();
+        let cover = app.world_mut().spawn(HomeCover).id();
+        // Force a rewrite of the combined stream alongside the kept release.
+        key(&mut app, KeyCode::KeyX, Pressed);
+        queue_button(&mut app, screen, Released);
+        app.update();
+        assert_eq!(counts(&app), (1, 2));
+        app.world_mut().despawn(cover);
+        app.update();
+        assert_eq!(counts(&app), (1, 2));
+
+        queue_button(&mut app, screen, Pressed);
+        app.update();
+        queue_button(&mut app, screen, Released);
+        app.update();
+        assert_eq!(counts(&app), (2, 3));
     }
 }

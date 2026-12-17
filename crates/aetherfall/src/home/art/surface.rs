@@ -261,7 +261,6 @@ mod tests {
     #[test]
     fn a_plain_surface_waits_for_missing_maps_unless_the_finish_failed() {
         use crate::tests::{Scratch, base_app};
-        use std::time::{Duration, Instant};
 
         let scratch = Scratch::new("home-surface-fallback");
         let mut app = base_app(&scratch, &[]);
@@ -283,11 +282,7 @@ mod tests {
         });
         app.insert_resource(Atlases(Some(atlases)));
         assert!(pending(app.world()));
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !server.load_state(failed.id()).is_failed() {
-            app.update();
-            assert!(Instant::now() < deadline);
-        }
+        crate::home::wait_for_failure(&mut app, failed.id());
         assert!(!pending(app.world()));
     }
 

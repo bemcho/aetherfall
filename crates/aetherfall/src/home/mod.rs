@@ -561,6 +561,31 @@ pub(crate) fn reach_tick(app: &mut App, target: af_home::time::HomeTick) {
     assert_eq!(tick(app), target);
 }
 
+#[cfg(test)]
+pub(crate) fn wait_for_failure<A: Asset>(app: &mut App, id: AssetId<A>) {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::{Duration, Instant};
+
+    let server = app.world().resource::<AssetServer>().clone();
+    let previous = std::mem::replace(
+        &mut *app.world_mut().resource_mut::<TimeUpdateStrategy>(),
+        TimeUpdateStrategy::ManualDuration(Duration::ZERO),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.update();
+        if server.load_state(id).is_failed() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {id:?} to fail"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    app.insert_resource(previous);
+}
+
 /// A live `--home --new` launch with its save in the test's scratch folder, entered once.
 #[cfg(test)]
 pub(crate) fn live_home_app(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> App {

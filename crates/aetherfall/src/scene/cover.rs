@@ -225,6 +225,7 @@ mod tests {
     use crate::{
         scene::DeckAtlas,
         tests::{Scratch, game_app, key, launch_app_with, mouse, tap},
+        widgets::ui_fixtures::load_theme_fonts,
     };
 
     fn entities<T: Component>(world: &mut World) -> Vec<Entity> {
@@ -243,47 +244,16 @@ mod tests {
         check_picture(world, true, |_| true, |_, _| true);
     }
 
-    fn wait_for_fonts(app: &mut App) {
-        use crate::ui_theme::{UiFont, UiTheme};
-        use bevy::text::FontSource;
-
-        let theme = app.world().resource::<UiTheme>();
-        let fonts = [
-            UiFont::Heading,
-            UiFont::Body,
-            UiFont::BodyMedium,
-            UiFont::Mono,
-        ]
-        .map(|role| {
-            let FontSource::Handle(font) = theme.font(role, UiTheme::HUD_TEXT_PX).font else {
-                panic!("expected a bundled font for {role:?}");
-            };
-            font.id()
-        });
-        let server = app.world().resource::<AssetServer>().clone();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        while !fonts.iter().all(|id| server.is_loaded(*id)) {
-            app.update();
-            assert!(std::time::Instant::now() < deadline);
-        }
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(crate::tests::FRAME));
-    }
-
     fn preview(scratch: &Scratch) -> App {
         let mut app = launch_app_with(scratch, &["--rock-city"], mock_renderer);
         app.update();
-        wait_for_fonts(&mut app);
+        load_theme_fonts(&mut app);
         // This app has no image loader. Let the painting reach its fallback.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
         let server = app.world().resource::<AssetServer>().clone();
         let painting = server
             .get_handle::<Image>("art/home/cistern-clouds.png")
             .unwrap();
-        while !server.load_state(painting.id()).is_failed() {
-            app.update();
-            assert!(std::time::Instant::now() < deadline);
-        }
+        home::wait_for_failure(&mut app, painting.id());
         extract_ready(app.world_mut());
         extract_ready(app.world_mut());
         assert!(entities::<Cover>(app.world_mut()).is_empty());
@@ -294,7 +264,7 @@ mod tests {
     fn home_waits_for_mesh_material_texture_and_pipeline_then_shows_in_that_extraction() {
         let scratch = Scratch::new("cover-home");
         let mut app = home::live_home_app(&scratch, mock_renderer);
-        wait_for_fonts(&mut app);
+        load_theme_fonts(&mut app);
         let world = app.world_mut();
         let [cover] = entities::<HomeCover>(world)[..] else {
             panic!("expected the Home cover");
@@ -332,7 +302,7 @@ mod tests {
     fn late_font_holds_home_through_layout_until_the_next_projection() {
         let scratch = Scratch::new("cover-home-font");
         let mut app = home::live_home_app(&scratch, mock_renderer);
-        wait_for_fonts(&mut app);
+        load_theme_fonts(&mut app);
         let world = app.world_mut();
         let font = world
             .resource::<AssetServer>()
@@ -466,7 +436,7 @@ mod tests {
 
         let scratch = Scratch::new("cover-home-input");
         let mut app = home::live_home_app(&scratch, mock_renderer);
-        wait_for_fonts(&mut app);
+        load_theme_fonts(&mut app);
         let mut sim = af_home::testkit::home();
         af_home::testkit::start_day1(&mut sim);
         let tick = sim.tick();
