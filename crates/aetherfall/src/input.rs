@@ -1067,13 +1067,31 @@ mod tests {
             .set_cursor_position(position);
     }
 
-    fn squad_view_entity(app: &mut App, id: SquadId) -> Entity {
+    // These picker fixtures supply their own slots, glyphs or bare capsules.
+    fn manual_pick_view(app: &mut App, id: SquadId) -> Entity {
         let world = app.world_mut();
-        world
+        let hand = world
             .query::<(Entity, &SquadView)>()
             .iter(world)
             .find_map(|(entity, view)| (view.0 == id).then_some(entity))
-            .unwrap()
+            .unwrap();
+        let child = world
+            .query_filtered::<(Entity, &ChildOf), With<crate::soldier_figures::Figures>>()
+            .iter(world)
+            .find_map(|(entity, parent)| (parent.parent() == hand).then_some(entity))
+            .unwrap();
+        world.entity_mut(child).despawn();
+        world.entity_mut(hand).remove::<SquadPick>();
+        hand
+    }
+
+    fn squad_pixel(app: &mut App, id: SquadId) -> Vec2 {
+        let world = app.world_mut();
+        let mut views = world.query::<(&SquadView, &GlobalTransform)>();
+        let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>();
+        let (_, pose) = views.iter(world).find(|(view, _)| view.0 == id).unwrap();
+        let (camera, eye) = cameras.single(world).unwrap();
+        camera.world_to_viewport(eye, pose.translation()).unwrap()
     }
 
     fn glyph_proxy(id: SquadId, anchor: Vec3, centre: Vec2) -> SquadPick {
@@ -1450,7 +1468,7 @@ mod tests {
                     assert_eq!(selection(&app), &[FIRST], "{pixel} at scale {scale}");
                     assert_eq!(*rings.single(app.world()).unwrap(), Visibility::Inherited);
 
-                    click_pixel(&mut app, window, DVec2::new(665.0, 380.0));
+                    click_pixel(&mut app, window, DVec2::new(695.0, 380.0));
                     let deck = app.world().resource::<Pointer>().deck.unwrap();
                     assert_eq!(deck.island, STILLHOLD);
                     assert!(selection(&app).is_empty());
@@ -1508,6 +1526,7 @@ mod tests {
         zoom_out(&mut app);
 
         // Stage Bellwether below Stillhold with its capsule centred on the ray.
+        manual_pick_view(&mut app, SquadId(3));
         let world = app.world_mut();
         let (camera, eye) = world
             .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
@@ -1624,7 +1643,7 @@ mod tests {
         let scratch = Scratch::new("input-soldier-glyph");
         let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
         zoom_out(&mut app);
-        let hand = squad_view_entity(&mut app, FIRST);
+        let hand = manual_pick_view(&mut app, FIRST);
         let world = app.world_mut();
         let anchor = world.get::<GlobalTransform>(hand).unwrap().translation();
         let glyph = Vec2::new(680.0, 360.0);
@@ -1655,7 +1674,7 @@ mod tests {
         for scale in [1.0, 2.0] {
             let (mut app, window) = projected_skeleton(&scratch, scale, true);
             look_at(&mut app, -600.0, MIN_ZOOM_M);
-            let hand = squad_view_entity(&mut app, FIRST);
+            let hand = manual_pick_view(&mut app, FIRST);
             app.world_mut().entity_mut(hand).remove::<Mesh3d>();
 
             for turned in [false, true] {
@@ -1727,7 +1746,7 @@ mod tests {
         let scratch = Scratch::new("input-soldier-slots");
         let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
         look_at(&mut app, -600.0, MIN_ZOOM_M);
-        let hand = squad_view_entity(&mut app, FIRST);
+        let hand = manual_pick_view(&mut app, FIRST);
         let world = app.world_mut();
         let (camera, eye) = world
             .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
@@ -1764,7 +1783,7 @@ mod tests {
         let scratch = Scratch::new("input-invalid-soldier-proxy");
         let (mut app, window) = projected_skeleton(&scratch, 1.0, true);
         zoom_out(&mut app);
-        let hand = squad_view_entity(&mut app, FIRST);
+        let hand = manual_pick_view(&mut app, FIRST);
         let centre = Vec2::new(640.0, 360.0);
         let anchor = app
             .world()
@@ -1825,7 +1844,102 @@ mod tests {
     }
 
     #[test]
-    fn click_the_capsule_at_either_zoom_limit() {
+    fn both_outer_legs_select_at_maximum_zoom() {
+        let scratch = Scratch::new("input-figure-legs");
+        for (size, scale) in [
+            (UVec2::new(1280, 720), 1.),
+            (UVec2::new(1280, 720), 2.),
+            (UVec2::new(2560, 1440), 2.),
+            (UVec2::new(1920, 1080), 1.),
+        ] {
+            let (mut app, window) =
+                projected_match(&scratch, SKELETON_SCENARIO, size, scale, false);
+            zoom_out(&mut app);
+            for x in [-11.5, 11.5] {
+                let leg = squad_pixel(&mut app, FIRST) + Vec2::new(x, 8.5);
+                app.world_mut().resource_mut::<Selection>().0.clear();
+                click_pixel(&mut app, window, (leg * scale).as_dvec2());
+                assert_eq!(selection(&app), &[FIRST], "{size} at {scale}x, leg {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_figures_rank_by_distance_then_id_and_leave_the_rear_edge_pickable() {
+        let scratch = Scratch::new("input-figure-overlap");
+        let path = write_scenario(&scratch, &two_bulwarks());
+        let (mut app, window) = projected_match(
+            &scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1280, 720),
+            1.,
+            false,
+        );
+        // The two anchors are at -601 and -581 m on the same row.
+        for (focus, expected) in [(-591., FIRST), (-581., SECOND)] {
+            look_at(&mut app, focus, MAX_ZOOM_M);
+            let left = squad_pixel(&mut app, FIRST);
+            let right = squad_pixel(&mut app, SECOND);
+            assert!((10.0..12.0).contains(&(right.x - left.x)));
+            click_pixel(&mut app, window, left.lerp(right, 0.5).as_dvec2());
+            assert_eq!(selection(&app), &[expected]);
+        }
+        let rear_leg = squad_pixel(&mut app, FIRST) + Vec2::new(-11.5, 8.5);
+        click_pixel(&mut app, window, rear_leg.as_dvec2());
+        assert_eq!(selection(&app), &[FIRST]);
+    }
+
+    #[test]
+    fn figure_allowance_switches_with_the_first_frame_of_each_look() {
+        let scratch = Scratch::new("input-figure-border");
+        let (mut app, window) = projected_skeleton(&scratch, 1., false);
+        for (distance, figures) in [(218., false), (250., true), (218., false)] {
+            look_at_skeleton_squad(&mut app, distance);
+            let world = app.world_mut();
+            let (visibility, _) = world
+                .query::<(&Visibility, &crate::soldier_figures::Figures)>()
+                .single(world)
+                .unwrap();
+            assert_eq!(*visibility == Visibility::Inherited, figures);
+            let point = squad_pixel(&mut app, FIRST) + Vec2::new(20., 7.);
+            click_pixel(&mut app, window, point.as_dvec2());
+            assert_eq!(selection(&app) == [FIRST], figures);
+        }
+    }
+
+    #[test]
+    fn right_click_on_an_outer_leg_attacks_the_seen_enemy() {
+        let scratch = Scratch::new("input-figure-attack");
+        let path = write_scenario(&scratch, &enemy_visibility_scenario());
+        let (mut app, window) = projected_match(
+            &scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1280, 720),
+            1.,
+            false,
+        );
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
+        freeze_clock(&mut app);
+        zoom_out(&mut app);
+        let enemy = SquadId(3);
+        assert!(game(&app).sim.sees(Seat::West, enemy));
+        let leg = squad_pixel(&mut app, enemy) + Vec2::new(11.5, 8.5);
+        cursor(&mut app, window, Some(leg));
+        app.world_mut().resource_mut::<Selection>().0 = vec![FIRST];
+        click(&mut app, MouseButton::Right);
+        assert!(app.world().resource::<Pointer>().deck.is_some());
+        assert_eq!(
+            game(&app).outbox,
+            [SimAction::Attack {
+                squads: vec![FIRST],
+                target: Target::Squad(enemy),
+            }]
+        );
+    }
+
+    #[test]
+    fn click_the_squad_at_either_zoom_limit() {
         let scratch = Scratch::new("input-zoom-limits");
         for scale in [1.0, 2.0] {
             let (mut app, window) = projected_skeleton(&scratch, scale, true);
@@ -1851,10 +1965,11 @@ mod tests {
         let (mut app, window) = projected_skeleton(&scratch, 2.0, false);
         zoom_out(&mut app);
 
-        // About eight logical pixels east of the capsule, well outside its deck disk.
-        click_pixel(&mut app, window, DVec2::new(655.0, 358.0));
+        let centre = squad_pixel(&mut app, FIRST);
+        let edge = centre + Vec2::X * 12.;
+        click_pixel(&mut app, window, ((edge + Vec2::X * 9.75) * 2.).as_dvec2());
         assert_eq!(selection(&app), &[FIRST]);
-        click_pixel(&mut app, window, DVec2::new(665.0, 380.0));
+        click_pixel(&mut app, window, ((edge + Vec2::X * 10.25) * 2.).as_dvec2());
         assert!(selection(&app).is_empty());
     }
 
@@ -1916,11 +2031,19 @@ mod tests {
                         world.query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>();
                     let mut views =
                         world.query_filtered::<(&Mesh3d, &GlobalTransform), With<SquadView>>();
+                    let mut groups = world.query_filtered::<
+                        (&Mesh3d, &GlobalTransform, &Visibility),
+                        With<crate::soldier_figures::Figures>,
+                    >();
                     let (camera, eye) = cameras.single(world).unwrap();
-                    let (mesh, squad) = views.single(world).unwrap();
-                    // This vertex is on the silhouette. Moving along the outward normal
-                    // puts the cursor exactly that far from the mesh's projection.
-                    let edge = world
+                    let (group, pose, visibility) = groups.single(world).unwrap();
+                    let figures = *visibility == Visibility::Inherited;
+                    let (mesh, transform) = if figures {
+                        (group, pose)
+                    } else {
+                        views.single(world).unwrap()
+                    };
+                    let vertices = world
                         .resource::<Assets<Mesh>>()
                         .get(&mesh.0)
                         .unwrap()
@@ -1930,11 +2053,19 @@ mod tests {
                         .unwrap()
                         .iter()
                         .map(|&vertex| {
-                            let point = squad.transform_point(Vec3::from_array(vertex));
+                            let point = transform.transform_point(Vec3::from_array(vertex));
                             camera.world_to_viewport(eye, point).unwrap()
-                        })
-                        .max_by(|a, b| a.dot(outward).total_cmp(&b.dot(outward)))
-                        .unwrap();
+                        });
+                    // Measure from the drawn rectangle or capsule independently of the picker.
+                    let edge = if figures {
+                        let rect =
+                            vertices.fold(Rect::EMPTY, |rect, point| rect.union_point(point));
+                        Vec2::new(rect.max.x, rect.min.y)
+                    } else {
+                        vertices
+                            .max_by(|a, b| a.dot(outward).total_cmp(&b.dot(outward)))
+                            .unwrap()
+                    };
                     for (gap, expected) in [(0.0, &[FIRST][..]), (9.75, &[FIRST][..]), (10.25, &[])]
                     {
                         let physical = (edge + outward * gap) * scale;
@@ -2644,7 +2775,7 @@ mod tests {
 
         for (id, seen) in [(SquadId(3), true), (SquadId(4), false)] {
             assert_eq!(game(&app).sim.sees(game(&app).human, id), seen);
-            let hand = squad_view_entity(&mut app, id);
+            let hand = manual_pick_view(&mut app, id);
             let world = app.world_mut();
             let anchor = world.get::<GlobalTransform>(hand).unwrap().translation();
             let (camera, eye) = world

@@ -1,7 +1,9 @@
 //! Screen-space squad figures.
 
 use af_sim::{Faction, Squad, Tick};
-use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
+use bevy::{
+    asset::RenderAssetUsages, camera::primitives::MeshAabb, mesh::PrimitiveTopology, prelude::*,
+};
 use gt_settings::ReduceMotion;
 
 use crate::{
@@ -15,7 +17,10 @@ const HALF_WIDTH: f32 = 12.0;
 const COLUMN_WIDTH: f32 = HALF_WIDTH * 2.0 / 25.0;
 const HALF_HEIGHT: f32 = 9.0;
 
-#[derive(Component, Default)]
+const SWITCH_GAP_PX: f32 = 2.0;
+const WALK_INTERVAL_TICKS: Tick = 7;
+
+#[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Figures {
     // Remember the size decision even when this frame cannot be projected.
     preferred: bool,
@@ -23,11 +28,12 @@ pub(super) struct Figures {
 
 impl Figures {
     pub(super) fn prefer_figures(&mut self, capsule_px: f32) -> bool {
+        // Nominal height keeps the zoom decision independent of losses and pose.
         let group_px = 2.0 * HALF_HEIGHT;
         let threshold = if self.preferred {
             group_px
         } else {
-            group_px - 2.0
+            group_px - SWITCH_GAP_PX
         };
         self.preferred = capsule_px < threshold;
         self.preferred
@@ -55,7 +61,7 @@ impl Shape {
     }
 
     fn walking(tick: Tick, motion: &ReduceMotion) -> Self {
-        if motion.on() || (tick / 7).is_multiple_of(2) {
+        if motion.on() || (tick / WALK_INTERVAL_TICKS).is_multiple_of(2) {
             Self::Left
         } else {
             Self::Right
@@ -81,9 +87,14 @@ impl Shape {
     }
 }
 
+struct GroupMesh {
+    handle: Handle<Mesh>,
+    bounds: Rect,
+}
+
 #[derive(Resource)]
 pub(super) struct FigureAssets {
-    meshes: [[Handle<Mesh>; 5]; 4],
+    meshes: [[GroupMesh; 5]; 4],
     ironcrown: Handle<StandardMaterial>,
     tidewardens: Handle<StandardMaterial>,
 }
@@ -102,8 +113,17 @@ impl FigureAssets {
             })
         };
         Self {
-            meshes: [Shape::Standing, Shape::Left, Shape::Right, Shape::Crouched]
-                .map(|shape| std::array::from_fn(|i| meshes.add(group_mesh(shape, i + 1)))),
+            meshes: [Shape::Standing, Shape::Left, Shape::Right, Shape::Crouched].map(|shape| {
+                std::array::from_fn(|i| {
+                    let mesh = group_mesh(shape, i + 1);
+                    let aabb = mesh.get_aabb().expect("a living group has vertices");
+                    let bounds = Rect::from_corners(aabb.min().xy(), aabb.max().xy());
+                    GroupMesh {
+                        handle: meshes.add(mesh),
+                        bounds,
+                    }
+                })
+            }),
             ironcrown: tint(IRONCROWN_PYLON),
             tidewardens: tint(TIDEWARDEN_PYLON),
         }
@@ -116,8 +136,33 @@ impl FigureAssets {
         })
     }
 
-    pub(super) fn mesh(&self, shape: Shape, living: u8) -> &Handle<Mesh> {
+    fn group(&self, shape: Shape, living: u8) -> &GroupMesh {
         &self.meshes[shape as usize][usize::from(living) - 1]
+    }
+
+    pub(super) fn mesh(&self, shape: Shape, living: u8) -> &Handle<Mesh> {
+        &self.group(shape, living).handle
+    }
+
+    pub(super) fn glyph(
+        &self,
+        shape: Shape,
+        living: u8,
+        camera: &Camera,
+        eye: &GlobalTransform,
+        group: Transform,
+    ) -> Option<Rect> {
+        // The billboard faces the camera, so opposite corners span its projection.
+        let bounds = self.group(shape, living).bounds;
+        let project = |corner: Vec2| {
+            camera
+                .world_to_viewport(eye, group.transform_point(corner.extend(0.)))
+                .ok()
+        };
+        Some(Rect::from_corners(
+            project(bounds.min)?,
+            project(bounds.max)?,
+        ))
     }
 }
 
@@ -241,6 +286,27 @@ mod tests {
                     assert!(!centres.contains(&x));
                     centres.push(x);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn glyph_follows_every_living_mesh_including_crouched_heads() {
+        let assets = FigureAssets::prepare(&mut Assets::default(), &mut Assets::default());
+        let camera = camera_720p(2.);
+        let eye = GlobalTransform::IDENTITY;
+        let group = Transform::from_xyz(24., 12., -300.).with_scale(Vec3::splat(0.8));
+        for shape in [Shape::Standing, Shape::Left, Shape::Right, Shape::Crouched] {
+            for living in 1..=5 {
+                let mesh = group_mesh(shape, usize::from(living));
+                let mut expected = Rect::EMPTY;
+                for &v in vertices(&mesh) {
+                    let point = group.transform_point(Vec3::from(v));
+                    expected = expected.union_point(camera.world_to_viewport(&eye, point).unwrap());
+                }
+                let rect = assets.glyph(shape, living, &camera, &eye, group).unwrap();
+                assert!(rect.min.abs_diff_eq(expected.min, 0.001));
+                assert!(rect.max.abs_diff_eq(expected.max, 0.001));
             }
         }
     }
