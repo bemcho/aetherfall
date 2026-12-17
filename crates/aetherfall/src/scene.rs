@@ -1,5 +1,6 @@
 //! The initial section, part, tide and lighting views for the match.
 
+mod cover;
 mod deck;
 mod outcrop;
 mod pillar;
@@ -88,6 +89,7 @@ pub struct TidePlaneView;
 pub struct DropLineView(pub IslandId);
 
 pub(crate) fn add_scene(app: &mut App) {
+    cover::add_cover(app);
     app.add_systems(OnEnter(AppState::Match), spawn_scene)
         .add_systems(Update, deck::finish_atlas.run_if(in_state(AppState::Match)))
         .add_systems(

@@ -58,14 +58,20 @@ pub(super) fn request_atlas(
 
 pub(super) fn finish_atlas(
     server: Option<Res<AssetServer>>,
+    cover: Query<&super::cover::Cover>,
     mut commands: Commands,
     mut materials: ResMut<Assets<StandardMaterial>>,
     decks: Query<(Entity, &PendingAtlas, &MeshMaterial3d<StandardMaterial>)>,
 ) {
     let Some(server) = server else { return };
+    let cover = cover.single().ok();
     for (entity, pending, material) in &decks {
         match server.get_load_state(pending.0.id()) {
             Some(LoadState::Loaded) => {
+                // Bevy drops the old material before retrying a missing GPU texture.
+                if cover.is_some_and(|cover| cover.uploaded != Some(pending.0.id())) {
+                    continue;
+                }
                 if let Some(mut material) = materials.get_mut(&material.0) {
                     apply_atlas(&mut material, pending.0.clone());
                 }
