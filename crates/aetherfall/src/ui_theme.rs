@@ -1817,7 +1817,7 @@ mod tests {
             );
             wheel_over(app, window, viewport, Pixel, -10000.0);
             assert_whole_rows(app, viewport, footer, gap);
-            assert_inside(rect_on_screen(app, last), view);
+            assert_inside(rect_on_screen(app, last), rect_on_screen(app, viewport));
             wheel_over(app, window, viewport, Pixel, 10000.0);
             assert_whole_rows(app, viewport, footer, gap);
             assert_eq!(rect_on_screen(app, rows[0]).min.y, view.min.y + 7.0);
@@ -1827,6 +1827,7 @@ mod tests {
                 tap(app, KeyCode::ArrowDown);
             }
             assert_whole_rows(app, viewport, footer, gap);
+            let view = rect_on_screen(app, viewport);
             let hit = rect_on_screen(app, row);
             assert!(hit.min.y >= view.min.y + 7.0 && hit.max.y <= view.max.y - 7.0);
             assert_eq!(
@@ -1836,33 +1837,268 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct Controls {
+        body: Entity,
+        window: Entity,
+    }
+
+    impl Controls {
+        fn open(scratch: &Scratch, size: UVec2) -> (App, Self) {
+            let (mut app, window) = settings_layout(scratch, size, 0);
+            for _ in 0..3 {
+                tap(&mut app, KeyCode::Tab);
+            }
+            let tab = settings_button(&mut app, "Controls");
+            let body = parent(&app, parent(&app, tab));
+            (app, Self { body, window })
+        }
+
+        fn view(self, app: &App) -> Entity {
+            children_of(app, self.body)[1]
+        }
+
+        fn row(self, app: &App, index: usize) -> Entity {
+            if index >= 21 {
+                return children_of(app, children_of(app, self.body)[2])[index - 21];
+            }
+            children_of(app, children_of(app, self.view(app))[0])[index]
+        }
+
+        fn binding(self, app: &App, index: usize) -> &[Entity] {
+            children_of(app, children_of(app, self.row(app, index))[2])
+        }
+
+        fn note(self, app: &App) -> &str {
+            let note = children_of(app, parent(app, self.body))[1];
+            &app.world().get::<Text>(note).unwrap().0
+        }
+
+        fn offset(self, app: &App) -> f32 {
+            let view = self.view(app);
+            let offset = app.world().get::<ScrollPosition>(view).unwrap().y;
+            let first = rect_on_screen(app, self.row(app, 0));
+            assert_eq!(rect_on_screen(app, view).min.y + 7. - first.min.y, offset);
+            offset
+        }
+
+        fn wheel(self, app: &mut App, pixels: f32, expected: f32) {
+            let view = self.view(app);
+            crate::camera::wheel_tests::wheel_over(
+                app,
+                self.window,
+                view,
+                bevy::input::mouse::MouseScrollUnit::Pixel,
+                -pixels,
+            );
+            stable_frames(app, |app| {
+                assert_eq!(self.offset(app), expected);
+                app.world()
+                    .entity(view)
+                    .get_ref::<ScrollPosition>()
+                    .unwrap()
+                    .last_changed()
+            });
+        }
+
+        fn navigate(self, app: &mut App, key: KeyCode, index: usize) {
+            let before = self.offset(app);
+            settings_key(app, key);
+            stable_frames(app, |app| {
+                let row = self.row(app, index);
+                assert_eq!(
+                    app.world().get::<Outline>(children_of(app, row)[0]),
+                    Some(&focus_outline())
+                );
+                let offset = self.offset(app);
+                if index < 21 {
+                    let view = rect_on_screen(app, self.view(app));
+                    let hit = rect_on_screen(app, row);
+                    assert!(hit.min.y >= view.min.y + 7. && hit.max.y <= view.max.y - 7.);
+                    match (index, key) {
+                        (0, KeyCode::ArrowDown) => assert_eq!(offset, 0.),
+                        (20, KeyCode::ArrowUp) => assert_eq!(offset, 12. * 48.),
+                        _ => assert!((offset - before).abs() <= 48.),
+                    }
+                } else {
+                    assert_eq!(offset, before);
+                }
+                (offset, rect_on_screen(app, row))
+            });
+        }
+
+        fn check_hold(self, app: &mut App, key: &str, message: &str) {
+            stable_frames(app, |app| {
+                let row = rect_on_screen(app, self.row(app, 3));
+                assert_inside(row, rect_on_screen(app, self.view(app)));
+                let value = self.binding(app, 3)[0];
+                assert_eq!(app.world().get::<Text>(value).unwrap().0, key);
+                assert_eq!(self.note(app), message);
+                (row, self.offset(app))
+            });
+        }
+    }
+
+    fn stable_frames<T: PartialEq + std::fmt::Debug>(app: &mut App, check: impl Fn(&App) -> T) {
+        let first = check(app);
+        app.update();
+        app.update();
+        assert_eq!(check(app), first);
+    }
+
+    fn settings_key(app: &mut App, key: KeyCode) {
+        use bevy::input::ButtonState;
+        crate::tests::key(app, key, ButtonState::Pressed);
+        app.update();
+        crate::tests::key(app, key, ButtonState::Released);
+    }
+
+    fn settings_click(app: &mut App, entity: Entity) {
+        use bevy::picking::events::{Pointer, PointerClick};
+        app.world_mut().trigger(PointerClick {
+            entity,
+            pointer: Pointer::new(PointerId::Mouse, ROW_LOCATION),
+            button: PointerButton::Primary,
+            hit: HitData::new(Entity::PLACEHOLDER, 0., None, None),
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+        app.update();
+    }
+
+    #[test]
+    fn controls_reveal_once_per_key_in_both_directions() {
+        let scratch = Scratch::new("controls-keys");
+        let (mut app, controls) = Controls::open(&scratch, SCREEN);
+        for index in 1..=22 {
+            controls.navigate(&mut app, KeyCode::ArrowDown, index);
+            if index <= 8 {
+                assert_eq!(controls.offset(&app), 0.);
+            }
+        }
+        controls.navigate(&mut app, KeyCode::ArrowDown, 0);
+        controls.navigate(&mut app, KeyCode::ArrowUp, 22);
+        for index in (0..22).rev() {
+            controls.navigate(&mut app, KeyCode::ArrowUp, index);
+        }
+        assert_eq!(controls.offset(&app), 0.);
+    }
+
+    const CAPTURE_PROMPT: &str = "Press a key (Esc cancels)";
+
+    #[test]
+    fn controls_keep_the_clicked_binding_through_capture_swap_and_reset() {
+        let scratch = Scratch::new("controls-click");
+        let (mut app, controls) = Controls::open(&scratch, SMALL_SCREEN);
+        for (old, key, new, message) in [
+            ("H", KeyCode::KeyK, "K", ""),
+            ("K", KeyCode::KeyS, "S", "Swapped with Stop the selection"),
+        ] {
+            let row = controls.row(&app, 3);
+            settings_click(&mut app, row);
+            controls.check_hold(&mut app, old, CAPTURE_PROMPT);
+            settings_key(&mut app, key);
+            controls.check_hold(&mut app, new, message);
+        }
+        let reset = controls.binding(&app, 3)[1];
+        settings_click(&mut app, reset);
+        controls.check_hold(&mut app, "H", "");
+        let stop = controls.binding(&app, 1)[0];
+        assert_eq!(app.world().get::<Text>(stop).unwrap().0, "K");
+        controls.wheel(&mut app, 10000., 17. * 44.);
+        let all = controls.row(&app, 20);
+        settings_click(&mut app, all);
+        stable_frames(&mut app, |app| {
+            let stop = controls.binding(app, 1)[0];
+            assert_eq!(app.world().get::<Text>(stop).unwrap().0, "S");
+            assert_eq!(controls.offset(app), 17. * 44.);
+            assert_inside(
+                rect_on_screen(app, controls.row(app, 20)),
+                rect_on_screen(app, controls.view(app)),
+            );
+        });
+    }
+
+    #[test]
+    fn controls_accumulate_pixels_and_reverse_at_either_end() {
+        let scratch = Scratch::new("controls-pixels");
+        let (mut app, controls) = Controls::open(&scratch, SCREEN);
+        for pixels in [20., -20., 10.] {
+            controls.wheel(&mut app, pixels, 0.);
+        }
+        let end = 12. * 48.;
+        for pixels in [10000., -20., 20., -10.] {
+            controls.wheel(&mut app, pixels, end);
+        }
+        controls.wheel(&mut app, -10000., 0.);
+        for expected in [0., 0., 48., 48., 48.] {
+            controls.wheel(&mut app, 10., expected);
+        }
+    }
+
+    #[test]
+    fn controls_keep_wheel_position_while_capture_opens_and_closes() {
+        let scratch = Scratch::new("controls-away");
+        let (mut app, controls) = Controls::open(&scratch, SMALL_SCREEN);
+        controls.wheel(&mut app, 220., 220.);
+        for (key, message) in [(KeyCode::Enter, CAPTURE_PROMPT), (KeyCode::Escape, "")] {
+            settings_key(&mut app, key);
+            stable_frames(&mut app, |app| {
+                assert_eq!(controls.note(app), message);
+                assert_eq!(controls.offset(app), 220.);
+            });
+        }
+    }
+
+    #[test]
+    fn controls_fit_through_reset_all_at_full_hd() {
+        let scratch = Scratch::new("controls-full-hd");
+        let (mut app, controls) = Controls::open(&scratch, UVec2::new(1920, 1080));
+        controls.wheel(&mut app, 10000., 0.);
+        stable_frames(&mut app, |app| {
+            let node = app.world().get::<ComputedNode>(controls.view(app)).unwrap();
+            assert!(node.content_size().y <= node.size().y);
+            let face = children_of(app, controls.row(app, 20))[0];
+            let label = children_of(app, face)[0];
+            assert_eq!(app.world().get::<Text>(label).unwrap().0, "Reset all");
+        });
+    }
+
     fn assert_dense_note(app: &mut App, window: Entity) {
         use crate::camera::wheel_tests::wheel_over;
         use bevy::input::mouse::MouseScrollUnit::Pixel;
 
-        let apply = settings_button(app, "Apply");
-        let footer = parent(app, apply);
-        let body = parent(app, footer);
-        let panel = parent(app, body);
-        let note = children_of(app, panel)[1];
-        let viewport = children_of(app, body)[1];
-        let list = children_of(app, viewport)[0];
-        let rows = children_of(app, list).to_vec();
-        app.world_mut().get_mut::<Text>(note).unwrap().0 = "Binding changed".into();
-        app.update();
-        let view = rect_on_screen(app, viewport);
-        assert_eq!(rect_on_screen(app, rows[1]).min.y, view.min.y);
-        assert_inside(rect_on_screen(app, rows[20]), view);
-        wheel_over(app, window, viewport, Pixel, 10000.);
-        let view = rect_on_screen(app, viewport);
-        assert_eq!(rect_on_screen(app, panel).min.y, 15.);
-        assert_eq!(rect_on_screen(app, rows[0]).height(), 32.);
-        assert_column_gaps(app, &rows, 6.);
-        assert_eq!(rect_on_screen(app, rows[20]).min.y, view.max.y);
-        assert_eq!(children_of(app, footer).len(), 3);
-        app.world_mut().get_mut::<Text>(note).unwrap().0.clear();
-        app.update();
-        assert_eq!(assert_whole_rows(app, viewport, footer, 12.), 21);
+        let tab = settings_button(app, "Controls");
+        let body = parent(app, parent(app, tab));
+        let controls = Controls { body, window };
+        let row = controls.row(app, 19);
+        settings_click(app, row);
+        stable_frames(app, |app| {
+            assert_eq!(controls.note(app), CAPTURE_PROMPT);
+            let viewport = controls.view(app);
+            let rows = children_of(app, children_of(app, viewport)[0]);
+            let view = rect_on_screen(app, viewport);
+            assert_eq!(rect_on_screen(app, parent(app, body)).min.y, 15.);
+            assert_eq!(rect_on_screen(app, rows[0]).height(), 32.);
+            assert_column_gaps(app, rows, 6.);
+            assert_eq!(rect_on_screen(app, rows[20]).min.y, view.max.y);
+            assert_eq!(children_of(app, children_of(app, body)[2]).len(), 3);
+            view
+        });
+        let viewport = controls.view(app);
+        wheel_over(app, window, viewport, Pixel, -10000.);
+        stable_frames(app, |app| {
+            let view = rect_on_screen(app, viewport);
+            assert_eq!(rect_on_screen(app, controls.row(app, 1)).min.y, view.min.y);
+            assert_inside(rect_on_screen(app, controls.row(app, 20)), view);
+            view
+        });
+        settings_key(app, KeyCode::Escape);
+        stable_frames(app, |app| {
+            assert_eq!(controls.note(app), "");
+            let footer = children_of(app, body)[2];
+            assert_eq!(assert_whole_rows(app, controls.view(app), footer, 12.), 21);
+        });
     }
 
     const TALL: UVec2 = UVec2::new(3200, 1800);
