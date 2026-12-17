@@ -3,6 +3,7 @@
 //! "ADD" is the volume 3 addendum on combining findings and "V3" is volume 3, both by line.
 
 pub mod link;
+pub mod rows;
 pub mod tables;
 
 use crate::card::Card;
@@ -234,7 +235,7 @@ fn real_tags<'t>(card: &Card, tags: &'t [TagRow]) -> Vec<&'t TagRow> {
 
 #[cfg(test)]
 mod fixtures {
-    use super::tables::BraidTables;
+    use super::{bond_options, link::link, tables::BraidTables};
     use crate::card::{Card, GameHalf};
     use crate::tags::{TagRow, builtin_tags, parse_tags};
 
@@ -277,11 +278,37 @@ mod fixtures {
         change(card.game.as_mut().unwrap());
         card
     }
+
+    /// Every stem, graft and bond the fixture cards that link can make, in both orders.
+    pub fn linked_readings() -> Vec<(Card, Card, Option<String>)> {
+        let (cards, tags, tables) = (cards(), tags(), tables());
+        let mut readings = Vec::new();
+        for stem in &cards {
+            for graft in cards.iter().filter(|graft| graft.id != stem.id) {
+                if link(stem, graft, &tags, &tables).is_none() {
+                    continue;
+                }
+                for bond in bonds_of(stem, graft, &tags) {
+                    readings.push((stem.clone(), graft.clone(), bond));
+                }
+            }
+        }
+        assert!(!readings.is_empty());
+        readings
+    }
+
+    fn bonds_of(stem: &Card, graft: &Card, tags: &[TagRow]) -> Vec<Option<String>> {
+        let options = bond_options(stem, graft, tags);
+        if options.is_empty() {
+            return vec![None];
+        }
+        options.into_iter().map(Some).collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fixtures::{cards, fx, fx_with, tables, tags};
+    use super::fixtures::{fx, fx_with, linked_readings, tags};
     use super::*;
     use std::collections::BTreeSet;
 
@@ -479,33 +506,17 @@ mod tests {
     #[test]
     fn every_linked_pair_gets_three_areas_and_keeps_war() {
         // ADD L247
-        let (cards, tags, tables) = (cards(), tags(), tables());
-        for stem in &cards {
-            for graft in cards.iter().filter(|graft| graft.id != stem.id) {
-                if link::link(stem, graft, &tags, &tables).is_none() {
-                    continue;
-                }
-                let primary = real_tags(stem, &tags)[0];
-                for bond in bonds_of(stem, graft, &tags) {
-                    for covenant in ANY_COVENANT {
-                        let (areas, _swap) = areas(stem, bond.as_deref(), covenant, &tags);
-                        let different: BTreeSet<Area> = areas.iter().copied().collect();
-                        let pair = format!("{} on {}, {bond:?}", stem.id, graft.id);
-                        assert_eq!((areas.len(), different.len()), (3, 3), "{pair}");
-                        let had_war = primary.areas.contains(&Area::War);
-                        assert!(!had_war || areas.contains(&Area::War), "{pair}");
-                    }
-                }
+        let tags = tags();
+        for (stem, graft, bond) in linked_readings() {
+            let had_war = real_tags(&stem, &tags)[0].areas.contains(&Area::War);
+            for covenant in ANY_COVENANT {
+                let (areas, _swap) = areas(&stem, bond.as_deref(), covenant, &tags);
+                let different: BTreeSet<Area> = areas.iter().copied().collect();
+                let reading = format!("{} on {}, {bond:?}, {covenant:?}", stem.id, graft.id);
+                assert_eq!((areas.len(), different.len()), (3, 3), "{reading}");
+                assert!(!had_war || areas.contains(&Area::War), "{reading}");
             }
         }
-    }
-
-    fn bonds_of(stem: &Card, graft: &Card, tags: &[TagRow]) -> Vec<Option<String>> {
-        let options = bond_options(stem, graft, tags);
-        if options.is_empty() {
-            return vec![None];
-        }
-        options.into_iter().map(Some).collect()
     }
 
     #[test]

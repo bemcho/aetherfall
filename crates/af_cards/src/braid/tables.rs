@@ -68,7 +68,7 @@ impl BraidTables {
                 return Err(format!("field_names: {field:?} is missing"));
             }
         }
-        if !self.menu.iter().any(|row| row.area == Area::War) {
+        if self.drill_row().is_none() {
             return Err("menu: the Drill is missing".into());
         }
         Ok(())
@@ -76,6 +76,16 @@ impl BraidTables {
 
     pub(super) fn field_name(&self, field: Field) -> &str {
         &self.field_names[&field]
+    }
+
+    /// The one War row of the menu (ADD L248).
+    pub(super) fn drill(&self) -> &MenuRow {
+        self.drill_row()
+            .expect("parse refuses a menu without the Drill")
+    }
+
+    fn drill_row(&self) -> Option<&MenuRow> {
+        self.menu.iter().find(|row| row.area == Area::War)
     }
 }
 
