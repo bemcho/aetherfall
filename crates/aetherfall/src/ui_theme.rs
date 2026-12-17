@@ -265,17 +265,17 @@ pub(crate) const TITLE_TEXT_GAP_PX: f32 = 6.0; // Elevation.dc.html L131, L179
 pub(crate) const SECTION_GAP_PX: f32 = 12.0; // Owner 2026-12-17, between cards or text and action
 pub(crate) const ACTION_GAP_PX: f32 = dialogs::ACTION_GAP_PX;
 pub(crate) const ROW_ACTION_GAP_PX: f32 = 16.0; // Owner 2026-12-17, before a trailing button
-pub(crate) const BADGE_HIGHLIGHT: f32 = 0.15; // Owner 2026-12-17, lighten only the top
+pub(crate) const BADGE_SHADE_MIX: f32 = 0.15; // Lighten news at the top, darken research at the bottom
 pub(crate) const CARD_TITLE_PX: f32 = 17.0; // Elevation.dc.html L128
 pub(crate) const CARD_BODY_PX: f32 = UiTheme::HUD_SMALL_PX; // Elevation.dc.html L129, L131
 pub(crate) const CARD_BODY_LINE_PX: f32 = 19.0; // Elevation.dc.html L131
+pub(crate) const BADGE_ICON_PX: f32 = 14.0;
 pub(crate) const BADGE_TEXT_PX: f32 = 12.0; // Elevation.dc.html L66
 pub(crate) const CAPTION_PX: f32 = 12.0; // Elevation.dc.html L160
 pub(crate) const CAPTION_LINE_PX: f32 = 18.0; // Elevation.dc.html L160
 pub(crate) const SECTION_TEXT_PX: f32 = 12.0; // Elevation.dc.html L19
 pub(crate) const SECTION_SPACING_PX: f32 = SECTION_TEXT_PX * 0.08;
 pub const RADIUS_BUTTON_PX: f32 = 7.0; // L34
-pub const PILL_RADIUS: BorderRadius = BorderRadius::MAX; // BRIEF L48 and AC49
 pub const SURFACE_BORDER_PX: f32 = 1.0; // L26, L34
 const ROW_GAP_PX: f32 = 8.0;
 const SETTINGS_FONT_PX: f32 = 16.0;
@@ -2731,6 +2731,5 @@ mod tests {
         assert_eq!(FOCUS_RING, Color::srgb_u8(0xea, 0xd0, 0x94));
         assert_eq!(FOCUS_RING_PX, 2.0);
         assert_eq!(FOCUS_RING_OFFSET_PX, 3.0);
-        assert_eq!(PILL_RADIUS, BorderRadius::MAX);
     }
 }

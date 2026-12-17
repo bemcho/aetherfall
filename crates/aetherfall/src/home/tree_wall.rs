@@ -687,7 +687,13 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
             }
             if card.id == wall.sim.data().jobs.long_count.discovery {
                 let words = wall.text.line("fiction_label");
-                spawn_label_pill(face, wall.theme, LabelPillKind::Fiction, words);
+                spawn_label_pill(
+                    face,
+                    wall.theme,
+                    LabelPillKind::Fiction,
+                    words,
+                    widgets::BadgeForm::TreeCard,
+                );
             }
             face.spawn((
                 CardStateLine(card.id.clone()),
