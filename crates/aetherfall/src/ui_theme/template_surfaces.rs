@@ -1,8 +1,8 @@
 use std::ops::Deref;
 
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::entity_disabling::Disabled;
 use bevy::ecs::system::SystemParam;
-use bevy::input::mouse::MouseScrollPixelsPerLine;
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::prelude::*;
 use bevy::text::{FontSource, LineHeight};
@@ -19,10 +19,8 @@ use super::{
 };
 
 const LIST_CLEARANCE_PX: f32 = super::LIFT_PX + super::FOCUS_RING_PX + super::FOCUS_RING_OFFSET_PX;
-pub(super) const CONTROLS_HEIGHT_PX: f32 = 1250.0;
-pub(super) const DENSE_CONTROLS_HEIGHT_PX: f32 = 1050.0;
-const DENSE_BINDING_PX: f32 = 32.0;
-const DENSE_GAP_PX: f32 = 6.0;
+// The full Controls page has 20 bindings and Reset all, each 36 px high.
+const CONTROLS_HEIGHT_PX: f32 = 1226.0;
 const VALUE_PX: f32 = 38.0;
 const BINDING_PX: f32 = 36.0;
 const TABS_PX: f32 = 32.0;
@@ -44,33 +42,21 @@ impl Spacing {
         Self { window, inset, gap }
     }
 
-    fn controls_height(self) -> f32 {
-        if (DENSE_CONTROLS_HEIGHT_PX..CONTROLS_HEIGHT_PX).contains(&(self.window * 0.98)) {
-            DENSE_CONTROLS_HEIGHT_PX
-        } else {
-            CONTROLS_HEIGHT_PX
-        }
-    }
-
-    fn bindings(self) -> (f32, f32) {
-        if self.controls_height() == DENSE_CONTROLS_HEIGHT_PX {
-            (DENSE_BINDING_PX, DENSE_GAP_PX)
-        } else {
-            (BINDING_PX, self.gap)
-        }
-    }
-
     fn list_room(self) -> f32 {
         let frame = 2.0 * (self.inset + super::SURFACE_BORDER_PX);
-        let fixed = TABS_PX + 2.0 * ACTION_HEIGHT_PX + SETTINGS_FONT_PX + 5.0 * self.gap;
+        let fixed = TABS_PX + 2.0 * ACTION_HEIGHT_PX + 5.0 * self.gap;
         self.window * 0.98 - frame - fixed
     }
 }
 
 pub(super) fn add(app: &mut App) {
-    app.insert_resource(Spacing::new(400.0))
-        .init_resource::<Snap>()
-        .add_systems(Last, snap_reveal.run_if(resource_exists::<SettingsOpen>));
+    app.insert_resource(Spacing::new(400.0));
+    app.add_systems(
+        PostUpdate,
+        show_more_below
+            .after(UiSystems::Layout)
+            .before(VisibilitySystems::VisibilityPropagate),
+    );
     app.add_systems(PreUpdate, settings_spacing.after(SettingsSystems::Apply));
     app.add_systems(
         PostUpdate,
@@ -81,7 +67,8 @@ pub(super) fn add(app: &mut App) {
         )
             .chain()
             .after(UiSystems::Prepare)
-            .before(UiSystems::Propagate),
+            .before(UiSystems::Propagate)
+            .before(UiSystems::Stack),
     );
 }
 
@@ -226,10 +213,6 @@ fn paint_settings(
 #[derive(SystemParam)]
 struct SettingsLayout<'w, 's> {
     spacing: Res<'w, Spacing>,
-    scrolls: Query<'w, 's, &'static mut ScrollPosition>,
-    outlines: Query<'w, 's, (), With<Outline>>,
-    signs: Query<'w, 's, (), With<whole_rows::MoreBelow>>,
-    snap: ResMut<'w, Snap>,
     style: Res<'w, ScreenStyle>,
     commands: Commands<'w, 's>,
     children: Query<'w, 's, &'static Children>,
@@ -249,13 +232,11 @@ fn layout_settings(
     let Some((root, _)) = settings_root(&hoverables, &roots) else {
         return;
     };
-    let Ok(&[panel]) = layout.children.get(root).map(Deref::deref) else {
+    let [panel] = *layout.parts(root) else { return };
+    let [body, note] = *layout.parts(panel) else {
         return;
     };
-    let Ok(&[body, note]) = layout.children.get(panel).map(Deref::deref) else {
-        return;
-    };
-    let Ok(&[tabs, ..]) = layout.children.get(body).map(Deref::deref) else {
+    let [tabs, ..] = *layout.parts(body) else {
         return;
     };
     layout.button_text(body, tabs);
@@ -272,6 +253,10 @@ fn layout_settings(
 }
 
 impl SettingsLayout<'_, '_> {
+    fn parts(&self, id: Entity) -> &[Entity] {
+        self.children.get(id).map_or(&[], Deref::deref)
+    }
+
     fn button_text(&mut self, body: Entity, tabs: Entity) {
         let Some(button) = &self.style.button_font else {
             return;
@@ -310,159 +295,78 @@ impl SettingsLayout<'_, '_> {
             return;
         };
         let spacing = *self.spacing;
-        let mut room = spacing.list_room();
-        let mut note_gap = SETTINGS_FONT_PX;
-        if let Ok((Some(text), _)) = self.fonts.get(note)
-            && !text.0.is_empty()
-        {
-            room -= SETTINGS_FONT_PX * 1.2;
-        } else if room < VALUE_PX {
-            note_gap = 0.0;
-            room += SETTINGS_FONT_PX;
-        }
+        let message = matches!(self.fonts.get(note), Ok((Some(text), _)) if !text.0.is_empty());
         let mut layout = frame.clone();
         layout.padding = UiRect::all(px(spacing.inset));
-        layout.row_gap = px(note_gap);
+        layout.row_gap = px(if message { SETTINGS_FONT_PX } else { 0. });
         layout.align_self = AlignSelf::FlexStart;
-        layout.top =
-            px(((spacing.window - spacing.controls_height()) / 2.0).max(spacing.window * 0.01));
+        layout.top = px(((spacing.window - CONTROLS_HEIGHT_PX) / 2.0).max(spacing.window * 0.01));
         layout.max_height = percent(98);
         frame.set_if_neq(layout);
         if column.row_gap != px(spacing.gap) {
             column.row_gap = px(spacing.gap);
         }
-        self.fit_rows(body, room);
+        let note_height = if message {
+            SETTINGS_FONT_PX * (1.0 + 1.2)
+        } else {
+            0.
+        };
+        self.fit_rows(body, spacing.list_room() - note_height);
     }
 
     fn fit_rows(&mut self, body: Entity, room: f32) {
         let gap = self.spacing.gap;
-        let Ok(parts) = self.children.get(body).map(Deref::deref) else {
+        let [_, viewport, footer] = *self.parts(body) else {
+            if let [.., apply, _] = *self.parts(body)
+                && let Ok(mut action) = self.nodes.get_mut(apply)
+                && action.margin.top != px(gap)
+            {
+                action.margin.top = px(gap);
+            }
             return;
         };
-        match *parts {
-            [_, viewport, footer] => {
-                let Ok(&[list]) = self.children.get(viewport).map(Deref::deref) else {
-                    return;
-                };
-                let Ok(rows) = self.children.get(list) else {
-                    return;
-                };
-                let Ok(&[_, _, group]) = self.children.get(rows[0]).map(Deref::deref) else {
-                    return;
-                };
-                let metrics = if self.children.get(group).is_ok_and(|parts| parts.len() == 2) {
-                    let (row, gap) = self.spacing.bindings();
-                    List::new(rows.len(), row, ACTION_HEIGHT_PX, gap, room)
-                } else {
-                    List::new(rows.len(), VALUE_PX, VALUE_PX, gap, room)
-                };
-                self.scroll_list(viewport, list, footer, metrics);
-            }
-            [_, ref rows @ .., apply, back] => {
-                let metrics = List::new(rows.len(), VALUE_PX, VALUE_PX, gap, room);
-                if metrics.limit > 0.0 {
-                    let rows = rows.to_vec();
-                    self.wrap_rows(body, &rows, [apply, back], metrics);
-                } else if let Ok(mut action) = self.nodes.get_mut(apply)
-                    && action.margin.top != px(gap)
-                {
-                    action.margin.top = px(gap);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Display, Audio and Graphics normally have no viewport in the template.
-    fn wrap_rows(&mut self, body: Entity, rows: &[Entity], actions: [Entity; 2], metrics: List) {
-        let mut list = Node::default();
-        let mut view = Node::default();
-        let mut footer = Node::default();
-        metrics.layout(&mut view, &mut list, &mut footer, self.spacing.gap, 0.);
-        let list = self.commands.spawn(list).add_children(rows).id();
-        let viewport = self
-            .commands
-            .spawn((view, Pickable::default()))
-            .add_child(list)
-            .observe(scroll_inline)
-            .id();
-        let selected = self.selected_row(rows);
-        let offset = self.snap.offset(viewport, metrics, 0., selected);
-        self.commands
-            .entity(viewport)
-            .insert(ScrollPosition(Vec2::Y * offset));
-        if let Ok(mut apply) = self.nodes.get_mut(actions[0]) {
-            apply.margin.top = px(0);
-        }
-        let footer = self.commands.spawn(footer).add_children(&actions).id();
-        if offset < metrics.limit {
-            self.commands
-                .entity(footer)
-                .with_child(whole_rows::more_below(-self.spacing.gap));
-        }
-        self.commands.entity(body).add_children(&[viewport, footer]);
-    }
-
-    fn size_list(&mut self, viewport: Entity, list: Entity, footer: Entity, metrics: List) {
-        let Ok([mut view, mut list, mut footer]) =
-            self.nodes.get_many_mut([viewport, list, footer])
-        else {
+        let [list] = *self.parts(viewport) else {
             return;
         };
-        if view.height != px(metrics.view_height(self.snap.snapped))
-            || list.row_gap != px(metrics.gap)
-        {
-            metrics.layout(
-                &mut view,
-                &mut list,
-                &mut footer,
-                self.spacing.gap,
-                self.snap.snapped,
-            );
-        }
-    }
-
-    fn selected_row(&self, rows: &[Entity]) -> Option<usize> {
-        rows.iter().position(|&row| {
-            self.children
-                .get(row)
-                .is_ok_and(|parts| self.outlines.contains(parts[0]))
-        })
-    }
-
-    fn scroll_list(&mut self, viewport: Entity, list: Entity, footer: Entity, metrics: List) {
         let Ok(rows) = self.children.get(list) else {
             return;
         };
-        let selected = self.selected_row(rows);
-        let Ok(mut scroll) = self.scrolls.get_mut(viewport) else {
+        let Some(&first) = rows.first() else { return };
+        let [_, _, group] = *self.parts(first) else {
             return;
         };
-        let offset = if self.snap.previous == Some((viewport, metrics))
-            && self.snap.selected == selected
-            && self.snap.snapped == scroll.y
-        {
-            scroll.y
-        } else {
-            self.snap.offset(viewport, metrics, scroll.y, selected)
-        };
-        if scroll.y != offset {
-            scroll.y = offset;
-        }
-        self.size_list(viewport, list, footer, metrics);
-        let sign = self
-            .children
-            .get(footer)
-            .ok()
-            .and_then(|parts| parts.iter().find(|&child| self.signs.contains(child)));
-        match (sign, offset < metrics.limit) {
-            (None, true) => {
-                self.commands
-                    .entity(footer)
-                    .with_child(whole_rows::more_below(-self.spacing.gap));
+        let height = if self.parts(group).len() == 2 {
+            for &row in rows {
+                if let Ok(mut node) = self.nodes.get_mut(row)
+                    && node.min_height != px(BINDING_PX)
+                {
+                    node.min_height = px(BINDING_PX);
+                    node.height = px(BINDING_PX);
+                }
             }
-            (Some(sign), false) => self.commands.entity(sign).despawn(),
-            _ => {}
+            BINDING_PX
+        } else {
+            VALUE_PX
+        };
+        let fitted = whole_rows::fitting_height(std::iter::repeat_n(height, rows.len()), gap, room);
+        let Ok([mut view, mut column, mut bar]) = self.nodes.get_many_mut([viewport, list, footer])
+        else {
+            return;
+        };
+        if view.height == Val::Auto {
+            self.commands
+                .entity(footer)
+                .with_child((whole_rows::more_below(-gap), SettingsSign(viewport)));
+        }
+        let pad = LIST_CLEARANCE_PX;
+        let size = px(fitted.max(height) + 2.0 * pad);
+        if view.height != size {
+            view.height = size;
+            view.flex_shrink = 0.0;
+            view.margin = UiRect::vertical(px(-pad));
+            column.padding = UiRect::vertical(px(pad));
+            bar.padding = UiRect::ZERO;
+            bar.margin.top = px(gap);
         }
     }
 
@@ -492,16 +396,11 @@ impl SettingsLayout<'_, '_> {
             else {
                 continue;
             };
-            if let &[_, reset] = &controls[..] {
-                let height = px(self.spacing.bindings().0);
-                if line.height != height {
-                    line.height = height;
-                }
-                if let Ok(mut hit) = self.nodes.get_mut(reset)
-                    && hit.height != px(26)
-                {
-                    hit.height = px(26);
-                }
+            if let &[_, reset] = &controls[..]
+                && let Ok(mut hit) = self.nodes.get_mut(reset)
+                && hit.height != px(26)
+            {
+                hit.height = px(26);
             }
             for &control in controls {
                 if let Ok(&[face]) = self.children.get(control).map(Deref::deref)
@@ -572,182 +471,23 @@ impl SettingsLayout<'_, '_> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct List {
-    gap: f32,
-    stride: f32,
-    last_index: usize,
-    height: f32,
-    limit: f32,
-}
+#[derive(Component)]
+struct SettingsSign(Entity);
 
-impl List {
-    fn new(count: usize, row: f32, last: f32, gap: f32, room: f32) -> Self {
-        let stride = row + gap;
-        let total = (count - 1) as f32 * stride + last;
-        let heights = std::iter::repeat_n(row, count - 1).chain([last]);
-        let height = whole_rows::fitting_height(heights, gap, room).max(row);
-        Self {
-            gap,
-            stride,
-            last_index: count - 1,
-            height,
-            limit: total - height,
-        }
-    }
-
-    fn clearance(self, offset: f32) -> (f32, f32) {
-        if self.gap >= LIST_CLEARANCE_PX || self.limit == 0.0 {
-            return (LIST_CLEARANCE_PX, LIST_CLEARANCE_PX);
-        }
-        // A note can force dense Controls to scroll. Clip within the gap
-        // except at the end, where Reset all shifts the first binding up.
-        if offset == self.limit {
-            (ACTION_HEIGHT_PX - DENSE_BINDING_PX, LIST_CLEARANCE_PX)
-        } else if offset == 0.0 {
-            (LIST_CLEARANCE_PX, self.gap)
-        } else {
-            (self.gap, self.gap)
-        }
-    }
-
-    fn view_height(self, offset: f32) -> f32 {
-        let (top, bottom) = self.clearance(offset);
-        self.height + top + bottom
-    }
-
-    fn layout(
-        self,
-        view: &mut Node,
-        list: &mut Node,
-        footer: &mut Node,
-        action_gap: f32,
-        offset: f32,
-    ) {
-        let (top, bottom) = self.clearance(offset);
-        view.flex_direction = FlexDirection::Column;
-        view.flex_shrink = 0.0;
-        view.overflow = Overflow::scroll_y();
-        view.min_height = px(0);
-        view.height = px(self.view_height(offset));
-        view.margin = UiRect::px(0., 0., -top, -bottom);
-        for column in [&mut *list, &mut *footer] {
-            column.flex_direction = FlexDirection::Column;
-            column.flex_shrink = 0.0;
-        }
-        list.row_gap = px(self.gap);
-        footer.row_gap = px(action_gap);
-        list.padding = UiRect::px(0., 0., top, bottom);
-        footer.padding = UiRect::ZERO;
-        footer.margin.top = px(action_gap);
-    }
-
-    fn nearest(self, position: f32) -> f32 {
-        let regular = (position / self.stride).round() * self.stride;
-        if (self.limit - position).abs() <= (regular - position).abs() {
-            self.limit
-        } else {
-            regular.clamp(0.0, self.limit)
-        }
-    }
-}
-
-#[derive(Resource, Default)]
-struct Snap {
-    previous: Option<(Entity, List)>,
-    selected: Option<usize>,
-    snapped: f32,
-    remainder: f32,
-}
-
-impl Snap {
-    fn offset(
-        &mut self,
-        viewport: Entity,
-        list: List,
-        requested: f32,
-        selected: Option<usize>,
-    ) -> f32 {
-        let resized = self.previous.replace((viewport, list)) != Some((viewport, list));
-        let moved = self.selected != selected;
-        self.selected = selected;
-        if resized || moved {
-            self.remainder = 0.0;
-        }
-        // The template writes relative wheel movement before layout and keyboard
-        // reveals after layout. Accumulate sub-row motion only on new input.
-        if resized || requested != self.snapped {
-            let position = if requested <= 0.0 || requested >= list.limit {
-                requested.clamp(0.0, list.limit)
-            } else {
-                (requested + self.remainder).clamp(0.0, list.limit)
-            };
-            self.snapped = list.nearest(position);
-            self.remainder = position - self.snapped;
-        }
-        if (resized || moved)
-            && let Some(index) = selected
-        {
-            let top = index as f32 * list.stride;
-            let bottom = top + list.stride - list.gap;
-            self.snapped = if index >= list.last_index {
-                list.limit
-            } else {
-                self.snapped
-                    .clamp(bottom - list.height, top)
-                    .min(list.limit)
-            };
-        }
-        self.snapped
-    }
-}
-
-// The template reveals keys in PostUpdate after layout. Quantize its request
-// before the next wheel event, without counting the reveal as trackpad input.
-fn snap_reveal(snap: Res<Snap>, mut scrolls: Query<&mut ScrollPosition>) {
-    if let Some((viewport, list)) = snap.previous
-        && let Ok(mut scroll) = scrolls.get_mut(viewport)
-        && scroll.y != snap.snapped
-    {
-        let offset = list.nearest(scroll.y);
-        if scroll.y != offset {
-            scroll.y = offset;
-        }
-    }
-}
-
-fn scroll_inline(
-    mut event: On<PointerScroll>,
-    conversion: Res<MouseScrollPixelsPerLine>,
-    mut views: Query<&mut ScrollPosition>,
+fn show_more_below(
+    views: Query<&ComputedNode>,
+    mut signs: Query<(&SettingsSign, &mut Visibility)>,
 ) {
-    event.propagate(false);
-    if let Ok(mut scroll) = views.get_mut(event.entity) {
-        scroll.y -= event.to_pixels(&conversion).y;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn small_wheel_steps_survive_idle_frames_and_reverse() {
-        let list = List::new(21, BINDING_PX, ACTION_HEIGHT_PX, 12.0, 420.0);
-        let mut snap = Snap::default();
-        let view = Entity::PLACEHOLDER;
-        for expected in [0., 0., 48., 48., 48.] {
-            assert_eq!(snap.offset(view, list, snap.snapped + 10., None), expected);
-            assert_eq!(snap.offset(view, list, expected, None), expected);
-        }
-        assert_eq!(snap.offset(view, list, 8., None), 0.);
-        assert_eq!(list.nearest(576.), 576.);
-        assert_eq!(list.nearest(584.), list.limit);
-        assert_eq!(snap.offset(view, list, 40., None), 48.);
-        assert_eq!(snap.offset(view, list, list.limit, None), 584.);
-        assert_eq!(snap.offset(view, list, 584., Some(12)), 576.);
-        assert_eq!(snap.offset(view, list, 576., Some(20)), 584.);
-        let compact = List::new(21, BINDING_PX, ACTION_HEIGHT_PX, 8., 168.);
-        assert_eq!(snap.offset(view, compact, 0., Some(20)), compact.limit);
+    for (sign, mut visibility) in &mut signs {
+        let Ok(view) = views.get(sign.0) else {
+            continue;
+        };
+        // Layout rounds to whole pixels, so less than one is the end.
+        let below = view.content_size().y - view.size().y - view.scroll_position.y;
+        visibility.set_if_neq(if below >= 1.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
