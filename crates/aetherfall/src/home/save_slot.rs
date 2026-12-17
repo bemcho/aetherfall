@@ -156,7 +156,7 @@ pub fn written_line(job: &SaveJob, result: &Result<(), String>) -> String {
 mod tests {
     use af_cards::pack::builtin_slice;
     use af_home::{
-        save::{save_text, write_save_text},
+        save::{SaveFile, save_text, write_save_text},
         testkit::replay_events,
         time::dusk_of,
         trace::HomeLog,
@@ -192,6 +192,12 @@ mod tests {
         let path = scratch.0.join("save.ron");
         fs::copy(Path::new(STAGED).join(format!("{name}.ron")), &path).unwrap();
         path
+    }
+
+    fn edit_save(path: &Path, edit: impl FnOnce(&mut SaveFile)) {
+        let mut save = read_save(path).unwrap();
+        edit(&mut save);
+        write_save_text(path, &save_text(&save)).unwrap();
     }
 
     #[test]
@@ -239,17 +245,37 @@ mod tests {
     }
 
     #[test]
-    fn a_save_from_other_data_is_set_aside_naming_why() {
-        let scratch = Scratch::new("save-slot-other-data");
+    fn a_save_from_other_rules_that_still_fit_is_loaded_and_left_as_it_was() {
+        let scratch = Scratch::new("save-slot-other-rules");
         let path = staged_copy(&scratch, "gate_planet");
-        let mut save = read_save(&path).unwrap();
-        save.data_hash ^= 1;
-        write_save_text(&path, &save_text(&save)).unwrap();
+        edit_save(&path, |save| save.data_hash ^= 1);
+        let before = fs::read(&path).unwrap();
+        let saved = read_save(&path).unwrap();
+        let (sim, opened) = open_home(&path, true, data(), &setup(), installed()).unwrap();
+        assert_eq!(
+            opened,
+            Opened::Loaded {
+                hash: sim.state_hash()
+            }
+        );
+        assert_eq!(sim.save().state, saved.state);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!scratch.0.join("save.bad.ron").exists());
+    }
+
+    #[test]
+    fn a_save_the_rules_do_not_fit_is_set_aside_naming_why() {
+        let scratch = Scratch::new("save-slot-misfit");
+        let path = staged_copy(&scratch, "gate_planet");
+        edit_save(&path, |save| {
+            save.data_hash ^= 1;
+            save.state.ledger.marks.insert("Lost Mark".into());
+        });
         let (_, opened) = open_home(&path, true, data(), &setup(), installed()).unwrap();
         let Opened::SetAside { reason, .. } = opened else {
             panic!("expected the save set aside, got {opened:?}");
         };
-        assert!(reason.contains("save made with data"), "{reason}");
+        assert!(reason.contains("the save holds Mark Lost Mark"), "{reason}");
         assert!(reason.contains(&path.display().to_string()), "{reason}");
     }
 
