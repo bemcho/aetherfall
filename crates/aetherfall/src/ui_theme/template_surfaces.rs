@@ -396,12 +396,11 @@ impl SettingsLayout<'_, '_> {
             else {
                 continue;
             };
-            if let &[_, reset] = &controls[..] {
-                if let Ok(mut hit) = self.nodes.get_mut(reset)
-                    && hit.height != px(26)
-                {
-                    hit.height = px(26);
-                }
+            if let &[_, reset] = &controls[..]
+                && let Ok(mut hit) = self.nodes.get_mut(reset)
+                && hit.height != px(26)
+            {
+                hit.height = px(26);
             }
             for &control in controls {
                 if let Ok(&[face]) = self.children.get(control).map(Deref::deref)
@@ -483,12 +482,12 @@ fn show_more_below(
         let Ok(view) = views.get(sign.0) else {
             continue;
         };
-        visibility.set_if_neq(
-            if view.scroll_position.y + view.size().y < view.content_size().y {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            },
-        );
+        // Layout rounds to whole pixels, so less than one is the end.
+        let below = view.content_size().y - view.size().y - view.scroll_position.y;
+        visibility.set_if_neq(if below >= 1.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
