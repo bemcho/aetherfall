@@ -127,13 +127,15 @@ pub(crate) fn picture_prepared(
             let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
             (
                 handle.0.id().untyped(),
-                material.map(|m| textures_uploaded(m, &uploaded)),
+                material.map(|m| textures_ready && textures_uploaded(m, &uploaded)),
             )
         } else if let Some(handle) = sky {
             let material = world.resource::<Assets<SkyMaterial>>().get(&handle.0);
             (
                 handle.0.id().untyped(),
-                material.map(|m| m.clouds.as_ref().is_none_or(|image| uploaded(image.id()))),
+                material.map(|m| {
+                    textures_ready && m.clouds.as_ref().is_none_or(|image| uploaded(image.id()))
+                }),
             )
         } else {
             materials_ready = false;
@@ -141,15 +143,15 @@ pub(crate) fn picture_prepared(
         };
         if let Some(uploaded) = textures {
             materials_ready = materials_ready && material_ready(id);
-            textures_ready &= uploaded;
+            textures_ready = uploaded;
         } else {
             materials_ready = false;
         }
     }
     [
-        ("meshes on the graphics card", meshes_ready),
-        ("materials on the graphics card", materials_ready),
-        ("textures on the graphics card", textures_ready),
+        ("meshes", meshes_ready),
+        ("materials", materials_ready),
+        ("textures", textures_ready),
     ]
 }
 

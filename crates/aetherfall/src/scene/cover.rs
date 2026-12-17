@@ -495,10 +495,7 @@ mod tests {
         let (mesh, material) = (mesh.0.id(), handle.0.id());
         extract_ready(world);
         check_picture(world, || true, |_| true, |id| id != mesh, |_| true);
-        assert_eq!(
-            world.get::<Cover>(cover).unwrap().missing,
-            ["meshes on the graphics card"]
-        );
+        assert_eq!(world.get::<Cover>(cover).unwrap().missing, ["meshes"]);
         check_picture(
             world,
             || true,
@@ -506,10 +503,7 @@ mod tests {
             |_| true,
             |id| id != material.untyped(),
         );
-        assert_eq!(
-            world.get::<Cover>(cover).unwrap().missing,
-            ["materials on the graphics card"]
-        );
+        assert_eq!(world.get::<Cover>(cover).unwrap().missing, ["materials"]);
         let texture = world.resource_mut::<Assets<Image>>().add(Image::default());
         world
             .resource_mut::<Assets<StandardMaterial>>()
@@ -517,10 +511,7 @@ mod tests {
             .unwrap()
             .normal_map_texture = Some(texture.clone());
         check_picture(world, || true, |id| id != texture.id(), |_| true, |_| true);
-        assert_eq!(
-            world.get::<Cover>(cover).unwrap().missing,
-            ["textures on the graphics card"]
-        );
+        assert_eq!(world.get::<Cover>(cover).unwrap().missing, ["textures"]);
         check_picture(world, || false, |_| true, |_| true, |_| true);
         assert_eq!(world.get::<Cover>(cover).unwrap().missing, ["pipelines"]);
         extract_ready(world);
@@ -613,7 +604,7 @@ mod tests {
         assert!(entities::<Cover>(app.world_mut()).is_empty());
     }
 
-    fn expire_and_read_log(app: &mut App, scratch: &Scratch) -> String {
+    fn expire_and_read_log<T: Component>(app: &mut App, scratch: &Scratch) -> String {
         use bevy::{
             ecs::schedule::SingleThreadedExecutor,
             log::tracing_subscriber::{self, util::SubscriberInitExt},
@@ -632,7 +623,10 @@ mod tests {
         let last = Duration::from_millis(1);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(LIMIT - last));
         app.update();
-        assert_eq!(entities::<Cover>(app.world_mut()).len(), 1);
+        let [cover] = entities::<Cover>(app.world_mut())[..] else {
+            panic!("expected one cover just before expiry");
+        };
+        assert!(app.world().get::<T>(cover).is_some());
         app.insert_resource(TimeUpdateStrategy::ManualDuration(last));
         app.update();
         assert!(entities::<Cover>(app.world_mut()).is_empty());
@@ -656,7 +650,7 @@ mod tests {
         extract_ready(app.world_mut());
         extract_ready(app.world_mut());
         app.world_mut().resource_mut::<Time<Virtual>>().pause();
-        let lines = expire_and_read_log(&mut app, &scratch);
+        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch);
         assert!(app.world().resource::<PictureReady>().0.is_empty());
         assert_warning(
             &lines,
@@ -669,7 +663,7 @@ mod tests {
     fn unchecked_cover_expires_without_guessing_what_was_missing() {
         let scratch = Scratch::new("cover-unchecked");
         let mut app = home::live_home_app(&scratch, mock_renderer);
-        let lines = expire_and_read_log(&mut app, &scratch);
+        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch);
         assert_warning(&lines, "Home loading cover expired after 3s: 0 frames");
     }
 
@@ -683,7 +677,7 @@ mod tests {
         extract_ready(world);
         assert!(!entities::<PendingAtlas>(world).is_empty());
         check_picture(world, || false, |id| id != atlas.id(), |_| false, |_| true);
-        let lines = expire_and_read_log(&mut app, &scratch);
+        let lines = expire_and_read_log::<Cover>(&mut app, &scratch);
         assert_warning(
             &lines,
             "Battle loading cover expired after 3s: 2 frames, waiting for deck texture, deck plates, pipelines",
