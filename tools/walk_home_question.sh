@@ -23,8 +23,8 @@ save="$out/home-question-save.ron"
 # Screen points at 1280x720, as X:Y. The Table is seen from table.ron's opening camera, and a click
 # on it picks the footprint on the deck under the pointer, not the label above it (pick.rs).
 tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 398 to 402, below its label
-weather_tag=898:251       # Expected first button x 743-1053, y 235-267 (tree_wall.rs layout test)
-tile_x=898 tile_y=212     # Expected title x 743-1053, y 202-223, above the buttons
+weather_tag=890:258       # tree_wall.rs spawn_open_question: the first tag button, x 741-1043, y 242-274
+tile_x=900 tile_y=226     # tree_wall.rs spawn_question_lines: the tile's subtitle, above its tags
 hall_x=584 hall_y=416     # table.ron BenchHall(0): its footprint's centre, rows 392 to 442, below the panel's end at 370
 lead_2_pick=874:495       # library.rs spawn_lead: the right column's button, y 473-517
 leads_close=640:543       # library.rs spawn_card_footer: the full-width button, y 521-565
