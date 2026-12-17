@@ -22,8 +22,6 @@ use crate::{
     home::{self, HomeMode},
 };
 
-const LIMIT: Duration = Duration::from_secs(3);
-
 #[derive(Component)]
 pub(super) struct Cover {
     view: View,
@@ -37,9 +35,10 @@ pub(super) struct Cover {
 impl Cover {
     fn expiry_message(&self) -> String {
         let view = self.view.name();
+        let limit = self.view.limit();
         let frames = self.frames;
         let unit = if frames == 1 { "frame" } else { "frames" };
-        let mut message = format!("{view} loading cover expired after {LIMIT:?}: {frames} {unit}");
+        let mut message = format!("{view} loading cover expired after {limit:?}: {frames} {unit}");
         if frames > 0 {
             message.push_str(", waiting for ");
             if self.missing.is_empty() {
@@ -66,6 +65,14 @@ impl View {
         match self {
             Self::Home => "Home",
             Self::Battle => "Battle",
+        }
+    }
+
+    fn limit(self) -> Duration {
+        match self {
+            // 10 s is an estimate. The longest Home start seen was still incomplete at 4.2 s.
+            Self::Home => Duration::from_secs(10),
+            Self::Battle => Duration::from_secs(3),
         }
     }
 
@@ -152,7 +159,7 @@ fn expire(
     covers: Query<(Entity, &Cover)>,
 ) {
     for (entity, cover) in &covers {
-        if time.elapsed() - cover.started >= LIMIT {
+        if time.elapsed() - cover.started >= cover.view.limit() {
             warn!("{}", cover.expiry_message());
             if cover.view == View::Home {
                 cover.view.shown(time.elapsed() - cover.started, *mode);
@@ -333,7 +340,7 @@ mod tests {
                 .single(world)
                 .unwrap()
                 .expiry_message(),
-            "Home loading cover expired after 3s: 5 frames, waiting for one more frame"
+            "Home loading cover expired after 10s: 5 frames, waiting for one more frame"
         );
 
         app.update();
@@ -604,7 +611,11 @@ mod tests {
         assert!(entities::<Cover>(app.world_mut()).is_empty());
     }
 
-    fn expire_and_read_log<T: Component>(app: &mut App, scratch: &Scratch) -> String {
+    fn expire_and_read_log<T: Component>(
+        app: &mut App,
+        scratch: &Scratch,
+        limit: Duration,
+    ) -> String {
         use bevy::{
             ecs::schedule::SingleThreadedExecutor,
             log::tracing_subscriber::{self, util::SubscriberInitExt},
@@ -621,7 +632,7 @@ mod tests {
             .with_writer(fs::File::create(&log).unwrap())
             .set_default();
         let last = Duration::from_millis(1);
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(LIMIT - last));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(limit - last));
         app.update();
         let [cover] = entities::<Cover>(app.world_mut())[..] else {
             panic!("expected one cover just before expiry");
@@ -650,21 +661,21 @@ mod tests {
         extract_ready(app.world_mut());
         extract_ready(app.world_mut());
         app.world_mut().resource_mut::<Time<Virtual>>().pause();
-        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch);
+        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch, Duration::from_secs(10));
         assert!(app.world().resource::<PictureReady>().0.is_empty());
         assert_warning(
             &lines,
-            "Home loading cover expired after 3s: 2 frames, waiting for first dawn",
+            "Home loading cover expired after 10s: 2 frames, waiting for first dawn",
         );
-        assert!(lines.contains("Home shown after 3000 ms"));
+        assert!(lines.contains("Home shown after 10000 ms"));
     }
 
     #[test]
     fn unchecked_cover_expires_without_guessing_what_was_missing() {
         let scratch = Scratch::new("cover-unchecked");
         let mut app = home::live_home_app(&scratch, mock_renderer);
-        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch);
-        assert_warning(&lines, "Home loading cover expired after 3s: 0 frames");
+        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch, Duration::from_secs(10));
+        assert_warning(&lines, "Home loading cover expired after 10s: 0 frames");
     }
 
     #[test]
@@ -677,7 +688,7 @@ mod tests {
         extract_ready(world);
         assert!(!entities::<PendingAtlas>(world).is_empty());
         check_picture(world, || false, |id| id != atlas.id(), |_| false, |_| true);
-        let lines = expire_and_read_log::<Cover>(&mut app, &scratch);
+        let lines = expire_and_read_log::<Cover>(&mut app, &scratch, Duration::from_secs(3));
         assert_warning(
             &lines,
             "Battle loading cover expired after 3s: 2 frames, waiting for deck texture, deck plates, pipelines",
