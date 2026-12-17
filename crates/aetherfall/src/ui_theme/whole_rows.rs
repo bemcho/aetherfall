@@ -86,16 +86,31 @@ pub(crate) fn bottom_fade(viewport: Entity, inset: f32, bottom: f32) -> impl Bun
     )
 }
 
-/// Fade the surfaces, but stop the ink at the last complete line in each
-/// column. Bevy refreshes inherited clips every layout, including at the end.
+/// Shows the fade while anything lies below. Runs after layout and before visibility is
+/// propagated, so it is right in the same frame.
 pub(crate) fn show_fade(
-    mut fades: Query<(
-        &BottomFade,
-        &UiGlobalTransform,
-        &ComputedNode,
-        &mut Visibility,
-    )>,
+    mut fades: Query<(&BottomFade, &ComputedNode, &mut Visibility)>,
     views: Query<&ComputedNode>,
+) {
+    for (fade, strip, mut visibility) in &mut fades {
+        let Ok(view) = views.get(fade.0) else {
+            continue;
+        };
+        let remaining = view.content_size().y - view.size().y - view.scroll_position.y;
+        let wanted = if remaining <= 0.5 || view.size().y < strip.size().y {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        visibility.set_if_neq(wanted);
+    }
+}
+
+/// Stops the ink at the last complete line above the fade, in each column. Runs after
+/// `UiSystems::PostLayout`, where Bevy refreshes the inherited clips. The game propagates
+/// visibility before that set, so this cannot also decide whether the fade shows.
+pub(crate) fn cut_ink_at_fade(
+    fades: Query<(&BottomFade, &UiGlobalTransform, &ComputedNode, &Visibility)>,
     children: Query<&Children>,
     mut texts: Query<(
         &TextLayoutInfo,
@@ -104,16 +119,10 @@ pub(crate) fn show_fade(
         &mut CalculatedClip,
     )>,
 ) {
-    for (fade, centre, strip, mut visibility) in &mut fades {
-        let Ok(view) = views.get(fade.0) else {
-            continue;
-        };
-        let remaining = view.content_size().y - view.size().y - view.scroll_position.y;
-        if remaining <= 0.5 || view.size().y < strip.size().y {
-            visibility.set_if_neq(Visibility::Hidden);
+    for (fade, centre, strip, visibility) in &fades {
+        if *visibility == Visibility::Hidden {
             continue;
         }
-        visibility.set_if_neq(Visibility::Inherited);
         let edge = centre.translation.y - strip.size().y / 2.;
         for child in children.iter_descendants(fade.0) {
             let Ok((layout, at, node, mut clip)) = texts.get_mut(child) else {

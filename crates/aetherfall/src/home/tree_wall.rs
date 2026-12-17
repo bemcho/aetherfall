@@ -11,6 +11,7 @@ use af_home::{
     sim::HomeSim,
 };
 use bevy::{
+    camera::visibility::VisibilitySystems,
     ecs::system::SystemParam,
     input::mouse::MouseScrollPixelsPerLine,
     picking::{hover::HoverMap, pointer::PointerId},
@@ -296,9 +297,14 @@ pub fn add_tree_wall(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            whole_rows::show_fade
-                .after(UiSystems::PostLayout)
-                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            (
+                whole_rows::show_fade
+                    .after(UiSystems::Layout)
+                    .before(VisibilitySystems::VisibilityPropagate),
+                whole_rows::cut_ink_at_fade
+                    .after(UiSystems::PostLayout)
+                    .after(whole_rows::show_fade),
+            ),
         )
         .add_systems(
             Update,
@@ -1240,12 +1246,14 @@ mod tests {
             mouse::{MouseScrollUnit, MouseWheel},
             touch::TouchPhase,
         },
+        input_focus::InputFocusPlugin,
         picking::{
             backend::HitData,
             events::{Pointer, PointerState},
             pointer::Location,
         },
         ui::UiGlobalTransform,
+        ui_widgets::MenuPlugin,
         window::WindowRef,
     };
     use gt_hud::WorldInput;
@@ -2202,6 +2210,8 @@ mod tests {
     fn laid_out_wall_at(sim: HomeSim, size: UVec2) -> App {
         let mut app = home_app_mounting(sim, |app| {
             add_ui_layout(app);
+            // The game's menus fix the order of visibility and the last layout step.
+            app.add_plugins((InputFocusPlugin, MenuPlugin));
             add_tree_wall(app);
         });
         let screen = open_the_screen(&mut app);
@@ -2436,7 +2446,10 @@ mod tests {
     }
 
     fn whole_line(app: &App, clear: Rect, (part, local): (Entity, Rect)) -> bool {
-        let line = local.translate(bounds(app, part).min);
+        let part_box = bounds(app, part);
+        let mut line = local.translate(part_box.min);
+        // The space where a line wraps may hang past the text's box; it has no ink.
+        line.max.x = line.max.x.min(part_box.max.x);
         let clip = app.world().get::<CalculatedClip>(part).unwrap();
         clear.contains(line.min)
             && clear.contains(line.max)
