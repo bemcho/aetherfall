@@ -159,7 +159,7 @@ fn install_ui_theme(
     screen.panel_border = UiTheme::PANEL_BORDER;
     screen.panel_border_width = SURFACE_BORDER_PX;
     // The template derives compact padding and control gaps from this size.
-    screen.font_size = 16.0;
+    screen.font_size = SETTINGS_FONT_PX;
     screen.motion = motion();
     screen.raised = raised(Elevation::Dialog.spec());
     screen.row_gap = ROW_GAP_PX;
@@ -234,6 +234,7 @@ pub const RADIUS_BUTTON_PX: f32 = 7.0; // L34
 pub const PILL_RADIUS: BorderRadius = BorderRadius::MAX; // BRIEF L48 and AC49
 pub const SURFACE_BORDER_PX: f32 = 1.0; // L26, L34
 const ROW_GAP_PX: f32 = 8.0;
+const SETTINGS_FONT_PX: f32 = 16.0;
 const SETTINGS_ROW_PADDING: UiRect = UiRect::axes(Val::Px(14.0), Val::Px(6.0));
 pub(crate) const CONTROL_LABEL_PADDING: UiRect = UiRect::horizontal(Val::Px(20.0));
 pub(crate) const ACTION_HEIGHT_PX: f32 = 44.0;
@@ -1618,7 +1619,7 @@ mod tests {
         parent(app, parent(app, label))
     }
 
-    fn assert_page(app: &mut App, tab: &str, size: UVec2, inset: f32, gap: f32) {
+    fn assert_page(app: &mut App, tab: &str, size: UVec2, inset: f32, gap: f32, tab_gap: f32) {
         assert_selected_tab(app, tab);
         let selected = settings_button(app, tab);
         let tabs = parent(app, selected);
@@ -1651,7 +1652,11 @@ mod tests {
         }
         assert_column_gaps(app, &[apply, back], gap);
         let parts = children_of(app, body);
-        assert_column_gaps(app, parts, gap);
+        assert_eq!(
+            rect_on_screen(app, parts[1]).min.y - tab_line.max.y,
+            tab_gap
+        );
+        assert_column_gaps(app, &parts[1..], gap);
         if matches!(tab, "Controls" | "Game") {
             let viewport = parts[1];
             let list = children_of(app, viewport)[0];
@@ -1678,11 +1683,13 @@ mod tests {
 
     #[test]
     fn settings_tabs_fit_at_both_spacings() {
-        for (size, inset, gap) in [(SCREEN, 24.0, 12.0), (SMALL_SCREEN, 16.0, 8.0)] {
+        for (size, inset, gap, tab_gap) in
+            [(SCREEN, 24.0, 12.0, 24.0), (SMALL_SCREEN, 16.0, 8.0, 8.0)]
+        {
             let scratch = Scratch::new("settings-tabs");
             let (mut app, _) = settings_layout(&scratch, size);
             for tab in ["Display", "Audio", "Graphics", "Controls", "Game"] {
-                assert_page(&mut app, tab, size, inset, gap);
+                assert_page(&mut app, tab, size, inset, gap, tab_gap);
                 if size == SMALL_SCREEN && matches!(tab, "Controls" | "Game") {
                     assert_last_row_reachable(&mut app);
                 }
@@ -1695,11 +1702,11 @@ mod tests {
     fn open_settings_follows_window_height_in_ui_pixels() {
         let scratch = Scratch::new("settings-resize");
         let (mut app, window) = settings_layout(&scratch, SCREEN);
-        assert_page(&mut app, "Display", SCREEN, 24.0, 12.0);
+        assert_page(&mut app, "Display", SCREEN, 24.0, 12.0, 24.0);
         resize_settings(&mut app, window, SMALL_SCREEN);
-        assert_page(&mut app, "Display", SMALL_SCREEN, 16.0, 8.0);
+        assert_page(&mut app, "Display", SMALL_SCREEN, 16.0, 8.0, 8.0);
         resize_settings(&mut app, window, SCREEN);
-        assert_page(&mut app, "Display", SCREEN, 24.0, 12.0);
+        assert_page(&mut app, "Display", SCREEN, 24.0, 12.0, 24.0);
         for (scale, gap) in [(1.5, 12.0), (1.51, 8.0)] {
             app.insert_resource(UiScale(scale));
             app.update();
@@ -1732,7 +1739,7 @@ mod tests {
                 app.world_mut().write_message(RevertDisplay);
             }
             app.update();
-            assert_page(&mut app, "Display", SMALL_SCREEN, 16.0, 8.0);
+            assert_page(&mut app, "Display", SMALL_SCREEN, 16.0, 8.0, 8.0);
         }
     }
 

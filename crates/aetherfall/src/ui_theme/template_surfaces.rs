@@ -13,11 +13,45 @@ use gt_settings::{
 };
 
 use super::{
-    ACTION_TEXT_PX, ButtonLook, ButtonState, DIALOG_INSET_PX, ROW_GAP_PX, SECTION_GAP_PX, dialogs,
-    modal_scrim,
+    ACTION_TEXT_PX, ButtonLook, ButtonState, DIALOG_INSET_PX, ROW_GAP_PX, SECTION_GAP_PX,
+    SETTINGS_FONT_PX, dialogs, modal_scrim,
 };
 
+const ROOMY_MIN_HEIGHT_PX: f32 = 480.0;
+
+#[derive(Resource, Clone, Copy, PartialEq)]
+struct Spacing {
+    inset: f32,
+    gap: f32,
+    scrolling_note_gap: f32,
+    tab_margin_override: Option<Val>,
+}
+
+impl Spacing {
+    const COMPACT: Self = Self {
+        inset: SETTINGS_FONT_PX,
+        gap: ROW_GAP_PX,
+        scrolling_note_gap: ROW_GAP_PX,
+        // Controls and Game need the tab margin's space to show the last row.
+        tab_margin_override: Some(Val::ZERO),
+    };
+
+    fn for_height(height: f32) -> Self {
+        if height >= ROOMY_MIN_HEIGHT_PX {
+            Self {
+                inset: DIALOG_INSET_PX,
+                gap: SECTION_GAP_PX,
+                scrolling_note_gap: SETTINGS_FONT_PX,
+                tab_margin_override: None,
+            }
+        } else {
+            Self::COMPACT
+        }
+    }
+}
+
 pub(super) fn add(app: &mut App) {
+    app.insert_resource(Spacing::COMPACT);
     app.add_systems(PreUpdate, settings_spacing.after(SettingsSystems::Apply));
     app.add_systems(
         PostUpdate,
@@ -36,16 +70,13 @@ fn settings_spacing(
     windows: Query<&Window, With<PrimaryWindow>>,
     scale: Option<Res<UiScale>>,
     mut style: ResMut<ScreenStyle>,
+    mut spacing: ResMut<Spacing>,
 ) {
     let Ok(window) = windows.single() else { return };
     let height = window.height() / scale.map_or(1.0, |scale| scale.0);
-    let gap = if height >= 480.0 {
-        SECTION_GAP_PX
-    } else {
-        ROW_GAP_PX
-    };
-    if style.row_gap != gap {
-        style.row_gap = gap;
+    spacing.set_if_neq(Spacing::for_height(height));
+    if style.row_gap != spacing.gap {
+        style.row_gap = spacing.gap;
     }
 }
 
@@ -175,6 +206,7 @@ fn paint_settings(
 
 #[derive(SystemParam)]
 struct SettingsLayout<'w, 's> {
+    spacing: Res<'w, Spacing>,
     children: Query<'w, 's, &'static Children>,
     nodes: Query<'w, 's, &'static mut Node>,
     fonts: Query<'w, 's, (Option<&'static Text>, &'static mut TextFont)>,
@@ -199,7 +231,7 @@ fn layout_settings(
     let Ok(&[body, note]) = layout.children.get(panel).map(Deref::deref) else {
         return;
     };
-    let Ok(&[tabs, ..]) = layout.children.get(body).map(Deref::deref) else {
+    let Ok(&[tabs, first, ..]) = layout.children.get(body).map(Deref::deref) else {
         return;
     };
     layout.button_text(body, tabs, &style);
@@ -211,7 +243,7 @@ fn layout_settings(
     if confirming_panel.take() == Some(panel) {
         layout.restore_page(panel, body, note, &style, &mut commands);
     }
-    layout.page_spacing(panel, body, tabs, &style);
+    layout.page_spacing(panel, body, tabs, first);
     layout.control_spacing(body, &style);
 }
 
@@ -247,40 +279,41 @@ impl SettingsLayout<'_, '_> {
         }
     }
 
-    fn page_spacing(&mut self, panel: Entity, body: Entity, tabs: Entity, style: &ScreenStyle) {
+    fn page_spacing(&mut self, panel: Entity, body: Entity, tabs: Entity, first: Entity) {
+        let scrolling = self
+            .nodes
+            .get(first)
+            .is_ok_and(|node| node.overflow == Overflow::scroll_y());
         let Ok([mut panel_node, mut body_node, mut tab_line]) =
             self.nodes.get_many_mut([panel, body, tabs])
         else {
             return;
         };
-        let inset = if style.row_gap == SECTION_GAP_PX {
-            DIALOG_INSET_PX
-        } else {
-            style.font_size
-        };
-        let padding = UiRect::all(px(inset));
+        let padding = UiRect::all(px(self.spacing.inset));
         if panel_node.padding != padding {
             panel_node.padding = padding;
         }
         // Leave room for the border on scrolling pages.
-        if panel_node.max_height == percent(100) {
+        if scrolling && panel_node.max_height != percent(98) {
             panel_node.max_height = percent(98);
         }
         // At 400 px the full note gap leaves only 42 px for the 44 px Reset all row.
-        let note_gap = if panel_node.max_height == percent(98) && style.row_gap == ROW_GAP_PX {
-            ROW_GAP_PX
+        let note_gap = if scrolling {
+            self.spacing.scrolling_note_gap
         } else {
-            style.font_size
+            SETTINGS_FONT_PX
         };
         if panel_node.row_gap != px(note_gap) {
             panel_node.row_gap = px(note_gap);
         }
-        // The template reuses the body on resize and adds a second gap below the tabs.
-        if body_node.row_gap != px(style.row_gap) {
-            body_node.row_gap = px(style.row_gap);
+        // The template reuses the body on resize.
+        if body_node.row_gap != px(self.spacing.gap) {
+            body_node.row_gap = px(self.spacing.gap);
         }
-        if tab_line.margin.bottom != Val::ZERO {
-            tab_line.margin.bottom = Val::ZERO;
+        if let Some(margin) = self.spacing.tab_margin_override
+            && tab_line.margin.bottom != margin
+        {
+            tab_line.margin.bottom = margin;
         }
     }
 
