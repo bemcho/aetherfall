@@ -13,7 +13,7 @@ use af_home::{
     events::{
         ChoiceNeeds, EventChoice, EventEffect, ScriptedEvent, most_progress, running_projects,
     },
-    ids::{BenchId, ProjectId},
+    ids::{BenchId, PerFaction, ProjectId},
     jobs::{self, JobChoice},
     ledger::{
         Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Project, Rider, TallyLine,
@@ -361,6 +361,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("weighing_not_finished.title", &[]),
     ("weighing_not_finished.button", &[]),
     // M12 Task 11's Call: Nadia's box, the Sealing on the call banner, its hint and button.
+    ("nadia_speaker", &[]),
     ("nadia", &[]),
     ("story_box.continue", &[]),
     ("sealing.0", &["ground"]),
@@ -411,6 +412,22 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("event_effects.nothing", &[]),
     ("echo_line", &[]),
     ("echo_dismiss", &[]),
+    // M18 Task 5's start card, the summary card's added lines and Tallis's box (V2 L1551 to L1553).
+    ("start_card.title", &[]),
+    ("start_card.aims_heading", &[]),
+    ("start_card.first_step", &[]),
+    ("start_card.begin", &[]),
+    ("summary_card.dissents", &["t", "i"]),
+    ("summary_card.hands", &["n"]),
+    ("summary_card.notes", &["n"]),
+    ("summary_card.mark", &["mark"]),
+    ("summary_card.mark_none", &[]),
+    ("summary_card.tally", &["head"]),
+    ("summary_card.tally_none", &[]),
+    ("summary_card.soundings", &["built"]),
+    ("summary_card.quit", &[]),
+    ("tallis_speaker", &[]),
+    ("tallis", &[]),
 ];
 const HUD_LISTS: &[(&str, usize)] = &[
     ("starting_discoveries", 12),
@@ -1851,6 +1868,111 @@ pub fn summary_v3_lines(s: &Summary, pack: Option<&SlicePack>, text: &HomeText) 
     lines
 }
 
+/// The start card's words (V2 L1552): the title, the Aims under their heading, the first step and
+/// the Begin button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartCardText {
+    pub title: String,
+    pub aims_heading: String,
+    pub aims: Vec<String>,
+    pub first_step: String,
+    pub begin: String,
+}
+
+/// The start card with one line for each Aim of `targets`, in the summary's words.
+pub fn start_card_lines(targets: &[(Aim, i64)], text: &HomeText) -> StartCardText {
+    let line = |key: &str| text.line(key).to_owned();
+    StartCardText {
+        title: line("start_card.title"),
+        aims_heading: line("start_card.aims_heading"),
+        aims: targets
+            .iter()
+            .map(|&(aim, target)| aim_label(aim, target, text))
+            .collect(),
+        first_step: line("start_card.first_step"),
+        begin: line("start_card.begin"),
+    }
+}
+
+/// The full summary card's words (V2 L1553, V3 L6060 and L6061).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SummaryText {
+    pub title: String,
+    pub lines: Vec<String>,
+    /// Dr. Tallis's name, then the line they speak.
+    pub tallis: (String, String),
+    /// "Main menu", then "Quit".
+    pub buttons: [String; 2],
+}
+
+/// The summary card: the plain summary's lines, V3's, then the rest of V2's.
+pub fn summary_text(
+    s: &Summary,
+    data: &HomeData,
+    pack: Option<&SlicePack>,
+    text: &HomeText,
+) -> SummaryText {
+    let line = |key: &str| text.line(key).to_owned();
+    SummaryText {
+        title: line("close_title"),
+        lines: [
+            summary_dialog_lines(s, data, text),
+            summary_v3_lines(s, pack, text),
+            summary_more_lines(s, data, text),
+        ]
+        .concat(),
+        tallis: (line("tallis_speaker"), line("tallis")),
+        buttons: [line("main_menu"), line("summary_card.quit")],
+    }
+}
+
+/// The rest of V2's summary (V2 L1553): the Dissents, the player's Hands lost, the Notes, the
+/// Mark, the Tally line and the Soundings.
+pub fn summary_more_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Vec<String> {
+    let count = |key: &str, n: u16| text.line(key).replace("{n}", &n.to_string());
+    let hands_lost = s.hands_lost.get(data.tender.finder);
+    let mut lines = vec![
+        dissents_line(s.dissents, text),
+        count("summary_card.hands", hands_lost),
+        count("summary_card.notes", s.notes_pla),
+        mark_line(s.mark.as_deref(), text),
+    ];
+    lines.extend(tally_lines(s.tally.as_ref(), data, text));
+    lines.push(
+        text.line("summary_card.soundings")
+            .replace("{built}", &s.soundings_built.to_string()),
+    );
+    lines
+}
+
+/// "Dissents: Tidewardens 0, Ironcrown 1".
+fn dissents_line(dissents: PerFaction<u16>, text: &HomeText) -> String {
+    text.line("summary_card.dissents")
+        .replace("{t}", &dissents.tidewardens.to_string())
+        .replace("{i}", &dissents.ironcrown.to_string())
+}
+
+/// "Mark: Open Almanac", or "Mark: none".
+fn mark_line(mark: Option<&str>, text: &HomeText) -> String {
+    match mark {
+        Some(mark) => text.line("summary_card.mark").replace("{mark}", mark),
+        None => text.line("summary_card.mark_none").to_owned(),
+    }
+}
+
+/// The Tally Wall's line and the two Tenders under it, or "Tally line: none" for a Month without
+/// a Weighing.
+fn tally_lines(tally: Option<&TallyLine>, data: &HomeData, text: &HomeText) -> Vec<String> {
+    let Some(tally) = tally else {
+        return vec![text.line("summary_card.tally_none").to_owned()];
+    };
+    let words = tally_text(tally, data, text);
+    let head = text
+        .line("summary_card.tally")
+        .replace("{head}", &words.head);
+    vec![head, words.held, words.lost]
+}
+
 /// A card's play name; its id when `pack` does not hold the card.
 pub fn play_name<'a>(id: &'a str, pack: Option<&'a SlicePack>) -> &'a str {
     pack.and_then(|pack| pack.card(id))
@@ -1891,7 +2013,7 @@ fn measure_rows(start: &Measures, end: &Measures, text: &HomeText) -> [String; 3
 fn aim_result_line(a: &AimResult, text: &HomeText) -> String {
     format!(
         "{}: {}, {}",
-        aim_label(a, text),
+        aim_label(a.aim, a.target, text),
         a.value,
         aim_verdict(a, text)
     )
@@ -1899,17 +2021,22 @@ fn aim_result_line(a: &AimResult, text: &HomeText) -> String {
 
 /// "A question asked and answered: met": a yes or no, so it shows no count (V3 L6060).
 fn question_aim_line(a: &AimResult, text: &HomeText) -> String {
-    format!("{}: {}", aim_label(a, text), aim_verdict(a, text))
+    format!(
+        "{}: {}",
+        aim_label(a.aim, a.target, text),
+        aim_verdict(a, text)
+    )
 }
 
-fn aim_label(a: &AimResult, text: &HomeText) -> String {
-    let key = match a.aim {
+/// "Hearth 58 or more": what an Aim asks for, on the start card and the summary.
+fn aim_label(aim: Aim, target: i64, text: &HomeText) -> String {
+    let key = match aim {
         Aim::Hearth => "aim_hearth",
         Aim::Guard => "aim_guard",
         Aim::Purse => "aim_purse",
         Aim::Question => "aim_question",
     };
-    text.line(key).replace("{n}", &a.target.to_string())
+    text.line(key).replace("{n}", &target.to_string())
 }
 
 fn aim_verdict<'a>(a: &AimResult, text: &'a HomeText) -> &'a str {
@@ -2120,7 +2247,7 @@ mod tests {
         covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
         hud_model::alert_for,
         layout::builtin_table,
-        library::question_homes::{ask, day16},
+        library::question_homes::{after_the_proof, ask, day16},
     };
     use af_cards::testkit::test_pack;
     use af_home::{
@@ -3301,7 +3428,7 @@ mod tests {
         );
         assert_eq!(
             card.cantor,
-            "Long Count is weighed. The Tidewardens hold the Say: People. The Season Board stands for 30 days. Ironcrown's Tender is cut beside it, in shallower letters. Nothing on the wall is ever taken down."
+            "Long Count is weighed. The Tidewardens hold the Say: People. The Season Board stands for 30 days. The Tender of the Ironcrown is cut beside it, in shallower letters. Nothing on the wall is ever taken down."
         );
     }
 
@@ -3802,6 +3929,263 @@ mod tests {
         let t = HomeText::builtin().unwrap();
         let lines = summary_v3_lines(&answered_summary(), None, &t);
         assert_eq!(lines[1], "Sealed for next Month: test:w1");
+    }
+
+    /// `sim`'s summary once its Month has run to the close and been closed.
+    fn closed_summary(mut sim: HomeSim) -> Summary {
+        testkit::run_to_close(&mut sim);
+        testkit::act_accepted(&mut sim, HomeAction::CloseMonth);
+        sim.summary().expect("the Month is closed")
+    }
+
+    /// A People Say the Tidewardens carry 1,050 to 450, losing 2 Hands to the Ironcrown's 3, and a
+    /// question proved on the test pack.
+    fn won_month() -> Summary {
+        closed_summary(after_the_proof(test_pack()))
+    }
+
+    /// The Ironcrown win a People Tender as a Weighed close, so Science stands; no question asked.
+    fn lost_month() -> Summary {
+        let mut sim = testkit::home();
+        testkit::to_covenant(&mut sim, Area::People, testkit::report_c());
+        closed_summary(sim)
+    }
+
+    /// Long Count never assigned: no Tender, so no Weighing and no covenant.
+    fn month_without_a_weighing() -> Summary {
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        closed_summary(sim)
+    }
+
+    #[test]
+    fn the_start_card_lists_four_aims_with_the_data_targets() {
+        let targets = [
+            (Aim::Hearth, 58),
+            (Aim::Guard, 60),
+            (Aim::Purse, 300),
+            (Aim::Question, 1),
+        ];
+        assert_eq!(
+            start_card_lines(&targets, &HomeText::builtin().unwrap()),
+            StartCardText {
+                title: "The Month begins".into(),
+                aims_heading: "Aims for the dawn of day 46".into(),
+                aims: vec![
+                    "Hearth 58 or more".into(),
+                    "Guard 60 or more".into(),
+                    "300 Aether in the purse".into(),
+                    "A question asked and answered".into(),
+                ],
+                first_step:
+                    "First: pick up Long Count on the tree wall and drop it on Bench 1's hall."
+                        .into(),
+                begin: "Begin".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_summary_lines_are_m14s_then_m16s_then_m18s() {
+        let (s, data, t) = (
+            won_month(),
+            HomeData::builtin().unwrap(),
+            HomeText::builtin().unwrap(),
+        );
+        let pack = test_pack();
+        assert_eq!(
+            summary_text(&s, &data, Some(&pack), &t).lines,
+            [
+                summary_dialog_lines(&s, &data, &t),
+                summary_v3_lines(&s, Some(&pack), &t),
+                summary_more_lines(&s, &data, &t),
+            ]
+            .concat()
+        );
+    }
+
+    #[test]
+    fn the_win_month_adds_v2s_remaining_lines() {
+        let (s, data, t) = (
+            won_month(),
+            HomeData::builtin().unwrap(),
+            HomeText::builtin().unwrap(),
+        );
+        assert_eq!(
+            summary_more_lines(&s, &data, &t),
+            [
+                "Dissents: Tidewardens 0, Ironcrown 1",
+                "Hands lost to the storm: 2",
+                "Notes: PLA 3",
+                "Mark: Open Almanac",
+                "Tally line: Year 340, Month 1, day 15: Long Count, Carried, 1,050 to 450",
+                "Tidewardens: People, Season Board",
+                "Ironcrown: Science, Season Tables",
+                "Soundings built: 0 of 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_summary_card_has_its_title_tallis_and_two_buttons() {
+        let data = HomeData::builtin().unwrap();
+        let card = summary_text(&won_month(), &data, None, &HomeText::builtin().unwrap());
+        assert_eq!(card.title, "The Month closes");
+        assert_eq!(
+            card.tallis,
+            (
+                "Dr. Imre Tallis".to_owned(),
+                // V2 L6203
+                "Under the plaster of the Tally Wall, Dr. Tallis has found older names.".to_owned()
+            )
+        );
+        assert_eq!(card.buttons, ["Main menu", "Quit"]);
+    }
+
+    #[test]
+    fn a_month_with_no_question_has_no_sealed_line() {
+        let data = HomeData::builtin().unwrap();
+        let lines = summary_text(&lost_month(), &data, None, &HomeText::builtin().unwrap()).lines;
+        assert!(!lines.iter().any(|l| l.starts_with("Sealed")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("300 Aether in the purse: ")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_month_without_a_weighing_reads_none_on_the_card() {
+        let data = HomeData::builtin().unwrap();
+        assert_eq!(
+            summary_more_lines(
+                &month_without_a_weighing(),
+                &data,
+                &HomeText::builtin().unwrap()
+            ),
+            [
+                "Dissents: Tidewardens 0, Ironcrown 0",
+                "Hands lost to the storm: 0",
+                "Notes: PLA 0",
+                "Mark: none",
+                "Tally line: none",
+                "Soundings built: 0 of 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_story_box_fits_and_names_its_speaker() {
+        // Architect's call A18-5: the 60 words V3 L6008 allows a lead.
+        const STORY_BOX_MAX_WORDS: usize = 60;
+        let t = HomeText::builtin().unwrap();
+        // The longest value each placeholder can take.
+        let longest = [
+            ("discovery", "Long Count"),
+            ("holder", "Tidewardens"),
+            ("other", "Tidewardens"),
+            ("area", "Science"),
+            ("use", "Season Tables"),
+            ("days", "30"),
+        ];
+        for key in ["nadia", "cantor.weighed", "cantor.unweighed", "tallis"] {
+            let spoken = filled(&t, key, &longest);
+            assert!(!spoken.contains('{'), "{key}: {spoken}");
+            let words = spoken.split_whitespace().count();
+            assert!(words <= STORY_BOX_MAX_WORDS, "{key}: {words} words");
+        }
+        for speaker in ["nadia_speaker", "say_card.cantor_name", "tallis_speaker"] {
+            assert!(!t.line(speaker).is_empty(), "{speaker}");
+        }
+    }
+
+    #[test]
+    fn no_cantor_line_puts_a_possessive_on_a_placeholder() {
+        let t = HomeText::builtin().unwrap();
+        for key in ["cantor.weighed", "cantor.unweighed"] {
+            assert!(!t.line(key).contains("}'s"), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_m18_templates_have_exactly_their_placeholders() {
+        let t = HomeText::builtin().unwrap();
+        let templates: [(&str, &[&str]); 17] = [
+            ("nadia_speaker", &[]),
+            ("tallis_speaker", &[]),
+            ("tallis", &[]),
+            ("start_card.title", &[]),
+            ("start_card.aims_heading", &[]),
+            ("start_card.first_step", &[]),
+            ("start_card.begin", &[]),
+            (
+                "cantor.weighed",
+                &["discovery", "holder", "area", "use", "days", "other"],
+            ),
+            ("summary_card.dissents", &["t", "i"]),
+            ("summary_card.hands", &["n"]),
+            ("summary_card.notes", &["n"]),
+            ("summary_card.mark", &["mark"]),
+            ("summary_card.mark_none", &[]),
+            ("summary_card.tally", &["head"]),
+            ("summary_card.tally_none", &[]),
+            ("summary_card.soundings", &["built"]),
+            ("summary_card.quit", &[]),
+        ];
+        for (key, placeholders) in templates {
+            t.validate_line(key, placeholders)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    #[test]
+    fn no_home_text_speaks_of_death() {
+        // The game says "lost" (V1 tone guardrail 4).
+        const WORDS_OF_DEATH: [&str; 9] = [
+            "die", "dies", "died", "dead", "death", "kill", "killed", "kills", "blood",
+        ];
+        for (key, entry) in &HomeText::builtin().unwrap().entries {
+            let text = entry.text.to_lowercase();
+            for word in text.split(|c: char| !c.is_alphabetic()) {
+                assert!(!WORDS_OF_DEATH.contains(&word), "{key} says {word:?}");
+            }
+        }
+    }
+
+    /// Run with `--nocapture` to read the lines the owner has still to approve.
+    #[test]
+    fn the_draft_lines_are_listed_for_the_owner() {
+        let t = HomeText::builtin().unwrap();
+        for (key, entry) in t.entries.iter().filter(|(_, entry)| entry.draft) {
+            println!("{key}: {}", entry.text);
+        }
+        for key in [
+            "say_card.cantor_name",
+            "cantor.weighed",
+            "start_card.title",
+            "start_card.aims_heading",
+            "start_card.first_step",
+            "start_card.begin",
+            "summary_card.dissents",
+            "summary_card.notes",
+            "summary_card.mark",
+            "summary_card.tally",
+            "summary_card.tally_none",
+        ] {
+            assert!(t.entry(key).draft, "{key}");
+        }
+        for key in [
+            "nadia_speaker",
+            "tallis_speaker",
+            "tallis",
+            "summary_card.hands",
+            "summary_card.mark_none",
+            "summary_card.soundings",
+            "summary_card.quit",
+        ] {
+            assert!(!t.entry(key).draft, "{key}");
+        }
     }
 
     #[test]
