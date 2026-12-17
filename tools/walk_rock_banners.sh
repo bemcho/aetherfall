@@ -269,31 +269,8 @@ if [ "${0##*/}" = launch-rock-banners ]; then
     export XDG_CACHE_HOME="$out/cache" XDG_STATE_HOME="$out/state" XDG_RUNTIME_DIR="$out/runtime"
     printf '%s\n' "M019 ordinary Rock City launch on $DISPLAY with $settings"
 
-    # The walker publishes watch.jpg atomically from the same private window as
-    # the timed PNGs. Its waitlog step bounds this probe and stops the walk on a
-    # blank window. The probe exits as soon as the Table is visible.
-    python3 -u -B - "$out/watch.jpg" "$visual_ready" <<'PY' &
-import sys
-import time
-
-from PIL import Image
-
-preview, marker = sys.argv[1:]
-while True:
-    try:
-        with Image.open(preview, formats=("JPEG",)) as frame:
-            width, height = frame.size
-            # Sample the starting Table between the HUD and the foreground.
-            # A broad swath of geometry passes even with grey fallback surfaces.
-            table = frame.crop((width // 4, height // 5, 3 * width // 4, 3 * height // 5))
-            lit_pixels = sum(table.convert("L").histogram()[64:])
-            if lit_pixels * 20 >= table.width * table.height:  # At least 5% of the crop.
-                print(marker)
-                break
-    except FileNotFoundError:
-        pass  # The walker starts publishing after splash closure and X11 discovery.
-    time.sleep(0.25)
-PY
+    # The walker's waitlog bounds the probe and fails on a blank window.
+    python3 -B "$tree/tools/wait_for_rock_table.py" "$out" "$visual_ready" &
     probe=$!
     trap 'kill "$probe" 2>/dev/null || true; wait "$probe" 2>/dev/null || true' 0
     # Keep the child in the walker's session and launch the preview alone.

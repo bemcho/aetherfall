@@ -63,16 +63,17 @@ capture() {
     shots="$label $label-home"
     if [ "$label" = skip ]; then
         # F3 changes views only when Pause is closed.
-        steps="sleep:0.3 shot:skip key:Escape:0.1 $home key:F3:0.15 waitlog:Home\sview:\sRock\sCity\sat\stick:30"
+        steps="shot:skip key:Escape:0.1 $home key:F3:0.15 waitlog:Home\sview:\sRock\sCity\sat\stick:30"
     else
-        steps="sleep:1.1 shot:$label waitlog:Splash\s(fading|closed\safter):30 shot:$label-fade $home"
+        steps="shot:$label waitlog:Splash\s(fading|closed\safter):30 shot:$label-fade $home"
         shots="$shots $label-fade"
     fi
     "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" \
-        -r 'Home view: live Home' -i "$steps $quit"
+        -r 'Splash picture shown: ' -i "$steps $quit"
     log="$out/$label.log"
     cp "$out/game.log" "$log"
     grep -Fq "Display settings: file=$settings mode=windowed size=$size window=$size" "$log" &&
+        grep -Fq 'Home view: live Home' "$log" &&
         grep -Fq 'Home news: source set' "$log" && grep -Fxq 'Splash walk clean exit' "$log" ||
         fail "Missing startup or exit evidence in $log"
     if grep -Eq 'Home news: fetch|Agent playtest quit shortcut|reduce motion forced on|no fetch under --agent-playtest| ERROR|panicked at|Splash picture .*failed|Splash picture .*still loading' "$log"; then
@@ -144,8 +145,11 @@ for label, picture in [('rock-city', 'rock-city'), ('oriel-lakes', 'oriel-lakes'
     check_picture(label, picture)
     path = out / f'{label}.log'
     log = path.read_text()
+    picture_shown, = re.finditer(r'Splash picture shown: ([\w-]+)', log)
     shown, = re.finditer(r'Home shown after (\d+) ms', log)
     closed, = re.finditer(r'Splash closed after (\d+) ms: ([\w-]+)', log)
+    if picture_shown[1] != picture or picture_shown.start() >= closed.start():
+        sys.exit(f'Expected {picture} before splash closure in {path}')
     if shown.start() >= closed.start() or closed[2] != picture:
         sys.exit(f'Expected Home followed by {picture} closing in {path}')
     elapsed = int(closed[1])

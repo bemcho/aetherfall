@@ -154,13 +154,15 @@ def wait_for(predicate, seconds):
     return False
 
 
-def publish_watch(color, *, hud=False):
+def publish_watch(color, *, hud=False, seconds_later=0):
     preview = out / "watch.jpg"
     staged = preview.with_suffix(".tmp")
     image = Image.new("RGB", (960, 540), color)
     if hud:
         ImageDraw.Draw(image).rectangle((10, 10, 650, 54), fill="white")
     image.save(staged, format="JPEG")
+    stamp = time.time() + seconds_later
+    os.utime(staged, (stamp, stamp))
     staged.replace(preview)
 
 
@@ -169,6 +171,10 @@ with log.open("w") as stream, subprocess.Popen(
 ) as process:
     ready = options["-r"]
     assert wait_for(lambda: ready in log.read_text(), 4), log.read_text()
+    if fault == "lingering-splash":
+        publish_watch("#ddb570")
+        # Even after half a second the same bright preview is still the splash.
+        assert not wait_for(lambda: marker in log.read_text(), 0.9), log.read_text()
     if fault == "delayed-startup":
         for _ in range(3):
             publish_watch("black")
@@ -180,9 +186,13 @@ with log.open("w") as stream, subprocess.Popen(
     elif fault == "reused-off-watch":
         shutil.copy2(earlier / "watch.jpg", out / "watch.jpg")
     else:
-        publish_watch("#929292")  # The non-BC grey Table is enough to start the walk.
+        # Simulate the next 1 Hz preview without slowing down every fault case.
+        publish_watch("#929292", seconds_later=1)
     # Model the walker's bounded waitlog without spending 30 seconds in the fixture.
     visible = wait_for(lambda: marker in log.read_text(), 2)
+    if visible:
+        # A later walk may reuse this file as stale evidence.
+        (out / "watch.jpg").touch()
     process.communicate(b"\n", timeout=4)
 if process.returncode:
     sys.exit(process.returncode)
@@ -302,7 +312,8 @@ class RockMotionWalkTests(unittest.TestCase):
         job.mkdir()
         factory = root / "factory"
         (self.tree / "tools").mkdir(parents=True)
-        shutil.copyfile(TOOLS / "check_rock_preview.py", self.tree / "tools/check_rock_preview.py")
+        for name in ("check_rock_preview.py", "wait_for_rock_table.py"):
+            shutil.copyfile(TOOLS / name, self.tree / "tools" / name)
         self.write_executable(factory / "integrations/roadside/walk/walk.sh", WALKER)
         self.write_executable(self.base / "aetherfall", BINARY)
         self.env = dict(os.environ, PWQ_TREE=str(self.tree), PWQ_OUT=str(job),
@@ -364,6 +375,10 @@ class RockMotionWalkTests(unittest.TestCase):
             self.assertIn("Pause rooftop plumes: [0, 0] changed pixels", result.stdout)
             self.assertIn("Resumed Home rooftop plumes: [160, 160] changed pixels", result.stdout)
             self.assertIn("Reduced Home rooftop plumes: [0, 0] changed pixels", result.stdout)
+
+    def test_ignores_a_bright_preview_published_just_after_splash_close(self):
+        result, _ = self.walk("lingering-splash", fault_mode="on")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_waits_for_a_rendered_table_after_black_startup_frames(self):
         for mode in ("off", "on"):

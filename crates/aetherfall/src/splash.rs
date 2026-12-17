@@ -104,6 +104,7 @@ pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
             PostUpdate,
             ready.run_if(home_ready).before(SplashSystems::Advance),
         )
+        .add_systems(First, log_picture.run_if(any_with_component::<Splash>))
         .add_systems(Last, (log_fade, log_closed));
     }
 }
@@ -134,6 +135,22 @@ fn ready(
         commands.entity(root).insert(SplashReady);
         for label in &labels {
             commands.entity(label).despawn();
+        }
+    }
+}
+
+// Wait until the frame with the new picture has passed through extraction.
+fn log_picture(
+    name: Res<PictureName>,
+    roots: Query<&Splash>,
+    pictures: Query<(&ChildOf, &ImageNode), Added<ImageNode>>,
+) {
+    for (parent, image) in &pictures {
+        if roots
+            .get(parent.parent())
+            .is_ok_and(|splash| splash.picture == image.image)
+        {
+            debug!("Splash picture shown: {}", name.0);
         }
     }
 }
@@ -560,6 +577,12 @@ pub(crate) mod tests {
             app.update();
             app.update();
             let world = app.world_mut();
+            let (node, transform) = world
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<Caption>>()
+                .single(world)
+                .unwrap();
+            let caption = Rect::from_center_size(transform.translation, node.size());
+            assert!((height - caption.max.y - inset).abs() <= 1.);
             let mut seen = 0;
             for (text, node, transform) in world
                 .query::<(&Text, &ComputedNode, &UiGlobalTransform)>()
