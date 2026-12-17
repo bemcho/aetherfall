@@ -38,6 +38,7 @@ effective = "on" if forced else motion
 (out / "binary-ran").write_text(effective)
 print("Guessed window scale factor: 1")
 print("Home ready" if fault != "match" else "Game ready")
+print("Splash closed after 3100 ms: rock-city")
 logged = "/owner/settings.txt" if fault == "settings-log" else settings
 print(f"Display settings: file={logged} mode=windowed size=1280x720 window=1280x720")
 if forced:
@@ -76,7 +77,7 @@ assert args.pop(0) == "-A", "Rock City needs the walker's private audio server"
 assert len(args) == 12
 options = dict(zip(args[::2], args[1::2], strict=True))
 assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
-assert options["-S"] == "1280x720" and options["-r"] == "Home ready"
+assert options["-S"] == "1280x720" and options["-r"] == "Splash closed after"
 tree = Path(options["-c"])
 assert tree == Path.cwd() == Path(os.environ["PWQ_TREE"])
 tag = options["-t"]
@@ -166,7 +167,7 @@ def publish_watch(color, *, hud=False):
 with log.open("w") as stream, subprocess.Popen(
     launch, env=env, stdin=subprocess.PIPE, stdout=stream,
 ) as process:
-    ready = "Game ready" if fault == "match" else "Home ready"
+    ready = options["-r"]
     assert wait_for(lambda: ready in log.read_text(), 4), log.read_text()
     if fault == "delayed-startup":
         for _ in range(3):

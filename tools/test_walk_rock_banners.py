@@ -68,6 +68,11 @@ def draw_frame(
     os.utime(path, ns=(stamp, stamp))
 
 
+class BannerLaunchTests(unittest.TestCase):
+    def test_watch_frames_start_after_the_splash(self):
+        self.assertIn("-r 'Splash closed after'", SCRIPT.read_text())
+
+
 class BannerWalkReviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

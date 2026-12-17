@@ -95,7 +95,7 @@ while True:
                     print(marker)
                     break
     except FileNotFoundError:
-        pass  # The walker starts publishing after Home ready and X11 discovery.
+        pass  # The walker starts publishing after splash closure and X11 discovery.
     time.sleep(0.25)
 PY
     probe=$!
@@ -215,7 +215,7 @@ run_walk() (
     : > "$started"
     # The game's private XDG runtime has no desktop audio socket. Give each
     # launch its own playback server and require a connected stream via -A.
-    "$walk" -W -A -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
+    "$walk" -W -A -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Splash closed after' \
         -i "$wait_for_table $frame $captures $quit $wait_for_exit" ||
         fail "Rock City motion walker failed in $out"
 

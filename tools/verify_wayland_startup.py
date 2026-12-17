@@ -18,6 +18,7 @@ display.vsync = on
 """
 SOCKET = "wayland-aetherfall"
 HOME_VIEW = "Home view: live Home at tick "
+SPLASH_CLOSED = "Splash closed after"
 BUFFER_REQUEST = re.compile(
     r"\b(?:wl_shm_pool[#@]\d+\.create_buffer|"
     r"zwp_linux_buffer_params_v1[#@]\d+\.create(?:_immed)?|"
@@ -63,6 +64,23 @@ def wait_for_socket(kwin, socket):
     raise RuntimeError("KWin did not create its private Wayland socket. See kwin.log.")
 
 
+def wait_for_home(game, log):
+    deadline = time.monotonic() + 30
+    with log.open("rb") as trace:
+        pending = b""
+        while time.monotonic() < deadline:
+            data = pending + trace.read()
+            if SPLASH_CLOSED.encode() in data:
+                return
+            pending = data[-len(SPLASH_CLOSED):]
+            try:
+                status = game.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                continue
+            raise RuntimeError(f"Aetherfall exited before Home with status {status}.")
+    raise RuntimeError("Splash did not close within 30 seconds. See game.log.")
+
+
 def capture(tree, out, env):
     game_log = out / "game.log"
     compositor = [
@@ -77,12 +95,7 @@ def capture(tree, out, env):
         game_env["BEVY_ASSET_ROOT"] = str(tree)
         game_binary = tree / "target/playtest/aetherfall"
         with logged_child([game_binary], game_log, cwd=tree, env=game_env) as game:
-            try:
-                status = game.wait(timeout=8)
-                outcome = f"Aetherfall exited with status {status}."
-            except subprocess.TimeoutExpired:
-                status = 0
-                outcome = "Aetherfall reached the 8-second capture limit."
+            wait_for_home(game, game_log)
 
     ready = False
     buffers = 0
@@ -95,14 +108,14 @@ def capture(tree, out, env):
             buffer_line = bool(BUFFER_REQUEST.search(line))
             ready |= ready_line
             buffers += buffer_line
-            if ready_line or buffer_line or WINDOW_EVENT.search(line):
+            if ready_line or SPLASH_CLOSED in line or buffer_line or WINDOW_EVENT.search(line):
                 summary.write(line)
         receipt = (
-            f"{outcome} Live Home seen: {ready}. Buffer creation requests: {buffers}."
+            f"Splash closed. Live Home seen: {ready}. Buffer creation requests: {buffers}."
         )
         print(receipt, file=summary)
     print(receipt, flush=True)
-    return 0 if status == 0 and ready and buffers else 1
+    return 0 if ready and buffers else 1
 
 
 def isolated_environment(root):

@@ -797,6 +797,28 @@ mod tests {
     }
 
     #[test]
+    fn releasing_a_splash_skip_over_a_hall_does_not_select_it() {
+        use crate::splash::tests::{advance, loaded_home, uncover};
+
+        let scratch = Scratch::new("splash-hall");
+        let mut app = loaded_home(&scratch);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
+        uncover(&mut app);
+        app.update();
+        let window = test_view(&mut app);
+        let hall = hall_screen_point(&mut app, 0);
+        assert_eq!(*selection(&app), HomeSelection::default());
+        press_left_at(&mut app, window, hall);
+        advance(&mut app, 400);
+        assert!(!crate::splash::tests::has::<gt_splash::Splash>(&mut app));
+        release_left(&mut app);
+        assert_eq!(*selection(&app), HomeSelection::default());
+
+        left_drag(&mut app, window, hall, hall);
+        assert_eq!(selection(&app).benches, [BenchId(0)]);
+    }
+
+    #[test]
     fn a_click_on_bench_1s_hall_selects_bench_1() {
         let scratch = Scratch::new("home-click-bench-1");
         let (mut app, window) = viewed_live_home(&scratch);

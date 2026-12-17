@@ -270,7 +270,7 @@ fn place_caption(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         home::{
@@ -316,7 +316,7 @@ mod tests {
         assert!(has::<Splash>(&mut app));
     }
 
-    fn has<T: Component>(app: &mut App) -> bool {
+    pub(crate) fn has<T: Component>(app: &mut App) -> bool {
         let world = app.world_mut();
         world
             .query_filtered::<(), With<T>>()
@@ -333,17 +333,19 @@ mod tests {
             .unwrap()
     }
 
-    fn loaded_home(scratch: &Scratch) -> App {
+    pub(crate) fn renderer_with_picture(app: &mut App) {
         fn supply_picture(mut roots: Query<&mut Splash>, mut images: ResMut<Assets<Image>>) {
             roots.single_mut().unwrap().picture = images.add(Image::default());
         }
-        home::live_home_app(scratch, |app| {
-            mock_renderer(app);
-            app.add_systems(Startup, supply_picture.after(spawn));
-        })
+        mock_renderer(app);
+        app.add_systems(Startup, supply_picture.after(spawn));
     }
 
-    fn uncover(app: &mut App) {
+    pub(crate) fn loaded_home(scratch: &Scratch) -> App {
+        home::live_home_app(scratch, renderer_with_picture)
+    }
+
+    pub(crate) fn uncover(app: &mut App) {
         let world = app.world_mut();
         let cover = world
             .query_filtered::<Entity, With<Cover>>()
@@ -353,7 +355,7 @@ mod tests {
         world.despawn(cover);
     }
 
-    fn advance(app: &mut App, ms: u64) {
+    pub(crate) fn advance(app: &mut App, ms: u64) {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             ms,
         )));
@@ -550,6 +552,11 @@ mod tests {
                 .unwrap()
                 .resolution
                 .set(width, height);
+            app.world_mut().write_message(bevy::window::WindowResized {
+                window: screen,
+                width,
+                height,
+            });
             app.update();
             app.update();
             let world = app.world_mut();

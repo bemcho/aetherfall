@@ -291,7 +291,7 @@ while True:
                 print(marker)
                 break
     except FileNotFoundError:
-        pass  # The walker starts publishing after Home ready and X11 discovery.
+        pass  # The walker starts publishing after splash closure and X11 discovery.
     time.sleep(0.25)
 PY
     probe=$!
@@ -343,7 +343,7 @@ quit='key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 : > "$started"
-"$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
+"$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Splash closed after' \
     -i "$wait_for_table $frame $home $pause $resume $quit $wait_for_exit" ||
     fail "Rock City banner walker failed in $out"
 

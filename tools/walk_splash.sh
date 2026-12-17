@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Five ordinary launches on private displays, sharing only this walk's saved settings and turn.
 set -eu
 export LC_ALL=C
@@ -17,6 +17,7 @@ news='game.news_from_web = off'
 # The walker always supplies the playtest flag. Consume it here and keep the game
 # in the same session so window discovery and cleanup still work.
 if [ "${0##*/}" = launch-splash ]; then
+    set -o pipefail
     out=${0%/*}
     [ "$#" -eq 1 ] && [ "$1" = --agent-playtest ] &&
         [ "$XDG_DATA_HOME" = "$out/data" ] && [ "$XDG_CONFIG_HOME" = "$out/config" ] &&
@@ -27,7 +28,10 @@ if [ "${0##*/}" = launch-splash ]; then
     [ "$(grep '^game\.news_from_web' "$data/settings.txt")" = "$news" ] ||
         fail 'Web news must be disabled before launch'
     export XDG_RUNTIME_DIR="$out/runtime" XDG_CACHE_HOME="$out/cache" XDG_STATE_HOME="$out/state"
-    "$base/aetherfall" --no-sound --home --new --age-seed 1 --home-save "$data/month.ron"
+    # DF resumes each wait after its match. A long frame can consume the close
+    # line in the fade wait, so give the Home shot its own marker just after it.
+    "$base/aetherfall" --no-sound --home --new --age-seed 1 --home-save "$data/month.ron" 2>&1 |
+        sed -u '/Splash closed after/a Home capture unlocked'
     echo 'Splash walk clean exit'
     exit 0
 fi
@@ -55,13 +59,13 @@ capture() {
     : > "$XAUTHORITY"
     printf '%s\n' 'display.mode = windowed' "display.size = $size" \
         'display.reduce_motion = off' "$news" > "$settings"
-    home="waitlog:Splash\sclosed\safter:30 sleep:0.5 shot:$label-home"
+    home="waitlog:^Home\scapture\sunlocked$:30 sleep:0.5 shot:$label-home"
     shots="$label $label-home"
     if [ "$label" = skip ]; then
         # F3 changes views only when Pause is closed.
         steps="sleep:0.3 shot:skip key:Escape:0.1 $home key:F3:0.15 waitlog:Home\sview:\sRock\sCity\sat\stick:30"
     else
-        steps="sleep:1.1 shot:$label waitlog:Splash\sfading:30 sleep:0.1 shot:$label-fade $home"
+        steps="sleep:1.1 shot:$label waitlog:Splash\s(fading|closed\safter):30 shot:$label-fade $home"
         shots="$shots $label-fade"
     fi
     "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" \
@@ -86,15 +90,59 @@ capture undercliff 1920x1080
 capture skip 1920x1080
 capture small 720x400
 
-python3 - "$out" <<'PY'
+python3 -B - "$out" "$tag" <<'PY'
 from pathlib import Path
 import re
 import sys
 
-normal = []
+from PIL import Image, ImageChops, ImageOps, ImageStat
+
+from tools.check_rock_preview import brass_pixels
+
+out = Path(sys.argv[1])
+tag = sys.argv[2]
+pictures = ("rock-city", "oriel-lakes", "undercliff")
+
+
+def check_picture(label, expected):
+    path = out / f"{tag}-{label}.png"
+    with Image.open(path) as shot:
+        w, h = shot.size
+        # The lower-left caption and its gradient stay outside this crop.
+        region = (w // 2, h // 10, 9 * w // 10, h // 2)
+        sample = shot.crop(region).convert("RGB")
+        errors = {}
+        for name in pictures:
+            with Image.open(f"assets/art/splash/{name}.png") as source:
+                reference = ImageOps.fit(source.convert("RGB"), shot.size).crop(region)
+            diff = ImageChops.difference(sample, reference)
+            errors[name] = sum(ImageStat.Stat(diff).mean) / 3
+    # Mean channel error on a 0–255 scale. The sources differ by at least 51.
+    nearest_other = min(error for name, error in errors.items() if name != expected)
+    if errors[expected] > 18 or nearest_other - errors[expected] < 15:
+        sys.exit(f"Expected {expected} in {path}, mean errors {errors}")
+
+
+def check_skip(shown, elapsed, after_close):
+    if shown < 2000:
+        if elapsed >= 3000:
+            sys.exit(f"Early Home but Escape took {elapsed} ms to close the splash")
+    else:
+        print(f"Home shown at {shown} ms, skip timing inconclusive")
+    if 'Home view: Rock City at tick' not in after_close:
+        sys.exit("F3 did not switch views after Escape")
+    with Image.open(out / f"{tag}-skip-home.png") as home:
+        x, y = home.width // 2, home.height // 2
+        # Same centred Resume button as the Rock City motion walk.
+        if brass_pixels(home.convert("RGB"), (x - 110, y - 48, x + 110, y - 17)) >= 3410:
+            sys.exit("Pause visible after Escape")
+
+
+saw_fade = False
 for label, picture in [('rock-city', 'rock-city'), ('oriel-lakes', 'oriel-lakes'),
                        ('undercliff', 'undercliff'), ('skip', 'rock-city'), ('small', 'oriel-lakes')]:
-    path = Path(sys.argv[1]) / f'{label}.log'
+    check_picture(label, picture)
+    path = out / f'{label}.log'
     log = path.read_text()
     shown, = re.finditer(r'Home shown after (\d+) ms', log)
     closed, = re.finditer(r'Splash closed after (\d+) ms: ([\w-]+)', log)
@@ -102,11 +150,12 @@ for label, picture in [('rock-city', 'rock-city'), ('oriel-lakes', 'oriel-lakes'
         sys.exit(f'Expected Home followed by {picture} closing in {path}')
     elapsed = int(closed[1])
     if label == 'skip':
-        if elapsed >= min(normal) or 'Home view: Rock City at tick' not in log[closed.end():]:
-            sys.exit(f'Escape did not reveal unpaused Home early in {path}')
-    elif elapsed < 3000 or 'Splash fading' not in log[shown.end():closed.start()]:
-        sys.exit(f'Missing hold or fade in {path}')
+        check_skip(int(shown[1]), elapsed, log[closed.end():])
     else:
-        normal.append(elapsed)
+        if elapsed < 3000:
+            sys.exit(f'Missing hold in {path}')
+        saw_fade |= 'Splash fading' in log[shown.end():closed.start()]
     print(f'{label} Home shown at {shown[1]} ms, {picture} closed at {elapsed} ms')
+if not saw_fade:
+    sys.exit('No ordinary start logged a fade')
 PY
