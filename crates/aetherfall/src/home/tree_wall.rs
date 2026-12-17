@@ -545,8 +545,10 @@ fn scroll_columns(
     let height = view.size().y * view.inverse_scale_factor;
     let step = (height - whole_rows::FADE_PX - LINE_PX).max(0.);
     let end = (view.content_size().y * view.inverse_scale_factor - height).max(0.);
-    let delta = event.to_pixels(&conversion).y.clamp(-step, step);
-    scroll.y = (scroll.y.min(end) - delta).clamp(0., end);
+    // All wheel events before the next layout share one step.
+    let offset = view.scroll_position.y * view.inverse_scale_factor;
+    let next = scroll.y.min(end) - event.to_pixels(&conversion).y;
+    scroll.y = next.clamp(offset - step, offset + step).clamp(0., end);
 }
 
 /// The title, Close, the hint and the two hall targets, which stay in view however far the columns
@@ -2442,7 +2444,7 @@ mod tests {
             && clip.contains_point(line.max)
     }
 
-    fn wheel(app: &mut App, unit: MouseScrollUnit, y: f32) {
+    fn queue_wheel(app: &mut App, unit: MouseScrollUnit, y: f32) {
         let window = primary_window(app);
         app.world_mut()
             .write_message(bevy::window::WindowEvent::MouseWheel(MouseWheel {
@@ -2452,20 +2454,21 @@ mod tests {
                 window,
                 phase: TouchPhase::Moved,
             }));
-        app.update();
     }
 
     fn laid_out_offset(app: &App, scroll: Entity) -> f32 {
         let view = app.world().get::<ComputedNode>(scroll).unwrap();
-        view.scroll_position.y
+        view.scroll_position.y * view.inverse_scale_factor
     }
 
     fn read_to(app: &mut App, scroll: Entity, fade: Entity, destination: f32) {
         let mut unread = card_and_field_lines(app);
         let viewport = bounds(app, scroll);
         let strip = bounds(app, fade);
+        let step = viewport.height() - strip.height() - 22.;
         let end = scroll_range(app, scroll);
         let mut offset = laid_out_offset(app, scroll);
+        let mut double = false;
         loop {
             let mut clear = viewport;
             let hidden = app.world().get::<Visibility>(fade) == Some(&Visibility::Hidden);
@@ -2477,10 +2480,16 @@ mod tests {
             if offset == destination {
                 break;
             }
-            wheel(app, MouseScrollUnit::Line, (offset - destination).signum());
+            let direction = (offset - destination).signum();
+            queue_wheel(app, MouseScrollUnit::Line, direction);
+            if double {
+                queue_wheel(app, MouseScrollUnit::Line, direction);
+            }
+            double = !double;
+            app.update();
             let next = laid_out_offset(app, scroll);
             assert!((next - destination).abs() < (offset - destination).abs());
-            assert!((next - offset).abs() <= viewport.height() - strip.height() - 20.);
+            assert!((next - offset).abs() <= step);
             offset = next;
         }
         assert!(
@@ -2503,7 +2512,8 @@ mod tests {
         assert_eq!(laid_out_offset(&app, scroll), 0.);
         read_to(&mut app, scroll, fade, end);
         read_to(&mut app, scroll, fade, 0.);
-        wheel(&mut app, MouseScrollUnit::Pixel, -7.);
+        queue_wheel(&mut app, MouseScrollUnit::Pixel, -7.);
+        app.update();
         assert_eq!(app.world().get::<ScrollPosition>(scroll).unwrap().y, 7.);
     }
 
@@ -2542,7 +2552,8 @@ mod tests {
         }
         let screen = primary_window(&mut app);
         point_at(&mut app, screen, viewport.center());
-        wheel(&mut app, MouseScrollUnit::Line, 1.);
+        queue_wheel(&mut app, MouseScrollUnit::Line, 1.);
+        app.update();
         assert_eq!(
             app.world().get::<ScrollPosition>(scroll).unwrap().y,
             end - 100.
