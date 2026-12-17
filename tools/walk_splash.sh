@@ -51,7 +51,7 @@ launcher="$out/launch-splash"
 install -m 700 -- "$0" "$launcher"
 trap 'rm -f -- "$launcher"' EXIT
 
-quit='sleep:1 at:0:0 key:Escape:0.2 sleep:1 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:2 key:Right:0.2 sleep:1 key:Return:0.2 waitlog:^Splash\swalk\sclean\sexit$:30'
+quit='sleep:1 at:0:0 key:Escape:0.2 sleep:1 key:Down:0.2 sleep:0.5 key:Down:0.2 sleep:0.5 key:Return:0.2 sleep:2 key:Right:0.2 sleep:1 key:Return:0.2 waitlog:^Splash\swalk\sclean\sexit$:30'
 
 capture() {
     label=$1
@@ -61,13 +61,13 @@ capture() {
         'display.reduce_motion = off' "$news" > "$settings"
     # The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
     home="waitlog:^Home\scapture\sunlocked$:30 sleep:0.5 shot:$label-home"
-    shots="$label $label-home"
     if [ "$label" = skip ]; then
-        # F3 changes views only when Pause is closed.
-        steps="shot:skip key:Escape:0.1 $home key:F3:0.15 waitlog:Home\sview:\sRock\sCity\sat\stick:30"
+        # Keep synchronous capture out of the Escape delay. F3 only works with Pause closed.
+        shots="$label-home"
+        steps="key:Escape:0.1 $home key:F3:0.15 waitlog:Home\sview:\sRock\sCity\sat\stick:30"
     else
         steps="shot:$label waitlog:Splash\s(fading|closed\safter):30 shot:$label-fade $home"
-        shots="$shots $label-fade"
+        shots="$label $label-fade $label-home"
     fi
     # The picture log comes one presented frame early. 0.5 s covers frames up to 250 ms.
     "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" \
@@ -145,7 +145,6 @@ def check_skip(duration, ready_delay, after_close):
 saw_fade = False
 for label, picture in [('rock-city', 'rock-city'), ('oriel-lakes', 'oriel-lakes'),
                        ('undercliff', 'undercliff'), ('skip', 'rock-city'), ('small', 'oriel-lakes')]:
-    check_picture(label, picture)
     path = out / f'{label}.log'
     log = path.read_text()
     picture_shown, = re.finditer(r'Splash picture shown after (\d+) ms: ([\w-]+)', log)
@@ -160,6 +159,7 @@ for label, picture in [('rock-city', 'rock-city'), ('oriel-lakes', 'oriel-lakes'
     if label == 'skip':
         check_skip(duration, int(ready[1]) - int(picture_shown[1]), log[closed.end():])
     else:
+        check_picture(label, picture)
         if duration < 3000:
             sys.exit(f'Missing hold or fade in {path}')
         saw_fade |= 'Splash fading' in log[shown.end():closed.start()]

@@ -8,6 +8,14 @@ from PIL import Image, ImageOps
 
 
 class SplashTiming(unittest.TestCase):
+    def test_skip_and_quit_inputs(self):
+        walk = Path(__file__).with_name("walk_splash.sh").read_text()
+        self.assertIn("-r 'Splash picture shown after '", walk)
+        self.assertIn('-i "sleep:0.5 $steps $quit"', walk)
+        self.assertIn('steps="key:Escape:0.1 $home key:F3:', walk)
+        self.assertIn('shots="$label-home"', walk)
+        self.assertIn("key:Down:0.2 sleep:0.5 key:Down:0.2 sleep:0.5 key:Return:", walk)
+
     def test_skip_waits_for_picture_and_home(self):
         walk = Path(__file__).with_name("walk_splash.sh").read_text()
         checker = walk.split("<<'PY'\n")[-1].split("\nPY\n")[0]
@@ -15,8 +23,9 @@ class SplashTiming(unittest.TestCase):
             out = Path(directory)
             for label in ("rock-city", "oriel-lakes", "undercliff", "skip", "small"):
                 name = {"skip": "rock-city", "small": "oriel-lakes"}.get(label, label)
-                with Image.open(f"assets/art/splash/{name}.png") as image:
-                    ImageOps.fit(image, (320, 180)).save(out / f"test-{label}.png")
+                if label != "skip":
+                    with Image.open(f"assets/art/splash/{name}.png") as image:
+                        ImageOps.fit(image, (320, 180)).save(out / f"test-{label}.png")
                 (out / f"{label}.log").write_text(
                     f"Splash picture shown after 200 ms: {name}\n"
                     "Home shown after 1900 ms\nSplash ready after 2000 ms\nSplash fading\n"
@@ -28,10 +37,10 @@ class SplashTiming(unittest.TestCase):
             cases = [
                 # picture, Escape, ready, closed, expected
                 (200, 900, 2000, 3200, "ignored"),
-                (0, 1700, 500, 2100, "skipped"),
+                (0, 600, 500, 1000, "skipped"),
                 (200, 900, 2000, 2400, "skipped"),
-                (0, 1700, 1990, 2650, "skipped"),
-                (0, 904, 2373, 2825, "inconclusive"),  # 113 ms frames
+                (0, 750, 1990, 2650, "skipped"),
+                (0, 565, 2373, 2825, "inconclusive"),  # 113 ms frames
                 (200, 900, 5000, 5400, "inconclusive"),
             ]
             for picture, escape, ready, closed, expected in cases:
