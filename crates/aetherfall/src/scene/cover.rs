@@ -152,6 +152,8 @@ fn check_renderer(
     meshes: Res<RenderAssets<RenderMesh>>,
     materials: Res<ErasedRenderAssets<PreparedMaterial>>,
 ) {
+    // gt_gpu::PipelineBacklog publishes the same count at no fixed point in the frame.
+    // It may still read zero as pipelines queue, so read PipelineCache after the frame ends.
     check_picture(
         &mut main,
         pipelines.waiting_pipelines().next().is_none(),
@@ -492,6 +494,43 @@ mod tests {
         extract_ready(app.world_mut());
         assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
         app.update();
+        extract_ready(app.world_mut());
+        assert!(entities::<HomeCover>(app.world_mut()).is_empty());
+    }
+
+    #[test]
+    fn live_home_reveals_the_table_while_the_hidden_sky_painting_is_unloaded() {
+        let scratch = Scratch::new("cover-home-hidden-sky");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        load_theme_fonts(&mut app);
+        home::reach_tick(&mut app, 1);
+        let world = app.world_mut();
+        home::hold_sky_painting(world);
+        extract_ready(world);
+        assert_eq!(entities::<HomeCover>(world).len(), 1);
+        extract_ready(world);
+        assert!(entities::<HomeCover>(world).is_empty());
+    }
+
+    #[test]
+    fn rock_city_waits_for_the_painting_from_the_first_extraction() {
+        let scratch = Scratch::new("cover-rock-sky");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], mock_renderer);
+        app.update();
+        load_theme_fonts(&mut app);
+        let world = app.world_mut();
+        let painting = home::hold_sky_painting(world);
+        extract_ready(world);
+        extract_ready(world);
+        assert_eq!(entities::<HomeCover>(world).len(), 1);
+
+        world
+            .resource_mut::<Assets<Image>>()
+            .insert(painting, Image::default())
+            .unwrap();
+        app.update();
+        extract_ready(app.world_mut());
+        assert_eq!(entities::<HomeCover>(app.world_mut()).len(), 1);
         extract_ready(app.world_mut());
         assert!(entities::<HomeCover>(app.world_mut()).is_empty());
     }

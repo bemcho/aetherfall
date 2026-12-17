@@ -373,7 +373,32 @@ fn fresh_sky_press(mut keys: MessageReader<KeyboardInput>) -> bool {
     pressed
 }
 
+#[cfg(test)]
+pub(crate) fn hold_sky_painting(world: &mut World) -> AssetId<Image> {
+    use bevy::ecs::system::RunSystemOnce;
+
+    // Live Home normally has no sky. Spawn it in its initial hidden state.
+    if world.query::<&SkyRoot>().iter(world).next().is_none() {
+        world.run_system_once(open_sky).unwrap();
+    }
+    let image = world.resource::<Assets<Image>>().reserve_handle();
+    let id = image.id();
+    world
+        .query::<&mut StormBackdrop>()
+        .single_mut(world)
+        .unwrap()
+        .painting = Some(image);
+    id
+}
+
 pub(in crate::home) fn painting_pending(world: &mut World) -> bool {
+    if !world
+        .query_filtered::<&Visibility, With<SkyRoot>>()
+        .iter(world)
+        .any(|visibility| *visibility != Visibility::Hidden)
+    {
+        return false;
+    }
     world
         .query::<(&StormBackdrop, &MeshMaterial3d<SkyMaterial>)>()
         .iter(world)

@@ -29,6 +29,8 @@ mod art {
     pub(super) mod sky;
     pub(super) mod surface;
 }
+#[cfg(test)]
+pub(crate) use art::sky::hold_sky_painting;
 mod audio;
 pub mod cards;
 pub mod covenant_scene;
