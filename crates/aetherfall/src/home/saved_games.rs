@@ -637,7 +637,11 @@ mod tests {
 
     fn live_home_with(scratch: &Scratch, extra: &[&str], prepare: impl FnOnce(&mut App)) -> App {
         let save = autosave_path(scratch);
-        let args = [&["--home", "--home-save", save.to_str().unwrap()], extra].concat();
+        let args = [
+            &["--home", "--home-save", save.to_str().unwrap()][..],
+            extra,
+        ]
+        .concat();
         let mut app = launch_app_with(scratch, &args, prepare);
         frames(&mut app, 2);
         app
