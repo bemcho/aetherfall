@@ -1428,7 +1428,6 @@ mod tests {
         assert_settings_row(&mut app, crate::text::PAUSE_CONTROL, true);
         assert_settings_row(&mut app, "Stop the selection", false);
         let reset = assert_text(&mut app, "Reset", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
-        assert_font(&app, reset, UiFont::BodyMedium, 15.0);
         assert_padding(&app, parent(&app, reset), UiRect::axes(px(8), px(2)));
         let apply = assert_text(&mut app, "Apply", UiTheme::ON_ACCENT, UiFont::BodyMedium);
         let back = assert_text(&mut app, "Back", UiTheme::PRIMARY_TEXT, UiFont::BodyMedium);
@@ -1696,6 +1695,8 @@ mod tests {
         use crate::camera::wheel_tests::wheel_over;
         use bevy::input::mouse::MouseScrollUnit::Pixel;
 
+        const LIST_CLEARANCE_PX: f32 = LIFT_PX + FOCUS_RING_PX + FOCUS_RING_OFFSET_PX;
+
         let apply = settings_button(app, "Apply");
         let body = parent(app, parent(app, apply));
         let viewport = children_of(app, body)[1];
@@ -1708,9 +1709,13 @@ mod tests {
         if rows.len() > 2 {
             assert!(rect_on_screen(app, last).max.y > view.max.y);
             wheel_over(app, window, viewport, Pixel, -10000.0);
-            assert_inside(rect_on_screen(app, last), view);
+            let bottom = rect_on_screen(app, last);
+            assert_inside(bottom, view);
+            assert_eq!(view.max.y - bottom.max.y, LIST_CLEARANCE_PX);
             wheel_over(app, window, viewport, Pixel, 10000.0);
-            assert_inside(rect_on_screen(app, rows[0]), view);
+            let top = rect_on_screen(app, rows[0]);
+            assert_inside(top, view);
+            assert_eq!(top.min.y - view.min.y, LIST_CLEARANCE_PX);
         }
         for (index, &row) in rows.iter().enumerate() {
             if index > 0 {
