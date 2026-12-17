@@ -9,9 +9,10 @@ the original palette and procedural relief recipes in `palette.py` and
 service output, or paid assets. In particular, it uses no Tripo service or
 credits.
 
-The scripts and generated assets are project-authored content and are covered
-by the repository's MIT license. No third-party attribution is required for
-these files.
+The scripts and generated assets are project-authored content. The scripts are
+covered by the repository's MIT license, the generated assets by
+[LICENSE-ASSETS.md](../../../LICENSE-ASSETS.md). No third-party attribution is
+required for these files.
 
 ## Reproduction
 

@@ -1,0 +1,38 @@
+# Licence of the Aetherfall assets
+
+Copyright (c) 2026 Emil Tomov. All rights reserved, except as stated here.
+
+The code of Aetherfall is under the [MIT License](LICENSE). This file covers the
+assets instead: the models, textures, pictures, icons, music and
+sounds under `assets/`.
+
+## What you may do
+
+- Download and copy the assets together with the game, to play it, build it
+  from source and work on it. This includes forks made for that purpose.
+- Show the assets as they appear in the game in screenshots, videos, streams,
+  reviews and articles, also when you earn money with them.
+
+## What needs written permission first
+
+- Using the assets, or changed versions of them, in another game, product,
+  asset pack or website.
+- Selling them, or offering them for download apart from the game.
+
+To ask, open an issue in this repository.
+
+## What this licence does not cover
+
+- **Code under `assets/`:** shaders and the scripts that build the assets are
+  under the MIT License.
+- **Fonts:** Space Grotesk, Inter and IBM Plex Mono are under the SIL Open Font
+  License 1.1. Their licence files lie in `assets/fonts/`.
+- **Third-party parts:** the FluidR3 sounds used in some music are under the MIT
+  License, see `assets/audio/SOURCES.md`. Any other file whose `SOURCES.md` names
+  another author keeps that author's terms.
+
+Copies that were published earlier under the MIT License keep that licence.
+This file applies to the versions published together with it and to later ones.
+
+The assets are provided "as is", without warranty of any kind. The author is
+not liable for any claim or damage arising from them or their use.
