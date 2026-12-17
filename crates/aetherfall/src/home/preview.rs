@@ -21,10 +21,12 @@ use crate::{
 };
 
 use super::{
-    HomeScene, HomeSystems,
+    HomeMode, HomeScene, HomeSystems,
     driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
     layout::Place,
-    text, views,
+    text,
+    ui_toggle::RockCityView,
+    views,
 };
 
 const PREVIEW_TOP_PX: f32 = 48.0;
@@ -50,8 +52,10 @@ impl Panel {
 }
 
 #[derive(Resource, Default)]
-struct Session {
+pub(super) struct Session {
     selected: Option<Panel>,
+    /// The panel of the view F3 left, which opens again on the way back.
+    set_aside: Option<Panel>,
     open: Option<(Panel, Entity)>,
     advance: &'static str,
 }
@@ -86,6 +90,7 @@ pub(super) fn add(app: &mut App) {
 fn handle_keys(
     keys: Res<ButtonInput<KeyCode>>,
     actions: Res<Actions<Action>>,
+    mode: Res<HomeMode>,
     mut session: ResMut<Session>,
     mut game: ResMut<HomeGame>,
     mut events: MessageWriter<HomeEventMsg>,
@@ -104,7 +109,7 @@ fn handle_keys(
         (true, false, false) => Panel::Home,
         (false, true, false) => Panel::Science,
         (false, false, true) => {
-            if session.selected.is_some() && game.speed != HomeSpeed::Paused {
+            if session.selected.is_some() && !clock_stands(*mode, &game) {
                 let before = game.sim.tick();
                 step_until(&mut game, &mut events, before.saturating_add(TICKS_PER_DAY));
                 if game.sim.tick() > before {
@@ -126,9 +131,20 @@ fn handle_keys(
     info!("{} opened", panel.title());
 }
 
+/// F3 keeps one panel for each view.
+pub(super) fn swap_the_panels(mut session: ResMut<Session>) {
+    let Session {
+        selected,
+        set_aside,
+        ..
+    } = &mut *session;
+    std::mem::swap(selected, set_aside);
+}
+
 fn refresh_panel(
     mut commands: Commands,
     mut session: ResMut<Session>,
+    mode: Res<HomeMode>,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
@@ -139,7 +155,7 @@ fn refresh_panel(
     if session.selected.is_none() && session.open.is_none() {
         return;
     }
-    let advance = advance_hint(&game);
+    let advance = advance_hint(*mode, &game);
     if session.selected == session.open.map(|(panel, _)| panel)
         && !changed
         && session.advance == advance
@@ -156,12 +172,17 @@ fn refresh_panel(
     session.advance = advance;
 }
 
-fn advance_hint(game: &HomeGame) -> &'static str {
+/// The player paused the clock, or F3 shows Rock City over a Month that must not move.
+fn clock_stands(mode: HomeMode, game: &HomeGame) -> bool {
+    mode == HomeMode::Preview || game.speed == HomeSpeed::Paused
+}
+
+fn advance_hint(mode: HomeMode, game: &HomeGame) -> &'static str {
     if game.sim.blocked() {
         "F5 · Advance held"
     } else if game.sim.tick() >= month_end(&game.sim) {
         "F5 · Month ended"
-    } else if game.speed == HomeSpeed::Paused {
+    } else if clock_stands(mode, game) {
         "F5 · Advance paused"
     } else {
         "F5 · Advance one day"
@@ -242,6 +263,7 @@ fn spawn(
             Pickable::IGNORE,
             GlobalZIndex(2),
             HomeScene,
+            RockCityView,
         ))
         .id();
     commands.entity(root).with_children(|parent| {
@@ -626,14 +648,38 @@ mod tests {
 
     use crate::{
         driver::Match,
+        home::live_home_app,
         tests::{FRAME, Scratch, key, launch_app_with, tap},
     };
 
     fn launch(scratch: &Scratch) -> App {
-        let mut app = launch_app_with(scratch, &[], |_| {});
+        let mut app = launch_app_with(scratch, &["--rock-city"], |_| {});
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.update();
         app
+    }
+
+    #[test]
+    fn f3_keeps_one_panel_for_each_view_and_f5_leaves_the_live_month_alone() {
+        let scratch = Scratch::new("preview-f3-panels");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        tap(&mut app, KeyCode::F7);
+        assert_panel(&app, Some(Panel::Home));
+
+        tap(&mut app, KeyCode::F3);
+        assert_panel(&app, None);
+        tap(&mut app, KeyCode::F8);
+        assert_panel(&app, Some(Panel::Science));
+        assert_eq!(session(&app).advance, "F5 · Advance paused");
+        let before = home_sim(&app).state_hash();
+        tap(&mut app, KeyCode::F5);
+        assert_eq!(home_sim(&app).state_hash(), before);
+
+        tap(&mut app, KeyCode::F3);
+        assert_panel(&app, Some(Panel::Home));
+        tap(&mut app, KeyCode::F3);
+        assert_panel(&app, Some(Panel::Science));
     }
 
     fn chord(app: &mut App, keys: &[KeyCode]) {
@@ -696,7 +742,7 @@ mod tests {
     }
 
     fn layout_app(scratch: &Scratch, size: UVec2) -> (App, Entity) {
-        let mut app = launch_app_with(scratch, &[], |app| {
+        let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
             app.add_plugins((
                 WindowPlugin {
                     primary_window: None,

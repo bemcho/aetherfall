@@ -67,7 +67,7 @@ if [ "${0##*/}" = launch-dialog-motion ]; then
     export XDG_RUNTIME_DIR="$out/runtime"
     printf '%s\n' "U025 ordinary launch on $DISPLAY with $settings"
     # Keep the child in the walker's session for window discovery and cleanup.
-    "$binary" || exit "$?"
+    "$binary" --rock-city || exit "$?"
     printf '%s\n' "$clean_exit"
     exit 0
 fi

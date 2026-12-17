@@ -54,6 +54,7 @@ assert Path(os.environ["XDG_DATA_HOME"]) == out / "data"
 assert Path(os.environ["XDG_CONFIG_HOME"]) == out / "config"
 settings = Path(os.environ["XDG_DATA_HOME"]) / "aetherfall/settings.txt"
 settings.parent.mkdir(parents=True, exist_ok=True)
+assert not (settings.parent / "home/save.ron").exists(), "each walk starts a new Month"
 (out / "args.json").write_text(json.dumps(args))
 with (tree / "walks.txt").open("a") as calls:
     calls.write(tag + "\n")
@@ -77,6 +78,9 @@ def trace(size):
     return f"Display settings: file={settings} mode=windowed size={size} window={size}\n"
 
 log = "INFO Agent playtest quit shortcut: F12\nINFO Home ready\n"
+log += "INFO Home view: live Home at tick 0 hash 0123456789abcdef\n"
+if fault == "rock-city":
+    log = log.replace("live Home", "Rock City")
 if fault == "battle":
     log += "INFO Game ready\n"
 if tag == "resize":
@@ -299,11 +303,27 @@ class VerifyResizeTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("observed Display settings:", result.stderr)
 
+    def test_drops_the_month_an_earlier_run_saved(self):
+        for tag in ("resize", "restart"):
+            save = self.output(tag) / "data/aetherfall/home/save.ron"
+            save.parent.mkdir(parents=True)
+            save.write_text("an earlier Month")
+
+        result = self.run_probe()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_rejects_leaving_home_or_failing_to_exit_cleanly(self):
         result = self.run_probe(FAKE_WALK_STAGE="resize", FAKE_WALK_FAULT="battle")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("Expected Home readiness and the F12 quit shortcut", result.stderr)
+        self.assertFalse(self.output("restart").exists())
+
+        result = self.run_probe(FAKE_WALK_STAGE="resize", FAKE_WALK_FAULT="rock-city")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Expected the plain launch to open live Home", result.stderr)
         self.assertFalse(self.output("restart").exists())
 
         result = self.run_probe(FAKE_WALK_STAGE="resize", FAKE_WALK_FAULT="exit")

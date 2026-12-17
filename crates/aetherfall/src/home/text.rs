@@ -395,10 +395,14 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("events.a_job", &[]),
     ("event_effects.pay", &["delta"]),
     ("event_effects.lose", &["job", "bench", "n", "change"]),
+    ("event_effects.lose_one", &["job", "bench", "change"]),
     ("event_effects.lose_none", &[]),
     ("event_effects.gain", &["job", "bench", "n", "change"]),
+    ("event_effects.gain_one", &["job", "bench", "change"]),
     ("event_effects.away", &["bench", "n", "d", "job"]),
+    ("event_effects.away_one", &["bench", "d", "job"]),
     ("event_effects.away_idle", &["bench", "n", "d"]),
+    ("event_effects.away_idle_one", &["bench", "d"]),
     ("event_effects.away_paid", &["away", "delta"]),
     ("event_effects.measure_on", &["measure", "delta", "d"]),
     ("event_effects.measure_until", &["measure", "delta", "d"]),
@@ -632,12 +636,45 @@ fn nets_pay_words(t: &HomeText, data: &HomeData) -> String {
     t.line("pegs.nets_pay").replace("{aether}", &aether)
 }
 
+/// The keys of a line that counts days: its words for one day, and for any other number.
+struct DayCountLine {
+    one: &'static str,
+    other: &'static str,
+}
+
+impl DayCountLine {
+    fn counting(&self, days: u16, t: &HomeText) -> String {
+        match days {
+            1 => t.line(self.one).to_owned(),
+            _ => t.line(self.other).replace("{n}", &days.to_string()),
+        }
+    }
+}
+
+const DAYS_LEFT: DayCountLine = DayCountLine {
+    one: "stack.day_left",
+    other: "stack.days_left",
+};
+const BENCH_DAYS_LOST: DayCountLine = DayCountLine {
+    one: "event_effects.lose_one",
+    other: "event_effects.lose",
+};
+const BENCH_DAYS_GAINED: DayCountLine = DayCountLine {
+    one: "event_effects.gain_one",
+    other: "event_effects.gain",
+};
+const BENCH_AWAY: DayCountLine = DayCountLine {
+    one: "event_effects.away_one",
+    other: "event_effects.away",
+};
+const IDLE_BENCH_AWAY: DayCountLine = DayCountLine {
+    one: "event_effects.away_idle_one",
+    other: "event_effects.away_idle",
+};
+
 /// The days left on a covenant: "24 days left", "1 day left".
 pub fn days_left(n: u16, t: &HomeText) -> String {
-    match n {
-        1 => t.line("stack.day_left").to_owned(),
-        _ => t.line("stack.days_left").replace("{n}", &n.to_string()),
-    }
+    DAYS_LEFT.counting(n, t)
 }
 
 /// A measure's last change in words: "Garden shelf +1, day 5". A zero change writes no line, so
@@ -870,13 +907,7 @@ fn lost_days_line(days: BenchDays, ctx: &EffectContext) -> String {
     };
     let project = &ledger.projects[&leading];
     let lost = days.min(project.done);
-    bench_days_line(
-        "event_effects.lose",
-        project,
-        lost,
-        project.done - lost,
-        ctx,
-    )
+    bench_days_line(&BENCH_DAYS_LOST, project, lost, project.done - lost, ctx)
 }
 
 /// With no job running there is none to gain the days.
@@ -885,35 +916,26 @@ fn gained_days_line(days: BenchDays, ctx: &EffectContext) -> String {
         return ctx.text.line("event_effects.nothing").to_owned();
     };
     let project = &ctx.sim.ledger().projects[&picked];
-    bench_days_line(
-        "event_effects.gain",
-        project,
-        days,
-        project.done + days,
-        ctx,
-    )
+    bench_days_line(&BENCH_DAYS_GAINED, project, days, project.done + days, ctx)
 }
 
 fn bench_days_line(
-    key: &str,
+    line: &DayCountLine,
     project: &Project,
     days: BenchDays,
     done_after: BenchDays,
     ctx: &EffectContext,
 ) -> String {
     let change = format!("{} \u{2192} {done_after}", project.done);
-    on_its_bench(ctx.text.line(key), project, ctx)
-        .replace("{n}", &days.to_string())
-        .replace("{change}", &change)
+    on_its_bench(&line.counting(days, ctx.text), project, ctx).replace("{change}", &change)
 }
 
 fn bench_away_line(days: u16, pay_on_return_aether: i32, ctx: &EffectContext) -> String {
     let bench = ctx.pick.bench();
     let bench = bench.expect("a checked choice that sends a Bench away picks one");
     let back_on = ctx.sim.ledger().day + days;
-    let away = away_and_its_job(bench, ctx)
+    let away = away_and_its_job(bench, days, ctx)
         .replace("{bench}", &bench_title(bench, ctx.text))
-        .replace("{n}", &days.to_string())
         .replace("{d}", &back_on.to_string());
     if pay_on_return_aether == 0 {
         return away;
@@ -924,14 +946,14 @@ fn bench_away_line(days: u16, pay_on_return_aether: i32, ctx: &EffectContext) ->
         .replace("{delta}", &printed_sign(pay_on_return_aether))
 }
 
-fn away_and_its_job(bench: BenchId, ctx: &EffectContext) -> String {
+fn away_and_its_job(bench: BenchId, days: u16, ctx: &EffectContext) -> String {
     let ledger = ctx.sim.ledger();
     match ledger.benches[usize::from(bench.0)].project {
         Some(project) => {
             let job = job_name(&ledger.projects[&project].job, ctx.sim.data(), ctx.text);
-            ctx.text.line("event_effects.away").replace("{job}", &job)
+            BENCH_AWAY.counting(days, ctx.text).replace("{job}", &job)
         }
-        None => ctx.text.line("event_effects.away_idle").to_owned(),
+        None => IDLE_BENCH_AWAY.counting(days, ctx.text),
     }
 }
 
@@ -2815,7 +2837,63 @@ mod tests {
         });
         assert_eq!(
             rows[1].detail,
-            "Mending nets on Bench 2 loses 1 bench-days (1 \u{2192} 0)"
+            "Mending nets on Bench 2 loses 1 bench-day (1 \u{2192} 0)"
+        );
+    }
+
+    #[test]
+    fn a_line_that_counts_days_reads_singular_plural_and_zero() {
+        let text = HomeText::builtin().unwrap();
+        let sim = home_at_event("proof-hall-failure", |ledger| {
+            put_to_work(ledger, BENCH_2, Job::MendingNets, 4);
+        });
+        let line = |effect: EventEffect, pick| {
+            let ctx = EffectContext {
+                sim: &sim,
+                text: &text,
+                pick,
+            };
+            effect_line(&effect, &ctx)
+        };
+        let lose = |days| {
+            let effect = EventEffect::LoseBenchDaysMostProgress(days);
+            line(effect, RowPick::Nothing)
+        };
+        let gain = |days| {
+            let nets = RowPick::Project(ProjectId(2));
+            line(EventEffect::AddBenchDays(days), nets)
+        };
+        let away = |days, bench| {
+            let effect = EventEffect::BenchAway {
+                days,
+                reason: AwayReason::Nursing,
+                pay_on_return_aether: 0,
+            };
+            line(effect, RowPick::Bench(bench))
+        };
+
+        let nets = "Mending nets on Bench 2";
+        assert_eq!(lose(0), format!("{nets} loses 0 bench-days (4 \u{2192} 4)"));
+        assert_eq!(lose(1), format!("{nets} loses 1 bench-day (4 \u{2192} 3)"));
+        assert_eq!(lose(2), format!("{nets} loses 2 bench-days (4 \u{2192} 2)"));
+        assert_eq!(gain(1), format!("{nets} gains 1 bench-day (4 \u{2192} 5)"));
+        assert_eq!(gain(2), format!("{nets} gains 2 bench-days (4 \u{2192} 6)"));
+        // The Proof Hall's card opens on day 19.
+        assert_eq!(
+            away(1, BENCH_2),
+            "Bench 2 away 1 day, back on day 20: Mending nets loses 1 bench-day"
+        );
+        assert_eq!(
+            away(2, BENCH_2),
+            "Bench 2 away 2 days, back on day 21: Mending nets loses 2 bench-days"
+        );
+        assert_eq!(
+            away(1, BENCH_1),
+            "Bench 1 away 1 day, back on day 20: no job to lose"
+        );
+        assert_eq!(
+            away(2, BENCH_1),
+            "Bench 1 away 2 days, back on day 21: no job to lose"
         );
     }
 
