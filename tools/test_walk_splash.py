@@ -30,6 +30,8 @@ class SplashTiming(unittest.TestCase):
                 (200, 900, 2000, 3200, "ignored"),
                 (0, 1700, 500, 2100, "skipped"),
                 (200, 900, 2000, 2400, "skipped"),
+                (0, 1700, 1990, 2650, "skipped"),
+                (0, 904, 2373, 2825, "inconclusive"),  # 113 ms frames
                 (200, 900, 5000, 5400, "inconclusive"),
             ]
             for picture, escape, ready, closed, expected in cases:

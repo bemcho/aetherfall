@@ -127,7 +127,8 @@ def check_picture(label, expected):
 
 
 def check_skip(duration, ready_delay, after_close):
-    if ready_delay >= 2400:
+    # Allow 400 ms for the fade and 250 ms for one frame after readiness or Escape.
+    if ready_delay >= 2000:
         print("Skip timing inconclusive: Home was ready too late to distinguish Escape "
               "from a natural close. Checking order and Pause.")
     elif duration >= 2800:
