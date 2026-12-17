@@ -22,7 +22,7 @@ use crate::{
     AppState, MatchSystems,
     convert::{badge_point, label_point, to_world},
     driver::{Match, SimEventMsg},
-    input::Selection,
+    input::{Selection, has_living_soldier},
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
     sync::{SelectionRing, SquadView, ViewSync},
@@ -413,7 +413,8 @@ fn deck_readout_squad(game: &Match, id: SquadId) -> Option<&Squad> {
             layer: Layer::Deck,
             ..
         }
-    ) && game.sim.sees(game.human, id))
+    ) && game.sim.sees(game.human, id)
+        && has_living_soldier(game, squad))
     .then_some(squad)
 }
 
@@ -2530,7 +2531,7 @@ mod tests {
     }
 
     #[test]
-    fn visible_bulwark_count_updates_in_place_and_is_removed_with_the_squad() {
+    fn bulwark_readout_updates_in_place_and_disappears_on_the_last_death() {
         const FIRST_FLOOD: Tick = 3_351;
         let scratch = Scratch::new("readout-flood-losses");
         let mut app = game_app(&scratch, &[]);
@@ -2620,9 +2621,26 @@ mod tests {
             assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Inherited));
             assert_eq!(world.get::<Text>(label).unwrap().0, expected);
         }
-        advance(&mut app, FIRST_FLOOD + 6);
+        // The simulation keeps the empty squad until the next tick.
+        advance(&mut app, FIRST_FLOOD + 5);
+        let sim = &app.world().resource::<Match>().sim;
+        let squad = sim.squad(id).unwrap();
+        assert_eq!(squad.living(sim.data().unit(squad.unit)), 0);
         assert!(readout_ids(&mut app).is_empty());
         assert!(app.world().get_entity(label).is_err());
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            app.world().resource::<State<MatchPhase>>().get(),
+            &MatchPhase::PauseMenu
+        );
+        assert!(app.world().resource::<Match>().sim.squad(id).is_some());
+        assert!(readout_ids(&mut app).is_empty());
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(app.world().resource::<Match>().sim.squad(id).is_none());
+        assert!(readout_ids(&mut app).is_empty());
     }
 
     #[test]

@@ -479,7 +479,7 @@ fn is_living_friendly(game: &Match, squad: &Squad) -> bool {
     squad.seat == game.human && has_living_soldier(game, squad)
 }
 
-fn has_living_soldier(game: &Match, squad: &Squad) -> bool {
+pub(crate) fn has_living_soldier(game: &Match, squad: &Squad) -> bool {
     squad.living(game.sim.data().unit(squad.unit)) > 0
 }
 
