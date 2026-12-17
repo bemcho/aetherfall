@@ -24,6 +24,7 @@ The owner's global rules apply. Superpowers documents live in `/home/bemcho/Proj
 - Restrict Bevy usage to the app wiring. Build headless app tests with the same `add_*` functions as the plugin.
 - Log `Game ready` on entry to `AppState::Match`. With `--agent-playtest`, log `Agent playtest quit shortcut: F12` and quit on F12. `--trace-frames <FILE>` writes one row per frame. Store settings under `$XDG_DATA_HOME`.
 - Pan with arrows, the screen edge and middle drag. Leave W, A, S and D free of camera pan.
+- Check the `gt_*` template crates before implementing anything: read `arch-readme.md` in `/home/bemcho/Projects/RustWorld/rust-game-template` and the crate at the pinned revision, and use what is there. Every plan names the `gt_*` parts it uses, or says why none fits. Put a general gap into the template first.
 - Use supported APIs and give lint expectations a reason. Keep the implementation readable and scoped to the first build in chapter 12.
 
 ## Verification
