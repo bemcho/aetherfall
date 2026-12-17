@@ -1634,6 +1634,51 @@ mod tests {
     }
 
     #[test]
+    fn pause_disables_settings_until_the_visible_news_panel_closes() {
+        use gt_settings::{Binding, Dialog, DialogCursor, DialogRowNode, Rebind};
+
+        let (mut app, _scratch) = launched_on_the_news("visible-settings");
+        app.world_mut().write_message(Rebind {
+            action: crate::Action::Pause,
+            binding: Binding::Key(KeyCode::KeyP),
+        });
+        app.update();
+        assert_eq!(showing(&mut app, "news"), Showing::InFull);
+
+        key(&mut app, KeyCode::KeyP, ButtonState::Pressed);
+        app.update();
+        assert_eq!(phase(&app), MatchPhase::PauseMenu);
+        assert_eq!(showing(&mut app, "news"), Showing::InFull);
+        let world = app.world_mut();
+        let settings = *world
+            .query::<&DialogRowNode>()
+            .iter(world)
+            .find(|row| world.get::<Dialog>(row.dialog).unwrap().rows[row.row].name == "Settings")
+            .expect("Settings drawn on the opening frame");
+        let enabled = |app: &App| {
+            app.world().get::<Dialog>(settings.dialog).unwrap().rows[settings.row].enabled
+        };
+        assert!(!enabled(&app));
+        key(&mut app, KeyCode::KeyP, ButtonState::Released);
+        app.update();
+        tap(&mut app, KeyCode::ArrowDown);
+        let cursor = app.world().get::<DialogCursor>(settings.dialog).unwrap();
+        assert_eq!(cursor.lit(), settings.row);
+        tap(&mut app, KeyCode::Enter);
+        assert!(!settings_open(&app));
+
+        let close = single_marked::<NewsClose>(&mut app);
+        activate(&mut app, close);
+        assert!(!has_news_panel(&mut app));
+        assert!(!settings_open(&app));
+        app.update();
+        assert!(enabled(&app));
+        assert!(!settings_open(&app));
+        tap(&mut app, KeyCode::Enter);
+        assert!(settings_open(&app));
+    }
+
+    #[test]
     fn pause_opens_settings_over_a_hidden_news_panel() {
         let (mut app, _scratch) = launched_on_the_news("hidden-settings");
         tap(&mut app, KeyCode::F1);

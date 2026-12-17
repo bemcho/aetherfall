@@ -20,6 +20,7 @@ use bevy::{
     window::{PrimaryWindow, WindowEvent},
 };
 use gt_camera::OrbitCamera;
+use gt_select::is_drag;
 use gt_settings::{Actions, Binding, Bindings, settings_closed};
 
 use crate::{
@@ -31,8 +32,8 @@ use crate::{
         Button, Clicked, DeckHit, DeckSurface, OrderMode, order_for, pylon_on, ray_to_deck, to_pos2,
     },
     select::{
-        Candidate, ClickMemory, OnScreen, box_select, is_drag, outline_distance_squared, pick,
-        prune, recall_group, same_type, set_group,
+        Candidate, ClickMemory, OnScreen, box_select, outline, pick, prune, recall_group,
+        same_type, set_group,
     },
     soldier_proxy::SquadPick,
     sync::{SelectionRing, SquadView},
@@ -370,7 +371,7 @@ fn finish_left_gesture(
     if let Some(cursor) = pointer.screen {
         active.last = cursor;
     }
-    if is_drag(active.start, active.last)
+    if is_drag(active.start.to_array(), active.last.to_array())
         && let Some(previous) = active.before_click.take()
     {
         selection.0 = previous;
@@ -596,16 +597,15 @@ impl SquadPicker<'_, '_> {
                 }
                 let mesh = mesh?;
                 let screen = projection.and_then(|(cursor, (camera, eye, _))| {
-                    let mut vertices = projected_vertices(
+                    let vertices = projected_vertices(
                         camera,
                         eye,
                         self.meshes.get(&mesh.0)?,
                         transform,
                         occlusion,
                     )?;
-                    let gap = outline_distance_squared(cursor, &mut vertices)?;
                     Some((
-                        gap,
+                        outline(cursor, &vertices),
                         eye.translation().distance_squared(transform.translation()),
                     ))
                 });
@@ -681,7 +681,7 @@ fn projected_vertices(
     mesh: &Mesh,
     transform: &GlobalTransform,
     occlusion: Option<(Vec3, Dir3)>,
-) -> Option<Vec<Vec2>> {
+) -> Option<Vec<[f32; 2]>> {
     // Use the rendered capsule, including the radius and perspective at each cap.
     let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
     Some(
@@ -692,7 +692,10 @@ fn projected_vertices(
                 if occlusion.is_some_and(|(hit, direction)| (point - hit).dot(*direction) > 0.0) {
                     return None;
                 }
-                camera.world_to_viewport(eye, point).ok()
+                camera
+                    .world_to_viewport(eye, point)
+                    .ok()
+                    .map(|p| p.to_array())
             })
             .collect(),
     )
@@ -1420,6 +1423,27 @@ mod tests {
         app.world_mut().resource_mut::<Pointer>().screen = Some(Vec2::new(103.0, 100.0));
         release_left(&mut app);
         assert_eq!(selection(&app), &[FIRST]);
+    }
+
+    #[test]
+    fn box_select_starts_only_beyond_four_pixels_on_either_axis() {
+        let scratch = Scratch::new("input-box-threshold");
+        let mut app = skeleton(&scratch);
+        let limit = gt_select::DRAG_PIXELS;
+        for (delta, drag) in [
+            (Vec2::splat(limit), false),
+            (Vec2::X * (limit + 0.01), true),
+            (-Vec2::Y * (limit + 0.01), true),
+        ] {
+            point(&mut app, STILLHOLD, [0.0, 0.0]);
+            mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+            app.update();
+            app.world_mut().resource_mut::<Pointer>().screen = Some(Vec2::splat(100.0) + delta);
+            app.update();
+            let gesture = app.world().resource::<LeftGesture>();
+            assert_eq!(gesture.press.as_ref().unwrap().bounds().is_some(), drag);
+            release_left(&mut app);
+        }
     }
 
     #[test]
