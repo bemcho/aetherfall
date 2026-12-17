@@ -10,8 +10,9 @@ use bevy::window::{PrimaryWindow, WindowRef};
 use gt_camera::{
     DragPan, Orbit, OrbitCamera, OrbitCameraAdjust, OrbitCameraFloor, OrbitCameraMouse,
     OrbitCameraPan, OrbitCameraSystems, OrbitControls, OrbitView, PanKeys, edge_direction,
+    response,
 };
-use gt_settings::{Actions, Dialog, settings_closed};
+use gt_settings::{Actions, Dialog, ReduceMotion, settings_closed};
 
 use crate::convert::mix;
 use crate::driver::{LookAt, Match};
@@ -44,6 +45,11 @@ const CLEARANCE_M: f32 = 0.6;
 const ROOF_CLEARANCE_M: f32 = 2.0;
 /// How far outside a building the Home eye starts to rise to its roof.
 const ROOF_APPROACH_M: f32 = 15.0;
+/// How fast the Home focus closes in on the height of the ground, per second. A jump of 13 m takes
+/// 1.8 s, in frames of at most 1.63 m at 30 frames per second and 0.36 m at 144.
+const FOCUS_HEIGHT_RATE: f32 = 4.0;
+/// The gap at which the Home focus has reached the ground.
+const FOCUS_HEIGHT_REACHED_M: f32 = 0.01;
 const EDGE_PX: f32 = 8.0;
 const WHEEL_FACTOR: f32 = 0.9;
 pub(crate) const NEAR_M: f32 = 0.03;
@@ -66,6 +72,8 @@ pub struct CameraBounds {
 pub enum FocusAlt {
     NearestDeck,
     Fixed(f32),
+    /// The ground of a Table with streets, which the focus eases to.
+    TableGround,
 }
 
 impl CameraBounds {
@@ -74,10 +82,11 @@ impl CameraBounds {
     }
 
     pub fn table(layout: &TableLayout) -> Self {
-        Self::from_corners(
-            layout.camera.focus_corners(),
-            FocusAlt::Fixed(layout.deck.top_alt_m as f32),
-        )
+        let focus_alt = match layout.street_grid {
+            Some(_) => FocusAlt::TableGround,
+            None => FocusAlt::Fixed(layout.root_height_m()),
+        };
+        Self::from_corners(layout.camera.focus_corners(), focus_alt)
     }
 
     fn from_corners(
@@ -453,8 +462,47 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// What the Home focus needs to follow the ground of a Table with streets.
+#[derive(SystemParam)]
+struct TableGround<'w> {
+    look: Option<Res<'w, HomeLook>>,
+    time: Res<'w, Time>,
+    reduced: Option<Res<'w, ReduceMotion>>,
+}
+
+impl TableGround<'_> {
+    /// The height of the focus this frame: on the ground with Reduce Motion, else closer to it.
+    fn focus_height(&self, [x, height, z]: [f32; 3]) -> f32 {
+        let look = self
+            .look
+            .as_ref()
+            .expect("the Table's bounds come from Home's look");
+        let ground = look.table.ground_height_m([x, z]);
+        if self.reduced.as_ref().is_some_and(|reduced| reduced.on()) {
+            ground
+        } else {
+            ease_height(height, ground, self.time.delta_secs())
+        }
+    }
+}
+
+fn ease_height(from: f32, to: f32, dt: f32) -> f32 {
+    let next = from + (to - from) * response(FOCUS_HEIGHT_RATE, dt);
+    if (to - next).abs() < FOCUS_HEIGHT_REACHED_M {
+        to
+    } else {
+        next
+    }
+}
+
+fn hold_table_angles(orbit: &mut Orbit) {
+    orbit.pitch = orbit.pitch.clamp(orbit.min_pitch, orbit.max_pitch);
+    orbit.cancel_turn();
+}
+
 fn lock_view(
     bounds: Res<CameraBounds>,
+    ground: TableGround,
     decks: Option<Res<DeckRects>>,
     surfaces: Query<(&DeckSurface, &Transform)>,
     mut cameras: Query<(&mut OrbitCamera, Option<&mut ViewState>, &mut Projection)>,
@@ -470,8 +518,11 @@ fn lock_view(
         match (bounds.focus_alt_m, state) {
             (FocusAlt::Fixed(altitude), _) => {
                 orbit.focus[1] = altitude;
-                orbit.pitch = orbit.pitch.clamp(orbit.min_pitch, orbit.max_pitch);
-                orbit.cancel_turn();
+                hold_table_angles(&mut orbit);
+            }
+            (FocusAlt::TableGround, _) => {
+                orbit.focus[1] = ground.focus_height(orbit.focus);
+                hold_table_angles(&mut orbit);
             }
             (FocusAlt::NearestDeck, Some(state)) => {
                 constrain_battle_view(&mut orbit, state, projection, decks.as_deref(), &surfaces);
@@ -542,14 +593,13 @@ fn keep_above(view: &mut OrbitView, floor: Option<f32>, clearance_m: f32) {
 }
 
 /// The height the eye has to clear at `at_m`: a roof's over its building, easing down to the
-/// deck's over the last `ROOF_APPROACH_M` outside it. None away from every building.
+/// building's foot over the last `ROOF_APPROACH_M` outside it. None away from every building.
 fn roof_floor(table: &TableLayout, at_m: [f32; 2]) -> Option<f32> {
-    let deck_alt_m = table.deck.top_alt_m as f32;
     table
         .roofs()
         .filter_map(|roof| {
             let nearness = 1.0 - roof.outside_m(at_m) / ROOF_APPROACH_M;
-            (nearness > 0.0).then(|| mix(deck_alt_m, roof.alt_m, smoothstep(nearness)))
+            (nearness > 0.0).then(|| mix(roof.foot_alt_m, roof.alt_m, smoothstep(nearness)))
         })
         .max_by(f32::total_cmp)
 }
@@ -630,12 +680,15 @@ pub(crate) mod wheel_tests {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use af_home::ids::BenchId;
     use bevy::asset::AssetApp;
     use bevy::input::ButtonState;
     use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
     use bevy::input::touch::TouchPhase;
     use bevy::render::{camera::camera_system, texture::ManualTextureViews};
+    use bevy::time::TimeUpdateStrategy;
     use bevy::window::{
         CursorGrabMode, CursorOptions, PrimaryWindow, WindowCreated, WindowEvent, WindowFocused,
         WindowResized, WindowScaleFactorChanged,
@@ -643,7 +696,10 @@ mod tests {
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
-    use crate::home::layout::{Place as TablePlace, builtin_table, table_orbit};
+    use crate::home::{
+        ground::StreetGrid,
+        layout::{Place as TablePlace, builtin_table, table_orbit},
+    };
     use crate::input::add_mouse_gestures;
     use crate::pick::tests::DECKS;
     use crate::tests::{Scratch, base_app, key, launch_app_with, mouse, shift_right_drag, tap};
@@ -952,6 +1008,109 @@ mod tests {
         table.window_boxes = vec![[110, -60]];
         assert_eq!(roof_floor(&table, beside_the_wall), floor);
         assert_eq!(roof_floor(&table, [116.0, -60.0]), Some(1_610.0));
+    }
+
+    fn raise_the_weigh_house(table: &mut TableLayout) {
+        for box_ in &mut table.places {
+            if box_.place == TablePlace::WeighHouse {
+                box_.foot_cm = 1_000;
+            }
+        }
+    }
+
+    #[test]
+    fn the_home_eye_stays_2_m_above_the_roof_of_a_raised_place() {
+        let scratch = Scratch::new("camera-raised-roof");
+        let mut app = home_app(&scratch);
+        raise_the_weigh_house(&mut app.world_mut().resource_mut::<HomeLook>().table);
+        // Its roof is 40 m over its foot, at 1,650 m.
+        let eye = home_eye_over(&mut app, [40.0, -60.0], PITCH_DEG);
+        assert_eq!(eye.y, 1_652.0);
+    }
+
+    #[test]
+    fn the_roof_floor_eases_to_the_foot_of_a_raised_place() {
+        let mut table = builtin_table();
+        raise_the_weigh_house(&mut table);
+        // Half of the way between the foot at 1,610 m and the roof at 1,650 m.
+        assert_eq!(roof_floor(&table, [107.5, -60.0]), Some(1_630.0));
+    }
+
+    /// Home over a street 13 m higher east of the middle line than west of it, its focus on the
+    /// low side.
+    fn home_app_at_a_jump(scratch: &Scratch) -> App {
+        let mut app = home_app(scratch);
+        let streets: Vec<_> = (0..40 * 20)
+            .map(|cell| Some(if cell % 40 < 20 { 0.0 } else { 13.0 }))
+            .collect();
+        let mut look = app.world_mut().resource_mut::<HomeLook>();
+        look.table.street_grid = Some(StreetGrid::new([-20, 190], 40, &streets).unwrap());
+        let bounds = CameraBounds::table(&look.table);
+        app.insert_resource(bounds);
+        assert_eq!(focus_height_over(&mut app, [-5.0, 200.0]), 1_600.0);
+        app
+    }
+
+    /// Moves the focus level to `at_m`, as a pan does, and gives its height after one frame.
+    fn focus_height_over(app: &mut App, at_m: [f32; 2]) -> f32 {
+        let world = app.world_mut();
+        let mut cameras = world.query::<&mut OrbitCamera>();
+        let mut camera = cameras.single_mut(world).unwrap();
+        camera.0.focus = [at_m[0], camera.0.focus[1], at_m[1]];
+        app.update();
+        orbit(app).focus[1]
+    }
+
+    /// The seconds the focus takes over the 13 m jump, in steps of at most `largest_step_m`.
+    fn seconds_over_the_jump(frames_per_second: u16, largest_step_m: f32) -> f32 {
+        let scratch = Scratch::new(&format!("camera-jump-{frames_per_second}"));
+        let mut app = home_app_at_a_jump(&scratch);
+        let frame_s = 1.0 / f32::from(frames_per_second);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            frame_s,
+        )));
+        let mut height = 1_600.0;
+        for frame in 1..=10 * frames_per_second {
+            let next = focus_height_over(&mut app, [5.0, 200.0]);
+            let step = next - height;
+            assert!((0.0..=largest_step_m).contains(&step), "a step of {step} m");
+            if next == 1_613.0 {
+                return f32::from(frame) * frame_s;
+            }
+            height = next;
+        }
+        panic!("the focus stays at {height} m");
+    }
+
+    #[test]
+    fn the_home_focus_crosses_a_13_m_jump_calmly_and_as_fast_at_any_frame_rate() {
+        let slow = seconds_over_the_jump(30, 1.63);
+        let fast = seconds_over_the_jump(144, 0.36);
+        assert!((slow - fast).abs() <= 1.0 / 30.0, "{slow} s and {fast} s");
+    }
+
+    #[test]
+    fn reduce_motion_sets_the_home_focus_on_the_ground_at_once() {
+        let scratch = Scratch::new("camera-jump-reduced");
+        let mut app = home_app_at_a_jump(&scratch);
+        app.insert_resource(ReduceMotion {
+            setting: true,
+            forced: false,
+        });
+        assert_eq!(focus_height_over(&mut app, [5.0, 200.0]), 1_613.0);
+    }
+
+    #[test]
+    fn a_home_look_lands_on_the_ground_at_once() {
+        let scratch = Scratch::new("camera-jump-look");
+        let mut app = home_app_at_a_jump(&scratch);
+        app.world_mut().write_message(LookAt {
+            x_m: 5.0,
+            y_m: 200.0,
+            distance_m: 300.0,
+        });
+        app.update();
+        assert_eq!(orbit(&mut app).focus, [5.0, 1_613.0, 200.0]);
     }
 
     #[test]

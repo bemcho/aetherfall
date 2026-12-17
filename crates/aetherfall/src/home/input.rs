@@ -29,7 +29,7 @@ use super::{
     hud::enter_begins,
     hud_alerts::SELECTION_WINDOW,
     layout::{Place, TableLayout},
-    pick::{HomeSelection, is_click, place_at, table_point},
+    pick::{HomeSelection, is_click, place_under_pointer, table_point},
     scene::{on_the_case_at_the_hall, show_armed_plots, show_selected_halls},
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
@@ -276,12 +276,11 @@ fn open_tender_card_on_click(
     let Some(click) = gesture.finished_click() else {
         return;
     };
-    let point = cameras
-        .single()
-        .ok()
-        .and_then(|(camera, eye)| table_point_under(camera, eye, click, &look.table));
-    let prompts = &game.sim.ledger().prompts;
-    if point.is_some_and(|point| opens_the_tender_card(&look.table, point, prompts)) {
+    let Ok((camera, eye)) = cameras.single() else {
+        return;
+    };
+    let point_at = |alt_m| table_point_under(camera, eye, click, alt_m);
+    if click_opens_the_tender_card(&look.table, point_at, &game.sim.ledger().prompts) {
         opens.write(OpenTenderCard);
         gesture.spent = true;
     }
@@ -356,14 +355,14 @@ fn select_on_release(
         return;
     };
     let view = cameras.single().ok();
-    selection.select_gesture(
+    selection.apply_gesture(
         &look.table,
         press.into(),
         release.into(),
         replay.is_some(),
         gesture.spent,
-        |point| {
-            view.and_then(|(camera, eye)| table_point_under(camera, eye, point.into(), &look.table))
+        |point, alt_m| {
+            view.and_then(|(camera, eye)| table_point_under(camera, eye, point.into(), alt_m))
         },
     );
     if !gesture.spent && *selection != HomeSelection::default() {
@@ -444,7 +443,9 @@ pub fn place_under(
     cursor: Vec2,
     layout: &TableLayout,
 ) -> Option<Place> {
-    table_point_under(camera, camera_tf, cursor, layout).and_then(|point| place_at(layout, point))
+    place_under_pointer(layout, |alt_m| {
+        table_point_under(camera, camera_tf, cursor, alt_m)
+    })
 }
 
 /// The Plot under a screen point, if a Plot is the place there.
@@ -460,16 +461,15 @@ fn plot_under(
     }
 }
 
-/// The Table point (east, south) on the deck top under a screen point.
+/// The Table point (east, south) under a screen point at an altitude.
 fn table_point_under(
     camera: &Camera,
     camera_tf: &GlobalTransform,
     cursor: Vec2,
-    layout: &TableLayout,
+    alt_m: f32,
 ) -> Option<(f32, f32)> {
     let ray = camera.viewport_to_world(camera_tf, cursor).ok()?;
-    let deck_top = layout.deck.top_alt_m as f32;
-    table_point(ray.origin.to_array(), ray.direction.to_array(), deck_top)
+    table_point(ray.origin.to_array(), ray.direction.to_array(), alt_m)
 }
 
 fn spawn_drag_box(mut commands: Commands) {
@@ -511,10 +511,19 @@ fn draw_drag_box(
     node.border = UiRect::all(Val::Px(1.0 / scale));
 }
 
-/// Whether a click at the Table point (east, south) opens the Tender card.
-fn opens_the_tender_card(table: &TableLayout, point: (f32, f32), prompts: &[Prompt]) -> bool {
-    prompts.contains(&Prompt::Tender)
-        && (place_at(table, point) == Some(Place::Vault) || on_the_case_at_the_hall(table, point))
+/// Whether a click opens the Tender card. `point_at` gives the Table point under the click at an
+/// altitude; the Vault is asked for at its foot and the case at the ground it stands on.
+fn click_opens_the_tender_card(
+    table: &TableLayout,
+    point_at: impl Fn(f32) -> Option<(f32, f32)>,
+    prompts: &[Prompt],
+) -> bool {
+    if !prompts.contains(&Prompt::Tender) {
+        return false;
+    }
+    let case_alt_m = table.ground_height_m(table.case_centre_m().map(|metres| metres as f32));
+    place_under_pointer(table, &point_at) == Some(Place::Vault)
+        || point_at(case_alt_m).is_some_and(|point| on_the_case_at_the_hall(table, point))
 }
 
 /// Gives the test app a 1280 x 720 primary window and the home camera a viewport, which the
@@ -585,6 +594,7 @@ mod tests {
         home::{
             covenant_scene::say_homes::staged_save,
             driver::HomeEventMsg,
+            ground::StreetGrid,
             home_app_with,
             hud::HomeNotice,
             layout::builtin_table,
@@ -1318,6 +1328,35 @@ mod tests {
             [HomeAction::PlaceShelf { plot: PlotId(0) }],
             "the same click on the world places the shelf"
         );
+    }
+
+    /// A click that lies over the same Table point at every altitude.
+    fn opens_the_tender_card(table: &TableLayout, point: (f32, f32), prompts: &[Prompt]) -> bool {
+        click_opens_the_tender_card(table, |_| Some(point), prompts)
+    }
+
+    #[test]
+    fn a_click_on_the_case_or_the_vault_raised_by_10_m_opens_the_tender_card() {
+        // Over `target` at 1,610 m, and 100 m south of it at 1,600 m.
+        let opens = |table: &TableLayout, target: [i32; 2]| {
+            let [east, south] = target.map(|metres| metres as f32);
+            let point_at = |alt_m: f32| Some((east, south + (1_610.0 - alt_m) * 10.0));
+            click_opens_the_tender_card(table, point_at, &[Prompt::Tender])
+        };
+        let mut table = builtin_table();
+        let case = table.case_centre_m();
+        assert!(!opens(&table, case));
+        table.street_grid = Some(StreetGrid::new(case, 1, &[Some(10.0)]).unwrap());
+        assert!(opens(&table, case));
+
+        let vault = table.place_box(Place::Vault).centre_m;
+        assert!(!opens(&table, vault));
+        for box_ in &mut table.places {
+            if box_.place == Place::Vault {
+                box_.foot_cm = 1_000;
+            }
+        }
+        assert!(opens(&table, vault));
     }
 
     #[test]
