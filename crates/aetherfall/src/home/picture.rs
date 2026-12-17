@@ -52,7 +52,8 @@ pub(super) fn add(app: &mut App, flags: &Flags) {
             First,
             (discard_keys, discard_clicks)
                 .after(MessageUpdateSystems)
-                .before(PickingSystems::Input),
+                .before(PickingSystems::Input)
+                .before(PickingSystems::PostInput),
         )
         .configure_sets(
             PostUpdate,
