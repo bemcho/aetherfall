@@ -117,12 +117,12 @@ fn fallow_view(table: &TableLayout) -> WatchCamera {
     let [x_m, south_m] = table.fallow.spot_m.map(|metres| metres as f32);
     WatchCamera {
         focus_bounds: watch_bounds(table).corners(),
-        focus: [x_m, table.deck.top_alt_m as f32, south_m],
+        focus: [x_m, table.root_height_m(), south_m],
         distance_m: table.fallow.view_distance_m as f32,
     }
 }
 
-/// The Table's bounds widened to take in the Fallow, at the Table's focus altitude.
+/// The Table's bounds widened to take in the Fallow, with the Table's focus altitude.
 fn watch_bounds(table: &TableLayout) -> CameraBounds {
     bounds_at(watch_corners(table), table)
 }
@@ -134,7 +134,7 @@ fn watch_corners(table: &TableLayout) -> [[f32; 2]; 2] {
         .map(|corner| corner.map(|metres| metres as f32))
 }
 
-/// `corners` at the Table's focus altitude, as `CameraBounds::table` holds it.
+/// `corners` with the Table's focus altitude, as `CameraBounds::table` holds it.
 fn bounds_at(
     [[min_x_m, min_y_m], [max_x_m, max_y_m]]: [[f32; 2]; 2],
     table: &TableLayout,
@@ -204,14 +204,19 @@ fn leave_watch_stair(
 }
 
 /// Moves the Table's orbit to the last look of the frame: the Watch Stair's and every fly-to's.
-/// The camera's `lock_view` then holds the focus inside the bounds at the deck's altitude.
-fn land_looks(mut looks: MessageReader<LookAt>, mut cameras: Query<&mut OrbitCamera>) {
+/// A look is a cut, so the focus lands on the ground there at once. The camera's `lock_view` then
+/// holds it inside the bounds.
+fn land_looks(
+    home: Res<HomeLook>,
+    mut looks: MessageReader<LookAt>,
+    mut cameras: Query<&mut OrbitCamera>,
+) {
     let Some(look) = looks.read().last() else {
         return;
     };
+    let ground_m = home.table.ground_height_m([look.x_m, look.y_m]);
     for mut camera in &mut cameras {
-        camera.0.focus[0] = look.x_m;
-        camera.0.focus[2] = look.y_m;
+        camera.0.focus = [look.x_m, ground_m, look.y_m];
         camera.0.distance = look.distance_m;
     }
 }

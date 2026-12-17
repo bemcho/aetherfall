@@ -156,10 +156,6 @@ pub(crate) enum TextStyle {
     Body,
     Note,
     Figure,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Mock 11 job 8 uses Library section headings")
-    )]
     Section,
 }
 

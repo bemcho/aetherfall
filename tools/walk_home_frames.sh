@@ -36,7 +36,7 @@ steps="$steps waitlog:Home\s60\shash\s:45"
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1920x1080 \
-    -r 'Home ready' -f -i "$steps" "$@" -- \
+    -r 'Home shown after' -f -i "$steps" "$@" -- \
     --home --new --age-seed 1 --home-save "$save" || fail 'Dark Factory walk failed'
 
 grep -Fq 'Home view: live Home at tick ' "$log" || fail "live Home was not shown in $log"

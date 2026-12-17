@@ -1,19 +1,63 @@
 use std::ops::Deref;
 
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::entity_disabling::Disabled;
 use bevy::ecs::system::SystemParam;
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::prelude::*;
 use bevy::text::{FontSource, LineHeight};
 use bevy::ui::{InteractionDisabled, UiSystems};
+use bevy::window::PrimaryWindow;
 use gt_settings::{
     Dialog, DialogDefaults, DialogRowNode, DialogStyle, Hoverable, PendingDisplay, ScreenStyle,
-    SettingsOpen,
+    SettingsOpen, SettingsSystems,
 };
 
-use super::{ACTION_TEXT_PX, ButtonLook, ButtonState, dialogs, modal_scrim};
+use super::{
+    ACTION_HEIGHT_PX, ACTION_TEXT_PX, ButtonLook, ButtonState, DIALOG_INSET_PX, ROW_GAP_PX,
+    SECTION_GAP_PX, SETTINGS_FONT_PX, dialogs, modal_scrim, whole_rows,
+};
+
+const LIST_CLEARANCE_PX: f32 = super::LIFT_PX + super::FOCUS_RING_PX + super::FOCUS_RING_OFFSET_PX;
+// The full Controls page has 20 bindings and Reset all, each 36 px high.
+const CONTROLS_HEIGHT_PX: f32 = 1226.0;
+const VALUE_PX: f32 = 38.0;
+const BINDING_PX: f32 = 36.0;
+const TABS_PX: f32 = 32.0;
+
+#[derive(Resource, Clone, Copy, PartialEq)]
+struct Spacing {
+    window: f32,
+    inset: f32,
+    gap: f32,
+}
+
+impl Spacing {
+    fn new(window: f32) -> Self {
+        let (inset, gap) = if window >= 480.0 {
+            (DIALOG_INSET_PX, SECTION_GAP_PX)
+        } else {
+            (SETTINGS_FONT_PX, ROW_GAP_PX)
+        };
+        Self { window, inset, gap }
+    }
+
+    fn list_room(self) -> f32 {
+        let frame = 2.0 * (self.inset + super::SURFACE_BORDER_PX);
+        let fixed = TABS_PX + 2.0 * ACTION_HEIGHT_PX + 5.0 * self.gap;
+        self.window * 0.98 - frame - fixed
+    }
+}
 
 pub(super) fn add(app: &mut App) {
+    app.insert_resource(Spacing::new(400.0));
+    app.add_systems(
+        PostUpdate,
+        show_more_below
+            .after(UiSystems::Layout)
+            .before(VisibilitySystems::VisibilityPropagate),
+    );
+    app.add_systems(PreUpdate, settings_spacing.after(SettingsSystems::Apply));
     app.add_systems(
         PostUpdate,
         (
@@ -23,8 +67,23 @@ pub(super) fn add(app: &mut App) {
         )
             .chain()
             .after(UiSystems::Prepare)
-            .before(UiSystems::Content),
+            .before(UiSystems::Propagate)
+            .before(UiSystems::Stack),
     );
+}
+
+fn settings_spacing(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    scale: Option<Res<UiScale>>,
+    mut style: ResMut<ScreenStyle>,
+    mut spacing: ResMut<Spacing>,
+) {
+    let Ok(window) = windows.single() else { return };
+    let height = window.height() / scale.map_or(1.0, |scale| scale.0);
+    spacing.set_if_neq(Spacing::new(height));
+    if style.row_gap != spacing.gap {
+        style.row_gap = spacing.gap;
+    }
 }
 
 // Let gt_settings paint the selection first. When a row loses selection,
@@ -153,112 +212,280 @@ fn paint_settings(
 
 #[derive(SystemParam)]
 struct SettingsLayout<'w, 's> {
+    spacing: Res<'w, Spacing>,
+    style: Res<'w, ScreenStyle>,
+    commands: Commands<'w, 's>,
     children: Query<'w, 's, &'static Children>,
     nodes: Query<'w, 's, &'static mut Node>,
     fonts: Query<'w, 's, (Option<&'static Text>, &'static mut TextFont)>,
+    transforms: Query<'w, 's, &'static UiTransform>,
     heights: Query<'w, 's, &'static LineHeight>,
 }
 
 fn layout_settings(
     hoverables: Query<(Entity, &Hoverable)>,
     roots: SettingsRoots,
-    style: Res<ScreenStyle>,
     pending: Option<Res<PendingDisplay>>,
-    SettingsLayout {
-        children,
-        mut nodes,
-        mut fonts,
-        heights,
-    }: SettingsLayout,
+    mut layout: SettingsLayout,
     mut confirming_panel: Local<Option<Entity>>,
-    mut commands: Commands,
 ) {
     let Some((root, _)) = settings_root(&hoverables, &roots) else {
         return;
     };
-    let Ok(&[panel]) = children.get(root).map(Deref::deref) else {
+    let [panel] = *layout.parts(root) else { return };
+    let [body, note] = *layout.parts(panel) else {
         return;
     };
-    let Ok(&[body, note]) = children.get(panel).map(Deref::deref) else {
+    let [tabs, ..] = *layout.parts(body) else {
         return;
     };
+    layout.button_text(body, tabs);
+    if pending.is_some() {
+        layout.confirmation(panel, body, tabs, note);
+        *confirming_panel = Some(panel);
+        return;
+    }
+    if confirming_panel.take() == Some(panel) {
+        layout.restore_page(panel, body, note);
+    }
+    layout.page_spacing(panel, body, note);
+    layout.control_spacing(body);
+}
 
-    let action_names = [
-        &style.texts.apply,
-        &style.texts.back,
-        &style.texts.keep,
-        &style.texts.revert,
-    ];
-    for label in children.iter_descendants(body) {
-        if let Ok((Some(text), mut font)) = fonts.get_mut(label)
-            && matches!(&font.font, FontSource::Handle(handle) if Some(handle) == style.button_font.as_ref())
-            && action_names.contains(&&text.0)
-            && font.font_size != FontSize::Px(ACTION_TEXT_PX)
-        {
-            font.font_size = FontSize::Px(ACTION_TEXT_PX);
+impl SettingsLayout<'_, '_> {
+    fn parts(&self, id: Entity) -> &[Entity] {
+        self.children.get(id).map_or(&[], Deref::deref)
+    }
+
+    fn button_text(&mut self, body: Entity, tabs: Entity) {
+        let Some(button) = &self.style.button_font else {
+            return;
+        };
+        let button = FontSource::Handle(button.clone());
+        let size = FontSize::Px(ACTION_TEXT_PX);
+        for label in self.children.iter_descendants(tabs) {
+            if let Ok((_, mut font)) = self.fonts.get_mut(label)
+                && (font.font_size != size || font.font != button)
+            {
+                font.font = button.clone();
+                font.font_size = size;
+            }
+        }
+        let text = &self.style.texts;
+        let actions = [
+            &text.reset,
+            &text.apply,
+            &text.back,
+            &text.keep,
+            &text.revert,
+        ];
+        for label in self.children.iter_descendants(body) {
+            if let Ok((Some(text), mut font)) = self.fonts.get_mut(label)
+                && font.font == button
+                && actions.contains(&&text.0)
+                && font.font_size != size
+            {
+                font.font_size = size;
+            }
         }
     }
 
-    // At this pin the confirmation is a replacement Settings page: an inert
-    // strip of tabs, Keep and Revert in the body, and a sibling countdown.
-    // Use the template's live nodes so its focus, countdown and clicks stay owned
-    // by Settings. On dismissal the template draws the normal body again.
-    if pending.is_some()
-        && let Ok(&[tabs, _, _]) = children.get(body).map(Deref::deref)
-        && let Ok([mut panel_node, mut body_node, mut tabs_node]) =
-            nodes.get_many_mut([panel, body, tabs])
-    {
+    fn page_spacing(&mut self, panel: Entity, body: Entity, note: Entity) {
+        let Ok([mut frame, mut column]) = self.nodes.get_many_mut([panel, body]) else {
+            return;
+        };
+        let spacing = *self.spacing;
+        let message = matches!(self.fonts.get(note), Ok((Some(text), _)) if !text.0.is_empty());
+        let mut layout = frame.clone();
+        layout.padding = UiRect::all(px(spacing.inset));
+        layout.row_gap = px(if message { SETTINGS_FONT_PX } else { 0. });
+        layout.align_self = AlignSelf::FlexStart;
+        layout.top = px(((spacing.window - CONTROLS_HEIGHT_PX) / 2.0).max(spacing.window * 0.01));
+        layout.max_height = percent(98);
+        frame.set_if_neq(layout);
+        if column.row_gap != px(spacing.gap) {
+            column.row_gap = px(spacing.gap);
+        }
+        let note_height = if message {
+            SETTINGS_FONT_PX * (1.0 + 1.2)
+        } else {
+            0.
+        };
+        self.fit_rows(body, spacing.list_room() - note_height);
+    }
+
+    fn fit_rows(&mut self, body: Entity, room: f32) {
+        let gap = self.spacing.gap;
+        let [_, viewport, footer] = *self.parts(body) else {
+            if let [.., apply, _] = *self.parts(body)
+                && let Ok(mut action) = self.nodes.get_mut(apply)
+                && action.margin.top != px(gap)
+            {
+                action.margin.top = px(gap);
+            }
+            return;
+        };
+        let [list] = *self.parts(viewport) else {
+            return;
+        };
+        let Ok(rows) = self.children.get(list) else {
+            return;
+        };
+        let Some(&first) = rows.first() else { return };
+        let [_, _, group] = *self.parts(first) else {
+            return;
+        };
+        let height = if self.parts(group).len() == 2 {
+            for &row in rows {
+                if let Ok(mut node) = self.nodes.get_mut(row)
+                    && node.min_height != px(BINDING_PX)
+                {
+                    node.min_height = px(BINDING_PX);
+                    node.height = px(BINDING_PX);
+                }
+            }
+            BINDING_PX
+        } else {
+            VALUE_PX
+        };
+        let fitted = whole_rows::fitting_height(std::iter::repeat_n(height, rows.len()), gap, room);
+        let Ok([mut view, mut column, mut bar]) = self.nodes.get_many_mut([viewport, list, footer])
+        else {
+            return;
+        };
+        if view.height == Val::Auto {
+            self.commands
+                .entity(footer)
+                .with_child((whole_rows::more_below(-gap), SettingsSign(viewport)));
+        }
+        let pad = LIST_CLEARANCE_PX;
+        let size = px(fitted.max(height) + 2.0 * pad);
+        if view.height != size {
+            view.height = size;
+            view.flex_shrink = 0.0;
+            view.margin = UiRect::vertical(px(-pad));
+            column.padding = UiRect::vertical(px(pad));
+            bar.padding = UiRect::ZERO;
+            bar.margin.top = px(gap);
+        }
+    }
+
+    fn control_spacing(&mut self, body: Entity) {
+        let gap = px(self.style.row_gap);
+        for row in self.children.iter_descendants(body) {
+            let Ok(&[_, label, group]) = self.children.get(row).map(Deref::deref) else {
+                continue;
+            };
+            let Ok([mut line, mut right]) = self.nodes.get_many_mut([row, group]) else {
+                continue;
+            };
+            if line.justify_content != JustifyContent::SpaceBetween {
+                continue;
+            }
+            if line.align_items != AlignItems::Center {
+                line.align_items = AlignItems::Center;
+            }
+            if right.align_items != AlignItems::Center || right.column_gap != gap {
+                right.align_items = AlignItems::Center;
+                right.column_gap = gap;
+            }
+
+            // The template lifts the row ink on focus. Let button faces follow it
+            // while keeping their hit areas fixed and their own press motion intact.
+            let (Ok(ink), Ok(controls)) = (self.transforms.get(label), self.children.get(group))
+            else {
+                continue;
+            };
+            if let &[_, reset] = &controls[..]
+                && let Ok(mut hit) = self.nodes.get_mut(reset)
+                && hit.height != px(26)
+            {
+                hit.height = px(26);
+            }
+            for &control in controls {
+                if let Ok(&[face]) = self.children.get(control).map(Deref::deref)
+                    && let Ok(mut node) = self.nodes.get_mut(face)
+                {
+                    if node.top != ink.translation.y {
+                        node.top = ink.translation.y;
+                    }
+                    if controls.len() == 2 && node.align_items != AlignItems::Center {
+                        node.align_items = AlignItems::Center;
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep the template's live nodes so Settings still owns focus, clicks and countdown.
+    fn confirmation(&mut self, panel: Entity, body: Entity, tabs: Entity, note: Entity) {
+        let Ok([mut panel_node, mut body_node, mut tabs_node]) =
+            self.nodes.get_many_mut([panel, body, tabs])
+        else {
+            return;
+        };
         let mut layout = panel_node.clone();
         dialogs::apply_panel_size(&mut layout);
+        layout.align_self = AlignSelf::Auto;
+        layout.top = Val::Auto;
+        layout.height = Val::Auto;
+        layout.max_height = Val::Auto;
         layout.flex_direction = FlexDirection::ColumnReverse;
         layout.row_gap = px(dialogs::ACTIONS_TOP_PX);
         panel_node.set_if_neq(layout);
-
         let mut layout = dialogs::action_group();
         layout.min_height = body_node.min_height;
         body_node.set_if_neq(layout);
         if tabs_node.display != Display::None {
             tabs_node.display = Display::None;
         }
-
-        if heights.get(note).ok() != Some(&dialogs::BODY_LINE_HEIGHT) {
-            commands.entity(note).insert(dialogs::BODY_LINE_HEIGHT);
+        if self.heights.get(note).ok() != Some(&dialogs::BODY_LINE_HEIGHT) {
+            self.commands.entity(note).insert(dialogs::BODY_LINE_HEIGHT);
         }
-        for label in std::iter::once(note).chain(children.iter_descendants(note)) {
-            if let Ok((_, mut font)) = fonts.get_mut(label)
+        for label in std::iter::once(note).chain(self.children.iter_descendants(note)) {
+            if let Ok((_, mut font)) = self.fonts.get_mut(label)
                 && font.font_size != FontSize::Px(dialogs::BODY_PX)
             {
                 font.font_size = FontSize::Px(dialogs::BODY_PX);
             }
         }
-        *confirming_panel = Some(panel);
-    } else if confirming_panel.take() == Some(panel)
-        && let Ok([mut panel_node, mut body_node]) = nodes.get_many_mut([panel, body])
-    {
-        panel_node.width = px(style.panel_width);
+    }
+
+    fn restore_page(&mut self, panel: Entity, body: Entity, note: Entity) {
+        let Ok([mut panel_node, mut body_node]) = self.nodes.get_many_mut([panel, body]) else {
+            return;
+        };
+        panel_node.width = px(self.style.panel_width);
         panel_node.max_width = Val::Auto;
         panel_node.min_width = Val::Auto;
-        panel_node.padding = UiRect::all(px(style.font_size));
         panel_node.flex_direction = FlexDirection::Column;
-        panel_node.row_gap = px(style.font_size);
         *body_node = Node {
             flex_direction: FlexDirection::Column,
             min_height: body_node.min_height,
-            row_gap: px(style.row_gap),
             ..default()
         };
-        if let Ok((_, mut font)) = fonts.get_mut(note) {
-            font.font_size = FontSize::Px(style.font_size);
+        if let Ok((_, mut font)) = self.fonts.get_mut(note) {
+            font.font_size = FontSize::Px(self.style.font_size);
         }
-        commands.entity(note).insert(LineHeight::default());
+        self.commands.entity(note).insert(LineHeight::default());
     }
+}
 
-    // The template caps scrolling pages at the window height. Leave a small
-    // margin for the panel border while the list still takes the spare space.
-    if pending.is_none()
-        && let Ok(mut panel_node) = nodes.get_mut(panel)
-        && panel_node.max_height == percent(100)
-    {
-        panel_node.max_height = percent(98);
+#[derive(Component)]
+struct SettingsSign(Entity);
+
+fn show_more_below(
+    views: Query<&ComputedNode>,
+    mut signs: Query<(&SettingsSign, &mut Visibility)>,
+) {
+    for (sign, mut visibility) in &mut signs {
+        let Ok(view) = views.get(sign.0) else {
+            continue;
+        };
+        visibility.set_if_neq(if whole_rows::lies_below(view) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
