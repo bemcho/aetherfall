@@ -20,16 +20,26 @@ class SplashTiming(unittest.TestCase):
                 (out / f"{label}.log").write_text(
                     f"Splash picture shown after 200 ms: {name}\n"
                     "Home shown after 1900 ms\nSplash ready after 2000 ms\nSplash fading\n"
-                    f"Splash closed after 2800 ms: {name}\n"
+                    f"Splash closed after 3200 ms: {name}\n"
                 )
             Image.new("RGB", (320, 180)).save(out / "test-skip-home.png")
 
-            # Escape at 900 ms is remembered until Home is ready at 2000 ms.
-            for closed, passes in [(2400, True), (3999, True), (4000, False)]:
-                with self.subTest(closed=closed):
+            # All timestamps use the splash clock.
+            cases = [
+                # picture, Escape, ready, closed, expected
+                (200, 900, 2000, 3200, "ignored"),
+                (0, 1700, 500, 2100, "skipped"),
+                (200, 900, 2000, 2400, "skipped"),
+                (200, 900, 5000, 5400, "inconclusive"),
+            ]
+            for picture, escape, ready, closed, expected in cases:
+                with self.subTest(ready=ready, closed=closed):
+                    key = f"Escape at {escape} ms\n"
+                    home = f"Home shown after {ready - 100} ms\nSplash ready after {ready} ms\n"
+                    events = key + home if escape < ready else home + key
                     (out / "skip.log").write_text(
-                        "Splash picture shown after 200 ms: rock-city\nEscape at 900 ms\n"
-                        "Home shown after 1900 ms\nSplash ready after 2000 ms\n"
+                        f"Splash picture shown after {picture} ms: rock-city\n"
+                        f"{events}"
                         f"Splash closed after {closed} ms: rock-city\n"
                         "Home view: Rock City at tick 1\n"
                     )
@@ -37,6 +47,9 @@ class SplashTiming(unittest.TestCase):
                         [sys.executable, "-B", "-", directory, "test"],
                         input=checker, text=True, capture_output=True,
                     )
-                    self.assertEqual(result.returncode == 0, passes, result.stderr)
-                    if not passes:
-                        self.assertIn("Escape left the splash visible for 2000 ms", result.stderr)
+                    self.assertEqual(result.returncode == 0, expected != "ignored", result.stderr)
+                    if expected == "ignored":
+                        self.assertIn("Escape left the splash visible for 3000 ms", result.stderr)
+                    self.assertEqual(
+                        "Skip timing inconclusive" in result.stdout, expected == "inconclusive"
+                    )
