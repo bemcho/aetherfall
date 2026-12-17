@@ -2447,9 +2447,8 @@ mod tests {
 
     fn whole_line(app: &App, clear: Rect, (part, local): (Entity, Rect)) -> bool {
         let part_box = bounds(app, part);
-        let mut line = local.translate(part_box.min);
-        // The space where a line wraps may hang past the text's box; it has no ink.
-        line.max.x = line.max.x.min(part_box.max.x);
+        // A line may hang past the text's box without ink: the space where it wraps, a title's top.
+        let line = local.translate(part_box.min).intersect(part_box);
         let clip = app.world().get::<CalculatedClip>(part).unwrap();
         clear.contains(line.min)
             && clear.contains(line.max)
