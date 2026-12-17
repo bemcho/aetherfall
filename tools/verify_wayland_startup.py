@@ -17,6 +17,7 @@ display.size = 1920x1080
 display.vsync = on
 """
 SOCKET = "wayland-aetherfall"
+HOME_VIEW = "Home view: live Home at tick "
 BUFFER_REQUEST = re.compile(
     r"\b(?:wl_shm_pool[#@]\d+\.create_buffer|"
     r"zwp_linux_buffer_params_v1[#@]\d+\.create(?:_immed)?|"
@@ -90,14 +91,14 @@ def capture(tree, out, env):
         (out / "startup.log").open("w", encoding="utf-8") as summary,
     ):
         for line in trace:
-            ready_line = "Game ready" in line
+            ready_line = HOME_VIEW in line
             buffer_line = bool(BUFFER_REQUEST.search(line))
             ready |= ready_line
             buffers += buffer_line
             if ready_line or buffer_line or WINDOW_EVENT.search(line):
                 summary.write(line)
         receipt = (
-            f"{outcome} Game ready seen: {ready}. Buffer creation requests: {buffers}."
+            f"{outcome} Live Home seen: {ready}. Buffer creation requests: {buffers}."
         )
         print(receipt, file=summary)
     print(receipt, flush=True)

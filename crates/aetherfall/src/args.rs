@@ -11,6 +11,17 @@ use crate::{
 };
 
 const MOCK_BOARDS: std::ops::RangeInclusive<u8> = 1..=11;
+/// The flags that ask for live Home, and so cannot stand beside `--rock-city`.
+const HOME_FLAGS: [&str; 8] = [
+    "--home",
+    "--new",
+    "--continue",
+    "--home-save",
+    "--home-debug",
+    "--home-record",
+    "--home-replay",
+    "--home-script",
+];
 
 #[derive(Debug, PartialEq)]
 pub struct Flags {
@@ -27,9 +38,10 @@ pub struct Flags {
     pub agent_playtest: bool,
     pub fade_rock: bool,
     pub mock_board: Option<u8>,
-    pub home: bool,
+    /// `--rock-city`, temporary: opens the Rock City preview, which a plain launch opened until
+    /// 2026-12-17. The owner's playtests and the walks and tests about the preview still need it.
+    pub rock_city: bool,
     pub home_new: bool,
-    pub home_continue: bool,
     pub home_save: Option<PathBuf>,
     pub home_debug: bool,
     pub home_record: Option<PathBuf>,
@@ -41,6 +53,31 @@ pub struct Flags {
     /// `--pack DIR`: the slice pack read in place of the embedded one.
     pub pack: Option<PathBuf>,
     pub(crate) battle_requested: bool,
+}
+
+/// The scene a launch opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchScene {
+    /// The player's own Month: a plain launch, and every launch with Home flags alone.
+    LiveHome,
+    RockCity,
+    Battle,
+    MockBoard,
+}
+
+impl Flags {
+    /// The one place that decides which scene the flags open.
+    pub fn scene(&self) -> LaunchScene {
+        if self.mock_board.is_some() {
+            LaunchScene::MockBoard
+        } else if self.battle_requested {
+            LaunchScene::Battle
+        } else if self.rock_city {
+            LaunchScene::RockCity
+        } else {
+            LaunchScene::LiveHome
+        }
+    }
 }
 
 enum HomeReplayConflict {
@@ -94,9 +131,8 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         agent_playtest: false,
         fade_rock: false,
         mock_board: None,
-        home: false,
+        rock_city: false,
         home_new: false,
-        home_continue: false,
         home_save: None,
         home_debug: false,
         home_record: None,
@@ -108,7 +144,10 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     };
     let mut seed_given = false;
     let mut script_has_commands = false;
+    let mut home = false;
+    let mut continue_given = false;
     let mut home_conflict = None;
+    let mut rock_city_conflict = None;
     let mut args = args.iter().map(String::as_str);
     while let Some(flag) = args.next() {
         let mut value = || match args.next() {
@@ -116,9 +155,16 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             Some(value) => Err(format!("{flag}: expected a value, got {value:?}")),
             None => Err(format!("{flag}: missing value")),
         };
+        if HOME_FLAGS.contains(&flag) || flag == "--mock-board" {
+            rock_city_conflict.get_or_insert(flag);
+        }
         match flag {
             "--home" => {
-                flags.home = true;
+                home = true;
+                continue;
+            }
+            "--rock-city" => {
+                flags.rock_city = true;
                 continue;
             }
             "--new" => {
@@ -126,7 +172,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
                 continue;
             }
             "--continue" => {
-                flags.home_continue = true;
+                continue_given = true;
                 continue;
             }
             "--home-save" => {
@@ -231,10 +277,16 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         ) {
             home_conflict.get_or_insert(flag);
         }
+        rock_city_conflict.get_or_insert(flag);
         flags.battle_requested = true;
     }
+    if flags.rock_city
+        && let Some(flag) = rock_city_conflict
+    {
+        return Err(format!("--rock-city cannot be combined with {flag}"));
+    }
     if flags.home_replay.is_some() {
-        if flags.home_continue {
+        if continue_given {
             return Err(HomeReplayConflict::Continue.into());
         }
         if flags.home_record.is_some() {
@@ -243,12 +295,10 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         if flags.home_script.is_some() {
             return Err(HomeReplayConflict::Script.into());
         }
-        flags.home = true;
+        home = true;
         flags.home_new = true;
     }
-    if flags.home
-        && let Some(flag) = home_conflict
-    {
+    if home && let Some(flag) = home_conflict {
         return Err(format!("--home cannot be combined with {flag}"));
     }
     if flags.mock_board.is_some() && flags.battle_requested {
@@ -257,8 +307,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     if flags.replay.is_some() && (seed_given || flags.scenario.is_some() || script_has_commands) {
         return Err("--replay: a replay carries its own setup and commands".into());
     }
-    flags.home_continue = !flags.home_new && (flags.home || flags.home_continue);
-    flags.battle_requested &= !flags.home;
+    flags.battle_requested &= !home;
     Ok(flags)
 }
 
@@ -356,12 +405,109 @@ mod tests {
             "/x/r.log",
         ]))
         .unwrap();
-        assert!(flags.home && flags.home_new && flags.home_debug);
-        assert!(!flags.home_continue);
+        assert!(flags.home_new && flags.home_debug);
         assert_eq!(flags.home_save, Some(PathBuf::from("/x/s.ron")));
         assert_eq!(flags.home_record, Some(PathBuf::from("/x/r.log")));
-        assert!(parse(&argv(["--continue"])).unwrap().home_continue);
-        assert!(parse(&argv(["--home"])).unwrap().home_continue);
+    }
+
+    /// The scene `line`'s space-separated flags open.
+    fn scene_of(line: &str) -> LaunchScene {
+        let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        parse(&args)
+            .unwrap_or_else(|error| panic!("{line:?}: {error}"))
+            .scene()
+    }
+
+    #[test]
+    fn each_launch_opens_one_scene() {
+        for (scene, launches) in [
+            (
+                LaunchScene::LiveHome,
+                &[
+                    "",
+                    "--agent-playtest --no-sound",
+                    "--home",
+                    "--new",
+                    "--continue",
+                    "--home --new",
+                    "--home --continue",
+                    "--home-save s.ron",
+                    "--home-replay r.log",
+                    "--age-seed 7 --pack p",
+                    "--home --seed 7",
+                ][..],
+            ),
+            (
+                LaunchScene::RockCity,
+                &["--rock-city", "--agent-playtest --rock-city --age-seed 7"],
+            ),
+            (
+                LaunchScene::Battle,
+                &[
+                    "--scenario a.ron",
+                    "--skip-menu",
+                    "--replay r.log",
+                    "--trace-frames f.csv",
+                    // The walker adds --continue to battle launches too.
+                    "--scenario a.ron --continue",
+                    "--skip-menu --new",
+                ],
+            ),
+            (
+                LaunchScene::MockBoard,
+                &["--mock-board 1", "--continue --mock-board 11"],
+            ),
+        ] {
+            for launch in launches {
+                assert_eq!(scene_of(launch), scene, "{launch:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn home_and_continue_mean_a_plain_launch() {
+        let plain = parse(&[]).unwrap();
+        for args in [&["--home"][..], &["--continue"], &["--home", "--continue"]] {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            assert_eq!(parse(&args).unwrap(), plain, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn rock_city_with_a_home_or_battle_flag_is_an_error() {
+        for conflict in [
+            &["--home"][..],
+            &["--new"],
+            &["--continue"],
+            &["--home-save", "s.ron"],
+            &["--home-debug"],
+            &["--home-record", "r.log"],
+            &["--home-replay", "r.log"],
+            &["--home-script", "1 GoToWeighing"],
+            &["--mock-board", "1"],
+            &["--scenario", "a.ron"],
+            &["--script", "0 look 0 0 300"],
+            &["--skip-menu"],
+            &["--replay", "r.log"],
+            &["--record", "r.log"],
+            &["--trace-frames", "f.csv"],
+            &["--data", "d"],
+            &["--seat", "east"],
+            &["--seed", "7"],
+            &["--speed", "2"],
+            &["--fade-rock"],
+        ] {
+            let mut args = vec!["--rock-city".to_owned()];
+            args.extend(conflict.iter().map(|arg| (*arg).to_owned()));
+            let mut rock_city_last = args.clone();
+            rock_city_last.rotate_left(1);
+            for args in [args, rock_city_last] {
+                assert_eq!(
+                    parse(&args).unwrap_err(),
+                    format!("--rock-city cannot be combined with {}", conflict[0])
+                );
+            }
+        }
     }
 
     #[test]
@@ -406,10 +552,9 @@ mod tests {
     }
 
     #[test]
-    fn home_replay_implies_home_and_new() {
+    fn home_replay_implies_new() {
         let flags = parse(&argv(["--home-replay", "x.log"])).unwrap();
-        assert!(flags.home && flags.home_new);
-        assert!(!flags.home_continue && !flags.battle_requested);
+        assert!(flags.home_new && !flags.battle_requested);
         assert_eq!(flags.home_replay, Some(PathBuf::from("x.log")));
     }
 
@@ -443,7 +588,7 @@ mod tests {
     fn home_script_is_read_at_parse_and_refused_with_home_replay() {
         let flags = parse(&argv(["--home", "--home-script", "1 Dismiss(StartCard)"])).unwrap();
         assert_eq!(flags.home_script.as_deref(), Some("1 Dismiss(StartCard)"));
-        assert!(flags.home && !flags.battle_requested);
+        assert!(!flags.battle_requested);
         let error = parse(&argv([
             "--home-script",
             "1 Dismiss(StartCard);x GoToWeighing",
@@ -503,9 +648,7 @@ mod tests {
             ["--home", "--new", "--continue"],
             ["--home", "--continue", "--new"],
         ] {
-            let flags = parse(&argv(args)).unwrap();
-            assert!(flags.home_new);
-            assert!(!flags.home_continue);
+            assert!(parse(&argv(args)).unwrap().home_new);
         }
     }
 

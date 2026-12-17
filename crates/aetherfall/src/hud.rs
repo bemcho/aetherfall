@@ -3112,7 +3112,7 @@ mod tests {
     #[test]
     fn ping_cooldown_resets_on_f9_round_trip_and_survives_pause() {
         let scratch = Scratch::new("ping-round-trip");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         assert_eq!(
             app.world().resource::<State<AppState>>().get(),

@@ -43,7 +43,7 @@ key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:ho
 
 : > "$out/.capture-start"
 "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1920x1080 \
-    -r 'Home ready' -i "$steps" || fail "Rock City lighting walker failed in $out"
+    -r 'Home ready' -i "$steps" -- --rock-city || fail "Rock City lighting walker failed in $out"
 
 # Keep the unique DF tag outside the sheet's fixed walk directory. Rename
 # the original PNGs without resampling. The sheet verifies and decodes each.

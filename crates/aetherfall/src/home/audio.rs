@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn the_rock_city_preview_does_not_ring() {
         let scratch = Scratch::new("home-audio-rock-city");
-        let mut app = launch_app_with(&scratch, &[], |app| {
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.init_asset::<AudioSource>();
         });
         app.update();

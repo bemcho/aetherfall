@@ -1,5 +1,6 @@
 //! F1 hides every Home window and shows them back as they were (owner decision 2026-12-16). Each
-//! window is minimized or hidden on its own in [`windows`].
+//! window is minimized or hidden on its own in [`windows`]. F3's Rock City preview hides them in
+//! the same way, all but what it shows itself ([`RockCityView`]).
 //!
 //! A Home window is a root UI node that leaves with Home. Only its visibility changes, so it keeps
 //! its place and contents, and the Home clock runs on. Hidden UI takes no pointer events, so clicks
@@ -10,7 +11,13 @@
 use bevy::{camera::visibility::VisibilitySystems, prelude::*, ui::UiSystems};
 use gt_settings::{Dialog, SettingsSystems, settings_closed};
 
-use crate::{AppState, pause::pause_closed, widgets::Draggable};
+use crate::{
+    AppState,
+    pause::pause_closed,
+    widgets::{Draggable, WorldAnchor},
+};
+
+use super::{HomeMode, library::LibraryMarker, previewing};
 
 mod windows;
 
@@ -38,7 +45,12 @@ impl HomeWindows {
     }
 }
 
-/// A window F1 or its own Hide button keeps off the screen.
+/// What F3's Rock City preview shows of Home's UI: its key hint, its F7 and F8 panels and the
+/// Table's fixed labels. The labels that come and go have a [`WorldAnchor`] of their own.
+#[derive(Component)]
+pub(super) struct RockCityView;
+
+/// A window F1, F3 or its own Hide button keeps off the screen.
 #[derive(Component)]
 struct HiddenByPlayer {
     shown_as: Visibility,
@@ -51,6 +63,8 @@ type RootNodes<'w, 's> = Query<
         Entity,
         &'static DespawnOnExit<AppState>,
         Option<&'static Draggable>,
+        Has<RockCityView>,
+        Has<WorldAnchor>,
         &'static mut Visibility,
     ),
     (With<Node>, Without<ChildOf>),
@@ -73,6 +87,10 @@ pub(super) fn add_ui_toggle(app: &mut App) {
                 .run_if(in_state(AppState::Home)),
         )
         .add_systems(
+            Update,
+            let_the_library_marker_take_clicks.run_if(in_state(AppState::Home)),
+        )
+        .add_systems(
             PostUpdate,
             hide_windows
                 // The Table labels' `project_anchors` sets their visibility just before layout.
@@ -83,8 +101,11 @@ pub(super) fn add_ui_toggle(app: &mut App) {
 }
 
 /// Whether the player sees the Home windows, so keys may act on them.
-pub(super) fn home_ui_shown(windows: Option<Res<HomeWindows>>) -> bool {
-    windows.is_none_or(|windows| *windows == HomeWindows::Shown)
+pub(super) fn home_ui_shown(
+    windows: Option<Res<HomeWindows>>,
+    mode: Option<Res<HomeMode>>,
+) -> bool {
+    windows.is_none_or(|windows| *windows == HomeWindows::Shown) && !previewing(mode)
 }
 
 fn toggle_windows_on_f1(keys: Res<ButtonInput<KeyCode>>, mut windows: ResMut<HomeWindows>) {
@@ -112,18 +133,37 @@ fn show_hidden_windows(
 fn hide_windows(
     mut commands: Commands,
     all: Res<HomeWindows>,
+    mode: Option<Res<HomeMode>>,
     put_away: Res<PutAwayWindows>,
     mut roots: RootNodes,
 ) {
-    for (root, scope, window, mut visibility) in &mut roots {
-        let hidden =
-            *all == HomeWindows::Hidden || window.is_some_and(|window| put_away.hides(*window));
+    let previewing = previewing(mode);
+    for (root, scope, window, in_rock_city, table_label, mut visibility) in &mut roots {
+        let hidden = *all == HomeWindows::Hidden
+            || (previewing && !in_rock_city && !table_label)
+            || window.is_some_and(|window| put_away.hides(*window));
         if hidden && scope.0 == AppState::Home && *visibility != Visibility::Hidden {
             commands.entity(root).insert(HiddenByPlayer {
                 shown_as: *visibility,
             });
             *visibility = Visibility::Hidden;
         }
+    }
+}
+
+/// The "Library" label stays on the Table in F3's preview, where a click on it must not open a
+/// window the player cannot see.
+fn let_the_library_marker_take_clicks(
+    mode: Option<Res<HomeMode>>,
+    mut markers: Query<&mut Pickable, With<LibraryMarker>>,
+) {
+    let pickable = if previewing(mode) {
+        Pickable::IGNORE
+    } else {
+        Pickable::default()
+    };
+    for mut marker in &mut markers {
+        marker.set_if_neq(pickable);
     }
 }
 
@@ -141,7 +181,7 @@ mod tests {
     };
     use crate::{
         home::{
-            HomeScene, LIVE_TO_BATTLE, TO_BATTLE,
+            HomeScene, LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
             driver::HomeGame,
             escape::{ClosesOnEscape, despawn_on_escape},
             library::OpenLibrary,
@@ -155,7 +195,7 @@ mod tests {
     type Shown = BTreeMap<Entity, Visibility>;
 
     fn rock_city(scratch: &Scratch) -> App {
-        let mut app = launch_app_with(scratch, &[], |_| {});
+        let mut app = launch_app_with(scratch, &["--rock-city"], |_| {});
         app.update();
         settle(&mut app);
         app
@@ -245,6 +285,67 @@ mod tests {
         assert_f1_hides_and_restores(live_home(&scratch), LIVE_TO_BATTLE);
     }
 
+    fn library_label_takes_clicks(app: &mut App) -> bool {
+        let world = app.world_mut();
+        *world
+            .query_filtered::<&Pickable, With<LibraryMarker>>()
+            .single(world)
+            .unwrap()
+            == Pickable::default()
+    }
+
+    #[test]
+    fn f3_hides_the_home_windows_and_shows_each_as_it_was() {
+        let scratch = Scratch::new("ui-toggle-f3");
+        let mut app = live_home(&scratch);
+        app.world_mut().trigger(OpenLibrary { card: None });
+        app.update();
+        app.update();
+        let live_hint = window_reading(&mut app, LIVE_TO_BATTLE);
+        let mut before = windows(&mut app);
+        assert!(library_label_takes_clicks(&mut app));
+
+        tap(&mut app, KeyCode::F3);
+        let hint = window_reading(&mut app, PREVIEW_TO_HOME);
+        let in_preview = windows(&mut app);
+        assert_eq!(in_preview[&hint], Visibility::Inherited);
+        for (window, visibility) in &in_preview {
+            let window = app.world().entity(*window);
+            assert!(
+                *visibility == Visibility::Hidden
+                    || window.contains::<RockCityView>()
+                    || window.contains::<WorldAnchor>(),
+                "{:?} shows over Rock City",
+                window.id()
+            );
+        }
+        assert!(!library_label_takes_clicks(&mut app));
+
+        tap(&mut app, KeyCode::F1);
+        assert_all_hidden(&windows(&mut app));
+        tap(&mut app, KeyCode::F1);
+        assert_eq!(windows(&mut app), in_preview);
+
+        tap(&mut app, KeyCode::F3);
+        let live_hint_again = window_reading(&mut app, LIVE_TO_BATTLE);
+        let mut after = windows(&mut app);
+        assert_eq!(before.remove(&live_hint), after.remove(&live_hint_again));
+        assert_eq!(after, before);
+        assert!(library_label_takes_clicks(&mut app));
+    }
+
+    #[test]
+    fn escape_over_the_f3_preview_opens_pause_and_closes_no_panel() {
+        let scratch = Scratch::new("ui-toggle-f3-escape");
+        let mut app = live_home(&scratch);
+        let panel = open_panel(&mut app);
+        tap(&mut app, KeyCode::F3);
+
+        tap(&mut app, KeyCode::Escape);
+        assert!(windows(&mut app).contains_key(&panel));
+        assert_eq!(current_phase(&app), MatchPhase::PauseMenu);
+    }
+
     fn set_phase(app: &mut App, phase: MatchPhase) {
         app.world_mut()
             .resource_mut::<NextState<MatchPhase>>()
@@ -303,7 +404,7 @@ mod tests {
     fn clock_after(test: &str, act: impl FnOnce(&mut App)) -> (HomeTick, u64) {
         let scratch = Scratch::new(&format!("ui-toggle-clock-{test}"));
         // The runs that are compared must start from the same Age.
-        let mut app = launch_app_with(&scratch, &["--age-seed", "7"], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city", "--age-seed", "7"], |_| {});
         app.update();
         app.world_mut().trigger(OpenLibrary { card: None });
         app.world_mut().resource_mut::<TreeWallOpen>().0 = true;

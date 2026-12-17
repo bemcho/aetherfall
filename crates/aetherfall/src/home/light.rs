@@ -1,5 +1,6 @@
 //! The Table's daylight curve. In live Home play the Home clock drives the Home sun, the Home
-//! camera's sky and the Table glow with it; the Rock City preview keeps F4's fixed samples.
+//! camera's sky and the Table glow with it; the Rock City preview, F3's too, keeps F4's fixed
+//! samples.
 //!
 //! Home spawns its own sun and camera and despawns them on exit, and the battle spawns its own,
 //! so leaving Home needs no restore and the global `ClearColor` is never written.
@@ -11,6 +12,7 @@ use super::{
     art::glow::{GlowInsert, TableLight},
     driver::{HomeGame, HomeSystems},
     preview_light::{PreviewLight, PreviewSun},
+    previewing,
 };
 
 pub const NIGHT_PM: u32 = 150;
@@ -46,7 +48,8 @@ pub(crate) fn add_light(app: &mut App) {
             show_the_glow,
             dim_the_glow.run_if(resource_exists::<TableLight>),
         )
-            .in_set(HomeSystems::Sync),
+            .in_set(HomeSystems::Sync)
+            .run_if(not(previewing)),
     );
 }
 
