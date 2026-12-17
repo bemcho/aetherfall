@@ -253,7 +253,9 @@ fn project_squads(
         let Some(squad) = game.sim.squad(view.0) else {
             continue;
         };
-        if friendly_deck_position(squad, game.human).is_none() {
+        if friendly_deck_position(squad, game.human).is_none()
+            || squad.living(game.sim.data().unit(squad.unit)) == 0
+        {
             continue;
         }
         // The capsule mesh is centred on its interpolated view transform.
@@ -1131,6 +1133,59 @@ mod tests {
     fn release_left(app: &mut App) {
         mouse(app, MouseButton::Left, ButtonState::Released);
         app.update();
+    }
+
+    #[test]
+    fn box_and_double_click_include_the_last_survivor_but_skip_an_empty_squad() {
+        let scratch = Scratch::new("input-last-survivor");
+        let mut scenario = two_bulwarks();
+        // Only the second Bulwark is on The Sink when it floods.
+        scenario.start_tick = 3351;
+        scenario.squads[1].at = Dest {
+            island: IslandId(6),
+            layer: Layer::Deck,
+            cell: Cell { col: 5, row: 12 },
+        };
+        let path = write_scenario(&scratch, &scenario);
+        let (mut app, window) = projected_match(
+            &scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1280, 720),
+            1.0,
+            true,
+        );
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            let mut data = GameData::builtin();
+            data.balance.tide.flood_hp_per_s = 2800; // One Bulwark soldier per tick.
+            game.sim = Sim::new(data, &game.log.setup).unwrap();
+        }
+        look_at(&mut app, -300.0, MAX_ZOOM_M);
+        for (ticks, living, expected) in [(4, 1, &[FIRST, SECOND][..]), (1, 0, &[FIRST][..])] {
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+            frames(&mut app, ticks);
+            freeze_clock(&mut app);
+            let sim = &game(&app).sim;
+            let squad = sim.squad(SECOND).unwrap();
+            assert_eq!(squad.living(sim.data().unit(squad.unit)), living);
+
+            let first = squad_pixel(&mut app, FIRST);
+            let second = squad_pixel(&mut app, SECOND);
+            let pad = Vec2::splat(8.0);
+            start_drag(
+                &mut app,
+                window,
+                first.min(second) - pad,
+                first.max(second) + pad,
+            );
+            release_left(&mut app);
+            assert_eq!(selection(&app), expected);
+
+            click_pixel(&mut app, window, first.as_dvec2());
+            assert_eq!(selection(&app), &[FIRST]);
+            click_pixel(&mut app, window, first.as_dvec2());
+            assert_eq!(selection(&app), expected);
+        }
     }
 
     #[test]
