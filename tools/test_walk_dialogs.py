@@ -17,8 +17,9 @@ import json, os, struct, sys, zlib
 from pathlib import Path
 
 args = sys.argv[1:]
-assert len(args) == 12
+assert len(args) == 14
 options = dict(zip(args[::2], args[1::2]))
+assert options["--"] == "--rock-city"
 assert options["-b"] == "target/playtest/aetherfall"
 assert options["-S"] == "720x400"
 assert options["-r"] == "Home ready"

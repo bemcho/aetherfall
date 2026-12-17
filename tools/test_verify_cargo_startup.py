@@ -102,6 +102,8 @@ fault = os.environ["PROBE_FAULT"] if form == os.environ["PROBE_FORM"] else ""
 window = "1280x720" if fault == "fallback" else "1920x1080"
 print(f"Display settings: file={settings} mode=windowed size=1920x1080 window={window}")
 print("Home ready")
+view = "Rock City" if fault == "rock-city" else "live Home"
+print(f"Home view: {view} at tick 0 hash 0123456789abcdef")
 print("Game ready")
 if fault != "no-quit":
     print("Agent playtest quit shortcut: F12")
@@ -260,7 +262,8 @@ class CargoStartupTests(unittest.TestCase):
 
     def test_preserves_failure_checks_after_the_new_capture(self):
         faults = (("fallback", "FALLBACK"), ("lost-settings", "saved display values were lost"),
-                  ("no-quit", "no F12 quit shortcut"), ("walk-exit", "F12 shutdown failed"))
+                  ("no-quit", "no F12 quit shortcut"), ("rock-city", "did not open live Home"),
+                  ("walk-exit", "F12 shutdown failed"))
         for fault, message in faults:
             with self.subTest(fault=fault):
                 result = self.probe(self.output.with_name(fault), PROBE_FAULT=fault)

@@ -3,33 +3,47 @@
 //! The event card is modal, as the event holds the Home clock until it is answered. It follows the
 //! ledger, so a load shows it again. It has one button per choice and pick, with what that answer
 //! will do under it. An answer cannot be undone, so no button is the default and Enter presses
-//! nothing, on this card or on one it covers. Escape does not close it.
+//! nothing, on this card or on one it covers. Escape does not close it. In a window too small for
+//! it, what stands under the title scrolls, so that every choice stays in reach.
 //!
-//! The Echo line holds nothing up: it stands under the top row until it is dismissed.
+//! The Echo line holds nothing up: it waits until it is dismissed. It stands under the top row, and
+//! at the foot of the screen while the filing toast, the tree wall or the news digest is there. With
+//! no room at either place it is out of sight until one of them goes.
 
 use af_home::{
     command::{HomeAction, Prompt},
     events::{self, ScriptedEvent},
     sim::HomeSim,
 };
-use bevy::{prelude::*, text::LineBreak, ui::InteractionDisabled, ui_widgets::Activate};
+use bevy::{
+    picking::events::PointerScroll,
+    prelude::*,
+    text::LineBreak,
+    ui::{ComputedUiRenderTargetInfo, InteractionDisabled, UiSystems},
+    ui_widgets::{Activate, ScrollArea},
+};
 use gt_settings::settings_closed;
 
 use super::{
     BELOW_TOP_ROW_PX, HomeScene, HomeSystems,
+    cards::FiledToast,
     driver::{HomeGame, HomeLook},
+    hud_alerts::AlertButton,
+    news_panel::NewsPanel,
     text::{ChoiceRow, HomeText, event_body, event_rows, event_title},
+    tree_wall::TREE_WALL_WINDOW,
     ui_toggle::home_ui_shown,
 };
 use crate::{
     pause::pause_closed,
     ui_theme::{ACTION_HEIGHT_PX, UiFont, UiTheme},
-    widgets::{self, MODAL_LAYER, PANEL_MARGIN_PX, PANEL_PAD_PX},
+    widgets::{self, Draggable, MODAL_LAYER, PANEL_MARGIN_PX, PANEL_PAD_PX, ui_rect},
 };
 
 // No mockup draws the event card: it takes the close dialog's look (Board 11).
 const CARD_WIDTH_PX: f32 = 520.0;
 const CARD_MAX_WIDTH_PERCENT: f32 = 96.0;
+const CARD_MAX_HEIGHT_PERCENT: f32 = 96.0;
 const CARD_PAD_PX: f32 = 20.0;
 const CARD_GAP_PX: f32 = 12.0;
 const TITLE_PX: f32 = 24.0;
@@ -37,6 +51,8 @@ const ROW_RULE_PX: f32 = 1.0;
 const ROW_GAP_PX: f32 = 6.0;
 // Under the date row and the news row, where the filing toast and the tree wall also start.
 const ECHO_TOP_PX: f32 = BELOW_TOP_ROW_PX + ACTION_HEIGHT_PX + PANEL_MARGIN_PX;
+// Over the key hint and the refusal notice.
+const ECHO_FOOT_PX: f32 = 50.0;
 
 /// The card of the open event with this id.
 #[derive(Component, Clone, PartialEq, Eq, Debug)]
@@ -45,6 +61,10 @@ pub struct EventCard(pub String);
 /// The rows the card shows; it is rebuilt when they change.
 #[derive(Component, Clone, PartialEq, Eq, Debug)]
 struct EventRows(Vec<ChoiceRow>);
+
+/// What the card holds under its title: the body, then the choices.
+#[derive(Component)]
+struct CardColumn;
 
 /// A choice's button, with the answer it sends.
 #[derive(Component)]
@@ -72,6 +92,13 @@ pub(super) fn add_event_cards(app: &mut App) {
         (show_the_event_card, show_the_echo_line)
             .in_set(HomeSystems::Sync)
             .run_if(resource_exists::<HomeGame>),
+    )
+    .add_systems(
+        PostUpdate,
+        keep_the_echo_line_clear
+            .after(UiSystems::Propagate)
+            .before(UiSystems::Layout)
+            .run_if(any_with_component::<EchoLine>),
     );
 }
 
@@ -113,7 +140,7 @@ fn show_the_event_card(
     }
 }
 
-/// The title and the body, then one row per choice and pick.
+/// The title, and under it the column of the body, then one row per choice and pick.
 fn spawn_event_card(
     commands: &mut Commands,
     theme: &UiTheme,
@@ -129,6 +156,7 @@ fn spawn_event_card(
             GlobalZIndex(MODAL_LAYER),
         ))
         .insert(Pickable::default())
+        .observe(pass_the_wheel_to_the_column)
         .id();
     commands.spawn((
         ChildOf(card),
@@ -140,10 +168,11 @@ fn spawn_event_card(
             UiTheme::PRIMARY_TEXT,
         ),
     ));
+    let column = commands.spawn((ChildOf(card), scrolling_column())).id();
     let body = event_body(&event.0, text);
-    spawn_wrapped(commands, card, theme, body, UiTheme::PRIMARY_TEXT);
+    spawn_wrapped(commands, column, theme, body, UiTheme::PRIMARY_TEXT);
     for row in &rows.0 {
-        spawn_choice_row(commands, card, theme, row);
+        spawn_choice_row(commands, column, theme, row);
     }
     commands.entity(card).insert((event, rows));
 }
@@ -155,6 +184,7 @@ fn card_node() -> Node {
         top: Val::Percent(50.0),
         width: Val::Px(CARD_WIDTH_PX),
         max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
+        max_height: Val::Percent(CARD_MAX_HEIGHT_PERCENT),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(CARD_GAP_PX),
         padding: UiRect::all(Val::Px(CARD_PAD_PX)),
@@ -162,11 +192,43 @@ fn card_node() -> Node {
     }
 }
 
+/// It takes the pointer, so the wheel scrolls it between the rows too.
+fn scrolling_column() -> impl Bundle {
+    (
+        CardColumn,
+        ScrollArea,
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(CARD_GAP_PX),
+            min_height: Val::Px(0.0),
+            overflow: Overflow::scroll_y(),
+            ..default()
+        },
+        Pickable::default(),
+    )
+}
+
+/// The wheel over the title or the card's edge scrolls the column too. `ScrollArea` keeps the
+/// wheel it takes, so what is passed on never comes back here.
+fn pass_the_wheel_to_the_column(
+    mut wheel: On<PointerScroll>,
+    columns: Query<Entity, With<CardColumn>>,
+    mut commands: Commands,
+) {
+    wheel.propagate(false);
+    for column in &columns {
+        commands.trigger(PointerScroll {
+            entity: column,
+            ..wheel.event().clone()
+        });
+    }
+}
+
 /// A ruled row: the choice's button, and under it what the answer will do.
-fn spawn_choice_row(commands: &mut Commands, card: Entity, theme: &UiTheme, row: &ChoiceRow) {
+fn spawn_choice_row(commands: &mut Commands, column: Entity, theme: &UiTheme, row: &ChoiceRow) {
     let ruled = commands
         .spawn((
-            ChildOf(card),
+            ChildOf(column),
             Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(ROW_GAP_PX),
@@ -273,6 +335,80 @@ fn spawn_echo_line(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         .observe(dismiss_the_echo);
 }
 
+/// A panel's place on the screen, as the last layout left it, and whether it is seen.
+type Face = (
+    &'static ComputedNode,
+    &'static UiGlobalTransform,
+    &'static InheritedVisibility,
+);
+
+type ToastsAndDigests<'w, 's> = Query<'w, 's, Face, Or<(With<FiledToast>, With<NewsPanel>)>>;
+
+type EchoLines<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        &'static ComputedUiRenderTargetInfo,
+        &'static mut Node,
+        &'static mut Visibility,
+    ),
+    With<EchoLine>,
+>;
+
+fn keep_the_echo_line_clear(
+    toasts_and_digests: ToastsAndDigests,
+    windows: Query<(&Draggable, Face)>,
+    alerts: Query<Face, With<AlertButton>>,
+    mut lines: EchoLines,
+) {
+    let tree_walls = windows
+        .iter()
+        .filter(|(window, _)| **window == TREE_WALL_WINDOW)
+        .map(|(_, face)| face);
+    let in_the_way: Vec<Rect> = toasts_and_digests
+        .iter()
+        .chain(tree_walls)
+        .filter_map(rect_if_seen)
+        .collect();
+    let alerts_top = alerts
+        .iter()
+        .filter_map(rect_if_seen)
+        .map(|alert| alert.min.y)
+        .fold(f32::INFINITY, f32::min);
+    for (measured, centre, screen, mut node, mut visibility) in &mut lines {
+        let foot = (screen.logical_size().y - ECHO_FOOT_PX).min(alerts_top - PANEL_MARGIN_PX);
+        let top = clear_top(ui_rect(measured, centre), foot, &in_the_way);
+        if let Some(top) = top.map(Val::Px)
+            && node.top != top
+        {
+            node.top = top;
+        }
+        visibility.set_if_neq(match top {
+            Some(_) => Visibility::Inherited,
+            None => Visibility::Hidden,
+        });
+    }
+}
+
+fn rect_if_seen(
+    (node, centre, seen): (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
+) -> Option<Rect> {
+    seen.get().then(|| ui_rect(node, centre))
+}
+
+/// The top of the first place where `line` covers nothing in its way: its own, or the one that ends
+/// at `foot`.
+fn clear_top(line: Rect, foot: f32, in_the_way: &[Rect]) -> Option<f32> {
+    let height = line.height();
+    [ECHO_TOP_PX, foot - height].into_iter().find(|&top| {
+        let place = Rect::new(line.min.x, top, line.max.x, top + height);
+        let is_clear = |panel: &Rect| place.intersect(*panel).is_empty();
+        top >= ECHO_TOP_PX && in_the_way.iter().all(is_clear)
+    })
+}
+
 fn dismiss_the_echo(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
     let dismiss = HomeAction::Dismiss(Prompt::Echo);
     if !game.outbox.contains(&dismiss) {
@@ -283,25 +419,45 @@ fn dismiss_the_echo(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
 #[cfg(test)]
 mod tests {
     use af_home::{
+        command::HomeEvent,
         data::HomeData,
         save::{read_save, save_text, write_save_text},
         testkit::{from_state, open_event, refusal, state_of, with_purse},
+    };
+    use af_news::date::day_of;
+    use bevy::{
+        input::{
+            mouse::{MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
+        },
+        ui::UiScale,
+        ui_widgets::{ButtonPlugin, ScrollAreaPlugin},
+        window::{WindowEvent, WindowResized},
     };
 
     use super::*;
     use crate::{
         home::{
+            TestNewsCache,
             cards::{FreeUsePanel, add_cards, card_homes::free_use_sim},
             covenant_scene::say_homes::after_the_say,
-            driver::HomeSpeed,
+            driver::{HomeEventMsg, HomeSpeed},
             home_app_mounting, home_app_with, hud,
-            news_panel::add_news,
+            hud_alerts::HomeAlerts,
+            hud_model::{Alert, AlertKind},
+            news::{
+                fixtures::{WORLD_FIXTURE_IDS, staged_cache},
+                now_s,
+            },
+            news_panel::{NewsClose, add_news},
+            tree_wall::{TreeWallOpen, add_tree_wall},
         },
         tests::{Scratch, tap},
         widgets::{
-            Draggable, add_widgets,
+            add_widgets,
             ui_fixtures::{
-                SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen,
+                SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, point_at, press_at,
+                rect_on_screen, release,
             },
         },
     };
@@ -533,44 +689,187 @@ mod tests {
         assert!(all::<EchoLine>(&mut app).is_empty());
     }
 
-    /// Home over `sim` with the HUD and the news row, laid out on a screen with the real fonts.
-    fn laid_out(sim: HomeSim) -> App {
-        let mut app = home_app_mounting(sim, |app| {
-            app.insert_resource(HomeText::builtin().unwrap());
-            add_ui_layout(app);
-            add_widgets(app);
-            hud::add_hud(app);
-            let live_home = ["aetherfall", "--home"].map(str::to_owned);
-            add_news(app, &crate::args::parse(&live_home).unwrap());
-            add_event_cards(app);
-        });
-        open_the_screen(&mut app);
-        load_theme_fonts(&mut app);
-        frames(&mut app, 4);
-        app
+    const SMALL_SCREEN: UVec2 = UVec2::new(720, 400);
+    /// Layout rounds each edge to a whole pixel.
+    const ROUNDING_PX: f32 = 1.0;
+    const EVENT_IDS: [&str; 5] = [
+        "proof-hall-failure",
+        FEVER,
+        "mist-net-tear",
+        "lantern-bloom",
+        "old-script-found",
+    ];
+
+    /// A window's size, and the scale its UI is drawn at.
+    #[derive(Clone, Copy, Debug)]
+    struct View {
+        size: UVec2,
+        ui_scale: f32,
     }
 
+    impl View {
+        const fn unscaled(size: UVec2) -> Self {
+            Self {
+                size,
+                ui_scale: 1.0,
+            }
+        }
+
+        /// The whole window in UI pixels.
+        fn window(self) -> Rect {
+            Rect::from_corners(Vec2::ZERO, self.size.as_vec2() / self.ui_scale)
+        }
+    }
+
+    const FULL_VIEW: View = View::unscaled(SCREEN);
+    const SMALL_VIEW: View = View::unscaled(SMALL_SCREEN);
+    /// Settings has no UI scale. 2 is the largest the other Home layout tests use.
+    const CARD_VIEWS: [View; 4] = [
+        FULL_VIEW,
+        SMALL_VIEW,
+        View {
+            size: SCREEN,
+            ui_scale: 2.0,
+        },
+        View {
+            size: SMALL_SCREEN,
+            ui_scale: 2.0,
+        },
+    ];
+
+    /// Home laid out with the real fonts, under a real pointer.
+    struct Shown {
+        app: App,
+        screen: Entity,
+        view: View,
+    }
+
+    impl Shown {
+        /// Home over `sim` with the HUD, the news row and what `mount` adds.
+        fn new(view: View, sim: HomeSim, mount: impl FnOnce(&mut App)) -> Self {
+            let mut app = home_app_mounting(sim, |app| {
+                app.insert_resource(HomeText::builtin().unwrap());
+                add_ui_layout(app);
+                app.add_plugins((ButtonPlugin, ScrollAreaPlugin));
+                add_widgets(app);
+                mount(app);
+                hud::add_hud(app);
+                let live_home = ["aetherfall", "--home"].map(str::to_owned);
+                add_news(app, &crate::args::parse(&live_home).unwrap());
+                add_event_cards(app);
+            });
+            app.insert_resource(UiScale(view.ui_scale));
+            let screen = open_the_screen(&mut app);
+            load_theme_fonts(&mut app);
+            let mut shown = Self { app, screen, view };
+            shown.settle();
+            shown.resize_to_the_view();
+            shown
+        }
+
+        /// Only once the first frame has passed: in it `gt_settings` gives the window its saved
+        /// size. Bevy's camera reads the new size only when a `WindowResized` tells it to.
+        fn resize_to_the_view(&mut self) {
+            let (width, height) = self.view.size.as_vec2().into();
+            let window = self.screen;
+            let world = self.app.world_mut();
+            let mut resized = world.get_mut::<Window>(window).unwrap();
+            resized.resolution.set(width, height);
+            world.write_message(WindowResized {
+                window,
+                width,
+                height,
+            });
+            self.settle();
+            self.assert_laid_out_at_the_view();
+        }
+
+        fn assert_laid_out_at_the_view(&mut self) {
+            let view = self.view;
+            let world = self.app.world_mut();
+            let mut roots = world
+                .query_filtered::<&ComputedUiRenderTargetInfo, (With<Node>, Without<ChildOf>)>();
+            let sizes: Vec<Vec2> = roots.iter(world).map(|root| root.logical_size()).collect();
+            assert!(!sizes.is_empty(), "{view:?}: no UI is up");
+            let wanted = view.window().size();
+            assert!(
+                sizes.iter().all(|&size| size == wanted),
+                "{view:?}: laid out at {sizes:?}"
+            );
+        }
+
+        fn with_the_card(view: View, id: &str) -> Self {
+            Self::new(view, home_with_the_card(id), |_| {})
+        }
+
+        fn settle(&mut self) {
+            frames(&mut self.app, 4);
+        }
+
+        fn rect_of<C: Component>(&mut self) -> Rect {
+            let entity = the_one::<C>(&mut self.app);
+            rect_on_screen(&self.app, entity)
+        }
+
+        fn is_seen<C: Component>(&mut self) -> bool {
+            let entity = the_one::<C>(&mut self.app);
+            let seen = self.app.world().get::<InheritedVisibility>(entity);
+            seen.unwrap().get()
+        }
+
+        fn title_rect(&mut self) -> Rect {
+            let title = parts_of::<EventCard>(&mut self.app)[0];
+            rect_on_screen(&self.app, title)
+        }
+
+        fn choice_rects(&mut self) -> Vec<Rect> {
+            let choices = choices(&mut self.app);
+            let rects = choices.into_iter();
+            rects.map(|row| rect_on_screen(&self.app, row)).collect()
+        }
+
+        fn last_choice_rect(&mut self) -> Rect {
+            *self.choice_rects().last().unwrap()
+        }
+
+        /// The wheel over the card's title, down by `px` UI pixels.
+        fn scroll_the_card(&mut self, px: f32) {
+            let over_the_title = self.title_rect().center() * self.view.ui_scale;
+            point_at(&mut self.app, self.screen, over_the_title);
+            let wheel = MouseWheel {
+                unit: MouseScrollUnit::Pixel,
+                x: 0.0,
+                y: -px,
+                window: self.screen,
+                phase: TouchPhase::Moved,
+            };
+            let world = self.app.world_mut();
+            world.write_message(WindowEvent::MouseWheel(wheel));
+            self.app.update();
+        }
+
+        fn click(&mut self, ui_point: Vec2) {
+            press_at(&mut self.app, self.screen, ui_point * self.view.ui_scale);
+            release(&mut self.app, self.screen);
+        }
+    }
+
+    const PAST_THE_END_PX: f32 = 10_000.0;
+
     fn inside(outer: Rect, inner: Rect) -> bool {
+        let outer = outer.inflate(ROUNDING_PX);
         outer.contains(inner.min) && outer.contains(inner.max)
     }
 
     #[test]
     fn the_event_card_fits_the_screen_and_holds_its_words() {
-        for id in [
-            "proof-hall-failure",
-            FEVER,
-            "mist-net-tear",
-            "lantern-bloom",
-            "old-script-found",
-        ] {
-            let mut app = laid_out(home_with_the_card(id));
-            let card = the_one::<EventCard>(&mut app);
-            let card = rect_on_screen(&app, card);
-            let screen = Rect::from_corners(Vec2::ZERO, SCREEN.as_vec2());
-            assert!(inside(screen, card), "{id}: {card:?}");
-            for part in parts_of::<EventCard>(&mut app) {
-                if app.world().get::<Text>(part).is_some() {
-                    let words = rect_on_screen(&app, part);
+        for id in EVENT_IDS {
+            let mut shown = Shown::with_the_card(FULL_VIEW, id);
+            let card = shown.rect_of::<EventCard>();
+            assert!(inside(FULL_VIEW.window(), card), "{id}: {card:?}");
+            for part in parts_of::<EventCard>(&mut shown.app) {
+                if shown.app.world().get::<Text>(part).is_some() {
+                    let words = rect_on_screen(&shown.app, part);
                     assert!(!words.is_empty(), "{id}: a text takes no room");
                     assert!(inside(card, words), "{id}: {words:?} leaves {card:?}");
                 }
@@ -579,10 +878,81 @@ mod tests {
     }
 
     #[test]
+    fn the_fever_card_is_the_tallest() {
+        let height = |id| {
+            let mut shown = Shown::with_the_card(FULL_VIEW, id);
+            shown.rect_of::<EventCard>().height()
+        };
+        let fever = height(FEVER);
+        for id in EVENT_IDS {
+            assert!(height(id) <= fever, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_card_that_fits_does_not_scroll() {
+        let mut shown = Shown::with_the_card(FULL_VIEW, FEVER);
+        let before = shown.choice_rects();
+        shown.scroll_the_card(PAST_THE_END_PX);
+        assert_eq!(shown.choice_rects(), before);
+    }
+
+    #[test]
+    fn the_tallest_card_stays_in_the_window_and_brings_every_choice_into_it() {
+        const STEP_PX: f32 = 20.0;
+        const MOST_STEPS: usize = 60;
+        for view in CARD_VIEWS {
+            let mut shown = Shown::with_the_card(view, FEVER);
+            let window = view.window();
+            let card = shown.rect_of::<EventCard>();
+            let column = shown.rect_of::<CardColumn>();
+            let title = shown.title_rect();
+            assert!(inside(window, card), "{view:?}: {card:?}");
+            assert!(inside(card, title), "{view:?}: {title:?}");
+            assert!(inside(card, column), "{view:?}: {column:?}");
+            assert!(title.max.y <= column.min.y, "{view:?}: {title:?}");
+
+            for choice in 0..shown.choice_rects().len() {
+                let mut steps = 0;
+                while !inside(column, shown.choice_rects()[choice]) {
+                    assert!(steps < MOST_STEPS, "{view:?}: choice {choice} stays away");
+                    shown.scroll_the_card(STEP_PX);
+                    steps += 1;
+                }
+            }
+
+            shown.scroll_the_card(PAST_THE_END_PX);
+            let last = shown.last_choice_rect();
+            assert!(inside(window, last), "{view:?}: {last:?}");
+            assert!(inside(column, last), "{view:?}: {last:?} in {column:?}");
+            assert_eq!(shown.title_rect(), title, "{view:?}");
+            assert_eq!(shown.rect_of::<EventCard>(), card, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_last_choice_answers_the_event_once_scrolled_to() {
+        for view in CARD_VIEWS {
+            let mut shown = Shown::with_the_card(view, FEVER);
+            shown.scroll_the_card(PAST_THE_END_PX);
+            let last = shown.last_choice_rect();
+            shown.click(last.center());
+            frames(&mut shown.app, 3);
+            assert_eq!(
+                game(&shown.app).sim.ledger().events_done,
+                [(FEVER.to_owned(), "nothing".to_owned())],
+                "{view:?}"
+            );
+            assert!(all::<EventCard>(&mut shown.app).is_empty(), "{view:?}");
+        }
+    }
+
+    #[test]
     fn the_echo_line_covers_no_other_panel() {
-        let mut app = laid_out(home_with_the_echo());
-        let echo = the_one::<EchoLine>(&mut app);
-        let echo_rect = rect_on_screen(&app, echo);
+        let mut shown = Shown::new(FULL_VIEW, home_with_the_echo(), |_| {});
+        let app = &mut shown.app;
+        let echo = the_one::<EchoLine>(app);
+        let echo_rect = rect_on_screen(app, echo);
         assert!(!echo_rect.is_empty());
         let world = app.world_mut();
         let panels: Vec<Entity> = world
@@ -593,11 +963,183 @@ mod tests {
         let named = world.query::<&Draggable>().iter(world).count();
         assert!(named >= 3, "the purse, the board and the Docket are up");
         for panel in panels {
-            let rect = rect_on_screen(&app, panel);
+            let rect = rect_on_screen(app, panel);
             assert!(
                 echo_rect.intersect(rect).is_empty(),
                 "the Echo line {echo_rect:?} covers {rect:?}"
             );
         }
+    }
+
+    const ECHO_VIEWS: [View; 2] = [FULL_VIEW, SMALL_VIEW];
+
+    /// Home with the Echo line up. The toast and the tree wall can open over it.
+    fn echo_home(view: View) -> Shown {
+        Shown::new(view, home_with_the_echo(), add_toast_and_tree_wall)
+    }
+
+    /// The same Home, where the first visit has opened the news digest.
+    fn echo_home_with_the_digest(view: View) -> Shown {
+        Shown::new(view, home_with_the_echo(), |app| {
+            add_toast_and_tree_wall(app);
+            stage_a_digest(app);
+        })
+    }
+
+    fn add_toast_and_tree_wall(app: &mut App) {
+        add_cards(app);
+        add_tree_wall(app);
+    }
+
+    fn stage_a_digest(app: &App) {
+        let config = af_news::builtin_config().unwrap();
+        let cache = staged_cache(&WORLD_FIXTURE_IDS, day_of(now_s()), &config);
+        let path = &app.world().resource::<TestNewsCache>().0;
+        af_news::cache::write(path, &cache).unwrap();
+    }
+
+    fn close_the_digest(shown: &mut Shown) {
+        let digest = the_one::<NewsPanel>(&mut shown.app);
+        shown.app.world_mut().entity_mut(digest).despawn();
+        shown.settle();
+    }
+
+    /// Tells the HUD again that the rival filed, as its dawn did.
+    fn raise_the_toast(shown: &mut Shown) {
+        let sim = &game(&shown.app).sim;
+        let mut tenders = sim.ledger().tenders.iter();
+        let rival = tenders.find(|tender| tender.faction == sim.data().tender.rival);
+        let rival = rival.expect("the rival filed before the Say");
+        let filed = HomeEventMsg {
+            tick: sim.tick(),
+            event: HomeEvent::TenderFiled {
+                faction: rival.faction,
+                area: rival.area,
+                by_keepers: rival.by_keepers,
+            },
+        };
+        shown.app.world_mut().write_message(filed);
+        shown.settle();
+    }
+
+    fn set_the_tree_wall(shown: &mut Shown, open: bool) {
+        shown.app.world_mut().resource_mut::<TreeWallOpen>().0 = open;
+        shown.settle();
+    }
+
+    fn tree_wall_rect(shown: &mut Shown) -> Rect {
+        let world = shown.app.world_mut();
+        let mut windows = world.query::<(Entity, &Draggable)>();
+        let wall = windows
+            .iter(world)
+            .find_map(|(entity, window)| (*window == TREE_WALL_WINDOW).then_some(entity))
+            .expect("the tree wall is open");
+        rect_on_screen(&shown.app, wall)
+    }
+
+    fn assert_the_echo_is_clear_of(shown: &mut Shown, panel: Rect) {
+        let view = shown.view;
+        assert!(shown.is_seen::<EchoLine>(), "{view:?}");
+        let echo = shown.rect_of::<EchoLine>();
+        assert!(!echo.is_empty() && !panel.is_empty(), "{view:?}");
+        assert!(inside(view.window(), echo), "{view:?}: {echo:?}");
+        let covered = echo.intersect(panel);
+        assert!(covered.is_empty(), "{view:?}: {echo:?} covers {panel:?}");
+    }
+
+    fn assert_the_echo_is_in_its_own_place(shown: &mut Shown) {
+        let view = shown.view;
+        assert!(shown.is_seen::<EchoLine>(), "{view:?}");
+        assert_eq!(shown.rect_of::<EchoLine>().min.y, ECHO_TOP_PX, "{view:?}");
+    }
+
+    #[test]
+    fn the_echo_line_is_clear_of_the_filing_toast() {
+        for view in ECHO_VIEWS {
+            let mut shown = echo_home(view);
+            assert_the_echo_is_in_its_own_place(&mut shown);
+            raise_the_toast(&mut shown);
+            let toast = shown.rect_of::<FiledToast>();
+            assert_the_echo_is_clear_of(&mut shown, toast);
+        }
+    }
+
+    #[test]
+    fn the_echo_line_is_clear_of_the_tree_wall_and_returns_when_it_closes() {
+        for view in ECHO_VIEWS {
+            let mut shown = echo_home(view);
+            set_the_tree_wall(&mut shown, true);
+            let wall = tree_wall_rect(&mut shown);
+            assert_the_echo_is_clear_of(&mut shown, wall);
+            set_the_tree_wall(&mut shown, false);
+            assert_the_echo_is_in_its_own_place(&mut shown);
+        }
+    }
+
+    #[test]
+    fn the_echo_line_keeps_its_place_over_an_open_digest() {
+        let mut shown = echo_home_with_the_digest(FULL_VIEW);
+        let digest = shown.rect_of::<NewsPanel>();
+        assert_the_echo_is_clear_of(&mut shown, digest);
+        assert_the_echo_is_in_its_own_place(&mut shown);
+    }
+
+    #[test]
+    fn on_a_small_screen_the_echo_line_waits_out_of_sight_for_the_digest_to_close() {
+        let mut shown = echo_home_with_the_digest(SMALL_VIEW);
+        assert!(!shown.is_seen::<EchoLine>());
+
+        let close = shown.rect_of::<NewsClose>().center();
+        shown.click(close);
+        shown.settle();
+        assert!(all::<NewsPanel>(&mut shown.app).is_empty());
+        assert_the_echo_is_in_its_own_place(&mut shown);
+
+        let dismiss = shown.rect_of::<DismissEchoButton>().center();
+        shown.click(dismiss);
+        shown.settle();
+        assert!(all::<EchoLine>(&mut shown.app).is_empty());
+    }
+
+    #[test]
+    fn the_echo_line_is_out_of_sight_while_the_digest_and_another_panel_leave_no_room() {
+        for view in ECHO_VIEWS {
+            let mut shown = echo_home_with_the_digest(view);
+            set_the_tree_wall(&mut shown, true);
+            assert!(!shown.is_seen::<EchoLine>(), "{view:?}");
+            close_the_digest(&mut shown);
+            let wall = tree_wall_rect(&mut shown);
+            assert_the_echo_is_clear_of(&mut shown, wall);
+
+            let mut shown = echo_home_with_the_digest(view);
+            raise_the_toast(&mut shown);
+            assert!(!shown.is_seen::<EchoLine>(), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn at_the_foot_of_the_screen_the_echo_line_stands_over_the_alerts() {
+        let mut shown = echo_home(FULL_VIEW);
+        let mut alerts = shown.app.world_mut().resource_mut::<HomeAlerts>();
+        alerts.0.push(Alert {
+            kind: AlertKind::Prompt,
+            text: "The Echo: Hearth +1, day 35".to_owned(),
+            place: None,
+            day: 35,
+        });
+        set_the_tree_wall(&mut shown, true);
+        let alert = shown.rect_of::<AlertButton>();
+        assert_the_echo_is_clear_of(&mut shown, alert);
+        let wall = tree_wall_rect(&mut shown);
+        assert_the_echo_is_clear_of(&mut shown, wall);
+    }
+
+    #[test]
+    fn the_echo_line_never_goes_up_into_the_top_row() {
+        let line = Rect::new(400.0, 112.0, 880.0, 182.0);
+        let wall = Rect::new(150.0, 112.0, 1130.0, 255.0);
+        assert_eq!(clear_top(line, 350.0, &[]), Some(ECHO_TOP_PX));
+        assert_eq!(clear_top(line, 350.0, &[wall]), Some(280.0));
+        assert_eq!(clear_top(line, 90.0, &[wall]), None);
     }
 }

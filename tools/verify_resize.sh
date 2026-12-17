@@ -33,6 +33,8 @@ walk_home() (
   local tag=$1 steps=$2 out="$tree/target/playtest/walk-$1"
   local log="$out/game.log" markers
   shift 2
+  # A plain launch saves the Month. Start each walk on a new one, not on an earlier run's.
+  rm -f -- "$out/data/aetherfall/home/save.ron"
   # Also isolate the walker's scratch seed read when used outside a queue job.
   export XDG_DATA_HOME="$out/data" XDG_CONFIG_HOME="$out/config"
   # The walker sends the advertised F12 after the final shot and waits for a clean exit.
@@ -43,6 +45,8 @@ walk_home() (
   markers=$(sed -nE 's/.*(Agent playtest quit shortcut: F12|Home ready|Game ready)$/\1/p' "$log")
   [[ $markers == $'Agent playtest quit shortcut: F12\nHome ready' ]] \
     || fail "Expected Home readiness and the F12 quit shortcut in $log"
+  grep -Eq 'Home view: live Home at tick [0-9]+ hash [0-9a-f]{16}$' "$log" \
+    || fail "Expected the plain launch to open live Home in $log"
 )
 
 check_saved_display() {

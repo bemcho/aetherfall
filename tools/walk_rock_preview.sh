@@ -11,6 +11,10 @@ font_report="$out/font-audit.txt"
 tools_dir=$(dirname "$0")
 startup_shots='home-warmup-early home-warmup-later home-start home-start-later'
 
+# On return either line can come first. Consume two matches on the shared
+# cursor, then require one of each in the full log below.
+return_wait='waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30'
+
 # Keep the early startup frames at the old capture times. Allow two more
 # seconds of warmup, then take two separate samples before sending any keys.
 # On first battle entry, pin the X11 window for the firefight walk's Bellwether box drag.
@@ -30,10 +34,11 @@ key:F5:0.2 waitlog:(?:^|:\s)Science\sBench\sadvanced$:30 sleep:1 shot:bench-prog
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30 sleep:1 shot:home-closed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night-before-battle
-key:F9:0.2 waitlog:Game\sready:30 resize:roadside:1280:720 sleep:1 shot:battle-1
+key:F9:0.2 waitlog:Game\sready:30 resize:roadside:1280:720
+waitlog:(?:^|:\s)Battle\sshown\safter\s[0-9]+\sms$:30 sleep:1 shot:battle-1
 at:60:80 sleep:0.2 drag:1:1160:600:0.6 waitlog:^\S+\s+INFO\s+\S+:\sBox\sselected\s4\ssquads$:15 sleep:0.5 shot:battle-1-selected
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-1
-key:F9:0.2 waitlog:Game\sready:30 sleep:1 shot:battle-2
+key:F9:0.2 '"$return_wait $return_wait"' sleep:1 shot:battle-2
 key:F9:0.2 waitlog:Home\sready:30 sleep:1 shot:home-return-2
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-return
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30
@@ -47,13 +52,25 @@ key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Retur
 sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2"
 
 # A reused output directory can still contain evidence from a prior run.
-rm -f -- "$font_report"
+rm -f -- "$font_report" "$log"
 started=$(mktemp)
 trap 'rm -f -- "$started"' EXIT
 # Let the Table-specific check judge startup, including any early black frame.
+walk_status=0
 ROADSIDE_WALK_OUT= AF_FONT_AUDIT=1 NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" \
-    -r 'Home ready' -F 0 -i "$steps"
+    -r 'Home ready' -F 0 -i "$steps" \
+    -- --rock-city || walk_status=$?
+
+if [ -f "$log" ] && grep -q 'Battle loading cover expired after' "$log"; then
+    printf '%s\n' 'Rock City preview: the battle opened at the cover limit. A slow start (around 9 frames per second) can legitimately reach this limit. This run cannot verify renderer readiness and does not imply a cover fault.' >&2
+    if [ "$walk_status" -eq 0 ]; then
+        exit 1
+    fi
+fi
+if [ "$walk_status" -ne 0 ]; then
+    exit "$walk_status"
+fi
 
 # Bevy reports shader and render failures at ERROR. Also catch diagnostics
 # printed outside tracing or logged as recoverable shader/pipeline failures.
@@ -73,7 +90,7 @@ if ! awk '
 fi
 
 # Compare all occurrences, including any duplicates the live waits skipped.
-expected='Agent playtest quit shortcut: F12
+before_return='Agent playtest quit shortcut: F12
 Home ready
 Home light dawn
 Home light night
@@ -88,12 +105,20 @@ Science Bench closed
 Home light dawn
 Home light night
 Game ready
+Battle shown
 Box selected 4 squads
-Home ready
-Game ready
-Home ready
+Home ready'
+after_return='Home ready
 Science Bench opened
 Science Bench closed'
+expected="$before_return
+Battle shown after 0 ms
+Game ready
+$after_return"
+ready_first="$before_return
+Game ready
+Battle shown after 0 ms
+$after_return"
 actual=$(awk -v expected="$expected" '
     BEGIN {
         count = split(expected, lines, "\n")
@@ -101,10 +126,12 @@ actual=$(awk -v expected="$expected" '
     }
     {
         sub(/^[^[:space:]]+[[:space:]]+INFO[[:space:]]+[^[:space:]]+: /, "")
-        if ($0 in markers || /^Box selected [0-9]+ squads$/) print
+        if ($0 in markers || /^Box selected [0-9]+ squads$/ || /^Battle shown after [0-9]+ ms$/) print
     }
 ' "$log")
-if [ "$actual" != "$expected" ]; then
+# Only the first duration varies. Keep it in the walk output.
+sequence=$(printf '%s\n' "$actual" | sed '1,/^Box selected /s/^Battle shown after [0-9][0-9]* ms$/Battle shown/')
+if [ "$sequence" != "$expected" ] && [ "$sequence" != "$ready_first" ]; then
     printf '%s\n' "Unexpected Rock City preview log sequence in $log" "$actual" >&2
     exit 1
 fi

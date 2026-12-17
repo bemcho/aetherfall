@@ -80,7 +80,7 @@ sys.exit(result.returncode)
 '''
 
 BINARY = """#!/bin/sh
-[ "$#" -eq 0 ] || exit 4
+[ "$*" = --rock-city ] || exit 4
 printf '%s\\n' '2026-12-13T12:00:00Z INFO aetherfall::home: Home ready'
 case "$PILOT_FAULT" in
     match) printf '%s\\n' '2026-12-13T12:00:01Z INFO aetherfall: Game ready' ;;

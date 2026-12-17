@@ -40,10 +40,12 @@ PREVIEW_MESSAGES = (
     "Science Bench advanced",
     "Science Bench closed",
 )
+FIRST_SHOWN = "Battle shown after 432 ms"
+RETURN_SHOWN = "Battle shown after 0 ms"
 MARKERS = (
     "Agent playtest quit shortcut: F12", "Home ready", *LIGHT_MESSAGES, *PREVIEW_MESSAGES,
     "Home light dawn", "Home light night",
-    "Game ready", BOX_SELECTED, "Home ready", "Game ready", "Home ready",
+    "Game ready", FIRST_SHOWN, BOX_SELECTED, "Home ready", RETURN_SHOWN, "Game ready", "Home ready",
     "Science Bench opened", "Science Bench closed",
 )
 SHOTS = (
@@ -219,6 +221,7 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertEqual([
             "-t", "rock-preview", "-c", args[3],
             "-b", "target/playtest/aetherfall", "-S", "1280x720", "-r", "Home ready", "-F", "0", "-i", steps,
+            "--", "--rock-city",
         ], args)
 
         def light_step(message):
@@ -245,11 +248,13 @@ class RockPreviewWalkTests(unittest.TestCase):
         expected += [
             *light_step("Home light dawn"), *light_step("Home light night"),
             "sleep:1", f"shot:{NIGHT_BEFORE_BATTLE}",
-            "key:F9:0.2", r"waitlog:Game\sready:30", "resize:roadside:1280:720", "sleep:1", "shot:battle-1",
+            "key:F9:0.2", r"waitlog:Game\sready:30", "resize:roadside:1280:720",
+            r"waitlog:(?:^|:\s)Battle\sshown\safter\s[0-9]+\sms$:30", "sleep:1", "shot:battle-1",
             "at:60:80", "sleep:0.2", "drag:1:1160:600:0.6",
             r"waitlog:^\S+\s+INFO\s+\S+:\sBox\sselected\s4\ssquads$:15", "sleep:0.5", f"shot:{BATTLE_SELECTED}",
             "key:F9:0.2", r"waitlog:Home\sready:30", "sleep:1", "shot:home-return-1",
-            "key:F9:0.2", r"waitlog:Game\sready:30", "sleep:1", "shot:battle-2",
+            "key:F9:0.2", *([r"waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30"] * 2),
+            "sleep:1", "shot:battle-2",
             "key:F9:0.2", r"waitlog:Home\sready:30", "sleep:1", "shot:home-return-2",
             "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sopened$:30", "sleep:1", "shot:bench-return",
             "key:F8:0.2", r"waitlog:(?:^|:\s)Science\sBench\sclosed$:30",
@@ -391,6 +396,44 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn("stub waitlog missed", result.stderr)
                 self.assertNotIn("rock-preview-battle-1.png", evidence)
+
+    def test_return_can_log_game_ready_before_release(self):
+        markers = list(MARKERS)
+        index = markers.index(RETURN_SHOWN)
+        markers[index:index + 2] = ["Game ready", RETURN_SHOWN]
+        result, _, _ = self.run_walk(markers)
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_battle_shots_wait_for_release(self):
+        for marker, replacement, shot in (
+            (FIRST_SHOWN, "Battle shown after many ms", "battle-1"),
+            (RETURN_SHOWN, "Battle shown after 1 ms", "battle-2"),
+            (RETURN_SHOWN, "", "battle-2"),
+        ):
+            with self.subTest(marker=marker, replacement=replacement):
+                # The next F9 cannot happen while the first release wait is blocked.
+                log = MARKERS[:MARKERS.index(RETURN_SHOWN)] if marker == FIRST_SHOWN else MARKERS
+                markers = tuple(replacement if line == marker else line for line in log)
+                result, _, evidence = self.run_walk(markers)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("stub waitlog missed", result.stderr)
+                self.assertNotIn(f"rock-preview-{shot}.png", evidence)
+
+    def test_duplicate_return_marker_cannot_replace_the_other(self):
+        index = MARKERS.index(RETURN_SHOWN)
+        for marker in ("Game ready", RETURN_SHOWN):
+            with self.subTest(marker=marker):
+                markers = (*MARKERS[:index], marker, marker, *MARKERS[index + 2:])
+                result, _, _ = self.run_walk(markers)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("Unexpected Rock City preview log sequence", result.stderr)
+
+    def test_limit_warning_fails_and_preserves_walker_failure(self):
+        for status in (0, 37):
+            with self.subTest(status=status):
+                result, _, _ = self.run_walk(status=status, extra_log=("Battle loading cover expired after 3s",))
+                self.assertEqual(status or 1, result.returncode, result.stderr)
+                self.assertIn("9 frames per second", result.stderr)
 
     def test_selection_wait_requires_four_squads_after_first_battle_entry(self):
         selection = MARKERS.index(BOX_SELECTED)

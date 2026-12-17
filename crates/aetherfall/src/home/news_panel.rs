@@ -233,7 +233,7 @@ impl NewsSlotTop {
     fn of(mode: HomeMode) -> Self {
         match mode {
             HomeMode::RockCity => Self(PANEL_MARGIN_PX),
-            HomeMode::Live => Self(BELOW_TOP_ROW_PX),
+            HomeMode::Live | HomeMode::Preview => Self(BELOW_TOP_ROW_PX),
         }
     }
 }
@@ -971,8 +971,9 @@ pub(crate) fn no_news_panel(
     panels: Query<Entity, With<NewsPanel>>,
     in_full: WindowsInFull,
     windows: Option<Res<HomeWindows>>,
+    mode: Option<Res<HomeMode>>,
 ) -> bool {
-    !home_ui_shown(windows) || !panels.iter().any(|panel| in_full.shows_panel(panel))
+    !home_ui_shown(windows, mode) || !panels.iter().any(|panel| in_full.shows_panel(panel))
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -1974,7 +1975,7 @@ mod tests {
         let scratch = panel_scratch("esc");
         let cache = stage_digest(&scratch, &WORLD_FIXTURE_IDS, day_of(news::now_s()));
         assert!(!cache.items.is_empty(), "the staged digest has rows");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         assert!(has_news_panel(&mut app), "the first visit opens the panel");
 
@@ -1999,7 +2000,7 @@ mod tests {
     fn launched_on_the_news_with(label: &str, prepare: impl FnOnce(&mut App)) -> (App, Scratch) {
         let scratch = panel_scratch(label);
         stage_digest(&scratch, &WORLD_FIXTURE_IDS, day_of(news::now_s()));
-        let mut app = launch_app_with(&scratch, &[], prepare);
+        let mut app = launch_app_with(&scratch, &["--rock-city"], prepare);
         app.update();
         assert!(has_news_panel(&mut app), "the first visit opens the panel");
         (app, scratch)

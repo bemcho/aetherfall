@@ -25,7 +25,8 @@ tree = Path.cwd()
 args = sys.argv[1:]
 tag = args[1]
 assert tag.startswith("rock-light.")
-assert args[:-1] == [
+assert args[-2:] == ["--", "--rock-city"], args
+assert args[:-3] == [
     "-t", tag, "-c", str(tree), "-b", "target/playtest/aetherfall",
     "-S", "1920x1080", "-r", "Home ready", "-i",
 ], args
@@ -37,7 +38,7 @@ for variable, folder in (("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config"
     (out / folder).mkdir()
 start = (out / ".capture-start").stat().st_mtime_ns
 mode = os.environ["STUB_MODE"]
-steps = iter(args[-1].split())
+steps = iter(args[-3].split())
 lines = []
 
 
