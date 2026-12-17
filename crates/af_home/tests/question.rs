@@ -15,8 +15,9 @@ use af_home::{
     save::{SaveFile, read_save, save_text, write_save},
     sim::{HomeSetup, HomeSetupError, HomeSim},
     testkit::{
-        act, act_logged, act_nothing, at, home_with, refusal, report, run_to_dawn, run_to_tick,
-        start_day1, to_covenant, to_gate_logged, with_purse,
+        act, act_logged, act_nothing, answer_quietly, at, home_with, refusal, report,
+        run_quietly_to_tick, run_quietly_to_tick_logged, run_to_tick, start_day1, to_covenant,
+        to_gate_logged, with_purse,
     },
     time::{Day, HomeTick, dawn_of, dusk_of},
     trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, pack_for_log, replay_steps, run_log},
@@ -69,9 +70,14 @@ fn day16_people(pack: Option<SlicePack>) -> HomeSim {
     day16_with(HomeData::builtin().unwrap(), Area::People, pack)
 }
 
-/// Runs the dawn step of `day` as well.
+/// Runs the dawn step of `day` as well, with the events answered quietly.
 fn past_dawn(sim: &mut HomeSim, day: Day) {
-    run_to_tick(sim, dawn_of(day) + 1);
+    run_quietly_to_tick(sim, dawn_of(day) + 1);
+}
+
+/// `past_dawn`, pushing the quiet answers on `log`.
+fn past_dawn_logged(sim: &mut HomeSim, log: &mut HomeLog, day: Day) {
+    run_quietly_to_tick_logged(sim, log, dawn_of(day) + 1);
 }
 
 fn ask_on(bench: BenchId, tag: &str) -> HomeAction {
@@ -345,6 +351,7 @@ fn under_season_tables_the_trial_on_bench_day_4_draws_the_seeds_leads() {
     ];
     assert!(events.windows(3).any(|told| told == trial), "{events:?}");
     assert!(sim.ledger().prompts.contains(&leads_card(&sim)));
+    answer_quietly(&mut sim); // the same dawn opened the Proof Hall's card
     assert!(!sim.blocked());
     assert_eq!(sim.ledger().draws[&(Field::PLA, 2)], 1);
     for lead in leads {
@@ -361,9 +368,9 @@ fn without_season_tables_the_trial_is_the_dawn_of_day_20_and_the_proof_the_dusk_
     past_dawn(&mut sim, 20);
     assert_eq!(question(&sim).leads.len(), 2);
     assert_accepted(&mut sim, pick("test:c1"));
-    run_to_tick(&mut sim, dusk_of(25));
+    run_quietly_to_tick(&mut sim, dusk_of(25));
     assert!(!question(&sim).proved);
-    run_to_tick(&mut sim, dusk_of(25) + 1);
+    run_quietly_to_tick(&mut sim, dusk_of(25) + 1);
     assert!(question(&sim).proved);
     assert_eq!(question(&sim).pick.as_deref(), Some("test:c1"));
     assert!(sim.ledger().cards_met.contains("test:c1"));
@@ -407,7 +414,7 @@ fn the_leads_card_closes_only_after_a_pick() {
 #[test]
 fn with_no_pick_by_the_next_dawn_the_first_lead_is_taken() {
     let mut sim = asked("weather");
-    run_to_tick(&mut sim, dawn_of(20));
+    run_quietly_to_tick(&mut sim, dawn_of(20));
     assert_eq!(question(&sim).pick, None);
     let events = act_nothing(&mut sim);
     assert!(events.contains(&HomeEvent::LeadPicked {
@@ -436,7 +443,7 @@ fn a_job_that_ends_before_a_pick_proves_the_first_lead() {
     data.jobs.question.trial_bench_day = data.jobs.question.bench_days;
     let mut sim = day16_with(data, Area::People, Some(test_pack()));
     assert_accepted(&mut sim, ask("weather"));
-    run_to_tick(&mut sim, dusk_of(25));
+    run_quietly_to_tick(&mut sim, dusk_of(25));
     let project = question(&sim).project;
     let first = question(&sim).leads[0].clone();
     assert_eq!(question(&sim).pick, None);
@@ -552,10 +559,10 @@ fn a_log_on_a_pack_replays_the_same_across_a_reload_between_trial_and_pick() {
     ] {
         act_logged(&mut live, &mut log, action);
     }
-    past_dawn(&mut live, 19);
+    past_dawn_logged(&mut live, &mut log, 19);
     let between = live.tick();
     act_logged(&mut live, &mut log, pick("test:c1"));
-    past_dawn(&mut live, 26);
+    past_dawn_logged(&mut live, &mut log, 26);
 
     let log = HomeLog::from_text(&log.to_text()).unwrap();
     assert_eq!(log.pack_hash, Some(test_pack().pack.content_hash));
@@ -651,7 +658,8 @@ fn weather_log() -> HomeLog {
 }
 
 /// `question_weather`'s play on seed 7: People filed and carried, a weather question funded at
-/// the dawn of day 16, and its second lead picked as soon as the Trial has drawn.
+/// the dawn of day 16, its second lead picked as soon as the Trial has drawn, and the events of
+/// days 19 and 24 answered quietly.
 fn question_weather_log() -> HomeLog {
     let setup = HomeSetup {
         age_seed: 7,
@@ -669,12 +677,12 @@ fn question_weather_log() -> HomeLog {
     ] {
         act_logged(&mut sim, &mut log, action);
     }
-    past_dawn(&mut sim, 20);
+    past_dawn_logged(&mut sim, &mut log, 20);
     let second_lead = question(&sim).leads[1].clone();
     let close_the_card = HomeAction::Dismiss(leads_card(&sim));
     act_logged(&mut sim, &mut log, pick(&second_lead));
     act_logged(&mut sim, &mut log, close_the_card);
-    run_to_dawn(&mut sim, WEATHER_FIXTURE_DAY);
+    run_quietly_to_tick_logged(&mut sim, &mut log, dawn_of(WEATHER_FIXTURE_DAY));
     assert!(question(&sim).proved, "the question was not proved");
     log
 }

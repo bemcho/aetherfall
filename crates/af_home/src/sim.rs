@@ -271,9 +271,10 @@ impl HomeSim {
             self.state.ledger.prompts.push(Prompt::StartCard);
             self.events.push(HomeEvent::PromptOpened(Prompt::StartCard));
         }
-        // Dawn item 2 (HA 3.15): M17's event calls go before the Echo, which comes last.
+        // Dawn item 2 (HA 3.15): the events go before the Echo, which comes last.
         events::pending_at_dawn(&mut self.state, &self.data, &mut self.events);
         events::benches_back_at_dawn(&mut self.state, &mut self.events);
+        events::open_at_dawn(&mut self.state, &self.data, &mut self.events);
         covenant::echo_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
         question::default_pick_at_dawn(&mut self.state, &mut self.events);
@@ -440,7 +441,7 @@ mod tests {
     use crate::{
         ids::{PlotId, ProjectId},
         measures::{Cause, CauseLine},
-        testkit::{self, dismiss_start_card, run_to_tick},
+        testkit::{self, dismiss_start_card, quiet_answer, run_to_tick},
         time::DUSK_TICK,
     };
     use HomeEvent::*;
@@ -464,15 +465,17 @@ mod tests {
             action: HomeAction::Dismiss(prompt),
         }
     }
+    /// Steps `steps` times, dismissing the Start card and answering each event card quietly.
     fn run(sim: &mut HomeSim, steps: u32) -> Vec<(HomeTick, HomeEvent)> {
         let mut events = vec![];
         for _ in 0..steps {
             let tick = sim.tick();
-            if tick == 1 {
-                sim.step(&[dismiss(1, StartCard)]);
+            let command = if tick == 1 {
+                Some(dismiss(1, StartCard))
             } else {
-                sim.step(&[]);
-            }
+                quiet_answer(sim).map(|action| HomeCommand { tick, action })
+            };
+            sim.step(command.as_slice());
             events.extend(sim.events().iter().cloned().map(|e| (tick, e)));
         }
         events

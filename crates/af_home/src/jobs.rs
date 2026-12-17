@@ -636,7 +636,8 @@ mod tests {
         assert_eq!(sim.tick(), 1);
     }
     #[test]
-    fn a_job_started_on_day_36_finishes_at_the_dusk_of_day_45() {
+    fn a_job_started_on_day_36_finishes_at_the_dusk_of_day_43_with_the_old_script() {
+        // 10 bench-days would end it at the dusk of 45; day 42's Old script gives 2 (V2 L1576).
         let mut sim = home();
         sim.state_mut().tick = dawn_of(36);
         act_nothing(&mut sim);
@@ -651,9 +652,9 @@ mod tests {
             project: ProjectId(1),
             job: Job::MendingNets,
         };
-        run_to_tick(&mut sim, dusk_of(44));
+        run_quietly_to_tick(&mut sim, dusk_of(42));
         assert!(!act_nothing(&mut sim).contains(&done));
-        run_to_tick(&mut sim, dusk_of(45));
+        run_quietly_to_tick(&mut sim, dusk_of(43));
         assert!(act_nothing(&mut sim).contains(&done));
     }
     #[test]
@@ -934,7 +935,7 @@ mod tests {
         to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
         act(&mut sim, assign_ready(0, "PLA-2c.Planet"));
         assert_eq!(project_on(sim.ledger(), BenchId(0)).needed, 5);
-        run_to_tick(&mut sim, dusk_of(20));
+        run_quietly_to_tick(&mut sim, dusk_of(20));
         assert!(!sim.ledger().readied.contains("PLA-2c.Planet"));
         run_to_tick(&mut sim, dusk_of(20) + 1);
         assert!(sim.ledger().readied.contains("PLA-2c.Planet"));
@@ -943,7 +944,7 @@ mod tests {
         to_covenant(&mut sci, Area::Science, carried(Faction::Tidewardens));
         act(&mut sci, assign_ready(0, "PLA-2c.Planet"));
         assert_eq!(project_on(sci.ledger(), BenchId(0)).needed, 4);
-        run_to_tick(&mut sci, dusk_of(19) + 1);
+        run_quietly_to_tick(&mut sci, dusk_of(19) + 1);
         assert!(sci.ledger().readied.contains("PLA-2c.Planet"));
     }
     #[test]

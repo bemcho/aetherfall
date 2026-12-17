@@ -340,7 +340,7 @@
     "say_card.cantor_name": (text: "Cantor Ilse Varga", draft: true, source: "MOCK SayCard"),
     "say_card.continue": (text: "Continue", draft: true, source: "M13 Task 10: Continue (Enter) dismisses the Say"),
     // The Cantor's box reads the Say (V2 L1551).
-    "cantor.weighed": (text: "{discovery} is weighed. The {holder} hold the Say: {area}. The {use} stands for {days} days. {other}'s Tender is cut beside it, in shallower letters. Nothing on the wall is ever taken down.", draft: true, source: "MOCK SayCard, Cantor Ilse Varga"),
+    "cantor.weighed": (text: "{discovery} is weighed. The {holder} hold the Say: {area}. The {use} stands for {days} days. The Tender of the {other} is cut beside it, in shallower letters. Nothing on the wall is ever taken down.", draft: true, source: "MOCK SayCard, Cantor Ilse Varga; M18 Task 5, no possessive on a faction's name"),
     "cantor.unweighed": (text: "{discovery} is unweighed. By the Keepers' rule the finder's Tender stands: {area}. The {use} stands for {days} days. Nothing on the wall is ever taken down.", draft: true, source: "MOCK SayCard, Cantor Ilse Varga"),
     // The Tally Wall's line (V2 L2073; MOCK SayCard). The spec fixes the content, not the wording.
     "tally.head": (text: "{date}: {discovery}, {result}, {first} to {second}", draft: true, source: "V2 L2073; MOCK SayCard"),
@@ -401,6 +401,24 @@
     "aim_question": (text: "A question asked and answered", source: "V3 L6060"),
     "sealed_line": (text: "Sealed for next Month: {name}", source: "V3 L6061"),
     "age_seed_line": (text: "Age seed: {seed}", draft: true, source: "MOCK SummaryCard"),
+    // M18 Task 5: V2's remaining lines (V2 L1553), Dr. Tallis's box (V2 L1551) and Quit.
+    "summary_card.dissents": (text: "Dissents: Tidewardens {t}, Ironcrown {i}", draft: true, source: "V2 L1553"),
+    "summary_card.hands": (text: "Hands lost to the storm: {n}", source: "V2 L1542, L1553"),
+    "summary_card.notes": (text: "Notes: PLA {n}", draft: true, source: "V2 L1553"),
+    "summary_card.mark": (text: "Mark: {mark}", draft: true, source: "V2 L1553"),
+    "summary_card.mark_none": (text: "Mark: none", source: "V2 L1553 'the Mark or \"none\"'"),
+    "summary_card.tally": (text: "Tally line: {head}", draft: true, source: "V2 L1553, L2073"),
+    "summary_card.tally_none": (text: "Tally line: none", draft: true, source: "M18 Task 5, a Month without a Weighing"),
+    "summary_card.soundings": (text: "Soundings built: {built} of 3", source: "V3 L6061; HA H37"),
+    "summary_card.quit": (text: "Quit", source: "HA H15"),
+    "tallis_speaker": (text: "Dr. Imre Tallis", source: "V2 L5999"),
+    "tallis": (text: "Under the plaster of the Tally Wall, Dr. Tallis has found older names.", source: "V2 L5635, L6203"),
+
+    // M18 Task 5: the start card (V2 L1552). Its Aims are the summary's aim_* lines.
+    "start_card.title": (text: "The Month begins", draft: true, source: "M18 Task 5"),
+    "start_card.aims_heading": (text: "Aims for the dawn of day 46", draft: true, source: "V2 L1552 'three targets for the end'"),
+    "start_card.first_step": (text: "First: pick up Long Count on the tree wall and drop it on Bench 1's hall.", draft: true, source: "MOCK TreeWall; V2 L1563"),
+    "start_card.begin": (text: "Begin", draft: true, source: "M18 Task 5"),
 
     // M13 Task 9: the save's alerts and the card a gate save opens on (HA 3.16, 3.26).
     "save.failed": (text: "The Table could not be saved: {error}", draft: true, source: "M13"),
@@ -410,6 +428,7 @@
 
     // M12 Task 11: the Call. Nadia's box, then the call banner at the Cradle door with the Sealing's
     // three lines (V2 L5479), its hint and its default button (HA 3.26 Keys).
+    "nadia_speaker": (text: "Nadia Solenne", source: "V2 L5997"),
     "nadia": (text: "The Cradle is ready, Steward. Cinder Strait is buoyed and both flagships are on the ring. Link in, and let the Strait answer the question; we will read the result as it falls.", draft: true, source: "M12; V2 L1551 asks for a box, L5997 names her"),
     "story_box.continue": (text: "Continue", draft: true, source: "M12 Task 11: Continue closes Nadia's box and shows the call banner"),
     "sealing.0": (text: "The ground: {ground}, Bare Ground.", draft: true, source: "M12, V2 L5479"),

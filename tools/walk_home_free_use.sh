@@ -2,8 +2,9 @@
 # M14 free-use and close walk, and the closed reload (R090, M14 Task 10). pwq verify supplies the
 # playtest binary. The first run readies a use in both Bench halls (R-HALL, owner decision
 # 2026-12-15): from a scratch copy of the staged save say_people_win (day 16, the Say waiting) it
-# waits for the Bench panel to reopen when Bench 2's nets round ends, puts Ready a use on each Bench
-# there and waits until both uses are readied. The next run loads a scratch copy of the staged save
+# pays for the Proof Hall's repair on day 19, waits for the Bench panel to reopen when Bench 2's nets
+# round ends, puts Ready a use on each Bench there, sends the courier to the fever of day 24 and waits
+# until both uses are readied. The next run loads a scratch copy of the staged save
 # free_use_d46 (the dawn of day 46, the lamp out, Season Board readied on Bench 1 from day 16,
 # "Close the Month" waiting, clock paused), shoots the close dialog, builds Season Board (free) and
 # Fallow Trim (100 Aether) from its first row, presses "Close the Month" and shoots the plain
@@ -75,18 +76,27 @@ refuse_panics() {
 # Mending nets, Ready Fallow Trim and Ready Season Tables. The three points are read from the layout
 # in cards.rs spawn_bench_panel at 1280x720. Each use takes 5 bench-days under a People Say: the
 # dusk of day 25 (tick 5940), where the panel reopens once for both. At --speed 4 and 3x a Home day
-# lasts 5 s.
+# lasts 5 s. The event cards of days 19 and 24 hold the clock until a click on their first choice.
+# event_cards.rs centres each card in the window; walk_home_event.sh tells how the Proof Hall's first
+# button comes to y 330-374. The Fever's card has four choices and is 467 to 517 px high, as its texts
+# wrap, so its first button is centred between y 235 and 261.
 bench_1_fallow_trim=640:225    # Bench 1's second option, y 201-249
 bench_2_season_tables=640:530  # Bench 2's fourth option, y 506-554
 assign_button=640:642          # the panel's last child, y 620-664
+pay_for_the_repair=640:352     # the Proof Hall card's first choice
+send_the_courier=640:248       # the Fever card's first choice
 ready_steps='waitlog:Home\s3601:\sloaded\s.*home-free-use-ready\.ron\shash\s[0-9a-f]{16}:60'
 ready_steps="$ready_steps sleep:2 key:Return:0.1 sleep:1 key:Return:0.1 sleep:1"
 ready_steps="$ready_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+ready_steps="$ready_steps waitlog:Home\s4320:\sEventOpened\s:60 sleep:1"
+ready_steps="$ready_steps at:$pay_for_the_repair drag:1:0:0:0.1 waitlog:Home\s4321:\sEventAnswered\s:15"
 ready_steps="$ready_steps waitlog:Home\s4740:\sBench\spanel\sreopened:60 sleep:1 shot:panel-reopened"
 ready_steps="$ready_steps at:$bench_1_fallow_trim drag:1:0:0:0.1 sleep:0.5"
 ready_steps="$ready_steps at:$bench_2_season_tables drag:1:0:0:0.1 sleep:0.5 shot:ready-picked"
 ready_steps="$ready_steps at:$assign_button drag:1:0:0:0.1 sleep:0.5 shot:readying"
 ready_steps="$ready_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+ready_steps="$ready_steps waitlog:Home\s5520:\sEventOpened\s:60 sleep:1 shot:fever"
+ready_steps="$ready_steps at:$send_the_courier drag:1:0:0:0.1 waitlog:Home\s5521:\sEventAnswered\s:15"
 ready_steps="$ready_steps waitlog:Home\s5940:\sBench\spanel\sreopened:60 sleep:1 shot:readied"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
@@ -96,7 +106,11 @@ ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_pl
 
 ready_log="$ready_out/game.log"
 require_text "$ready_log" "Home 3601: loaded $ready_save hash "
+require_text "$ready_log" \
+    'Home 4321: EventAnswered { id: "proof-hall-failure", choice: "pay" }'
 require_text "$ready_log" 'Home 4740: Bench panel reopened'
+require_text "$ready_log" \
+    'Home 5521: EventAnswered { id: "fever-on-a-terrace", choice: "courier" }'
 # Bench 1's pick is assigned first, so its project has the lower id.
 require_text "$ready_log" \
     'Home 5940: ProjectDone { project: ProjectId(4), job: ReadyUse { use_id: "PLA-2c.Planet" } }'
@@ -131,10 +145,11 @@ require_line "$log" 'Home [0-9]+: UseBuilt.*PLA-2c\.Planet.*Button'
 require_line "$log" 'Home [0-9]+: MonthClosed'
 # saved_line: "Home <tick>: saved <path> hash <16 hex>"; the close's save and the F12 quit's.
 require_line "$log" 'Home [0-9]+: saved .*home-free-use\.ron hash [0-9a-f]{16}'
-require_text "$log" 'Home summary: aether 965'
+# The staged save has paid the 120 Aether of the five events' quiet answers (V2 L1570 to L1576).
+require_text "$log" 'Home summary: aether 845'
 require_text "$log" 'Home summary: aim hearth 57 of 58 missed'
 require_text "$log" 'Home summary: aim guard 61 of 60 met'
-require_text "$log" 'Home summary: aim purse 965 of 300 met'
+require_text "$log" 'Home summary: aim purse 845 of 300 met'
 refuse_panics "$log"
 printf 'home-free-use: close dialog, Season Board free, Fallow Trim 100, the Month closed and saved\n'
 
