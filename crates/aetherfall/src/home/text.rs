@@ -385,6 +385,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("saves.ask_save_hint", &[]),
     ("saves.ask_load", &[]),
     ("saves.ask_load_hint", &[]),
+    ("saves.autosave_follows", &[]),
     ("saves.ask_delete", &["save"]),
     ("saves.ask_delete_hint", &[]),
     ("saves.save", &[]),

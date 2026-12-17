@@ -329,7 +329,7 @@ impl SavedGames<'_> {
             detail: contents.unwrap_or_else(|refusal| self.words(refusal.text_key())),
             confirm: Some(match list {
                 SlotList::Save => self.ask_save(&name),
-                SlotList::Load => self.ask_load(),
+                SlotList::Load => self.ask_load(slot),
             }),
             delete: (slot != Slot::Autosave).then(|| self.ask_delete(&name)),
             name,
@@ -399,10 +399,16 @@ impl SavedGames<'_> {
         }
     }
 
-    fn ask_load(&self) -> Question {
+    /// Home goes on saving to the autosave, so loading a slot gives up the Month that lies there.
+    fn ask_load(&self, slot: Slot) -> Question {
+        let lost = self.words("saves.ask_load_hint");
+        let hint = match slot {
+            Slot::Autosave => lost,
+            Slot::Player(_) => format!("{lost} {}", self.words("saves.autosave_follows")),
+        };
         Question {
             text: self.words("saves.ask_load"),
-            hint: self.words("saves.ask_load_hint"),
+            hint,
             yes: self.words("saves.load"),
             no: self.words("saves.cancel"),
         }
@@ -1042,10 +1048,27 @@ mod tests {
         }
         open(&mut app, SlotList::Load);
         assert_eq!(window(&mut app).0, [Slot::Autosave, FIRST, THIRD]);
-        assert_eq!(
-            row(&mut app, FIRST).confirm.unwrap().text,
-            "Load this game?"
-        );
+    }
+
+    #[test]
+    fn the_load_question_tells_that_the_autosave_follows_a_loaded_slot() {
+        let scratch = Scratch::new("slots-load-question");
+        let mut app = live_home(&scratch, &[]);
+        for path in [slot_path(&scratch, FIRST), autosave_path(&scratch)] {
+            write_save(&path, &staged("board_day8")).unwrap();
+        }
+        open(&mut app, SlotList::Load);
+        for (slot, hint) in [
+            (Slot::Autosave, "What you did since your last save is lost."),
+            (
+                FIRST,
+                "What you did since your last save is lost. The autosave then follows this game.",
+            ),
+        ] {
+            let question = row(&mut app, slot).confirm.unwrap();
+            assert_eq!(question.text, "Load this game?");
+            assert_eq!(question.hint, hint);
+        }
     }
 
     #[test]

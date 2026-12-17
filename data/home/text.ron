@@ -451,6 +451,7 @@
     "saves.ask_save_hint": (text: "The game saved there is lost.", draft: true, source: "owner 2026-12-17"),
     "saves.ask_load": (text: "Load this game?", draft: true, source: "owner 2026-12-17"),
     "saves.ask_load_hint": (text: "What you did since your last save is lost.", draft: true, source: "owner 2026-12-17"),
+    "saves.autosave_follows": (text: "The autosave then follows this game.", draft: true, source: "owner 2026-12-17"),
     "saves.ask_delete": (text: "Delete {save}?", draft: true, source: "owner 2026-12-17"),
     "saves.ask_delete_hint": (text: "You cannot get it back.", draft: true, source: "owner 2026-12-17"),
     "saves.save": (text: "Save", draft: true, source: "owner 2026-12-17"),
