@@ -1,0 +1,6 @@
+(
+    fast_share_over_pm: 500,      // V2 L1612: "use 3x for more than half the covenant"
+    players_share_pm: 500,        // V2 L1612, L1613: "more than half" / "fewer than half" of testers (architect's call A18-3)
+    aether_above: 600,            // V2 L1613: "end above 600 Aether"
+    remedy_event_days: [18, 21, 25, 29, 33],   // V2 L1612
+)
