@@ -1018,7 +1018,7 @@ pub(crate) mod ui_fixtures {
             let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
             let scale = panel.inverse_scale_factor().recip();
             let border = panel.border();
-            let top = first_edge(app, self.first) - frame.min.y - border.top;
+            let top = first_edge(app, self.first) - frame.min.y - border.min_inset.y;
             for &column in scroll {
                 app.world_mut().get_mut::<ScrollPosition>(column).unwrap().y = 100_000.;
             }
@@ -1026,8 +1026,9 @@ pub(crate) mod ui_fixtures {
                 app.update();
                 app.update();
             }
-            let bottom =
-                physical(app, self.panel).max.y - border.bottom - physical(app, self.last).max.y;
+            let bottom = physical(app, self.panel).max.y
+                - border.max_inset.y
+                - physical(app, self.last).max.y;
             let gap =
                 (physical(app, self.actions).min.y - physical(app, self.content).max.y).max(0.);
             let tolerance = if app.world().get::<Text>(self.last).is_some() {
