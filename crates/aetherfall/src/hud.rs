@@ -7,7 +7,10 @@ use af_sim::{
     Tick, map::SectionState, tide,
 };
 use bevy::{
-    camera::{CameraUpdateSystems, visibility::VisibilitySystems},
+    camera::{
+        CameraUpdateSystems,
+        visibility::{RenderLayers, VisibilitySystems},
+    },
     ecs::system::SystemParam,
     prelude::*,
     text::{FontSize, LineHeight},
@@ -716,6 +719,7 @@ type RingQuery<'w, 's> = Query<
         &'static Mesh3d,
         &'static GlobalTransform,
         &'static Visibility,
+        &'static RenderLayers,
     ),
     (With<SelectionRing>, Without<Node>),
 >;
@@ -739,12 +743,13 @@ impl SelectionRings<'_, '_> {
         // Sync has already oriented and scaled each deck or close-view annulus.
         let mut occupied = Vec::new();
         let view = Rect::from_corners(Vec2::ZERO, viewport.size() / scale);
-        for (parent, mesh, transform, visibility) in &self.rings {
+        for (parent, mesh, transform, visibility, layers) in &self.rings {
             let Ok((squad, squad_visibility)) = self.squads.get(parent.parent()) else {
                 continue;
             };
             if *visibility == Visibility::Hidden
                 || *squad_visibility == Visibility::Hidden
+                || !layers.intersects(&RenderLayers::default())
                 || !self.selection.0.contains(&squad.0)
             {
                 continue;
@@ -1802,12 +1807,13 @@ mod tests {
     #[test]
     fn vigil_readout_paint_clears_the_deck_ring_and_compact_marker() {
         let scratch = Scratch::new("vigil-readout-clearance");
-        for (physical_size, scale_factor) in [
-            (UVec2::new(1280, 720), 1.0),
-            (VIGIL_PHYSICAL_SIZE, 1.0),
-            (VIGIL_PHYSICAL_SIZE, VIGIL_DISPLAY_SCALE),
+        // Start on the capsule side of the 16 px switch (about 17 logical px).
+        for (physical_size, scale_factor, near_m) in [
+            (UVec2::new(1280, 720), 1.0, 235.0),
+            (VIGIL_PHYSICAL_SIZE, 1.0, 132.0),
+            (VIGIL_PHYSICAL_SIZE, VIGIL_DISPLAY_SCALE, 70.0),
         ] {
-            for distance_m in [300.0, crate::camera::MAX_ZOOM_M] {
+            for distance_m in [near_m, 300.0, crate::camera::MAX_ZOOM_M] {
                 let mut app = vigil_app(&scratch, physical_size, scale_factor);
                 app.world_mut()
                     .resource_mut::<Selection>()
@@ -1824,7 +1830,7 @@ mod tests {
                 let mut cameras =
                     world.query::<(&Camera, &GlobalTransform, &gt_camera::OrbitCamera)>();
                 let mut rings = world.query_filtered::<
-                    (&Mesh3d, &GlobalTransform, &Visibility),
+                    (&Mesh3d, &GlobalTransform, &Visibility, &RenderLayers),
                     With<SelectionRing>,
                 >();
                 let mut overlays = world.query::<(&Node, &GlobalZIndex)>();
@@ -1832,7 +1838,9 @@ mod tests {
                     world.query_filtered::<(&Node, &BoxShadow, &Visibility), With<ReadoutView>>();
                 let (camera, eye, orbit) = cameras.single(world).unwrap();
                 assert_eq!(orbit.0.distance, distance_m);
-                let (mesh, ring, visibility) = rings.single(world).unwrap();
+                let (mesh, ring, visibility, layers) = rings.single(world).unwrap();
+                let ground = layers.intersects(&RenderLayers::default());
+                assert_eq!(ground, distance_m == near_m);
                 assert_eq!(*visibility, Visibility::Inherited);
                 let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
                 let Some(VertexAttributeValues::Float32x3(vertices)) =
@@ -1854,17 +1862,15 @@ mod tests {
                         && node.border_radius == BorderRadius::MAX)
                         .then_some(node)
                 });
-                assert_eq!(
-                    compact.is_some(),
-                    distance_m == crate::camera::MAX_ZOOM_M || scale_factor == 2.0
-                );
-                let mut ring_bottom = deck_bottom;
-                if let Some(node) = compact {
+                assert_eq!(compact.is_some(), !ground);
+                let ring_bottom = if let Some(node) = compact {
                     let (Val::Px(top), Val::Px(height)) = (node.top, node.height) else {
                         panic!("expected compact marker pixel bounds");
                     };
-                    ring_bottom = ring_bottom.max((top + height) * scale_factor);
-                }
+                    (top + height) * scale_factor
+                } else {
+                    deck_bottom
+                };
 
                 let (node, shadows, visibility) = readouts.single(world).unwrap();
                 assert_eq!(*visibility, Visibility::Inherited);
@@ -2425,6 +2431,7 @@ mod tests {
             .unwrap();
         assert!(camera.logical_viewport_rect().unwrap().contains(arc));
         *world.get_mut::<GlobalTransform>(ring).unwrap() = pose;
+        *world.get_mut::<RenderLayers>(ring).unwrap() = RenderLayers::default();
         let (root, mut anchor) = world
             .query_filtered::<(Entity, &mut OverlayAnchor), With<ReadoutView>>()
             .single_mut(world)
@@ -2449,6 +2456,11 @@ mod tests {
         let paint = projected_chip_paint(world, neighbour);
         assert!(paint.max.y <= arc.y.floor());
 
+        *world.get_mut::<RenderLayers>(ring).unwrap() = RenderLayers::none();
+        world.run_system_once(project_overlays).unwrap();
+        assert!(projected_chip(world.get::<Node>(neighbour).unwrap()).contains(arc));
+
+        *world.get_mut::<RenderLayers>(ring).unwrap() = RenderLayers::default();
         *world.get_mut::<Visibility>(ring).unwrap() = Visibility::Hidden;
         world.run_system_once(project_overlays).unwrap();
         assert!(projected_chip(world.get::<Node>(neighbour).unwrap()).contains(arc));

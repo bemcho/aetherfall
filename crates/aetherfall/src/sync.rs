@@ -292,8 +292,7 @@ fn update_selection_rings(
         let Ok(mut node) = compact_rings.get_mut(compact.0) else {
             continue;
         };
-        // Input owns selection visibility. The ground mesh follows the capsule,
-        // keeping its fitted transform available for HUD label avoidance.
+        // Input owns selection visibility. The ground mesh follows the capsule layers.
         layers.set_if_neq(capsule.clone());
         let position = (|| {
             if *visibility == Visibility::Hidden || *squad_visibility == Visibility::Hidden {
@@ -335,14 +334,11 @@ fn update_selection_rings(
                 max_radius = max_radius.min(metres(distance));
             }
             let capped = place_ring(camera, eye, squad, footprint, max_radius, &mut ring);
-            let show_overlay =
-                if footprint.is_some() || capsule.intersects(&RenderLayers::default()) {
-                    capped
-                } else {
-                    // An empty pick means the group itself is hidden.
-                    pick.is_some_and(|pick| pick.glyph.is_some())
-                };
-            if !show_overlay {
+            let figures = footprint.is_none() && !capsule.intersects(&RenderLayers::default());
+            if figures {
+                // An empty pick means the group itself is hidden.
+                pick?.glyph.as_ref()?;
+            } else if !capped {
                 return None;
             }
             let centre = footprint.map_or(squad.translation, |fit| fit.centre);
@@ -350,6 +346,7 @@ fn update_selection_rings(
                 camera,
                 eye,
                 centre,
+                figures,
                 surfaces.iter().map(|(_, surface, pose)| (surface, pose)),
             )
         })();
@@ -468,11 +465,18 @@ fn compact_ring_position<'a>(
     camera: &Camera,
     eye: &GlobalTransform,
     centre: Vec3,
+    figures: bool,
     surfaces: impl Iterator<Item = (&'a DeckSurface, &'a Transform)>,
 ) -> Option<Vec2> {
     let viewport = camera.logical_viewport_rect()?;
     let position = camera.world_to_viewport(eye, centre).ok()?;
-    if !viewport.contains(position) {
+    // Keep the original centre so the window clips the visible arc.
+    let visible = if figures {
+        position.distance(position.clamp(viewport.min, viewport.max)) < RING_DIAMETER_PX * 0.5
+    } else {
+        viewport.contains(position)
+    };
+    if !visible {
         return None;
     }
     let ray = camera.viewport_to_world(eye, position).ok()?;
@@ -1561,7 +1565,10 @@ mod tests {
             let eye = GlobalTransform::from(*pose);
             let projected = camera.world_to_viewport(&eye, centre).unwrap();
             assert!(projected.abs_diff_eq(pixel, 0.01));
-            assert!(compact_ring_position(camera, &eye, centre, std::iter::empty()).is_none());
+            let marker =
+                |figures| compact_ring_position(camera, &eye, centre, figures, std::iter::empty());
+            assert!(marker(true).unwrap().abs_diff_eq(pixel, 0.01));
+            assert!(marker(false).is_none());
             world.run_system_once(update_figures).unwrap();
             assert!(figures_drawn(world), "{pixel:?}");
         }
@@ -2439,6 +2446,12 @@ mod tests {
             let (mut app, compact) = vigil_ring_app(&scratch, physical_size, scale_factor);
             // Exercise the capped capsule independently of the far figure switch.
             let world = app.world_mut();
+            let (layers, pick) = world
+                .query_filtered::<(&RenderLayers, Option<&SquadPick>), With<SquadView>>()
+                .single(world)
+                .unwrap();
+            assert_eq!(*layers, RenderLayers::default());
+            assert!(pick.is_none());
             let child = world
                 .query_filtered::<Entity, With<Figures>>()
                 .single(world)

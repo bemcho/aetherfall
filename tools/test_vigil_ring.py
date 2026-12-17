@@ -26,6 +26,8 @@ DECK = {
     (-4, -1): (125, 179, 158),
     (3, -1): (128, 180, 160),
 }
+# Mirror the retained upper arc for positive cases requiring a complete ring.
+FULL_DECK = DECK | {(x, -1 - y): rgb for (x, y), rgb in DECK.items()}
 LABEL = {
     (1, -3): (214, 212, 207),
     (2, -3): (199, 198, 198),
@@ -141,7 +143,7 @@ done
 class VigilRingTests(unittest.TestCase):
     def check_old_deck(self, before=None, deck=None):
         # Preserve the original capped 720x400 projection and its sample limits.
-        return check_deck(frame(before or {}), frame(DECK if deck is None else deck), 7.725)
+        return check_deck(frame(before or {}), frame(FULL_DECK if deck is None else deck), 7.725)
 
     def check_far(self, compact, scale=1, zoom=1500):
         return check_rings(frame({}), frame({}), frame(compact), 720, 400, scale, zoom)
@@ -151,7 +153,7 @@ class VigilRingTests(unittest.TestCase):
             with self.subTest(recovered=recovered):
                 result = self.check_old_deck(before=before)
                 self.assertIn("deck ring 8 px", result)
-                self.assertIn(f"9 mint samples, {recovered} recovered", result)
+                self.assertIn(f"18 mint samples, {recovered} recovered", result)
 
     def test_wrong_colour_or_obscured_deck_still_fails_coverage(self):
         for ink in ((178, 181, 178), (115, 180, 119)):
@@ -186,9 +188,9 @@ class VigilRingTests(unittest.TestCase):
 
     def test_visible_deck_passes_without_counting_unrelated_mint(self):
         unrelated = {(-1, -1): MINT, (0, 18): MINT}
-        result = self.check_old_deck(before=LABEL, deck=DECK | unrelated)
+        result = self.check_old_deck(before=LABEL, deck=FULL_DECK | unrelated)
         self.assertIn("deck ring 8 px", result)
-        self.assertIn("9 mint samples, 4 recovered", result)
+        self.assertIn("18 mint samples, 4 recovered", result)
 
     def test_pale_to_mint_changes_outside_annulus_do_not_supply_coverage(self):
         scant = {pixel: rgb for pixel, rgb in DECK.items() if pixel not in ((1, -3), (2, -3))}
@@ -201,7 +203,7 @@ class VigilRingTests(unittest.TestCase):
     def test_pale_label_samples_cannot_establish_deck_width(self):
         edges = {pixel: (216, 214, 210) for pixel in DECK if pixel[0] in (-4, 3)}
         with self.assertRaisesRegex(ValueError, "deck ring 5 px .*deck ring must"):
-            self.check_old_deck(before=edges)
+            self.check_old_deck(before=edges, deck=DECK)
 
     def test_incorrect_deck_width_still_fails_with_enough_samples(self):
         for deck in (annulus(2, 2), DECK | {(-7, -1): MINT, (6, -1): MINT}):
@@ -227,6 +229,10 @@ class VigilRingTests(unittest.TestCase):
                 compact = annulus(radius_x, radius_y, inner_fraction=((radius_x - 2) / radius_x) ** 2)
                 result = self.check_far(compact=compact, scale=scale)
                 self.assertIn(f"short diameter {2 * radius_y} px, minimum axial stroke 2 px", result)
+
+    def test_flattened_double_scale_marker_meets_floors_but_fails_scaled_size(self):
+        with self.assertRaisesRegex(ValueError, "short diameter 14 px, .*scaled short diameter"):
+            self.check_far(annulus(16, 7), scale=2)
 
     def test_thin_compact_stroke_fails_even_with_right_diameter(self):
         for scale, radius in ((1, 8), (2, 16)):
@@ -274,6 +280,16 @@ class VigilRingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "ground ring must be absent"):
                     check_rings(frame({}), frame(DECK), frame(DECK | ring), 720, 400, 1, zoom)
 
+    def test_only_the_capsule_can_hide_the_top_arc(self):
+        deck = annulus(14, 12)
+        for side in (-1, 1):
+            partial = {pt: MINT for pt in deck if abs(pt[0] + 0.5) > 5 or side * (pt[1] + 0.5) < 0}
+            if side == -1:
+                check_rings(frame({}), frame(partial), frame(partial), 1280, 720, 1, 200)
+            else:
+                with self.assertRaisesRegex(ValueError, "visible sectors"):
+                    check_rings(frame({}), frame(partial), frame(partial), 1280, 720, 1, 200)
+
     def test_capsule_views_keep_the_projected_ground_limits(self):
         for width, height, scale, zoom, radius, minor, offset in (
             (1280, 720, 1, 200, 14, 12, 0),
@@ -287,6 +303,10 @@ class VigilRingTests(unittest.TestCase):
                 self.assertIn("expected hidden", result)
                 with self.assertRaisesRegex(ValueError, "deck ring must"):
                     check_rings(frame({}), frame(deck), frame({}), *view)
+                for upper in (True, False):
+                    half = {pt: MINT for pt in deck if (pt[1] < offset) == upper}
+                    with self.assertRaisesRegex(ValueError, "visible sectors"):
+                        check_rings(frame({}), frame(half), frame(half), *view)
                 for bad in ({}, annulus(radius - 2, minor), annulus(radius + 2, minor)):
                     with self.assertRaisesRegex(ValueError, "deck ring must"):
                         check_rings(frame({}), frame(bad), frame(bad), *view)
