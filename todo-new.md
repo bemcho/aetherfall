@@ -186,6 +186,10 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Low priority
 
+### Pointer defects found in reviews (agent4, 2026-12-17)
+
+- [ ] **[agent4]** A battle click aims at the pointer’s final position in the frame. A button click can be lost when motion, press and release share a frame because release uses the previous frame’s hover map. Found by reading the code, only in frames long enough for a whole click (about 9 fps). Fix the slow frames. See `task/press-place` for why holding input back fails.
+
 ### [M7](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m7-opponent-duels.md)
 
 - [ ] **[agent4]** **B083 Configure bot roles.** `data/balance.ron`, `af_bot/`. `pwq test` → interface smoke. M7 T1. M.

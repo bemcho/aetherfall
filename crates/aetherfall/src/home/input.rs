@@ -234,6 +234,7 @@ fn follow_left_button(
     hover: MouseHover,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut gesture: ResMut<LeftGesture>,
+    dragged: Query<(), With<crate::widgets::Dragged>>,
 ) {
     let cursor = windows.single().ok().and_then(Window::cursor_position);
     if (mouse.just_pressed(MouseButton::Left) || mouse.just_released(MouseButton::Left))
@@ -245,7 +246,7 @@ fn follow_left_button(
     }
     if mouse.just_pressed(MouseButton::Left) {
         *gesture = LeftGesture {
-            press: cursor.filter(|_| world.pointer),
+            press: cursor.filter(|_| world.pointer && dragged.is_empty()),
             cursor,
             ..default()
         };

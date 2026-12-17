@@ -5,16 +5,25 @@ use std::{collections::BTreeMap, iter, time::Duration};
 use af_sim::PerMille;
 use bevy::{
     camera::{CameraUpdateSystems, visibility::VisibilitySystems},
-    ecs::{lifecycle::HookContext, world::DeferredWorld},
+    ecs::{
+        lifecycle::HookContext, message::MessageCursor, system::RunSystemOnce, world::DeferredWorld,
+    },
     input_focus::{InputFocus, InputFocusVisible},
     picking::{
-        events::{PointerDrag, PointerDragStart},
+        PickingSystems,
+        backend::PointerHits,
         hover::Hovered,
-        pointer::PointerButton,
+        pointer::{
+            Location, PointerAction, PointerButton, PointerId, PointerInput, PointerLocation,
+            PointerMap,
+        },
     },
     prelude::*,
     transform::TransformSystems,
-    ui::{ComputedUiRenderTargetInfo, InteractionDisabled, Pressed, UiScale, UiSystems},
+    ui::{
+        ComputedUiRenderTargetInfo, InteractionDisabled, Pressed, UiScale, UiSystems,
+        picking_backend::ui_picking,
+    },
     ui_widgets::Button,
 };
 
@@ -343,6 +352,9 @@ pub(crate) struct RoomBeside(pub f32);
 #[derive(Component)]
 pub(crate) struct Dragged {
     from: Vec2,
+    press: Vec2,
+    moved: bool,
+    released: bool,
 }
 
 /// Where the player has put each window, by its top left corner in UI pixels.
@@ -377,47 +389,122 @@ pub(crate) fn no_window_is_dragged(dragged: Query<(), With<Dragged>>) -> bool {
     dragged.is_empty()
 }
 
-/// Picking sends the drag to the topmost node under the press, so only a press that began on the
-/// header itself counts, not one on a button inside it.
-fn take_hold_of_the_window(
-    start: On<PointerDragStart>,
-    headers: Query<(), With<WindowHeader>>,
-    windows: Query<(&ComputedNode, &UiGlobalTransform), With<Draggable>>,
-    layers: Query<&GlobalZIndex, With<Draggable>>,
-    mut places: ResMut<WindowPlaces>,
-    mut commands: Commands,
-) {
-    if start.button != PointerButton::Primary || !headers.contains(start.original_event_target()) {
-        return;
-    }
-    let Ok((node, centre)) = windows.get(start.entity) else {
-        return;
+/// Ask the UI backend about the last rendered layout. Isolate its hits and restore the
+/// mouse before normal picking runs, so hover still follows every real move.
+fn window_at_press(world: &mut World, location: &Location) -> Option<Entity> {
+    let mouse = world
+        .resource::<PointerMap>()
+        .get_entity(PointerId::Mouse)?;
+    let set_location = |world: &mut World, place| {
+        let mut pointer = world.get_mut::<PointerLocation>(mouse).unwrap();
+        std::mem::replace(&mut pointer.bypass_change_detection().location, place)
     };
-    let top_layer = layers.iter().map(|layer| layer.0).fold(0, i32::max);
-    places.drags += 1;
-    commands.entity(start.entity).insert((
-        Dragged {
-            from: ui_rect(node, centre).min,
-        },
-        GlobalZIndex(top_layer),
-        ZIndex(places.drags),
-    ));
+    let previous = set_location(world, Some(location.clone()));
+    let mut hits = Messages::<PointerHits>::default();
+    std::mem::swap(&mut hits, world.resource_mut().into_inner());
+    world
+        .run_system_once(ui_picking)
+        .expect("UI picking installed");
+    std::mem::swap(&mut hits, world.resource_mut().into_inner());
+    let _ = set_location(world, previous);
+
+    let mut layers: Vec<_> = hits
+        .drain()
+        .filter(|hit| hit.pointer == PointerId::Mouse)
+        .collect();
+    layers.sort_by(|a, b| b.order.total_cmp(&a.order));
+    let mut target = layers
+        .iter()
+        .flat_map(|hit| &hit.picks)
+        .map(|&(entity, _)| entity)
+        .find(|&entity| world.get::<Pickable>(entity) != Some(&Pickable::IGNORE))?;
+    world.get::<WindowHeader>(target)?;
+    while world.get::<Draggable>(target).is_none() {
+        target = world.get::<ChildOf>(target)?.parent();
+    }
+    Some(target)
 }
 
-fn carry_the_window(
-    drag: On<PointerDrag>,
-    windows: Query<(&Draggable, &Dragged)>,
-    scale: Option<Res<UiScale>>,
-    mut places: ResMut<WindowPlaces>,
+/// Picking normally uses the frame's final hover for every press. Consume only the
+/// captured button transitions in place. Bevy skips zero-delta moves in pointer dispatch.
+fn drag_windows(
+    world: &mut World,
+    mut cursor: Local<MessageCursor<PointerInput>>,
+    dragged: &mut QueryState<Entity, With<Dragged>>,
+    headers: &mut QueryState<(), With<WindowHeader>>,
 ) {
-    if drag.button != PointerButton::Primary {
+    use PointerAction::{Move, Press, Release};
+    use PointerButton::Primary;
+
+    let mut held = dragged.single(world).ok();
+    let idle = held.is_none() && headers.iter(world).next().is_none();
+    let Some(mut messages) = world.get_resource_mut::<Messages<PointerInput>>() else {
+        return;
+    };
+    if idle || cursor.is_empty(&messages) {
+        cursor.clear(&messages);
         return;
     }
-    if let Ok((window, dragged)) = windows.get(drag.entity) {
-        let scale = scale.map_or(1.0, |scale| scale.0);
-        places
-            .corners
-            .insert(window.0, dragged.from + drag.distance / scale);
+    let mut inputs = std::mem::take(&mut *messages);
+    for input in cursor
+        .read_mut(&mut inputs)
+        .filter(|input| input.pointer_id.is_mouse())
+    {
+        let at = input.location.position;
+        match input.action {
+            Press(Primary) => {
+                if let Ok(old) = dragged.single(world) {
+                    held = None;
+                    world.entity_mut(old).remove::<Dragged>();
+                }
+                let Some(window) = window_at_press(world, &input.location) else {
+                    continue;
+                };
+                let from = ui_rect(world.get(window).unwrap(), world.get(window).unwrap()).min;
+                world.entity_mut(window).insert(Dragged {
+                    from,
+                    press: at,
+                    moved: false,
+                    released: false,
+                });
+                held = Some(window);
+            }
+            Move { .. } | Release(Primary) => {
+                let Some(window) = held else { continue };
+                let release = matches!(input.action, Release(Primary));
+                move_grabbed_window(world, window, at, release);
+                if !release {
+                    continue;
+                }
+                held = None;
+            }
+            _ => continue,
+        }
+        input.action = Move { delta: Vec2::ZERO };
+    }
+    *world.resource_mut() = inputs;
+}
+
+fn move_grabbed_window(world: &mut World, window: Entity, at: Vec2, release: bool) {
+    let mut drag = world.get_mut::<Dragged>(window).unwrap();
+    drag.released = release;
+    let distance = at - drag.press;
+    if !drag.moved && distance == Vec2::ZERO {
+        return;
+    }
+    let raise = !drag.moved;
+    drag.moved = true;
+    let from = drag.from;
+    let corner = from + distance / world.resource::<UiScale>().0;
+    let name = world.get::<Draggable>(window).unwrap().0;
+    let mut places = world.resource_mut::<WindowPlaces>();
+    places.corners.insert(name, corner);
+    if raise {
+        places.drags += 1;
+        let z = ZIndex(places.drags);
+        let mut layers = world.query_filtered::<&GlobalZIndex, With<Draggable>>();
+        let top = layers.iter(world).map(|layer| layer.0).fold(0, i32::max);
+        world.entity_mut(window).insert((GlobalZIndex(top), z));
     }
 }
 
@@ -477,20 +564,23 @@ fn keep_moved_windows_in_place(
     }
 }
 
-/// Reads the button, not picking's drag end: a header built again during a drag gets no drag end,
-/// and its window would hold the camera for good.
+/// Keep the guard through Update even for a whole drag in one frame. Physical button
+/// up also frees the camera if the pointer release went missing.
 fn let_go_of_the_window(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
-    dragged: Query<(Entity, &Draggable), With<Dragged>>,
+    dragged: Query<(Entity, &Draggable, &Dragged)>,
     places: Res<WindowPlaces>,
     mut commands: Commands,
 ) {
-    if buttons.is_some_and(|buttons| buttons.pressed(MouseButton::Left)) {
-        return;
-    }
-    for (entity, window) in &dragged {
+    let down = buttons.is_some_and(|buttons| buttons.pressed(MouseButton::Left));
+    for (entity, window, drag) in &dragged {
+        if !drag.released && down {
+            continue;
+        }
         commands.entity(entity).remove::<Dragged>();
-        if let Some(corner) = places.corners.get(window.0) {
+        if drag.moved
+            && let Some(corner) = places.corners.get(window.0)
+        {
             info!(
                 "Home window {} moved to {}, {}",
                 window.0, corner.x, corner.y
@@ -514,8 +604,7 @@ pub(crate) fn ui_rect(node: &ComputedNode, centre: &UiGlobalTransform) -> Rect {
 
 pub fn add_widgets(app: &mut App) {
     app.init_resource::<WindowPlaces>()
-        .add_observer(take_hold_of_the_window)
-        .add_observer(carry_the_window)
+        .add_systems(First, drag_windows.in_set(PickingSystems::PostInput))
         .add_systems(OnExit(AppState::Home), forget_window_places)
         .add_systems(
             PostUpdate,
@@ -734,17 +823,21 @@ pub(crate) mod ui_fixtures {
         }
     }
 
-    pub(crate) fn point_at(app: &mut App, screen: Entity, position: Vec2) {
+    pub(super) fn queue_motion(app: &mut App, screen: Entity, position: Vec2) {
         app.world_mut()
             .write_message(WindowEvent::CursorMoved(CursorMoved {
                 window: screen,
                 position,
                 delta: None,
             }));
+    }
+
+    pub(crate) fn point_at(app: &mut App, screen: Entity, position: Vec2) {
+        queue_motion(app, screen, position);
         app.update();
     }
 
-    fn left_button(app: &mut App, screen: Entity, state: ButtonState) {
+    pub(super) fn queue_button(app: &mut App, screen: Entity, state: ButtonState) {
         let event = MouseButtonInput {
             button: MouseButton::Left,
             state,
@@ -753,6 +846,10 @@ pub(crate) mod ui_fixtures {
         app.world_mut()
             .write_message(WindowEvent::MouseButtonInput(event));
         app.world_mut().write_message(event);
+    }
+
+    fn left_button(app: &mut App, screen: Entity, state: ButtonState) {
+        queue_button(app, screen, state);
         app.update();
     }
 
@@ -815,8 +912,15 @@ pub(crate) mod ui_fixtures {
     /// A window held by the left button, as a drag in progress leaves it.
     pub(crate) fn hold_a_window(app: &mut App) {
         mouse(app, MouseButton::Left, ButtonState::Pressed);
-        app.world_mut()
-            .spawn((Draggable("held"), Dragged { from: Vec2::ZERO }));
+        app.world_mut().spawn((
+            Draggable("held"),
+            Dragged {
+                from: Vec2::ZERO,
+                press: Vec2::ZERO,
+                moved: true,
+                released: false,
+            },
+        ));
     }
 }
 
@@ -824,6 +928,7 @@ pub(crate) mod ui_fixtures {
 mod tests {
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo, Viewport},
+        input::ButtonState::{Pressed as Down, Released as Up},
         input_focus::tab_navigation::TabIndex,
         text::FontSize,
         ui_widgets::{Activate, ButtonPlugin},
@@ -831,7 +936,8 @@ mod tests {
     };
 
     use super::ui_fixtures::{
-        SCREEN, add_ui_layout, drag, open_the_screen, point_at, press_at, rect_on_screen, release,
+        SCREEN, add_ui_layout, drag, open_the_screen, point_at, press_at, queue_button,
+        queue_motion, rect_on_screen, release,
     };
     use super::*;
     use crate::{
@@ -1124,6 +1230,216 @@ mod tests {
 
     fn corner_of(app: &App, window: Entity) -> Vec2 {
         rect_on_screen(app, window).min
+    }
+
+    fn queue_grab(app: &mut App, screen: Entity, start: Vec2, end: Vec2) {
+        queue_motion(app, screen, start);
+        queue_button(app, screen, Down);
+        queue_motion(app, screen, end);
+    }
+
+    #[test]
+    fn the_first_frame_can_end_beyond_the_header_at_either_scale() {
+        for scale in [1.0, 1.5] {
+            let (mut app, screen) = windows_app("window-long-frame");
+            app.world_mut().resource_mut::<UiScale>().0 = scale;
+            let corner = Vec2::new(200.0, 100.0);
+            let window = spawn_window(&mut app, "box", corner, ZIndex(0));
+            settle(&mut app);
+            let start = (corner + ON_THE_HEADER) * scale;
+            let by = Vec2::new(90.0, 60.0);
+            queue_grab(&mut app, screen, start, start + by);
+            app.update();
+            assert!(app.world().get::<Dragged>(window).is_some());
+            assert_eq!(corner_of(&app, window), corner + by / scale);
+            point_at(&mut app, screen, start + by * 2.0);
+            release(&mut app, screen);
+            assert_eq!(corner_of(&app, window), corner + by * 2.0 / scale);
+        }
+    }
+
+    #[test]
+    fn a_whole_drag_in_one_frame_stops_at_release_even_under_an_ignored_overlay() {
+        let (mut app, screen) = windows_app("window-release");
+        let corner = Vec2::splat(200.0);
+        let window = spawn_window(&mut app, "box", corner, ZIndex(0));
+        app.world_mut()
+            .spawn((box_window(corner), GlobalZIndex(MODAL_LAYER)));
+        settle(&mut app);
+        let start = corner + ON_THE_HEADER;
+        let by = Vec2::new(250.0, 70.0);
+        queue_grab(&mut app, screen, start, start + by);
+        queue_button(&mut app, screen, Up);
+        queue_motion(&mut app, screen, Vec2::splat(30.0));
+        app.update();
+        assert_eq!(corner_of(&app, window), corner + by);
+        assert!(app.world().get::<Dragged>(window).is_none());
+    }
+
+    #[test]
+    fn physical_button_up_frees_the_window_without_a_pointer_release() {
+        let (mut app, screen) = windows_app("window-lost-release");
+        let corner = Vec2::splat(200.0);
+        let window = spawn_window(&mut app, "box", corner, ZIndex(0));
+        settle(&mut app);
+        let start = corner + ON_THE_HEADER;
+        press_at(&mut app, screen, start);
+        assert_eq!(app.world().resource::<WindowPlaces>().drags, 0);
+        point_at(&mut app, screen, start + Vec2::Y * 60.0);
+        assert!(app.world().get::<Dragged>(window).is_some());
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseButtonInput {
+                button: MouseButton::Left,
+                state: Up,
+                window: screen,
+            });
+        app.update();
+        assert!(app.world().get::<Dragged>(window).is_none());
+    }
+
+    #[test]
+    fn a_dialog_blocks_the_header_even_when_the_frame_ends_outside_it() {
+        let (mut app, screen) = windows_app("window-dialog");
+        let corner = Vec2::splat(200.0);
+        let window = spawn_window(&mut app, "box", corner, ZIndex(0));
+        app.world_mut().spawn((
+            dialog_at(Node {
+                position_type: PositionType::Absolute,
+                left: px(corner.x),
+                top: px(corner.y),
+                width: px(200),
+                height: px(100),
+                ..default()
+            }),
+            GlobalZIndex(MODAL_LAYER),
+        ));
+        settle(&mut app);
+        queue_grab(&mut app, screen, corner + ON_THE_HEADER, Vec2::splat(500.0));
+        app.update();
+        assert!(app.world().get::<Dragged>(window).is_none());
+        assert_eq!(corner_of(&app, window), corner);
+    }
+
+    #[test]
+    fn the_button_at_the_end_of_the_frame_gets_neither_press_nor_activation() {
+        let (mut app, screen) = windows_app("window-button");
+        let corner = Vec2::splat(200.0);
+        let window = spawn_window(&mut app, "box", corner, ZIndex(0));
+        let button = app
+            .world_mut()
+            .spawn((
+                Button,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(600),
+                    top: px(300),
+                    width: px(100),
+                    height: px(50),
+                    ..default()
+                },
+            ))
+            .observe(|_: On<PointerPress>| panic!("button stole the press"))
+            .observe(|_: On<Activate>| panic!("button activated"))
+            .id();
+        settle(&mut app);
+        let end = rect_on_screen(&app, button).center();
+        queue_grab(&mut app, screen, corner + ON_THE_HEADER, end);
+        app.update();
+        assert!(app.world().get::<Dragged>(window).is_some());
+        release(&mut app, screen);
+        assert_eq!(corner_of(&app, window), end - ON_THE_HEADER);
+    }
+
+    #[test]
+    fn home_ignores_a_grab_over_a_hall_then_accepts_the_next_press() {
+        use crate::home::{driver::HomeLook, layout::Place, live_home_app};
+        use af_home::ids::BenchId;
+
+        #[derive(Resource, Default)]
+        struct CameraUpdates(u32);
+
+        let scratch = Scratch::new("window-table");
+        let mut app = live_home_app(&scratch, |app| {
+            add_ui_layout(app);
+            app.add_plugins(ButtonPlugin);
+            open_the_screen(app);
+        });
+        app.init_resource::<CameraUpdates>().add_systems(
+            Update,
+            (|mut count: ResMut<CameraUpdates>| count.0 += 1).run_if(no_window_is_dragged),
+        );
+        let world = app.world_mut();
+        let screen = world
+            .query_filtered::<Entity, With<bevy::window::PrimaryWindow>>()
+            .single(world)
+            .unwrap();
+        let corner = Vec2::splat(200.0);
+        let hidden = spawn_window(&mut app, "hidden", corner, ZIndex(0));
+        app.world_mut()
+            .entity_mut(hidden)
+            .insert(DespawnOnExit(AppState::Home));
+        settle(&mut app);
+        crate::tests::tap(&mut app, KeyCode::F1);
+        assert_eq!(
+            app.world().get::<Visibility>(hidden),
+            Some(&Visibility::Hidden)
+        );
+        let start = corner + ON_THE_HEADER;
+        queue_grab(&mut app, screen, start, start + Vec2::Y * 60.0);
+        app.update();
+        assert!(app.world().get::<Dragged>(hidden).is_none());
+        release(&mut app, screen);
+
+        // Only this unscoped test window remains visible over the Table.
+        let window = spawn_window(&mut app, "box", corner, ZIndex(0));
+        settle(&mut app);
+        let world = app.world_mut();
+        let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
+        let (camera, eye) = cameras.single(world).unwrap();
+        let table = &world.resource::<HomeLook>().table;
+        let [x, z] = table.place_box(Place::BenchHall(BenchId(0))).centre_m;
+        let hall = camera
+            .world_to_viewport(
+                eye,
+                Vec3::new(x as f32, table.deck.top_alt_m as f32, z as f32),
+            )
+            .unwrap()
+            .round();
+        let selected = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query::<&Draggable>()
+                .iter(world)
+                .any(|window| window.0 == "selection")
+        };
+        app.world_mut()
+            .get_mut::<Window>(screen)
+            .unwrap()
+            .set_cursor_position(Some(hall));
+        let before = app.world().resource::<CameraUpdates>().0;
+        queue_grab(&mut app, screen, start, hall);
+        app.update();
+        assert_eq!(app.world().resource::<CameraUpdates>().0, before);
+        assert!(app.world().get::<Dragged>(window).is_some());
+        release(&mut app, screen);
+        assert!(!selected(&mut app));
+        app.world_mut().despawn(window);
+        let window = spawn_window(&mut app, "second", corner, ZIndex(0));
+        settle(&mut app);
+
+        let before = app.world().resource::<CameraUpdates>().0;
+        queue_grab(&mut app, screen, start, hall);
+        queue_button(&mut app, screen, Up);
+        app.update();
+        assert_eq!(app.world().resource::<CameraUpdates>().0, before);
+        assert!(!selected(&mut app));
+        assert_eq!(corner_of(&app, window), hall - ON_THE_HEADER);
+        app.world_mut().despawn(window);
+        queue_button(&mut app, screen, Down);
+        app.update();
+        assert_eq!(app.world().resource::<CameraUpdates>().0, before + 1);
+        release(&mut app, screen);
+        assert!(selected(&mut app));
     }
 
     #[test]
