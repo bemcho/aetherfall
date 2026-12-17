@@ -5,6 +5,7 @@ use std::f32::consts::PI;
 
 use bevy::{
     animation::graph::AnimationNodeIndex,
+    camera::visibility::VisibilityClass,
     ecs::{query::QueryData, system::SystemParam},
     gltf::Gltf,
     light::NotShadowCaster,
@@ -402,7 +403,11 @@ fn show(
                 } else {
                     &instances.fallback.person
                 };
-                commands.entity(person.entity).insert(Mesh3d(mesh.clone()));
+                // Bevy drops the render material mapping with Mesh3d. Refresh
+                // the cloak too, even if the walker never left the frustum.
+                commands
+                    .entity(person.entity)
+                    .insert((Mesh3d(mesh.clone()), person.cloak.clone()));
             }
             continue;
         }
@@ -456,7 +461,11 @@ fn show(
             .is_ok_and(|meshes| meshes.0.is_empty())
         {
             commands.entity(rig.root).remove::<AwaitDraw>();
-            commands.entity(person.entity).remove::<Mesh3d>();
+            // The root has just the fallback mesh. Its on-add hook appends a
+            // visibility class, so discard that class before the next zoom.
+            commands
+                .entity(person.entity)
+                .remove::<(Mesh3d, VisibilityClass)>();
         }
         if let Some(player) = rig.player
             && let Ok(mut player) = instances.players.get_mut(player)
@@ -595,7 +604,8 @@ mod tests {
         let residents = [(Role::Adult, 0), (Role::Child, 1), (Role::Dog, 2)].map(|(role, id)| {
             let mut root =
                 world.spawn(assets.figure(walker(role, id), 0, crew_state(true, 0.0, 30.0, 1.4)));
-            root.insert(Visibility::Inherited).id()
+            root.insert((Visibility::Inherited, VisibilityClass::default()))
+                .id()
         });
         app.insert_resource(assets);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -637,6 +647,7 @@ mod tests {
         let world = app.world_mut();
         for id in residents {
             assert!(world.get::<Mesh3d>(id).is_none());
+            assert!(world.get::<VisibilityClass>(id).is_none());
             let rig = world.get::<Actor>(id).unwrap().rig.as_ref().unwrap();
             let player = rig.player.unwrap();
             assert!(world.get::<AnimationGraphHandle>(player).is_some());
@@ -645,14 +656,23 @@ mod tests {
             assert!(clip.is_paused());
             assert_eq!(clip.seek_time(), 0.125);
         }
+        let material_tick = |world: &World, id: Entity| {
+            world
+                .entity(id)
+                .get_ref::<MeshMaterial3d<StandardMaterial>>()
+                .unwrap()
+                .last_changed()
+        };
+        let before = residents.map(|id| material_tick(world, id));
         world
             .entity_mut(eye)
             .insert(GlobalTransform::from_xyz(0.0, 0.0, 970.0));
         app.update();
         let world = app.world_mut();
         assert_eq!(world.query::<&SkinnedMesh>().iter(world).count(), 0);
-        for id in residents {
+        for (id, tick) in residents.into_iter().zip(before) {
             assert!(world.get::<Mesh3d>(id).is_some());
+            assert_ne!(material_tick(world, id), tick);
         }
     }
 }
