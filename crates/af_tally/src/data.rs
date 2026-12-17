@@ -101,6 +101,9 @@ pub struct KindEdgeRules {
     pub notch_width_um: i32,
     pub notch_depth_um: i32,
     pub notch_at_mdeg: i32,
+    pub story_centres_mdeg: [i32; 4],
+    pub story_width_mdeg: i32,
+    pub story_depth_um: i32,
     pub knurl_notches: u32,
     pub knurl_width_um: i32,
     pub knurl_depth_um: i32,
@@ -337,7 +340,9 @@ pub struct Surface {
 #[serde(deny_unknown_fields)]
 pub struct PlinthMaterials {
     pub real: Surface,
-    pub relic_story: Surface,
+    pub relic: Surface,
+    pub story: Surface,
+    pub story_step: Surface,
     pub edge_glow: Rgb,
     pub braid: Surface,
     pub braid_seam_key: Surface,
@@ -347,7 +352,8 @@ pub struct PlinthMaterials {
 #[serde(deny_unknown_fields)]
 pub struct InlayColours {
     pub real_braid: Rgb,
-    pub relic_story: Rgb,
+    pub relic: Rgb,
+    pub story: Rgb,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -779,9 +785,9 @@ mod tests {
     }
 
     #[test]
-    fn the_relic_and_story_inlay_is_the_edge_glow_blue() {
+    fn the_relic_inlay_is_the_edge_glow_blue() {
         let materials = StepA::builtin().materials;
-        assert_eq!(materials.inlay.relic_story, materials.plinth.edge_glow);
+        assert_eq!(materials.inlay.relic, materials.plinth.edge_glow);
     }
 
     #[test]

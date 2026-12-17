@@ -29,6 +29,10 @@
         notch_width_um: 4000,   // ADD L608, L626; owner call C13
         notch_depth_um: 2000,   // architect's call (M19 D2)
         notch_at_mdeg: 90000,   // ADD L608 (at the back), L654 (the back is 90 degrees); owner call C13
+        // Owner call 2026-12-17: Story rim A, two square notches on each front side.
+        story_centres_mdeg: (211000, 232500, 307500, 329000),
+        story_width_mdeg: 10000,
+        story_depth_um: 1200,
         knurl_notches: 36,      // ADD L608, L627; owner call C13
         knurl_width_um: 1200,   // ADD L608; owner call C13
         knurl_depth_um: 800,    // ADD L608; owner call C13
@@ -185,14 +189,18 @@
     materials: (
         plinth: (
             real: (rgb: (230, 225, 214), roughness_pm: 700),                     // ADD L762: #E6E1D6, roughness 0.7
-            relic_story: (rgb: (46, 52, 64), roughness_pm: 600),                 // ADD L762: #2E3440, roughness 0.6
+            relic: (rgb: (46, 52, 64), roughness_pm: 600),                       // ADD L762: #2E3440, roughness 0.6
+            // Owner call 2026-12-16: yellow Story tread and seats, dark grey steps.
+            story: (rgb: (255, 208, 32), roughness_pm: 600),                     // #FFD020
+            story_step: (rgb: (70, 72, 78), roughness_pm: 600),                  // #46484E
             edge_glow: (58, 123, 213),                                           // ADD L762: #3A7BD5
             braid: (rgb: (156, 122, 60), metallic_pm: 800, roughness_pm: 450),   // ADD L762: #9C7A3C, metallic 0.8, roughness 0.45
             braid_seam_key: (rgb: (176, 141, 87), metallic_pm: 1000, roughness_pm: 300), // ADD L762: #B08D57, metallic 1.0, roughness 0.3
         ),
         inlay: (
             real_braid: (242, 230, 201), // ADD L764: lamp white #F2E6C9
-            relic_story: (58, 123, 213), // ADD L764: anchor blue, the edge glow's #3A7BD5
+            relic: (58, 123, 213),       // ADD L764: anchor blue, the edge glow's #3A7BD5
+            story: (22, 22, 26),         // Owner call 2026-12-16: #16161A for inlay and unlit edge band
         ),
         crown: (
             eng: (rgb: (140, 145, 150), metallic_pm: 1000, roughness_pm: 350), // ADD L770: #8C9196, metallic 1.0, roughness 0.35
