@@ -342,8 +342,7 @@ type Face = (
     &'static InheritedVisibility,
 );
 
-type ToastsAndDigests<'w, 's> =
-    Query<'w, 's, Face, Or<(With<FiledToast>, With<NewsPanel>)>>;
+type ToastsAndDigests<'w, 's> = Query<'w, 's, Face, Or<(With<FiledToast>, With<NewsPanel>)>>;
 
 type EchoLines<'w, 's> = Query<
     'w,
