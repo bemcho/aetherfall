@@ -482,9 +482,7 @@ fn show_more_below(
         let Ok(view) = views.get(sign.0) else {
             continue;
         };
-        // Layout rounds to whole pixels, so less than one is the end.
-        let below = view.content_size().y - view.size().y - view.scroll_position.y;
-        visibility.set_if_neq(if below >= 1.0 {
+        visibility.set_if_neq(if whole_rows::lies_below(view) {
             Visibility::Inherited
         } else {
             Visibility::Hidden

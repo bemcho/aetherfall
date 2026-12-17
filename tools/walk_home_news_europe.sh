@@ -38,11 +38,11 @@ news_button=501:75      # news_panel.rs spawn_slot: the title row's left button,
 panel_close=934:463     # Close spans about x 892-975, y 441-485
 panel_column=640:590    # NewsScroll spans x 281-999, y 485-679
 pause_settings=640:386  # pause.rs MENU: the second row, y 364-408 in skeleton-pause.png
-# gt_settings screen.rs: Settings always opens on Display, whose panel is y 170-550; the Game tab's
-# panel is y 68-652, its rows and buttons each 78 px clear of their column's ends (scroll_clearance).
-game_tab=797:204        # spawn_tabs: the fifth tab, x 765-830, y 187-221 on the Display page
-next_source=876:232     # spawn_row: the first row's right arrow, x 864-889, y 219-245
-apply=640:483           # spawn_scrollable_rows: the full-width button, y 461-505
+# The Settings window, measured at 1280x720 in pictures of these very clicks. It opens on Display and
+# keeps its top edge and its tabs in place on every page.
+game_tab=790:48         # the fifth tab, x 758-822, y 32-64
+next_source=868:107     # the first row's right arrow, x 856-881, y 94-119
+apply=640:222           # the full-width button, y 200-244
 
 # X11 sends two 40 px lines per notch. Twenty notches exceed both scroll limits.
 scroll_to_credits=-20

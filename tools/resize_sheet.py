@@ -71,10 +71,9 @@ def read_capture(path, expected):
 
 
 def resolution_crop(frame, path, override):
-    # Resolution starts 131 px below the shared top. Dense Controls is
-    # centred at 1080p. At 720p the panel starts at 1% of the height.
+    # The panel starts at 1% of the height and the Resolution row 131 px below it.
     center_x = frame.width // 2
-    panel_top = 15 if frame.height == 1080 else 7
+    panel_top = round(frame.height / 100)
     box = override or (center_x - 259, panel_top + 127, center_x + 259, panel_top + 173)
     left, top, right, bottom = box
     if not (0 <= left < right <= frame.width and 0 <= top < bottom <= frame.height):
