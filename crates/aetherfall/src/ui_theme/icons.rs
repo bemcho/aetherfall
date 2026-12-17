@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use super::{BADGE_ICON_PX, UiTheme};
-use crate::widgets::{BadgeSize, research_badge};
+use crate::widgets::{BadgeForm, research_badge};
 
 /// A decorative stroke image that inherits the caller's ink color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ impl ResearchPill {
             ),
         };
 
-        let (face, words) = research_badge(theme, text, background, ink, BadgeSize::Standard);
+        let (face, words) = research_badge(theme, text, background, ink, BadgeForm::OneLine);
         (
             face,
             children![icon.bundle(assets, ink, BADGE_ICON_PX), words],
@@ -140,7 +140,7 @@ mod tests {
             );
             assert_eq!(
                 world.get::<TextLayout>(text).unwrap().linebreak,
-                LineBreak::WordOrCharacter
+                LineBreak::NoWrap
             );
             assert_eq!(world.get::<Visibility>(text), Some(&Visibility::Inherited));
             for entity in [root, icon, text] {

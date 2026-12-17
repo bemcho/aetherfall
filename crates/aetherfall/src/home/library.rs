@@ -43,7 +43,7 @@ use crate::{
         BADGE_ICON_PX as ICON_PX, CARD_INSET_PX, DIALOG_INSET_PX, SECTION_GAP_PX,
         SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiTheme, whole_rows,
     },
-    widgets::{self, BadgeSize, Draggable, TextStyle, WindowHeader},
+    widgets::{self, BadgeForm, Draggable, TextStyle, WindowHeader},
 };
 
 const LEADS_WINDOW: Draggable = Draggable("leads");
@@ -412,7 +412,7 @@ fn spawn_lead(
                             look.theme,
                             LabelPillKind::Real,
                             &view.label,
-                            BadgeSize::Standard,
+                            BadgeForm::Wrapping,
                         );
                         group.spawn(look.title(&view.name));
                         group.spawn(look.quiet(&view.tags.join(", ")));
@@ -830,7 +830,7 @@ fn spawn_shelf_card(shelf: &mut ChildSpawnerCommands, look: &CardLook, card: &Sh
                 look.theme,
                 LabelPillKind::Real,
                 &card.label,
-                BadgeSize::Standard,
+                BadgeForm::Wrapping,
             );
             face.spawn(look.title(&card.name));
             if let Some(beside) = &card.beside {
@@ -967,7 +967,7 @@ fn same_text_group(above: &PageLine, below: &PageLine) -> bool {
 fn spawn_page_line(parent: &mut ChildSpawnerCommands, look: &CardLook, line: &PageLine) {
     match line {
         PageLine::Label { kind, text } => {
-            spawn_label_pill(parent, look.theme, *kind, text, BadgeSize::Standard)
+            spawn_label_pill(parent, look.theme, *kind, text, BadgeForm::Wrapping)
         }
         PageLine::Title(words) => {
             parent.spawn(look.title(words));
@@ -1333,11 +1333,11 @@ pub(super) fn spawn_label_pill(
     theme: &UiTheme,
     kind: LabelPillKind,
     text: &str,
-    size: BadgeSize,
+    form: BadgeForm,
 ) {
     let pill = LabelPill(kind);
     let paint = pill.paint();
-    let (face, words) = widgets::research_badge(theme, text, paint.background, paint.ink, size);
+    let (face, words) = widgets::research_badge(theme, text, paint.background, paint.ink, form);
     parent.spawn((pill, face)).with_children(|face| {
         spawn_icon(face, paint.stroke, paint.stroke.segments(), paint.ink);
         face.spawn(words);
@@ -2150,24 +2150,24 @@ mod panel_tests {
             .world_mut()
             .resource_scope(|world, theme: Mut<UiTheme>| {
                 let mut commands = world.commands();
-                let mut card = |width: f32, kind, words: &str, size| {
+                let mut card = |width: f32, kind, words: &str, form| {
                     commands
                         .spawn(widgets::card_at(Node {
                             width: px(width),
                             ..block()
                         }))
                         .with_children(|parent| {
-                            spawn_label_pill(parent, &theme, kind, words, size);
+                            spawn_label_pill(parent, &theme, kind, words, form);
                         })
                         .id()
                 };
                 [
-                    card(360.0, LabelPillKind::Real, CLASSIC, BadgeSize::Standard),
+                    card(360.0, LabelPillKind::Real, CLASSIC, BadgeForm::Wrapping),
                     card(
                         150.0,
                         LabelPillKind::Fiction,
                         "Aetherfall fiction",
-                        BadgeSize::TreeCard,
+                        BadgeForm::TreeCard,
                     ),
                 ]
             });
@@ -2293,9 +2293,14 @@ mod panel_tests {
     fn the_tender_badge_stays_on_one_line() {
         use crate::home::cards::{OpenTenderCard, TenderCard, add_cards, card_homes::staged_at};
 
-        for size in [UVec2::new(1280, 720), UVec2::new(720, 400)] {
+        for (size, scale) in [
+            (UVec2::new(1280, 720), 1.0),
+            (UVec2::new(720, 400), 1.0),
+            (UVec2::new(1280, 720), 1.25),
+        ] {
             let sim = staged_at(af_home::time::dusk_of(10) + 1);
             let mut app = layout_app(sim, test_pack(), size);
+            app.insert_resource(bevy::ui::UiScale(scale));
             add_cards(&mut app);
             app.world_mut().write_message(OpenTenderCard);
             app.update();
@@ -2309,7 +2314,25 @@ mod panel_tests {
                         .is_some_and(|text| text.0 == "Aetherfall fiction")
                 })
                 .unwrap();
-            check_standard_badge(&app, parent_of(&app, label), 1);
+            let pill = parent_of(&app, label);
+            if scale == 1.0 {
+                check_standard_badge(&app, pill, 1);
+            } else {
+                // Fractional scaling rounds the gap and padding to physical pixels.
+                let text = physical_rect(&app, label);
+                inside(physical_rect(&app, pill), text);
+                let layout = app
+                    .world()
+                    .get::<bevy::text::TextLayoutInfo>(label)
+                    .unwrap();
+                assert_eq!(layout.scale_factor, scale);
+                assert_eq!(
+                    layout.glyphs.iter().map(|glyph| glyph.line_index).max(),
+                    Some(0)
+                );
+                assert!(layout.size.x <= text.width());
+                assert!(layout.size.y <= text.height());
+            }
         }
     }
 

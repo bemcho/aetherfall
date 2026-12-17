@@ -270,8 +270,9 @@ pub(crate) fn badge(theme: &UiTheme, text: &str, fill: BadgeFill) -> impl Bundle
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum BadgeSize {
-    Standard,
+pub(crate) enum BadgeForm {
+    Wrapping,
+    OneLine,
     TreeCard,
 }
 
@@ -281,26 +282,28 @@ pub(crate) fn research_badge(
     text: &str,
     background: Color,
     ink: Color,
-    size: BadgeSize,
+    form: BadgeForm,
 ) -> (impl Bundle, impl Bundle) {
     let mut node = Node {
         align_self: AlignSelf::FlexStart,
         column_gap: px(6),
+        padding: match form {
+            BadgeForm::Wrapping | BadgeForm::OneLine => CHIP_PADDING,
+            // Allow for the border and the wider icon gap inside the old footprint.
+            BadgeForm::TreeCard => UiRect::axes(px(4), px(2)),
+        },
         ..default()
     };
     let mut words = Node::default();
-    let layout = match size {
-        BadgeSize::Standard => {
-            node.padding = CHIP_PADDING;
+    let layout = match form {
+        BadgeForm::Wrapping => {
             node.min_width = px(0);
             node.max_width = percent(100);
             // As in wrapped_label, leave the text minimum automatic for unstretched rows.
             words.max_width = percent(100);
             TextLayout::new(Justify::Left, LineBreak::WordOrCharacter)
         }
-        BadgeSize::TreeCard => {
-            // Allow for the border and the wider icon gap inside the old footprint.
-            node.padding = UiRect::axes(px(4), px(2));
+        BadgeForm::OneLine | BadgeForm::TreeCard => {
             node.flex_shrink = 0.0;
             TextLayout::no_wrap()
         }

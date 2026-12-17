@@ -692,7 +692,7 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
                     wall.theme,
                     LabelPillKind::Fiction,
                     words,
-                    widgets::BadgeSize::TreeCard,
+                    widgets::BadgeForm::TreeCard,
                 );
             }
             face.spawn((
