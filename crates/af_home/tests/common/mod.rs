@@ -42,7 +42,7 @@ impl Script {
 
     /// Plays to day 16: `area` is Carried by the Tidewardens, so the covenant keeps its 30 rings,
     /// and Bench 1 readies the use `ready`.
-    pub fn to_day16(&mut self, area: Area, ready: &str) {
+    pub fn play_to_day16(&mut self, area: Area, ready: &str) {
         to_gate_logged(&mut self.sim, area, &mut self.log);
         let carried = report(
             Some(Faction::Tidewardens),

@@ -122,7 +122,7 @@ const MONTHS: [Month; 3] = [
 
 fn play(month: &Month) -> Script {
     let mut script = Script::new();
-    script.to_day16(month.say, month.ready);
+    script.play_to_day16(month.say, month.ready);
     let [earlier @ .., (id, choice, pick)] = month.answers;
     for (id, choice, pick) in earlier {
         script.answer(id, choice, pick);
