@@ -36,11 +36,12 @@ use crate::{
     AppState,
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{
-        ACTION_HEIGHT_PX, DISABLED_TEXT, Elevation, SURFACE_BORDER_PX, UiFont, UiTheme, card_spec,
-        surface,
+        ACTION_HEIGHT_PX, CARD_INSET_PX, DISABLED_TEXT, Elevation, SECTION_GAP_PX,
+        SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme,
     },
     widgets::{
-        self, Draggable, PANEL_MARGIN_PX, PANEL_PAD_PX, SMALL_TEXT_PX, TEXT_PX, WindowHeader,
+        self, Draggable, PANEL_MARGIN_PX, SMALL_TEXT_PX, TEXT_PX, TextStyle, WindowHeader,
+        styled_text,
     },
 };
 
@@ -58,22 +59,25 @@ const HALLS_TOP_PX: f32 = 370.0;
 const PANEL_MAX_HEIGHT_PERCENT: f32 = (HALLS_TOP_PX - PANEL_TOP_PX) / VIEW_HEIGHT_PX * 100.0;
 const CARD_WIDTH_PX: f32 = 150.0;
 const FIELD_WIDTH_PX: f32 = 120.0;
-const TARGET_WIDTH_PX: f32 = 300.0;
-const TILE_WIDTH_PX: f32 = 320.0;
+/// Leave two lines for the hint between Close and the first target.
+const TARGET_WIDTH_PX: f32 = 284.0;
+/// The centred panel leaves 61 px on either side at 1280, including room for
+/// the window controls that hang beyond its right edge.
+const TILE_WIDTH_PX: f32 = 336.0;
+const TARGET_HEIGHT_PX: f32 = 52.0;
 const TAG_HEIGHT_PX: f32 = 32.0;
 const GAP_PX: f32 = 8.0;
-const COLUMN_GAP_PX: f32 = GAP_PX * 2.0;
+const COLUMN_GAP_PX: f32 = CARD_INSET_PX;
 /// Tier 2 has the most cards of the two tiers.
 const CARDS_IN_WIDEST_TIER: f32 = 4.0;
 const PLANETARY_WIDTH_PX: f32 =
-    CARDS_IN_WIDEST_TIER * CARD_WIDTH_PX + (CARDS_IN_WIDEST_TIER - 1.0) * GAP_PX;
+    CARDS_IN_WIDEST_TIER * CARD_WIDTH_PX + (CARDS_IN_WIDEST_TIER - 1.0) * SECTION_GAP_PX;
 /// The three columns side by side, inside the panel's padding and border.
 const PANEL_WIDTH_PX: f32 = PLANETARY_WIDTH_PX
     + TILE_WIDTH_PX
     + FIELD_WIDTH_PX
     + COLUMN_GAP_PX * 2.0
-    + (PANEL_PAD_PX + SURFACE_BORDER_PX) * 2.0;
-const CARD_LINE_GAP_PX: f32 = 2.0;
+    + (CARD_INSET_PX + SURFACE_BORDER_PX) * 2.0;
 /// The panel sits above the home hint (z 1) and the preview panels (z 2), below the news digest
 /// (z 4 and 5); the dragged card's ghost rides above all of them and below the template dialogs.
 const PANEL_LAYER: i32 = 3;
@@ -453,8 +457,8 @@ fn panel_node() -> Node {
         width: Val::Px(PANEL_WIDTH_PX),
         max_height: Val::Percent(PANEL_MAX_HEIGHT_PERCENT),
         flex_direction: FlexDirection::Column,
-        padding: UiRect::all(Val::Px(PANEL_PAD_PX)),
-        row_gap: Val::Px(GAP_PX),
+        padding: UiRect::axes(px(CARD_INSET_PX), px(SECTION_GAP_PX)),
+        row_gap: px(SECTION_GAP_PX),
         overflow: Overflow::clip(),
         ..default()
     }
@@ -478,15 +482,14 @@ fn scrolling_columns() -> impl Bundle {
 /// The title, Close, the hint and the two hall targets, which stay in view however far the columns
 /// are scrolled.
 fn spawn_header_row(panel: &mut ChildSpawnerCommands, wall: WallLook) {
-    let header = (WindowHeader, widgets::row());
+    let header = (WindowHeader, widgets::action_row());
     panel.spawn(header).with_children(|row| {
-        row.spawn(widgets::label(
+        row.spawn(styled_text(
             wall.theme,
             wall.text.line("tree_wall.title"),
-            TEXT_PX,
-            UiFont::Heading,
-            UiTheme::PRIMARY_TEXT,
-        ));
+            TextStyle::WindowTitle,
+        ))
+        .insert(TextLayout::no_wrap());
         row.spawn(widgets::secondary_button(
             wall.theme,
             wall.text.line("tree_wall.close"),
@@ -508,17 +511,12 @@ fn spawn_hint(row: &mut ChildSpawnerCommands, wall: WallLook) {
         min_width: Val::Px(0.0),
         ..default()
     };
-    row.spawn(widgets::label(
-        wall.theme,
-        wall.text.line("tree_wall.hint"),
-        SMALL_TEXT_PX,
-        UiFont::Body,
-        UiTheme::SECONDARY_TEXT,
-    ))
-    .insert((
-        TextLayout::linebreak(LineBreak::WordBoundary),
-        rest_of_the_row,
-    ));
+    row.spawn((rest_of_the_row, Pickable::IGNORE))
+        .with_child(styled_text(
+            wall.theme,
+            wall.text.line("tree_wall.hint"),
+            TextStyle::Note,
+        ));
 }
 
 fn close_panel(_activate: On<Activate>, mut open: ResMut<TreeWallOpen>) {
@@ -532,37 +530,30 @@ fn spawn_planetary_column(columns: &mut ChildSpawnerCommands, wall: WallLook, ca
         (2, tier2_header(wall.sim.data(), wall.text)),
         (1, wall.text.line("tree_wall.tier1").to_owned()),
     ];
-    columns.spawn(column(GAP_PX)).with_children(|planetary| {
-        planetary.spawn(widgets::label(
-            wall.theme,
-            wall.text.line("tree_wall.pla_header"),
-            TEXT_PX,
-            UiFont::BodyMedium,
-            UiTheme::PRIMARY_TEXT,
-        ));
-        for (tier, header) in tiers {
-            planetary.spawn(widgets::label(
+    columns
+        .spawn((widgets::action_column(), Pickable::IGNORE))
+        .with_children(|planetary| {
+            planetary.spawn(styled_text(
                 wall.theme,
-                header,
-                SMALL_TEXT_PX,
-                UiFont::Body,
-                UiTheme::SECONDARY_TEXT,
+                wall.text.line("tree_wall.pla_header"),
+                TextStyle::Section,
             ));
-            planetary.spawn(cards_row()).with_children(|row| {
-                for card in cards.iter().filter(|card| card.tier == tier) {
-                    spawn_card(row, wall, card);
-                }
-            });
-        }
-    });
+            for (tier, header) in tiers {
+                planetary.spawn(styled_text(wall.theme, header, TextStyle::Note));
+                planetary.spawn(cards_row()).with_children(|row| {
+                    for card in cards.iter().filter(|card| card.tier == tier) {
+                        spawn_card(row, wall, card);
+                    }
+                });
+            }
+        });
 }
 
 fn cards_row() -> impl Bundle {
     (
         Node {
             align_items: AlignItems::Stretch,
-            column_gap: Val::Px(GAP_PX),
-            ..default()
+            ..widgets::action_row()
         },
         Pickable::IGNORE,
     )
@@ -572,43 +563,41 @@ fn cards_row() -> impl Bundle {
 /// and the areas in words. Only the card node takes the pointer, so a drag that begins anywhere on
 /// it drags the card.
 fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
-    let mut node = Node {
-        width: Val::Px(CARD_WIDTH_PX),
+    let node = Node {
+        width: px(CARD_WIDTH_PX),
+        flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
-        padding: UiRect::all(Val::Px(GAP_PX)),
-        row_gap: Val::Px(CARD_LINE_GAP_PX),
+        row_gap: px(TITLE_TEXT_GAP_PX),
         ..default()
     };
-    let card_surface = surface(&card_spec(false, false), &mut node);
-    let name_ink = if is_locked(wall.sim.data(), &card.id) {
-        DISABLED_TEXT
-    } else {
-        UiTheme::PRIMARY_TEXT
-    };
-    row.spawn((TreeCard(card.id.clone()), node, card_surface))
+    row.spawn((TreeCard(card.id.clone()), widgets::card_at(node)))
+        .insert(Pickable::default())
         .observe(pick_up_card)
         .observe(move_ghost)
         .observe(release_card)
         .observe(assign_on_secondary_click)
         .with_children(|face| {
-            let small = |words: String, role, ink| {
-                widgets::label(wall.theme, words, SMALL_TEXT_PX, role, ink)
-            };
             let tier_line = format!("{} - Tier {}", card.id, card.tier);
-            face.spawn(small(tier_line, UiFont::Mono, UiTheme::SECONDARY_TEXT));
-            spawn_wrapped(face, small(card.name.clone(), UiFont::BodyMedium, name_ink));
+            face.spawn(styled_text(wall.theme, tier_line, TextStyle::Figure));
+            let mut name = face.spawn(styled_text(
+                wall.theme,
+                card.name.clone(),
+                TextStyle::CardTitle,
+            ));
+            name.insert(TextLayout::linebreak(LineBreak::WordBoundary));
+            if is_locked(wall.sim.data(), &card.id) {
+                name.insert(TextColor(DISABLED_TEXT));
+            }
             if card.id == wall.sim.data().jobs.long_count.discovery {
                 let words = wall.text.line("fiction_label");
                 spawn_label_pill(face, wall.theme, LabelPillKind::Fiction, words);
             }
             face.spawn((
                 CardStateLine(card.id.clone()),
-                small(card.state_line.clone(), UiFont::Body, state_ink(card)),
-            ));
-            spawn_wrapped(
-                face,
-                small(card.body.clone(), UiFont::Body, UiTheme::SECONDARY_TEXT),
-            );
+                styled_text(wall.theme, card.state_line.clone(), TextStyle::Body),
+            ))
+            .insert(TextColor(state_ink(card)));
+            face.spawn(styled_text(wall.theme, card.body.clone(), TextStyle::Body));
             spawn_areas(face, wall, card);
         });
 }
@@ -616,32 +605,32 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
 /// The areas in words, each in its area's colour as a second cue; a held card names none.
 fn spawn_areas(face: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
     if card.areas.is_empty() {
-        spawn_wrapped(
-            face,
-            widgets::label(
-                wall.theme,
-                wall.text.line("tree_wall.no_areas"),
-                SMALL_TEXT_PX,
-                UiFont::Body,
-                UiTheme::SECONDARY_TEXT,
-            ),
-        );
+        face.spawn(styled_text(
+            wall.theme,
+            wall.text.line("tree_wall.no_areas"),
+            TextStyle::Body,
+        ));
         return;
     }
-    face.spawn(widgets::row()).with_children(|areas| {
+    let row = Node {
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: px(TITLE_TEXT_GAP_PX),
+        ..default()
+    };
+    face.spawn((row, Pickable::IGNORE)).with_children(|areas| {
         for &area in &card.areas {
-            areas.spawn(widgets::label(
-                wall.theme,
-                area_name(area, wall.text),
-                SMALL_TEXT_PX,
-                UiFont::BodyMedium,
-                area_ink(area),
-            ));
+            areas
+                .spawn(styled_text(
+                    wall.theme,
+                    area_name(area, wall.text),
+                    TextStyle::Body,
+                ))
+                .insert(TextColor(area_ink(area)));
         }
     });
 }
 
-/// A card that can be picked up reads in brass; a locked one is dim; the words say which.
+/// A card that can be picked up reads in brass; the words say which.
 fn state_ink(card: &CardView) -> Color {
     if card.can_pick_up {
         UiTheme::ACCENT
@@ -652,16 +641,18 @@ fn state_ink(card: &CardView) -> Color {
 
 /// The question tile, raised as the cards beside it and dragged as they are.
 fn spawn_question_tile(columns: &mut ChildSpawnerCommands, wall: WallLook, stage: QuestionStage) {
-    let mut node = Node {
-        width: Val::Px(TILE_WIDTH_PX),
-        flex_direction: FlexDirection::Column,
-        padding: UiRect::all(Val::Px(GAP_PX)),
-        row_gap: Val::Px(GAP_PX),
-        ..default()
+    let node = Node {
+        width: px(TILE_WIDTH_PX),
+        flex_shrink: 0.0,
+        ..widgets::action_column()
     };
-    let raised = surface(&card_spec(false, false), &mut node);
     let tile = QuestionTile::default();
-    let mut spawned = columns.spawn((node, raised));
+    let mut spawned = columns.spawn(widgets::card_at(node));
+    // The third button must clear the bottom of the scroll viewport at 720p.
+    spawned.entry::<Node>().and_modify(|mut node| {
+        node.padding = UiRect::all(px(SECTION_GAP_PX));
+    });
+    spawned.insert(Pickable::default());
     spawned
         .observe(pick_up_card)
         .observe(move_ghost)
@@ -679,13 +670,14 @@ fn spawn_question_lines(
     tile: &QuestionTile,
 ) {
     let question = &wall.sim.data().jobs.question;
-    face.spawn(widgets::label(
+    face.spawn(styled_text(
         wall.theme,
         wall.text.line("jobs.ask_question"),
-        TEXT_PX,
-        UiFont::BodyMedium,
-        UiTheme::PRIMARY_TEXT,
+        TextStyle::CardTitle,
     ));
+    if matches!(stage, QuestionStage::Open) {
+        spawn_question_tags(face, wall, tile);
+    }
     let subtitle = wall
         .text
         .line("tile_subtitle")
@@ -697,7 +689,11 @@ fn spawn_question_lines(
             let opens = opens.replace("{day}", &question.from_day.to_string());
             spawn_tile_line(face, wall, opens);
         }
-        QuestionStage::Open => spawn_open_question(face, wall, tile),
+        QuestionStage::Open => {
+            for line in question_terms(wall).into_iter().chain(question_costs(wall)) {
+                spawn_tile_line(face, wall, line);
+            }
+        }
         QuestionStage::Asked { tag, paused } => {
             let asked = wall.text.line("tile_asked").replace("{tag}", tag);
             spawn_tile_line(face, wall, asked);
@@ -708,22 +704,18 @@ fn spawn_question_lines(
     }
 }
 
-/// An open question: its tags, what funding it does to the purse Aim, the last day to ask, its cost
-/// and how to fund it (V3 L6054, L6060; MOCK TreeWall). The tags are first, so one can be pressed
-/// before any scrolling.
-fn spawn_open_question(face: &mut ChildSpawnerCommands, wall: WallLook, tile: &QuestionTile) {
-    face.spawn(column(CARD_LINE_GAP_PX)).with_children(|tags| {
-        let rows = builtin_tags();
-        for id in &wall.sim.data().jobs.question.tags {
-            let areas = tag_row(&rows, id).map_or_else(String::new, |row| {
-                row.areas.map(|area| area_name(area, wall.text)).join(", ")
-            });
-            spawn_tag_button(tags, wall, tile, id, areas);
-        }
-    });
-    for line in question_terms(wall).into_iter().chain(question_costs(wall)) {
-        spawn_tile_line(face, wall, line);
-    }
+/// Keep all three tags ahead of the scrolling terms (V3 L6054, L6060).
+fn spawn_question_tags(face: &mut ChildSpawnerCommands, wall: WallLook, tile: &QuestionTile) {
+    face.spawn((widgets::action_column(), Pickable::IGNORE))
+        .with_children(|tags| {
+            let rows = builtin_tags();
+            for id in &wall.sim.data().jobs.question.tags {
+                let areas = tag_row(&rows, id).map_or_else(String::new, |row| {
+                    row.areas.map(|area| area_name(area, wall.text)).join(", ")
+                });
+                spawn_tag_button(tags, wall, tile, id, areas);
+            }
+        });
 }
 
 /// What asking changes: the purse Aim, and the last day to ask without and with Season Tables.
@@ -757,16 +749,7 @@ fn question_costs(wall: WallLook) -> [String; 3] {
 }
 
 fn spawn_tile_line(face: &mut ChildSpawnerCommands, wall: WallLook, line: String) {
-    spawn_wrapped(
-        face,
-        widgets::label(
-            wall.theme,
-            line,
-            SMALL_TEXT_PX,
-            UiFont::Body,
-            UiTheme::SECONDARY_TEXT,
-        ),
-    );
+    face.spawn(styled_text(wall.theme, line, TextStyle::Body));
 }
 
 /// A tag beside its three areas in words. A drag that begins on it belongs to the button, whose
@@ -779,11 +762,9 @@ fn spawn_tag_button(
     areas: String,
 ) {
     let node = Node {
-        min_height: Val::Px(TAG_HEIGHT_PX),
+        height: px(TAG_HEIGHT_PX),
         padding: widgets::CHIP_PADDING,
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(GAP_PX),
-        ..default()
+        ..widgets::action_row()
     };
     tags.spawn((
         bevy::ui_widgets::Button,
@@ -858,35 +839,32 @@ fn spawn_field_column(fields: &mut ChildSpawnerCommands, wall: WallLook, field: 
 /// A drop target: the hall's name over its live hall line. A drop anywhere on it reaches its
 /// observer, since the drop propagates from its child nodes.
 fn spawn_target(targets: &mut ChildSpawnerCommands, wall: WallLook, bench: BenchId, line: &str) {
-    let mut node = Node {
-        width: Val::Px(TARGET_WIDTH_PX),
+    let node = Node {
+        width: px(TARGET_WIDTH_PX),
+        height: px(TARGET_HEIGHT_PX),
         flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
-        padding: UiRect::all(Val::Px(GAP_PX)),
-        row_gap: Val::Px(CARD_LINE_GAP_PX),
+        justify_content: JustifyContent::Center,
+        row_gap: px(TITLE_TEXT_GAP_PX),
         ..default()
     };
-    let well = Elevation::Flush.components(&mut node);
-    targets
-        .spawn((HallTarget(bench), node, well))
+    let mut target = targets.spawn((HallTarget(bench), widgets::card_at(node)));
+    // Keep the side inset and centre the two lines in the compact header.
+    target.entry::<Node>().and_modify(|mut node| {
+        node.padding = UiRect::horizontal(px(CARD_INSET_PX));
+    });
+    target
+        .insert(Pickable::default())
         .observe(drop_on_target)
         .with_children(|target| {
-            target.spawn(widgets::label(
+            target.spawn(styled_text(
                 wall.theme,
                 target_name(bench, wall.text),
-                SMALL_TEXT_PX,
-                UiFont::BodyMedium,
-                UiTheme::PRIMARY_TEXT,
+                TextStyle::CardTitle,
             ));
             target.spawn((
                 TargetLine(bench),
-                widgets::label(
-                    wall.theme,
-                    line,
-                    SMALL_TEXT_PX,
-                    UiFont::Body,
-                    UiTheme::SECONDARY_TEXT,
-                ),
+                styled_text(wall.theme, line, TextStyle::Body),
             ));
         });
 }
@@ -900,13 +878,6 @@ fn column(gap_px: f32) -> impl Bundle {
         },
         Pickable::IGNORE,
     )
-}
-
-/// Spawns a label whose long lines wrap at word boundaries; `widgets::label` keeps a line whole.
-fn spawn_wrapped(parent: &mut ChildSpawnerCommands, label: impl Bundle) {
-    parent
-        .spawn(label)
-        .insert(TextLayout::linebreak(LineBreak::WordBoundary));
 }
 
 /// The jobs the panel hands out: a card's research, and the question on the tile's tag.
@@ -1160,27 +1131,18 @@ mod tests {
         time::dawn_of,
     };
     use bevy::{
-        asset::AssetEventSystems,
-        camera::{
-            CameraPlugin, CameraUpdateSystems, NormalizedRenderTarget, RenderTarget,
-            visibility::update_frusta,
-        },
-        image::{ImagePlugin, TextureAtlasPlugin},
+        camera::NormalizedRenderTarget,
         input::{
             mouse::{MouseScrollUnit, MouseWheel},
             touch::TouchPhase,
         },
-        mesh::MeshPlugin,
         picking::{
-            DefaultPickingPlugins,
             backend::HitData,
             events::{Pointer, PointerState},
             pointer::Location,
         },
-        render::{camera::camera_system, texture::ManualTextureViews},
-        text::TextPlugin,
-        ui::{IsDefaultUiCamera, UiGlobalTransform, UiPlugin},
-        window::{ExitCondition, WindowRef},
+        ui::UiGlobalTransform,
+        window::WindowRef,
     };
     use gt_hud::WorldInput;
 
@@ -1201,7 +1163,9 @@ mod tests {
             texts,
         },
         tests::Scratch,
-        widgets::ui_fixtures::{header_of, load_theme_fonts, window_named},
+        widgets::ui_fixtures::{
+            add_ui_layout, header_of, load_theme_fonts, open_the_screen, window_named,
+        },
     };
 
     const LONG_COUNT: &str = "PLA-2c";
@@ -2148,44 +2112,28 @@ mod tests {
             add_ui_layout(app);
             add_tree_wall(app);
         });
-        app.world_mut().spawn((
-            Camera2d,
-            RenderTarget::None { size: VIEW },
-            IsDefaultUiCamera,
-        ));
-        load_theme_fonts(&mut app);
+        let screen = open_the_screen(&mut app);
         app.update();
+        app.world_mut()
+            .get_mut::<Window>(screen)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(VIEW.x, VIEW.y);
+        app.world_mut().write_message(bevy::window::WindowResized {
+            window: screen,
+            width: VIEW.x as f32,
+            height: VIEW.y as f32,
+        });
+        load_theme_fonts(&mut app);
         app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
         for _ in 0..2 {
             app.update();
         }
-        app
-    }
-
-    /// Bevy's UI layout without a GPU or a window, as in `preview.rs`'s tests.
-    fn add_ui_layout(app: &mut App) {
-        app.add_plugins((
-            WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            },
-            CameraPlugin,
-            ImagePlugin::default(),
-            TextureAtlasPlugin,
-            MeshPlugin,
-            TextPlugin,
-            UiPlugin,
-            DefaultPickingPlugins,
-        ))
-        .init_resource::<ManualTextureViews>()
-        .add_systems(
-            PostUpdate,
-            camera_system
-                .in_set(CameraUpdateSystems)
-                .before(AssetEventSystems)
-                .before(update_frusta),
+        assert_eq!(
+            app.world().get::<Window>(screen).unwrap().physical_size(),
+            VIEW
         );
+        app
     }
 
     fn bounds(app: &App, entity: Entity) -> Rect {
@@ -2193,6 +2141,106 @@ mod tests {
         assert!(size.cmpgt(Vec2::ZERO).all(), "{entity} has no size");
         let centre = app.world().get::<UiGlobalTransform>(entity).unwrap();
         Rect::from_center_size(centre.translation, size)
+    }
+
+    fn children(app: &App, parent: Entity) -> &[Entity] {
+        app.world().get::<Children>(parent).unwrap()
+    }
+
+    fn assert_inside(inner: Rect, outer: Rect) {
+        assert!(
+            outer.contains(inner.min) && outer.contains(inner.max),
+            "{inner:?} outside {outer:?}"
+        );
+    }
+
+    #[test]
+    fn the_question_buttons_stand_twelve_px_apart() {
+        let mut app = laid_out_wall(day16(Some(test_pack())));
+        let tile = the_tile(&mut app);
+        let title = bounds(&app, children(&app, tile)[0]);
+        assert!((20.0..=21.0).contains(&title.height()));
+        let mut tags = tag_buttons(&mut app);
+        assert_eq!(tags.len(), 3);
+        tags.sort_by_key(|(entity, _)| bounds(&app, *entity).min.y as i32);
+        assert!(title.contains(Vec2::new(898.0, 212.0)), "{title:?}");
+        let mut bottom = title.max.y;
+        for (entity, tag) in tags {
+            let button = bounds(&app, entity);
+            if tag == "weather" {
+                assert!(button.contains(Vec2::new(898.0, 251.0)), "{button:?}");
+            }
+            assert_eq!(button.min.y - bottom, 12.0);
+            assert_eq!(button.height(), 32.0);
+            for &label in children(&app, entity) {
+                let line = bounds(&app, label);
+                assert!((15.0..=16.0).contains(&line.height()));
+                assert_inside(line, button);
+            }
+            bottom = button.max.y;
+        }
+        let subtitle = bounds(&app, children(&app, tile)[2]);
+        assert_eq!(subtitle.min.y - bottom, 12.0);
+    }
+
+    #[test]
+    fn the_tree_wall_uses_the_mock_11_text_and_gaps() {
+        let mut app = laid_out_wall(day16(Some(test_pack())));
+        let wall = panel_entity(&mut app);
+        let panel = bounds(&app, wall);
+        let room = app.world().get::<widgets::RoomBeside>(wall).unwrap();
+        assert!(panel.min.x >= 16.0 && panel.max.x + room.0 <= 1264.0);
+        assert_eq!(panel.min.y, 112.0);
+        assert_eq!(panel.max.y, 370.0);
+        let header = header_of(&mut app, wall);
+        let row = children(&app, header);
+        let title = bounds(&app, row[0]);
+        let close = bounds(&app, row[1]);
+        let hint = bounds(&app, row[2]);
+        assert_eq!(title.height(), 30.0);
+        assert_eq!(title.min.x - panel.min.x, 17.0);
+        assert_eq!(close.height(), 44.0);
+        assert_eq!(close.min.x - title.max.x, 12.0);
+        assert_eq!(hint.min.x - close.max.x, 12.0);
+        assert_eq!(bounds(&app, children(&app, row[2])[0]).height(), 36.0);
+        for &target in &row[3..] {
+            let outer = bounds(&app, target);
+            assert_eq!(outer.height(), 52.0);
+            for &line in children(&app, target) {
+                assert_inside(bounds(&app, line), outer);
+            }
+        }
+
+        for first in ["PLA-2a", "PLA-1a"] {
+            let card = card_entity(&mut app, first);
+            let parent = app.world().get::<ChildOf>(card).unwrap().parent();
+            let mut right = None;
+            for &entity in children(&app, parent) {
+                let outer = bounds(&app, entity);
+                assert_eq!(outer.width(), 150.0);
+                if let Some(edge) = right {
+                    assert_eq!(outer.min.x - edge, 12.0);
+                }
+                right = Some(outer.max.x);
+                let face = children(&app, entity);
+                let name = bounds(&app, face[1]);
+                assert!(matches!(name.height() as u32, 20..=21 | 40..=42));
+                let layout = app.world().get::<TextLayout>(face[1]).unwrap();
+                assert_eq!(layout.linebreak, LineBreak::WordBoundary);
+                assert_eq!(bounds(&app, face[2]).min.y - name.max.y, 6.0);
+                for &child in face {
+                    assert_inside(bounds(&app, child), outer);
+                    if let Some(parts) = app.world().get::<Children>(child) {
+                        for part in parts.iter() {
+                            assert_inside(bounds(&app, part), outer);
+                        }
+                    }
+                }
+            }
+        }
+        let count = card_entity(&mut app, LONG_COUNT);
+        let badge = bounds(&app, children(&app, count)[2]);
+        assert!((20.0..=21.0).contains(&badge.height()));
     }
 
     #[test]
@@ -2211,7 +2259,7 @@ mod tests {
         }
 
         let rounding = 1.0;
-        let in_view = panel.inflate(rounding - PANEL_PAD_PX - SURFACE_BORDER_PX);
+        let in_view = panel.inflate(rounding - SECTION_GAP_PX - SURFACE_BORDER_PX);
         let targets = [BENCH_1, BENCH_2].map(|bench| target_entity(&mut app, bench));
         let tags = tag_buttons(&mut app).into_iter().map(|(entity, _)| entity);
         for entity in targets.into_iter().chain(tags) {
