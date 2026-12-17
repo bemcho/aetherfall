@@ -49,6 +49,7 @@ pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
 mod browser;
 pub mod driver;
 mod escape;
+mod event_cards;
 mod hud;
 mod hud_alerts;
 mod hud_format;
@@ -138,9 +139,9 @@ impl HomeMode {
 pub struct HomeScene;
 
 /// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
-/// Tender card, the tree wall, the leads card, the Library, the walkers, the F1 key that hides the
-/// windows and the schedules used by Home systems. Live Home play also mounts the clock-driven
-/// daylight, the HUD and the start card's Enter key.
+/// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
+/// walkers, the F1 key that hides the windows and the schedules used by Home systems. Live Home play
+/// also mounts the clock-driven daylight, the HUD and the start card's Enter key.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
@@ -148,6 +149,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     ui_toggle::add_ui_toggle(app);
     art::registration::add(app, flags.data.as_deref());
     cards::add_cards(app);
+    event_cards::add_event_cards(app);
     scene::add_sealed_case(app);
     views::add_hall_views(app);
     kite::add_kite(app);
