@@ -19,6 +19,7 @@ use bevy::{
 use gt_hud::{WorldInput, keys_on_world};
 use gt_settings::{Actions, settings_closed};
 
+use crate::widgets::{Dragged, WindowPlaces};
 use crate::{Action, AppState, pause::pause_closed, ui_theme::UiTheme};
 
 use super::{
@@ -90,6 +91,7 @@ pub(crate) fn add_input(app: &mut App) {
     app.insert_resource(PreviousSpeed(HomeSpeed::One))
         .init_resource::<HomeSelection>()
         .init_resource::<LeftGesture>()
+        .init_resource::<WindowPlaces>()
         .init_resource::<TreeWallOpen>()
         .init_resource::<ShelfTool>()
         .add_systems(OnEnter(AppState::Home), spawn_drag_box)
@@ -234,6 +236,8 @@ fn follow_left_button(
     hover: MouseHover,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut gesture: ResMut<LeftGesture>,
+    places: Res<WindowPlaces>,
+    dragged: Query<(), With<Dragged>>,
 ) {
     let cursor = windows.single().ok().and_then(Window::cursor_position);
     if (mouse.just_pressed(MouseButton::Left) || mouse.just_released(MouseButton::Left))
@@ -245,7 +249,7 @@ fn follow_left_button(
     }
     if mouse.just_pressed(MouseButton::Left) {
         *gesture = LeftGesture {
-            press: cursor.filter(|_| world.pointer),
+            press: cursor.filter(|_| world.pointer && !places.drag_owns_press(&dragged, &mouse)),
             cursor,
             ..default()
         };
@@ -723,6 +727,63 @@ mod tests {
             .collect();
         colours.sort_by_key(|(bench, _)| *bench);
         colours
+    }
+
+    #[test]
+    fn a_hall_press_in_the_window_release_frame_stays_held_on_the_table() {
+        use crate::widgets::{
+            Draggable, WindowHeader,
+            ui_fixtures::{
+                add_ui_layout, open_the_screen, point_at, press_at, queue_button, queue_motion,
+                release,
+            },
+        };
+        use bevy::ui_widgets::ButtonPlugin;
+
+        let scratch = Scratch::new("window-release-hall-press");
+        let mut app = live_home_app(&scratch, |app| {
+            add_ui_layout(app);
+            app.add_plugins(ButtonPlugin);
+            open_the_screen(app);
+        });
+        tap(&mut app, KeyCode::F1);
+        let world = app.world_mut();
+        let screen = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .unwrap();
+        let window = world
+            .spawn((
+                Draggable("box"),
+                WindowHeader,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(100.0),
+                    top: px(100.0),
+                    width: px(120.0),
+                    height: px(14.0),
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        app.update();
+        press_at(&mut app, screen, Vec2::new(160.0, 107.0));
+        point_at(&mut app, screen, Vec2::new(160.0, 150.0));
+        point_at(&mut app, screen, Vec2::new(160.0, 200.0));
+        assert!(app.world().get::<Dragged>(window).is_some());
+
+        let hall = hall_screen_point(&mut app, 0).round();
+        queue_button(&mut app, screen, ButtonState::Released);
+        move_cursor(&mut app, screen, hall);
+        queue_motion(&mut app, screen, hall);
+        queue_button(&mut app, screen, ButtonState::Pressed);
+        app.update();
+
+        app.update();
+        assert_eq!(app.world().resource::<LeftGesture>().press, Some(hall));
+        release(&mut app, screen);
+        assert_eq!(selection(&app).place, Some(Place::BenchHall(BenchId(0))));
     }
 
     #[test]
