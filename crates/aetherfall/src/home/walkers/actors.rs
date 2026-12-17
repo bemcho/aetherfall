@@ -9,8 +9,12 @@ use bevy::{
     gltf::Gltf,
     light::NotShadowCaster,
     mesh::skinning::SkinnedMesh,
+    pbr::SpecializedMaterialPipelineCache,
     prelude::*,
-    render::RenderApp,
+    render::{
+        Extract, ExtractSchedule, MainWorld, RenderApp, render_resource::PipelineCache,
+        sync_world::MainEntity, view::RetainedViewEntity,
+    },
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
 };
 use gt_settings::ReduceMotion;
@@ -58,6 +62,10 @@ pub(super) fn install(app: &mut App) {
     if app.get_sub_app(RenderApp).is_none() || !app.world().contains_resource::<Assets<Gltf>>() {
         return;
     }
+    app.sub_app_mut(RenderApp).add_systems(
+        ExtractSchedule,
+        check_draw.run_if(|waiting: Extract<Query<(), With<AwaitDraw>>>| !waiting.is_empty()),
+    );
     app.add_systems(
         OnEnter(AppState::Home),
         request.run_if(resource_exists::<HomeGame>),
@@ -244,6 +252,39 @@ fn pose(role: Role, state: &LifeState, cycles: f32, seconds: f32, reduced: bool)
     }
 }
 
+// A spawned instance may still be waiting for its skinned pipeline on the
+// first close zoom. Keep its simple mesh through the first drawable frame.
+#[derive(Component)]
+struct AwaitDraw(Vec<Entity>);
+
+fn check_draw(
+    mut main: ResMut<MainWorld>,
+    views: Res<SpecializedMaterialPipelineCache>,
+    pipelines: Res<PipelineCache>,
+) {
+    let Ok(camera) = main
+        .query_filtered::<Entity, (With<HomeScene>, With<Camera3d>)>()
+        .single(&main)
+    else {
+        return;
+    };
+    let Some(view) = views.get(&RetainedViewEntity::new(camera.into(), None, 0)) else {
+        return;
+    };
+    confirm_draw(&mut main, |mesh| {
+        view.get(&MainEntity::from(mesh))
+            .is_some_and(|&id| pipelines.get_render_pipeline(id).is_some())
+    });
+}
+
+fn confirm_draw(world: &mut World, ready: impl Fn(Entity) -> bool) {
+    for mut waiting in world.query::<&mut AwaitDraw>().iter_mut(world) {
+        if waiting.0.iter().copied().all(&ready) {
+            waiting.0.clear();
+        }
+    }
+}
+
 #[derive(QueryData)]
 #[query_data(mutable)]
 struct Resident {
@@ -262,6 +303,7 @@ struct Instances<'w, 's> {
     roots: Query<'w, 's, &'static WorldInstance>,
     spawner: Res<'w, WorldInstanceSpawner>,
     skins: Query<'w, 's, (), With<SkinnedMesh>>,
+    waiting: Query<'w, 's, &'static AwaitDraw>,
     players: Query<'w, 's, &'static mut AnimationPlayer>,
 }
 
@@ -280,7 +322,7 @@ impl Instances<'_, '_> {
         if !self.spawner.instance_is_ready(**instance) {
             return Ok(());
         }
-        let mut skinned = false;
+        let mut skinned = Vec::new();
         for entity in self.spawner.iter_instance_entities(**instance) {
             if self.players.contains(entity) {
                 rig.player = Some(entity);
@@ -289,7 +331,7 @@ impl Instances<'_, '_> {
                     .insert(AnimationGraphHandle(model.graph.clone()));
             }
             if self.skins.contains(entity) {
-                skinned = true;
+                skinned.push(entity);
                 commands
                     .entity(entity)
                     .insert((Pickable::IGNORE, NotShadowCaster));
@@ -300,10 +342,12 @@ impl Instances<'_, '_> {
                 }
             }
         }
-        if !skinned || rig.player.is_none() {
+        if skinned.is_empty() || rig.player.is_none() {
             return Err(());
         }
-        commands.entity(rig.root).insert(Visibility::Inherited);
+        commands
+            .entity(rig.root)
+            .insert((Visibility::Inherited, AwaitDraw(skinned)));
         Ok(())
     }
 }
@@ -405,6 +449,13 @@ fn show(
                 models.spawning = true;
                 continue;
             }
+        }
+        if instances
+            .waiting
+            .get(rig.root)
+            .is_ok_and(|meshes| meshes.0.is_empty())
+        {
+            commands.entity(rig.root).remove::<AwaitDraw>();
             commands.entity(person.entity).remove::<Mesh3d>();
         }
         if let Some(player) = rig.player
@@ -561,6 +612,29 @@ mod tests {
         }
         let world = app.world_mut();
         assert_eq!(world.query::<&SkinnedMesh>().iter(world).count(), 10);
+        // Scene readiness, and even a partial set of compiled pipelines,
+        // are insufficient. Hold back the dog's final mesh for one frame.
+        let dog = world
+            .get::<Actor>(residents[2])
+            .unwrap()
+            .rig
+            .as_ref()
+            .unwrap();
+        let last = *world.get::<AwaitDraw>(dog.root).unwrap().0.last().unwrap();
+        assert!(
+            residents
+                .iter()
+                .all(|&id| world.get::<Mesh3d>(id).is_some())
+        );
+        confirm_draw(world, |mesh| mesh != last);
+        app.update();
+        let world = app.world_mut();
+        assert!(world.get::<Mesh3d>(residents[0]).is_none());
+        assert!(world.get::<Mesh3d>(residents[1]).is_none());
+        assert!(world.get::<Mesh3d>(residents[2]).is_some());
+        confirm_draw(world, |_| true);
+        app.update();
+        let world = app.world_mut();
         for id in residents {
             assert!(world.get::<Mesh3d>(id).is_none());
             let rig = world.get::<Actor>(id).unwrap().rig.as_ref().unwrap();
