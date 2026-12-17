@@ -431,6 +431,7 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 ### Shared window placement · no owner lane yet
 
+- [ ] **[agent3]** **Low priority: smallest window size 720x400.** Window setup of the app. S. The game has no smallest window size, and in a lower window the lower part of a Settings page is cut off. Wanted: the window cannot be made smaller than 720x400. First look whether `gt_settings` should own it. Decided by DF-orc-1 on 2026-12-17 in place of scrolling for such windows.
 - [ ] **[no lane yet]** **M036 Keep a moved or minimised Home window whole on the first frame after a resize.** `keep_moved_windows_in_place` (`widgets.rs` 496–540 at `d402a437`) keeps the header on the screen with the sizes of the previous frame’s layout. When the game window gets smaller and the header wraps onto a second line, it uses the old header height, so the header can stand up to about 9 px below the screen for one frame. The next frame corrects it. Found from the code by the review of `ui-news-window` `d402a437` (2026-12-17), not seen in a run. Steps: minimise the news window at 1280×720, then resize straight to 720×400. Cure: place after the layout, or a second layout pass, for all windows. `pwq test` → `add_widgets` installed and a minimised window. S.
 
 ### [M19](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m19-cut0-contact-sheet.md) · 9 Token sheet
