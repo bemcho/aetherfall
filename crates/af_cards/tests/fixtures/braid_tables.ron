@@ -1,0 +1,39 @@
+// TEST DATA: the rule part of the Braid tables, for tests only. The shipped file, data/cards/braid_v1.ron, comes with R150.
+// "ADD" is the volume 3 addendum on combining findings, "V3" is volume 3, both by line.
+BraidTables(
+    ring: (ENG, MAT, PHY, COM, BIO, PLA), // ADD L187; V3 L4048
+    field_names: {
+        ENG: "Engineering", // ADD L187
+        MAT: "Materials", // ADD L187
+        PHY: "Physics", // ADD L187
+        COM: "Computation", // ADD L187
+        BIO: "Biology", // ADD L187
+        PLA: "Planetary science", // ADD L187
+    },
+    link_lines: LinkLines(
+        shared: "Both work on {tag}: {covers}", // ADD L191
+        crossref: "{name} uses {tag} ({field})", // ADD L192
+        same: "Same field: {field}. Paired by the game's rule; no real work links these findings.", // ADD L193
+        neighbours: "Neighbours on Hearthkeel's ring of fields: {field_a} and {field_b}. Paired by the game's rule; no real work links these findings.", // ADD L194
+    ),
+    // The tier-2 rows of ADD L285 to L288. An empty `fields` is the slot F, the Braid's field (V3 L4047).
+    menu: [
+        MenuRow(id: "SCI-2c", area: Science, tier: 2, effects: [AetherDiscount(target: Research(fields: [], tiers: [2, 3]), amount: Percent(10), days: None), AetherDiscount(target: Studies, amount: Percent(10), days: None)], measures: [(Is(Share), -1, Perm)], sounding: false, plain: "Cheaper research in the field and cheaper Studies"), // V3 L4078
+        MenuRow(id: "SCI-2d", area: Science, tier: 2, effects: [AetherDiscount(target: Research(fields: [], tiers: [2, 3]), amount: Percent(10), days: None), GleanPerDay(aether: 1, days: None)], measures: [(Is(Hearth), -1, Days(30))], sounding: false, plain: "Cheaper research in the field and a little more Aether each day"), // V3 L4079
+        MenuRow(id: "SCI-2e", area: Science, tier: 2, effects: [AetherDiscount(target: Studies, amount: Percent(10), days: None), GleanPerDay(aether: 1, days: None)], measures: [(Is(Hearth), -1, Days(30))], sounding: false, plain: "Cheaper Studies and a little more Aether each day"), // V3 L4080
+        MenuRow(id: "PLN-2a", area: Planet, tier: 2, effects: [RemainingPerMending(2)], measures: [(Is(Ground), 2, Perm), (Is(Hearth), -1, Perm)], sounding: false, plain: "Each Mending relights a little more"), // V3 L4096
+        MenuRow(id: "PLN-2b", area: Planet, tier: 2, effects: [RemainingOnce(4)], measures: [(Is(Ground), 2, Perm), (Is(Hearth), -1, Perm)], sounding: false, plain: "A few grounds saved once"), // V3 L4097
+        MenuRow(id: "PEO-2a", area: People, tier: 2, effects: [], measures: [(Is(Hearth), 2, Perm), (Is(Share), 1, Perm), (Is(Guard), -1, Perm)], sounding: false, plain: "Comfort and fairness, less watch"), // V3 L4113
+        MenuRow(id: "PEO-2b", area: People, tier: 2, effects: [], measures: [(Is(Hearth), 2, Perm), (Is(Guard), 1, Perm), (Is(Share), -1, Perm)], sounding: false, plain: "Comfort and safety for some districts"), // V3 L4114
+        MenuRow(id: "PEO-2c", area: People, tier: 2, effects: [CityLoad(-300)], measures: [(Is(Hearth), 2, Perm), (Is(Guard), -1, Perm)], sounding: false, plain: "Comfort and a lighter city"), // V3 L4115
+        MenuRow(id: "PEO-2d", area: People, tier: 2, effects: [Headroom(20)], measures: [(Is(Hearth), 2, Perm), (Is(Share), -1, Perm)], sounding: false, plain: "Comfort and a little Headroom, for some"), // V3 L4116
+        MenuRow(id: "PEO-2e", area: People, tier: 2, effects: [HoldDiscount(target: Buildings, lp: 5)], measures: [(Is(Hearth), 1, Perm), (Is(Share), 1, Perm), (Is(Guard), -1, Perm)], sounding: false, plain: "Lighter buildings for every district"), // V3 L4117
+        MenuRow(id: "HOR-2a", area: Horizon, tier: 2, effects: [GleanPerDay(aether: 2, days: None)], measures: [(M, 1, Perm), (Is(Hearth), -1, Days(60))], sounding: true, plain: "More Aether each day"), // V3 L4133
+        MenuRow(id: "HOR-2b", area: Horizon, tier: 2, effects: [HoldDiscount(target: Builds(Horizon), lp: 5)], measures: [(M, 1, Perm), (Is(Hearth), -1, Days(60))], sounding: true, plain: "Lighter Horizon Builds"), // V3 L4134
+        MenuRow(id: "HOR-2c", area: Horizon, tier: 2, effects: [AetherDiscount(target: Studies, amount: Percent(10), days: None)], measures: [(M, 1, Perm), (Is(Hearth), -1, Days(60))], sounding: true, plain: "Cheaper Studies"), // V3 L4135
+        MenuRow(id: "HOR-2d", area: Horizon, tier: 2, effects: [AetherDiscount(target: Research(fields: [], tiers: [2, 3]), amount: Percent(10), days: None)], measures: [(M, 1, Perm), (Is(Hearth), -1, Days(60))], sounding: true, plain: "Cheaper research in the field"), // V3 L4136
+        MenuRow(id: "HOR-2e", area: Horizon, tier: 2, effects: [AetherDiscount(target: Builds(Horizon), amount: Percent(10), days: None), GleanPerDay(aether: 1, days: None)], measures: [(Is(Hearth), -1, Days(60))], sounding: true, plain: "Cheaper Horizon Builds and a little more Aether"), // V3 L4137
+        MenuRow(id: "DRILL", area: War, tier: 2, effects: [Text], measures: [(Is(Guard), 2, Perm), (WarCost, -1, Perm)], sounding: false, plain: "A Drill"), // ADD L248; V3 L4148, L548
+    ],
+    drill_glean: [(3, 1), (4, 2)], // ADD L248
+)

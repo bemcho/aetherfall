@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+pub mod braid;
 pub mod card;
 pub mod draw;
 pub mod hash;
