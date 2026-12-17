@@ -432,7 +432,7 @@ mod tests {
         },
         ui::UiScale,
         ui_widgets::{ButtonPlugin, ScrollAreaPlugin},
-        window::WindowEvent,
+        window::{WindowEvent, WindowResized},
     };
 
     use super::*;
@@ -760,13 +760,42 @@ mod tests {
             });
             app.insert_resource(UiScale(view.ui_scale));
             let screen = open_the_screen(&mut app);
-            let size = view.size.as_vec2();
-            let mut window = app.world_mut().get_mut::<Window>(screen).unwrap();
-            window.resolution.set(size.x, size.y);
             load_theme_fonts(&mut app);
             let mut shown = Self { app, screen, view };
             shown.settle();
+            shown.resize_to_the_view();
             shown
+        }
+
+        /// Only once the first frame has passed: in it `gt_settings` gives the window its saved
+        /// size. Bevy's camera reads the new size only when a `WindowResized` tells it to.
+        fn resize_to_the_view(&mut self) {
+            let (width, height) = self.view.size.as_vec2().into();
+            let window = self.screen;
+            let world = self.app.world_mut();
+            let mut resized = world.get_mut::<Window>(window).unwrap();
+            resized.resolution.set(width, height);
+            world.write_message(WindowResized {
+                window,
+                width,
+                height,
+            });
+            self.settle();
+            self.assert_laid_out_at_the_view();
+        }
+
+        fn assert_laid_out_at_the_view(&mut self) {
+            let view = self.view;
+            let world = self.app.world_mut();
+            let mut roots = world
+                .query_filtered::<&ComputedUiRenderTargetInfo, (With<Node>, Without<ChildOf>)>();
+            let sizes: Vec<Vec2> = roots.iter(world).map(|root| root.logical_size()).collect();
+            assert!(!sizes.is_empty(), "{view:?}: no UI is up");
+            let wanted = view.window().size();
+            assert!(
+                sizes.iter().all(|&size| size == wanted),
+                "{view:?}: laid out at {sizes:?}"
+            );
         }
 
         fn with_the_card(view: View, id: &str) -> Self {
