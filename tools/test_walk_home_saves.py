@@ -42,8 +42,14 @@ saved, dawn, ran = "a" * 16, "b" * 16, "c" * 16
 log = (out / "game.log").open("w")
 
 
-def say(line):
-    print("2026-12-17T20:00:00Z  INFO aetherfall::home:", line, file=log, flush=True)
+def say(line, level="INFO", color=32):
+    """Writes one log line as the game does: with colours unless NO_COLOR is set."""
+    parts = ((2, "2026-12-17T20:00:00Z", " "), (color, f"{level:>5}", " "), (2, "aetherfall::home", ""), (2, ":", " "))
+    if "NO_COLOR" in os.environ:
+        prefix = "".join(text + gap for _, text, gap in parts)
+    else:
+        prefix = "".join(f"\x1b[{code}m{text}\x1b[0m{gap}" for code, text, gap in parts)
+    print(prefix + line, file=log, flush=True)
 
 
 def let_the_copies_happen():
@@ -90,7 +96,7 @@ if fault == "stray-file":
     stray.parent.mkdir(parents=True, exist_ok=True)
     stray.write_text("a save")
 if fault == "error":
-    print("2026-12-17T20:00:00Z ERROR aetherfall::home: no", file=log, flush=True)
+    say("no", level="ERROR", color=31)
 if fault == "panic":
     print("thread 'main' panicked at x.rs:1", file=log, flush=True)
 width, height = map(int, size.split("x"))
@@ -116,6 +122,7 @@ class HomeSavesWalkTests(unittest.TestCase):
         walker.write_text(WALKER)
         walker.chmod(0o755)
         self.env = dict(os.environ, PWQ_TREE=str(self.tree), DF_FACTORY=str(scratch / "factory"))
+        self.env.pop("NO_COLOR", None)  # The walk itself must ask for a log without colours.
 
     def walk(self, fault=""):
         return subprocess.run(["sh", WALK], env=dict(self.env, SAVES_FAULT=fault),
