@@ -1591,9 +1591,15 @@ mod tests {
             assert_inside(part, header);
         }
         if panel.width() == 720.0 {
+            assert_eq!(title.height(), 30.0);
+            assert_eq!(rect_on_screen(app, review).height(), 15.0);
+            assert_eq!(badge.height(), 25.0);
+            assert!(header.height() <= 60.0, "{header:?}");
             assert_eq!(badge.min.x - title.max.x, 12.0);
             assert!((title.center().y - badge.center().y).abs() <= 0.5);
         } else {
+            let expected = if panel.width() == 624.0 { 61.0 } else { 105.0 };
+            assert!(header.height() <= expected + 2.0, "{header:?}");
             assert!(title.max.y + 6.0 <= badge.min.y);
         }
         assert!(title.max.x.max(badge.max.x) + 16.0 <= close.min.x);
@@ -1622,7 +1628,32 @@ mod tests {
         open
     }
 
-    fn assert_cards(app: &mut App, column: Rect, header_gap: f32) {
+    fn assert_first_card_at_rest(app: &App, card: Entity, column: Rect, open: Rect) {
+        assert_inside(rect_on_screen(app, card), column);
+        assert_inside(open, column);
+        let world = app.world();
+        let children = descendants(world, card);
+        let part = |matches: fn(EntityRef) -> bool| {
+            let entity = children
+                .iter()
+                .copied()
+                .find(|&e| matches(world.entity(e)))
+                .unwrap();
+            rect_on_screen(app, entity)
+        };
+        let badge = part(|e| e.contains::<NewsFieldChip>());
+        let credit = part(|e| e.contains::<NewsRowCredit>());
+        let date = part(|e| e.contains::<NewsRowDate>());
+        assert_eq!(badge.height(), 25.0);
+        assert_eq!(credit.height(), 19.0);
+        assert_eq!(date.height(), 16.0);
+        assert!(badge.max.x <= credit.min.x && credit.max.x <= date.min.x);
+        for text in [credit, date] {
+            assert!((text.center().y - badge.center().y).abs() <= 0.5);
+        }
+    }
+
+    fn assert_cards(app: &mut App, column: Rect, header_gap: f32, screen: UVec2) {
         let root = panel_root(app);
         let header = marked_rect::<WindowHeader>(app);
         assert_eq!(column.min.y, header.max.y);
@@ -1642,6 +1673,9 @@ mod tests {
                 assert_eq!((open.max.x, open.width()), (right, width));
             } else {
                 assert_eq!(bounds.min.y - column.min.y, header_gap);
+                if screen == UVec2::new(1280, 720) {
+                    assert_first_card_at_rest(app, card, column, open);
+                }
             }
             previous = Some((bounds.max.y, open.max.x, open.width()));
         }
@@ -1780,7 +1814,7 @@ mod tests {
                 let viewport = rect_on_screen(&app, column);
                 assert!(viewport.height() >= 54.0);
                 assert_inside(viewport, panel);
-                assert_cards(&mut app, viewport, header_gap);
+                assert_cards(&mut app, viewport, header_gap, size);
                 assert_open_rings_reachable(&mut app, column);
                 scroll_to_footer(&mut app, column);
                 assert_header(&mut app, panel);
