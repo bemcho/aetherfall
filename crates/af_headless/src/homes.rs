@@ -7,10 +7,10 @@ use af_cards::{
 };
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
-    data::{HomeData, HomeDataError, QuestionRules},
+    data::{ClampRules, HomeData, HomeDataError, QuestionRules},
     playtest::{CovenantSpeed, MonthRow, append},
     save::{write_save, write_save_text},
-    sim::HomeSim,
+    sim::{HomeSetupError, HomeSim},
     summary::summary_lines,
     time::{Day, HomeTick, TICKS_PER_DAY, dawn_of},
     trace::{
@@ -753,12 +753,13 @@ fn file_stem(path: &Path) -> std::borrow::Cow<'_, str> {
         .to_string_lossy()
 }
 
-/// `data/home/saves/<name>.stage.ron`: the tick a staged save stops at (HA 5.2). M17 appends
-/// `hearth`.
+/// `data/home/saves/<name>.stage.ron`: the tick a staged save stops at and, where play cannot
+/// reach it, the Hearth the save is given there (HA 5.2).
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
     pub until_tick: HomeTick,
+    pub hearth: Option<i32>,
 }
 
 /// Where `staged_sim` stops a log.
@@ -874,22 +875,22 @@ fn rerecord_saves(dir: &Path) -> Result<String, String> {
 
 fn rerecord_save(log_path: &Path, installed: &SlicePack) -> Result<String, String> {
     let (data, log, _) = load(log_path, None)?;
-    let stop = staged_stop(log_path, &data)?;
+    let stage = read_stage(&log_path.with_extension("stage.ron"), &data.clamp)
+        .map_err(|error| format!("home-rerecord: {error}"))?;
+    let stop = staged_stop(stage.as_ref(), &data);
     let log_name = log_path
         .file_name()
         .unwrap_or(log_path.as_os_str())
         .to_string_lossy();
     let pack = recorded_test_pack(&log).unwrap_or_else(|| installed.clone());
     match staged_sim(data, Some(pack), &log, stop) {
-        Ok(sim) => {
-            write_save(&log_path.with_extension("ron"), &sim.save())?;
-            let pack_line = refresh_staged_header(log_path, &log, &sim)?;
-            Ok(format!(
-                "{pack_line}home rerecorded save {}: tick {}, hash {:016x}\n",
-                file_stem(log_path),
-                sim.tick(),
-                sim.state_hash()
-            ))
+        Ok(played) => {
+            let sim = match stage.and_then(|stage| stage.hearth) {
+                Some(hearth) => with_hearth(&played, hearth)
+                    .map_err(|error| format!("home-rerecord: {log_name}: {error}"))?,
+                None => played,
+            };
+            write_staged_save(log_path, &log, &sim)
         }
         Err(StagedError::NoStop(reason)) => Ok(format!(
             "home rerecord: {log_name} {reason}; no save written\n"
@@ -898,6 +899,25 @@ fn rerecord_save(log_path: &Path, installed: &SlicePack) -> Result<String, Strin
             Err(format!("home-rerecord: {log_name}: {error}"))
         }
     }
+}
+
+/// The home of `sim` reloaded through its save with Hearth at `hearth` and no cause line for it.
+fn with_hearth(sim: &HomeSim, hearth: i32) -> Result<HomeSim, HomeSetupError> {
+    let mut save = sim.save();
+    save.state.ledger.measures.hearth = hearth;
+    HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned())
+}
+
+/// Writes `sim` beside the log that was staged into it, and returns the lines that tell it.
+fn write_staged_save(log_path: &Path, log: &HomeLog, sim: &HomeSim) -> Result<String, String> {
+    write_save(&log_path.with_extension("ron"), &sim.save())?;
+    let pack_line = refresh_staged_header(log_path, log, sim)?;
+    Ok(format!(
+        "{pack_line}home rerecorded save {}: tick {}, hash {:016x}\n",
+        file_stem(log_path),
+        sim.tick(),
+        sim.state_hash()
+    ))
 }
 
 /// Rewrites a staged log whose header names other data or another pack than `sim` ran on, its
@@ -928,23 +948,37 @@ fn pack_name(log: &HomeLog) -> &str {
     log.pack_hash.as_deref().unwrap_or("none")
 }
 
-/// The stage file's tick when `<name>.stage.ron` sits beside the log, else the first block
-/// up to the Close prompt, which the dawn step of the day after the month opens (M14).
-fn staged_stop(log_path: &Path, data: &HomeData) -> Result<StagedStop, String> {
-    let stage_path = log_path.with_extension("stage.ron");
-    let staged = stage_path
-        .try_exists()
-        .map_err(|e| format!("{}: {e}", stage_path.display()))?;
-    if !staged {
-        let limit = dawn_of(data.clock.month_days + 1) + 1;
-        return Ok(StagedStop::AtBlock { limit });
+/// The stage's tick when the log has one, else the first block up to the Close prompt, which the
+/// dawn step of the day after the month opens (M14).
+fn staged_stop(stage: Option<&Stage>, data: &HomeData) -> StagedStop {
+    match stage {
+        Some(stage) => StagedStop::AtTick(stage.until_tick),
+        None => StagedStop::AtBlock {
+            limit: dawn_of(data.clock.month_days + 1) + 1,
+        },
     }
-    Ok(StagedStop::AtTick(read_stage(&stage_path)?.until_tick))
 }
 
-fn read_stage(path: &Path) -> Result<Stage, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    ron::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+/// The stage file at `path`; `None` when there is none. Refuses a Hearth no home can stand at.
+fn read_stage(path: &Path, clamp: &ClampRules) -> Result<Option<Stage>, HomeDataError> {
+    let error = |field: &str, message: String| HomeDataError {
+        file: path.display().to_string(),
+        field: field.to_owned(),
+        message,
+    };
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(error("(read)", e.to_string())),
+    };
+    let stage: Stage = ron::from_str(&text).map_err(|e| error("(parse)", e.to_string()))?;
+    match stage.hearth {
+        Some(hearth) if clamp.limit(hearth) != hearth => Err(error(
+            "hearth",
+            format!("{hearth} is outside {} to {}", clamp.min, clamp.max),
+        )),
+        _ => Ok(Some(stage)),
+    }
 }
 
 /// The share of seeds on which the line's tag must supply a lead (V3 L6092 test 3).
@@ -1474,7 +1508,10 @@ mod tests {
         // free_use_d46 (M14 Task 8): the dawn step of day 46 opens the Close prompt at 10,800,
         // so the clock is held at 10,801.
         let (held, log) = at_the_close();
-        let stop = staged_stop(Path::new("unstaged/at-the-close.log"), &builtin()).unwrap();
+        let no_file = Path::new("unstaged/at-the-close.stage.ron");
+        let stage = read_stage(no_file, &builtin().clamp).unwrap();
+        assert_eq!(stage, None);
+        let stop = staged_stop(stage.as_ref(), &builtin());
         let sim = staged_sim(builtin(), None, &log, stop).unwrap();
         assert_eq!(sim.tick(), dawn_of(46) + 1);
         assert!(sim.ledger().prompts.contains(&Prompt::Close));
@@ -1556,6 +1593,68 @@ mod tests {
                 say.state_hash()
             )
         );
+    }
+    /// Writes `stage` and the log of a Planet Month into `dir`, and returns the home of that Month
+    /// on the evening of day 20, at tick 4,760.
+    fn staged_evening(dir: &ScratchDir, stage: &str) -> HomeSim {
+        let (mut sim, mut log) = planet_at_the_gate();
+        let carried = HomeAction::RecordWeighing(testkit::carried(Faction::Tidewardens));
+        testkit::act_logged(&mut sim, &mut log, carried);
+        testkit::act_logged(&mut sim, &mut log, HomeAction::Dismiss(Prompt::Say));
+        testkit::run_quietly_to_tick_logged(&mut sim, &mut log, 4_760);
+        fs::write(dir.join("evening.log"), log.to_text()).unwrap();
+        fs::write(dir.join("evening.stage.ron"), stage).unwrap();
+        sim
+    }
+    #[test]
+    fn rerecord_applies_a_stage_file() {
+        let fixtures = ScratchDir::new("stage-fixtures");
+        let saves = ScratchDir::new("stage-saves");
+        let played = staged_evening(&saves, "Stage(until_tick: 4760, hearth: Some(50))");
+        assert_ne!(played.ledger().measures.hearth, 50);
+        let out = rerecord_into(&fixtures, &saves).unwrap();
+        let staged = loaded(&saves.join("evening.ron"), installed());
+        assert_eq!(staged.tick(), 4_760);
+        // Hearth and the pack's stamp are all that differs from the home as played.
+        let mut expected = played.ledger().clone();
+        expected.measures.hearth = 50;
+        expected.pack = installed().map(|pack| pack.stamp());
+        assert_eq!(staged.ledger(), &expected);
+        let saved = format!(
+            "home rerecorded save evening: tick 4760, hash {:016x}\n",
+            staged.state_hash()
+        );
+        assert!(out.ends_with(&saved), "{out}");
+    }
+    #[test]
+    fn rerecord_refuses_a_broken_stage_file_naming_the_file_and_the_key() {
+        for (name, stage, key) in [
+            (
+                "above",
+                "Stage(until_tick: 4760, hearth: Some(101))",
+                "hearth: 101 is",
+            ),
+            (
+                "below",
+                "Stage(until_tick: 4760, hearth: Some(-1))",
+                "hearth: -1 is",
+            ),
+            (
+                "unknown",
+                "Stage(until_tick: 4760, guard: Some(50))",
+                "guard",
+            ),
+        ] {
+            let fixtures = ScratchDir::new(&format!("{name}-stage-fixtures"));
+            let saves = ScratchDir::new(&format!("{name}-stage-saves"));
+            staged_evening(&saves, stage);
+            let message = input_error(rerecord_into(&fixtures, &saves));
+            assert!(
+                message.contains("evening.stage.ron") && message.contains(key),
+                "{message}"
+            );
+            assert!(!saves.join("evening.ron").exists());
+        }
     }
     #[test]
     fn rerecord_skips_a_log_it_cannot_stage() {
