@@ -16,17 +16,16 @@ use af_home::{
     sim::HomeSim,
 };
 use bevy::{
-    picking::events::PointerScroll,
     prelude::*,
     text::LineBreak,
     ui::{ComputedUiRenderTargetInfo, InteractionDisabled, UiSystems},
-    ui_widgets::{Activate, ScrollArea},
+    ui_widgets::Activate,
 };
 use gt_settings::settings_closed;
 
 use super::{
     BELOW_TOP_ROW_PX, HomeScene, HomeSystems,
-    cards::FiledToast,
+    cards::{FiledToast, card_body},
     driver::{HomeGame, HomeLook},
     hud_alerts::AlertButton,
     news_panel::NewsPanel,
@@ -155,7 +154,6 @@ fn spawn_event_card(
             GlobalZIndex(MODAL_LAYER),
         ))
         .insert(Pickable::default())
-        .observe(pass_the_wheel_to_the_column)
         .id();
     commands.spawn((
         ChildOf(card),
@@ -167,7 +165,8 @@ fn spawn_event_card(
             UiTheme::PRIMARY_TEXT,
         ),
     ));
-    let column = commands.spawn((ChildOf(card), scrolling_column())).id();
+    let column = card_body(commands, card, CARD_GAP_PX);
+    commands.entity(column).insert(CardColumn);
     let body = event_body(&event.0, text);
     spawn_wrapped(commands, column, theme, body, UiTheme::PRIMARY_TEXT);
     for (index, row) in rows.0.iter().enumerate() {
@@ -188,38 +187,6 @@ fn card_node() -> Node {
         row_gap: Val::Px(CARD_GAP_PX),
         padding: FirstLine::label_heading(TITLE_PX).padding(DIALOG_INSET_PX),
         ..default()
-    }
-}
-
-/// It takes the pointer, so the wheel scrolls it between the rows too.
-fn scrolling_column() -> impl Bundle {
-    (
-        CardColumn,
-        ScrollArea,
-        Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(CARD_GAP_PX),
-            min_height: Val::Px(0.0),
-            overflow: Overflow::scroll_y(),
-            ..default()
-        },
-        Pickable::default(),
-    )
-}
-
-/// The wheel over the title or the card's edge scrolls the column too. `ScrollArea` keeps the
-/// wheel it takes, so what is passed on never comes back here.
-fn pass_the_wheel_to_the_column(
-    mut wheel: On<PointerScroll>,
-    columns: Query<Entity, With<CardColumn>>,
-    mut commands: Commands,
-) {
-    wheel.propagate(false);
-    for column in &columns {
-        commands.trigger(PointerScroll {
-            entity: column,
-            ..wheel.event().clone()
-        });
     }
 }
 
@@ -792,6 +759,7 @@ mod tests {
             let mut app = home_app_mounting(sim, |app| {
                 app.insert_resource(HomeText::builtin().unwrap());
                 add_ui_layout(app);
+                crate::ui_theme::whole_rows::add_bottom_fades(app);
                 app.add_plugins((ButtonPlugin, ScrollAreaPlugin));
                 add_widgets(app);
                 mount(app);
@@ -857,6 +825,19 @@ mod tests {
             let entity = the_one::<C>(&mut self.app);
             let seen = self.app.world().get::<InheritedVisibility>(entity);
             seen.unwrap().get()
+        }
+
+        fn shows_more_below(&mut self) -> bool {
+            use crate::ui_theme::whole_rows::MoreBelow;
+            let sign = parts_of::<EventCard>(&mut self.app)
+                .into_iter()
+                .find(|&part| self.app.world().get::<MoreBelow>(part).is_some())
+                .unwrap();
+            self.app
+                .world()
+                .get::<InheritedVisibility>(sign)
+                .unwrap()
+                .get()
         }
 
         fn title_rect(&mut self) -> Rect {
@@ -948,6 +929,7 @@ mod tests {
     #[test]
     fn a_card_that_fits_does_not_scroll() {
         let mut shown = Shown::with_the_card(FULL_VIEW, FEVER);
+        assert!(!shown.shows_more_below());
         let before = shown.choice_rects();
         shown.scroll_the_card(PAST_THE_END_PX);
         assert_eq!(shown.choice_rects(), before);
@@ -963,6 +945,9 @@ mod tests {
             let card = shown.rect_of::<EventCard>();
             let column = shown.rect_of::<CardColumn>();
             let title = shown.title_rect();
+            if view.size == SMALL_SCREEN && view.ui_scale == 1. {
+                assert!(shown.shows_more_below());
+            }
             assert!(inside(window, card), "{view:?}: {card:?}");
             assert!(inside(card, title), "{view:?}: {title:?}");
             assert!(inside(card, column), "{view:?}: {column:?}");
@@ -978,6 +963,7 @@ mod tests {
             }
 
             shown.scroll_the_card(PAST_THE_END_PX);
+            assert!(!shown.shows_more_below());
             let last = shown.last_choice_rect();
             assert!(inside(window, last), "{view:?}: {last:?}");
             assert!(inside(column, last), "{view:?}: {last:?} in {column:?}");
@@ -991,6 +977,7 @@ mod tests {
         for view in CARD_VIEWS {
             let mut shown = Shown::with_the_card(view, FEVER);
             shown.scroll_the_card(PAST_THE_END_PX);
+            assert!(!shown.shows_more_below());
             let last = shown.last_choice_rect();
             shown.click(last.center());
             frames(&mut shown.app, 3);

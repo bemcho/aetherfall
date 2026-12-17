@@ -79,9 +79,9 @@ refuse_panics() {
 # lasts 5 s. The event cards of days 19 and 24 hold the clock until a click on their first choice.
 # The Proof Hall's first button straddles mid-height. Fever has four choices;
 # aim near the first centre allowing for wrapping of the explanatory lines.
-bench_1_fallow_trim=640:225    # Bench 1's second option in the unscrolled column
-bench_2_season_tables=640:488  # Bench 2's fourth option above the footer gap
-assign_button=640:615          # About 58 px outer margin, 25 border and inset, 22 half-height
+bench_1_fallow_trim=640:224    # Bench 1's second option in the unscrolled column
+bench_2_season_tables=640:490  # Bench 2's fourth option above the footer gap
+assign_button=640:618          # About 55 px outer margin, 25 border and inset, 22 half-height
 pay_for_the_repair=640:360     # the Proof Hall card's first choice
 send_the_courier=640:255       # the Fever card's first choice
 ready_steps='waitlog:Home\s3601:\sloaded\s.*home-free-use-ready\.ron\shash\s[0-9a-f]{16}:60'

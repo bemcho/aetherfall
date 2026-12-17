@@ -59,10 +59,11 @@ use bevy::{
     camera::CameraUpdateSystems,
     input::InputSystems,
     input_focus::{FocusCause, InputFocus, InputFocusSystems, InputFocusVisible},
+    picking::events::PointerScroll,
     prelude::*,
     text::{LineBreak, LineHeight},
     transform::TransformSystems,
-    ui::{InteractionDisabled, UiScale, UiSystems},
+    ui::{InteractionDisabled, OverflowClipMargin, UiScale, UiSystems},
     ui_widgets::{Activate, ScrollArea},
 };
 use gt_hud::{HudSystems, keys_on_world};
@@ -94,7 +95,8 @@ use crate::{
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{
         ACTION_GAP_PX, ACTION_HEIGHT_PX, ButtonLook, ButtonState, DIALOG_INSET_PX, Elevation,
-        FirstLine, UiFont, UiTheme, icons::ResearchPill,
+        FOCUS_RING_OFFSET_PX, FOCUS_RING_PX, FirstLine, UiFont, UiTheme, icons::ResearchPill,
+        whole_rows,
     },
     widgets::{self, Draggable, MODAL_LAYER, WindowHeader},
 };
@@ -128,6 +130,8 @@ const BENCH_PANEL_WIDTH_PX: f32 = 456.0;
 const BENCH_TITLE_PX: f32 = 20.0;
 const BENCH_HEADING_PX: f32 = 14.0;
 const BENCH_GAP_PX: f32 = 4.0;
+// Five gaps at 6 px would make the two-note panel 614 px tall. Its 720p cap is 612.
+const BENCH_JOB_GAP_PX: f32 = 5.0;
 const OPTION_PAD: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(3.0));
 const OPTION_LINE_GAP_PX: f32 = 2.0;
 // The free-use panel and the gate card have no mockup: they take Board 11's dialog width.
@@ -475,11 +479,22 @@ fn press_the_default_button_on_enter(
     }
 }
 
-/// Keep long content reachable without moving the card's footer or drag handle.
-fn card_body(commands: &mut Commands, card: Entity, gap: f32) -> Entity {
-    commands
+/// Keep the fade pinned to the viewport, independent of the height of the footer.
+pub(super) fn card_body(commands: &mut Commands, card: Entity, gap: f32) -> Entity {
+    let frame = commands
         .spawn((
             ChildOf(card),
+            Node {
+                min_height: px(0),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    let body = commands
+        .spawn((
+            ChildOf(frame),
             ScrollArea,
             Node {
                 row_gap: px(gap),
@@ -489,7 +504,22 @@ fn card_body(commands: &mut Commands, card: Entity, gap: f32) -> Entity {
             },
             Pickable::default(),
         ))
-        .id()
+        .id();
+    commands.spawn((ChildOf(frame), whole_rows::bottom_fade(body, 0., 0.)));
+    // ScrollArea stops its own events. Forward those over the title, padding or footer.
+    commands.entity(card).observe(
+        move |mut wheel: On<PointerScroll>, mut commands: Commands| {
+            wheel.propagate(false);
+            if wheel.original_event_target() == body {
+                return;
+            }
+            commands.trigger(PointerScroll {
+                entity: body,
+                ..wheel.event().clone()
+            });
+        },
+    );
+    body
 }
 
 /// The parent column already supplies one ordinary row gap.
@@ -898,7 +928,7 @@ fn spawn_bench_options(
             ChildOf(card),
             Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: px(BENCH_GAP_PX),
+                row_gap: px(BENCH_JOB_GAP_PX),
                 ..default()
             },
             Pickable::IGNORE,
@@ -976,6 +1006,14 @@ fn spawn_say_card(
     let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * DIALOG_INSET_PX;
     let card = spawn_modal_card(commands, width, FirstLine::heading(28., 34.), SayCard);
     let card = card_body(commands, card, CARD_GAP_PX);
+    // Continue sits flush with the viewport. Its outline uses the existing inset.
+    commands
+        .entity(card)
+        .entry::<Node>()
+        .and_modify(|mut node| {
+            node.overflow_clip_margin =
+                OverflowClipMargin::padding_box().with_margin(FOCUS_RING_OFFSET_PX + FOCUS_RING_PX);
+        });
     let heading = commands
         .spawn((
             ChildOf(card),
@@ -2780,6 +2818,11 @@ mod tests {
         app
     }
 
+    fn card_viewport(app: &App, frame: Entity) -> Option<Entity> {
+        let body = *app.world().get::<Children>(frame)?.first()?;
+        app.world().get::<ScrollArea>(body).map(|_| body)
+    }
+
     fn check_card<C: Component, B: Component>(app: &mut App, name: &'static str) {
         use crate::widgets::ui_fixtures::{WindowCase, face, parts};
         let panel = the_one::<C>(app);
@@ -2803,12 +2846,11 @@ mod tests {
         let rows = parts(app, column);
         let scroll: Vec<_> = parts(app, panel)
             .iter()
-            .copied()
-            .filter(|&id| app.world().get::<ScrollArea>(id).is_some())
+            .filter_map(|&row| card_viewport(app, row))
             .collect();
         let mut content = rows[rows.len() - 2];
-        if scroll.contains(&content) {
-            content = *parts(app, content).last().unwrap();
+        if let Some(body) = card_viewport(app, content) {
+            content = *parts(app, body).last().unwrap();
         }
         let tender = app.world().get::<TenderCard>(panel).is_some();
         let free = app.world().get::<FreeUsePanel>(panel).is_some();
@@ -2828,6 +2870,157 @@ mod tests {
         }
     }
 
+    fn live_card(scratch: &crate::tests::Scratch, sim: HomeSim, size: UVec2, scale: f32) -> App {
+        let mut app = crate::home::live_home_app(scratch, |app| {
+            ui_fixtures::add_ui_layout(app);
+            app.add_plugins((
+                ButtonPlugin,
+                bevy::ui_widgets::ScrollAreaPlugin,
+                InputFocusPlugin,
+                InputDispatchPlugin,
+            ));
+            open_the_screen(app);
+        });
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.log = af_home::trace::HomeLog::new(sim.data().hash(), None, sim.setup().clone());
+        game.sim = sim;
+        game.speed = HomeSpeed::Paused;
+        game.outbox.clear();
+        let screen = the_one::<PrimaryWindow>(&mut app);
+        load_theme_fonts(&mut app);
+        ui_fixtures::resize_view(&mut app, screen, size, scale);
+        frames(&mut app, 3);
+        app
+    }
+
+    // Picking turns WindowEvent into PointerScroll. The Table reads the raw wheel separately.
+    fn wheel_at(app: &mut App, point: Vec2, y: f32) {
+        use bevy::{
+            input::{
+                mouse::{MouseScrollUnit, MouseWheel},
+                touch::TouchPhase,
+            },
+            window::WindowEvent,
+        };
+        let window = the_one::<PrimaryWindow>(app);
+        ui_fixtures::point_at(app, window, point);
+        let wheel = MouseWheel {
+            unit: MouseScrollUnit::Pixel,
+            x: 0.,
+            y,
+            window,
+            phase: TouchPhase::Moved,
+        };
+        app.world_mut().write_message(wheel);
+        app.world_mut()
+            .write_message(WindowEvent::MouseWheel(wheel));
+        app.update();
+    }
+
+    fn check_card_wheel<C: Component, B: Component>(app: &mut App) {
+        use crate::{camera::wheel_tests::camera_distance, widgets::ui_fixtures::parts};
+        let panel = the_one::<C>(app);
+        let button = the_one::<B>(app);
+        let frame = *parts(app, panel)
+            .iter()
+            .find(|&&row| card_viewport(app, row).is_some())
+            .unwrap();
+        let body = card_viewport(app, frame).unwrap();
+        let fade = parts(app, frame)[1];
+        let sign = parts(app, fade)[0];
+        assert!(app.world().get::<whole_rows::MoreBelow>(sign).is_some());
+        let shown = |app: &App| app.world().get::<InheritedVisibility>(sign).unwrap().get();
+        let viewport = rect_of(app, body);
+        let last = *parts(app, body).last().unwrap();
+        let last_line = if app.world().get::<SayCard>(panel).is_some() {
+            let ledger = app.world().get::<ChildOf>(button).unwrap().parent();
+            let table = parts(app, ledger)[0];
+            *parts(app, table).last().unwrap()
+        } else {
+            last
+        };
+        let title = if frame == parts(app, panel)[0] {
+            parts(app, body)[0]
+        } else {
+            parts(app, panel)[0]
+        };
+        let before = camera_distance(app);
+        assert!(shown(app));
+        assert_eq!(rect_of(app, fade).max.y, viewport.max.y);
+        assert!(rect_of(app, last).max.y > viewport.max.y);
+        let title_point = rect_of(app, title).center();
+        wheel_at(app, title_point, -8.);
+        assert_eq!(camera_distance(app), before);
+        assert!(
+            app.world()
+                .get::<ComputedNode>(body)
+                .unwrap()
+                .scroll_position
+                .y
+                > 0.
+        );
+        wheel_at(app, viewport.center(), -2000.);
+        assert_eq!(camera_distance(app), before);
+        assert!(!shown(app));
+        let end = rect_of(app, last).max.y;
+        assert!((end - viewport.max.y).abs() <= 1.);
+        assert!(app.world().get::<Text>(last_line).is_some());
+        let line = rect_of(app, last_line);
+        assert!(line.min.y >= viewport.min.y && line.max.y <= viewport.max.y + 1.);
+        let clip = app.world().get::<CalculatedClip>(last_line).unwrap();
+        assert!(clip.contains_point(line.center()));
+        let button_point = rect_of(app, button).center();
+        assert!(rect_of(app, panel).contains(button_point));
+        wheel_at(app, button_point, 2000.);
+        assert_eq!(camera_distance(app), before);
+        assert!(shown(app));
+    }
+
+    #[test]
+    fn short_cards_scroll_to_the_end_without_zooming_the_table() {
+        let size = UVec2::new(720, 400);
+        let scratch = crate::tests::Scratch::new("card-wheel-say");
+        let mut app = live_card(&scratch, staged_save("say_people_win"), size, 1.);
+        check_card_wheel::<SayCard, ContinueButton>(&mut app);
+
+        let scratch = crate::tests::Scratch::new("card-wheel-bench");
+        let mut app = live_card(&scratch, after_the_say_at_dusk(None, 20), size, 1.);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        reach_tick(&mut app, dusk_of(20) + 1);
+        frames(&mut app, 3);
+        check_card_wheel::<BenchPanelCard, AssignButton>(&mut app);
+
+        let scratch = crate::tests::Scratch::new("card-wheel-summary");
+        let mut app = live_card(&scratch, close_sim(), size, 1.);
+        let entity = the_one::<CloseMonthButton>(&mut app);
+        app.world_mut().trigger(Activate { entity });
+        frames(&mut app, 3);
+        check_card_wheel::<SummaryDialog, MainMenuButton>(&mut app);
+    }
+
+    #[test]
+    fn the_whole_continue_ring_is_inside_the_scroll_clip() {
+        for scale in [1., 1.25] {
+            let scratch = crate::tests::Scratch::new("say-focus-clip");
+            let mut app = live_card(
+                &scratch,
+                staged_save("say_people_win"),
+                UVec2::new(1920, 1080),
+                scale,
+            );
+            let button = the_one::<ContinueButton>(&mut app);
+            assert_eq!(focused(&app), Some(button));
+            let node = app.world().get::<ComputedNode>(button).unwrap();
+            assert_eq!(node.outline_width(), FOCUS_RING_PX * scale);
+            assert_eq!(node.outline_offset(), FOCUS_RING_OFFSET_PX * scale);
+            let ring =
+                Rect::from_center_size(rect_of(&app, button).center(), node.outlined_node_size());
+            let clip = app.world().get::<CalculatedClip>(button).unwrap();
+            assert!(!clip.rects().unwrap().is_empty());
+            assert!(clip.contains_point(ring.min) && clip.contains_point(ring.max));
+        }
+    }
+
     #[test]
     fn day_twenty_bench_walk_targets() {
         for (size, scale) in ui_fixtures::WINDOW_VIEWS {
@@ -2842,17 +3035,28 @@ mod tests {
                     use_id: "PLA-2c.Science".into(),
                 };
                 let panel = the_one::<BenchPanelCard>(&mut app);
-                let body = ui_fixtures::parts(&app, panel)[1];
+                let body = card_viewport(&app, ui_fixtures::parts(&app, panel)[1]).unwrap();
+                let rows = ui_fixtures::parts(&app, body);
+                assert_eq!(rows.len(), 7);
+                for list in [rows[2], rows[4]] {
+                    for pair in ui_fixtures::parts(&app, list).windows(2) {
+                        let gap = rect_of(&app, pair[1]).min.y - rect_of(&app, pair[0]).max.y;
+                        assert_eq!(gap, 5.);
+                    }
+                }
+                assert!(!whole_rows::lies_below(
+                    app.world().get::<ComputedNode>(body).unwrap()
+                ));
                 let viewport = rect_of(&app, body);
                 let note = *ui_fixtures::parts(&app, body).last().unwrap();
                 assert!(rect_of(&app, note).max.y <= viewport.max.y + 1.);
-                for (row, job, y) in [(0, ready_fallow_trim(), 225.), (1, tables, 488.)] {
+                for (row, job, y) in [(0, ready_fallow_trim(), 224.), (1, tables, 490.)] {
                     let option = bench_option(&mut app, row, &Pick::Job(job));
                     let target = Vec2::new(640., y);
                     assert!(viewport.contains(target));
                     assert!(rect_of(&app, option).contains(target));
                 }
-                assert!(the_rect::<AssignButton>(&mut app).contains(Vec2::new(640., 615.)));
+                assert!(the_rect::<AssignButton>(&mut app).contains(Vec2::new(640., 618.)));
             }
             check_card::<BenchPanelCard, AssignButton>(&mut app, "Day 20 Bench");
         }
