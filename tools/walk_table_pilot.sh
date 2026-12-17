@@ -30,7 +30,7 @@ trap 'rm -f -- "$launcher" "$started"' 0
 mkdir -p -- "${settings%/*}"
 printf '%s\n' 'display.mode = windowed' "display.size = $size" > "$settings"
 
-# The walker supplies one flag. Keep the game itself in ordinary startup and
+# The walker supplies one flag. Start the game itself on the Rock City preview and
 # log its exit so the input script can wait before any walker fallback key.
 cat > "$launcher" <<'SH'
 #!/bin/sh
@@ -39,7 +39,7 @@ if [ "$#" -ne 1 ] || [ "$1" != --agent-playtest ]; then
     printf '%s\n' 'Expected only the standard walker launch flag' >&2
     exit 2
 fi
-"$PWQ_TREE/target/playtest/aetherfall"
+"$PWQ_TREE/target/playtest/aetherfall" --rock-city
 printf '%s\n' 'Table pilot Home process exited cleanly'
 SH
 chmod 700 "$launcher"

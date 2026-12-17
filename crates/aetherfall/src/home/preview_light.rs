@@ -1,4 +1,4 @@
-//! Fixed lighting samples for the ordinary Rock City preview.
+//! Fixed lighting samples for the Rock City preview.
 
 use af_home::time::DUSK_TICK;
 use bevy::{
@@ -15,6 +15,7 @@ use gt_settings::{Actions, settings_closed};
 use crate::{Action, AppState, pause::pause_closed, ui_feedback::settings_closed_at_frame_start};
 
 use super::{
+    HomeMode,
     art::glow::{GlowInsert, TableLight, UpdateGlow},
     light::{DAWN_TICKS, DUSK_FADE_TICKS, daylight_look, daylight_pm},
     scene::WindowBox,
@@ -88,6 +89,14 @@ impl PreviewLight {
     pub(super) fn original(&self) -> (f32, Color) {
         (self.illuminance, self.sky)
     }
+
+    /// Dawn alone changes the shadows.
+    fn restore_shadows(&mut self, sun: &mut DirectionalLight, cascades: &mut CascadeShadowConfig) {
+        if let Some(original) = self.original_shadows.take() {
+            sun.shadow_maps_enabled = original.enabled;
+            *cascades = original.cascades;
+        }
+    }
 }
 
 #[derive(Component)]
@@ -103,10 +112,11 @@ pub(super) fn add(app: &mut App) {
     .add_systems(OnExit(AppState::Home), |mut commands: Commands| {
         commands.remove_resource::<TableLight>();
     });
+    add_samples(app);
 }
 
 /// F4's fixed dawn and night samples. Rock City only: in live Home play the clock owns the light.
-pub(super) fn add_samples(app: &mut App) {
+fn add_samples(app: &mut App) {
     // Let Update finish routing Settings requests before acting on the shortcut.
     app.add_systems(
         PostUpdate,
@@ -116,6 +126,7 @@ pub(super) fn add_samples(app: &mut App) {
             .before(UpdateGlow)
             .before(VisibilitySystems::VisibilityPropagate)
             .run_if(fresh_light_press)
+            .run_if(not(resource_equals(HomeMode::Live)))
             .run_if(in_state(AppState::Home))
             .run_if(pause_closed)
             .run_if(settings_closed())
@@ -234,10 +245,7 @@ fn cycle_light(
             )
         }
         Mode::Dawn { original_clear } => {
-            if let Some(original) = look.original_shadows.take() {
-                sun.shadow_maps_enabled = original.enabled;
-                *cascades = original.cascades;
-            }
+            look.restore_shadows(&mut sun, &mut cascades);
             (
                 Mode::Night { original_clear },
                 Some(DUSK_TICK + DUSK_FADE_TICKS),
@@ -287,6 +295,44 @@ fn cycle_light(
     }
     look.mode = mode;
     info!("{message}");
+}
+
+/// F3 starts Rock City on its original look. On the way back it clears F4's sample, and the Home
+/// clock lights the Table again in the same frame.
+pub(super) fn show_the_original_look(
+    mut commands: Commands,
+    mut cameras: PreviewCameras,
+    mut suns: PreviewSuns,
+    mut table_light: ResMut<TableLight>,
+    mut inserts: Query<&mut Visibility, (With<GlowInsert>, Without<WindowBox>)>,
+) {
+    let (
+        Ok((camera_entity, mut camera, _, mut look, _)),
+        Ok((mut sun, mut transform, mut cascades)),
+    ) = (cameras.single_mut(), suns.single_mut())
+    else {
+        return;
+    };
+    if let Some(original) = look.original_sun.take() {
+        *transform = original.transform;
+        sun.color = original.color;
+    }
+    look.restore_shadows(&mut sun, &mut cascades);
+    if !matches!(look.mode, Mode::Original) {
+        let mut camera_commands = commands.entity(camera_entity);
+        match look.original_ambient.take() {
+            Some(ambient) => camera_commands.insert(ambient),
+            None => camera_commands.remove::<AmbientLight>(),
+        };
+        look.mode = Mode::Original;
+    }
+    let (illuminance, sky) = look.original();
+    sun.illuminance = illuminance;
+    camera.clear_color = ClearColorConfig::Custom(sky);
+    table_light.daylight_pm = daylight_pm(DAWN_TICKS);
+    for mut insert in &mut inserts {
+        insert.set_if_neq(Visibility::Hidden);
+    }
 }
 
 fn dawn_sun(sun: Transform, camera: &Transform) -> Transform {
@@ -381,7 +427,7 @@ mod tests {
     #[test]
     fn dawn_shadows_reach_the_visible_deck_at_opening_and_maximum_pan_depth() {
         let scratch = Scratch::new("preview-dawn-shadow-reach");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let sun = preview_sun(app.world_mut());
         let camera = preview_camera(app.world_mut());
@@ -446,7 +492,7 @@ mod tests {
     #[test]
     fn dawn_grazes_from_camera_right_on_the_frame_f4_is_pressed() {
         let scratch = Scratch::new("preview-dawn-direction");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let sun = preview_sun(app.world_mut());
         let camera = preview_camera(app.world_mut());
@@ -475,7 +521,7 @@ mod tests {
     #[test]
     fn f4_restores_the_camera_clear_config_captured_for_each_cycle() {
         let scratch = Scratch::new("preview-clear-color-cycles");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let camera = preview_camera(app.world_mut());
         let look = app.world().get::<PreviewLight>(camera).unwrap();
@@ -524,7 +570,7 @@ mod tests {
             brightness: 29.0,
             affects_lightmapped_meshes: false,
         };
-        let mut app = launch_app_with(&scratch, &[], |app| {
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.insert_resource(global.clone());
         });
         app.update();
@@ -606,7 +652,7 @@ mod tests {
     #[test]
     fn dawn_and_night_tints_restore_the_actual_sun_exactly_over_repeated_cycles() {
         let scratch = Scratch::new("preview-sun-cycles");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let sun = preview_sun(app.world_mut());
         let transform = Transform::from_xyz(2.5, 1.25, -4.5)
@@ -639,7 +685,7 @@ mod tests {
     #[test]
     fn f4_dawn_restores_default_and_overridden_shadows_over_repeated_cycles() {
         let scratch = Scratch::new("preview-shadow-cycles");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let sun = preview_sun(app.world_mut());
 
@@ -685,7 +731,7 @@ mod tests {
     #[test]
     fn f4_only_changes_the_marked_sun() {
         let scratch = Scratch::new("preview-sun-isolation");
-        let mut app = launch_app_with(&scratch, &[], |app| {
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.insert_resource(DirectionalLightShadowMap { size: 1024 });
         });
         app.update();
@@ -721,7 +767,7 @@ mod tests {
     #[test]
     fn home_reentry_captures_a_fresh_baseline_after_leaving_at_dawn() {
         let scratch = Scratch::new("preview-sun-reentry");
-        let mut app = launch_app_with(&scratch, &[], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         let first = preview_sun(app.world_mut());
         let first_camera = preview_camera(app.world_mut());
