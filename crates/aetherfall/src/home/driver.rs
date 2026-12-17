@@ -2566,8 +2566,9 @@ mod tests {
         for line in [
             "Home summary: aim hearth 57 of 58 missed",
             "Home summary: aim guard 61 of 60 met",
-            "Home summary: aim purse 1065 of 300 met",
-            "Home summary: aether 1065",
+            // The staged save has paid the 120 of the quiet answers (V2 L1570 to L1576).
+            "Home summary: aim purse 945 of 300 met",
+            "Home summary: aether 945",
         ] {
             assert!(
                 lines.iter().any(|logged| logged == line),

@@ -1329,7 +1329,7 @@ mod tests {
         let carried = HomeAction::RecordWeighing(testkit::carried(Faction::Tidewardens));
         testkit::act_logged(&mut sim, &mut log, carried);
         testkit::act_logged(&mut sim, &mut log, HomeAction::Dismiss(Prompt::Say));
-        testkit::run_to_close(&mut sim);
+        testkit::run_to_close_logged(&mut sim, &mut log);
         (sim, log)
     }
     /// `at_the_close`, with "Close the Month" pressed at the held tick.

@@ -1168,6 +1168,8 @@ mod tests {
         weigh_at_the_call(&mut app.world_mut().resource_mut::<HomeGame>().sim);
         for _ in 16..21 {
             tap(&mut app, KeyCode::F5);
+            // The event card of day 19 holds F5 too.
+            testkit::answer_quietly(&mut app.world_mut().resource_mut::<HomeGame>().sim);
         }
         let sim = home_sim(&app);
         let ledger = sim.ledger();
@@ -1440,7 +1442,7 @@ mod tests {
 
         let end = month_end(&last_day);
         weigh_at_the_call(&mut last_day);
-        testkit::run_to_tick(&mut last_day, end - 2);
+        testkit::run_quietly_to_tick(&mut last_day, end - 2);
         let bench = BenchId(last_day.data().jobs.mending_nets.fixed_bench);
         let events = testkit::act(
             &mut last_day,

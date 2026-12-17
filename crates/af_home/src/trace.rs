@@ -327,7 +327,7 @@ mod tests {
         let report = testkit::carried(Faction::Tidewardens);
         testkit::act_logged(&mut sim, &mut log, HomeAction::RecordWeighing(report));
         testkit::act_logged(&mut sim, &mut log, HomeAction::Dismiss(Prompt::Say));
-        testkit::run_to_close(&mut sim);
+        testkit::run_to_close_logged(&mut sim, &mut log);
         testkit::act_logged(&mut sim, &mut log, HomeAction::CloseMonth);
         assert!(sim.ledger().closed);
         (sim, log)

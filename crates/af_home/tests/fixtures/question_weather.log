@@ -7,5 +7,7 @@ aetherfall-home-log 1 data=b4e987f30d59964c pack=sha256:c0092e5d59aa73361868f7df
 (tick:3600,action:RecordWeighing((winner:Some(Tidewardens),reason:CommandCore,end_tick:10,standing:(tidewardens:600,ironcrown:300),anchors_destroyed:(tidewardens:2,ironcrown:0),hands_lost:(tidewardens:0,ironcrown:0),aether_at_bell:(tidewardens:300,ironcrown:0))))
 (tick:3601,action:Dismiss(Say))
 (tick:3602,action:Assign(bench:0,job:AskQuestion(tag:"weather")))
+(tick:4321,action:AnswerEvent(id:"proof-hall-failure",choice:"pay",bench:None,project:None))
 (tick:4561,action:PickLead(card:"test:c2"))
 (tick:4562,action:Dismiss(Leads(project:4)))
+(tick:5521,action:AnswerEvent(id:"fever-on-a-terrace",choice:"courier",bench:None,project:None))

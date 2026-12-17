@@ -183,11 +183,15 @@ fn check_project_pick(ledger: &Ledger, pick: Option<ProjectId>) -> Result<(), Ho
     }
 }
 
+/// Opens the card of every event of today, in file order (HA 3.10).
+pub(crate) fn open_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let today = state.ledger.day;
+    for event in data.events.iter().filter(|event| event.day == today) {
+        open(state, data, events, &event.id);
+    }
+}
+
 /// Opens the card of event `id`, which holds the clock until it is answered.
-#[cfg_attr(
-    not(any(test, feature = "testkit")),
-    expect(dead_code, reason = "M17 Task 5 opens the events at dawn")
-)]
 pub(crate) fn open(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>, id: &str) {
     assert!(event(data, id).is_some(), "events.ron: no event {id:?}");
     state.ledger.prompts.push(card(id));
@@ -622,8 +626,12 @@ mod tests {
         ledger::Bench,
         measures::{CauseLine, Measures},
         sim::HomeSim,
-        testkit::{self, act, act_accepted, act_nothing, run_to_dawn, run_to_tick},
-        time::{dawn_of, dusk_of},
+        testkit::{
+            self, act, act_accepted, act_nothing, answer_quietly, run_quietly_to_dawn,
+            run_quietly_to_tick, run_to_dawn, run_to_tick,
+        },
+        time::{HomeTick, dawn_of, dusk_of},
+        trace::run_to_block,
     };
     use af_cards::use_row::Area;
     use af_sim::{ids::Faction, outcome::EndReason};
@@ -864,34 +872,158 @@ mod tests {
         act_accepted(sim, HomeAction::Assign { bench, job });
     }
 
-    /// The day of event `id` with both Benches at work and its card still to open. Bench 1's hall
-    /// mends no nets (R-HALL) and has two uses to ready in all, so it takes the second only on
-    /// the event's day.
-    fn before_event(say: Area, id: &str) -> HomeSim {
+    /// The eve of event `id` with both Benches at work. Bench 1's hall mends no nets (R-HALL) and
+    /// has two uses to ready in all, so it takes the second only now.
+    fn on_the_eve_of(say: Area, id: &str) -> HomeSim {
         let mut sim = covenant_day16(say);
         let event_day = event(sim.data(), id).unwrap().day;
-        for day in 17..=event_day {
-            run_to_dawn(&mut sim, day);
-            act_nothing(&mut sim);
+        for day in 17..event_day {
+            run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
             put_to_work(&mut sim, BENCH_2);
         }
         put_to_work(&mut sim, BENCH_1);
         sim
     }
 
+    /// Runs from the eve of event `id` to the card that its own dawn opens.
+    fn meet_the_card(sim: &mut HomeSim, id: &str) {
+        let event_day = event(sim.data(), id).unwrap().day;
+        run_to_dawn(sim, event_day);
+        run_to_block(sim, 1);
+        assert_eq!(sim.ledger().prompts.last(), Some(&card(id)));
+    }
+
     fn at_event(say: Area, id: &str) -> HomeSim {
-        let mut sim = before_event(say, id);
-        testkit::open_event(&mut sim, id);
+        let mut sim = on_the_eve_of(say, id);
+        meet_the_card(&mut sim, id);
         sim
     }
 
     fn at_event_with_no_job(say: Area, id: &str) -> HomeSim {
-        let mut sim = before_event(say, id);
+        let mut sim = on_the_eve_of(say, id);
         for bench in [BENCH_1, BENCH_2] {
             act_accepted(&mut sim, HomeAction::Stop { bench });
         }
-        testkit::open_event(&mut sim, id);
+        meet_the_card(&mut sim, id);
         sim
+    }
+
+    /// The events the dawns open before tick `until`, each with the tick of its dawn step.
+    fn opened_ticks_until(sim: &mut HomeSim, until: HomeTick) -> Vec<(HomeTick, String)> {
+        let mut opened = vec![];
+        while sim.tick() < until {
+            let tick = sim.tick();
+            opened.extend(opened_by(&act_nothing(sim)).map(|id| (tick, id)));
+            answer_quietly(sim);
+        }
+        opened
+    }
+
+    fn opened_by(events: &[HomeEvent]) -> impl Iterator<Item = String> {
+        events.iter().filter_map(|event| match event {
+            HomeEvent::EventOpened { id } => Some(id.clone()),
+            _ => None,
+        })
+    }
+
+    fn opened_at(openings: &[(HomeTick, &str)]) -> Vec<(HomeTick, String)> {
+        let openings = openings.iter();
+        openings.map(|&(tick, id)| (tick, id.to_owned())).collect()
+    }
+
+    /// The same home, on the same day, with each event moved to its day in `days`.
+    fn with_event_days(sim: &HomeSim, days: [Day; 5]) -> HomeSim {
+        let mut data = sim.data().clone();
+        for (event, day) in data.events.iter_mut().zip(days) {
+            event.day = day;
+        }
+        testkit::from_state(data, sim.setup().clone(), testkit::state_of(sim))
+    }
+
+    #[test]
+    fn the_five_events_open_at_the_dawns_of_days_19_24_30_38_and_42() {
+        let mut sim = covenant_day16(Area::People);
+        let opened = opened_ticks_until(&mut sim, dawn_of(43));
+        assert_eq!(
+            opened,
+            opened_at(&[
+                (dawn_of(19), "proof-hall-failure"),
+                (dawn_of(24), "fever-on-a-terrace"),
+                (dawn_of(30), "mist-net-tear"),
+                (dawn_of(38), "lantern-bloom"),
+                (dawn_of(42), "old-script-found"),
+            ])
+        ); // V2 L1570 to L1576
+    }
+
+    #[test]
+    fn with_the_playtest_remedy_days_the_events_open_on_18_21_25_29_and_33() {
+        let mut sim = with_event_days(&covenant_day16(Area::People), [18, 21, 25, 29, 33]);
+        let opened = opened_ticks_until(&mut sim, dawn_of(43));
+        assert_eq!(
+            opened,
+            opened_at(&[
+                (dawn_of(18), "proof-hall-failure"),
+                (dawn_of(21), "fever-on-a-terrace"),
+                (dawn_of(25), "mist-net-tear"),
+                (dawn_of(29), "lantern-bloom"),
+                (dawn_of(33), "old-script-found"),
+            ])
+        ); // V2 L1612
+    }
+
+    #[test]
+    fn an_open_event_holds_the_clock() {
+        let mut sim = at_event(Area::People, "proof-hall-failure");
+        assert!(sim.blocked());
+        assert_eq!(sim.tick(), dawn_of(19) + 1);
+        let held = sim.state_hash();
+        for _ in 0..10 {
+            assert_eq!(act_nothing(&mut sim), []);
+        }
+        assert_eq!((sim.tick(), sim.state_hash()), (dawn_of(19) + 1, held));
+
+        let pay = answer_action("proof-hall-failure", "pay", None, None);
+        act_accepted(&mut sim, pay);
+        assert_eq!(sim.tick(), dawn_of(19) + 2);
+    }
+
+    #[test]
+    fn run_to_close_answers_the_event_cards_quietly() {
+        let mut sim = covenant_day16(Area::People);
+        testkit::run_to_close(&mut sim);
+        assert!(sim.ledger().prompts.contains(&Prompt::Close));
+        let quiet = [
+            ("proof-hall-failure", "pay"),
+            ("fever-on-a-terrace", "courier"),
+            ("mist-net-tear", "leave"),
+            ("lantern-bloom", "pass"),
+            ("old-script-found", "give"),
+        ];
+        let quiet = quiet.map(|(id, choice)| (id.to_owned(), choice.to_owned()));
+        assert_eq!(sim.ledger().events_done, quiet);
+    }
+
+    #[test]
+    #[should_panic(expected = "proof-hall-failure")]
+    fn a_refused_quiet_answer_names_its_event() {
+        let mut sim = at_event(Area::People, "proof-hall-failure");
+        sim.state_mut().ledger.aether = 0;
+        run_quietly_to_dawn(&mut sim, 20);
+    }
+
+    /// `events.ron` may put no event on the Echo's day, so only changed data shows this order.
+    #[test]
+    fn an_event_opens_before_the_echo_of_the_same_dawn() {
+        let event_days = [ECHO_DAY, 24, 30, 38, 42];
+        let mut sim = with_event_days(&covenant_day16(Area::People), event_days);
+        run_quietly_to_dawn(&mut sim, ECHO_DAY);
+        let events = act_nothing(&mut sim);
+        let place = |wanted| events.iter().position(|event| *event == wanted);
+        let id = "proof-hall-failure".to_owned();
+        let event_at = place(HomeEvent::EventOpened { id });
+        let echo_at = place(HomeEvent::EchoFired);
+        assert!(event_at.is_some() && event_at < echo_at, "{events:?}");
     }
 
     fn answer_action(
@@ -1077,7 +1209,7 @@ mod tests {
         };
         assert_eq!(sim.events(), [answered]);
         let filed = ("old-script-found".to_owned(), "give".to_owned());
-        assert_eq!(sim.ledger().events_done, [filed]);
+        assert_eq!(sim.ledger().events_done.last(), Some(&filed));
         assert_eq!(sim.ledger().projects, before);
     }
 
@@ -1128,10 +1260,10 @@ mod tests {
 
     #[test]
     fn old_script_with_a_job_running_needs_a_project() {
-        let mut sim = before_event(Area::People, "old-script-found");
+        let mut sim = on_the_eve_of(Area::People, "old-script-found");
         let paused = project_on(&sim, BENCH_1);
         act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
-        testkit::open_event(&mut sim, "old-script-found");
+        meet_the_card(&mut sim, "old-script-found");
         let give = |project| answer_action("old-script-found", "give", None, project);
         assert_refused_unchanged(&mut sim, give(None), HomeRefusal::NeedsProject);
         assert_refused_unchanged(&mut sim, give(Some(paused)), HomeRefusal::UnknownProject);
@@ -1379,7 +1511,7 @@ mod tests {
     #[test]
     fn a_bench_comes_back_before_the_echo() {
         let mut sim = covenant_day16(Area::People);
-        run_to_dawn(&mut sim, ECHO_DAY - 3);
+        run_quietly_to_dawn(&mut sim, ECHO_DAY - 3);
         act_nothing(&mut sim);
         testkit::open_event(&mut sim, "fever-on-a-terrace");
         act_accepted(&mut sim, nurse(BENCH_2));
@@ -1438,7 +1570,7 @@ mod tests {
     }
 
     fn purse_rise_at_dusk(sim: &mut HomeSim, day: Day) -> Aether60 {
-        run_to_tick(sim, dusk_of(day));
+        run_quietly_to_tick(sim, dusk_of(day));
         let before = sim.ledger().aether;
         act_nothing(sim);
         sim.ledger().aether - before
@@ -1473,7 +1605,7 @@ mod tests {
         assert_eq!(measure_moves(sim.events()), [hearth_moved(30, -1, cause)]);
         assert_eq!(hearth_and_income(&sim), torn);
         assert_eq!(purse_rise_at_dusk(&mut sim, 35), income - aether(5));
-        run_to_dawn(&mut sim, 40);
+        run_quietly_to_dawn(&mut sim, 40);
         assert_eq!(hearth_and_income(&sim), torn);
         let moves = measure_moves(&act_nothing(&mut sim));
         assert_eq!(moves, [hearth_given_back()]);
@@ -1508,7 +1640,7 @@ mod tests {
             id: "mist-net-tear".into(),
         };
         assert_eq!(sim.ledger().pending, [income_only]);
-        run_to_dawn(&mut sim, 40);
+        run_quietly_to_dawn(&mut sim, 40);
         assert_eq!(measure_moves(&act_nothing(&mut sim)), []);
         assert_eq!(sim.ledger().measures, no_hearth);
     }
@@ -1526,6 +1658,7 @@ mod tests {
         let mut moves = vec![];
         while sim.tick() < dawn_of(42) {
             moves.extend(measure_moves(&act_nothing(&mut sim)));
+            answer_quietly(&mut sim);
         }
         assert_eq!(moves, [hearth_given_back()]);
         assert_eq!(sim.income_per_day(), torn_income + aether(5));
@@ -1553,7 +1686,6 @@ mod tests {
         act_accepted(&mut sim, leave_the_net());
         run_to_dawn(&mut sim, 38);
         act_nothing(&mut sim);
-        testkit::open_event(&mut sim, "lantern-bloom");
         act_accepted(&mut sim, answer_action("lantern-bloom", "pass", None, None));
         for (day, held) in [(38, 8), (39, 5), (40, 0)] {
             let rise = purse_rise_at_dusk(&mut sim, day);
