@@ -1,0 +1,284 @@
+//! Whether a Month saved under earlier rules goes on under the loaded ones (HA 3.16). All it names
+//! must still exist, nothing it has had may come again, and its Weighing and its close must still
+//! be to come. The first misfit refuses the save; nothing in it is dropped or replaced.
+
+use crate::{
+    command::Prompt,
+    data::HomeData,
+    events::{self, Pending},
+    ids::{BenchId, PlotId},
+    ledger::{DiscoveryState, HomeState, Job, Ledger, Tender},
+    measures::Cause,
+    sim::starting_discoveries,
+};
+use std::fmt::Display;
+
+/// `state` as it goes on under `data`: unchanged, but for the discoveries its own rules did not
+/// have yet, which start as they do in a new Month.
+///
+/// # Errors
+/// The first thing in `state` that `data` does not fit.
+pub(crate) fn fit_to_rules(mut state: HomeState, data: &HomeData) -> Result<HomeState, String> {
+    check_names(&state.ledger, data)?;
+    if clock_runs_on(&state.ledger) {
+        check_course(&state.ledger, data)?;
+    }
+    for (id, start) in starting_discoveries(data) {
+        state.ledger.discoveries.entry(id).or_insert(start);
+    }
+    Ok(state)
+}
+
+/// Every id and index in the ledger is one the rules have. Card ids are left to the pack check.
+fn check_names(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
+    let discovery = discoveries_named(ledger).find(|id| data.entry(id).is_none());
+    refuse_missing("discovery", discovery)?;
+    let use_id = uses_named(ledger).find(|id| data.use_row(id).is_none());
+    refuse_missing("use", use_id)?;
+    let event = events_named(ledger).find(|id| events::event(data, id).is_none());
+    refuse_missing("event", event)?;
+    let choice = choices_named(ledger).find(|(event, choice)| !has_choice(data, event, choice));
+    refuse_missing(
+        "choice",
+        choice.map(|(event, choice)| format!("{choice} of event {event}")),
+    )?;
+    let mut marks = ledger.marks.iter();
+    refuse_missing(
+        "Mark",
+        marks.find(|mark| !data.mark.slice_marks.contains(mark)),
+    )?;
+    let mut tags = ledger.question.iter().map(|question| &question.tag);
+    refuse_missing(
+        "question tag",
+        tags.find(|tag| !data.jobs.question.tags.contains(tag)),
+    )?;
+    let bench = benches_named(ledger).find(|id| usize::from(id.0) >= data.jobs.hall_jobs.len());
+    refuse_missing("Bench", bench.map(|id| shown_number(id.0)))?;
+    let plot = plots_named(ledger).find(|id| id.0 >= data.shelf.plots);
+    refuse_missing("Plot", plot.map(|id| shown_number(id.0)))
+}
+
+fn refuse_missing(kind: &str, missing: Option<impl Display>) -> Result<(), String> {
+    missing.map_or(Ok(()), |name| {
+        Err(format!(
+            "the save holds {kind} {name}, which this game does not have"
+        ))
+    })
+}
+
+/// The player counts Benches and Plots from 1.
+fn shown_number(index: u8) -> u16 {
+    u16::from(index) + 1
+}
+
+fn discoveries_named(ledger: &Ledger) -> impl Iterator<Item = &String> {
+    let researched = ledger
+        .projects
+        .values()
+        .filter_map(|project| match &project.job {
+            Job::Research { discovery } => Some(discovery),
+            Job::MendingNets | Job::ReadyUse { .. } | Job::AskQuestion => None,
+        });
+    let covenanted = ledger.covenant.iter().map(|covenant| &covenant.discovery);
+    let tendered = tenders(ledger).map(|tender| &tender.discovery);
+    ledger
+        .discoveries
+        .keys()
+        .chain(researched)
+        .chain(covenanted)
+        .chain(tendered)
+}
+
+fn uses_named(ledger: &Ledger) -> impl Iterator<Item = String> {
+    let being_readied = ledger
+        .projects
+        .values()
+        .filter_map(|project| match &project.job {
+            Job::ReadyUse { use_id } => Some(use_id),
+            Job::Research { .. } | Job::MendingNets | Job::AskQuestion => None,
+        });
+    let in_causes = causes(ledger).filter_map(|cause| match cause {
+        Cause::Use { use_id, .. } => Some(use_id),
+        _ => None,
+    });
+    ledger
+        .readied
+        .iter()
+        .chain(being_readied)
+        .chain(ledger.built.iter().map(|built| &built.use_id))
+        .chain(ledger.covenant.iter().map(|covenant| &covenant.use_id))
+        .chain(in_causes)
+        .cloned()
+        .chain(tenders(ledger).map(tendered_use))
+}
+
+/// The use a Tender names, by the id the tree file must give it (`HomeData::validate_tree`).
+fn tendered_use(tender: &Tender) -> String {
+    format!("{}.{:?}", tender.discovery, tender.area)
+}
+
+/// The Tenders filed, weighed and cut in the Tally Wall.
+fn tenders(ledger: &Ledger) -> impl Iterator<Item = &Tender> {
+    let weighed = ledger.weighing.iter().flat_map(|w| &w.tenders);
+    let in_the_tally = ledger.tally_line.iter().flat_map(|line| &line.tenders);
+    ledger.tenders.iter().chain(weighed).chain(in_the_tally)
+}
+
+/// What moved the measures, and what is still to move them.
+fn causes(ledger: &Ledger) -> impl Iterator<Item = &Cause> {
+    let to_come = ledger.pending.iter().filter_map(|effect| match effect {
+        Pending::Measure { cause, .. } => Some(cause),
+        Pending::Income { .. } => None,
+    });
+    ledger.causes.iter().map(|line| &line.cause).chain(to_come)
+}
+
+fn events_named(ledger: &Ledger) -> impl Iterator<Item = &String> {
+    let held_incomes = ledger.pending.iter().filter_map(|effect| match effect {
+        Pending::Income { id, .. } => Some(id),
+        Pending::Measure { .. } => None,
+    });
+    let in_causes = causes(ledger).filter_map(|cause| match cause {
+        Cause::Event { id, .. } | Cause::EventEnded { id } => Some(id),
+        _ => None,
+    });
+    open_cards(ledger)
+        .chain(answered_events(ledger))
+        .chain(held_incomes)
+        .chain(in_causes)
+}
+
+fn open_cards(ledger: &Ledger) -> impl Iterator<Item = &String> {
+    ledger.prompts.iter().filter_map(|prompt| match prompt {
+        Prompt::Event { id } => Some(id),
+        _ => None,
+    })
+}
+
+fn answered_events(ledger: &Ledger) -> impl Iterator<Item = &String> {
+    ledger.events_done.iter().map(|(event, _)| event)
+}
+
+/// Each (event id, choice id) the ledger holds.
+fn choices_named(ledger: &Ledger) -> impl Iterator<Item = (&String, &String)> {
+    let in_causes = causes(ledger).filter_map(|cause| match cause {
+        Cause::Event { id, choice } => Some((id, choice)),
+        _ => None,
+    });
+    ledger
+        .events_done
+        .iter()
+        .map(|(event, choice)| (event, choice))
+        .chain(in_causes)
+}
+
+fn has_choice(data: &HomeData, event: &str, choice: &str) -> bool {
+    events::event(data, event).is_some_and(|event| event.choices.iter().any(|c| c.id == choice))
+}
+
+fn benches_named(ledger: &Ledger) -> impl Iterator<Item = BenchId> {
+    let at_work = ledger.projects.values().filter_map(|project| project.bench);
+    ledger.benches.iter().map(|bench| bench.id).chain(at_work)
+}
+
+fn plots_named(ledger: &Ledger) -> impl Iterator<Item = PlotId> {
+    let in_causes = causes(ledger).filter_map(|cause| match cause {
+        Cause::Shelf { plot } => Some(*plot),
+        _ => None,
+    });
+    ledger
+        .shelves
+        .iter()
+        .map(|shelf| shelf.plot)
+        .chain(in_causes)
+}
+
+/// Whether another dawn can come: from "Close the Month" on, the clock stands for good.
+fn clock_runs_on(ledger: &Ledger) -> bool {
+    !ledger.closed && !ledger.prompts.contains(&Prompt::Close)
+}
+
+/// The Month can be played on to its close. `ledger.day` is the last day begun, so the next dawn
+/// is the day after it.
+fn check_course(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
+    check_the_close_is_to_come(ledger, data)?;
+    check_open_cards_are_todays(ledger, data)?;
+    check_no_event_comes_again(ledger, data)?;
+    check_research(ledger, data)?;
+    check_the_weighing_is_to_come(ledger, data)
+}
+
+fn check_the_close_is_to_come(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
+    let month_days = data.clock.month_days;
+    if ledger.day > month_days {
+        return Err(format!(
+            "the save is on day {}, and this game's Month ends on day {month_days}",
+            ledger.day
+        ));
+    }
+    Ok(())
+}
+
+/// The rules put each effect of an event after the event's own day. On another day an answer
+/// could wait for a dawn already past, and a card moved to a later day would open twice.
+fn check_open_cards_are_todays(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
+    let mut cards = open_cards(ledger).filter_map(|id| events::event(data, id));
+    match cards.find(|event| event.day != ledger.day) {
+        Some(event) => Err(format!(
+            "the save has event {} open on day {}, and this game holds it on day {}",
+            event.id, ledger.day, event.day
+        )),
+        None => Ok(()),
+    }
+}
+
+fn check_no_event_comes_again(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
+    let mut answered = answered_events(ledger).filter_map(|id| events::event(data, id));
+    match answered.find(|event| event.day > ledger.day) {
+        Some(event) => Err(format!(
+            "the save has answered event {}, and this game holds it again on day {}",
+            event.id, event.day
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Only the proof of `jobs.long_count.discovery` leads to a Tender; work on another one is lost.
+fn check_research(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
+    let researched = &data.jobs.long_count.discovery;
+    let mut discoveries = ledger.discoveries.iter();
+    match discoveries.find(|(id, state)| *id != researched && is_worked_on(**state)) {
+        Some((id, _)) => Err(format!(
+            "the save has worked on discovery {id}, and this game's Month works on {researched}"
+        )),
+        None => Ok(()),
+    }
+}
+
+fn is_worked_on(state: DiscoveryState) -> bool {
+    state == DiscoveryState::Running || state.is_proved_before_free()
+}
+
+/// The save's Weighing keeps its own day, but the Say comes only on the day after the rules' one,
+/// and the rival answers a Tender only up to that day.
+fn check_the_weighing_is_to_come(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
+    if ledger.covenant.is_some() {
+        return Ok(());
+    }
+    let weighing_day = data.tender.weighing_day;
+    match &ledger.weighing {
+        Some(weighing) if weighing.day != weighing_day => Err(format!(
+            "the save has its Weighing on day {}, and this game has it on day {weighing_day}",
+            weighing.day
+        )),
+        None if has_a_tender_to_weigh(ledger) && ledger.day >= weighing_day => Err(format!(
+            "the save has a Tender unanswered on day {}, too late for this game's Weighing on day {weighing_day}",
+            ledger.day
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn has_a_tender_to_weigh(ledger: &Ledger) -> bool {
+    !ledger.tenders.is_empty() || ledger.prompts.contains(&Prompt::Tender)
+}

@@ -16,6 +16,7 @@ pub mod purse;
 pub mod question;
 pub mod rate;
 pub mod save;
+mod save_fit;
 pub mod shelf;
 pub mod sim;
 pub mod summary;
