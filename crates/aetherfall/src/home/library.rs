@@ -41,7 +41,7 @@ use crate::{
     ui_feedback::{Interactive, Skin},
     ui_theme::{
         CARD_INSET_PX, DIALOG_INSET_PX, PILL_RADIUS, SECTION_GAP_PX, SURFACE_BORDER_PX,
-        TITLE_TEXT_GAP_PX, UiFont, UiTheme,
+        TITLE_TEXT_GAP_PX, UiFont, UiTheme, whole_rows,
     },
     widgets::{self, Draggable, TextStyle, WindowHeader},
 };
@@ -666,39 +666,46 @@ fn spawn_library_columns(face: &mut ChildSpawnerCommands) {
         max_width: percent(52),
         flex_shrink: 0.0,
         border: UiRect::right(Val::Px(SURFACE_BORDER_PX)),
-        padding: UiRect::right(px(CARD_INSET_PX)),
-        ..scroll_column()
+        ..default()
     };
     let page = Node {
         flex_grow: 1.0,
         flex_basis: Val::Px(0.0),
         min_width: Val::Px(0.0),
-        ..scroll_column()
+        ..default()
     };
     face.spawn((columns, Pickable::IGNORE))
         .with_children(|columns| {
-            columns.spawn((
-                LibraryShelf::default(),
-                ScrollArea,
-                shelf,
-                BorderColor::all(UiTheme::PANEL_BORDER),
-                Pickable::default(),
-            ));
-            columns.spawn((
-                LibraryPage::default(),
-                ScrollArea,
-                page,
-                Pickable::default(),
-            ));
+            columns
+                .spawn((
+                    shelf,
+                    BorderColor::all(UiTheme::PANEL_BORDER),
+                    Pickable::IGNORE,
+                ))
+                .with_children(|frame| {
+                    spawn_scroll_column(frame, LibraryShelf::default(), CARD_INSET_PX);
+                });
+            columns
+                .spawn((page, Pickable::IGNORE))
+                .with_children(|frame| {
+                    spawn_scroll_column(frame, LibraryPage::default(), 0.0);
+                });
         });
 }
 
-fn scroll_column() -> Node {
-    Node {
+fn spawn_scroll_column(frame: &mut ChildSpawnerCommands, column: impl Component, inset: f32) {
+    let body = Node {
+        width: percent(100),
+        min_width: px(0),
         min_height: px(0),
+        padding: UiRect::right(px(inset)),
         overflow: Overflow::scroll_y(),
         ..widgets::action_column()
-    }
+    };
+    let viewport = frame
+        .spawn((column, ScrollArea, body, Pickable::default()))
+        .id();
+    frame.spawn(whole_rows::bottom_fade(viewport, 0.0, 0.0));
 }
 
 /// Draws the list again when its rows change, as when the question is proved with the Library open.
@@ -2074,6 +2081,7 @@ mod panel_tests {
     fn layout_app(sim: HomeSim, pack: SlicePack, size: UVec2) -> App {
         let mut app = home_app_mounting(sim, |app| {
             add_ui_layout(app);
+            whole_rows::add_bottom_fades(app);
             mount_library(app);
         });
         app.insert_resource(HomePack(Ok(pack)));
@@ -2192,6 +2200,211 @@ mod panel_tests {
             inside(screen, rect_on_screen(&app, title));
             check_gaps(&app, root, 12.0);
         }
+    }
+
+    fn physical_rect(app: &App, part: Entity) -> Rect {
+        let node = app.world().get::<ComputedNode>(part).unwrap();
+        let at = app
+            .world()
+            .get::<bevy::ui::UiGlobalTransform>(part)
+            .unwrap();
+        Rect::from_center_size(at.translation, node.size())
+    }
+
+    fn text_lines(app: &App, body: Entity) -> Vec<(Entity, Rect)> {
+        let mut lines = Vec::new();
+        for part in family(app.world(), body) {
+            if let Some(layout) = app.world().get::<bevy::text::TextLayoutInfo>(part) {
+                let origin = physical_rect(app, part).min;
+                for run in &layout.run_geometry {
+                    lines.push((part, run.bounds.translate(origin)));
+                }
+            }
+        }
+        assert!(!lines.is_empty());
+        lines
+    }
+
+    fn check_fade(app: &App, body: Entity) -> bool {
+        let frame = parent_of(app, body);
+        let parts = children_of(app, frame);
+        assert_eq!(parts.len(), 2);
+        let fade = parts[1];
+        assert!(app.world().get::<whole_rows::BottomFade>(fade).is_some());
+        let sign = children_of(app, fade)[0];
+        assert!(app.world().get::<whole_rows::MoreBelow>(sign).is_some());
+        for part in family(app.world(), fade) {
+            assert_eq!(app.world().get::<Pickable>(part), Some(&Pickable::IGNORE));
+        }
+        let view = app.world().get::<ComputedNode>(body).unwrap();
+        let more = view.content_size().y > view.size().y + view.scroll_position.y + 1.;
+        let expected = if more {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        assert_eq!(app.world().get::<Visibility>(fade), Some(&expected));
+        if more {
+            let strip = physical_rect(app, fade);
+            let viewport = physical_rect(app, body);
+            assert_eq!(strip.max, viewport.max);
+            assert_eq!(strip.min.x, viewport.min.x);
+            near(rect_on_screen(app, fade).height(), 28.);
+            assert!(physical_rect(app, sign).center().distance(strip.center()) <= 1.);
+            for (part, line) in text_lines(app, body) {
+                if line.max.y > strip.min.y && line.min.y < strip.max.y {
+                    let clip = app.world().get::<CalculatedClip>(part).unwrap();
+                    assert!(!clip.contains_point(line.center()), "{line:?} in {strip:?}");
+                    let overlap = line.intersect(strip);
+                    assert!(
+                        !clip.contains_point(overlap.center()),
+                        "{line:?} in {strip:?}"
+                    );
+                }
+            }
+        }
+        more
+    }
+
+    fn check_column_positions(app: &App, shelf: Entity, page: Entity) {
+        let frame = parent_of(app, shelf);
+        let columns = rect_on_screen(app, parent_of(app, frame));
+        let list = rect_on_screen(app, frame);
+        let right = rect_on_screen(app, page);
+        near(list.min.x, columns.min.x);
+        near(list.width(), 360_f32.min(columns.width() * 0.52));
+        near(right.min.x - list.max.x, 20.);
+        near(right.max.x, columns.max.x);
+        let rule = app.world().get::<Node>(frame).unwrap();
+        assert_eq!(rule.border.right, px(1));
+        assert_eq!(
+            app.world().get::<BorderColor>(frame),
+            Some(&BorderColor::all(UiTheme::PANEL_BORDER))
+        );
+        let rows = children_of(app, shelf);
+        near(rect_on_screen(app, rows[0]).min.y, columns.min.y);
+        near(rect_on_screen(app, rows[1]).min.x, columns.min.x);
+        for row in rows {
+            if app.world().get::<ShelfItem>(row).is_some() {
+                let card = rect_on_screen(app, row);
+                near(card.min.x, list.min.x);
+                near(list.max.x - card.max.x, 17.);
+            }
+        }
+        let lines = children_of(app, page);
+        near(rect_on_screen(app, lines[0]).min.y, columns.min.y);
+        for block in [lines[1], lines[2]] {
+            let heading = children_of(app, block)[0];
+            near(rect_on_screen(app, heading).min.x, right.min.x);
+        }
+        check_gaps(app, shelf, 12.);
+        check_gaps(app, page, 12.);
+    }
+
+    fn check_last_line(app: &App, page: Entity) {
+        let (part, last) = text_lines(app, page)
+            .into_iter()
+            .max_by(|(_, a), (_, b)| a.max.y.total_cmp(&b.max.y))
+            .unwrap();
+        let line = last.intersect(physical_rect(app, part));
+        assert!(!line.is_empty());
+        inside(physical_rect(app, page), line);
+        let clip = app.world().get::<CalculatedClip>(part).unwrap();
+        assert!(clip.contains_point(line.min) && clip.contains_point(line.max));
+    }
+
+    fn scroll_through_a_line(app: &mut App, body: Entity) {
+        let view = app.world().get::<ComputedNode>(body).unwrap();
+        let bottom = physical_rect(app, body).max.y;
+        let (part, line) = text_lines(app, body)
+            .into_iter()
+            .find(|(_, line)| line.min.y > bottom)
+            .unwrap();
+        let offset = (line.center().y - bottom) * view.inverse_scale_factor + 14.;
+        app.world_mut().get_mut::<ScrollPosition>(body).unwrap().y = offset;
+        app.update();
+        assert!(check_fade(app, body));
+        let clip = app.world().get::<CalculatedClip>(part).unwrap();
+        let fade = children_of(app, parent_of(app, body))[1];
+        let point = Vec2::new(line.center().x, physical_rect(app, fade).center().y);
+        assert!(!clip.contains_point(point));
+    }
+
+    fn scroll_to_end(app: &mut App, body: Entity) {
+        app.world_mut().get_mut::<ScrollPosition>(body).unwrap().y = 100_000.;
+        app.update();
+        assert!(!check_fade(app, body));
+    }
+
+    #[test]
+    fn library_columns_keep_their_positions_and_signal_more_independently() {
+        for (width, height) in [(1920, 1080), (1280, 720), (720, 400)] {
+            for scale in [1., 1.25] {
+                let size = UVec2::new(width, height);
+                let mut app = layout_app(after_the_proof(test_pack()), test_pack(), size);
+                app.insert_resource(bevy::ui::UiScale(scale));
+                open_on_the_proved_card(&mut app);
+                let shelf = only::<LibraryShelf>(&mut app);
+                let page = only::<LibraryPage>(&mut app);
+                check_column_positions(&app, shelf, page);
+                let shelf_more = check_fade(&app, shelf);
+                if width == 1920 {
+                    assert!(!shelf_more);
+                }
+                let more = check_fade(&app, page);
+                if width == 1280 {
+                    assert!(more);
+                }
+
+                let mut pack = test_pack();
+                for n in 0..8 {
+                    let mut extra = pack.card("test:p1").unwrap().clone();
+                    extra.id = format!("test:extra{n}");
+                    pack.cards.push(extra);
+                }
+                app.insert_resource(HomePack(Ok(pack)));
+                app.update();
+                assert!(check_fade(&app, shelf));
+                scroll_through_a_line(&mut app, shelf);
+                assert_eq!(check_fade(&app, page), more);
+                if width == 1280 {
+                    scroll_through_a_line(&mut app, page);
+                }
+                scroll_to_end(&mut app, page);
+                assert!(check_fade(&app, shelf));
+                check_last_line(&app, page);
+                scroll_to_end(&mut app, shelf);
+                assert!(!check_fade(&app, page));
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_fade_follows_the_abstract_and_a_new_card_on_the_first_layout() {
+        let sim = after_the_proof(test_pack());
+        let mut pack = test_pack();
+        let long = "Wind observations from the coast. ".repeat(300);
+        for card in &mut pack.cards {
+            let real = card.real.as_mut().unwrap();
+            if real.abstract_text.is_some() {
+                real.abstract_text = Some(long.clone());
+            }
+            if card.id == "test:p2" {
+                real.known = long.clone();
+            }
+        }
+        let mut app = layout_app(sim, pack, UVec2::new(1920, 1600));
+        let proved = open_on_the_proved_card(&mut app);
+        let page = only::<LibraryPage>(&mut app);
+        assert!(!check_fade(&app, page));
+        click_the_toggle(&mut app);
+        assert!(check_fade(&app, page));
+        click_the_toggle(&mut app);
+        assert!(!check_fade(&app, page));
+        choose(&mut app, "test:p2");
+        assert!(check_fade(&app, page));
+        choose(&mut app, &proved);
+        assert!(!check_fade(&app, page));
     }
 
     #[test]

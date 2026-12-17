@@ -207,6 +207,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
     views::add_hall_views(app);
     kite::add_kite(app);
     input::add_input(app);
+    crate::ui_theme::whole_rows::add_bottom_fades(app);
     tree_wall::add_tree_wall(app);
     library::add_library(app, flags);
     watch::add_watch(app);
