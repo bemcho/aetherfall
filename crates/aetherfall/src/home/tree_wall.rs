@@ -2199,7 +2199,7 @@ mod tests {
 
     // The panel's layout tests. Bevy's own UI layout measures the panel with the game's fonts.
 
-    /// The view of `test_view` and of the walks, whose halls the panel must leave uncovered.
+    /// The view of `test_view` and of the walks.
     const VIEW: UVec2 = UVec2::new(1_280, 720);
 
     /// The tree wall open over `sim` and laid out in `VIEW`.
@@ -2450,7 +2450,8 @@ mod tests {
         // A line may hang past the text's box without ink: the space where it wraps, a title's top.
         let line = local.translate(part_box.min).intersect(part_box);
         let clip = app.world().get::<CalculatedClip>(part).unwrap();
-        clear.contains(line.min)
+        !line.is_empty()
+            && clear.contains(line.min)
             && clear.contains(line.max)
             && clip.contains_point(line.min)
             && clip.contains_point(line.max)
@@ -2570,6 +2571,29 @@ mod tests {
             app.world().get::<ScrollPosition>(scroll).unwrap().y,
             end - 100.
         );
+    }
+
+    #[test]
+    fn the_fade_is_gone_at_the_end_at_fractional_ui_scales() {
+        for scale in [1.1, 1.25, 1.5, 1.75] {
+            let mut app = laid_out_wall(day16(Some(test_pack())));
+            app.insert_resource(UiScale(scale));
+            app.update();
+            app.update();
+            let wall = panel_entity(&mut app);
+            let scroll = children(&app, wall)[1];
+            let fade = children(&app, wall)[2];
+            let shown = |app: &App| app.world().get(fade) != Some(&Visibility::Hidden);
+            assert!(shown(&app), "{scale}: more lies below");
+            let screen = primary_window(&mut app);
+            let centre = bounds(&app, scroll).center();
+            point_at(&mut app, screen, centre);
+            for _ in 0..40 {
+                queue_wheel(&mut app, MouseScrollUnit::Line, -1.);
+                app.update();
+            }
+            assert!(!shown(&app), "{scale}: the end");
+        }
     }
 
     #[test]

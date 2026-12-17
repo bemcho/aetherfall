@@ -101,11 +101,10 @@ pub(crate) fn show_fade(
         let Ok(view) = views.get(fade.0) else {
             continue;
         };
-        let remaining = view.content_size().y - view.size().y - view.scroll_position.y;
-        let wanted = if remaining <= 0.5 || view.size().y < strip.size().y {
-            Visibility::Hidden
-        } else {
+        let wanted = if lies_below(view) && view.size().y >= strip.size().y {
             Visibility::Inherited
+        } else {
+            Visibility::Hidden
         };
         visibility.set_if_neq(wanted);
     }
