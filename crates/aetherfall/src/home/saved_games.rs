@@ -604,7 +604,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            cards::FreeUseLater,
+            cards::{FreeUseLater, card_homes::free_use_sim},
             hud::{FlyQueue, HomeHud},
             hud_alerts::HomeAlerts,
             hud_model::{Alert, AlertKind},
@@ -963,7 +963,6 @@ mod tests {
         world.insert_resource(HomeMode::Preview);
         // Space would go back to a speed that the loaded Month has not unlocked.
         world.resource_mut::<PreviousSpeed>().0 = HomeSpeed::Three;
-        world.resource_mut::<FreeUseLater>().0 = true;
 
         load(&mut app, FIRST);
         let world = app.world();
@@ -972,7 +971,23 @@ mod tests {
         assert!(world.resource::<FlyQueue>().stops.is_empty());
         assert_eq!(*world.resource::<HomeMode>(), HomeMode::Live);
         assert_eq!(world.resource::<PreviousSpeed>().0, HomeSpeed::One);
-        assert!(!world.resource::<FreeUseLater>().0);
+    }
+
+    /// "Later" ends by itself when the free use closes, so it is open in both Months here.
+    #[test]
+    fn a_load_forgets_the_later_of_the_left_month() {
+        let scratch = Scratch::new("slots-load-later");
+        let mut app = live_home(&scratch, &[]);
+        write_save(&slot_path(&scratch, FIRST), &staged("free_use_d46")).unwrap();
+        stand_at(&mut app, free_use_sim(), HomeSpeed::Paused);
+        app.world_mut().resource_mut::<FreeUseLater>().0 = true;
+        open(&mut app, SlotList::Load);
+        assert!(app.world().resource::<FreeUseLater>().0);
+
+        load_from_the_open_window(&mut app, FIRST);
+        let prompts = &game(&app).sim.ledger().prompts;
+        assert_eq!(*prompts, [Prompt::FreeUse, Prompt::Close]);
+        assert!(!app.world().resource::<FreeUseLater>().0);
     }
 
     #[test]
