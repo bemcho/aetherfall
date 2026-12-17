@@ -243,7 +243,7 @@ mod tests {
             .map(|cell| (cell * cell % 17 == 4).then_some(cell as f32))
             .collect();
         let grid = StreetGrid::new([0, 0], COLUMNS, &streets).unwrap();
-        for cell in 0..streets.len() {
+        for (cell, &height_m) in grid.heights_m.iter().enumerate() {
             let (row, column) = (cell / COLUMNS, cell % COLUMNS);
             let nearest = (0..streets.len())
                 .filter(|&street| streets[street].is_some())
@@ -254,7 +254,7 @@ mod tests {
                     (squared, street_row, street_column)
                 })
                 .unwrap();
-            assert_eq!(grid.heights_m[cell], nearest as f32, "cell {cell}");
+            assert_eq!(height_m, nearest as f32, "cell {cell}");
         }
     }
 
