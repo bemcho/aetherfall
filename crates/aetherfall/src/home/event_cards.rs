@@ -6,9 +6,9 @@
 //! nothing, on this card or on one it covers. Escape does not close it. In a window too small for
 //! it, what stands under the title scrolls, so that every choice stays in reach.
 //!
-//! The Echo line holds nothing up: it waits until it is dismissed. It stands under the top row, and
-//! at the foot of the screen while the filing toast, the tree wall or the news digest is there. With
-//! no room at either place it is out of sight until one of them goes.
+//! The Echo line holds nothing up: it waits until it is dismissed. It stands under the top row
+//! unless the filing toast, the tree wall or the news digest is in the way. Then it tries the foot
+//! of the screen. If neither place fits, it stays out of sight until there is room.
 
 use af_home::{
     command::{HomeAction, Prompt},
@@ -1066,14 +1066,26 @@ mod tests {
 
     #[test]
     fn the_echo_line_is_clear_of_the_tree_wall_and_returns_when_it_closes() {
-        for view in ECHO_VIEWS {
-            let mut shown = echo_home(view);
-            set_the_tree_wall(&mut shown, true);
-            let wall = tree_wall_rect(&mut shown);
-            assert_the_echo_is_clear_of(&mut shown, wall);
-            set_the_tree_wall(&mut shown, false);
-            assert_the_echo_is_in_its_own_place(&mut shown);
-        }
+        let mut shown = echo_home(FULL_VIEW);
+        set_the_tree_wall(&mut shown, true);
+        let wall = tree_wall_rect(&mut shown);
+        assert_the_echo_is_clear_of(&mut shown, wall);
+        set_the_tree_wall(&mut shown, false);
+        assert_the_echo_is_in_its_own_place(&mut shown);
+    }
+
+    fn assert_the_echo_waits_for_the_tree_wall_to_close(shown: &mut Shown) {
+        assert!(!tree_wall_rect(shown).is_empty());
+        assert!(!shown.is_seen::<EchoLine>());
+        set_the_tree_wall(shown, false);
+        assert_the_echo_is_in_its_own_place(shown);
+    }
+
+    #[test]
+    fn on_a_small_screen_the_echo_line_waits_out_of_sight_for_the_tree_wall_to_close() {
+        let mut shown = echo_home(SMALL_VIEW);
+        set_the_tree_wall(&mut shown, true);
+        assert_the_echo_waits_for_the_tree_wall_to_close(&mut shown);
     }
 
     #[test]
@@ -1101,16 +1113,24 @@ mod tests {
         assert!(all::<EchoLine>(&mut shown.app).is_empty());
     }
 
+    fn close_the_digest_with_the_tree_wall_open(view: View) -> Shown {
+        let mut shown = echo_home_with_the_digest(view);
+        set_the_tree_wall(&mut shown, true);
+        assert!(!shown.is_seen::<EchoLine>(), "{view:?}");
+        close_the_digest(&mut shown);
+        shown
+    }
+
     #[test]
     fn the_echo_line_is_out_of_sight_while_the_digest_and_another_panel_leave_no_room() {
-        for view in ECHO_VIEWS {
-            let mut shown = echo_home_with_the_digest(view);
-            set_the_tree_wall(&mut shown, true);
-            assert!(!shown.is_seen::<EchoLine>(), "{view:?}");
-            close_the_digest(&mut shown);
-            let wall = tree_wall_rect(&mut shown);
-            assert_the_echo_is_clear_of(&mut shown, wall);
+        let mut shown = close_the_digest_with_the_tree_wall_open(FULL_VIEW);
+        let wall = tree_wall_rect(&mut shown);
+        assert_the_echo_is_clear_of(&mut shown, wall);
 
+        let mut shown = close_the_digest_with_the_tree_wall_open(SMALL_VIEW);
+        assert_the_echo_waits_for_the_tree_wall_to_close(&mut shown);
+
+        for view in ECHO_VIEWS {
             let mut shown = echo_home_with_the_digest(view);
             raise_the_toast(&mut shown);
             assert!(!shown.is_seen::<EchoLine>(), "{view:?}");
