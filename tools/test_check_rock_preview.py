@@ -48,12 +48,14 @@ def write_preview_frames(directory):
     save("home-start-later", startup)
     paused = startup.point(lambda value: value // 2)
     draw = ImageDraw.Draw(paused)
-    draw.rounded_rectangle((380, 231, 899, 488), radius=8, fill=(30, 39, 49))
-    draw.text((405, 262), "Paused", fill="white")
+    draw.rounded_rectangle((380, 157, 899, 563), radius=8, fill=(30, 39, 49))
+    draw.text((405, 188), "Paused", fill="white")
     for top, label, fill in (
-        (306, "Resume", (222, 179, 78)),
-        (364, "Settings", (39, 48, 59)),
-        (420, "Quit", (39, 48, 59)),
+        (267, "Resume", (222, 179, 78)),
+        (324, "Save game", (39, 48, 59)),
+        (381, "Load game", (39, 48, 59)),
+        (438, "Settings", (39, 48, 59)),
+        (495, "Quit", (39, 48, 59)),
     ):
         draw.rounded_rectangle((405, top, 874, top + 43), radius=6, fill=fill)
         draw.text((426, top + 16), label, fill="black" if label == "Resume" else "white")
