@@ -138,7 +138,7 @@ class CargoStartupTests(unittest.TestCase):
         cls.frames = Path(directory.name)
         write_frame(cls.frames / "startup.png")
         write_frame(cls.frames / "settings.png", faces=(
-            (705, 36, 75, 32), (705, 92, 510, 38), (705, 304, 510, 44),
+            (705, 40, 75, 32), (705, 96, 510, 38), (705, 308, 510, 44),
         ))
         write_frame(cls.frames / "pause.png", faces=((720, 470, 480, 40),))
         write_frame(cls.frames / "small.png", width=1919)

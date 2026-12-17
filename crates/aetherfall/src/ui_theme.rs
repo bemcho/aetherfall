@@ -1618,13 +1618,18 @@ mod tests {
         rect_on_screen(app, entity).min.y + layout.size.y / 2.0
     }
 
-    fn assert_settings_rows(app: &App, rows: &[Entity], gap: f32) {
+    fn assert_settings_rows(app: &App, rows: &[Entity], gap: f32, binding_height: f32) {
         for &row in rows {
             assert_row_text(app, row, rect_on_screen(app, row));
             if let &[_, label, group] = children_of(app, row) {
                 let controls = children_of(app, group);
                 let (value, height) = match *controls {
-                    [value, _] => (value, 36.0),
+                    [value, reset] => {
+                        let hit = rect_on_screen(app, reset);
+                        assert_eq!(hit.height(), 26.);
+                        assert_eq!(hit.center().y, rect_on_screen(app, row).center().y);
+                        (value, binding_height)
+                    }
                     [_, value, _] => (value, 38.0),
                     _ => panic!("unexpected controls {controls:?}"),
                 };
@@ -1665,11 +1670,15 @@ mod tests {
         let frame = rect_on_screen(app, panel);
         assert_inside(frame, screen);
         assert_eq!(frame.width(), 560.0);
-        let top = ((screen.height() - template_surfaces::CONTROLS_HEIGHT_PX) / 2.0)
-            .max(screen.height() * 0.01);
+        let dense = (1072..=1275).contains(&size.y);
+        let tallest = if dense { 1050. } else { 1250. };
+        let top = ((screen.height() - tallest) / 2.0).max(screen.height() * 0.01);
         assert_eq!(frame.min.y, top.round());
         assert!(frame.height() <= screen.height() * 0.98 + 1.0);
-        if tab == "Controls" && size.y == 1800 {
+        let bindings = tab == "Controls";
+        if bindings && dense {
+            assert_eq!(frame.height(), template_surfaces::DENSE_CONTROLS_HEIGHT_PX);
+        } else if bindings && size.y >= 1276 {
             assert_eq!(frame.height(), template_surfaces::CONTROLS_HEIGHT_PX);
         }
         let content = rect_on_screen(app, body);
@@ -1706,13 +1715,14 @@ mod tests {
             let visible = assert_whole_rows(app, viewport, footer, gap);
             if tab == "Controls" {
                 assert_eq!(rows.len(), 21);
+                assert_eq!(rect_on_screen(app, rows[20]).height(), 44.);
                 assert_eq!(
                     visible,
                     match size.y {
                         400 => 4,
                         720 => 9,
-                        1080 => 17,
-                        1800 => 21,
+                        1071 => 16,
+                        1072.. => 21,
                         _ => unreachable!(),
                     }
                 );
@@ -1726,12 +1736,18 @@ mod tests {
             );
             rows
         };
-        assert_column_gaps(app, rows, gap);
+        let (row_gap, binding_height) = if bindings && dense {
+            (6., 32.)
+        } else {
+            (gap, 36.)
+        };
+        assert_column_gaps(app, rows, row_gap);
+        assert!(LIFT_PX + FOCUS_RING_PX + FOCUS_RING_OFFSET_PX <= row_gap + 1.);
         assert_eq!(
             rect_on_screen(app, rows[0]).min.y - tab_line.max.y,
             2.0 * gap
         );
-        assert_settings_rows(app, rows, gap);
+        assert_settings_rows(app, rows, gap, binding_height);
         children_of(app, tabs)
             .iter()
             .map(|&hit| rect_on_screen(app, hit))
@@ -1820,11 +1836,41 @@ mod tests {
         }
     }
 
+    fn assert_dense_note(app: &mut App, window: Entity) {
+        use crate::camera::wheel_tests::wheel_over;
+        use bevy::input::mouse::MouseScrollUnit::Pixel;
+
+        let apply = settings_button(app, "Apply");
+        let footer = parent(app, apply);
+        let body = parent(app, footer);
+        let panel = parent(app, body);
+        let note = children_of(app, panel)[1];
+        let viewport = children_of(app, body)[1];
+        let list = children_of(app, viewport)[0];
+        let rows = children_of(app, list).to_vec();
+        app.world_mut().get_mut::<Text>(note).unwrap().0 = "Binding changed".into();
+        app.update();
+        let view = rect_on_screen(app, viewport);
+        assert_eq!(rect_on_screen(app, rows[1]).min.y, view.min.y);
+        assert_inside(rect_on_screen(app, rows[20]), view);
+        wheel_over(app, window, viewport, Pixel, 10000.);
+        let view = rect_on_screen(app, viewport);
+        assert_eq!(rect_on_screen(app, panel).min.y, 15.);
+        assert_eq!(rect_on_screen(app, rows[0]).height(), 32.);
+        assert_column_gaps(app, &rows, 6.);
+        assert_eq!(rect_on_screen(app, rows[20]).min.y, view.max.y);
+        assert_eq!(children_of(app, footer).len(), 3);
+        app.world_mut().get_mut::<Text>(note).unwrap().0.clear();
+        app.update();
+        assert_eq!(assert_whole_rows(app, viewport, footer, 12.), 21);
+    }
+
     const TALL: UVec2 = UVec2::new(3200, 1800);
 
     #[test]
     fn settings_tabs_fit_at_both_spacings() {
-        for size in [SCREEN, SMALL_SCREEN, UVec2::new(1920, 1080), TALL] {
+        let boundaries = [1071, 1072, 1080, 1275, 1276].map(|height| UVec2::new(1920, height));
+        for size in [SCREEN, SMALL_SCREEN, TALL].into_iter().chain(boundaries) {
             let (inset, gap) = if size == SMALL_SCREEN {
                 (16., 8.)
             } else {
@@ -1842,6 +1888,9 @@ mod tests {
                 );
                 if matches!(tab, "Controls" | "Game") {
                     assert_scrolling(&mut app, window, gap);
+                }
+                if tab == "Controls" && size.y == 1080 {
+                    assert_dense_note(&mut app, window);
                 }
             }
             let scratch = Scratch::new("settings-long-game");
