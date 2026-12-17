@@ -600,9 +600,11 @@ mod tests {
     use super::*;
     use crate::{
         home::{
+            cards::FreeUseLater,
             hud::{FlyQueue, HomeHud},
             hud_alerts::HomeAlerts,
             hud_model::{Alert, AlertKind},
+            input::PreviousSpeed,
             layout::Place,
             pick::HomeSelection,
             reach_tick,
@@ -956,6 +958,9 @@ mod tests {
         flight.stops.push_back(Place::Cradle);
         flight.next_in_ms = 60_000;
         world.insert_resource(HomeMode::Preview);
+        // Space would go back to a speed that the loaded Month has not unlocked.
+        world.resource_mut::<PreviousSpeed>().0 = HomeSpeed::Three;
+        world.resource_mut::<FreeUseLater>().0 = true;
 
         load(&mut app, FIRST);
         let world = app.world();
@@ -963,6 +968,8 @@ mod tests {
         assert_eq!(*world.resource::<HomeSelection>(), HomeSelection::default());
         assert!(world.resource::<FlyQueue>().stops.is_empty());
         assert_eq!(*world.resource::<HomeMode>(), HomeMode::Live);
+        assert_eq!(world.resource::<PreviousSpeed>().0, HomeSpeed::One);
+        assert!(!world.resource::<FreeUseLater>().0);
     }
 
     #[test]
