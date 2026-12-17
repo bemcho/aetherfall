@@ -2417,7 +2417,8 @@ mod tests {
                 let line = run.bounds.translate(rect.min);
                 if line.max.y > strip.min.y && line.min.y < strip.max.y {
                     hidden = Some((entity, run.bounds));
-                    let start = Vec2::new(line.center().x, line.min.y + 0.5);
+                    // Lines overlap by 2 px, above the ink of the lower one.
+                    let start = Vec2::new(line.center().x, line.min.y + 2.5);
                     assert!(!clip.contains_point(start), "{line:?} in {strip:?}");
                 }
             }

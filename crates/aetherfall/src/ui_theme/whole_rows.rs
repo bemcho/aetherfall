@@ -136,16 +136,24 @@ pub(crate) fn cut_ink_at_fade(
             let top = at.translation.y + rect.min.y;
             if top >= edge {
                 *clip = CalculatedClip::FullyClipped;
-            } else if let Some(run) = layout
+            } else if let Some(cut) = layout
                 .run_geometry
                 .iter()
                 .find(|run| top + run.bounds.max.y > edge)
             {
-                rect.max.y = rect.min.y + run.bounds.min.y;
-                *clip = if rect.is_empty() {
-                    CalculatedClip::FullyClipped
-                } else {
-                    clip.with_rect(rect, at)
+                // Lines may overlap, so the last complete line ends below the top of the cut one.
+                let last_complete_end = layout
+                    .run_geometry
+                    .iter()
+                    .filter(|run| run.bounds.center().y < cut.bounds.min.y)
+                    .map(|run| run.bounds.max.y)
+                    .reduce(f32::max);
+                *clip = match last_complete_end {
+                    Some(end) => {
+                        rect.max.y = rect.min.y + end;
+                        clip.with_rect(rect, at)
+                    }
+                    None => CalculatedClip::FullyClipped,
                 };
             }
         }
