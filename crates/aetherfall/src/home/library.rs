@@ -2257,13 +2257,21 @@ mod panel_tests {
             assert_eq!(strip.min.x, viewport.min.x);
             near(rect_on_screen(app, fade).height(), 28.);
             assert!(physical_rect(app, sign).center().distance(strip.center()) <= 1.);
-            // Lines of one text overlap by 2 px, above the ink of the lower one.
-            let ink_top = 2.5 / view.inverse_scale_factor;
-            for (part, line) in text_lines(app, body) {
+            let lines = text_lines(app, body);
+            for &(part, line) in &lines {
                 let clip = app.world().get::<CalculatedClip>(part).unwrap();
                 let shows = |y| clip.contains_point(Vec2::new(line.center().x, y));
                 if line.max.y > strip.min.y && line.min.y < strip.max.y {
-                    assert!(!shows(line.min.y + ink_top), "{line:?} in {strip:?}");
+                    // The line above may overlap this one and stays whole.
+                    let start = lines
+                        .iter()
+                        .filter(|(text, above)| *text == part && above.center().y < line.min.y)
+                        .map(|(_, above)| above.max.y)
+                        .fold(line.min.y, f32::max);
+                    let in_strip = line.intersect(strip).center().y;
+                    for y in [start + 0.5, line.center().y, in_strip] {
+                        assert!(!shows(y), "{line:?} in {strip:?} at {y}");
+                    }
                 } else if line.min.y >= viewport.min.y && line.max.y <= strip.min.y {
                     let ink = line.intersect(physical_rect(app, part));
                     assert!(shows(ink.min.y + 0.5), "{line:?} above {strip:?}");
@@ -2363,6 +2371,11 @@ mod panel_tests {
                 check_column_positions(&app, shelf, page);
                 let shelf_more = check_fade(&app, shelf);
                 let more = check_fade(&app, page);
+                if width == 1920 {
+                    assert!(!shelf_more);
+                } else {
+                    assert!(more);
+                }
                 if scale == 1. {
                     assert_eq!(shelf_more, height == 400);
                     assert_eq!(more, height < 1080);
@@ -2411,6 +2424,9 @@ mod panel_tests {
         assert!(!check_fade(&app, page));
         click_the_toggle(&mut app);
         assert!(check_fade(&app, page));
+        click_the_toggle(&mut app);
+        assert!(!check_fade(&app, page));
+        click_the_toggle(&mut app);
         scroll_to_end(&mut app, page);
         click_the_toggle(&mut app);
         assert!(!check_fade(&app, page));
