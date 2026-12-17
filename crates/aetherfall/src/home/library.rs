@@ -40,7 +40,7 @@ use crate::{
     args::Flags,
     ui_feedback::{Interactive, Skin},
     ui_theme::{
-        CARD_INSET_PX, DIALOG_INSET_PX, PILL_RADIUS, SECTION_GAP_PX, SURFACE_BORDER_PX,
+        CARD_INSET_PX, DIALOG_INSET_PX, FirstLine, PILL_RADIUS, SECTION_GAP_PX, SURFACE_BORDER_PX,
         TITLE_TEXT_GAP_PX, UiFont, UiTheme, whole_rows,
     },
     widgets::{self, Draggable, TextStyle, WindowHeader},
@@ -309,7 +309,7 @@ fn spawn_leads_card(commands: &mut Commands, look: &CardLook, card: LeadsCard) {
         width: Val::Px(CARD_WIDTH_PX),
         max_height: percent(DIALOG_MAX_PERCENT),
         max_width: Val::Percent(DIALOG_MAX_PERCENT),
-        padding: UiRect::all(px(DIALOG_INSET_PX)),
+        padding: FirstLine::TITLE.padding(DIALOG_INSET_PX),
         ..widgets::action_column()
     };
     let root = commands
@@ -2148,6 +2148,55 @@ mod panel_tests {
             let above = rect_on_screen(app, pair[0]);
             let below = rect_on_screen(app, pair[1]);
             near(below.min.y - above.max.y, gap);
+        }
+    }
+
+    #[test]
+    fn trial_and_library_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, WindowInsets, face, parts};
+        for (size, scale) in WINDOW_VIEWS {
+            let pack = test_pack();
+            let mut app = layout_app(at_the_trial(pack.clone()), pack, size);
+            app.insert_resource(bevy::ui::UiScale(scale));
+            app.update();
+            app.update();
+            let panel = only::<LeadsCard>(&mut app);
+            let scroll = only::<ScrollArea>(&mut app);
+            let pick = all::<PickButton>(&mut app)[0];
+            WindowCase {
+                name: "Trial",
+                panel,
+                first: parts(&app, panel)[0],
+                content: parts(&app, parent_of(&app, pick))[1],
+                actions: face(&app, pick),
+                last: *parts(&app, scroll).last().unwrap(),
+            }
+            .check(&mut app, &[scroll]);
+
+            click(&mut app, pick);
+            app.update();
+            let scroll = only::<ScrollArea>(&mut app);
+            let close = only::<CloseLeads>(&mut app);
+            let button = face(&app, close);
+            WindowCase {
+                name: "Trial after picking",
+                panel,
+                first: parts(&app, panel)[0],
+                content: *parts(&app, scroll).last().unwrap(),
+                actions: button,
+                last: button,
+            }
+            .check(&mut app, &[scroll]);
+
+            let mut app = layout_app(after_the_proof(test_pack()), test_pack(), size);
+            app.insert_resource(bevy::ui::UiScale(scale));
+            open_on_the_proved_card(&mut app);
+            app.update();
+            let panel = only::<LibraryPanel>(&mut app);
+            let close = only::<CloseLibrary>(&mut app);
+            let shelf = only::<LibraryShelf>(&mut app);
+            let page = only::<LibraryPage>(&mut app);
+            WindowInsets::header(&app, "Library", panel, close).check(&mut app, &[shelf, page]);
         }
     }
 

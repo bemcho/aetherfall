@@ -773,7 +773,9 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, theme: &UiTheme, view: &news::
                 });
             header
                 .spawn(widgets::secondary_button(theme, &view.close, NewsClose))
-                .observe(on_news_close);
+                .observe(on_news_close)
+                .entry::<Node>()
+                .and_modify(|mut node| node.align_self = AlignSelf::Start);
         });
 }
 
@@ -1541,6 +1543,19 @@ mod tests {
         let window = app.world().get::<Window>(screen).unwrap();
         assert_eq!(window.physical_size(), size);
         (app, scratch)
+    }
+
+    #[test]
+    fn news_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowInsets};
+        for (size, scale) in WINDOW_VIEWS {
+            let (mut app, _scratch) =
+                layout_digest(SourceSet::World, &WORLD_FIXTURE_IDS, size, scale);
+            let panel = single_marked::<NewsPanel>(&mut app);
+            let close = single_marked::<NewsClose>(&mut app);
+            let scroll = single_marked::<NewsScroll>(&mut app);
+            WindowInsets::header(&app, "News", panel, close).check(&mut app, &[scroll]);
+        }
     }
 
     fn marked_rect<M: Component>(app: &mut App) -> Rect {
