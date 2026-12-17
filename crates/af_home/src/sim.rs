@@ -9,7 +9,7 @@ use crate::{
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
     question,
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
-    summary::{self, Summary},
+    summary::{self, Aim, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
     weighing,
@@ -272,6 +272,7 @@ impl HomeSim {
             self.events.push(HomeEvent::PromptOpened(Prompt::StartCard));
         }
         // Dawn item 2 (HA 3.15): M17's event calls go before the Echo, which comes last.
+        events::pending_at_dawn(&mut self.state, &self.data, &mut self.events);
         events::benches_back_at_dawn(&mut self.state, &mut self.events);
         covenant::echo_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
@@ -360,6 +361,10 @@ impl HomeSim {
     /// The whole Aether the purse Aim asks for now (HA 3.12).
     pub fn purse_target(&self) -> i64 {
         summary::purse_target(&self.state, &self.data)
+    }
+    /// What each Aim asks for now, in the order the cards show them (HA 3.12).
+    pub fn aim_targets(&self) -> Vec<(Aim, i64)> {
+        summary::aim_targets(&self.state, &self.data)
     }
     /// Whether Season Tables shortens the jobs started now (HA 3.9).
     pub fn tables_in_effect(&self) -> bool {

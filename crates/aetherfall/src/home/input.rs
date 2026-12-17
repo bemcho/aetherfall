@@ -26,11 +26,12 @@ use super::{
     cards::{CallBanner, OpenTenderCard, go_to_the_weighing},
     driver::{HomeGame, HomeLook, HomeReplay, HomeSpeed, HomeSystems},
     hud::enter_begins,
+    hud_alerts::SELECTION_WINDOW,
     layout::{Place, TableLayout},
     pick::{HomeSelection, is_click, place_at, table_point},
     scene::{on_the_case_at_the_hall, show_armed_plots, show_selected_halls},
-    tree_wall::TreeWallOpen,
-    ui_toggle::home_ui_shown,
+    tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
+    ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
 };
 
 #[derive(Resource)]
@@ -309,12 +310,15 @@ fn go_to_the_weighing_on_a_cradle_click(
 }
 
 /// A left click on the tree-wall board opens its panel, and a second click closes it (M10 Task
-/// 11). A click spent on the Tender card does neither.
+/// 11). A click on the board of a panel the player put away brings it back in full. A click spent on
+/// the Tender card does none of these.
 fn toggle_tree_wall_on_click(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     look: Res<HomeLook>,
     gesture: Res<LeftGesture>,
+    in_full: WindowsInFull,
     mut open: ResMut<TreeWallOpen>,
+    mut commands: Commands,
 ) {
     let Some(click) = gesture.finished_click() else {
         return;
@@ -326,18 +330,23 @@ fn toggle_tree_wall_on_click(
         return;
     };
     if place_under(camera, eye, click, &look.table) == Some(Place::TreeWall) {
-        open.0 = !open.0;
+        open.0 = !open.0 || !in_full.shows(TREE_WALL_WINDOW);
+        if open.0 {
+            commands.trigger(OpenInFull(TREE_WALL_WINDOW));
+        }
     }
 }
 
 /// A finished click selects the place under it; a finished drag selects the Bench halls in its
-/// box (V2 L1336, L1342). Without a home camera nothing is under the pointer.
+/// box (V2 L1336, L1342). Without a home camera nothing is under the pointer. What the player
+/// selects shows in full.
 fn select_on_release(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     look: Res<HomeLook>,
     gesture: Res<LeftGesture>,
     replay: Option<Res<HomeReplay>>,
     mut selection: ResMut<HomeSelection>,
+    mut commands: Commands,
 ) {
     let Some((press, release)) = gesture.finished() else {
         return;
@@ -353,6 +362,9 @@ fn select_on_release(
             view.and_then(|(camera, eye)| table_point_under(camera, eye, point.into(), &look.table))
         },
     );
+    if !gesture.spent && *selection != HomeSelection::default() {
+        commands.trigger(OpenInFull(SELECTION_WINDOW));
+    }
 }
 
 /// B arms the shelf tool. B is not a settings action: Home reads the key itself, as it reads
@@ -575,6 +587,7 @@ mod tests {
             live_home_app, reach_tick,
             scene::{CaseSpot, HallView, PLACE_GREY, PlotOutline, SELECTED_HALL, case_point},
             tree_wall::TreeCard,
+            ui_toggle::fixtures::{Showing, put_away, showing},
             views::{ShelfLabel, ShelfProp},
         },
         tests::{Scratch, key, launch_app_with, mouse, tap},
@@ -752,6 +765,41 @@ mod tests {
         assert!(open(&app));
         left_drag(&mut app, window, board, board);
         assert!(!open(&app));
+    }
+
+    #[test]
+    fn a_click_on_the_board_of_a_put_away_tree_wall_shows_it_in_full() {
+        let scratch = Scratch::new("home-click-put-away-wall");
+        let (mut app, window) = viewed_live_home(&scratch);
+        let centre = app
+            .world()
+            .resource::<HomeLook>()
+            .table
+            .place_box(Place::TreeWall)
+            .centre_m;
+        let board = screen_point(&mut app, centre);
+        left_drag(&mut app, window, board, board);
+        for away in [Showing::Minimized, Showing::Hidden] {
+            put_away(&mut app, "tree_wall", away);
+            left_drag(&mut app, window, board, board);
+            app.update();
+            assert_eq!(showing(&mut app, "tree_wall"), Showing::InFull);
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_hall_shows_the_put_away_selection_in_full() {
+        let scratch = Scratch::new("home-click-put-away-selection");
+        let (mut app, window) = viewed_live_home(&scratch);
+        let hall = hall_screen_point(&mut app, 0);
+        left_drag(&mut app, window, hall, hall);
+        app.update();
+        for away in [Showing::Minimized, Showing::Hidden] {
+            put_away(&mut app, "selection", away);
+            left_drag(&mut app, window, hall, hall);
+            app.update();
+            assert_eq!(showing(&mut app, "selection"), Showing::InFull);
+        }
     }
 
     #[test]

@@ -2,17 +2,27 @@ use crate::{
     command::{HomeEvent, HomeRefusal},
     covenant,
     data::HomeData,
-    ledger::HomeState,
+    events::Pending,
+    ledger::{HomeState, Ledger},
 };
 use af_sim::fixed::{Aether60, aether};
 
-/// The base glean plus every built use's glean; built uses add up (V2 L1546, H28).
+/// The base glean, every built use's glean and every income an event still holds; they add up
+/// (V2 L1546, H28).
 pub fn income_per_day(state: &HomeState, data: &HomeData) -> Aether60 {
     let base = aether(data.income.glean_per_day_aether.into());
     let gleaned_by_uses: Aether60 = covenant::built_effects(state, data)
         .map(|effect| aether(effect.glean_per_day.into()))
         .sum();
-    base + gleaned_by_uses
+    base + gleaned_by_uses + held_by_events(&state.ledger)
+}
+
+fn held_by_events(ledger: &Ledger) -> Aether60 {
+    let held = ledger.pending.iter().map(|effect| match *effect {
+        Pending::Income { aether_per_day, .. } => aether(aether_per_day.into()),
+        Pending::Measure { .. } => 0,
+    });
+    held.sum()
 }
 
 pub(crate) fn bank_at_dusk(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
