@@ -1809,22 +1809,24 @@ mod tests {
     }
 
     #[test]
-    fn the_sign_is_gone_at_the_end_at_a_fractional_ui_scale() {
-        let scratch = Scratch::new("settings-scale");
-        let (mut app, window) = settings_layout(&scratch, FULL_HD);
-        app.insert_resource(UiScale(1.75));
-        for _ in 0..3 {
-            tap(&mut app, KeyCode::Tab);
+    fn the_sign_is_gone_at_the_end_at_fractional_ui_scales() {
+        for scale in [1.25, 1.75] {
+            let scratch = Scratch::new("settings-scale");
+            let (mut app, window) = settings_layout(&scratch, FULL_HD);
+            app.insert_resource(UiScale(scale));
+            for _ in 0..3 {
+                tap(&mut app, KeyCode::Tab);
+            }
+            let tab = settings_button(&mut app, "Controls");
+            let body = parent(&app, parent(&app, tab));
+            let [_, view, footer] = *children_of(&app, body) else {
+                panic!("Controls scrolls");
+            };
+            let sign = more_below_sign(&app, footer);
+            assert!(is_shown(&app, sign), "{scale}: more lies below");
+            wheel_past_the_end(&mut app, window, view);
+            assert!(!is_shown(&app, sign), "{scale}: the end");
         }
-        let tab = settings_button(&mut app, "Controls");
-        let body = parent(&app, parent(&app, tab));
-        let [_, view, footer] = *children_of(&app, body) else {
-            panic!("Controls scrolls");
-        };
-        let sign = more_below_sign(&app, footer);
-        assert!(is_shown(&app, sign));
-        wheel_past_the_end(&mut app, window, view);
-        assert!(!is_shown(&app, sign));
     }
 
     fn visible_control(app: &App, body: Entity, index: usize) -> Entity {
