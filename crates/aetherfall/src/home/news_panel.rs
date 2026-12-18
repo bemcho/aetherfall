@@ -1040,9 +1040,7 @@ mod tests {
     use af_news::cache::write;
     use af_news::date::iso_date;
     use af_news::parse::NewsItem;
-    use bevy::camera::visibility::VisibilityPlugin;
     use bevy::input::ButtonState;
-    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
     use bevy::picking::hover::HoverMap;
     use bevy::text::FontSource;
     use gt_settings::SettingsOpen;
@@ -1050,6 +1048,7 @@ mod tests {
     use super::*;
     use crate::home::escape;
     use crate::home::library::{LibraryPanel, OpenLibrary};
+    use crate::home::tests::add_headless_visibility;
     use crate::home::ui_toggle::fixtures::{Showing, put_away, showing};
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, base_app, key, launch_app_with, tap};
@@ -2479,7 +2478,7 @@ mod tests {
     fn only_the_topmost_surface_gets_the_wheel() {
         use MouseScrollUnit::{Line, Pixel};
 
-        let (mut app, _scratch) = launched_on_the_news_with("scroll", add_headless_visibility);
+        let (mut app, _scratch) = launched_on_the_news_with("scroll", add_scroll_visibility);
         let (window, column) = scroll_fixture(&mut app);
         let panel = panel_root(&mut app);
         let link = open_links(&mut app).remove(0);
@@ -2519,10 +2518,10 @@ mod tests {
         assert!(camera_distance(&mut app) < before, "the world still zooms");
     }
 
-    fn add_headless_visibility(app: &mut App) {
-        app.init_resource::<HoverMap>()
-            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
-            .add_plugins(VisibilityPlugin);
+    /// The shared headless visibility, with the hover map the wheel tests read.
+    fn add_scroll_visibility(app: &mut App) {
+        app.init_resource::<HoverMap>();
+        add_headless_visibility(app);
     }
 
     fn scroll_fixture(app: &mut App) -> (Entity, Entity) {
@@ -2541,8 +2540,7 @@ mod tests {
 
     #[test]
     fn the_wheel_leaves_a_hidden_panel_where_it_was() {
-        let (mut app, _scratch) =
-            launched_on_the_news_with("hidden-scroll", add_headless_visibility);
+        let (mut app, _scratch) = launched_on_the_news_with("hidden-scroll", add_scroll_visibility);
         let (window, column) = scroll_fixture(&mut app);
         wheel_over(&mut app, window, column, MouseScrollUnit::Line, -3.0);
         let before = scroll_of(&app, column);

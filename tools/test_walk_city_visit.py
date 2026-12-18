@@ -108,6 +108,9 @@ def view_colour(name):
     return (50 * view_number % 256, 60, 90)
 
 
+CHIP_FILL = (33, 42, 52)
+
+
 def capture(name, index):
     path = out / f"{tag}-{name}.png"
     size = (1920, 1080) if mode == "wrong-size" and name.endswith("40m") else (1280, 720)
@@ -129,13 +132,24 @@ def capture(name, index):
         }
         if blocks_shown.get(name):
             frame.paste(block, (100, 100, 400, 300))
-        # The name chips: the theme's chip fill, 10,000 pixels under the key hint. L takes them away.
-        chips_shown = {
-            "city-opening": mode != "no-names",
-            "city-opening-names-off": mode == "names-stay",
-        }
-        if chips_shown.get(name):
-            frame.paste((33, 42, 52), (500, 300, 600, 400))
+        # The name chips: the theme's chip fill, 76x24 px each in a grid, thirteen of them, in every
+        # picture of the opening view but the one with L pressed, which takes them away. "The
+        # Roots", a district label that L leaves, and the things that are not name chips but have
+        # the chip fill in the real pictures (the key hint, the lower edge of the news chip, the
+        # rim of the old Library button) stand in all of the opening pictures.
+        if name.startswith("city-opening"):
+            for box in ((61, 624, 143, 648), (17, 17, 507, 58), (504, 53, 774, 62), (448, 191, 510, 195)):
+                frame.paste(CHIP_FILL, box)
+            names_shown = {"no-names": 0, "twelve-names": 12, "one-slab": 0}.get(mode, 13)
+            if name == "city-opening-names-off":
+                names_shown = 13 if mode == "names-stay" else 0
+            for slot in range(names_shown):
+                left, top = 20 + slot % 7 * 170, 100 + slot // 7 * 80
+                frame.paste(CHIP_FILL, (left, top, left + 76, top + 24))
+            # One slab of the fill, 500x200 px, in place of the names: its 100,000 pixels would pass
+            # a count of pixels, and it is no chip.
+            if mode == "one-slab" and name != "city-opening-names-off":
+                frame.paste(CHIP_FILL, (500, 300, 1000, 500))
         frame.save(path)
     newer(path, index - 1 if mode == "stale" and name.endswith("40m") else index)
 
@@ -430,10 +444,15 @@ class NewRockCityWalkTest(unittest.TestCase):
                     self.assertIn("F4 did not give the original light back from", run.stderr)
                     self.assertRegex(run.stderr, r"-city-(opening|222m)\.png to .*-original-again\.png")
 
-    def test_fails_unless_l_took_the_place_names_away(self):
-        for mode, diagnostic in (
-            ("no-names", "The place names are not in the opening picture"),
-            ("names-stay", "L did not take the place names away"),
+    def test_fails_unless_all_thirteen_place_names_stand_and_l_took_them_away(self):
+        diagnostic = "The place names are not all there, or L did not take them all away"
+        # The opening picture holds the names and the district label "The Roots": the counts are
+        # chips in the picture with the names, and chips in the one with L pressed.
+        for mode, counts in (
+            ("no-names", r"1 chips in .*-city-opening\.png, 1 in .*-city-opening-names-off\.png"),
+            ("twelve-names", r"13 chips in .*-city-opening\.png, 1 in .*-city-opening-names-off\.png"),
+            ("names-stay", r"14 chips in .*-city-opening\.png, 14 in .*-city-opening-names-off\.png"),
+            ("one-slab", r"1 chips in .*-city-opening\.png, 1 in .*-city-opening-names-off\.png"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):
@@ -441,6 +460,7 @@ class NewRockCityWalkTest(unittest.TestCase):
                 run = self.run_walk(mode)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
+                self.assertRegex(run.stderr, counts)
 
     def test_refuses_to_run_without_the_city_or_outside_the_queue(self):
         run = self.run_walk(AETHERFALL_CITY_WALK_DIR=str(self.city / "not-there"))

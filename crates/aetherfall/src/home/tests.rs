@@ -22,7 +22,7 @@ use bevy::{
     window::{PrimaryWindow, WindowResolution},
 };
 use gt_camera::OrbitCamera;
-use gt_settings::{OpenSettings, PauseMenu, PausePage, SettingsOpen};
+use gt_settings::{Dialog, OpenSettings, PauseMenu, PausePage, SettingsOpen};
 
 use super::{
     BELOW_TOP_ROW_PX, HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, PREVIEW_TO_HOME, TO_BATTLE,
@@ -466,6 +466,38 @@ fn original_lighting() -> (u32, Color) {
 pub(super) fn add_headless_visibility(app: &mut App) {
     app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
         .add_plugins(VisibilityPlugin);
+}
+
+/// Runs `frames` frames.
+pub(super) fn run(app: &mut App, frames: usize) {
+    for _ in 0..frames {
+        app.update();
+    }
+}
+
+/// Home after its first frames, with the clock stopped so that only the keys change it.
+pub(super) fn settled(mut app: App) -> App {
+    run(&mut app, 10);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    app.update();
+    app
+}
+
+/// The gates that are shut now, among a dialog, the Pause menu and Settings.
+pub(super) fn shut_gates(app: &mut App) -> Vec<&'static str> {
+    let world = app.world_mut();
+    let dialog_open = world.query::<&Dialog>().iter(world).next().is_some();
+    let paused = world
+        .get_resource::<State<MatchPhase>>()
+        .is_some_and(|phase| *phase.get() != MatchPhase::Running);
+    [
+        (dialog_open, "dialog"),
+        (paused, "pause"),
+        (world.contains_resource::<SettingsOpen>(), "settings"),
+    ]
+    .into_iter()
+    .filter_map(|(shut, gate)| shut.then_some(gate))
+    .collect()
 }
 
 fn assert_glow(app: &mut App, visible: bool, strength: f32) -> [AssetId<StandardMaterial>; 2] {

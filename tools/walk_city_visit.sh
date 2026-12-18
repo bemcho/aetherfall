@@ -10,14 +10,16 @@
 # their Original picture by no more than still noise and a margin (LIGHT_RETURN_MEAN_MAX below).
 # Step 2c adds the place names over the new city (L shows and hides them, owner decision 2026-12-18).
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
-# "New Rock City shown: 190 parts". Its first seven pictures are the opening view (970 m) with the names,
-# the opening view with L pressed (the names off, L pressed again before the next), 222 m, 40 m,
-# 2,400 m, the 2,400 m view again with F2 pressed (the five district blocks and their labels off)
-# and one orbit (F2 pressed again before it), at 1280x720, the game window's settings default (the walker's -S sizes
-# the display, not the window, as in walk_rock_preview.sh). Look at them: the new city stands under the same sky, the
-# old slab, boxes, labels and people are gone, the thirteen names stand over their buildings, and nothing of it is half drawn.
+# "New Rock City shown: 190 parts". It takes fifteen pictures at 1280x720, the game window's settings
+# default (the walker's -S sizes the display, not the window, as in walk_rock_preview.sh): the opening
+# view (970 m) with the names, the opening view with L pressed (the names off; L is pressed again before
+# the next picture) and the three lights of the opening view (-dawn, -night, -original-again), 222 m
+# and its three lights, 40 m and its Dawn, 2,400 m, the 2,400 m view again with F2 pressed (the five
+# district blocks and their labels off; F2 is pressed again before the next), one orbit and its Dawn.
+# Look at them: the new city stands under the same sky, the old slab, boxes, labels and people are
+# gone, the thirteen names stand over their buildings, and nothing of it is half drawn.
 # Run 2 starts on live Home with the city folder, without --rock-city, and presses F3: the Home
-# loading cover goes up for the preview and must stay until the new city is shown (one picture).
+# loading cover goes up for the preview and must stay until the new city is shown (city-preview).
 # Then, as in run 1 (pointer at 640:360, same scroll counts from the 970 m start), the wheel goes in
 # to 222 m and on to 40 m, out to the 2,400 m stop, and a right-drag orbits (city-preview-222m,
 # -40m, -2400m, -orbit). Run 2 fails unless each of those pictures differs clearly from the one
@@ -32,14 +34,21 @@
 # 2,400 m picture and the F2 picture, so the blocks are the pixels that changed strongly (the
 # district blocks fill about 87,000 pixels at 1280x720). The check counts them (DISTRICT_* below),
 # and does not depend on the colour of the blocks, which the sunset fog changes.
-# Run 1 also fails unless the name chips are gone from the L picture. The chips are the Chip
-# surface of the game's theme (a fill from 26303b at the top to 1d252e at the bottom), so they are
-# counted in the part of the picture under the key hint and the news chip (rows 70 and down) as
-# pixels with red 26..40, green 35..49, blue 44..60 and blue 14..24 above red (the district blocks
-# are grey, blue = red). Measured in the 1280x720 pictures of walk-city-missing.4CALaf (old city,
-# 13 chips under row 70: 18,701 such pixels, about 1,440 a chip) and walk-city-visit.pNMEqT (new
-# city before the names: 1,537, the district labels). The walk wants at least 8,000 with the names
-# shown (about six chips) and a quarter of that count at most with L pressed.
+# Run 1 also fails unless all thirteen place names stand in the opening picture and L took them
+# away. A name is a chip: a rectangle of the Chip surface of the game's theme (a fill from 26303b at
+# the top to 1d252e at the bottom, the district blocks are grey, blue = red), so the walk counts the
+# chip-sized connected blobs of that fill in the whole picture (CHIP_* below) and wants the picture
+# with the names to hold thirteen more of them than the picture with L pressed. A pixel count
+# passed batch 5 with six names missing (seven chips clear 8,000 pixels). The blobs count chips, so
+# one missing name fails it whatever the others cover. It does not see which building a name stands
+# over, nor a name's words: look at the picture.
+# Measured in the 1280x720 pictures of batch 5 (verify 487517b7, walk-city-visit.LFHqEW and
+# walk-city-missing.8KsJuv): the opening picture holds eight chip blobs (seven names and the district
+# label "The Roots"), the L picture one (The Roots), the old-city picture thirteen (the old
+# labels; the Library there is a button with another fill). A chip is 52 to 114 px wide and 24 or 25
+# high, 957 to 2,045 px of fill. The blobs that are no chip: the key hint (490x41 px, and with its
+# three lines it is the same size or less), the news chip's lower edge (270x9) and the rim of the old
+# Library button (62x4). So a chip blob is 44 to 130 px wide and 20 to 30 px high.
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
 set -eu
 
@@ -165,18 +174,16 @@ DISTRICT_CHANNEL_CHANGE_MIN = 12
 DISTRICT_PIXELS_CHANGED_MIN = 40_000
 DISTRICT_PIXELS_CHANGED_MAX = 200_000
 DISTRICT_REST_CHANGE_MEAN_MAX = 1.0
-# The Chip surface of the theme, as the game draws it (see the header), under the key hint and the
-# news chip: the name chips are every pixel inside these bands.
-CHIP_ROWS_FROM = 70
+# The Chip surface of the theme, as the game draws it (see the header): the pixels inside these
+# bands are chip fill, and a chip is a blob of them of this size. Measured, see the header.
 CHIP_RED = (26, 40)
 CHIP_GREEN = (35, 49)
 CHIP_BLUE = (44, 60)
 CHIP_BLUE_OVER_RED = (14, 24)
-# The thirteen names make about 18,000 such pixels (about 1,440 a chip) and the district labels
-# about 1,500; the walk wants at least this many with the names shown, and a quarter of what it
-# counted at most with L pressed.
-CHIP_PIXELS_SHOWN_MIN = 8_000
-CHIP_PIXELS_LEFT_DIVISOR = 4
+CHIP_WIDTH_PX = (44, 130)
+CHIP_HEIGHT_PX = (20, 30)
+# The names of the plan: the picture with them holds this many chips more than the one without.
+PLACE_NAMES = 13
 # A view that moved: the mean absolute difference of two pictures, over all pixels and the three
 # channels (0..255). Measured on run 1's pictures at 1280x720 in walk-city-visit.NEuI4s and
 # walk-city-visit.pNMEqT: opening to 222 m 53.2 and 53.1, 2,400 m to orbit 36.2 and 36.3 (222 m to
@@ -282,28 +289,51 @@ def within(band, low_high):
     return band.point(lambda value: 255 if low <= value <= high else 0)
 
 
-def chip_pixels(frame):
-    below_the_hints = frame.crop((0, CHIP_ROWS_FROM, SIZE[0], SIZE[1]))
-    red, green, blue = below_the_hints.split()
+def chip_fill(frame):
+    red, green, blue = frame.split()
     inside = ImageChops.multiply(within(red, CHIP_RED), within(green, CHIP_GREEN))
     inside = ImageChops.multiply(inside, within(blue, CHIP_BLUE))
     return ImageChops.multiply(
         inside, within(ImageChops.subtract(blue, red), CHIP_BLUE_OVER_RED)
-    ).histogram()[255]
+    )
+
+
+def chip_blobs(frame):
+    """How many connected blobs of chip fill have the size of a chip."""
+    width = SIZE[0]
+    fill = chip_fill(frame).tobytes()
+    unvisited = {index for index, value in enumerate(fill) if value}
+    chips = 0
+    while unvisited:
+        stack = [unvisited.pop()]
+        low_x = high_x = stack[0] % width
+        low_y = high_y = stack[0] // width
+        while stack:
+            index = stack.pop()
+            x, y = index % width, index // width
+            low_x, high_x = min(low_x, x), max(high_x, x)
+            low_y, high_y = min(low_y, y), max(high_y, y)
+            for neighbour in (index - 1, index + 1, index - width, index + width):
+                # A step left from column 0 or right from the last column lands in the next row.
+                if neighbour in unvisited and abs(neighbour % width - x) <= 1:
+                    unvisited.remove(neighbour)
+                    stack.append(neighbour)
+        columns, rows = high_x - low_x + 1, high_y - low_y + 1
+        if (CHIP_WIDTH_PX[0] <= columns <= CHIP_WIDTH_PX[1]
+                and CHIP_HEIGHT_PX[0] <= rows <= CHIP_HEIGHT_PX[1]):
+            chips += 1
+    return chips
 
 
 def check_names_went(directory, tag, frames):
-    shown = chip_pixels(frames["city-opening"])
-    left = chip_pixels(frames["city-opening-names-off"])
-    path = directory / f"{tag}-city-opening-names-off.png"
-    if shown < CHIP_PIXELS_SHOWN_MIN:
+    shown = chip_blobs(frames["city-opening"])
+    left = chip_blobs(frames["city-opening-names-off"])
+    if shown - left < PLACE_NAMES:
         raise ValueError(
-            f"The place names are not in the opening picture: {shown} chip pixels, "
-            f"expected at least {CHIP_PIXELS_SHOWN_MIN}"
-        )
-    if left * CHIP_PIXELS_LEFT_DIVISOR > shown:
-        raise ValueError(
-            f"L did not take the place names away in {path}: {left} chip pixels left of {shown}"
+            f"The place names are not all there, or L did not take them all away: "
+            f"{shown} chips in {directory / f'{tag}-city-opening.png'}, {left} in "
+            f"{directory / f'{tag}-city-opening-names-off.png'}, expected the {PLACE_NAMES} "
+            f"place names to be the difference"
         )
 
 
@@ -409,5 +439,5 @@ visit city-visit "$city_dir" "$city_steps" --rock-city
 visit city-preview "$city_dir" "$preview_steps"
 visit city-missing '' "$missing_steps" --rock-city
 
-printf '%s\n' 'The new Rock City was shown whole (opening, opening with L, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, L took the place names away, F4 changed the light (the opening and 222 m under Original, Dawn, Night and Original again; the 40 m view and the orbit under Dawn), F3 showed it through the cover and the wheel and right-drag moved its view (222 m, 40 m, 2,400 m, orbit), and a run without it showed the old city.' \
+printf '%s\n' 'The new Rock City was shown whole (opening, opening with L, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, all thirteen place names stood and L took them away, F4 changed the light (the opening and 222 m under Original, Dawn, Night and Original again; the 40 m view and the orbit under Dawn), F3 showed it through the cover and the wheel and right-drag moved its view (222 m, 40 m, 2,400 m, orbit), and a run without it showed the old city.' \
     'Look at the pictures: the old slab, boxes, labels and people must be gone under the new city, the thirteen names over their buildings and the five district blocks with their labels shown except in the L and F2 pictures, and under each of the four lights the warm gold lit side, the cool shade, the glow and the sunset haze must look like the painting.'

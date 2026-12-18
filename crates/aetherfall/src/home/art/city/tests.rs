@@ -10,7 +10,7 @@ use super::{
     *,
 };
 use crate::{
-    home::{input::ShelfTool, layout::builtin_table, text::HomeText},
+    home::{input::ShelfTool, layout::builtin_table, tests::run, text::HomeText},
     tests::{Scratch, launch_app_with, tap},
 };
 
@@ -150,12 +150,6 @@ fn placed(app: &mut App) -> Vec<(usize, Entity, Vec3)> {
         .collect();
     placed.sort_by_key(|(number, ..)| *number);
     placed
-}
-
-fn run(app: &mut App, frames: usize) {
-    for _ in 0..frames {
-        app.update();
-    }
 }
 
 #[test]
