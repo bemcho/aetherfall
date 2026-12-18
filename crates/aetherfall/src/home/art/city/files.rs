@@ -23,7 +23,7 @@ const FOLDER_IN_DATA: &str = "city";
 /// Where each part stands, `(east, up, south)` in metres from the city root.
 const PLACEMENT: &str = "threshold/placement.json";
 /// The register of the frozen release: each part's file, size and SHA-256.
-const REGISTER: &str = "release-3854b2fd/parts.json";
+const REGISTER: &str = "release-51e4bd78/parts.json";
 /// The folder the placement's file names are relative to.
 const PLACEMENT_FOLDER: &str = "threshold";
 
