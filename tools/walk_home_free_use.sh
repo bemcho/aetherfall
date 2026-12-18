@@ -77,14 +77,13 @@ refuse_panics() {
 # in cards.rs spawn_bench_panel at 1280x720. Each use takes 5 bench-days under a People Say: the
 # dusk of day 25 (tick 5940), where the panel reopens once for both. At --speed 4 and 3x a Home day
 # lasts 5 s. The event cards of days 19 and 24 hold the clock until a click on their first choice.
-# event_cards.rs centres each card in the window; walk_home_event.sh tells how the Proof Hall's first
-# button comes to y 330-374. The Fever's card has four choices and is 467 to 517 px high, as its texts
-# wrap, so its first button is centred between y 235 and 261.
-bench_1_fallow_trim=640:225    # Bench 1's second option, y 201-249
-bench_2_season_tables=640:530  # Bench 2's fourth option, y 506-554
-assign_button=640:642          # the panel's last child, y 620-664
-pay_for_the_repair=640:352     # the Proof Hall card's first choice
-send_the_courier=640:248       # the Fever card's first choice
+# The Proof Hall's first button straddles mid-height. Fever has four choices;
+# aim near the first centre allowing for wrapping of the explanatory lines.
+bench_1_fallow_trim=640:224    # Bench 1's second option in the unscrolled column
+bench_2_season_tables=640:490  # Bench 2's fourth option above the footer gap
+assign_button=640:618          # About 55 px outer margin, 25 border and inset, 22 half-height
+pay_for_the_repair=640:360     # the Proof Hall card's first choice
+send_the_courier=640:255       # the Fever card's first choice
 ready_steps='waitlog:Home\s3601:\sloaded\s.*home-free-use-ready\.ron\shash\s[0-9a-f]{16}:60'
 ready_steps="$ready_steps sleep:2 key:Return:0.1 sleep:1 key:Return:0.1 sleep:1"
 ready_steps="$ready_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
@@ -120,16 +119,16 @@ refuse_panics "$ready_log"
 printf 'home-free-use-ready: the Bench panel reopened on day 20 and both Benches readied a use\n'
 
 # The save opens paused at tick 10801 on the close dialog (cards.rs show_the_close_dialog). At
-# 1280x720 its first row's button is centred at (640, 300) and "Close the Month" at (640, 460)
-# once no row is left. Both builds click the first row: after Season Board, Fallow Trim moves up.
+# 1280x720 the centred card shrinks after each build. Aim at y 256 then 318, and y 395 for Close
+# once no row is left. Both builds click the first row: after Season Board, Fallow Trim remains.
 # The paused Home applies each click at once at the held tick.
 steps='waitlog:Home\s10801:\sloaded\s.*home-free-use\.ron\shash\s[0-9a-f]{16}:60'
 steps="$steps sleep:1 shot:close_open"
-steps="$steps at:640:300 drag:1:0:0:0.1"
+steps="$steps at:640:256 drag:1:0:0:0.1"
 steps="$steps waitlog:Home\s10801:\sUseBuilt\s.*PLA-2c\.People.*Button:15 sleep:0.5 shot:board_free"
-steps="$steps at:640:300 drag:1:0:0:0.1"
+steps="$steps at:640:318 drag:1:0:0:0.1"
 steps="$steps waitlog:Home\s10801:\sUseBuilt\s.*PLA-2c\.Planet.*Button:15 sleep:0.5 shot:trim_paid"
-steps="$steps at:640:460 drag:1:0:0:0.1"
+steps="$steps at:640:395 drag:1:0:0:0.1"
 steps="$steps waitlog:Home\s10801:\sMonthClosed:15 sleep:0.5 shot:summary"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
