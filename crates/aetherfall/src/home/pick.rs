@@ -164,6 +164,7 @@ impl<'a> TableSolids<'a> {
     }
 }
 
+// R-FIRST-HIT: replace with gt_select::first_hit at the next template PIN bump.
 /// The key of the box `ray` enters first, the lowest key on a tie. A ray that starts inside a box
 /// enters it at once.
 pub fn solid_under<K: Copy + Ord>(
