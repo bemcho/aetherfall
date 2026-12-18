@@ -156,6 +156,7 @@ pub(crate) struct RawEntry {
     updated: Option<String>,
     summary: Option<String>,
     content: Option<String>,
+    reject_extract: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -195,6 +196,9 @@ impl RawEntry {
     }
 
     pub(crate) fn extract_text(&self, source: Source) -> Option<&str> {
+        if self.reject_extract {
+            return None;
+        }
         let text = self.summary.as_deref().or(self.content.as_deref())?;
         Some(if source == Source::Arxiv {
             after_abstract_marker(text)
@@ -417,15 +421,22 @@ impl<'a> Walker<'a> {
     }
 
     fn open(&mut self, start: &BytesStart<'_>) -> Result<(), ParseError> {
-        self.path.push(element_name(start));
+        let name = element_name(start);
         if let Some(capture) = &mut self.capture {
-            if capture.accepts_markup(self.reading) {
-                capture.push(' ');
-            } else {
+            if !capture.accepts_markup(self.reading) {
                 capture.spoil();
+            } else if crate::tab_items::is_hidden_element(&name) {
+                capture.spoil();
+                if let Some(entry) = &mut self.entry {
+                    entry.reject_extract = true;
+                }
+            } else {
+                capture.push(' ');
             }
+            self.path.push(name);
             return Ok(());
         }
+        self.path.push(name);
         let Some(format) = self.format else {
             return self.begin_document(start);
         };
@@ -507,17 +518,13 @@ impl<'a> Walker<'a> {
         if capture.depth == self.path.len() {
             return Some(capture);
         }
-        let visible = capture.accepts_markup(self.reading)
-            && !self.path[capture.depth..].iter().any(|name| {
-                crate::tab_items::is_hidden_element(name.rsplit(':').next().unwrap_or(name))
-            });
-        visible.then_some(capture)
+        capture.accepts_markup(self.reading).then_some(capture)
     }
 
     fn close(&mut self) {
         let depth = self.path.len();
         if let Some(capture) = self.capture.take_if(|capture| capture.depth == depth) {
-            self.store(capture.target, capture.into_value());
+            self.store_capture(capture);
         } else if let Some(capture) = &mut self.capture {
             if capture.accepts_markup(self.reading) {
                 capture.push(' ');
@@ -531,6 +538,24 @@ impl<'a> Walker<'a> {
     fn closes_entry(&self) -> bool {
         let format = self.format;
         format.is_some_and(|format| place(format, &self.path) == Place::Entry)
+    }
+
+    fn store_capture(&mut self, capture: Capture) {
+        let target = capture.target;
+        let extract = capture.accepts_markup(self.reading);
+        let Some(value) = capture.into_value() else {
+            return;
+        };
+        if !extract {
+            self.store(target, Some(value));
+            return;
+        }
+        // Check both Atom fields before choosing a fallback or locating an arXiv marker.
+        if let Some(text) = crate::tab_items::visible_text(&value) {
+            self.store(target, Some(text));
+        } else if let Some(entry) = &mut self.entry {
+            entry.reject_extract = true;
+        }
     }
 
     fn store(&mut self, target: Target, value: Option<String>) {

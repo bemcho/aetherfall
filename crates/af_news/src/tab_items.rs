@@ -29,7 +29,7 @@ pub fn read_tab_items(feed: &Feed, xml: &str, config: &NewsConfig) -> Result<Vec
             let extract = if feed.extract {
                 entry
                     .extract_text(feed.source)
-                    .and_then(|text| plain_extract(text, config.extract_max_chars))
+                    .and_then(|text| finish_extract(text, config.extract_max_chars))
             } else {
                 None
             };
@@ -69,59 +69,47 @@ fn decode_entities(text: &str, output: &mut String) {
 }
 
 pub(crate) fn is_hidden_element(name: &str) -> bool {
+    let name = name.rsplit(':').next().unwrap_or(name);
     ["script", "style", "noscript", "template"]
         .iter()
         .any(|hidden| name.eq_ignore_ascii_case(hidden))
 }
 
-fn visible_text(mut rest: &str) -> Option<String> {
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (index, byte) in tag.bytes().enumerate() {
+        match quote {
+            Some(open) if byte == open => quote = None,
+            None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
+            None if byte == b'>' => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_tags(mut rest: &str) -> Option<String> {
     let mut text = String::new();
-    let mut hidden: Vec<&str> = Vec::new();
     while let Some((before, tag)) = rest.split_once('<') {
-        if hidden.is_empty() {
-            text.push_str(before);
-        }
+        text.push_str(before);
         rest = tag;
-        // Script and style bodies can contain comparisons and tag-like strings.
-        if let Some(name) = hidden.last()
-            && (name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style"))
-            && !tag.starts_with('/')
-        {
-            continue;
-        }
         if !matches!(
             tag.as_bytes().first(),
             Some(b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?')
         ) {
-            if hidden.is_empty() {
-                text.push('<');
-            }
+            text.push('<');
             continue;
         }
-        let (body, after) = tag.split_once('>')?;
-        rest = after;
-        let closing = body.starts_with('/');
-        let name = body
-            .strip_prefix('/')
-            .unwrap_or(body)
-            .split(['/', ' ', '\t', '\r', '\n'])
+        let end = tag_end(tag)?;
+        let name = tag[..end]
+            .trim_start_matches('/')
+            .split(|ch: char| ch == '/' || ch.is_ascii_whitespace())
             .next()?;
-        if closing {
-            if hidden
-                .last()
-                .is_some_and(|open| name.eq_ignore_ascii_case(open))
-            {
-                hidden.pop();
-            }
-        } else if is_hidden_element(name) && !body.trim_end().ends_with('/') {
-            hidden.push(name);
+        if is_hidden_element(name) {
+            return None;
         }
-        if hidden.is_empty() {
-            text.push(' ');
-        }
-    }
-    if !hidden.is_empty() {
-        return None;
+        text.push(' ');
+        rest = &tag[end + 1..];
     }
     text.push_str(rest);
     Some(text)
@@ -143,7 +131,7 @@ fn is_plain_extract(text: &str) -> bool {
 }
 
 /// Decode up to two layers of escaping before removing markup and checking visible prose.
-pub fn plain_extract(markup: &str, max_chars: u32) -> Option<String> {
+pub(crate) fn visible_text(markup: &str) -> Option<String> {
     let mut decoded = markup.to_owned();
     for _ in 0..2 {
         if !decoded.contains('&') {
@@ -156,7 +144,14 @@ pub fn plain_extract(markup: &str, max_chars: u32) -> Option<String> {
         }
         decoded = next;
     }
-    let text = visible_text(&decoded)?;
+    strip_tags(&decoded)
+}
+
+pub fn plain_extract(markup: &str, max_chars: u32) -> Option<String> {
+    finish_extract(&visible_text(markup)?, max_chars)
+}
+
+fn finish_extract(text: &str, max_chars: u32) -> Option<String> {
     let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if !is_plain_extract(&plain) || max_chars == 0 {
         return None;
@@ -179,38 +174,67 @@ mod tests {
         assert_eq!(plain_extract(markup, 50).as_deref(), Some("Ice & fire"));
     }
 
-    #[test]
-    fn extracts_skip_hidden_elements_in_each_feed_representation() {
-        let html = "<p>Ice</p><script>alert(1)</script><style>b{x:y}</style>";
-        for description in [
-            html.to_owned(),
-            format!("<![CDATA[{html}]]>"),
-            html.replace('<', "&lt;").replace('>', "&gt;"),
-            "<![CDATA[&amp;lt;b&amp;gt;Ice&amp;lt;/b&amp;gt;]]>".to_owned(),
-            "Ice<template><p>hidden</p></template><noscript>hidden</noscript>".to_owned(),
-        ] {
-            let xml = format!(
-                "<rss><channel><item><title>Ice</title><link>https://arxiv.org/abs/1</link>
-                <description>{description}</description></item></channel></rss>"
-            );
-            let rows = items("arxiv-quant-ph", &xml);
-            assert_eq!(rows[0].extract.as_deref(), Some("Ice"), "{description}");
-        }
-        let markup = "Ice<TEMPLATE><noscript>hidden</noscript>hidden</TEMPLATE>fire";
-        assert_eq!(plain_extract(markup, 50).as_deref(), Some("Ice fire"));
+    fn arxiv_description(description: &str) -> Option<String> {
+        let xml = format!(
+            "<rss><channel><item><title>Ice</title><link>https://arxiv.org/abs/1</link>
+            <description>{description}</description></item></channel></rss>"
+        );
+        let rows = items("arxiv-quant-ph", &xml);
+        assert_eq!(rows[0].title, "Ice");
+        rows.into_iter().next().unwrap().extract
     }
 
     #[test]
-    fn atom_extracts_skip_nested_hidden_text_and_references() {
-        for field in ["summary", "content"] {
+    fn hidden_elements_reject_the_extract_before_the_abstract_marker() {
+        let html = "<p>Ice</p><script src=/assets/>alert(1)</script>";
+        for description in [
+            format!("<![CDATA[{html}]]>"),
+            html.replace('<', "&lt;").replace('>', "&gt;"),
+            "<![CDATA[<script>Abstract: alert(1)</script><p>Ice</p>]]>".to_owned(),
+            "<![CDATA[<STYLE>b{}</STYLE>Ice]]>".to_owned(),
+            "<style>b{}</style>Ice".to_owned(),
+            "Ice<template><p>hidden</p></template>".to_owned(),
+            "Ice<noscript/>".to_owned(),
+            "<![CDATA[&amp;lt;script&amp;gt;Ice]]>".to_owned(),
+        ] {
+            assert_eq!(arxiv_description(&description), None, "{description}");
+        }
+        assert_eq!(
+            arxiv_description("<![CDATA[&amp;lt;b&amp;gt;Ice&amp;lt;/b&amp;gt;]]>").as_deref(),
+            Some("Ice")
+        );
+    }
+
+    #[test]
+    fn quoted_tag_delimiters_stay_in_the_attribute() {
+        for markup in [
+            r#"<p title="x > y">Ice</p>"#,
+            r#"<p title="x &gt; y">Ice</p>"#,
+            "<p title='x > y'>Ice</p>",
+        ] {
+            assert_eq!(plain_extract(markup, 50).as_deref(), Some("Ice"));
+        }
+        assert_eq!(plain_extract(r#"<p title="x>Ice"#, 50), None);
+        assert_eq!(plain_extract("Ice<p", 50), None);
+    }
+
+    #[test]
+    fn deeply_nested_description_keeps_visible_text() {
+        let description = format!("{}Ice{}", "<b> ".repeat(5000), "</b>".repeat(5000));
+        assert_eq!(arxiv_description(&description).as_deref(), Some("Ice"));
+    }
+
+    #[test]
+    fn atom_extracts_reject_nested_hidden_text_and_references() {
+        for (field, other) in [("summary", "content"), ("content", "summary")] {
             let xml = format!(
                 "<feed><entry><title>Ice</title><link href='https://arxiv.org/abs/1'/>
                 <{field}>Ice<template><p>hidden &amp; text</p></template>
                 <script>alert(1)</script><style>b{{x:y}}</style><noscript>hidden</noscript>
-                fire</{field}></entry></feed>"
+                fire</{field}><{other}>Fallback</{other}></entry></feed>"
             );
             let rows = items("arxiv-quant-ph", &xml);
-            assert_eq!(rows[0].extract.as_deref(), Some("Ice fire"), "{field}");
+            assert_eq!(rows[0].extract, None, "{field}");
         }
     }
 
