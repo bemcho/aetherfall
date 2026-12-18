@@ -71,7 +71,7 @@ restore_turn() {
 }
 
 # Exit 0 when the first shot was written before the splash began to fade, 1 when after,
-# 2 when the log has no fade or close time. The write comes after the capture, so a
+# 2 for missing timing, 3 for a black shot. The write comes after the capture, so a
 # shot taken just before the fade can read as late; that costs one retry, never a pass.
 shot_before_fade() {
     python3 -B - "$out/$tag-$1.png" "$out/$1.log" <<'LATE'
@@ -79,33 +79,43 @@ import os
 import sys
 from datetime import datetime, timezone
 
+from PIL import Image
+
 shot, log = sys.argv[1:]
 with open(log, errors="replace") as lines:
     for line in lines:
         if "Splash fading" in line or "Splash closed after" in line:
             stamp = datetime.fromisoformat(line.split()[0].rstrip("Z")).replace(tzinfo=timezone.utc)
-            sys.exit(0 if os.path.getmtime(shot) < stamp.timestamp() else 1)
+            if os.path.getmtime(shot) >= stamp.timestamp():
+                sys.exit(1)
+            with Image.open(shot) as image:
+                if all(high <= 8 for _, high in image.convert("RGB").getextrema()):
+                    sys.exit(3)
+            sys.exit(0)
 sys.exit(2)
 LATE
 }
 
-# Under load the walker can take its first shot after the fade began. Then that one
-# start runs again on the same picture, so the picture check never judges a cross-fade.
+# Under load the first shot can precede presentation or miss the hold entirely.
 capture() {
+    local attempt status reason
     keep_turn
-    start "$@"
-    [ "$1" != skip ] || return 0
-    status=0
-    shot_before_fade "$1" || status=$?
-    [ "$status" -ne 0 ] || return 0
-    [ "$status" -eq 1 ] || fail "No splash fade or close time in $out/$1.log"
-    echo "First $1 shot came after the splash began to fade; running this start once more"
-    restore_turn
-    start "$@"
-    status=0
-    shot_before_fade "$1" || status=$?
-    [ "$status" -ne 2 ] || fail "No splash fade or close time in $out/$1.log"
-    [ "$status" -eq 0 ] || fail "First $1 shot came after the splash began to fade, twice; see $out/$1.log"
+    for attempt in 1 2; do
+        start "$@"
+        [ "$1" != skip ] || return 0
+        status=0
+        shot_before_fade "$1" || status=$?
+        case "$status" in
+            0) return 0 ;;
+            1) reason="came after the splash began to fade" ;;
+            2) fail "No splash fade or close time in $out/$1.log" ;;
+            3) reason="was black (window not yet presented)" ;;
+            *) fail "Cannot check first $1 shot" ;;
+        esac
+        [ "$attempt" -eq 1 ] || fail "First $1 shot $reason, twice; see $out/$1.log"
+        echo "First $1 shot $reason; running this start once more"
+        restore_turn
+    done
 }
 
 start() {
@@ -125,7 +135,7 @@ start() {
         shots="$label $label-fade $label-home"
     fi
     # The picture log comes one presented frame early. 0.5 s covers frames up to 250 ms.
-    # The picture line already means a frame is up, so skip the walker's startup frame
+    # Wait for the picture log and skip the walker's startup frame
     # probe (-F 0): under load it delayed the first shot past the fade.
     "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" -F 0 \
         -r 'Splash picture shown after ' -i "sleep:0.5 $steps $quit"
