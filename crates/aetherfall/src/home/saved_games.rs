@@ -1492,6 +1492,37 @@ mod tests {
         assert_eq!(window(&mut app).0, [Slot::Autosave, FIRST]);
     }
 
+    /// The keys of the picture run ff596d3f: Escape on the load question keeps the light on its row,
+    /// and Down steps on from there, round past the last row to the autosave.
+    #[test]
+    fn escape_on_the_load_question_leaves_the_arrows_at_its_row() {
+        let scratch = Scratch::new("slots-load-cancel-arrows");
+        let mut app = live_home(&scratch, &[]);
+        let fifth = Slot::Player(5);
+        for path in [FIRST, THIRD, fifth].map(|slot| slot_path(&scratch, slot)) {
+            write_save(&path, &staged("board_day8")).unwrap();
+        }
+        write_save(&autosave_path(&scratch), &staged("board_day8")).unwrap();
+        fs::write(slot_path(&scratch, FOURTH), "not a save").unwrap();
+        open(&mut app, SlotList::Load);
+        assert_eq!(
+            window(&mut app).0,
+            [Slot::Autosave, FIRST, THIRD, FOURTH, fifth]
+        );
+
+        light(&mut app, FIRST);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(cursor(&mut app).asking(), Some((1, Asked::Pick)));
+        tap(&mut app, KeyCode::Escape);
+        assert!(!is_asking(&mut app));
+        assert_eq!(phase(&app), MatchPhase::PauseMenu);
+        for lit in [THIRD, FOURTH, fifth, Slot::Autosave] {
+            tap(&mut app, KeyCode::ArrowDown);
+            let (slots, _, at) = window(&mut app);
+            assert_eq!(slots[at], lit);
+        }
+    }
+
     #[test]
     fn the_hint_names_the_delete_key_only_where_a_save_can_be_deleted() {
         let scratch = Scratch::new("slots-delete-hint");
