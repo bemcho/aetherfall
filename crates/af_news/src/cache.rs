@@ -2,6 +2,7 @@
 //! was last attempted, the merge after a fetch and the digest a source set shows offline
 //! (NEWS 3, 5, 6).
 
+use crate::TabItem;
 use crate::date::day_of;
 use crate::feeds::{NewsConfig, SelectRules, SourceSet};
 use crate::parse::NewsItem;
@@ -18,6 +19,8 @@ pub struct Cache {
     pub attempted_s: BTreeMap<String, u64>,
     pub fetched_s: BTreeMap<String, u64>,
     pub items: Vec<NewsItem>,
+    #[serde(default)]
+    pub tab_items: BTreeMap<String, Vec<TabItem>>,
 }
 
 /// A digest and how many days before `today` its newest fetch was; 0 when the clock is behind
@@ -54,15 +57,13 @@ pub fn write(path: &Path, cache: &Cache) -> Result<(), String> {
         .map_err(|error| format!("cannot replace {}: {error}", path.display()))
 }
 
+/// Both views of one response succeed or fail together.
+pub type FeedRead = (String, Result<(Vec<NewsItem>, Vec<TabItem>), String>);
+
 /// The cache after `fetched` was read: a feed read without error replaces its items and takes the
 /// fetch time; a feed that failed keeps its old items and both of its times. Items 30 days old or
 /// more are dropped, so no source revives one from the offline cache (NEWS 5.1).
-pub fn merge(
-    mut cache: Cache,
-    fetched: &[(String, Result<Vec<NewsItem>, String>)],
-    now_s: u64,
-    rules: &SelectRules,
-) -> Cache {
+pub fn merge(mut cache: Cache, fetched: &[FeedRead], now_s: u64, rules: &SelectRules) -> Cache {
     let today = day_of(now_s);
     let mut items: Vec<NewsItem> = cache
         .items
@@ -70,7 +71,8 @@ pub fn merge(
         .filter(|item| !was_read(&item.feed, fetched))
         .collect();
     for (feed, result) in fetched {
-        if let Ok(parsed) = result {
+        if let Ok((parsed, tabs)) = result {
+            cache.tab_items.insert(feed.clone(), tabs.clone());
             cache.fetched_s.insert(feed.clone(), now_s);
             items.extend_from_slice(parsed);
         }
@@ -100,14 +102,36 @@ pub fn digest_for(cache: &Cache, today: u32, set: SourceSet, config: &NewsConfig
     Some(Shown { digest, age_days })
 }
 
+impl Cache {
+    /// Stage both views against the digest's original clock so extra tab rows
+    /// cannot change the golden walk. A tab-only cache uses its own newest date.
+    pub fn restage(&mut self, today: u32) {
+        let newest = self.items.iter().map(|item| item.day).max().or_else(|| {
+            self.tab_items
+                .values()
+                .flatten()
+                .filter_map(|item| item.day)
+                .max()
+        });
+        if let Some(newest) = newest {
+            let shift = i64::from(today) - i64::from(newest);
+            shift_items(&mut self.items, shift);
+            for item in self.tab_items.values_mut().flatten() {
+                item.day = item.day.map(|day| shifted_day(day, shift));
+            }
+        }
+    }
+}
+
 /// The items with every day shifted so that the newest is `today`; the gaps between their days are
 /// kept. The walk stages its fixtures to the day it runs on.
-pub fn restage(items: Vec<NewsItem>, today: u32) -> Vec<NewsItem> {
+pub fn restage(mut items: Vec<NewsItem>, today: u32) -> Vec<NewsItem> {
     let Some(newest) = items.iter().map(|item| item.day).max() else {
         return items;
     };
     let shift = i64::from(today) - i64::from(newest);
-    items.into_iter().map(|item| moved(item, shift)).collect()
+    shift_items(&mut items, shift);
+    items
 }
 
 /// The cache file's readable RON: pretty printed and named, so a hand-edited file shows what it is.
@@ -135,7 +159,7 @@ fn temporary_path(path: &Path) -> PathBuf {
 }
 
 /// Whether a feed was read successfully in this fetch.
-fn was_read(feed: &str, fetched: &[(String, Result<Vec<NewsItem>, String>)]) -> bool {
+fn was_read(feed: &str, fetched: &[FeedRead]) -> bool {
     fetched
         .iter()
         .any(|(id, result)| id == feed && result.is_ok())
@@ -182,11 +206,14 @@ fn age_days(cache: &Cache, digest: &Digest, today: u32) -> u32 {
     newest.map_or(0, |day| today.saturating_sub(day))
 }
 
-/// One item with its day shifted by `shift`, never before day 0.
-fn moved(mut item: NewsItem, shift: i64) -> NewsItem {
-    let day = (i64::from(item.day) + shift).max(0);
-    item.day = u32::try_from(day).unwrap_or(u32::MAX);
-    item
+fn shift_items(items: &mut [NewsItem], shift: i64) {
+    for item in items {
+        item.day = shifted_day(item.day, shift);
+    }
+}
+
+fn shifted_day(day: u32, shift: i64) -> u32 {
+    u32::try_from((i64::from(day) + shift).max(0)).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -286,6 +313,7 @@ mod tests {
             item("arxiv-quant-ph", Source::Arxiv, Field::PHY, T - 1, 2),
         ];
         Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: fetched_at(&items, T),
             fetched_s: fetched_at(&items, T - 1),
             items: items.to_vec(),
@@ -336,6 +364,7 @@ mod tests {
         let old_b = world_item(Field::MAT, T - 2, 2);
         let new_a = world_item(Field::ENG, T, 3);
         let cache = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: BTreeMap::from([
                 ("hackernews".to_string(), 100),
                 ("physorg-materials".to_string(), 200),
@@ -347,8 +376,8 @@ mod tests {
             items: vec![old_a, old_b.clone()],
         };
         let now_s = u64::from(T) * DAY_S;
-        let fetched: [(String, Result<Vec<NewsItem>, String>); 2] = [
-            ("hackernews".to_string(), Ok(vec![new_a.clone()])),
+        let fetched: [FeedRead; 2] = [
+            ("hackernews".to_string(), Ok((vec![new_a.clone()], vec![]))),
             ("physorg-materials".to_string(), Err("timeout".to_string())),
         ];
         let merged = merge(cache, &fetched, now_s, &rules());
@@ -374,6 +403,7 @@ mod tests {
         let at_cutoff = world_item(Field::ENG, T - 30, 1);
         let before_cutoff = world_item(Field::MAT, T - 29, 2);
         let cache = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: BTreeMap::new(),
             fetched_s: BTreeMap::new(),
             items: vec![at_cutoff, before_cutoff.clone()],
@@ -397,11 +427,12 @@ mod tests {
             ("physorg-physics".to_string(), 150),
         ]);
         let cache = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: attempts.clone(),
             fetched_s: fetches.clone(),
             items: vec![young_a.clone(), young_b.clone(), untouched.clone()],
         };
-        let fetched: [(String, Result<Vec<NewsItem>, String>); 2] = [
+        let fetched: [FeedRead; 2] = [
             ("hackernews".to_string(), Err("timeout".to_string())),
             (
                 "physorg-materials".to_string(),
@@ -425,6 +456,7 @@ mod tests {
             world_item(Field::PLA, T, 6),
         ];
         let cache = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: BTreeMap::new(),
             fetched_s: fetched_at(&items, T),
             items: items.to_vec(),
@@ -443,6 +475,7 @@ mod tests {
     fn a_cached_item_at_day_30_is_never_reanimated_offline() {
         let only = item("arxiv-quant-ph", Source::Arxiv, Field::PHY, T, 1);
         let cache = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: BTreeMap::new(),
             fetched_s: fetched_at(std::slice::from_ref(&only), T),
             items: vec![only],
@@ -459,6 +492,7 @@ mod tests {
         let stale = world_item(Field::PLA, T, 2);
         let young = item("eso-press", Source::Eso, Field::PLA, T + 29, 3);
         let mixed = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: BTreeMap::new(),
             fetched_s: BTreeMap::from([
                 (stale.feed.clone(), u64::from(T) * DAY_S),
@@ -484,6 +518,7 @@ mod tests {
             item("nasa-science", Source::Nasa, Field::PLA, T, 4),
         ];
         let cache = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: BTreeMap::new(),
             fetched_s: fetched_at(&items, T),
             items: items.to_vec(),
@@ -514,6 +549,7 @@ mod tests {
         let older_world = world_item(Field::ENG, T - 10, 5);
         let newer_inactive = item("eso-press", Source::Eso, Field::PLA, T - 2, 6);
         let cache = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: BTreeMap::new(),
             fetched_s: BTreeMap::from([
                 ("hackernews".to_string(), u64::from(T) * DAY_S),
@@ -530,6 +566,7 @@ mod tests {
     fn a_clock_before_the_fetch_day_shows_no_age_and_does_not_panic() {
         let row = world_item(Field::ENG, T, 1);
         let cache = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: BTreeMap::new(),
             fetched_s: fetched_at(std::slice::from_ref(&row), T),
             items: vec![row],
@@ -546,6 +583,7 @@ mod tests {
     fn a_cache_with_nothing_to_show_is_none() {
         let at = u64::from(T) * DAY_S;
         let cache = Cache {
+            tab_items: BTreeMap::new(),
             attempted_s: BTreeMap::from([("hackernews".to_string(), at)]),
             fetched_s: BTreeMap::from([("hackernews".to_string(), at)]),
             items: Vec::new(),

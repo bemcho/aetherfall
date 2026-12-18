@@ -87,21 +87,26 @@ fn stage(config: &NewsConfig, options: &[&str]) -> Result<String, String> {
     let now_s = unix_seconds()?;
     let abbreviations = builtin_band().text.abbreviations;
     let mut items = Vec::new();
-    let mut staged_ids = Vec::new();
+    let mut tab_items = BTreeMap::new();
     for file in files {
         let feed = staged_feed(config, file)?;
         let read = std::fs::read_to_string(file);
         let xml = read.map_err(|error| format!("cannot read {file}: {error}"))?;
         items.extend(parse(feed, &xml, config, &abbreviations)?);
-        staged_ids.push(feed.id.clone());
+        tab_items.insert(
+            feed.id.clone(),
+            af_news::read_tab_items(feed, &xml, config)?,
+        );
     }
     let today = day_of(now_s);
-    let times: BTreeMap<String, u64> = staged_ids.iter().map(|id| (id.clone(), now_s)).collect();
-    let staged_cache = Cache {
+    let times: BTreeMap<String, u64> = tab_items.keys().map(|id| (id.clone(), now_s)).collect();
+    let mut staged_cache = Cache {
         attempted_s: times.clone(),
         fetched_s: times,
-        items: cache::restage(items, today),
+        items,
+        tab_items,
     };
+    staged_cache.restage(today);
     cache::write(Path::new(out), &staged_cache)?;
     Ok(format!(
         "stage ok: {} items -> {out}\n",

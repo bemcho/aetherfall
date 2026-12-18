@@ -4,8 +4,9 @@
 
 use af_cards::price::builtin_band;
 use af_cards::use_row::Field;
-use af_news::cache::{Cache, digest_for, restage};
+use af_news::cache::{Cache, digest_for, merge};
 use af_news::parse::{NewsItem, parse};
+use af_news::read_tab_items;
 use af_news::select::select;
 use af_news::{NewsConfig, SelectRules, Source, SourceSet, builtin_config};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,11 +57,20 @@ fn staged_cache(config: &NewsConfig) -> Cache {
         .iter()
         .map(|(id, _)| (id.to_string(), u64::from(T) * DAY_S))
         .collect();
-    Cache {
+    let mut cache = Cache {
+        tab_items: WALK_FIXTURES
+            .into_iter()
+            .map(|(id, xml)| {
+                let feed = config.feed(id).unwrap();
+                (id.to_owned(), read_tab_items(feed, xml, config).unwrap())
+            })
+            .collect(),
         attempted_s: times.clone(),
         fetched_s: times,
-        items: restage(parsed_fixture_items(config), T),
-    }
+        items: parsed_fixture_items(config),
+    };
+    cache.restage(T);
+    cache
 }
 
 #[test]
@@ -89,4 +99,40 @@ fn the_walk_fixtures_give_eight_rows_over_six_fields() {
         };
         assert_eq!(row.source, expected, "{}", row.title);
     }
+}
+
+#[test]
+fn hacker_news_tab_keeps_the_whole_front_page() {
+    let cache = staged_cache(&builtin_config().unwrap());
+    let rows = &cache.tab_items["hackernews"];
+    assert_eq!(rows.len(), 9);
+    assert!(rows.iter().all(|row| {
+        row.link
+            .starts_with("https://news.ycombinator.com/item?id=")
+    }));
+    for prefix in ["Ask HN", "Show HN"] {
+        assert!(rows.iter().any(|row| row.title.starts_with(prefix)));
+        assert!(!cache.items.iter().any(|row| row.title.starts_with(prefix)));
+    }
+}
+
+#[test]
+fn old_cache_without_tab_items_still_reads() {
+    let cache: Cache = ron::from_str("Cache(attempted_s: {}, fetched_s: {}, items: [])").unwrap();
+    assert!(cache.tab_items.is_empty());
+}
+
+#[test]
+fn merge_keeps_tab_items_of_a_failed_feed() {
+    let config = builtin_config().unwrap();
+    let cache = staged_cache(&config);
+    let original = cache.tab_items["arxiv-quant-ph"].clone();
+    assert!(!original.is_empty());
+    let fetched = [
+        ("arxiv-quant-ph".to_owned(), Err("offline".to_owned())),
+        ("hackernews".to_owned(), Ok((vec![], vec![]))),
+    ];
+    let merged = merge(cache, &fetched, u64::from(T) * DAY_S, &config.select);
+    assert_eq!(merged.tab_items["arxiv-quant-ph"], original);
+    assert!(merged.tab_items["hackernews"].is_empty());
 }

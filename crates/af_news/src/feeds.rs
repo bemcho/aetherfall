@@ -96,6 +96,8 @@ pub struct Feed {
     pub needs_written_permission: bool,
     pub english_endpoint: bool,
     pub filter: ItemFilter,
+    #[serde(default)]
+    pub extract: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -140,6 +142,7 @@ pub struct KeywordRules {
 pub struct NewsConfig {
     pub select: SelectRules,
     pub fetch: FetchRules,
+    pub extract_max_chars: u32,
     pub items_per_feed: u32,
     pub first_sentence_max_words: u32,
     pub feeds: Vec<Feed>,
@@ -429,6 +432,7 @@ impl NewsConfig {
 
     fn validate_counts(&self) -> Result<(), ConfigError> {
         let numbers = [
+            ("extract_max_chars", self.extract_max_chars),
             ("items_per_feed", self.items_per_feed),
             ("first_sentence_max_words", self.first_sentence_max_words),
         ];
