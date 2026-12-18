@@ -2067,13 +2067,20 @@ mod tests {
                 step(&mut app, 240);
                 let faces = dialog_faces(&mut app);
                 let panel = parent(&app, parent(&app, parent(&app, faces[0])));
-                let title = children_of(&app, panel)[0];
+                let parts = children_of(&app, panel);
+                let title = parts[0];
                 assert!(app.world().get::<DialogTitle>(title).is_some());
+                // Pause's hint says why a save list is off; the list stands under it.
+                let words = if app.world().get::<DialogHint>(parts[1]).is_some() {
+                    parts[1]
+                } else {
+                    title
+                };
                 WindowCase {
                     name,
                     panel,
                     first: title,
-                    content: title,
+                    content: words,
                     actions: faces[0],
                     last: *faces.last().unwrap(),
                 }
