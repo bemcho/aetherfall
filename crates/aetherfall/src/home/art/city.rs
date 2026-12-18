@@ -23,7 +23,6 @@ use bevy::{
         AssetPath,
         io::{AssetSourceBuilder, file::FileAssetReader},
     },
-    ecs::schedule::Condition,
     prelude::*,
     render::error_handler::RenderErrorHandler,
     tasks::{IoTaskPool, Task, block_on, poll_once},
@@ -238,7 +237,7 @@ fn install_streaming(app: &mut App) {
     add_streaming_systems(app, in_state(AppState::Home));
 }
 
-fn add_streaming_systems<Marker>(app: &mut App, in_home: impl Condition<Marker>) {
+fn add_streaming_systems<Marker>(app: &mut App, in_home: impl SystemCondition<Marker>) {
     app.add_systems(
         Update,
         (

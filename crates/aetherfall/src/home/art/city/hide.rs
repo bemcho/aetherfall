@@ -6,9 +6,7 @@
 //! visibility it had (the pattern of `ui_toggle`'s `hide_windows`). When the new city goes away,
 //! nothing hides them again and each stands as its own code left it.
 
-use bevy::{
-    camera::visibility::VisibilitySystems, ecs::schedule::Condition, prelude::*, ui::UiSystems,
-};
+use bevy::{camera::visibility::VisibilitySystems, prelude::*, ui::UiSystems};
 
 /// Part of the old base: the slab, the places, the labels, the rings, the steam, the people.
 /// Put it where the thing is spawned.
@@ -21,7 +19,7 @@ struct HiddenByNewCity {
     had: Visibility,
 }
 
-pub(super) fn add<Marker>(app: &mut App, new_city_shows: impl Condition<Marker>) {
+pub(super) fn add<Marker>(app: &mut App, new_city_shows: impl SystemCondition<Marker>) {
     app.add_systems(PreUpdate, give_back_visibility)
         .add_systems(
             PostUpdate,

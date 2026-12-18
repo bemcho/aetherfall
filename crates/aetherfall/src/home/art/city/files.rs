@@ -294,7 +294,7 @@ pub(super) mod fixtures {
     /// A valid glTF binary with one empty scene, padded with `filler` so each file differs.
     pub(in crate::home) fn tiny_glb(filler: u8) -> Vec<u8> {
         let mut json = br#"{"asset":{"version":"2.0"},"scenes":[{}],"scene":0}"#.to_vec();
-        while json.len() % 4 != 0 {
+        while !json.len().is_multiple_of(4) {
             json.push(b' ');
         }
         let length = 12 + 8 + json.len() + 8 + 4;
@@ -326,7 +326,7 @@ pub(super) mod fixtures {
             let glb = tiny_glb(index as u8 + 1);
             let path = folder.join(super::path_in_folder(file).unwrap());
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, &glb).unwrap();
+            fs::write(path, &glb).unwrap();
             placed.push(format!(
                 r#"{{"id":"{id}","translation":{translation:?},"detail":{{"file":"{file}"}}}}"#
             ));
@@ -435,7 +435,7 @@ mod tests {
             "the size alone would not see this"
         );
         same_size.push(0);
-        fs::write(&tower, &same_size).unwrap();
+        fs::write(tower, same_size).unwrap();
         assert_eq!(
             problem(&scratch.0),
             CityProblem::ChangedFile {
