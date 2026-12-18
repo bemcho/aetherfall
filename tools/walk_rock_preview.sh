@@ -48,7 +48,7 @@ drag:3:0:-225:0.8 sleep:0.6 shot:vista-low
 at:640:360 drag:3:280:0:0.8 sleep:0.6 shot:vista-orbit'
 # F12 is active in battle. Quit from the final Rock City view via Pause.
 steps="$steps
-key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
+key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Return:0.2
 sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2"
 
 # A reused output directory can still contain evidence from a prior run.

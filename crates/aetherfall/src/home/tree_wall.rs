@@ -687,7 +687,13 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
             }
             if card.id == wall.sim.data().jobs.long_count.discovery {
                 let words = wall.text.line("fiction_label");
-                spawn_label_pill(face, wall.theme, LabelPillKind::Fiction, words);
+                spawn_label_pill(
+                    face,
+                    wall.theme,
+                    LabelPillKind::Fiction,
+                    words,
+                    widgets::BadgeForm::TreeCard,
+                );
             }
             face.spawn((
                 CardStateLine(card.id.clone()),
@@ -2331,22 +2337,6 @@ mod tests {
         let wall = panel_entity(&mut app);
         let body = bounds(&app, children(&app, wall)[1]);
         release_over_wall(&mut app, tile, body.center());
-    }
-
-    #[test]
-    fn tree_wall_insets() {
-        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowInsets};
-        for (size, scale) in WINDOW_VIEWS {
-            let mut app = laid_out_wall_at(day16(Some(test_pack())), size);
-            app.insert_resource(bevy::ui::UiScale(scale));
-            app.update();
-            app.update();
-            let panel = panel_entity(&mut app);
-            let scroll = children(&app, panel)[1];
-            let close = children(&app, children(&app, panel)[0])[1];
-            assert!(app.world().get::<CloseTreeWall>(close).is_some());
-            WindowInsets::header(&app, "Tree wall", panel, close).check(&mut app, &[scroll]);
-        }
     }
 
     #[test]

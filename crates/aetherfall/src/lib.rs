@@ -6,6 +6,7 @@ mod camera;
 mod convert;
 pub mod driver;
 mod fog;
+mod frame_rate;
 pub mod home;
 mod hud;
 mod input;
@@ -17,6 +18,7 @@ mod scene;
 pub mod script;
 mod select;
 mod show;
+mod splash;
 mod sync;
 mod text;
 pub mod ui_feedback;
@@ -246,6 +248,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     home::add_home(app, &flags);
     let first_state = first_state(&flags);
     if first_state == AppState::Home {
+        splash::add_splash(app, &flags);
         home::add_preview(app, &flags);
         AetherfallPlugin::add_home_sky(app);
     }
@@ -253,6 +256,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     add_driver(app, &flags);
     ui_feedback::add_ui_feedback(app, &flags);
     ambience::add_ambience(app, &flags);
+    frame_rate::add_frame_rate(app, &flags);
     app.insert_resource(GameFlags(flags));
     ui_theme::add_ui_theme(app);
     widgets::add_widgets(app);
@@ -452,9 +456,16 @@ pub(crate) mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_asset::<Image>()
+            .insert_resource(splash::SplashFolder(scratch.0.clone()))
             .insert_resource(home::TestNewsCache(scratch.0.join("news-cache.ron")))
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         app
+    }
+
+    pub(crate) fn mock_renderer(app: &mut App) {
+        app.init_asset::<bevy::audio::AudioSource>()
+            .init_resource::<UiScale>();
+        app.insert_sub_app(bevy::render::RenderApp, bevy::app::SubApp::new());
     }
 
     pub(crate) fn game_app(scratch: &Scratch, flags: &[&str]) -> App {

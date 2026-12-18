@@ -165,7 +165,12 @@ class DialogWalkTests(unittest.TestCase):
                         if tag == TAG:
                             self.assertEqual(steps[-4:], ["key:Right:0.2", "sleep:0.5",
                                                           "shot:quit-quit-focus", "key:Return:0.2"])
-                            self.assertIn("key:Up:0.2", steps)
+                            # Two steps up to Settings, and one up from Revert to Keep.
+                            self.assertEqual(steps[:7], [
+                                "sleep:1", "at:0:0", "key:Escape:0.2", "sleep:0.5",
+                                "key:Up:0.2", "key:Up:0.2", "key:Return:0.2"])
+                            kept = steps.index("shot:resolution-confirm") + 1
+                            self.assertEqual(steps[kept:kept + 2], ["key:Up:0.2", "key:Return:0.2"])
                             self.assertTrue(any(step.startswith("waitlog:Display") for step in steps))
                         else:
                             quit_at = f"at:{558 + shift}:{224 - shift}"

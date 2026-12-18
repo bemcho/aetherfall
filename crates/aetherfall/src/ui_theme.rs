@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use bevy::curve::CubicSegment;
 use bevy::prelude::*;
+use bevy::ui::UiSystems;
 use gt_hud::{HudPlugin, NoticeMotion, NoticeStyle, NoticeSystems};
 use gt_settings::{
     DialogDefaults, DialogStyle, Motion, Raised, ReduceMotion, ScreenStyle, SelectionLook,
@@ -27,26 +28,67 @@ pub enum UiFont {
     Mono,
 }
 
-/// Space above the capitals in the first line, in logical pixels.
-#[derive(Clone, Copy)]
-pub(crate) struct FirstLine(f32);
+/// Font metrics for the first line of a window.
+#[derive(Component, Clone, Copy)]
+pub(crate) enum FirstLine {
+    Heading { size: f32, line: f32 },
+    Body { size: f32 },
+    Countdown,
+}
 
 impl FirstLine {
     pub(crate) const TITLE: Self = Self::heading(DIALOG_TITLE_PX, DIALOG_TITLE_LINE_PX);
 
-    // hhea ascent/descent and OS/2 cap height in units per em. The baseline
-    // includes half the line's extra leading. Ink starts at a whole pixel.
-    const fn capitals(size: f32, line: f32, ascent: f32, descent: f32, cap: f32) -> Self {
-        let baseline = (line + size * (ascent - descent)) / 2.;
-        Self((baseline - size * cap) as u32 as f32)
+    // Parley rounds the two metrics separately and puts odd leading below the baseline.
+    const fn capitals(line: f32, ascent: f32, descent: f32, cap: f32) -> f32 {
+        let ascent = ascent.round();
+        let above = ((line - ascent - descent.round()) / 2.).floor();
+        ascent + above - cap
+    }
+
+    const fn inter_cap(size: f32) -> f32 {
+        // Both bundled Inter faces hint H to 11 pixels at these small sizes.
+        match size {
+            13. | 14. => 11.,
+            _ => (size * 1490. / 2048.).round(),
+        }
+    }
+
+    const fn ink_offset(self, scale: f32) -> f32 {
+        match self {
+            Self::Heading { size, line } => {
+                let size = size * scale;
+                Self::capitals(
+                    line * scale,
+                    size * 0.984,
+                    size * 0.292,
+                    (size * 0.7).round(),
+                )
+            }
+            Self::Body { size } => {
+                let size = size * scale;
+                Self::capitals(
+                    size * 1.2,
+                    size * 1984. / 2048.,
+                    size * 494. / 2048.,
+                    Self::inter_cap(size),
+                )
+            }
+            Self::Countdown => {
+                // Plex Mono's digits set the largest ascent and descent. Inter draws the K.
+                let size = dialogs::BODY_PX * scale;
+                Self::capitals(
+                    dialogs::BODY_LINE_PX * scale,
+                    size * 1.025,
+                    size * 0.275,
+                    Self::inter_cap(size),
+                )
+            }
+        }
     }
 
     pub(crate) const fn heading(size: f32, line: f32) -> Self {
-        Self::capitals(size, line, 0.984, 0.292, 0.700)
-    }
-
-    pub(crate) const fn body(size: f32, line: f32) -> Self {
-        Self::capitals(size, line, 1984. / 2048., 494. / 2048., 1490. / 2048.)
+        Self::Heading { size, line }
     }
 
     pub(crate) const fn label_heading(size: f32) -> Self {
@@ -54,17 +96,41 @@ impl FirstLine {
     }
 
     pub(crate) const fn label_body(size: f32) -> Self {
-        Self::body(size, size * 1.2)
+        Self::Body { size }
     }
 
     pub(crate) const fn top(self, inset: f32) -> f32 {
-        inset - self.0
+        self.scaled_top(inset, 1.)
+    }
+
+    const fn scaled_top(self, inset: f32, scale: f32) -> f32 {
+        inset - self.ink_offset(scale) / scale
     }
 
     pub(crate) fn padding(self, inset: f32) -> UiRect {
         UiRect {
             top: px(self.top(inset)),
             ..UiRect::all(px(inset))
+        }
+    }
+}
+
+// Quantize at the target scale before converting the padding back to logical pixels.
+fn scale_card_padding(
+    mut cards: Query<
+        (&FirstLine, &ComputedUiRenderTargetInfo, &mut Node),
+        Changed<ComputedUiRenderTargetInfo>,
+    >,
+) {
+    for (&first, target, mut node) in &mut cards {
+        let scale = target.scale_factor();
+        if let Val::Px(inset) = node.padding.bottom
+            && scale > 0.
+        {
+            let top = px(first.scaled_top(inset, scale));
+            if node.padding.top != top {
+                node.padding.top = top;
+            }
         }
     }
 }
@@ -153,6 +219,12 @@ impl UiTheme {
 pub fn add_ui_theme(app: &mut App) {
     app.add_plugins(HudPlugin)
         .add_systems(PreStartup, install_ui_theme)
+        .add_systems(
+            PostUpdate,
+            scale_card_padding
+                .after(UiSystems::Propagate)
+                .before(UiSystems::Layout),
+        )
         .add_systems(Update, sync_notice_motion.before(NoticeSystems::Motion));
     template_surfaces::add(app);
     dialogs::add(app);
@@ -265,17 +337,17 @@ pub(crate) const TITLE_TEXT_GAP_PX: f32 = 6.0; // Elevation.dc.html L131, L179
 pub(crate) const SECTION_GAP_PX: f32 = 12.0; // Owner 2026-12-17, between cards or text and action
 pub(crate) const ACTION_GAP_PX: f32 = dialogs::ACTION_GAP_PX;
 pub(crate) const ROW_ACTION_GAP_PX: f32 = 16.0; // Owner 2026-12-17, before a trailing button
-pub(crate) const BADGE_HIGHLIGHT: f32 = 0.15; // Owner 2026-12-17, lighten only the top
+pub(crate) const BADGE_SHADE_MIX: f32 = 0.15; // Lighten news at the top, darken research at the bottom
 pub(crate) const CARD_TITLE_PX: f32 = 17.0; // Elevation.dc.html L128
 pub(crate) const CARD_BODY_PX: f32 = UiTheme::HUD_SMALL_PX; // Elevation.dc.html L129, L131
 pub(crate) const CARD_BODY_LINE_PX: f32 = 19.0; // Elevation.dc.html L131
+pub(crate) const BADGE_ICON_PX: f32 = 14.0;
 pub(crate) const BADGE_TEXT_PX: f32 = 12.0; // Elevation.dc.html L66
 pub(crate) const CAPTION_PX: f32 = 12.0; // Elevation.dc.html L160
 pub(crate) const CAPTION_LINE_PX: f32 = 18.0; // Elevation.dc.html L160
 pub(crate) const SECTION_TEXT_PX: f32 = 12.0; // Elevation.dc.html L19
 pub(crate) const SECTION_SPACING_PX: f32 = SECTION_TEXT_PX * 0.08;
 pub const RADIUS_BUTTON_PX: f32 = 7.0; // L34
-pub const PILL_RADIUS: BorderRadius = BorderRadius::MAX; // BRIEF L48 and AC49
 pub const SURFACE_BORDER_PX: f32 = 1.0; // L26, L34
 const ROW_GAP_PX: f32 = 8.0;
 const SETTINGS_FONT_PX: f32 = 16.0;
@@ -559,6 +631,25 @@ pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
 }
 
 #[cfg(test)]
+pub(crate) mod fixtures {
+    use bevy::prelude::*;
+
+    use crate::tests::tap;
+
+    /// From a Pause menu just opened. Settings and Quit stay its last rows, whatever rows come
+    /// before them.
+    pub(crate) fn light_quit(app: &mut App) {
+        tap(app, KeyCode::ArrowUp);
+    }
+
+    /// As `light_quit`, one row further up.
+    pub(crate) fn light_settings(app: &mut App) {
+        light_quit(app);
+        tap(app, KeyCode::ArrowUp);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
     use bevy::camera::NormalizedRenderTarget;
@@ -576,6 +667,7 @@ mod tests {
         DialogRowNode, DialogTitle, PauseMenu, PausePage, Question,
     };
 
+    use super::fixtures::light_settings;
     use super::*;
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, app, tap};
@@ -584,8 +676,8 @@ mod tests {
         move_onto, press, release, release_elsewhere, step, ui_app, ui_app_with, ui_tap,
     };
     use crate::widgets::ui_fixtures::{
-        SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, face, load_theme_fonts, open_the_screen,
-        rect_on_screen,
+        EDGE_TOLERANCE_PX, SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, capital_height, face,
+        load_theme_fonts, open_the_screen, physical, rect_on_screen,
     };
 
     fn assert_surface(app: &App, entity: Entity, spec: SurfaceSpec) {
@@ -793,7 +885,7 @@ mod tests {
         let mut app = app(&scratch, &[]);
         tap(&mut app, KeyCode::Escape);
         assert_dialog_rows(&mut app, PausePage::Menu, PAUSE_RESUME);
-        tap(&mut app, KeyCode::ArrowDown);
+        light_settings(&mut app);
         assert_dialog_rows(&mut app, PausePage::Menu, PAUSE_SETTINGS);
 
         tap(&mut app, KeyCode::ArrowDown);
@@ -1232,8 +1324,14 @@ mod tests {
         assert_dialog_panel(app, panel, 18.);
         let mut selected_count = 0;
         for face in faces {
-            assert_action(app, parent(app, face));
+            let hit = parent(app, face);
+            assert_action(app, hit);
             let world = app.world();
+            let row = world.get::<DialogRowNode>(hit).unwrap();
+            if !world.get::<Dialog>(row.dialog).unwrap().rows[row.row].enabled {
+                assert_disabled_dialog_face(app, face);
+                continue;
+            }
             let label = world.get::<Children>(face).unwrap()[0];
             let ink = world.get::<TextColor>(label).unwrap().0;
             if world.get::<Text>(label).unwrap().0 == selected {
@@ -1409,7 +1507,7 @@ mod tests {
         let scratch = Scratch::new("settings_theme");
         let mut app = app(&scratch, &[]);
         tap(&mut app, KeyCode::Escape);
-        tap(&mut app, KeyCode::ArrowDown);
+        light_settings(&mut app);
         tap(&mut app, KeyCode::Enter);
 
         let width = app.world().resource::<ScreenStyle>().panel_width;
@@ -1538,7 +1636,7 @@ mod tests {
         assert_action(&app, revert_hit);
 
         let panel = parent(&app, body);
-        assert_dialog_panel(&app, panel, 19.);
+        assert_dialog_panel(&app, panel, 20.);
         let world = app.world();
         let panel_node = world.get::<Node>(panel).unwrap();
         assert_eq!(panel_node.height, Val::Auto);
@@ -1556,6 +1654,18 @@ mod tests {
         assert_selected(&app, parent(&app, revert));
         assert_eq!(transform(&app, parent(&app, revert)).translation.y, px(-2));
 
+        step(&mut app, 1000);
+        assert_ne!(children_of(&app, note)[0], number);
+        for part in std::iter::once(note).chain(children_of(&app, note).iter().copied()) {
+            assert_eq!(
+                app.world().get::<LineHeight>(part),
+                Some(&dialogs::BODY_LINE_HEIGHT)
+            );
+            assert_eq!(
+                app.world().get::<TextFont>(part).unwrap().font_size,
+                FontSize::Px(14.)
+            );
+        }
         app.world_mut().write_message(RevertDisplay);
         step(&mut app, 0);
         let world = app.world();
@@ -1570,6 +1680,7 @@ mod tests {
         assert_eq!(panel.padding, UiRect::all(px(24)));
         assert_eq!(panel.row_gap, px(0));
         assert_font(&app, note, UiFont::Body, 16.0);
+        assert_eq!(world.get::<LineHeight>(note), Some(&LineHeight::default()));
     }
 
     const SMALL_SCREEN: UVec2 = UVec2::new(720, 400);
@@ -1872,17 +1983,45 @@ mod tests {
         app
     }
 
+    #[test]
+    fn inter_cap_heights_match_the_hinted_glyph() {
+        let scratch = Scratch::new("inter-cap-heights");
+        let mut app = dialog_layout(&scratch, SCREEN, 1.);
+        for (role, size) in [
+            (UiFont::BodyMedium, 13.),
+            (UiFont::Body, 14.),
+            (UiFont::BodyMedium, 16.25),
+            (UiFont::Body, 17.5),
+        ] {
+            let font = app.world().resource::<UiTheme>().font(role, size);
+            let label = app.world_mut().spawn((Text::new("H"), font)).id();
+            app.update();
+            let layout = app
+                .world()
+                .get::<bevy::text::TextLayoutInfo>(label)
+                .unwrap();
+            assert_eq!(
+                capital_height(&app, &layout.glyphs[0]),
+                FirstLine::inter_cap(size),
+                "{role:?} {size}"
+            );
+        }
+    }
+
     impl WindowCase {
         fn check_dialog(&self, app: &mut App, expected: f32) {
-            self.check(app, &[]);
+            self.check(app, &[], DIALOG_INSET_PX);
+            let scale = app
+                .world()
+                .get::<ComputedUiRenderTargetInfo>(self.panel)
+                .unwrap()
+                .scale_factor();
             // Measure the slot, since keyboard focus lifts the face by two pixels.
-            let action = rect_on_screen(app, parent(app, self.actions));
-            let gap = action.min.y - rect_on_screen(app, self.content).max.y;
-            let frame = rect_on_screen(app, self.panel);
-            let bottom = frame.max.y - rect_on_screen(app, self.last).max.y - 1.;
-            assert!((bottom - 24.).abs() <= 1., "{} bottom={bottom}", self.name);
+            let action = physical(app, parent(app, self.actions));
+            let gap = action.min.y - physical(app, self.content).max.y;
+            let expected = expected * scale;
             assert!(
-                (gap - expected).abs() <= 1.,
+                (gap - expected).abs() <= EDGE_TOLERANCE_PX,
                 "{} gap={gap}, expected {expected}",
                 self.name
             );
@@ -1921,20 +2060,27 @@ mod tests {
             tap(&mut app, KeyCode::Escape);
             for (name, gap) in [("Pause", 22.), ("Quit", ACTION_HEIGHT_PX)] {
                 if name == "Quit" {
-                    tap(&mut app, KeyCode::ArrowDown);
-                    tap(&mut app, KeyCode::ArrowDown);
+                    // Quit is the last row: one step up from Resume wraps to it.
+                    tap(&mut app, KeyCode::ArrowUp);
                     tap(&mut app, KeyCode::Enter);
                 }
                 step(&mut app, 240);
                 let faces = dialog_faces(&mut app);
                 let panel = parent(&app, parent(&app, parent(&app, faces[0])));
-                let title = children_of(&app, panel)[0];
+                let parts = children_of(&app, panel);
+                let title = parts[0];
                 assert!(app.world().get::<DialogTitle>(title).is_some());
+                // Pause's hint says why a save list is off; the list stands under it.
+                let words = if app.world().get::<DialogHint>(parts[1]).is_some() {
+                    parts[1]
+                } else {
+                    title
+                };
                 WindowCase {
                     name,
                     panel,
                     first: title,
-                    content: title,
+                    content: words,
                     actions: faces[0],
                     last: *faces.last().unwrap(),
                 }
@@ -1999,15 +2145,17 @@ mod tests {
             assert!(!children_of(&app, note).is_empty());
             // Revert is raised by keyboard focus. Keep marks the bottom of the row.
             let button = face(&app, keep);
-            WindowCase {
+            let countdown = WindowCase {
                 name: "Keep/Revert",
                 panel,
                 first: note,
                 content: note,
                 actions: button,
                 last: button,
-            }
-            .check_dialog(&mut app, ACTION_HEIGHT_PX);
+            };
+            countdown.check_dialog(&mut app, ACTION_HEIGHT_PX);
+            step(&mut app, 1000);
+            countdown.check_dialog(&mut app, ACTION_HEIGHT_PX);
         }
     }
 
@@ -2051,9 +2199,10 @@ mod tests {
             assert!(bottom < mark.min.y && mark.max.y < apply.min.y);
             assert!((mark.center().y - (bottom + apply.min.y) / 2.).abs() <= 1.);
         }
-        assert!(
-            (rect_on_screen(app, tabs).min.y - rect_on_screen(app, panel).min.y - 25.).abs() <= 1.
-        );
+        let frame = app.world().get::<ComputedNode>(panel).unwrap();
+        let top =
+            physical(app, tabs).min.y - physical(app, panel).min.y - frame.border().min_inset.y;
+        assert!((top - DIALOG_INSET_PX / frame.inverse_scale_factor()).abs() <= EDGE_TOLERANCE_PX);
         WindowCase {
             name: "Controls",
             panel,
@@ -2731,6 +2880,5 @@ mod tests {
         assert_eq!(FOCUS_RING, Color::srgb_u8(0xea, 0xd0, 0x94));
         assert_eq!(FOCUS_RING_PX, 2.0);
         assert_eq!(FOCUS_RING_OFFSET_PX, 3.0);
-        assert_eq!(PILL_RADIUS, BorderRadius::MAX);
     }
 }

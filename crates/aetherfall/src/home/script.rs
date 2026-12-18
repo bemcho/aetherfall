@@ -113,7 +113,8 @@ impl HomeScript {
 }
 
 /// Pushes the entries due at the clock's tick on the outbox, which the driver stamps with that
-/// tick.
+/// tick. The script runs on over a Month loaded meanwhile, because it belongs to the run of the
+/// game and not to a Month, so a walk can load a save and go on.
 fn feed_the_home_script(mut script: ResMut<HomeScript>, mut game: ResMut<HomeGame>) {
     let due = script.take_due(game.sim.tick());
     game.outbox.extend(due);

@@ -261,8 +261,7 @@ class RockPreviewWalkTests(unittest.TestCase):
             "at:640:360", "sleep:0.5", "shot:vista-start", "scroll:-56", "sleep:1", "shot:vista-wide",
             "drag:3:0:-225:0.8", "sleep:0.6", "shot:vista-low",
             "at:640:360", "drag:3:280:0:0.8", "sleep:0.6", "shot:vista-orbit",
-            "key:Escape:0.2", "sleep:0.5", "key:Down:0.2", "sleep:0.3", "key:Down:0.2",
-            "sleep:0.3", "key:Return:0.2", "sleep:0.5", "key:Right:0.2", "sleep:0.3", "key:Return:0.2",
+            "key:Escape:0.2", "sleep:0.5", "key:Up:0.2", "sleep:0.3", "key:Return:0.2", "sleep:0.5", "key:Right:0.2", "sleep:0.3", "key:Return:0.2",
         ]
         self.assertEqual(expected, steps.split())
         self.assertEqual(

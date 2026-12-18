@@ -33,19 +33,25 @@ const TABS_PX: f32 = 32.0;
 
 #[derive(Resource, Clone, Copy, PartialEq)]
 struct Spacing {
+    scale: f32,
     window: f32,
     inset: f32,
     gap: f32,
 }
 
 impl Spacing {
-    fn new(window: f32) -> Self {
+    fn new(window: f32, scale: f32) -> Self {
         let (inset, gap) = if window >= 480.0 {
             (DIALOG_INSET_PX, SECTION_GAP_PX)
         } else {
             (SETTINGS_FONT_PX, ROW_GAP_PX)
         };
-        Self { window, inset, gap }
+        Self {
+            scale,
+            window,
+            inset,
+            gap,
+        }
     }
 
     fn list_room(self, note: f32) -> f32 {
@@ -60,7 +66,7 @@ impl Spacing {
 }
 
 pub(super) fn add(app: &mut App) {
-    app.insert_resource(Spacing::new(400.0));
+    app.insert_resource(Spacing::new(400.0, 1.));
     app.add_systems(
         PostUpdate,
         show_more_below
@@ -89,8 +95,11 @@ fn settings_spacing(
     mut spacing: ResMut<Spacing>,
 ) {
     let Ok(window) = windows.single() else { return };
-    let height = window.height() / scale.map_or(1.0, |scale| scale.0);
-    spacing.set_if_neq(Spacing::new(height));
+    let scale = scale.map_or(1.0, |scale| scale.0);
+    spacing.set_if_neq(Spacing::new(
+        window.height() / scale,
+        window.scale_factor() * scale,
+    ));
     if style.row_gap != spacing.gap {
         style.row_gap = spacing.gap;
     }
@@ -229,7 +238,7 @@ struct SettingsLayout<'w, 's> {
     nodes: Query<'w, 's, &'static mut Node>,
     fonts: Query<'w, 's, (Option<&'static Text>, &'static mut TextFont)>,
     transforms: Query<'w, 's, &'static UiTransform>,
-    heights: Query<'w, 's, &'static LineHeight>,
+    heights: Query<'w, 's, &'static mut LineHeight>,
 }
 
 fn layout_settings(
@@ -500,8 +509,8 @@ impl SettingsLayout<'_, '_> {
         };
         let mut layout = panel_node.clone();
         dialogs::apply_panel_size(&mut layout);
-        layout.padding = super::FirstLine::body(dialogs::BODY_PX, dialogs::BODY_LINE_PX)
-            .padding(dialogs::PANEL_INSET_PX);
+        layout.padding.top =
+            px(super::FirstLine::Countdown.scaled_top(dialogs::PANEL_INSET_PX, self.spacing.scale));
         layout.align_self = AlignSelf::Auto;
         layout.top = Val::Auto;
         layout.height = Val::Auto;
@@ -523,14 +532,19 @@ impl SettingsLayout<'_, '_> {
             line.right = Val::Auto;
             line.bottom = Val::Auto;
         }
-        if self.heights.get(note).ok() != Some(&dialogs::BODY_LINE_HEIGHT) {
-            self.commands.entity(note).insert(dialogs::BODY_LINE_HEIGHT);
-        }
-        for label in std::iter::once(note).chain(self.children.iter_descendants(note)) {
-            if let Ok((_, mut font)) = self.fonts.get_mut(label)
-                && font.font_size != FontSize::Px(dialogs::BODY_PX)
+        self.style_note(note, dialogs::BODY_PX, dialogs::BODY_LINE_HEIGHT);
+    }
+
+    fn style_note(&mut self, note: Entity, size: f32, height: LineHeight) {
+        // draw_note replaces the spans in Update whenever the displayed second changes.
+        for part in std::iter::once(note).chain(self.children.iter_descendants(note)) {
+            if let Ok((_, mut font)) = self.fonts.get_mut(part)
+                && font.font_size != FontSize::Px(size)
             {
-                font.font_size = FontSize::Px(dialogs::BODY_PX);
+                font.font_size = FontSize::Px(size);
+            }
+            if let Ok(mut line) = self.heights.get_mut(part) {
+                line.set_if_neq(height);
             }
         }
     }
@@ -548,10 +562,7 @@ impl SettingsLayout<'_, '_> {
             min_height: body_node.min_height,
             ..default()
         };
-        if let Ok((_, mut font)) = self.fonts.get_mut(note) {
-            font.font_size = FontSize::Px(self.style.font_size);
-        }
-        self.commands.entity(note).insert(LineHeight::default());
+        self.style_note(note, self.style.font_size, LineHeight::default());
     }
 }
 

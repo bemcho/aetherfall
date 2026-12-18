@@ -40,10 +40,10 @@ use crate::{
     args::Flags,
     ui_feedback::{Interactive, Skin},
     ui_theme::{
-        ACTION_GAP_PX, ACTION_HEIGHT_PX, CARD_INSET_PX, DIALOG_INSET_PX, FirstLine, PILL_RADIUS,
-        SECTION_GAP_PX, SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme, whole_rows,
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, BADGE_ICON_PX as ICON_PX, CARD_INSET_PX, DIALOG_INSET_PX,
+        FirstLine, SECTION_GAP_PX, SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiTheme, whole_rows,
     },
-    widgets::{self, Draggable, TextStyle, WindowHeader},
+    widgets::{self, BadgeForm, Draggable, TextStyle, WindowHeader},
 };
 
 const LEADS_WINDOW: Draggable = Draggable("leads");
@@ -64,11 +64,7 @@ const LIBRARY_Z: i32 = CARD_Z + 1;
 const SHELF_WIDTH_PX: f32 = 360.0;
 const RULE_PX: f32 = 2.0;
 
-// The pill fits the tree wall's narrow cards, so it is tighter than the mockups' pill.
-const PILL_PAD: UiRect = UiRect::axes(Val::Px(6.0), Val::Px(3.0));
 const PILL_GAP_PX: f32 = 5.0;
-const PILL_TEXT_PX: f32 = 12.0;
-const ICON_PX: f32 = 14.0;
 const STROKE_PX: f32 = 1.4;
 
 /// The leads card, with every word it shows; it is written again when one changes.
@@ -316,6 +312,7 @@ fn spawn_leads_card(commands: &mut Commands, look: &CardLook, card: LeadsCard) {
         .spawn((
             HomeScene,
             ClosesOnEscape,
+            FirstLine::TITLE,
             widgets::dialog_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(CARD_Z),
@@ -415,7 +412,13 @@ fn spawn_lead(
                 .with_children(|group| {
                     group.spawn(look.quiet(&lead.heading));
                     if let Some(view) = &lead.view {
-                        spawn_label_pill(group, look.theme, LabelPillKind::Real, &view.label);
+                        spawn_label_pill(
+                            group,
+                            look.theme,
+                            LabelPillKind::Real,
+                            &view.label,
+                            BadgeForm::Wrapping,
+                        );
                         group.spawn(look.title(&view.name));
                         group.spawn(look.quiet(&view.tags.join(", ")));
                     } else {
@@ -827,7 +830,13 @@ fn spawn_shelf_card(shelf: &mut ChildSpawnerCommands, look: &CardLook, card: &Sh
         .insert(Pickable::default())
         .observe(choose_the_card)
         .with_children(|face| {
-            spawn_label_pill(face, look.theme, LabelPillKind::Real, &card.label);
+            spawn_label_pill(
+                face,
+                look.theme,
+                LabelPillKind::Real,
+                &card.label,
+                BadgeForm::Wrapping,
+            );
             face.spawn(look.title(&card.name));
             if let Some(beside) = &card.beside {
                 face.spawn(look.body(beside));
@@ -962,7 +971,9 @@ fn same_text_group(above: &PageLine, below: &PageLine) -> bool {
 
 fn spawn_page_line(parent: &mut ChildSpawnerCommands, look: &CardLook, line: &PageLine) {
     match line {
-        PageLine::Label { kind, text } => spawn_label_pill(parent, look.theme, *kind, text),
+        PageLine::Label { kind, text } => {
+            spawn_label_pill(parent, look.theme, *kind, text, BadgeForm::Wrapping)
+        }
         PageLine::Title(words) => {
             parent.spawn(look.title(words));
         }
@@ -1327,35 +1338,15 @@ pub(super) fn spawn_label_pill(
     theme: &UiTheme,
     kind: LabelPillKind,
     text: &str,
+    form: BadgeForm,
 ) {
     let pill = LabelPill(kind);
     let paint = pill.paint();
-    let node = Node {
-        align_self: AlignSelf::FlexStart,
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(PILL_GAP_PX),
-        padding: PILL_PAD,
-        border_radius: PILL_RADIUS,
-        flex_shrink: 0.0,
-        ..default()
-    };
-    parent
-        .spawn((
-            pill,
-            node,
-            BackgroundColor(paint.background),
-            Pickable::IGNORE,
-        ))
-        .with_children(|face| {
-            spawn_icon(face, paint.stroke, paint.stroke.segments(), paint.ink);
-            face.spawn(widgets::label(
-                theme,
-                text,
-                PILL_TEXT_PX,
-                UiFont::BodyMedium,
-                paint.ink,
-            ));
-        });
+    let (face, words) = widgets::research_badge(theme, text, paint.background, paint.ink, form);
+    parent.spawn((pill, face)).with_children(|face| {
+        spawn_icon(face, paint.stroke, paint.stroke.segments(), paint.ink);
+        face.spawn(words);
+    });
 }
 
 /// Spawns the icon that `marker` names, drawn with `segments` in `ink`.
@@ -1528,6 +1519,7 @@ pub(crate) mod fixtures {
         assert_eq!(world.get::<LabelPill>(pill).unwrap().0, kind);
         assert_eq!(world.get::<BackgroundColor>(pill).unwrap().0, background);
 
+        widgets::assert_research_badge(world, pill, background);
         let parts = family(world, pill);
         let labels: Vec<(&str, Color)> = parts
             .iter()
@@ -1949,6 +1941,7 @@ mod panel_tests {
             },
         },
         tests::{Scratch, tap},
+        ui_theme::UiFont,
         widgets::ui_fixtures::{
             add_ui_layout, header_of, load_theme_fonts, open_the_screen, rect_on_screen,
             window_named,
@@ -2181,7 +2174,8 @@ mod panel_tests {
                 actions: face(&app, pick),
                 last: *parts(&app, scroll).last().unwrap(),
             }
-            .check_home(&mut app, &[scroll], ACTION_GAP_PX);
+            .check(&mut app, &[scroll], DIALOG_INSET_PX)
+            .check_action_gap(&app, ACTION_GAP_PX);
 
             click(&mut app, pick);
             app.update();
@@ -2196,7 +2190,8 @@ mod panel_tests {
                 actions: button,
                 last: button,
             }
-            .check_home(&mut app, &[scroll], ACTION_HEIGHT_PX);
+            .check(&mut app, &[scroll], DIALOG_INSET_PX)
+            .check_action_gap(&app, ACTION_HEIGHT_PX);
             if size == crate::widgets::ui_fixtures::SCREEN {
                 assert!(rect_on_screen(&app, close).contains(Vec2::new(640., 560.)));
             }
@@ -2210,6 +2205,199 @@ mod panel_tests {
             let shelf = only::<LibraryShelf>(&mut app);
             let page = only::<LibraryPage>(&mut app);
             WindowInsets::header(&app, "Library", panel, close).check(&mut app, &[shelf, page]);
+        }
+    }
+
+    #[test]
+    fn the_library_and_tree_card_labels_use_the_shared_badge() {
+        let mut app = layout_app(day_one(), test_pack(), UVec2::new(1280, 720));
+        let [shelf, tree] = app
+            .world_mut()
+            .resource_scope(|world, theme: Mut<UiTheme>| {
+                let mut commands = world.commands();
+                let mut card = |width: f32, kind, words: &str, form| {
+                    commands
+                        .spawn(widgets::card_at(Node {
+                            width: px(width),
+                            ..block()
+                        }))
+                        .with_children(|parent| {
+                            spawn_label_pill(parent, &theme, kind, words, form);
+                        })
+                        .id()
+                };
+                [
+                    card(360.0, LabelPillKind::Real, CLASSIC, BadgeForm::Wrapping),
+                    card(
+                        150.0,
+                        LabelPillKind::Fiction,
+                        "Aetherfall fiction",
+                        BadgeForm::TreeCard,
+                    ),
+                ]
+            });
+        app.update();
+        app.update();
+        for (parent, width, height, words) in [
+            (shelf, 360.0, 25.0, CLASSIC),
+            (tree, 150.0, 21.0, "Aetherfall fiction"),
+        ] {
+            let card = rect_on_screen(&app, parent);
+            assert_eq!(card.width(), width);
+            let pill = children_of(&app, parent)[0];
+            let background = app
+                .world()
+                .get::<LabelPill>(pill)
+                .unwrap()
+                .paint()
+                .background;
+            widgets::assert_research_badge(app.world(), pill, background);
+            let face = rect_on_screen(&app, pill);
+            let [icon, label] = children_of(&app, pill)[..] else {
+                panic!("expected an icon and label")
+            };
+            let image = rect_on_screen(&app, icon);
+            let text = rect_on_screen(&app, label);
+            inside(card, face);
+            inside(face, image);
+            inside(face, text);
+            assert_eq!(app.world().get::<Text>(label).unwrap().0, words);
+            check_font(&app, label, UiFont::BodyMedium, 12.0);
+            let layout = app
+                .world()
+                .get::<bevy::text::TextLayoutInfo>(label)
+                .unwrap();
+            assert!(!layout.glyphs.is_empty());
+            assert!(layout.size.x <= text.width() * layout.scale_factor);
+            assert_eq!(text.height(), 15.0);
+            assert_eq!(face.height(), height);
+            assert_eq!(text.min.x - image.max.x, 6.0);
+            if parent == tree {
+                assert_eq!(
+                    app.world().get::<TextLayout>(label).unwrap().linebreak,
+                    bevy::text::LineBreak::NoWrap
+                );
+                // Before the bevel: 6x3 padding, a 14 px icon and a 5 px gap.
+                assert!(face.width() <= text.width() + 14.0 + 5.0 + 12.0);
+                assert!(face.height() <= text.height() + 6.0);
+            } else {
+                assert_eq!(face.width(), text.width() + 14.0 + 6.0 + 22.0);
+            }
+        }
+    }
+
+    fn check_standard_badge(app: &App, pill: Entity, lines: u32) {
+        let [icon, label] = children_of(app, pill)[..] else {
+            panic!("expected an icon and label")
+        };
+        let face = rect_on_screen(app, pill);
+        let image = rect_on_screen(app, icon);
+        let text = rect_on_screen(app, label);
+        inside(face, image);
+        inside(face, text);
+        assert_eq!(image.size(), Vec2::splat(ICON_PX));
+        assert_eq!(text.min.x - image.max.x, 6.0);
+        let layout = app
+            .world()
+            .get::<bevy::text::TextLayoutInfo>(label)
+            .unwrap();
+        assert_eq!(
+            layout.glyphs.iter().map(|glyph| glyph.line_index).max(),
+            Some(lines - 1)
+        );
+        assert!(layout.size.x <= text.width() * layout.scale_factor);
+        assert!(layout.size.y <= text.height() * layout.scale_factor);
+        assert_eq!(face.height(), text.height() + 10.0);
+        if lines == 1 {
+            assert_eq!(text.height(), 15.0);
+            assert_eq!(face.height(), 25.0);
+        } else {
+            assert!(text.height() > 15.0);
+        }
+    }
+
+    #[test]
+    fn classic_badges_fit_the_shelf_card_and_visible_page() {
+        for size in [
+            UVec2::new(720, 400),
+            UVec2::new(1280, 720),
+            UVec2::new(1920, 1080),
+        ] {
+            let mut app = layout_app(day_one(), test_pack(), size);
+            open_on(&mut app, Some("test:p1"));
+            app.update();
+            let page = only::<LibraryPage>(&mut app);
+            let shelf = only::<LibraryShelf>(&mut app);
+            let (card, _) = shelf_items(&mut app)
+                .into_iter()
+                .find(|(_, id)| id == "test:p1")
+                .unwrap();
+            let inset = CARD_INSET_PX + SURFACE_BORDER_PX;
+            let content = rect_on_screen(&app, card).inflate(-inset);
+            let list = rect_on_screen(&app, shelf);
+            let visible = rect_on_screen(&app, page);
+            inside(Rect::from_corners(Vec2::ZERO, size.as_vec2()), visible);
+            for (parent, bounds) in [(page, visible), (card, content.intersect(list))] {
+                let parts = children_of(&app, parent);
+                let pill = parts[0];
+                assert_eq!(texts_below(app.world(), pill), [CLASSIC]);
+                let face = rect_on_screen(&app, pill);
+                inside(bounds, face);
+                check_standard_badge(&app, pill, if size.x == 720 { 2 } else { 1 });
+                let title = if parent == page {
+                    children_of(&app, parts[1])[0]
+                } else {
+                    parts[1]
+                };
+                assert!(rect_on_screen(&app, title).min.y > face.max.y);
+            }
+        }
+    }
+
+    #[test]
+    fn the_tender_badge_stays_on_one_line() {
+        use crate::home::cards::{OpenTenderCard, TenderCard, add_cards, card_homes::staged_at};
+
+        for (size, scale) in [
+            (UVec2::new(1280, 720), 1.0),
+            (UVec2::new(720, 400), 1.0),
+            (UVec2::new(1280, 720), 1.25),
+        ] {
+            let sim = staged_at(af_home::time::dusk_of(10) + 1);
+            let mut app = layout_app(sim, test_pack(), size);
+            app.insert_resource(bevy::ui::UiScale(scale));
+            add_cards(&mut app);
+            app.world_mut().write_message(OpenTenderCard);
+            app.update();
+            app.update();
+            let card = only::<TenderCard>(&mut app);
+            let label = family(app.world(), card)
+                .into_iter()
+                .find(|&part| {
+                    app.world()
+                        .get::<Text>(part)
+                        .is_some_and(|text| text.0 == "Aetherfall fiction")
+                })
+                .unwrap();
+            let pill = parent_of(&app, label);
+            if scale == 1.0 {
+                check_standard_badge(&app, pill, 1);
+            } else {
+                // Fractional scaling rounds the gap and padding to physical pixels.
+                let text = physical_rect(&app, label);
+                inside(physical_rect(&app, pill), text);
+                let layout = app
+                    .world()
+                    .get::<bevy::text::TextLayoutInfo>(label)
+                    .unwrap();
+                assert_eq!(layout.scale_factor, scale);
+                assert_eq!(
+                    layout.glyphs.iter().map(|glyph| glyph.line_index).max(),
+                    Some(0)
+                );
+                assert!(layout.size.x <= text.width());
+                assert!(layout.size.y <= text.height());
+            }
         }
     }
 
@@ -2228,8 +2416,10 @@ mod panel_tests {
             let title = header_of(&mut app, root);
             near(rect_on_screen(&app, title).height(), 30.0);
             inside(screen, rect_on_screen(&app, root));
-            for pill in all::<LabelPill>(&mut app) {
-                near(rect_on_screen(&app, pill).height(), 21.0);
+            let pills = all::<LabelPill>(&mut app);
+            assert_eq!(pills.len(), 2);
+            for pill in pills {
+                check_standard_badge(&app, pill, 1);
             }
             let scroll = only::<ScrollArea>(&mut app);
             let viewport = rect_on_screen(&app, scroll);
@@ -2543,7 +2733,9 @@ mod panel_tests {
                 }
             }
             for pill in all::<LabelPill>(&mut app) {
-                near(rect_on_screen(&app, pill).height(), 21.0);
+                let classic = texts_below(app.world(), pill) == [CLASSIC];
+                let lines = if size.x == 720 && classic { 2 } else { 1 };
+                check_standard_badge(&app, pill, lines);
             }
             for open in [false, true] {
                 if open {

@@ -293,6 +293,7 @@ fn spawn_start_card(
     text: &HomeText,
     scene: impl Bundle,
 ) -> Entity {
+    let first = FirstLine::label_body(widgets::TEXT_PX);
     let node = Node {
         position_type: PositionType::Absolute,
         left: Val::Percent(50.0),
@@ -300,13 +301,14 @@ fn spawn_start_card(
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::Center,
         row_gap: px(ACTION_HEIGHT_PX),
-        padding: FirstLine::label_body(widgets::TEXT_PX).padding(DIALOG_INSET_PX),
+        padding: first.padding(DIALOG_INSET_PX),
         ..default()
     };
     let card = commands
         .spawn((
             scene,
             StartCardPlaceholder,
+            first,
             widgets::panel_at(node),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(MODAL_LAYER),
@@ -2574,7 +2576,8 @@ mod tests {
                 actions: begin,
                 last: begin,
             }
-            .check_home(&mut app, &[], ACTION_HEIGHT_PX);
+            .check(&mut app, &[], DIALOG_INSET_PX)
+            .check_action_gap(&app, ACTION_HEIGHT_PX);
             if size == crate::widgets::ui_fixtures::SCREEN {
                 assert!(rect_on_screen(&app, begin).contains(Vec2::new(640., 374.)));
             }

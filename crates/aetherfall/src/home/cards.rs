@@ -105,7 +105,8 @@ use crate::{
 // and height, the area swatch, and the title size of the Board 11 dialogs.
 const CARD_WIDTH_PX: f32 = 1064.0;
 const CARD_MAX_WIDTH_PERCENT: f32 = 96.0;
-const TENDER_PAD_PX: f32 = 20.0;
+const TENDER_SIDE_PX: f32 = 20.0;
+const TENDER_PAD_PX: f32 = 12.0;
 const CARD_GAP_PX: f32 = ACTION_GAP_PX;
 const COLUMN_GAP_PX: f32 = 16.0;
 const COLUMN_PAD_PX: f32 = 16.0;
@@ -240,7 +241,7 @@ struct LaterButton;
 
 /// Whether "Later" has put the free-use panel aside.
 #[derive(Resource, Default)]
-struct FreeUseLater(bool);
+pub(super) struct FreeUseLater(pub(super) bool);
 
 /// The close dialog: it shows while "Close the Month" waits, with the free-use rows it carries.
 #[derive(Component)]
@@ -580,9 +581,9 @@ fn spawn_raised_card(
     // Keep the centred Tender below the Home clock at 1280×720, even with wrapped notices.
     if elevation == Elevation::Dialog {
         node.padding = UiRect {
-            left: px(TENDER_PAD_PX),
-            right: px(TENDER_PAD_PX),
-            ..first.padding(12.)
+            left: px(TENDER_SIDE_PX),
+            right: px(TENDER_SIDE_PX),
+            ..first.padding(TENDER_PAD_PX)
         };
         node.row_gap = px(8);
     }
@@ -590,6 +591,7 @@ fn spawn_raised_card(
     commands
         .spawn((
             card,
+            first,
             HomeCard,
             HomeScene,
             node,
@@ -2864,9 +2866,10 @@ mod tests {
             last: if tender || free { parent } else { actions },
         };
         if tender {
-            case.check(app, &[]);
+            case.check(app, &[], TENDER_PAD_PX);
         } else {
-            case.check_home(app, &scroll, ACTION_HEIGHT_PX);
+            case.check(app, &scroll, DIALOG_INSET_PX)
+                .check_action_gap(app, ACTION_HEIGHT_PX);
         }
     }
 

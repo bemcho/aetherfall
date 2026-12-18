@@ -68,7 +68,7 @@ play() {
     steps="$steps waitlog:Home\s4321:\sEventAnswered\s:15"
     steps="$steps waitlog:Home\s4380\shash\s:15 shot:answered"
 
-    ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+    ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "${width}x${height}" \
         -r 'Home shown after' -f -i "$steps" -- \
         --home --continue --home-save "$save" --speed 4 --no-sound

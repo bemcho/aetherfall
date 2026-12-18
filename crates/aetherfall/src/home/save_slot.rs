@@ -21,8 +21,8 @@ use af_home::{
 pub enum Opened {
     /// A new Month: `--new`, or no save file yet.
     New,
-    /// The saved Month, whose state hashes to `hash`.
-    Loaded { hash: u64 },
+    /// The Month saved at `path`, whose state hashes to `hash`.
+    Loaded { path: PathBuf, hash: u64 },
     /// The saved Month was closed, so a new Month began; the file is left as it is until the new
     /// Month's first save replaces it (H15, HA 3.16).
     NewAfterClosed,
@@ -63,8 +63,8 @@ pub fn open_home(
             Ok((new_month(data, setup, pack)?, Opened::NewAfterClosed))
         }
         Ok(sim) => {
-            let hash = sim.state_hash();
-            Ok((sim, Opened::Loaded { hash }))
+            let (path, hash) = (path.to_owned(), sim.state_hash());
+            Ok((sim, Opened::Loaded { path, hash }))
         }
         Err(reason) => {
             let bad = set_aside(path, &reason)?;
@@ -156,6 +156,7 @@ pub fn written_line(job: &SaveJob, result: &Result<(), String>) -> String {
 mod tests {
     use af_cards::pack::builtin_slice;
     use af_home::{
+        ids::ProjectId,
         save::{SaveFile, save_text, write_save_text},
         testkit::replay_events,
         time::dusk_of,
@@ -163,7 +164,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::tests::Scratch;
+    use crate::{
+        home::{driver::HomeGame, hud_alerts::HomeAlerts},
+        tests::{Scratch, launch_app_with},
+    };
 
     const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
     const FREE_USE_CLOSE_LOG: &str = concat!(
@@ -219,6 +223,7 @@ mod tests {
         assert_eq!(
             opened,
             Opened::Loaded {
+                path,
                 hash: sim.state_hash()
             }
         );
@@ -245,6 +250,31 @@ mod tests {
     }
 
     #[test]
+    fn the_game_starts_a_new_month_beside_a_save_that_reads_but_names_no_real_project() {
+        let scratch = Scratch::new("save-slot-no-such-project");
+        let path = staged_copy(&scratch, "board_day8");
+        edit_save(&path, |save| {
+            save.state.ledger.benches[0].project = Some(ProjectId(99));
+        });
+        let damaged = fs::read(&path).unwrap();
+
+        let args = ["--home", "--home-save", path.to_str().unwrap()];
+        let mut app = launch_app_with(&scratch, &args, |_| {});
+        app.update();
+        app.update();
+
+        assert!(app.world().resource::<HomeGame>().sim.tick() <= 1);
+        let bad = scratch.0.join("save.bad.ron");
+        assert_eq!(fs::read(&bad).unwrap(), damaged);
+        let notice = format!(
+            "Your save could not be read and was kept as {}. A new Month has begun.",
+            bad.display()
+        );
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        assert!(alerts.iter().any(|alert| alert.text == notice));
+    }
+
+    #[test]
     fn a_save_from_other_rules_that_still_fit_is_loaded_and_left_as_it_was() {
         let scratch = Scratch::new("save-slot-other-rules");
         let path = staged_copy(&scratch, "gate_planet");
@@ -255,6 +285,7 @@ mod tests {
         assert_eq!(
             opened,
             Opened::Loaded {
+                path: path.clone(),
                 hash: sim.state_hash()
             }
         );
