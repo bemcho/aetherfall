@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # Saved games walk (save, load and delete from Pause). pwq verify supplies the playtest binary. Three
 # runs, at 1920x1080, 1280x720 and 720x400, each continue a scratch copy of the staged save board_day8
 # (day 8, tick 1800, paused) and drive every window with real clicks:
@@ -456,8 +458,8 @@ play() {
     copier=$!
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "${width}x${height}" \
-        -r 'Home shown after' -f -i "$steps" -- \
-        --home --continue --home-save "$save" --speed 4 --no-sound ||
+        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+        --home --continue --home-save "$save" --speed 4 ||
         fail "expected the walk to reach its end; the walker's last line names the step, the game log is $log"
     stop_copier
 

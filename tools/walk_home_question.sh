@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # M16 question walk and reload (R103c, M16 Task 13 Step 6). pwq verify supplies the playtest
 # binaries. Both runs play on af_cards' test_pack() until M15 Task 16 ships cards (M15 N6).
 # The first run continues a scratch copy of the staged save say_people_win_test_pack (day 16, the
@@ -24,12 +26,12 @@ save="$out/home-question-save.ron"
 # Screen points at 1280x720, as X:Y. The Table is seen from table.ron's opening camera, and a click
 # on it picks the footprint on the deck under the pointer, not the label above it (pick.rs).
 tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 398 to 402, below its label
-weather_tag=898:251       # First tag below the question title at 1280x720.
-tile_x=898 tile_y=212     # Drag from the title, clear of the tag buttons.
-target_x=764 target_y=151 # Bench 1 in the fixed header.
+weather_tag=898:307       # First tag below the question title at 1280x720.
+tile_x=898 tile_y=268     # Drag from the title, clear of the tag buttons.
+target_x=220 target_y=207 # Bench 1 starts the second header row below Close.
 lead_2_pick=873:500       # library.rs spawn_lead: right Pick, x 667-1078, y 478-522
 leads_close=640:560       # Full-width Close, 44 px below the picked lead notice.
-proved_line=1100:177      # hud.rs spawn_proved_line: two lines under "Tide tables: posted", y 161-193
+proved_line=1100:222      # 44 px Board header, 12 px after the last line, then a 44 px hit
 abstract_button=830:544   # library.rs spawn_folded_abstract: test:c1's page, x 431-1229, y 522-566
 source_link=465:380       # library.rs spawn_source_link: at the end of test:c1's page, x 431-699, y about 372-388
 library_close=1188:97     # library.rs spawn_library_heading: top right Close, x 1147-1229, y 75-119
@@ -102,8 +104,8 @@ play() {
     steps=$2
     ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-        -r 'Home shown after' -f -i "$steps" -- \
-        --home --continue --home-save "$save" --pack "$pack" --agent-playtest --speed 16 --no-sound
+        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+        --home --continue --home-save "$save" --pack "$pack" --agent-playtest --speed 16
 }
 
 require_file "$staged"

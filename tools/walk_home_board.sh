@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # M11 board walk (R051, M11 Task 12). pwq verify supplies the playtest binary.
 # Replays the staged save board_day8.log and shoots the HUD on day 8, the alert Tab flies to,
 # the Watch Stair with V held, the Table again once V is released, and the Aether panel dragged by
@@ -38,11 +40,11 @@ steps="$steps down:v sleep:1.5 shot:watch_stair up:v sleep:1.5 shot:back_on_tabl
 aether_header=80:35
 steps="$steps at:$aether_header sleep:0.2 drag:1:200:100:0.6 sleep:0.5 shot:board-window-dragged"
 # ui_toggle/windows.rs: the buttons hang beside the dragged panel's top right corner, 436, 116. Each
-# is 20 px wide, Restore takes Minimize's place, and the chip stands in the tray at 220, 678. The
+# is 44 px wide, Restore takes Minimize's place, and the chip stands in the tray at 220, 660. The
 # sleeps are short: the Tender card opens over the panel at the dawn of day 11.
-aether_minimize=448:127
-aether_hide=470:127
-aether_chip=245:691
+aether_minimize=469:139
+aether_hide=525:139
+aether_chip=255:682
 click='drag:1:0:0:0.1 sleep:0.4'
 steps="$steps at:$aether_minimize $click shot:board-window-minimized"
 steps="$steps at:$aether_minimize $click at:$aether_hide $click shot:board-window-hidden"
@@ -50,8 +52,8 @@ steps="$steps at:$aether_chip $click shot:board-window-restored"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-board -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" "$@" -- \
-    --home-replay "$save" --speed 8 --no-sound
+    -r 'Home ready' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    --home-replay "$save" --speed 8
 
 log="$out/game.log"
 

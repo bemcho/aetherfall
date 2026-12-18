@@ -116,7 +116,7 @@ pub(crate) struct DeckRects {
 #[derive(Resource, Default)]
 struct PendingLook(Option<LookAt>);
 
-pub(crate) fn controls(agent_playtest: bool) -> OrbitControls {
+pub(crate) fn controls(no_edge_pan: bool) -> OrbitControls {
     OrbitControls {
         rotate_button: ROTATION_OFF,
         grab_cursor: true,
@@ -127,7 +127,7 @@ pub(crate) fn controls(agent_playtest: bool) -> OrbitControls {
             left: KeyCode::ArrowLeft,
             right: KeyCode::ArrowRight,
         }),
-        edge_pan: (!agent_playtest).then_some(EDGE_PX),
+        edge_pan: (!no_edge_pan).then_some(EDGE_PX),
         drag_pan: DragPan::Ground,
         ..default()
     }
@@ -181,6 +181,12 @@ fn match_camera(decks: &DeckRects, controls: OrbitControls) -> impl Bundle {
     )
 }
 
+fn disable_edge_pan(mut cameras: Query<&mut OrbitControls, Added<OrbitControls>>) {
+    for mut controls in &mut cameras {
+        controls.edge_pan = None;
+    }
+}
+
 fn configure_edge_pan(
     buttons: Res<ButtonInput<MouseButton>>,
     mut cameras: Query<(&OrbitCamera, &mut OrbitControls)>,
@@ -191,14 +197,18 @@ fn configure_edge_pan(
     }
 }
 
-pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
+pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
+    if no_edge_pan {
+        // Home spawns its own camera with the shared default controls.
+        app.add_systems(PostUpdate, disable_edge_pan.before(OrbitCameraSystems));
+    }
     app.insert_resource(CameraBounds::strait());
     app.add_systems(
         OnEnter(AppState::Match),
         move |mut commands: Commands, decks: Res<DeckRects>, mut bounds: ResMut<CameraBounds>| {
             *bounds = CameraBounds::strait();
             commands.init_resource::<PendingLook>();
-            commands.spawn(match_camera(&decks, controls(agent_playtest)));
+            commands.spawn(match_camera(&decks, controls(no_edge_pan)));
         },
     )
     .add_systems(OnExit(AppState::Match), |mut commands: Commands| {
@@ -257,7 +267,7 @@ pub(crate) fn add_camera(app: &mut App, agent_playtest: bool) {
             move_focus.in_set(OrbitCameraAdjust).before(lock_view),
             clear_deck.in_set(OrbitCameraFloor),
             configure_edge_pan
-                .run_if(move || !agent_playtest)
+                .run_if(move || !no_edge_pan)
                 .after(OrbitCameraMouse)
                 .before(OrbitCameraPan)
                 .in_set(OrbitCameraSystems),
@@ -1846,9 +1856,34 @@ mod tests {
     }
 
     #[test]
-    fn the_edge_does_not_pan_under_the_agent_playtest() {
-        let scratch = Scratch::new("camera-agent-edge");
-        let mut app = crate::tests::app(&scratch, &["--agent-playtest"]);
+    fn home_edge_pan_is_on_unless_disabled() {
+        for (flags, expected) in [
+            (&[][..], Some(EDGE_PX)),
+            (&["--agent-playtest"][..], Some(EDGE_PX)),
+            (&["--no-edge-pan"][..], None),
+        ] {
+            let scratch = Scratch::new("camera-home-edge");
+            let save = scratch.0.join("home-save.ron");
+            let mut args = vec!["--home-save", save.to_str().unwrap()];
+            args.extend_from_slice(flags);
+            let mut app = crate::tests::launch_app_with(&scratch, &args, |_| {});
+            app.update();
+            let world = app.world_mut();
+            assert_eq!(
+                world
+                    .query::<&OrbitControls>()
+                    .single(world)
+                    .unwrap()
+                    .edge_pan,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn no_edge_pan_disables_panning_at_every_zoom() {
+        let scratch = Scratch::new("camera-no-edge");
+        let mut app = crate::tests::app(&scratch, &["--no-edge-pan"]);
         for distance_m in [START_DISTANCE_M, MIN_ZOOM_M, MAX_ZOOM_M] {
             app.world_mut().write_message(LookAt {
                 x_m: -600.0,

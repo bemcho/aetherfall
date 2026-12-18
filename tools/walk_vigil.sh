@@ -1,10 +1,12 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 set -eu
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 
 capture() {
   WINIT_X11_SCALE_FACTOR="$scale" RUST_LOG='warn,aetherfall=info,gt_playtest=info,winit::platform_impl::linux::x11::window=info' \
-  "$walk" -t "$tag" -c "$PWQ_TREE" -b target/playtest/aetherfall -S "$size" -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --scenario "$out/vigil.ron" --script "0 look $focus $zoom"
+  "$walk" -t "$tag" -c "$PWQ_TREE" -b target/playtest/aetherfall -S "$size" -r 'Game ready' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" --skip-menu --scenario "$out/vigil.ron" --script "0 look $focus $zoom"
   grep -E "Guessed window scale factor: $scale$" "$out/game.log"
 }
 

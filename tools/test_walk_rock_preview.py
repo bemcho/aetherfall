@@ -221,7 +221,7 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertEqual([
             "-t", "rock-preview", "-c", args[3],
             "-b", "target/playtest/aetherfall", "-S", "1280x720", "-r", "Home ready", "-F", "0", "-i", steps,
-            "--", "--rock-city",
+            "--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city",
         ], args)
 
         def light_step(message):

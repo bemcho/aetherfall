@@ -278,7 +278,7 @@ mod tests {
             driver::{HomeGame, HomeSpeed},
         },
         scene::DeckAtlas,
-        splash::tests::{advance, loaded_home, renderer_with_picture},
+        splash::tests::{advance, renderer_with_picture},
         tests::{Scratch, game_app, key, launch_app_with, mock_renderer, mouse, tap},
         widgets::ui_fixtures::load_theme_fonts,
     };
@@ -319,10 +319,22 @@ mod tests {
         app
     }
 
+    // Keep frame and missing-asset assertions independent of the painting's async fallback.
+    fn new_month_without_sky(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> App {
+        let save = scratch.0.join("home-save.ron");
+        let mut app = launch_app_with(
+            scratch,
+            &["--new", "--no-sky", "--home-save", save.to_str().unwrap()],
+            prepare,
+        );
+        app.update();
+        app
+    }
+
     #[test]
     fn new_month_waits_for_dawn_and_one_more_extraction_with_the_start_card() {
         let scratch = Scratch::new("cover-home-dawn");
-        let mut app = loaded_home(&scratch);
+        let mut app = new_month_without_sky(&scratch, renderer_with_picture);
         load_theme_fonts(&mut app);
         for _ in 0..4 {
             app.update();
@@ -406,7 +418,7 @@ mod tests {
         af_home::save::write_save(&save, &sim.save()).unwrap();
         let mut app = launch_app_with(
             &scratch,
-            &["--home", "--home-save", save.to_str().unwrap()],
+            &["--no-sky", "--home-save", save.to_str().unwrap()],
             mock_renderer,
         );
         app.update();
@@ -424,7 +436,9 @@ mod tests {
     }
 
     fn reveal_at_tick_zero(scratch: &Scratch, flags: &[&str]) -> App {
-        let mut app = launch_app_with(scratch, flags, renderer_with_picture);
+        let mut flags = flags.to_vec();
+        flags.push("--no-sky");
+        let mut app = launch_app_with(scratch, &flags, renderer_with_picture);
         app.update();
         load_theme_fonts(&mut app);
         // Hold the picture long enough for a running clock to reach dawn.
@@ -537,7 +551,7 @@ mod tests {
     #[test]
     fn home_waits_for_mesh_material_texture_and_pipeline_then_shows_in_that_extraction() {
         let scratch = Scratch::new("cover-home");
-        let mut app = home::live_home_app(&scratch, mock_renderer);
+        let mut app = new_month_without_sky(&scratch, mock_renderer);
         load_theme_fonts(&mut app);
         home::reach_tick(&mut app, 1);
         let world = app.world_mut();
@@ -582,7 +596,7 @@ mod tests {
     #[test]
     fn late_font_holds_home_through_layout_until_the_next_projection() {
         let scratch = Scratch::new("cover-home-font");
-        let mut app = home::live_home_app(&scratch, mock_renderer);
+        let mut app = new_month_without_sky(&scratch, mock_renderer);
         load_theme_fonts(&mut app);
         home::reach_tick(&mut app, 1);
         let world = app.world_mut();
@@ -614,7 +628,13 @@ mod tests {
     #[test]
     fn live_home_reveals_the_table_while_the_hidden_sky_painting_is_unloaded() {
         let scratch = Scratch::new("cover-home-hidden-sky");
-        let mut app = home::live_home_app(&scratch, mock_renderer);
+        let save = scratch.0.join("home-save.ron");
+        let mut app = launch_app_with(
+            &scratch,
+            &["--no-sky", "--home-save", save.to_str().unwrap()],
+            mock_renderer,
+        );
+        app.update();
         load_theme_fonts(&mut app);
         home::reach_tick(&mut app, 1);
         let world = app.world_mut();
@@ -623,6 +643,22 @@ mod tests {
         assert_eq!(entities::<Cover>(world).len(), 1);
         extract_ready(world);
         assert!(entities::<Cover>(world).is_empty());
+    }
+
+    #[test]
+    fn live_home_waits_for_the_visible_sky_by_default() {
+        let scratch = Scratch::new("cover-home-sky");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        load_theme_fonts(&mut app);
+        home::reach_tick(&mut app, 1);
+        let world = app.world_mut();
+        home::hold_sky_painting(world);
+        extract_ready(world);
+        extract_ready(world);
+        assert_eq!(
+            world.query::<&Cover>().single(world).unwrap().missing,
+            ["sky"]
+        );
     }
 
     #[test]
@@ -710,7 +746,7 @@ mod tests {
     #[test]
     fn home_expires_at_the_real_time_limit_without_marking_it_warm() {
         let scratch = Scratch::new("cover-home-limit");
-        let mut app = home::live_home_app(&scratch, mock_renderer);
+        let mut app = new_month_without_sky(&scratch, mock_renderer);
         load_theme_fonts(&mut app);
         extract_ready(app.world_mut());
         extract_ready(app.world_mut());
@@ -805,7 +841,7 @@ mod tests {
         use bevy::input::keyboard::{Key, KeyboardInput};
 
         let scratch = Scratch::new("cover-home-input");
-        let mut app = loaded_home(&scratch);
+        let mut app = new_month_without_sky(&scratch, renderer_with_picture);
         load_theme_fonts(&mut app);
         let mut sim = af_home::testkit::home();
         af_home::testkit::start_day1(&mut sim);

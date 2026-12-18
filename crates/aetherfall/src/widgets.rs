@@ -51,7 +51,6 @@ pub(crate) const CHIP_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(4.0)
 pub(crate) const MODAL_LAYER: i32 = 12;
 
 const DOCKET_TOP_PX: f32 = 92.0;
-const ALERT_BOTTOM_PX: f32 = 50.0;
 const GAP_PX: f32 = 8.0;
 const ANCHOR_GAP_PX: f32 = 4.0;
 
@@ -90,12 +89,15 @@ pub fn panel(corner: Corner) -> impl Bundle {
             node.flex_direction = FlexDirection::Row;
             node.column_gap = Val::Px(GAP_PX);
             node.align_items = AlignItems::Center;
-            node.padding = UiRect::axes(Val::Px(10.0), Val::Px(8.0));
+            node.padding = CLOCK_PADDING;
             transform = UiTransform::from_translation(Val2::percent(-50.0, 0.0));
             if corner == Corner::TopCentre {
                 node.top = margin;
             } else {
-                node.bottom = Val::Px(ALERT_BOTTOM_PX);
+                node.bottom = margin;
+                node.column_gap = px(ACTION_GAP_PX);
+                node.row_gap = px(ACTION_GAP_PX);
+                node.padding = UiRect::all(px(ACTION_GAP_PX));
             }
         }
     }
@@ -134,6 +136,10 @@ pub(crate) fn chip_at(mut node: Node, contents: impl Bundle) -> impl Bundle {
     let surface = Elevation::Chip.components(&mut node);
     (node, surface, Pickable::IGNORE, children![contents])
 }
+
+pub(crate) const CLOCK_PADDING: UiRect = UiRect::axes(Val::Px(10.), Val::Px(8.));
+pub(crate) const COMPACT_CLOCK_PADDING: UiRect = UiRect::axes(Val::Px(10.), Val::Px(1.));
+pub(crate) const COMPACT_CLOCK_TOP_PX: f32 = 2.;
 
 pub fn label(
     theme: &UiTheme,
@@ -211,7 +217,7 @@ pub(crate) fn styled_text(
     (wrapped_label(theme, text, size, role, ink), line, spacing)
 }
 
-fn wrapped_label(
+pub(crate) fn wrapped_label(
     theme: &UiTheme,
     text: impl Into<String>,
     size: f32,
@@ -365,6 +371,7 @@ pub fn bar(fraction_pm: PerMille, width_px: f32, colour: Color) -> impl Bundle {
         (
             Node {
                 width: Val::Px(width),
+                max_width: percent(100),
                 height: Val::Px(8.0),
                 flex_shrink: 0.0,
                 ..default()
@@ -403,7 +410,7 @@ pub(crate) fn secondary_button<M: Component>(
     button_with_look(theme, text, marker, ButtonLook::Slate)
 }
 
-fn button_with_look<M: Component>(
+pub(crate) fn button_with_look<M: Component>(
     theme: &UiTheme,
     text: impl Into<String>,
     marker: M,
@@ -425,19 +432,54 @@ fn button_with_look<M: Component>(
     raised_button(marker, look, face, words)
 }
 
-/// A small-text button that takes no more room than a chip.
-pub(crate) fn chip_button<M: Component>(
-    theme: &UiTheme,
-    text: impl Into<String>,
-    marker: M,
-    look: ButtonLook,
-) -> impl Bundle {
+#[derive(Component)]
+pub(crate) struct AlertLabel;
+
+/// Long alerts wrap within the available space between HUD windows.
+pub(crate) fn alert_button<M: Component>(theme: &UiTheme, text: &str, marker: M) -> impl Bundle {
     let face = Node {
-        padding: CHIP_PADDING,
+        min_width: px(ACTION_HEIGHT_PX),
+        min_height: px(ACTION_HEIGHT_PX),
+        max_width: percent(100),
+        padding: CONTROL_LABEL_PADDING,
         ..default()
     };
-    let words = label(theme, text, SMALL_TEXT_PX, UiFont::BodyMedium, ink_on(look));
-    raised_button(marker, look, face, words)
+    let words = (
+        AlertLabel,
+        wrapped_label(
+            theme,
+            text,
+            ACTION_TEXT_PX,
+            UiFont::BodyMedium,
+            ink_on(ButtonLook::Brass),
+        ),
+    );
+    raised_button(marker, ButtonLook::Brass, face, words)
+}
+
+/// Leave room for two lines inside a 44 px hit when the HUD only fits one narrow column.
+pub(crate) fn fit_alert_labels(
+    bars: Query<&DragBounds>,
+    mut labels: Query<(&ChildOf, &mut TextFont), With<AlertLabel>>,
+    mut faces: Query<&mut Node, With<LiftVisual>>,
+) {
+    let Ok(bounds) = bars.single() else { return };
+    const COMPACT_ALERT_WIDTH_PX: f32 = 300.;
+    let (size, padding) = if bounds.0.width() < COMPACT_ALERT_WIDTH_PX {
+        (SMALL_TEXT_PX, UiRect::horizontal(px(ACTION_GAP_PX / 2.)))
+    } else {
+        (ACTION_TEXT_PX, CONTROL_LABEL_PADDING)
+    };
+    for (parent, mut font) in &mut labels {
+        if let Ok(mut face) = faces.get_mut(parent.parent())
+            && face.padding != padding
+        {
+            face.padding = padding;
+        }
+        if font.font_size != bevy::text::FontSize::Px(size) {
+            font.font_size = bevy::text::FontSize::Px(size);
+        }
+    }
 }
 
 /// A square slate button of `side_px` that shows a drawn icon.
@@ -483,6 +525,7 @@ fn raised_button<M: Component>(
         Skin::Button(look),
         Node {
             min_width: face.min_width,
+            max_width: face.max_width,
             min_height: face.min_height,
             border_radius: face.border_radius,
             flex_shrink: 0.0,
@@ -586,6 +629,102 @@ fn own_the_pointer(mut world: DeferredWorld, header: HookContext) {
 /// there.
 #[derive(Component, Clone, Copy)]
 pub(crate) struct RoomBeside(pub f32);
+
+impl RoomBeside {
+    pub(crate) const STRIP_LENGTH: f32 = ACTION_HEIGHT_PX * 2. + ACTION_GAP_PX;
+
+    pub(crate) const EXTERNAL: Self = Self(Self::STRIP_LENGTH + ACTION_GAP_PX);
+
+    pub(crate) fn extent(self) -> Vec2 {
+        if self.0 > 0. {
+            Vec2::new(
+                self.0,
+                ACTION_HEIGHT_PX + crate::ui_theme::SURFACE_BORDER_PX,
+            )
+        } else {
+            Vec2::ZERO
+        }
+    }
+}
+
+/// A centred window with several actions in the header.
+#[derive(Component)]
+#[require(RoomBeside = RoomBeside(0.))]
+pub(crate) struct HeaderIsFull;
+
+pub(crate) fn add_header_layout(app: &mut App) {
+    app.add_systems(PostUpdate, reserve_titles.before(UiSystems::Propagate))
+        .add_systems(
+            PostUpdate,
+            fit_full_headers
+                .after(UiSystems::Propagate)
+                .before(keep_moved_windows_in_place)
+                .before(UiSystems::Layout),
+        );
+}
+
+fn reserve_titles(
+    windows: Query<(), (With<Draggable>, Without<RoomBeside>)>,
+    mut headers: Query<
+        (&ChildOf, Option<&LineHeight>, &mut Node, &mut TextLayout),
+        Added<WindowHeader>,
+    >,
+) {
+    for (parent, line, mut node, mut layout) in &mut headers {
+        if !windows.contains(parent.parent()) {
+            continue;
+        }
+        node.margin.right = px(RoomBeside::EXTERNAL.extent().x);
+        *layout = TextLayout::linebreak(LineBreak::WordOrCharacter);
+        if matches!(line, Some(LineHeight::Px(height)) if *height == DIALOG_TITLE_LINE_PX) {
+            node.margin.bottom = px(ACTION_HEIGHT_PX - DIALOG_TITLE_LINE_PX);
+        } else {
+            node.min_height = px(ACTION_HEIGHT_PX);
+        }
+    }
+}
+
+type CompositeWindows<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedUiRenderTargetInfo,
+        &'static Node,
+        &'static mut RoomBeside,
+    ),
+    (With<HeaderIsFull>, Without<WindowHeader>),
+>;
+
+/// Keep composite actions in place when the entire strip fits beside the frame.
+pub(crate) fn fit_full_headers(
+    mut windows: CompositeWindows,
+    mut headers: Query<(&ChildOf, &mut Node), With<WindowHeader>>,
+) {
+    for (parent, mut header) in &mut headers {
+        let Ok((target, frame, mut room)) = windows.get_mut(parent.parent()) else {
+            continue;
+        };
+        let reserve = RoomBeside::EXTERNAL.extent().x;
+        let outside = matches!(frame.width, Val::Px(width) if width + 2. * reserve <= target.logical_size().x);
+        let width = if outside { reserve } else { 0. };
+        if room.0 != width {
+            room.0 = width;
+        }
+        let fitted = Node {
+            margin: UiRect {
+                right: if frame.flex_direction == FlexDirection::RowReverse {
+                    px(0)
+                } else {
+                    px(reserve - width)
+                },
+                ..header.margin
+            },
+            min_height: px(ACTION_HEIGHT_PX),
+            ..header.clone()
+        };
+        header.set_if_neq(fitted);
+    }
+}
 
 /// Blocks scene input from the first motion through the release frame.
 #[derive(Component)]
@@ -767,6 +906,10 @@ fn move_grabbed_window(world: &mut World, window: Entity, from: Vec2, delta: Vec
     }
 }
 
+/// Available rectangle for a bar that can be dragged between other windows.
+#[derive(Component, Default)]
+pub(crate) struct DragBounds(pub Rect);
+
 type PlacedWindows<'w, 's> = Query<
     'w,
     's,
@@ -776,18 +919,28 @@ type PlacedWindows<'w, 's> = Query<
         &'static UiGlobalTransform,
         &'static ComputedUiRenderTargetInfo,
         Option<&'static RoomBeside>,
+        Option<&'static DragBounds>,
         &'static mut Node,
         &'static mut UiTransform,
     ),
 >;
 
+#[derive(Resource, Default)]
+pub(crate) struct HudEdges {
+    pub(crate) clock: Option<Rect>,
+    pub(crate) bottom: f32,
+    pub(crate) tray: Option<Rect>,
+}
+
 /// Holds every moved or pinned window at its place, with its whole header on the screen. It
 /// runs each frame, so a window built again or a smaller screen needs no case of its own.
-fn keep_moved_windows_in_place(
+pub(crate) fn keep_moved_windows_in_place(
     mut places: ResMut<WindowPlaces>,
     headers: Query<(Entity, &ComputedNode, &UiGlobalTransform), With<WindowHeader>>,
+    titles: Query<&Node, Without<Draggable>>,
     parents: Query<&ChildOf>,
     mut windows: PlacedWindows,
+    edges: Option<Res<HudEdges>>,
     readout: crate::frame_rate::Readout,
 ) {
     // A dragged header must also clear the gap above and below the line.
@@ -803,7 +956,7 @@ fn keep_moved_windows_in_place(
         else {
             continue;
         };
-        let Ok((name, measured, centre, screen, room, mut node, mut transform)) =
+        let Ok((name, measured, centre, screen, room, bounds, mut node, mut transform)) =
             windows.get_mut(window)
         else {
             continue;
@@ -813,12 +966,34 @@ fn keep_moved_windows_in_place(
         };
         let face = ui_rect(measured, centre);
         let header_bottom = ui_rect(header_node, header_centre).max.y;
-        let room_beside = room.map_or(0.0, |room| room.0);
-        let kept_on_screen = Vec2::new(face.width() + room_beside, header_bottom - face.min.y);
-        let furthest = (screen.logical_size() - kept_on_screen).max(Vec2::ZERO);
-        *corner = corner.clamp(Vec2::ZERO, furthest);
-        let header = Rect::from_corners(*corner, *corner + kept_on_screen);
+        let strip = room.map_or(Vec2::ZERO, |room| room.extent());
+        let margin = match titles.get(header).map(|node| node.margin.bottom) {
+            Ok(Val::Px(bottom)) => bottom,
+            _ => 0.,
+        };
+        let mut kept = Vec2::new(
+            face.width() + strip.x,
+            (header_bottom + margin - face.min.y).max(strip.y),
+        );
+        let mut area = bounds.map_or_else(
+            || Rect::from_corners(Vec2::ZERO, screen.logical_size()),
+            |bounds| bounds.0,
+        );
+        if let Some(edges) = &edges {
+            area.max.y = area.max.y.min(screen.logical_size().y - edges.bottom);
+            if edges.tray.is_some() || bounds.is_some() {
+                kept.y = kept.y.max(face.height());
+            }
+        }
+        let furthest = (area.max - kept).max(area.min);
+        *corner = corner.clamp(area.min, furthest);
+        let header = Rect::from_corners(*corner, *corner + kept);
         *corner += crate::frame_rate::readout_shift(header, readout);
+        if let Some(clock) = edges.as_ref().and_then(|edges| edges.clock)
+            && overlaps_columns(Rect::from_corners(*corner, *corner + kept), clock)
+        {
+            corner.y = corner.y.max(clock.max.y.ceil());
+        }
 
         let moved = Node {
             left: px(corner.x),
@@ -869,6 +1044,11 @@ pub(crate) fn overlaps_columns(a: Rect, b: Rect) -> bool {
 }
 
 pub fn add_widgets(app: &mut App) {
+    add_header_layout(app);
+    add_widget_behaviour(app);
+}
+
+pub(crate) fn add_widget_behaviour(app: &mut App) {
     app.init_resource::<WindowPlaces>()
         .add_systems(First, drag_windows.in_set(PickingSystems::PostInput))
         .add_systems(OnExit(AppState::Home), forget_window_places)
@@ -1061,6 +1241,17 @@ pub(crate) mod ui_fixtures {
         });
         app.update();
         app.update();
+    }
+
+    pub(crate) fn check_type(world: &World, entity: Entity, size: f32, line: f32, scale: f32) {
+        let font = world.get::<TextFont>(entity).unwrap();
+        assert_eq!(font.font_size, bevy::text::FontSize::Px(size));
+        let height = world.get::<ComputedNode>(entity).unwrap().size().y;
+        let lines = (height / (line * scale)).round();
+        assert!(
+            lines >= 1. && (height - lines * line * scale).abs() <= EDGE_TOLERANCE_PX,
+            "{entity:?} has height {height} for {lines} lines of {line} at {scale}"
+        );
     }
 
     pub(crate) fn parts(app: &App, entity: Entity) -> &[Entity] {
@@ -1487,7 +1678,7 @@ mod tests {
                     if matches!(corner, TopCentre) {
                         assert_eq!(node.top, margin);
                     } else {
-                        assert_eq!(node.bottom, Val::Px(50.0));
+                        assert_eq!(node.bottom, margin);
                     }
                 }
             }

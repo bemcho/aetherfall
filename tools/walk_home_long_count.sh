@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # M10 Long Count replay walk. pwq verify supplies the playtest binary.
 set -eu
 export LC_ALL=C
@@ -27,7 +29,7 @@ steps="$steps key:Escape:0.1 sleep:1 shot:day10_dusk"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-long-count -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" "$@" -- \
+    -r 'Home ready' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home-replay "$fixture.log" --speed 16
 
 exec python3 tools/check_home_long_count.py "$out/game.log" "$tree/$fixture.hashes"

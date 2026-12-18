@@ -56,8 +56,8 @@ args = sys.argv[1:]
 assert args[0] == "-t"
 tag = args[1]
 tree = Path.cwd()
-assert args[-2:] == ["--", "--rock-city"], args
-assert args[2:-3] == [
+assert args[-7:] == ["--", "--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city"], args
+assert args[2:-8] == [
     "-c", str(tree), "-b", "target/playtest/aetherfall",
     "-S", "1280x720", "-r", "Home shown after", "-i",
 ], args
@@ -67,7 +67,7 @@ assert not ({"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME",
 out = tree / "target/playtest" / f"walk-{tag}"
 start = (out / ".capture-start").stat().st_mtime_ns
 mode = os.environ["FAKE_WALK_MODE"]
-steps = args[-3].split()
+steps = args[-8].split()
 receipt = {"steps": steps, "quit": None}
 
 

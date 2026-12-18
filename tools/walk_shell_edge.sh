@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # B037 M3R T7. Standalone until the full-mode inputs and motion are reviewed.
 set -efu
 export LC_ALL=C
@@ -23,7 +25,7 @@ take=${1:-}
 case "$take:$#" in
     --help:1) usage; exit 0 ;;
     shots:1) tag=shell-edge; set -- ;;
-    motion:1) tag=shell-edge-motion; set -- -V ;;
+    motion:1) walk_omit_flag --reduce-motion; tag=shell-edge-motion; set -- -V ;;
     *) usage >&2; exit 2 ;;
 esac
 
@@ -77,7 +79,7 @@ if [ "${PWQ_GPU_TARGET:-}" = 90 ] && [ -n "${PWQ_OUT:-}" ]; then
 fi
 ROADSIDE_WALK_OUT="$walk_out" WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed 1 \
+    -r 'Game ready' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" --skip-menu --seat west --seed 1 --speed 1 \
     --scenario "$scenario" --soldiers full --record "$out/edge.log" --script '0 look -28 201 175'
 
 for file in game.log edge.log edge.hashes frames.csv; do

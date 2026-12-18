@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # Home frame-time walk. pwq verify supplies the playtest binary. A new Month runs at 1920x1080 with
 # vsync off, since vsync would hide every change below 16.7 ms, and is seen from the opening view,
 # close up and far out. The walk judges no speed: it prints the frame and GPU times of the trace.
@@ -36,7 +38,7 @@ steps="$steps waitlog:Home\s60\shash\s:45"
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1920x1080 \
-    -r 'Home shown after' -f -i "$steps" "$@" -- \
+    -r 'Home shown after' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --new --age-seed 1 --home-save "$save" || fail 'Dark Factory walk failed'
 
 grep -Fq 'Home view: live Home at tick ' "$log" || fail "live Home was not shown in $log"

@@ -23,9 +23,9 @@ def table_visible(preview, earliest):
 
 def wait_for_table(out):
     log = out / "game.log"
-    while "Splash closed after" not in log.read_text(errors="replace"):
+    while "Home shown after" not in log.read_text(errors="replace"):
         time.sleep(0.05)
-    # The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
+    # Allow two frames after Home readiness for the short splash to disappear.
     earliest = time.time() + 0.5
     while not table_visible(out / "watch.jpg", earliest):
         time.sleep(0.25)

@@ -27,7 +27,7 @@ import os
 from pathlib import Path
 import sys
 
-assert sys.argv[1:] == ["--rock-city"]
+assert sys.argv[1:] == ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city"]
 data = Path(os.environ["XDG_DATA_HOME"])
 out = data.parent
 assert os.environ["DISPLAY"] == ":124"
@@ -42,7 +42,7 @@ assert settings.read_text() == "display.mode = windowed\ndisplay.size = 720x400\
 fault = os.environ.get("MOTION_FAULT")
 print("Guessed window scale factor:", 2 if fault == "scale" else 1)
 print("Home ready" if fault != "match" else "Game ready")
-print("Splash closed after 3100 ms: rock-city")
+print("Home shown after 3100 ms: rock-city")
 path = "/outside/settings.txt" if fault == "settings-log" else settings
 print(f"Display settings: file={path} mode=windowed size=720x400 window=720x400")
 route = "pointer" if out.name.startswith("walk-dialog-motion-pointer.") else "keyboard"
@@ -76,7 +76,7 @@ args = sys.argv[1:]
 assert len(args) == 12
 options = dict(zip(args[::2], args[1::2], strict=True))
 assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
-assert options["-S"] == "720x400" and options["-r"] == "Splash closed after"
+assert options["-S"] == "720x400" and options["-r"] == "Home shown after"
 tree = Path(options["-c"])
 assert tree == Path.cwd() == Path(os.environ["PWQ_TREE"])
 tag = options["-t"]
@@ -171,6 +171,7 @@ class DialogMotionWalkTests(unittest.TestCase):
         job = root / "job output"
         job.mkdir()
         (self.tree / "tools").mkdir(parents=True)
+        shutil.copyfile(TOOLS / "walk_flags.sh", self.tree / "tools/walk_flags.sh")
         shutil.copyfile(TOOLS / "walk_dialogs.sh", self.tree / "tools/walk_dialogs.sh")
         self.executable(factory / "integrations/roadside/walk/walk.sh", WALKER)
         self.executable(self.binary, BINARY)
@@ -231,7 +232,7 @@ class DialogMotionWalkTests(unittest.TestCase):
         for out in (keyboard, pointer):
             self.assertIn(str(out), result.stdout)
             self.assertEqual(len(list(out.glob("*.png"))), 2)
-            self.assertEqual(json.loads((out / "binary-argv.json").read_text()), [str(self.binary), "--rock-city"])
+            self.assertEqual(json.loads((out / "binary-argv.json").read_text()), [str(self.binary), "--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city"])
             self.assertFalse((out / "launch-dialog-motion").exists())
         self.assertEqual(self.owner_settings.read_text(), "display.reduce_motion = on\n")
 

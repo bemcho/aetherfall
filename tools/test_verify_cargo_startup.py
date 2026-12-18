@@ -32,7 +32,7 @@ assert os.environ["PWQ_GPU_TARGET"] == ""
 assert "DISPLAY" not in os.environ and "WAYLAND_DISPLAY" not in os.environ
 assert options["-r"] == "Home shown after" and options["-S"] == "2560x1440"
 assert options["-b"] == str(tree / "tools/verify_cargo_startup.sh")
-assert args[12:] == ["--", "--launch", form, "--no-sound"]
+assert args[12:] == ["--", "--launch", form, "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--no-sky"]
 
 out.mkdir()
 steps = options["-i"].split()
@@ -82,7 +82,7 @@ out = Path(os.environ["ROADSIDE_WALK_OUT"])
 form = out.name
 assert Path.cwd() == (tree / "crates/aetherfall" if form == "member" else tree)
 selection = ["-p", "aetherfall"] if form == "package" else []
-assert args == ["run", *selection, "--", "--no-sound", "--agent-playtest", "--continue"]
+assert args == ["run", *selection, "--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--no-sky", "--agent-playtest", "--continue"]
 assert os.environ["DISPLAY"] == ":77"
 assert os.environ["WINIT_X11_SCALE_FACTOR"] == "1"
 for name in ("data", "config", "cache", "state", "runtime"):
@@ -159,6 +159,7 @@ class CargoStartupTests(unittest.TestCase):
         self.launcher = tree / "tools" / LAUNCHER.name
         self.launcher.parent.mkdir(parents=True)
         shutil.copy2(LAUNCHER, self.launcher)
+        shutil.copy2(LAUNCHER.with_name("walk_flags.sh"), self.launcher.parent)
         (tree / "crates/aetherfall").mkdir(parents=True)
         factory = scratch / "factory"
         self.executable(factory / "integrations/roadside/walk/walk.sh", WALKER)
