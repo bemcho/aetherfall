@@ -6,6 +6,7 @@ mod camera;
 mod convert;
 pub mod driver;
 mod fog;
+mod frame_rate;
 pub mod home;
 mod hud;
 mod input;
@@ -255,6 +256,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     add_driver(app, &flags);
     ui_feedback::add_ui_feedback(app, &flags);
     ambience::add_ambience(app, &flags);
+    frame_rate::add_frame_rate(app, &flags);
     app.insert_resource(GameFlags(flags));
     ui_theme::add_ui_theme(app);
     widgets::add_widgets(app);
