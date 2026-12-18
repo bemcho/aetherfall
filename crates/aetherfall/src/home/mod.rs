@@ -120,14 +120,15 @@ use crate::tests::Scratch;
 
 // Four short lines, none wider than 252 px (Inter Medium 13 px): the hint's box then ends at x 293.
 // At 1280x720 the news chip stands at the top centre from x 404 with a digest, and the Plot names
-// stand between the two, from x 341 (data/home/city_names.ron). tools/test_city_hints.py measures it.
-const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · F7 Home\nF8 Science Bench · F9 Battle · L Names\nRight drag to orbit · Wheel to zoom\nF1 Hide UI";
+// stand between the two, from x 340 (data/home/city_names.ron). tools/test_city_hints.py measures it.
+// `L Names` is on line 1: the F7 and F8 windows cover the lower lines of the hint when open.
+const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · L Names\nF7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom\nF1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
 const LIVE_TO_BATTLE: &str =
     "F1 Hide UI · F2 Districts · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
-// F3's hint is four lines too, none wider than 274 px: its box then ends at x 315, 26 px short of
+// F3's hint is four lines too, none wider than 253 px: its box then ends at x 294, 42 px short of
 // the Plot names. Two long lines of 108 characters hid them, three of 55 left 11 px.
-const PREVIEW_TO_HOME: &str = "F2 Districts · F3 Back to live Home · F4 Light\nF6 Sky · F7 Home · F8 Science Bench\nF9 Battle · L Names · Right drag to orbit\nWheel to zoom · F1 Hide UI";
+const PREVIEW_TO_HOME: &str = "F2 Districts · F3 Back to Home · L Names\nF4 Light · F6 Sky · F7 Home · F9 Battle\nF8 Science Bench · Right drag to orbit\nWheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.

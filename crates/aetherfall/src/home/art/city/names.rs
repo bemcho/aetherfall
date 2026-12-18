@@ -424,7 +424,7 @@ mod tests {
     fn the_plots_stand_in_one_column_west_of_their_courts_above_the_root() {
         let places = places_over_the_made_up_city();
         let rows = NameRows::builtin();
-        for (text, south) in [("places.plot_1", -270.0), ("places.plot_2", -228.0)] {
+        for (text, south) in [("places.plot_1", -254.0), ("places.plot_2", -198.0)] {
             assert_eq!(
                 point_of(&places, text),
                 Vec3::new(-366.0, ROOT_M + 1.6 + clearance_of(&rows, text), south),
@@ -818,13 +818,17 @@ mod tests {
     #[test]
     fn the_rock_city_hints_name_l_and_live_home_has_none() {
         for hint in [TO_BATTLE, PREVIEW_TO_HOME] {
-            assert!(hint.contains(" · L Names"), "{hint}");
+            let first_line = hint.lines().next().unwrap();
+            assert!(
+                first_line.contains(" · L Names"),
+                "`L Names` is on line 1, where the F7 and F8 windows do not cover it: {hint}"
+            );
         }
         assert!(!LIVE_TO_BATTLE.contains("L Names"));
     }
 
     /// The Rock City hint stands at the top left, the news chip at the top centre (from x 404 with a
-    /// digest) and the Plot names between them, from x 341. Inter Medium at the small text size is
+    /// digest) and the Plot names between them, from x 340. Inter Medium at the small text size is
     /// about 6.0 px a character, so lines of at most 46 characters end the hint's box before x 316.
     /// The exact width is measured by `tools/test_city_hints.py` with the font itself.
     #[test]

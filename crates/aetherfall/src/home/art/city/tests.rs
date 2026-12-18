@@ -371,7 +371,7 @@ fn the_old_labels_leave_the_label_layout_while_f3_shows_the_new_city_and_come_ba
     let mut app = launch_app_with(&scratch, &flags, |app| {
         app.insert_resource(CityLocation(Err(CityProblem::NoDataFolder)));
     });
-    app.update();
+    run(&mut app, 2);
     let live_home = old_label_anchors(&mut app);
     assert!(
         !live_home.is_empty(),

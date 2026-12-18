@@ -2,7 +2,7 @@
 
 The hint stands at the top left of the Rock City view and of F3's view (home/mod.rs), the Plot names
 beside the north-west courts (data/home/city_names.ron). At 1280x720 the Plot names' left edge is
-341 px (reports/city-names-2-fix-2-layout.py, `FINAL2`); the key hint's box is its widest line plus
+340 px (reports/city-names-2-fix-3-layout.py, `FINAL3`: Plot 2's chip, x 340-396); the key hint's box is its widest line plus
 12 px padding each side, from x 17. The box must end at least HINT_MARGIN_PX short of the names, past
 the model's 4 px gap, so a change to the words that keeps the line count but widens a line fails here.
 """
@@ -18,7 +18,7 @@ FONT = ROOT / "assets" / "fonts" / "Inter-Medium.ttf"
 HUD_SMALL_PX = 13
 HINT_LEFT_PX = 17
 HINT_PADDING_PX = 12
-PLOT_NAMES_LEFT_PX = 341
+PLOT_NAMES_LEFT_PX = 340
 LAYOUT_GAP_PX = 4
 HINT_MARGIN_PX = 20
 PLOT_COLUMN_EAST_M = "-366.0"
@@ -53,6 +53,24 @@ class RockCityHintTests(unittest.TestCase):
         for constant in ("TO_BATTLE", "PREVIEW_TO_HOME"):
             self.assertEqual(len(hint_lines(constant)), 4, constant)
 
+    def test_l_names_is_on_line_one_where_the_f7_and_f8_windows_do_not_cover_it(self):
+        for constant in ("TO_BATTLE", "PREVIEW_TO_HOME"):
+            self.assertIn("L Names", hint_lines(constant)[0], constant)
+
+    def test_the_hints_name_the_keys_in_the_expected_lines(self):
+        self.assertEqual(hint_lines("TO_BATTLE"), [
+            "F2 Districts · F4 Light · F6 Sky · L Names",
+            "F7 Home · F8 Science Bench · F9 Battle",
+            "Right drag to orbit · Wheel to zoom",
+            "F1 Hide UI",
+        ])
+        self.assertEqual(hint_lines("PREVIEW_TO_HOME"), [
+            "F2 Districts · F3 Back to Home · L Names",
+            "F4 Light · F6 Sky · F7 Home · F9 Battle",
+            "F8 Science Bench · Right drag to orbit",
+            "Wheel to zoom · F1 Hide UI",
+        ])
+
     def test_the_plot_names_still_stand_in_the_column_the_hints_were_measured_against(self):
         rows = (ROOT / "data/home/city_names.ron").read_text(encoding="utf-8")
         for plot in ("places.plot_1", "places.plot_2"):
@@ -60,9 +78,9 @@ class RockCityHintTests(unittest.TestCase):
             self.assertIn(f"east: {PLOT_COLUMN_EAST_M}", row, row)
 
     def test_the_measure_reads_the_widest_line_with_the_real_font(self):
-        # 273.5 px for "F2 Districts · F3 Back to live Home · F4 Light", measured on 2026-12-18.
-        right = box_right_edge_px(["F2 Districts · F3 Back to live Home · F4 Light"])
-        self.assertAlmostEqual(right, 17 + 24 + 273.5, delta=1.0)
+        # 252.2 px for "F2 Districts · F3 Back to Home · L Names", measured on 2026-12-18.
+        right = box_right_edge_px(["F2 Districts · F3 Back to Home · L Names"])
+        self.assertAlmostEqual(right, 17 + 24 + 252.2, delta=1.0)
 
 
 if __name__ == "__main__":
