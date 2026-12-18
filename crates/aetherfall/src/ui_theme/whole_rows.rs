@@ -7,6 +7,10 @@ use bevy::{
 
 use super::UiTheme;
 
+/// Card buttons fade as a unit. Reading panes still cut every incomplete line.
+#[derive(Component)]
+pub(crate) struct FadeButtonLabels;
+
 pub(crate) fn fitting_height(
     heights: impl IntoIterator<Item = f32>,
     gap: f32,
@@ -158,8 +162,16 @@ fn show_fade(
 /// `UiSystems::PostLayout`, where Bevy refreshes the inherited clips. The game propagates
 /// visibility before that set, so this cannot also decide whether the fade shows.
 fn cut_ink_at_fade(
-    fades: Query<(&BottomFade, &UiGlobalTransform, &ComputedNode, &Visibility)>,
+    fades: Query<(
+        &BottomFade,
+        &UiGlobalTransform,
+        &ComputedNode,
+        &Visibility,
+        Has<FadeButtonLabels>,
+    )>,
     children: Query<&Children>,
+    parents: Query<&ChildOf>,
+    buttons: Query<(), With<bevy::ui_widgets::Button>>,
     mut texts: Query<(
         &TextLayoutInfo,
         &UiGlobalTransform,
@@ -167,7 +179,7 @@ fn cut_ink_at_fade(
         &mut CalculatedClip,
     )>,
 ) {
-    for (fade, centre, strip, visibility) in &fades {
+    for (fade, centre, strip, visibility, fade_buttons) in &fades {
         if *visibility == Visibility::Hidden {
             continue;
         }
@@ -176,6 +188,13 @@ fn cut_ink_at_fade(
             let Ok((layout, at, node, mut clip)) = texts.get_mut(child) else {
                 continue;
             };
+            if fade_buttons
+                && parents
+                    .iter_ancestors(child)
+                    .any(|ancestor| buttons.contains(ancestor))
+            {
+                continue;
+            }
             let mut rect = node.border_box();
             let top = at.translation.y + rect.min.y;
             if top >= edge {

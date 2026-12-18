@@ -42,17 +42,13 @@ use crate::{
     driver::LookAt,
     ui_feedback::{Interactive, Lift, LiftVisual, Skin, UiFeedbackSystems},
     ui_theme::{
-        DISABLED_TEXT, FOCUS_RING_PX, FirstLine, RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec,
-        surface,
+        ACTION_HEIGHT_PX, DIALOG_INSET_PX, DISABLED_TEXT, FOCUS_RING_PX, FirstLine,
+        RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec, surface,
     },
     widgets::{self, Corner, Draggable, MODAL_LAYER, WindowHeader},
 };
 
 pub(super) const BOARD_MEASURES: [Measure; 3] = [Measure::Hearth, Measure::Guard, Measure::Accord];
-
-// Placeholder spacing; M18's card replaces it.
-const CARD_PAD_PX: f32 = 24.0;
-const CARD_GAP_PX: f32 = 16.0;
 
 // Look values (owner decision 2026-12-11): the Docket strip fits a 720 px window, and the stack
 // sits under the board as in MOCK Main.dc.html.
@@ -304,8 +300,8 @@ fn spawn_start_card(
         top: Val::Percent(50.0),
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::Center,
-        row_gap: Val::Px(CARD_GAP_PX),
-        padding: first.padding(CARD_PAD_PX),
+        row_gap: px(ACTION_HEIGHT_PX),
+        padding: first.padding(DIALOG_INSET_PX),
         ..default()
     };
     let card = commands
@@ -2580,7 +2576,11 @@ mod tests {
                 actions: begin,
                 last: begin,
             }
-            .check(&mut app, &[], CARD_PAD_PX);
+            .check(&mut app, &[], DIALOG_INSET_PX)
+            .check_action_gap(&app, ACTION_HEIGHT_PX);
+            if size == crate::widgets::ui_fixtures::SCREEN {
+                assert!(rect_on_screen(&app, begin).contains(Vec2::new(640., 374.)));
+            }
         }
     }
 

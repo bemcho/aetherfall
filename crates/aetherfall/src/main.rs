@@ -2,7 +2,6 @@ use aetherfall::{AetherfallPlugin, GAME_ID, args, mock_ui};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, IoTaskPool, available_parallelism};
 
 fn main() -> AppExit {
@@ -25,12 +24,7 @@ fn task_pool_options(cores: usize) -> TaskPoolOptions {
 fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
     let flags = args::parse(&plugin.args)?;
     let render = RenderPlugin {
-        render_creation: WgpuSettings {
-            // The governor needs pass timings only.
-            disabled_features: Some(WgpuFeatures::PIPELINE_STATISTICS_QUERY),
-            ..default()
-        }
-        .into(),
+        render_creation: gt_gpu::recommended_wgpu_settings().into(),
         ..default()
     };
     let primary_window = if let Some(board) = flags.mock_board {

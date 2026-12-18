@@ -59,11 +59,12 @@ use bevy::{
     camera::CameraUpdateSystems,
     input::InputSystems,
     input_focus::{FocusCause, InputFocus, InputFocusSystems, InputFocusVisible},
+    picking::events::PointerScroll,
     prelude::*,
     text::{LineBreak, LineHeight},
     transform::TransformSystems,
-    ui::{InteractionDisabled, UiScale, UiSystems},
-    ui_widgets::Activate,
+    ui::{InteractionDisabled, OverflowClipMargin, UiScale, UiSystems},
+    ui_widgets::{Activate, ScrollArea},
 };
 use gt_hud::{HudSystems, keys_on_world};
 use gt_settings::settings_closed;
@@ -93,8 +94,9 @@ use crate::{
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{
-        ACTION_HEIGHT_PX, ButtonLook, ButtonState, Elevation, FirstLine, SURFACE_BORDER_PX, UiFont,
-        UiTheme, icons::ResearchPill,
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, ButtonLook, ButtonState, DIALOG_INSET_PX, Elevation,
+        FOCUS_RING_OFFSET_PX, FOCUS_RING_PX, FirstLine, UiFont, UiTheme, icons::ResearchPill,
+        whole_rows,
     },
     widgets::{self, Draggable, MODAL_LAYER, WindowHeader},
 };
@@ -103,9 +105,9 @@ use crate::{
 // and height, the area swatch, and the title size of the Board 11 dialogs.
 const CARD_WIDTH_PX: f32 = 1064.0;
 const CARD_MAX_WIDTH_PERCENT: f32 = 96.0;
-const CARD_PAD_PX: f32 = 20.0;
+const TENDER_SIDE_PX: f32 = 20.0;
 const TENDER_PAD_PX: f32 = 12.0;
-const CARD_GAP_PX: f32 = 12.0;
+const CARD_GAP_PX: f32 = ACTION_GAP_PX;
 const COLUMN_GAP_PX: f32 = 16.0;
 const COLUMN_PAD_PX: f32 = 16.0;
 // The live Fallow Trim copy takes six lines at the reference width.
@@ -124,12 +126,14 @@ const CANTOR_WIDTH_PX: f32 = 308.0;
 const CANTOR_PAD: UiRect = UiRect::axes(Val::Px(16.0), Val::Px(14.0));
 const CANTOR_NAME_PX: f32 = 15.0;
 // Look values from MOCK SayCard's Bench panel: its width, its title's and Bench headings' sizes,
-// and the job buttons' height and padding.
+// with compact job cards so both Benches and their notes fit below the clock at 720p.
 const BENCH_PANEL_WIDTH_PX: f32 = 456.0;
 const BENCH_TITLE_PX: f32 = 20.0;
 const BENCH_HEADING_PX: f32 = 14.0;
-const OPTION_HEIGHT_PX: f32 = 48.0;
-const OPTION_PAD: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(6.0));
+const BENCH_GAP_PX: f32 = 4.0;
+// Five gaps at 6 px would make the two-note panel 613 px tall. Its 720p cap is 612.
+const BENCH_JOB_GAP_PX: f32 = 5.0;
+const OPTION_PAD: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(3.0));
 const OPTION_LINE_GAP_PX: f32 = 2.0;
 // The free-use panel and the gate card have no mockup: they take Board 11's dialog width.
 const FREE_USE_PANEL_WIDTH_PX: f32 = 520.0;
@@ -139,33 +143,10 @@ const GATE_CARD_WIDTH_PX: f32 = 520.0;
 const STORY_BOX_WIDTH_PX: f32 = 520.0;
 const SUMMARY_DIALOG_WIDTH_PX: f32 = 520.0;
 
-// The close dialog at 1280 x 720 (M14 Task 10): the first free-use row's button centred at y 300,
-// and "Close the Month" at y 460 once no row is left, where the walk clicks. With rows the dialog
-// hangs from a fixed top, so they stay put as they go; with none its top comes down to leave only
-// the title over the button. Its bottom edge is never higher than the button at y 460 needs; rows
-// that do not fit push the button down.
 const CLOSE_DIALOG_WIDTH_PX: f32 = 520.0;
 const CLOSE_TITLE_BOX_PX: f32 = 32.0;
 const FREE_USE_ROW_RULE_PX: f32 = 1.0;
 const CLOSE_TITLE: FirstLine = FirstLine::heading(TITLE_PX, CLOSE_TITLE_BOX_PX);
-const CLOSE_FIRST_ROW_BUTTON_Y_PX: f32 = 300.0;
-const CLOSE_BUTTON_Y_PX: f32 = 460.0;
-const CLOSE_DIALOG_TOP_PX: f32 = CLOSE_FIRST_ROW_BUTTON_Y_PX
-    - ACTION_HEIGHT_PX / 2.0
-    - CARD_GAP_PX
-    - FREE_USE_ROW_RULE_PX
-    - CARD_GAP_PX
-    - CLOSE_TITLE_BOX_PX
-    - CLOSE_TITLE.top(CARD_PAD_PX)
-    - SURFACE_BORDER_PX;
-const COMPACT_CLOSE_DIALOG_TOP_PX: f32 = CLOSE_BUTTON_Y_PX
-    - ACTION_HEIGHT_PX / 2.0
-    - CARD_GAP_PX
-    - CLOSE_TITLE_BOX_PX
-    - CLOSE_TITLE.top(CARD_PAD_PX)
-    - SURFACE_BORDER_PX;
-const CLOSE_DIALOG_LEAST_BOTTOM_PX: f32 =
-    CLOSE_BUTTON_Y_PX + ACTION_HEIGHT_PX / 2.0 + CARD_PAD_PX + SURFACE_BORDER_PX;
 const CALL_BANNER_WIDTH_PX: f32 = 420.0;
 const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
 // Above the HUD panels and the key hint chip.
@@ -499,15 +480,70 @@ fn press_the_default_button_on_enter(
     }
 }
 
-/// A centred card root of `width_px`, raised above the HUD. It takes the pointer, so a click on it
-/// never reaches the Table below.
-fn spawn_card_root(
-    commands: &mut Commands,
-    width_px: f32,
-    first: FirstLine,
-    card: impl Bundle,
-) -> Entity {
-    spawn_raised_card(commands, width_px, first, card, Elevation::Panel)
+/// Keep the fade pinned to the viewport, independent of the height of the footer.
+pub(super) fn card_body(commands: &mut Commands, card: Entity, gap: f32) -> Entity {
+    let frame = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                min_height: px(0),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    let body = commands
+        .spawn((
+            ChildOf(frame),
+            ScrollArea,
+            Node {
+                row_gap: px(gap),
+                min_height: px(0),
+                overflow: Overflow::scroll_y(),
+                ..widgets::action_column()
+            },
+            Pickable::default(),
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(frame),
+        whole_rows::bottom_fade(body, 0., 0.),
+        whole_rows::FadeButtonLabels,
+    ));
+    // ScrollArea stops its own events. Forward those over the title, padding or footer.
+    // A Trial rewrite replaces the frame. Retire its observer with it.
+    commands.entity(frame).insert(
+        Observer::new(
+            move |mut wheel: On<PointerScroll>, mut commands: Commands| {
+                wheel.propagate(false);
+                if wheel.original_event_target() == body {
+                    return;
+                }
+                commands.trigger(PointerScroll {
+                    entity: body,
+                    ..wheel.event().clone()
+                });
+            },
+        )
+        .with_entity(card),
+    );
+    body
+}
+
+/// The parent column already supplies one ordinary row gap.
+pub(super) fn action_section(commands: &mut Commands, card: Entity) -> Entity {
+    commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                margin: UiRect::top(px(ACTION_HEIGHT_PX - CARD_GAP_PX)),
+                flex_shrink: 0.,
+                ..widgets::action_column()
+            },
+            Pickable::IGNORE,
+        ))
+        .id()
 }
 
 /// A card that refuses every other order until it is answered. It stands above the windows the
@@ -518,7 +554,14 @@ fn spawn_modal_card(
     first: FirstLine,
     card: impl Bundle,
 ) -> Entity {
-    let root = spawn_card_root(commands, width_px, first, card);
+    let root = spawn_raised_card(
+        commands,
+        width_px,
+        first,
+        card,
+        Elevation::Panel,
+        percent(96),
+    );
     commands.entity(root).insert(GlobalZIndex(MODAL_LAYER));
     root
 }
@@ -529,6 +572,7 @@ fn spawn_raised_card(
     first: FirstLine,
     card: impl Bundle,
     elevation: Elevation,
+    max_height: Val,
 ) -> Entity {
     let mut node = Node {
         position_type: PositionType::Absolute,
@@ -538,14 +582,15 @@ fn spawn_raised_card(
         max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(CARD_GAP_PX),
-        padding: first.padding(CARD_PAD_PX),
+        padding: first.padding(DIALOG_INSET_PX),
+        max_height,
         ..default()
     };
     // Keep the centred Tender below the Home clock at 1280×720, even with wrapped notices.
     if elevation == Elevation::Dialog {
         node.padding = UiRect {
-            left: px(CARD_PAD_PX),
-            right: px(CARD_PAD_PX),
+            left: px(TENDER_SIDE_PX),
+            right: px(TENDER_SIDE_PX),
             ..first.padding(TENDER_PAD_PX)
         };
         node.row_gap = px(8);
@@ -773,7 +818,7 @@ fn spawn_bench_panel(
     was_fixed: &str,
 ) {
     let picks = panel.rows.each_ref().map(|row| row.default_pick().clone());
-    let card = spawn_card_root(
+    let card = spawn_raised_card(
         commands,
         BENCH_PANEL_WIDTH_PX,
         FirstLine::label_heading(BENCH_TITLE_PX),
@@ -783,6 +828,9 @@ fn spawn_bench_panel(
             Draggable("bench_panel"),
             HoldsTheClock,
         ),
+        Elevation::Panel,
+        // A centred panel leaves 54 px above it at 720p, below the clock.
+        percent(85),
     );
     commands.entity(card).observe(despawn_on_escape);
     commands.spawn((
@@ -796,8 +844,9 @@ fn spawn_bench_panel(
             UiTheme::PRIMARY_TEXT,
         ),
     ));
+    let body = card_body(commands, card, BENCH_GAP_PX);
     wrapped(commands.spawn((
-        ChildOf(card),
+        ChildOf(body),
         widgets::label(
             theme,
             &panel.hint,
@@ -807,12 +856,12 @@ fn spawn_bench_panel(
         ),
     )));
     for (index, row) in panel.rows.iter().enumerate() {
-        spawn_bench_heading(commands, card, theme, row, was_fixed);
-        spawn_bench_options(commands, card, theme, index, row);
+        spawn_bench_heading(commands, body, theme, row, was_fixed);
+        spawn_bench_options(commands, body, theme, index, row);
     }
     for note in &panel.notes {
         wrapped(commands.spawn((
-            ChildOf(card),
+            ChildOf(body),
             widgets::label(
                 theme,
                 note,
@@ -822,10 +871,10 @@ fn spawn_bench_panel(
             ),
         )));
     }
-    // A child of the card's column stretches to the panel's width, as the mockup's button does.
+    let actions = action_section(commands, card);
     commands
         .spawn((
-            ChildOf(card),
+            ChildOf(actions),
             widgets::button(theme, text.line("bench_panel.assign"), AssignButton),
             DefaultButton,
         ))
@@ -889,7 +938,7 @@ fn spawn_bench_options(
             ChildOf(card),
             Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(COLUMN_ROW_GAP_PX),
+                row_gap: px(BENCH_JOB_GAP_PX),
                 ..default()
             },
             Pickable::IGNORE,
@@ -897,7 +946,7 @@ fn spawn_bench_options(
         .id();
     for (pick, words) in &row.options {
         let node = Node {
-            min_height: Val::Px(OPTION_HEIGHT_PX),
+            min_height: px(ACTION_HEIGHT_PX),
             padding: OPTION_PAD,
             flex_direction: FlexDirection::Column,
             justify_content: JustifyContent::Center,
@@ -956,8 +1005,7 @@ fn choice_card(node: Node, chosen: bool) -> impl Bundle {
     )
 }
 
-/// Keep the verdict above the ledger and the default action directly below the reading. Returns
-/// the Continue button.
+/// Continue closes the ledger column, alongside the Cantor.
 fn spawn_say_card(
     commands: &mut Commands,
     theme: &UiTheme,
@@ -965,8 +1013,17 @@ fn spawn_say_card(
     words: &SayCardText,
     covenant: &CovenantView,
 ) -> Entity {
-    let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * CARD_PAD_PX;
+    let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * DIALOG_INSET_PX;
     let card = spawn_modal_card(commands, width, FirstLine::heading(28., 34.), SayCard);
+    let card = card_body(commands, card, CARD_GAP_PX);
+    // Continue sits flush with the viewport. Its outline uses the existing inset.
+    commands
+        .entity(card)
+        .entry::<Node>()
+        .and_modify(|mut node| {
+            node.overflow_clip_margin =
+                OverflowClipMargin::padding_box().with_margin(FOCUS_RING_OFFSET_PX + FOCUS_RING_PX);
+        });
     let heading = commands
         .spawn((
             ChildOf(card),
@@ -1034,7 +1091,19 @@ fn spawn_say_card(
             Pickable::IGNORE,
         ))
         .id();
-    let table = spawn_say_rows(commands, body, theme, text, rows, covenant);
+    let ledger = commands
+        .spawn((
+            ChildOf(body),
+            Node {
+                flex_grow: 1.,
+                flex_basis: Val::ZERO,
+                row_gap: px(ACTION_HEIGHT_PX),
+                ..widgets::action_column()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    let table = spawn_say_rows(commands, ledger, theme, text, rows, covenant);
     wrapped(commands.spawn((
         ChildOf(table),
         widgets::label(
@@ -1051,6 +1120,7 @@ fn spawn_say_card(
             ChildOf(body),
             Node {
                 width: px(CANTOR_WIDTH_PX),
+                max_width: percent(32),
                 flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column,
                 row_gap: px(CARD_GAP_PX),
@@ -1062,7 +1132,7 @@ fn spawn_say_card(
     spawn_cantor_box(commands, aside, theme, text, &words.cantor);
     commands
         .spawn((
-            ChildOf(aside),
+            ChildOf(ledger),
             widgets::button(theme, text.line("say_card.continue"), ContinueButton),
             DefaultButton,
         ))
@@ -1136,8 +1206,6 @@ fn spawn_say_rows(
             ChildOf(body),
             Node {
                 flex_direction: FlexDirection::Column,
-                flex_grow: 1.0,
-                flex_basis: Val::ZERO,
                 ..default()
             },
             Pickable::IGNORE,
@@ -1350,9 +1418,10 @@ fn spawn_gate_card(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             UiTheme::PRIMARY_TEXT,
         ),
     ));
+    let actions = action_section(commands, card);
     commands
         .spawn((
-            ChildOf(card),
+            ChildOf(actions),
             widgets::button(
                 theme,
                 text.line("weighing_not_finished.button"),
@@ -1432,9 +1501,10 @@ fn spawn_nadias_box(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             UiTheme::PRIMARY_TEXT,
         ),
     )));
+    let actions = action_section(commands, card);
     commands
         .spawn((
-            ChildOf(card),
+            ChildOf(actions),
             widgets::button(theme, text.line("story_box.continue"), StoryContinueButton),
             DefaultButton,
         ))
@@ -1472,9 +1542,10 @@ fn spawn_call_banner(commands: &mut Commands, theme: &UiTheme, text: &HomeText, 
         FirstLine::label_body(widgets::TEXT_PX),
         CallBanner,
     );
+    let body = card_body(commands, card, CARD_GAP_PX);
     for line in lines {
         wrapped(commands.spawn((
-            ChildOf(card),
+            ChildOf(body),
             widgets::label(
                 theme,
                 line,
@@ -1485,7 +1556,7 @@ fn spawn_call_banner(commands: &mut Commands, theme: &UiTheme, text: &HomeText, 
         )));
     }
     wrapped(commands.spawn((
-        ChildOf(card),
+        ChildOf(body),
         widgets::label(
             theme,
             text.line("call_hint"),
@@ -1494,9 +1565,10 @@ fn spawn_call_banner(commands: &mut Commands, theme: &UiTheme, text: &HomeText, 
             UiTheme::SECONDARY_TEXT,
         ),
     )));
+    let actions = action_section(commands, card);
     commands
         .spawn((
-            ChildOf(card),
+            ChildOf(actions),
             widgets::button(theme, text.line("call_button"), GoToWeighingButton),
             DefaultButton,
         ))
@@ -1738,6 +1810,7 @@ fn spawn_tender_card(
             HoldsTheClock,
         ),
         Elevation::Dialog,
+        Val::Auto,
     );
     commands.entity(card).observe(despawn_on_escape);
     commands.spawn((
@@ -2300,11 +2373,13 @@ fn spawn_free_use_panel(
     text: &HomeText,
     rows: FreeUseRows,
 ) {
-    let card = spawn_card_root(
+    let card = spawn_raised_card(
         commands,
         FREE_USE_PANEL_WIDTH_PX,
         FirstLine::label_heading(TITLE_PX),
         (FreeUsePanel, FREE_USE_WINDOW, HoldsTheClock),
+        Elevation::Panel,
+        percent(96),
     );
     commands.spawn((
         ChildOf(card),
@@ -2317,12 +2392,16 @@ fn spawn_free_use_panel(
             UiTheme::PRIMARY_TEXT,
         ),
     ));
-    for row in &rows.0 {
-        spawn_free_use_row(commands, card, theme, text, row);
+    if !rows.0.is_empty() {
+        let body = card_body(commands, card, CARD_GAP_PX);
+        for row in &rows.0 {
+            spawn_free_use_row(commands, body, theme, text, row);
+        }
     }
+    let actions = action_section(commands, card);
     let footer = spawn_footer(
         commands,
-        card,
+        actions,
         theme,
         &[text.line("free_use_note").to_owned()],
     );
@@ -2428,49 +2507,20 @@ fn show_the_close_dialog(
     }
 }
 
-fn close_dialog_top_px(rows: &FreeUseRows) -> f32 {
-    if rows.0.is_empty() {
-        COMPACT_CLOSE_DIALOG_TOP_PX
-    } else {
-        CLOSE_DIALOG_TOP_PX
-    }
-}
-
-/// The title in a box of fixed height, one row per free-use button, then "Close the Month" at the
-/// bottom. It is not the default button: closing cannot be undone.
+/// Closing cannot be undone, so Close the Month is never the default button.
 fn spawn_close_dialog(
     commands: &mut Commands,
     theme: &UiTheme,
     text: &HomeText,
     rows: FreeUseRows,
 ) {
-    let top_px = close_dialog_top_px(&rows);
-    let card = commands
-        .spawn((
-            CloseDialog,
-            HomeCard,
-            HomeScene,
-            widgets::panel_at(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                top: Val::Px(top_px),
-                width: Val::Px(CLOSE_DIALOG_WIDTH_PX),
-                max_width: Val::Percent(CARD_MAX_WIDTH_PERCENT),
-                min_height: Val::Px(CLOSE_DIALOG_LEAST_BOTTOM_PX - top_px),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(CARD_GAP_PX),
-                padding: CLOSE_TITLE.padding(CARD_PAD_PX),
-                ..default()
-            }),
-            UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
-            GlobalZIndex(MODAL_LAYER),
-        ))
-        .insert(Pickable::default())
-        .id();
+    let card = spawn_modal_card(commands, CLOSE_DIALOG_WIDTH_PX, CLOSE_TITLE, CloseDialog);
+    let body = card_body(commands, card, CARD_GAP_PX);
     commands.spawn((
-        ChildOf(card),
+        ChildOf(body),
         Node {
             height: Val::Px(CLOSE_TITLE_BOX_PX),
+            flex_shrink: 0.,
             align_items: AlignItems::Center,
             ..default()
         },
@@ -2484,20 +2534,9 @@ fn spawn_close_dialog(
         )],
     ));
     for row in &rows.0 {
-        spawn_free_use_row(commands, card, theme, text, row);
+        spawn_free_use_row(commands, body, theme, text, row);
     }
-    // The button's own node keeps the widget's look; this one pins it to the dialog's bottom.
-    let bottom = commands
-        .spawn((
-            ChildOf(card),
-            Node {
-                margin: UiRect::top(Val::Auto),
-                flex_direction: FlexDirection::Column,
-                ..default()
-            },
-            Pickable::IGNORE,
-        ))
-        .id();
+    let bottom = action_section(commands, card);
     commands
         .spawn((
             ChildOf(bottom),
@@ -2544,9 +2583,10 @@ fn spawn_summary_dialog(
         FirstLine::label_body(widgets::TEXT_PX),
         SummaryDialog,
     );
+    let body = card_body(commands, card, CARD_GAP_PX);
     for line in lines {
         wrapped(commands.spawn((
-            ChildOf(card),
+            ChildOf(body),
             widgets::label(
                 theme,
                 line,
@@ -2556,9 +2596,10 @@ fn spawn_summary_dialog(
             ),
         )));
     }
+    let actions = action_section(commands, card);
     commands
         .spawn((
-            ChildOf(card),
+            ChildOf(actions),
             widgets::button(theme, text.line("main_menu"), MainMenuButton),
             DefaultButton,
         ))
@@ -2665,6 +2706,7 @@ pub(crate) mod card_homes {
 
 #[cfg(test)]
 mod tests {
+    use crate::widgets::ui_fixtures::EDGE_TOLERANCE_PX;
     use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{
         command::HomeCommand,
@@ -2679,19 +2721,12 @@ mod tests {
     };
     use af_sim::{fixed::aether, ids::Faction};
     use bevy::{
-        asset::AssetEventSystems,
-        camera::{CameraPlugin, RenderTarget, visibility::update_frusta},
-        image::{ImagePlugin, TextureAtlasPlugin},
         input::ButtonState,
         input_focus::{InputDispatchPlugin, InputFocusPlugin},
-        mesh::MeshPlugin,
-        picking::DefaultPickingPlugins,
-        render::{camera::camera_system, texture::ManualTextureViews},
-        text::TextPlugin,
         time::TimeUpdateStrategy,
-        ui::{IsDefaultUiCamera, UiGlobalTransform, UiPlugin},
+        ui::UiGlobalTransform,
         ui_widgets::ButtonPlugin,
-        window::{ExitCondition, PrimaryWindow},
+        window::PrimaryWindow,
     };
     use gt_settings::{Binding, Rebind};
 
@@ -2794,6 +2829,11 @@ mod tests {
         app
     }
 
+    fn card_viewport(app: &App, frame: Entity) -> Option<Entity> {
+        let body = *app.world().get::<Children>(frame)?.first()?;
+        app.world().get::<ScrollArea>(body).map(|_| body)
+    }
+
     fn check_card<C: Component, B: Component>(app: &mut App, name: &'static str) {
         use crate::widgets::ui_fixtures::{WindowCase, face, parts};
         let panel = the_one::<C>(app);
@@ -2815,20 +2855,246 @@ mod tests {
             panel
         };
         let rows = parts(app, column);
-        let (last, inset) = if app.world().get::<TenderCard>(panel).is_some() {
-            (parent, TENDER_PAD_PX)
-        } else {
-            (actions, CARD_PAD_PX)
-        };
-        WindowCase {
+        let scroll: Vec<_> = parts(app, panel)
+            .iter()
+            .filter_map(|&row| card_viewport(app, row))
+            .collect();
+        let mut content = rows[rows.len() - 2];
+        if let Some(body) = card_viewport(app, content) {
+            content = *parts(app, body).last().unwrap();
+        }
+        let tender = app.world().get::<TenderCard>(panel).is_some();
+        let free = app.world().get::<FreeUsePanel>(panel).is_some();
+        let case = WindowCase {
             name,
             panel,
             first,
-            content: rows[rows.len() - 2],
-            actions,
-            last,
+            content,
+            // Later shares its row with the free-use note. Measure the whole footer.
+            actions: if free { hit } else { actions },
+            last: if tender || free { parent } else { actions },
+        };
+        if tender {
+            case.check(app, &[], TENDER_PAD_PX);
+        } else {
+            case.check(app, &scroll, DIALOG_INSET_PX)
+                .check_action_gap(app, ACTION_HEIGHT_PX);
         }
-        .check(app, &[], inset);
+    }
+
+    fn live_card(scratch: &crate::tests::Scratch, sim: HomeSim, size: UVec2, scale: f32) -> App {
+        let mut app = crate::home::live_home_app(scratch, |app| {
+            ui_fixtures::add_ui_layout(app);
+            app.add_plugins((
+                ButtonPlugin,
+                bevy::ui_widgets::ScrollAreaPlugin,
+                InputFocusPlugin,
+                InputDispatchPlugin,
+            ));
+            open_the_screen(app);
+        });
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.log = af_home::trace::HomeLog::new(sim.data().hash(), None, sim.setup().clone());
+        game.sim = sim;
+        game.speed = HomeSpeed::Paused;
+        game.outbox.clear();
+        let screen = the_one::<PrimaryWindow>(&mut app);
+        load_theme_fonts(&mut app);
+        ui_fixtures::resize_view(&mut app, screen, size, scale);
+        frames(&mut app, 3);
+        app
+    }
+
+    // Picking turns WindowEvent into PointerScroll. The Table reads the raw wheel separately.
+    fn wheel_at(app: &mut App, point: Vec2, y: f32) {
+        use bevy::{
+            input::{
+                mouse::{MouseScrollUnit, MouseWheel},
+                touch::TouchPhase,
+            },
+            window::WindowEvent,
+        };
+        let window = the_one::<PrimaryWindow>(app);
+        ui_fixtures::point_at(app, window, point);
+        let wheel = MouseWheel {
+            unit: MouseScrollUnit::Pixel,
+            x: 0.,
+            y,
+            window,
+            phase: TouchPhase::Moved,
+        };
+        app.world_mut().write_message(wheel);
+        app.world_mut()
+            .write_message(WindowEvent::MouseWheel(wheel));
+        app.update();
+    }
+
+    fn check_card_wheel<C: Component, B: Component>(app: &mut App) {
+        use crate::{camera::wheel_tests::camera_distance, widgets::ui_fixtures::parts};
+        let panel = the_one::<C>(app);
+        let button = the_one::<B>(app);
+        let frame = *parts(app, panel)
+            .iter()
+            .find(|&&row| card_viewport(app, row).is_some())
+            .unwrap();
+        let body = card_viewport(app, frame).unwrap();
+        let fade = parts(app, frame)[1];
+        let sign = parts(app, fade)[0];
+        assert!(app.world().get::<whole_rows::MoreBelow>(sign).is_some());
+        let shown = |app: &App| app.world().get::<InheritedVisibility>(sign).unwrap().get();
+        let viewport = rect_of(app, body);
+        let last = *parts(app, body).last().unwrap();
+        let last_line = if app.world().get::<SayCard>(panel).is_some() {
+            let ledger = app.world().get::<ChildOf>(button).unwrap().parent();
+            let table = parts(app, ledger)[0];
+            *parts(app, table).last().unwrap()
+        } else {
+            last
+        };
+        let title = if frame == parts(app, panel)[0] {
+            parts(app, body)[0]
+        } else {
+            parts(app, panel)[0]
+        };
+        let before = camera_distance(app);
+        assert!(shown(app));
+        assert_eq!(rect_of(app, fade).max.y, viewport.max.y);
+        assert!(rect_of(app, last).max.y > viewport.max.y);
+        let title_point = rect_of(app, title).center();
+        wheel_at(app, title_point, -8.);
+        assert_eq!(camera_distance(app), before);
+        assert!(
+            app.world()
+                .get::<ComputedNode>(body)
+                .unwrap()
+                .scroll_position
+                .y
+                > 0.
+        );
+        wheel_at(app, viewport.center(), -2000.);
+        assert_eq!(camera_distance(app), before);
+        assert!(!shown(app));
+        let end = rect_of(app, last).max.y;
+        assert!((end - viewport.max.y).abs() <= EDGE_TOLERANCE_PX);
+        assert!(app.world().get::<Text>(last_line).is_some());
+        let line = rect_of(app, last_line);
+        assert!(line.min.y >= viewport.min.y && line.max.y <= viewport.max.y + EDGE_TOLERANCE_PX);
+        let clip = app.world().get::<CalculatedClip>(last_line).unwrap();
+        assert!(clip.contains_point(line.center()));
+        let button_point = rect_of(app, button).center();
+        assert!(rect_of(app, panel).contains(button_point));
+        wheel_at(app, button_point, 2000.);
+        assert_eq!(camera_distance(app), before);
+        assert!(shown(app));
+    }
+
+    #[test]
+    fn short_cards_scroll_to_the_end_without_zooming_the_table() {
+        let size = UVec2::new(720, 400);
+        let scratch = crate::tests::Scratch::new("card-wheel-say");
+        let mut app = live_card(&scratch, staged_save("say_people_win"), size, 1.);
+        check_card_wheel::<SayCard, ContinueButton>(&mut app);
+
+        let scratch = crate::tests::Scratch::new("card-wheel-bench");
+        let mut app = live_card(&scratch, after_the_say_at_dusk(None, 20), size, 1.);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        reach_tick(&mut app, dusk_of(20) + 1);
+        frames(&mut app, 3);
+        check_card_wheel::<BenchPanelCard, AssignButton>(&mut app);
+
+        let scratch = crate::tests::Scratch::new("card-wheel-summary");
+        let mut app = live_card(&scratch, close_sim(), size, 1.);
+        let entity = the_one::<CloseMonthButton>(&mut app);
+        app.world_mut().trigger(Activate { entity });
+        frames(&mut app, 3);
+        check_card_wheel::<SummaryDialog, MainMenuButton>(&mut app);
+    }
+
+    #[test]
+    fn continue_keeps_its_label_eight_pixels_before_the_end() {
+        let scratch = crate::tests::Scratch::new("say-fade");
+        let mut app = live_card(
+            &scratch,
+            staged_save("say_people_win"),
+            UVec2::new(720, 400),
+            1.,
+        );
+        let panel = the_one::<SayCard>(&mut app);
+        let body = card_viewport(&app, ui_fixtures::parts(&app, panel)[0]).unwrap();
+        let centre = rect_of(&app, body).center();
+        wheel_at(&mut app, centre, -2000.);
+        wheel_at(&mut app, centre, 8.);
+        let view = app.world().get::<ComputedNode>(body).unwrap();
+        assert_eq!(
+            view.content_size().y - view.size().y - view.scroll_position.y,
+            8.
+        );
+        let button = the_one::<ContinueButton>(&mut app);
+        ui_fixtures::check_fading_button(&app, button, body);
+    }
+
+    #[test]
+    fn the_whole_continue_ring_is_inside_the_scroll_clip() {
+        for scale in [1., 1.25] {
+            let scratch = crate::tests::Scratch::new("say-focus-clip");
+            let mut app = live_card(
+                &scratch,
+                staged_save("say_people_win"),
+                UVec2::new(1920, 1080),
+                scale,
+            );
+            let button = the_one::<ContinueButton>(&mut app);
+            assert_eq!(focused(&app), Some(button));
+            let node = app.world().get::<ComputedNode>(button).unwrap();
+            assert_eq!(node.outline_width(), FOCUS_RING_PX * scale);
+            assert_eq!(node.outline_offset(), FOCUS_RING_OFFSET_PX * scale);
+            let ring =
+                Rect::from_center_size(rect_of(&app, button).center(), node.outlined_node_size());
+            let clip = app.world().get::<CalculatedClip>(button).unwrap();
+            assert!(!clip.rects().unwrap().is_empty());
+            assert!(clip.contains_point(ring.min) && clip.contains_point(ring.max));
+        }
+    }
+
+    #[test]
+    fn day_twenty_bench_walk_targets() {
+        for (size, scale) in ui_fixtures::WINDOW_VIEWS {
+            let mut app = card_layout(after_the_say_at_dusk(None, 20), size, scale);
+            add_cards(&mut app);
+            app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+            reach_tick(&mut app, dusk_of(20) + 1);
+            frames(&mut app, 3);
+            if size == ui_fixtures::SCREEN {
+                assert!(the_rect::<BenchPanelCard>(&mut app).min.y >= BELOW_TOP_ROW_PX);
+                let tables = JobChoice::ReadyUse {
+                    use_id: "PLA-2c.Science".into(),
+                };
+                let panel = the_one::<BenchPanelCard>(&mut app);
+                let body = card_viewport(&app, ui_fixtures::parts(&app, panel)[1]).unwrap();
+                let rows = ui_fixtures::parts(&app, body);
+                assert_eq!(rows.len(), 7);
+                for list in [rows[2], rows[4]] {
+                    for pair in ui_fixtures::parts(&app, list).windows(2) {
+                        let gap = rect_of(&app, pair[1]).min.y - rect_of(&app, pair[0]).max.y;
+                        assert_eq!(gap, 5.);
+                    }
+                }
+                assert!(!whole_rows::lies_below(
+                    app.world().get::<ComputedNode>(body).unwrap()
+                ));
+                let viewport = rect_of(&app, body);
+                let note = *ui_fixtures::parts(&app, body).last().unwrap();
+                assert!(rect_of(&app, note).max.y <= viewport.max.y + EDGE_TOLERANCE_PX);
+                for (row, job, y) in [(0, ready_fallow_trim(), 224.), (1, tables, 490.)] {
+                    let option = bench_option(&mut app, row, &Pick::Job(job));
+                    let target = Vec2::new(640., y);
+                    assert!(viewport.contains(target));
+                    assert!(rect_of(&app, option).contains(target));
+                }
+                assert!(the_rect::<AssignButton>(&mut app).contains(Vec2::new(640., 618.)));
+            }
+            check_card::<BenchPanelCard, AssignButton>(&mut app, "Day 20 Bench");
+        }
     }
 
     #[test]
@@ -2844,6 +3110,9 @@ mod tests {
             check_card::<SayCard, ContinueButton>(&mut app, "The Say");
             dismiss_the_say(&mut app);
             frames(&mut app, 3);
+            if size == ui_fixtures::SCREEN {
+                assert!(the_rect::<BenchPanelCard>(&mut app).min.y >= BELOW_TOP_ROW_PX);
+            }
             check_card::<BenchPanelCard, AssignButton>(&mut app, "Bench");
 
             let mut app = mount(staged_save("call_planet"));
@@ -2870,12 +3139,14 @@ mod tests {
             frames(&mut app, 2);
             let planet = seal(&mut app, Area::Planet);
             if size == ui_fixtures::SCREEN {
+                assert!(the_rect::<TenderCard>(&mut app).min.y >= BELOW_TOP_ROW_PX);
                 assert!(rect_of(&app, planet).contains(Vec2::new(640., 412.)));
             }
             check_card::<TenderCard, ConfirmButton>(&mut app, "Tender");
             app.world_mut().trigger(Activate { entity: planet });
             frames(&mut app, 2);
             if size == ui_fixtures::SCREEN {
+                assert!(the_rect::<TenderCard>(&mut app).min.y >= BELOW_TOP_ROW_PX);
                 assert!(the_rect::<ConfirmButton>(&mut app).contains(Vec2::new(1100., 616.)));
             }
             check_card::<TenderCard, ConfirmButton>(&mut app, "Tender with seal");
@@ -3828,59 +4099,6 @@ mod tests {
         assert_eq!(count::<CloseDialog>(&mut app), 1);
     }
 
-    // Where tools/walk_home_free_use.sh clicks at 1280 x 720.
-    const WALK_FIRST_ROW_CLICK: Vec2 = Vec2::new(640.0, 300.0);
-    const WALK_CLOSE_CLICK: Vec2 = Vec2::new(640.0, 460.0);
-
-    /// Lays the UI out for a 1280 x 720 screen, without a window or a GPU. The theme's fonts come
-    /// from the asset server on any frame, so texts may or may not take room yet: assert only on
-    /// what their size does not move.
-    fn add_ui_layout(app: &mut App) {
-        app.add_plugins((
-            WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            },
-            CameraPlugin,
-            ImagePlugin::default(),
-            TextureAtlasPlugin,
-            MeshPlugin,
-            TextPlugin,
-            UiPlugin,
-            DefaultPickingPlugins,
-        ))
-        .init_resource::<ManualTextureViews>()
-        .add_systems(
-            PostUpdate,
-            camera_system
-                .in_set(CameraUpdateSystems)
-                .before(AssetEventSystems)
-                .before(update_frusta),
-        );
-        let size = UVec2::new(1280, 720);
-        app.world_mut()
-            .spawn((Camera2d, RenderTarget::None { size }, IsDefaultUiCamera));
-    }
-
-    fn laid_out_close_app() -> App {
-        let mut app = home_app_mounting(close_sim(), add_ui_layout);
-        add_cards(&mut app);
-        frames(&mut app, 2);
-        app
-    }
-
-    fn build_the_first_row(app: &mut App) {
-        let (button, _) = free_use_buttons_of::<CloseDialog>(app)[0].clone();
-        app.world_mut().trigger(Activate { entity: button });
-        frames(app, 3);
-    }
-
-    fn first_row_rect(app: &mut App) -> Rect {
-        let (button, _) = free_use_buttons_of::<CloseDialog>(app)[0].clone();
-        rect_of(app, button)
-    }
-
     fn the_rect<C: Component>(app: &mut App) -> Rect {
         let entity = the_one::<C>(app);
         rect_of(app, entity)
@@ -3904,7 +4122,7 @@ mod tests {
         load_theme_fonts(&mut app);
         frames(&mut app, 3);
         let before = the_rect::<CloseDialog>(&mut app);
-        let on_the_title = Vec2::new(before.center().x, before.min.y + CARD_PAD_PX + 10.0);
+        let on_the_title = Vec2::new(before.center().x, before.min.y + DIALOG_INSET_PX + 10.0);
         drag(&mut app, screen, on_the_title, Vec2::new(200.0, 100.0));
         assert_eq!(the_rect::<CloseDialog>(&mut app), before);
     }
@@ -3943,37 +4161,47 @@ mod tests {
     }
 
     #[test]
-    fn the_close_dialog_without_rows_is_only_its_title_and_button() {
-        let mut app = laid_out_close_app();
-        build_the_first_row(&mut app);
-        build_the_first_row(&mut app);
-        assert!(free_use_buttons_of::<CloseDialog>(&mut app).is_empty());
-        assert_eq!(
-            the_rect::<CloseDialog>(&mut app),
-            Rect::new(380.0, 380.0, 900.0, 503.0)
-        );
-        assert_eq!(
-            the_rect::<CloseMonthButton>(&mut app).center(),
-            WALK_CLOSE_CLICK
-        );
-    }
-
-    #[test]
-    fn the_close_dialog_keeps_its_top_and_first_row_while_rows_are_left() {
-        let mut app = laid_out_close_app();
-        assert_eq!(the_rect::<CloseDialog>(&mut app).min.y, 207.0);
-        assert_eq!(first_row_rect(&mut app).center(), WALK_FIRST_ROW_CLICK);
-
-        build_the_first_row(&mut app);
-        assert_eq!(
-            the_rect::<CloseDialog>(&mut app),
-            Rect::new(380.0, 207.0, 900.0, 503.0)
-        );
-        assert_eq!(first_row_rect(&mut app).center(), WALK_FIRST_ROW_CLICK);
-        assert_eq!(
-            the_rect::<CloseMonthButton>(&mut app).center(),
-            WALK_CLOSE_CLICK
-        );
+    fn each_build_recentres_the_month_without_putting_close_under_the_pointer() {
+        for (size, scale) in ui_fixtures::WINDOW_VIEWS {
+            for first in [0, 1] {
+                let mut app = card_layout(close_sim(), size, scale);
+                add_cards(&mut app);
+                frames(&mut app, 3);
+                let mut panel = the_rect::<CloseDialog>(&mut app);
+                for (index, remaining, y) in [(first, 1, 256.), (0, 0, 318.)] {
+                    let rows = free_use_buttons_of::<CloseDialog>(&mut app);
+                    assert_eq!(rows.len(), remaining + 1);
+                    let entity = rows[index].0;
+                    let pressed = rect_of(&app, entity);
+                    if size == ui_fixtures::SCREEN && first == 0 {
+                        assert!(pressed.contains(Vec2::new(640., y)), "{pressed:?}");
+                    }
+                    assert!(panel.center().distance(size.as_vec2() / 2.) <= EDGE_TOLERANCE_PX);
+                    assert!((panel.width() - 520. * scale).abs() <= EDGE_TOLERANCE_PX);
+                    app.world_mut().trigger(Activate { entity });
+                    frames(&mut app, 3);
+                    assert_eq!(
+                        free_use_buttons_of::<CloseDialog>(&mut app).len(),
+                        remaining
+                    );
+                    let next = the_rect::<CloseDialog>(&mut app);
+                    assert!(next.height() < panel.height());
+                    assert!(next.center().distance(size.as_vec2() / 2.) <= EDGE_TOLERANCE_PX);
+                    panel = next;
+                    let close = the_one::<CloseMonthButton>(&mut app);
+                    assert!(app.world().get::<DefaultButton>(close).is_none());
+                    let close = rect_of(&app, close);
+                    assert!(
+                        pressed.max.y < close.min.y,
+                        "{size:?} {pressed:?} {close:?}"
+                    );
+                    if size == ui_fixtures::SCREEN && remaining == 0 {
+                        assert!(close.contains(Vec2::new(640., 395.)));
+                        assert!((panel.height() - 163.).abs() <= EDGE_TOLERANCE_PX);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

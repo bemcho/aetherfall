@@ -44,7 +44,7 @@ require_shots() {
     done
 }
 
-# Begin is centred at (640, 374) on the start card at 1280x720 (hud.rs spawn_start_card).
+# Begin spans about y 367-411 and still covers (640, 374) on the start card at 1280x720 (hud.rs spawn_start_card).
 steps='waitlog:Home\s0:\sPromptOpened\(StartCard\):30 sleep:1 shot:start-card'
 steps="$steps at:640:374 drag:1:0:0:0.1 waitlog:Home\s60\shash\s:45 sleep:1 shot:playing"
 plain_launch "$steps"

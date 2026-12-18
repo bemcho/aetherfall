@@ -16,17 +16,16 @@ use af_home::{
     sim::HomeSim,
 };
 use bevy::{
-    picking::events::PointerScroll,
     prelude::*,
     text::LineBreak,
     ui::{ComputedUiRenderTargetInfo, InteractionDisabled, UiSystems},
-    ui_widgets::{Activate, ScrollArea},
+    ui_widgets::Activate,
 };
 use gt_settings::settings_closed;
 
 use super::{
     BELOW_TOP_ROW_PX, HomeScene, HomeSystems,
-    cards::FiledToast,
+    cards::{FiledToast, card_body},
     driver::{HomeGame, HomeLook},
     hud_alerts::AlertButton,
     news_panel::NewsPanel,
@@ -36,7 +35,7 @@ use super::{
 };
 use crate::{
     pause::pause_closed,
-    ui_theme::{ACTION_HEIGHT_PX, FirstLine, UiFont, UiTheme},
+    ui_theme::{ACTION_GAP_PX, ACTION_HEIGHT_PX, DIALOG_INSET_PX, FirstLine, UiFont, UiTheme},
     widgets::{self, Draggable, MODAL_LAYER, PANEL_MARGIN_PX, PANEL_PAD_PX, ui_rect},
 };
 
@@ -44,8 +43,7 @@ use crate::{
 const CARD_WIDTH_PX: f32 = 520.0;
 const CARD_MAX_WIDTH_PERCENT: f32 = 96.0;
 const CARD_MAX_HEIGHT_PERCENT: f32 = 96.0;
-const CARD_PAD_PX: f32 = 20.0;
-const CARD_GAP_PX: f32 = 12.0;
+const CARD_GAP_PX: f32 = ACTION_GAP_PX;
 const TITLE_PX: f32 = 24.0;
 const EVENT_TITLE: FirstLine = FirstLine::label_heading(TITLE_PX);
 const ROW_RULE_PX: f32 = 1.0;
@@ -158,7 +156,6 @@ fn spawn_event_card(
             GlobalZIndex(MODAL_LAYER),
         ))
         .insert(Pickable::default())
-        .observe(pass_the_wheel_to_the_column)
         .id();
     commands.spawn((
         ChildOf(card),
@@ -170,11 +167,12 @@ fn spawn_event_card(
             UiTheme::PRIMARY_TEXT,
         ),
     ));
-    let column = commands.spawn((ChildOf(card), scrolling_column())).id();
+    let column = card_body(commands, card, CARD_GAP_PX);
+    commands.entity(column).insert(CardColumn);
     let body = event_body(&event.0, text);
     spawn_wrapped(commands, column, theme, body, UiTheme::PRIMARY_TEXT);
-    for row in &rows.0 {
-        spawn_choice_row(commands, column, theme, row);
+    for (index, row) in rows.0.iter().enumerate() {
+        spawn_choice_row(commands, column, theme, row, index == 0);
     }
     commands.entity(card).insert((event, rows));
 }
@@ -189,51 +187,32 @@ fn card_node() -> Node {
         max_height: Val::Percent(CARD_MAX_HEIGHT_PERCENT),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(CARD_GAP_PX),
-        padding: EVENT_TITLE.padding(CARD_PAD_PX),
+        padding: EVENT_TITLE.padding(DIALOG_INSET_PX),
         ..default()
     }
 }
 
-/// It takes the pointer, so the wheel scrolls it between the rows too.
-fn scrolling_column() -> impl Bundle {
-    (
-        CardColumn,
-        ScrollArea,
-        Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(CARD_GAP_PX),
-            min_height: Val::Px(0.0),
-            overflow: Overflow::scroll_y(),
-            ..default()
-        },
-        Pickable::default(),
-    )
-}
-
-/// The wheel over the title or the card's edge scrolls the column too. `ScrollArea` keeps the
-/// wheel it takes, so what is passed on never comes back here.
-fn pass_the_wheel_to_the_column(
-    mut wheel: On<PointerScroll>,
-    columns: Query<Entity, With<CardColumn>>,
-    mut commands: Commands,
-) {
-    wheel.propagate(false);
-    for column in &columns {
-        commands.trigger(PointerScroll {
-            entity: column,
-            ..wheel.event().clone()
-        });
-    }
-}
-
 /// A ruled row: the choice's button, and under it what the answer will do.
-fn spawn_choice_row(commands: &mut Commands, column: Entity, theme: &UiTheme, row: &ChoiceRow) {
+fn spawn_choice_row(
+    commands: &mut Commands,
+    column: Entity,
+    theme: &UiTheme,
+    row: &ChoiceRow,
+    first: bool,
+) {
+    // The column gap, rule and padding already separate the body from the button.
+    let extra = if first {
+        ACTION_HEIGHT_PX - 2. * CARD_GAP_PX - ROW_RULE_PX
+    } else {
+        0.
+    };
     let ruled = commands
         .spawn((
             ChildOf(column),
             Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(ROW_GAP_PX),
+                margin: UiRect::top(px(extra)),
                 padding: UiRect::top(Val::Px(CARD_GAP_PX)),
                 border: UiRect::top(Val::Px(ROW_RULE_PX)),
                 ..default()
@@ -458,8 +437,8 @@ mod tests {
         widgets::{
             add_widgets,
             ui_fixtures::{
-                SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, point_at, press_at,
-                rect_on_screen, release,
+                EDGE_TOLERANCE_PX, SCREEN, add_ui_layout, check_fading_button, load_theme_fonts,
+                open_the_screen, point_at, press_at, rect_on_screen, release,
             },
         },
     };
@@ -692,8 +671,6 @@ mod tests {
     }
 
     const SMALL_SCREEN: UVec2 = UVec2::new(720, 400);
-    /// Layout rounds each edge to a whole pixel.
-    const ROUNDING_PX: f32 = 1.0;
     const EVENT_IDS: [&str; 5] = [
         "proof-hall-failure",
         FEVER,
@@ -714,8 +691,9 @@ mod tests {
                 let rows = parts(app, column).to_vec();
                 assert!(rows.len() > 1);
                 let last = parts(app, *rows.last().unwrap())[1];
-                for pair in rows.windows(2) {
+                for (index, pair) in rows.windows(2).enumerate() {
                     let hit = parts(app, pair[1])[0];
+                    let gap = if index == 0 { ACTION_HEIGHT_PX } else { 25. };
                     WindowCase {
                         name: id,
                         panel,
@@ -724,7 +702,8 @@ mod tests {
                         actions: face(app, hit),
                         last,
                     }
-                    .check(app, &[column], CARD_PAD_PX);
+                    .check(app, &[column], DIALOG_INSET_PX)
+                    .check_action_gap(app, gap);
                 }
             }
         }
@@ -781,6 +760,7 @@ mod tests {
             let mut app = home_app_mounting(sim, |app| {
                 app.insert_resource(HomeText::builtin().unwrap());
                 add_ui_layout(app);
+                crate::ui_theme::whole_rows::add_bottom_fades(app);
                 app.add_plugins((ButtonPlugin, ScrollAreaPlugin));
                 add_widgets(app);
                 mount(app);
@@ -848,6 +828,19 @@ mod tests {
             seen.unwrap().get()
         }
 
+        fn shows_more_below(&mut self) -> bool {
+            use crate::ui_theme::whole_rows::MoreBelow;
+            let sign = parts_of::<EventCard>(&mut self.app)
+                .into_iter()
+                .find(|&part| self.app.world().get::<MoreBelow>(part).is_some())
+                .unwrap();
+            self.app
+                .world()
+                .get::<InheritedVisibility>(sign)
+                .unwrap()
+                .get()
+        }
+
         fn title_rect(&mut self) -> Rect {
             let title = parts_of::<EventCard>(&mut self.app)[0];
             rect_on_screen(&self.app, title)
@@ -888,8 +881,22 @@ mod tests {
     const PAST_THE_END_PX: f32 = 10_000.0;
 
     fn inside(outer: Rect, inner: Rect) -> bool {
-        let outer = outer.inflate(ROUNDING_PX);
+        let outer = outer.inflate(EDGE_TOLERANCE_PX);
         outer.contains(inner.min) && outer.contains(inner.max)
+    }
+
+    #[test]
+    fn event_walk_targets() {
+        let mut proof = Shown::with_the_card(FULL_VIEW, "proof-hall-failure");
+        let answers = proof.choice_rects();
+        let pay = answers[0];
+        assert!(pay.contains(Vec2::new(440., 360.)));
+        assert!(pay.contains(Vec2::new(640., 360.)));
+        assert!(answers[1].contains(Vec2::new(440., 452.)));
+        let mut small = Shown::with_the_card(SMALL_VIEW, "proof-hall-failure");
+        assert!(small.choice_rects()[1].contains(Vec2::new(160., 292.)));
+        let mut fever = Shown::with_the_card(FULL_VIEW, FEVER);
+        assert!(fever.choice_rects()[0].contains(Vec2::new(640., 255.)));
     }
 
     #[test]
@@ -923,6 +930,7 @@ mod tests {
     #[test]
     fn a_card_that_fits_does_not_scroll() {
         let mut shown = Shown::with_the_card(FULL_VIEW, FEVER);
+        assert!(!shown.shows_more_below());
         let before = shown.choice_rects();
         shown.scroll_the_card(PAST_THE_END_PX);
         assert_eq!(shown.choice_rects(), before);
@@ -938,6 +946,9 @@ mod tests {
             let card = shown.rect_of::<EventCard>();
             let column = shown.rect_of::<CardColumn>();
             let title = shown.title_rect();
+            if view.size == SMALL_SCREEN && view.ui_scale == 1. {
+                assert!(shown.shows_more_below());
+            }
             assert!(inside(window, card), "{view:?}: {card:?}");
             assert!(inside(card, title), "{view:?}: {title:?}");
             assert!(inside(card, column), "{view:?}: {column:?}");
@@ -953,6 +964,7 @@ mod tests {
             }
 
             shown.scroll_the_card(PAST_THE_END_PX);
+            assert!(!shown.shows_more_below());
             let last = shown.last_choice_rect();
             assert!(inside(window, last), "{view:?}: {last:?}");
             assert!(inside(column, last), "{view:?}: {last:?} in {column:?}");
@@ -962,10 +974,24 @@ mod tests {
     }
 
     #[test]
+    fn the_last_answer_keeps_its_label_in_the_fade() {
+        let mut shown = Shown::with_the_card(SMALL_VIEW, FEVER);
+        let column = the_one::<CardColumn>(&mut shown.app);
+        let button = *choices(&mut shown.app).last().unwrap();
+        let bottom = rect_on_screen(&shown.app, column).max.y;
+        let delta = rect_on_screen(&shown.app, button).max.y - bottom - 8.;
+        assert!(delta > 0.);
+        shown.scroll_the_card(delta);
+        assert!(shown.shows_more_below());
+        check_fading_button(&shown.app, button, column);
+    }
+
+    #[test]
     fn a_click_on_the_last_choice_answers_the_event_once_scrolled_to() {
         for view in CARD_VIEWS {
             let mut shown = Shown::with_the_card(view, FEVER);
             shown.scroll_the_card(PAST_THE_END_PX);
+            assert!(!shown.shows_more_below());
             let last = shown.last_choice_rect();
             shown.click(last.center());
             frames(&mut shown.app, 3);

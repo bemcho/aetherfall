@@ -1,7 +1,9 @@
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -15,6 +17,31 @@ class SplashTiming(unittest.TestCase):
         self.assertIn('steps="key:Escape:0.1 $home key:F3:', walk)
         self.assertIn('shots="$label-home"', walk)
         self.assertIn("key:Up:0.2 sleep:0.5 key:Return:", walk)
+        self.assertIn('-S "$size" -F 0', walk)
+
+    def test_first_shot_must_come_before_the_fade(self):
+        walk = Path(__file__).with_name("walk_splash.sh").read_text()
+        late_check = walk.split("<<'LATE'\n")[1].split("\nLATE\n")[0]
+        fade = "2026-12-18T11:07:31.480452Z DEBUG aetherfall::splash: Splash fading\n"
+        fade_at = datetime(2026, 12, 18, 11, 7, 31, 480452, tzinfo=timezone.utc).timestamp()
+        with tempfile.TemporaryDirectory() as directory:
+            shot, log = Path(directory, "shot.png"), Path(directory, "start.log")
+            shot.write_bytes(b"")
+            cases = [
+                # log, shot written relative to the fade, expected exit status
+                (fade, -0.9, 0),
+                (fade, 0.6, 1),
+                ("Splash picture shown after 172 ms: rock-city\n", -0.9, 2),
+            ]
+            for text, offset, expected in cases:
+                with self.subTest(offset=offset, expected=expected):
+                    log.write_text(text)
+                    os.utime(shot, (fade_at + offset, fade_at + offset))
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-", str(shot), str(log)],
+                        input=late_check, text=True, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
 
     def test_skip_waits_for_picture_and_home(self):
         walk = Path(__file__).with_name("walk_splash.sh").read_text()

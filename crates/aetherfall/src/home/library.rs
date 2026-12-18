@@ -25,6 +25,7 @@ use bevy::{
 use super::{
     HomeScene, HomeSystems,
     browser::follow_link,
+    cards::{action_section, card_body},
     driver::{HomeGame, HomeLook, HomePack},
     escape::{ClosesOnEscape, EscapePressed, despawn_on_escape},
     hud_model::proved_card,
@@ -40,8 +41,8 @@ use crate::{
     args::Flags,
     ui_feedback::{Interactive, Skin},
     ui_theme::{
-        BADGE_ICON_PX as ICON_PX, CARD_INSET_PX, DIALOG_INSET_PX, FirstLine, SECTION_GAP_PX,
-        SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiTheme, whole_rows,
+        ACTION_GAP_PX, BADGE_ICON_PX as ICON_PX, CARD_INSET_PX, DIALOG_INSET_PX, FirstLine,
+        SECTION_GAP_PX, SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiTheme, whole_rows,
     },
     widgets::{self, BadgeForm, Draggable, TextStyle, WindowHeader},
 };
@@ -331,40 +332,38 @@ fn rewrite_leads_card(commands: &mut Commands, look: &CardLook, root: Entity, ca
 }
 
 fn write_leads_card(commands: &mut Commands, look: &CardLook, root: Entity, card: LeadsCard) {
-    commands
-        .entity(root)
-        .with_children(|face| {
-            face.spawn((
-                WindowHeader,
-                widgets::styled_text(
-                    look.theme,
-                    look.text.line("leads_title"),
-                    TextStyle::WindowTitle,
-                ),
-            ));
-            face.spawn((ScrollArea, scroll_column(), Pickable::default()))
-                .with_children(|body| {
-                    body.spawn(look.body(&card.subtitle));
-                    body.spawn(look.quiet(look.text.line("leads_intro")));
-                    body.spawn(look.quiet(&card.progress));
-                    spawn_lead_columns(body, look, &card);
-                    if let Some(name) = &card.picked {
-                        let words = look.text.line("leads_picked").replace("{name}", name);
-                        body.spawn(look.body(&words));
-                    } else {
-                        body.spawn(look.quiet(look.text.line("leads_default")));
-                    }
-                });
-            if card.picked.is_some() {
-                face.spawn(widgets::button(
-                    look.theme,
-                    look.text.line("leads_close"),
-                    CloseLeads,
-                ))
-                .observe(close_the_leads);
-            }
-        })
-        .insert(card);
+    commands.spawn((
+        ChildOf(root),
+        WindowHeader,
+        widgets::styled_text(
+            look.theme,
+            look.text.line("leads_title"),
+            TextStyle::WindowTitle,
+        ),
+    ));
+    let body = card_body(commands, root, ACTION_GAP_PX);
+    commands.entity(body).with_children(|body| {
+        body.spawn(look.body(&card.subtitle));
+        body.spawn(look.quiet(look.text.line("leads_intro")));
+        body.spawn(look.quiet(&card.progress));
+        spawn_lead_columns(body, look, &card);
+        if let Some(name) = &card.picked {
+            let words = look.text.line("leads_picked").replace("{name}", name);
+            body.spawn(look.body(&words));
+        } else {
+            body.spawn(look.quiet(look.text.line("leads_default")));
+        }
+    });
+    if card.picked.is_some() {
+        let footer = action_section(commands, root);
+        commands
+            .spawn((
+                ChildOf(footer),
+                widgets::button(look.theme, look.text.line("leads_close"), CloseLeads),
+            ))
+            .observe(close_the_leads);
+    }
+    commands.entity(root).insert(card);
 }
 
 fn spawn_lead_columns(face: &mut ChildSpawnerCommands, look: &CardLook, card: &LeadsCard) {
@@ -1937,10 +1936,10 @@ mod panel_tests {
             },
         },
         tests::{Scratch, tap},
-        ui_theme::UiFont,
+        ui_theme::{ACTION_HEIGHT_PX, UiFont},
         widgets::ui_fixtures::{
-            add_ui_layout, header_of, load_theme_fonts, open_the_screen, rect_on_screen,
-            window_named,
+            EDGE_TOLERANCE_PX, add_ui_layout, header_of, load_theme_fonts, open_the_screen,
+            rect_on_screen, window_named,
         },
     };
 
@@ -2081,6 +2080,7 @@ mod panel_tests {
         let mut app = home_app_mounting(sim, |app| {
             add_ui_layout(app);
             whole_rows::add_bottom_fades(app);
+            app.add_plugins(ScrollAreaPlugin);
             mount_library(app);
         });
         app.insert_resource(HomePack(Ok(pack)));
@@ -2119,7 +2119,10 @@ mod panel_tests {
     }
 
     fn near(actual: f32, expected: f32) {
-        assert!((actual - expected).abs() <= 1.0, "{actual} vs {expected}");
+        assert!(
+            (actual - expected).abs() <= EDGE_TOLERANCE_PX,
+            "{actual} vs {expected}"
+        );
     }
 
     fn check_font(app: &App, entity: Entity, role: UiFont, size: f32) {
@@ -2145,6 +2148,36 @@ mod panel_tests {
     }
 
     #[test]
+    fn trial_wheel_follows_the_rewritten_body() {
+        let pack = test_pack();
+        let mut app = layout_app(at_the_trial(pack.clone()), pack, UVec2::new(720, 400));
+        let window = only::<bevy::window::PrimaryWindow>(&mut app);
+        let panel = only::<LeadsCard>(&mut app);
+        let title = header_of(&mut app, panel);
+        let old_body = only::<ScrollArea>(&mut app);
+        for picked in [false, true] {
+            let body = only::<ScrollArea>(&mut app);
+            assert!(check_fade_strip(&app, body).is_some());
+            let over = if picked {
+                assert_eq!(only::<LeadsCard>(&mut app), panel);
+                assert!(app.world().get_entity(old_body).is_err());
+                only::<CloseLeads>(&mut app)
+            } else {
+                title
+            };
+            wheel_over(&mut app, window, over, MouseScrollUnit::Pixel, -8.);
+            assert_eq!(app.world().get::<ScrollPosition>(body).unwrap().y, 8.);
+            wheel_over(&mut app, window, panel, MouseScrollUnit::Pixel, -2000.);
+            assert!(check_fade_strip(&app, body).is_none());
+            if !picked {
+                let pick = all::<PickButton>(&mut app)[0];
+                click(&mut app, pick);
+                app.update();
+            }
+        }
+    }
+
+    #[test]
     fn trial_and_library_insets() {
         use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, WindowInsets, face, parts};
         for (size, scale) in WINDOW_VIEWS {
@@ -2155,7 +2188,13 @@ mod panel_tests {
             app.update();
             let panel = only::<LeadsCard>(&mut app);
             let scroll = only::<ScrollArea>(&mut app);
-            let pick = all::<PickButton>(&mut app)[0];
+            let pick = all::<PickButton>(&mut app)
+                .into_iter()
+                .max_by_key(|&id| rect_on_screen(&app, id).center().x as i32)
+                .unwrap();
+            if size == crate::widgets::ui_fixtures::SCREEN {
+                assert!(rect_on_screen(&app, pick).contains(Vec2::new(873., 500.)));
+            }
             WindowCase {
                 name: "Trial",
                 panel,
@@ -2164,7 +2203,8 @@ mod panel_tests {
                 actions: face(&app, pick),
                 last: *parts(&app, scroll).last().unwrap(),
             }
-            .check(&mut app, &[scroll], DIALOG_INSET_PX);
+            .check(&mut app, &[scroll], DIALOG_INSET_PX)
+            .check_action_gap(&app, ACTION_GAP_PX);
 
             click(&mut app, pick);
             app.update();
@@ -2179,7 +2219,11 @@ mod panel_tests {
                 actions: button,
                 last: button,
             }
-            .check(&mut app, &[scroll], DIALOG_INSET_PX);
+            .check(&mut app, &[scroll], DIALOG_INSET_PX)
+            .check_action_gap(&app, ACTION_HEIGHT_PX);
+            if size == crate::widgets::ui_fixtures::SCREEN {
+                assert!(rect_on_screen(&app, close).contains(Vec2::new(640., 560.)));
+            }
 
             let mut app = layout_app(after_the_proof(test_pack()), test_pack(), size);
             app.insert_resource(bevy::ui::UiScale(scale));
@@ -2441,7 +2485,10 @@ mod panel_tests {
             inside(screen, rect_on_screen(&app, close));
             let title = header_of(&mut app, root);
             inside(screen, rect_on_screen(&app, title));
-            check_gaps(&app, root, 12.0);
+            let body = only::<ScrollArea>(&mut app);
+            let body = rect_on_screen(&app, body);
+            near(body.min.y - rect_on_screen(&app, title).max.y, 12.);
+            near(rect_on_screen(&app, close).min.y - body.max.y, 44.);
         }
     }
 
@@ -2468,7 +2515,7 @@ mod panel_tests {
         lines
     }
 
-    fn check_fade(app: &App, body: Entity) -> bool {
+    fn check_fade_strip(app: &App, body: Entity) -> Option<Rect> {
         let frame = parent_of(app, body);
         let parts = children_of(app, frame);
         assert_eq!(parts.len(), 2);
@@ -2487,36 +2534,46 @@ mod panel_tests {
             Visibility::Hidden
         };
         assert_eq!(app.world().get::<Visibility>(fade), Some(&expected));
-        if more {
+        more.then(|| {
             let strip = physical_rect(app, fade);
             let viewport = physical_rect(app, body);
             assert_eq!(strip.max, viewport.max);
             assert_eq!(strip.min.x, viewport.min.x);
             near(rect_on_screen(app, fade).height(), 28.);
-            assert!(physical_rect(app, sign).center().distance(strip.center()) <= 1.);
-            let lines = text_lines(app, body);
-            for &(part, line) in &lines {
-                let clip = app.world().get::<CalculatedClip>(part).unwrap();
-                let shows = |y| clip.contains_point(Vec2::new(line.center().x, y));
-                if line.max.y > strip.min.y && line.min.y < strip.max.y {
-                    // The line above may overlap this one and stays whole.
-                    let start = lines
-                        .iter()
-                        .filter(|(text, above)| *text == part && above.center().y < line.min.y)
-                        .map(|(_, above)| above.max.y)
-                        .fold(line.min.y, f32::max);
-                    assert!(!shows(start + 0.5), "{line:?} in {strip:?}");
-                    for point in [line.center(), line.intersect(strip).center()] {
-                        assert!(!clip.contains_point(point), "{line:?} in {strip:?}");
-                    }
-                } else if line.min.y >= viewport.min.y && line.max.y <= strip.min.y {
-                    let ink = line.intersect(physical_rect(app, part));
-                    assert!(shows(ink.min.y + 0.5), "{line:?} above {strip:?}");
-                    assert!(shows(ink.max.y - 0.5), "{line:?} above {strip:?}");
+            assert!(
+                physical_rect(app, sign).center().distance(strip.center()) <= EDGE_TOLERANCE_PX
+            );
+            strip
+        })
+    }
+
+    fn check_fade(app: &App, body: Entity) -> bool {
+        let Some(strip) = check_fade_strip(app, body) else {
+            return false;
+        };
+        let viewport = physical_rect(app, body);
+        let lines = text_lines(app, body);
+        for &(part, line) in &lines {
+            let clip = app.world().get::<CalculatedClip>(part).unwrap();
+            let shows = |y| clip.contains_point(Vec2::new(line.center().x, y));
+            if line.max.y > strip.min.y && line.min.y < strip.max.y {
+                // The line above may overlap this one and stays whole.
+                let start = lines
+                    .iter()
+                    .filter(|(text, above)| *text == part && above.center().y < line.min.y)
+                    .map(|(_, above)| above.max.y)
+                    .fold(line.min.y, f32::max);
+                assert!(!shows(start + 0.5), "{line:?} in {strip:?}");
+                for point in [line.center(), line.intersect(strip).center()] {
+                    assert!(!clip.contains_point(point), "{line:?} in {strip:?}");
                 }
+            } else if line.min.y >= viewport.min.y && line.max.y <= strip.min.y {
+                let ink = line.intersect(physical_rect(app, part));
+                assert!(shows(ink.min.y + 0.5), "{line:?} above {strip:?}");
+                assert!(shows(ink.max.y - 0.5), "{line:?} above {strip:?}");
             }
         }
-        more
+        true
     }
 
     fn check_column_positions(app: &App, shelf: Entity, page: Entity) {
