@@ -23,9 +23,10 @@ fn task_pool_options(cores: usize) -> TaskPoolOptions {
 }
 
 fn upload_blocks_outside_bar_window() -> MemoryHints {
-    // The last upload block that fits in the shared 256 MiB BAR window can stay slow
-    // for the life of the game (B125). Requesting 512 MiB device blocks makes wgpu
-    // use 256 MiB upload blocks so they stay out of that window.
+    // B125: Requesting 512 MiB device blocks makes wgpu request 256 MiB upload
+    // blocks. They exceed this RTX 2060's shared 246 MiB BAR window and fall back
+    // to main memory. Windows of 256 MiB or more can still take them. The cost
+    // is allocating video memory in 256 MiB steps instead of starting at 128 MiB.
     const DEVICE_BLOCK_SIZE: u64 = 512 * 1024 * 1024;
     MemoryHints::Manual {
         suballocated_device_memory_block_size: DEVICE_BLOCK_SIZE..DEVICE_BLOCK_SIZE,

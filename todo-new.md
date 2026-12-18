@@ -125,7 +125,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Slow game starts
 
-- [ ] **[agent4]** **B125 Verify the fix for slow game starts.** `task/b125-upload-window` fixed the cause in `main.rs`. An upload block in the RTX 2060's shared 256 MiB window could keep the game at about 8 frames per second. The new 256 MiB upload blocks stay out of that window. Count slow starts using `Home shown after` across all starts in this round's full `pwq verify`. Compare with verify `f6ea650e` (7 of 29 slow) and `8e758df1` (3 of 33 slow beside another game), then delete this entry. S.
+- [ ] **[agent4]** **B125 Verify the fix for slow game starts.** `task/b125-upload-window` fixed the cause in `main.rs`. An upload block in the RTX 2060's shared 246 MiB window could keep the game at about 8 frames per second. The new 256 MiB upload blocks are too large for that window. Count slow starts using `Home shown after` across all starts in this round's full `pwq verify`. Compare with verify `f6ea650e` (7 of 29 slow) and `8e758df1` (3 of 33 slow beside another game), then delete this entry. S.
 - [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture in the new Rock City and on a slow start (if any remain after B125), then set the limit. Count `Home loading cover expired` warnings before every merge. S.
 
 ### [M4](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m4-economy-buildings-lift.md)
