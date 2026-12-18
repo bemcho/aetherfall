@@ -2419,7 +2419,7 @@ mod tests {
                 "child_cm: (0, 140)",
                 "heights.child_cm",
             ),
-            ("dog_cm: (30, 80)", "dog_cm: (80, 30)", "heights.dog_cm"),
+            ("dog_cm: (30, 60)", "dog_cm: (60, 30)", "heights.dog_cm"),
             (
                 "(250, 250, 180, 170, 100, 50)",
                 "(250, 250, 180, 170, 100, 51)",
