@@ -15,6 +15,7 @@ serde = { workspace = true }
 rustls = { workspace = true }
 ureq = { workspace = true }
 gt_playtest = { workspace = true }
+gt_save = { workspace = true }
 gt_settings = { workspace = true }
 gt_camera = { workspace = true }
 gt_gpu = { workspace = true }

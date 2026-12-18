@@ -55,7 +55,8 @@ check_saved_display() {
     || fail "Expected saved windowed 1920x1080 in $settings"
 }
 
-open_settings='key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1'
+# Settings is the Pause menu's last row but one.
+open_settings='key:Escape:0.1 sleep:0.5 key:Up:0.1 key:Up:0.1 key:Return:0.1'
 resize_steps="sleep:2 at:0:0 $open_settings sleep:0.5 shot:before"
 resize_steps+=' key:Down:0.1 key:Right:0.1 key:Right:0.1 key:Right:0.1 sleep:0.4'
 resize_steps+=' key:Down:0.1 key:Down:0.1 key:Down:0.1 key:Return:0.1'

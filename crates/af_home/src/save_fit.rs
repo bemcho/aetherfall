@@ -1,6 +1,7 @@
-//! Whether a Month saved under earlier rules goes on under the loaded ones (HA 3.16). All it names
-//! must still exist, nothing it has had may come again, and its Weighing and its close must still
-//! be to come. The first misfit refuses the save; nothing in it is dropped or replaced.
+//! Whether a saved Month goes on under the loaded rules (HA 3.16). Its clock must stand within the
+//! Month, and all it names must exist. Under rules other than its own, nothing it has had may come
+//! again, and its Weighing must still be to come. The first misfit refuses the save; nothing in it
+//! is dropped or replaced.
 
 use crate::{
     command::Prompt,
@@ -10,16 +11,45 @@ use crate::{
     ledger::{DiscoveryState, HomeState, Job, Ledger, Tender},
     measures::Cause,
     sim::starting_discoveries,
+    time::dawn_of,
 };
 use std::fmt::Display;
 
-/// `state` as it goes on under `data`: unchanged, but for the discoveries its own rules did not
-/// have yet, which start as they do in a new Month.
+/// `state` is one that a Month can stand at, whatever rules it was saved under. A damaged save file
+/// may hold any other.
+///
+/// # Errors
+/// When its clock stands beyond the Month, or it names what neither `data` nor the save has.
+pub(crate) fn check_state(state: &HomeState, data: &HomeData) -> Result<(), String> {
+    check_clock(state, data)?;
+    check_names(&state.ledger, data)?;
+    check_the_projects_at_work(&state.ledger)
+}
+
+fn check_clock(state: &HomeState, data: &HomeData) -> Result<(), String> {
+    check_the_tick_is_of_its_day(state)?;
+    if clock_runs_on(&state.ledger) {
+        check_the_close_is_to_come(&state.ledger, data)?;
+    }
+    Ok(())
+}
+
+/// The next dawn begins a new day, so no tick after it belongs to the last day begun.
+fn check_the_tick_is_of_its_day(state: &HomeState) -> Result<(), String> {
+    let (tick, day) = (state.tick, state.ledger.day);
+    let next_dawn = day.checked_add(1).map(dawn_of);
+    if next_dawn.is_none_or(|dawn| tick > dawn) {
+        return Err(format!("the save is at tick {tick}, beyond its day {day}"));
+    }
+    Ok(())
+}
+
+/// A checked `state` as it goes on under `data`: unchanged, but for the discoveries its own rules
+/// did not have yet, which start as they do in a new Month.
 ///
 /// # Errors
 /// The first thing in `state` that `data` does not fit.
 pub(crate) fn fit_to_rules(mut state: HomeState, data: &HomeData) -> Result<HomeState, String> {
-    check_names(&state.ledger, data)?;
     if clock_runs_on(&state.ledger) {
         check_course(&state.ledger, data)?;
     }
@@ -56,6 +86,22 @@ fn check_names(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
     refuse_missing("Bench", bench.map(|id| shown_number(id.0)))?;
     let plot = plots_named(ledger).find(|id| id.0 >= data.shelf.plots);
     refuse_missing("Plot", plot.map(|id| shown_number(id.0)))
+}
+
+/// A Bench is at work on a project of the save's own.
+fn check_the_projects_at_work(ledger: &Ledger) -> Result<(), String> {
+    let mut at_work = ledger
+        .benches
+        .iter()
+        .filter_map(|bench| Some((bench.id, bench.project?)));
+    match at_work.find(|(_, project)| !ledger.projects.contains_key(project)) {
+        Some((bench, project)) => Err(format!(
+            "the save has Bench {} at work on project {}, which it does not hold",
+            shown_number(bench.0),
+            project.0
+        )),
+        None => Ok(()),
+    }
 }
 
 fn refuse_missing(kind: &str, missing: Option<impl Display>) -> Result<(), String> {
@@ -201,7 +247,6 @@ fn clock_runs_on(ledger: &Ledger) -> bool {
 /// The Month can be played on to its close. `ledger.day` is the last day begun, so the next dawn
 /// is the day after it.
 fn check_course(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    check_the_close_is_to_come(ledger, data)?;
     check_open_cards_are_todays(ledger, data)?;
     check_no_event_comes_again(ledger, data)?;
     check_research(ledger, data)?;
@@ -281,4 +326,131 @@ fn check_the_weighing_is_to_come(ledger: &Ledger, data: &HomeData) -> Result<(),
 
 fn has_a_tender_to_weigh(ledger: &Ledger) -> bool {
     !ledger.tenders.is_empty() || ledger.prompts.contains(&Prompt::Tender)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_state;
+    use crate::{
+        data::HomeData,
+        ids::{BenchId, PlotId, ProjectId},
+        ledger::{Ledger, Shelf},
+        save::SaveFile,
+        sim::{HomeSetupError, HomeSim},
+        testkit,
+        time::{Day, HomeTick, TICKS_PER_DAY, dawn_of},
+        trace::{HomeLog, pack_for_log, replay_steps},
+    };
+    use af_cards::testkit::test_pack;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    fn load(save: SaveFile) -> Result<HomeSim, HomeSetupError> {
+        HomeSim::from_save(HomeData::builtin().unwrap(), save, None)
+    }
+
+    fn refusal(save: SaveFile) -> String {
+        load(save).err().expect("the save is refused").message
+    }
+
+    fn save_at(day: Day, tick: HomeTick) -> SaveFile {
+        let mut save = testkit::home().save();
+        save.state.ledger.day = day;
+        save.state.tick = tick;
+        save
+    }
+
+    #[test]
+    fn a_save_loads_up_to_the_dawn_after_its_day() {
+        assert_eq!(load(save_at(1, dawn_of(2))).unwrap().day(), 2);
+    }
+
+    #[test]
+    fn a_save_whose_tick_lies_beyond_its_day_is_refused() {
+        for tick in [dawn_of(2) + 1, HomeTick::MAX] {
+            let refused = format!("the save is at tick {tick}, beyond its day 1");
+            let mut save = save_at(1, tick);
+            assert_eq!(refusal(save.clone()), refused);
+            save.data_hash ^= 1;
+            assert_eq!(refusal(save), refused, "under earlier rules");
+        }
+    }
+
+    #[test]
+    fn a_save_on_a_day_beyond_the_month_is_refused() {
+        assert_eq!(
+            refusal(save_at(46, dawn_of(46))),
+            "the save is on day 46, and this game's Month ends on day 45"
+        );
+    }
+
+    #[test]
+    fn a_closed_save_on_a_day_with_no_next_dawn_is_refused() {
+        let mut save = save_at(Day::MAX, dawn_of(Day::MAX) + TICKS_PER_DAY);
+        save.state.ledger.closed = true;
+        assert!(refusal(save).ends_with("beyond its day 65535"));
+    }
+
+    #[test]
+    fn a_save_naming_what_does_not_exist_is_refused_under_any_rules() {
+        type Damage = fn(&mut Ledger);
+        let damages: [(Damage, &str); 3] = [
+            (
+                |ledger| ledger.benches[1].project = Some(ProjectId(99)),
+                "the save has Bench 2 at work on project 99, which it does not hold",
+            ),
+            (
+                |ledger| ledger.benches[0].id = BenchId(7),
+                "the save holds Bench 8, which this game does not have",
+            ),
+            (
+                |ledger| {
+                    ledger.shelves.push(Shelf {
+                        plot: PlotId(7),
+                        placed_day: 1,
+                        built: false,
+                    });
+                },
+                "the save holds Plot 8, which this game does not have",
+            ),
+        ];
+        for (damage, refused) in damages {
+            let mut save = testkit::home().save();
+            damage(&mut save.state.ledger);
+            assert_eq!(refusal(save.clone()), refused);
+            save.data_hash ^= 1;
+            assert_eq!(refusal(save), refused, "under earlier rules");
+        }
+    }
+
+    fn golden_logs() -> Vec<PathBuf> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let files = fs::read_dir(fixtures).unwrap();
+        files
+            .map(|file| file.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "log"))
+            .collect()
+    }
+
+    /// The golden Months name all there is to name: they take every choice of every event, file each
+    /// area, build and ready uses, place shelves and ask a question.
+    #[test]
+    fn no_state_of_a_golden_month_is_refused() {
+        let logs = golden_logs();
+        assert!(!logs.is_empty());
+        for path in logs {
+            let log = HomeLog::from_text(&fs::read_to_string(&path).unwrap()).unwrap();
+            let pack = pack_for_log(&log, Some(test_pack())).unwrap();
+            let mut sim = testkit::home_with(HomeData::builtin().unwrap(), log.setup.clone(), pack);
+            replay_steps(&mut sim, &log, dawn_of(47), |tick, sim| {
+                // What a silent step writes still stands at the next one that tells of something.
+                if !sim.events().is_empty() {
+                    let checked = check_state(&testkit::state_of(sim), sim.data());
+                    assert_eq!(checked, Ok(()), "{} at tick {tick}", path.display());
+                }
+            });
+        }
+    }
 }

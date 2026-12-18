@@ -26,7 +26,7 @@ BENCH_BARS = ((44, 199, 231, 207), (265, 199, 452, 207))
 # Sample the shared body area below the key hint, titles and date row.
 PANEL_BODY = (32, 118, 464, 213)
 # The centered Pause dialog opens with Resume focused. Sample inside its brass face.
-PAUSE_RESUME_FACE = (500, 314, 780, 342)
+PAUSE_RESUME_FACE = (500, 273, 780, 301)
 MIN_RESUME_BRASS = 5_880  # 75% of the sampled face.
 
 # Ignore small RGB drift and allow sparse moving detail in restored views.
