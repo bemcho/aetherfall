@@ -437,8 +437,8 @@ mod tests {
         widgets::{
             add_widgets,
             ui_fixtures::{
-                SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, point_at, press_at,
-                rect_on_screen, release,
+                EDGE_TOLERANCE_PX, SCREEN, add_ui_layout, check_fading_button, load_theme_fonts,
+                open_the_screen, point_at, press_at, rect_on_screen, release,
             },
         },
     };
@@ -671,8 +671,6 @@ mod tests {
     }
 
     const SMALL_SCREEN: UVec2 = UVec2::new(720, 400);
-    /// Layout rounds each edge to a whole pixel.
-    const ROUNDING_PX: f32 = 1.0;
     const EVENT_IDS: [&str; 5] = [
         "proof-hall-failure",
         FEVER,
@@ -883,7 +881,7 @@ mod tests {
     const PAST_THE_END_PX: f32 = 10_000.0;
 
     fn inside(outer: Rect, inner: Rect) -> bool {
-        let outer = outer.inflate(ROUNDING_PX);
+        let outer = outer.inflate(EDGE_TOLERANCE_PX);
         outer.contains(inner.min) && outer.contains(inner.max)
     }
 
@@ -973,6 +971,19 @@ mod tests {
             assert_eq!(shown.title_rect(), title, "{view:?}");
             assert_eq!(shown.rect_of::<EventCard>(), card, "{view:?}");
         }
+    }
+
+    #[test]
+    fn the_last_answer_keeps_its_label_in_the_fade() {
+        let mut shown = Shown::with_the_card(SMALL_VIEW, FEVER);
+        let column = the_one::<CardColumn>(&mut shown.app);
+        let button = *choices(&mut shown.app).last().unwrap();
+        let bottom = rect_on_screen(&shown.app, column).max.y;
+        let delta = rect_on_screen(&shown.app, button).max.y - bottom - 8.;
+        assert!(delta > 0.);
+        shown.scroll_the_card(delta);
+        assert!(shown.shows_more_below());
+        check_fading_button(&shown.app, button, column);
     }
 
     #[test]

@@ -1084,6 +1084,20 @@ pub(crate) mod ui_fixtures {
         Rect::from_center_size(centre.translation, node.size())
     }
 
+    pub(crate) fn check_fading_button(app: &App, hit: Entity, viewport: Entity) {
+        let face = face(app, hit);
+        let label = parts(app, face)[0];
+        let centre = physical(app, label).center();
+        let bottom = physical(app, viewport).max.y;
+        assert!(app.world().get::<Text>(label).is_some());
+        assert!((bottom - crate::ui_theme::whole_rows::FADE_PX..bottom).contains(&centre.y));
+        assert!(physical(app, face).contains(centre));
+        let clip = |entity| app.world().get::<CalculatedClip>(entity).unwrap();
+        assert!(clip(face).contains_point(centre));
+        assert_eq!(clip(hit), clip(face));
+        assert_eq!(clip(label), clip(face));
+    }
+
     fn first_edge(app: &App, first: Entity) -> f32 {
         let top = physical(app, first).min.y;
         let Some(text) = app.world().get::<Text>(first) else {
@@ -1118,7 +1132,7 @@ pub(crate) mod ui_fixtures {
         -atlas.offset.y - (row as f32 - rect.min.y)
     }
 
-    fn check_frame(app: &App, panel: Entity, name: &str) -> UVec2 {
+    fn check_frame(app: &App, panel: Entity, name: &str) {
         let size = app
             .world()
             .get::<ComputedUiRenderTargetInfo>(panel)
@@ -1130,7 +1144,6 @@ pub(crate) mod ui_fixtures {
             view.contains(frame.min) && view.contains(frame.max),
             "{name} {frame:?} outside {view:?}"
         );
-        size
     }
 
     pub(crate) struct WindowCase {
@@ -1158,6 +1171,7 @@ pub(crate) mod ui_fixtures {
 
         /// Measure the resting slot even if focus lifts the button face.
         pub(crate) fn check_action_gap(&self, app: &App, expected: f32) {
+            check_frame(app, self.panel, self.name);
             let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
             let scale = panel.inverse_scale_factor();
             let padding = panel.padding();
@@ -1200,15 +1214,29 @@ pub(crate) mod ui_fixtures {
         // These windows close from the header. The lower edge belongs to
         // the viewport, even when its contents are taller than the window.
         pub(crate) fn header(app: &App, name: &'static str, panel: Entity, close: Entity) -> Self {
+            Self::header_row(
+                app,
+                name,
+                panel,
+                face(app, close),
+                crate::ui_theme::DIALOG_INSET_PX,
+            )
+        }
+
+        pub(crate) fn header_row(
+            app: &App,
+            name: &'static str,
+            panel: Entity,
+            first: Entity,
+            inset: f32,
+        ) -> Self {
             check_frame(app, panel, name);
-            let frame = parts(app, panel);
-            let button = face(app, close);
             Self {
                 name,
                 panel,
-                inset: crate::ui_theme::DIALOG_INSET_PX,
-                first: button,
-                last: frame[1],
+                inset,
+                first,
+                last: parts(app, panel)[1],
             }
         }
 

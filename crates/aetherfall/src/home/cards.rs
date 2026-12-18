@@ -131,7 +131,7 @@ const BENCH_PANEL_WIDTH_PX: f32 = 456.0;
 const BENCH_TITLE_PX: f32 = 20.0;
 const BENCH_HEADING_PX: f32 = 14.0;
 const BENCH_GAP_PX: f32 = 4.0;
-// Five gaps at 6 px would make the two-note panel 614 px tall. Its 720p cap is 612.
+// Five gaps at 6 px would make the two-note panel 613 px tall. Its 720p cap is 612.
 const BENCH_JOB_GAP_PX: f32 = 5.0;
 const OPTION_PAD: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(3.0));
 const OPTION_LINE_GAP_PX: f32 = 2.0;
@@ -506,25 +506,33 @@ pub(super) fn card_body(commands: &mut Commands, card: Entity, gap: f32) -> Enti
             Pickable::default(),
         ))
         .id();
-    commands.spawn((ChildOf(frame), whole_rows::bottom_fade(body, 0., 0.)));
+    commands.spawn((
+        ChildOf(frame),
+        whole_rows::bottom_fade(body, 0., 0.),
+        whole_rows::FadeButtonLabels,
+    ));
     // ScrollArea stops its own events. Forward those over the title, padding or footer.
-    commands.entity(card).observe(
-        move |mut wheel: On<PointerScroll>, mut commands: Commands| {
-            wheel.propagate(false);
-            if wheel.original_event_target() == body {
-                return;
-            }
-            commands.trigger(PointerScroll {
-                entity: body,
-                ..wheel.event().clone()
-            });
-        },
+    // A Trial rewrite replaces the frame. Retire its observer with it.
+    commands.entity(frame).insert(
+        Observer::new(
+            move |mut wheel: On<PointerScroll>, mut commands: Commands| {
+                wheel.propagate(false);
+                if wheel.original_event_target() == body {
+                    return;
+                }
+                commands.trigger(PointerScroll {
+                    entity: body,
+                    ..wheel.event().clone()
+                });
+            },
+        )
+        .with_entity(card),
     );
     body
 }
 
 /// The parent column already supplies one ordinary row gap.
-fn action_section(commands: &mut Commands, card: Entity) -> Entity {
+pub(super) fn action_section(commands: &mut Commands, card: Entity) -> Entity {
     commands
         .spawn((
             ChildOf(card),
@@ -2698,6 +2706,7 @@ pub(crate) mod card_homes {
 
 #[cfg(test)]
 mod tests {
+    use crate::widgets::ui_fixtures::EDGE_TOLERANCE_PX;
     use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{
         command::HomeCommand,
@@ -2966,10 +2975,10 @@ mod tests {
         assert_eq!(camera_distance(app), before);
         assert!(!shown(app));
         let end = rect_of(app, last).max.y;
-        assert!((end - viewport.max.y).abs() <= 1.);
+        assert!((end - viewport.max.y).abs() <= EDGE_TOLERANCE_PX);
         assert!(app.world().get::<Text>(last_line).is_some());
         let line = rect_of(app, last_line);
-        assert!(line.min.y >= viewport.min.y && line.max.y <= viewport.max.y + 1.);
+        assert!(line.min.y >= viewport.min.y && line.max.y <= viewport.max.y + EDGE_TOLERANCE_PX);
         let clip = app.world().get::<CalculatedClip>(last_line).unwrap();
         assert!(clip.contains_point(line.center()));
         let button_point = rect_of(app, button).center();
@@ -2999,6 +3008,29 @@ mod tests {
         app.world_mut().trigger(Activate { entity });
         frames(&mut app, 3);
         check_card_wheel::<SummaryDialog, MainMenuButton>(&mut app);
+    }
+
+    #[test]
+    fn continue_keeps_its_label_eight_pixels_before_the_end() {
+        let scratch = crate::tests::Scratch::new("say-fade");
+        let mut app = live_card(
+            &scratch,
+            staged_save("say_people_win"),
+            UVec2::new(720, 400),
+            1.,
+        );
+        let panel = the_one::<SayCard>(&mut app);
+        let body = card_viewport(&app, ui_fixtures::parts(&app, panel)[0]).unwrap();
+        let centre = rect_of(&app, body).center();
+        wheel_at(&mut app, centre, -2000.);
+        wheel_at(&mut app, centre, 8.);
+        let view = app.world().get::<ComputedNode>(body).unwrap();
+        assert_eq!(
+            view.content_size().y - view.size().y - view.scroll_position.y,
+            8.
+        );
+        let button = the_one::<ContinueButton>(&mut app);
+        ui_fixtures::check_fading_button(&app, button, body);
     }
 
     #[test]
@@ -3052,7 +3084,7 @@ mod tests {
                 ));
                 let viewport = rect_of(&app, body);
                 let note = *ui_fixtures::parts(&app, body).last().unwrap();
-                assert!(rect_of(&app, note).max.y <= viewport.max.y + 1.);
+                assert!(rect_of(&app, note).max.y <= viewport.max.y + EDGE_TOLERANCE_PX);
                 for (row, job, y) in [(0, ready_fallow_trim(), 224.), (1, tables, 490.)] {
                     let option = bench_option(&mut app, row, &Pick::Job(job));
                     let target = Vec2::new(640., y);
@@ -4144,8 +4176,8 @@ mod tests {
                     if size == ui_fixtures::SCREEN && first == 0 {
                         assert!(pressed.contains(Vec2::new(640., y)), "{pressed:?}");
                     }
-                    assert!(panel.center().distance(size.as_vec2() / 2.) <= 1.);
-                    assert!((panel.width() - 520. * scale).abs() <= 1.);
+                    assert!(panel.center().distance(size.as_vec2() / 2.) <= EDGE_TOLERANCE_PX);
+                    assert!((panel.width() - 520. * scale).abs() <= EDGE_TOLERANCE_PX);
                     app.world_mut().trigger(Activate { entity });
                     frames(&mut app, 3);
                     assert_eq!(
@@ -4154,7 +4186,7 @@ mod tests {
                     );
                     let next = the_rect::<CloseDialog>(&mut app);
                     assert!(next.height() < panel.height());
-                    assert!(next.center().distance(size.as_vec2() / 2.) <= 1.);
+                    assert!(next.center().distance(size.as_vec2() / 2.) <= EDGE_TOLERANCE_PX);
                     panel = next;
                     let close = the_one::<CloseMonthButton>(&mut app);
                     assert!(app.world().get::<DefaultButton>(close).is_none());
@@ -4165,7 +4197,7 @@ mod tests {
                     );
                     if size == ui_fixtures::SCREEN && remaining == 0 {
                         assert!(close.contains(Vec2::new(640., 395.)));
-                        assert!((panel.height() - 163.).abs() <= 1.);
+                        assert!((panel.height() - 163.).abs() <= EDGE_TOLERANCE_PX);
                     }
                 }
             }
