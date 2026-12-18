@@ -99,6 +99,7 @@ capture() {
     start "$@"
     status=0
     shot_before_fade "$1" || status=$?
+    [ "$status" -ne 2 ] || fail "No splash fade or close time in $out/$1.log"
     [ "$status" -eq 0 ] || fail "First $1 shot came after the splash began to fade, twice; see $out/$1.log"
 }
 
