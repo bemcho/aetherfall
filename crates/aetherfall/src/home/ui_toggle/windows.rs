@@ -255,6 +255,7 @@ fn give_new_windows_their_buttons(
     windows: Query<Option<&RoomBeside>, With<Draggable>>,
     children: Query<&Children>,
     slots: Query<(), With<WindowButtonsSlot>>,
+    words: Query<(), With<Text>>,
     mut commands: Commands,
 ) {
     for (header, parent) in &headers {
@@ -262,6 +263,13 @@ fn give_new_windows_their_buttons(
         let Ok(room) = windows.get(window) else {
             continue;
         };
+        // Hide needs a title for the tray chip that brings the window back.
+        if !iter::once(header)
+            .chain(children.iter_descendants(header))
+            .any(|part| words.contains(part))
+        {
+            continue;
+        }
         let slot = children
             .iter_descendants(header)
             .find(|&part| slots.contains(part));

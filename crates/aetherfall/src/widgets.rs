@@ -1374,12 +1374,32 @@ pub(crate) mod ui_fixtures {
                 );
             }
             let hit = app.world().get::<ChildOf>(self.actions).unwrap().parent();
-            let gap = physical(app, hit).min.y - physical(app, self.content).max.y;
+            let gap = physical(app, hit).min.y - self.content_end(app, scale);
             assert!(
                 (gap - expected / scale).abs() <= EDGE_TOLERANCE_PX,
                 "{} gap={gap}",
                 self.name
             );
+        }
+
+        /// A window with no body ends in its header row: the title plus the margin that keeps the row
+        /// as tall as the controls beside it.
+        fn content_end(&self, app: &App, scale: f32) -> f32 {
+            let end = physical(app, self.content).max.y;
+            let world = app.world();
+            if world.get::<WindowHeader>(self.content).is_none() {
+                return end;
+            }
+            let Val::Px(margin) = world.get::<Node>(self.content).unwrap().margin.bottom else {
+                return end;
+            };
+            let row = physical(app, self.content).height() + margin / scale;
+            assert!(
+                row + EDGE_TOLERANCE_PX >= crate::ui_theme::ACTION_HEIGHT_PX / scale,
+                "{} header row {row} is shorter than its controls",
+                self.name
+            );
+            end + margin / scale
         }
 
         fn check_gap(&self, app: &App) {
