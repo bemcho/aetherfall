@@ -51,7 +51,7 @@ launcher="$out/launch-splash"
 install -m 700 -- "$0" "$launcher"
 trap 'rm -f -- "$launcher"' EXIT
 
-quit='sleep:1 at:0:0 key:Escape:0.2 sleep:1 key:Down:0.2 sleep:0.5 key:Down:0.2 sleep:0.5 key:Return:0.2 sleep:2 key:Right:0.2 sleep:1 key:Return:0.2 waitlog:^Splash\swalk\sclean\sexit$:30'
+quit='sleep:1 at:0:0 key:Escape:0.2 sleep:1 key:Up:0.2 sleep:0.5 key:Return:0.2 sleep:2 key:Right:0.2 sleep:1 key:Return:0.2 waitlog:^Splash\swalk\sclean\sexit$:30'
 
 capture() {
     label=$1

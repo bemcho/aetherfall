@@ -14,7 +14,7 @@ class SplashTiming(unittest.TestCase):
         self.assertIn('-i "sleep:0.5 $steps $quit"', walk)
         self.assertIn('steps="key:Escape:0.1 $home key:F3:', walk)
         self.assertIn('shots="$label-home"', walk)
-        self.assertIn("key:Down:0.2 sleep:0.5 key:Down:0.2 sleep:0.5 key:Return:", walk)
+        self.assertIn("key:Up:0.2 sleep:0.5 key:Return:", walk)
 
     def test_skip_waits_for_picture_and_home(self):
         walk = Path(__file__).with_name("walk_splash.sh").read_text()
