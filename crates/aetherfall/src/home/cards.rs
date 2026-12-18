@@ -260,7 +260,7 @@ struct LaterButton;
 
 /// Whether "Later" has put the free-use panel aside.
 #[derive(Resource, Default)]
-struct FreeUseLater(bool);
+pub(super) struct FreeUseLater(pub(super) bool);
 
 /// The close dialog: it shows while "Close the Month" waits, with the free-use rows it carries.
 #[derive(Component)]

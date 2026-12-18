@@ -35,7 +35,7 @@ pub(crate) fn lies_below(view: &ComputedNode) -> bool {
 #[derive(Component)]
 pub(crate) struct MoreBelow;
 
-pub(super) fn sign_top(center_y: f32) -> Val {
+pub(crate) fn sign_top(center_y: f32) -> Val {
     px(center_y - 3.0)
 }
 
@@ -69,6 +69,27 @@ pub(crate) fn more_below(center_y: f32) -> impl Bundle {
         Pickable::IGNORE,
         children![stroke(-1.0, 45.0), stroke(4.0, -45.0)],
     )
+}
+
+/// The list whose rows below a sign of [`more_below`] tells of.
+#[derive(Component)]
+pub(crate) struct SignOf(pub(crate) Entity);
+
+/// Runs after layout and before visibility is propagated, so a sign is right in the same frame.
+pub(crate) fn show_signs(
+    views: Query<&ComputedNode>,
+    mut signs: Query<(&SignOf, &mut Visibility)>,
+) {
+    for (sign, mut visibility) in &mut signs {
+        let Ok(view) = views.get(sign.0) else {
+            continue;
+        };
+        visibility.set_if_neq(if lies_below(view) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
 }
 
 pub(crate) const FADE_PX: f32 = 28.0;

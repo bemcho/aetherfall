@@ -631,6 +631,25 @@ pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
 }
 
 #[cfg(test)]
+pub(crate) mod fixtures {
+    use bevy::prelude::*;
+
+    use crate::tests::tap;
+
+    /// From a Pause menu just opened. Settings and Quit stay its last rows, whatever rows come
+    /// before them.
+    pub(crate) fn light_quit(app: &mut App) {
+        tap(app, KeyCode::ArrowUp);
+    }
+
+    /// As `light_quit`, one row further up.
+    pub(crate) fn light_settings(app: &mut App) {
+        light_quit(app);
+        tap(app, KeyCode::ArrowUp);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
     use bevy::camera::NormalizedRenderTarget;
@@ -648,6 +667,7 @@ mod tests {
         DialogRowNode, DialogTitle, PauseMenu, PausePage, Question,
     };
 
+    use super::fixtures::light_settings;
     use super::*;
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, app, tap};
@@ -865,7 +885,7 @@ mod tests {
         let mut app = app(&scratch, &[]);
         tap(&mut app, KeyCode::Escape);
         assert_dialog_rows(&mut app, PausePage::Menu, PAUSE_RESUME);
-        tap(&mut app, KeyCode::ArrowDown);
+        light_settings(&mut app);
         assert_dialog_rows(&mut app, PausePage::Menu, PAUSE_SETTINGS);
 
         tap(&mut app, KeyCode::ArrowDown);
@@ -1304,8 +1324,14 @@ mod tests {
         assert_dialog_panel(app, panel, 18.);
         let mut selected_count = 0;
         for face in faces {
-            assert_action(app, parent(app, face));
+            let hit = parent(app, face);
+            assert_action(app, hit);
             let world = app.world();
+            let row = world.get::<DialogRowNode>(hit).unwrap();
+            if !world.get::<Dialog>(row.dialog).unwrap().rows[row.row].enabled {
+                assert_disabled_dialog_face(app, face);
+                continue;
+            }
             let label = world.get::<Children>(face).unwrap()[0];
             let ink = world.get::<TextColor>(label).unwrap().0;
             if world.get::<Text>(label).unwrap().0 == selected {
@@ -1481,7 +1507,7 @@ mod tests {
         let scratch = Scratch::new("settings_theme");
         let mut app = app(&scratch, &[]);
         tap(&mut app, KeyCode::Escape);
-        tap(&mut app, KeyCode::ArrowDown);
+        light_settings(&mut app);
         tap(&mut app, KeyCode::Enter);
 
         let width = app.world().resource::<ScreenStyle>().panel_width;
@@ -2034,20 +2060,27 @@ mod tests {
             tap(&mut app, KeyCode::Escape);
             for (name, gap) in [("Pause", 22.), ("Quit", ACTION_HEIGHT_PX)] {
                 if name == "Quit" {
-                    tap(&mut app, KeyCode::ArrowDown);
-                    tap(&mut app, KeyCode::ArrowDown);
+                    // Quit is the last row: one step up from Resume wraps to it.
+                    tap(&mut app, KeyCode::ArrowUp);
                     tap(&mut app, KeyCode::Enter);
                 }
                 step(&mut app, 240);
                 let faces = dialog_faces(&mut app);
                 let panel = parent(&app, parent(&app, parent(&app, faces[0])));
-                let title = children_of(&app, panel)[0];
+                let parts = children_of(&app, panel);
+                let title = parts[0];
                 assert!(app.world().get::<DialogTitle>(title).is_some());
+                // Pause's hint says why a save list is off; the list stands under it.
+                let words = if app.world().get::<DialogHint>(parts[1]).is_some() {
+                    parts[1]
+                } else {
+                    title
+                };
                 WindowCase {
                     name,
                     panel,
                     first: title,
-                    content: title,
+                    content: words,
                     actions: faces[0],
                     last: *faces.last().unwrap(),
                 }

@@ -155,11 +155,13 @@ EOF
 }
 
 open_pause='key:Escape:0.2 sleep:0.5'
-open_quit='key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.5'
+# Quit is the last row of the Pause menu and Settings the one before it: one and two steps up from a
+# fresh menu, whatever rows come before them.
+open_quit='key:Up:0.2 key:Return:0.2 sleep:0.5'
 
 # The private display offers 720x400. Start smaller so Apply opens Keep/Revert.
 capture "$keyboard" "$initial_size" "sleep:1 at:0:0 $open_pause
-key:Down:0.2 key:Return:0.2 sleep:0.5 key:Down:0.2 key:Right:0.2
+key:Up:0.2 key:Up:0.2 key:Return:0.2 sleep:0.5 key:Down:0.2 key:Right:0.2
 key:Down:0.2 key:Down:0.2 key:Down:0.2 key:Return:0.2
 waitlog:Display\ssettings.*mode=windowed\ssize=${size}\swindow=${size}\$:15 sleep:0.5 shot:resolution-confirm
 key:Up:0.2 key:Return:0.2 sleep:0.5 shot:settings

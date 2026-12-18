@@ -43,8 +43,8 @@ banners = {
 }
 hall_edge = (1836, 507, 1884, 636)
 # The 1x UI stays centered at logical size when the window grows.
-resume_face = (size[0] // 2 - 110, size[1] // 2 - 48,
-               size[0] // 2 + 110, size[1] // 2 - 17)
+resume_face = (size[0] // 2 - 110, size[1] // 2 - 89,
+               size[0] // 2 + 110, size[1] // 2 - 58)
 phases = {"home": 4, "paused": 3, "resumed": 4}
 manual_review = "MANUAL VISUAL REVIEW REQUIRED"
 
@@ -269,31 +269,8 @@ if [ "${0##*/}" = launch-rock-banners ]; then
     export XDG_CACHE_HOME="$out/cache" XDG_STATE_HOME="$out/state" XDG_RUNTIME_DIR="$out/runtime"
     printf '%s\n' "M019 ordinary Rock City launch on $DISPLAY with $settings"
 
-    # The walker publishes watch.jpg atomically from the same private window as
-    # the timed PNGs. Its waitlog step bounds this probe and stops the walk on a
-    # blank window. The probe exits as soon as the Table is visible.
-    python3 -u -B - "$out/watch.jpg" "$visual_ready" <<'PY' &
-import sys
-import time
-
-from PIL import Image
-
-preview, marker = sys.argv[1:]
-while True:
-    try:
-        with Image.open(preview, formats=("JPEG",)) as frame:
-            width, height = frame.size
-            # Sample the starting Table between the HUD and the foreground.
-            # A broad swath of geometry passes even with grey fallback surfaces.
-            table = frame.crop((width // 4, height // 5, 3 * width // 4, 3 * height // 5))
-            lit_pixels = sum(table.convert("L").histogram()[64:])
-            if lit_pixels * 20 >= table.width * table.height:  # At least 5% of the crop.
-                print(marker)
-                break
-    except FileNotFoundError:
-        pass  # The walker starts publishing after Home ready and X11 discovery.
-    time.sleep(0.25)
-PY
+    # The walker's waitlog bounds the probe and fails on a blank window.
+    python3 -B "$tree/tools/wait_for_rock_table.py" "$out" "$visual_ready" &
     probe=$!
     trap 'kill "$probe" 2>/dev/null || true; wait "$probe" 2>/dev/null || true' 0
     # Keep the child in the walker's session and launch the preview alone.
@@ -339,11 +316,11 @@ frame='at:3200:1400 sleep:1'
 home='shot:home-1 sleep:0.8 shot:home-2 sleep:1.1 shot:home-3 sleep:1.3 shot:home-4'
 pause='key:Escape:0.2 sleep:1 shot:paused-1 sleep:1 shot:paused-2 sleep:1 shot:paused-3'
 resume='key:Escape:0.2 sleep:1 shot:resumed-1 sleep:0.8 shot:resumed-2 sleep:1.1 shot:resumed-3 sleep:1.3 shot:resumed-4'
-quit='key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
+quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 : > "$started"
-"$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
+"$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Splash closed after' \
     -i "$wait_for_table $frame $home $pause $resume $quit $wait_for_exit" ||
     fail "Rock City banner walker failed in $out"
 

@@ -44,24 +44,25 @@ printf '%s\n' 'Table pilot Home process exited cleanly'
 SH
 chmod 700 "$launcher"
 
-# Hold still after Home ready. At far zoom, the south pan reaches the rim
+# At far zoom, the south pan reaches the rim
 # limit. Pan back to the WeighHouse for one pair, then return to the tank's rim.
 # Ordinary Home has fixed yaw and pitch and no under-deck view. The deck can
 # occlude the tank. The zoom samples are framing evidence only. The near ones
 # are 12 wheel notches in from the 2,400 m stop, at 191 m.
-steps='sleep:3 shot:opening
+# The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
+steps='sleep:0.5 shot:opening
 scroll:-24 sleep:1 key:Down:1 sleep:0.3 key:Up:0.30 sleep:1 shot:hall-far
 scroll:12 sleep:1 shot:hall-near
 scroll:-24 sleep:1 key:Down:1 sleep:0.3 key:Left:0.24 sleep:1 shot:rim-far
 scroll:12 sleep:1 shot:rim-near
-key:Escape:0.2 sleep:0.5 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Return:0.2
+key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Return:0.2
 sleep:0.5 key:Right:0.2 sleep:0.3 key:Return:0.2
 waitlog:^Table\spilot\sHome\sprocess\sexited\scleanly$:15'
 
 printf '%s\n' "Table pilot evidence at $out"
 : > "$started"
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info' \
-    "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' -i "$steps" || {
+    "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Splash closed after' -i "$steps" || {
     status=$?
     printf '%s\n' "Table pilot walker failed in $out" >&2
     exit "$status"

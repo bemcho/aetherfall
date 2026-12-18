@@ -69,35 +69,8 @@ if [ "${0##*/}" = launch-rock-motion ]; then
     export XDG_CACHE_HOME="$out/cache" XDG_STATE_HOME="$out/state" XDG_RUNTIME_DIR="$out/runtime"
     printf '%s\n' "M019 ordinary Rock City launch on $DISPLAY with $settings"
 
-    # The walker publishes watch.jpg atomically from the same private window as
-    # the timed PNGs. Its waitlog step bounds this probe and stops the walk on a
-    # blank window. The probe exits as soon as the Table is visible.
-    python3 -B - "$out/watch.jpg" "$out/.capture-start" "$visual_ready" <<'PY' &
-import sys
-import time
-from pathlib import Path
-
-from PIL import Image
-
-preview_name, started, marker = sys.argv[1:]
-preview = Path(preview_name)
-started_at = Path(started).stat().st_mtime_ns
-while True:
-    try:
-        if not preview.is_symlink() and preview.stat().st_mtime_ns > started_at:
-            with Image.open(preview, formats=("JPEG",)) as frame:
-                width, height = frame.size
-                # Sample the starting Table between the HUD and the foreground.
-                # A broad swath of geometry passes even with grey fallback surfaces.
-                table = frame.crop((width // 4, height // 5, 3 * width // 4, 3 * height // 5))
-                lit_pixels = sum(table.convert("L").histogram()[64:])
-                if lit_pixels * 20 >= table.width * table.height:  # At least 5% of the crop.
-                    print(marker)
-                    break
-    except FileNotFoundError:
-        pass  # The walker starts publishing after Home ready and X11 discovery.
-    time.sleep(0.25)
-PY
+    # The walker's waitlog bounds the probe and fails on a blank window.
+    python3 -B "$tree/tools/wait_for_rock_table.py" "$out" "$visual_ready" &
     probe=$!
     trap 'kill "$probe" 2>/dev/null || true; wait "$probe" 2>/dev/null || true' 0
     # Keep the child in the walker's session and launch the preview alone.
@@ -131,7 +104,7 @@ home='shot:home-start sleep:2 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'
 resume='key:Escape:0.2 sleep:1 shot:home-resumed sleep:2 shot:home-resumed-later'
 reduced='shot:home-reduced-start sleep:2 shot:home-reduced-later'
-quit='key:Escape:0.2 sleep:0.5 key:Down:0.2 key:Down:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
+quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2 sleep:0.25 key:Return:0.2'
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 check_frames() {
@@ -148,7 +121,9 @@ from check_rock_preview import brass_pixels, decode_png
 # Score the left plume's core. The full projected card extends to x=644,
 # but pedestrians behind it can move from x=625 even with Reduce Motion on.
 plumes = ((597, 104, 622, 188), (861, 104, 933, 188))
-resume_fill = (530, 312, 750, 343)
+# The Pause menu's first row: y 267-311 in the middle of the window, under the hint on its two
+# rows that are off here.
+resume_fill = (530, 271, 750, 302)
 min_visible_pixels = 16
 
 
@@ -215,7 +190,7 @@ run_walk() (
     : > "$started"
     # The game's private XDG runtime has no desktop audio socket. Give each
     # launch its own playback server and require a connected stream via -A.
-    "$walk" -W -A -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home ready' \
+    "$walk" -W -A -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Splash closed after' \
         -i "$wait_for_table $frame $captures $quit $wait_for_exit" ||
         fail "Rock City motion walker failed in $out"
 
