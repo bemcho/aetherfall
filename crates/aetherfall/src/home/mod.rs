@@ -9,6 +9,7 @@ mod art {
         )
     )]
     mod assets;
+    pub(super) mod city;
     pub(super) mod glow;
     #[cfg_attr(
         not(test),
@@ -53,6 +54,7 @@ pub mod text;
 mod views;
 
 pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
+pub(in crate::home) use art::city::OldCity;
 
 mod browser;
 pub mod driver;
@@ -248,6 +250,9 @@ pub fn add_home(app: &mut App, flags: &Flags) {
             Update,
             HomeSystems::Input
                 .run_if(not(previewing))
+                // A click on the town does nothing while the new city shows (F3's preview already
+                // behaves so).
+                .run_if(not(art::city::shows))
                 .run_if(not(any_with_component::<crate::scene::HomeCover>)),
         );
     if flags.agent_playtest {
@@ -260,6 +265,12 @@ pub fn add_home(app: &mut App, flags: &Flags) {
             ),
         );
     }
+}
+
+/// Registers the folder of the new Rock City as an asset source. It runs before `DefaultPlugins`,
+/// which build the asset sources once.
+pub fn register_city_source(app: &mut App) {
+    art::city::register_source(app);
 }
 
 pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
@@ -289,6 +300,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     }
     art::glow::add_glow(app);
     art::surface::add(app);
+    art::city::add(app);
     steam::add(app);
 }
 

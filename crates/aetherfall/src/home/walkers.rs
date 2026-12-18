@@ -14,7 +14,7 @@ use bevy::{
 use gt_settings::settings_closed;
 
 use super::{
-    HomeScene, HomeSystems,
+    HomeScene, HomeSystems, OldCity,
     crowd::{HallCrew, hall_crew, hall_loop_m, hall_point, visible_walkers},
     driver::{HomeGame, HomeLook, HomeSpeed},
     layout::{Place, TableLayout},
@@ -155,7 +155,12 @@ fn spawn_walkers(
     let assets = WalkerAssets::new(table, &mut meshes, &mut materials);
     let streets = StreetLife::of(table);
     commands
-        .spawn((HomeScene, Transform::IDENTITY, Visibility::Inherited))
+        .spawn((
+            HomeScene,
+            OldCity,
+            Transform::IDENTITY,
+            Visibility::Inherited,
+        ))
         .with_children(|crowd| {
             for walker in streets.walkers() {
                 let cloak = assets.household_cloak(walker);

@@ -4,7 +4,7 @@
 use std::f32::consts::TAU;
 
 use super::{
-    HomeScene, HomeSystems,
+    HomeScene, HomeSystems, OldCity,
     driver::{HomeGame, HomeLook},
     layout::{Place, RingLayout, TableLayout},
     scene::{
@@ -203,12 +203,14 @@ fn spawn_hall_views(
                     index,
                 },
                 HomeScene,
+                OldCity,
                 mesh_box(&cube, material, ring_segment_pose(ring, centre, index)),
             ));
         }
         commands.spawn((
             HallLabel(hall.bench),
             HomeScene,
+            OldCity,
             label_at(centre, &theme, &hall.line, UiTheme::PRIMARY_TEXT),
         ));
     }
@@ -440,6 +442,7 @@ impl ShelfPainter<'_, '_> {
                         built: view.built,
                     },
                     HomeScene,
+                    OldCity,
                     Transform::IDENTITY,
                     Visibility::Inherited,
                 ))
@@ -452,6 +455,7 @@ impl ShelfPainter<'_, '_> {
             self.commands.spawn((
                 ShelfLabel,
                 HomeScene,
+                OldCity,
                 label_at(over, &self.theme, &view.line, UiTheme::PRIMARY_TEXT),
             ));
         }

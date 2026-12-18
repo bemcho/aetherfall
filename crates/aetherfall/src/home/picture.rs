@@ -19,6 +19,7 @@ use gt_camera::OrbitCameraPan;
 use super::{
     HomeMode, HomeSystems,
     art::{
+        city,
         sky::{self, SkyMaterial},
         surface,
     },
@@ -115,7 +116,7 @@ pub(crate) fn picture_prepared(
     uploaded: impl Fn(AssetId<Image>) -> bool,
     mesh_ready: impl Fn(AssetId<Mesh>) -> bool,
     material_ready: impl Fn(UntypedAssetId) -> bool,
-) -> [(&'static str, bool); 3] {
+) -> [(&'static str, bool); 4] {
     let mut meshes = world.query::<(
         &Mesh3d,
         Option<&MeshMaterial3d<StandardMaterial>>,
@@ -156,6 +157,7 @@ pub(crate) fn picture_prepared(
         ("meshes", meshes_ready),
         ("materials", materials_ready),
         ("textures", textures_ready),
+        city::prepared(world),
     ]
 }
 

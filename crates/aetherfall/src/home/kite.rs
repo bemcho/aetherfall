@@ -11,7 +11,7 @@ use af_home::{
 use bevy::prelude::*;
 
 use super::{
-    HomeScene, HomeSystems,
+    HomeScene, HomeSystems, OldCity,
     driver::{HomeEventMsg, HomeGame, HomeLook},
     layout::KiteLayout,
     scene::{map_point, mesh_box},
@@ -108,6 +108,7 @@ fn spawn_kite(
     commands.spawn((
         Kite,
         HomeScene,
+        OldCity,
         Transform::IDENTITY,
         Visibility::Inherited,
         children![
