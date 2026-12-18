@@ -136,7 +136,7 @@ pub(crate) enum ExtractKind {
 fn check_segment(text: &str, kind: ExtractKind) -> Option<()> {
     if text.chars().any(|ch| {
         matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}')
-            || (!matches!(ch, '<' | '>') && is_forbidden_in_plain_text(ch))
+            || (!matches!(ch, '<' | '>' | '\t' | '\n' | '\r') && is_forbidden_in_plain_text(ch))
     }) || text.split('&').skip(1).any(|tail| {
         let Some((name, _)) = tail.split_once(';') else {
             return false;
@@ -186,7 +186,7 @@ fn append_html(mut text: &str, output: &mut String) -> Option<()> {
 }
 
 impl ExtractKind {
-    /// Flush at every XML boundary so joining fragments cannot create a reference.
+    /// Process accumulated text at nested element tags and at the end of the extract.
     pub(crate) fn append(
         self,
         text: &str,
@@ -359,13 +359,33 @@ mod tests {
             "Ice<?xml?>",
             "Ice<>",
             "Ice<:p>",
-            "Ice&#10;fire",
-            "Ice\tfire",
         ] {
             assert_eq!(plain_extract(markup, 50), None, "{markup}");
         }
         let text = "x<5 y<=2 z < 3 <";
         assert_eq!(plain_extract(text, 50).as_deref(), Some(text));
+    }
+
+    #[test]
+    fn xml_comments_and_processing_instructions_do_not_split_html_tags() {
+        for gap in ["<!-- -->", "<?note ignored?>"] {
+            let body = format!("&lt;{gap}script&gt;alert(1)&lt;{gap}/script&gt;");
+            let atom = format!(
+                r#"<feed><entry><title>Ice</title><link href="https://arxiv.org/abs/1"/>
+                <summary type="html">{body}</summary></entry></feed>"#
+            );
+            assert_eq!(items("arxiv-quant-ph", &atom)[0].extract, None);
+            assert_eq!(arxiv_description(&body), None);
+        }
+    }
+
+    #[test]
+    fn extract_collapses_xml_whitespace_and_rejects_other_controls() {
+        assert_eq!(
+            arxiv_description("<![CDATA[Ice\t\n\r and&#10;fire]]>").as_deref(),
+            Some("Ice and fire")
+        );
+        assert_eq!(arxiv_description("<![CDATA[Ice\u{0007}fire]]>"), None);
     }
 
     #[test]
@@ -524,14 +544,24 @@ mod tests {
     }
 
     #[test]
-    fn arxiv_checks_controls_before_removing_the_marker() {
+    fn arxiv_items_have_extract() {
         let rows = items(
             "arxiv-quant-ph",
             include_str!("../tests/fixtures/arxiv-quant-ph.xml"),
         );
         assert_eq!(rows.len(), 2);
-        // Both fixture descriptions contain a newline before the marker.
-        assert!(rows.iter().all(|row| row.extract.is_none()));
+        assert_eq!(
+            rows[0].extract.as_deref(),
+            Some(
+                "We show that a ring of twelve trapped ions can hold a quantum state for a long time. A second sentence adds detail about the method."
+            )
+        );
+        assert_eq!(
+            rows[1].extract.as_deref(),
+            Some(
+                r"$\alpha$-stable noise limits the fidelity of a two-qubit gate. We bound the effect."
+            )
+        );
         assert_eq!(
             arxiv_description("Metadata Abstract: Ice").as_deref(),
             Some("Ice")

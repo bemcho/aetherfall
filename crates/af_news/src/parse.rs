@@ -454,12 +454,8 @@ impl<'a> Walker<'a> {
             Event::End(_) => self.close(),
             Event::Text(text) => self.text(&utf8(&text)),
             Event::CData(data) => self.text(&utf8(&data)),
-            Event::Comment(_) | Event::PI(_) => {
-                if let Some(capture) = &mut self.capture {
-                    capture.boundary(None);
-                }
-            }
             Event::GeneralRef(reference) => self.reference(&utf8(&reference)),
+            // XML comments and processing instructions do not interrupt the HTML string.
             _ => {}
         }
         Ok(())
