@@ -21,6 +21,7 @@
 
 mod files;
 mod hide;
+mod names;
 #[cfg(test)]
 mod tests;
 
@@ -309,6 +310,12 @@ impl CityWait<'_> {
 
 fn awaited_by(city: Option<&NewCity>, mode: Option<&HomeMode>) -> bool {
     matches!((city, mode), (Some(city), Some(mode)) if city.awaited(*mode))
+}
+
+/// Adds the place names over the new city. They need no city location of their own: they stand
+/// only while the city shows.
+pub(in crate::home) fn add_names(app: &mut App) {
+    names::add(app);
 }
 
 /// Adds the new city to Home. Without a location (the launch did not register one) it does

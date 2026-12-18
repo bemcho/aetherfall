@@ -2,12 +2,14 @@
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # Step 2a of the Rock City plan: the new city can be visited.
+# Step 2c adds the place names over the new city (L shows and hides them, owner decision 2026-12-18).
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
-# "New Rock City shown: 190 parts". Its six pictures are the opening view (970 m), 222 m, 40 m,
+# "New Rock City shown: 190 parts". Its eight pictures are the opening view (970 m) with the names,
+# the opening view with L pressed (the names off, L pressed again before the next), 222 m, 40 m,
 # 2,400 m, the 2,400 m view again with F2 pressed (the five district blocks and their labels off)
 # and one orbit (F2 pressed again before it), at 1280x720, the game window's settings default (the walker's -S sizes
 # the display, not the window, as in walk_rock_preview.sh). Look at them: the new city stands under the same sky, the
-# old slab, boxes, labels and people are gone, and nothing of it is half drawn.
+# old slab, boxes, labels and people are gone, the thirteen names stand over their buildings, and nothing of it is half drawn.
 # Run 2 starts on live Home with the city folder, without --rock-city, and presses F3: the Home
 # loading cover goes up for the preview and must stay until the new city is shown (one picture).
 # Run 3 starts the same way as run 1 without the variable, with the walk's own empty data folder:
@@ -17,6 +19,14 @@
 # Run 1 also fails unless the block grey is gone from the F2 picture: the district blocks are
 # unlit, so they render flat (50..52 on every channel, measured in the 2,400 m picture of
 # walk-city-visit.NEuI4s at 1280x720, where they fill about 87,000 pixels).
+# Run 1 also fails unless the name chips are gone from the L picture. The chips are the Chip
+# surface of the game's theme (a fill from 26303b at the top to 1d252e at the bottom), so they are
+# counted in the part of the picture under the key hint and the news chip (rows 70 and down) as
+# pixels with red 26..40, green 35..49, blue 44..60 and blue 14..24 above red (the district blocks
+# are grey, blue = red). Measured in the 1280x720 pictures of walk-city-missing.4CALaf (old city,
+# 13 chips under row 70: 18,701 such pixels, about 1,440 a chip) and walk-city-visit.pNMEqT (new
+# city before the names: 1,537, the district labels). The walk wants at least 8,000 with the names
+# shown (about six chips) and a quarter of that count at most with L pressed.
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
 set -eu
 
@@ -65,6 +75,8 @@ size=1280x720
 # 222/2400 (about 30 and 14 pixels), which leaves the 2,400 m and orbit pictures on the stairs.
 city_steps='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
 at:640:360 sleep:1 shot:city-opening
+key:L:0.2 sleep:1 shot:city-opening-names-off
+key:L:0.2 sleep:1
 scroll:7 sleep:1 shot:city-222m
 at:345:220 drag:2:295:140:0.5 at:640:360 sleep:1
 scroll:9 sleep:1 shot:city-40m
@@ -121,6 +133,18 @@ BLOCK_GREY_SPREAD = 2
 # blocks shown, and a tenth of what it counted at most with F2 pressed.
 BLOCK_PIXELS_SHOWN_MIN = 40_000
 BLOCK_PIXELS_LEFT_DIVISOR = 10
+# The Chip surface of the theme, as the game draws it (see the header), under the key hint and the
+# news chip: the name chips are every pixel inside these bands.
+CHIP_ROWS_FROM = 70
+CHIP_RED = (26, 40)
+CHIP_GREEN = (35, 49)
+CHIP_BLUE = (44, 60)
+CHIP_BLUE_OVER_RED = (14, 24)
+# The thirteen names make about 18,000 such pixels (about 1,440 a chip) and the district labels
+# about 1,500; the walk wants at least this many with the names shown, and a quarter of what it
+# counted at most with L pressed.
+CHIP_PIXELS_SHOWN_MIN = 8_000
+CHIP_PIXELS_LEFT_DIVISOR = 4
 SHOWN = re.compile(r"New Rock City shown: 190 parts$")
 HOME_SHOWN = re.compile(r"Home shown after \d+ ms")
 EXPIRED = re.compile(r"loading cover expired")
@@ -182,6 +206,36 @@ def check_districts_went(directory, tag, frames):
         )
 
 
+def within(band, low_high):
+    low, high = low_high
+    return band.point(lambda value: 255 if low <= value <= high else 0)
+
+
+def chip_pixels(frame):
+    below_the_hints = frame.crop((0, CHIP_ROWS_FROM, SIZE[0], SIZE[1]))
+    red, green, blue = below_the_hints.split()
+    inside = ImageChops.multiply(within(red, CHIP_RED), within(green, CHIP_GREEN))
+    inside = ImageChops.multiply(inside, within(blue, CHIP_BLUE))
+    return ImageChops.multiply(
+        inside, within(ImageChops.subtract(blue, red), CHIP_BLUE_OVER_RED)
+    ).histogram()[255]
+
+
+def check_names_went(directory, tag, frames):
+    shown = chip_pixels(frames["city-opening"])
+    left = chip_pixels(frames["city-opening-names-off"])
+    path = directory / f"{tag}-city-opening-names-off.png"
+    if shown < CHIP_PIXELS_SHOWN_MIN:
+        raise ValueError(
+            f"The place names are not in the opening picture: {shown} chip pixels, "
+            f"expected at least {CHIP_PIXELS_SHOWN_MIN}"
+        )
+    if left * CHIP_PIXELS_LEFT_DIVISOR > shown:
+        raise ValueError(
+            f"L did not take the place names away in {path}: {left} chip pixels left of {shown}"
+        )
+
+
 try:
     directory = Path(directory)
     last_capture = Path(started).stat().st_mtime_ns
@@ -227,6 +281,7 @@ try:
         frames[step[5:]] = frame
     if name == "city-visit":
         check_districts_went(directory, tag, frames)
+        check_names_went(directory, tag, frames)
 except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY
@@ -236,5 +291,5 @@ visit city-visit "$city_dir" "$city_steps" --rock-city
 visit city-preview "$city_dir" "$preview_steps"
 visit city-missing '' "$missing_steps" --rock-city
 
-printf '%s\n' 'The new Rock City was shown whole (opening, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, F3 showed it through the cover, and a run without it showed the old city.' \
-    'Look at the pictures: the old slab, boxes, labels and people must be gone under the new city, the five district blocks and their labels shown except in the F2 picture, and the sky unchanged.'
+printf '%s\n' 'The new Rock City was shown whole (opening, opening with L, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, L took the place names away, F3 showed it through the cover, and a run without it showed the old city.' \
+    'Look at the pictures: the old slab, boxes, labels and people must be gone under the new city, the thirteen names over their buildings and the five district blocks with their labels shown except in the L and F2 pictures, and the sky unchanged.'

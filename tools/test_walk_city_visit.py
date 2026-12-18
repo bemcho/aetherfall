@@ -11,7 +11,8 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 CITY_SHOTS = (
-    "city-opening", "city-222m", "city-40m", "city-2400m", "city-2400m-districts-off", "city-orbit",
+    "city-opening", "city-opening-names-off", "city-222m", "city-40m", "city-2400m",
+    "city-2400m-districts-off", "city-orbit",
 )
 PREVIEW_SHOTS = ("city-preview",)
 MISSING_SHOTS = ("old-city",)
@@ -80,6 +81,13 @@ def capture(name, index):
         }
         if blocks_shown.get(name):
             frame.paste((51, 51, 51), (100, 100, 400, 300))
+        # The name chips: the theme's chip fill, 10,000 pixels under the key hint. L takes them away.
+        chips_shown = {
+            "city-opening": mode != "no-names",
+            "city-opening-names-off": mode == "names-stay",
+        }
+        if chips_shown.get(name):
+            frame.paste((33, 42, 52), (500, 300, 600, 400))
         frame.save(path)
     newer(path, index - 1 if mode == "stale" and name.endswith("40m") else index)
 
@@ -196,6 +204,8 @@ class NewRockCityWalkTest(unittest.TestCase):
             [
                 r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300",
                 "at:640:360", "sleep:1", "shot:city-opening",
+                "key:L:0.2", "sleep:1", "shot:city-opening-names-off",
+                "key:L:0.2", "sleep:1",
                 "scroll:7", "sleep:1", "shot:city-222m",
                 "at:345:220", "drag:2:295:140:0.5", "at:640:360", "sleep:1",
                 "scroll:9", "sleep:1", "shot:city-40m",
@@ -283,6 +293,18 @@ class NewRockCityWalkTest(unittest.TestCase):
         for mode, diagnostic in (
             ("no-blocks", "The district blocks are not in the 2,400 m picture"),
             ("districts-stay", "F2 did not take the district blocks away"),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
+
+    def test_fails_unless_l_took_the_place_names_away(self):
+        for mode, diagnostic in (
+            ("no-names", "The place names are not in the opening picture"),
+            ("names-stay", "L did not take the place names away"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):
