@@ -7,11 +7,11 @@ use super::text::HomeText;
 use af_cards::price::builtin_band;
 use af_cards::use_row::Field;
 use af_home::save::default_save_path;
-use af_news::cache::{Cache, Shown, digest_for, merge};
+use af_news::cache::{Cache, FeedRead, Shown, digest_for, merge};
 use af_news::date::iso_date;
 use af_news::parse::{NewsItem, checked_link, parse};
 use af_news::select::Digest;
-use af_news::{Feed, FetchRules, NewsConfig, Source, SourceSet};
+use af_news::{Feed, FetchRules, NewsConfig, Source, SourceSet, read_tab_items};
 use bevy::prelude::{Res, ResMut};
 use gt_settings::{GameChoice, GameRow, GameRows};
 use std::cell::Cell;
@@ -225,6 +225,7 @@ pub(crate) fn empty_cache() -> Cache {
         attempted_s: BTreeMap::new(),
         fetched_s: BTreeMap::new(),
         items: Vec::new(),
+        tab_items: BTreeMap::new(),
     }
 }
 
@@ -257,19 +258,19 @@ where
             return false;
         }
         let body = (self.request)(feed);
-        let result = body.and_then(|body| parse(feed, &body, self.config, &self.abbreviations));
+        let result = body.and_then(|body| {
+            let items = parse(feed, &body, self.config, &self.abbreviations)?;
+            let tabs = read_tab_items(feed, &body, self.config)?;
+            Ok((items, tabs))
+        });
         match &result {
             Ok(_) => self.read += 1,
             Err(error) => self.failures.push((feed.id.clone(), error.clone())),
         }
         // `merge` takes the cache by value; the merged one is put back once it is written.
         let cache = std::mem::replace(&mut self.cache, empty_cache());
-        let merged = merge(
-            cache,
-            &[(feed.id.clone(), result)],
-            (self.clock)(),
-            &self.config.select,
-        );
+        let fetched: FeedRead = (feed.id.clone(), result);
+        let merged = merge(cache, &[fetched], (self.clock)(), &self.config.select);
         if let Err(error) = (self.write)(&merged) {
             self.error = Some(error);
             return false;
@@ -387,6 +388,7 @@ pub fn shown_for(cache: &Cache, today: u32, set: SourceSet, config: &NewsConfig)
         attempted_s: cache.attempted_s.clone(),
         fetched_s: cache.fetched_s.clone(),
         items,
+        tab_items: BTreeMap::new(),
     };
     digest_for(&revalidated, today, set, config)
 }
@@ -530,8 +532,6 @@ fn footer_credits(set: SourceSet, digest: &Digest, config: &NewsConfig) -> Vec<S
 /// `news_panel`'s tests (M22 Task 8).
 #[cfg(test)]
 pub(crate) mod fixtures {
-    use af_news::cache::restage;
-
     use super::*;
 
     /// 2026-12-11, the day the tests stage their cache to.
@@ -645,21 +645,21 @@ pub(crate) mod fixtures {
     /// every item restaged so the newest is `day`.
     pub(crate) fn staged_cache(ids: &[&str], day: u32, config: &NewsConfig) -> Cache {
         let abbreviations = builtin_band().text.abbreviations;
-        let mut items = Vec::new();
+        let mut cache = empty_cache();
         for id in ids {
             let feed = config.feed(id).expect("a staged feed");
-            let parsed = parse(feed, fixture_text(id), config, &abbreviations);
-            items.extend(parsed.expect("a fixture feed"));
+            let xml = fixture_text(id);
+            let parsed = parse(feed, xml, config, &abbreviations);
+            cache.items.extend(parsed.expect("a fixture feed"));
+            let tabs = read_tab_items(feed, xml, config).expect("a fixture feed");
+            cache.tab_items.insert(feed.id.clone(), tabs);
+            cache
+                .fetched_s
+                .insert(feed.id.clone(), u64::from(day) * DAY_S);
         }
-        let times: BTreeMap<String, u64> = ids
-            .iter()
-            .map(|id| ((*id).to_string(), u64::from(day) * DAY_S))
-            .collect();
-        Cache {
-            attempted_s: times.clone(),
-            fetched_s: times,
-            items: restage(items, day),
-        }
+        cache.attempted_s.clone_from(&cache.fetched_s);
+        cache.restage(day);
+        cache
     }
 
     /// A cache whose every item's feed was fetched at `t_s()`.
@@ -672,6 +672,7 @@ pub(crate) mod fixtures {
             attempted_s: times.clone(),
             fetched_s: times,
             items,
+            tab_items: BTreeMap::new(),
         }
     }
 }
@@ -708,8 +709,7 @@ mod tests {
     fn attempted(id: &str, attempted_s: u64) -> Cache {
         Cache {
             attempted_s: BTreeMap::from([(id.to_string(), attempted_s)]),
-            fetched_s: BTreeMap::new(),
-            items: Vec::new(),
+            ..empty_cache()
         }
     }
 
@@ -795,6 +795,30 @@ mod tests {
         for set in [SourceSet::Europe, SourceSet::Both] {
             assert!(!due_at(&arxiv, set, t_s(), ARXIV), "{set:?}");
             assert!(due_at(&arxiv, set, t_s(), ESO), "{set:?}");
+        }
+    }
+
+    #[test]
+    fn fetch_fills_tab_items_for_a_built_in_feed() {
+        const ARXIV: &str = "arxiv-quant-ph";
+        let config = clipped(&[ARXIV]);
+        let outcome = refresh(
+            &config,
+            SourceSet::World,
+            empty_cache(),
+            t_s,
+            |_| {},
+            || true,
+            |feed| Ok(fixture_text(&feed.id).to_string()),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(outcome.read, 1);
+        let items = &outcome.cache.tab_items[ARXIV];
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert_eq!(item.feed, ARXIV);
+            assert!(item.extract.as_deref().is_some_and(|text| !text.is_empty()));
         }
     }
 
