@@ -68,131 +68,158 @@ fn decode_entities(text: &str, output: &mut String) {
     output.push_str(rest);
 }
 
-pub(crate) fn is_hidden_element(name: &str) -> bool {
-    let name = name.rsplit(':').next().unwrap_or(name);
-    ["script", "style", "noscript", "template"]
-        .iter()
-        .any(|hidden| name.eq_ignore_ascii_case(hidden))
-}
-
-pub(crate) fn is_block_element(name: &str) -> bool {
-    let name = name.rsplit(':').next().unwrap_or(name);
-    [
-        "p",
-        "br",
-        "div",
-        "li",
-        "ul",
-        "ol",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "tr",
-        "td",
-        "th",
-        "table",
-        "blockquote",
-        "hr",
-        "section",
-        "article",
-        "figure",
-        "figcaption",
-        "dt",
-        "dd",
-        "pre",
-        "header",
-        "footer",
-    ]
-    .iter()
-    .any(|block| name.eq_ignore_ascii_case(block))
-}
-
-fn starts_tag(after_lt: &str) -> bool {
-    matches!(
-        after_lt.as_bytes().first(),
-        Some(b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?')
-    )
-}
-
-fn tag_end(tag: &str) -> Option<usize> {
-    let mut quote = None;
-    for (index, byte) in tag.bytes().enumerate() {
-        match quote {
-            Some(open) if byte == open => quote = None,
-            None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
-            None if byte == b'>' => return Some(index),
-            _ => {}
-        }
+/// Both XML boundaries and HTML tokens use the same replacement.
+fn separator(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "p" | "br" | "div" | "li" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        | "blockquote" | "hr" | "pre" | "table" | "tr" | "td" | "th" | "dt" | "dd" | "dl"
+        | "figure" | "figcaption" | "section" | "article" | "header" | "footer" => Some(" "),
+        "a" | "em" | "i" | "b" | "strong" | "sub" | "sup" | "span" | "abbr" | "code" | "small"
+        | "mark" | "cite" | "q" | "s" | "u" | "time" => Some(""),
+        _ => None,
     }
-    None
 }
 
-fn strip_tags(mut rest: &str) -> Option<String> {
-    let mut text = String::new();
-    while let Some((before, tag)) = rest.split_once('<') {
-        text.push_str(before);
-        rest = tag;
-        if let Some(comment) = tag.strip_prefix("!--") {
-            rest = comment.split_once("-->")?.1;
-            continue;
-        }
-        if !starts_tag(tag) {
-            text.push('<');
-            continue;
-        }
-        let end = tag_end(tag)?;
-        let name = tag[..end]
-            .trim_start_matches('/')
-            .split(|ch: char| ch == '/' || ch.is_ascii_whitespace())
-            .next()?;
-        if is_hidden_element(name) {
-            return None;
-        }
-        if is_block_element(name) {
-            text.push(' ');
-        }
-        rest = &tag[end + 1..];
-    }
-    text.push_str(rest);
-    Some(text)
-}
-
-fn is_plain_extract(text: &str) -> bool {
-    !text.is_empty()
-        && !text.chars().any(|ch| {
-            matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}')
-                || (!matches!(ch, '<' | '>') && is_forbidden_in_plain_text(ch))
-        })
-        && !text.split('&').skip(1).any(|tail| {
-            let Some((name, _)) = tail.split_once(';') else {
-                return false;
-            };
-            let name = name.strip_prefix('#').unwrap_or(name);
-            !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        })
-}
-
-/// Scan raw attributes so encoded quotes cannot change tag boundaries.
-pub(crate) fn visible_text(markup: &str) -> Option<String> {
-    let text = strip_tags(markup)?;
-    let mut decoded = String::with_capacity(text.len());
-    decode_entities(&text, &mut decoded);
-    if decoded.split('<').skip(1).any(starts_tag) {
+fn name_and_rest(input: &str) -> Option<(&str, &str)> {
+    if !input.as_bytes().first()?.is_ascii_alphabetic() {
         return None;
     }
-    Some(decoded)
+    let len = input
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    Some(input.split_at(len))
+}
+
+fn after_value(input: &str) -> Option<&str> {
+    if let Some(quote @ ('\'' | '"')) = input.chars().next() {
+        let (value, rest) = input[1..].split_once(quote)?;
+        return (!value.contains(['<', '>'])).then_some(rest);
+    }
+    let end = input.find(|ch: char| ch.is_whitespace() || "\"'<>=`".contains(ch))?;
+    (end > 0).then_some(&input[end..])
+}
+
+fn after_tag<'a>(input: &'a str, output: &mut String) -> Option<&'a str> {
+    if let Some(comment) = input.strip_prefix("!--") {
+        return Some(comment.split_once("-->")?.1);
+    }
+    let (name, mut rest) = name_and_rest(input.strip_prefix('/').unwrap_or(input))?;
+    output.push_str(separator(name)?);
+    loop {
+        let trimmed = rest.trim_start();
+        if let Some(after) = trimmed
+            .strip_prefix('>')
+            .or_else(|| trimmed.strip_prefix("/>"))
+        {
+            return Some(after);
+        }
+        if trimmed.len() == rest.len() {
+            return None;
+        }
+        let (_, tail) = name_and_rest(trimmed)?;
+        rest = match tail.strip_prefix('=') {
+            Some(value) => after_value(value)?,
+            None => tail,
+        };
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExtractKind {
+    Text,
+    Html,
+    Xhtml,
+    Unsupported,
+}
+
+fn check_segment(text: &str, kind: ExtractKind) -> Option<()> {
+    if text.chars().any(|ch| {
+        matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}')
+            || (!matches!(ch, '<' | '>') && is_forbidden_in_plain_text(ch))
+    }) || text.split('&').skip(1).any(|tail| {
+        let Some((name, _)) = tail.split_once(';') else {
+            return false;
+        };
+        let name = name.strip_prefix('#').unwrap_or(name);
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric())
+    }) {
+        return None;
+    }
+    if kind != ExtractKind::Text
+        && text.split('<').skip(1).any(|tail| {
+            matches!(
+                tail.as_bytes().first(),
+                Some(b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?')
+            )
+        })
+    {
+        return None;
+    }
+    Some(())
+}
+
+fn append_html_segment(text: &str, output: &mut String) -> Option<()> {
+    let start = output.len();
+    decode_entities(text, output);
+    check_segment(&output[start..], ExtractKind::Html)
+}
+
+fn append_html(mut text: &str, output: &mut String) -> Option<()> {
+    let mut offset = 0;
+    while let Some(index) = text[offset..].find('<') {
+        let end = offset + index;
+        let tail = &text[end + 1..];
+        if tail
+            .chars()
+            .next()
+            .is_none_or(|ch| ch.is_whitespace() || ch.is_ascii_digit() || ch == '=')
+        {
+            offset = end + 1;
+            continue;
+        }
+        append_html_segment(&text[..end], output)?;
+        text = after_tag(tail, output)?;
+        offset = 0;
+    }
+    append_html_segment(text, output)
+}
+
+impl ExtractKind {
+    /// Flush at every XML boundary so joining fragments cannot create a reference.
+    pub(crate) fn append(
+        self,
+        text: &str,
+        boundary: Option<&str>,
+        output: &mut String,
+    ) -> Option<()> {
+        match self {
+            Self::Unsupported => return None,
+            Self::Html => append_html(text, output)?,
+            Self::Text | Self::Xhtml => {
+                check_segment(text, self)?;
+                output.push_str(text);
+            }
+        }
+        if let Some(name) = boundary {
+            if self == Self::Text {
+                return None;
+            }
+            output.push_str(separator(name)?);
+        }
+        Some(())
+    }
 }
 
 pub fn plain_extract(markup: &str, max_chars: u32) -> Option<String> {
-    finish_extract(&visible_text(markup)?, max_chars)
+    let mut text = String::new();
+    ExtractKind::Html.append(markup, None, &mut text)?;
+    finish_extract(&text, max_chars)
 }
 
 fn finish_extract(text: &str, max_chars: u32) -> Option<String> {
     let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !is_plain_extract(&plain) || max_chars == 0 {
+    if plain.is_empty() || max_chars == 0 {
         return None;
     }
     let Some((limit, _)) = plain.char_indices().nth(max_chars as usize) else {
@@ -209,7 +236,7 @@ mod tests {
 
     #[test]
     fn extract_drops_tags_and_decodes_entities() {
-        let markup = "<p>Ice &amp; <b>fire</b></p>\n\n<img src=x>";
+        let markup = "<p>Ice &amp; <b>fire</b></p><br/>";
         assert_eq!(plain_extract(markup, 50).as_deref(), Some("Ice & fire"));
     }
 
@@ -245,6 +272,15 @@ mod tests {
         for html in [
             r#"<p title="&quot;">Ice</p><script title="&quot;">alert(1);if(a<b)f();</script>"#,
             "Ice<!-- open",
+            "x<y <script>Abstract: alert(1);if(a<b)f();</script>",
+            "For x<y and z>3, we observe a transition.",
+            r#"<p title="x > y">Ice</p>"#,
+            "<p title='x > y'>Ice</p>",
+            "Ice &bogus; fire",
+            "Ice&#x061C;fire",
+            "Ice&#x200E;fire",
+            "Ice&#x200F;fire",
+            "Ice&#x110000;fire",
             "&lt;b&gt;bold&lt;/b&gt;",
             "&amp;lt;b&amp;gt;Ice&amp;lt;/b&amp;gt;",
         ] {
@@ -290,14 +326,116 @@ mod tests {
     fn quoted_tag_delimiters_stay_in_the_attribute() {
         for markup in [
             r#"<p title="&quot;">Ice</p>"#,
-            r#"<p title="x > y">Ice</p>"#,
             r#"<p title="x &gt; y">Ice</p>"#,
-            "<p title='x > y'>Ice</p>",
+            "<p data-id=42 hidden>Ice</p>",
         ] {
-            assert_eq!(plain_extract(markup, 50).as_deref(), Some("Ice"));
+            assert_eq!(
+                arxiv_description(&format!("<![CDATA[{markup}]]>")).as_deref(),
+                Some("Ice")
+            );
         }
         assert_eq!(plain_extract(r#"<p title="x>Ice"#, 50), None);
         assert_eq!(plain_extract("Ice<p", 50), None);
+    }
+
+    #[test]
+    fn only_complete_allowed_tags_are_removed() {
+        for markup in [
+            "Ice<iframe>",
+            "Ice<object>",
+            "Ice<svg>",
+            "Ice<math>",
+            "Ice<img src=x>",
+            "Ice<unknown/>",
+            "Ice<p _id>",
+            "Ice<p title =x>",
+            "Ice<p title= x>",
+            "Ice<p title=>",
+            "Ice<p x='a'b>",
+            "Ice<p x=a=b>",
+            "Ice<p x=`a`>",
+            "Ice<p <b>",
+            "Ice<p title='<b'>",
+            "Ice<?xml?>",
+            "Ice<>",
+            "Ice<:p>",
+            "Ice&#10;fire",
+            "Ice\tfire",
+        ] {
+            assert_eq!(plain_extract(markup, 50), None, "{markup}");
+        }
+        let text = "x<5 y<=2 z < 3 <";
+        assert_eq!(plain_extract(text, 50).as_deref(), Some(text));
+    }
+
+    #[test]
+    fn xml_and_html_boundaries_keep_references_literal() {
+        for description in [
+            "<![CDATA[The notation &<em>alpha</em>; is literal.]]>",
+            "The notation &amp;<em>alpha</em>; is literal.",
+            "<![CDATA[The notation &<!-- note -->alpha; is literal.]]>",
+        ] {
+            assert_eq!(
+                arxiv_description(description).as_deref(),
+                Some("The notation &alpha; is literal.")
+            );
+        }
+        for text in ["R&D", "For x < 5 and y > 3, we observe a transition."] {
+            assert_eq!(
+                arxiv_description(&format!("<![CDATA[{text}]]>")).as_deref(),
+                Some(text)
+            );
+        }
+        let hidden = "<p>Ice</p><script>alert(1)</script><style>body{display:none}</style>";
+        assert_eq!(arxiv_description(hidden), None);
+        assert_eq!(arxiv_description(&format!("<![CDATA[{hidden}]]>")), None);
+    }
+
+    #[test]
+    fn atom_text_preserves_comparisons_and_html_rejects_unknown_tags() {
+        let sentence = "For x&lt;y and z&gt;3, we observe a transition.";
+        for field in ["summary", "content"] {
+            for (attr, body, expected) in [
+                (
+                    "",
+                    sentence,
+                    Some("For x<y and z>3, we observe a transition."),
+                ),
+                (
+                    " type='text'",
+                    sentence,
+                    Some("For x<y and z>3, we observe a transition."),
+                ),
+                (" type='html'", sentence, None),
+                (
+                    " type='xhtml'",
+                    "<div>micro<em>scope</em></div>",
+                    Some("microscope"),
+                ),
+                (" type='xhtml'", "<div>Ice<y/>fire</div>", None),
+                (" type='other'", "Ice", None),
+            ] {
+                let xml = format!(
+                    "<feed><entry><title>Ice</title><link href='https://arxiv.org/abs/1'/><{field}{attr}>{body}</{field}></entry></feed>"
+                );
+                assert_eq!(
+                    items("arxiv-quant-ph", &xml)[0].extract.as_deref(),
+                    expected,
+                    "{xml}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn encoded_content_checks_html_before_finding_the_decoded_marker() {
+        let xml = "<rss><channel><item><title>Ice</title><link>https://arxiv.org/abs/1</link>
+            <content:encoded><![CDATA[Metadata Abstr&#97;ct: <p>Ice &amp; fire</p>]]></content:encoded>
+            </item></channel></rss>";
+        assert_eq!(
+            items("arxiv-quant-ph", xml)[0].extract.as_deref(),
+            Some("Ice & fire")
+        );
     }
 
     #[test]
@@ -386,18 +524,18 @@ mod tests {
     }
 
     #[test]
-    fn arxiv_items_have_extract() {
+    fn arxiv_checks_controls_before_removing_the_marker() {
         let rows = items(
             "arxiv-quant-ph",
             include_str!("../tests/fixtures/arxiv-quant-ph.xml"),
         );
         assert_eq!(rows.len(), 2);
-        for (row, start) in rows
-            .iter()
-            .zip(["We show that a ring", r"$\alpha$-stable noise"])
-        {
-            assert!(row.extract.as_deref().unwrap().starts_with(start));
-        }
+        // Both fixture descriptions contain a newline before the marker.
+        assert!(rows.iter().all(|row| row.extract.is_none()));
+        assert_eq!(
+            arxiv_description("Metadata Abstract: Ice").as_deref(),
+            Some("Ice")
+        );
     }
 
     #[test]
@@ -407,7 +545,7 @@ mod tests {
             include_str!("../tests/fixtures/extract-html.xml"),
         );
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].extract.as_deref(), Some("Ice & fire"));
+        assert_eq!(rows[0].extract, None); // The fixture includes an img tag.
         assert_eq!(rows[1].extract.as_deref(), Some("Light & sound"));
     }
 

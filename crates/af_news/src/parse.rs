@@ -3,6 +3,7 @@
 
 use crate::date::{day_from_rfc2822, day_from_rfc3339};
 use crate::feeds::{Feed, ItemFilter, NewsConfig, Source};
+use crate::tab_items::ExtractKind;
 use crate::tags::tag;
 use af_cards::text::{first_sentence, words};
 use af_cards::use_row::Field;
@@ -302,22 +303,57 @@ struct Capture {
     target: Target,
     depth: usize,
     text: Option<String>,
+    extract: Option<ExtractKind>,
+    visible: String,
 }
 
 impl Capture {
-    fn accepts_markup(&self, reading: Reading) -> bool {
-        reading == Reading::Tab
-            && matches!(
-                self.target,
-                Target::Entry(EntryField::Summary | EntryField::Content)
-            )
-    }
-
-    fn new(target: Target, depth: usize) -> Self {
-        Self {
+    fn new(
+        target: Target,
+        depth: usize,
+        reading: Reading,
+        format: Format,
+        start: &BytesStart<'_>,
+    ) -> Self {
+        let mut capture = Self {
             target,
             depth,
             text: Some(String::new()),
+            extract: None,
+            visible: String::new(),
+        };
+        if reading == Reading::Tab
+            && matches!(
+                target,
+                Target::Entry(EntryField::Summary | EntryField::Content)
+            )
+        {
+            capture.extract = Some(match format {
+                Format::Rss => ExtractKind::Html,
+                Format::Atom => match attribute(start, "type").as_deref() {
+                    None | Some("text") => ExtractKind::Text,
+                    Some("html") => ExtractKind::Html,
+                    Some("xhtml") => ExtractKind::Xhtml,
+                    Some(_) => ExtractKind::Unsupported,
+                },
+            });
+        }
+        capture
+    }
+
+    fn boundary(&mut self, name: Option<&str>) {
+        let Some(kind) = self.extract else {
+            if name.is_some() {
+                self.spoil();
+            }
+            return;
+        };
+        if let Some(text) = &mut self.text {
+            if kind.append(text, name, &mut self.visible).is_some() {
+                text.clear();
+            } else {
+                self.spoil();
+            }
         }
     }
 
@@ -339,7 +375,11 @@ impl Capture {
     }
 
     fn into_value(self) -> Option<String> {
-        let text = self.text?;
+        let text = if self.extract.is_some() {
+            self.visible
+        } else {
+            self.text?
+        };
         let trimmed = text.trim_matches(XML_WHITESPACE);
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     }
@@ -414,6 +454,11 @@ impl<'a> Walker<'a> {
             Event::End(_) => self.close(),
             Event::Text(text) => self.text(&utf8(&text)),
             Event::CData(data) => self.text(&utf8(&data)),
+            Event::Comment(_) | Event::PI(_) => {
+                if let Some(capture) = &mut self.capture {
+                    capture.boundary(None);
+                }
+            }
             Event::GeneralRef(reference) => self.reference(&utf8(&reference)),
             _ => {}
         }
@@ -423,16 +468,7 @@ impl<'a> Walker<'a> {
     fn open(&mut self, start: &BytesStart<'_>) -> Result<(), ParseError> {
         let name = element_name(start);
         if let Some(capture) = &mut self.capture {
-            if !capture.accepts_markup(self.reading) {
-                capture.spoil();
-            } else if crate::tab_items::is_hidden_element(&name) {
-                capture.spoil();
-                if let Some(entry) = &mut self.entry {
-                    entry.reject_extract = true;
-                }
-            } else if crate::tab_items::is_block_element(&name) {
-                capture.push(' ');
-            }
+            capture.boundary(Some(&name));
             self.path.push(name);
             return Ok(());
         }
@@ -460,9 +496,25 @@ impl<'a> Walker<'a> {
     }
 
     fn enter(&mut self, format: Format, start: &BytesStart<'_>) {
-        match place(format, &self.path) {
+        let place = if self.reading == Reading::Tab
+            && format == Format::Rss
+            && self.path == ["rss", "channel", "item", "content:encoded"]
+        {
+            Place::Text(Target::Entry(EntryField::Content))
+        } else {
+            place(format, &self.path)
+        };
+        match place {
             Place::Entry => self.begin_entry(start),
-            Place::Text(target) => self.capture = Some(Capture::new(target, self.path.len())),
+            Place::Text(target) => {
+                self.capture = Some(Capture::new(
+                    target,
+                    self.path.len(),
+                    self.reading,
+                    format,
+                    start,
+                ))
+            }
             Place::AtomLink => self.read_atom_link(start),
             Place::Other => {}
         }
@@ -495,13 +547,12 @@ impl<'a> Walker<'a> {
     }
 
     fn reference(&mut self, name: &str) {
-        let reading = self.reading;
         let Some(capture) = self.capture_here() else {
             return;
         };
         match resolve_reference(name) {
             Some(character) => capture.push(character),
-            None if capture.accepts_markup(reading) => {
+            None if capture.extract.is_some() => {
                 if let Some(text) = quick_xml::escape::resolve_html5_entity(name) {
                     capture.push_str(text);
                 } else {
@@ -518,7 +569,7 @@ impl<'a> Walker<'a> {
         if capture.depth == self.path.len() {
             return Some(capture);
         }
-        capture.accepts_markup(self.reading).then_some(capture)
+        capture.extract.is_some().then_some(capture)
     }
 
     fn close(&mut self) {
@@ -526,14 +577,7 @@ impl<'a> Walker<'a> {
         if let Some(capture) = self.capture.take_if(|capture| capture.depth == depth) {
             self.store_capture(capture);
         } else if let Some(capture) = &mut self.capture {
-            if capture.accepts_markup(self.reading)
-                && self
-                    .path
-                    .last()
-                    .is_some_and(|name| crate::tab_items::is_block_element(name))
-            {
-                capture.push(' ');
-            }
+            capture.boundary(self.path.last().map(String::as_str));
         } else if self.closes_entry() {
             self.entries.extend(self.entry.take());
         }
@@ -545,22 +589,18 @@ impl<'a> Walker<'a> {
         format.is_some_and(|format| place(format, &self.path) == Place::Entry)
     }
 
-    fn store_capture(&mut self, capture: Capture) {
+    fn store_capture(&mut self, mut capture: Capture) {
         let target = capture.target;
-        let extract = capture.accepts_markup(self.reading);
-        let Some(value) = capture.into_value() else {
-            return;
-        };
-        if !extract {
-            self.store(target, Some(value));
-            return;
+        if capture.extract.is_some() {
+            capture.boundary(None);
+            if capture.text.is_none() {
+                if let Some(entry) = &mut self.entry {
+                    entry.reject_extract = true;
+                }
+                return;
+            }
         }
-        // Check both Atom fields before choosing a fallback or locating an arXiv marker.
-        if let Some(text) = crate::tab_items::visible_text(&value) {
-            self.store(target, Some(text));
-        } else if let Some(entry) = &mut self.entry {
-            entry.reject_extract = true;
-        }
+        self.store(target, capture.into_value());
     }
 
     fn store(&mut self, target: Target, value: Option<String>) {
