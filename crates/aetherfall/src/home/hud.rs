@@ -297,6 +297,7 @@ fn spawn_start_card(
     text: &HomeText,
     scene: impl Bundle,
 ) -> Entity {
+    let first = FirstLine::label_body(widgets::TEXT_PX);
     let node = Node {
         position_type: PositionType::Absolute,
         left: Val::Percent(50.0),
@@ -304,13 +305,14 @@ fn spawn_start_card(
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::Center,
         row_gap: Val::Px(CARD_GAP_PX),
-        padding: FirstLine::label_body(widgets::TEXT_PX).padding(CARD_PAD_PX),
+        padding: first.padding(CARD_PAD_PX),
         ..default()
     };
     let card = commands
         .spawn((
             scene,
             StartCardPlaceholder,
+            first,
             widgets::panel_at(node),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(MODAL_LAYER),
@@ -2578,7 +2580,7 @@ mod tests {
                 actions: begin,
                 last: begin,
             }
-            .check(&mut app, &[]);
+            .check(&mut app, &[], CARD_PAD_PX);
         }
     }
 

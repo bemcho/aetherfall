@@ -97,17 +97,18 @@ type PanelParts<'w, 's> = Query<
 fn finish_layout(
     defaults: Res<DialogDefaults>,
     styles: Query<(&DialogStyle, &DialogCursor)>,
-    panels: Query<(&ChildOf, &Children), Added<DialogPanel>>,
+    panels: Query<(Entity, &ChildOf, &Children), Added<DialogPanel>>,
     mut nodes: PanelParts,
     mut commands: Commands,
 ) {
-    for (parent, parts) in &panels {
+    for (panel, parent, parts) in &panels {
         let Ok((style, cursor)) = styles.get(parent.parent()) else {
             continue;
         };
         if style.panel != defaults.0.panel || style.list != defaults.0.list {
             continue;
         }
+        commands.entity(panel).insert(super::FirstLine::TITLE);
         for part in parts.iter() {
             let Ok((mut node, is_title, is_hint, has_children)) = nodes.get_mut(part) else {
                 continue;

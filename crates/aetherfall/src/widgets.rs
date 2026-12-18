@@ -1045,7 +1045,10 @@ pub(crate) mod ui_fixtures {
         parts(app, hit)[0]
     }
 
-    fn physical(app: &App, entity: Entity) -> Rect {
+    // Layout rounds each edge to the physical pixel grid.
+    pub(crate) const EDGE_TOLERANCE_PX: f32 = 1.;
+
+    pub(crate) fn physical(app: &App, entity: Entity) -> Rect {
         let node = app.world().get::<ComputedNode>(entity).unwrap();
         let centre = app
             .world()
@@ -1057,21 +1060,36 @@ pub(crate) mod ui_fixtures {
 
     fn first_edge(app: &App, first: Entity) -> f32 {
         let top = physical(app, first).min.y;
-        if app.world().get::<Text>(first).is_none() {
+        let Some(text) = app.world().get::<Text>(first) else {
             return top;
-        }
+        };
+        // These lines begin with a capital. Ignore later punctuation and the faint fringe of Q.
+        assert!(text.starts_with(char::is_uppercase), "{text:?}");
         let layout = app
             .world()
             .get::<bevy::text::TextLayoutInfo>(first)
             .unwrap();
-        let ink = layout
-            .glyphs
-            .iter()
-            .filter(|glyph| glyph.line_index == 0 && glyph.atlas_info.rect.height() > 0.)
-            .map(|glyph| glyph.position.y - glyph.atlas_info.rect.height() / 2.)
-            .reduce(f32::min)
-            .expect("first line has ink");
-        top + ink
+        let glyph = layout.glyphs.first().expect("first capital");
+        let baseline =
+            glyph.position.y - glyph.atlas_info.rect.height() / 2. - glyph.atlas_info.offset.y;
+        top + baseline - capital_height(app, glyph)
+    }
+
+    pub(crate) fn capital_height(app: &App, glyph: &bevy::text::PositionedGlyph) -> f32 {
+        let atlas = &glyph.atlas_info;
+        let image = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(atlas.texture)
+            .unwrap();
+        let rect = atlas.rect;
+        let row = (rect.min.y as u32..rect.max.y as u32)
+            .find(|&y| {
+                (rect.min.x as u32..rect.max.x as u32)
+                    .any(|x| image.pixel_bytes(UVec3::new(x, y, 0)).unwrap()[3] >= 128)
+            })
+            .expect("capital has solid ink");
+        -atlas.offset.y - (row as f32 - rect.min.y)
     }
 
     pub(crate) struct WindowCase {
@@ -1084,22 +1102,31 @@ pub(crate) mod ui_fixtures {
     }
 
     impl WindowCase {
-        pub(crate) fn check(&self, app: &mut App, scroll: &[Entity]) {
+        pub(crate) fn check(&self, app: &mut App, scroll: &[Entity], inset: f32) {
             WindowInsets {
+                inset,
                 name: self.name,
                 panel: self.panel,
                 first: self.first,
                 last: self.last,
             }
             .check(app, scroll);
+            self.check_gap(app);
+        }
+
+        fn check_gap(&self, app: &App) {
             let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
-            let gap = (physical(app, self.actions).min.y - physical(app, self.content).max.y)
-                * panel.inverse_scale_factor();
-            assert!((0.0..=88.0).contains(&gap), "{} gap={gap}", self.name);
+            let gap = physical(app, self.actions).min.y - physical(app, self.content).max.y;
+            assert!(
+                (0.0..=88.0 / panel.inverse_scale_factor()).contains(&gap),
+                "{} gap={gap}",
+                self.name
+            );
         }
     }
 
     pub(crate) struct WindowInsets {
+        inset: f32,
         name: &'static str,
         panel: Entity,
         first: Entity,
@@ -1115,6 +1142,7 @@ pub(crate) mod ui_fixtures {
             Self {
                 name,
                 panel,
+                inset: crate::ui_theme::DIALOG_INSET_PX,
                 first: button,
                 last: frame[1],
             }
@@ -1123,7 +1151,6 @@ pub(crate) mod ui_fixtures {
         pub(crate) fn check(&self, app: &mut App, scroll: &[Entity]) {
             let frame = physical(app, self.panel);
             let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
-            let scale = panel.inverse_scale_factor().recip();
             let border = panel.border();
             let top = first_edge(app, self.first) - frame.min.y - border.min_inset.y;
             for &column in scroll {
@@ -1136,25 +1163,22 @@ pub(crate) mod ui_fixtures {
             let bottom = physical(app, self.panel).max.y
                 - border.max_inset.y
                 - physical(app, self.last).max.y;
-            let tolerance = if app.world().get::<Text>(self.last).is_some() {
-                3.
-            } else {
-                1.
-            };
             let view = app
                 .world()
                 .get::<ComputedUiRenderTargetInfo>(self.panel)
                 .unwrap();
+            let scale = view.scale_factor();
+            let inset = self.inset * scale;
             let report = format!(
-                "{} {:?} @{scale} top={top} bottom={bottom}",
+                "{} {:?} @{scale} top={top} bottom={bottom} expected={inset}",
                 self.name,
                 view.physical_size()
             );
             println!("{report}");
-            assert!(
-                top >= 0. && bottom >= 0. && (top - bottom).abs() <= tolerance * scale,
-                "{report}"
-            );
+            assert!(top >= 0. && bottom >= 0., "{report}");
+            assert!((top - inset).abs() <= EDGE_TOLERANCE_PX, "{report}");
+            assert!((bottom - inset).abs() <= EDGE_TOLERANCE_PX, "{report}");
+            assert!((top - bottom).abs() <= EDGE_TOLERANCE_PX, "{report}");
         }
     }
 

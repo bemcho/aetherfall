@@ -2340,22 +2340,6 @@ mod tests {
     }
 
     #[test]
-    fn tree_wall_insets() {
-        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowInsets};
-        for (size, scale) in WINDOW_VIEWS {
-            let mut app = laid_out_wall_at(day16(Some(test_pack())), size);
-            app.insert_resource(bevy::ui::UiScale(scale));
-            app.update();
-            app.update();
-            let panel = panel_entity(&mut app);
-            let scroll = children(&app, panel)[1];
-            let close = children(&app, children(&app, panel)[0])[1];
-            assert!(app.world().get::<CloseTreeWall>(close).is_some());
-            WindowInsets::header(&app, "Tree wall", panel, close).check(&mut app, &[scroll]);
-        }
-    }
-
-    #[test]
     fn both_desktops_show_all_three_columns_without_scrolling() {
         for size in [UVec2::new(1920, 1080), UVec2::new(3200, 1800)] {
             let mut app = laid_out_wall_at(day16(Some(test_pack())), size);

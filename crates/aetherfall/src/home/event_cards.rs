@@ -47,6 +47,7 @@ const CARD_MAX_HEIGHT_PERCENT: f32 = 96.0;
 const CARD_PAD_PX: f32 = 20.0;
 const CARD_GAP_PX: f32 = 12.0;
 const TITLE_PX: f32 = 24.0;
+const EVENT_TITLE: FirstLine = FirstLine::label_heading(TITLE_PX);
 const ROW_RULE_PX: f32 = 1.0;
 const ROW_GAP_PX: f32 = 6.0;
 // Under the date row and the news row, where the filing toast and the tree wall also start.
@@ -151,6 +152,7 @@ fn spawn_event_card(
     let card = commands
         .spawn((
             HomeScene,
+            EVENT_TITLE,
             widgets::panel_at(card_node()),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(MODAL_LAYER),
@@ -187,7 +189,7 @@ fn card_node() -> Node {
         max_height: Val::Percent(CARD_MAX_HEIGHT_PERCENT),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(CARD_GAP_PX),
-        padding: FirstLine::label_heading(TITLE_PX).padding(CARD_PAD_PX),
+        padding: EVENT_TITLE.padding(CARD_PAD_PX),
         ..default()
     }
 }
@@ -722,7 +724,7 @@ mod tests {
                         actions: face(app, hit),
                         last,
                     }
-                    .check(app, &[column]);
+                    .check(app, &[column], CARD_PAD_PX);
                 }
             }
         }
