@@ -34,7 +34,7 @@ use life::{
 // The stair-street strips' height, `STAIR_STRIP_HEIGHT_M` in `scene.rs`.
 const STREET_TOP_M: f32 = 1.0;
 
-// The figure is one unit tall and stands on its origin; a walker scales it to its height.
+// The figure is one unit tall and stands on its origin; a walker scales it to its height and build.
 const CLOAK_RADIUS: f32 = 0.28;
 const CLOAK_TOP: f32 = 0.82;
 const HEAD_RADIUS: f32 = 0.11;
@@ -101,7 +101,7 @@ impl WalkerAssets {
         (
             Mesh3d(mesh.clone()),
             MeshMaterial3d(self.cloaks[cloak].clone()),
-            Transform::from_scale(Vec3::splat(walker.height_m)),
+            Transform::from_scale(figure_scale(&walker)),
             Visibility::Hidden,
             NotShadowCaster,
             Pickable::IGNORE,
@@ -281,6 +281,13 @@ fn shown_if(shown: bool) -> Visibility {
     } else {
         Visibility::Hidden
     }
+}
+
+/// A figure one unit tall scaled to its walker: its height up, and its build times that across and
+/// front to back.
+fn figure_scale(walker: &Walker) -> Vec3 {
+    let across = walker.height_m * walker.breadth;
+    Vec3::new(across, walker.height_m, across)
 }
 
 /// A walker's transform with its feet at a map point.
@@ -707,16 +714,19 @@ mod tests {
         }
     }
 
-    /// Every street and hall walker's drawn height, by id and kind.
-    fn walker_heights(app: &mut App) -> Vec<(bool, u16, u32)> {
+    /// Every street and hall walker's drawn height and breadth, by id and kind.
+    fn walker_bodies(app: &mut App) -> Vec<(bool, u16, u32, u32)> {
         let world = app.world_mut();
-        let mut heights: Vec<(bool, u16, u32)> = world
+        let mut bodies: Vec<(bool, u16, u32, u32)> = world
             .query_filtered::<(&Walker, Has<StreetWalker>), AnyWalker>()
             .iter(world)
-            .map(|(walker, on_street)| (on_street, walker.id.0, walker.height_m.to_bits()))
+            .map(|(walker, on_street)| {
+                let [height, breadth] = [walker.height_m, walker.breadth].map(f32::to_bits);
+                (on_street, walker.id.0, height, breadth)
+            })
             .collect();
-        heights.sort_unstable();
-        heights
+        bodies.sort_unstable();
+        bodies
     }
 
     /// Saves the Month to a file, reads it back and opens Home on it, as Load game does.
@@ -732,27 +742,33 @@ mod tests {
     }
 
     #[test]
-    fn every_walker_keeps_its_height_through_a_save_and_a_reload() {
+    fn every_walker_keeps_its_height_and_build_through_a_save_and_a_reload() {
         let scratch = Scratch::new("walker-heights-reload");
         let mut app = day_one_app();
         set_speed(&mut app, HomeSpeed::One);
         reach_tick(&mut app, 30);
-        let before = walker_heights(&mut app);
+        let before = walker_bodies(&mut app);
         let on_street =
-            |heights: &[(bool, u16, u32)]| heights.iter().filter(|(is, ..)| *is).count();
+            |bodies: &[(bool, u16, u32, u32)]| bodies.iter().filter(|(is, ..)| *is).count();
         assert!(on_street(&before) > 0 && on_street(&before) < before.len());
 
         let mut reloaded = saved_and_reloaded(&app, &scratch);
-        assert_eq!(walker_heights(&mut reloaded), before);
+        assert_eq!(walker_bodies(&mut reloaded), before);
     }
 
     #[test]
-    fn every_figure_stands_at_its_drawn_height() {
+    fn every_figure_stands_at_its_drawn_height_and_is_as_wide_as_its_build() {
         let mut app = day_one_app();
         let world = app.world_mut();
+        let mut across_per_height = Vec::new();
         for (walker, transform) in world.query::<(&Walker, &Transform)>().iter(world) {
-            assert_eq!(transform.scale, Vec3::splat(walker.height_m));
+            let across = walker.height_m * walker.breadth;
+            assert_eq!(transform.scale, Vec3::new(across, walker.height_m, across));
+            across_per_height.push(transform.scale.x / transform.scale.y);
         }
+        // Owner 2026-12-18 15:40: "some of them should be more bulki /wide etc".
+        assert!(across_per_height.iter().any(|&ratio| ratio > 1.15));
+        assert!(across_per_height.iter().any(|&ratio| ratio < 0.9));
     }
 
     #[test]

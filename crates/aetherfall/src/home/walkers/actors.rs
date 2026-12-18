@@ -505,6 +505,7 @@ mod tests {
             role,
             body: None,
             height_m: dimensions(role).0,
+            breadth: 1.0,
             household: None,
             group: None,
             gait_offset: 0.125,
@@ -528,6 +529,25 @@ mod tests {
             person.height_m *= 1.5;
             actor.advance(1.75, Vec3::X, &person, &state);
             assert!((actor.cycles - 1.625).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_walkers_stride_follows_its_height_and_not_its_build() {
+        for role in [Role::Adult, Role::Child, Role::Dog] {
+            let usual = walker(role, 0);
+            let broad = Walker {
+                breadth: 1.3,
+                ..usual.clone()
+            };
+            let state = crew_state(true, 0.0, 30.0, dimensions(role).1);
+            let [usual_cycles, broad_cycles] = [&usual, &broad].map(|person| {
+                let mut actor = Actor::default();
+                actor.advance(0.0, Vec3::ZERO, person, &state);
+                actor.advance(0.25, Vec3::X, person, &state);
+                actor.cycles
+            });
+            assert!((usual_cycles - broad_cycles).abs() < 1e-6, "{role:?}");
         }
     }
 

@@ -758,14 +758,18 @@ impl TableLayout {
         let life = &self.walkers.life;
         let LifeRules {
             heights,
+            build_pm,
+            build_share_pm,
             trips,
             activities,
             talk,
             ..
         } = life;
+        let build_shares_pm = build_share_pm.in_order();
         for (field, sizes) in [
             ("household_size_pm", life.household_size_pm.as_slice()),
             ("group_size_pm", life.group_size_pm.as_slice()),
+            ("build_share_pm", build_shares_pm.as_slice()),
         ] {
             if sizes.iter().map(|&share| u32::from(share)).sum::<u32>() != 1_000 {
                 return Err(table_error(
@@ -797,6 +801,9 @@ impl TableLayout {
             ("heights.adult_cm", heights.adult_cm),
             ("heights.child_cm", heights.child_cm),
             ("heights.dog_cm", heights.dog_cm),
+            ("build_pm.slim", build_pm.slim),
+            ("build_pm.usual", build_pm.usual),
+            ("build_pm.broad", build_pm.broad),
             ("trips.pause_s", trips.pause_s),
             ("activities.stand_s", activities.stand_s),
             ("activities.greet_s", activities.greet_s),
@@ -813,6 +820,13 @@ impl TableLayout {
         }
         if life.child_near_m == 0 {
             return Err(table_error("walkers.life.child_near_m", "must be positive"));
+        }
+        let [slim, usual, broad] = build_pm.in_order();
+        if slim[1] > usual[0] || usual[1] > broad[0] {
+            return Err(table_error(
+                "walkers.life.build_pm",
+                "slim, usual and broad must rise without overlapping",
+            ));
         }
         Ok(())
     }
@@ -2375,7 +2389,7 @@ mod tests {
         let rules = builtin_table().walkers;
         assert_eq!((rules.count, rules.per_hall), (200, 12)); // V2 L1529, L1524
         assert_eq!(rules.speed_cm_s, 140);
-        assert_eq!((rules.ramp_ticks, rules.hall_loop_offset_m), (20, 4));
+        assert_eq!((rules.ramp_ticks, rules.hall_loop_offset_m), (20, 5));
     }
 
     #[test]
@@ -2412,6 +2426,10 @@ mod tests {
             ("people_scale: 4", "people_scale: 0", "people_scale"),
             ("people_scale: 4", "people_scale: -4", "people_scale"),
             ("dog_cm: (30, 60)", "dog_cm: (60, 30)", "heights.dog_cm"),
+            ("slim: 150", "slim: 151", "build_share_pm"),
+            ("slim: (800, 900)", "slim: (900, 800)", "build_pm.slim"),
+            ("usual: (900, 1100)", "usual: (0, 1100)", "build_pm.usual"),
+            ("broad: (1150, 1350)", "broad: (1050, 1350)", "build_pm"),
             (
                 "(250, 250, 180, 170, 100, 50)",
                 "(250, 250, 180, 170, 100, 51)",

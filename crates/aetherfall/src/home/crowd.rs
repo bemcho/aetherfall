@@ -822,8 +822,10 @@ mod tests {
         assert_eq!(spur_ends(StopKind::Hall).len(), 2);
         assert_eq!(spur_ends(StopKind::Plaza).len(), 1);
         assert_eq!(spur_ends(StopKind::StreetEnd).len(), 12);
-        lane_between(&streets, [0.0, 270.0], [-7.5, 270.0]);
-        lane_between(&streets, [150.0, 320.0], [150.0, 307.5]);
+        // Each hall's stop is a street's half width and its clearance outside the crew's loop,
+        // which runs 5 m outside the walls.
+        lane_between(&streets, [0.0, 270.0], [-6.5, 270.0]);
+        lane_between(&streets, [150.0, 320.0], [150.0, 308.5]);
         lane_between(&streets, [0.0, 100.0], [8.0, 100.0]);
     }
 

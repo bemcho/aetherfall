@@ -62,6 +62,17 @@ pub enum Body {
     Woman,
 }
 
+/// How wide and deep a body is for its height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Build {
+    Slim,
+    Usual,
+    Broad,
+}
+
+/// The builds in the order `Builds` lists them.
+const BUILDS: [Build; 3] = [Build::Slim, Build::Usual, Build::Broad];
+
 /// Who a walker is; it stays the same for the whole Home visit.
 #[allow(dead_code, reason = "LIFE-07's renderer reads the rest")]
 #[derive(Component, Clone, Debug, PartialEq)]
@@ -72,6 +83,8 @@ pub struct Walker {
     pub body: Option<Body>,
     /// As drawn, `people_scale` times the true height: to the crown, or to the shoulder for a dog.
     pub height_m: f32,
+    /// How many times the usual width and depth the body is drawn. Its height stays `height_m`.
+    pub breadth: f32,
     /// None for a Bench hall's crew.
     pub household: Option<HouseholdId>,
     /// None for someone who walks alone. A dog has its party's group.
@@ -129,6 +142,10 @@ pub struct LifeState {
 #[serde(deny_unknown_fields)]
 pub struct LifeRules {
     pub heights: HeightRules,
+    /// Each build's width and depth, in thousandths of the usual body's.
+    pub build_pm: Builds<[u16; 2]>,
+    /// The adults' shares of the builds. Children and dogs are all of the usual build.
+    pub build_share_pm: Builds<u16>,
     /// How many times their true size people and dogs are drawn. Their pace and lag grow with it.
     pub people_scale: i32,
     /// The shares of households of one to six people.
@@ -157,6 +174,30 @@ pub struct HeightRules {
     pub adult_cm: [u16; 2],
     pub child_cm: [u16; 2],
     pub dog_cm: [u16; 2],
+}
+
+/// One value for each build.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Builds<T> {
+    pub slim: T,
+    pub usual: T,
+    pub broad: T,
+}
+
+impl<T: Copy> Builds<T> {
+    pub fn of(&self, build: Build) -> T {
+        match build {
+            Build::Slim => self.slim,
+            Build::Usual => self.usual,
+            Build::Broad => self.broad,
+        }
+    }
+
+    /// Slim, usual, then broad.
+    pub fn in_order(&self) -> [T; 3] {
+        BUILDS.map(|build| self.of(build))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -233,6 +274,9 @@ enum Topic {
     Gap,
     Silence,
     Speaker,
+    // The builds came after every other draw, so no earlier draw moved for them.
+    Build,
+    Breadth,
 }
 
 /// One value of the integer hash every choice comes from. It has no state to carry: the same
@@ -308,6 +352,25 @@ fn walker_height_m(id: WalkerId, role: Role, rules: &LifeRules) -> f32 {
     rules.drawn_m(height_draw(id).within(range_cm))
 }
 
+/// The build of the walker numbered `id`: an adult's is drawn by the shares, and children and dogs
+/// are all of the usual build.
+fn build_of(id: WalkerId, role: Role, rules: &LifeRules) -> Build {
+    match role {
+        Role::Adult => {
+            let shares_pm = rules.build_share_pm.in_order();
+            BUILDS[Draw::of(Topic::Build).nth(id.0.into()).pick(&shares_pm)]
+        }
+        Role::Child | Role::Dog => Build::Usual,
+    }
+}
+
+/// How many times the usual width and depth the walker numbered `id` is drawn, the same on every
+/// visit.
+fn walker_breadth(id: WalkerId, role: Role, rules: &LifeRules) -> f32 {
+    let range_pm = rules.build_pm.of(build_of(id, role, rules));
+    Draw::of(Topic::Breadth).nth(id.0.into()).within(range_pm) / 1_000.0
+}
+
 /// A person's body, or none for a dog.
 fn body_of(id: WalkerId, role: Role) -> Option<Body> {
     let is_man = Draw::of(Topic::Body).nth(id.0.into()).chance(500);
@@ -318,13 +381,20 @@ fn body_of(id: WalkerId, role: Role) -> Option<Body> {
     }
 }
 
-/// How far a body of `role` and `height_m` reaches from its middle.
-fn reach_m(role: Role, height_m: f32) -> f32 {
+/// How far a body of `role`, `height_m` and `breadth` reaches from its middle.
+fn reach_m(role: Role, height_m: f32, breadth: f32) -> f32 {
     let for_each_metre = match role {
         Role::Adult | Role::Child => CLOAK_REACH,
         Role::Dog => DOG_REACH,
     };
-    height_m * for_each_metre
+    height_m * for_each_metre * breadth
+}
+
+impl Walker {
+    /// How far the drawn body reaches from its middle, its build included.
+    pub fn reach_m(&self) -> f32 {
+        reach_m(self.role, self.height_m, self.breadth)
+    }
 }
 
 /// Someone who works at a Bench hall: an adult of the street adults' heights, in no household or
@@ -335,6 +405,7 @@ pub fn crew_member(id: WalkerId, rules: &LifeRules) -> Walker {
         role: Role::Adult,
         body: body_of(id, Role::Adult),
         height_m: walker_height_m(id, Role::Adult, rules),
+        breadth: walker_breadth(id, Role::Adult, rules),
         household: None,
         group: None,
         gait_offset: Draw::of(Topic::Gait).nth(id.0.into()).unit(),
@@ -471,6 +542,7 @@ impl Census {
                     role,
                     body: body_of(id, role),
                     height_m: walker_height_m(id, role, rules),
+                    breadth: walker_breadth(id, role, rules),
                     household: Some(household),
                     group: None,
                     gait_offset: 0.0,
@@ -884,7 +956,7 @@ impl Band {
         let companions: Vec<Companion> = walkers
             .iter()
             .map(|walker| Companion {
-                reach_m: reach_m(walker.role, walker.height_m),
+                reach_m: walker.reach_m(),
                 plays: walker.role != Role::Adult,
             })
             .collect();
@@ -1455,8 +1527,19 @@ mod tests {
         farthest_m.max(party.band.ring.radius_m) * 2.0
     }
 
+    /// How many times the usual width a walker of `role` is drawn, at the narrowest and the widest:
+    /// an adult's from the slim build's to the broad one's.
+    fn breadth_range(role: Role, rules: &LifeRules) -> [f32; 2] {
+        let builds = &rules.build_pm;
+        let range_pm = match role {
+            Role::Adult => [builds.slim[0], builds.broad[1]],
+            Role::Child | Role::Dog => builds.usual,
+        };
+        range_pm.map(|pm| f32::from(pm) / 1_000.0)
+    }
+
     #[test]
-    fn a_walkers_height_is_the_same_every_visit_and_in_its_roles_range() {
+    fn a_walkers_height_and_build_are_the_same_every_visit_and_in_its_roles_ranges() {
         let rules = builtin_table().walkers.life;
         let heights = &rules.heights;
         let (first, second) = (life(), life());
@@ -1469,6 +1552,8 @@ mod tests {
             };
             let [low_m, high_m] = range_cm.map(|cm| rules.drawn_m(f32::from(cm)));
             assert!((low_m..=high_m).contains(&walker.height_m), "{walker:?}");
+            let [narrowest, widest] = breadth_range(walker.role, &rules);
+            assert!((narrowest..=widest).contains(&walker.breadth), "{walker:?}");
             assert_eq!(walker.body.is_none(), walker.role == Role::Dog);
         }
         for role in [Role::Adult, Role::Child, Role::Dog] {
@@ -1547,6 +1632,123 @@ mod tests {
         let middle_m = (shortest_m + tallest_m) * 0.5;
         let short = crews.iter().filter(|&&height| height < middle_m).count();
         assert!((4_500..5_500).contains(&short), "{short}");
+        // And of the street adults' builds, slim and broad among them.
+        let breadths: Vec<f32> = (0..1_000)
+            .map(|id| crew_member(WalkerId(id), &rules).breadth)
+            .collect();
+        let [usual_low, usual_high] = rules.build_pm.usual.map(|pm| f32::from(pm) / 1_000.0);
+        assert!(breadths.iter().any(|&breadth| breadth < usual_low));
+        assert!(breadths.iter().any(|&breadth| breadth > usual_high));
+    }
+
+    #[test]
+    fn adults_builds_come_out_in_their_shares_and_children_and_dogs_are_of_the_usual_build() {
+        // Owner 2026-12-18 15:40: "some of them should be more bulki /wide etc".
+        let rules = builtin_table().walkers.life;
+        let adults: Vec<Build> = (0..10_000)
+            .map(|id| build_of(WalkerId(id), Role::Adult, &rules))
+            .collect();
+        for build in BUILDS {
+            let share_pm = adults.iter().filter(|&&drawn| drawn == build).count() / 10;
+            let expected_pm = usize::from(rules.build_share_pm.of(build));
+            assert!(
+                share_pm.abs_diff(expected_pm) <= 25,
+                "{build:?}: {share_pm}"
+            );
+        }
+        for id in (0..1_000).map(WalkerId) {
+            assert_eq!(build_of(id, Role::Child, &rules), Build::Usual);
+            assert_eq!(build_of(id, Role::Dog, &rules), Build::Usual);
+        }
+    }
+
+    #[test]
+    fn a_broad_person_is_wider_and_a_slim_one_narrower_than_a_usual_one_of_the_same_height() {
+        let rules = builtin_table().walkers.life;
+        let first_of = |build: Build| {
+            (0..)
+                .map(WalkerId)
+                .find(|&id| build_of(id, Role::Adult, &rules) == build)
+                .unwrap()
+        };
+        let [slim_m, usual_m, broad_m] = BUILDS.map(|build| {
+            let breadth = walker_breadth(first_of(build), Role::Adult, &rules);
+            let [low, high] = rules.build_pm.of(build).map(|pm| f32::from(pm) / 1_000.0);
+            assert!((low..=high).contains(&breadth), "{build:?}: {breadth}");
+            reach_m(Role::Adult, 8.0, breadth)
+        });
+        assert!(
+            slim_m < usual_m && usual_m < broad_m,
+            "{slim_m} {usual_m} {broad_m}"
+        );
+    }
+
+    #[test]
+    fn the_build_draws_come_after_every_other_so_no_other_draw_moved() {
+        let earlier = [
+            Topic::Household,
+            Topic::Size,
+            Topic::Children,
+            Topic::Dog,
+            Topic::Outing,
+            Topic::Mixed,
+            Topic::Height,
+            Topic::Body,
+            Topic::Gait,
+            Topic::Solo,
+            Topic::Group,
+            Topic::Home,
+            Topic::RingTurn,
+            Topic::HeadStart,
+            Topic::Trip,
+            Topic::Destination,
+            Topic::Detour,
+            Topic::Order,
+            Topic::Abreast,
+            Topic::Lag,
+            Topic::Pause,
+            Topic::Play,
+            Topic::Greet,
+            Topic::Dwell,
+            Topic::Chase,
+            Topic::Talk,
+            Topic::Gap,
+            Topic::Silence,
+            Topic::Speaker,
+        ]
+        .map(|topic| topic as u64);
+        let numbers: Vec<u64> = (0..=6).chain(8..=29).collect();
+        assert_eq!(earlier.to_vec(), numbers);
+        assert_eq!([Topic::Build as u64, Topic::Breadth as u64], [30, 31]);
+
+        // With every body of the usual width, each walker is the one drawn with the builds.
+        let mut usual_only = builtin_table();
+        usual_only.walkers.life.build_pm = Builds {
+            slim: [1_000; 2],
+            usual: [1_000; 2],
+            broad: [1_000; 2],
+        };
+        let without_build = |walker: &Walker| Walker {
+            breadth: 1.0,
+            ..walker.clone()
+        };
+        let plain = StreetLife::of(&usual_only);
+        assert!(
+            life()
+                .walkers()
+                .map(without_build)
+                .eq(plain.walkers().cloned())
+        );
+    }
+
+    #[test]
+    fn the_hall_loop_clears_the_broadest_tallest_adults_cloak() {
+        let walkers = builtin_table().walkers;
+        let rules = &walkers.life;
+        let tallest_m = rules.drawn_m(f32::from(rules.heights.adult_cm[1]));
+        let broadest = breadth_range(Role::Adult, rules)[1];
+        let reach = reach_m(Role::Adult, tallest_m, broadest);
+        assert!(reach < walkers.hall_loop_offset_m as f32, "{reach} m");
     }
 
     #[test]
@@ -1793,16 +1995,21 @@ mod tests {
         assert_eq!(formation(&[0.48], 3.0, 3, 0.6)[0].side, Side::Right);
     }
 
-    /// The reaches of the bodies `rules` draw, from the largest of each kind to the smallest.
+    /// The reaches of the bodies `rules` draw, builds included, from the largest of each kind to
+    /// the smallest.
     fn reaches_m(rules: &LifeRules) -> [f32; 5] {
         let heights = &rules.heights;
-        let body = |role: Role, cm: u16| reach_m(role, rules.drawn_m(f32::from(cm)));
+        let body = |role: Role, cm: u16, end: usize| {
+            let breadth = breadth_range(role, rules)[end];
+            reach_m(role, rules.drawn_m(f32::from(cm)), breadth)
+        };
+        let (narrowest, widest) = (0, 1);
         [
-            body(Role::Adult, heights.adult_cm[1]),
-            body(Role::Child, heights.child_cm[0]),
-            body(Role::Dog, heights.dog_cm[1]),
-            body(Role::Adult, heights.adult_cm[0]),
-            body(Role::Dog, heights.dog_cm[0]),
+            body(Role::Adult, heights.adult_cm[1], widest),
+            body(Role::Child, heights.child_cm[0], narrowest),
+            body(Role::Dog, heights.dog_cm[1], widest),
+            body(Role::Adult, heights.adult_cm[0], narrowest),
+            body(Role::Dog, heights.dog_cm[0], narrowest),
         ]
     }
 
@@ -1851,9 +2058,9 @@ mod tests {
 
     #[test]
     fn oncoming_drawn_files_keep_to_their_lane_centres_and_never_cross_the_streets_middle() {
-        // Owner 2026-12-18 14:03: people x4, and the city keeps its size. A drawn body (3.8 to
-        // 6.7 m wide) is wider than its 3 m lane, so every party walks one file on its lane's
-        // centre line. Accepted until the owner decides whether the streets widen: oncoming files
+        // Owner 2026-12-18 14:03: people x4, and the city keeps its size. No two drawn bodies
+        // (1.7 to 9.1 m wide with their builds) fit side by side in a 3 m lane, so every party
+        // walks one file on its lane's centre line. Accepted until the owner decides whether the streets widen: oncoming files
         // overlap by up to their two drawn reaches added less the 3 m between the lane centres,
         // and a cloak reaches into a building face by up to its drawn reach less the 3.5 m from
         // the street's middle to the faces.
@@ -1917,7 +2124,7 @@ mod tests {
 
     #[test]
     fn no_two_companions_wait_on_one_point_while_their_party_forms_up_or_gathers() {
-        // The ring keeps within 2 m of its middle, too small for drawn shoulders 3.8 to 6.7 m
+        // The ring keeps within 2 m of its middle, too small for drawn shoulders 2.5 to 9.1 m
         // wide, so two companions who wait are as far apart as the ring's seats, not a shoulder.
         let mut life = life();
         let (mut forming, mut gathering) = (0, 0);

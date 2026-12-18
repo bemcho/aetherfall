@@ -130,13 +130,17 @@
         speed_cm_s: 140,       // architect's: walking pace at true size; drawn people_scale times as fast
         visible: (dawn_pm: 1000, work_pm: 400, commons_pm: 1000, night_pm: 200),   // V2 L1529: denser in Dawn and Commons; the shares are architect's
         ramp_ticks: 20,        // architect's: 5 s of home time, so a phase change does not pop 120 walkers at once
-        hall_loop_offset_m: 4, // architect's: the hall loop runs 4 m outside the hall's walls; clears the widest drawn adult's cloak (3.4 m)
+        hall_loop_offset_m: 5, // architect's: the hall loop runs 5 m outside the hall's walls; clears the widest drawn adult's cloak (4.5 m: 12 m tall and broad)
         life: ( // LIFE-04: households, groups and trips drawn at runtime; owner decisions 2026-12-16. Shares are thousandths; every value is tunable.
             heights: ( // true sizes, each drawn evenly over its range from the walker's id, so the same on every visit
                 adult_cm: (170, 300), // owner 2026-12-18 14:05 "also various heights - 1.7 to 3m current scale": street people and hall crews alike
                 child_cm: (124, 194), // children keep their ratio to adults: the old (90, 140) times the new adult median over the old, 235 / 170
                 dog_cm: (30, 60),     // at the shoulder; owner 2026-12-18: dogs 30 to 60 cm
             ),
+            // Owner 2026-12-18 15:40 "some of them should be more bulki /wide etc": each body's width and depth in
+            // thousandths of the usual, drawn from the walker's id like the height; the height stays as drawn.
+            build_pm: (slim: (800, 900), usual: (900, 1100), broad: (1150, 1350)),
+            build_share_pm: (slim: 150, usual: 650, broad: 200), // adults' (street people and hall crews); children and dogs are all of the usual build
             people_scale: 4, // owner 2026-12-18 14:03 "ok lets make people taller x4": every person and dog drawn 4 times their true height (adults 6.8 to 12 m, children 5 to 7.8 m, dogs 1.2 to 2.4 m), walking 4 times as fast with 4 times the stride and lag; the city keeps its size
             household_size_pm: (250, 250, 180, 170, 100, 50), // 1 to 6 people
             group_size_pm: (300, 300, 190, 130, 80),          // 1 to 5 people travelling together
