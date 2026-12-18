@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # B037 M3R T7. Standalone until B031 and the full soldier runtime are available.
 set -efu
 export LC_ALL=C
@@ -132,7 +134,7 @@ if PWQ_TREE="$fixture" BEVY_ASSET_ROOT="$fixture" ROADSIDE_WALK_OUT= WINIT_X11_S
     XDG_CACHE_HOME="$fixture/xdg/cache" XDG_STATE_HOME="$fixture/xdg/state" \
     RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$fixture" -b "$binary" -S 1280x720 \
-    -r 'Game ready' -f -i "$steps" -- --skip-menu --seat west --seed 1 --speed 1 \
+    -r 'Game ready' -f -i "$steps" -- "${walk_still_flags[@]}" --skip-menu --seat west --seed 1 --speed 1 \
     --scenario "$scenario" --soldiers full --record "$walk_out/fallback.log" \
     --script '0 look -28 201 40; 900 look -74 271 40; 1250 look -74 141 40'; then
     :

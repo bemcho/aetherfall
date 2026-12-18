@@ -1,4 +1,7 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$PWQ_TREE/tools/walk_flags.sh"
+walk_omit_flag --reduce-motion
 # Standalone grouped DF verify walk for the ordinary Rock City preview.
 set -eu
 
@@ -55,8 +58,7 @@ if [ "${0##*/}" = launch-rock-motion ]; then
     [ "$number" != "${AF_ROCK_MOTION_HOST_DISPLAY:?Missing inherited display guard}" ] &&
         [ -z "${WAYLAND_DISPLAY+x}${WAYLAND_SOCKET+x}" ] ||
         fail 'Refusing a host display'
-    # DF adds this to the adapter invocation. Consume it so that the game's
-    # Reduce Motion resource follows the private Settings file in both walks.
+    # Keep the ordinary launch. Each private Settings file controls Reduce Motion.
     [ "$#" -eq 1 ] && [ "$1" = --agent-playtest ] ||
         fail 'Expected only the standard walker launch flag'
     shift
@@ -74,7 +76,7 @@ if [ "${0##*/}" = launch-rock-motion ]; then
     probe=$!
     trap 'kill "$probe" 2>/dev/null || true; wait "$probe" 2>/dev/null || true' 0
     # Keep the child in the walker's session and launch the preview alone.
-    "$binary" --rock-city "$@" || exit "$?"
+    "$binary" "${walk_still_flags[@]}" --rock-city "$@" || exit "$?"
     printf '%s\n' "$clean_exit"
     exit 0
 fi
@@ -190,7 +192,7 @@ run_walk() (
     : > "$started"
     # The game's private XDG runtime has no desktop audio socket. Give each
     # launch its own playback server and require a connected stream via -A.
-    "$walk" -W -A -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Splash closed after' \
+    "$walk" -W -A -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home shown after' \
         -i "$wait_for_table $frame $captures $quit $wait_for_exit" ||
         fail "Rock City motion walker failed in $out"
 

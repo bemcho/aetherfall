@@ -127,18 +127,21 @@
     walkers: (
         count: 200,            // V2 L1529, L1106
         per_hall: 12,          // V2 L1524
-        speed_cm_s: 140,       // architect's: walking pace
+        speed_cm_s: 140,       // architect's: walking pace at true size; drawn people_scale times as fast
         visible: (dawn_pm: 1000, work_pm: 400, commons_pm: 1000, night_pm: 200),   // V2 L1529: denser in Dawn and Commons; the shares are architect's
         ramp_ticks: 20,        // architect's: 5 s of home time, so a phase change does not pop 120 walkers at once
-        hall_loop_offset_m: 4, // architect's: the hall loop runs 4 m outside the hall's walls
+        hall_loop_offset_m: 5, // architect's: the hall loop runs 5 m outside the hall's walls; clears the widest drawn adult's cloak (4.5 m: 12 m tall and broad)
         life: ( // LIFE-04: households, groups and trips drawn at runtime; owner decisions 2026-12-16. Shares are thousandths; every value is tunable.
-            heights: (
-                adult_cm: (150, 170, 200), // shortest, median, tallest of the usual adults
-                tall_cm: (250, 300),       // owner: 3 to 5 of the 200 street people are this tall; hall crews never are. Door clearance awaits the asset lead's check
-                tall_pm: 46,               // gives 4 of the 200: heights follow from the walkers' ids, so 34 to 48 give 3 or 4 and 49 gives 6
-                child_cm: (90, 140),
-                dog_cm: (30, 60),          // at the shoulder; owner 2026-12-18: dogs 30 to 60 cm
+            heights: ( // true sizes, each drawn evenly over its range from the walker's id, so the same on every visit
+                adult_cm: (170, 300), // owner 2026-12-18 14:05 "also various heights - 1.7 to 3m current scale": street people and hall crews alike
+                child_cm: (124, 194), // children keep their ratio to adults: the old (90, 140) times the new adult median over the old, 235 / 170
+                dog_cm: (30, 60),     // at the shoulder; owner 2026-12-18: dogs 30 to 60 cm
             ),
+            // Owner 2026-12-18 15:40 "some of them should be more bulki /wide etc": each body's width and depth in
+            // thousandths of the usual, drawn from the walker's id like the height; the height stays as drawn.
+            build_pm: (slim: (800, 900), usual: (900, 1100), broad: (1150, 1350)),
+            build_share_pm: (slim: 150, usual: 650, broad: 200), // adults' (street people and hall crews); children and dogs are all of the usual build
+            people_scale: 4, // owner 2026-12-18 14:03 "ok lets make people taller x4": every person and dog drawn 4 times their true height (adults 6.8 to 12 m, children 5 to 7.8 m, dogs 1.2 to 2.4 m), walking 4 times as fast with 4 times the stride and lag; the city keeps its size
             household_size_pm: (250, 250, 180, 170, 100, 50), // 1 to 6 people
             group_size_pm: (300, 300, 190, 130, 80),          // 1 to 5 people travelling together
             child_pm: 350,       // each member after the first adult
@@ -149,7 +152,7 @@
                 hall_pm: 200,
                 detour_pm: 500,  // how much longer than it is a street may seem when a route is drawn
                 pause_s: (1, 3), // at a junction, once the last companion is there
-                lag_cm: 60,      // how far a companion falls behind before a junction
+                lag_cm: 60,      // how far a companion falls behind before a junction, at true size
             ),
             activities: (
                 greet_pm: 250,
@@ -163,7 +166,7 @@
                 gap_s: (1, 2),   // quiet after the longest turn
                 silence_pm: 250, // turns nobody takes
             ),
-            child_near_m: 5,     // from the middle of the child's group
+            child_near_m: 5,     // the play circle's width at true size, in metres; drawn people_scale times as wide (20 m), and parties' rings keep within its true size, so drawn people stand close
             play_margin_m: 4,    // from the plaza's edge
             play_clear_m: 2,     // from the lanes and the plaza's gate
         ),

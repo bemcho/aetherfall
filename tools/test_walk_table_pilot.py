@@ -33,7 +33,7 @@ args = sys.argv[1:]
 assert len(args) == 12
 options = dict(zip(args[::2], args[1::2]))
 assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
-assert options["-S"] == "1280x720" and options["-r"] == "Splash closed after"
+assert options["-S"] == "1280x720" and options["-r"] == "Home shown after"
 assert os.environ["ROADSIDE_WALK_OUT"] == ""
 assert os.environ["WINIT_X11_SCALE_FACTOR"] == "1"
 tree = Path(options["-c"])
@@ -80,9 +80,9 @@ sys.exit(result.returncode)
 '''
 
 BINARY = """#!/bin/sh
-[ "$*" = --rock-city ] || exit 4
+[ "$*" = "--no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound --rock-city" ] || exit 4
 printf '%s\\n' '2026-12-13T12:00:00Z INFO aetherfall::home: Home ready'
-echo 'Splash closed after 3100 ms: rock-city'
+echo 'Home shown after 3100 ms: rock-city'
 case "$PILOT_FAULT" in
     match) printf '%s\\n' '2026-12-13T12:00:01Z INFO aetherfall: Game ready' ;;
     error) printf '%s\\n' '2026-12-13T12:00:01Z ERROR bevy_render: pipeline failed' ;;
@@ -108,6 +108,7 @@ class TablePilotWalkTests(unittest.TestCase):
         self.tree = root / "checkout"
         self.base = self.tree / "target/playtest"
         self.base.mkdir(parents=True)
+        (self.tree / "tools").symlink_to(ADAPTER.parent)
         out = root / "job-output"
         out.mkdir()
         factory = root / "df"

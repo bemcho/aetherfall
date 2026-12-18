@@ -131,6 +131,8 @@ class MockWalkTests(unittest.TestCase):
             return walk_mock_ui.main(argv)
 
     def run_command(self, command, **kwargs):
+        if command[0] == "bash":
+            return subprocess.CompletedProcess(command, 0, "--no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound".replace(" ", "\n"))
         self.commands.append(command)
         if command[0] == str(self.walker):
             env = kwargs["env"]
@@ -169,7 +171,7 @@ class MockWalkTests(unittest.TestCase):
     def test_default_walk_uses_fixed_display_and_keeps_independent_evidence(self):
         self.assertEqual(self.invoke(), 0)
         walk, compare = self.commands
-        self.assertEqual(walk[-3:], ["--", "--mock-board", "1"])
+        self.assertEqual(walk[-9:], ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--mock-board", "1"])
         self.assertEqual(walk[walk.index("-t") + 1], "mock-1")
         self.assertEqual(walk[walk.index("-S") + 1], "1600x900")
         self.assertEqual(walk[walk.index("-r") + 1], "Mock ready board=1")
@@ -201,7 +203,7 @@ class MockWalkTests(unittest.TestCase):
             self.assertEqual(self.invoke(2, "--state", "day16", "--inputs", "at:32:45 click:1"), 0)
             self.assertEqual(os.environ[request], "inherited")
         args = self.commands[0]
-        self.assertEqual(args[-3:], ["--", "--mock-board", "2"])
+        self.assertEqual(args[-9:], ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--mock-board", "2"])
         self.assertEqual(args[args.index("-r") + 1], "Mock ready board=2")
         self.assertEqual(self.env[request], "day16")
         steps = args[args.index("-i") + 1].split()

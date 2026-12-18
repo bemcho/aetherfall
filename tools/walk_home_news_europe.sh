@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # M22 news sources walk (R113, M22 Task 9 Step 1). pwq verify supplies the playtest binaries.
 # A new Month opens on one staged cache of World and European feeds. The walk changes "Science news
 # sources" on the Settings Game tab from World to Europe and then to Both, and after each change
@@ -31,12 +33,13 @@ source_sets='world
 europe
 both'
 
-# At 1280x720 the 720x288 panel spans x 280-1000, y 416-704. The layout test
-# walk_home_news_and_europe_hit_the_fixed_controls_and_physorg checks the panel targets.
-tree_wall=930:400       # TreeWall above the panel's top edge
+# At 1280x720 the 720x288 panel spans x 280-1000, y 378-666 above the live hint.
+# Dismiss the digest before picking the wall behind it.
+tree_wall=930:400       # TreeWall behind the digest
+wall_close=280:147      # Restore the News controls after dismissing the digest.
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
-panel_close=934:463     # Close spans about x 892-975, y 441-485
-panel_column=640:590    # NewsScroll spans x 281-999, y 485-679
+panel_close=934:425     # Close spans about x 892-975, y 403-447
+panel_column=640:552    # NewsScroll spans x 281-999, y 447-641
 # The Pause menu is centred in the window (gt_settings dialog.rs). From its top edge: border 1, padding
 # 24, the title 30, gap 22, then five rows of 44 with gaps of 12 (268), and the lower edge's 25. That is
 # 370 px, so it starts 185 above the middle. Settings, the fourth row, is centred 77 + 3 * 56 + 22 = 267
@@ -103,15 +106,17 @@ rm -f -- "$log" "$out/frames.csv" "$out"/home-news-europe-*.png
 # Home opens the World panel as it is entered, and logs it before the start card. Escape closes it,
 # so the next Escape reaches the Pause menu.
 steps='waitlog:Home\snews:\sshown\s:60 waitlog:Home\s0:\sPromptOpened\(StartCard\):15'
-steps="$steps sleep:2 key:Return:0.1 sleep:1 at:$tree_wall drag:1:0:0:0.1 sleep:0.5"
+steps="$steps sleep:2 key:Return:0.1 sleep:1"
 steps="$steps key:Escape:0.1 sleep:0.5"
+steps="$steps at:$tree_wall drag:1:0:0:0.1 sleep:0.5"
+steps="$steps at:$wall_close drag:1:0:0:0.1 sleep:0.5"
 steps="$steps $(open_game_tab) shot:settings-world $(apply_next_set europe) $(read_panel europe)"
 steps="$steps $(open_game_tab) $(apply_next_set both) $(read_panel both)"
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-news-europe -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$steps" -- \
-    --home --new --agent-playtest --no-sound
+    -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    --home --new --agent-playtest
 
 require_text 'Home news: no fetch under --agent-playtest'
 refuse_text 'Home news: fetch'

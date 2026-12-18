@@ -1,0 +1,10 @@
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry><title>Undated</title><link href="https://arxiv.org/abs/3"/>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Stars <b>shine</b></p></div></content>
+  </entry>
+  <entry><title>Dated</title><link href="https://arxiv.org/abs/4"/>
+    <updated>2026-12-09T12:00:00Z</updated>
+    <summary type="html">&lt;b&gt;Ice&lt;/b&gt; &amp;amp; fire</summary>
+    <content>Longer text</content>
+  </entry>
+</feed>

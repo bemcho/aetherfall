@@ -11,7 +11,7 @@ path = "src/bin/af-news.rs"
 
 [dependencies]
 af_cards.workspace = true
-quick-xml.workspace = true
+quick-xml = { workspace = true, features = ["escape-html"] }
 ron.workspace = true
 serde.workspace = true
 url.workspace = true

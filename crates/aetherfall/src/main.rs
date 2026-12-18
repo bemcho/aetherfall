@@ -1,4 +1,4 @@
-use aetherfall::{AetherfallPlugin, GAME_ID, args, mock_ui};
+use aetherfall::{AetherfallPlugin, GAME_ID, mock_ui};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
@@ -22,7 +22,7 @@ fn task_pool_options(cores: usize) -> TaskPoolOptions {
 }
 
 fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
-    let flags = args::parse(&plugin.args)?;
+    let flags = plugin.launch_flags()?;
     let render = RenderPlugin {
         render_creation: gt_gpu::recommended_wgpu_settings().into(),
         ..default()

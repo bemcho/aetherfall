@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 set -eu
 
 tree=${PWQ_TREE:-$PWD}
@@ -26,7 +28,7 @@ capture() {
     for shot do rm -f "$out/$tag-$shot.png"; done
 
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" \
-        -r 'Home shown after' -i "$steps" -- --rock-city
+        -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" --rock-city
 
     # F12 only exits a Match. A successful wait in Home requires ordinary Quit.
     markers=$(sed -nE 's/.*(Agent playtest quit shortcut: F12|Home ready|Game ready)$/\1/p' "$log")

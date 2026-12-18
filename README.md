@@ -48,15 +48,14 @@ These keys work with Pause and Settings closed.
 | F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. Does nothing in the F3 view. |
 | Mouse wheel | Zoom from 40 to 2,400 m. |
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
-| F6 | Toggle the surrounding islands, sky and cloud sea. They start visible with `--rock-city`, and hidden in live Home and its F3 view. |
+| F6 | Toggle the surrounding islands, sky and cloud sea. They start visible in every Home mode unless you use `--no-sky`. |
 | F7 | Toggle the Home overview. |
 | F8 | Toggle the Science Bench. |
 | F9 | Enter Plateau Firefight over Bellwether. Press F9 in the battle to return to the view you left, then press it again to resume the same battle. |
 
 The read-only Home and Science panels share one simulation. Closing
 or switching panels keeps their progress for the current visit. Returning from
-battle resets the panels and restores the original lighting, and with
-`--rock-city` the sky. The battle has its own in-memory session. The battle and
+battle resets the panels and restores the original lighting and sky setting. The battle has its own in-memory session. The battle and
 the `--rock-city` Month start fresh on restart.
 
 [Plateau Firefight](data/scenarios/plateau_firefight.ron) starts with four squads
@@ -181,6 +180,11 @@ position and Focus and follow. Shift + right drag is a fixed gesture.
 
 ## Launch flags
 
+Finished features are enabled by default, including under `--agent-playtest`.
+Saved settings still apply. Walks pin the features they need for stable pictures.
+Reduce Motion suppresses distant lightning. Remove `AETHERFALL_SKY_FLASHES`
+from the environment and drop the old `--show-frame-rate` flag before starting.
+
 | Flag | Effect |
 |---|---|
 | `--home` | Open live Home, as a launch without flags does. |
@@ -197,8 +201,14 @@ position and Focus and follow. Shift + right drag is a fixed gesture.
 | `--speed N` | Set a simulation speed multiplier from 1 to 64. Defaults to 1. |
 | `--fade-rock` | Fade the island decks and rock to reveal their supports. |
 | `--skip-menu` | Start directly in battle. |
-| `--agent-playtest` | Force reduced motion and enable F12 to quit at Home and in battle. |
+| `--agent-playtest` | Enable F12 to quit, log playtest diagnostics and prevent news fetches and browser launches. |
 | `--trace-frames FILE` | Write one CSV row per frame of the state the launch opens: the battle, or Home with `--home`. Without `--home` this flag starts directly in battle. |
+| `--no-sky` | Start each Home visit without the sky. F6 still toggles it. |
+| `--no-sky-flashes` | Disable distant lightning. |
+| `--no-frame-rate` | Hide the frame rate counter. |
+| `--reduce-motion` | Force Reduce Motion for this run. |
+| `--no-edge-pan` | Disable camera panning at screen edges. |
+| `--short-splash` | Dismiss the splash as soon as Home is ready. |
 | `--no-sound` | Disable ambience and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |
 | `--allow-slow-gpu` | Bypass the slow-GPU startup check. |

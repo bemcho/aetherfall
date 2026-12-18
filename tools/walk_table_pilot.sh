@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # Run the same grouped DF verify command on the grey and dressed revisions.
 set -eu
 
@@ -33,13 +34,14 @@ printf '%s\n' 'display.mode = windowed' "display.size = $size" > "$settings"
 # The walker supplies one flag. Start the game itself on the Rock City preview and
 # log its exit so the input script can wait before any walker fallback key.
 cat > "$launcher" <<'SH'
-#!/bin/sh
+#!/usr/bin/env bash
 set -eu
+. "$PWQ_TREE/tools/walk_flags.sh"
 if [ "$#" -ne 1 ] || [ "$1" != --agent-playtest ]; then
     printf '%s\n' 'Expected only the standard walker launch flag' >&2
     exit 2
 fi
-"$PWQ_TREE/target/playtest/aetherfall" --rock-city
+"$PWQ_TREE/target/playtest/aetherfall" "${walk_still_flags[@]}" --rock-city
 printf '%s\n' 'Table pilot Home process exited cleanly'
 SH
 chmod 700 "$launcher"
@@ -62,7 +64,7 @@ waitlog:^Table\spilot\sHome\sprocess\sexited\scleanly$:15'
 printf '%s\n' "Table pilot evidence at $out"
 : > "$started"
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info' \
-    "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Splash closed after' -i "$steps" || {
+    "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home shown after' -i "$steps" || {
     status=$?
     printf '%s\n' "Table pilot walker failed in $out" >&2
     exit "$status"

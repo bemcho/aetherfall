@@ -1,4 +1,7 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$PWQ_TREE/tools/walk_flags.sh"
+walk_omit_flag --reduce-motion
 # Opt-in grouped DF verify command: sh "$PWQ_TREE/tools/walk_dialog_motion.sh"
 set -eu
 
@@ -67,7 +70,7 @@ if [ "${0##*/}" = launch-dialog-motion ]; then
     export XDG_RUNTIME_DIR="$out/runtime"
     printf '%s\n' "U025 ordinary launch on $DISPLAY with $settings"
     # Keep the child in the walker's session for window discovery and cleanup.
-    "$binary" --rock-city || exit "$?"
+    "$binary" "${walk_still_flags[@]}" --rock-city || exit "$?"
     printf '%s\n' "$clean_exit"
     exit 0
 fi
@@ -115,7 +118,7 @@ capture() {
         trap 'rm -f -- "$launcher"' 0
         export AF_DIALOG_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"
         "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" \
-            -r 'Splash closed after' -i "$wait_for_surface $steps $wait_for_exit"
+            -r 'Home shown after' -i "$wait_for_surface $steps $wait_for_exit"
     ) || {
         status=$?
         printf '%s\n' "Motion walker failed ($status) in $out" >&2

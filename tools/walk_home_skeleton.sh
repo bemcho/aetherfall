@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # M9 Home skeleton walk. pwq verify supplies the existing playtest binaries.
 set -eu
 export LC_ALL=C
@@ -193,7 +195,7 @@ steps='
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-skeleton -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$steps" "$@" -- --home --new --age-seed 1 --home-debug \
+    -r 'Home shown after' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" --home --new --age-seed 1 --home-debug \
     --home-save "$out/save.ron" ||
     fail "Dark Factory walk failed"
 

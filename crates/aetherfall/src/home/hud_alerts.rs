@@ -3,7 +3,7 @@
 //!
 //! The panel is built for the kind of selection it shows and rebuilt when that kind changes; its
 //! lines are written from the model, one filtered query per marker. The bar is rebuilt whenever
-//! the alert list changes, because `widgets::button` writes an alert's words as its face.
+//! the alert list changes, because `widgets::alert_button` writes an alert's words as its face.
 
 use af_cards::use_row::Measure;
 use af_home::{
@@ -28,7 +28,7 @@ use crate::{
     Action, AppState,
     driver::LookAt,
     pause::pause_closed,
-    ui_theme::{SURFACE_BORDER_PX, UiFont, UiTheme},
+    ui_theme::{ACTION_GAP_PX, SURFACE_BORDER_PX, UiFont, UiTheme},
     widgets::{self, Corner, Draggable, WindowHeader},
 };
 
@@ -131,11 +131,21 @@ struct BenchBar;
 
 /// The alerts bar's surface.
 #[derive(Component)]
-struct AlertsBar;
+pub(super) struct AlertsBar;
+
+#[derive(Component)]
+pub(super) struct Notification;
+
+#[derive(Component)]
+struct NotificationText;
 
 /// Register the selection panel, the alerts bar and the Tab key that cycles the alerts.
 pub(crate) fn add(app: &mut App) {
     app.init_resource::<HomeAlerts>()
+        .add_systems(
+            PostUpdate,
+            update_notification.before(bevy::ui::UiSystems::Layout),
+        )
         .add_systems(
             Update,
             (
@@ -243,12 +253,24 @@ fn on_alert_click(
     }
 }
 
+fn update_notification(
+    alerts: Res<HomeAlerts>,
+    mut labels: Query<&mut Text, With<NotificationText>>,
+) {
+    if alerts.is_changed()
+        && let Some(line) = alerts.0.notification()
+    {
+        sync_text(&line, &mut labels);
+    }
+}
+
 /// Spawn the bar with one button per alert, or drop it when no alert is left.
 fn sync_alerts_bar(
     mut commands: Commands,
     theme: Res<UiTheme>,
     alerts: Res<HomeAlerts>,
     bars: Query<Entity, With<AlertsBar>>,
+    notifications: Query<Entity, With<Notification>>,
     mut shown: Local<Vec<Alert>>,
 ) {
     // Keyed on the list, not the resource: Tab moves the cursor through `ResMut`, and a rebuild
@@ -261,17 +283,44 @@ fn sync_alerts_bar(
     }
     shown.clear();
     shown.extend_from_slice(list);
-    for bar in &bars {
+    for bar in bars.iter().chain(notifications.iter()) {
         commands.entity(bar).despawn();
     }
     if !wanted {
         return;
     }
+    commands.spawn((
+        HomeHud,
+        DespawnOnExit(AppState::Home),
+        Notification,
+        GlobalZIndex(widgets::MODAL_LAYER + 1),
+        widgets::chip_at(
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(widgets::PANEL_MARGIN_PX),
+                bottom: px(widgets::PANEL_MARGIN_PX),
+                height: px(live_key_hint_height_px().ceil()),
+                ..default()
+            },
+            (
+                NotificationText,
+                widgets::label(
+                    &theme,
+                    alerts.0.notification().unwrap(),
+                    widgets::SMALL_TEXT_PX,
+                    UiFont::BodyMedium,
+                    UiTheme::PRIMARY_TEXT,
+                ),
+            ),
+        ),
+    ));
     commands
         .spawn((
             HomeHud,
             DespawnOnExit(AppState::Home),
             AlertsBar,
+            widgets::DragBounds::default(),
+            bevy::ui_widgets::ScrollArea,
             widgets::panel(Corner::AboveStrip),
             Draggable("alerts"),
             // The bar has no title, so the face around its buttons takes hold of it.
@@ -281,7 +330,7 @@ fn sync_alerts_bar(
             for (index, alert) in list.iter().enumerate() {
                 bar.spawn((
                     HomeHud,
-                    widgets::button(&theme, alert.text.clone(), AlertButton(index)),
+                    widgets::alert_button(&theme, &alert.text, AlertButton(index)),
                     AlertText,
                 ))
                 .observe(on_alert_click);
@@ -345,13 +394,13 @@ fn panel_node() -> Node {
 
 /// The panel's bottom offset: the live key hint's own margin and height, then one more margin as
 /// the gap, so the panel stands clear of the hint that shares its corner.
-fn panel_bottom_px() -> f32 {
+pub(super) fn panel_bottom_px() -> f32 {
     widgets::PANEL_MARGIN_PX + live_key_hint_height_px() + widgets::PANEL_MARGIN_PX
 }
 
 /// The live key hint chip's height: one small-text line at Bevy's default line height inside the
 /// chip padding and surface border, top and bottom (13 × 1.2 + 4 + 4 + 1 + 1 = 25.6 px).
-fn live_key_hint_height_px() -> f32 {
+pub(super) fn live_key_hint_height_px() -> f32 {
     let padding = widgets::CHIP_PADDING;
     one_line_px(widgets::SMALL_TEXT_PX)
         + pixels(padding.top)
@@ -461,7 +510,14 @@ fn spawn_bench_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &Ho
         secondary,
     ));
     panel
-        .spawn((HomeHud, widgets::row()))
+        .spawn((
+            HomeHud,
+            Node {
+                margin: UiRect::top(px(ACTION_GAP_PX - PANEL_GAP_PX)),
+                ..widgets::action_row()
+            },
+            Pickable::IGNORE,
+        ))
         .with_children(|buttons| {
             buttons
                 .spawn((

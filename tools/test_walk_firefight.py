@@ -379,7 +379,7 @@ class FirefightWalkTests(unittest.TestCase):
             args[12].split(),
         )
         self.assertEqual(
-            ["-T", "60", "--", "--skip-menu", "--seat", "west", "--seed", "1", "--speed", "2",
+            ["-T", "60", "--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--skip-menu", "--seat", "west", "--seed", "1", "--speed", "2",
              "--scenario", str(SCENARIO), "--record", str(self.out / "firefight.log"),
              "--script", f"0 look -291 0 260; 100 cmd east {FIRST_WAVE}; 900 cmd east {SECOND_WAVE}"],
             args[13:],

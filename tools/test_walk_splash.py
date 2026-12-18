@@ -26,7 +26,7 @@ class SplashTiming(unittest.TestCase):
         fade_at = datetime(2026, 12, 18, 11, 7, 31, 480452, tzinfo=timezone.utc).timestamp()
         with tempfile.TemporaryDirectory() as directory:
             shot, log = Path(directory, "shot.png"), Path(directory, "start.log")
-            shot.write_bytes(b"")
+            Image.new("RGB", (2, 2), "white").save(shot)
             cases = [
                 # log, shot written relative to the fade, expected exit status
                 (fade, -0.9, 0),
@@ -42,6 +42,42 @@ class SplashTiming(unittest.TestCase):
                         input=late_check, text=True, capture_output=True,
                     )
                     self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_first_shot_retries_black_once_on_the_same_turn(self):
+        walk = Path(__file__).with_name("walk_splash.sh").read_text()
+        functions = walk[walk.index("keep_turn() {"):walk.index("start() {")]
+        script = """
+set -eu
+out=$1
+tag=test
+turn="$out/turn"
+kept_turn="$out/kept"
+fail() { echo "$*" >&2; exit 1; }
+""" + functions + """
+start() {
+    cat "$turn"
+    echo next > "$turn"
+    cp "$out/$attempt.png" "$out/$tag-$1.png"
+    echo '2099-01-01T00:00:00Z Splash fading' > "$out/$1.log"
+}
+capture rock-city 1920x1080
+"""
+        retry = "First rock-city shot was black (window not yet presented); running this start once more"
+        for first, second, starts, status in [(0, 9, 2, 0), (8, 0, 2, 1), (9, 0, 1, 0)]:
+            with self.subTest(first=first, second=second), tempfile.TemporaryDirectory() as out:
+                Path(out, "turn").write_text("rock-city\n")
+                for attempt, peak in enumerate((first, second), 1):
+                    image = Image.new("RGB", (2, 2))
+                    image.putpixel((1, 1), (0, 0, peak))
+                    image.save(Path(out, f"{attempt}.png"))
+                result = subprocess.run(
+                    ["bash", "-c", script, "test", out], text=True, capture_output=True,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout.splitlines().count("rock-city"), starts)
+                self.assertEqual(result.stdout.count(retry), starts - 1)
+                if status:
+                    self.assertIn("was black (window not yet presented), twice", result.stderr)
 
     def test_skip_waits_for_picture_and_home(self):
         walk = Path(__file__).with_name("walk_splash.sh").read_text()

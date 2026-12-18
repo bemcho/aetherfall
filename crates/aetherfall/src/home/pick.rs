@@ -1,7 +1,13 @@
 //! Ray and footprint queries, selection, and Stop actions for the Table.
 
 use af_home::{command::HomeAction, ids::BenchId};
-use bevy::prelude::Resource;
+#[cfg(test)]
+use bevy::math::{Dir3, Vec3};
+use bevy::{
+    math::Vec3A,
+    prelude::Resource,
+    shape::{Aabb3d, Ray3d, RayCast3d},
+};
 
 use super::layout::{Place, TableLayout};
 
@@ -21,24 +27,25 @@ pub struct HomeSelection {
 }
 
 impl HomeSelection {
-    /// Apply a primary gesture. `project_at` gives the Table point under a screen point at an
-    /// altitude, and each Place is asked for at the altitude of its own foot.
-    /// A missed click clears selection. An incomplete drag projection leaves it intact.
+    /// Apply a primary gesture. `ray_at` gives the ray from the eye through a screen point.
+    /// A click selects the Place whose box that ray enters first among `solids`; a drag lays its
+    /// corners on the Table at the altitude of each hall's foot. A missed click clears selection.
+    /// An incomplete drag projection leaves it intact.
     pub fn apply_gesture(
         &mut self,
-        layout: &TableLayout,
+        solids: TableSolids,
         press: (f32, f32),
         release: (f32, f32),
         replaying: bool,
         consumed: bool,
-        mut project_at: impl FnMut((f32, f32), f32) -> Option<(f32, f32)>,
+        mut ray_at: impl FnMut((f32, f32)) -> Option<Ray3d>,
     ) {
         if replaying || consumed {
             return;
         }
 
         if is_click(press, release) {
-            self.place = place_under_pointer(layout, |alt_m| project_at(release, alt_m));
+            self.place = ray_at(release).and_then(|ray| solids.place_under(ray));
             self.benches.clear();
             if let Some(Place::BenchHall(bench)) = self.place {
                 self.benches.push(bench);
@@ -46,12 +53,13 @@ impl HomeSelection {
             return;
         }
 
-        let screen_corners = [press, (release.0, press.1), release, (press.0, release.1)];
+        let corner_rays =
+            [press, (release.0, press.1), release, (press.0, release.1)].map(&mut ray_at);
         let corners_at = |alt_m| {
-            let [a, b, c, d] = screen_corners.map(|corner| project_at(corner, alt_m));
+            let [a, b, c, d] = corner_rays.map(|ray| table_point_on_ray(ray?, alt_m));
             Some([a?, b?, c?, d?])
         };
-        if let Some(benches) = benches_in_box(layout, corners_at) {
+        if let Some(benches) = benches_in_box(solids.layout, corners_at) {
             self.place = None;
             self.benches = benches;
         }
@@ -90,22 +98,102 @@ pub fn table_point(origin: [f32; 3], dir: [f32; 3], alt_m: f32) -> Option<(f32, 
     (hit.0.is_finite() && hit.1.is_finite()).then_some(hit)
 }
 
-/// The Place whose footprint is under the pointer at the altitude of its own foot. `point_at`
-/// gives the Table point under the pointer at an altitude. Where the pointer passes over one Place
-/// to a lower one, it meets the higher one first.
-pub fn place_under_pointer(
-    layout: &TableLayout,
-    mut point_at: impl FnMut(f32) -> Option<(f32, f32)>,
-) -> Option<Place> {
-    layout
-        .places
-        .iter()
-        .filter(|box_| {
-            point_at(layout.foot_alt_m(box_)).and_then(|point| place_at(layout, point))
-                == Some(box_.place)
-        })
-        .max_by_key(|box_| box_.foot_cm)
-        .map(|box_| box_.place)
+fn table_point_on_ray(ray: Ray3d, alt_m: f32) -> Option<(f32, f32)> {
+    table_point(ray.origin.to_array(), ray.direction.to_array(), alt_m)
+}
+
+/// What a box along the pointer's ray stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Solid {
+    /// The sealed case Long Count's proof leaves at Bench 1's hall.
+    SealedCase,
+    Place(Place),
+    /// An ordinary house: it hides what stands behind it and is no Place.
+    House,
+}
+
+impl Solid {
+    /// Where the ray enters two boxes at once, as on a shared wall, the lower rank wins: the case
+    /// before the hall it stands at, a hall before any other Place, a Place before a house.
+    fn tie_rank(self) -> u8 {
+        match self {
+            Self::SealedCase => 0,
+            Self::Place(Place::BenchHall(_)) => 1,
+            Self::Place(_) => 2,
+            Self::House => 3,
+        }
+    }
+}
+
+/// What a click on the Table can meet: the Places and the houses of `layout`, from each foot to
+/// each roof, and the sealed case where it is drawn. Selection and the Tender card both ask here.
+#[derive(Clone, Copy)]
+pub struct TableSolids<'a> {
+    pub layout: &'a TableLayout,
+    /// The drawn case's box, at Bench 1's hall or at the Vault door; `None` before Long Count's
+    /// proof.
+    pub case: Option<Aabb3d>,
+}
+
+impl<'a> TableSolids<'a> {
+    fn boxes(self) -> impl Iterator<Item = (Solid, Aabb3d)> + 'a {
+        let buildings = self.layout.roofs().map(|roof| {
+            let solid = roof.place.map_or(Solid::House, Solid::Place);
+            (solid, roof.bounds())
+        });
+        let case = self.case.map(|bounds| (Solid::SealedCase, bounds));
+        buildings.chain(case)
+    }
+
+    /// The solid whose box `ray` enters first; ties go by `Solid::tie_rank`, then by list order.
+    pub fn first_under(self, ray: Ray3d) -> Option<Solid> {
+        let ranked = self
+            .boxes()
+            .enumerate()
+            .map(|(order, (solid, bounds))| ((solid.tie_rank(), order, solid), bounds));
+        solid_under(ray, ranked).map(|(.., solid)| solid)
+    }
+
+    /// The Place whose box the ray from the eye through the pointer enters first. A house or the
+    /// case in front of a Place takes the click, and nothing is selected.
+    pub fn place_under(self, ray: Ray3d) -> Option<Place> {
+        match self.first_under(ray)? {
+            Solid::Place(place) => Some(place),
+            Solid::SealedCase | Solid::House => None,
+        }
+    }
+}
+
+// R-FIRST-HIT: replace with gt_select::first_hit at the next template PIN bump.
+/// The key of the box `ray` enters first, the lowest key on a tie. A ray that starts inside a box
+/// enters it at once.
+pub fn solid_under<K: Copy + Ord>(
+    ray: Ray3d,
+    boxes: impl IntoIterator<Item = (K, Aabb3d)>,
+) -> Option<K> {
+    let cast = RayCast3d::from_ray(ray, f32::INFINITY);
+    let entries = boxes.into_iter().filter_map(|(key, bounds)| {
+        let distance = cast.aabb_intersection_at(&slabs_without_nan(ray, bounds)?)?;
+        Some((key, distance))
+    });
+    gt_select::pick(entries)
+}
+
+/// Bevy's ray-box test multiplies by 1/direction: on an axis the ray does not move along, a start
+/// exactly on a face gives 0 x inf = NaN, and the NaN can win its min/max and turn a miss into a
+/// hit. Such an axis is decided here instead: the ray runs inside the box's slab (faces included)
+/// or misses the box, and an inside slab is made endless so the test sees no NaN.
+fn slabs_without_nan(ray: Ray3d, bounds: Aabb3d) -> Option<Aabb3d> {
+    let parallel = Vec3A::from(ray.direction.as_vec3()).cmpeq(Vec3A::ZERO);
+    let origin = Vec3A::from(ray.origin);
+    let inside = origin.cmpge(bounds.min) & origin.cmple(bounds.max);
+    if (parallel & !inside).any() {
+        return None;
+    }
+    Some(Aabb3d {
+        min: Vec3A::select(parallel, Vec3A::NEG_INFINITY, bounds.min),
+        max: Vec3A::select(parallel, Vec3A::INFINITY, bounds.max),
+    })
 }
 
 /// The Benches whose hall centres lie in a drag box, in layout order. `corners_at` lays the box's
@@ -127,7 +215,9 @@ fn benches_in_box(
     Some(benches)
 }
 
-/// Pick a footprint including its edges. Halls take precedence, with ties in layout order.
+/// Pick a footprint including its edges. Halls take precedence, with ties in layout order. Only
+/// the Watch Stair's staged click rule (`watch.rs`) still picks by footprint.
+#[cfg(test)]
 pub fn place_at(layout: &TableLayout, (x, y): (f32, f32)) -> Option<Place> {
     layout
         .places
@@ -174,17 +264,45 @@ pub fn places_in_box(layout: &TableLayout, corners: [(f32, f32); 4]) -> Vec<Plac
         .collect()
 }
 
+/// A ray from straight above a Table point (east, south).
+#[cfg(test)]
+pub(super) fn straight_down((east, south): (f32, f32)) -> Ray3d {
+    Ray3d::new(Vec3::new(east, 2_000.0, south), Dir3::NEG_Y)
+}
+
+/// The ray from `eye` through `target`.
+#[cfg(test)]
+pub(super) fn ray_toward(eye: Vec3, target: Vec3) -> Ray3d {
+    let direction = Dir3::new(target - eye).expect("the target is not the eye");
+    Ray3d::new(eye, direction)
+}
+
 #[cfg(test)]
 mod tests {
     use af_home::{command::HomeAction, ids::BenchId};
+    use bevy::math::Vec3;
 
     use super::{
-        HomeSelection, is_click, place_at, place_under_pointer, places_in_box, table_point,
+        HomeSelection, TableSolids, is_click, place_at, places_in_box, ray_toward, solid_under,
+        straight_down, table_point, table_point_on_ray,
     };
-    use crate::home::layout::{Place, TableLayout, builtin_table};
+    use crate::home::{
+        layout::{Place, TableLayout, builtin_table},
+        scene::{CaseSpot, case_bounds, case_point},
+    };
+
+    /// The Table with no case drawn, as before Long Count's proof.
+    fn without_the_case(layout: &TableLayout) -> TableSolids<'_> {
+        TableSolids { layout, case: None }
+    }
+
+    fn place_under_ray(layout: &TableLayout, ray: bevy::shape::Ray3d) -> Option<Place> {
+        without_the_case(layout).place_under(ray)
+    }
 
     impl HomeSelection {
-        /// A gesture whose screen points lie over the same Table points at every altitude.
+        /// A gesture whose screen points are seen from straight above the Table points `project`
+        /// gives.
         fn select_gesture(
             &mut self,
             layout: &TableLayout,
@@ -194,8 +312,9 @@ mod tests {
             consumed: bool,
             mut project: impl FnMut((f32, f32)) -> Option<(f32, f32)>,
         ) {
-            self.apply_gesture(layout, press, release, replaying, consumed, |point, _| {
-                project(point)
+            let solids = without_the_case(layout);
+            self.apply_gesture(solids, press, release, replaying, consumed, |point| {
+                project(point).map(straight_down)
             });
         }
     }
@@ -210,53 +329,181 @@ mod tests {
         layout
     }
 
+    // The Weigh House's box reaches from 20 m west to 100 m east, from 100 m to 20 m north and from
+    // 1,600 m to 1,640 m up.
+
     #[test]
-    fn a_click_on_a_place_raised_by_10_m_hits_it_where_the_flat_deck_would_miss_it() {
-        let raised = table_with_raised(&[Place::Vault]);
-        let flat = builtin_table();
-        // Seen from the south at 45 degrees. The Vault reaches from 205 m to 255 m south.
-        let place_seen = |layout: &TableLayout, south_at_1600_m: f32| {
-            let origin = [-330.0, 1_700.0, south_at_1600_m + 100.0];
-            place_under_pointer(layout, |alt_m| {
-                table_point(origin, [0.0, -1.0, -1.0], alt_m)
-            })
-        };
-        assert_eq!(place_seen(&raised, 200.0), Some(Place::Vault));
-        assert_eq!(place_seen(&flat, 200.0), None);
-        assert_eq!(place_seen(&raised, 250.0), None);
-        assert_eq!(place_seen(&flat, 250.0), Some(Place::Vault));
+    fn a_click_on_a_roof_selects_its_building() {
+        let layout = builtin_table();
+        let ray = straight_down((40.0, -60.0));
+        assert_eq!(place_under_ray(&layout, ray), Some(Place::WeighHouse));
     }
 
     #[test]
-    fn the_pointer_meets_a_raised_place_before_the_lower_one_behind_it() {
-        let hall = Place::BenchHall(BenchId(0));
-        let point_at = |alt_m| table_point([-18.0, 1_611.0, 303.0], [0.0, -1.0, -33.0], alt_m);
-        assert_eq!(point_at(1_610.0), Some((-18.0, 270.0)));
-        assert_eq!(point_at(1_600.0), Some((-18.0, -60.0)));
+    fn a_click_high_on_a_wall_selects_its_building_not_the_ground_far_behind_it() {
+        let layout = builtin_table();
+        // A shallow ray meets the south wall 4 m below the roof and the deck 360 m further north.
+        let ray = ray_toward(
+            Vec3::new(40.0, 1_646.0, 80.0),
+            Vec3::new(40.0, 1_636.0, -20.0),
+        );
+        let ground = table_point_on_ray(ray, 1_600.0).unwrap();
+        assert!(ground.1 < -370.0, "{ground:?}");
+        assert_eq!(place_at(&layout, ground), None);
+        assert_eq!(place_under_ray(&layout, ray), Some(Place::WeighHouse));
+    }
+
+    #[test]
+    fn a_click_just_above_a_walls_foot_selects_the_building_and_half_a_metre_before_it_nothing() {
+        let layout = builtin_table();
+        let eye = Vec3::new(40.0, 1_700.0, 80.0);
+        let above_the_foot = ray_toward(eye, Vec3::new(40.0, 1_600.5, -20.0));
+        let before_the_foot = ray_toward(eye, Vec3::new(40.0, 1_600.0, -19.5));
         assert_eq!(
-            place_under_pointer(&builtin_table(), point_at),
+            place_under_ray(&layout, above_the_foot),
             Some(Place::WeighHouse)
         );
+        assert_eq!(place_under_ray(&layout, before_the_foot), None);
+    }
+
+    #[test]
+    fn of_two_buildings_on_the_ray_the_nearer_one_takes_the_click() {
+        let layout = builtin_table();
+        // A level ray at 1,610 m through both halls, 270 m south.
+        let from_east = ray_toward(
+            Vec3::new(400.0, 1_610.0, 270.0),
+            Vec3::new(0.0, 1_610.0, 270.0),
+        );
+        let from_west = ray_toward(
+            Vec3::new(-400.0, 1_610.0, 270.0),
+            Vec3::new(0.0, 1_610.0, 270.0),
+        );
         assert_eq!(
-            place_under_pointer(&table_with_raised(&[hall]), point_at),
+            place_under_ray(&layout, from_east),
+            Some(Place::BenchHall(BenchId(1)))
+        );
+        assert_eq!(
+            place_under_ray(&layout, from_west),
+            Some(Place::BenchHall(BenchId(0)))
+        );
+    }
+
+    #[test]
+    fn a_house_in_front_of_a_place_takes_the_click_and_selects_nothing() {
+        let layout = builtin_table();
+        // The 10 m house at (-180, 160) stands south of the 30 m Tally Wall at (-180, 40).
+        let level = |altitude| {
+            ray_toward(
+                Vec3::new(-180.0, altitude, 300.0),
+                Vec3::new(-180.0, altitude, 0.0),
+            )
+        };
+        assert_eq!(place_under_ray(&layout, level(1_605.0)), None);
+        assert_eq!(
+            place_under_ray(&layout, level(1_615.0)),
+            Some(Place::TallyWall)
+        );
+    }
+
+    #[test]
+    fn an_eye_40_m_beside_a_wall_hits_its_box_though_part_of_the_box_lies_behind_the_rays_start() {
+        let layout = builtin_table();
+        // A hand-placed eye 40 m east of the Weigh House's east wall, level with the middle of the
+        // house; the click ray runs north along the wall, so the house's south-east foot lies
+        // behind the ray's start. This is no camera orbit: it proves only that a box reaching
+        // behind the ray's start is still entered where the ray meets it.
+        let eye = Vec3::new(140.0, 1_620.0, -60.0);
+        let on_the_wall = Vec3::new(100.0, 1_630.0, -99.0);
+        let look = on_the_wall - eye;
+        assert!(look.dot(Vec3::new(100.0, 1_600.0, -20.0) - eye) < 0.0);
+        assert_eq!(
+            place_under_ray(&layout, ray_toward(eye, on_the_wall)),
+            Some(Place::WeighHouse)
+        );
+        let past_the_corner = Vec3::new(100.0, 1_630.0, -101.0);
+        assert_eq!(
+            place_under_ray(&layout, ray_toward(eye, past_the_corner)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_place_raised_by_10_m_is_hit_at_its_real_height() {
+        let hall = Place::BenchHall(BenchId(0));
+        // A level ray from the south at 1,630 m, over the flat hall's roof at 1,624 m.
+        let ray = ray_toward(
+            Vec3::new(-60.0, 1_630.0, 400.0),
+            Vec3::new(-60.0, 1_630.0, 0.0),
+        );
+        assert_eq!(place_under_ray(&builtin_table(), ray), None);
+        assert_eq!(
+            place_under_ray(&table_with_raised(&[hall]), ray),
             Some(hall)
         );
     }
 
     #[test]
+    fn a_ray_along_a_face_plane_misses_a_box_it_does_not_cross() {
+        let hall = Place::BenchHall(BenchId(0));
+        // The hall reaches from 105 m to 15 m west and from 240 m to 300 m south. Both rays run
+        // straight down in the plane of its south face; only the second one runs over the hall.
+        let bounds = builtin_table()
+            .roofs()
+            .find(|roof| roof.place == Some(hall))
+            .unwrap()
+            .bounds();
+        let beside = straight_down((0.0, 300.0));
+        let over = straight_down((-60.0, 300.0));
+        assert_eq!(solid_under(beside, [(hall, bounds)]), None);
+        assert_eq!(solid_under(over, [(hall, bounds)]), Some(hall));
+    }
+
+    #[test]
+    fn a_click_through_the_cases_front_selects_nothing_behind_it_at_the_hall_or_the_vault_door() {
+        let layout = builtin_table();
+        // At the hall the case stands before the hall's south face (before the Tender prompt
+        // opens as while it is open); once a Tender is filed it stands before the Vault's.
+        for (spot, behind) in [
+            (CaseSpot::BenchHall, Place::BenchHall(BenchId(0))),
+            (CaseSpot::VaultDoor, Place::Vault),
+        ] {
+            let case = case_bounds(case_point(&layout, spot));
+            let middle = Vec3::from((case.min + case.max) * 0.5);
+            // A level ray from 1 m south of the case's front, through its middle to the north.
+            let eye = Vec3::new(middle.x, middle.y, case.max.z + 1.0);
+            let click = |case| {
+                let mut selection = HomeSelection::default();
+                let solids = TableSolids {
+                    layout: &layout,
+                    case,
+                };
+                let ray = ray_toward(eye, middle);
+                selection
+                    .apply_gesture(solids, (0.0, 0.0), (0.0, 0.0), false, false, |_| Some(ray));
+                selection.place
+            };
+            assert_eq!(click(None), Some(behind), "{spot:?}");
+            assert_eq!(click(Some(case)), None, "{spot:?}");
+        }
+    }
+
+    #[test]
     fn a_drag_box_takes_each_hall_at_its_own_height() {
         let halls = [BenchId(0), BenchId(1)];
-        // Screen points are the Table points at 1,600 m. Seen from the south at 45 degrees, they
-        // lie 10 m further south at 1,610 m. Both hall centres are 270 m south.
+        // Seen from the south at 45 degrees, a screen point (east, south) lies over that Table
+        // point at 1,600 m and 10 m further south at 1,610 m. Both hall centres are 270 m south.
         let boxed = |layout: &TableLayout, [north, south]: [f32; 2]| {
             let mut selection = HomeSelection::default();
             selection.apply_gesture(
-                layout,
+                without_the_case(layout),
                 (-100.0, north),
                 (200.0, south),
                 false,
                 false,
-                |(east, south), alt_m| Some((east, south + alt_m - 1_600.0)),
+                |(east, south)| {
+                    let eye = Vec3::new(east, 1_700.0, south + 100.0);
+                    Some(ray_toward(eye, Vec3::new(east, 1_600.0, south)))
+                },
             );
             selection.benches
         };

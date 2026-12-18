@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # M17 event walk (R118, M17 Task 5). pwq verify supplies the playtest binary. Two runs, at 1280x720
 # and at 720x400, each continue a scratch copy of the staged save say_people_win (day 16, the Say
 # waiting) and play at 3x to the dawn of day 19, which opens the Proof Hall's card. The card must hold
@@ -70,8 +72,8 @@ play() {
 
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "${width}x${height}" \
-        -r 'Home shown after' -f -i "$steps" -- \
-        --home --continue --home-save "$save" --speed 4 --no-sound
+        -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+        --home --continue --home-save "$save" --speed 4
 
     require_text "$log" "Home 3601: loaded $save hash "
     require_text "$log" "Home 4320: EventOpened { id: \"$event\" }"

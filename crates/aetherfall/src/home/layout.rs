@@ -5,6 +5,7 @@ use af_home::{
     time::{Day, HomeTick, dawn_of},
 };
 use af_sim::ids::{Faction, IslandId};
+use bevy::{math::Vec3, shape::Aabb3d};
 use gt_camera::Orbit;
 use serde::{Deserialize, Deserializer, de::Error as _};
 use std::{
@@ -17,7 +18,7 @@ use std::{
 use super::{
     crowd::{Streets, TICKS_PER_PHASE, WalkerRules},
     ground::StreetGrid,
-    walkers::life::{LifeRules, play_spots},
+    walkers::life::{LifeRules, MIN_STAGE_M, play_spots},
 };
 use crate::{camera, pick::DeckRect};
 
@@ -412,6 +413,8 @@ impl Footprint {
 
 /// The top of a building.
 pub struct Roof {
+    /// The Place the building is, or `None` for an ordinary house.
+    pub place: Option<Place>,
     footprint: Footprint,
     pub foot_alt_m: f32,
     pub alt_m: f32,
@@ -421,6 +424,16 @@ impl Roof {
     /// How far outside the building's walls a point is, or 0 over it.
     pub fn outside_m(&self, point_m: [f32; 2]) -> f32 {
         self.footprint.outside_m(point_m)
+    }
+
+    /// The building's box from its foot to its roof, world X east, Y up and Z south.
+    pub fn bounds(&self) -> Aabb3d {
+        let [min, max] = [self.footprint.min, self.footprint.max]
+            .map(|corner| corner.map(|doubled_m| doubled_m as f32 * 0.5));
+        Aabb3d::from_min_max(
+            Vec3::new(min[0], self.foot_alt_m, min[1]),
+            Vec3::new(max[0], self.alt_m, max[1]),
+        )
     }
 }
 
@@ -450,21 +463,22 @@ impl TableLayout {
 
     /// The roofs of the Places and the window boxes. Whatever needs the city's height reads it here.
     pub fn roofs(&self) -> impl Iterator<Item = Roof> {
-        let places = self
-            .places
-            .iter()
-            .map(|box_| (box_.centre_m, box_.size_m, self.foot_alt_m(box_)));
+        let places = self.places.iter().map(|box_| {
+            let foot_alt_m = self.foot_alt_m(box_);
+            (Some(box_.place), box_.centre_m, box_.size_m, foot_alt_m)
+        });
         let windows = self.window_boxes.iter().map(|&centre_m| {
             let foot_alt_m = self.ground_height_m(centre_m.map(|metres| metres as f32));
-            (centre_m, self.window_box_size_m, foot_alt_m)
+            (None, centre_m, self.window_box_size_m, foot_alt_m)
         });
-        places
-            .chain(windows)
-            .map(|(centre_m, [width, depth, height], foot_alt_m)| Roof {
+        places.chain(windows).map(
+            |(place, centre_m, [width, depth, height], foot_alt_m)| Roof {
+                place,
                 footprint: Footprint::centred(centre_m, [width, depth]),
                 foot_alt_m,
                 alt_m: foot_alt_m + height as f32,
-            })
+            },
+        )
     }
 
     /// The prop `table.ron` gives the use `use_id`; loading checks every slice use has one.
@@ -758,14 +772,18 @@ impl TableLayout {
         let life = &self.walkers.life;
         let LifeRules {
             heights,
+            build_pm,
+            build_share_pm,
             trips,
             activities,
             talk,
             ..
         } = life;
+        let build_shares_pm = build_share_pm.in_order();
         for (field, sizes) in [
             ("household_size_pm", life.household_size_pm.as_slice()),
             ("group_size_pm", life.group_size_pm.as_slice()),
+            ("build_share_pm", build_shares_pm.as_slice()),
         ] {
             if sizes.iter().map(|&share| u32::from(share)).sum::<u32>() != 1_000 {
                 return Err(table_error(
@@ -774,8 +792,8 @@ impl TableLayout {
                 ));
             }
         }
+        require_positive(&[("walkers.life.people_scale", life.people_scale)])?;
         for (field, share_pm) in [
-            ("heights.tall_pm", heights.tall_pm),
             ("child_pm", life.child_pm),
             ("dog_pm", life.dog_pm),
             ("mixed_party_pm", life.mixed_party_pm),
@@ -793,14 +811,13 @@ impl TableLayout {
                 "must leave a share of the trips to the streets",
             ));
         }
-        let [shortest_cm, median_cm, tallest_cm] = heights.adult_cm;
         for (field, range) in [
-            ("heights.adult_cm", [shortest_cm, median_cm]),
-            ("heights.adult_cm", [median_cm, tallest_cm]),
-            ("heights.tall_cm", [tallest_cm, heights.tall_cm[0]]),
-            ("heights.tall_cm", heights.tall_cm),
+            ("heights.adult_cm", heights.adult_cm),
             ("heights.child_cm", heights.child_cm),
             ("heights.dog_cm", heights.dog_cm),
+            ("build_pm.slim", build_pm.slim),
+            ("build_pm.usual", build_pm.usual),
+            ("build_pm.broad", build_pm.broad),
             ("trips.pause_s", trips.pause_s),
             ("activities.stand_s", activities.stand_s),
             ("activities.greet_s", activities.greet_s),
@@ -817,6 +834,22 @@ impl TableLayout {
         }
         if life.child_near_m == 0 {
             return Err(table_error("walkers.life.child_near_m", "must be positive"));
+        }
+        if life.lag_m() >= MIN_STAGE_M {
+            return Err(table_error(
+                "walkers.life.trips.lag_cm",
+                format!(
+                    "times walkers.life.people_scale must stay under the shortest stage, \
+                     {MIN_STAGE_M} m, so a whole file is on its way before its first row waits"
+                ),
+            ));
+        }
+        let [slim, usual, broad] = build_pm.in_order();
+        if slim[1] > usual[0] || usual[1] > broad[0] {
+            return Err(table_error(
+                "walkers.life.build_pm",
+                "slim, usual and broad must rise without overlapping",
+            ));
         }
         Ok(())
     }
@@ -2378,8 +2411,8 @@ mod tests {
     fn the_builtin_table_has_the_m17_walkers() {
         let rules = builtin_table().walkers;
         assert_eq!((rules.count, rules.per_hall), (200, 12)); // V2 L1529, L1524
-        assert!((rules.speed_m_s() - 1.4).abs() < 1e-6);
-        assert_eq!((rules.ramp_ticks, rules.hall_loop_offset_m), (20, 4));
+        assert_eq!(rules.speed_cm_s, 140);
+        assert_eq!((rules.ramp_ticks, rules.hall_loop_offset_m), (20, 5));
     }
 
     #[test]
@@ -2404,22 +2437,22 @@ mod tests {
     fn malformed_life_rules_name_their_field() {
         for (original, replacement, field) in [
             (
-                "tall_cm: (250, 300)",
-                "tall_cm: (190, 300)",
-                "heights.tall_cm",
+                "adult_cm: (170, 300)",
+                "adult_cm: (300, 170)",
+                "heights.adult_cm",
             ),
             (
-                "tall_cm: (250, 300)",
-                "tall_cm: (300, 250)",
-                "heights.tall_cm",
-            ),
-            ("(150, 170, 200)", "(180, 170, 200)", "heights.adult_cm"),
-            (
-                "child_cm: (90, 140)",
-                "child_cm: (0, 140)",
+                "child_cm: (124, 194)",
+                "child_cm: (0, 194)",
                 "heights.child_cm",
             ),
+            ("people_scale: 4", "people_scale: 0", "people_scale"),
+            ("people_scale: 4", "people_scale: -4", "people_scale"),
             ("dog_cm: (30, 60)", "dog_cm: (60, 30)", "heights.dog_cm"),
+            ("slim: 150", "slim: 151", "build_share_pm"),
+            ("slim: (800, 900)", "slim: (900, 800)", "build_pm.slim"),
+            ("usual: (900, 1100)", "usual: (0, 1100)", "build_pm.usual"),
+            ("broad: (1150, 1350)", "broad: (1050, 1350)", "build_pm"),
             (
                 "(250, 250, 180, 170, 100, 50)",
                 "(250, 250, 180, 170, 100, 51)",
@@ -2436,6 +2469,9 @@ mod tests {
             ("turn_s: (2, 6)", "turn_s: (0, 6)", "talk.turn_s"),
             ("silence_pm: 250", "silence_pm: 1001", "talk.silence_pm"),
             ("child_near_m: 5", "child_near_m: 0", "child_near_m"),
+            // 10 m and 10.2 m of drawn lag: not under the 10 m shortest stage.
+            ("lag_cm: 60", "lag_cm: 250", "trips.lag_cm"),
+            ("people_scale: 4", "people_scale: 17", "trips.lag_cm"),
         ] {
             let error = refusal_of(original, replacement);
             assert!(

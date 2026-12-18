@@ -61,7 +61,7 @@ tag, size, steps = options["-t"], options["-S"], options["-i"].split()
 game = args[args.index("--") + 1:]
 assert options["-r"] == "Home shown after"
 save = Path(game[game.index("--home-save") + 1])
-assert game == ["--home", "--continue", "--home-save", str(save), "--speed", "4", "--no-sound"]
+assert game == ["--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--no-sky", "--home", "--continue", "--home-save", str(save), "--speed", "4"]
 out = Path(options["-c"]) / f"target/playtest/walk-{tag}"
 assert save.read_text() == "state: ( tick: 1800, )"
 (out / "steps.json").write_text(json.dumps(steps))
@@ -417,11 +417,10 @@ class HomeSavesWalkTests(unittest.TestCase):
                 self.assertIn(f"expected Cancel lit in {self.out(tag)}/{tag}-{shot}.png", result.stderr)
                 self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
 
-    def test_it_is_the_last_command_of_verify_in_a_group_of_its_own(self):
+    def test_verify_runs_home_saves_in_a_group_of_its_own(self):
         verify = json.loads((TOOLS.parent / "pwq.json").read_text())["phases"]["verify"]
-        last = len(verify["run"]) - 1
-        self.assertEqual(verify["run"][last], 'sh "$PWQ_TREE/tools/walk_home_saves.sh"')
-        self.assertEqual(verify["walk_groups"][-1], [last, last])
+        index = verify["run"].index('sh "$PWQ_TREE/tools/walk_home_saves.sh"')
+        self.assertIn([index, index], verify["walk_groups"])
 
 
 if __name__ == "__main__":

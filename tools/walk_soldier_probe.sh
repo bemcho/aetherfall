@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
 # M3R Task 1. Run each soldier probe trial once per round and keep its evidence.
 set -uo pipefail
 
@@ -155,7 +157,7 @@ run_trial() {
       PWQ_GPU_TARGET= AETHERFALL_SOLDIER_PROBE_ASSETS="$asset_root" AETHERFALL_SOLDIER_PROBE_TRACE="$out/probe.csv" \
         "$walk" -t "$tag" -c "$tree" -b "$binary" "${display_args[@]}" \
         -f -g -T 100 -r 'Game ready' -i 'waitlog:Soldier\sprobe\swarmed\sassets:90 sleep:42' \
-        -- --skip-menu --no-sound --settings "$out/settings-run.txt" --gpu-quality 2 --soldier-probe "$trial" \
+        -- "${walk_still_flags[@]}" --skip-menu --settings "$out/settings-run.txt" --gpu-quality 2 --soldier-probe "$trial" \
         > "$out/walker.log" 2>&1 &
       walker_pid=$!
       if [[ -n $interrupted ]]; then interrupt "$interrupted"; fi

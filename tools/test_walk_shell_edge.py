@@ -160,7 +160,8 @@ class ShellEdgeWalkTests(unittest.TestCase):
         self.assertEqual(walker[13:], ["-V"] if motion else [])
         self.assertEqual(
             game,
-            ["--skip-menu", "--seat", "west", "--seed", "1", "--speed", "1",
+            ["--no-frame-rate", *([] if motion else ["--reduce-motion"]), "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound",
+             "--skip-menu", "--seat", "west", "--seed", "1", "--speed", "1",
              "--scenario", "data/scenarios/shell_edge.ron", "--soldiers", "full",
              "--record", str(out / "edge.log"), "--script", "0 look -28 201 175"],
         )

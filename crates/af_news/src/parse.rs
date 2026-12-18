@@ -3,6 +3,7 @@
 
 use crate::date::{day_from_rfc2822, day_from_rfc3339};
 use crate::feeds::{Feed, ItemFilter, NewsConfig, Source};
+use crate::tab_items::ExtractKind;
 use crate::tags::tag;
 use af_cards::text::{first_sentence, words};
 use af_cards::use_row::Field;
@@ -85,7 +86,7 @@ pub fn checked_link(feed: &Feed, link: &str, config: &NewsConfig) -> Option<Stri
 
 /// Why a feed could not be read. Every case names the feed.
 #[derive(Clone, PartialEq, Eq, Debug)]
-enum ParseError {
+pub(crate) enum ParseError {
     Gated { feed: String },
     Xml { feed: String, message: String },
     NotAFeed { feed: String, root: Option<String> },
@@ -124,12 +125,7 @@ fn read_items(
     config: &NewsConfig,
     abbreviations: &[String],
 ) -> Result<Vec<NewsItem>, ParseError> {
-    if feed.needs_written_permission {
-        return Err(ParseError::Gated {
-            feed: feed.id.clone(),
-        });
-    }
-    let document = read_document(&feed.id, xml)?;
+    let document = read_document(feed, xml, Reading::Digest)?;
     let admission = Admission {
         feed,
         config,
@@ -144,23 +140,24 @@ fn read_items(
 }
 
 /// What one pass over a feed's XML found, before any item is judged.
-struct Document {
+pub(crate) struct Document {
     format: Format,
     language: Option<String>,
-    entries: Vec<RawEntry>,
+    pub(crate) entries: Vec<RawEntry>,
 }
 
-/// The text of one `item` (RSS) or `entry` (Atom). A field that is missing, empty or not plain
-/// element text (nested markup, an entity XML does not define) is `None`.
+/// One RSS item or Atom entry. Only tab summaries and content admit nested markup.
 #[derive(Default)]
-struct RawEntry {
+pub(crate) struct RawEntry {
     language: Option<String>,
-    title: Option<String>,
+    pub(crate) title: Option<String>,
     link: Option<String>,
     comments: Option<String>,
     published: Option<String>,
     updated: Option<String>,
     summary: Option<String>,
+    content: Option<String>,
+    reject_extract: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -171,10 +168,46 @@ enum EntryField {
     Published,
     Updated,
     Summary,
+    Content,
     Language,
 }
 
+impl Document {
+    /// The date as the feed's format writes it. An Atom entry's `published` is used when it is
+    /// there, and `updated` only when it is not.
+    pub(crate) fn day_of(&self, entry: &RawEntry) -> Option<u32> {
+        match self.format {
+            Format::Rss => day_from_rfc2822(entry.published.as_deref()?),
+            Format::Atom => {
+                let written = entry.published.as_deref().or(entry.updated.as_deref());
+                day_from_rfc3339(written?)
+            }
+        }
+    }
+}
+
 impl RawEntry {
+    /// The address the row opens. A Hacker News row opens the item's discussion page, its
+    /// `comments` link, never the article it points to; every other row opens the item's link.
+    pub(crate) fn row_link(&self, source: Source) -> Option<&str> {
+        match source {
+            Source::HackerNews => self.comments.as_deref(),
+            _ => self.link.as_deref(),
+        }
+    }
+
+    pub(crate) fn extract_text(&self, source: Source) -> Option<&str> {
+        if self.reject_extract {
+            return None;
+        }
+        let text = self.summary.as_deref().or(self.content.as_deref())?;
+        Some(if source == Source::Arxiv {
+            after_abstract_marker(text)
+        } else {
+            text
+        })
+    }
+
     fn slot(&mut self, field: EntryField) -> &mut Option<String> {
         match field {
             EntryField::Title => &mut self.title,
@@ -183,6 +216,7 @@ impl RawEntry {
             EntryField::Published => &mut self.published,
             EntryField::Updated => &mut self.updated,
             EntryField::Summary => &mut self.summary,
+            EntryField::Content => &mut self.content,
             EntryField::Language => &mut self.language,
         }
     }
@@ -244,12 +278,17 @@ fn atom_field(name: &str) -> Place {
         "published" => EntryField::Published,
         "updated" => EntryField::Updated,
         "summary" => EntryField::Summary,
+        "content" => EntryField::Content,
         _ => return Place::Other,
     };
     Place::Text(Target::Entry(field))
 }
 
 fn place(format: Format, path: &[String]) -> Place {
+    // The deepest recognised path is rss/channel/item/field.
+    if path.len() > 4 {
+        return Place::Other;
+    }
     let names: Vec<&str> = path.iter().map(String::as_str).collect();
     match (format, names.as_slice()) {
         (Format::Rss, ["rss", "channel", "item"]) => Place::Entry,
@@ -268,14 +307,61 @@ struct Capture {
     target: Target,
     depth: usize,
     text: Option<String>,
+    extract: Option<ExtractKind>,
+    visible: String,
 }
 
 impl Capture {
-    fn new(target: Target, depth: usize) -> Self {
-        Self {
+    fn new(
+        target: Target,
+        depth: usize,
+        reading: Reading,
+        format: Format,
+        start: &BytesStart<'_>,
+    ) -> Self {
+        let mut capture = Self {
             target,
             depth,
             text: Some(String::new()),
+            extract: None,
+            visible: String::new(),
+        };
+        if reading == Reading::Tab
+            && matches!(
+                target,
+                Target::Entry(EntryField::Summary | EntryField::Content)
+            )
+        {
+            capture.extract = Some(match format {
+                Format::Rss => ExtractKind::Html,
+                Format::Atom => match start.try_get_attribute("type") {
+                    Ok(None) => ExtractKind::Text,
+                    Ok(Some(attr)) => match unescape(&utf8(&attr.value)).as_deref() {
+                        Some("text") => ExtractKind::Text,
+                        Some("html") => ExtractKind::Html,
+                        Some("xhtml") => ExtractKind::Xhtml,
+                        _ => ExtractKind::Unsupported,
+                    },
+                    Err(_) => ExtractKind::Unsupported,
+                },
+            });
+        }
+        capture
+    }
+
+    fn boundary(&mut self, name: Option<&str>) {
+        let Some(kind) = self.extract else {
+            if name.is_some() {
+                self.spoil();
+            }
+            return;
+        };
+        if let Some(text) = &mut self.text {
+            if kind.append(text, name, &mut self.visible).is_some() {
+                text.clear();
+            } else {
+                self.spoil();
+            }
         }
     }
 
@@ -297,15 +383,35 @@ impl Capture {
     }
 
     fn into_value(self) -> Option<String> {
-        let text = self.text?;
+        let text = if self.extract.is_some() {
+            self.visible
+        } else {
+            self.text?
+        };
         let trimmed = text.trim_matches(XML_WHITESPACE);
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     }
 }
 
-fn read_document(feed_id: &str, xml: &str) -> Result<Document, ParseError> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reading {
+    Digest,
+    Tab,
+}
+
+pub(crate) fn read_document(
+    feed: &Feed,
+    xml: &str,
+    reading: Reading,
+) -> Result<Document, ParseError> {
+    if feed.needs_written_permission {
+        return Err(ParseError::Gated {
+            feed: feed.id.clone(),
+        });
+    }
+    let feed_id = feed.id.as_str();
     let mut reader = Reader::from_str(xml);
-    let mut walker = Walker::new(feed_id);
+    let mut walker = Walker::new(feed_id, reading);
     loop {
         match reader.read_event() {
             Ok(Event::Eof) => return walker.finish(),
@@ -322,6 +428,7 @@ fn read_document(feed_id: &str, xml: &str) -> Result<Document, ParseError> {
 
 /// Follows the elements of one feed and collects the text of the ones that matter.
 struct Walker<'a> {
+    reading: Reading,
     feed_id: &'a str,
     format: Option<Format>,
     path: Vec<String>,
@@ -332,8 +439,9 @@ struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
-    fn new(feed_id: &'a str) -> Self {
+    fn new(feed_id: &'a str, reading: Reading) -> Self {
         Self {
+            reading,
             feed_id,
             format: None,
             path: Vec::new(),
@@ -355,17 +463,20 @@ impl<'a> Walker<'a> {
             Event::Text(text) => self.text(&utf8(&text)),
             Event::CData(data) => self.text(&utf8(&data)),
             Event::GeneralRef(reference) => self.reference(&utf8(&reference)),
+            // XML comments and processing instructions do not interrupt the HTML string.
             _ => {}
         }
         Ok(())
     }
 
     fn open(&mut self, start: &BytesStart<'_>) -> Result<(), ParseError> {
-        self.path.push(element_name(start));
+        let name = element_name(start);
         if let Some(capture) = &mut self.capture {
-            capture.spoil();
+            capture.boundary(Some(&name));
+            self.path.push(name);
             return Ok(());
         }
+        self.path.push(name);
         let Some(format) = self.format else {
             return self.begin_document(start);
         };
@@ -389,9 +500,25 @@ impl<'a> Walker<'a> {
     }
 
     fn enter(&mut self, format: Format, start: &BytesStart<'_>) {
-        match place(format, &self.path) {
+        let place = if self.reading == Reading::Tab
+            && format == Format::Rss
+            && self.path == ["rss", "channel", "item", "content:encoded"]
+        {
+            Place::Text(Target::Entry(EntryField::Content))
+        } else {
+            place(format, &self.path)
+        };
+        match place {
             Place::Entry => self.begin_entry(start),
-            Place::Text(target) => self.capture = Some(Capture::new(target, self.path.len())),
+            Place::Text(target) => {
+                self.capture = Some(Capture::new(
+                    target,
+                    self.path.len(),
+                    self.reading,
+                    format,
+                    start,
+                ))
+            }
             Place::AtomLink => self.read_atom_link(start),
             Place::Other => {}
         }
@@ -429,20 +556,32 @@ impl<'a> Walker<'a> {
         };
         match resolve_reference(name) {
             Some(character) => capture.push(character),
+            None if capture.extract.is_some() => {
+                if let Some(text) = quick_xml::escape::resolve_html5_entity(name) {
+                    capture.push_str(text);
+                } else {
+                    capture.spoil();
+                }
+            }
             None => capture.spoil(),
         }
     }
 
-    /// The capture, when the element being read is the one it was started for.
+    /// Only tab extracts may include text from nested elements.
     fn capture_here(&mut self) -> Option<&mut Capture> {
         let capture = self.capture.as_mut()?;
-        (capture.depth == self.path.len()).then_some(capture)
+        if capture.depth == self.path.len() {
+            return Some(capture);
+        }
+        capture.extract.is_some().then_some(capture)
     }
 
     fn close(&mut self) {
         let depth = self.path.len();
         if let Some(capture) = self.capture.take_if(|capture| capture.depth == depth) {
-            self.store(capture.target, capture.into_value());
+            self.store_capture(capture);
+        } else if let Some(capture) = &mut self.capture {
+            capture.boundary(self.path.last().map(String::as_str));
         } else if self.closes_entry() {
             self.entries.extend(self.entry.take());
         }
@@ -452,6 +591,20 @@ impl<'a> Walker<'a> {
     fn closes_entry(&self) -> bool {
         let format = self.format;
         format.is_some_and(|format| place(format, &self.path) == Place::Entry)
+    }
+
+    fn store_capture(&mut self, mut capture: Capture) {
+        let target = capture.target;
+        if capture.extract.is_some() {
+            capture.boundary(None);
+            if capture.text.is_none() {
+                if let Some(entry) = &mut self.entry {
+                    entry.reject_extract = true;
+                }
+                return;
+            }
+        }
+        self.store(target, capture.into_value());
     }
 
     fn store(&mut self, target: Target, value: Option<String>) {
@@ -557,8 +710,8 @@ impl Admission<'_> {
         if self.is_post_left_out(entry, title) {
             return None;
         }
-        let link = checked_link(self.feed, self.row_link(entry)?, self.config)?;
-        let day = self.day_of(entry)?;
+        let link = checked_link(self.feed, entry.row_link(self.feed.source)?, self.config)?;
+        let day = self.document.day_of(entry)?;
         let field = self.field_of(title)?;
         Some(NewsItem {
             feed: self.feed.id.clone(),
@@ -583,31 +736,10 @@ impl Admission<'_> {
         }
     }
 
-    /// The date as the feed's format writes it. An Atom entry's `published` is used when it is
-    /// there, and `updated` only when it is not.
-    fn day_of(&self, entry: &RawEntry) -> Option<u32> {
-        match self.document.format {
-            Format::Rss => day_from_rfc2822(entry.published.as_deref()?),
-            Format::Atom => {
-                let written = entry.published.as_deref().or(entry.updated.as_deref());
-                day_from_rfc3339(written?)
-            }
-        }
-    }
-
     /// The feed's fixed field, or the one its keywords give the headline.
     fn field_of(&self, title: &str) -> Option<Field> {
         let keyword_field = || tag(title, &self.feed.keyword_fields, &self.config.keywords);
         self.feed.field.or_else(keyword_field)
-    }
-
-    /// The address the row opens. A Hacker News row opens the item's discussion page, its
-    /// `comments` link, never the article it points to; every other row opens the item's link.
-    fn row_link<'e>(&self, entry: &'e RawEntry) -> Option<&'e str> {
-        match self.feed.source {
-            Source::HackerNews => entry.comments.as_deref(),
-            _ => entry.link.as_deref(),
-        }
     }
 
     /// Hacker News's own posts (Ask, Show, Launch and Tell HN) and its job posts are left out.
@@ -678,7 +810,7 @@ fn is_bidi_override(character: char) -> bool {
     matches!(character, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-fn is_forbidden_in_plain_text(character: char) -> bool {
+pub(crate) fn is_forbidden_in_plain_text(character: char) -> bool {
     matches!(character, '<' | '>') || character.is_control() || is_bidi_override(character)
 }
 

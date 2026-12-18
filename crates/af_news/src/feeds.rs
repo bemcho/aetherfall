@@ -1,3 +1,4 @@
+use crate::NewsSources;
 use crate::tags::lowercase_words;
 use af_cards::use_row::Field;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ pub enum Source {
     Esa,
     MaxPlanck,
     Eumetsat,
+    Player,
 }
 
 impl Source {
@@ -42,6 +44,7 @@ impl Source {
             Self::Arxiv => 3,
             Self::Esa | Self::MaxPlanck | Self::Eumetsat => 4,
             Self::HackerNews => 5,
+            Self::Player => 6,
         }
     }
 
@@ -96,6 +99,8 @@ pub struct Feed {
     pub needs_written_permission: bool,
     pub english_endpoint: bool,
     pub filter: ItemFilter,
+    #[serde(default)]
+    pub extract: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -138,8 +143,10 @@ pub struct KeywordRules {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewsConfig {
+    pub blocked_hosts: Vec<String>,
     pub select: SelectRules,
     pub fetch: FetchRules,
+    pub extract_max_chars: u32,
     pub items_per_feed: u32,
     pub first_sentence_max_words: u32,
     pub feeds: Vec<Feed>,
@@ -154,9 +161,11 @@ impl NewsConfig {
         self.feeds.iter().find(|feed| feed.id == id)
     }
 
-    pub fn active_feeds(&self, set: SourceSet) -> impl Iterator<Item = &Feed> {
+    pub fn enabled_feeds(&self, sources: &NewsSources) -> impl Iterator<Item = &Feed> {
         let feeds = self.feeds.iter();
-        feeds.filter(move |feed| feed.is_active_in(set))
+        feeds.filter(move |feed| {
+            !feed.needs_written_permission && !sources.off.contains(&feed.source)
+        })
     }
 }
 
@@ -345,7 +354,7 @@ impl Feed {
         !self.needs_written_permission && self.field.is_none()
     }
 
-    fn is_active_in(&self, set: SourceSet) -> bool {
+    pub(crate) fn is_active_in(&self, set: SourceSet) -> bool {
         let bases = set.bases();
         !self.needs_written_permission && self.sets.iter().any(|base| bases.contains(base))
     }
@@ -429,6 +438,7 @@ impl NewsConfig {
 
     fn validate_counts(&self) -> Result<(), ConfigError> {
         let numbers = [
+            ("extract_max_chars", self.extract_max_chars),
             ("items_per_feed", self.items_per_feed),
             ("first_sentence_max_words", self.first_sentence_max_words),
         ];
@@ -536,7 +546,8 @@ mod tests {
     }
 
     fn ids(config: &NewsConfig, set: SourceSet) -> BTreeSet<&str> {
-        let feeds = config.active_feeds(set);
+        let sources = NewsSources::from_set(set, config);
+        let feeds = config.enabled_feeds(&sources);
         feeds.map(|row| row.id.as_str()).collect()
     }
 
@@ -746,7 +757,8 @@ mod tests {
         for id in common {
             assert_eq!(c.feed(id).unwrap().source, Source::Arxiv);
         }
-        let mut both_feeds = c.active_feeds(SourceSet::Both);
+        let sources = NewsSources::from_set(SourceSet::Both, &c);
+        let mut both_feeds = c.enabled_feeds(&sources);
         assert!(both_feeds.all(|row| !row.needs_written_permission));
     }
 
@@ -804,7 +816,8 @@ mod tests {
         let mut c = builtin_config().unwrap();
         let gated = c.feeds.iter_mut().find(|f| f.id == "eumetsat").unwrap();
         gated.sets = vec![SourceSet::World, SourceSet::Europe];
-        let mut active = c.active_feeds(SourceSet::Both);
+        let sources = NewsSources::from_set(SourceSet::Both, &c);
+        let mut active = c.enabled_feeds(&sources);
         assert!(active.all(|row| row.id != "eumetsat"));
     }
 

@@ -117,6 +117,7 @@ const LIVE_TO_BATTLE: &str =
     "F1 Hide UI · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
 const PREVIEW_TO_HOME: &str = "F3 Back to live Home · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
+const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
 const BELOW_TOP_ROW_PX: f32 = 52.0;
 
@@ -417,6 +418,9 @@ impl KeyHint {
 #[derive(Component)]
 struct HomeHint;
 
+#[derive(Component)]
+struct LiveHint;
+
 fn spawn_hint(
     mut commands: Commands,
     state: Res<State<AppState>>,
@@ -444,6 +448,9 @@ fn spawn_hint(
         WorldAnchorExclusion,
         GlobalZIndex(1),
     ));
+    if hint.words == LIVE_TO_BATTLE {
+        chip.insert(LiveHint);
+    }
     if state == AppState::Home {
         chip.insert((HomeScene, HomeHint, RockCityView));
     } else {

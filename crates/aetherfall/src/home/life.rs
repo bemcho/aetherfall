@@ -26,12 +26,18 @@ const SHOULDER_GAP_M: f32 = 0.05;
 const CLOAK_REACH: f32 = 0.28;
 /// How far a dog reaches from its middle, for each metre of shoulder height.
 const DOG_REACH: f32 = 0.8;
-/// The shortest walk between two waits, so a party does not stop twice at close junctions.
-const MIN_STAGE_M: f32 = 10.0;
+/// The shortest walk between two waits, so a party does not stop twice at close junctions. It is
+/// longer than any companion's drawn lag, so a whole file is on its way before its first row waits:
+/// `table.ron` is refused when `LifeRules::lag_m` is not shorter.
+pub const MIN_STAGE_M: f32 = 10.0;
 /// The most of its pace a companion loses, however short the stage it falls behind on.
 const MAX_LAG_SHARE: f32 = 0.2;
 /// The part of a game that a player spends running out, and again running back.
 const PLAY_RUN_SHARE: f32 = 0.125;
+/// The most of the true-size play circle a party's ring takes. Drawn people are far wider than the
+/// streets and the plaza's spots allow a full ring for, so they stand close (the accepted overlap in
+/// the tests).
+const RING_ROOM_SHARE: f32 = 0.8;
 
 /// Set from the walker's slot for one Home visit, and never reused in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -58,6 +64,17 @@ pub enum Body {
     Woman,
 }
 
+/// How wide and deep a body is for its height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Build {
+    Slim,
+    Usual,
+    Broad,
+}
+
+/// The builds in the order `Builds` lists them.
+const BUILDS: [Build; 3] = [Build::Slim, Build::Usual, Build::Broad];
+
 /// Who a walker is; it stays the same for the whole Home visit.
 #[allow(dead_code, reason = "LIFE-07's renderer reads the rest")]
 #[derive(Component, Clone, Debug, PartialEq)]
@@ -66,8 +83,10 @@ pub struct Walker {
     pub role: Role,
     /// None for a dog.
     pub body: Option<Body>,
-    /// True scale: to the crown, or to the shoulder for a dog.
+    /// As drawn, `people_scale` times the true height: to the crown, or to the shoulder for a dog.
     pub height_m: f32,
+    /// How many times the usual width and depth the body is drawn. Its height stays `height_m`.
+    pub breadth: f32,
     /// None for a Bench hall's crew.
     pub household: Option<HouseholdId>,
     /// None for someone who walks alone. A dog has its party's group.
@@ -125,6 +144,12 @@ pub struct LifeState {
 #[serde(deny_unknown_fields)]
 pub struct LifeRules {
     pub heights: HeightRules,
+    /// Each build's width and depth, in thousandths of the usual body's.
+    pub build_pm: Builds<[u16; 2]>,
+    /// The adults' shares of the builds. Children and dogs are all of the usual build.
+    pub build_share_pm: Builds<u16>,
+    /// How many times their true size people and dogs are drawn. Their pace and lag grow with it.
+    pub people_scale: i32,
     /// The shares of households of one to six people.
     pub household_size_pm: [u16; 6],
     /// The shares of one to five people travelling together.
@@ -135,7 +160,8 @@ pub struct LifeRules {
     pub trips: TripRules,
     pub activities: ActivityRules,
     pub talk: TalkRules,
-    /// How far from the middle of its group a child may be.
+    /// The play circle's width at true size, in metres: players keep within it of each other. It is
+    /// drawn `people_scale` times as wide; a party's ring keeps within its true size.
     pub child_near_m: u16,
     /// How far from the plaza's edge play keeps.
     pub play_margin_m: u16,
@@ -143,17 +169,38 @@ pub struct LifeRules {
     pub play_clear_m: u16,
 }
 
+/// True heights, each drawn evenly over its range.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeightRules {
-    /// The shortest, the median and the tallest of the usual adults.
-    pub adult_cm: [u16; 3],
-    /// The shortest and the tallest of the rare tall adults on the streets.
-    pub tall_cm: [u16; 2],
-    /// The share of the adults on the streets who are tall.
-    pub tall_pm: u16,
+    /// Every adult's, on the streets and in the hall crews.
+    pub adult_cm: [u16; 2],
     pub child_cm: [u16; 2],
     pub dog_cm: [u16; 2],
+}
+
+/// One value for each build.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Builds<T> {
+    pub slim: T,
+    pub usual: T,
+    pub broad: T,
+}
+
+impl<T: Copy> Builds<T> {
+    pub fn of(&self, build: Build) -> T {
+        match build {
+            Build::Slim => self.slim,
+            Build::Usual => self.usual,
+            Build::Broad => self.broad,
+        }
+    }
+
+    /// Slim, usual, then broad.
+    pub fn in_order(&self) -> [T; 3] {
+        BUILDS.map(|build| self.of(build))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -186,10 +233,27 @@ pub struct TalkRules {
 }
 
 impl LifeRules {
-    /// A player's circle: any two players on it, and so a child and the middle of its group, are
-    /// at most `child_near_m` apart.
+    /// A true length in centimetres as drawn, in metres. The one place `people_scale` applies.
+    pub fn drawn_m(&self, true_cm: f32) -> f32 {
+        true_cm * self.people_scale as f32 / 100.0
+    }
+
+    /// How far a companion falls behind before a junction, as drawn.
+    pub fn lag_m(&self) -> f32 {
+        self.drawn_m(f32::from(self.trips.lag_cm))
+    }
+
+    /// The radius of the circle players run round, as drawn: any two players on it are at most
+    /// `child_near_m` apart at true size.
     fn play_radius_m(&self) -> f32 {
-        f32::from(self.child_near_m) * 0.5
+        self.drawn_m(f32::from(self.child_near_m) * 100.0) * 0.5
+    }
+
+    /// How far from its middle a party's ring may reach: within the true-size play circle. Spots
+    /// that far apart fit every party in the plaza, and a ring that small keeps its seats off the
+    /// places and the hall crews' loops round a stop.
+    fn ring_room_m(&self) -> f32 {
+        f32::from(self.child_near_m) * 0.5 * RING_ROOM_SHARE
     }
 }
 
@@ -203,8 +267,8 @@ enum Topic {
     Outing,
     Mixed,
     Height,
-    Tall,
-    Body,
+    // 7 drew the rare tall adults. The topics after it keep their numbers, so their draws stay.
+    Body = 8,
     Gait,
     Solo,
     Group,
@@ -226,6 +290,9 @@ enum Topic {
     Gap,
     Silence,
     Speaker,
+    // The builds came after every other draw, so no earlier draw moved for them.
+    Build,
+    Breadth,
 }
 
 /// One value of the integer hash every choice comes from. It has no state to carry: the same
@@ -290,28 +357,34 @@ fn height_draw(id: WalkerId) -> Draw {
     Draw::of(Topic::Height).nth(id.0.into())
 }
 
-/// The height of the street walker numbered `id`.
-fn street_height_m(id: WalkerId, role: Role, heights: &HeightRules) -> f32 {
-    let draw = height_draw(id);
-    let height_cm = match role {
-        Role::Adult if draw.on(Topic::Tall).chance(heights.tall_pm) => draw.within(heights.tall_cm),
-        Role::Adult => usual_adult_height_cm(draw, heights),
-        Role::Child => draw.within(heights.child_cm),
-        Role::Dog => draw.within(heights.dog_cm),
+/// The drawn height of the walker numbered `id`, the same on every visit.
+fn walker_height_m(id: WalkerId, role: Role, rules: &LifeRules) -> f32 {
+    let heights = &rules.heights;
+    let range_cm = match role {
+        Role::Adult => heights.adult_cm,
+        Role::Child => heights.child_cm,
+        Role::Dog => heights.dog_cm,
     };
-    height_cm / 100.0
+    rules.drawn_m(height_draw(id).within(range_cm))
 }
 
-/// Two draws added make the usual heights crowd round the median.
-fn usual_adult_height_cm(draw: Draw, heights: &HeightRules) -> f32 {
-    let [shortest, median, tallest] = heights.adult_cm.map(f32::from);
-    let off_median = draw.nth(1).unit() + draw.nth(2).unit() - 1.0;
-    let side = if off_median < 0.0 {
-        median - shortest
-    } else {
-        tallest - median
-    };
-    median + off_median * side
+/// The build of the walker numbered `id`: an adult's is drawn by the shares, and children and dogs
+/// are all of the usual build.
+fn build_of(id: WalkerId, role: Role, rules: &LifeRules) -> Build {
+    match role {
+        Role::Adult => {
+            let shares_pm = rules.build_share_pm.in_order();
+            BUILDS[Draw::of(Topic::Build).nth(id.0.into()).pick(&shares_pm)]
+        }
+        Role::Child | Role::Dog => Build::Usual,
+    }
+}
+
+/// How many times the usual width and depth the walker numbered `id` is drawn, the same on every
+/// visit.
+fn walker_breadth(id: WalkerId, role: Role, rules: &LifeRules) -> f32 {
+    let range_pm = rules.build_pm.of(build_of(id, role, rules));
+    Draw::of(Topic::Breadth).nth(id.0.into()).within(range_pm) / 1_000.0
 }
 
 /// A person's body, or none for a dog.
@@ -324,22 +397,43 @@ fn body_of(id: WalkerId, role: Role) -> Option<Body> {
     }
 }
 
-/// How far a walker's body reaches from its middle.
-fn reach_m(walker: &Walker) -> f32 {
-    let for_each_metre = match walker.role {
+/// How wide and deep, front to back, a body `height_m` tall of `breadth` is drawn for each unit of
+/// its one-unit figure. The one place a build widens a body.
+fn drawn_depth_m(height_m: f32, breadth: f32) -> f32 {
+    height_m * breadth
+}
+
+/// How far a body of `role`, `height_m` and `breadth` reaches from its middle.
+fn reach_m(role: Role, height_m: f32, breadth: f32) -> f32 {
+    let for_each_metre = match role {
         Role::Adult | Role::Child => CLOAK_REACH,
         Role::Dog => DOG_REACH,
     };
-    walker.height_m * for_each_metre
+    drawn_depth_m(height_m, breadth) * for_each_metre
 }
 
-/// Someone who works at a Bench hall: an adult of a usual height, in no household or group.
+impl Walker {
+    /// How far the drawn body reaches from its middle, its build included.
+    pub fn reach_m(&self) -> f32 {
+        reach_m(self.role, self.height_m, self.breadth)
+    }
+
+    /// How wide and deep the drawn body is: its height times its build. The figure is scaled by it
+    /// across and front to back, and its steps are as much longer.
+    pub fn drawn_depth_m(&self) -> f32 {
+        drawn_depth_m(self.height_m, self.breadth)
+    }
+}
+
+/// Someone who works at a Bench hall: an adult of the street adults' heights, in no household or
+/// group.
 pub fn crew_member(id: WalkerId, rules: &LifeRules) -> Walker {
     Walker {
         id,
         role: Role::Adult,
         body: body_of(id, Role::Adult),
-        height_m: usual_adult_height_cm(height_draw(id), &rules.heights) / 100.0,
+        height_m: walker_height_m(id, Role::Adult, rules),
+        breadth: walker_breadth(id, Role::Adult, rules),
         household: None,
         group: None,
         gait_offset: Draw::of(Topic::Gait).nth(id.0.into()).unit(),
@@ -475,7 +569,8 @@ impl Census {
                     id,
                     role,
                     body: body_of(id, role),
-                    height_m: street_height_m(id, role, &rules.heights),
+                    height_m: walker_height_m(id, role, rules),
+                    breadth: walker_breadth(id, role, rules),
                     household: Some(household),
                     group: None,
                     gait_offset: 0.0,
@@ -578,11 +673,12 @@ struct Ring {
 }
 
 impl Ring {
-    fn round(reaches_m: &[f32], turn: f32) -> Self {
+    /// Shoulder to shoulder, but never wider than `most_m` from its middle.
+    fn round(reaches_m: &[f32], turn: f32, most_m: f32) -> Self {
         let seats = reaches_m.len();
         let widest_m = reaches_m.iter().copied().fold(0.0, f32::max);
         let radius_m = if seats > 1 {
-            (widest_m + SHOULDER_GAP_M) / (TAU * 0.5 / seats as f32).sin()
+            ((widest_m + SHOULDER_GAP_M) / (TAU * 0.5 / seats as f32).sin()).min(most_m)
         } else {
             0.0
         };
@@ -613,16 +709,17 @@ fn heading(from: Point, to: Point) -> Option<Point> {
     (length > f32::EPSILON).then(|| [0, 1].map(|axis| (to[axis] - from[axis]) / length))
 }
 
-/// The middles of the plaza's play circles, the nearest to its centre first. Each circle keeps
-/// clear of the others, the plaza's edge, the lanes and the gate.
+/// The middles of the plaza's spots, the nearest to its centre first. Each spot's ring keeps clear
+/// of the others' rings, and its drawn play circle of the plaza's edge, the lanes and the gate.
+/// Neighbouring play circles overlap (the accepted overlap in the tests).
 pub fn play_spots(table: &TableLayout, streets: &Streets) -> Vec<Point> {
     let rules = &table.walkers.life;
     let plaza = &table.town_anchors.plaza;
     let centre = map_point(plaza.centre_m);
-    let reach_m = rules.play_radius_m();
-    let room_m = plaza.radius_m as f32 - f32::from(rules.play_margin_m) - reach_m;
-    let off_lane_m = streets.half_width_m + f32::from(rules.play_clear_m) + reach_m;
-    let pitch_m = reach_m * 2.0 + 1.0;
+    let circle_m = rules.play_radius_m();
+    let room_m = plaza.radius_m as f32 - f32::from(rules.play_margin_m) - circle_m;
+    let off_lane_m = streets.half_width_m + f32::from(rules.play_clear_m) + circle_m;
+    let pitch_m = rules.ring_room_m() * 2.0 + 1.0;
     let row_pitch_m = pitch_m * 0.75_f32.sqrt();
     let rows = (room_m / row_pitch_m).max(0.0) as i16 + 1;
 
@@ -659,10 +756,6 @@ impl Town {
             rules: table.walkers.life.clone(),
             pace_m_s: table.walkers.speed_m_s(),
         }
-    }
-
-    fn lag_m(&self) -> f32 {
-        f32::from(self.rules.trips.lag_cm) / 100.0
     }
 
     /// How often a trip ends at `stop`, before its distance counts.
@@ -711,8 +804,113 @@ struct Stage {
     arrives_s: Vec<f32>,
 }
 
-/// One trip: the party forms up, walks its route in stages, closes into a ring and stays a while.
-/// Times are from `departs_s`, which is on the walk clock.
+impl Stage {
+    /// When each companion, at its own pace on each stage, is as far along the route as `along_m`
+    /// gives for it.
+    fn when_each_reaches(
+        stages: &[Self],
+        slots: &[Slot],
+        along_m: impl Iterator<Item = f32>,
+    ) -> Vec<f32> {
+        let in_file = along_m.zip(slots).enumerate();
+        in_file
+            .map(|(seat, (along_m, slot))| Self::reaches_s(stages, seat, along_m + slot.back_m))
+            .collect()
+    }
+
+    /// When the companion in `seat` has its own front row `front_m` along the route.
+    fn reaches_s(stages: &[Self], seat: usize, front_m: f32) -> f32 {
+        let index = stages.partition_point(|stage| stage.to_m < front_m);
+        // The last stage, should rounding leave `front_m` a hair past its end.
+        let stage = &stages[index.min(stages.len() - 1)];
+        let walked = (front_m - stage.from_m) / (stage.to_m - stage.from_m);
+        stage.starts_s + walked * (stage.arrives_s[seat] - stage.starts_s)
+    }
+}
+
+/// A companion's way through one trip: from its seat at the stop it leaves onto its place in the
+/// file, along the route, and off it to its seat at the next stop. Lengths along it are measured on
+/// the route, so the way onto the file lies before 0 and the way off it past the route's end.
+struct Way {
+    /// Its seat at the stop it leaves, and where it joins the file.
+    onto_file: [Point; 2],
+    /// How far right of the route's middle line it walks in the file.
+    right_m: f32,
+    /// Where it leaves the file, and its seat at the next stop.
+    off_file: [Point; 2],
+}
+
+impl Way {
+    fn new(route: &Route, right_m: f32, [seat_left, seat_next]: [Point; 2]) -> Self {
+        let (joins, _) = route.at(0.0, right_m);
+        let (leaves, _) = route.at(route.length_m(), right_m);
+        Self {
+            onto_file: [seat_left, joins],
+            right_m,
+            off_file: [leaves, seat_next],
+        }
+    }
+
+    /// How far along the route the companion is as it leaves its seat: before the route's start.
+    fn leaves_seat_m(&self) -> f32 {
+        -distance(self.onto_file[0], self.onto_file[1])
+    }
+
+    /// How far along the route the companion is as it reaches its seat at the next stop.
+    fn seated_m(&self, route: &Route) -> f32 {
+        route.length_m() + distance(self.off_file[0], self.off_file[1])
+    }
+
+    /// Where the companion is `along_m` along the route, and the way it faces there. Before it
+    /// leaves its seat it stands on it, and once at its next seat it stays there.
+    fn at(&self, route: &Route, along_m: f32) -> (Point, Point) {
+        let (on_route, way_ahead) = route.at(along_m, self.right_m);
+        let past_end_m = along_m - route.length_m();
+        let (leg, walked_m) = if along_m < 0.0 {
+            (self.onto_file, along_m - self.leaves_seat_m())
+        } else if past_end_m > 0.0 {
+            (self.off_file, past_end_m)
+        } else {
+            return (on_route, way_ahead);
+        };
+        let facing = heading(leg[0], leg[1]).unwrap_or(way_ahead);
+        (on_leg(leg, walked_m), facing)
+    }
+}
+
+/// The point `walked_m` along `leg`, kept between its ends.
+fn on_leg([from, to]: [Point; 2], walked_m: f32) -> Point {
+    let length_m = distance(from, to);
+    if length_m <= f32::EPSILON {
+        return to;
+    }
+    between(from, to, (walked_m / length_m).clamp(0.0, 1.0))
+}
+
+/// How far along the route the front row is as the file sets off with every companion still on
+/// its seat, once the last has left its seat, and once the last is on its seat at the next stop.
+struct FrontAt {
+    sets_off_m: f32,
+    all_left_m: f32,
+    gathered_m: f32,
+}
+
+impl FrontAt {
+    fn of(route: &Route, ways: &[Way], slots: &[Slot]) -> Self {
+        let in_file = || ways.iter().zip(slots);
+        let leaving = || in_file().map(|(way, slot)| way.leaves_seat_m() + slot.back_m);
+        let seated = in_file().map(|(way, slot)| way.seated_m(route) + slot.back_m);
+        Self {
+            sets_off_m: leaving().fold(f32::INFINITY, f32::min),
+            all_left_m: leaving().fold(f32::NEG_INFINITY, f32::max),
+            gathered_m: seated.fold(f32::NEG_INFINITY, f32::max),
+        }
+    }
+}
+
+/// One trip: the party leaves its seats row by row, walks its route in stages, takes its seats at
+/// the next stop row by row and stays a while. Times are from `departs_s`, which is on the walk
+/// clock.
 struct Trip {
     number: u64,
     departs_s: f32,
@@ -721,23 +919,17 @@ struct Trip {
     centre: Point,
     route: Route,
     slots: Vec<Slot>,
-    /// Each companion's way from its seat at the last stop to its slot, and how long it takes.
-    forms_up: Vec<[Point; 2]>,
-    formed_s: f32,
+    ways: Vec<Way>,
     stages: Vec<Stage>,
-    /// Each companion's way from its slot to its seat at the destination.
-    closes_up: Vec<[Point; 2]>,
+    /// When each companion leaves its seat, and when it is on its seat at the next stop.
+    leaves_s: Vec<f32>,
+    seated_s: Vec<f32>,
+    /// When the last companion is on its seat.
     closed_s: f32,
     activity: Activity,
     ends_s: f32,
     /// Whether the players run round clockwise, seen from above.
     chases_clockwise: bool,
-}
-
-impl Trip {
-    fn arrived_s(&self) -> f32 {
-        self.stages[self.stages.len() - 1].ends_s
-    }
 }
 
 /// Where a walker is and what it does there. Times are from the trip's start.
@@ -748,21 +940,6 @@ struct Pose {
     speed_m_s: f32,
     starts_s: f32,
     ends_s: f32,
-}
-
-impl Pose {
-    /// Along a straight line, at an even pace.
-    fn walking([from, to]: [Point; 2], [starts_s, ends_s]: [f32; 2], at_s: f32) -> Self {
-        let lasts_s = ends_s - starts_s;
-        Self {
-            at: between(from, to, (at_s - starts_s) / lasts_s),
-            facing: heading(from, to).unwrap_or([0.0, 1.0]),
-            activity: Activity::Walk,
-            speed_m_s: distance(from, to) / lasts_s,
-            starts_s,
-            ends_s,
-        }
-    }
 }
 
 /// Where a walker is on the map, the way it faces there and what it does.
@@ -790,7 +967,7 @@ struct Band {
 }
 
 impl Band {
-    fn of(walkers: &[&Walker], spot: Point) -> Self {
+    fn of(walkers: &[&Walker], spot: Point, ring_room_m: f32) -> Self {
         let draw = match walkers[0].group {
             Some(group) => Draw::of(Topic::Group).nth(group.0.into()),
             None => Draw::of(Topic::Solo).nth(walkers[0].id.0.into()),
@@ -798,7 +975,7 @@ impl Band {
         let companions: Vec<Companion> = walkers
             .iter()
             .map(|walker| Companion {
-                reach_m: reach_m(walker),
+                reach_m: walker.reach_m(),
                 plays: walker.role != Role::Adult,
             })
             .collect();
@@ -808,7 +985,11 @@ impl Band {
                 .iter()
                 .filter(|walker| walker.role != Role::Dog)
                 .count(),
-            ring: Ring::round(&reaches_m, draw.on(Topic::RingTurn).unit() * TAU),
+            ring: Ring::round(
+                &reaches_m,
+                draw.on(Topic::RingTurn).unit() * TAU,
+                ring_room_m,
+            ),
             companions,
             draw,
             spot,
@@ -867,15 +1048,8 @@ impl Party {
 
     fn pose(&self, town: &Town, seat: usize, at_s: f32) -> Pose {
         let trip = &self.trip;
-        if at_s < trip.formed_s {
-            return Pose::walking(trip.forms_up[seat], [0.0, trip.formed_s], at_s);
-        }
         if let Some(stage) = trip.stages.iter().find(|stage| at_s < stage.ends_s) {
             return self.stage_pose(stage, seat, at_s);
-        }
-        if at_s < trip.closed_s {
-            let span_s = [trip.arrived_s(), trip.closed_s];
-            return Pose::walking(trip.closes_up[seat], span_s, at_s);
         }
         if trip.activity == Activity::Play && self.band.companions[seat].plays {
             return self.play_pose(town, seat, at_s);
@@ -884,22 +1058,24 @@ impl Party {
     }
 
     fn stage_pose(&self, stage: &Stage, seat: usize, at_s: f32) -> Pose {
+        let trip = &self.trip;
         let arrives_s = stage.arrives_s[seat];
-        let lasts_s = arrives_s - stage.starts_s;
-        let length_m = stage.to_m - stage.from_m;
-        let walked = ((at_s - stage.starts_s) / lasts_s).min(1.0);
-        let slot = self.trip.slots[seat];
-        let along_m = stage.from_m + length_m * walked - slot.back_m;
-        let (at, facing) = self.trip.route.at(along_m, slot.right_m);
-        let (activity, speed_m_s, starts_s, ends_s) = if at_s < arrives_s {
-            (
-                Activity::Walk,
-                length_m / lasts_s,
-                stage.starts_s,
-                arrives_s,
-            )
-        } else {
+        let pace_m_s = (stage.to_m - stage.from_m) / (arrives_s - stage.starts_s);
+        let front_m = stage.from_m + pace_m_s * (at_s.min(arrives_s) - stage.starts_s);
+        let along_m = front_m - trip.slots[seat].back_m;
+        let (at, facing) = trip.ways[seat].at(&trip.route, along_m);
+        let [leaves_s, seated_s] = [trip.leaves_s[seat], trip.seated_s[seat]];
+        let (activity, speed_m_s, starts_s, ends_s) = if at_s < leaves_s {
+            // On its seat until its row's turn to leave.
+            (Activity::Wait, 0.0, 0.0, leaves_s)
+        } else if at_s >= seated_s {
+            (Activity::Wait, 0.0, seated_s, trip.closed_s)
+        } else if at_s >= arrives_s {
+            // Before a junction, until the last companion is there.
             (Activity::Wait, 0.0, arrives_s, stage.ends_s)
+        } else {
+            let walks_s = [stage.starts_s.max(leaves_s), arrives_s.min(seated_s)];
+            (Activity::Walk, pace_m_s, walks_s[0], walks_s[1])
         };
         Pose {
             at,
@@ -1035,28 +1211,16 @@ impl Planner<'_> {
         let draw = self.band.draw.on(Topic::Trip).nth(number);
         let (destination, route, junctions_m) = self.route(draw, from);
         let slots = self.slots(draw);
-        let (start, centre) = (self.standing_point(from), self.standing_point(destination));
+        let centre = self.standing_point(destination);
 
-        // The last row starts where the party stood, so no one steps back off the lane.
-        let head_m = slots.iter().map(|slot| slot.back_m).fold(0.0, f32::max);
-        let ways = |front_m: f32, ring_centre: Point| -> Vec<[Point; 2]> {
-            slots
-                .iter()
-                .enumerate()
-                .map(|(seat, slot)| {
-                    let (in_row, _) = route.at(front_m - slot.back_m, slot.right_m);
-                    [self.band.ring.seat_at(ring_centre, seat), in_row]
-                })
-                .collect()
-        };
-        let forms_up = ways(head_m, start);
-        let formed_s = self.walk_s(&forms_up);
-        let stages = self.stages(draw, formed_s, head_m, &junctions_m, route.length_m());
-        let closes_up: Vec<[Point; 2]> = ways(route.length_m(), centre)
-            .into_iter()
-            .map(|[seat, in_row]| [in_row, seat])
-            .collect();
-        let closed_s = stages[stages.len() - 1].ends_s + self.walk_s(&closes_up);
+        let ways = self.ways(&route, &slots, [self.standing_point(from), centre]);
+        let front = FrontAt::of(&route, &ways, &slots);
+        let stages = self.stages(draw, &junctions_m, &front);
+        let leaves = ways.iter().map(Way::leaves_seat_m);
+        let leaves_s = Stage::when_each_reaches(&stages, &slots, leaves);
+        let seated = ways.iter().map(|way| way.seated_m(&route));
+        let seated_s = Stage::when_each_reaches(&stages, &slots, seated);
+        let closed_s = stages[stages.len() - 1].ends_s;
         let (activity, dwell_s) = self.dwell(draw, destination);
         Trip {
             number,
@@ -1065,15 +1229,27 @@ impl Planner<'_> {
             centre,
             route,
             slots,
-            forms_up,
-            formed_s,
+            ways,
             stages,
-            closes_up,
+            leaves_s,
+            seated_s,
             closed_s,
             activity,
             ends_s: closed_s + dwell_s,
             chases_clockwise: draw.on(Topic::Chase).chance(500),
         }
+    }
+
+    /// Each companion's way from its seat in the ring round `rings[0]` to its seat in the ring
+    /// round `rings[1]`. It waits on its own seat until its row's turn to leave and goes to its own
+    /// seat when it gets there, so no two stand on one point and no one cuts a corner of the route
+    /// to their place in the file, however long the file.
+    fn ways(&self, route: &Route, slots: &[Slot], rings: [Point; 2]) -> Vec<Way> {
+        let seats = |seat: usize| rings.map(|middle| self.band.ring.seat_at(middle, seat));
+        let in_file = slots.iter().enumerate();
+        in_file
+            .map(|(seat, slot)| Way::new(route, slot.right_m, seats(seat)))
+            .collect()
     }
 
     /// Where the party's ring stands at a stop.
@@ -1132,27 +1308,22 @@ impl Planner<'_> {
             .collect();
         let abreast = MAX_ABREAST - draw.on(Topic::Abreast).below(2);
         let lane_m = self.town.streets.half_width_m;
-        let rows = formation(&reaches_m, lane_m, abreast, self.town.lag_m());
+        let rows = formation(&reaches_m, lane_m, abreast, self.town.rules.lag_m());
         let mut slots: Vec<(usize, Slot)> = in_rows.into_iter().zip(rows).collect();
         slots.sort_by_key(|&(seat, _)| seat);
         slots.into_iter().map(|(_, slot)| slot).collect()
     }
 
-    /// The walks between waits. A party of two or more waits before each junction, in its own lane.
-    fn stages(
-        &self,
-        draw: Draw,
-        formed_s: f32,
-        head_m: f32,
-        junctions_m: &[f32],
-        length_m: f32,
-    ) -> Vec<Stage> {
+    /// The walks of the front row between waits, from the seats to the seats. A party of two or
+    /// more waits before each junction, in its own lane, once all of it is on its way.
+    fn stages(&self, draw: Draw, junctions_m: &[f32], front: &FrontAt) -> Vec<Stage> {
         let mut stages = Vec::new();
-        let (mut starts_s, mut from_m) = (formed_s, head_m);
+        let (mut starts_s, mut from_m) = (0.0, front.sets_off_m);
         if self.band.companions.len() > 1 {
             for junction_m in junctions_m {
                 let to_m = junction_m - self.town.streets.half_width_m;
-                if to_m - from_m < MIN_STAGE_M || length_m - to_m < MIN_STAGE_M {
+                let on_its_way_m = to_m - from_m.max(front.all_left_m);
+                if on_its_way_m < MIN_STAGE_M || front.gathered_m - to_m < MIN_STAGE_M {
                     continue;
                 }
                 let mut stage = self.stage(draw, stages.len(), starts_s, [from_m, to_m]);
@@ -1162,7 +1333,7 @@ impl Planner<'_> {
                 stages.push(stage);
             }
         }
-        stages.push(self.stage(draw, stages.len(), starts_s, [from_m, length_m]));
+        stages.push(self.stage(draw, stages.len(), starts_s, [from_m, front.gathered_m]));
         stages
     }
 
@@ -1173,7 +1344,7 @@ impl Planner<'_> {
         let arrives_s: Vec<f32> = (0..self.band.companions.len())
             .map(|seat| {
                 let lag_m = if self.band.companions.len() > 1 {
-                    lags.nth(seat as u64).unit() * self.town.lag_m()
+                    lags.nth(seat as u64).unit() * self.town.rules.lag_m()
                 } else {
                     0.0
                 };
@@ -1188,15 +1359,6 @@ impl Planner<'_> {
             to_m,
             arrives_s,
         }
-    }
-
-    /// How long the farthest of these walks takes.
-    fn walk_s(&self, ways: &[[Point; 2]]) -> f32 {
-        let farthest_m = ways
-            .iter()
-            .map(|&[from, to]| distance(from, to))
-            .fold(0.0, f32::max);
-        farthest_m / self.town.pace_m_s
     }
 
     /// What the party does once it is there, and for how long.
@@ -1251,7 +1413,8 @@ impl StreetLife {
                 .map(|&member| &residents[member].walker)
                 .collect();
             let spot = town.spots[index % town.spots.len()];
-            parties.push(Party::new(&town, Band::of(&walkers, spot)));
+            let band = Band::of(&walkers, spot, town.rules.ring_room_m());
+            parties.push(Party::new(&town, band));
         }
         Self {
             town,
@@ -1311,7 +1474,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::home::{crowd::Block, layout::builtin_table};
+    use crate::home::{
+        crowd::{Block, CLEARANCE_M, off_path_m},
+        layout::{Place, builtin_table},
+    };
 
     /// The Home walk clock through the first five minutes of a visit, twice a second.
     fn five_minutes() -> impl Iterator<Item = f32> {
@@ -1349,20 +1515,64 @@ mod tests {
         moment.state.talk == Talk::Speaker
     }
 
+    /// The builtin rules with every person and dog at true size.
+    fn true_size_rules() -> LifeRules {
+        LifeRules {
+            people_scale: 1,
+            ..builtin_table().walkers.life
+        }
+    }
+
+    /// How long `party` is standing in one file: every body end to end, each with a lag behind it.
+    fn single_file_m(party: &Party, lag_m: f32) -> f32 {
+        let companions = party.band.companions.iter();
+        companions
+            .map(|companion| companion.reach_m * 2.0 + lag_m + SHOULDER_GAP_M)
+            .sum()
+    }
+
+    /// How much farther apart than along their route two companions of `party` can be. Each stands
+    /// off the route's middle line by at most the larger of its ring's radius (on its seat or on
+    /// the way between it and the file) and its file's distance at the route's sharpest corner,
+    /// where the mitre spreads the file.
+    fn off_middle_allowance_m(party: &Party) -> f32 {
+        let trip = &party.trip;
+        let file_m = trip
+            .slots
+            .iter()
+            .map(|slot| slot.right_m)
+            .fold(0.0, f32::max);
+        let farthest_m = trip.route.farthest_off_middle_m(file_m);
+        farthest_m.max(party.band.ring.radius_m) * 2.0
+    }
+
+    /// How many times the usual width a walker of `role` is drawn, at the narrowest and the widest:
+    /// an adult's from the slim build's to the broad one's.
+    fn breadth_range(role: Role, rules: &LifeRules) -> [f32; 2] {
+        let builds = &rules.build_pm;
+        let range_pm = match role {
+            Role::Adult => [builds.slim[0], builds.broad[1]],
+            Role::Child | Role::Dog => builds.usual,
+        };
+        range_pm.map(|pm| f32::from(pm) / 1_000.0)
+    }
+
     #[test]
-    fn a_walkers_height_is_the_same_every_visit_and_in_its_roles_range() {
-        let table = builtin_table();
-        let heights = &table.walkers.life.heights;
+    fn a_walkers_height_and_build_are_the_same_every_visit_and_in_its_roles_ranges() {
+        let rules = builtin_table().walkers.life;
+        let heights = &rules.heights;
         let (first, second) = (life(), life());
         assert!(first.walkers().eq(second.walkers()));
         for walker in first.walkers() {
-            let [low, high] = match walker.role {
-                Role::Adult => [heights.adult_cm[0], heights.tall_cm[1]],
+            let range_cm = match walker.role {
+                Role::Adult => heights.adult_cm,
                 Role::Child => heights.child_cm,
                 Role::Dog => heights.dog_cm,
             };
-            let [low_m, high_m] = [low, high].map(|cm| f32::from(cm) / 100.0);
+            let [low_m, high_m] = range_cm.map(|cm| rules.drawn_m(f32::from(cm)));
             assert!((low_m..=high_m).contains(&walker.height_m), "{walker:?}");
+            let [narrowest, widest] = breadth_range(walker.role, &rules);
+            assert!((narrowest..=widest).contains(&walker.breadth), "{walker:?}");
             assert_eq!(walker.body.is_none(), walker.role == Role::Dog);
         }
         for role in [Role::Adult, Role::Child, Role::Dog] {
@@ -1371,42 +1581,193 @@ mod tests {
     }
 
     #[test]
-    fn adults_are_about_170_cm_tall_and_a_rare_one_up_to_3_m() {
-        let heights = builtin_table().walkers.life.heights;
-        let mut adults: Vec<f32> = (0..10_000)
-            .map(|id| street_height_m(WalkerId(id), Role::Adult, &heights))
+    fn adults_spread_evenly_from_1_7_to_3_m_at_true_size() {
+        let rules = true_size_rules();
+        let adults: Vec<f32> = (0..10_000)
+            .map(|id| walker_height_m(WalkerId(id), Role::Adult, &rules))
             .collect();
-        adults.sort_by(f32::total_cmp);
-        let median = adults[adults.len() / 2];
-        assert!((median - 1.7).abs() < 0.02, "{median}");
-        let tall = adults.iter().filter(|&&height| height > 2.0).count();
-        assert!((400..500).contains(&tall), "{tall}");
-        let tallest = adults[adults.len() - 1];
-        assert!(tallest > 2.9 && tallest <= 3.0, "{tallest}"); // the owner's ceiling
-    }
-
-    #[test]
-    fn three_to_five_of_the_street_people_are_2_5_to_3_m_tall_and_the_rest_at_most_2_m() {
-        let life = life();
-        let tall: Vec<&Walker> = life
-            .walkers()
-            .filter(|walker| walker.height_m > 2.0)
-            .collect();
-        assert!((3..=5).contains(&tall.len()), "{tall:?}"); // owner, 2026-12-16
-        for walker in tall {
-            assert_eq!(walker.role, Role::Adult);
-            assert!((2.5..=3.0).contains(&walker.height_m), "{walker:?}");
+        // Owner 2026-12-18: "also various heights - 1.7 to 3m current scale".
+        assert!(adults.iter().all(|height| (1.7..=3.0).contains(height)));
+        for fifth in 0..5_u8 {
+            let low_m = 1.7 + 0.26 * f32::from(fifth);
+            let in_fifth = adults
+                .iter()
+                .filter(|&&height| (low_m..low_m + 0.26).contains(&height))
+                .count();
+            assert!(
+                (1_800..2_200).contains(&in_fifth),
+                "{in_fifth} from {low_m} m"
+            );
         }
     }
 
     #[test]
-    fn no_hall_crew_member_is_taller_than_the_usual_tallest_adult() {
+    fn people_scale_draws_every_person_and_dog_four_times_their_true_height() {
+        let (drawn, true_size) = (builtin_table().walkers.life, true_size_rules());
+        assert_eq!(drawn.people_scale, 4); // owner, 2026-12-18
+        for (id, role) in [(3, Role::Adult), (5, Role::Child), (8, Role::Dog)] {
+            let id = WalkerId(id);
+            let true_m = walker_height_m(id, role, &true_size);
+            let drawn_m = walker_height_m(id, role, &drawn);
+            assert!(
+                (drawn_m - true_m * 4.0).abs() < 1e-4,
+                "{role:?}: {drawn_m} m"
+            );
+        }
+        let crew = WalkerId(250);
+        let true_m = crew_member(crew, &true_size).height_m;
+        assert!((crew_member(crew, &drawn).height_m - true_m * 4.0).abs() < 1e-4);
+        assert!((1.7..=3.0).contains(&true_m), "{true_m}");
+    }
+
+    #[test]
+    fn the_pace_and_the_lag_grow_with_the_people() {
+        let mut rules = builtin_table().walkers;
+        let drawn_pace_m_s = rules.speed_m_s();
+        rules.life.people_scale = 1;
+        assert!((rules.speed_m_s() - 1.4).abs() < 1e-6);
+        assert!(
+            (drawn_pace_m_s - 1.4 * 4.0).abs() < 1e-5,
+            "{drawn_pace_m_s}"
+        );
+        assert!((life().town.rules.lag_m() - 0.6 * 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn hall_crews_are_drawn_from_the_street_adults_range() {
         let rules = builtin_table().walkers.life;
-        let [shortest_m, _, tallest_m] = rules.heights.adult_cm.map(|cm| f32::from(cm) / 100.0);
-        for id in (0..10_000).map(WalkerId) {
-            let height_m = crew_member(id, &rules).height_m;
-            assert!((shortest_m..=tallest_m).contains(&height_m), "{id:?}");
+        let [shortest_m, tallest_m] = rules
+            .heights
+            .adult_cm
+            .map(|cm| rules.drawn_m(f32::from(cm)));
+        let crews: Vec<f32> = (0..10_000)
+            .map(|id| crew_member(WalkerId(id), &rules).height_m)
+            .collect();
+        assert!(
+            crews
+                .iter()
+                .all(|height| (shortest_m..=tallest_m).contains(height))
+        );
+        let middle_m = (shortest_m + tallest_m) * 0.5;
+        let short = crews.iter().filter(|&&height| height < middle_m).count();
+        assert!((4_500..5_500).contains(&short), "{short}");
+        // And of the street adults' builds, slim and broad among them.
+        let breadths: Vec<f32> = (0..1_000)
+            .map(|id| crew_member(WalkerId(id), &rules).breadth)
+            .collect();
+        let [usual_low, usual_high] = rules.build_pm.usual.map(|pm| f32::from(pm) / 1_000.0);
+        assert!(breadths.iter().any(|&breadth| breadth < usual_low));
+        assert!(breadths.iter().any(|&breadth| breadth > usual_high));
+    }
+
+    #[test]
+    fn adults_builds_come_out_in_their_shares_and_children_and_dogs_are_of_the_usual_build() {
+        // Owner 2026-12-18 15:40: "some of them should be more bulki /wide etc".
+        let rules = builtin_table().walkers.life;
+        let adults: Vec<Build> = (0..10_000)
+            .map(|id| build_of(WalkerId(id), Role::Adult, &rules))
+            .collect();
+        for build in BUILDS {
+            let share_pm = adults.iter().filter(|&&drawn| drawn == build).count() / 10;
+            let expected_pm = usize::from(rules.build_share_pm.of(build));
+            assert!(
+                share_pm.abs_diff(expected_pm) <= 25,
+                "{build:?}: {share_pm}"
+            );
         }
+        for id in (0..1_000).map(WalkerId) {
+            assert_eq!(build_of(id, Role::Child, &rules), Build::Usual);
+            assert_eq!(build_of(id, Role::Dog, &rules), Build::Usual);
+        }
+    }
+
+    #[test]
+    fn a_broad_person_is_wider_and_a_slim_one_narrower_than_a_usual_one_of_the_same_height() {
+        let rules = builtin_table().walkers.life;
+        let first_of = |build: Build| {
+            (0..)
+                .map(WalkerId)
+                .find(|&id| build_of(id, Role::Adult, &rules) == build)
+                .unwrap()
+        };
+        let [slim_m, usual_m, broad_m] = BUILDS.map(|build| {
+            let breadth = walker_breadth(first_of(build), Role::Adult, &rules);
+            let [low, high] = rules.build_pm.of(build).map(|pm| f32::from(pm) / 1_000.0);
+            assert!((low..=high).contains(&breadth), "{build:?}: {breadth}");
+            reach_m(Role::Adult, 8.0, breadth)
+        });
+        assert!(
+            slim_m < usual_m && usual_m < broad_m,
+            "{slim_m} {usual_m} {broad_m}"
+        );
+    }
+
+    #[test]
+    fn the_build_draws_come_after_every_other_so_no_other_draw_moved() {
+        let earlier = [
+            Topic::Household,
+            Topic::Size,
+            Topic::Children,
+            Topic::Dog,
+            Topic::Outing,
+            Topic::Mixed,
+            Topic::Height,
+            Topic::Body,
+            Topic::Gait,
+            Topic::Solo,
+            Topic::Group,
+            Topic::Home,
+            Topic::RingTurn,
+            Topic::HeadStart,
+            Topic::Trip,
+            Topic::Destination,
+            Topic::Detour,
+            Topic::Order,
+            Topic::Abreast,
+            Topic::Lag,
+            Topic::Pause,
+            Topic::Play,
+            Topic::Greet,
+            Topic::Dwell,
+            Topic::Chase,
+            Topic::Talk,
+            Topic::Gap,
+            Topic::Silence,
+            Topic::Speaker,
+        ]
+        .map(|topic| topic as u64);
+        let numbers: Vec<u64> = (0..=6).chain(8..=29).collect();
+        assert_eq!(earlier.to_vec(), numbers);
+        assert_eq!([Topic::Build as u64, Topic::Breadth as u64], [30, 31]);
+
+        // With every body of the usual width, each walker is the one drawn with the builds.
+        let mut usual_only = builtin_table();
+        usual_only.walkers.life.build_pm = Builds {
+            slim: [1_000; 2],
+            usual: [1_000; 2],
+            broad: [1_000; 2],
+        };
+        let without_build = |walker: &Walker| Walker {
+            breadth: 1.0,
+            ..walker.clone()
+        };
+        let plain = StreetLife::of(&usual_only);
+        assert!(
+            life()
+                .walkers()
+                .map(without_build)
+                .eq(plain.walkers().cloned())
+        );
+    }
+
+    #[test]
+    fn the_hall_loop_clears_the_broadest_tallest_adults_cloak() {
+        let walkers = builtin_table().walkers;
+        let rules = &walkers.life;
+        let tallest_m = rules.drawn_m(f32::from(rules.heights.adult_cm[1]));
+        let broadest = breadth_range(Role::Adult, rules)[1];
+        let reach = reach_m(Role::Adult, tallest_m, broadest);
+        assert!(reach < walkers.hall_loop_offset_m as f32, "{reach} m");
     }
 
     #[test]
@@ -1495,14 +1856,18 @@ mod tests {
     #[test]
     fn companions_stay_together_through_a_trip_and_into_the_next() {
         let mut life = life();
+        let lag_m = life.town.rules.lag_m();
         let mut trips = BTreeSet::new();
         for clock_s in five_minutes().map(|clock_s| clock_s * 2.0) {
             life.advance(clock_s);
             for (party, moments) in party_moments(&life, clock_s) {
                 trips.insert(party.trip.number);
+                // The streets are too narrow for drawn people to walk abreast, so a party walks in
+                // one file and never stretches past it.
+                let most_m = single_file_m(party, lag_m) + off_middle_allowance_m(party);
                 for moment in &moments {
                     let apart_m = distance(moment.at, moments[0].at);
-                    assert!(apart_m < 8.0, "{apart_m} m apart at {clock_s}");
+                    assert!(apart_m < most_m, "{apart_m} m apart at {clock_s}");
                 }
             }
         }
@@ -1532,13 +1897,15 @@ mod tests {
     #[test]
     fn no_walker_jumps_between_two_moments() {
         let mut life = life();
+        // A step of 0.2 m in a twentieth of a second at true size, and the pace grows with people.
+        let most_m = 0.2 * life.town.rules.people_scale as f32;
         let mut before: Option<Vec<Moment>> = None;
         for clock_s in (0..12_000_u16).map(|tick| f32::from(tick) * 0.05) {
             life.advance(clock_s);
             let now = moments(&life, clock_s);
             for (was, is) in before.iter().flatten().zip(&now) {
                 // An outer file walks its corner faster than the party's pace.
-                assert!(distance(was.at, is.at) < 0.2, "{was:?} then {is:?}");
+                assert!(distance(was.at, is.at) < most_m, "{was:?} then {is:?}");
             }
             before = Some(now);
         }
@@ -1647,36 +2014,262 @@ mod tests {
         assert_eq!(formation(&[0.48], 3.0, 3, 0.6)[0].side, Side::Right);
     }
 
-    /// Where a group of people with these reaches is, its front row `front_m` along `route`.
-    fn group_at(route: &Route, reaches_m: &[f32], half_width_m: f32, front_m: f32) -> Vec<Point> {
-        formation(reaches_m, half_width_m, MAX_ABREAST, 0.6)
-            .iter()
-            .map(|slot| route.at(front_m - slot.back_m, slot.right_m).0)
-            .collect()
+    /// The reaches of the bodies `rules` draw, builds included, from the largest of each kind to
+    /// the smallest.
+    fn reaches_m(rules: &LifeRules) -> [f32; 5] {
+        let heights = &rules.heights;
+        let drawn = |role: Role, cm: u16, breadth: f32| {
+            reach_m(role, rules.drawn_m(f32::from(cm)), breadth)
+        };
+        let narrowest = |role: Role, cm: u16| {
+            let [breadth, _] = breadth_range(role, rules);
+            drawn(role, cm, breadth)
+        };
+        let widest = |role: Role, cm: u16| {
+            let [_, breadth] = breadth_range(role, rules);
+            drawn(role, cm, breadth)
+        };
+        [
+            widest(Role::Adult, heights.adult_cm[1]),
+            narrowest(Role::Child, heights.child_cm[0]),
+            widest(Role::Dog, heights.dog_cm[1]),
+            narrowest(Role::Adult, heights.adult_cm[0]),
+            narrowest(Role::Dog, heights.dog_cm[0]),
+        ]
     }
 
-    #[test]
-    fn groups_of_every_size_pass_each_other_on_every_lane_without_touching() {
+    /// The widest any body `rules` draw reaches from its middle.
+    fn widest_reach_m(rules: &LifeRules) -> f32 {
+        reaches_m(rules).into_iter().fold(0.0, f32::max)
+    }
+
+    /// A body's centre and its reach.
+    type Placed = (Point, f32);
+
+    /// Groups of two to five with the reaches `rules` draw meet groups of two to five coming the
+    /// other way on every lane longer than 50 m. Every half metre of the way, `meet` sees the
+    /// lane's middle line, the slots of the first group and where both groups' bodies are.
+    fn oncoming_groups(
+        rules: &LifeRules,
+        mut meet: impl FnMut(&[Point], &[Slot], &[Placed], &[Placed]),
+    ) {
         let streets = Streets::of(&builtin_table());
-        let reaches_m = [0.5, 0.3, 0.56, 0.45, 0.84];
+        let (reaches_m, lag_m) = (reaches_m(rules), rules.lag_m());
+        let file =
+            |reaches_m: &[f32]| formation(reaches_m, streets.half_width_m, MAX_ABREAST, lag_m);
         for lane in streets.lanes.iter().filter(|lane| lane.length_m() > 50.0) {
             let there = Route::through(lane.path.clone());
             let back = Route::through(lane.path.iter().rev().copied().collect());
             for (size, met_by) in (2..=5).flat_map(|size| (2..=5).map(move |other| (size, other))) {
                 let (ours, theirs) = (&reaches_m[..size], &reaches_m[5 - met_by..]);
+                let (our_slots, their_slots) = (file(ours), file(theirs));
                 for step in 0..=(there.length_m() * 2.0) as u16 {
                     let front_m = f32::from(step) * 0.5;
-                    let us = group_at(&there, ours, streets.half_width_m, front_m);
-                    let them = group_at(&back, theirs, streets.half_width_m, front_m);
-                    for (a, reach_a) in us.iter().zip(ours) {
-                        for (b, reach_b) in them.iter().zip(theirs) {
-                            let apart_m = distance(*a, *b);
-                            assert!(apart_m >= reach_a + reach_b, "{a:?} meets {b:?}");
-                        }
-                    }
+                    let us = placed(&there, &our_slots, ours, front_m);
+                    let them = placed(&back, &their_slots, theirs, front_m);
+                    meet(&lane.path, &our_slots, &us, &them);
                 }
             }
         }
+    }
+
+    /// Where the bodies in `slots` are with their front row `front_m` along `route`.
+    fn placed(route: &Route, slots: &[Slot], reaches_m: &[f32], front_m: f32) -> Vec<Placed> {
+        let at = |slot: &Slot| route.at(front_m - slot.back_m, slot.right_m).0;
+        slots
+            .iter()
+            .map(at)
+            .zip(reaches_m.iter().copied())
+            .collect()
+    }
+
+    // The accepted overlap. Owner 2026-12-18 14:03, "ok lets make people taller x4": people are
+    // drawn four times their true size and the city keeps its size. Until the owner decides
+    // whether the streets and the stops widen, drawn bodies overlap one another and the buildings
+    // by at most these worst cases, each worked out from the rules. The widest body is the tallest
+    // adult of the broadest build, 12 m x 0.28 x 1.35 = 4.54 m from its middle.
+    // - Oncoming files on a street walk their lane centres 3 m apart, so two bodies overlap by up
+    //   to 2 x 4.54 - 3 = 6.1 m, and a cloak reaches 4.54 - 3.5 = 1.0 m into a building face 3.5 m
+    //   from the street's middle.
+    // - Seats at a stop: a ring keeps within 2 m of its middle, so in a party of ten (five people,
+    //   each with their household's dog) the nearest seats are 2 x 2 m x sin(18 deg) = 1.24 m apart
+    //   and two of the widest bodies overlap by up to 9.07 - 1.24 = 7.8 m.
+    // - A cloak into a building face at a street end: the stop stands half a street and its
+    //   clearance, 3.5 m, from every place, and a seat up to 2 m from the stop, so a cloak reaches
+    //   up to 4.54 + 2 - 3.5 = 3.0 m into the face.
+    // - A crew passing a hall stop: the stop stands 3.5 m outside the crew's loop and a seat up to
+    //   2 m from the stop, so a visitor and a crew member overlap by up to 9.07 - 1.5 = 7.6 m.
+    // - Play circles in the plaza: spots 5 m apart and circles drawn 20 m across, so the players
+    //   of two neighbouring parties that play at once run through each other's circles.
+    // The tests below hold each worst case to these numbers, so none grows unnoticed.
+
+    /// The accepted worst overlap of two bodies in oncoming files.
+    const ACCEPTED_ONCOMING_OVERLAP_M: f32 = 6.1;
+    /// The accepted worst overlap of two companions on their seats at a stop.
+    const ACCEPTED_SEAT_OVERLAP_M: f32 = 7.9;
+    /// The accepted worst depth of a cloak in a building face at a stop.
+    const ACCEPTED_INTO_A_FACE_AT_A_STOP_M: f32 = 3.1;
+    /// The accepted worst overlap of a visitor at a hall stop and a crew member on its loop.
+    const ACCEPTED_CREW_OVERLAP_AT_A_HALL_STOP_M: f32 = 7.6;
+    /// The most companions a party has: five people, each with their household's dog.
+    const MOST_COMPANIONS: usize = MAX_GROUP * 2;
+
+    #[test]
+    fn oncoming_drawn_files_keep_to_their_lane_centres_and_never_cross_the_streets_middle() {
+        // No two drawn bodies (3 to 9.1 m wide with their builds) fit side by side in a 3 m lane,
+        // so every party walks one file on its lane's centre line (the accepted overlap above).
+        let rules = builtin_table().walkers.life;
+        let lane_centre_m = Streets::of(&builtin_table()).half_width_m * 0.5;
+        oncoming_groups(&rules, |middle, slots, us, them| {
+            for slot in slots {
+                assert!((slot.right_m - lane_centre_m).abs() < 1e-4, "{slot:?}");
+            }
+            for &(at, _) in us.iter().chain(them) {
+                let off_m = off_path_m(middle, at);
+                assert!(
+                    off_m >= lane_centre_m - 0.01,
+                    "{at:?} is {off_m} m off the middle"
+                );
+            }
+            for (&(a, reach_a), &(b, reach_b)) in
+                us.iter().flat_map(|a| them.iter().map(move |b| (a, b)))
+            {
+                assert!(
+                    distance(a, b) >= lane_centre_m * 2.0 - 0.01,
+                    "{a:?} meets {b:?}"
+                );
+                let overlap_m = reach_a + reach_b - distance(a, b);
+                assert!(overlap_m <= ACCEPTED_ONCOMING_OVERLAP_M, "{overlap_m} m");
+            }
+        });
+    }
+
+    #[test]
+    fn true_size_groups_walk_abreast_and_pass_each_other_without_touching() {
+        // Rows abreast still serve a people_scale whose bodies fit their lane.
+        oncoming_groups(&true_size_rules(), |_, slots, us, them| {
+            assert!(slots.iter().any(|slot| slot.side == Side::Left));
+            for (&(a, reach_a), &(b, reach_b)) in
+                us.iter().flat_map(|a| them.iter().map(move |b| (a, b)))
+            {
+                assert!(distance(a, b) >= reach_a + reach_b, "{a:?} meets {b:?}");
+            }
+        });
+    }
+
+    /// Where each companion of `party` sits in its ring round `centre`, and its reach.
+    fn seated_round(party: &Party, centre: Point) -> Vec<Placed> {
+        let ring = party.band.ring;
+        let companions = party.band.companions.iter().enumerate();
+        companions
+            .map(|(seat, companion)| (ring.seat_at(centre, seat), companion.reach_m))
+            .collect()
+    }
+
+    /// Every party seated round every stop of the kinds given.
+    fn seated_at_stops(life: &StreetLife, kinds: &[StopKind]) -> Vec<Placed> {
+        let streets = &life.town.streets;
+        let stops = streets
+            .stops
+            .iter()
+            .filter(|stop| kinds.contains(&stop.kind));
+        let centres: Vec<Point> = stops.map(|stop| streets.nodes[stop.node]).collect();
+        centres
+            .iter()
+            .flat_map(|&centre| {
+                let parties = life.parties.iter();
+                parties.flat_map(move |party| seated_round(party, centre))
+            })
+            .collect()
+    }
+
+    /// How far a stop stands from every place and from a hall crew's loop: half a street and its
+    /// clearance.
+    fn stop_clearance_m(streets: &Streets) -> f32 {
+        streets.half_width_m + CLEARANCE_M
+    }
+
+    #[test]
+    fn seated_companions_overlap_at_most_by_the_accepted_worst_case() {
+        let life = life();
+        let rules = &life.town.rules;
+        let nearest_seats_m =
+            2.0 * rules.ring_room_m() * (TAU * 0.5 / MOST_COMPANIONS as f32).sin();
+        let worst_m = widest_reach_m(rules) * 2.0 - nearest_seats_m;
+        assert!(worst_m <= ACCEPTED_SEAT_OVERLAP_M, "{worst_m} m");
+        let mut deepest_m = f32::NEG_INFINITY;
+        for party in &life.parties {
+            assert!(party.band.companions.len() <= MOST_COMPANIONS);
+            let seated = seated_round(party, [0.0, 0.0]);
+            for (index, &(a, reach_a)) in seated.iter().enumerate() {
+                for &(b, reach_b) in &seated[index + 1..] {
+                    deepest_m = deepest_m.max(reach_a + reach_b - distance(a, b));
+                }
+            }
+        }
+        assert!(
+            deepest_m <= worst_m + 1e-3,
+            "{deepest_m} m, worst {worst_m} m"
+        );
+    }
+
+    #[test]
+    fn a_seated_cloak_reaches_into_a_building_face_at_most_by_the_accepted_worst_case() {
+        let table = builtin_table();
+        let life = life();
+        let rules = &life.town.rules;
+        let worst_m =
+            widest_reach_m(rules) + rules.ring_room_m() - stop_clearance_m(&life.town.streets);
+        assert!(worst_m <= ACCEPTED_INTO_A_FACE_AT_A_STOP_M, "{worst_m} m");
+        let faces: Vec<Block> = table.places.iter().map(Block::under).collect();
+        let seated = seated_at_stops(&life, &[StopKind::StreetEnd, StopKind::Hall]);
+        assert!(!seated.is_empty());
+        let deepest_m = seated
+            .into_iter()
+            .map(|(at, reach_m)| {
+                let nearest_m = faces.iter().map(|face| face.outside_m(at));
+                reach_m - nearest_m.fold(f32::INFINITY, f32::min)
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            deepest_m <= worst_m + 1e-3,
+            "{deepest_m} m, worst {worst_m} m"
+        );
+    }
+
+    #[test]
+    fn a_visitor_at_a_hall_stop_and_a_passing_crew_overlap_at_most_by_the_accepted_worst_case() {
+        let table = builtin_table();
+        let life = life();
+        let rules = &life.town.rules;
+        // Hall crews are adults of the street adults' heights and builds.
+        let widest_m = widest_reach_m(rules);
+        let seat_to_loop_m = stop_clearance_m(&life.town.streets) - rules.ring_room_m();
+        let worst_m = widest_m * 2.0 - seat_to_loop_m;
+        assert!(
+            worst_m <= ACCEPTED_CREW_OVERLAP_AT_A_HALL_STOP_M,
+            "{worst_m} m"
+        );
+        let offset_m = table.walkers.hall_loop_offset_m as f32;
+        let loops: Vec<Block> = table
+            .places
+            .iter()
+            .filter(|place| matches!(place.place, Place::BenchHall(_)))
+            .map(|hall| Block::hall_loop(hall, offset_m))
+            .collect();
+        let seated = seated_at_stops(&life, &[StopKind::Hall]);
+        assert!(!loops.is_empty() && !seated.is_empty());
+        let deepest_m = seated
+            .into_iter()
+            .map(|(at, reach_m)| {
+                let to_loop_m = loops.iter().map(|hall_loop| hall_loop.outside_m(at));
+                reach_m + widest_m - to_loop_m.fold(f32::INFINITY, f32::min)
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            deepest_m <= worst_m + 1e-3,
+            "{deepest_m} m, worst {worst_m} m"
+        );
     }
 
     #[test]
@@ -1697,10 +2290,109 @@ mod tests {
         assert!(waits > 0);
     }
 
+    /// How far apart the nearest two seats of `ring` are.
+    fn seat_spacing_m(ring: &Ring) -> f32 {
+        ring.radius_m * (TAU * 0.5 / ring.seats as f32).sin() * 2.0
+    }
+
     #[test]
-    fn children_stay_near_the_middle_of_their_group() {
+    fn no_two_companions_wait_on_one_point_while_their_party_forms_up_or_gathers() {
+        // The ring keeps within 2 m of its middle, too small for drawn shoulders 2.5 to 9.1 m
+        // wide, so two companions who wait are as far apart as the ring's seats, not a shoulder.
         let mut life = life();
-        let near_m = f32::from(life.town.rules.child_near_m);
+        let (mut forming, mut gathering) = (0, 0);
+        for clock_s in five_minutes() {
+            life.advance(clock_s);
+            for (party, moments) in party_moments(&life, clock_s) {
+                let (trip, ring) = (&party.trip, &party.band.ring);
+                let at_s = clock_s - trip.departs_s;
+                let is_forming = trip.leaves_s.iter().any(|&leaves_s| at_s < leaves_s);
+                let is_gathering = trip.seated_s.iter().any(|&seated_s| at_s >= seated_s);
+                if !is_forming && !is_gathering {
+                    continue;
+                }
+                forming += usize::from(is_forming);
+                gathering += usize::from(is_gathering);
+                let middles = [trip.route.at(0.0, 0.0).0, trip.centre];
+                let waiting: Vec<(usize, Point)> = moments
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, moment)| moment.state.activity == Activity::Wait)
+                    .map(|(seat, moment)| {
+                        let on_own_seat = |&middle: &Point| {
+                            distance(moment.at, ring.seat_at(middle, seat)) < 0.01
+                        };
+                        let middle = middles.iter().position(on_own_seat);
+                        let middle = middle.unwrap_or_else(|| panic!("{moment:?} off its seat"));
+                        (middle, moment.at)
+                    })
+                    .collect();
+                for (index, &(middle, at)) in waiting.iter().enumerate() {
+                    for &(other_middle, other_at) in &waiting[index + 1..] {
+                        if middle == other_middle {
+                            let apart_m = distance(at, other_at);
+                            assert!(apart_m >= seat_spacing_m(ring) - 0.01, "{apart_m} m");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            forming > 0 && gathering > 0,
+            "{forming} forming, {gathering} gathering"
+        );
+    }
+
+    #[test]
+    fn a_companion_waits_on_its_seat_until_the_moment_it_sets_off() {
+        let life = life();
+        let pace_m_s = life.town.pace_m_s;
+        let mut checked = 0;
+        for party in &life.parties {
+            let trip = &party.trip;
+            for (seat, &leaves_s) in trip.leaves_s.iter().enumerate() {
+                if leaves_s < 0.1 {
+                    continue;
+                }
+                let moment_at = |at_s: f32| party.moment(&life.town, seat, trip.departs_s + at_s);
+                let waiting = moment_at(leaves_s * 0.5).state;
+                assert_eq!(waiting.activity, Activity::Wait);
+                assert!(
+                    (waiting.started_s - trip.departs_s).abs() < 1e-3,
+                    "{waiting:?}"
+                );
+                assert!(
+                    (waiting.ends_s - trip.departs_s - leaves_s).abs() < 1e-3,
+                    "{waiting:?}"
+                );
+                assert!((waiting.phase - 0.5).abs() < 1e-3, "{waiting:?}");
+
+                let walking = moment_at(leaves_s + 0.05);
+                let state = walking.state;
+                assert_eq!(state.activity, Activity::Walk);
+                assert!(
+                    (state.started_s - trip.departs_s - leaves_s).abs() < 1e-3,
+                    "{state:?}"
+                );
+                let walks_s = state.ends_s - state.started_s;
+                assert!((state.phase - 0.05 / walks_s).abs() < 1e-3, "{state:?}");
+                // It has just stepped off its seat.
+                let seat_at = moment_at(leaves_s).at;
+                let stepped_m = distance(seat_at, walking.at);
+                assert!(
+                    stepped_m > 0.0 && stepped_m < pace_m_s * 0.1,
+                    "{stepped_m} m"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 10, "{checked}");
+    }
+
+    #[test]
+    fn children_stay_within_half_their_partys_file_of_its_middle() {
+        let mut life = life();
+        let lag_m = life.town.rules.lag_m();
         let children: Vec<WalkerId> = life
             .walkers()
             .filter(|walker| walker.role == Role::Child)
@@ -1717,6 +2409,8 @@ mod tests {
                     let sum: f32 = people.iter().map(|moment| moment.at[axis]).sum();
                     sum / people.len() as f32
                 });
+                // Within the group's own file, however far drawn people make it reach.
+                let near_m = single_file_m(party, lag_m) * 0.5 + off_middle_allowance_m(party);
                 let away_m = distance(moments[seat].at, middle);
                 assert!(away_m <= near_m, "{child:?} is {away_m} m away");
             }
@@ -1826,6 +2520,32 @@ mod tests {
             }
         }
         assert!(playing.into_iter().eq(["Child", "Dog"]));
+    }
+
+    #[test]
+    fn players_run_round_a_circle_drawn_people_scale_times_its_true_size() {
+        let drawn = builtin_table().walkers.life;
+        let true_size = true_size_rules();
+        let radius_m = drawn.play_radius_m();
+        assert!((true_size.play_radius_m() - f32::from(drawn.child_near_m) * 0.5).abs() < 1e-4);
+        let scaled_m = true_size.play_radius_m() * drawn.people_scale as f32;
+        assert!((radius_m - scaled_m).abs() < 1e-4, "{radius_m} m");
+        let mut life = life();
+        let mut on_the_circle = 0;
+        for clock_s in five_minutes().map(|clock_s| clock_s * 2.0) {
+            life.advance(clock_s);
+            for (party, moments) in party_moments(&life, clock_s) {
+                let playing = moments
+                    .iter()
+                    .filter(|moment| moment.state.activity == Activity::Play);
+                for moment in playing {
+                    let from_middle_m = distance(moment.at, party.trip.centre);
+                    assert!(from_middle_m <= radius_m + 0.01, "{moment:?}");
+                    on_the_circle += usize::from((from_middle_m - radius_m).abs() < 0.01);
+                }
+            }
+        }
+        assert!(on_the_circle > 0);
     }
 
     #[test]
