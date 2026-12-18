@@ -123,10 +123,9 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
-### Slow game starts
+### Home loading cover
 
-- [ ] **[agent4]** **Slow game starts (B125): measure after the template memory settings.** Uploads in the RTX 2060's shared 246 MiB window can slow startup. On 2026-12-18 at 09:37 the owner chose robustness over load speed ("the most robust/resilent its a loading after all we dont want to crash"). `gt_gpu::recommended_wgpu_settings()` uses 32–128 MiB device memory blocks to reduce the risk of running out of graphics memory. Use `Home shown after` to count slow starts across all starts in a full `pwq verify`. Report the slow count and total alongside `f6ea650e` (7 of 29 slow) and `8e758df1` (3 of 33 slow beside another game). Classify remaining slow starts as known slow loads, not crashes. S.
-- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture in the new Rock City and on a slow start (if any remain after B125), then set the limit. Count `Home loading cover expired` warnings before every merge. S.
+- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture in the new Rock City, then set the limit. Count `Home loading cover expired` warnings before every merge. S.
 
 ### [M4](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m4-economy-buildings-lift.md)
 
