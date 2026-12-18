@@ -2,11 +2,11 @@
 //! was last attempted, the merge after a fetch and the digest a source set shows offline
 //! (NEWS 3, 5, 6).
 
-use crate::TabItem;
 use crate::date::day_of;
-use crate::feeds::{NewsConfig, SelectRules, SourceSet};
+use crate::feeds::{NewsConfig, SelectRules};
 use crate::parse::NewsItem;
 use crate::select::{Digest, select};
+use crate::{NewsSources, TabItem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -47,8 +47,12 @@ pub fn read(path: &Path) -> Result<Option<Cache>, String> {
 /// Writes the cache at `path` whole: `<file name>.tmp` beside it, then a rename, so a crash leaves
 /// either the old cache or the new one and never half of either. A missing folder is created.
 pub fn write(path: &Path, cache: &Cache) -> Result<(), String> {
+    write_ron(path, cache)
+}
+
+pub(crate) fn write_ron(path: &Path, value: &impl Serialize) -> Result<(), String> {
     create_folder(path)?;
-    let text = ron::ser::to_string_pretty(cache, pretty_ron())
+    let text = ron::ser::to_string_pretty(value, pretty_ron())
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     let temporary = temporary_path(path);
     std::fs::write(&temporary, text)
@@ -82,12 +86,17 @@ pub fn merge(mut cache: Cache, fetched: &[FeedRead], now_s: u64, rules: &SelectR
     cache
 }
 
-/// The digest `set` shows on `today`, or `None` when it has nothing to show. Only active feeds'
+/// The digest `sources` shows on `today`, or `None` when it has nothing to show. Only active feeds'
 /// young items take part. The 14-day window is tried on `today` first; when it gives no rows, the
 /// latest fetch day of an active feed with showable items is used, so an offline game keeps its
 /// last digest until the items reach the staleness limit (NEWS 3, 5).
-pub fn digest_for(cache: &Cache, today: u32, set: SourceSet, config: &NewsConfig) -> Option<Shown> {
-    let items = showable_items(cache, today, set, config);
+pub fn digest_for(
+    cache: &Cache,
+    today: u32,
+    sources: &NewsSources,
+    config: &NewsConfig,
+) -> Option<Shown> {
+    let items = showable_items(cache, today, sources, config);
     let digest = select(&items, today, &config.select);
     let digest = if digest.rows.is_empty() {
         let latest = latest_fetch_day(cache, &items)?;
@@ -172,9 +181,14 @@ fn within_staleness(day: u32, today: u32, stale_days: u32) -> bool {
 
 /// The cached items a set may show on `today`: those of its active feeds, none at or past the
 /// staleness limit.
-fn showable_items(cache: &Cache, today: u32, set: SourceSet, config: &NewsConfig) -> Vec<NewsItem> {
+fn showable_items(
+    cache: &Cache,
+    today: u32,
+    sources: &NewsSources,
+    config: &NewsConfig,
+) -> Vec<NewsItem> {
     let active: BTreeSet<&str> = config
-        .active_feeds(set)
+        .enabled_feeds(sources)
         .map(|feed| feed.id.as_str())
         .collect();
     let stale_days = config.select.stale_days;
@@ -219,13 +233,22 @@ fn shifted_day(day: u32, shift: i64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::feeds::{Source, builtin_config};
+    use crate::feeds::{Source, SourceSet, builtin_config};
     use af_cards::use_row::Field;
     use std::fs;
 
     /// 2026-12-11, the day the cache tests ask for.
     const T: u32 = 20_798;
     const DAY_S: u64 = 86_400;
+
+    fn preset_digest(
+        cache: &Cache,
+        today: u32,
+        set: SourceSet,
+        config: &NewsConfig,
+    ) -> Option<Shown> {
+        digest_for(cache, today, &NewsSources::from_set(set, config), config)
+    }
 
     fn rules() -> SelectRules {
         builtin_config().unwrap().select
@@ -464,11 +487,14 @@ mod tests {
         let config = builtin_config().unwrap();
         let last_digest = select(&items, T, &config.select);
 
-        let shown = digest_for(&cache, T + 20, SourceSet::World, &config).unwrap();
+        let shown = preset_digest(&cache, T + 20, SourceSet::World, &config).unwrap();
         assert_eq!(shown.digest, last_digest);
         assert_eq!(shown.age_days, 20);
 
-        assert_eq!(digest_for(&cache, T + 30, SourceSet::World, &config), None);
+        assert_eq!(
+            preset_digest(&cache, T + 30, SourceSet::World, &config),
+            None
+        );
     }
 
     #[test]
@@ -484,9 +510,9 @@ mod tests {
         let everywhere = [SourceSet::World, SourceSet::Europe, SourceSet::Both];
 
         for set in everywhere {
-            let shown = digest_for(&cache, T + 29, set, &config).unwrap();
+            let shown = preset_digest(&cache, T + 29, set, &config).unwrap();
             assert_eq!(shown.age_days, 29, "{set:?}");
-            assert_eq!(digest_for(&cache, T + 30, set, &config), None, "{set:?}");
+            assert_eq!(preset_digest(&cache, T + 30, set, &config), None, "{set:?}");
         }
 
         let stale = world_item(Field::PLA, T, 2);
@@ -501,9 +527,12 @@ mod tests {
             items: vec![stale, young.clone()],
         };
 
-        assert_eq!(digest_for(&mixed, T + 30, SourceSet::World, &config), None);
+        assert_eq!(
+            preset_digest(&mixed, T + 30, SourceSet::World, &config),
+            None
+        );
         for set in [SourceSet::Europe, SourceSet::Both] {
-            let shown = digest_for(&mixed, T + 30, set, &config).unwrap();
+            let shown = preset_digest(&mixed, T + 30, set, &config).unwrap();
             assert_eq!(shown.digest.rows, std::slice::from_ref(&young), "{set:?}");
             assert_eq!(shown.age_days, 1, "{set:?}");
         }
@@ -528,21 +557,21 @@ mod tests {
             shown.digest.rows.iter().map(|row| row.source).collect()
         };
 
-        let world = digest_for(&cache, T, SourceSet::World, &config).unwrap();
+        let world = preset_digest(&cache, T, SourceSet::World, &config).unwrap();
         assert_eq!(
             sources(&world),
             BTreeSet::from([Source::PhysOrg, Source::Arxiv, Source::Nasa])
         );
-        let europe = digest_for(&cache, T, SourceSet::Europe, &config).unwrap();
+        let europe = preset_digest(&cache, T, SourceSet::Europe, &config).unwrap();
         assert_eq!(
             sources(&europe),
             BTreeSet::from([Source::Eso, Source::Arxiv])
         );
-        let both = digest_for(&cache, T, SourceSet::Both, &config).unwrap();
+        let both = preset_digest(&cache, T, SourceSet::Both, &config).unwrap();
         let all = BTreeSet::from([Source::PhysOrg, Source::Eso, Source::Arxiv, Source::Nasa]);
         assert_eq!(sources(&both), all);
 
-        let offline = digest_for(&cache, T + 20, SourceSet::World, &config).unwrap();
+        let offline = preset_digest(&cache, T + 20, SourceSet::World, &config).unwrap();
         assert_eq!(offline.digest, world.digest);
         assert_eq!(offline.age_days, 20);
 
@@ -557,7 +586,7 @@ mod tests {
             ]),
             items: vec![older_world.clone(), newer_inactive],
         };
-        let shown = digest_for(&cache, T + 13, SourceSet::World, &config).unwrap();
+        let shown = preset_digest(&cache, T + 13, SourceSet::World, &config).unwrap();
         assert_eq!(shown.digest.rows, [older_world]);
         assert_eq!(shown.age_days, 13);
     }
@@ -573,7 +602,7 @@ mod tests {
         };
         let config = builtin_config().unwrap();
 
-        let shown = digest_for(&cache, T - 3, SourceSet::World, &config).unwrap();
+        let shown = preset_digest(&cache, T - 3, SourceSet::World, &config).unwrap();
         assert_eq!(shown.digest.rows.len(), 1);
         assert_eq!(shown.digest.rows[0].day, T - 3);
         assert_eq!(shown.age_days, 0);
@@ -590,7 +619,7 @@ mod tests {
         };
         let config = builtin_config().unwrap();
         for set in [SourceSet::World, SourceSet::Europe, SourceSet::Both] {
-            assert_eq!(digest_for(&cache, T, set, &config), None, "{set:?}");
+            assert_eq!(preset_digest(&cache, T, set, &config), None, "{set:?}");
         }
     }
 

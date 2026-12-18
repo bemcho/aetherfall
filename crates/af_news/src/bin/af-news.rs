@@ -5,7 +5,7 @@ use af_cards::price::builtin_band;
 use af_news::cache::{self, Cache};
 use af_news::date::{day_of, iso_date};
 use af_news::parse::{NewsItem, parse};
-use af_news::{Feed, NewsConfig, SourceSet, builtin_config};
+use af_news::{Feed, NewsConfig, NewsSources, SourceSet, builtin_config};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
@@ -45,7 +45,8 @@ fn list_feeds(config: &NewsConfig, options: &[&str]) -> Result<String, String> {
         ["--set", name] => named_set(name)?,
         _ => return Err(USAGE.to_string()),
     };
-    let feeds = config.active_feeds(set);
+    let sources = NewsSources::from_set(set, config);
+    let feeds = config.enabled_feeds(&sources);
     Ok(lines(feeds.map(|feed| format!("{} {}", feed.id, feed.url))))
 }
 

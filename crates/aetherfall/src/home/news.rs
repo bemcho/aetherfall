@@ -11,7 +11,7 @@ use af_news::cache::{Cache, FeedRead, Shown, digest_for, merge};
 use af_news::date::iso_date;
 use af_news::parse::{NewsItem, checked_link, parse};
 use af_news::select::Digest;
-use af_news::{Feed, FetchRules, NewsConfig, Source, SourceSet, read_tab_items};
+use af_news::{Feed, FetchRules, NewsConfig, NewsSources, Source, SourceSet, read_tab_items};
 use bevy::prelude::{Res, ResMut};
 use gt_settings::{GameChoice, GameRow, GameRows};
 use std::cell::Cell;
@@ -129,7 +129,11 @@ pub fn due_feeds(config: &NewsConfig, set: SourceSet, cache: &Cache, now_s: u64)
         let attempted_s = cache.attempted_s.get(&feed.id).copied();
         is_due(attempted_s, now_s, interval_s)
     };
-    config.active_feeds(set).filter(due).cloned().collect()
+    config
+        .enabled_feeds(&NewsSources::from_set(set, config))
+        .filter(due)
+        .cloned()
+        .collect()
 }
 
 /// Whether a feed with `attempted_s` as its last attempt may fetch at `now_s`.
@@ -390,7 +394,12 @@ pub fn shown_for(cache: &Cache, today: u32, set: SourceSet, config: &NewsConfig)
         items,
         tab_items: BTreeMap::new(),
     };
-    digest_for(&revalidated, today, set, config)
+    digest_for(
+        &revalidated,
+        today,
+        &NewsSources::from_set(set, config),
+        config,
+    )
 }
 
 /// Whether an item still belongs to its feed (so its source has a credit row), that feed still
@@ -518,7 +527,7 @@ fn footer_credits(set: SourceSet, digest: &Digest, config: &NewsConfig) -> Vec<S
     let nasa_shown = digest.rows.iter().any(|row| row.source == Source::Nasa);
     let mut credited = BTreeSet::new();
     let mut footer = Vec::new();
-    for feed in config.active_feeds(set) {
+    for feed in config.enabled_feeds(&NewsSources::from_set(set, config)) {
         let source = feed.source;
         let worth_crediting = source != Source::Nasa || nasa_shown;
         if worth_crediting && credited.insert(source) {
@@ -866,7 +875,7 @@ mod tests {
         )
         .unwrap();
         let urls: Vec<String> = config
-            .active_feeds(SourceSet::World)
+            .enabled_feeds(&NewsSources::from_set(SourceSet::World, &config))
             .map(|feed| feed.url.clone())
             .collect();
         assert_eq!(asked, urls);

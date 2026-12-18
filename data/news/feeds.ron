@@ -8,6 +8,7 @@
 // redirect target returned 404 on 2026-12-14. The file has no disabled state for a feed that needs no written
 // permission, so the row is removed.
 NewsConfig(
+    blocked_hosts: ["esa.int", "mpg.de", "eumetsat.int"],
     select: SelectRules(
         stale_days: 30,      // NEWS 5.1: absolute expiry, even offline
         window_days: 14,     // NEWS 5.1: the last 14 days
