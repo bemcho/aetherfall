@@ -38,17 +38,23 @@
 # away. A name is a chip: a rectangle of the Chip surface of the game's theme (a fill from 26303b at
 # the top to 1d252e at the bottom, the district blocks are grey, blue = red), so the walk counts the
 # chip-sized connected blobs of that fill in the whole picture (CHIP_* below) and wants the picture
-# with the names to hold thirteen more of them than the picture with L pressed. A pixel count
-# passed batch 5 with six names missing (seven chips clear 8,000 pixels). The blobs count chips, so
-# one missing name fails it whatever the others cover. It does not see which building a name stands
-# over, nor a name's words: look at the picture.
-# Measured in the 1280x720 pictures of batch 5 (verify 487517b7, walk-city-visit.LFHqEW and
-# walk-city-missing.8KsJuv): the opening picture holds eight chip blobs (seven names and the district
-# label "The Roots"), the L picture one (The Roots), the old-city picture thirteen (the old
-# labels; the Library there is a button with another fill). A chip is 52 to 114 px wide and 24 or 25
-# high, 957 to 2,045 px of fill. The blobs that are no chip: the key hint (490x41 px, and with its
-# three lines it is the same size or less), the news chip's lower edge (270x9) and the rim of the old
-# Library button (62x4). So a chip blob is 44 to 130 px wide and 20 to 30 px high.
+# with the names to hold exactly thirteen more of them than the picture with L pressed, and
+# exactly fourteen in all (the names and the district label "The Roots"). Exactly, so a name that
+# stands twice or a stray chip fails it as a missing one does. Run 2 has no picture with L pressed,
+# so it counts F3's picture (city-preview) absolutely: fourteen. A pixel count passed batch 5 with
+# six names missing (seven chips clear 8,000 pixels). The blobs count chips, so one missing name
+# fails it whatever the others cover. It does not see which building a name stands over, nor a
+# name's words: look at the picture.
+# Measured in the 1280x720 pictures of batch 5 (verify 487517b7, walk-city-visit.LFHqEW,
+# walk-city-preview.E91hAK and walk-city-missing.8KsJuv): the opening picture holds eight chip blobs
+# (seven names and the district label "The Roots"), the L picture one (The Roots), F3's picture
+# eight (seven names and The Roots), the old-city picture thirteen (the old labels; the Library there
+# is a button with another fill). A chip is 52 to 114 px wide and 24 or 25 high, 957 to 2,045 px of
+# fill. The blobs that are no chip: the key hint (a four-line chip about 298 x 75 px, wider than a
+# chip; the batch 5 two-line one was 490x41), the news chip's lower edge (270x9) and the rim of the
+# old Library button (62x4). So a chip blob is 44 to 130 px wide and 20 to 30 px high. The model of
+# reports/city-names-2-fix-2-layout.py puts all thirteen names on screen, each of them 52 to 114 px
+# wide and 24 high, in the Rock City view and in F3 with and without a news digest.
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
 set -eu
 
@@ -182,8 +188,12 @@ CHIP_BLUE = (44, 60)
 CHIP_BLUE_OVER_RED = (14, 24)
 CHIP_WIDTH_PX = (44, 130)
 CHIP_HEIGHT_PX = (20, 30)
-# The names of the plan: the picture with them holds this many chips more than the one without.
+# The names of the plan: the picture with them holds exactly this many chips more than the one
+# without, and a Rock City picture with the district labels shown holds exactly this many chips in
+# all: the names and "The Roots" (the one district label that stands in view; F2 hides the others).
 PLACE_NAMES = 13
+DISTRICT_LABEL_CHIPS = 1
+RC_CHIPS_WITH_NAMES = PLACE_NAMES + DISTRICT_LABEL_CHIPS
 # A view that moved: the mean absolute difference of two pictures, over all pixels and the three
 # channels (0..255). Measured on run 1's pictures at 1280x720 in walk-city-visit.NEuI4s and
 # walk-city-visit.pNMEqT: opening to 222 m 53.2 and 53.1, 2,400 m to orbit 36.2 and 36.3 (222 m to
@@ -328,12 +338,23 @@ def chip_blobs(frame):
 def check_names_went(directory, tag, frames):
     shown = chip_blobs(frames["city-opening"])
     left = chip_blobs(frames["city-opening-names-off"])
-    if shown - left < PLACE_NAMES:
+    if shown - left != PLACE_NAMES or shown != RC_CHIPS_WITH_NAMES:
         raise ValueError(
-            f"The place names are not all there, or L did not take them all away: "
-            f"{shown} chips in {directory / f'{tag}-city-opening.png'}, {left} in "
-            f"{directory / f'{tag}-city-opening-names-off.png'}, expected the {PLACE_NAMES} "
-            f"place names to be the difference"
+            f"The place names are not exactly the {PLACE_NAMES} there should be, or L did not take "
+            f"them all away: {shown} chips in {directory / f'{tag}-city-opening.png'} (expected "
+            f"{RC_CHIPS_WITH_NAMES}), {left} in "
+            f"{directory / f'{tag}-city-opening-names-off.png'} (expected {DISTRICT_LABEL_CHIPS}), "
+            f"expected the {PLACE_NAMES} place names to be the difference"
+        )
+
+
+def check_names_in_preview(directory, tag, frames):
+    """F3 has no picture with the names off, so the count is absolute."""
+    shown = chip_blobs(frames["city-preview"])
+    if shown != RC_CHIPS_WITH_NAMES:
+        raise ValueError(
+            f"F3 does not show exactly the {PLACE_NAMES} place names and the district label: "
+            f"{shown} chips in {directory / f'{tag}-city-preview.png'}, expected {RC_CHIPS_WITH_NAMES}"
         )
 
 
@@ -429,6 +450,7 @@ try:
         check_every_light_changed(directory, tag, frames)
         check_every_light_returned(directory, tag, frames)
     if name == "city-preview":
+        check_names_in_preview(directory, tag, frames)
         check_every_view_moved(directory, tag, frames)
 except (OSError, ValueError) as error:
     sys.exit(str(error))

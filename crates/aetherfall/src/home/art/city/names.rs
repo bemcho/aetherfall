@@ -376,7 +376,6 @@ mod tests {
         for (text, module) in [
             ("places.cradle", "south-works"),
             ("places.tally_wall", "rc-11-west-plaza-wall"),
-            ("places.vault", "rc-10-compass-vault"),
             ("places.bench_hall_1", "rc-39-southwest-house"),
             ("places.bench_hall_2", "rc-33-west-long-hall"),
             ("places.tree_wall", "garden-15-copper-conservatory"),
@@ -393,29 +392,42 @@ mod tests {
     }
 
     #[test]
-    fn the_weigh_house_stands_over_the_south_face_of_its_own_building() {
+    fn the_weigh_house_and_the_vault_stand_on_the_south_face_of_their_own_building() {
         let places = places_over_the_made_up_city();
         let rows = NameRows::builtin();
-        let house = made_up_module("weigh-house");
-        assert_eq!(
-            point_of(&places, "places.weigh_house"),
-            Vec3::new(
-                house.middle_east(),
-                ROOT_M + house.top() + clearance_of(&rows, "places.weigh_house"),
-                house.south_face()
+        for (text, module, why) in [
+            (
+                "places.weigh_house",
+                "weigh-house",
+                "the armillary's top is under the news chip at the opening view",
             ),
-            "the armillary's top is under the news chip at the opening view"
-        );
+            (
+                "places.vault",
+                "rc-10-compass-vault",
+                "over its roof the name stands under the news chip with a digest",
+            ),
+        ] {
+            let building = made_up_module(module);
+            assert_eq!(
+                point_of(&places, text),
+                Vec3::new(
+                    building.middle_east(),
+                    ROOT_M + building.top() + clearance_of(&rows, text),
+                    building.south_face()
+                ),
+                "{text}: {why}"
+            );
+        }
     }
 
     #[test]
-    fn the_plots_stand_over_their_court_above_the_root() {
+    fn the_plots_stand_in_one_column_west_of_their_courts_above_the_root() {
         let places = places_over_the_made_up_city();
         let rows = NameRows::builtin();
         for (text, south) in [("places.plot_1", -270.0), ("places.plot_2", -228.0)] {
             assert_eq!(
                 point_of(&places, text),
-                Vec3::new(-309.0, ROOT_M + 1.6 + clearance_of(&rows, text), south),
+                Vec3::new(-366.0, ROOT_M + 1.6 + clearance_of(&rows, text), south),
                 "{text}"
             );
         }
@@ -811,22 +823,20 @@ mod tests {
         assert!(!LIVE_TO_BATTLE.contains("L Names"));
     }
 
-    /// The Rock City hint stands at the top left and the news chip at the top centre. At 1280x720
-    /// the chip begins at x 505, and the Plot names at x 383. Inter Medium at the small text size
-    /// is about 6.0 px a character (measured on the batch 5 picture: 289 px for the 48 characters
-    /// of the last line), so lines of at most 48 characters end the hint's box at about x 330 and
-    /// lines of at most 55 at about x 372: clear of both. Joined into two lines the keys ran 80
-    /// characters (F3's 108), under the chip and the Plot names, and the L key could not be read.
+    /// The Rock City hint stands at the top left, the news chip at the top centre (from x 404 with a
+    /// digest) and the Plot names between them, from x 341. Inter Medium at the small text size is
+    /// about 6.0 px a character, so lines of at most 46 characters end the hint's box before x 316.
+    /// The exact width is measured by `tools/test_city_hints.py` with the font itself.
     #[test]
-    fn the_rock_city_hints_are_narrow_enough_to_clear_the_news_chip_and_the_plot_names() {
-        for (hint, longest_line_chars) in [(TO_BATTLE, 48), (PREVIEW_TO_HOME, 55)] {
+    fn the_rock_city_hints_are_narrow_enough_to_clear_the_plot_names() {
+        for hint in [TO_BATTLE, PREVIEW_TO_HOME] {
             for line in hint.lines() {
                 assert!(
-                    line.chars().count() <= longest_line_chars,
-                    "{line:?} is wider than the room left of the Plot names and the news chip"
+                    line.chars().count() <= 46,
+                    "{line:?} is wider than the room left of the Plot names"
                 );
             }
-            assert_eq!(hint.lines().count(), 3, "{hint}");
+            assert_eq!(hint.lines().count(), 4, "{hint}");
         }
     }
 }

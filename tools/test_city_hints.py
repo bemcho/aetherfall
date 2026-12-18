@@ -1,0 +1,69 @@
+"""The Rock City key hints stay clear of the Plot names, measured with the game's own font.
+
+The hint stands at the top left of the Rock City view and of F3's view (home/mod.rs), the Plot names
+beside the north-west courts (data/home/city_names.ron). At 1280x720 the Plot names' left edge is
+341 px (reports/city-names-2-fix-2-layout.py, `FINAL2`); the key hint's box is its widest line plus
+12 px padding each side, from x 17. The box must end at least HINT_MARGIN_PX short of the names, past
+the model's 4 px gap, so a change to the words that keeps the line count but widens a line fails here.
+"""
+
+from pathlib import Path
+import re
+import unittest
+
+from PIL import ImageFont
+
+ROOT = Path(__file__).resolve().parent.parent
+FONT = ROOT / "assets" / "fonts" / "Inter-Medium.ttf"
+HUD_SMALL_PX = 13
+HINT_LEFT_PX = 17
+HINT_PADDING_PX = 12
+PLOT_NAMES_LEFT_PX = 341
+LAYOUT_GAP_PX = 4
+HINT_MARGIN_PX = 20
+PLOT_COLUMN_EAST_M = "-366.0"
+
+
+def hint_lines(constant):
+    source = (ROOT / "crates/aetherfall/src/home/mod.rs").read_text(encoding="utf-8")
+    match = re.search(rf'const {constant}: &str = "([^"]*)";', source)
+    assert match, f"{constant} not found in home/mod.rs"
+    return match.group(1).replace("\\n", "\n").splitlines()
+
+
+def box_right_edge_px(lines):
+    font = ImageFont.truetype(str(FONT), HUD_SMALL_PX)
+    widest = max(font.getlength(line) for line in lines)
+    return HINT_LEFT_PX + HINT_PADDING_PX + widest + HINT_PADDING_PX
+
+
+class RockCityHintTests(unittest.TestCase):
+    def test_each_hint_box_ends_clear_of_the_plot_names(self):
+        for constant in ("TO_BATTLE", "PREVIEW_TO_HOME"):
+            lines = hint_lines(constant)
+            right = box_right_edge_px(lines)
+            room = PLOT_NAMES_LEFT_PX - LAYOUT_GAP_PX - right
+            self.assertGreaterEqual(
+                room, HINT_MARGIN_PX,
+                f"{constant}: its box ends at x {right:.1f}, {room:.1f} px short of the Plot names "
+                f"(at least {HINT_MARGIN_PX} wanted): {lines}",
+            )
+
+    def test_the_hints_have_four_lines(self):
+        for constant in ("TO_BATTLE", "PREVIEW_TO_HOME"):
+            self.assertEqual(len(hint_lines(constant)), 4, constant)
+
+    def test_the_plot_names_still_stand_in_the_column_the_hints_were_measured_against(self):
+        rows = (ROOT / "data/home/city_names.ron").read_text(encoding="utf-8")
+        for plot in ("places.plot_1", "places.plot_2"):
+            row = next(line for line in rows.splitlines() if f'text: "{plot}"' in line)
+            self.assertIn(f"east: {PLOT_COLUMN_EAST_M}", row, row)
+
+    def test_the_measure_reads_the_widest_line_with_the_real_font(self):
+        # 273.5 px for "F2 Districts · F3 Back to live Home · F4 Light", measured on 2026-12-18.
+        right = box_right_edge_px(["F2 Districts · F3 Back to live Home · F4 Light"])
+        self.assertAlmostEqual(right, 17 + 24 + 273.5, delta=1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

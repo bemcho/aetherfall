@@ -137,10 +137,15 @@ def capture(name, index):
         # Roots", a district label that L leaves, and the things that are not name chips but have
         # the chip fill in the real pictures (the key hint, the lower edge of the news chip, the
         # rim of the old Library button) stand in all of the opening pictures.
-        if name.startswith("city-opening"):
-            for box in ((61, 624, 143, 648), (17, 17, 507, 58), (504, 53, 774, 62), (448, 191, 510, 195)):
+        # F3's picture (city-preview) has no L-off twin: it holds the names and The Roots as well.
+        if name.startswith("city-opening") or name == "city-preview":
+            for box in ((61, 624, 143, 648), (17, 17, 315, 92), (504, 53, 774, 62), (448, 191, 510, 195)):
                 frame.paste(CHIP_FILL, box)
-            names_shown = {"no-names": 0, "twelve-names": 12, "one-slab": 0}.get(mode, 13)
+            names_shown = {"no-names": 0, "twelve-names": 12, "one-slab": 0,
+                           "fourteen-names": 14}.get(mode, 13)
+            if name == "city-preview":
+                names_shown = {"preview-no-names": 0, "preview-twelve-names": 12,
+                               "preview-fourteen-names": 14}.get(mode, 13)
             if name == "city-opening-names-off":
                 names_shown = 13 if mode == "names-stay" else 0
             for slot in range(names_shown):
@@ -444,15 +449,17 @@ class NewRockCityWalkTest(unittest.TestCase):
                     self.assertIn("F4 did not give the original light back from", run.stderr)
                     self.assertRegex(run.stderr, r"-city-(opening|222m)\.png to .*-original-again\.png")
 
-    def test_fails_unless_all_thirteen_place_names_stand_and_l_took_them_away(self):
-        diagnostic = "The place names are not all there, or L did not take them all away"
-        # The opening picture holds the names and the district label "The Roots": the counts are
-        # chips in the picture with the names, and chips in the one with L pressed.
+    def test_fails_unless_exactly_the_thirteen_place_names_stand_and_l_took_them_away(self):
+        diagnostic = "The place names are not exactly the 13 there should be"
+        # The opening picture holds the names and the district label "The Roots" (14 chips), the
+        # one with L pressed "The Roots" alone (1): the counts are chips in each, and what is
+        # expected of each.
         for mode, counts in (
-            ("no-names", r"1 chips in .*-city-opening\.png, 1 in .*-city-opening-names-off\.png"),
-            ("twelve-names", r"13 chips in .*-city-opening\.png, 1 in .*-city-opening-names-off\.png"),
-            ("names-stay", r"14 chips in .*-city-opening\.png, 14 in .*-city-opening-names-off\.png"),
-            ("one-slab", r"1 chips in .*-city-opening\.png, 1 in .*-city-opening-names-off\.png"),
+            ("no-names", r"1 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
+            ("twelve-names", r"13 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
+            ("fourteen-names", r"15 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
+            ("names-stay", r"14 chips in .*-city-opening\.png \(expected 14\), 14 in .*-city-opening-names-off\.png"),
+            ("one-slab", r"1 chips in .*-city-opening\.png \(expected 14\), 1 in .*-city-opening-names-off\.png"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):
@@ -461,6 +468,23 @@ class NewRockCityWalkTest(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
                 self.assertRegex(run.stderr, counts)
+
+    def test_f3_fails_unless_exactly_the_thirteen_place_names_and_the_district_label_stand(self):
+        diagnostic = "F3 does not show exactly the 13 place names and the district label"
+        for mode, count in (
+            ("preview-no-names", 1),
+            ("preview-twelve-names", 13),
+            ("preview-fourteen-names", 15),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
+                self.assertRegex(
+                    run.stderr, rf"{count} chips in .*-city-preview\.png, expected 14"
+                )
 
     def test_refuses_to_run_without_the_city_or_outside_the_queue(self):
         run = self.run_walk(AETHERFALL_CITY_WALK_DIR=str(self.city / "not-there"))

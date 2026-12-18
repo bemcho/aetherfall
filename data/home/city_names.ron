@@ -18,20 +18,33 @@
 // overlaps a label placed before it (the lower one on screen is placed first). The old base's labels
 // take no part in that: `home/art/city/hide.rs` takes their anchors away while the new city shows.
 // A metre of height moves a label about 0.45 px up the picture at the opening view, a metre of depth
-// about 0.5 px. The news chip is no exclusion, it is drawn over the labels: a name under it is placed
-// but unseen. It stands at x 505-775, y 17-60 in the Rock City view and y 52-95 in F3's.
-// Model and numbers: reports/city-names-2-fix-1-layout.py. Where a name stands off its plan height:
+// about 0.5 px, a metre of east about 0.77 px.
+// The news chip is no exclusion, it is drawn over the labels: a name under it is placed but unseen.
+// Its box (measured on the batch 5 pictures) is x 504-776 with the switch alone ("Science news from
+// the web: On", the state of the walk, which has no digest) and x 404-876 with a digest (the "News
+// from the fields" button, 8 px and the switch: the normal state of play). It stands at y 16-61 in the
+// Rock City view. In F3's view it would stand at y 51-97, but `ui_toggle::hide_windows` hides it there
+// (batch 5's F3 picture shows none), so F3 has no chip: the model counts it anyway.
+// Every name shows in all of these: the Rock City view and F3, each with the switch alone and with
+// the digest (and F3 without any chip). Model and numbers: reports/city-names-2-fix-2-layout.py.
+// Where a name stands off its plan height:
 //   Weigh House  over the south face of `weigh-house`, not over the armillary: the armillary's top is
 //                at y 28-52, under the news chip. Here its chip stands y 128-152, below both places
 //                of the news chip.
-//   Vault        50 m: in F3's view the news chip (y 52-95) ends at x 775 and the Vault's name is
-//                clear of it from 30 m (3 px at 50 m). In the Rock City view 0 m would do.
+//   Vault        on the south face of `rc-10-compass-vault`, 24 m under its top, as the Weigh House is on
+//                its face. A name over its roof stands at y 34-58 and x 778, 2 px from the chip's right
+//                edge (x 776) and under the wide chip. On the face its chip stands y 103-127, clear of
+//                both chips.
 //   Ember Shelf  24 m under the wall's top, on its south face: clear of the Tally Wall name above
 //                (10 px) and the Covenant lamp name below (10 px).
-//   Plot 1       24 m over its court: the court's two points are 21 px apart on screen, two chips
-//                need 28.
-// A name that stands over the same building as another is lifted so that the chips do not cover
-// each other: the Library 80 m.
+//   Plot 1, 2    the courts are 56 x 40 m at east -337 to -281 (south -290 to -250 and -248 to -208).
+//                The corridor between the key hint (x to 315 in F3) and the news chip with a digest
+//                (x from 404) is 89 px wide, and two names stacked there need it, so they stand at
+//                east -366, 29 m west of the courts' west edge, beside them: Plot 1 28 m over its
+//                court's level, Plot 2 at the default. Over the courts themselves the digest chip
+//                (x 404-876, y 16-61) hid Plot 1 and half of Plot 2.
+//   Library      80 m over the Tally Wall's top: a name that stands over the same building as
+//                another is lifted so that the chips do not cover each other.
 (
     default_clearance_m: 10.0,
     names: [
@@ -48,8 +61,8 @@
         // (-180, 46) at 1,603 m: the lowest, on the wall's south face). It stands on the south face
         // of the Tally Wall, where the plan puts the plaque, 24 m under the wall's top.
         (text: "nine_falls.8", anchor: SouthFace("rc-11-west-plaza-wall"), clearance_m: Some(-24.0)),
-        // Vault, `rc-10-compass-vault`.
-        (text: "places.vault", anchor: Top("rc-10-compass-vault"), clearance_m: Some(50.0)),
+        // Vault, `rc-10-compass-vault`: on its south face, 24 m under its top (see the header).
+        (text: "places.vault", anchor: SouthFace("rc-10-compass-vault"), clearance_m: Some(-24.0)),
         // Bench 1 hall, `rc-39-southwest-house`.
         (text: "places.bench_hall_1", anchor: Top("rc-39-southwest-house")),
         // Bench 2 hall, `rc-33-west-long-hall`.
@@ -60,9 +73,10 @@
         (text: "places.covenant_lamp", anchor: Top("rc-50-west-stair-lantern")),
         // Watch Stair, `rc-52-northeast-dome`.
         (text: "places.watch_stair", anchor: Top("rc-52-northeast-dome")),
-        // Plot 1: no building, the free court in the north-west, (-309, -270) at 1.6 m.
-        (text: "places.plot_1", anchor: Court(east: -309.0, south: -270.0, ground_m: 1.6), clearance_m: Some(24.0)),
-        // Plot 2: the same court, (-309, -228) at 1.6 m.
-        (text: "places.plot_2", anchor: Court(east: -309.0, south: -228.0, ground_m: 1.6)),
+        // Plot 1: no building, the free court in the north-west, (-309, -270) at 1.6 m. The name
+        // stands beside it, 29 m west of the court's west edge (see the header), 28 m over its level.
+        (text: "places.plot_1", anchor: Court(east: -366.0, south: -270.0, ground_m: 1.6), clearance_m: Some(28.0)),
+        // Plot 2: beside the court at (-309, -228), 1.6 m, in the same column.
+        (text: "places.plot_2", anchor: Court(east: -366.0, south: -228.0, ground_m: 1.6)),
     ],
 )

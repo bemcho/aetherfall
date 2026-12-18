@@ -118,15 +118,16 @@ use self::{
 #[cfg(test)]
 use crate::tests::Scratch;
 
-// Three short lines, not two long ones: at 1280x720 the news chip stands at the top centre from
-// x 505, and a first line of 80 characters ran under it, so the L key could not be read.
-const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · F7 Home\nF8 Science Bench · F9 Battle · L Names\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+// Four short lines, none wider than 252 px (Inter Medium 13 px): the hint's box then ends at x 293.
+// At 1280x720 the news chip stands at the top centre from x 404 with a digest, and the Plot names
+// stand between the two, from x 341 (data/home/city_names.ron). tools/test_city_hints.py measures it.
+const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · F7 Home\nF8 Science Bench · F9 Battle · L Names\nRight drag to orbit · Wheel to zoom\nF1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
 const LIVE_TO_BATTLE: &str =
     "F1 Hide UI · F2 Districts · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
-// F3's hint is three lines too, the first at most 55 characters: its box then ends near x 372 and
-// the Plot names (from x 383) show. Two long lines of 108 characters hid them.
-const PREVIEW_TO_HOME: &str = "F2 Districts · F3 Back to live Home · F4 Light · F6 Sky\nF7 Home · F8 Science Bench · F9 Battle · L Names\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+// F3's hint is four lines too, none wider than 274 px: its box then ends at x 315, 26 px short of
+// the Plot names. Two long lines of 108 characters hid them, three of 55 left 11 px.
+const PREVIEW_TO_HOME: &str = "F2 Districts · F3 Back to live Home · F4 Light\nF6 Sky · F7 Home · F8 Science Bench\nF9 Battle · L Names · Right drag to orbit\nWheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
