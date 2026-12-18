@@ -36,6 +36,7 @@ pub struct Flags {
     pub skip_menu: bool,
     pub no_sound: bool,
     pub agent_playtest: bool,
+    pub show_frame_rate: bool,
     pub fade_rock: bool,
     pub mock_board: Option<u8>,
     /// `--rock-city`, temporary: opens the Rock City preview, which a plain launch opened until
@@ -129,6 +130,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         skip_menu: false,
         no_sound: false,
         agent_playtest: false,
+        show_frame_rate: false,
         fade_rock: false,
         mock_board: None,
         rock_city: false,
@@ -263,6 +265,10 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
                 flags.agent_playtest = true;
                 continue;
             }
+            "--show-frame-rate" => {
+                flags.show_frame_rate = true;
+                continue;
+            }
             "--fade-rock" => flags.fade_rock = true,
             "--trace-frames" => {} // The template reads the path, see `frame_trace`.
             "--no-sound" => {
@@ -333,6 +339,7 @@ mod tests {
         assert!(flags.script.is_empty());
         assert!(!flags.skip_menu);
         assert!(!flags.agent_playtest);
+        assert!(!flags.show_frame_rate);
         assert!(!flags.fade_rock);
         assert_eq!(flags.mock_board, None);
     }
@@ -662,6 +669,18 @@ mod tests {
     fn agent_playtest_does_not_request_battle() {
         let flags = parse(&argv(["aetherfall", "--agent-playtest"])).unwrap();
         assert!(flags.agent_playtest);
+        assert!(!flags.battle_requested);
+    }
+
+    #[test]
+    fn showing_the_frame_rate_does_not_request_battle() {
+        let flags = parse(&argv([
+            "aetherfall",
+            "--agent-playtest",
+            "--show-frame-rate",
+        ]))
+        .unwrap();
+        assert!(flags.show_frame_rate);
         assert!(!flags.battle_requested);
     }
 
