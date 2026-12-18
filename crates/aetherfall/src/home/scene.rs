@@ -17,6 +17,7 @@ use af_home::{
 use af_sim::ids::Faction;
 use bevy::{
     color::Srgba,
+    ecs::system::SystemParam,
     light::NotShadowCaster,
     prelude::*,
     shape::Aabb3d,
@@ -660,11 +661,24 @@ pub(super) fn case_point(table: &TableLayout, spot: CaseSpot) -> Vec3 {
     ground_point(table, at_m)
 }
 
-/// The box of the case standing at Bench 1's hall, from the ground it stands on to its lid.
-pub(super) fn case_bounds_at_the_hall(table: &TableLayout) -> Aabb3d {
+/// The box of the case standing on the ground point `foot`, from that ground to its lid.
+pub(super) fn case_bounds(foot: Vec3) -> Aabb3d {
     let half = CASE_SIZE_M * 0.5;
-    let centre = case_point(table, CaseSpot::BenchHall) + Vec3::Y * half.y;
-    Aabb3d::new(centre, half)
+    Aabb3d::new(foot + Vec3::Y * half.y, half)
+}
+
+/// The sealed case as it is drawn, for the clicks it stops.
+#[derive(SystemParam)]
+pub(super) struct DrawnCase<'w, 's> {
+    cases: Query<'w, 's, &'static Transform, With<SealedCase>>,
+}
+
+impl DrawnCase<'_, '_> {
+    /// The drawn case's box, where it stands or moves; `None` while no case is drawn.
+    pub(super) fn bounds(&self) -> Option<Aabb3d> {
+        let foot = self.cases.single().ok()?.translation;
+        Some(case_bounds(foot))
+    }
 }
 
 /// Places the sealed case from the ledger in `HomeSystems::Sync`, and moves it after a filing.
@@ -1664,7 +1678,7 @@ mod tests {
         time::{TICKS_PER_DAY, dawn_of, dusk_of},
         trace::run_to_block,
     };
-    use bevy::{camera::primitives::MeshAabb, text::FontSize};
+    use bevy::{camera::primitives::MeshAabb, ecs::system::SystemState, text::FontSize};
 
     use super::super::{
         covenant_scene::say_homes::{after_the_say, staged_save},
@@ -2712,14 +2726,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_case_parts_fill_the_case_size_and_stay_smaller_than_the_hall() {
-        let mut app = props_app(tender_open());
-        let (min, max) = case_parts(&mut app)
+    /// The corners of the box all the case's parts fill, about the case's deck point.
+    fn case_extent(app: &mut App) -> (Vec3, Vec3) {
+        case_parts(app)
             .into_iter()
             .map(|(_, min, max)| (min, max))
             .reduce(|(min, max), (part_min, part_max)| (min.min(part_min), max.max(part_max)))
-            .unwrap();
+            .unwrap()
+    }
+
+    #[test]
+    fn the_case_parts_fill_the_case_size_and_stay_smaller_than_the_hall() {
+        let mut app = props_app(tender_open());
+        let (min, max) = case_extent(&mut app);
         let half = CASE_SIZE_M * 0.5;
         assert!(min.abs_diff_eq(Vec3::new(-half.x, 0.0, -half.z), 0.01));
         assert!(max.abs_diff_eq(Vec3::new(half.x, CASE_SIZE_M.y, half.z), 0.01));
@@ -2733,28 +2752,28 @@ mod tests {
     }
 
     #[test]
-    fn the_case_box_is_the_box_its_drawn_parts_fill_at_the_hall() {
-        let mut app = props_app(tender_open());
-        let (min, max) = case_parts(&mut app)
-            .into_iter()
-            .map(|(_, min, max)| (min, max))
-            .reduce(|(min, max), (part_min, part_max)| (min.min(part_min), max.max(part_max)))
-            .unwrap();
-        let world = app.world_mut();
-        let at = world
-            .query_filtered::<&Transform, With<SealedCase>>()
-            .single(world)
-            .unwrap()
-            .translation;
-        let bounds = case_bounds_at_the_hall(&world.resource::<HomeLook>().table);
-        assert!(
-            Vec3::from(bounds.min).abs_diff_eq(at + min, 0.01),
-            "{bounds:?}"
-        );
-        assert!(
-            Vec3::from(bounds.max).abs_diff_eq(at + max, 0.01),
-            "{bounds:?}"
-        );
+    fn the_drawn_case_box_is_the_box_its_parts_fill_at_the_hall_and_at_the_vault_door() {
+        for (sim, spot) in [
+            (tender_open(), CaseSpot::BenchHall),
+            (planet_filed(), CaseSpot::VaultDoor),
+        ] {
+            let mut app = props_app(sim);
+            let (min, max) = case_extent(&mut app);
+            let world = app.world_mut();
+            let foot = case_point(&world.resource::<HomeLook>().table, spot);
+            let mut drawn = SystemState::<DrawnCase>::new(world);
+            let bounds = drawn
+                .get(world)
+                .unwrap()
+                .bounds()
+                .expect("the case is drawn");
+            for (corner, part) in [(bounds.min, min), (bounds.max, max)] {
+                assert!(
+                    Vec3::from(corner).abs_diff_eq(foot + part, 0.01),
+                    "{spot:?}: {bounds:?}"
+                );
+            }
+        }
     }
 
     fn ring_visibility(app: &mut App) -> Visibility {

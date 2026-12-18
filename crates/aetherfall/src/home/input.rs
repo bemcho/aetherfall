@@ -28,9 +28,9 @@ use super::{
     driver::{HomeGame, HomeLook, HomeReplay, HomeSpeed, HomeSystems},
     hud::enter_begins,
     hud_alerts::SELECTION_WINDOW,
-    layout::{Place, TableLayout},
-    pick::{HomeSelection, Solid, is_click, place_under_ray, solid_under, table_solids},
-    scene::{case_bounds_at_the_hall, show_armed_plots, show_selected_halls},
+    layout::Place,
+    pick::{HomeSelection, Solid, TableSolids, is_click},
+    scene::{DrawnCase, show_armed_plots, show_selected_halls},
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
 };
@@ -235,6 +235,22 @@ impl MouseHover<'_, '_> {
     }
 }
 
+/// What a click on the Table can meet this frame: its buildings, and the sealed case as drawn.
+#[derive(SystemParam)]
+pub(super) struct ClickSolids<'w, 's> {
+    look: Res<'w, HomeLook>,
+    case: DrawnCase<'w, 's>,
+}
+
+impl ClickSolids<'_, '_> {
+    pub(super) fn now(&self) -> TableSolids<'_> {
+        TableSolids {
+            layout: &self.look.table,
+            case: self.case.bounds(),
+        }
+    }
+}
+
 /// Follows the left button: a press on the world starts a gesture, the cursor moves it, and
 /// the release finishes it for this frame's click and selection systems.
 fn follow_left_button(
@@ -275,7 +291,7 @@ fn follow_left_button(
 /// its prompt is open (M12 Task 9). That click is then spent: it does not change the selection.
 fn open_tender_card_on_click(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-    look: Res<HomeLook>,
+    solids: ClickSolids,
     game: Res<HomeGame>,
     mut gesture: ResMut<LeftGesture>,
     mut opens: MessageWriter<OpenTenderCard>,
@@ -289,7 +305,7 @@ fn open_tender_card_on_click(
     let Some(ray) = ray_under(camera, eye, click) else {
         return;
     };
-    if click_opens_the_tender_card(&look.table, ray, &game.sim.ledger().prompts) {
+    if click_opens_the_tender_card(solids.now(), ray, &game.sim.ledger().prompts) {
         opens.write(OpenTenderCard);
         gesture.spent = true;
     }
@@ -300,7 +316,7 @@ fn open_tender_card_on_click(
 /// armed, places no shelf.
 fn go_to_the_weighing_on_a_cradle_click(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-    look: Res<HomeLook>,
+    solids: ClickSolids,
     banners: Query<(), With<CallBanner>>,
     mut gesture: ResMut<LeftGesture>,
     mut game: ResMut<HomeGame>,
@@ -314,7 +330,7 @@ fn go_to_the_weighing_on_a_cradle_click(
     let place = cameras
         .single()
         .ok()
-        .and_then(|(camera, eye)| place_under(camera, eye, click, &look.table));
+        .and_then(|(camera, eye)| place_under(camera, eye, click, solids.now()));
     if place == Some(Place::Cradle) {
         go_to_the_weighing(&mut game);
         gesture.spent = true;
@@ -326,7 +342,7 @@ fn go_to_the_weighing_on_a_cradle_click(
 /// the Tender card does none of these.
 fn toggle_tree_wall_on_click(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-    look: Res<HomeLook>,
+    solids: ClickSolids,
     gesture: Res<LeftGesture>,
     in_full: WindowsInFull,
     mut open: ResMut<TreeWallOpen>,
@@ -341,7 +357,7 @@ fn toggle_tree_wall_on_click(
     let Ok((camera, eye)) = cameras.single() else {
         return;
     };
-    if place_under(camera, eye, click, &look.table) == Some(Place::TreeWall) {
+    if place_under(camera, eye, click, solids.now()) == Some(Place::TreeWall) {
         open.0 = !open.0 || !in_full.shows(TREE_WALL_WINDOW);
         if open.0 {
             commands.trigger(OpenInFull(TREE_WALL_WINDOW));
@@ -354,7 +370,7 @@ fn toggle_tree_wall_on_click(
 /// selects shows in full.
 fn select_on_release(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-    look: Res<HomeLook>,
+    solids: ClickSolids,
     gesture: Res<LeftGesture>,
     replay: Option<Res<HomeReplay>>,
     mut selection: ResMut<HomeSelection>,
@@ -365,7 +381,7 @@ fn select_on_release(
     };
     let view = cameras.single().ok();
     selection.apply_gesture(
-        &look.table,
+        solids.now(),
         press.into(),
         release.into(),
         replay.is_some(),
@@ -390,7 +406,7 @@ fn arm_shelf_tool_on_b(keys: Res<ButtonInput<KeyCode>>, mut tool: ResMut<ShelfTo
 /// on to select as usual (V2 L1528, R32). The sim refuses a taken Plot.
 fn place_shelf_on_click(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-    look: Res<HomeLook>,
+    solids: ClickSolids,
     mut tool: ResMut<ShelfTool>,
     mut gesture: ResMut<LeftGesture>,
     mut game: ResMut<HomeGame>,
@@ -404,7 +420,7 @@ fn place_shelf_on_click(
     }
     let plot = gesture.finished_click().and_then(|click| {
         let (camera, eye) = cameras.single().ok()?;
-        plot_under(camera, eye, click, &look.table)
+        plot_under(camera, eye, click, solids.now())
     });
     if let Some(plot) = plot {
         game.outbox.push(HomeAction::PlaceShelf { plot });
@@ -448,9 +464,9 @@ pub fn place_under(
     camera: &Camera,
     camera_tf: &GlobalTransform,
     cursor: Vec2,
-    layout: &TableLayout,
+    solids: TableSolids,
 ) -> Option<Place> {
-    place_under_ray(layout, ray_under(camera, camera_tf, cursor)?)
+    solids.place_under(ray_under(camera, camera_tf, cursor)?)
 }
 
 /// The Plot under a screen point, if a Plot is the place there.
@@ -458,9 +474,9 @@ fn plot_under(
     camera: &Camera,
     camera_tf: &GlobalTransform,
     cursor: Vec2,
-    layout: &TableLayout,
+    solids: TableSolids,
 ) -> Option<PlotId> {
-    match place_under(camera, camera_tf, cursor, layout)? {
+    match place_under(camera, camera_tf, cursor, solids)? {
         Place::Plot(plot) => Some(plot),
         _ => None,
     }
@@ -511,13 +527,12 @@ fn draw_drag_box(
 }
 
 /// Whether a click opens the Tender card: whether the ray from the eye through the click enters
-/// the Vault or the case at Bench 1's hall before any other box.
-fn click_opens_the_tender_card(table: &TableLayout, ray: Ray3d, prompts: &[Prompt]) -> bool {
+/// the Vault or the sealed case (at Bench 1's hall while the Tender is open) before any other box.
+fn click_opens_the_tender_card(solids: TableSolids, ray: Ray3d, prompts: &[Prompt]) -> bool {
     if !prompts.contains(&Prompt::Tender) {
         return false;
     }
-    let case = (Solid::SealedCase, case_bounds_at_the_hall(table));
-    let first = solid_under(ray, table_solids(table).chain([case]));
+    let first = solids.first_under(ray);
     matches!(first, Some(Solid::SealedCase | Solid::Place(Place::Vault)))
 }
 
@@ -579,7 +594,10 @@ mod tests {
         ids::BenchId,
     };
     use bevy::{
-        ecs::message::{MessageCursor, Messages},
+        ecs::{
+            message::{MessageCursor, Messages},
+            system::SystemState,
+        },
         input::{ButtonState, mouse::MouseMotion},
         picking::{backend::HitData, events::PointerState},
     };
@@ -592,11 +610,13 @@ mod tests {
             ground::StreetGrid,
             home_app_with,
             hud::HomeNotice,
-            layout::{builtin_table, table_orbit},
+            layout::{TableLayout, builtin_table, table_orbit},
             live_home_app,
             pick::{ray_toward, straight_down},
             reach_tick,
-            scene::{CaseSpot, HallView, PLACE_GREY, PlotOutline, SELECTED_HALL, case_point},
+            scene::{
+                CaseSpot, HallView, PLACE_GREY, PlotOutline, SELECTED_HALL, case_bounds, case_point,
+            },
             tree_wall::TreeCard,
             ui_toggle::fixtures::{Showing, put_away, showing},
             views::{ShelfLabel, ShelfProp},
@@ -670,6 +690,15 @@ mod tests {
         camera
             .world_to_viewport(&eye, point)
             .expect("the point is on screen")
+    }
+
+    /// The place under a screen point as the click systems find it, with the case as drawn.
+    fn place_under_point(app: &mut App, point: Vec2) -> Option<Place> {
+        let (camera, eye, _) = home_camera(app.world_mut());
+        let world = app.world_mut();
+        let mut state = SystemState::<ClickSolids>::new(world);
+        let solids = state.get(world).unwrap();
+        place_under(&camera, &eye, point, solids.now())
     }
 
     fn hall_centre(app: &App, bench: u8) -> [i32; 2] {
@@ -820,10 +849,8 @@ mod tests {
         let scratch = Scratch::new("home-click-bench-1");
         let (mut app, window) = viewed_live_home(&scratch);
         let hall = hall_screen_point(&mut app, 0);
-        let (camera, eye, _) = home_camera(app.world_mut());
-        let table = &app.world().resource::<HomeLook>().table;
         assert_eq!(
-            place_under(&camera, &eye, hall, table),
+            place_under_point(&mut app, hall),
             Some(Place::BenchHall(BenchId(0)))
         );
 
@@ -1349,16 +1376,27 @@ mod tests {
         );
     }
 
+    /// The Table with the case drawn at Bench 1's hall, as while the Tender is open.
+    fn with_the_case_at_the_hall(table: &TableLayout) -> TableSolids<'_> {
+        let case = case_bounds(case_point(table, CaseSpot::BenchHall));
+        TableSolids {
+            layout: table,
+            case: Some(case),
+        }
+    }
+
     /// A click from straight above a Table point (east, south).
     fn opens_the_tender_card(table: &TableLayout, point: (f32, f32), prompts: &[Prompt]) -> bool {
-        click_opens_the_tender_card(table, straight_down(point), prompts)
+        let solids = with_the_case_at_the_hall(table);
+        click_opens_the_tender_card(solids, straight_down(point), prompts)
     }
 
     #[test]
     fn a_click_just_inside_each_visible_corner_of_the_case_from_the_opening_view_opens_the_card() {
         let table = builtin_table();
         let eye = Vec3::from(table_orbit(&table).eye());
-        let case = case_bounds_at_the_hall(&table);
+        let solids = with_the_case_at_the_hall(&table);
+        let case = solids.case.unwrap();
         let [min, max] = [case.min, case.max].map(Vec3::from);
         // The north half of the case stands inside the hall: its visible part starts at the
         // hall's south face.
@@ -1371,7 +1409,7 @@ mod tests {
                     let corner = Vec3::new(east, altitude, south);
                     let ray = ray_toward(eye, corner);
                     assert!(
-                        click_opens_the_tender_card(&table, ray, &[Prompt::Tender]),
+                        click_opens_the_tender_card(solids, ray, &[Prompt::Tender]),
                         "{corner}"
                     );
                 }
@@ -1386,7 +1424,7 @@ mod tests {
         let opens = |table: &TableLayout, [east, south]: [i32; 2]| {
             let eye = Vec3::new(east as f32, 1_623.0, south as f32 + 200.0);
             let ray = ray_toward(eye, eye - Vec3::Z);
-            click_opens_the_tender_card(table, ray, &[Prompt::Tender])
+            click_opens_the_tender_card(with_the_case_at_the_hall(table), ray, &[Prompt::Tender])
         };
         let mut table = builtin_table();
         let case = table.case_centre_m();
@@ -1471,12 +1509,7 @@ mod tests {
         let scratch = Scratch::new("home-click-cradle");
         let (mut app, window) = live_home_at_the_banner(&scratch);
         let cradle = cradle_screen_point(&mut app);
-        let (camera, eye, _) = home_camera(app.world_mut());
-        let table = &app.world().resource::<HomeLook>().table;
-        assert_eq!(
-            place_under(&camera, &eye, cradle, table),
-            Some(Place::Cradle)
-        );
+        assert_eq!(place_under_point(&mut app, cradle), Some(Place::Cradle));
 
         left_drag(&mut app, window, cradle, cradle);
         assert_eq!(outbox(&app), [HomeAction::GoToWeighing]);
