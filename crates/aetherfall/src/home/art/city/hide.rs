@@ -41,11 +41,11 @@ fn give_back_visibility(
     }
 }
 
+/// An old-city thing the new city has not hidden yet this frame.
+type NotHiddenYet = (With<OldCity>, Without<HiddenByNewCity>);
+
 /// A thing already hidden for its own reasons is left alone, and comes back as it was.
-fn hide_old_city(
-    mut commands: Commands,
-    mut old: Query<(Entity, &mut Visibility), (With<OldCity>, Without<HiddenByNewCity>)>,
-) {
+fn hide_old_city(mut commands: Commands, mut old: Query<(Entity, &mut Visibility), NotHiddenYet>) {
     for (entity, mut visibility) in &mut old {
         if *visibility != Visibility::Hidden {
             commands
