@@ -89,6 +89,7 @@ const SKY_NADIR_EASE: f32 = 0.5;
 const FOG_COLOUR: Color = Color::srgb(0.50, 0.33, 0.27);
 const FOG_START_M: f32 = 3_900.0;
 const FOG_END_M: f32 = camera::FAR_M;
+const _: () = assert!(FOG_START_M < FOG_END_M, "the fog must start before it ends");
 
 /// Marks the Home camera while it carries the look.
 #[derive(Component)]
@@ -619,6 +620,5 @@ mod tests {
             FOG_START_M >= far_rim,
             "{FOG_START_M} m starts inside the {far_rim} m far rim"
         );
-        assert!(FOG_START_M < FOG_END_M);
     }
 }
