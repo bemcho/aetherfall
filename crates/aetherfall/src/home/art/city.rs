@@ -31,6 +31,7 @@ use bevy::{
         AssetPath,
         io::{AssetSourceBuilder, file::FileAssetReader},
     },
+    ecs::system::SystemParam,
     prelude::*,
     render::error_handler::RenderErrorHandler,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
@@ -432,13 +433,16 @@ fn ensure_root(mut commands: Commands, look: Res<HomeLook>, roots: Query<(), Wit
 fn stream_city(
     mut commands: Commands,
     mut city: ResMut<NewCity>,
-    models: Res<StreamedModels>,
-    backlog: Res<PipelineBacklog>,
-    mode: Res<HomeMode>,
-    time: Res<Time<Real>>,
+    frame: FrameReadings,
     roots: Query<Entity, With<CityRoot>>,
     standing: Query<(Entity, &PartNumber)>,
 ) {
+    let FrameReadings {
+        models,
+        backlog,
+        mode,
+        time,
+    } = frame;
     let Ok(root) = roots.single() else {
         return;
     };
@@ -476,6 +480,15 @@ fn stream_city(
         wanted: wanted(*mode),
         delta_s: time.delta_secs(),
     });
+}
+
+/// What this frame says about the parts, the shaders, the view and the clock.
+#[derive(SystemParam)]
+struct FrameReadings<'w> {
+    models: Res<'w, StreamedModels>,
+    backlog: Res<'w, PipelineBacklog>,
+    mode: Res<'w, HomeMode>,
+    time: Res<'w, Time<Real>>,
 }
 
 fn show_the_root(
