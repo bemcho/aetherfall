@@ -10,7 +10,10 @@ use bevy::{
 
 use crate::{
     AppState,
-    home::layout::{Place, TableLayout},
+    home::{
+        OldCity,
+        layout::{Place, TableLayout},
+    },
 };
 
 // Extra vertices on both sides of the gold trim keep its edge narrow.
@@ -59,6 +62,7 @@ impl Banners {
                 Pickable::IGNORE,
                 NotShadowCaster,
                 DespawnOnExit(AppState::Home),
+                OldCity,
             ));
             mesh
         });

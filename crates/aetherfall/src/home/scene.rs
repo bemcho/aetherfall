@@ -25,7 +25,7 @@ use bevy::{
 };
 
 use super::{
-    HomeScene, HomeSystems,
+    HomeScene, HomeSystems, OldCity,
     art::{glow::GlowInsert, surface::Surface},
     covenant_scene::{PropKind, PropView, TallyText, notice_board, props, tally_text},
     driver::{HomeEventMsg, HomeGame, HomeLook},
@@ -274,6 +274,7 @@ pub(crate) fn spawn_table(
     commands.spawn((
         ChildOf(geometry),
         TableDeck,
+        OldCity,
         Surface::Masonry,
         mesh_box(
             &deck,
@@ -293,6 +294,7 @@ pub(crate) fn spawn_table(
                 .spawn((
                     ChildOf(geometry),
                     PlaceView(place.place),
+                    OldCity,
                     Transform::from_translation(foot),
                     Visibility::Inherited,
                 ))
@@ -315,6 +317,7 @@ pub(crate) fn spawn_table(
             commands.spawn((
                 ChildOf(geometry),
                 PlaceView(place.place),
+                OldCity,
                 mesh_box(&cube, &place_material, grounded_box(foot, size)),
             ));
         } else if let Place::BenchHall(bench) = place.place {
@@ -323,6 +326,7 @@ pub(crate) fn spawn_table(
             commands.spawn((
                 ChildOf(geometry),
                 PlaceView(place.place),
+                OldCity,
                 HallView(bench),
                 ashlar_box(meshes, &hall_material, grounded_box(foot, size)),
             ));
@@ -336,6 +340,7 @@ pub(crate) fn spawn_table(
             let mut building = commands.spawn((
                 ChildOf(geometry),
                 PlaceView(place.place),
+                OldCity,
                 ashlar_box(meshes, &material, grounded_box(foot, size)),
             ));
             if place.place == Place::CovenantLamp {
@@ -350,6 +355,7 @@ pub(crate) fn spawn_table(
         commands.spawn((
             ChildOf(labels),
             PlaceLabel(place.place),
+            OldCity,
             label_at(
                 map_point(place.centre_m, table.label_alt_m(place)),
                 theme,
@@ -369,6 +375,7 @@ pub(crate) fn spawn_table(
         let mut window = commands.spawn((
             ChildOf(geometry),
             WindowBox(index),
+            OldCity,
             Surface::Bronze,
             mesh_box(
                 &window_mesh,
@@ -391,6 +398,7 @@ pub(crate) fn spawn_table(
         commands.spawn((
             ChildOf(geometry),
             StairSegment(index),
+            OldCity,
             mesh_box(&cube, &stair_material, transform),
         ));
     }
@@ -405,7 +413,9 @@ pub(crate) fn spawn_table(
         let [bottom, top] = silhouette.alt_m.map(|metres| metres as f32);
         let [width, depth] = silhouette.size_m.map(|metres| metres as f32);
         let foot = map_point(silhouette.centre_m, bottom);
-        commands.spawn((
+        // The Stillworks block is the old base's own; the other five districts stay.
+        let stillworks = silhouette.district == "stillworks";
+        let mut block = commands.spawn((
             ChildOf(geometry),
             SilhouetteView(index),
             mesh_box(
@@ -414,7 +424,8 @@ pub(crate) fn spawn_table(
                 grounded_box(foot, Vec3::new(width, top - bottom, depth)),
             ),
         ));
-        commands.spawn((
+        block.insert_if(OldCity, || stillworks);
+        let mut name = commands.spawn((
             ChildOf(labels),
             SilhouetteLabel(index),
             label_at(
@@ -426,6 +437,7 @@ pub(crate) fn spawn_table(
                     .map_or(UiTheme::NEUTRAL, |faction| marks.colour(faction)),
             ),
         ));
+        name.insert_if(OldCity, || stillworks);
     }
 
     spawn_tally_names(commands, labels, table, text, theme);
@@ -463,6 +475,7 @@ fn spawn_tally_names(
         commands.spawn((
             ChildOf(labels),
             TallyName(index),
+            OldCity,
             label_at(
                 map_point([x, south], altitude as f32),
                 theme,
@@ -486,6 +499,7 @@ fn spawn_library_marker(
         .spawn((
             ChildOf(labels),
             LibraryMarker,
+            OldCity,
             Button,
             Interactive,
             Skin::Button(ButtonLook::Slate),
@@ -520,6 +534,7 @@ impl Fittings<'_, '_, '_> {
         self.commands.spawn((
             ChildOf(self.geometry),
             VaultLight,
+            OldCity,
             PointLight {
                 color: vault_colour(light),
                 range: light.range_m as f32,
@@ -534,6 +549,7 @@ impl Fittings<'_, '_, '_> {
         self.commands.spawn((
             ChildOf(self.geometry),
             VaultDoor,
+            OldCity,
             mesh_box(
                 self.cube,
                 &door,
@@ -553,6 +569,7 @@ impl Fittings<'_, '_, '_> {
             self.commands.spawn((
                 ChildOf(self.geometry),
                 LampSegment(index),
+                OldCity,
                 mesh_box(self.cube, &material, grounded_box(foot, LAMP_SEGMENT_M)),
             ));
         }
@@ -588,6 +605,7 @@ impl Fittings<'_, '_, '_> {
             self.commands.spawn((
                 ChildOf(self.geometry),
                 CradleRig(index),
+                OldCity,
                 mesh_box(
                     self.cube,
                     &material,
@@ -776,6 +794,7 @@ fn spawn_sealed_case(
     commands
         .spawn((
             SealedCase,
+            OldCity,
             HomeScene,
             Transform::from_translation(at),
             Visibility::Inherited,
@@ -1004,6 +1023,7 @@ fn hang_vault_cards(
         let point = foot + Vec3::new(east as f32, up as f32, south as f32);
         commands.spawn((
             HomeScene,
+            OldCity,
             VaultCard(index),
             label_at(point, &theme, &line, UiTheme::PRIMARY_TEXT),
             VaultCardLine(line.clone()),
@@ -1114,6 +1134,7 @@ fn spawn_lamp_plate(mut commands: Commands, look: Res<HomeLook>, theme: Res<UiTh
     let post = look.table.place_box(Place::CovenantLamp);
     commands.spawn((
         LampPlate,
+        OldCity,
         HomeScene,
         table_label(
             south_face_foot(&look.table, post),
@@ -1229,6 +1250,7 @@ fn tally_line_at(point: Vec3, theme: &UiTheme, tally: TallyText) -> impl Bundle 
     );
     (
         HomeScene,
+        OldCity,
         table_label(point, Val2::percent(-50.0, 0.0), cut),
         TallyWallLine(tally),
     )
@@ -1315,7 +1337,9 @@ impl PropKit<'_, '_, '_> {
             .id();
         match &prop.kind {
             PropKind::SeasonBoard { tiles, flipped } => {
-                self.commands.entity(entity).insert(SeasonBoardProp);
+                self.commands
+                    .entity(entity)
+                    .insert((SeasonBoardProp, OldCity));
                 self.spawn_season_board(entity, *tiles, *flipped);
             }
             PropKind::FallowTrim { raised, step_m } => {
@@ -1406,6 +1430,7 @@ impl PropKit<'_, '_, '_> {
         );
         self.commands.spawn((
             Ribbon,
+            OldCity,
             ChildOf(prop),
             Transform::IDENTITY,
             Visibility::Inherited,
@@ -1425,6 +1450,7 @@ impl PropKit<'_, '_, '_> {
         let wood = self.materials.add(NOTICE_BOARD_WOOD);
         self.commands.spawn((
             NoticeBoard,
+            OldCity,
             ChildOf(root),
             Transform::from_translation(foot),
             Visibility::Inherited,
@@ -1439,6 +1465,7 @@ impl PropKit<'_, '_, '_> {
     fn spawn_label(&mut self, foot: Vec3, line: &str) {
         self.commands.spawn((
             PropLabel,
+            OldCity,
             HomeScene,
             label_at(
                 foot + Vec3::Y * self.look.table.prop_label_height_m as f32,
@@ -1492,6 +1519,7 @@ fn spawn_plot_outlines(
             .spawn((
                 ChildOf(geometry),
                 PlotOutline,
+                OldCity,
                 Transform::IDENTITY,
                 Visibility::Hidden,
             ))

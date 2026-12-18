@@ -9,6 +9,7 @@ mod art {
         )
     )]
     mod assets;
+    pub(super) mod city;
     pub(super) mod glow;
     #[cfg_attr(
         not(test),
@@ -35,10 +36,14 @@ mod audio;
 pub mod cards;
 pub mod covenant_scene;
 mod crowd;
+mod districts;
 pub mod ground;
 pub mod layout;
 mod light;
 mod picture;
+pub(crate) use art::city::CityWait;
+#[cfg(test)]
+pub(crate) use art::city::NewCity;
 pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
@@ -53,6 +58,7 @@ pub mod text;
 mod views;
 
 pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
+pub(in crate::home) use art::city::OldCity;
 
 mod browser;
 pub mod driver;
@@ -111,11 +117,11 @@ use self::{
 #[cfg(test)]
 use crate::tests::Scratch;
 
-const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
 const LIVE_TO_BATTLE: &str =
-    "F1 Hide UI · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
-const PREVIEW_TO_HOME: &str = "F3 Back to live Home · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+    "F1 Hide UI · F2 Districts · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+const PREVIEW_TO_HOME: &str = "F2 Districts · F3 Back to live Home · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
@@ -197,14 +203,15 @@ pub struct HomeScene;
 
 /// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
-/// walkers, the F1 key that hides the windows and the schedules used by Home systems. Live Home play
-/// also mounts the clock-driven daylight, the HUD, the start card's Enter key and, where it writes
-/// its save, the player's save slots.
+/// walkers, the F1 key that hides the windows, the F2 key that hides the district blocks and the
+/// schedules used by Home systems. Live Home play also mounts the clock-driven daylight, the HUD,
+/// the start card's Enter key and, where it writes its save, the player's save slots.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
     escape::add_escape(app);
     ui_toggle::add_ui_toggle(app);
+    districts::add_districts(app);
     art::registration::add(app, flags.data.as_deref());
     cards::add_cards(app);
     event_cards::add_event_cards(app);
@@ -248,6 +255,9 @@ pub fn add_home(app: &mut App, flags: &Flags) {
             Update,
             HomeSystems::Input
                 .run_if(not(previewing))
+                // A click on the town does nothing while the new city shows (F3's preview already
+                // behaves so).
+                .run_if(not(art::city::shows))
                 .run_if(not(any_with_component::<crate::scene::HomeCover>)),
         );
     if flags.agent_playtest {
@@ -260,6 +270,12 @@ pub fn add_home(app: &mut App, flags: &Flags) {
             ),
         );
     }
+}
+
+/// Registers the folder of the new Rock City as an asset source. It runs before `DefaultPlugins`,
+/// which build the asset sources once.
+pub fn register_city_source(app: &mut App) {
+    art::city::register_source(app);
 }
 
 pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
@@ -289,6 +305,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     }
     art::glow::add_glow(app);
     art::surface::add(app);
+    art::city::add(app);
     steam::add(app);
 }
 

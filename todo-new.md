@@ -125,7 +125,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Home loading cover
 
-- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture in the new Rock City, then set the limit. Count `Home loading cover expired` warnings before every merge. S.
+- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture in the new Rock City, then set the limit. Count `Home loading cover expired` warnings before every merge. The new city's cover wait has its own limit, `WAIT_LIMIT_S` of 60 s in `home/art/city.rs`, after which the city fails and the old city shows. It is an estimate until the same measurement sets it. S.
 
 ### [M4](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m4-economy-buildings-lift.md)
 

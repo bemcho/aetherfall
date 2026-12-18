@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn the_home_clock_runs_the_same_with_the_windows_hidden() {
-        let unbound_key = KeyCode::F2;
+        let unbound_key = KeyCode::F10;
         assert_eq!(
             clock_after("f1", |app| tap(app, KeyCode::F1)),
             clock_after("unbound", |app| tap(app, unbound_key))

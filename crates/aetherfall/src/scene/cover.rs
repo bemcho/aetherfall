@@ -26,6 +26,8 @@ use crate::{
 pub(crate) struct Cover {
     view: View,
     started: Duration,
+    /// Where the view's limit counts from: `started`, or the last frame the new city was awaited.
+    limit_from: Duration,
     assets_clear: bool,
     frames: u32,
     missing: Vec<&'static str>,
@@ -33,6 +35,32 @@ pub(crate) struct Cover {
 }
 
 impl Cover {
+    fn new(view: View, started: Duration) -> Self {
+        Self {
+            view,
+            started,
+            limit_from: started,
+            assets_clear: false,
+            frames: 0,
+            missing: Vec::new(),
+            uploaded: None,
+        }
+    }
+
+    /// The Home cover stays up while the new Rock City is waited for: the city has a limit of its
+    /// own, fails on it, and only then lets the cover go over the old city. Its own limit counts
+    /// from the last frame the city was awaited, so a city that shows after 30 s still leaves the
+    /// cover to lift the normal way.
+    fn hold_for_the_city(&mut self, now: Duration) {
+        if self.view == View::Home {
+            self.limit_from = now;
+        }
+    }
+
+    fn has_expired(&self, now: Duration) -> bool {
+        now - self.limit_from >= self.view.limit()
+    }
+
     fn expiry_message(&self) -> String {
         let view = self.view.name();
         let limit = self.view.limit();
@@ -54,6 +82,15 @@ impl Cover {
 #[derive(Component)]
 pub(crate) struct HomeCover;
 
+impl HomeCover {
+    /// Puts the Home loading cover up over a Home that is already running. Queue it as a command:
+    /// the caller checks that no cover stands, as two covers would never lift.
+    pub(crate) fn raise(world: &mut World) {
+        let started = world.resource::<Time<Real>>().elapsed();
+        world.spawn((cover_bundle(View::Home, started, AppState::Home), HomeCover));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Home,
@@ -65,6 +102,14 @@ impl View {
         match self {
             Self::Home => "Home",
             Self::Battle => "Battle",
+        }
+    }
+
+    /// Above everything else of its view's screen.
+    fn layer(self) -> i32 {
+        match self {
+            Self::Home => i32::MAX - 1,
+            Self::Battle => 2,
         }
     }
 
@@ -113,9 +158,9 @@ fn show(
     game: Option<Res<home::driver::HomeGame>>,
     mut ready: ResMut<PictureReady>,
 ) {
-    let (view, layer) = match state.get() {
-        AppState::Home => (View::Home, i32::MAX - 1),
-        AppState::Match => (View::Battle, 2),
+    let view = match state.get() {
+        AppState::Home => View::Home,
+        AppState::Match => View::Battle,
         _ => return,
     };
     // A new Month can start on an already warm Table after a closed Month.
@@ -126,16 +171,16 @@ fn show(
         view.shown(Duration::ZERO, *mode);
         return;
     }
-    let mut node = commands.spawn((
-        Cover {
-            view,
-            started: time.elapsed(),
-            assets_clear: false,
-            frames: 0,
-            missing: Vec::new(),
-            uploaded: None,
-        },
-        DespawnOnExit(*state.get()),
+    let mut node = commands.spawn(cover_bundle(view, time.elapsed(), *state.get()));
+    if view == View::Home {
+        node.insert(HomeCover);
+    }
+}
+
+fn cover_bundle(view: View, started: Duration, state: AppState) -> impl Bundle {
+    (
+        Cover::new(view, started),
+        DespawnOnExit(state),
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),
@@ -143,26 +188,29 @@ fn show(
             ..default()
         },
         BackgroundColor(SKY),
-        GlobalZIndex(layer),
+        GlobalZIndex(view.layer()),
         Pickable::IGNORE,
         FocusPolicy::Pass,
-    ));
-    if view == View::Home {
-        node.insert(HomeCover);
-    }
+    )
 }
 
 fn expire(
     mut commands: Commands,
     time: Res<Time<Real>>,
     mode: Res<HomeMode>,
-    covers: Query<(Entity, &Cover)>,
+    city: home::CityWait,
+    mut covers: Query<(Entity, &mut Cover)>,
 ) {
-    for (entity, cover) in &covers {
-        if time.elapsed() - cover.started >= cover.view.limit() {
+    let now = time.elapsed();
+    let city_awaited = city.awaited();
+    for (entity, mut cover) in &mut covers {
+        if city_awaited {
+            cover.hold_for_the_city(now);
+        }
+        if cover.has_expired(now) {
             warn!("{}", cover.expiry_message());
             if cover.view == View::Home {
-                cover.view.shown(time.elapsed() - cover.started, *mode);
+                cover.view.shown(now - cover.started, *mode);
             }
             commands.entity(entity).despawn();
         }
@@ -1091,5 +1139,139 @@ mod tests {
         app.update();
         textured_plates(app.world_mut(), atlas.id());
         assert!(app.world().get::<PendingAtlas>(missing).is_some());
+    }
+
+    #[test]
+    fn only_a_home_cover_holds_its_limit_off_for_the_new_city() {
+        let started = Duration::from_secs(5);
+        let mut home = Cover::new(View::Home, started);
+        let at_limit = started + View::Home.limit();
+        assert!(
+            home.has_expired(at_limit),
+            "an ordinary Home cover expires at its limit"
+        );
+        assert!(
+            !home.has_expired(at_limit - Duration::from_millis(1)),
+            "and not before it"
+        );
+        home.hold_for_the_city(at_limit + Duration::from_secs(50));
+        assert!(
+            !home.has_expired(at_limit + Duration::from_secs(50)),
+            "without this the cover would lift at 10 s over a city that is still warming up"
+        );
+        assert!(
+            home.has_expired(at_limit + Duration::from_secs(60)),
+            "the limit counts again from the last frame the city was awaited"
+        );
+        let mut battle = Cover::new(View::Battle, started);
+        battle.hold_for_the_city(at_limit);
+        assert!(
+            battle.has_expired(started + View::Battle.limit()),
+            "the battle cover never waits for the city"
+        );
+    }
+
+    /// `--rock-city` under its Home cover, with a new city that is waited for.
+    fn rock_city_waiting_for_the_new_city(scratch: &Scratch) -> App {
+        let mut app = launch_app_with(scratch, &["--rock-city"], renderer_with_picture);
+        app.update();
+        load_theme_fonts(&mut app);
+        let server = app.world().resource::<AssetServer>().clone();
+        let painting = server
+            .get_handle::<Image>("art/home/cistern-clouds.png")
+            .unwrap();
+        home::wait_for_failure(&mut app, painting.id());
+        app.insert_resource(home::NewCity::awaiting());
+        app
+    }
+
+    fn pass(app: &mut App, time: Duration) {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(time));
+        app.update();
+    }
+
+    fn cover_age(app: &mut App) -> Duration {
+        let now = app.world().resource::<Time<Real>>().elapsed();
+        let world = app.world_mut();
+        now - world.query::<&Cover>().single(world).unwrap().started
+    }
+
+    #[test]
+    fn a_city_that_shows_after_the_limit_leaves_the_cover_to_lift_the_normal_way() {
+        let scratch = Scratch::new("cover-city-late");
+        let mut app = rock_city_waiting_for_the_new_city(&scratch);
+        pass(&mut app, Duration::from_secs(30));
+        pass(&mut app, Duration::from_secs(30));
+        assert!(cover_age(&mut app) >= Duration::from_secs(30));
+        // The splash's root also carries the `HomeCover` marker (it is no `Cover`, and it stands
+        // until Home is ready), so the covers are counted by `Cover`, of which Home spawns one.
+        assert_eq!(
+            entities::<Cover>(app.world_mut()).len(),
+            1,
+            "the cover is held while the city is awaited"
+        );
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        assert_eq!(
+            entities::<Cover>(app.world_mut()).len(),
+            1,
+            "the new city is not ready"
+        );
+
+        app.insert_resource(home::NewCity::showing());
+        pass(&mut app, crate::tests::FRAME);
+        assert_eq!(
+            entities::<Cover>(app.world_mut()).len(),
+            1,
+            "without this the 10 s limit, counted from the start, ends the cover in this very frame"
+        );
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        assert!(entities::<Cover>(app.world_mut()).is_empty());
+        assert!(
+            app.world()
+                .resource::<PictureReady>()
+                .0
+                .contains(&View::Home),
+            "the cover lifted by its picture being ready"
+        );
+    }
+
+    #[test]
+    fn the_cover_still_expires_a_limit_after_the_city_stopped_being_awaited() {
+        let scratch = Scratch::new("cover-city-stopped");
+        let mut app = rock_city_waiting_for_the_new_city(&scratch);
+        pass(&mut app, Duration::from_secs(30));
+        pass(&mut app, Duration::from_secs(30));
+        app.insert_resource(home::NewCity::showing());
+        pass(&mut app, Duration::from_secs(9));
+        assert_eq!(entities::<Cover>(app.world_mut()).len(), 1);
+        pass(&mut app, Duration::from_secs(1));
+        assert!(
+            entities::<Cover>(app.world_mut()).is_empty(),
+            "readiness never came, so the cover expires"
+        );
+        assert!(app.world().resource::<PictureReady>().0.is_empty());
+    }
+
+    #[test]
+    fn a_raised_cover_is_a_home_cover_that_starts_now() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )));
+        app.update();
+        app.update();
+        let now = app.world().resource::<Time<Real>>().elapsed();
+        app.world_mut().commands().queue(HomeCover::raise);
+        app.world_mut().flush();
+        let world = app.world_mut();
+        let started: Vec<Duration> = world
+            .query_filtered::<&Cover, With<HomeCover>>()
+            .iter(world)
+            .map(|cover| cover.started)
+            .collect();
+        assert_eq!(started, [now]);
     }
 }

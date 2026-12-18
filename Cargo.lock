@@ -117,10 +117,13 @@ dependencies = [
  "gt_select",
  "gt_settings",
  "gt_splash",
+ "gt_stream",
  "gt_synth",
  "ron",
  "rustls",
  "serde",
+ "serde_json",
+ "sha2",
  "ureq",
 ]
 
@@ -3223,6 +3226,16 @@ version = "0.1.0"
 source = "git+https://github.com/bemcho/rust-game-template?rev=72b945392586dc369567a49269e9c18bbb4c9d9f#72b945392586dc369567a49269e9c18bbb4c9d9f"
 dependencies = [
  "bevy",
+]
+
+[[package]]
+name = "gt_stream"
+version = "0.1.0"
+source = "git+https://github.com/bemcho/rust-game-template?rev=72b945392586dc369567a49269e9c18bbb4c9d9f#72b945392586dc369567a49269e9c18bbb4c9d9f"
+dependencies = [
+ "ash",
+ "bevy",
+ "wgpu",
 ]
 
 [[package]]
