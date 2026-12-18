@@ -622,6 +622,16 @@ impl Alerts {
     pub fn push(&mut self, alert: Alert) {
         self.list.insert(0, alert);
         self.list.truncate(MAX_ALERTS);
+        self.cursor = 0;
+    }
+
+    pub(super) fn notification(&self) -> Option<String> {
+        let current = self.list.get(self.cursor.saturating_sub(1))?;
+        Some(if self.list.len() == 1 {
+            current.text.clone()
+        } else {
+            format!("{}  +{} more", current.text, self.list.len() - 1)
+        })
     }
 
     /// The alert Tab shows next, wrapping back to the newest after the oldest.
@@ -631,7 +641,7 @@ impl Alerts {
             return None;
         }
         let index = self.cursor % shown;
-        self.cursor = (index + 1) % shown;
+        self.cursor = index + 1;
         self.list.get(index)
     }
 
@@ -640,6 +650,7 @@ impl Alerts {
         if index >= self.list.len() {
             return None;
         }
+        self.cursor = 0;
         Some(self.list.remove(index))
     }
 
@@ -1367,7 +1378,9 @@ mod tests {
         alerts.push(alert_words("one"));
         alerts.push(alert_words("two"));
         assert_eq!(alerts.next().unwrap().text, "two");
+        assert_eq!(alerts.notification().as_deref(), Some("two  +1 more"));
         assert_eq!(alerts.next().unwrap().text, "one");
+        assert_eq!(alerts.notification().as_deref(), Some("one  +1 more"));
         assert_eq!(alerts.next().unwrap().text, "two");
     }
 

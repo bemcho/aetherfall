@@ -82,6 +82,12 @@ const FLASH_PERIOD_MS: u64 = 500;
 #[derive(Component)]
 pub struct DateText;
 
+#[derive(Component)]
+pub(super) struct ClockPanel;
+
+#[derive(Component)]
+pub(super) struct NoticeRow;
+
 /// Marks every node of the Home HUD.
 #[derive(Component)]
 pub struct HomeHud;
@@ -247,6 +253,7 @@ pub fn clock_text(text: &HomeText, sim: &HomeSim, speed: HomeSpeed) -> String {
 pub fn date_panel(theme: &UiTheme, line: impl Into<String>) -> impl Bundle {
     (
         HomeHud,
+        ClockPanel,
         widgets::panel(Corner::TopCentre),
         children![(
             HomeHud,
@@ -355,7 +362,8 @@ pub fn enter_begins(
 /// Docket and stack panels, the refusal notice, the fly-to queue, and the selection panel and
 /// alerts bar that `hud_alerts` draws.
 pub(crate) fn add_hud(app: &mut App) {
-    app.init_resource::<HudState>()
+    app.init_resource::<widgets::HudEdges>()
+        .init_resource::<HudState>()
         .init_resource::<FlyQueue>()
         .init_resource::<HomeSelection>()
         .add_message::<LookAt>()
@@ -400,11 +408,16 @@ pub(crate) fn add_hud(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
+                reserve_edges.after(UiSystems::Propagate).before(fit_alerts),
+                fit_windows
+                    .after(reserve_edges)
+                    .after(UiSystems::Content)
+                    .before(widgets::keep_moved_windows_in_place),
                 fit_alerts
                     .after(UiSystems::Propagate)
                     .before(widgets::keep_moved_windows_in_place),
                 widgets::fit_alert_labels.after(fit_alerts),
-                place_stack_below_board,
+                place_stack_below_board.after(reserve_edges),
             )
                 .before(UiSystems::Layout)
                 .run_if(in_state(AppState::Home)),
@@ -470,6 +483,8 @@ fn spawn_notice(commands: &mut Commands, theme: &UiTheme) {
     commands.spawn((
         HomeHud,
         DespawnOnExit(AppState::Home),
+        NoticeRow,
+        GlobalZIndex(MODAL_LAYER + 1),
         notice_row(),
         Pickable::IGNORE,
         children![(
@@ -486,7 +501,7 @@ fn spawn_notice(commands: &mut Commands, theme: &UiTheme) {
     ));
 }
 
-/// Below the bottom-centred alerts bar.
+/// The shared bottom reservation positions this below the alerts bar.
 fn notice_row() -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -758,7 +773,10 @@ fn spawn_stack(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         ChildOf(panel),
     ));
     let row = commands.spawn(stack_row_bundle(theme)).id();
-    commands.entity(row).insert(ChildOf(panel));
+    let (frame, body) = super::cards::scroll_frame(commands, panel, ACTION_GAP_PX);
+    commands.entity(frame).insert(HomeHud);
+    commands.entity(body).insert(HomeHud);
+    commands.entity(row).insert(ChildOf(body));
     commands.entity(row).observe(fly_on_row_activate);
 }
 
@@ -800,6 +818,7 @@ fn stack_row_bundle(theme: &UiTheme) -> impl Bundle {
         Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
+            flex_shrink: 0.,
             border_radius: stack_hit_radius(),
             ..default()
         },
@@ -1310,31 +1329,259 @@ fn sync_docket_days(
     }
 }
 
+type BottomRows<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Node,
+        &'static ComputedNode,
+        Has<NoticeRow>,
+        Has<super::LiveHint>,
+    ),
+    Or<(
+        With<NoticeRow>,
+        With<super::LiveHint>,
+        With<hud_alerts::Notification>,
+    )>,
+>;
+
+fn height_px(node: &ComputedNode) -> f32 {
+    (node.size().y * node.inverse_scale_factor()).ceil()
+}
+
+/// Stack from the screen edge inwards. Reserve the first line even before its first layout.
+pub(super) fn reserve_edges(
+    mut edges: ResMut<widgets::HudEdges>,
+    clock: Query<(&ComputedNode, &UiGlobalTransform), With<ClockPanel>>,
+    trays: Query<(&ComputedNode, &UiGlobalTransform), With<AlertTray>>,
+    alerts: Res<hud_alerts::HomeAlerts>,
+    notices: Query<(&Text, &Visibility), With<HomeNotice>>,
+    mut rows: BottomRows,
+) {
+    edges.clock = clock
+        .single()
+        .ok()
+        .filter(|(node, _)| !node.is_empty())
+        .map(|(node, centre)| widgets::ui_rect(node, centre));
+    edges.tray = trays
+        .single()
+        .ok()
+        .filter(|(node, _)| !node.is_empty())
+        .map(|(node, centre)| widgets::ui_rect(node, centre));
+    let mut bottom = widgets::PANEL_MARGIN_PX;
+    if let Some(tray) = edges.tray {
+        bottom += tray.height().ceil() + ACTION_GAP_PX;
+    }
+    let alert = !alerts.0.list().is_empty();
+    let mut line = 0_f32;
+    for (mut node, size, notice, hint) in &mut rows {
+        if notice {
+            continue;
+        }
+        let visible = !hint || !alert;
+        let display = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if node.bottom != px(bottom) {
+            node.bottom = px(bottom);
+        }
+        if visible {
+            line = line
+                .max(height_px(size))
+                .max(hud_alerts::live_key_hint_height_px().ceil());
+        }
+    }
+    if line > 0. {
+        bottom += line + ACTION_GAP_PX;
+    }
+    let refusal = notices
+        .iter()
+        .any(|(words, visibility)| !words.is_empty() && *visibility != Visibility::Hidden);
+    for (mut node, size, notice, _) in &mut rows {
+        if notice {
+            if node.bottom != px(bottom) {
+                node.bottom = px(bottom);
+            }
+            if refusal {
+                bottom += height_px(size) + ACTION_GAP_PX;
+            }
+        }
+    }
+    edges.bottom = bottom;
+}
+
+#[derive(Component)]
+struct CentredCap(Val);
+
+type FittedWindows<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static ComputedUiRenderTargetInfo,
+        &'static ComputedNode,
+        &'static mut Node,
+        Option<&'static Draggable>,
+        Option<&'static CentredCap>,
+        Has<ClockPanel>,
+        Has<super::cards::TenderCard>,
+    ),
+    Or<(
+        With<Draggable>,
+        With<ClockPanel>,
+        With<super::cards::HomeCard>,
+    )>,
+>;
+
+fn fit_centred(node: &mut Node, original: Val, view: Vec2, height: f32, top: f32, bottom: f32) {
+    // Keep both edges on whole pixels after the half-height translation.
+    let available = ((view.y - bottom - top).max(0.) / 2.).floor() * 2.;
+    let limit = match original {
+        Val::Percent(p) => view.y * p / 100.,
+        Val::Px(h) => h,
+        _ => view.y,
+    };
+    node.max_height = px(limit.min(available));
+    if node.left == percent(50) {
+        let half = height.min(available) / 2.;
+        let centre = (view.y / 2.)
+            .min((view.y - bottom - half).floor())
+            .max((top + half).ceil());
+        node.top = if centre == view.y / 2. {
+            percent(50)
+        } else {
+            px(centre)
+        };
+    }
+}
+
+fn fit_windows(mut commands: Commands, edges: Res<widgets::HudEdges>, mut windows: FittedWindows) {
+    let clock_bottom = edges.clock.map_or(0., |r| r.max.y.ceil());
+    for (entity, target, size, mut node, window, cap, clock, tender) in &mut windows {
+        let view = target.logical_size();
+        let compact = view.y <= super::SHORT_VIEW_PX
+            || edges.clock.is_some_and(|date| {
+                let board = PROVED_LINE_WIDTH_PX
+                    + 2. * (widgets::PANEL_PAD_PX + crate::ui_theme::SURFACE_BORDER_PX);
+                date.width() + 2. * (board + widgets::PANEL_MARGIN_PX) > view.x
+            });
+        let mut fitted = node.clone();
+        if clock {
+            fitted.top = px(if compact {
+                0.
+            } else {
+                widgets::PANEL_MARGIN_PX
+            });
+            fitted.padding = UiRect::axes(px(10), px(if compact { 1. } else { 8. }));
+        } else if window == Some(&Draggable("aether")) && node.left == px(widgets::PANEL_MARGIN_PX)
+        {
+            fitted.top = px(if compact {
+                crate::frame_rate::BELOW_READOUT_PX
+            } else {
+                widgets::PANEL_MARGIN_PX
+            });
+        } else if window == Some(&hud_alerts::SELECTION_WINDOW) && node.bottom != Val::Auto {
+            let bottom = edges.bottom.max(hud_alerts::panel_bottom_px());
+            fitted.bottom = px(bottom.min((view.y - clock_bottom - height_px(size)).max(0.)));
+        } else if window == Some(&Draggable("news")) {
+            if node.bottom != Val::Auto {
+                fitted.bottom = px(edges.bottom);
+            }
+            let available = (view.y - edges.bottom - clock_bottom).max(0.);
+            for bound in [&mut fitted.min_height, &mut fitted.max_height] {
+                if let Val::Px(height) = bound {
+                    *height = height.min(available);
+                }
+            }
+        } else if cap.is_some() || node.top == percent(50) {
+            let original = cap.map_or(node.max_height, |cap| cap.0);
+            if cap.is_none() {
+                commands.entity(entity).insert(CentredCap(original));
+            }
+            let (limit, top) = if tender {
+                (
+                    super::cards::tender_limit(view.y),
+                    super::BELOW_TOP_ROW_PX.max(clock_bottom),
+                )
+            } else {
+                (original, clock_bottom)
+            };
+            fit_centred(&mut fitted, limit, view, height_px(size), top, edges.bottom);
+        }
+        node.set_if_neq(fitted);
+    }
+}
+
 /// Leave the Proved link clear until the player places either window by hand.
 fn place_stack_below_board(
+    edges: Res<widgets::HudEdges>,
     board: Query<(&Node, &ComputedNode), With<BoardPanel>>,
-    mut stack: Query<&mut Node, (With<StackPanel>, Without<BoardPanel>)>,
+    mut stack: Query<
+        (&ComputedUiRenderTargetInfo, &mut Node),
+        (With<StackPanel>, Without<BoardPanel>),
+    >,
 ) {
-    let (Ok((board, size)), Ok(mut stack)) = (board.single(), stack.single_mut()) else {
+    let (Ok((board, size)), Ok((screen, mut stack))) = (board.single(), stack.single_mut()) else {
         return;
     };
+    let view = screen.logical_size();
+    let floor = view.y - edges.bottom;
     if stack.right == Val::Auto {
+        stack.max_height = px((floor - super::BELOW_TOP_ROW_PX).max(0.));
         return;
     }
-    let top = if board.right == Val::Auto {
+    let mut top = if board.right == Val::Auto {
         STACK_TOP_PX
     } else {
         let bottom =
             crate::frame_rate::BELOW_READOUT_PX + size.size().y * size.inverse_scale_factor();
         STACK_TOP_PX.max(bottom + ACTION_GAP_PX)
     };
-    if stack.top != px(top) {
-        stack.top = px(top);
+    // When the tray fills the space under the Board, use the other column.
+    let header = ACTION_HEIGHT_PX
+        + ACTION_GAP_PX
+        + 2. * (widgets::PANEL_PAD_PX + crate::ui_theme::SURFACE_BORDER_PX);
+    let mut width = STACK_WIDTH_PX;
+    let mut right = widgets::PANEL_MARGIN_PX;
+    let mut bottom = floor;
+    let minimum = header + crate::ui_theme::whole_rows::FADE_PX;
+    if floor - top < minimum {
+        if edges.bottom <= widgets::PANEL_MARGIN_PX {
+            bottom = view.y;
+        } else {
+            // Use the free space beside a wrapped tray, below the notification.
+            if let Some(tray) = edges.tray {
+                width = (tray.min.x - widgets::PANEL_MARGIN_PX - ACTION_GAP_PX).min(width);
+                if view.y - tray.min.y + ACTION_GAP_PX >= minimum {
+                    bottom = view.y;
+                }
+            }
+            right = (view.x - width - widgets::PANEL_MARGIN_PX).max(0.);
+            top = (bottom - header - ACTION_HEIGHT_PX).max(super::BELOW_TOP_ROW_PX);
+        }
     }
+    let fitted = Node {
+        width: px(width),
+        right: px(right),
+        top: px(top),
+        max_height: px((bottom - top).max(0.)),
+        ..stack.clone()
+    };
+    stack.set_if_neq(fitted);
 }
 
 #[derive(Component)]
 pub(super) struct AlertTray;
+
+// Discount tall slots too narrow to fit the labels without extra wrapping.
+fn alert_capacity(rect: Rect) -> f32 {
+    rect.width() * rect.height().min(rect.width())
+}
 
 /// Sweep from the tray up to each possible top edge. A window that ends above
 /// that edge no longer restricts the row (notably the Docket's controls).
@@ -1357,9 +1604,10 @@ fn alert_space(view: Vec2, bottom: f32, obstacles: &[Rect]) -> Option<Rect> {
             .map(|r| (r.min.x.min(right), r.max.x));
         for (end, next) in walls.chain(std::iter::once((right, right))) {
             let width = end - left;
-            let available = width * (bottom - top);
+            let slot = Rect::new(left, top, end, bottom);
+            let available = alert_capacity(slot);
             if width >= minimum && available > area {
-                best = Some(Rect::new(left, top, end, bottom));
+                best = Some(slot);
                 area = available;
             }
             left = left.max(next);
@@ -1384,7 +1632,7 @@ type AlertNeighbours<'w, 's> = Query<
 fn fit_alerts(
     state: super::ui_toggle::WindowsInFull,
     windows: AlertNeighbours,
-    trays: Query<&ComputedNode, With<AlertTray>>,
+    edges: Res<widgets::HudEdges>,
     mut bars: Query<(
         &ComputedUiRenderTargetInfo,
         &mut widgets::DragBounds,
@@ -1395,11 +1643,8 @@ fn fit_alerts(
         return;
     };
     let view = target.logical_size();
-    let bottom = widgets::PANEL_MARGIN_PX
-        + trays.single().map_or(0., |tray| {
-            tray.size().y * tray.inverse_scale_factor() + ACTION_GAP_PX
-        });
-    let mut obstacles = Vec::new();
+    let bottom = edges.bottom.max(widgets::PANEL_MARGIN_PX);
+    let mut obstacles: Vec<_> = edges.clock.into_iter().collect();
     for (node, transform, room, visibility, window) in &windows {
         if state.hidden(*window) || *visibility == Visibility::Hidden || node.is_empty() {
             continue;
@@ -1407,29 +1652,22 @@ fn fit_alerts(
         let frame = widgets::ui_rect(node, transform);
         obstacles.push(frame);
         if let Some(room) = room.filter(|r| r.0 > 0.) {
-            obstacles.push(Rect::new(
-                frame.max.x,
-                frame.min.y,
-                frame.max.x + room.0,
-                frame.min.y + crate::ui_theme::SURFACE_BORDER_PX + ACTION_HEIGHT_PX,
-            ));
+            let start = Vec2::new(frame.max.x, frame.min.y);
+            obstacles.push(Rect::from_corners(start, start + room.extent()));
         }
     }
     obstacles.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-    let space = alert_space(view, view.y - bottom, &obstacles).or_else(|| {
-        // A wide window may leave a free row above it instead.
-        let mut edges: Vec<_> = obstacles
-            .iter()
-            .map(|r| r.min.y)
-            .filter(|&y| y < view.y - bottom)
-            .collect();
-        edges.sort_by(|a, b| b.total_cmp(a));
-        edges
-            .into_iter()
-            .find_map(|y| alert_space(view, y, &obstacles))
-    });
+    // A row above a window can fit more text than a narrow slot beside it.
+    let floor = view.y - bottom;
+    let space = obstacles
+        .iter()
+        .map(|r| r.min.y)
+        .filter(|&y| y < floor)
+        .chain(std::iter::once(floor))
+        .filter_map(|y| alert_space(view, y, &obstacles))
+        .max_by(|a, b| alert_capacity(*a).total_cmp(&alert_capacity(*b)));
     let Some(space) = space else {
-        // A full-screen window can leave no clickable space. Tab still cycles the alerts.
+        // A full-screen window can leave no clickable space. The notification stays visible.
         if bar.display != Display::None {
             bar.display = Display::None;
         }
@@ -2136,7 +2374,9 @@ mod tests {
                 "{entity:?} is marked"
             );
             if world.get::<Button>(entity).is_none() {
-                let wanted = if world.get::<WindowHeader>(entity).is_some() {
+                let wanted = if world.get::<WindowHeader>(entity).is_some()
+                    || world.get::<bevy::ui_widgets::ScrollArea>(entity).is_some()
+                {
                     Pickable::default()
                 } else {
                     Pickable::IGNORE
@@ -2642,6 +2882,36 @@ mod tests {
     }
 
     #[test]
+    fn day_25_covenants_scroll_inside_the_screen_below_the_board() {
+        use crate::home::library::question_homes::after_the_proof;
+        let (mut app, screen) = hud_on_screen(after_the_proof(af_cards::testkit::test_pack()));
+        let panel = sole::<StackPanel>(&mut app);
+        let row = row_entity(&mut app);
+        let body = app.world().get::<ChildOf>(row).unwrap().parent();
+        assert!(
+            app.world()
+                .get::<bevy::ui_widgets::ScrollArea>(body)
+                .is_some()
+        );
+        for size in [SCREEN, UVec2::new(720, 400)] {
+            resize_view(&mut app, screen, size, 1.);
+            settle_layout(&mut app);
+            let view = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+            let frame = rect_on_screen(&app, panel);
+            let viewport = rect_on_screen(&app, body);
+            assert!(view.contains(frame.min) && view.contains(frame.max));
+            assert!(frame.contains(viewport.min) && frame.contains(viewport.max));
+            assert!(!viewport.is_empty());
+            if size != SCREEN {
+                assert!(rect_on_screen(&app, row).height() > viewport.height());
+                app.world_mut().get_mut::<ScrollPosition>(body).unwrap().y = 10000.;
+                settle_layout(&mut app);
+                assert!(rect_on_screen(&app, row).max.y <= viewport.max.y + 1.);
+            }
+        }
+    }
+
+    #[test]
     fn hud_actions_stand_clear_of_their_neighbours() {
         use crate::home::library::question_homes::after_the_proof;
         let (mut board, board_screen) =
@@ -2666,6 +2936,7 @@ mod tests {
         let fly = sole::<hud_alerts::FlyToButton>(&mut app);
         for size in [SCREEN, UVec2::new(720, 400)] {
             resize_view(&mut board, board_screen, size, 1.);
+            settle_layout(&mut board);
             let hit = rect_on_screen(&board, link);
             if size == SCREEN {
                 assert!(hit.contains(Vec2::new(1100., 222.)), "{hit:?}");
@@ -3140,6 +3411,7 @@ mod tests {
         ("SelDue", has::<SelDue>),
         ("BoardFixedLine", has::<BoardFixedLine>),
         ("AlertText", has::<AlertText>),
+        ("Notification", has::<hud_alerts::Notification>),
         ("HomeNotice", has::<HomeNotice>),
     ];
 
@@ -3208,7 +3480,7 @@ mod tests {
                     "{which:?}, {picked:?}: numbers no test reads: {unchecked:?}"
                 );
                 // The sweep reaches a node's own text and a button's label.
-                for swept in ["DateText", "DocketDayNumber", "AlertText"] {
+                for swept in ["DateText", "DocketDayNumber", "AlertText", "Notification"] {
                     assert!(
                         found.iter().any(|(_, marker)| *marker == Some(swept)),
                         "{which:?}, {picked:?}: the sweep found no {swept} text"
@@ -3647,6 +3919,11 @@ mod tests {
                 && clock[0].starts_with(&date_words)
                 && clock[0].ends_with(text.line("clock.paused")),
             "{context}: the clock {clock:?} lacks {date_words:?}"
+        );
+        assert_eq!(
+            texts_under::<hud_alerts::Notification>(app),
+            texts_under::<AlertText>(app),
+            "{context}"
         );
         assert_eq!(
             texts_under::<AlertText>(app),

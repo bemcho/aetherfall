@@ -29,7 +29,7 @@ use super::{
     views,
 };
 
-const SHORT_VIEW_PX: f32 = 400.;
+use super::SHORT_VIEW_PX;
 const SHORT_INSET_PX: f32 = 8.;
 const SHORT_PADDING: UiRect = UiRect::axes(Val::Px(SHORT_INSET_PX), Val::Vh(1.5));
 const PREVIEW_TOP_PX: f32 = 48.0;

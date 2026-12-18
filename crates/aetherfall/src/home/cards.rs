@@ -149,7 +149,7 @@ const TOAST_Z: i32 = MODAL_LAYER + 1;
 
 /// A home card's root: a centred, raised panel above the HUD. Cards stack by `GlobalZIndex`.
 #[derive(Component)]
-struct HomeCard;
+pub(super) struct HomeCard;
 
 /// The button Enter presses on its card (HA 3.26 Keys).
 #[derive(Component)]
@@ -350,6 +350,7 @@ pub fn add_cards(app: &mut App) {
         .add_systems(
             PostUpdate,
             fit_tender
+                .run_if(not(resource_exists::<widgets::HudEdges>))
                 .after(UiSystems::Propagate)
                 .before(UiSystems::Layout),
         )
@@ -476,6 +477,10 @@ fn press_the_default_button_on_enter(
 
 /// Keep the fade pinned to the viewport, independent of the height of the footer.
 pub(super) fn card_body(commands: &mut Commands, card: Entity, gap: f32) -> Entity {
+    scroll_frame(commands, card, gap).1
+}
+
+pub(super) fn scroll_frame(commands: &mut Commands, card: Entity, gap: f32) -> (Entity, Entity) {
     let frame = commands
         .spawn((
             ChildOf(card),
@@ -522,7 +527,7 @@ pub(super) fn card_body(commands: &mut Commands, card: Entity, gap: f32) -> Enti
         )
         .with_entity(card),
     );
-    body
+    (frame, body)
 }
 
 /// The parent column already supplies one ordinary row gap.
@@ -1741,11 +1746,15 @@ fn shown_if(shown: bool) -> Visibility {
 }
 
 /// The centred frame leaves the clock row clear at either end.
+pub(super) fn tender_limit(height: f32) -> Val {
+    px((height - 2. * BELOW_TOP_ROW_PX).max(0.))
+}
+
 fn fit_tender(
     mut cards: Query<(&bevy::ui::ComputedUiRenderTargetInfo, &mut Node), With<TenderCard>>,
 ) {
     for (target, mut card) in &mut cards {
-        let cap = px((target.logical_size().y - 2. * BELOW_TOP_ROW_PX).max(0.));
+        let cap = tender_limit(target.logical_size().y);
         if card.max_height != cap {
             card.max_height = cap;
         }

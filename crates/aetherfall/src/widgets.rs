@@ -629,6 +629,17 @@ impl RoomBeside {
     pub(crate) const STRIP_LENGTH: f32 = ACTION_HEIGHT_PX * 2. + ACTION_GAP_PX;
 
     pub(crate) const EXTERNAL: Self = Self(Self::STRIP_LENGTH + ACTION_GAP_PX);
+
+    pub(crate) fn extent(self) -> Vec2 {
+        if self.0 > 0. {
+            Vec2::new(
+                self.0,
+                ACTION_HEIGHT_PX + crate::ui_theme::SURFACE_BORDER_PX,
+            )
+        } else {
+            Vec2::ZERO
+        }
+    }
 }
 
 /// A centred window with several actions in the header.
@@ -637,17 +648,14 @@ impl RoomBeside {
 pub(crate) struct HeaderIsFull;
 
 pub(crate) fn add_header_layout(app: &mut App) {
-    app.add_systems(
-        PostUpdate,
-        (reserve_titles, wrap_header_actions).before(UiSystems::Propagate),
-    )
-    .add_systems(
-        PostUpdate,
-        fit_full_headers
-            .after(UiSystems::Propagate)
-            .before(keep_moved_windows_in_place)
-            .before(UiSystems::Layout),
-    );
+    app.add_systems(PostUpdate, reserve_titles.before(UiSystems::Propagate))
+        .add_systems(
+            PostUpdate,
+            fit_full_headers
+                .after(UiSystems::Propagate)
+                .before(keep_moved_windows_in_place)
+                .before(UiSystems::Layout),
+        );
 }
 
 fn reserve_titles(
@@ -661,37 +669,12 @@ fn reserve_titles(
         if !windows.contains(parent.parent()) {
             continue;
         }
-        node.margin.right = px(RoomBeside::EXTERNAL.0);
+        node.margin.right = px(RoomBeside::EXTERNAL.extent().x);
         *layout = TextLayout::linebreak(LineBreak::WordOrCharacter);
         if matches!(line, Some(LineHeight::Px(height)) if *height == DIALOG_TITLE_LINE_PX) {
             node.margin.bottom = px(ACTION_HEIGHT_PX - DIALOG_TITLE_LINE_PX);
         } else {
             node.min_height = px(ACTION_HEIGHT_PX);
-        }
-    }
-}
-
-/// A group of fixed-width actions (the two Bench halls) can itself run
-/// wider than the space left by the controls, even on a line of its own.
-fn wrap_header_actions(
-    windows: Query<(), With<HeaderIsFull>>,
-    headers: Query<(&ChildOf, &Children), Added<WindowHeader>>,
-    mut groups: Query<&mut Node, (With<Children>, Without<Button>)>,
-) {
-    for (parent, children) in &headers {
-        if !windows.contains(parent.parent()) {
-            continue;
-        }
-        for &child in children {
-            if let Ok(mut group) = groups.get_mut(child)
-                && group.flex_direction == FlexDirection::Row
-                && group.flex_wrap == FlexWrap::NoWrap
-                && group.flex_shrink == 0.
-            {
-                group.flex_wrap = FlexWrap::Wrap;
-                group.max_width = percent(100);
-                group.row_gap = px(ACTION_GAP_PX);
-            }
         }
     }
 }
@@ -716,7 +699,7 @@ pub(crate) fn fit_full_headers(
         let Ok((target, frame, mut room)) = windows.get_mut(parent.parent()) else {
             continue;
         };
-        let reserve = RoomBeside::EXTERNAL.0;
+        let reserve = RoomBeside::EXTERNAL.extent().x;
         let outside = matches!(frame.width, Val::Px(width) if width + 2. * reserve <= target.logical_size().x);
         let width = if outside { reserve } else { 0. };
         if room.0 != width {
@@ -933,6 +916,13 @@ type PlacedWindows<'w, 's> = Query<
     ),
 >;
 
+#[derive(Resource, Default)]
+pub(crate) struct HudEdges {
+    pub(crate) clock: Option<Rect>,
+    pub(crate) bottom: f32,
+    pub(crate) tray: Option<Rect>,
+}
+
 /// Holds every moved or pinned window at its place, with its whole header on the screen. It
 /// runs each frame, so a window built again or a smaller screen needs no case of its own.
 pub(crate) fn keep_moved_windows_in_place(
@@ -941,6 +931,7 @@ pub(crate) fn keep_moved_windows_in_place(
     titles: Query<&Node, Without<Draggable>>,
     parents: Query<&ChildOf>,
     mut windows: PlacedWindows,
+    edges: Option<Res<HudEdges>>,
     readout: crate::frame_rate::Readout,
 ) {
     // A dragged header must also clear the gap above and below the line.
@@ -966,28 +957,34 @@ pub(crate) fn keep_moved_windows_in_place(
         };
         let face = ui_rect(measured, centre);
         let header_bottom = ui_rect(header_node, header_centre).max.y;
-        let room_beside = room.map_or(0.0, |room| room.0);
+        let strip = room.map_or(Vec2::ZERO, |room| room.extent());
         let margin = match titles.get(header).map(|node| node.margin.bottom) {
             Ok(Val::Px(bottom)) => bottom,
             _ => 0.,
         };
-        let strip_height = if room_beside > 0. {
-            ACTION_HEIGHT_PX + crate::ui_theme::SURFACE_BORDER_PX
-        } else {
-            0.
-        };
-        let kept_on_screen = Vec2::new(
-            face.width() + room_beside,
-            (header_bottom + margin - face.min.y).max(strip_height),
+        let mut kept = Vec2::new(
+            face.width() + strip.x,
+            (header_bottom + margin - face.min.y).max(strip.y),
         );
-        let area = bounds.map_or_else(
+        let mut area = bounds.map_or_else(
             || Rect::from_corners(Vec2::ZERO, screen.logical_size()),
             |bounds| bounds.0,
         );
-        let furthest = (area.max - kept_on_screen).max(area.min);
+        if let Some(edges) = &edges {
+            area.max.y = area.max.y.min(screen.logical_size().y - edges.bottom);
+            if edges.tray.is_some() || bounds.is_some() {
+                kept.y = kept.y.max(face.height());
+            }
+        }
+        let furthest = (area.max - kept).max(area.min);
         *corner = corner.clamp(area.min, furthest);
-        let header = Rect::from_corners(*corner, *corner + kept_on_screen);
+        let header = Rect::from_corners(*corner, *corner + kept);
         *corner += crate::frame_rate::readout_shift(header, readout);
+        if let Some(clock) = edges.as_ref().and_then(|edges| edges.clock)
+            && overlaps_columns(Rect::from_corners(*corner, *corner + kept), clock)
+        {
+            corner.y = corner.y.max(clock.max.y.ceil());
+        }
 
         let moved = Node {
             left: px(corner.x),
@@ -1039,6 +1036,10 @@ pub(crate) fn overlaps_columns(a: Rect, b: Rect) -> bool {
 
 pub fn add_widgets(app: &mut App) {
     add_header_layout(app);
+    add_widget_behaviour(app);
+}
+
+pub(crate) fn add_widget_behaviour(app: &mut App) {
     app.init_resource::<WindowPlaces>()
         .add_systems(First, drag_windows.in_set(PickingSystems::PostInput))
         .add_systems(OnExit(AppState::Home), forget_window_places)

@@ -51,7 +51,8 @@ pub(super) const TREE_WALL_WINDOW: Draggable = Draggable("tree_wall");
 /// The panel stands below the news digest's title row, which keeps the row under the date line.
 const PANEL_TOP_PX: f32 = BELOW_TOP_ROW_PX + ACTION_HEIGHT_PX + PANEL_MARGIN_PX;
 const KEY_LINE_ROOM_PX: f32 = 50.0;
-const SMALL_WINDOW_BOTTOM_PX: f32 = 370.0;
+const MIN_VIEWPORT_PX: f32 = 160.;
+const SCROLL_LINE_PX: f32 = 40.;
 const PANEL_MAX_WIDTH_PERCENT: f32 = 96.0;
 const CARD_WIDTH_PX: f32 = 150.0;
 const FIELD_WIDTH_PX: f32 = 120.0;
@@ -291,6 +292,7 @@ pub fn add_tree_wall(app: &mut App) {
         .add_systems(
             PostUpdate,
             fit_wall
+                .after(super::hud::reserve_edges)
                 .after(UiSystems::Propagate)
                 .before(UiSystems::Layout),
         )
@@ -477,12 +479,30 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
 }
 
 // Leave the position and width to the window controls, including when folded.
-fn fit_wall(mut panels: Query<(&ComputedUiRenderTargetInfo, &mut Node), With<TreeWallPanel>>) {
+fn fit_wall(
+    edges: Option<Res<widgets::HudEdges>>,
+    mut panels: Query<(&ComputedUiRenderTargetInfo, &mut Node), With<TreeWallPanel>>,
+) {
     let Ok((screen, mut panel)) = panels.single_mut() else {
         return;
     };
-    let bottom = (screen.logical_size().y - KEY_LINE_ROOM_PX).max(SMALL_WINDOW_BOTTOM_PX);
-    let limit = px(bottom - PANEL_TOP_PX);
+    let height = screen.logical_size().y;
+    let bottom = height
+        - edges
+            .as_ref()
+            .map_or(KEY_LINE_ROOM_PX, |e| e.bottom.max(KEY_LINE_ROOM_PX));
+    let top = if height <= super::SHORT_VIEW_PX {
+        crate::frame_rate::BELOW_READOUT_PX
+    } else {
+        PANEL_TOP_PX
+    };
+    if panel.left == percent(50)
+        && [px(PANEL_TOP_PX), px(crate::frame_rate::BELOW_READOUT_PX)].contains(&panel.top)
+        && panel.top != px(top)
+    {
+        panel.top = px(top);
+    }
+    let limit = px((bottom - top).max(MIN_VIEWPORT_PX));
     if panel.max_height != limit {
         panel.max_height = limit;
     }
@@ -517,7 +537,7 @@ fn column_row() -> Node {
 fn scrolling_columns() -> impl Bundle {
     (
         Node {
-            min_height: Val::Px(0.0),
+            min_height: px(MIN_VIEWPORT_PX),
             overflow: Overflow::scroll_y(),
             ..column_row()
         },
@@ -537,11 +557,15 @@ fn scroll_columns(
     };
     event.propagate(false);
     let height = view.size().y * view.inverse_scale_factor;
-    let step = (height - whole_rows::FADE_PX - LINE_PX).max(0.);
+    let step = (height - whole_rows::FADE_PX - LINE_PX).max(SCROLL_LINE_PX);
     let end = (view.content_size().y * view.inverse_scale_factor - height).max(0.);
     // All wheel events before the next layout share one step.
     let offset = view.scroll_position.y * view.inverse_scale_factor;
-    let next = scroll.y.min(end) - event.to_pixels(&conversion).y;
+    let mut delta = event.to_pixels(&conversion).y;
+    if event.unit == bevy::input::mouse::MouseScrollUnit::Line && delta != 0. {
+        delta = delta.signum() * delta.abs().max(SCROLL_LINE_PX);
+    }
+    let next = scroll.y.min(end) - delta;
     scroll.y = next.clamp(offset - step, offset + step).clamp(0., end);
 }
 
@@ -563,12 +587,20 @@ fn spawn_header_row(panel: &mut ChildSpawnerCommands, wall: WallLook) {
         ))
         .observe(close_panel);
         spawn_hint(row, wall);
-        row.spawn((widgets::action_row(), Pickable::IGNORE))
-            .with_children(|targets| {
-                for hall in hall_lines(wall.sim, wall.text, wall.ring_segments) {
-                    spawn_target(targets, wall, hall.bench, &hall.line);
-                }
-            });
+        row.spawn((
+            Node {
+                width: px(2. * TARGET_WIDTH_PX + SECTION_GAP_PX),
+                max_width: percent(100),
+                min_width: px(0),
+                ..widgets::action_row()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|targets| {
+            for hall in hall_lines(wall.sim, wall.text, wall.ring_segments) {
+                spawn_target(targets, wall, hall.bench, &hall.line);
+            }
+        });
     });
 }
 
@@ -956,8 +988,8 @@ fn spawn_field_column(fields: &mut ChildSpawnerCommands, wall: WallLook, field: 
 fn spawn_target(targets: &mut ChildSpawnerCommands, wall: WallLook, bench: BenchId, line: &str) {
     let node = Node {
         width: px(TARGET_WIDTH_PX),
-        height: px(TARGET_HEIGHT_PX),
-        flex_shrink: 0.0,
+        min_height: px(TARGET_HEIGHT_PX),
+        min_width: px(0),
         flex_direction: FlexDirection::Column,
         justify_content: JustifyContent::Center,
         ..default()
@@ -2204,6 +2236,7 @@ mod tests {
     fn laid_out_wall_at(sim: HomeSim, size: UVec2) -> App {
         let mut app = home_app_mounting(sim, |app| {
             add_ui_layout(app);
+            widgets::add_header_layout(app);
             whole_rows::add_bottom_fades(app);
             // The game's menus fix the order of visibility and the last layout step.
             app.add_plugins((InputFocusPlugin, MenuPlugin));
@@ -2527,6 +2560,7 @@ mod tests {
             let next = laid_out_offset(app, scroll);
             assert!((next - destination).abs() < (offset - destination).abs());
             assert!((next - offset).abs() <= step);
+            assert!((next - offset).abs() >= SCROLL_LINE_PX.min((destination - offset).abs()));
             offset = next;
         }
         assert!(
@@ -2537,21 +2571,23 @@ mod tests {
 
     #[test]
     fn wheel_notches_show_every_card_and_field_line_in_both_directions() {
-        let mut app = laid_out_wall_at(day16(Some(test_pack())), UVec2::new(720, 400));
-        let wall = panel_entity(&mut app);
-        let scroll = children(&app, wall)[1];
-        let fade = children(&app, wall)[2];
-        let screen = primary_window(&mut app);
-        let centre = bounds(&app, scroll).center();
-        point_at(&mut app, screen, centre);
-        assert_fade_clear_of_ink(&mut app, scroll, fade);
-        let end = scroll_range(&app, scroll);
-        assert_eq!(laid_out_offset(&app, scroll), 0.);
-        read_to(&mut app, scroll, fade, end);
-        read_to(&mut app, scroll, fade, 0.);
-        queue_wheel(&mut app, MouseScrollUnit::Pixel, -7.);
-        app.update();
-        assert_eq!(app.world().get::<ScrollPosition>(scroll).unwrap().y, 7.);
+        for size in [UVec2::new(720, 400), UVec2::new(1280, 720)] {
+            let mut app = laid_out_wall_at(day16(Some(test_pack())), size);
+            let wall = panel_entity(&mut app);
+            let scroll = children(&app, wall)[1];
+            let fade = children(&app, wall)[2];
+            let screen = primary_window(&mut app);
+            let centre = bounds(&app, scroll).center();
+            point_at(&mut app, screen, centre);
+            assert_fade_clear_of_ink(&mut app, scroll, fade);
+            let end = scroll_range(&app, scroll);
+            assert_eq!(laid_out_offset(&app, scroll), 0.);
+            read_to(&mut app, scroll, fade, end);
+            read_to(&mut app, scroll, fade, 0.);
+            queue_wheel(&mut app, MouseScrollUnit::Pixel, -7.);
+            app.update();
+            assert_eq!(app.world().get::<ScrollPosition>(scroll).unwrap().y, 7.);
+        }
     }
 
     #[test]
@@ -2633,7 +2669,7 @@ mod tests {
         let panel = bounds(&app, wall);
         assert_inside(panel, Rect::from_corners(Vec2::ZERO, size.as_vec2()));
         assert!(panel.width() <= 0.96 * size.x as f32);
-        assert_eq!((panel.min.y, panel.max.y), (112.0, 370.0));
+        assert_eq!((panel.min.y, panel.max.y), (25.0, 350.0));
 
         let header = header_of(&mut app, wall);
         let targets = [BENCH_1, BENCH_2].map(|bench| target_entity(&mut app, bench));
@@ -2662,6 +2698,7 @@ mod tests {
         let scroll = children(&app, wall)[1];
         let viewport = bounds(&app, scroll);
         assert_inside(viewport, panel);
+        assert!(viewport.height() >= MIN_VIEWPORT_PX);
         let tile = the_tile(&mut app);
         let fields = *children(&app, scroll).last().unwrap();
         let question = bounds(&app, tile);
@@ -2767,6 +2804,7 @@ mod tests {
         assert!(panel.min.x >= 16.0 && panel.max.x + room.0 <= 1264.0);
         assert_eq!(panel.min.y, 112.0);
         assert_eq!(panel.max.y, 670.0);
+        assert!(bounds(&app, children(&app, wall)[1]).height() >= MIN_VIEWPORT_PX);
         let header = header_of(&mut app, wall);
         let row = children(&app, header);
         let title = bounds(&app, row[0]);
@@ -2836,7 +2874,7 @@ mod tests {
         let panel = bounds(&app, wall);
         assert!(panel.contains(hall_screen_point(&mut table, BENCH_1)));
         let target = target_entity(&mut app, BENCH_1);
-        assert!(bounds(&app, target).contains(Vec2::new(764., 151.)));
+        assert!(bounds(&app, target).contains(Vec2::new(220., 207.)));
 
         let rounding = 1.0;
         let in_view = panel.inflate(rounding - SECTION_GAP_PX - SURFACE_BORDER_PX);
