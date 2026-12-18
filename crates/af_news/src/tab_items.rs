@@ -134,24 +134,13 @@ pub(crate) enum ExtractKind {
     Unsupported,
 }
 
-fn contains_tag_start(text: &str, kind: ExtractKind) -> bool {
-    text.as_bytes().windows(2).enumerate().any(|(index, pair)| {
-        if !matches!(pair, [b'<', b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?']) {
-            return false;
-        }
-        // Keep plain comparisons such as x<y, including before another word.
-        let comparison = kind == ExtractKind::Text
-            && text[..index].ends_with(|c: char| c.is_ascii_alphanumeric())
-            && pair[1].is_ascii_alphabetic()
-            && text[index + 2..]
-                .chars()
-                .next()
-                .is_none_or(char::is_whitespace);
-        !comparison
-    })
+fn contains_tag_start(text: &str) -> bool {
+    text.as_bytes()
+        .windows(2)
+        .any(|pair| matches!(pair, [b'<', b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?']))
 }
 
-fn check_segment(text: &str, kind: ExtractKind) -> Option<()> {
+fn check_segment(text: &str) -> Option<()> {
     if text.chars().any(|ch| {
         matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}')
             || (!matches!(ch, '<' | '>' | '\t' | '\n' | '\r') && is_forbidden_in_plain_text(ch))
@@ -164,7 +153,7 @@ fn check_segment(text: &str, kind: ExtractKind) -> Option<()> {
     }) {
         return None;
     }
-    if kind != ExtractKind::Text && contains_tag_start(text, kind) {
+    if contains_tag_start(text) {
         return None;
     }
     Some(())
@@ -173,7 +162,7 @@ fn check_segment(text: &str, kind: ExtractKind) -> Option<()> {
 fn append_html_segment(text: &str, output: &mut String) -> Option<()> {
     let start = output.len();
     decode_entities(text, output);
-    check_segment(&output[start..], ExtractKind::Html)
+    check_segment(&output[start..])
 }
 
 fn append_html(mut text: &str, output: &mut String) -> Option<()> {
@@ -208,7 +197,7 @@ impl ExtractKind {
             Self::Unsupported => return None,
             Self::Html => append_html(text, output)?,
             Self::Text | Self::Xhtml => {
-                check_segment(text, self)?;
+                check_segment(text)?;
                 output.push_str(text);
             }
         }
@@ -217,7 +206,7 @@ impl ExtractKind {
                 return None;
             }
             output.push_str(separator(name)?);
-        } else if contains_tag_start(output, self) {
+        } else if contains_tag_start(output) {
             // Removing inline tags can join a literal '<' to a tag name.
             return None;
         }
@@ -464,20 +453,12 @@ mod tests {
     }
 
     #[test]
-    fn atom_text_preserves_comparisons_and_html_rejects_unknown_tags() {
+    fn atom_extracts_reject_tag_starts_even_in_plain_text() {
         let sentence = "For x&lt;y and z&gt;3, we observe a transition.";
         for field in ["summary", "content"] {
             for (attr, body, expected) in [
-                (
-                    "",
-                    sentence,
-                    Some("For x<y and z>3, we observe a transition."),
-                ),
-                (
-                    " type='text'",
-                    sentence,
-                    Some("For x<y and z>3, we observe a transition."),
-                ),
+                ("", sentence, None),
+                (" type='text'", sentence, None),
                 (" type='html'", sentence, None),
                 (
                     " type='xhtml'",
@@ -489,7 +470,14 @@ mod tests {
                 (" type='&format;'", "Ice", None),
                 (" type='foo'", "Ice", None),
                 ("", "Ice", Some("Ice")),
-                (" type='text'", "For x&lt;y", Some("For x<y")),
+                (" type='text'", "For x&lt;y", None),
+                (" type='text'", "For x &lt; y", Some("For x < y")),
+                (" type='text'", "For x&lt;5", Some("For x<5")),
+                (
+                    " type='text'",
+                    r#"Ice&lt;a href="https://example.org"&gt;fire"#,
+                    None,
+                ),
                 (" type='text'", "&lt;script", None),
             ] {
                 let xml = format!(

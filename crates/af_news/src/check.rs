@@ -42,10 +42,9 @@ fn parse_address(text: &str) -> Result<Url, FeedError> {
     if !url.username().is_empty() || url.password().is_some() || url.host_str().is_none() {
         return Err(FeedError::NotAnAddress);
     }
-    if url.path() != "/"
-        && let Some(path) = url.path().strip_suffix('/')
-    {
-        let path = path.to_owned();
+    url.set_fragment(None);
+    if url.path() != "/" && url.path().ends_with('/') {
+        let path = url.path().trim_end_matches('/').to_owned();
         url.set_path(&path);
     }
     Ok(url)
@@ -111,19 +110,44 @@ mod tests {
     use super::*;
     use crate::{NewsSources, builtin_config, player_feed};
 
+    const ADDRESS_ERRORS: [(&str, FeedError); 8] = [
+        ("not a url", FeedError::NotAnAddress),
+        ("http://phys.org/rss", FeedError::NotHttps),
+        ("https://user@example.org", FeedError::NotAnAddress),
+        ("https://a\u{200d}.org", FeedError::NotAnAddress),
+        ("https://www.esa.int/rss", FeedError::Blocked),
+        ("https://news.mpg.de/x", FeedError::Blocked),
+        ("https://eumetsat.int", FeedError::Blocked),
+        ("https://esa.int./", FeedError::Blocked),
+    ];
+
+    #[test]
+    fn address_normalisation_is_idempotent() {
+        let config = builtin_config().unwrap();
+        let examples = [
+            " https://notesa.int:443 ",
+            "https://BÜCHER.org:8443/path//?x=1",
+            "https://example.org////#copy",
+            "https://example.org/feed///#copy",
+        ];
+        for text in examples
+            .into_iter()
+            .chain(
+                ADDRESS_ERRORS
+                    .into_iter()
+                    .filter_map(|(text, error)| (error == FeedError::Blocked).then_some(text)),
+            )
+            .chain(config.feeds.iter().map(|feed| feed.url.as_str()))
+        {
+            let address = normalised_address(text).unwrap();
+            assert_eq!(normalised_address(&address).unwrap(), address, "{text}");
+        }
+    }
+
     #[test]
     fn address_errors() {
         let config = builtin_config().unwrap();
-        for (text, error) in [
-            ("not a url", FeedError::NotAnAddress),
-            ("http://phys.org/rss", FeedError::NotHttps),
-            ("https://user@example.org", FeedError::NotAnAddress),
-            ("https://a\u{200d}.org", FeedError::NotAnAddress),
-            ("https://www.esa.int/rss", FeedError::Blocked),
-            ("https://news.mpg.de/x", FeedError::Blocked),
-            ("https://eumetsat.int", FeedError::Blocked),
-            ("https://esa.int./", FeedError::Blocked),
-        ] {
+        for (text, error) in ADDRESS_ERRORS {
             assert_eq!(check_address(text, &[], &config), Err(error), "{text}");
         }
         assert_eq!(
@@ -132,7 +156,7 @@ mod tests {
         );
         assert_eq!(
             normalised_address("https://BÜCHER.org:8443/path//?x=1").unwrap(),
-            "https://xn--bcher-kva.org:8443/path/?x=1"
+            "https://xn--bcher-kva.org:8443/path?x=1"
         );
     }
 

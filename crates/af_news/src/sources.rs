@@ -214,13 +214,42 @@ mod tests {
         sources
             .add("Ice", "https://example.org/feed".into())
             .unwrap();
-        assert_eq!(
-            sources
-                .add("Copy", "https://EXAMPLE.org/feed/".into())
-                .unwrap_err(),
-            duplicate
-        );
+        for url in [
+            "https://EXAMPLE.org/feed/",
+            "https://example.org/feed//",
+            "https://phys.org/rss-feed/physics-news/#copy",
+        ] {
+            assert_eq!(
+                sources.add("Copy", url.into()).unwrap_err(),
+                duplicate,
+                "{url}"
+            );
+        }
         assert_eq!(sources.players.len(), 1);
+    }
+
+    #[test]
+    fn each_added_source_list_round_trips_with_normalised_addresses() {
+        let path = path("normalised");
+        let mut sources = NewsSources::default();
+        for (input, expected) in [
+            ("https://example.org////#copy", "https://example.org/"),
+            ("https://example.org/feed//", "https://example.org/feed"),
+            (
+                "https://example.org/feed///?x=1#copy",
+                "https://example.org/feed?x=1",
+            ),
+            (
+                "https://BÜCHER.org:8443/path//?x=1",
+                "https://xn--bcher-kva.org:8443/path?x=1",
+            ),
+        ] {
+            let source = sources.add("Ice", input.into()).unwrap();
+            assert_eq!(source.url, expected);
+            write_sources(&path, &sources).unwrap();
+            assert_eq!(read_sources(&path).unwrap(), sources);
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
