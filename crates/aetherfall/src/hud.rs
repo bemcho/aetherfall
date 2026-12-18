@@ -47,7 +47,6 @@ const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
 // Space below the squad centre for both selection rings at tactical zooms.
 const READOUT_RING_CLEARANCE_PX: f32 = 18.0;
 const PING_SIZE: f32 = 24.0;
-const TRACER_WIDTH_PX: f32 = 2.0;
 const TRACER_SHOWN_S: f32 = 0.15;
 
 #[derive(Component)]
@@ -672,7 +671,7 @@ fn read_combat_events(
                     },
                     Node {
                         position_type: PositionType::Absolute,
-                        height: Val::Px(TRACER_WIDTH_PX),
+                        height: Val::Px(2.0),
                         ..default()
                     },
                     BackgroundColor(if shooter.seat == game.human {
@@ -890,7 +889,7 @@ fn project_overlays(
         let line = camera.and_then(|(camera, transform, viewport)| {
             let from = camera.world_to_viewport(transform, tracer.from).ok()? - viewport.min;
             let to = camera.world_to_viewport(transform, tracer.to).ok()? - viewport.min;
-            visible_tracer(from / scale, to / scale, frame_rate)
+            Some((from / scale, to / scale))
         });
         if let Some((from, to)) = line {
             let delta = to - from;
@@ -903,28 +902,6 @@ fn project_overlays(
         } else {
             visibility.set_if_neq(Visibility::Hidden);
         }
-    }
-}
-
-// Keep the longer uninterrupted part of a tracer on its original line of fire.
-fn visible_tracer(from: Vec2, to: Vec2, readout: Option<Rect>) -> Option<(Vec2, Vec2)> {
-    let Some(line) = readout else {
-        return Some((from, to));
-    };
-    let (direction, length) = Dir2::new_and_length(to - from).ok()?;
-    let obstacle = Aabb2d::new(
-        line.center(),
-        line.half_size() + Vec2::splat(TRACER_WIDTH_PX * 0.5),
-    );
-    let Some(start) = RayCast2d::new(from, direction, length).aabb_intersection_at(&obstacle)
-    else {
-        return Some((from, to));
-    };
-    let end = RayCast2d::new(to, -direction, length).aabb_intersection_at(&obstacle)?;
-    if start > end {
-        Some((from, from + direction * start))
-    } else {
-        (end > 0.0).then_some((to - direction * end, to))
     }
 }
 
@@ -2592,20 +2569,6 @@ mod tests {
                 visibility != Visibility::Hidden
             );
         }
-    }
-
-    #[test]
-    fn tracer_keeps_its_aim_and_clears_the_readout_from_either_direction() {
-        let line = Rect::new(1164.0, 8.0, 1272.0, 21.0);
-        let from = Vec2::new(900.0, 12.0);
-        let to = Vec2::new(1280.0, 12.0);
-        let edge = Vec2::new(1163.0, 12.0);
-        assert_eq!(visible_tracer(from, to, None), Some((from, to)));
-        assert_eq!(visible_tracer(from, to, Some(line)), Some((from, edge)));
-        assert_eq!(visible_tracer(to, from, Some(line)), Some((edge, from)));
-        assert_eq!(visible_tracer(line.min, line.max, Some(line)), None);
-        let below = Vec2::new(1280.0, 100.0);
-        assert_eq!(visible_tracer(from, below, Some(line)), Some((from, below)));
     }
 
     #[test]
