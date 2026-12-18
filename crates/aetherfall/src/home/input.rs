@@ -35,8 +35,15 @@ use super::{
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
 };
 
+/// The speed Space goes back to from a pause.
 #[derive(Resource)]
-struct PreviousSpeed(HomeSpeed);
+pub(super) struct PreviousSpeed(pub(super) HomeSpeed);
+
+impl Default for PreviousSpeed {
+    fn default() -> Self {
+        Self(HomeSpeed::One)
+    }
+}
 
 /// Armed by B: the next left click on a Plot places a Garden shelf there (V2 L1340, R31 B).
 #[derive(Resource, Default)]
@@ -88,7 +95,7 @@ struct DragBox;
 /// on the world still ends when it is released over a panel, and a press on a panel (the tree
 /// wall's among them) starts no gesture and places no shelf.
 pub(crate) fn add_input(app: &mut App) {
-    app.insert_resource(PreviousSpeed(HomeSpeed::One))
+    app.init_resource::<PreviousSpeed>()
         .init_resource::<HomeSelection>()
         .init_resource::<LeftGesture>()
         .init_resource::<WindowPlaces>()
@@ -794,6 +801,28 @@ mod tests {
         assert_eq!(app.world().resource::<LeftGesture>().press, Some(hall));
         release(&mut app, screen);
         assert_eq!(selection(&app).place, Some(Place::BenchHall(BenchId(0))));
+    }
+
+    #[test]
+    fn releasing_a_splash_skip_over_a_hall_does_not_select_it() {
+        use crate::splash::tests::{advance, loaded_home, uncover};
+
+        let scratch = Scratch::new("splash-hall");
+        let mut app = loaded_home(&scratch);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
+        uncover(&mut app);
+        app.update();
+        let window = test_view(&mut app);
+        let hall = hall_screen_point(&mut app, 0);
+        assert_eq!(*selection(&app), HomeSelection::default());
+        press_left_at(&mut app, window, hall);
+        advance(&mut app, 400);
+        assert!(!crate::splash::tests::has::<gt_splash::Splash>(&mut app));
+        release_left(&mut app);
+        assert_eq!(*selection(&app), HomeSelection::default());
+
+        left_drag(&mut app, window, hall, hall);
+        assert_eq!(selection(&app).benches, [BenchId(0)]);
     }
 
     #[test]

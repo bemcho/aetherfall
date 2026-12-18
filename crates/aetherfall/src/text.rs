@@ -2,9 +2,14 @@
 
 use af_sim::{LEN_PER_M, Len, TICK_HZ, Tick, tide::TidePhase};
 
+pub const SPLASH_TITLE: &str = "AETHERFALL";
+pub const SPLASH_LOADING: &str = "Loading…";
+
 pub const PAUSE_CONTROL: &str = "Pause menu";
 pub const PAUSE_TITLE: &str = "Paused";
 pub const PAUSE_RESUME: &str = "Resume";
+pub const PAUSE_SAVE: &str = "Save game";
+pub const PAUSE_LOAD: &str = "Load game";
 pub const PAUSE_SETTINGS: &str = "Settings";
 pub const PAUSE_QUIT: &str = "Quit";
 pub const PAUSE_CONFIRM: &str = "Quit to the desktop?";

@@ -20,7 +20,7 @@ SHOTS = {
 }
 STEPS = {
     "resize": (
-        "sleep:2 at:0:0 key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 sleep:0.5 shot:before "
+        "sleep:2 at:0:0 key:Escape:0.1 sleep:0.5 key:Up:0.1 key:Up:0.1 key:Return:0.1 sleep:0.5 shot:before "
         "key:Down:0.1 key:Right:0.1 key:Right:0.1 key:Right:0.1 sleep:0.4 key:Down:0.1 "
         "key:Down:0.1 key:Down:0.1 key:Return:0.1 "
         r"waitlog:Display\ssettings.*mode=windowed\ssize=1920x1080\swindow=1920x1080$:15 "
@@ -29,7 +29,7 @@ STEPS = {
         "sleep:0.5 shot:resumed"
     ),
     "restart": (
-        "sleep:2 at:0:0 shot:match key:Escape:0.1 sleep:0.5 key:Down:0.1 key:Return:0.1 "
+        "sleep:2 at:0:0 shot:match key:Escape:0.1 sleep:0.5 key:Up:0.1 key:Up:0.1 key:Return:0.1 "
         "sleep:1 shot:settings"
     ),
 }

@@ -47,6 +47,7 @@ use crate::{
     scene::TidePlaneView,
     sync::{FogView, SquadView},
     tests::{FRAME, SKELETON_SCENARIO, Scratch, key, launch_app_with, mouse, tap},
+    ui_theme::fixtures::{light_quit, light_settings},
     widgets::{CHIP_PADDING, PANEL_MARGIN_PX, WorldAnchor, WorldAnchorExclusion},
 };
 
@@ -736,7 +737,7 @@ fn rock_city_uses_the_pause_settings_and_quit_dialogs() {
     tap(&mut app, KeyCode::F9);
     assert_eq!(scene(&app), AppState::Home);
 
-    tap(&mut app, KeyCode::ArrowDown);
+    light_settings(&mut app);
     tap(&mut app, KeyCode::Enter);
     assert!(app.world().contains_resource::<SettingsOpen>());
     tap(&mut app, KeyCode::F9);
@@ -947,7 +948,7 @@ fn f3_does_nothing_in_pause_or_settings_or_after_a_rock_city_launch() {
     tap(&mut app, KeyCode::F3);
     assert_eq!(mode(&app), HomeMode::Live, "the Pause page");
 
-    tap(&mut app, KeyCode::ArrowUp);
+    light_quit(&mut app);
     tap(&mut app, KeyCode::Enter);
     assert_eq!(pause_page(&mut app), PausePage::ConfirmQuit);
     tap(&mut app, KeyCode::F3);

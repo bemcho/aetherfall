@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use bevy::curve::CubicSegment;
 use bevy::prelude::*;
+use bevy::ui::UiSystems;
 use gt_hud::{HudPlugin, NoticeMotion, NoticeStyle, NoticeSystems};
 use gt_settings::{
     DialogDefaults, DialogStyle, Motion, Raised, ReduceMotion, ScreenStyle, SelectionLook,
@@ -25,6 +26,113 @@ pub enum UiFont {
     Body,
     BodyMedium,
     Mono,
+}
+
+/// Font metrics for the first line of a window.
+#[derive(Component, Clone, Copy)]
+pub(crate) enum FirstLine {
+    Heading { size: f32, line: f32 },
+    Body { size: f32 },
+    Countdown,
+}
+
+impl FirstLine {
+    pub(crate) const TITLE: Self = Self::heading(DIALOG_TITLE_PX, DIALOG_TITLE_LINE_PX);
+
+    // Parley rounds the two metrics separately and puts odd leading below the baseline.
+    const fn capitals(line: f32, ascent: f32, descent: f32, cap: f32) -> f32 {
+        let ascent = ascent.round();
+        let above = ((line - ascent - descent.round()) / 2.).floor();
+        ascent + above - cap
+    }
+
+    const fn inter_cap(size: f32) -> f32 {
+        // Both bundled Inter faces hint H to 11 pixels at these small sizes.
+        match size {
+            13. | 14. => 11.,
+            _ => (size * 1490. / 2048.).round(),
+        }
+    }
+
+    const fn ink_offset(self, scale: f32) -> f32 {
+        match self {
+            Self::Heading { size, line } => {
+                let size = size * scale;
+                Self::capitals(
+                    line * scale,
+                    size * 0.984,
+                    size * 0.292,
+                    (size * 0.7).round(),
+                )
+            }
+            Self::Body { size } => {
+                let size = size * scale;
+                Self::capitals(
+                    size * 1.2,
+                    size * 1984. / 2048.,
+                    size * 494. / 2048.,
+                    Self::inter_cap(size),
+                )
+            }
+            Self::Countdown => {
+                // Plex Mono's digits set the largest ascent and descent. Inter draws the K.
+                let size = dialogs::BODY_PX * scale;
+                Self::capitals(
+                    dialogs::BODY_LINE_PX * scale,
+                    size * 1.025,
+                    size * 0.275,
+                    Self::inter_cap(size),
+                )
+            }
+        }
+    }
+
+    pub(crate) const fn heading(size: f32, line: f32) -> Self {
+        Self::Heading { size, line }
+    }
+
+    pub(crate) const fn label_heading(size: f32) -> Self {
+        Self::heading(size, size * 1.2)
+    }
+
+    pub(crate) const fn label_body(size: f32) -> Self {
+        Self::Body { size }
+    }
+
+    pub(crate) const fn top(self, inset: f32) -> f32 {
+        self.scaled_top(inset, 1.)
+    }
+
+    const fn scaled_top(self, inset: f32, scale: f32) -> f32 {
+        inset - self.ink_offset(scale) / scale
+    }
+
+    pub(crate) fn padding(self, inset: f32) -> UiRect {
+        UiRect {
+            top: px(self.top(inset)),
+            ..UiRect::all(px(inset))
+        }
+    }
+}
+
+// Quantize at the target scale before converting the padding back to logical pixels.
+fn scale_card_padding(
+    mut cards: Query<
+        (&FirstLine, &ComputedUiRenderTargetInfo, &mut Node),
+        Changed<ComputedUiRenderTargetInfo>,
+    >,
+) {
+    for (&first, target, mut node) in &mut cards {
+        let scale = target.scale_factor();
+        if let Val::Px(inset) = node.padding.bottom
+            && scale > 0.
+        {
+            let top = px(first.scaled_top(inset, scale));
+            if node.padding.top != top {
+                node.padding.top = top;
+            }
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -111,6 +219,12 @@ impl UiTheme {
 pub fn add_ui_theme(app: &mut App) {
     app.add_plugins(HudPlugin)
         .add_systems(PreStartup, install_ui_theme)
+        .add_systems(
+            PostUpdate,
+            scale_card_padding
+                .after(UiSystems::Propagate)
+                .before(UiSystems::Layout),
+        )
         .add_systems(Update, sync_notice_motion.before(NoticeSystems::Motion));
     template_surfaces::add(app);
     dialogs::add(app);
@@ -223,17 +337,17 @@ pub(crate) const TITLE_TEXT_GAP_PX: f32 = 6.0; // Elevation.dc.html L131, L179
 pub(crate) const SECTION_GAP_PX: f32 = 12.0; // Owner 2026-12-17, between cards or text and action
 pub(crate) const ACTION_GAP_PX: f32 = dialogs::ACTION_GAP_PX;
 pub(crate) const ROW_ACTION_GAP_PX: f32 = 16.0; // Owner 2026-12-17, before a trailing button
-pub(crate) const BADGE_HIGHLIGHT: f32 = 0.15; // Owner 2026-12-17, lighten only the top
+pub(crate) const BADGE_SHADE_MIX: f32 = 0.15; // Lighten news at the top, darken research at the bottom
 pub(crate) const CARD_TITLE_PX: f32 = 17.0; // Elevation.dc.html L128
 pub(crate) const CARD_BODY_PX: f32 = UiTheme::HUD_SMALL_PX; // Elevation.dc.html L129, L131
 pub(crate) const CARD_BODY_LINE_PX: f32 = 19.0; // Elevation.dc.html L131
+pub(crate) const BADGE_ICON_PX: f32 = 14.0;
 pub(crate) const BADGE_TEXT_PX: f32 = 12.0; // Elevation.dc.html L66
 pub(crate) const CAPTION_PX: f32 = 12.0; // Elevation.dc.html L160
 pub(crate) const CAPTION_LINE_PX: f32 = 18.0; // Elevation.dc.html L160
 pub(crate) const SECTION_TEXT_PX: f32 = 12.0; // Elevation.dc.html L19
 pub(crate) const SECTION_SPACING_PX: f32 = SECTION_TEXT_PX * 0.08;
 pub const RADIUS_BUTTON_PX: f32 = 7.0; // L34
-pub const PILL_RADIUS: BorderRadius = BorderRadius::MAX; // BRIEF L48 and AC49
 pub const SURFACE_BORDER_PX: f32 = 1.0; // L26, L34
 const ROW_GAP_PX: f32 = 8.0;
 const SETTINGS_FONT_PX: f32 = 16.0;
@@ -517,6 +631,25 @@ pub const fn card_spec(hover: bool, chosen: bool) -> SurfaceSpec {
 }
 
 #[cfg(test)]
+pub(crate) mod fixtures {
+    use bevy::prelude::*;
+
+    use crate::tests::tap;
+
+    /// From a Pause menu just opened. Settings and Quit stay its last rows, whatever rows come
+    /// before them.
+    pub(crate) fn light_quit(app: &mut App) {
+        tap(app, KeyCode::ArrowUp);
+    }
+
+    /// As `light_quit`, one row further up.
+    pub(crate) fn light_settings(app: &mut App) {
+        light_quit(app);
+        tap(app, KeyCode::ArrowUp);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use bevy::asset::{AssetPlugin, io::file::FileAssetReader};
     use bevy::camera::NormalizedRenderTarget;
@@ -534,6 +667,7 @@ mod tests {
         DialogRowNode, DialogTitle, PauseMenu, PausePage, Question,
     };
 
+    use super::fixtures::light_settings;
     use super::*;
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, app, tap};
@@ -542,7 +676,8 @@ mod tests {
         move_onto, press, release, release_elsewhere, step, ui_app, ui_app_with, ui_tap,
     };
     use crate::widgets::ui_fixtures::{
-        SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen,
+        EDGE_TOLERANCE_PX, SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, capital_height, face,
+        load_theme_fonts, open_the_screen, physical, rect_on_screen,
     };
 
     fn assert_surface(app: &App, entity: Entity, spec: SurfaceSpec) {
@@ -661,12 +796,8 @@ mod tests {
         assert_eq!(app.world().get::<BoxShadow>(face).unwrap().0, before);
     }
 
-    #[test]
-    fn question_renders_board_11_type_and_answer_actions() {
-        let scratch = Scratch::new("question-layout");
-        let mut app = ui_app(&scratch, &[], false);
-        let root = app
-            .world_mut()
+    fn spawn_continue_question(app: &mut App) -> Entity {
+        app.world_mut()
             .spawn(Dialog {
                 rows: vec![DialogRow {
                     confirm: Some(Question {
@@ -679,7 +810,14 @@ mod tests {
                 }],
                 ..default()
             })
-            .id();
+            .id()
+    }
+
+    #[test]
+    fn question_renders_board_11_type_and_answer_actions() {
+        let scratch = Scratch::new("question-layout");
+        let mut app = ui_app(&scratch, &[], false);
+        let root = spawn_continue_question(&mut app);
         step(&mut app, 0);
         let panel = app.world().get::<Children>(root).unwrap()[0];
         let empty_actions = app.world().get::<Children>(panel).unwrap()[2];
@@ -693,7 +831,7 @@ mod tests {
         let world = app.world();
         let panel = world.get::<Children>(root).unwrap()[0];
         let parts = world.get::<Children>(panel).unwrap();
-        assert_dialog_panel(&app, panel);
+        assert_dialog_panel(&app, panel, 18.);
         assert!(world.get::<DialogTitle>(parts[0]).is_some());
         assert_eq!(world.get::<Text>(parts[0]).unwrap().0, "Continue?");
         assert_font(&app, parts[0], UiFont::Heading, 24.0);
@@ -747,7 +885,7 @@ mod tests {
         let mut app = app(&scratch, &[]);
         tap(&mut app, KeyCode::Escape);
         assert_dialog_rows(&mut app, PausePage::Menu, PAUSE_RESUME);
-        tap(&mut app, KeyCode::ArrowDown);
+        light_settings(&mut app);
         assert_dialog_rows(&mut app, PausePage::Menu, PAUSE_SETTINGS);
 
         tap(&mut app, KeyCode::ArrowDown);
@@ -1183,11 +1321,17 @@ mod tests {
             FlexDirection::Row
         };
         assert_action_group(app, list, direction);
-        assert_dialog_panel(app, panel);
+        assert_dialog_panel(app, panel, 18.);
         let mut selected_count = 0;
         for face in faces {
-            assert_action(app, parent(app, face));
+            let hit = parent(app, face);
+            assert_action(app, hit);
             let world = app.world();
+            let row = world.get::<DialogRowNode>(hit).unwrap();
+            if !world.get::<Dialog>(row.dialog).unwrap().rows[row.row].enabled {
+                assert_disabled_dialog_face(app, face);
+                continue;
+            }
             let label = world.get::<Children>(face).unwrap()[0];
             let ink = world.get::<TextColor>(label).unwrap().0;
             if world.get::<Text>(label).unwrap().0 == selected {
@@ -1204,19 +1348,30 @@ mod tests {
         assert_eq!(selected_count, 1, "selected row {selected}");
     }
 
-    fn assert_dialog_panel(app: &App, panel: Entity) {
+    fn assert_dialog_panel(app: &App, panel: Entity, top: f32) {
         let node = app.world().get::<Node>(panel).unwrap();
         assert_eq!(node.width, px(520));
         assert_eq!(node.min_width, px(0));
         assert_eq!(node.max_width, percent(96));
-        assert_eq!(node.padding, UiRect::all(px(24)));
+        assert_eq!(
+            node.padding,
+            UiRect {
+                top: px(top),
+                ..UiRect::all(px(24))
+            }
+        );
         assert_surface(app, panel, Elevation::Dialog.spec());
     }
 
     fn assert_action_group(app: &App, group: Entity, direction: FlexDirection) {
         let node = app.world().get::<Node>(group).unwrap();
         assert_eq!(node.flex_direction, direction);
-        assert_eq!(node.margin.top, px(22));
+        let top = if direction == FlexDirection::Row {
+            ACTION_HEIGHT_PX
+        } else {
+            22.
+        };
+        assert_eq!(node.margin.top, px(top));
         assert_eq!(node.align_items, AlignItems::Stretch);
         assert_eq!(node.row_gap, px(12));
         assert_eq!(node.column_gap, px(12));
@@ -1352,7 +1507,7 @@ mod tests {
         let scratch = Scratch::new("settings_theme");
         let mut app = app(&scratch, &[]);
         tap(&mut app, KeyCode::Escape);
-        tap(&mut app, KeyCode::ArrowDown);
+        light_settings(&mut app);
         tap(&mut app, KeyCode::Enter);
 
         let width = app.world().resource::<ScreenStyle>().panel_width;
@@ -1365,7 +1520,7 @@ mod tests {
         assert_eq!(fill.0, UiTheme::PANEL_BG);
         assert_eq!(*border, BorderColor::all(UiTheme::PANEL_BORDER));
         assert_eq!(panel.border, UiRect::all(Val::Px(1.0)));
-        assert_eq!(panel.padding, UiRect::all(px(16)));
+        assert_eq!(panel.padding, UiRect::axes(px(16), px(24)));
         assert_eq!(panel.row_gap, px(0));
         assert_eq!(panel.max_height, percent(98));
         let root = parent(&app, entity);
@@ -1481,12 +1636,12 @@ mod tests {
         assert_action(&app, revert_hit);
 
         let panel = parent(&app, body);
-        assert_dialog_panel(&app, panel);
+        assert_dialog_panel(&app, panel, 20.);
         let world = app.world();
         let panel_node = world.get::<Node>(panel).unwrap();
         assert_eq!(panel_node.height, Val::Auto);
         assert_eq!(panel_node.flex_direction, FlexDirection::ColumnReverse);
-        assert_eq!(panel_node.row_gap, px(22));
+        assert_eq!(panel_node.row_gap, px(ACTION_HEIGHT_PX));
         let actions = world.get::<Node>(body).unwrap();
         assert_eq!(actions.flex_direction, FlexDirection::Row);
         assert_eq!(actions.justify_content, JustifyContent::FlexEnd);
@@ -1499,6 +1654,18 @@ mod tests {
         assert_selected(&app, parent(&app, revert));
         assert_eq!(transform(&app, parent(&app, revert)).translation.y, px(-2));
 
+        step(&mut app, 1000);
+        assert_ne!(children_of(&app, note)[0], number);
+        for part in std::iter::once(note).chain(children_of(&app, note).iter().copied()) {
+            assert_eq!(
+                app.world().get::<LineHeight>(part),
+                Some(&dialogs::BODY_LINE_HEIGHT)
+            );
+            assert_eq!(
+                app.world().get::<TextFont>(part).unwrap().font_size,
+                FontSize::Px(14.)
+            );
+        }
         app.world_mut().write_message(RevertDisplay);
         step(&mut app, 0);
         let world = app.world();
@@ -1513,6 +1680,7 @@ mod tests {
         assert_eq!(panel.padding, UiRect::all(px(24)));
         assert_eq!(panel.row_gap, px(0));
         assert_font(&app, note, UiFont::Body, 16.0);
+        assert_eq!(world.get::<LineHeight>(note), Some(&LineHeight::default()));
     }
 
     const SMALL_SCREEN: UVec2 = UVec2::new(720, 400);
@@ -1593,7 +1761,7 @@ mod tests {
         rect_on_screen(app, entity).min.y + layout.size.y / 2.0
     }
 
-    fn assert_settings_rows(app: &App, rows: &[Entity], gap: f32) {
+    fn assert_settings_rows(app: &App, rows: &[Entity], gap: f32, value_height: f32) {
         for &row in rows {
             assert_row_text(app, row, rect_on_screen(app, row));
             if let &[_, label, group] = children_of(app, row) {
@@ -1605,7 +1773,7 @@ mod tests {
                         assert_eq!(hit.center().y, rect_on_screen(app, row).center().y);
                         (value, 36.)
                     }
-                    [_, value, _] => (value, 38.0),
+                    [_, value, _] => (value, value_height),
                     _ => panic!("unexpected controls {controls:?}"),
                 };
                 assert_eq!(rect_on_screen(app, row).height(), height);
@@ -1647,9 +1815,9 @@ mod tests {
         assert_eq!(frame.width(), 560.0);
         let content = rect_on_screen(app, body);
         let border_and_inset = inset + 1.0;
-        assert_eq!(content.min - frame.min, Vec2::splat(border_and_inset));
+        assert_eq!(content.min - frame.min, Vec2::new(border_and_inset, 25.));
         assert_eq!(frame.max.x - content.max.x, border_and_inset);
-        assert_eq!(frame.max.y - content.max.y, border_and_inset);
+        assert_eq!(frame.max.y - content.max.y, 25.);
         let tab_line = rect_on_screen(app, tabs);
         assert_eq!(children_of(app, tabs).len(), 5);
         for &hit in children_of(app, tabs) {
@@ -1667,20 +1835,20 @@ mod tests {
         }
         let apply = rect_on_screen(app, apply);
         let back = rect_on_screen(app, back);
-        assert_eq!(back.min.y - apply.max.y, gap);
-        assert_eq!(frame.max.y - back.max.y, border_and_inset);
+        assert_eq!(back.min.y - apply.max.y, 12.);
+        assert_eq!(frame.max.y - back.max.y, 25.);
         let parts = &children_of(app, body)[1..];
         let rows = if let &[viewport, footer] = parts {
             let rows = children_of(app, children_of(app, viewport)[0]);
-            let visible = assert_whole_rows(app, viewport, footer, gap);
+            let visible = assert_whole_rows(app, viewport, footer);
             if tab == "Controls" {
                 assert_eq!(rows.len(), 21);
                 assert_eq!(rect_on_screen(app, rows[20]).height(), 36.);
                 assert_eq!(
                     visible,
                     match size.y {
-                        400 => 4,
-                        720 => 10,
+                        400 => 3,
+                        720 => 9,
                         1080 => 17,
                         _ => unreachable!(),
                     }
@@ -1689,10 +1857,15 @@ mod tests {
             rows
         } else {
             let rows = &parts[..parts.len() - 2];
-            assert_eq!(
-                apply.min.y - rect_on_screen(app, *rows.last().unwrap()).max.y,
-                2.0 * gap
-            );
+            let action_gap = apply.min.y - rect_on_screen(app, *rows.last().unwrap()).max.y;
+            if tab == "Display" && size.y < SMALL_SCREEN.y {
+                assert!(
+                    (22.0..ACTION_HEIGHT_PX).contains(&action_gap),
+                    "{action_gap}"
+                );
+            } else {
+                assert_eq!(action_gap, ACTION_HEIGHT_PX);
+            }
             rows
         };
         assert_column_gaps(app, rows, gap);
@@ -1700,30 +1873,49 @@ mod tests {
             rect_on_screen(app, rows[0]).min.y - tab_line.max.y,
             2.0 * gap
         );
-        assert_settings_rows(app, rows, gap);
+        let value_height = if size.y <= SMALL_SCREEN.y && tab == "Display" {
+            30.
+        } else {
+            38.
+        };
+        assert_settings_rows(app, rows, gap, value_height);
         frame.min.y
     }
 
-    fn assert_whole_rows(app: &App, viewport: Entity, footer: Entity, gap: f32) -> usize {
-        let view = rect_on_screen(app, viewport);
-        let rows = children_of(app, children_of(app, viewport)[0]);
+    fn visible_rows(app: &App, rows: &[Entity], bounds: Rect) -> Vec<Entity> {
         let visible: Vec<_> = rows
             .iter()
-            .map(|&row| rect_on_screen(app, row))
-            .filter(|row| row.min.y < view.max.y && row.max.y > view.min.y)
+            .copied()
+            .filter(|&id| {
+                let row = rect_on_screen(app, id);
+                row.min.y < bounds.max.y && row.max.y > bounds.min.y
+            })
             .collect();
-        let bottom = visible.last().unwrap().max.y;
+        for &row in &visible {
+            assert_inside(rect_on_screen(app, row), bounds);
+        }
+        visible
+    }
+
+    fn assert_whole_rows(app: &App, viewport: Entity, footer: Entity) -> usize {
+        let view = rect_on_screen(app, viewport);
+        let rows = children_of(app, children_of(app, viewport)[0]);
+        let visible = visible_rows(app, rows, view);
+        let bottom = rect_on_screen(app, *visible.last().unwrap()).max.y;
         let more_below = rect_on_screen(app, *rows.last().unwrap()).max.y > bottom;
-        assert_eq!(visible[0].min.y - view.min.y, 7.);
+        assert_eq!(rect_on_screen(app, visible[0]).min.y - view.min.y, 7.);
         assert_eq!(view.max.y - bottom, 7.0);
         let actions = children_of(app, footer);
         let apply = rect_on_screen(app, actions[0]);
-        assert_eq!(apply.min.y - bottom, 2.0 * gap);
+        assert_eq!(apply.min.y - bottom, ACTION_HEIGHT_PX);
         let sign = more_below_sign(app, footer);
         assert_eq!(is_shown(app, sign), more_below);
         if more_below {
             let bounds = rect_on_screen(app, sign);
-            assert_eq!(bounds.center(), Vec2::new(apply.center().x, bottom + gap));
+            assert_eq!(
+                bounds.center(),
+                Vec2::new(apply.center().x, bottom + ACTION_HEIGHT_PX / 2.)
+            );
             assert_eq!(bounds.size(), Vec2::new(10., 6.));
             assert_eq!(app.world().get::<Pickable>(sign), Some(&Pickable::IGNORE));
         }
@@ -1752,12 +1944,12 @@ mod tests {
         app.update();
     }
 
-    fn scroll_to_end(app: &mut App, window: Entity, body: Entity, gap: f32) {
+    fn scroll_to_end(app: &mut App, window: Entity, body: Entity) {
         let view = children_of(app, body)[1];
         let footer = children_of(app, body)[2];
         let fixed = rect_on_screen(app, footer);
         wheel_past_the_end(app, window, view);
-        assert_whole_rows(app, view, footer, gap);
+        assert_whole_rows(app, view, footer);
         assert_eq!(rect_on_screen(app, footer), fixed);
         let rows = children_of(app, children_of(app, view)[0]);
         assert_inside(
@@ -1782,6 +1974,332 @@ mod tests {
 
     const FULL_HD: UVec2 = UVec2::new(1920, 1080);
 
+    fn dialog_layout(scratch: &Scratch, size: UVec2, scale: f32) -> App {
+        let mut app = crate::tests::game_app_with(scratch, &[], add_ui_layout);
+        let window = open_the_screen(&mut app);
+        app.update();
+        load_theme_fonts(&mut app);
+        crate::widgets::ui_fixtures::resize_view(&mut app, window, size, scale);
+        app
+    }
+
+    #[test]
+    fn inter_cap_heights_match_the_hinted_glyph() {
+        let scratch = Scratch::new("inter-cap-heights");
+        let mut app = dialog_layout(&scratch, SCREEN, 1.);
+        for (role, size) in [
+            (UiFont::BodyMedium, 13.),
+            (UiFont::Body, 14.),
+            (UiFont::BodyMedium, 16.25),
+            (UiFont::Body, 17.5),
+        ] {
+            let font = app.world().resource::<UiTheme>().font(role, size);
+            let label = app.world_mut().spawn((Text::new("H"), font)).id();
+            app.update();
+            let layout = app
+                .world()
+                .get::<bevy::text::TextLayoutInfo>(label)
+                .unwrap();
+            assert_eq!(
+                capital_height(&app, &layout.glyphs[0]),
+                FirstLine::inter_cap(size),
+                "{role:?} {size}"
+            );
+        }
+    }
+
+    impl WindowCase {
+        fn check_dialog(&self, app: &mut App, expected: f32) {
+            self.check(app, &[], DIALOG_INSET_PX);
+            let scale = app
+                .world()
+                .get::<ComputedUiRenderTargetInfo>(self.panel)
+                .unwrap()
+                .scale_factor();
+            // Measure the slot, since keyboard focus lifts the face by two pixels.
+            let action = physical(app, parent(app, self.actions));
+            let gap = action.min.y - physical(app, self.content).max.y;
+            let expected = expected * scale;
+            assert!(
+                (gap - expected).abs() <= EDGE_TOLERANCE_PX,
+                "{} gap={gap}, expected {expected}",
+                self.name
+            );
+        }
+    }
+
+    #[test]
+    fn question_insets() {
+        for (size, scale) in WINDOW_VIEWS {
+            let scratch = Scratch::new("question-insets");
+            let mut app = dialog_layout(&scratch, size, scale);
+            let root = spawn_continue_question(&mut app);
+            app.update();
+            tap(&mut app, KeyCode::Enter);
+            step(&mut app, 240);
+            let panel = children_of(&app, root)[0];
+            let parts = children_of(&app, panel);
+            let answers = children_of(&app, parts[3]);
+            WindowCase {
+                name: "Continue?",
+                panel,
+                first: parts[0],
+                content: parts[1],
+                actions: face(&app, answers[0]),
+                last: face(&app, answers[1]),
+            }
+            .check_dialog(&mut app, ACTION_HEIGHT_PX);
+        }
+    }
+
+    #[test]
+    fn pause_and_quit_insets() {
+        for (size, scale) in WINDOW_VIEWS {
+            let scratch = Scratch::new("pause-insets");
+            let mut app = dialog_layout(&scratch, size, scale);
+            tap(&mut app, KeyCode::Escape);
+            for (name, gap) in [("Pause", 22.), ("Quit", ACTION_HEIGHT_PX)] {
+                if name == "Quit" {
+                    // Quit is the last row: one step up from Resume wraps to it.
+                    tap(&mut app, KeyCode::ArrowUp);
+                    tap(&mut app, KeyCode::Enter);
+                }
+                step(&mut app, 240);
+                let faces = dialog_faces(&mut app);
+                let panel = parent(&app, parent(&app, parent(&app, faces[0])));
+                let parts = children_of(&app, panel);
+                let title = parts[0];
+                assert!(app.world().get::<DialogTitle>(title).is_some());
+                // Pause's hint says why a save list is off; the list stands under it.
+                let words = if app.world().get::<DialogHint>(parts[1]).is_some() {
+                    parts[1]
+                } else {
+                    title
+                };
+                WindowCase {
+                    name,
+                    panel,
+                    first: title,
+                    content: words,
+                    actions: faces[0],
+                    last: *faces.last().unwrap(),
+                }
+                .check_dialog(&mut app, gap);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_and_countdown_insets() {
+        use gt_settings::{DisplayMode, DisplaySettings, SetDisplay};
+        const PAGES: [&str; 5] = ["Display", "Audio", "Graphics", "Controls", "Game"];
+        for (size, scale) in WINDOW_VIEWS {
+            let scratch = Scratch::new("settings-insets");
+            let (mut app, window) = settings_layout(&scratch, size);
+            app.insert_resource(UiScale(scale));
+            for (index, name) in PAGES.into_iter().enumerate() {
+                if index > 0 {
+                    tap(&mut app, KeyCode::Tab);
+                }
+                app.update();
+                app.update();
+                assert_selected_tab(&mut app, name);
+                let tab = settings_button(&mut app, name);
+                let tabs = parent(&app, tab);
+                let body = parent(&app, tabs);
+                let panel = parent(&app, body);
+                let apply = settings_button(&mut app, "Apply");
+                let back = settings_button(&mut app, "Back");
+                let buttons = children_of(&app, tabs);
+                assert_eq!(buttons.len(), PAGES.len());
+                let first = face(&app, buttons[(index + 1) % buttons.len()]);
+                let page = children_of(&app, body);
+                let content = if let &[_, viewport, _] = page {
+                    wheel_past_the_end(&mut app, window, viewport);
+                    let list = children_of(&app, viewport)[0];
+                    let last = *children_of(&app, list).last().unwrap();
+                    assert_inside(rect_on_screen(&app, last), rect_on_screen(&app, viewport));
+                    last
+                } else {
+                    page[page.len() - 3]
+                };
+                WindowCase {
+                    name,
+                    panel,
+                    first,
+                    content,
+                    actions: face(&app, apply),
+                    last: face(&app, back),
+                }
+                .check_dialog(&mut app, ACTION_HEIGHT_PX);
+            }
+            app.world_mut().write_message(SetDisplay(DisplaySettings {
+                mode: DisplayMode::Borderless,
+                ..default()
+            }));
+            step(&mut app, 0);
+            step(&mut app, 120);
+            let keep = settings_button(&mut app, "Keep");
+            let panel = parent(&app, parent(&app, keep));
+            let note = children_of(&app, panel)[1];
+            assert!(!children_of(&app, note).is_empty());
+            // Revert is raised by keyboard focus. Keep marks the bottom of the row.
+            let button = face(&app, keep);
+            let countdown = WindowCase {
+                name: "Keep/Revert",
+                panel,
+                first: note,
+                content: note,
+                actions: button,
+                last: button,
+            };
+            countdown.check_dialog(&mut app, ACTION_HEIGHT_PX);
+            step(&mut app, 1000);
+            countdown.check_dialog(&mut app, ACTION_HEIGHT_PX);
+        }
+    }
+
+    fn controls_layout(scratch: &Scratch, size: UVec2, scale: f32) -> (App, Entity, Entity) {
+        let (mut app, window) = settings_layout(scratch, size);
+        app.insert_resource(UiScale(scale));
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::Tab);
+        }
+        let tab = settings_button(&mut app, "Controls");
+        let body = parent(&app, parent(&app, tab));
+        (app, window, body)
+    }
+
+    fn check_controls(app: &mut App, body: Entity, count: usize, gap: f32, end: bool) -> usize {
+        let [tabs, view, footer] = *children_of(app, body) else {
+            panic!("Controls scrolls");
+        };
+        let panel = parent(app, body);
+        let bounds = rect_on_screen(app, view);
+        let rows = children_of(app, children_of(app, view)[0]);
+        let visible = visible_rows(app, rows, bounds);
+        assert_eq!(visible.len(), count);
+        let first = rows.iter().position(|&id| id == visible[0]).unwrap();
+        let last = *visible.last().unwrap();
+        assert_eq!(Some(&last) == rows.last(), end);
+        let note = children_of(app, panel)[1];
+        let content = if app.world().get::<Text>(note).unwrap().0.is_empty() {
+            last
+        } else {
+            assert!(rect_on_screen(app, note).min.y > rect_on_screen(app, last).max.y);
+            note
+        };
+        let actions = children_of(app, footer);
+        let apply = rect_on_screen(app, actions[0]);
+        let bottom = rect_on_screen(app, content).max.y;
+        let sign = more_below_sign(app, footer);
+        assert_eq!(is_shown(app, sign), !end);
+        if !end {
+            let mark = rect_on_screen(app, sign);
+            assert!(bottom < mark.min.y && mark.max.y < apply.min.y);
+            assert!((mark.center().y - (bottom + apply.min.y) / 2.).abs() <= 1.);
+        }
+        let frame = app.world().get::<ComputedNode>(panel).unwrap();
+        let top =
+            physical(app, tabs).min.y - physical(app, panel).min.y - frame.border().min_inset.y;
+        assert!((top - DIALOG_INSET_PX / frame.inverse_scale_factor()).abs() <= EDGE_TOLERANCE_PX);
+        WindowCase {
+            name: "Controls",
+            panel,
+            first: face(app, children_of(app, tabs)[0]),
+            content,
+            actions: face(app, actions[0]),
+            last: face(app, actions[1]),
+        }
+        .check_dialog(app, gap);
+        first
+    }
+
+    #[test]
+    fn controls_keep_whole_rows_and_one_button_above_apply_while_scrolling() {
+        for ((size, scale), count) in WINDOW_VIEWS.into_iter().zip([3, 9, 17, 12]) {
+            let scratch = Scratch::new("controls-button-gap");
+            let (mut app, window, body) = controls_layout(&scratch, size, scale);
+            let view = children_of(&app, body)[1];
+            assert_eq!(
+                check_controls(&mut app, body, count, ACTION_HEIGHT_PX, false),
+                0
+            );
+            crate::camera::wheel_tests::wheel_over(
+                &mut app,
+                window,
+                view,
+                bevy::input::mouse::MouseScrollUnit::Line,
+                -1.,
+            );
+            app.update();
+            assert!(check_controls(&mut app, body, count, ACTION_HEIGHT_PX, false) > 0);
+            wheel_past_the_end(&mut app, window, view);
+            assert_eq!(
+                check_controls(&mut app, body, count, ACTION_HEIGHT_PX, true),
+                21 - count
+            );
+        }
+    }
+
+    #[test]
+    fn longest_binding_swap_note_fits_on_one_line() {
+        use gt_settings::{Binding, Bindings};
+
+        for (size, scale) in [(SMALL_SCREEN, 1.), (FULL_HD, 1.25)] {
+            let scratch = Scratch::new("controls-swap-note");
+            let (mut app, _, body) = controls_layout(&scratch, size, scale);
+            let (index, longest) = app
+                .world()
+                .resource::<Bindings<crate::Action>>()
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, entry)| entry.label.chars().count())
+                .unwrap();
+            let Binding::Key(key) = longest.binding else {
+                panic!("expected a keyboard binding");
+            };
+            // Capture on another visible row so the longest label is the displaced action.
+            let row = visible_control(&app, body, usize::from(index == 0));
+            settings_click(&mut app, row);
+            tap(&mut app, key);
+            let note = children_of(&app, parent(&app, body))[1];
+            assert_eq!(
+                app.world().get::<Text>(note).unwrap().0,
+                format!("Swapped with {}", longest.label)
+            );
+            let layout = app.world().get::<bevy::text::TextLayoutInfo>(note).unwrap();
+            assert!(!layout.glyphs.is_empty());
+            assert!(layout.glyphs.iter().all(|glyph| glyph.line_index == 0));
+        }
+    }
+
+    #[test]
+    fn compact_display_fits_by_reducing_the_gap_only_when_needed() {
+        for size in [UVec2::new(720, 380), SMALL_SCREEN] {
+            let scratch = Scratch::new("display-compact-gap");
+            let (mut app, _) = settings_layout(&scratch, size);
+            assert_page(&mut app, "Display", size, 16., 8.);
+        }
+    }
+
+    #[test]
+    fn compact_controls_with_a_note_keep_three_rows_until_the_gap_reaches_its_floor() {
+        for (height, count, gap) in [(411, 3, ACTION_HEIGHT_PX), (400, 3, 34.), (380, 2, 22.)] {
+            let scratch = Scratch::new("controls-compact-note");
+            let size = UVec2::new(720, height);
+            let (mut app, _, body) = controls_layout(&scratch, size, 1.);
+            let first = visible_control(&app, body, 0);
+            settings_click(&mut app, first);
+            let note = children_of(&app, parent(&app, body))[1];
+            assert_eq!(
+                app.world().get::<Text>(note).unwrap().0,
+                "Press a key (Esc cancels)"
+            );
+            assert_eq!(check_controls(&mut app, body, count, gap, false), 0);
+        }
+    }
+
     #[test]
     fn settings_tabs_fit_and_keep_the_same_top_edge() {
         for (size, inset, gap) in [
@@ -1802,7 +2320,7 @@ mod tests {
                 if tab == "Controls" {
                     let button = settings_button(&mut app, tab);
                     let body = parent(&app, parent(&app, button));
-                    scroll_to_end(&mut app, window, body, gap);
+                    scroll_to_end(&mut app, window, body);
                 }
             }
         }
@@ -1862,7 +2380,7 @@ mod tests {
             );
             assert_eq!(footer(&app), fixed);
         }
-        scroll_to_end(&mut app, window, body, 12.);
+        scroll_to_end(&mut app, window, body);
         let binding = |app: &App| {
             let row = visible_control(app, body, 19);
             let value = children_of(app, children_of(app, row)[2])[0];
@@ -1877,8 +2395,11 @@ mod tests {
             app.world().get::<Text>(note).unwrap().0,
             "Press a key (Esc cancels)"
         );
-        assert_eq!(rect_on_screen(&app, note).min.y - footer(&app).max.y, 16.);
-        assert_eq!(fixed.min.y - footer(&app).min.y, 48.);
+        assert_eq!(
+            footer(&app).min.y - rect_on_screen(&app, note).max.y,
+            ACTION_HEIGHT_PX
+        );
+        assert_eq!(fixed.min.y - footer(&app).min.y, 48. - 36.);
         tap(&mut app, KeyCode::KeyK);
         assert_eq!(binding(&app), "K");
         let reset = visible_control(&app, body, 20);
@@ -1931,7 +2452,14 @@ mod tests {
         };
         let label = assert_text(app, name, ink, UiFont::Body);
         let row = parent(app, label);
-        assert_padding(app, row, SETTINGS_ROW_PADDING);
+        let padding = if children_of(app, parent(app, row)).len() == 7
+            && app.world().get::<Node>(parent(app, row)).unwrap().row_gap == px(8)
+        {
+            UiRect::axes(px(14), px(2))
+        } else {
+            SETTINGS_ROW_PADDING
+        };
+        assert_padding(app, row, padding);
         let face = app.world().get::<Children>(row).unwrap()[0];
         assert_surface(app, face, look.spec(state));
         if selected {
@@ -2352,6 +2880,5 @@ mod tests {
         assert_eq!(FOCUS_RING, Color::srgb_u8(0xea, 0xd0, 0x94));
         assert_eq!(FOCUS_RING_PX, 2.0);
         assert_eq!(FOCUS_RING_OFFSET_PX, 3.0);
-        assert_eq!(PILL_RADIUS, BorderRadius::MAX);
     }
 }

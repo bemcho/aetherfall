@@ -773,7 +773,9 @@ fn spawn_header(panel: &mut ChildSpawnerCommands, theme: &UiTheme, view: &news::
                 });
             header
                 .spawn(widgets::secondary_button(theme, &view.close, NewsClose))
-                .observe(on_news_close);
+                .observe(on_news_close)
+                .entry::<Node>()
+                .and_modify(|mut node| node.align_self = AlignSelf::Start);
         });
 }
 
@@ -1009,6 +1011,7 @@ mod tests {
     use crate::home::ui_toggle::fixtures::{Showing, put_away, showing};
     use crate::pause::MatchPhase;
     use crate::tests::{Scratch, base_app, key, launch_app_with, tap};
+    use crate::ui_theme::fixtures::light_settings;
     use crate::ui_theme::{CARD_BODY_PX, UiFont, add_ui_theme, card_spec, surface};
     use crate::widgets::ui_fixtures::{
         add_ui_layout, header_of, load_theme_fonts, open_the_screen, rect_on_screen, window_named,
@@ -1541,6 +1544,19 @@ mod tests {
         let window = app.world().get::<Window>(screen).unwrap();
         assert_eq!(window.physical_size(), size);
         (app, scratch)
+    }
+
+    #[test]
+    fn news_insets() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowInsets};
+        for (size, scale) in WINDOW_VIEWS {
+            let (mut app, _scratch) =
+                layout_digest(SourceSet::World, &WORLD_FIXTURE_IDS, size, scale);
+            let panel = single_marked::<NewsPanel>(&mut app);
+            let close = single_marked::<NewsClose>(&mut app);
+            let scroll = single_marked::<NewsScroll>(&mut app);
+            WindowInsets::header(&app, "News", panel, close).check(&mut app, &[scroll]);
+        }
     }
 
     fn marked_rect<M: Component>(app: &mut App) -> Rect {
@@ -2096,7 +2112,7 @@ mod tests {
         assert!(!enabled(&app));
         key(&mut app, KeyCode::KeyP, ButtonState::Released);
         app.update();
-        tap(&mut app, KeyCode::ArrowDown);
+        light_settings(&mut app);
         let cursor = app.world().get::<DialogCursor>(settings.dialog).unwrap();
         assert_eq!(cursor.lit(), settings.row);
         tap(&mut app, KeyCode::Enter);
@@ -2120,7 +2136,7 @@ mod tests {
         tap(&mut app, KeyCode::Escape);
         assert_eq!(phase(&app), MatchPhase::PauseMenu);
 
-        tap(&mut app, KeyCode::ArrowDown);
+        light_settings(&mut app);
         tap(&mut app, KeyCode::Enter);
         assert!(settings_open(&app));
         assert!(has_news_panel(&mut app));

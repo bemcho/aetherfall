@@ -43,6 +43,8 @@ pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
 pub mod save_slot;
+mod saved_games;
+pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_offer};
 mod scene;
 pub(crate) mod script;
 mod sounds;
@@ -195,7 +197,8 @@ pub struct HomeScene;
 /// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
 /// walkers, the F1 key that hides the windows and the schedules used by Home systems. Live Home play
-/// also mounts the clock-driven daylight, the HUD and the start card's Enter key.
+/// also mounts the clock-driven daylight, the HUD, the start card's Enter key and, where it writes
+/// its save, the player's save slots.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
@@ -221,6 +224,7 @@ pub fn add_home(app: &mut App, flags: &Flags) {
         input::add_begin_key(app);
         if driver::writes_the_save(flags) {
             driver::add_save_writer(app);
+            saved_games::add_saved_games(app);
         }
     }
     picture::add(app, flags);

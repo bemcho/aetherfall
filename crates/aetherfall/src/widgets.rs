@@ -33,7 +33,7 @@ use crate::{
     AppState,
     ui_feedback::{Interactive, Lift, LiftVisual, ReduceMotion, Skin, Tween, UiFeedbackSystems},
     ui_theme::{
-        ACTION_GAP_PX, ACTION_HEIGHT_PX, ACTION_TEXT_PX, BADGE_HIGHLIGHT, BADGE_TEXT_PX,
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, ACTION_TEXT_PX, BADGE_SHADE_MIX, BADGE_TEXT_PX,
         ButtonLook, ButtonState, CAPTION_LINE_PX, CAPTION_PX, CARD_BODY_LINE_PX, CARD_BODY_PX,
         CARD_INSET_PX, CARD_TITLE_PX, CONTROL_LABEL_PADDING, DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX,
         Elevation, MOTION_QUICK, PRESS_SINK_PX, RADIUS_BUTTON_PX, SECTION_SPACING_PX,
@@ -80,7 +80,9 @@ pub fn panel(corner: Corner) -> impl Bundle {
             node.top = margin;
             node.padding = UiRect::axes(margin, Val::Px(10.0));
         }
-        Corner::TopRight => (node.right, node.top) = (margin, margin),
+        Corner::TopRight => {
+            (node.right, node.top) = (margin, Val::Px(crate::frame_rate::BELOW_READOUT_PX))
+        }
         Corner::BottomRight => (node.right, node.bottom) = (margin, margin),
         Corner::Left => (node.left, node.top) = (margin, Val::Px(DOCKET_TOP_PX)),
         Corner::TopCentre | Corner::AboveStrip => {
@@ -236,39 +238,125 @@ pub(crate) enum BadgeFill {
     Tint(Color),
 }
 
-pub(crate) fn badge(theme: &UiTheme, text: &str, fill: BadgeFill) -> impl Bundle {
-    let mut node = Node {
-        max_width: percent(100),
-        padding: CHIP_PADDING,
-        align_items: AlignItems::Center,
-        ..default()
-    };
+const BADGE_FONT: UiFont = UiFont::BodyMedium;
+
+fn badge_face(mut node: Node, background: Color, stops: Option<[Color; 2]>) -> impl Bundle {
+    node.align_items = AlignItems::Center;
     let mut paint = Elevation::Chip.components(&mut node);
     node.border_radius = BorderRadius::all(px(RADIUS_BUTTON_PX));
-    let (fill, ink) = match fill {
+    if let Some([top, bottom]) = stops {
+        paint.fill = LinearGradient::to_bottom(vec![ColorStop::auto(top), ColorStop::auto(bottom)])
+            .in_color_space(InterpolationColorSpace::Srgba)
+            .into();
+    }
+    (node, paint, BackgroundColor(background), Pickable::IGNORE)
+}
+
+pub(crate) fn badge(theme: &UiTheme, text: &str, fill: BadgeFill) -> impl Bundle {
+    let node = Node {
+        max_width: percent(100),
+        padding: CHIP_PADDING,
+        ..default()
+    };
+    let (background, ink, stops) = match fill {
         BadgeFill::Tint(fill) => {
-            let top = fill.mix(&Color::WHITE, BADGE_HIGHLIGHT);
-            paint.fill =
-                LinearGradient::to_bottom(vec![ColorStop::auto(top), ColorStop::auto(fill)])
-                    .in_color_space(InterpolationColorSpace::Srgba)
-                    .into();
-            (fill, UiTheme::ON_ACCENT)
+            let top = fill.mix(&Color::WHITE, BADGE_SHADE_MIX);
+            (fill, UiTheme::ON_ACCENT, Some([top, fill]))
         }
-        BadgeFill::Slate => (UiTheme::PANEL_BG, UiTheme::PRIMARY_TEXT),
+        BadgeFill::Slate => (UiTheme::PANEL_BG, UiTheme::PRIMARY_TEXT, None),
     };
     (
-        node,
-        paint,
-        BackgroundColor(fill),
-        Pickable::IGNORE,
-        children![wrapped_label(
-            theme,
-            text,
-            BADGE_TEXT_PX,
-            UiFont::BodyMedium,
-            ink
-        )],
+        badge_face(node, background, stops),
+        children![wrapped_label(theme, text, BADGE_TEXT_PX, BADGE_FONT, ink)],
     )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BadgeForm {
+    Wrapping,
+    OneLine,
+    TreeCard,
+}
+
+/// The caller places its own icon before the label.
+pub(crate) fn research_badge(
+    theme: &UiTheme,
+    text: &str,
+    background: Color,
+    ink: Color,
+    form: BadgeForm,
+) -> (impl Bundle, impl Bundle) {
+    let mut node = Node {
+        align_self: AlignSelf::FlexStart,
+        column_gap: px(6),
+        padding: match form {
+            BadgeForm::Wrapping | BadgeForm::OneLine => CHIP_PADDING,
+            // Allow for the border and the wider icon gap inside the old footprint.
+            BadgeForm::TreeCard => UiRect::axes(px(4), px(2)),
+        },
+        ..default()
+    };
+    let mut words = Node::default();
+    let layout = match form {
+        BadgeForm::Wrapping => {
+            node.min_width = px(0);
+            node.max_width = percent(100);
+            // As in wrapped_label, leave the text minimum automatic for unstretched rows.
+            words.max_width = percent(100);
+            TextLayout::new(Justify::Left, LineBreak::WordOrCharacter)
+        }
+        BadgeForm::OneLine | BadgeForm::TreeCard => {
+            node.flex_shrink = 0.0;
+            TextLayout::no_wrap()
+        }
+    };
+    // The lightest stop must preserve the contrast of the original flat colour.
+    let bottom = background.mix(&Color::BLACK, BADGE_SHADE_MIX);
+    (
+        badge_face(node, background, Some([background, bottom])),
+        (
+            Text::new(text),
+            theme.font(BADGE_FONT, BADGE_TEXT_PX),
+            TextColor(ink),
+            layout,
+            words,
+            Pickable::IGNORE,
+        ),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn assert_research_badge(world: &World, face: Entity, background: Color) {
+    let mut chip = Node::default();
+    let paint = Elevation::Chip.components(&mut chip);
+    let node = world.get::<Node>(face).unwrap();
+    assert_eq!(node.border_radius, BorderRadius::all(px(7)));
+    assert_eq!(node.border, chip.border);
+    assert_eq!(node.column_gap, px(6));
+    assert_eq!(world.get::<BoxShadow>(face), Some(&paint.shadow));
+    assert_eq!(world.get::<BorderGradient>(face), Some(&paint.border));
+    let gradient = world.get::<BackgroundGradient>(face).unwrap();
+    let [Gradient::Linear(linear)] = gradient.0.as_slice() else {
+        panic!("expected a linear research badge gradient")
+    };
+    let [top, bottom] = linear.stops.as_slice() else {
+        panic!("expected two stops")
+    };
+    assert_eq!(top.color, background);
+    assert_eq!(bottom.color, background.mix(&Color::BLACK, 0.15));
+    let text = world.get::<Children>(face).unwrap()[1];
+    let ink = world
+        .get::<TextColor>(text)
+        .unwrap()
+        .0
+        .to_linear()
+        .luminance();
+    let lightest = top
+        .color
+        .to_linear()
+        .luminance()
+        .max(bottom.color.to_linear().luminance());
+    assert!((ink + 0.05) / (lightest + 0.05) >= 4.5);
 }
 
 pub fn bar(fraction_pm: PerMille, width_px: f32, colour: Color) -> impl Bundle {
@@ -473,6 +561,7 @@ type WorldAnchorQuery<'w, 's> = Query<
         &'static mut Node,
         &'static mut Visibility,
     ),
+    Without<gt_hud::FrameRateReadout>,
 >;
 
 /// A window the player moves by its [`WindowHeader`]; a modal has neither. The name keeps the
@@ -699,7 +788,14 @@ fn keep_moved_windows_in_place(
     headers: Query<(Entity, &ComputedNode, &UiGlobalTransform), With<WindowHeader>>,
     parents: Query<&ChildOf>,
     mut windows: PlacedWindows,
+    readout: crate::frame_rate::Readout,
 ) {
+    // A dragged header must also clear the gap above and below the line.
+    let readout = crate::frame_rate::visible_bounds(&readout).map(|mut line| {
+        line.min.y = 0.0;
+        line.max.y = crate::frame_rate::BELOW_READOUT_PX;
+        line
+    });
     for (header, header_node, header_centre) in &headers {
         let Some(window) = iter::once(header)
             .chain(parents.iter_ancestors(header))
@@ -721,6 +817,8 @@ fn keep_moved_windows_in_place(
         let kept_on_screen = Vec2::new(face.width() + room_beside, header_bottom - face.min.y);
         let furthest = (screen.logical_size() - kept_on_screen).max(Vec2::ZERO);
         *corner = corner.clamp(Vec2::ZERO, furthest);
+        let header = Rect::from_corners(*corner, *corner + kept_on_screen);
+        *corner += crate::frame_rate::readout_shift(header, readout);
 
         let moved = Node {
             left: px(corner.x),
@@ -764,6 +862,10 @@ pub(crate) fn ui_rect(node: &ComputedNode, centre: &UiGlobalTransform) -> Rect {
         centre.translation * inverse_scale,
         node.size() * inverse_scale,
     )
+}
+
+pub(crate) fn overlaps_columns(a: Rect, b: Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x
 }
 
 pub fn add_widgets(app: &mut App) {
@@ -836,6 +938,7 @@ fn project_anchors(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
     exclusions: Query<(&ComputedNode, &UiGlobalTransform), With<WorldAnchorExclusion>>,
+    readout: crate::frame_rate::Readout,
     mut anchors: WorldAnchorQuery,
 ) {
     let Some((camera, eye, viewport)) = cameras
@@ -855,6 +958,8 @@ fn project_anchors(
         .filter(|(measured, _)| measured.size().cmpgt(Vec2::ZERO).all())
         .map(|(measured, transform)| ui_rect(measured, transform).inflate(ANCHOR_GAP_PX))
         .collect();
+    let readout =
+        crate::frame_rate::visible_bounds(&readout).map(|line| line.inflate(ANCHOR_GAP_PX));
     let mut projected = Vec::new();
     for (entity, anchor, measured, transform, node, mut visibility) in &mut anchors {
         let size = measured.unrounded_size() * measured.inverse_scale_factor();
@@ -883,7 +988,14 @@ fn project_anchors(
         b_pos.y.total_cmp(&a_pos.y).then(a.cmp(b))
     });
     for (_, position, size, offset, mut node, mut visibility) in projected {
-        let min = (position + offset).clamp(Vec2::ZERO, view_size - size);
+        let mut min = (position + offset).clamp(Vec2::ZERO, view_size - size);
+        let label = Rect::from_corners(min, min + size);
+        let shift = crate::frame_rate::readout_shift(label, readout);
+        if shift.y > 0.0 && min.y + shift.y + size.y > view_size.y {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        min += shift;
         let bounds = Rect::from_corners(min, min + size);
         if occupied
             .iter()
@@ -927,6 +1039,174 @@ pub(crate) mod ui_fixtures {
     use crate::tests::mouse;
 
     pub(crate) const SCREEN: UVec2 = UVec2::new(1280, 720);
+
+    pub(crate) const WINDOW_VIEWS: [(UVec2, f32); 4] = [
+        (UVec2::new(720, 400), 1.),
+        (SCREEN, 1.),
+        (UVec2::new(1920, 1080), 1.),
+        (UVec2::new(1920, 1080), 1.25),
+    ];
+
+    pub(crate) fn resize_view(app: &mut App, window: Entity, size: UVec2, scale: f32) {
+        app.insert_resource(bevy::ui::UiScale(scale));
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(size.x, size.y);
+        app.world_mut().write_message(bevy::window::WindowResized {
+            window,
+            width: size.x as f32,
+            height: size.y as f32,
+        });
+        app.update();
+        app.update();
+    }
+
+    pub(crate) fn parts(app: &App, entity: Entity) -> &[Entity] {
+        app.world().get::<Children>(entity).unwrap()
+    }
+
+    pub(crate) fn face(app: &App, hit: Entity) -> Entity {
+        parts(app, hit)[0]
+    }
+
+    // Layout rounds each edge to the physical pixel grid.
+    pub(crate) const EDGE_TOLERANCE_PX: f32 = 1.;
+
+    pub(crate) fn physical(app: &App, entity: Entity) -> Rect {
+        let node = app.world().get::<ComputedNode>(entity).unwrap();
+        let centre = app
+            .world()
+            .get::<bevy::ui::UiGlobalTransform>(entity)
+            .unwrap();
+        assert!(node.size().y > 0., "empty node {entity}");
+        Rect::from_center_size(centre.translation, node.size())
+    }
+
+    fn first_edge(app: &App, first: Entity) -> f32 {
+        let top = physical(app, first).min.y;
+        let Some(text) = app.world().get::<Text>(first) else {
+            return top;
+        };
+        // These lines begin with a capital. Ignore later punctuation and the faint fringe of Q.
+        assert!(text.starts_with(char::is_uppercase), "{text:?}");
+        let layout = app
+            .world()
+            .get::<bevy::text::TextLayoutInfo>(first)
+            .unwrap();
+        let glyph = layout.glyphs.first().expect("first capital");
+        let baseline =
+            glyph.position.y - glyph.atlas_info.rect.height() / 2. - glyph.atlas_info.offset.y;
+        top + baseline - capital_height(app, glyph)
+    }
+
+    pub(crate) fn capital_height(app: &App, glyph: &bevy::text::PositionedGlyph) -> f32 {
+        let atlas = &glyph.atlas_info;
+        let image = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(atlas.texture)
+            .unwrap();
+        let rect = atlas.rect;
+        let row = (rect.min.y as u32..rect.max.y as u32)
+            .find(|&y| {
+                (rect.min.x as u32..rect.max.x as u32)
+                    .any(|x| image.pixel_bytes(UVec3::new(x, y, 0)).unwrap()[3] >= 128)
+            })
+            .expect("capital has solid ink");
+        -atlas.offset.y - (row as f32 - rect.min.y)
+    }
+
+    pub(crate) struct WindowCase {
+        pub name: &'static str,
+        pub panel: Entity,
+        pub first: Entity,
+        pub content: Entity,
+        pub actions: Entity,
+        pub last: Entity,
+    }
+
+    impl WindowCase {
+        pub(crate) fn check(&self, app: &mut App, scroll: &[Entity], inset: f32) {
+            WindowInsets {
+                inset,
+                name: self.name,
+                panel: self.panel,
+                first: self.first,
+                last: self.last,
+            }
+            .check(app, scroll);
+            self.check_gap(app);
+        }
+
+        fn check_gap(&self, app: &App) {
+            let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
+            let gap = physical(app, self.actions).min.y - physical(app, self.content).max.y;
+            assert!(
+                (0.0..=88.0 / panel.inverse_scale_factor()).contains(&gap),
+                "{} gap={gap}",
+                self.name
+            );
+        }
+    }
+
+    pub(crate) struct WindowInsets {
+        inset: f32,
+        name: &'static str,
+        panel: Entity,
+        first: Entity,
+        last: Entity,
+    }
+
+    impl WindowInsets {
+        // These windows close from the header. The lower edge belongs to
+        // the viewport, even when its contents are taller than the window.
+        pub(crate) fn header(app: &App, name: &'static str, panel: Entity, close: Entity) -> Self {
+            let frame = parts(app, panel);
+            let button = face(app, close);
+            Self {
+                name,
+                panel,
+                inset: crate::ui_theme::DIALOG_INSET_PX,
+                first: button,
+                last: frame[1],
+            }
+        }
+
+        pub(crate) fn check(&self, app: &mut App, scroll: &[Entity]) {
+            let frame = physical(app, self.panel);
+            let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
+            let border = panel.border();
+            let top = first_edge(app, self.first) - frame.min.y - border.min_inset.y;
+            for &column in scroll {
+                app.world_mut().get_mut::<ScrollPosition>(column).unwrap().y = 100_000.;
+            }
+            if !scroll.is_empty() {
+                app.update();
+                app.update();
+            }
+            let bottom = physical(app, self.panel).max.y
+                - border.max_inset.y
+                - physical(app, self.last).max.y;
+            let view = app
+                .world()
+                .get::<ComputedUiRenderTargetInfo>(self.panel)
+                .unwrap();
+            let scale = view.scale_factor();
+            let inset = self.inset * scale;
+            let report = format!(
+                "{} {:?} @{scale} top={top} bottom={bottom} expected={inset}",
+                self.name,
+                view.physical_size()
+            );
+            println!("{report}");
+            assert!(top >= 0. && bottom >= 0., "{report}");
+            assert!((top - inset).abs() <= EDGE_TOLERANCE_PX, "{report}");
+            assert!((bottom - inset).abs() <= EDGE_TOLERANCE_PX, "{report}");
+            assert!((top - bottom).abs() <= EDGE_TOLERANCE_PX, "{report}");
+        }
+    }
 
     /// Bevy's UI layout with its render-side camera update, without a window or a GPU.
     pub(crate) fn add_ui_layout(app: &mut App) {
@@ -1129,7 +1409,7 @@ mod tests {
             assert!(panel.contains::<BoxShadow>());
             match corner {
                 TopLeft => assert_eq!((node.left, node.top), (margin, margin)),
-                TopRight => assert_eq!((node.right, node.top), (margin, margin)),
+                TopRight => assert_eq!((node.right, node.top), (margin, Val::Px(25.0))),
                 BottomRight => assert_eq!((node.right, node.bottom), (margin, margin)),
                 Left => assert_eq!((node.left, node.top), (margin, Val::Px(92.0))),
                 TopCentre | AboveStrip => {
@@ -1627,6 +1907,23 @@ mod tests {
         queue_motion(app, screen, start);
         queue_button(app, screen, Down);
         queue_motion(app, screen, end);
+    }
+
+    #[test]
+    fn dragging_the_purse_keeps_its_side_buttons_below_the_readout() {
+        let scratch = Scratch::new("frame-rate-purse");
+        let (mut app, screen) = crate::frame_rate::tests::home_with_readout(&scratch);
+        crate::tests::tap(&mut app, KeyCode::Enter);
+        let purse = ui_fixtures::window_named(&mut app, "aether");
+        let header = ui_fixtures::header_of(&mut app, purse);
+        let start = rect_on_screen(&app, header).center();
+        let face = rect_on_screen(&app, purse);
+        let delta = Vec2::new(1160.0 - face.max.x, -face.min.y);
+        drag(&mut app, screen, start, delta);
+
+        let moved = rect_on_screen(&app, purse);
+        assert_eq!(moved.max.x, 1160.0);
+        assert_eq!(moved.min.y, crate::frame_rate::BELOW_READOUT_PX);
     }
 
     #[test]
@@ -2248,6 +2545,47 @@ mod tests {
             } else {
                 assert_eq!(*visibility, Visibility::Hidden);
             }
+        }
+    }
+
+    #[test]
+    fn projected_label_moves_below_only_a_visible_frame_rate() {
+        let mut app = projecting_app();
+        let world = app.world_mut();
+        world.spawn((gt_hud::FrameRateReadout, Node::default()));
+        let (readout, line) =
+            crate::frame_rate::tests::measure_readout(world, Vec2::new(640.0, 360.0), 2.0);
+        let (camera, eye) = world
+            .query::<(&Camera, &GlobalTransform)>()
+            .single(world)
+            .unwrap();
+        let point = camera.logical_viewport_rect().unwrap().min + line.center() * 2.0;
+        let anchor = camera.viewport_to_world(eye, point).unwrap().get_point(1.0);
+        let label = world
+            .spawn((
+                WorldAnchor(anchor),
+                ComputedNode {
+                    unrounded_size: Vec2::new(160.0, 48.0),
+                    inverse_scale_factor: 0.5,
+                    ..default()
+                },
+            ))
+            .id();
+        for (visibility, expected) in [
+            (Visibility::Hidden, line.center().y),
+            (Visibility::Inherited, line.max.y + ANCHOR_GAP_PX),
+            (Visibility::Hidden, line.center().y),
+        ] {
+            app.world_mut().entity_mut(readout).insert(visibility);
+            app.update();
+            assert_eq!(
+                app.world().get::<Visibility>(label),
+                Some(&Visibility::Inherited)
+            );
+            let Val::Px(top) = app.world().get::<Node>(label).unwrap().top else {
+                panic!("missing label position")
+            };
+            assert!((top - expected).abs() < 0.01, "{top} vs {expected}");
         }
     }
 

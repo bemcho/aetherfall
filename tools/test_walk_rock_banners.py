@@ -45,7 +45,7 @@ def draw_frame(
         draw.ellipse((2450, 383 + number * 4, 2550, 434 + number * 4), fill="white")
         draw.rectangle((51, 53, 162 + number * 7, 68), fill=gold)
         if show_pause:
-            draw.rectangle((1800, 1026, 2040, 1068), fill=gold)
+            draw.rectangle((1800, 985, 2040, 1027), fill=gold)
         for (name, (left, top, _, _)), hem in zip(CROPS.items(), hems, strict=True):
             if name == hide:
                 continue
@@ -66,6 +66,12 @@ def draw_frame(
     index = next(i for i, sample in enumerate(TIMELINE, 1) if sample[:2] == (phase, number))
     stamp = START_TIME + index * 1_000_000_000
     os.utime(path, ns=(stamp, stamp))
+
+
+class BannerLaunchTests(unittest.TestCase):
+    def test_watch_frames_start_after_the_splash(self):
+        self.assertIn("-r 'Splash closed after'", SCRIPT.read_text())
+        self.assertIn('tools/wait_for_rock_table.py', SCRIPT.read_text())
 
 
 class BannerWalkReviewTests(unittest.TestCase):
