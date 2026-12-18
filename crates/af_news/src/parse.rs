@@ -334,11 +334,15 @@ impl Capture {
         {
             capture.extract = Some(match format {
                 Format::Rss => ExtractKind::Html,
-                Format::Atom => match attribute(start, "type").as_deref() {
-                    None | Some("text") => ExtractKind::Text,
-                    Some("html") => ExtractKind::Html,
-                    Some("xhtml") => ExtractKind::Xhtml,
-                    Some(_) => ExtractKind::Unsupported,
+                Format::Atom => match start.try_get_attribute("type") {
+                    Ok(None) => ExtractKind::Text,
+                    Ok(Some(attr)) => match unescape(&utf8(&attr.value)).as_deref() {
+                        Some("text") => ExtractKind::Text,
+                        Some("html") => ExtractKind::Html,
+                        Some("xhtml") => ExtractKind::Xhtml,
+                        _ => ExtractKind::Unsupported,
+                    },
+                    Err(_) => ExtractKind::Unsupported,
                 },
             });
         }

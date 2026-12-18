@@ -17,6 +17,7 @@ pub struct TabItem {
 
 pub fn read_tab_items(feed: &Feed, xml: &str, config: &NewsConfig) -> Result<Vec<TabItem>, String> {
     let document = read_document(feed, xml, Reading::Tab).map_err(|error| error.to_string())?;
+    let allow_extract = feed.extract && !xml.contains("<!DOCTYPE") && !xml.contains("<!ENTITY");
     let mut items: Vec<_> = document
         .entries
         .iter()
@@ -26,7 +27,7 @@ pub fn read_tab_items(feed: &Feed, xml: &str, config: &NewsConfig) -> Result<Vec
                 .as_deref()
                 .filter(|title| is_plain_text(title))?;
             let link = checked_link(feed, entry.row_link(feed.source)?, config)?;
-            let extract = if feed.extract {
+            let extract = if allow_extract {
                 entry
                     .extract_text(feed.source)
                     .and_then(|text| finish_extract(text, config.extract_max_chars))
@@ -133,10 +134,21 @@ pub(crate) enum ExtractKind {
     Unsupported,
 }
 
-fn contains_tag_start(text: &str) -> bool {
-    text.as_bytes()
-        .windows(2)
-        .any(|pair| matches!(pair, [b'<', b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?']))
+fn contains_tag_start(text: &str, kind: ExtractKind) -> bool {
+    text.as_bytes().windows(2).enumerate().any(|(index, pair)| {
+        if !matches!(pair, [b'<', b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?']) {
+            return false;
+        }
+        // Keep plain comparisons such as x<y, including before another word.
+        let comparison = kind == ExtractKind::Text
+            && text[..index].ends_with(|c: char| c.is_ascii_alphanumeric())
+            && pair[1].is_ascii_alphabetic()
+            && text[index + 2..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace);
+        !comparison
+    })
 }
 
 fn check_segment(text: &str, kind: ExtractKind) -> Option<()> {
@@ -152,7 +164,7 @@ fn check_segment(text: &str, kind: ExtractKind) -> Option<()> {
     }) {
         return None;
     }
-    if kind != ExtractKind::Text && contains_tag_start(text) {
+    if kind != ExtractKind::Text && contains_tag_start(text, kind) {
         return None;
     }
     Some(())
@@ -205,7 +217,7 @@ impl ExtractKind {
                 return None;
             }
             output.push_str(separator(name)?);
-        } else if self != Self::Text && contains_tag_start(output) {
+        } else if contains_tag_start(output, self) {
             // Removing inline tags can join a literal '<' to a tag name.
             return None;
         }
@@ -430,6 +442,28 @@ mod tests {
     }
 
     #[test]
+    fn dtd_disables_all_extracts_but_keeps_rows() {
+        for (entity, summary) in [
+            (
+                "format \"html\"",
+                r#"<summary type="&format;">&lt;script&gt;alert(1)&lt;/script&gt;</summary>"#,
+            ),
+            ("alpha \"Ice\"", r#"<summary type="text">&alpha;</summary>"#),
+        ] {
+            let xml = format!(
+                r#"<!DOCTYPE feed [<!ENTITY {entity}>]><feed>
+                <entry><title>Ice</title><link href="https://arxiv.org/abs/1"/>{summary}</entry>
+                <entry><title>Snow</title><link href="https://arxiv.org/abs/2"/><summary>Safe</summary></entry></feed>"#
+            );
+            let rows = items("arxiv-quant-ph", &xml);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].title, "Ice");
+            assert_eq!(rows[0].link, "https://arxiv.org/abs/1");
+            assert!(rows.iter().all(|row| row.extract.is_none()));
+        }
+    }
+
+    #[test]
     fn atom_text_preserves_comparisons_and_html_rejects_unknown_tags() {
         let sentence = "For x&lt;y and z&gt;3, we observe a transition.";
         for field in ["summary", "content"] {
@@ -452,6 +486,11 @@ mod tests {
                 ),
                 (" type='xhtml'", "<div>Ice<y/>fire</div>", None),
                 (" type='other'", "Ice", None),
+                (" type='&format;'", "Ice", None),
+                (" type='foo'", "Ice", None),
+                ("", "Ice", Some("Ice")),
+                (" type='text'", "For x&lt;y", Some("For x<y")),
+                (" type='text'", "&lt;script", None),
             ] {
                 let xml = format!(
                     "<feed><entry><title>Ice</title><link href='https://arxiv.org/abs/1'/><{field}{attr}>{body}</{field}></entry></feed>"
