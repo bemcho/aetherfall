@@ -105,8 +105,6 @@ use crate::{
 // and height, the area swatch, and the title size of the Board 11 dialogs.
 const CARD_WIDTH_PX: f32 = 1064.0;
 const CARD_MAX_WIDTH_PERCENT: f32 = 96.0;
-const TENDER_SIDE_PX: f32 = 20.0;
-const TENDER_PAD_PX: f32 = 12.0;
 const CARD_GAP_PX: f32 = ACTION_GAP_PX;
 const COLUMN_GAP_PX: f32 = 16.0;
 const COLUMN_PAD_PX: f32 = 16.0;
@@ -351,6 +349,12 @@ pub fn add_cards(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
+            fit_tender
+                .after(UiSystems::Propagate)
+                .before(UiSystems::Layout),
+        )
+        .add_systems(
+            PostUpdate,
             hang_the_call_banner_at_the_door
                 .after(CameraUpdateSystems)
                 .after(TransformSystems::Propagate)
@@ -559,7 +563,6 @@ fn spawn_modal_card(
 enum CardSurface {
     Panel,
     Dialog,
-    Tender,
 }
 
 fn spawn_raised_card(
@@ -582,18 +585,9 @@ fn spawn_raised_card(
         max_height,
         ..default()
     };
-    // Keep the centred Tender below the Home clock at 1280×720, even with wrapped notices.
-    if matches!(surface, CardSurface::Tender) {
-        node.padding = UiRect {
-            left: px(TENDER_SIDE_PX),
-            right: px(TENDER_SIDE_PX),
-            ..first.padding(TENDER_PAD_PX)
-        };
-        node.row_gap = px(8);
-    }
     let elevation = match surface {
         CardSurface::Panel => Elevation::Panel,
-        CardSurface::Dialog | CardSurface::Tender => Elevation::Dialog,
+        CardSurface::Dialog => Elevation::Dialog,
     };
     let surface = elevation.components(&mut node);
     commands
@@ -1746,8 +1740,18 @@ fn shown_if(shown: bool) -> Visibility {
     }
 }
 
-/// One centred panel: the title, the header, the prompt, the three seals side by side, and the
-/// footer beside Close and Confirm.
+/// The centred frame leaves the clock row clear at either end.
+fn fit_tender(
+    mut cards: Query<(&bevy::ui::ComputedUiRenderTargetInfo, &mut Node), With<TenderCard>>,
+) {
+    for (target, mut card) in &mut cards {
+        let cap = px((target.logical_size().y - 2. * BELOW_TOP_ROW_PX).max(0.));
+        if card.max_height != cap {
+            card.max_height = cap;
+        }
+    }
+}
+
 fn spawn_tender_card(
     commands: &mut Commands,
     theme: &UiTheme,
@@ -1768,7 +1772,7 @@ fn spawn_tender_card(
             HeaderIsFull,
             HoldsTheClock,
         ),
-        CardSurface::Tender,
+        CardSurface::Dialog,
         Val::Auto,
     );
     commands.entity(card).observe(despawn_on_escape);
@@ -1785,19 +1789,47 @@ fn spawn_tender_card(
         BackgroundColor(UiTheme::ACCENT),
         Pickable::IGNORE,
     ));
-    spawn_tender_heading(commands, card, theme, text, words, discovery, assets);
-    wrapped(commands.spawn((
+    commands.spawn((
         ChildOf(card),
+        WindowHeader,
+        Node {
+            flex_shrink: 0.,
+            align_items: AlignItems::Start,
+            ..default()
+        },
+        children![widgets::wrapped_label(
+            theme,
+            words.title.to_uppercase(),
+            13.,
+            UiFont::BodyMedium,
+            UiTheme::SECONDARY_TEXT
+        )],
+    ));
+    let body = card_body(commands, card, ACTION_GAP_PX);
+    spawn_tender_heading(commands, body, theme, text, words, discovery, assets);
+    wrapped(commands.spawn((
+        ChildOf(body),
         widgets::label(
             theme,
             &words.prompt,
-            15.0,
+            15.,
             UiFont::Body,
             UiTheme::PRIMARY_TEXT,
         ),
     )));
-    spawn_seals(commands, card, theme, text, &words.columns, areas);
-    let footer = spawn_tender_rules(commands, card, theme, &words.footer);
+    spawn_seals(commands, body, theme, text, &words.columns, areas);
+    spawn_tender_rules(commands, body, theme, &words.footer);
+    let footer = commands
+        .spawn((
+            ChildOf(card),
+            Node {
+                justify_content: JustifyContent::End,
+                margin: UiRect::top(px(ACTION_HEIGHT_PX - CARD_GAP_PX)),
+                ..widgets::action_row()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
     spawn_tender_buttons(commands, footer, theme, text);
 }
 
@@ -1814,9 +1846,10 @@ fn spawn_tender_heading(
     let header = commands
         .spawn((
             ChildOf(card),
-            WindowHeader,
             Node {
                 justify_content: JustifyContent::SpaceBetween,
+                flex_wrap: FlexWrap::Wrap,
+                flex_shrink: 0.,
                 column_gap: px(CARD_GAP_PX),
                 ..default()
             },
@@ -1834,21 +1867,12 @@ fn spawn_tender_heading(
             Pickable::IGNORE,
         ))
         .id();
-    commands.spawn((
-        ChildOf(title),
-        widgets::label(
-            theme,
-            words.title.to_uppercase(),
-            13.0,
-            UiFont::BodyMedium,
-            UiTheme::SECONDARY_TEXT,
-        ),
-    ));
     let row = commands
         .spawn((
             ChildOf(title),
             Node {
                 align_items: AlignItems::Center,
+                flex_wrap: FlexWrap::Wrap,
                 column_gap: px(CARD_GAP_PX),
                 ..default()
             },
@@ -1917,6 +1941,7 @@ fn spawn_seals(
         .spawn((
             ChildOf(card),
             Node {
+                flex_shrink: 0.,
                 column_gap: Val::Px(COLUMN_GAP_PX),
                 ..default()
             },
@@ -1964,18 +1989,18 @@ fn spawn_seal_lines(
             widgets::label(theme, words.to_owned(), px, role, colour),
         )
     };
-    commands.spawn(line(
+    wrapped(commands.spawn(line(
         &column.use_name,
         USE_NAME_PX,
         UiFont::Heading,
         UiTheme::PRIMARY_TEXT,
-    ));
-    commands.spawn(line(
+    )));
+    wrapped(commands.spawn(line(
         &column.object,
         widgets::SMALL_TEXT_PX,
         UiFont::Body,
         UiTheme::SECONDARY_TEXT,
-    ));
+    )));
     wrapped(commands.spawn((
         line(
             &column.text,
@@ -2036,7 +2061,18 @@ fn spawn_area_heading(
     area: Area,
 ) {
     let ink = area_ink(area);
-    let heading = commands.spawn((ChildOf(seal), widgets::row())).id();
+    let heading = commands
+        .spawn((
+            ChildOf(seal),
+            Node {
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
     commands.spawn((
         ChildOf(heading),
         Node {
@@ -2149,19 +2185,14 @@ fn footer_layout(
     (row, column)
 }
 
-/// Keep the deadline and rival warning beside the actions, even when Confirm changes label.
-fn spawn_tender_rules(
-    commands: &mut Commands,
-    card: Entity,
-    theme: &UiTheme,
-    lines: &[String; 2],
-) -> Entity {
-    let (row, rules) = footer_layout(commands, card, AlignItems::Center, 8.0);
+/// Long notices scroll with the seals so the actions stay reachable.
+fn spawn_tender_rules(commands: &mut Commands, card: Entity, theme: &UiTheme, lines: &[String; 2]) {
     for (line, ink) in lines.iter().zip([UiTheme::SECONDARY_TEXT, UiTheme::WAR]) {
         let notice = commands
             .spawn((
-                ChildOf(rules),
+                ChildOf(card),
                 Node {
+                    flex_shrink: 0.,
                     border: UiRect::left(px(3)),
                     padding: UiRect::axes(px(12), px(5)),
                     ..default()
@@ -2182,7 +2213,6 @@ fn spawn_tender_rules(
             ),
         )));
     }
-    row
 }
 
 /// A card's footer: its `lines` on the left. The caller puts the buttons on the right.
@@ -2756,7 +2786,10 @@ mod tests {
     }
 
     fn card_layout(sim: HomeSim, size: UVec2, scale: f32) -> App {
-        let mut app = home_app_mounting(sim, ui_fixtures::add_ui_layout);
+        let mut app = home_app_mounting(sim, |app| {
+            ui_fixtures::add_ui_layout(app);
+            widgets::add_header_layout(app);
+        });
         let screen = open_the_screen(&mut app);
         app.update();
         load_theme_fonts(&mut app);
@@ -2809,12 +2842,8 @@ mod tests {
             actions: if free { hit } else { actions },
             last: if tender || free { parent } else { actions },
         };
-        if tender {
-            case.check(app, &[], TENDER_PAD_PX);
-        } else {
-            case.check(app, &scroll, DIALOG_INSET_PX)
-                .check_action_gap(app, ACTION_HEIGHT_PX);
-        }
+        case.check(app, &scroll, DIALOG_INSET_PX)
+            .check_action_gap(app, ACTION_HEIGHT_PX);
     }
 
     fn live_card(scratch: &crate::tests::Scratch, sim: HomeSim, size: UVec2, scale: f32) -> App {
@@ -2879,14 +2908,19 @@ mod tests {
         let shown = |app: &App| app.world().get::<InheritedVisibility>(sign).unwrap().get();
         let viewport = rect_of(app, body);
         let last = *parts(app, body).last().unwrap();
-        let last_line = if app.world().get::<SayCard>(panel).is_some() {
+        let tender = app.world().get::<TenderCard>(panel).is_some();
+        let last_line = if tender {
+            parts(app, last)[0]
+        } else if app.world().get::<SayCard>(panel).is_some() {
             let ledger = app.world().get::<ChildOf>(button).unwrap().parent();
             let table = parts(app, ledger)[0];
             *parts(app, table).last().unwrap()
         } else {
             last
         };
-        let title = if frame == parts(app, panel)[0] {
+        let title = if tender {
+            parts(app, panel)[1]
+        } else if frame == parts(app, panel)[0] {
             parts(app, body)[0]
         } else {
             parts(app, panel)[0]
@@ -2931,6 +2965,12 @@ mod tests {
         check_card_wheel::<SayCard, ContinueButton>(&mut app);
 
         for size in [size, ui_fixtures::SCREEN] {
+            let scratch = crate::tests::Scratch::new("card-wheel-tender");
+            let mut app = live_card(&scratch, staged_at(dusk_of(10) + 1), size, 1.);
+            open_card(&mut app);
+            frames(&mut app, 3);
+            check_card_wheel::<TenderCard, ConfirmButton>(&mut app);
+
             let scratch = crate::tests::Scratch::new("card-wheel-bench");
             let mut app = live_card(&scratch, after_the_say_at_dusk(None, 20), size, 1.);
             app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
@@ -3105,6 +3145,31 @@ mod tests {
         }
     }
 
+    fn check_tender_bounds(app: &mut App, size: UVec2, scale: f32) {
+        let panel = the_one::<TenderCard>(app);
+        let frame = rect_of(app, panel);
+        let screen = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+        assert!(frame.min.y >= BELOW_TOP_ROW_PX * scale);
+        assert!(screen.contains(frame.min) && screen.contains(frame.max));
+        let rows = ui_fixtures::parts(app, panel);
+        let body = card_viewport(app, rows[2]).unwrap();
+        let viewport = rect_of(app, body);
+        assert!(viewport.height() >= ACTION_HEIGHT_PX * scale);
+        assert!(
+            rect_of(app, rows[1]).max.y + ACTION_GAP_PX * scale
+                <= viewport.min.y + EDGE_TOLERANCE_PX
+        );
+        for button in [the_one::<CloseButton>(app), the_one::<ConfirmButton>(app)] {
+            let hit = rect_of(app, button);
+            assert!(frame.contains(hit.min) && frame.contains(hit.max));
+            check_length(hit.min.y - viewport.max.y, ACTION_HEIGHT_PX, scale);
+        }
+        if size.y <= ui_fixtures::SCREEN.y {
+            let view = app.world().get::<ComputedNode>(body).unwrap();
+            assert!(view.content_size().y > view.size().y);
+        }
+    }
+
     #[test]
     fn tender_insets() {
         for (size, scale) in ui_fixtures::WINDOW_VIEWS {
@@ -3114,15 +3179,15 @@ mod tests {
             open_card(&mut app);
             frames(&mut app, 2);
             let planet = seal(&mut app, Area::Planet);
+            check_tender_bounds(&mut app, size, scale);
             if size == ui_fixtures::SCREEN {
-                assert!(the_rect::<TenderCard>(&mut app).min.y >= BELOW_TOP_ROW_PX);
                 assert!(rect_of(&app, planet).contains(Vec2::new(640., 412.)));
             }
             check_card::<TenderCard, ConfirmButton>(&mut app, "Tender");
             app.world_mut().trigger(Activate { entity: planet });
             frames(&mut app, 2);
+            check_tender_bounds(&mut app, size, scale);
             if size == ui_fixtures::SCREEN {
-                assert!(the_rect::<TenderCard>(&mut app).min.y >= BELOW_TOP_ROW_PX);
                 assert!(the_rect::<ConfirmButton>(&mut app).contains(Vec2::new(1100., 616.)));
             }
             check_card::<TenderCard, ConfirmButton>(&mut app, "Tender with seal");
@@ -3164,6 +3229,8 @@ mod tests {
                 let later = the_one::<LaterButton>(&mut app);
                 let footer = app.world().get::<ChildOf>(later).unwrap().parent();
                 let note = ui_fixtures::parts(&app, footer)[0];
+                let words = ui_fixtures::parts(&app, note)[0];
+                ui_fixtures::check_type(app.world(), words, 12., 18., scale);
                 check_length(
                     rect_of(&app, later).min.x - rect_of(&app, note).max.x,
                     COLUMN_GAP_PX,
@@ -3187,6 +3254,9 @@ mod tests {
                     let lines = ui_fixtures::parts(&app, row);
                     let hit = rect_of(&app, build);
                     check_length(hit.height(), ACTION_HEIGHT_PX, scale);
+                    let figure = ui_fixtures::parts(&app, lines[1])[0];
+                    ui_fixtures::check_type(app.world(), figure, 13., 15.6, scale);
+                    ui_fixtures::check_type(app.world(), lines[2], 13., 19., scale);
                     let price = rect_of(&app, lines[1]);
                     check_length(price.min.y - hit.max.y, ACTION_GAP_PX, scale);
                     check_length(

@@ -29,6 +29,9 @@ use super::{
     views,
 };
 
+const SHORT_VIEW_PX: f32 = 400.;
+const SHORT_INSET_PX: f32 = 8.;
+const SHORT_PADDING: UiRect = UiRect::axes(Val::Px(SHORT_INSET_PX), Val::Vh(1.5));
 const PREVIEW_TOP_PX: f32 = 48.0;
 const PREVIEW_WIDTH_PX: f32 = 464.0;
 // Vertical spacing compresses in short viewports while text follows UI scale.
@@ -258,7 +261,7 @@ fn fit_preview(
     >,
 ) {
     for (part, target, mut node) in &mut parts {
-        let short = target.logical_size().y < 400.;
+        let short = target.logical_size().y < SHORT_VIEW_PX;
         match part {
             PreviewPart::Root => {
                 node.padding.top = px(if short {
@@ -269,7 +272,7 @@ fn fit_preview(
             }
             PreviewPart::Panel | PreviewPart::Card => {
                 node.padding = if short {
-                    UiRect::axes(px(8), vh(1.5))
+                    SHORT_PADDING
                 } else {
                     UiRect::all(px(CARD_INSET_PX))
                 };
@@ -302,7 +305,7 @@ fn spawn(
                     left: margin,
                     right: margin,
                     top: Val::Px(PREVIEW_TOP_PX),
-                    bottom: px(8),
+                    bottom: px(SHORT_INSET_PX),
                 },
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Start,
@@ -938,7 +941,22 @@ mod tests {
                 let date = world.get::<Children>(rows[1]).unwrap()[0];
                 assert_eq!(world.get::<TextColor>(date).unwrap().0, UiTheme::ACCENT);
                 let cards = preview_cards(world, surface);
-                if target.logical_size().y >= 400. {
+                use widgets::ui_fixtures::check_type;
+                check_type(world, badge, 12., 14.4, scale);
+                check_type(world, date, 13., 15.6, scale);
+                if panel == Panel::Home {
+                    check_type(world, rows[2], 13., 15.6, scale);
+                }
+                for card in cards {
+                    check_type(
+                        world,
+                        world.get::<Children>(card).unwrap()[0],
+                        17.,
+                        20.4,
+                        scale,
+                    );
+                }
+                if target.logical_size().y >= SHORT_VIEW_PX {
                     near(
                         bounds(world, rows[1], &context).min.y
                             - bounds(world, rows[0], &context).max.y,

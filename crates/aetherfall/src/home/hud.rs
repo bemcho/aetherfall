@@ -28,14 +28,13 @@ use gt_hud::Notice;
 use super::{
     HomeLook, HomeScene,
     driver::{HomeEventMsg, HomeGame, HomeSystems, replaying},
-    hud_alerts::{self, AlertButton},
+    hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, ProvedLine, hud_model},
     layout::{Place, TableLayout},
     library::OpenLibrary,
     pick::HomeSelection,
     refusal::home_refusal_line,
     text::{HomeText, clock_line, measure_name},
-    ui_toggle::HeaderIsFull,
 };
 use crate::{
     AppState,
@@ -400,7 +399,13 @@ pub(crate) fn add_hud(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (fit_alerts_beside_the_docket, place_stack_below_board)
+            (
+                fit_alerts
+                    .after(UiSystems::Propagate)
+                    .before(widgets::keep_moved_windows_in_place),
+                widgets::fit_alert_labels.after(fit_alerts),
+                place_stack_below_board,
+            )
                 .before(UiSystems::Layout)
                 .run_if(in_state(AppState::Home)),
         );
@@ -481,7 +486,7 @@ fn spawn_notice(commands: &mut Commands, theme: &UiTheme) {
     ));
 }
 
-/// Below the alerts bar, which stands 50 px up at bottom centre.
+/// Below the bottom-centred alerts bar.
 fn notice_row() -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -520,7 +525,7 @@ fn spawn_purse(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         DespawnOnExit(AppState::Home),
         widgets::panel(Corner::TopLeft),
         Draggable("aether"),
-        HeaderIsFull::horizontal(),
+        widgets::RoomBeside::EXTERNAL,
         children![
             (
                 HomeHud,
@@ -694,7 +699,7 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             DespawnOnExit(AppState::Home),
             widgets::panel(Corner::Left),
             Draggable("docket"),
-            HeaderIsFull::horizontal(),
+            widgets::RoomBeside::EXTERNAL,
         ))
         .id();
     commands.entity(panel).with_children(|body| {
@@ -1328,34 +1333,133 @@ fn place_stack_below_board(
     }
 }
 
-/// Holds the alerts bar, which `hud_alerts` centres on the window, clear of the Docket's own place,
-/// wherever the player has dragged it. The alerts that do not fit beside the newest ones wrap to
-/// rows below them, and the bar grows upward.
-fn fit_alerts_beside_the_docket(
-    dockets: Query<(&ComputedNode, &ComputedUiRenderTargetInfo), With<DocketPanel>>,
-    alerts: Query<&ChildOf, With<AlertButton>>,
-    mut nodes: Query<&mut Node>,
+#[derive(Component)]
+pub(super) struct AlertTray;
+
+/// Sweep from the tray up to each possible top edge. A window that ends above
+/// that edge no longer restricts the row (notably the Docket's controls).
+fn alert_space(view: Vec2, bottom: f32, obstacles: &[Rect]) -> Option<Rect> {
+    let edge = widgets::PANEL_MARGIN_PX;
+    let minimum = ACTION_HEIGHT_PX + 2. * (ACTION_GAP_PX + crate::ui_theme::SURFACE_BORDER_PX);
+    let mut best = None;
+    let mut area = 0.;
+    let floor = super::BELOW_TOP_ROW_PX;
+    let tops = std::iter::once(floor).chain(obstacles.iter().map(|r| r.max.y.max(floor)));
+    for top in tops {
+        if bottom - top < minimum {
+            continue;
+        }
+        let mut left = edge;
+        let right = view.x - edge;
+        let walls = obstacles
+            .iter()
+            .filter(|r| r.min.y < bottom && r.max.y > top)
+            .map(|r| (r.min.x.min(right), r.max.x));
+        for (end, next) in walls.chain(std::iter::once((right, right))) {
+            let width = end - left;
+            let available = width * (bottom - top);
+            if width >= minimum && available > area {
+                best = Some(Rect::new(left, top, end, bottom));
+                area = available;
+            }
+            left = left.max(next);
+        }
+    }
+    best
+}
+
+type AlertNeighbours<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        Option<&'static widgets::RoomBeside>,
+        &'static Visibility,
+        &'static Draggable,
+    ),
+    Without<hud_alerts::AlertsBar>,
+>;
+
+fn fit_alerts(
+    state: super::ui_toggle::WindowsInFull,
+    windows: AlertNeighbours,
+    trays: Query<&ComputedNode, With<AlertTray>>,
+    mut bars: Query<(
+        &ComputedUiRenderTargetInfo,
+        &mut widgets::DragBounds,
+        &mut Node,
+    )>,
 ) {
-    let (Ok((docket, window)), Some(alert)) = (dockets.single(), alerts.iter().next()) else {
+    let Ok((target, mut bounds, mut bar)) = bars.single_mut() else {
         return;
     };
-    let Ok(mut bar) = nodes.get_mut(alert.parent()) else {
+    let view = target.logical_size();
+    let bottom = widgets::PANEL_MARGIN_PX
+        + trays.single().map_or(0., |tray| {
+            tray.size().y * tray.inverse_scale_factor() + ACTION_GAP_PX
+        });
+    let mut obstacles = Vec::new();
+    for (node, transform, room, visibility, window) in &windows {
+        if state.hidden(*window) || *visibility == Visibility::Hidden || node.is_empty() {
+            continue;
+        }
+        let frame = widgets::ui_rect(node, transform);
+        obstacles.push(frame);
+        if let Some(room) = room.filter(|r| r.0 > 0.) {
+            obstacles.push(Rect::new(
+                frame.max.x,
+                frame.min.y,
+                frame.max.x + room.0,
+                frame.min.y + crate::ui_theme::SURFACE_BORDER_PX + ACTION_HEIGHT_PX,
+            ));
+        }
+    }
+    obstacles.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+    let space = alert_space(view, view.y - bottom, &obstacles).or_else(|| {
+        // A wide window may leave a free row above it instead.
+        let mut edges: Vec<_> = obstacles
+            .iter()
+            .map(|r| r.min.y)
+            .filter(|&y| y < view.y - bottom)
+            .collect();
+        edges.sort_by(|a, b| b.total_cmp(a));
+        edges
+            .into_iter()
+            .find_map(|y| alert_space(view, y, &obstacles))
+    });
+    let Some(space) = space else {
+        // A full-screen window can leave no clickable space. Tab still cycles the alerts.
+        if bar.display != Display::None {
+            bar.display = Display::None;
+        }
         return;
     };
-    let docket_right_px =
-        widgets::PANEL_MARGIN_PX + docket.size().x * docket.inverse_scale_factor();
-    let fitted = Node {
-        max_width: Val::Px(centred_width_px(window.logical_size().x, docket_right_px)),
+    bounds.0 = space;
+    let mut fitted = Node {
+        display: Display::Flex,
+        max_width: px(space.width()),
+        max_height: px(space.height()),
+        overflow: Overflow::scroll_y(),
         flex_wrap: FlexWrap::Wrap,
+        align_content: AlignContent::Start,
         justify_content: JustifyContent::Center,
         ..bar.clone()
     };
+    // Centre on screen if doing so retains at least four fifths of the available width.
+    let middle = view.x / 2.;
+    let centred_width = 2. * (space.max.x - middle).min(middle - space.min.x);
+    let centre = if centred_width >= space.width() * 0.8 {
+        fitted.max_width = px(centred_width);
+        middle
+    } else {
+        space.center().x
+    };
+    if bar.bottom != Val::Auto {
+        fitted.left = px(centre);
+        fitted.bottom = px(view.y - space.max.y);
+    }
     bar.set_if_neq(fitted);
-}
-
-/// The widest a bar centred on the window can be and stay a panel margin right of `left_px`.
-fn centred_width_px(window_px: f32, left_px: f32) -> f32 {
-    (window_px - 2.0 * (left_px + widgets::PANEL_MARGIN_PX)).max(0.0)
 }
 
 /// The stack row's six labels; each carries exactly one of the column markers.
@@ -1558,6 +1662,16 @@ pub(super) fn write_text(text: &mut Mut<Text>, line: &str) {
 }
 
 #[cfg(test)]
+/// The alerts of the Weighing gate on day 16, newest first (`home-call-gate.png`).
+pub(super) const GATE_ALERTS: [&str; super::hud_model::MAX_ALERTS] = [
+    "The Weighing waits for its result, day 16",
+    "The Weighing is called, day 15",
+    "Bench 1 is free, day 10",
+    "Tender card open at the Vault, day 10",
+    "Long Count done, day 10",
+];
+
+#[cfg(test)]
 mod tests {
     use std::{mem, time::Duration};
 
@@ -1596,7 +1710,8 @@ mod tests {
             driver::{HomeEventMsg, HomeReplay},
             home_app_mounting, home_app_with,
             hud_alerts::{
-                AlertText, BoardFixedLine, HomeAlerts, SelBenchDays, SelDetail, SelDue, SelTitle,
+                AlertButton, AlertText, BoardFixedLine, HomeAlerts, SelBenchDays, SelDetail,
+                SelDue, SelTitle,
             },
             hud_format::{signed, thousands, whole_aether},
             hud_model::{Alert, AlertKind, Alerts, MAX_ALERTS, stack_row_of},
@@ -2388,7 +2503,7 @@ mod tests {
         app
     }
 
-    /// The alerts bar is fitted to the last frame's Docket, so a change takes a few frames to settle.
+    /// The alerts bar uses the previous layout of its neighbours.
     fn settle_layout(app: &mut App) {
         for _ in 0..3 {
             app.update();
@@ -2496,15 +2611,6 @@ mod tests {
             );
         }
     }
-
-    /// The alerts of the Weighing gate on day 16, newest first (`home-call-gate.png`).
-    const GATE_ALERTS: [&str; MAX_ALERTS] = [
-        "The Weighing waits for its result, day 16",
-        "The Weighing is called, day 15",
-        "Bench 1 is free, day 10",
-        "Tender card open at the Vault, day 10",
-        "Long Count done, day 10",
-    ];
 
     /// Lists alerts with these words, given newest first as the bar shows them.
     fn raise_alerts(app: &mut App, newest_first: &[&str]) {

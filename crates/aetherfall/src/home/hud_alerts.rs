@@ -3,7 +3,7 @@
 //!
 //! The panel is built for the kind of selection it shows and rebuilt when that kind changes; its
 //! lines are written from the model, one filtered query per marker. The bar is rebuilt whenever
-//! the alert list changes, because `widgets::button` writes an alert's words as its face.
+//! the alert list changes, because `widgets::alert_button` writes an alert's words as its face.
 
 use af_cards::use_row::Measure;
 use af_home::{
@@ -131,7 +131,7 @@ struct BenchBar;
 
 /// The alerts bar's surface.
 #[derive(Component)]
-struct AlertsBar;
+pub(super) struct AlertsBar;
 
 /// Register the selection panel, the alerts bar and the Tab key that cycles the alerts.
 pub(crate) fn add(app: &mut App) {
@@ -272,6 +272,8 @@ fn sync_alerts_bar(
             HomeHud,
             DespawnOnExit(AppState::Home),
             AlertsBar,
+            widgets::DragBounds::default(),
+            bevy::ui_widgets::ScrollArea,
             widgets::panel(Corner::AboveStrip),
             Draggable("alerts"),
             // The bar has no title, so the face around its buttons takes hold of it.
@@ -281,7 +283,7 @@ fn sync_alerts_bar(
             for (index, alert) in list.iter().enumerate() {
                 bar.spawn((
                     HomeHud,
-                    widgets::button(&theme, alert.text.clone(), AlertButton(index)),
+                    widgets::alert_button(&theme, &alert.text, AlertButton(index)),
                     AlertText,
                 ))
                 .observe(on_alert_click);

@@ -24,9 +24,9 @@ save="$out/home-question-save.ron"
 # Screen points at 1280x720, as X:Y. The Table is seen from table.ron's opening camera, and a click
 # on it picks the footprint on the deck under the pointer, not the label above it (pick.rs).
 tree_wall=930:400         # table.ron TreeWall: its 6 m deep footprint is rows 398 to 402, below its label
-weather_tag=898:251       # First tag below the question title at 1280x720.
-tile_x=898 tile_y=212     # Drag from the title, clear of the tag buttons.
-target_x=764 target_y=151 # Bench 1 in the fixed header.
+weather_tag=898:307       # First tag below the question title at 1280x720.
+tile_x=898 tile_y=268     # Drag from the title, clear of the tag buttons.
+target_x=220 target_y=207 # Bench 1 starts the second header row below Close.
 lead_2_pick=873:500       # library.rs spawn_lead: right Pick, x 667-1078, y 478-522
 leads_close=640:560       # Full-width Close, 44 px below the picked lead notice.
 proved_line=1100:222      # 44 px Board header, 12 px after the last line, then a 44 px hit
