@@ -461,7 +461,9 @@ fn original_lighting() -> (u32, Color) {
     )
 }
 
-fn add_headless_visibility(app: &mut App) {
+/// The headless Home apps carry no render plugins, so a `Mesh3d` brings no `Visibility` unless this
+/// plugin registers it, as the game does.
+pub(super) fn add_headless_visibility(app: &mut App) {
     app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
         .add_plugins(VisibilityPlugin);
 }

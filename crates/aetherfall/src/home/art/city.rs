@@ -12,7 +12,7 @@
 //! from battle does), and the old city is hidden only while the new one is complete: a part that
 //! goes missing (running out of graphics memory drops parts) brings the old city back at once.
 //!
-//! The check hashes about 250 MB, which is CPU work as much as reading: it runs on the compute pool,
+//! The check hashes about 300 MB, which is CPU work as much as reading: it runs on the compute pool,
 //! so the loads of the asset server on the IO pool do not wait behind it.
 //!
 //! `gt_stream` names a model by a `&'static str`, so each part's path is leaked once per run.
@@ -21,6 +21,7 @@
 
 mod files;
 mod hide;
+mod names;
 #[cfg(test)]
 mod tests;
 
@@ -309,6 +310,12 @@ impl CityWait<'_> {
 
 fn awaited_by(city: Option<&NewCity>, mode: Option<&HomeMode>) -> bool {
     matches!((city, mode), (Some(city), Some(mode)) if city.awaited(*mode))
+}
+
+/// Adds the place names over the new city. They need no city location of their own: they stand
+/// only while the city shows.
+pub(in crate::home) fn add_names(app: &mut App) {
+    names::add(app);
 }
 
 /// Adds the new city to Home. Without a location (the launch did not register one) it does

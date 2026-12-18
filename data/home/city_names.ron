@@ -1,0 +1,49 @@
+// The place names over the new Rock City (Rock City plan step 2c, owner decision 2026-12-18:
+// "yes and some toggle key"; L shows and hides them). Source of each row: the bold first choice of
+// plan 2026-12-17-rock-city-migration.md section 2, tables "Places the player can click" and
+// "Labels, markers and event props".
+//
+// `text` is the key of the label's words in text.ron. `anchor` says where the name stands:
+//   Top(module)        over the middle of the module's top
+//   SouthFace(module)  over the module's south face, at the middle of it
+//   Court(..)          over a free court of the city, `ground_m` above the city root
+// The module ids are those of threshold/placement.json in the city folder, whose `bounds.max` give
+// the top (metres above the city root, which stands at the Table's top). The label stands
+// `clearance_m` above that top (below it when negative), or `default_clearance_m` without one.
+//
+// A name that stands over the same building as another is lifted so that the chips do not cover
+// each other from the 970 m opening view, where a metre of height moves a label about 0.45 px and a
+// metre of depth about 0.8 px. Those heights are estimates until the walk shows the labels.
+(
+    default_clearance_m: 10.0,
+    names: [
+        // Weigh House, `weigh-house`, "its label above the `armillary`" (row "Name labels of the places").
+        (text: "places.weigh_house", anchor: Top("armillary")),
+        // The Cradle, `south-works`.
+        (text: "places.cradle", anchor: Top("south-works")),
+        // Tally Wall, `rc-11-west-plaza-wall`.
+        (text: "places.tally_wall", anchor: Top("rc-11-west-plaza-wall")),
+        // Library, "over the Tally Wall, because the code wants it there", above the Tally Wall's name.
+        (text: "library.title", anchor: Top("rc-11-west-plaza-wall"), clearance_m: Some(80.0)),
+        // Ember Shelf, the ninth of the nine names (`table.ron` tally_wall.name_points, the last,
+        // (-180, 46) at 1,603 m: the lowest, on the wall's south face). It stands on the south face
+        // of the Tally Wall, where the plan puts the plaque, 40 m under the wall's top.
+        (text: "nine_falls.8", anchor: SouthFace("rc-11-west-plaza-wall"), clearance_m: Some(-40.0)),
+        // Vault, `rc-10-compass-vault`.
+        (text: "places.vault", anchor: Top("rc-10-compass-vault")),
+        // Bench 1 hall, `rc-39-southwest-house`.
+        (text: "places.bench_hall_1", anchor: Top("rc-39-southwest-house")),
+        // Bench 2 hall, `rc-33-west-long-hall`.
+        (text: "places.bench_hall_2", anchor: Top("rc-33-west-long-hall")),
+        // Tree wall, `garden-15-copper-conservatory`.
+        (text: "places.tree_wall", anchor: Top("garden-15-copper-conservatory")),
+        // Covenant lamp, `rc-50-west-stair-lantern`.
+        (text: "places.covenant_lamp", anchor: Top("rc-50-west-stair-lantern")),
+        // Watch Stair, `rc-52-northeast-dome`.
+        (text: "places.watch_stair", anchor: Top("rc-52-northeast-dome")),
+        // Plot 1: no building, the free court in the north-west, (-309, -270) at 1.6 m.
+        (text: "places.plot_1", anchor: Court(east: -309.0, south: -270.0, ground_m: 1.6)),
+        // Plot 2: the same court, (-309, -228) at 1.6 m.
+        (text: "places.plot_2", anchor: Court(east: -309.0, south: -228.0, ground_m: 1.6)),
+    ],
+)
