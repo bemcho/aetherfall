@@ -3074,7 +3074,7 @@ mod tests {
                 let jobs = ui_fixtures::parts(&app, list);
                 for pair in jobs.windows(2) {
                     let gap = rect_of(&app, pair[1]).min.y - rect_of(&app, pair[0]).max.y;
-                    assert_eq!(gap, ACTION_GAP_PX * scale);
+                    check_length(gap, ACTION_GAP_PX, scale);
                 }
                 for &job in jobs {
                     let hit = rect_of(&app, job);

@@ -2902,7 +2902,23 @@ mod tests {
         assert_eq!(close.height(), 44.0);
         assert_eq!(close.min.x - title.max.x, 12.0);
         assert_eq!(hint.min.x - close.max.x, 12.0);
-        assert_eq!(bounds(&app, children(&app, row[2])[0]).height(), 36.0);
+        let words = bounds(&app, children(&app, row[2])[0]);
+        assert_eq!(words.height(), crate::ui_theme::CAPTION_LINE_PX);
+        assert_inside(words, hint);
+        // Narrower, it wraps into whole lines without leaving its box or the panel.
+        let mut small = laid_out_wall_at(day16(Some(test_pack())), UVec2::new(720, 400));
+        let small_wall = panel_entity(&mut small);
+        let small_header = header_of(&mut small, small_wall);
+        let small_hint = children(&small, small_header)[2];
+        let box_ = bounds(&small, small_hint);
+        let words = bounds(&small, children(&small, small_hint)[0]);
+        let lines = words.height() / crate::ui_theme::CAPTION_LINE_PX;
+        assert!(
+            lines >= 1. && (lines - lines.round()).abs() < 0.01,
+            "{lines} lines"
+        );
+        assert_inside(words, box_);
+        assert_inside(box_, bounds(&small, small_wall));
         let targets = children(&app, row[3]);
         assert_eq!(targets.len(), 2);
         for &target in targets {
