@@ -10,7 +10,9 @@ import unittest
 
 
 TOOLS = Path(__file__).resolve().parent
-CITY_SHOTS = ("city-opening", "city-222m", "city-40m", "city-2400m", "city-orbit")
+CITY_SHOTS = (
+    "city-opening", "city-222m", "city-40m", "city-2400m", "city-2400m-districts-off", "city-orbit",
+)
 PREVIEW_SHOTS = ("city-preview",)
 MISSING_SHOTS = ("old-city",)
 SHOWN = "New Rock City shown: 190 parts"
@@ -29,7 +31,7 @@ assert args[0] == "-t"
 tag = args[1]
 tree = Path.cwd()
 assert args[2:6] == ["-c", str(tree), "-b", "target/playtest/aetherfall"], args
-assert args[6:14] == ["-S", "1920x1080", "-T", "600", "-F", "0", "-r", "Home shown after"], args
+assert args[6:14] == ["-S", "1280x720", "-T", "600", "-F", "0", "-r", "Home shown after"], args
 assert args[14] == "-i"
 is_preview = tag.startswith("city-preview")
 still = ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
@@ -67,10 +69,17 @@ def emit(message, level="INFO"):
 
 def capture(name, index):
     path = out / f"{tag}-{name}.png"
-    size = (1280, 720) if mode == "wrong-size" and name.endswith("40m") else (1920, 1080)
+    size = (1920, 1080) if mode == "wrong-size" and name.endswith("40m") else (1280, 720)
     with Image.new("RGB", size) as frame:
         if not (mode == "blank" and name.endswith("40m")):
             frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
+        # The district blocks: flat grey, 60,000 pixels. F2 takes them away.
+        blocks_shown = {
+            "city-2400m": mode != "no-blocks",
+            "city-2400m-districts-off": mode == "districts-stay",
+        }
+        if blocks_shown.get(name):
+            frame.paste((51, 51, 51), (100, 100, 400, 300))
         frame.save(path)
     newer(path, index - 1 if mode == "stale" and name.endswith("40m") else index)
 
@@ -186,10 +195,14 @@ class NewRockCityWalkTest(unittest.TestCase):
             receipt["steps"],
             [
                 r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300",
-                "at:960:540", "sleep:1", "shot:city-opening",
+                "at:640:360", "sleep:1", "shot:city-opening",
                 "scroll:7", "sleep:1", "shot:city-222m",
+                "at:345:220", "drag:2:295:140:0.5", "at:640:360", "sleep:1",
                 "scroll:9", "sleep:1", "shot:city-40m",
-                "scroll:-36", "sleep:1", "shot:city-2400m",
+                "scroll:-36", "sleep:1", "at:640:360", "drag:2:-30:-14:0.5", "at:640:360",
+                "sleep:1", "shot:city-2400m",
+                "key:F2:0.2", "sleep:1", "shot:city-2400m-districts-off",
+                "key:F2:0.2", "sleep:1",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
             ],
         )
@@ -253,11 +266,23 @@ class NewRockCityWalkTest(unittest.TestCase):
     def test_rejects_bad_pictures_and_game_errors(self):
         for mode, diagnostic in (
             ("stale", "Stale or out-of-order evidence file"),
-            ("wrong-size", "expected 1920x1080 PNG, got 1280x720"),
+            ("wrong-size", "expected 1280x720 PNG, got 1920x1080"),
             ("blank", "Blank new Rock City screenshot"),
             ("duplicate", "Duplicate new Rock City screenshots"),
             ("render-error", "failed to compile shader"),
             ("error-level", "something broke"),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
+
+    def test_fails_unless_f2_took_the_district_blocks_away(self):
+        for mode, diagnostic in (
+            ("no-blocks", "The district blocks are not in the 2,400 m picture"),
+            ("districts-stay", "F2 did not take the district blocks away"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):

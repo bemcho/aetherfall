@@ -332,11 +332,18 @@ fn a_key_on_the_town_does_nothing_in_a_rock_city_launch_while_the_new_city_shows
         let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.insert_resource(CityLocation(Err(CityProblem::NoDataFolder)));
         });
+        // The first frame enters Home, and `return_to_streaming` sends a city that draws back to
+        // `Streaming` as it does on a return from battle. Show the city only after that.
+        run(&mut app, 2);
         if new_city_shown {
             app.world_mut().resource_mut::<NewCity>().phase = Phase::Shown;
         }
-        run(&mut app, 2);
         tap(&mut app, KeyCode::KeyB);
+        assert_eq!(
+            city(&app).shows(),
+            new_city_shown,
+            "the city holds its phase through the frames the key runs"
+        );
         assert_eq!(
             app.world().resource::<ShelfTool>().0,
             armed,

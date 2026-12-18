@@ -44,7 +44,7 @@ pub(in crate::home) use self::hide::OldCity;
 use crate::{
     AppState,
     home::{HomeMode, HomeScene, driver::HomeLook},
-    scene::HomeCover,
+    scene::{Cover, HomeCover},
 };
 
 /// The asset source the city's files load from.
@@ -392,6 +392,10 @@ fn limit_the_wait(mut city: ResMut<NewCity>, mode: Res<HomeMode>, time: Res<Time
     }
 }
 
+/// A Home loading cover itself. The splash also carries `HomeCover`, but it fades on its own
+/// clock and is no cover to warm the city under (the same test as the splash's `home_ready`).
+type HomeLoadingCover = (With<Cover>, With<HomeCover>);
+
 /// The new city never warms up or loads in sight of the player: while the view waits for it, the
 /// Home loading cover stands. F3's preview, a return from battle and a city that lost a part all
 /// raise it here, the frame they begin.
@@ -399,7 +403,7 @@ fn cover_the_wait(
     mut commands: Commands,
     city: Res<NewCity>,
     mode: Res<HomeMode>,
-    covers: Query<(), With<HomeCover>>,
+    covers: Query<(), HomeLoadingCover>,
 ) {
     if city.awaited(*mode) && covers.is_empty() {
         commands.queue(HomeCover::raise);

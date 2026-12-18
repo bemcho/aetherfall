@@ -3,8 +3,10 @@
 . "$(dirname "$0")/walk_flags.sh"
 # Step 2a of the Rock City plan: the new city can be visited.
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
-# "New Rock City shown: 190 parts". Its five pictures are the opening view (970 m), 222 m, 40 m,
-# 2,400 m and one orbit, at 1920x1080. Look at them: the new city stands under the same sky, the
+# "New Rock City shown: 190 parts". Its six pictures are the opening view (970 m), 222 m, 40 m,
+# 2,400 m, the 2,400 m view again with F2 pressed (the five district blocks and their labels off)
+# and one orbit (F2 pressed again before it), at 1280x720, the game window's settings default (the walker's -S sizes
+# the display, not the window, as in walk_rock_preview.sh). Look at them: the new city stands under the same sky, the
 # old slab, boxes, labels and people are gone, and nothing of it is half drawn.
 # Run 2 starts on live Home with the city folder, without --rock-city, and presses F3: the Home
 # loading cover goes up for the preview and must stay until the new city is shown (one picture).
@@ -12,6 +14,9 @@
 # the log must say the city is missing, and the picture shows the old city.
 # Runs 1 and 2 fail when the log says "loading cover expired", and when the cover lifted before
 # the new city was shown: "New Rock City shown" must come before the "Home shown after" line.
+# Run 1 also fails unless the block grey is gone from the F2 picture: the district blocks are
+# unlit, so they render flat (50..52 on every channel, measured in the 2,400 m picture of
+# walk-city-visit.NEuI4s at 1280x720, where they fill about 87,000 pixels).
 # The folder is read-only. Nothing of the city enters Git or the walk's output.
 set -eu
 
@@ -48,20 +53,29 @@ unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME AETHE
 export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
 umask 077
-size=1920x1080
+size=1280x720
 
 # Each wheel notch is two lines at 0.9 each. The Table opens at 970 m: 7 notches in end at 222 m,
 # 9 more reach the 40 m stop, and 36 out reach the 2,400 m stop, wherever the camera was.
+# The Table opens over the central stairs, whose plain surface alone fills a 40 m picture. So after
+# the 222 m picture a middle drag takes the ground under the pointer, the roof of the big building
+# at the upper left of that picture (345, 220), to the middle of the window (640, 360); the 40 m
+# picture then looks at that building. A middle drag grabs the ground under the pointer, and its
+# reach grows with the distance, so the pan is undone at 2,400 m with the same pull scaled by
+# 222/2400 (about 30 and 14 pixels), which leaves the 2,400 m and orbit pictures on the stairs.
 city_steps='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
-at:960:540 sleep:1 shot:city-opening
+at:640:360 sleep:1 shot:city-opening
 scroll:7 sleep:1 shot:city-222m
+at:345:220 drag:2:295:140:0.5 at:640:360 sleep:1
 scroll:9 sleep:1 shot:city-40m
-scroll:-36 sleep:1 shot:city-2400m
+scroll:-36 sleep:1 at:640:360 drag:2:-30:-14:0.5 at:640:360 sleep:1 shot:city-2400m
+key:F2:0.2 sleep:1 shot:city-2400m-districts-off
+key:F2:0.2 sleep:1
 drag:3:280:0:0.8 sleep:1 shot:city-orbit'
 preview_steps='key:F3:0.2 waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
 sleep:2 shot:city-preview'
 missing_steps='waitlog:(?:^|:\s)New\sRock\sCity\sunavailable,\sthe\sold\scity\sstays:\sthe\scity\sfolder\s.*\sis\smissing$:60
-at:960:540 sleep:1 shot:old-city'
+at:640:360 sleep:1 shot:old-city'
 
 # Starts the game with the flags after the third argument, with the city folder $2 (empty: none),
 # and keeps the evidence in a folder of its own. The shared walker sends the advertised F12 after
@@ -95,10 +109,18 @@ import re
 import sys
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 directory, tag, started, steps, name = sys.argv[1:]
-SIZE = (1920, 1080)
+SIZE = (1280, 720)
+# The flat grey of the district blocks (SILHOUETTE_GREY, unlit) as the game draws it, and what
+# counts as a block pixel: every channel within BLOCK_GREY_SPREAD of it.
+BLOCK_GREY = 51
+BLOCK_GREY_SPREAD = 2
+# The 2,400 m picture holds about 87,000 such pixels; the walk wants at least this many with the
+# blocks shown, and a tenth of what it counted at most with F2 pressed.
+BLOCK_PIXELS_SHOWN_MIN = 40_000
+BLOCK_PIXELS_LEFT_DIVISOR = 10
 SHOWN = re.compile(r"New Rock City shown: 190 parts$")
 HOME_SHOWN = re.compile(r"Home shown after \d+ ms")
 EXPIRED = re.compile(r"loading cover expired")
@@ -127,12 +149,37 @@ def decoded(path):
     try:
         with Image.open(path, formats=("PNG",)) as image:
             if image.size != SIZE:
-                raise ValueError(f"{path}: expected 1920x1080 PNG, got {image.size[0]}x{image.size[1]}")
+                raise ValueError(
+                    f"{path}: expected {SIZE[0]}x{SIZE[1]} PNG, got {image.size[0]}x{image.size[1]}"
+                )
             image.verify()
         with Image.open(path, formats=("PNG",)) as image:
             return image.convert("RGB")
     except (OSError, SyntaxError, Image.DecompressionBombError) as error:
         raise ValueError(f"{path}: cannot decode PNG ({error})") from error
+
+
+def block_grey_pixels(frame):
+    inside = None
+    for band in frame.split():
+        in_band = band.point(lambda value: 255 if abs(value - BLOCK_GREY) <= BLOCK_GREY_SPREAD else 0)
+        inside = in_band if inside is None else ImageChops.multiply(inside, in_band)
+    return inside.histogram()[255]
+
+
+def check_districts_went(directory, tag, frames):
+    shown = block_grey_pixels(frames["city-2400m"])
+    left = block_grey_pixels(frames["city-2400m-districts-off"])
+    path = directory / f"{tag}-city-2400m-districts-off.png"
+    if shown < BLOCK_PIXELS_SHOWN_MIN:
+        raise ValueError(
+            f"The district blocks are not in the 2,400 m picture: {shown} block-grey pixels, "
+            f"expected at least {BLOCK_PIXELS_SHOWN_MIN}"
+        )
+    if left * BLOCK_PIXELS_LEFT_DIVISOR > shown:
+        raise ValueError(
+            f"F2 did not take the district blocks away in {path}: {left} block-grey pixels left of {shown}"
+        )
 
 
 try:
@@ -164,6 +211,7 @@ try:
         raise ValueError(f"The missing city was not reported once in {log}: {shown!r} {unavailable!r}")
 
     seen = {}
+    frames = {}
     for step in steps.split():
         if not step.startswith("shot:"):
             continue
@@ -176,6 +224,9 @@ try:
         if digest in seen:
             raise ValueError(f"Duplicate new Rock City screenshots at {seen[digest]} and {path}")
         seen[digest] = path
+        frames[step[5:]] = frame
+    if name == "city-visit":
+        check_districts_went(directory, tag, frames)
 except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY
@@ -185,5 +236,5 @@ visit city-visit "$city_dir" "$city_steps" --rock-city
 visit city-preview "$city_dir" "$preview_steps"
 visit city-missing '' "$missing_steps" --rock-city
 
-printf '%s\n' 'The new Rock City was shown whole (opening, 222 m, 40 m, 2,400 m, orbit), F3 showed it through the cover, and a run without it showed the old city.' \
-    'Look at the pictures: the old slab, boxes, labels and people must be gone under the new city, and the sky unchanged.'
+printf '%s\n' 'The new Rock City was shown whole (opening, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, F3 showed it through the cover, and a run without it showed the old city.' \
+    'Look at the pictures: the old slab, boxes, labels and people must be gone under the new city, the five district blocks and their labels shown except in the F2 picture, and the sky unchanged.'
