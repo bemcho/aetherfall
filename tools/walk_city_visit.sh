@@ -4,7 +4,8 @@
 # Step 2a of the Rock City plan: the new city can be visited.
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
 # "New Rock City shown: 190 parts". Its five pictures are the opening view (970 m), 222 m, 40 m,
-# 2,400 m and one orbit, at 1920x1080. Look at them: the new city stands under the same sky, the
+# 2,400 m and one orbit, at 1280x720, the game window's settings default (the walker's -S sizes
+# the display, not the window, as in walk_rock_preview.sh). Look at them: the new city stands under the same sky, the
 # old slab, boxes, labels and people are gone, and nothing of it is half drawn.
 # Run 2 starts on live Home with the city folder, without --rock-city, and presses F3: the Home
 # loading cover goes up for the preview and must stay until the new city is shown (one picture).
@@ -48,20 +49,27 @@ unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_DATA_HOME XDG_CONFIG_HOME AETHE
 export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
 umask 077
-size=1920x1080
+size=1280x720
 
 # Each wheel notch is two lines at 0.9 each. The Table opens at 970 m: 7 notches in end at 222 m,
 # 9 more reach the 40 m stop, and 36 out reach the 2,400 m stop, wherever the camera was.
+# The Table opens over the central stairs, whose plain surface alone fills a 40 m picture. So after
+# the 222 m picture a middle drag takes the ground under the pointer, the roof of the big building
+# at the upper left of that picture (345, 220), to the middle of the window (640, 360); the 40 m
+# picture then looks at that building. A middle drag grabs the ground under the pointer, and its
+# reach grows with the distance, so the pan is undone at 2,400 m with the same pull scaled by
+# 222/2400 (about 30 and 14 pixels), which leaves the 2,400 m and orbit pictures on the stairs.
 city_steps='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
-at:960:540 sleep:1 shot:city-opening
+at:640:360 sleep:1 shot:city-opening
 scroll:7 sleep:1 shot:city-222m
+at:345:220 drag:2:295:140:0.5 at:640:360 sleep:1
 scroll:9 sleep:1 shot:city-40m
-scroll:-36 sleep:1 shot:city-2400m
+scroll:-36 sleep:1 at:640:360 drag:2:-30:-14:0.5 at:640:360 sleep:1 shot:city-2400m
 drag:3:280:0:0.8 sleep:1 shot:city-orbit'
 preview_steps='key:F3:0.2 waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
 sleep:2 shot:city-preview'
 missing_steps='waitlog:(?:^|:\s)New\sRock\sCity\sunavailable,\sthe\sold\scity\sstays:\sthe\scity\sfolder\s.*\sis\smissing$:60
-at:960:540 sleep:1 shot:old-city'
+at:640:360 sleep:1 shot:old-city'
 
 # Starts the game with the flags after the third argument, with the city folder $2 (empty: none),
 # and keeps the evidence in a folder of its own. The shared walker sends the advertised F12 after
@@ -98,7 +106,7 @@ from pathlib import Path
 from PIL import Image
 
 directory, tag, started, steps, name = sys.argv[1:]
-SIZE = (1920, 1080)
+SIZE = (1280, 720)
 SHOWN = re.compile(r"New Rock City shown: 190 parts$")
 HOME_SHOWN = re.compile(r"Home shown after \d+ ms")
 EXPIRED = re.compile(r"loading cover expired")
@@ -127,7 +135,9 @@ def decoded(path):
     try:
         with Image.open(path, formats=("PNG",)) as image:
             if image.size != SIZE:
-                raise ValueError(f"{path}: expected 1920x1080 PNG, got {image.size[0]}x{image.size[1]}")
+                raise ValueError(
+                    f"{path}: expected {SIZE[0]}x{SIZE[1]} PNG, got {image.size[0]}x{image.size[1]}"
+                )
             image.verify()
         with Image.open(path, formats=("PNG",)) as image:
             return image.convert("RGB")

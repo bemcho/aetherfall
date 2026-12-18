@@ -29,7 +29,7 @@ assert args[0] == "-t"
 tag = args[1]
 tree = Path.cwd()
 assert args[2:6] == ["-c", str(tree), "-b", "target/playtest/aetherfall"], args
-assert args[6:14] == ["-S", "1920x1080", "-T", "600", "-F", "0", "-r", "Home shown after"], args
+assert args[6:14] == ["-S", "1280x720", "-T", "600", "-F", "0", "-r", "Home shown after"], args
 assert args[14] == "-i"
 is_preview = tag.startswith("city-preview")
 still = ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
@@ -67,7 +67,7 @@ def emit(message, level="INFO"):
 
 def capture(name, index):
     path = out / f"{tag}-{name}.png"
-    size = (1280, 720) if mode == "wrong-size" and name.endswith("40m") else (1920, 1080)
+    size = (1920, 1080) if mode == "wrong-size" and name.endswith("40m") else (1280, 720)
     with Image.new("RGB", size) as frame:
         if not (mode == "blank" and name.endswith("40m")):
             frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
@@ -186,10 +186,12 @@ class NewRockCityWalkTest(unittest.TestCase):
             receipt["steps"],
             [
                 r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300",
-                "at:960:540", "sleep:1", "shot:city-opening",
+                "at:640:360", "sleep:1", "shot:city-opening",
                 "scroll:7", "sleep:1", "shot:city-222m",
+                "at:345:220", "drag:2:295:140:0.5", "at:640:360", "sleep:1",
                 "scroll:9", "sleep:1", "shot:city-40m",
-                "scroll:-36", "sleep:1", "shot:city-2400m",
+                "scroll:-36", "sleep:1", "at:640:360", "drag:2:-30:-14:0.5", "at:640:360",
+                "sleep:1", "shot:city-2400m",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
             ],
         )
@@ -253,7 +255,7 @@ class NewRockCityWalkTest(unittest.TestCase):
     def test_rejects_bad_pictures_and_game_errors(self):
         for mode, diagnostic in (
             ("stale", "Stale or out-of-order evidence file"),
-            ("wrong-size", "expected 1920x1080 PNG, got 1280x720"),
+            ("wrong-size", "expected 1280x720 PNG, got 1920x1080"),
             ("blank", "Blank new Rock City screenshot"),
             ("duplicate", "Duplicate new Rock City screenshots"),
             ("render-error", "failed to compile shader"),

@@ -1203,8 +1203,10 @@ mod tests {
         pass(&mut app, Duration::from_secs(30));
         pass(&mut app, Duration::from_secs(30));
         assert!(cover_age(&mut app) >= Duration::from_secs(30));
+        // The splash's root also carries the `HomeCover` marker (it is no `Cover`, and it stands
+        // until Home is ready), so the covers are counted by `Cover`, of which Home spawns one.
         assert_eq!(
-            entities::<HomeCover>(app.world_mut()).len(),
+            entities::<Cover>(app.world_mut()).len(),
             1,
             "the cover is held while the city is awaited"
         );
