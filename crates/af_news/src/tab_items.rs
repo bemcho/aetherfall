@@ -133,6 +133,12 @@ pub(crate) enum ExtractKind {
     Unsupported,
 }
 
+fn contains_tag_start(text: &str) -> bool {
+    text.as_bytes()
+        .windows(2)
+        .any(|pair| matches!(pair, [b'<', b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?']))
+}
+
 fn check_segment(text: &str, kind: ExtractKind) -> Option<()> {
     if text.chars().any(|ch| {
         matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}')
@@ -146,14 +152,7 @@ fn check_segment(text: &str, kind: ExtractKind) -> Option<()> {
     }) {
         return None;
     }
-    if kind != ExtractKind::Text
-        && text.split('<').skip(1).any(|tail| {
-            matches!(
-                tail.as_bytes().first(),
-                Some(b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?')
-            )
-        })
-    {
+    if kind != ExtractKind::Text && contains_tag_start(text) {
         return None;
     }
     Some(())
@@ -206,6 +205,9 @@ impl ExtractKind {
                 return None;
             }
             output.push_str(separator(name)?);
+        } else if self != Self::Text && contains_tag_start(output) {
+            // Removing inline tags can join a literal '<' to a tag name.
+            return None;
         }
         Some(())
     }
@@ -389,6 +391,22 @@ mod tests {
     }
 
     #[test]
+    fn joined_html_and_xml_segments_must_not_form_tag_starts() {
+        for (body, expected) in [
+            (
+                "&lt;<em>script</em>&gt;alert(1)&lt;<em>/script</em>&gt;",
+                None,
+            ),
+            ("a &lt;<em>b</em>", None),
+            ("For x &lt; <em>5</em>", Some("For x < 5")),
+        ] {
+            let cdata = format!("<![CDATA[{body}]]>");
+            assert_eq!(arxiv_description(&cdata).as_deref(), expected, "{cdata}");
+            assert_eq!(arxiv_description(body).as_deref(), expected, "{body}");
+        }
+    }
+
+    #[test]
     fn xml_and_html_boundaries_keep_references_literal() {
         for description in [
             "<![CDATA[The notation &<em>alpha</em>; is literal.]]>",
@@ -456,6 +474,17 @@ mod tests {
             items("arxiv-quant-ph", xml)[0].extract.as_deref(),
             Some("Ice & fire")
         );
+    }
+
+    #[test]
+    fn deeply_nested_extension_preserves_the_headline() {
+        let xml = format!(
+            "<rss><channel><item><extension>{}{}</extension>
+            <title>Ice</title><link>https://arxiv.org/abs/1</link></item></channel></rss>",
+            "<b>".repeat(5000),
+            "</b>".repeat(5000)
+        );
+        assert_eq!(items("arxiv-quant-ph", &xml)[0].title, "Ice");
     }
 
     #[test]

@@ -285,6 +285,10 @@ fn atom_field(name: &str) -> Place {
 }
 
 fn place(format: Format, path: &[String]) -> Place {
+    // The deepest recognised path is rss/channel/item/field.
+    if path.len() > 4 {
+        return Place::Other;
+    }
     let names: Vec<&str> = path.iter().map(String::as_str).collect();
     match (format, names.as_slice()) {
         (Format::Rss, ["rss", "channel", "item"]) => Place::Entry,
