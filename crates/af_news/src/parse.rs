@@ -504,8 +504,14 @@ impl<'a> Walker<'a> {
     /// Only tab extracts may include text from nested elements.
     fn capture_here(&mut self) -> Option<&mut Capture> {
         let capture = self.capture.as_mut()?;
-        (capture.depth == self.path.len() || capture.accepts_markup(self.reading))
-            .then_some(capture)
+        if capture.depth == self.path.len() {
+            return Some(capture);
+        }
+        let visible = capture.accepts_markup(self.reading)
+            && !self.path[capture.depth..].iter().any(|name| {
+                crate::tab_items::is_hidden_element(name.rsplit(':').next().unwrap_or(name))
+            });
+        visible.then_some(capture)
     }
 
     fn close(&mut self) {
@@ -730,7 +736,7 @@ fn is_bidi_override(character: char) -> bool {
     matches!(character, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-fn is_forbidden_in_plain_text(character: char) -> bool {
+pub(crate) fn is_forbidden_in_plain_text(character: char) -> bool {
     matches!(character, '<' | '>') || character.is_control() || is_bidi_override(character)
 }
 
