@@ -19,7 +19,7 @@ pub(super) const TICKS_PER_PHASE: HomeTick = TICKS_PER_DAY / 4;
 const WHOLE_CROWD_PM: u32 = 1_000;
 
 /// How far a lane's edge keeps from a Place's walls, and a visitor's stop from a hall crew's loop.
-const CLEARANCE_M: f32 = 0.5;
+pub(super) const CLEARANCE_M: f32 = 0.5;
 /// How far inside the plaza its gate stands: far enough that a party turns in and turns again
 /// without its inner file doubling back.
 const PLAZA_GATE_M: f32 = 8.0;
@@ -57,6 +57,7 @@ impl PhaseCounts {
 pub struct WalkerRules {
     pub count: u16,
     pub per_hall: u8,
+    /// The true walking pace.
     pub speed_cm_s: u32,
     pub visible: PhaseCounts,
     /// How long a phase takes to move from the previous phase's count to its own.
@@ -67,8 +68,9 @@ pub struct WalkerRules {
 }
 
 impl WalkerRules {
+    /// The pace as drawn: drawn people take strides as much longer as they are taller.
     pub fn speed_m_s(&self) -> f32 {
-        self.speed_cm_s as f32 / 100.0
+        self.life.drawn_m(self.speed_cm_s as f32)
     }
 
     fn shown_during(&self, phase: DayPhase) -> i64 {
@@ -290,8 +292,7 @@ impl Streets {
     pub fn off_lane_m(&self, at: Point) -> f32 {
         self.lanes
             .iter()
-            .flat_map(|lane| lane.path.windows(2))
-            .map(|leg| distance(at, nearest_on_leg(at, leg[0], leg[1])))
+            .map(|lane| off_path_m(&lane.path, at))
             .fold(f32::INFINITY, f32::min)
     }
 
@@ -387,7 +388,7 @@ fn spurs(table: &TableLayout, segments: &[[Point; 2]], keep_off_m: f32) -> Vec<S
         .iter()
         .filter(|place| matches!(place.place, Place::BenchHall(_)))
         .map(|hall| {
-            let hall_loop = Block::under(hall).grown([loop_offset_m; 2]);
+            let hall_loop = Block::hall_loop(hall, loop_offset_m);
             let (street, approach) = nearest_to_block(segments, &hall_loop);
             Spur {
                 from: street,
@@ -490,6 +491,11 @@ impl Block {
         centred.grown([width, depth].map(|side| side as f32 * 0.5))
     }
 
+    /// The ground inside a Bench hall crew's loop, which runs `offset_m` outside the hall's walls.
+    pub fn hall_loop(hall: &PlaceBox, offset_m: f32) -> Self {
+        Self::under(hall).grown([offset_m; 2])
+    }
+
     /// The strip of pavement along a segment that runs due east or due south.
     fn strip(&[a, b]: &[Point; 2], half_width_m: f32) -> Self {
         let middle_line = Self {
@@ -517,7 +523,8 @@ impl Block {
         (0..2).all(|axis| self.min[axis] < point[axis] && point[axis] < self.max[axis])
     }
 
-    fn outside_m(&self, point: Point) -> f32 {
+    /// How far `point` is outside the block: 0 inside it.
+    pub fn outside_m(&self, point: Point) -> f32 {
         let [east, south] = [0, 1].map(|axis| {
             (self.min[axis] - point[axis])
                 .max(point[axis] - self.max[axis])
@@ -659,6 +666,14 @@ impl Route {
         self.reached_m[self.reached_m.len() - 1]
     }
 
+    /// How far from the route's middle line the file `right_m` to its right ever is: the most at
+    /// its sharpest corner, where the mitre spreads the file.
+    #[cfg(test)]
+    pub fn farthest_off_middle_m(&self, right_m: f32) -> f32 {
+        let widest = self.rights.iter().map(|[east, south]| east.hypot(*south));
+        widest.fold(0.0, f32::max) * right_m
+    }
+
     /// The point `along_m` from the start and `right_m` to the right, and the way ahead there.
     pub fn at(&self, along_m: f32, right_m: f32) -> (Point, Point) {
         let along_m = along_m.clamp(0.0, self.length_m());
@@ -694,6 +709,13 @@ pub fn distance(a: Point, b: Point) -> f32 {
 /// The point `metres` from `from` on the way to `to`.
 fn towards(from: Point, to: Point, metres: f32) -> Point {
     between(from, to, metres / distance(from, to))
+}
+
+/// How far `at` is from the nearest point of `path`.
+pub fn off_path_m(path: &[Point], at: Point) -> f32 {
+    path.windows(2)
+        .map(|leg| distance(at, nearest_on_leg(at, leg[0], leg[1])))
+        .fold(f32::INFINITY, f32::min)
 }
 
 fn nearest_on_leg(at: Point, a: Point, b: Point) -> Point {
@@ -806,8 +828,10 @@ mod tests {
         assert_eq!(spur_ends(StopKind::Hall).len(), 2);
         assert_eq!(spur_ends(StopKind::Plaza).len(), 1);
         assert_eq!(spur_ends(StopKind::StreetEnd).len(), 12);
-        lane_between(&streets, [0.0, 270.0], [-7.5, 270.0]);
-        lane_between(&streets, [150.0, 320.0], [150.0, 307.5]);
+        // Each hall's stop is a street's half width and its clearance outside the crew's loop,
+        // which runs 5 m outside the walls.
+        lane_between(&streets, [0.0, 270.0], [-6.5, 270.0]);
+        lane_between(&streets, [150.0, 320.0], [150.0, 308.5]);
         lane_between(&streets, [0.0, 100.0], [8.0, 100.0]);
     }
 

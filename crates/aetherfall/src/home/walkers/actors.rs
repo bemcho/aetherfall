@@ -219,15 +219,26 @@ impl Actor {
         if now <= then || state.speed_mps <= 0.0 {
             return;
         }
-        let (height, stride) = dimensions(walker.role);
         let distance = (position - previous).xz();
         if walker.household.is_none() && distance.length_squared() > 0.000001 {
             // The hall loop places its root without turning it. +Z is the GLB's nose.
             self.hall_turn = distance.x.atan2(distance.y);
         }
         let travel = (now - then) * state.speed_mps;
-        self.cycles = (self.cycles + travel * height / (stride * walker.height_m)) % 4.0;
+        self.cycles = (self.cycles + travel / drawn_cycle_m(walker)) % 4.0;
     }
+}
+
+/// The model shrunk to one unit tall, so the figure it stands in sets its drawn size.
+fn rig_scale(role: Role) -> Vec3 {
+    Vec3::splat(dimensions(role).0.recip())
+}
+
+/// How far one walk cycle carries `walker` as drawn: the model's own cycle, scaled front to back as
+/// its figure is, by its drawn depth. So the feet keep to the ground at any height and build.
+fn drawn_cycle_m(walker: &Walker) -> f32 {
+    let (model_height_m, model_cycle_m) = dimensions(walker.role);
+    model_cycle_m * walker.drawn_depth_m() / model_height_m
 }
 
 fn pose(role: Role, state: &LifeState, cycles: f32, seconds: f32, reduced: bool) -> (Clip, f32) {
@@ -425,7 +436,7 @@ fn show(
             PI
         };
         let local = Transform::from_rotation(Quat::from_rotation_y(turn))
-            .with_scale(Vec3::splat(dimensions(walker.role).0.recip()));
+            .with_scale(rig_scale(walker.role));
         let rig = actor.rig.get_or_insert_with(|| Rig {
             root: commands
                 .spawn((
@@ -495,8 +506,9 @@ mod tests {
         world_serialization::WorldSerializationPlugin,
     };
 
-    use super::super::life::{WalkerId, crew_state};
+    use super::super::life::{LifeRules, StreetLife, WalkerId, crew_state};
     use super::*;
+    use crate::home::layout::{TableLayout, builtin_table};
 
     fn walker(role: Role, id: u16) -> Walker {
         Walker {
@@ -504,6 +516,7 @@ mod tests {
             role,
             body: None,
             height_m: dimensions(role).0,
+            breadth: 1.0,
             household: None,
             group: None,
             gait_offset: 0.125,
@@ -527,6 +540,76 @@ mod tests {
             person.height_m *= 1.5;
             actor.advance(1.75, Vec3::X, &person, &state);
             assert!((actor.cycles - 1.625).abs() < 1e-5);
+        }
+    }
+
+    /// The breadths at the edges of the builds `rules` draw: the slimmest, both ends of the usual
+    /// build and the broadest.
+    fn build_edges(rules: &LifeRules) -> [f32; 4] {
+        let builds = &rules.build_pm;
+        [
+            builds.slim[0],
+            builds.usual[0],
+            builds.usual[1],
+            builds.broad[1],
+        ]
+        .map(|pm| f32::from(pm) / 1_000.0)
+    }
+
+    #[test]
+    fn a_drawn_step_times_the_step_rate_is_the_drawn_pace_at_every_build_so_no_foot_slides() {
+        let table = builtin_table();
+        let life = StreetLife::of(&table);
+        let pace_m_s = table.walkers.speed_m_s();
+        let state = crew_state(true, 0.0, 30.0, pace_m_s);
+        let seconds = 0.1;
+        for role in [Role::Adult, Role::Child, Role::Dog] {
+            let first = life.walkers().find(|walker| walker.role == role).unwrap();
+            for breadth in build_edges(&table.walkers.life) {
+                let person = Walker {
+                    breadth,
+                    ..first.clone()
+                };
+                // The step as the figure draws it: the model's cycle through the rig's and the
+                // figure's scales, front to back.
+                let drawn_scale = super::super::figure_scale(&person) * rig_scale(role);
+                let step_m = dimensions(role).1 * drawn_scale.z;
+                let mut actor = Actor::default();
+                actor.advance(0.0, Vec3::ZERO, &person, &state);
+                actor.advance(seconds, Vec3::X, &person, &state);
+                let steps_per_s = (actor.cycles - person.gait_offset) / seconds;
+                let feet_m_s = step_m * steps_per_s;
+                assert!(
+                    (feet_m_s - pace_m_s).abs() < pace_m_s * 1e-4,
+                    "{role:?} of breadth {breadth}: feet {feet_m_s} m/s, pace {pace_m_s} m/s"
+                );
+            }
+        }
+    }
+
+    /// How many strides the first walker of `role` takes in a quarter second at the pace and the
+    /// size `table` draws.
+    fn strides_in_a_quarter_second(table: &TableLayout, role: Role) -> f32 {
+        let life = StreetLife::of(table);
+        let person = life.walkers().find(|walker| walker.role == role).unwrap();
+        let state = crew_state(true, 0.0, 30.0, table.walkers.speed_m_s());
+        let mut actor = Actor::default();
+        actor.advance(0.0, Vec3::ZERO, person, &state);
+        actor.advance(0.25, Vec3::X, person, &state);
+        actor.cycles - person.gait_offset
+    }
+
+    #[test]
+    fn people_drawn_larger_at_the_games_pace_keep_their_true_size_cadence() {
+        let drawn = builtin_table();
+        let mut true_size = builtin_table();
+        true_size.walkers.life.people_scale = 1;
+        for role in [Role::Adult, Role::Child, Role::Dog] {
+            // A stride as much longer as the body covers the faster pace, so the feet do not slide.
+            let drawn_strides = strides_in_a_quarter_second(&drawn, role);
+            assert!(drawn_strides > 0.0, "{role:?}");
+            let true_strides = strides_in_a_quarter_second(&true_size, role);
+            assert!((drawn_strides - true_strides).abs() < 1e-5, "{role:?}");
         }
     }
 
