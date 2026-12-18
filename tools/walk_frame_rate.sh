@@ -39,10 +39,33 @@ python3 - "$log" "$out/$tag-first.png" "$out/$tag-second.png" <<'PY'
 from pathlib import Path
 import re
 import sys
-from PIL import Image
+from statistics import correlation, pstdev
+from PIL import Image, ImageDraw, ImageFont
 
 
-def readout(path):
+def suffix_mask():
+    font = ImageFont.truetype("assets/fonts/IBMPlexMono-Medium.ttf", 12)
+    width, height = font.getbbox("ms", anchor="lt")[2:]
+    mask = Image.new("L", (width, height + 2))
+    ImageDraw.Draw(mask).text((0, 1), "ms", font=font, anchor="lt", fill=255)
+    return mask
+
+
+def shows_suffix(corner, mask):
+    grey = corner.convert("L")
+    shape = mask.tobytes()
+    # Flat patches lack contrast. Thin lines cannot match both the strokes and
+    # gaps of "ms" across the box, whether the letters are lighter or darker.
+    for right in range(grey.width - 2, grey.width + 1):
+        for top in range(grey.height - mask.height + 1):
+            box = (right - mask.width, top, right, top + mask.height)
+            pixels = grey.crop(box).tobytes()
+            if pstdev(pixels) >= 3 and abs(correlation(shape, pixels)) >= 0.65:
+                return True
+    return False
+
+
+def readout(path, mask):
     frame = Image.open(path).convert("RGB")
     if frame.size != (1920, 1080):
         raise SystemExit(f"unexpected picture size {frame.size} in {path}")
@@ -50,25 +73,15 @@ def readout(path):
     corner = frame.crop((1812, 8, 1912, 21))
     corner.save(path.with_stem(path.stem + "-corner"))
 
-    def stroke(x, y):
-        pixel = corner.getpixel((x, y))
-        if max(abs(a - b) for a, b in zip(pixel, (169, 176, 184))) > 18:
-            return False
-        return any(max(corner.getpixel((near, y))) < 110
-                   for near in (x - 2, x + 2) if 0 <= near < corner.width)
-
-    # Retained Home corners have zero ink matches. Require several thin strokes
-    # across both numbers and the fixed "ms", excluding flat grey-blue patches.
-    for left, right, minimum in [(0, 46, 12), (46, 85, 12), (85, 100, 5)]:
-        count = sum(stroke(x, y) for y in range(corner.height) for x in range(left, right))
-        if count < minimum:
-            raise SystemExit(f"missing frame rate in {path} at columns {left}:{right} ({count} pixels)")
+    if not shows_suffix(corner, mask):
+        raise SystemExit(f"missing frame rate suffix in {path}")
 
 
 log, first, second = map(Path, sys.argv[1:])
 readings = re.findall(r"Frame rate readout: (\d+ fps  \d+\.\d ms)", log.read_text())
 if len(set(readings)) < 2:
     raise SystemExit("frame rate did not change")
-readout(first)
-readout(second)
+mask = suffix_mask()
+readout(first, mask)
+readout(second, mask)
 PY

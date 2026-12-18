@@ -100,7 +100,7 @@ pub(crate) mod tests {
         (entity, bounds)
     }
 
-    fn home_with_readout(scratch: &Scratch) -> (App, Entity) {
+    pub(crate) fn home_with_readout(scratch: &Scratch) -> (App, Entity) {
         let mut screen = Entity::PLACEHOLDER;
         let mut game = live_home_app(scratch, |app| {
             add_ui_layout(app);

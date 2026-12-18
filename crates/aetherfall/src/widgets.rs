@@ -813,7 +813,7 @@ fn keep_moved_windows_in_place(
         let furthest = (screen.logical_size() - kept_on_screen).max(Vec2::ZERO);
         *corner = corner.clamp(Vec2::ZERO, furthest);
         if let Some(line) = readout
-            && overlaps_columns(Rect::from_corners(*corner, *corner + face.size()), line)
+            && overlaps_columns(Rect::from_corners(*corner, *corner + kept_on_screen), line)
         {
             corner.y = corner.y.max(crate::frame_rate::BELOW_READOUT_PX);
         }
@@ -1909,6 +1909,23 @@ mod tests {
         queue_motion(app, screen, start);
         queue_button(app, screen, Down);
         queue_motion(app, screen, end);
+    }
+
+    #[test]
+    fn dragging_the_purse_keeps_its_side_buttons_below_the_readout() {
+        let scratch = Scratch::new("frame-rate-purse");
+        let (mut app, screen) = crate::frame_rate::tests::home_with_readout(&scratch);
+        crate::tests::tap(&mut app, KeyCode::Enter);
+        let purse = ui_fixtures::window_named(&mut app, "aether");
+        let header = ui_fixtures::header_of(&mut app, purse);
+        let start = rect_on_screen(&app, header).center();
+        let face = rect_on_screen(&app, purse);
+        let delta = Vec2::new(1160.0 - face.max.x, -face.min.y);
+        drag(&mut app, screen, start, delta);
+
+        let moved = rect_on_screen(&app, purse);
+        assert_eq!(moved.max.x, 1160.0);
+        assert_eq!(moved.min.y, crate::frame_rate::BELOW_READOUT_PX);
     }
 
     #[test]

@@ -1317,7 +1317,8 @@ fn project_world_text(
         viewport.contains(point).then_some(point)
     };
     let mut occupied = Vec::new();
-    if let Some(line) = crate::frame_rate::visible_bounds(&hud.frame_rate) {
+    let frame_rate = crate::frame_rate::visible_bounds(&hud.frame_rate);
+    if let Some(line) = frame_rate {
         occupied.push(line.inflate(WORLD_LABEL_GAP_PX));
     }
     for (children, visibility) in &hud.rows {
@@ -1386,6 +1387,7 @@ fn project_world_text(
         } else if let Some(flood) = flood {
             floods.insert(flood.0, projected);
         } else {
+            let position = countdown_position(position, projected.size, frame_rate);
             set_world_text_position(measured, transform, visibility, Some(position));
         }
     }
@@ -1415,6 +1417,16 @@ fn project_world_text(
             occupied.push(bounds.inflate(WORLD_LABEL_GAP_PX));
         }
     }
+}
+
+fn countdown_position(mut top: Vec2, size: Vec2, frame_rate: Option<Rect>) -> Vec2 {
+    let badge = Rect::from_center_size(top + Vec2::Y * size.y * 0.5, size);
+    if let Some(line) = frame_rate
+        && !badge.intersect(line).is_empty()
+    {
+        top.y = crate::frame_rate::BELOW_READOUT_PX;
+    }
+    top
 }
 
 fn painted_hud_bounds(
@@ -2203,11 +2215,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn island_label_moves_away_only_from_a_visible_frame_rate() {
-        let scratch = Scratch::new("vigil-frame-rate");
-        let mut app = vigil_labels_app(&scratch, 1.0);
-        let world = app.world_mut();
+    fn point_under_frame_rate(world: &mut World) -> (Entity, Rect, Vec3) {
         let (readout, line) =
             crate::frame_rate::tests::measure_readout(world, VIGIL_PHYSICAL_SIZE.as_vec2(), 1.0);
         let (camera, eye) = world
@@ -2218,6 +2226,49 @@ mod tests {
             .viewport_to_world(eye, line.center())
             .unwrap()
             .get_point(1_500.0);
+        (readout, line, point)
+    }
+
+    #[test]
+    fn countdown_moves_below_only_a_visible_frame_rate() {
+        let scratch = Scratch::new("countdown-frame-rate");
+        let mut app = vigil_labels_app(&scratch, 1.0);
+        let world = app.world_mut();
+        let (readout, line, point) = point_under_frame_rate(world);
+        let badge = world
+            .spawn((
+                CountdownBadge(SectionId(0)),
+                WorldText::new(point.to_array(), 0.0).components(),
+                ComputedNode {
+                    size: Vec2::new(84.0, 18.0),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+                UiGlobalTransform::default(),
+            ))
+            .id();
+        let mut place = |visibility: Visibility| {
+            let world = app.world_mut();
+            world.entity_mut(readout).insert(visibility);
+            world.run_system_once(project_world_text).unwrap();
+            assert_eq!(world.get::<Visibility>(badge), Some(&Visibility::Inherited));
+            crate::widgets::ui_fixtures::rect_on_screen(&app, badge)
+        };
+        let original = place(Visibility::Hidden);
+        let top = Vec2::new(original.center().x, original.min.y);
+        assert!(top.distance(line.center()) < 1.0);
+        let moved = place(Visibility::Inherited);
+        assert_eq!(moved.min.x, original.min.x);
+        assert_eq!(moved.min.y, crate::frame_rate::BELOW_READOUT_PX);
+        assert_eq!(place(Visibility::Hidden), original);
+    }
+
+    #[test]
+    fn island_label_moves_away_only_from_a_visible_frame_rate() {
+        let scratch = Scratch::new("vigil-frame-rate");
+        let mut app = vigil_labels_app(&scratch, 1.0);
+        let world = app.world_mut();
+        let (readout, line, point) = point_under_frame_rate(world);
         for (island, mut label) in world
             .query::<(&IslandLabel, &mut WorldText)>()
             .iter_mut(world)
