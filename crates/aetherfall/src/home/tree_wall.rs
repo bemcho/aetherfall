@@ -24,7 +24,7 @@ use super::{
     BELOW_TOP_ROW_PX, HomeScene,
     driver::{HomeGame, HomeLook, HomeReplay, HomeSystems},
     hud::area_ink,
-    input::place_under,
+    input::{ClickSolids, place_under},
     layout::Place,
     library::spawn_label_pill,
     pick::HomeSelection,
@@ -1292,7 +1292,7 @@ struct WorldUnderPointer<'w, 's> {
     hover: Option<Res<'w, HoverMap>>,
     ui: Query<'w, 's, (), IsUi>,
     cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera3d>>,
-    look: Res<'w, HomeLook>,
+    solids: ClickSolids<'w, 's>,
 }
 
 impl WorldUnderPointer<'_, '_> {
@@ -1302,7 +1302,7 @@ impl WorldUnderPointer<'_, '_> {
             return None;
         }
         let (camera, eye) = self.cameras.single().ok()?;
-        match place_under(camera, eye, position, &self.look.table)? {
+        match place_under(camera, eye, position, self.solids.now())? {
             Place::BenchHall(bench) => Some(bench),
             _ => None,
         }

@@ -5,6 +5,7 @@ use af_home::{
     time::{Day, HomeTick, dawn_of},
 };
 use af_sim::ids::{Faction, IslandId};
+use bevy::{math::Vec3, shape::Aabb3d};
 use gt_camera::Orbit;
 use serde::{Deserialize, Deserializer, de::Error as _};
 use std::{
@@ -412,6 +413,8 @@ impl Footprint {
 
 /// The top of a building.
 pub struct Roof {
+    /// The Place the building is, or `None` for an ordinary house.
+    pub place: Option<Place>,
     footprint: Footprint,
     pub foot_alt_m: f32,
     pub alt_m: f32,
@@ -421,6 +424,16 @@ impl Roof {
     /// How far outside the building's walls a point is, or 0 over it.
     pub fn outside_m(&self, point_m: [f32; 2]) -> f32 {
         self.footprint.outside_m(point_m)
+    }
+
+    /// The building's box from its foot to its roof, world X east, Y up and Z south.
+    pub fn bounds(&self) -> Aabb3d {
+        let [min, max] = [self.footprint.min, self.footprint.max]
+            .map(|corner| corner.map(|doubled_m| doubled_m as f32 * 0.5));
+        Aabb3d::from_min_max(
+            Vec3::new(min[0], self.foot_alt_m, min[1]),
+            Vec3::new(max[0], self.alt_m, max[1]),
+        )
     }
 }
 
@@ -450,21 +463,22 @@ impl TableLayout {
 
     /// The roofs of the Places and the window boxes. Whatever needs the city's height reads it here.
     pub fn roofs(&self) -> impl Iterator<Item = Roof> {
-        let places = self
-            .places
-            .iter()
-            .map(|box_| (box_.centre_m, box_.size_m, self.foot_alt_m(box_)));
+        let places = self.places.iter().map(|box_| {
+            let foot_alt_m = self.foot_alt_m(box_);
+            (Some(box_.place), box_.centre_m, box_.size_m, foot_alt_m)
+        });
         let windows = self.window_boxes.iter().map(|&centre_m| {
             let foot_alt_m = self.ground_height_m(centre_m.map(|metres| metres as f32));
-            (centre_m, self.window_box_size_m, foot_alt_m)
+            (None, centre_m, self.window_box_size_m, foot_alt_m)
         });
-        places
-            .chain(windows)
-            .map(|(centre_m, [width, depth, height], foot_alt_m)| Roof {
+        places.chain(windows).map(
+            |(place, centre_m, [width, depth, height], foot_alt_m)| Roof {
+                place,
                 footprint: Footprint::centred(centre_m, [width, depth]),
                 foot_alt_m,
                 alt_m: foot_alt_m + height as f32,
-            })
+            },
+        )
     }
 
     /// The prop `table.ron` gives the use `use_id`; loading checks every slice use has one.
