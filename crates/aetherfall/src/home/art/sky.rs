@@ -23,7 +23,8 @@ use bevy::{
     input::keyboard::KeyboardInput,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{
-        Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin, MeshPipelineKey, PbrPlugin,
+        Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin, MeshPipelineKey,
+        PbrPlugin, ScreenSpaceAmbientOcclusion,
     },
     prelude::*,
     render::render_resource::{
@@ -43,7 +44,7 @@ use crate::{
 };
 
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
-const DAY_PM: u32 = 1_000;
+pub(super) const DAY_PM: u32 = 1_000;
 const CLOUD_ART: &str = "art/home/cistern-clouds.png";
 const CLIFF_DEPTH_M: f32 = 220.0;
 const CLIFF_FADE_M: f32 = 100.0;
@@ -142,9 +143,10 @@ struct SkyAssets<'w> {
     images: Option<Res<'w, Assets<Image>>>,
 }
 
-/// Tracks the sky's own prepass so cameras can keep a pre-existing prepass.
+/// Tracks the sky's own prepass so cameras can keep a pre-existing prepass. The Rock City look
+/// reads it to leave a prepass the sky still needs when the look goes.
 #[derive(Component)]
-struct SkyDepthPrepass;
+pub(super) struct SkyDepthPrepass;
 
 #[derive(Component)]
 struct Parallax {
@@ -664,11 +666,16 @@ type PrepassCameras<'w, 's> = Query<
     With<Camera3d>,
 >;
 
+/// Cameras whose depth prepass the sky added. SSAO reads that prepass too, so the sky leaves it
+/// while the camera carries SSAO, and takes it away on a later frame once SSAO is gone.
+type SkyOwnedPrepasses<'w, 's> =
+    Query<'w, 's, Entity, (With<SkyDepthPrepass>, Without<ScreenSpaceAmbientOcclusion>)>;
+
 fn sync_depth_prepass(
     mut commands: Commands,
     roots: Query<(), With<SkyRoot>>,
     cameras: PrepassCameras,
-    owned: Query<Entity, With<SkyDepthPrepass>>,
+    owned: SkyOwnedPrepasses,
 ) {
     let mut active = cameras.iter().filter(|(_, camera, _, _)| camera.is_active);
     let target = match (roots.is_empty(), active.next(), active.next()) {
@@ -1814,6 +1821,30 @@ mod tests {
         world.run_system_once(release_depth_prepass).unwrap();
         assert!(world.entity(owned).contains::<DepthPrepass>());
         assert!(!world.entity(owned).contains::<SkyDepthPrepass>());
+    }
+
+    #[test]
+    fn sky_keeps_its_depth_prepass_while_the_camera_carries_ssao() {
+        let mut world = World::new();
+        let root = world.spawn(SkyRoot).id();
+        let camera = world.spawn(test_camera(true)).id();
+        world.run_system_once(sync_depth_prepass).unwrap();
+        assert!(world.entity(camera).contains::<SkyDepthPrepass>());
+
+        // F6 takes the sky away; SSAO still reads the depth the sky asked for.
+        world
+            .entity_mut(camera)
+            .insert(ScreenSpaceAmbientOcclusion::default());
+        world.despawn(root);
+        world.run_system_once(sync_depth_prepass).unwrap();
+        assert!(world.entity(camera).contains::<DepthPrepass>());
+
+        world
+            .entity_mut(camera)
+            .remove::<ScreenSpaceAmbientOcclusion>();
+        world.run_system_once(sync_depth_prepass).unwrap();
+        assert!(!world.entity(camera).contains::<DepthPrepass>());
+        assert!(!world.entity(camera).contains::<SkyDepthPrepass>());
     }
 
     #[test]

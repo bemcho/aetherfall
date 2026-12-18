@@ -19,6 +19,7 @@ mod art {
         )
     )]
     mod layout;
+    pub(super) mod look;
     pub(super) mod motion;
     #[cfg(test)]
     #[expect(
@@ -307,6 +308,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::surface::add(app);
     art::city::add(app);
     art::city::add_names(app);
+    art::look::add(app);
     steam::add(app);
 }
 

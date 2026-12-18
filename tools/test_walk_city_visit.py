@@ -11,8 +11,10 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 CITY_SHOTS = (
-    "city-opening", "city-opening-names-off", "city-222m", "city-40m", "city-2400m",
-    "city-2400m-districts-off", "city-orbit",
+    "city-opening", "city-opening-names-off", "city-opening-dawn", "city-opening-night",
+    "city-opening-original-again", "city-222m", "city-222m-dawn", "city-222m-night",
+    "city-222m-original-again", "city-40m", "city-40m-dawn", "city-2400m",
+    "city-2400m-districts-off", "city-orbit", "city-orbit-dawn",
 )
 PREVIEW_SHOTS = (
     "city-preview", "city-preview-222m", "city-preview-40m", "city-preview-2400m",
@@ -71,6 +73,21 @@ def emit(message, level="INFO"):
     newer(log, 1)
 
 
+# A city picture is one flat colour per F4 light (Original, Dawn, Night), a different one each, so
+# the pictures of two lights differ by far more than 5 on the mean. A light that did not take
+# leaves the picture of the light before it.
+LIGHT_FILL = {"original": (0, 0, 0), "dawn": (90, 40, 20), "night": (10, 20, 60)}
+LIGHT_BEFORE = {"dawn": "original", "night": "dawn"}
+STUCK_LIGHT_SHOT = {"dawn-stuck": "city-opening-dawn", "night-stuck": "city-222m-night"}
+
+
+def light_fill(name):
+    light = "dawn" if name.endswith("-dawn") else "night" if name.endswith("-night") else "original"
+    if name == STUCK_LIGHT_SHOT.get(mode):
+        light = LIGHT_BEFORE[light]
+    return LIGHT_FILL[light]
+
+
 # A preview picture is one flat colour per view (about 17 on the mean difference between two
 # views). A stuck wheel or drag leaves the view, and so the colour, of the picture before.
 STUCK_PREVIEW_SHOT = {"wheel-dead": "city-preview-222m", "orbit-dead": "city-preview-orbit"}
@@ -87,7 +104,7 @@ def view_colour(name):
 def capture(name, index):
     path = out / f"{tag}-{name}.png"
     size = (1920, 1080) if mode == "wrong-size" and name.endswith("40m") else (1280, 720)
-    fill = view_colour(name) if is_preview else (0, 0, 0)
+    fill = view_colour(name) if is_preview else light_fill(name)
     with Image.new("RGB", size, fill) as frame:
         if not (mode == "blank" and name.endswith("40m")):
             frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
@@ -223,14 +240,24 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "at:640:360", "sleep:1", "shot:city-opening",
                 "key:L:0.2", "sleep:1", "shot:city-opening-names-off",
                 "key:L:0.2", "sleep:1",
+                "key:F4:0.2", "sleep:1", "shot:city-opening-dawn",
+                "key:F4:0.2", "sleep:1", "shot:city-opening-night",
+                "key:F4:0.2", "sleep:1", "shot:city-opening-original-again",
                 "scroll:7", "sleep:1", "shot:city-222m",
+                "key:F4:0.2", "sleep:1", "shot:city-222m-dawn",
+                "key:F4:0.2", "sleep:1", "shot:city-222m-night",
+                "key:F4:0.2", "sleep:1", "shot:city-222m-original-again",
                 "at:345:220", "drag:2:295:140:0.5", "at:640:360", "sleep:1",
                 "scroll:9", "sleep:1", "shot:city-40m",
+                "key:F4:0.2", "sleep:1", "shot:city-40m-dawn",
+                "key:F4:0.2", "sleep:1",
+                "key:F4:0.2", "sleep:1",
                 "scroll:-36", "sleep:1", "at:640:360", "drag:2:-30:-14:0.5", "at:640:360",
                 "sleep:1", "shot:city-2400m",
                 "key:F2:0.2", "sleep:1", "shot:city-2400m-districts-off",
                 "key:F2:0.2", "sleep:1",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
+                "key:F4:0.2", "sleep:1", "shot:city-orbit-dawn",
             ],
         )
 
@@ -277,6 +304,37 @@ class NewRockCityWalkTest(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn("The view did not change from", run.stderr)
                 self.assertRegex(run.stderr, rf" to .*-{stuck}\.png: mean difference")
+
+    def test_f4_is_pressed_three_times_between_original_lights_and_once_for_dawn_alone(self):
+        run = self.run_walk()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        city, _ = self.outputs("city-visit")
+        steps = json.loads((city / "fake-adapter.json").read_text())["steps"]
+        # Between two Original pictures F4 is pressed a multiple of three times (Original, Dawn,
+        # Night), so the walk's later pictures are taken under the light the first ones were.
+        presses = 0
+        for step in steps:
+            if step == "key:F4:0.2":
+                presses += 1
+            elif step.startswith("shot:") and step.endswith(("-original-again", "40m", "2400m", "orbit")):
+                self.assertEqual(presses % 3, 0, step)
+            elif step in ("shot:city-40m-dawn", "shot:city-orbit-dawn"):
+                self.assertEqual(presses % 3, 1, step)
+
+    def test_fails_unless_each_f4_light_changed_the_picture(self):
+        for mode, before, after in (
+            ("dawn-stuck", "city-opening", "city-opening-dawn"),
+            ("night-stuck", "city-222m-dawn", "city-222m-night"),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("F4 did not change the light from", run.stderr)
+                self.assertRegex(
+                    run.stderr, rf"-{before}\.png to .*-{after}\.png: mean difference"
+                )
 
     def test_fails_when_the_cover_expired_or_lifted_before_the_city_was_shown(self):
         for mode, diagnostic in (

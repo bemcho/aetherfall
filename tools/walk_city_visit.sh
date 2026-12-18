@@ -2,9 +2,14 @@
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # Step 2a of the Rock City plan: the new city can be visited.
+# Step 2d.2 (the light) adds F4's four lights to run 1: the opening and the 222 m view are taken
+# under Original (city-opening, city-222m), F4 to Dawn (-dawn), F4 to Night (-night) and F4 back to
+# Original (-original-again); the 40 m view and the orbit are taken once more under Dawn
+# (city-40m-dawn, city-orbit-dawn). Run 1 fails unless each light's picture differs from the one
+# before it in the cycle (LIGHT_CHANGE_MEAN_MIN below).
 # Step 2c adds the place names over the new city (L shows and hides them, owner decision 2026-12-18).
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
-# "New Rock City shown: 190 parts". Its eight pictures are the opening view (970 m) with the names,
+# "New Rock City shown: 190 parts". Its first seven pictures are the opening view (970 m) with the names,
 # the opening view with L pressed (the names off, L pressed again before the next), 222 m, 40 m,
 # 2,400 m, the 2,400 m view again with F2 pressed (the five district blocks and their labels off)
 # and one orbit (F2 pressed again before it), at 1280x720, the game window's settings default (the walker's -S sizes
@@ -83,13 +88,23 @@ city_steps='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
 at:640:360 sleep:1 shot:city-opening
 key:L:0.2 sleep:1 shot:city-opening-names-off
 key:L:0.2 sleep:1
+key:F4:0.2 sleep:1 shot:city-opening-dawn
+key:F4:0.2 sleep:1 shot:city-opening-night
+key:F4:0.2 sleep:1 shot:city-opening-original-again
 scroll:7 sleep:1 shot:city-222m
+key:F4:0.2 sleep:1 shot:city-222m-dawn
+key:F4:0.2 sleep:1 shot:city-222m-night
+key:F4:0.2 sleep:1 shot:city-222m-original-again
 at:345:220 drag:2:295:140:0.5 at:640:360 sleep:1
 scroll:9 sleep:1 shot:city-40m
+key:F4:0.2 sleep:1 shot:city-40m-dawn
+key:F4:0.2 sleep:1
+key:F4:0.2 sleep:1
 scroll:-36 sleep:1 at:640:360 drag:2:-30:-14:0.5 at:640:360 sleep:1 shot:city-2400m
 key:F2:0.2 sleep:1 shot:city-2400m-districts-off
 key:F2:0.2 sleep:1
-drag:3:280:0:0.8 sleep:1 shot:city-orbit'
+drag:3:280:0:0.8 sleep:1 shot:city-orbit
+key:F4:0.2 sleep:1 shot:city-orbit-dawn'
 preview_steps='key:F3:0.2 waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
 sleep:2 shot:city-preview
 at:640:360 scroll:7 sleep:1 shot:city-preview-222m
@@ -162,6 +177,18 @@ CHIP_PIXELS_LEFT_DIVISOR = 4
 # 0.73 and 0.80, which is the noise between two stills. The walk wants at least 5.0: about a seventh
 # of the smallest real change, and six times the noise.
 VIEW_CHANGE_MEAN_MIN = 5.0
+# A light that changed: the same measure for two pictures of one view under two of F4's lights.
+# Not measured yet: dawn and night change the sun's height, tint and strength, the sky fill and
+# the sky colour over the whole city, so a real change should be far above the view bar. Set equal
+# to it until the first run's pictures show the smallest real change; lower it from those numbers.
+LIGHT_CHANGE_MEAN_MIN = 5.0
+# F4's lights in the order of the presses, for each view taken under more than one of them.
+LIGHT_PICTURES = (
+    ("city-opening", "city-opening-dawn", "city-opening-night", "city-opening-original-again"),
+    ("city-222m", "city-222m-dawn", "city-222m-night", "city-222m-original-again"),
+    ("city-40m", "city-40m-dawn"),
+    ("city-orbit", "city-orbit-dawn"),
+)
 SHOWN = re.compile(r"New Rock City shown: 190 parts$")
 HOME_SHOWN = re.compile(r"Home shown after \d+ ms")
 EXPIRED = re.compile(r"loading cover expired")
@@ -257,16 +284,32 @@ def mean_difference(before, after):
     return sum(ImageStat.Stat(ImageChops.difference(before, after)).mean) / 3
 
 
+def check_pictures_differ(directory, tag, frames, pairs, minimum, failure):
+    for before, after in pairs:
+        change = mean_difference(frames[before], frames[after])
+        if change < minimum:
+            raise ValueError(
+                f"{failure} from {directory / f'{tag}-{before}.png'} to "
+                f"{directory / f'{tag}-{after}.png'}: mean difference {change:.2f}, "
+                f"expected at least {minimum}"
+            )
+
+
 def check_every_view_moved(directory, tag, frames):
     names = list(frames)
-    for before, after in zip(names, names[1:]):
-        change = mean_difference(frames[before], frames[after])
-        if change < VIEW_CHANGE_MEAN_MIN:
-            raise ValueError(
-                f"The view did not change from {directory / f'{tag}-{before}.png'} to "
-                f"{directory / f'{tag}-{after}.png'}: mean difference {change:.2f}, "
-                f"expected at least {VIEW_CHANGE_MEAN_MIN}"
-            )
+    check_pictures_differ(
+        directory, tag, frames, zip(names, names[1:]), VIEW_CHANGE_MEAN_MIN,
+        "The view did not change",
+    )
+
+
+def check_every_light_changed(directory, tag, frames):
+    pairs = [
+        pair for lights in LIGHT_PICTURES for pair in zip(lights, lights[1:])
+    ]
+    check_pictures_differ(
+        directory, tag, frames, pairs, LIGHT_CHANGE_MEAN_MIN, "F4 did not change the light",
+    )
 
 
 try:
@@ -315,6 +358,7 @@ try:
     if name == "city-visit":
         check_districts_went(directory, tag, frames)
         check_names_went(directory, tag, frames)
+        check_every_light_changed(directory, tag, frames)
     if name == "city-preview":
         check_every_view_moved(directory, tag, frames)
 except (OSError, ValueError) as error:
@@ -326,5 +370,5 @@ visit city-visit "$city_dir" "$city_steps" --rock-city
 visit city-preview "$city_dir" "$preview_steps"
 visit city-missing '' "$missing_steps" --rock-city
 
-printf '%s\n' 'The new Rock City was shown whole (opening, opening with L, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, L took the place names away, F3 showed it through the cover and the wheel and right-drag moved its view (222 m, 40 m, 2,400 m, orbit), and a run without it showed the old city.' \
-    'Look at the pictures: the old slab, boxes, labels and people must be gone under the new city, the thirteen names over their buildings and the five district blocks with their labels shown except in the L and F2 pictures, and the sky unchanged.'
+printf '%s\n' 'The new Rock City was shown whole (opening, opening with L, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, L took the place names away, F4 changed the light (the opening and 222 m under Original, Dawn, Night and Original again; the 40 m view and the orbit under Dawn), F3 showed it through the cover and the wheel and right-drag moved its view (222 m, 40 m, 2,400 m, orbit), and a run without it showed the old city.' \
+    'Look at the pictures: the old slab, boxes, labels and people must be gone under the new city, the thirteen names over their buildings and the five district blocks with their labels shown except in the L and F2 pictures, and under each of the four lights the warm gold lit side, the cool shade, the glow and the sunset haze must look like the painting.'
