@@ -4,10 +4,11 @@
 
 use af_cards::price::builtin_band;
 use af_cards::use_row::Field;
-use af_news::cache::{Cache, digest_for, restage};
+use af_news::cache::{Cache, Shown, digest_for, merge};
 use af_news::parse::{NewsItem, parse};
+use af_news::read_tab_items;
 use af_news::select::select;
-use af_news::{NewsConfig, SelectRules, Source, SourceSet, builtin_config};
+use af_news::{NewsConfig, NewsSources, SelectRules, Source, SourceSet, builtin_config};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 2026-12-11: the day the walk stages its cache to.
@@ -56,11 +57,20 @@ fn staged_cache(config: &NewsConfig) -> Cache {
         .iter()
         .map(|(id, _)| (id.to_string(), u64::from(T) * DAY_S))
         .collect();
-    Cache {
+    let mut cache = Cache {
+        tab_items: WALK_FIXTURES
+            .into_iter()
+            .map(|(id, xml)| {
+                let feed = config.feed(id).unwrap();
+                (id.to_owned(), read_tab_items(feed, xml, config).unwrap())
+            })
+            .collect(),
         attempted_s: times.clone(),
         fetched_s: times,
-        items: restage(parsed_fixture_items(config), T),
-    }
+        items: parsed_fixture_items(config),
+    };
+    cache.restage(T);
+    cache
 }
 
 #[test]
@@ -68,7 +78,13 @@ fn the_walk_fixtures_give_eight_rows_over_six_fields() {
     let config = builtin_config().unwrap();
     let cache = staged_cache(&config);
 
-    let shown = digest_for(&cache, T, SourceSet::World, &config).expect("a digest");
+    let shown = digest_for(
+        &cache,
+        T,
+        &NewsSources::from_set(SourceSet::World, &config),
+        &config,
+    )
+    .expect("a digest");
     assert_eq!(shown.digest.rows.len(), 8);
     let fields: BTreeSet<Field> = shown.digest.rows.iter().map(|row| row.field).collect();
     assert_eq!(fields.len(), 6, "every field has a row");
@@ -89,4 +105,76 @@ fn the_walk_fixtures_give_eight_rows_over_six_fields() {
         };
         assert_eq!(row.source, expected, "{}", row.title);
     }
+}
+
+#[test]
+fn hacker_news_tab_keeps_the_whole_front_page() {
+    let cache = staged_cache(&builtin_config().unwrap());
+    let rows = &cache.tab_items["hackernews"];
+    assert_eq!(rows.len(), 9);
+    assert!(rows.iter().all(|row| {
+        row.link
+            .starts_with("https://news.ycombinator.com/item?id=")
+    }));
+    for prefix in ["Ask HN", "Show HN"] {
+        assert!(rows.iter().any(|row| row.title.starts_with(prefix)));
+        assert!(!cache.items.iter().any(|row| row.title.starts_with(prefix)));
+    }
+}
+
+#[test]
+fn old_cache_without_tab_items_still_reads() {
+    let cache: Cache = ron::from_str("Cache(attempted_s: {}, fetched_s: {}, items: [])").unwrap();
+    assert!(cache.tab_items.is_empty());
+}
+
+#[test]
+fn merge_keeps_tab_items_of_a_failed_feed() {
+    let config = builtin_config().unwrap();
+    let cache = staged_cache(&config);
+    let original = cache.tab_items["arxiv-quant-ph"].clone();
+    assert!(!original.is_empty());
+    let fetched = [
+        ("arxiv-quant-ph".to_owned(), Err("offline".to_owned())),
+        ("hackernews".to_owned(), Ok((vec![], vec![]))),
+    ];
+    let merged = merge(cache, &fetched, u64::from(T) * DAY_S, &config.select);
+    assert_eq!(merged.tab_items["arxiv-quant-ph"], original);
+    assert!(merged.tab_items["hackernews"].is_empty());
+}
+
+fn assert_preset_matches_old_digest(set: SourceSet) {
+    let config = builtin_config().unwrap();
+    let cache = staged_cache(&config);
+    // Reproduce the old per-feed membership rule independently of the switches.
+    let items: Vec<_> = cache
+        .items
+        .iter()
+        .filter(|item| {
+            let feed = config.feed(&item.feed).unwrap();
+            !feed.needs_written_permission
+                && feed
+                    .sets
+                    .iter()
+                    .any(|base| set == SourceSet::Both || *base == set)
+        })
+        .cloned()
+        .collect();
+    let expected = Shown {
+        digest: select(&items, T, &config.select),
+        age_days: 0,
+    };
+    let sources = NewsSources::from_set(set, &config);
+    assert_eq!(digest_for(&cache, T, &sources, &config), Some(expected));
+}
+
+#[test]
+fn world_preset_digest_matches_the_old_world_digest() {
+    assert_preset_matches_old_digest(SourceSet::World);
+}
+
+#[test]
+fn europe_and_both_presets_match_the_old_digests() {
+    assert_preset_matches_old_digest(SourceSet::Europe);
+    assert_preset_matches_old_digest(SourceSet::Both);
 }
