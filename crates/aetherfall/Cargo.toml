@@ -12,6 +12,8 @@ af_news = { workspace = true }
 af_sim = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 rustls = { workspace = true }
 ureq = { workspace = true }
 gt_playtest = { workspace = true }
@@ -23,6 +25,7 @@ gt_hud = { workspace = true }
 gt_splash = { workspace = true }
 gt_synth = { workspace = true }
 gt_select = { workspace = true }
+gt_stream = { workspace = true }
 
 [dev-dependencies]
 af_cards = { workspace = true, features = ["testkit"] }
