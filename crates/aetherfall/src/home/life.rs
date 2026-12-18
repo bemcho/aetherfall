@@ -27,14 +27,16 @@ const CLOAK_REACH: f32 = 0.28;
 /// How far a dog reaches from its middle, for each metre of shoulder height.
 const DOG_REACH: f32 = 0.8;
 /// The shortest walk between two waits, so a party does not stop twice at close junctions. It is
-/// longer than any companion's lag, so a whole file is on its way before its first row waits.
-const MIN_STAGE_M: f32 = 10.0;
+/// longer than any companion's drawn lag, so a whole file is on its way before its first row waits:
+/// `table.ron` is refused when `LifeRules::lag_m` is not shorter.
+pub const MIN_STAGE_M: f32 = 10.0;
 /// The most of its pace a companion loses, however short the stage it falls behind on.
 const MAX_LAG_SHARE: f32 = 0.2;
 /// The part of a game that a player spends running out, and again running back.
 const PLAY_RUN_SHARE: f32 = 0.125;
-/// The most of its play circle a party's ring takes, so its players always have room to run out.
-/// Drawn people are far wider than the streets and the plaza's spots allow a full ring for.
+/// The most of the true-size play circle a party's ring takes. Drawn people are far wider than the
+/// streets and the plaza's spots allow a full ring for, so they stand close (the accepted overlap in
+/// the tests).
 const RING_ROOM_SHARE: f32 = 0.8;
 
 /// Set from the walker's slot for one Home visit, and never reused in it.
@@ -158,7 +160,8 @@ pub struct LifeRules {
     pub trips: TripRules,
     pub activities: ActivityRules,
     pub talk: TalkRules,
-    /// The play circle's width: players keep within it of each other. Map metres, like the plaza.
+    /// The play circle's width at true size, in metres: players keep within it of each other. It is
+    /// drawn `people_scale` times as wide; a party's ring keeps within its true size.
     pub child_near_m: u16,
     /// How far from the plaza's edge play keeps.
     pub play_margin_m: u16,
@@ -235,9 +238,22 @@ impl LifeRules {
         true_cm * self.people_scale as f32 / 100.0
     }
 
-    /// A player's circle: any two players on it are at most `child_near_m` apart.
+    /// How far a companion falls behind before a junction, as drawn.
+    pub fn lag_m(&self) -> f32 {
+        self.drawn_m(f32::from(self.trips.lag_cm))
+    }
+
+    /// The radius of the circle players run round, as drawn: any two players on it are at most
+    /// `child_near_m` apart at true size.
     fn play_radius_m(&self) -> f32 {
-        f32::from(self.child_near_m) * 0.5
+        self.drawn_m(f32::from(self.child_near_m) * 100.0) * 0.5
+    }
+
+    /// How far from its middle a party's ring may reach: within the true-size play circle. Spots
+    /// that far apart fit every party in the plaza, and a ring that small keeps its seats off the
+    /// places and the hall crews' loops round a stop.
+    fn ring_room_m(&self) -> f32 {
+        f32::from(self.child_near_m) * 0.5 * RING_ROOM_SHARE
     }
 }
 
@@ -381,19 +397,31 @@ fn body_of(id: WalkerId, role: Role) -> Option<Body> {
     }
 }
 
+/// How wide and deep, front to back, a body `height_m` tall of `breadth` is drawn for each unit of
+/// its one-unit figure. The one place a build widens a body.
+fn drawn_depth_m(height_m: f32, breadth: f32) -> f32 {
+    height_m * breadth
+}
+
 /// How far a body of `role`, `height_m` and `breadth` reaches from its middle.
 fn reach_m(role: Role, height_m: f32, breadth: f32) -> f32 {
     let for_each_metre = match role {
         Role::Adult | Role::Child => CLOAK_REACH,
         Role::Dog => DOG_REACH,
     };
-    height_m * for_each_metre * breadth
+    drawn_depth_m(height_m, breadth) * for_each_metre
 }
 
 impl Walker {
     /// How far the drawn body reaches from its middle, its build included.
     pub fn reach_m(&self) -> f32 {
         reach_m(self.role, self.height_m, self.breadth)
+    }
+
+    /// How wide and deep the drawn body is: its height times its build. The figure is scaled by it
+    /// across and front to back, and its steps are as much longer.
+    pub fn drawn_depth_m(&self) -> f32 {
+        drawn_depth_m(self.height_m, self.breadth)
     }
 }
 
@@ -681,16 +709,17 @@ fn heading(from: Point, to: Point) -> Option<Point> {
     (length > f32::EPSILON).then(|| [0, 1].map(|axis| (to[axis] - from[axis]) / length))
 }
 
-/// The middles of the plaza's play circles, the nearest to its centre first. Each circle keeps
-/// clear of the others, the plaza's edge, the lanes and the gate.
+/// The middles of the plaza's spots, the nearest to its centre first. Each spot's ring keeps clear
+/// of the others' rings, and its drawn play circle of the plaza's edge, the lanes and the gate.
+/// Neighbouring play circles overlap (the accepted overlap in the tests).
 pub fn play_spots(table: &TableLayout, streets: &Streets) -> Vec<Point> {
     let rules = &table.walkers.life;
     let plaza = &table.town_anchors.plaza;
     let centre = map_point(plaza.centre_m);
-    let reach_m = rules.play_radius_m();
-    let room_m = plaza.radius_m as f32 - f32::from(rules.play_margin_m) - reach_m;
-    let off_lane_m = streets.half_width_m + f32::from(rules.play_clear_m) + reach_m;
-    let pitch_m = reach_m * 2.0 + 1.0;
+    let circle_m = rules.play_radius_m();
+    let room_m = plaza.radius_m as f32 - f32::from(rules.play_margin_m) - circle_m;
+    let off_lane_m = streets.half_width_m + f32::from(rules.play_clear_m) + circle_m;
+    let pitch_m = rules.ring_room_m() * 2.0 + 1.0;
     let row_pitch_m = pitch_m * 0.75_f32.sqrt();
     let rows = (room_m / row_pitch_m).max(0.0) as i16 + 1;
 
@@ -727,16 +756,6 @@ impl Town {
             rules: table.walkers.life.clone(),
             pace_m_s: table.walkers.speed_m_s(),
         }
-    }
-
-    fn lag_m(&self) -> f32 {
-        self.rules.drawn_m(f32::from(self.rules.trips.lag_cm))
-    }
-
-    /// How far from its middle a party's ring may reach: within the play circle every stop keeps
-    /// clear, so it stays on the lane, in the plaza and out of the places.
-    fn ring_room_m(&self) -> f32 {
-        self.rules.play_radius_m() * RING_ROOM_SHARE
     }
 
     /// How often a trip ends at `stop`, before its distance counts.
@@ -1289,7 +1308,7 @@ impl Planner<'_> {
             .collect();
         let abreast = MAX_ABREAST - draw.on(Topic::Abreast).below(2);
         let lane_m = self.town.streets.half_width_m;
-        let rows = formation(&reaches_m, lane_m, abreast, self.town.lag_m());
+        let rows = formation(&reaches_m, lane_m, abreast, self.town.rules.lag_m());
         let mut slots: Vec<(usize, Slot)> = in_rows.into_iter().zip(rows).collect();
         slots.sort_by_key(|&(seat, _)| seat);
         slots.into_iter().map(|(_, slot)| slot).collect()
@@ -1325,7 +1344,7 @@ impl Planner<'_> {
         let arrives_s: Vec<f32> = (0..self.band.companions.len())
             .map(|seat| {
                 let lag_m = if self.band.companions.len() > 1 {
-                    lags.nth(seat as u64).unit() * self.town.lag_m()
+                    lags.nth(seat as u64).unit() * self.town.rules.lag_m()
                 } else {
                     0.0
                 };
@@ -1394,7 +1413,7 @@ impl StreetLife {
                 .map(|&member| &residents[member].walker)
                 .collect();
             let spot = town.spots[index % town.spots.len()];
-            let band = Band::of(&walkers, spot, town.ring_room_m());
+            let band = Band::of(&walkers, spot, town.rules.ring_room_m());
             parties.push(Party::new(&town, band));
         }
         Self {
@@ -1456,8 +1475,8 @@ mod tests {
 
     use super::*;
     use crate::home::{
-        crowd::{Block, off_path_m},
-        layout::builtin_table,
+        crowd::{Block, CLEARANCE_M, off_path_m},
+        layout::{Place, builtin_table},
     };
 
     /// The Home walk clock through the first five minutes of a visit, twice a second.
@@ -1611,7 +1630,7 @@ mod tests {
             (drawn_pace_m_s - 1.4 * 4.0).abs() < 1e-5,
             "{drawn_pace_m_s}"
         );
-        assert!((life().town.lag_m() - 0.6 * 4.0).abs() < 1e-5);
+        assert!((life().town.rules.lag_m() - 0.6 * 4.0).abs() < 1e-5);
     }
 
     #[test]
@@ -1837,7 +1856,7 @@ mod tests {
     #[test]
     fn companions_stay_together_through_a_trip_and_into_the_next() {
         let mut life = life();
-        let lag_m = life.town.lag_m();
+        let lag_m = life.town.rules.lag_m();
         let mut trips = BTreeSet::new();
         for clock_s in five_minutes().map(|clock_s| clock_s * 2.0) {
             life.advance(clock_s);
@@ -1999,18 +2018,29 @@ mod tests {
     /// the smallest.
     fn reaches_m(rules: &LifeRules) -> [f32; 5] {
         let heights = &rules.heights;
-        let body = |role: Role, cm: u16, end: usize| {
-            let breadth = breadth_range(role, rules)[end];
+        let drawn = |role: Role, cm: u16, breadth: f32| {
             reach_m(role, rules.drawn_m(f32::from(cm)), breadth)
         };
-        let (narrowest, widest) = (0, 1);
+        let narrowest = |role: Role, cm: u16| {
+            let [breadth, _] = breadth_range(role, rules);
+            drawn(role, cm, breadth)
+        };
+        let widest = |role: Role, cm: u16| {
+            let [_, breadth] = breadth_range(role, rules);
+            drawn(role, cm, breadth)
+        };
         [
-            body(Role::Adult, heights.adult_cm[1], widest),
-            body(Role::Child, heights.child_cm[0], narrowest),
-            body(Role::Dog, heights.dog_cm[1], widest),
-            body(Role::Adult, heights.adult_cm[0], narrowest),
-            body(Role::Dog, heights.dog_cm[0], narrowest),
+            widest(Role::Adult, heights.adult_cm[1]),
+            narrowest(Role::Child, heights.child_cm[0]),
+            widest(Role::Dog, heights.dog_cm[1]),
+            narrowest(Role::Adult, heights.adult_cm[0]),
+            narrowest(Role::Dog, heights.dog_cm[0]),
         ]
+    }
+
+    /// The widest any body `rules` draw reaches from its middle.
+    fn widest_reach_m(rules: &LifeRules) -> f32 {
+        reaches_m(rules).into_iter().fold(0.0, f32::max)
     }
 
     /// A body's centre and its reach.
@@ -2024,10 +2054,7 @@ mod tests {
         mut meet: impl FnMut(&[Point], &[Slot], &[Placed], &[Placed]),
     ) {
         let streets = Streets::of(&builtin_table());
-        let (reaches_m, lag_m) = (
-            reaches_m(rules),
-            rules.drawn_m(f32::from(rules.trips.lag_cm)),
-        );
+        let (reaches_m, lag_m) = (reaches_m(rules), rules.lag_m());
         let file =
             |reaches_m: &[f32]| formation(reaches_m, streets.half_width_m, MAX_ABREAST, lag_m);
         for lane in streets.lanes.iter().filter(|lane| lane.length_m() > 50.0) {
@@ -2056,14 +2083,41 @@ mod tests {
             .collect()
     }
 
+    // The accepted overlap. Owner 2026-12-18 14:03, "ok lets make people taller x4": people are
+    // drawn four times their true size and the city keeps its size. Until the owner decides
+    // whether the streets and the stops widen, drawn bodies overlap one another and the buildings
+    // by at most these worst cases, each worked out from the rules. The widest body is the tallest
+    // adult of the broadest build, 12 m x 0.28 x 1.35 = 4.54 m from its middle.
+    // - Oncoming files on a street walk their lane centres 3 m apart, so two bodies overlap by up
+    //   to 2 x 4.54 - 3 = 6.1 m, and a cloak reaches 4.54 - 3.5 = 1.0 m into a building face 3.5 m
+    //   from the street's middle.
+    // - Seats at a stop: a ring keeps within 2 m of its middle, so in a party of ten (five people,
+    //   each with their household's dog) the nearest seats are 2 x 2 m x sin(18 deg) = 1.24 m apart
+    //   and two of the widest bodies overlap by up to 9.07 - 1.24 = 7.8 m.
+    // - A cloak into a building face at a street end: the stop stands half a street and its
+    //   clearance, 3.5 m, from every place, and a seat up to 2 m from the stop, so a cloak reaches
+    //   up to 4.54 + 2 - 3.5 = 3.0 m into the face.
+    // - A crew passing a hall stop: the stop stands 3.5 m outside the crew's loop and a seat up to
+    //   2 m from the stop, so a visitor and a crew member overlap by up to 9.07 - 1.5 = 7.6 m.
+    // - Play circles in the plaza: spots 5 m apart and circles drawn 20 m across, so the players
+    //   of two neighbouring parties that play at once run through each other's circles.
+    // The tests below hold each worst case to these numbers, so none grows unnoticed.
+
+    /// The accepted worst overlap of two bodies in oncoming files.
+    const ACCEPTED_ONCOMING_OVERLAP_M: f32 = 6.1;
+    /// The accepted worst overlap of two companions on their seats at a stop.
+    const ACCEPTED_SEAT_OVERLAP_M: f32 = 7.9;
+    /// The accepted worst depth of a cloak in a building face at a stop.
+    const ACCEPTED_INTO_A_FACE_AT_A_STOP_M: f32 = 3.1;
+    /// The accepted worst overlap of a visitor at a hall stop and a crew member on its loop.
+    const ACCEPTED_CREW_OVERLAP_AT_A_HALL_STOP_M: f32 = 7.6;
+    /// The most companions a party has: five people, each with their household's dog.
+    const MOST_COMPANIONS: usize = MAX_GROUP * 2;
+
     #[test]
     fn oncoming_drawn_files_keep_to_their_lane_centres_and_never_cross_the_streets_middle() {
-        // Owner 2026-12-18 14:03: people x4, and the city keeps its size. No two drawn bodies
-        // (1.7 to 9.1 m wide with their builds) fit side by side in a 3 m lane, so every party
-        // walks one file on its lane's centre line. Accepted until the owner decides whether the streets widen: oncoming files
-        // overlap by up to their two drawn reaches added less the 3 m between the lane centres,
-        // and a cloak reaches into a building face by up to its drawn reach less the 3.5 m from
-        // the street's middle to the faces.
+        // No two drawn bodies (3 to 9.1 m wide with their builds) fit side by side in a 3 m lane,
+        // so every party walks one file on its lane's centre line (the accepted overlap above).
         let rules = builtin_table().walkers.life;
         let lane_centre_m = Streets::of(&builtin_table()).half_width_m * 0.5;
         oncoming_groups(&rules, |middle, slots, us, them| {
@@ -2077,11 +2131,15 @@ mod tests {
                     "{at:?} is {off_m} m off the middle"
                 );
             }
-            for (&(a, _), &(b, _)) in us.iter().flat_map(|a| them.iter().map(move |b| (a, b))) {
+            for (&(a, reach_a), &(b, reach_b)) in
+                us.iter().flat_map(|a| them.iter().map(move |b| (a, b)))
+            {
                 assert!(
                     distance(a, b) >= lane_centre_m * 2.0 - 0.01,
                     "{a:?} meets {b:?}"
                 );
+                let overlap_m = reach_a + reach_b - distance(a, b);
+                assert!(overlap_m <= ACCEPTED_ONCOMING_OVERLAP_M, "{overlap_m} m");
             }
         });
     }
@@ -2097,6 +2155,121 @@ mod tests {
                 assert!(distance(a, b) >= reach_a + reach_b, "{a:?} meets {b:?}");
             }
         });
+    }
+
+    /// Where each companion of `party` sits in its ring round `centre`, and its reach.
+    fn seated_round(party: &Party, centre: Point) -> Vec<Placed> {
+        let ring = party.band.ring;
+        let companions = party.band.companions.iter().enumerate();
+        companions
+            .map(|(seat, companion)| (ring.seat_at(centre, seat), companion.reach_m))
+            .collect()
+    }
+
+    /// Every party seated round every stop of the kinds given.
+    fn seated_at_stops(life: &StreetLife, kinds: &[StopKind]) -> Vec<Placed> {
+        let streets = &life.town.streets;
+        let stops = streets
+            .stops
+            .iter()
+            .filter(|stop| kinds.contains(&stop.kind));
+        let centres: Vec<Point> = stops.map(|stop| streets.nodes[stop.node]).collect();
+        centres
+            .iter()
+            .flat_map(|&centre| {
+                let parties = life.parties.iter();
+                parties.flat_map(move |party| seated_round(party, centre))
+            })
+            .collect()
+    }
+
+    /// How far a stop stands from every place and from a hall crew's loop: half a street and its
+    /// clearance.
+    fn stop_clearance_m(streets: &Streets) -> f32 {
+        streets.half_width_m + CLEARANCE_M
+    }
+
+    #[test]
+    fn seated_companions_overlap_at_most_by_the_accepted_worst_case() {
+        let life = life();
+        let rules = &life.town.rules;
+        let nearest_seats_m =
+            2.0 * rules.ring_room_m() * (TAU * 0.5 / MOST_COMPANIONS as f32).sin();
+        let worst_m = widest_reach_m(rules) * 2.0 - nearest_seats_m;
+        assert!(worst_m <= ACCEPTED_SEAT_OVERLAP_M, "{worst_m} m");
+        let mut deepest_m = f32::NEG_INFINITY;
+        for party in &life.parties {
+            assert!(party.band.companions.len() <= MOST_COMPANIONS);
+            let seated = seated_round(party, [0.0, 0.0]);
+            for (index, &(a, reach_a)) in seated.iter().enumerate() {
+                for &(b, reach_b) in &seated[index + 1..] {
+                    deepest_m = deepest_m.max(reach_a + reach_b - distance(a, b));
+                }
+            }
+        }
+        assert!(
+            deepest_m <= worst_m + 1e-3,
+            "{deepest_m} m, worst {worst_m} m"
+        );
+    }
+
+    #[test]
+    fn a_seated_cloak_reaches_into_a_building_face_at_most_by_the_accepted_worst_case() {
+        let table = builtin_table();
+        let life = life();
+        let rules = &life.town.rules;
+        let worst_m =
+            widest_reach_m(rules) + rules.ring_room_m() - stop_clearance_m(&life.town.streets);
+        assert!(worst_m <= ACCEPTED_INTO_A_FACE_AT_A_STOP_M, "{worst_m} m");
+        let faces: Vec<Block> = table.places.iter().map(Block::under).collect();
+        let seated = seated_at_stops(&life, &[StopKind::StreetEnd, StopKind::Hall]);
+        assert!(!seated.is_empty());
+        let deepest_m = seated
+            .into_iter()
+            .map(|(at, reach_m)| {
+                let nearest_m = faces.iter().map(|face| face.outside_m(at));
+                reach_m - nearest_m.fold(f32::INFINITY, f32::min)
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            deepest_m <= worst_m + 1e-3,
+            "{deepest_m} m, worst {worst_m} m"
+        );
+    }
+
+    #[test]
+    fn a_visitor_at_a_hall_stop_and_a_passing_crew_overlap_at_most_by_the_accepted_worst_case() {
+        let table = builtin_table();
+        let life = life();
+        let rules = &life.town.rules;
+        // Hall crews are adults of the street adults' heights and builds.
+        let widest_m = widest_reach_m(rules);
+        let seat_to_loop_m = stop_clearance_m(&life.town.streets) - rules.ring_room_m();
+        let worst_m = widest_m * 2.0 - seat_to_loop_m;
+        assert!(
+            worst_m <= ACCEPTED_CREW_OVERLAP_AT_A_HALL_STOP_M,
+            "{worst_m} m"
+        );
+        let offset_m = table.walkers.hall_loop_offset_m as f32;
+        let loops: Vec<Block> = table
+            .places
+            .iter()
+            .filter(|place| matches!(place.place, Place::BenchHall(_)))
+            .map(|hall| Block::hall_loop(hall, offset_m))
+            .collect();
+        let seated = seated_at_stops(&life, &[StopKind::Hall]);
+        assert!(!loops.is_empty() && !seated.is_empty());
+        let deepest_m = seated
+            .into_iter()
+            .map(|(at, reach_m)| {
+                let to_loop_m = loops.iter().map(|hall_loop| hall_loop.outside_m(at));
+                reach_m + widest_m - to_loop_m.fold(f32::INFINITY, f32::min)
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            deepest_m <= worst_m + 1e-3,
+            "{deepest_m} m, worst {worst_m} m"
+        );
     }
 
     #[test]
@@ -2217,9 +2390,9 @@ mod tests {
     }
 
     #[test]
-    fn children_stay_near_the_middle_of_their_group() {
+    fn children_stay_within_half_their_partys_file_of_its_middle() {
         let mut life = life();
-        let lag_m = life.town.lag_m();
+        let lag_m = life.town.rules.lag_m();
         let children: Vec<WalkerId> = life
             .walkers()
             .filter(|walker| walker.role == Role::Child)
@@ -2347,6 +2520,32 @@ mod tests {
             }
         }
         assert!(playing.into_iter().eq(["Child", "Dog"]));
+    }
+
+    #[test]
+    fn players_run_round_a_circle_drawn_people_scale_times_its_true_size() {
+        let drawn = builtin_table().walkers.life;
+        let true_size = true_size_rules();
+        let radius_m = drawn.play_radius_m();
+        assert!((true_size.play_radius_m() - f32::from(drawn.child_near_m) * 0.5).abs() < 1e-4);
+        let scaled_m = true_size.play_radius_m() * drawn.people_scale as f32;
+        assert!((radius_m - scaled_m).abs() < 1e-4, "{radius_m} m");
+        let mut life = life();
+        let mut on_the_circle = 0;
+        for clock_s in five_minutes().map(|clock_s| clock_s * 2.0) {
+            life.advance(clock_s);
+            for (party, moments) in party_moments(&life, clock_s) {
+                let playing = moments
+                    .iter()
+                    .filter(|moment| moment.state.activity == Activity::Play);
+                for moment in playing {
+                    let from_middle_m = distance(moment.at, party.trip.centre);
+                    assert!(from_middle_m <= radius_m + 0.01, "{moment:?}");
+                    on_the_circle += usize::from((from_middle_m - radius_m).abs() < 0.01);
+                }
+            }
+        }
+        assert!(on_the_circle > 0);
     }
 
     #[test]

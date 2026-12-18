@@ -17,7 +17,7 @@ use std::{
 use super::{
     crowd::{Streets, TICKS_PER_PHASE, WalkerRules},
     ground::StreetGrid,
-    walkers::life::{LifeRules, play_spots},
+    walkers::life::{LifeRules, MIN_STAGE_M, play_spots},
 };
 use crate::{camera, pick::DeckRect};
 
@@ -820,6 +820,15 @@ impl TableLayout {
         }
         if life.child_near_m == 0 {
             return Err(table_error("walkers.life.child_near_m", "must be positive"));
+        }
+        if life.lag_m() >= MIN_STAGE_M {
+            return Err(table_error(
+                "walkers.life.trips.lag_cm",
+                format!(
+                    "times walkers.life.people_scale must stay under the shortest stage, \
+                     {MIN_STAGE_M} m, so a whole file is on its way before its first row waits"
+                ),
+            ));
         }
         let [slim, usual, broad] = build_pm.in_order();
         if slim[1] > usual[0] || usual[1] > broad[0] {
@@ -2446,6 +2455,9 @@ mod tests {
             ("turn_s: (2, 6)", "turn_s: (0, 6)", "talk.turn_s"),
             ("silence_pm: 250", "silence_pm: 1001", "talk.silence_pm"),
             ("child_near_m: 5", "child_near_m: 0", "child_near_m"),
+            // 10 m and 10.2 m of drawn lag: not under the 10 m shortest stage.
+            ("lag_cm: 60", "lag_cm: 250", "trips.lag_cm"),
+            ("people_scale: 4", "people_scale: 17", "trips.lag_cm"),
         ] {
             let error = refusal_of(original, replacement);
             assert!(

@@ -19,7 +19,7 @@ pub(super) const TICKS_PER_PHASE: HomeTick = TICKS_PER_DAY / 4;
 const WHOLE_CROWD_PM: u32 = 1_000;
 
 /// How far a lane's edge keeps from a Place's walls, and a visitor's stop from a hall crew's loop.
-const CLEARANCE_M: f32 = 0.5;
+pub(super) const CLEARANCE_M: f32 = 0.5;
 /// How far inside the plaza its gate stands: far enough that a party turns in and turns again
 /// without its inner file doubling back.
 const PLAZA_GATE_M: f32 = 8.0;
@@ -388,7 +388,7 @@ fn spurs(table: &TableLayout, segments: &[[Point; 2]], keep_off_m: f32) -> Vec<S
         .iter()
         .filter(|place| matches!(place.place, Place::BenchHall(_)))
         .map(|hall| {
-            let hall_loop = Block::under(hall).grown([loop_offset_m; 2]);
+            let hall_loop = Block::hall_loop(hall, loop_offset_m);
             let (street, approach) = nearest_to_block(segments, &hall_loop);
             Spur {
                 from: street,
@@ -491,6 +491,11 @@ impl Block {
         centred.grown([width, depth].map(|side| side as f32 * 0.5))
     }
 
+    /// The ground inside a Bench hall crew's loop, which runs `offset_m` outside the hall's walls.
+    pub fn hall_loop(hall: &PlaceBox, offset_m: f32) -> Self {
+        Self::under(hall).grown([offset_m; 2])
+    }
+
     /// The strip of pavement along a segment that runs due east or due south.
     fn strip(&[a, b]: &[Point; 2], half_width_m: f32) -> Self {
         let middle_line = Self {
@@ -518,7 +523,8 @@ impl Block {
         (0..2).all(|axis| self.min[axis] < point[axis] && point[axis] < self.max[axis])
     }
 
-    fn outside_m(&self, point: Point) -> f32 {
+    /// How far `point` is outside the block: 0 inside it.
+    pub fn outside_m(&self, point: Point) -> f32 {
         let [east, south] = [0, 1].map(|axis| {
             (self.min[axis] - point[axis])
                 .max(point[axis] - self.max[axis])

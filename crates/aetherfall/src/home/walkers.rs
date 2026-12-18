@@ -283,11 +283,11 @@ fn shown_if(shown: bool) -> Visibility {
     }
 }
 
-/// A figure one unit tall scaled to its walker: its height up, and its build times that across and
-/// front to back.
+/// A figure one unit tall scaled to its walker: its height up, and its drawn depth across and front
+/// to back.
 fn figure_scale(walker: &Walker) -> Vec3 {
-    let across = walker.height_m * walker.breadth;
-    Vec3::new(across, walker.height_m, across)
+    let depth = walker.drawn_depth_m();
+    Vec3::new(depth, walker.height_m, depth)
 }
 
 /// A walker's transform with its feet at a map point.
@@ -743,7 +743,7 @@ mod tests {
 
     #[test]
     fn every_walker_keeps_its_height_and_build_through_a_save_and_a_reload() {
-        let scratch = Scratch::new("walker-heights-reload");
+        let scratch = Scratch::new("walker-bodies-reload");
         let mut app = day_one_app();
         set_speed(&mut app, HomeSpeed::One);
         reach_tick(&mut app, 30);

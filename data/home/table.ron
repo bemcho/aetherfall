@@ -166,7 +166,7 @@
                 gap_s: (1, 2),   // quiet after the longest turn
                 silence_pm: 250, // turns nobody takes
             ),
-            child_near_m: 5,     // the play circle's width, in map metres like the plaza; parties' rings stay inside it, so drawn people stand close
+            child_near_m: 5,     // the play circle's width at true size, in metres; drawn people_scale times as wide (20 m), and parties' rings keep within its true size, so drawn people stand close
             play_margin_m: 4,    // from the plaza's edge
             play_clear_m: 2,     // from the lanes and the plaza's gate
         ),
