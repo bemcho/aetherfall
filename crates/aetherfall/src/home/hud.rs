@@ -1517,14 +1517,18 @@ fn fit_windows(mut commands: Commands, edges: Res<widgets::HudEdges>, mut window
     }
 }
 
+type StackBelowBoard<'w, 's> = Query<
+    'w,
+    's,
+    (&'static ComputedUiRenderTargetInfo, &'static mut Node),
+    (With<StackPanel>, Without<BoardPanel>),
+>;
+
 /// Leave the Proved link clear until the player places either window by hand.
 fn place_stack_below_board(
     edges: Res<widgets::HudEdges>,
     board: Query<(&Node, &ComputedNode), With<BoardPanel>>,
-    mut stack: Query<
-        (&ComputedUiRenderTargetInfo, &mut Node),
-        (With<StackPanel>, Without<BoardPanel>),
-    >,
+    mut stack: StackBelowBoard,
 ) {
     let (Ok((board, size)), Ok((screen, mut stack))) = (board.single(), stack.single_mut()) else {
         return;
