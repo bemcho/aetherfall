@@ -117,11 +117,11 @@ use self::{
 #[cfg(test)]
 use crate::tests::Scratch;
 
-const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle · L Names\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
 const LIVE_TO_BATTLE: &str =
     "F1 Hide UI · F2 Districts · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
-const PREVIEW_TO_HOME: &str = "F2 Districts · F3 Back to live Home · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+const PREVIEW_TO_HOME: &str = "F2 Districts · F3 Back to live Home · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle · L Names\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
@@ -306,6 +306,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::glow::add_glow(app);
     art::surface::add(app);
     art::city::add(app);
+    art::city::add_names(app);
     steam::add(app);
 }
 
