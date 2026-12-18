@@ -47,6 +47,7 @@ const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
 // Space below the squad centre for both selection rings at tactical zooms.
 const READOUT_RING_CLEARANCE_PX: f32 = 18.0;
 const PING_SIZE: f32 = 24.0;
+const TRACER_WIDTH_PX: f32 = 2.0;
 const TRACER_SHOWN_S: f32 = 0.15;
 
 #[derive(Component)]
@@ -245,7 +246,11 @@ type ReadoutOverlayQuery<'w, 's> = Query<
         &'static mut Node,
         &'static mut Visibility,
     ),
-    (Without<PingView>, Without<TracerView>),
+    (
+        Without<PingView>,
+        Without<TracerView>,
+        Without<gt_hud::FrameRateReadout>,
+    ),
 >;
 type PingOverlayQuery<'w, 's> = Query<
     'w,
@@ -256,7 +261,12 @@ type PingOverlayQuery<'w, 's> = Query<
         &'static mut UiTransform,
         &'static mut Visibility,
     ),
-    (With<PingView>, Without<ReadoutView>, Without<TracerView>),
+    (
+        With<PingView>,
+        Without<ReadoutView>,
+        Without<TracerView>,
+        Without<gt_hud::FrameRateReadout>,
+    ),
 >;
 type TracerOverlayQuery<'w, 's> = Query<
     'w,
@@ -267,7 +277,11 @@ type TracerOverlayQuery<'w, 's> = Query<
         &'static mut UiTransform,
         &'static mut Visibility,
     ),
-    (Without<ReadoutView>, Without<PingView>),
+    (
+        Without<ReadoutView>,
+        Without<PingView>,
+        Without<gt_hud::FrameRateReadout>,
+    ),
 >;
 
 #[derive(SystemParam)]
@@ -658,7 +672,7 @@ fn read_combat_events(
                     },
                     Node {
                         position_type: PositionType::Absolute,
-                        height: Val::Px(2.0),
+                        height: Val::Px(TRACER_WIDTH_PX),
                         ..default()
                     },
                     BackgroundColor(if shooter.seat == game.human {
@@ -789,11 +803,12 @@ fn project_overlays(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
     (game, clock): (Res<Match>, Res<Time<Virtual>>),
-    rings: SelectionRings,
+    (rings, frame_rate): (SelectionRings, crate::frame_rate::Readout),
     (mut readouts, mut bounds): (ReadoutOverlayQuery, ResMut<ReadoutBounds>),
     mut pings: PingOverlayQuery,
     mut tracers: TracerOverlayQuery,
 ) {
+    let frame_rate = crate::frame_rate::visible_bounds(&frame_rate);
     let camera = cameras
         .single()
         .ok()
@@ -817,7 +832,8 @@ fn project_overlays(
     if let Some((camera, eye, viewport)) = camera
         && !rows.is_empty()
     {
-        let occupied = rings.projected_bounds(camera, eye, viewport, scale);
+        let mut occupied = rings.projected_bounds(camera, eye, viewport, scale);
+        occupied.extend(frame_rate);
         bounds.0 = layout_readouts(
             &mut rows,
             &rings.selection.0,
@@ -847,11 +863,13 @@ fn project_overlays(
             if !point.is_finite() {
                 return None;
             }
-            Some(Vec2::from_array(readout::clamp_to_view(
+            let centre = Vec2::from_array(readout::clamp_to_view(
                 point.to_array(),
                 size.to_array(),
                 PING_SIZE * 0.5,
-            )))
+            ));
+            let ping = Rect::from_center_size(centre, Vec2::splat(PING_SIZE));
+            Some(centre + crate::frame_rate::readout_shift(ping, frame_rate))
         });
         if let Some(point) = position {
             node.left = Val::Px(point.x);
@@ -872,7 +890,7 @@ fn project_overlays(
         let line = camera.and_then(|(camera, transform, viewport)| {
             let from = camera.world_to_viewport(transform, tracer.from).ok()? - viewport.min;
             let to = camera.world_to_viewport(transform, tracer.to).ok()? - viewport.min;
-            Some((from / scale, to / scale))
+            visible_tracer(from / scale, to / scale, frame_rate)
         });
         if let Some((from, to)) = line {
             let delta = to - from;
@@ -885,6 +903,28 @@ fn project_overlays(
         } else {
             visibility.set_if_neq(Visibility::Hidden);
         }
+    }
+}
+
+// Keep the longer uninterrupted part of a tracer on its original line of fire.
+fn visible_tracer(from: Vec2, to: Vec2, readout: Option<Rect>) -> Option<(Vec2, Vec2)> {
+    let Some(line) = readout else {
+        return Some((from, to));
+    };
+    let (direction, length) = Dir2::new_and_length(to - from).ok()?;
+    let obstacle = Aabb2d::new(
+        line.center(),
+        line.half_size() + Vec2::splat(TRACER_WIDTH_PX * 0.5),
+    );
+    let Some(start) = RayCast2d::new(from, direction, length).aabb_intersection_at(&obstacle)
+    else {
+        return Some((from, to));
+    };
+    let end = RayCast2d::new(to, -direction, length).aabb_intersection_at(&obstacle)?;
+    if start > end {
+        Some((from, from + direction * start))
+    } else {
+        (end > 0.0).then_some((to - direction * end, to))
     }
 }
 
@@ -905,12 +945,12 @@ fn layout_readouts(
             occupied.push(Rect::from_center_size(point, Vec2::splat(diameter)));
         }
     }
-    // Expand rings by the opposite edge of the shadow so we can still clamp
+    // Expand obstacles by the opposite edge of the shadow so we can still clamp
     // the face to the viewport and pack neighbouring chips face to face.
     let (before, after) = readout_shadow_extents();
-    for ring in &mut occupied {
-        ring.min -= after;
-        ring.max += before;
+    for obstacle in &mut occupied {
+        obstacle.min -= after;
+        obstacle.max += before;
     }
     let mut painted = Vec::with_capacity(rows.len());
     for (id, _, point) in rows {
@@ -1419,14 +1459,9 @@ fn project_world_text(
     }
 }
 
-fn countdown_position(mut top: Vec2, size: Vec2, frame_rate: Option<Rect>) -> Vec2 {
+fn countdown_position(top: Vec2, size: Vec2, frame_rate: Option<Rect>) -> Vec2 {
     let badge = Rect::from_center_size(top + Vec2::Y * size.y * 0.5, size);
-    if let Some(line) = frame_rate
-        && !badge.intersect(line).is_empty()
-    {
-        top.y = crate::frame_rate::BELOW_READOUT_PX;
-    }
-    top
+    top + crate::frame_rate::readout_shift(badge, frame_rate)
 }
 
 fn painted_hud_bounds(
@@ -2470,6 +2505,107 @@ mod tests {
         advance(&mut app, 4_488);
         assert_eq!(text_of::<IslandLabel>(&mut app).len(), 6);
         assert!(text_of::<FloodBadge>(&mut app).is_empty());
+    }
+
+    fn corner_overlays(scratch: &Scratch) -> (App, Entity, Rect) {
+        let size = UVec2::new(1280, 720);
+        let mut app = vigil_app(scratch, size, 1.0);
+        app.update();
+        let (readout, line) =
+            crate::frame_rate::tests::measure_readout(app.world_mut(), size.as_vec2(), 1.0);
+        (app, readout, line)
+    }
+
+    fn overlay_point(world: &mut World, x: f32, y: f32) -> Vec3 {
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        camera
+            .viewport_to_world(eye, Vec2::new(x, y))
+            .unwrap()
+            .get_point(500.0)
+    }
+
+    #[test]
+    fn neighbouring_squad_chips_avoid_only_a_visible_frame_rate() {
+        let scratch = Scratch::new("frame-rate-squad-chips");
+        let (mut app, readout, line) = corner_overlays(&scratch);
+        let world = app.world_mut();
+        let first = overlay_point(world, 1220.0, 4.0);
+        let second = overlay_point(world, 1220.0, 1.0);
+        let (root, mut anchor) = world
+            .query_filtered::<(Entity, &mut OverlayAnchor), With<ReadoutView>>()
+            .single_mut(world)
+            .unwrap();
+        anchor.0 = first;
+        let neighbour = world
+            .spawn((
+                ReadoutView(SquadId(2)),
+                OverlayAnchor(second),
+                Node::default(),
+                Visibility::Inherited,
+            ))
+            .id();
+        let mut chips = |visibility| {
+            world.entity_mut(readout).insert(visibility);
+            world.run_system_once(project_overlays).unwrap();
+            [root, neighbour].map(|entity| {
+                assert_eq!(
+                    world.get::<Visibility>(entity),
+                    Some(&Visibility::Inherited)
+                );
+                projected_chip(world.get::<Node>(entity).unwrap())
+            })
+        };
+        let hidden = chips(Visibility::Hidden);
+        assert!(hidden[0].min.abs_diff_eq(Vec2::new(1188.0, 43.0), 0.01));
+        assert!(hidden[1].min.abs_diff_eq(Vec2::new(1188.0, 12.0), 0.01));
+        let shown = chips(Visibility::Inherited);
+        assert!(shown.iter().all(|chip| chip.intersect(line).is_empty()));
+        assert!(shown[0].intersect(shown[1]).is_empty());
+    }
+
+    #[test]
+    fn upper_right_ping_clears_only_a_visible_frame_rate_after_clamping() {
+        let scratch = Scratch::new("frame-rate-ping");
+        let (mut app, readout, line) = corner_overlays(&scratch);
+        let world = app.world_mut();
+        let target = overlay_point(world, 1300.0, -20.0);
+        let ping = world
+            .spawn((
+                PingView(Target::Squad(SquadId(1))),
+                OverlayAnchor(target),
+                Node::default(),
+                UiTransform::IDENTITY,
+                Visibility::Hidden,
+            ))
+            .id();
+        for (visibility, y) in [(Visibility::Hidden, 12.0), (Visibility::Inherited, 37.0)] {
+            world.entity_mut(readout).insert(visibility);
+            world.run_system_once(project_overlays).unwrap();
+            let node = world.get::<Node>(ping).unwrap();
+            assert_eq!((node.left, node.top), (px(1268.0), px(y)));
+            let bounds = Rect::from_center_size(Vec2::new(1268.0, y), Vec2::splat(PING_SIZE));
+            assert_eq!(
+                bounds.intersect(line).is_empty(),
+                visibility != Visibility::Hidden
+            );
+        }
+    }
+
+    #[test]
+    fn tracer_keeps_its_aim_and_clears_the_readout_from_either_direction() {
+        let line = Rect::new(1164.0, 8.0, 1272.0, 21.0);
+        let from = Vec2::new(900.0, 12.0);
+        let to = Vec2::new(1280.0, 12.0);
+        let edge = Vec2::new(1163.0, 12.0);
+        assert_eq!(visible_tracer(from, to, None), Some((from, to)));
+        assert_eq!(visible_tracer(from, to, Some(line)), Some((from, edge)));
+        assert_eq!(visible_tracer(to, from, Some(line)), Some((edge, from)));
+        assert_eq!(visible_tracer(line.min, line.max, Some(line)), None);
+        let below = Vec2::new(1280.0, 100.0);
+        assert_eq!(visible_tracer(from, below, Some(line)), Some((from, below)));
     }
 
     #[test]

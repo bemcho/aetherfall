@@ -790,7 +790,12 @@ fn keep_moved_windows_in_place(
     mut windows: PlacedWindows,
     readout: crate::frame_rate::Readout,
 ) {
-    let readout = crate::frame_rate::visible_bounds(&readout);
+    // A dragged header must also clear the gap above and below the line.
+    let readout = crate::frame_rate::visible_bounds(&readout).map(|mut line| {
+        line.min.y = 0.0;
+        line.max.y = crate::frame_rate::BELOW_READOUT_PX;
+        line
+    });
     for (header, header_node, header_centre) in &headers {
         let Some(window) = iter::once(header)
             .chain(parents.iter_ancestors(header))
@@ -812,11 +817,8 @@ fn keep_moved_windows_in_place(
         let kept_on_screen = Vec2::new(face.width() + room_beside, header_bottom - face.min.y);
         let furthest = (screen.logical_size() - kept_on_screen).max(Vec2::ZERO);
         *corner = corner.clamp(Vec2::ZERO, furthest);
-        if let Some(line) = readout
-            && overlaps_columns(Rect::from_corners(*corner, *corner + kept_on_screen), line)
-        {
-            corner.y = corner.y.max(crate::frame_rate::BELOW_READOUT_PX);
-        }
+        let header = Rect::from_corners(*corner, *corner + kept_on_screen);
+        *corner += crate::frame_rate::readout_shift(header, readout);
 
         let moved = Node {
             left: px(corner.x),
@@ -987,17 +989,13 @@ fn project_anchors(
     });
     for (_, position, size, offset, mut node, mut visibility) in projected {
         let mut min = (position + offset).clamp(Vec2::ZERO, view_size - size);
-        if let Some(line) = readout
-            && !Rect::from_corners(min, min + size)
-                .intersect(line)
-                .is_empty()
-        {
-            min.y = line.max.y;
-            if min.y + size.y > view_size.y {
-                visibility.set_if_neq(Visibility::Hidden);
-                continue;
-            }
+        let label = Rect::from_corners(min, min + size);
+        let shift = crate::frame_rate::readout_shift(label, readout);
+        if shift.y > 0.0 && min.y + shift.y + size.y > view_size.y {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
         }
+        min += shift;
         let bounds = Rect::from_corners(min, min + size);
         if occupied
             .iter()

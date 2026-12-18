@@ -57,6 +57,15 @@ pub(crate) fn visible_bounds(readout: &Readout) -> Option<Rect> {
         .then(|| crate::widgets::ui_rect(node, centre))
 }
 
+pub(crate) fn readout_shift(rect: Rect, readout: Option<Rect>) -> Vec2 {
+    match readout {
+        Some(line) if !rect.intersect(line).is_empty() => {
+            Vec2::Y * (BELOW_READOUT_PX - rect.min.y).max(0.0)
+        }
+        _ => Vec2::ZERO,
+    }
+}
+
 // The theme loads in PreStartup and the template spawns the text in Startup.
 fn style_readout(
     theme: Res<UiTheme>,
