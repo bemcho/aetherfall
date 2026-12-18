@@ -561,6 +561,7 @@ type WorldAnchorQuery<'w, 's> = Query<
         &'static mut Node,
         &'static mut Visibility,
     ),
+    Without<gt_hud::FrameRateReadout>,
 >;
 
 /// A window the player moves by its [`WindowHeader`]; a modal has neither. The name keeps the
@@ -787,7 +788,9 @@ fn keep_moved_windows_in_place(
     headers: Query<(Entity, &ComputedNode, &UiGlobalTransform), With<WindowHeader>>,
     parents: Query<&ChildOf>,
     mut windows: PlacedWindows,
+    readout: crate::frame_rate::Readout,
 ) {
+    let readout = crate::frame_rate::visible_bounds(&readout);
     for (header, header_node, header_centre) in &headers {
         let Some(window) = iter::once(header)
             .chain(parents.iter_ancestors(header))
@@ -809,6 +812,11 @@ fn keep_moved_windows_in_place(
         let kept_on_screen = Vec2::new(face.width() + room_beside, header_bottom - face.min.y);
         let furthest = (screen.logical_size() - kept_on_screen).max(Vec2::ZERO);
         *corner = corner.clamp(Vec2::ZERO, furthest);
+        if let Some(line) = readout
+            && overlaps_columns(Rect::from_corners(*corner, *corner + face.size()), line)
+        {
+            corner.y = corner.y.max(crate::frame_rate::BELOW_READOUT_PX);
+        }
 
         let moved = Node {
             left: px(corner.x),
@@ -852,6 +860,10 @@ pub(crate) fn ui_rect(node: &ComputedNode, centre: &UiGlobalTransform) -> Rect {
         centre.translation * inverse_scale,
         node.size() * inverse_scale,
     )
+}
+
+pub(crate) fn overlaps_columns(a: Rect, b: Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x
 }
 
 pub fn add_widgets(app: &mut App) {
@@ -924,6 +936,7 @@ fn project_anchors(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     scale: Option<Res<UiScale>>,
     exclusions: Query<(&ComputedNode, &UiGlobalTransform), With<WorldAnchorExclusion>>,
+    readout: crate::frame_rate::Readout,
     mut anchors: WorldAnchorQuery,
 ) {
     let Some((camera, eye, viewport)) = cameras
@@ -943,6 +956,8 @@ fn project_anchors(
         .filter(|(measured, _)| measured.size().cmpgt(Vec2::ZERO).all())
         .map(|(measured, transform)| ui_rect(measured, transform).inflate(ANCHOR_GAP_PX))
         .collect();
+    let readout =
+        crate::frame_rate::visible_bounds(&readout).map(|line| line.inflate(ANCHOR_GAP_PX));
     let mut projected = Vec::new();
     for (entity, anchor, measured, transform, node, mut visibility) in &mut anchors {
         let size = measured.unrounded_size() * measured.inverse_scale_factor();
@@ -971,7 +986,18 @@ fn project_anchors(
         b_pos.y.total_cmp(&a_pos.y).then(a.cmp(b))
     });
     for (_, position, size, offset, mut node, mut visibility) in projected {
-        let min = (position + offset).clamp(Vec2::ZERO, view_size - size);
+        let mut min = (position + offset).clamp(Vec2::ZERO, view_size - size);
+        if let Some(line) = readout
+            && !Rect::from_corners(min, min + size)
+                .intersect(line)
+                .is_empty()
+        {
+            min.y = line.max.y;
+            if min.y + size.y > view_size.y {
+                visibility.set_if_neq(Visibility::Hidden);
+                continue;
+            }
+        }
         let bounds = Rect::from_corners(min, min + size);
         if occupied
             .iter()
@@ -2504,6 +2530,47 @@ mod tests {
             } else {
                 assert_eq!(*visibility, Visibility::Hidden);
             }
+        }
+    }
+
+    #[test]
+    fn projected_label_moves_below_only_a_visible_frame_rate() {
+        let mut app = projecting_app();
+        let world = app.world_mut();
+        world.spawn((gt_hud::FrameRateReadout, Node::default()));
+        let (readout, line) =
+            crate::frame_rate::tests::measure_readout(world, Vec2::new(640.0, 360.0), 2.0);
+        let (camera, eye) = world
+            .query::<(&Camera, &GlobalTransform)>()
+            .single(world)
+            .unwrap();
+        let point = camera.logical_viewport_rect().unwrap().min + line.center() * 2.0;
+        let anchor = camera.viewport_to_world(eye, point).unwrap().get_point(1.0);
+        let label = world
+            .spawn((
+                WorldAnchor(anchor),
+                ComputedNode {
+                    unrounded_size: Vec2::new(160.0, 48.0),
+                    inverse_scale_factor: 0.5,
+                    ..default()
+                },
+            ))
+            .id();
+        for (visibility, expected) in [
+            (Visibility::Hidden, line.center().y),
+            (Visibility::Inherited, line.max.y + ANCHOR_GAP_PX),
+            (Visibility::Hidden, line.center().y),
+        ] {
+            app.world_mut().entity_mut(readout).insert(visibility);
+            app.update();
+            assert_eq!(
+                app.world().get::<Visibility>(label),
+                Some(&Visibility::Inherited)
+            );
+            let Val::Px(top) = app.world().get::<Node>(label).unwrap().top else {
+                panic!("missing label position")
+            };
+            assert!((top - expected).abs() < 0.01, "{top} vs {expected}");
         }
     }
 

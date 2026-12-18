@@ -28,6 +28,7 @@ use crate::{
     sync::{SelectionRing, SquadView, ViewSync},
     text,
     ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
+    widgets::overlaps_columns,
 };
 
 const HUD_INSET_PX: f32 = 8.0;
@@ -119,6 +120,9 @@ struct AttackMoveHint;
 #[derive(Component)]
 struct EdgeHudRow;
 
+#[derive(Component)]
+struct TideChip;
+
 impl WorldText {
     fn new(point: [f32; 3], offset_y: f32) -> Self {
         Self {
@@ -154,6 +158,7 @@ type WorldTextQuery<'w, 's> = Query<
         &'static mut UiGlobalTransform,
         &'static mut Visibility,
     ),
+    Without<gt_hud::FrameRateReadout>,
 >;
 
 type EdgeHudRows<'w, 's> =
@@ -290,6 +295,7 @@ struct HudViews<'w, 's> {
 struct EdgeHudViews<'w, 's> {
     rows: EdgeHudRows<'w, 's>,
     chips: EdgeHudChips<'w, 's>,
+    frame_rate: crate::frame_rate::Readout<'w, 's>,
 }
 
 pub fn add_hud(app: &mut App) {
@@ -313,6 +319,7 @@ pub fn add_hud(app: &mut App) {
                 .run_if(in_state(AppState::Match)),
         )
         .add_systems(Update, expire_overlays.run_if(in_state(AppState::Match)))
+        .add_systems(PostUpdate, position_top_hud.before(UiSystems::Layout))
         .add_systems(
             PostUpdate,
             project_overlays
@@ -970,6 +977,7 @@ fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
     commands.spawn((
         edge_hud_row(Val::Px(HUD_INSET_PX), Val::Auto),
         children![(
+            TideChip,
             hud_chip(Node {
                 max_width: Val::Percent(100.0),
                 flex_wrap: FlexWrap::Wrap,
@@ -1042,6 +1050,64 @@ fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
                 Pickable::IGNORE,
             )],
         ));
+    }
+}
+
+// The scene key hint is a root. Preview panels are exclusions inside a scroll container.
+type SceneHints<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Node,
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        &'static mut UiTransform,
+    ),
+    (
+        With<crate::widgets::WorldAnchorExclusion>,
+        Without<ChildOf>,
+        Without<EdgeHudRow>,
+    ),
+>;
+
+fn position_top_hud(
+    readout: crate::frame_rate::Readout,
+    chips: Query<(&ChildOf, &ComputedNode, &UiGlobalTransform), With<TideChip>>,
+    mut rows: Query<&mut Node, With<EdgeHudRow>>,
+    mut hints: SceneHints,
+) {
+    let mut obstacle = crate::frame_rate::visible_bounds(&readout);
+    for (parent, measured, centre) in &chips {
+        let Ok(mut row) = rows.get_mut(parent.parent()) else {
+            continue;
+        };
+        let face = crate::widgets::ui_rect(measured, centre);
+        let top = if obstacle.is_some_and(|line| overlaps_columns(face, line)) {
+            let top = crate::frame_rate::BELOW_READOUT_PX;
+            obstacle = Some(Rect::from_corners(
+                Vec2::new(face.min.x, top),
+                Vec2::new(face.max.x, top + face.height()),
+            ));
+            top
+        } else {
+            HUD_INSET_PX
+        };
+        if row.top != px(top) {
+            row.top = px(top);
+        }
+    }
+
+    for (node, measured, centre, mut transform) in &mut hints {
+        let Val::Px(top) = node.top else { continue };
+        let hint = crate::widgets::ui_rect(measured, centre);
+        let offset = obstacle
+            .filter(|&bounds| overlaps_columns(hint, bounds))
+            .map_or(0.0, |bounds| {
+                (bounds.max.y + crate::frame_rate::GAP_PX - top).max(0.0)
+            });
+        if transform.translation.y != px(offset) {
+            transform.translation.y = px(offset);
+        }
     }
 }
 
@@ -1251,6 +1317,9 @@ fn project_world_text(
         viewport.contains(point).then_some(point)
     };
     let mut occupied = Vec::new();
+    if let Some(line) = crate::frame_rate::visible_bounds(&hud.frame_rate) {
+        occupied.push(line.inflate(WORLD_LABEL_GAP_PX));
+    }
     for (children, visibility) in &hud.rows {
         if *visibility == Visibility::Hidden {
             continue;
@@ -2105,11 +2174,77 @@ mod tests {
     }
 
     #[test]
+    fn narrow_rock_city_hint_returns_to_its_margin_when_the_readout_hides() {
+        let scratch = Scratch::new("rock-city-frame-rate");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        let world = app.world_mut();
+        let (readout, _) = crate::frame_rate::tests::measure_readout(
+            world,
+            VIGIL_PHYSICAL_SIZE.as_vec2() / VIGIL_DISPLAY_SCALE,
+            VIGIL_DISPLAY_SCALE,
+        );
+        let hint = world
+            .query_filtered::<Entity, With<crate::widgets::WorldAnchorExclusion>>()
+            .single(world)
+            .unwrap();
+        let mut measured = world.get_mut::<ComputedNode>(hint).unwrap();
+        measured.size = Vec2::new(324.0, 42.0) * VIGIL_DISPLAY_SCALE;
+        measured.inverse_scale_factor = VIGIL_DISPLAY_SCALE.recip();
+        *world.get_mut::<UiGlobalTransform>(hint).unwrap() =
+            UiGlobalTransform::from_translation(Vec2::new(178.0, 37.0) * VIGIL_DISPLAY_SCALE);
+        for (visibility, offset) in [(Visibility::Inherited, 9.0), (Visibility::Hidden, 0.0)] {
+            world.entity_mut(readout).insert(visibility);
+            world.run_system_once(position_top_hud).unwrap();
+            assert_eq!(
+                world.get::<UiTransform>(hint).unwrap().translation.y,
+                px(offset)
+            );
+        }
+    }
+
+    #[test]
+    fn island_label_moves_away_only_from_a_visible_frame_rate() {
+        let scratch = Scratch::new("vigil-frame-rate");
+        let mut app = vigil_labels_app(&scratch, 1.0);
+        let world = app.world_mut();
+        let (readout, line) =
+            crate::frame_rate::tests::measure_readout(world, VIGIL_PHYSICAL_SIZE.as_vec2(), 1.0);
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let point = camera
+            .viewport_to_world(eye, line.center())
+            .unwrap()
+            .get_point(1_500.0);
+        for (island, mut label) in world
+            .query::<(&IslandLabel, &mut WorldText)>()
+            .iter_mut(world)
+        {
+            if island.0 == IslandId(0) {
+                label.point = point;
+                label.offset_y = 0.0;
+            }
+        }
+        let mut place = |visibility: Visibility| {
+            let world = app.world_mut();
+            world.entity_mut(readout).insert(visibility);
+            world.run_system_once(project_world_text).unwrap();
+            measured_label_bounds(&mut app)[&IslandId(0)]
+        };
+        let original = place(Visibility::Hidden);
+        assert!(!original.intersect(line).is_empty());
+        assert!(place(Visibility::Inherited).intersect(line).is_empty());
+        assert_eq!(place(Visibility::Hidden), original);
+    }
+
+    #[test]
     fn vigil_labels_clear_the_tide_chip_and_its_shadow_at_both_display_scales() {
         let scratch = Scratch::new("vigil-tide-chip-clearance");
-        for (display_scale, chip_size) in [
-            (1.0, Vec2::new(370.0, 29.0)),
-            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 48.0)),
+        for (display_scale, chip_size, expected_top) in [
+            (1.0, Vec2::new(370.0, 29.0), 8.0),
+            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 48.0), 25.0),
         ] {
             let mut app = vigil_labels_app(&scratch, display_scale);
             let view_size = VIGIL_PHYSICAL_SIZE.as_vec2() / display_scale;
@@ -2120,13 +2255,20 @@ mod tests {
                 .unwrap()
                 .parent();
             // The retained walks show a centered one-line chip at 1× and a wrapped chip at 2×.
-            let chip_centre = Vec2::new(view_size.x * 0.5, 8.0 + chip_size.y * 0.5);
+            let (readout, line) =
+                crate::frame_rate::tests::measure_readout(world, view_size, display_scale);
+            assert_ne!(world.get::<Visibility>(readout), Some(&Visibility::Hidden));
+            let row = world.get::<ChildOf>(chip).unwrap().parent();
+            let chip_centre = Vec2::new(view_size.x * 0.5, expected_top + chip_size.y * 0.5);
             let mut measured = world.get_mut::<ComputedNode>(chip).unwrap();
             measured.size = chip_size * display_scale;
             measured.inverse_scale_factor = display_scale.recip();
             *world.get_mut::<UiGlobalTransform>(chip).unwrap() =
                 UiGlobalTransform::from_translation(chip_centre * display_scale);
+            world.run_system_once(position_top_hud).unwrap();
+            assert_eq!(world.get::<Node>(row).unwrap().top, px(expected_top));
             let face = Rect::from_center_size(chip_centre, chip_size);
+            assert!(face.intersect(line).is_empty());
             // Board 11's chip has an 8 px ambient blur and a 3 px downward offset.
             let paint = Rect::from_corners(
                 face.min - Vec2::new(24.0, 21.0),
@@ -2154,7 +2296,14 @@ mod tests {
 
             world.resource_mut::<Selection>().0.push(SquadId(1));
             app.update();
-            assert_clear(&mut app, &[("tide chip paint", paint), ("marker", marker)]);
+            assert_clear(
+                &mut app,
+                &[
+                    ("tide chip paint", paint),
+                    ("marker", marker),
+                    ("frame rate", line),
+                ],
+            );
 
             let world = app.world_mut();
             world.resource_mut::<Selection>().0.clear();
@@ -2172,7 +2321,10 @@ mod tests {
                 }
             }
             app.update();
-            assert_clear(&mut app, &[("tide chip paint", paint)]);
+            assert_clear(
+                &mut app,
+                &[("tide chip paint", paint), ("frame rate", line)],
+            );
         }
     }
 

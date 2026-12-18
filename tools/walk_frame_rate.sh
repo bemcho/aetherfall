@@ -22,7 +22,8 @@ printf '%s\n' 'display.mode = windowed' 'display.size = 1920x1080' 'display.vsyn
 
 steps='waitlog:Home\sview:\slive\sHome\sat\stick\s:30'
 steps="$steps waitlog:Home\s0:\sPromptOpened\(StartCard\):30 sleep:1 key:Return:0.1"
-steps="$steps sleep:2 shot:first sleep:1 shot:second"
+reading='waitlog:Frame\srate\sreadout\x3a\s\d+\sfps\s{2}\d+\.\d\sms:10'
+steps="$steps sleep:2 $reading $reading shot:first sleep:1 shot:second"
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1920x1080 \
@@ -34,8 +35,9 @@ if grep -Eq '(^|[[:space:]])ERROR[[:space:]]|panicked at' "$log"; then
     fail "an error or a panic in $log"
 fi
 
-python3 - "$out/$tag-first.png" "$out/$tag-second.png" <<'PY'
+python3 - "$log" "$out/$tag-first.png" "$out/$tag-second.png" <<'PY'
 from pathlib import Path
+import re
 import sys
 from PIL import Image
 
@@ -44,24 +46,29 @@ def readout(path):
     frame = Image.open(path).convert("RGB")
     if frame.size != (1920, 1080):
         raise SystemExit(f"unexpected picture size {frame.size} in {path}")
-    corner = frame.crop((1784, 8, 1912, 24))
+    # The rightmost 100 px fit even the shortest 14-character line at 7.2 px per cell.
+    corner = frame.crop((1812, 8, 1912, 21))
     corner.save(path.with_stem(path.stem + "-corner"))
 
-    # Sample the solid part of the secondary text, ignoring the scene behind it.
-    ink = (169, 176, 184)
-    pixels = {(x, y) for y in range(16) for x in range(128)
-              if max(abs(a - b) for a, b in zip(corner.getpixel((x, y)), ink)) <= 18}
-    suffix = {(x, y) for x, y in pixels if x >= 113}
-    values = pixels - suffix
-    if len(suffix) < 8 or len(values) < 40:
-        raise SystemExit(f"missing frame rate in {path}")
-    return suffix, values
+    def stroke(x, y):
+        pixel = corner.getpixel((x, y))
+        if max(abs(a - b) for a, b in zip(pixel, (169, 176, 184))) > 18:
+            return False
+        return any(max(corner.getpixel((near, y))) < 110
+                   for near in (x - 2, x + 2) if 0 <= near < corner.width)
+
+    # Retained Home corners have zero ink matches. Require several thin strokes
+    # across both numbers and the fixed "ms", excluding flat grey-blue patches.
+    for left, right, minimum in [(0, 46, 12), (46, 85, 12), (85, 100, 5)]:
+        count = sum(stroke(x, y) for y in range(corner.height) for x in range(left, right))
+        if count < minimum:
+            raise SystemExit(f"missing frame rate in {path} at columns {left}:{right} ({count} pixels)")
 
 
-first_suffix, first = readout(Path(sys.argv[1]))
-second_suffix, second = readout(Path(sys.argv[2]))
-if len(first_suffix & second_suffix) < 8:
-    raise SystemExit("missing fixed ms suffix")
-if len(first ^ second) < 5:
+log, first, second = map(Path, sys.argv[1:])
+readings = re.findall(r"Frame rate readout: (\d+ fps  \d+\.\d ms)", log.read_text())
+if len(set(readings)) < 2:
     raise SystemExit("frame rate did not change")
+readout(first)
+readout(second)
 PY
