@@ -430,7 +430,7 @@ impl<'a> Walker<'a> {
                 if let Some(entry) = &mut self.entry {
                     entry.reject_extract = true;
                 }
-            } else {
+            } else if crate::tab_items::is_block_element(&name) {
                 capture.push(' ');
             }
             self.path.push(name);
@@ -526,7 +526,12 @@ impl<'a> Walker<'a> {
         if let Some(capture) = self.capture.take_if(|capture| capture.depth == depth) {
             self.store_capture(capture);
         } else if let Some(capture) = &mut self.capture {
-            if capture.accepts_markup(self.reading) {
+            if capture.accepts_markup(self.reading)
+                && self
+                    .path
+                    .last()
+                    .is_some_and(|name| crate::tab_items::is_block_element(name))
+            {
                 capture.push(' ');
             }
         } else if self.closes_entry() {

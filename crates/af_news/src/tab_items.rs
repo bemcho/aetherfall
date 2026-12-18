@@ -75,6 +75,48 @@ pub(crate) fn is_hidden_element(name: &str) -> bool {
         .any(|hidden| name.eq_ignore_ascii_case(hidden))
 }
 
+pub(crate) fn is_block_element(name: &str) -> bool {
+    let name = name.rsplit(':').next().unwrap_or(name);
+    [
+        "p",
+        "br",
+        "div",
+        "li",
+        "ul",
+        "ol",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "tr",
+        "td",
+        "th",
+        "table",
+        "blockquote",
+        "hr",
+        "section",
+        "article",
+        "figure",
+        "figcaption",
+        "dt",
+        "dd",
+        "pre",
+        "header",
+        "footer",
+    ]
+    .iter()
+    .any(|block| name.eq_ignore_ascii_case(block))
+}
+
+fn starts_tag(after_lt: &str) -> bool {
+    matches!(
+        after_lt.as_bytes().first(),
+        Some(b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?')
+    )
+}
+
 fn tag_end(tag: &str) -> Option<usize> {
     let mut quote = None;
     for (index, byte) in tag.bytes().enumerate() {
@@ -93,10 +135,11 @@ fn strip_tags(mut rest: &str) -> Option<String> {
     while let Some((before, tag)) = rest.split_once('<') {
         text.push_str(before);
         rest = tag;
-        if !matches!(
-            tag.as_bytes().first(),
-            Some(b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?')
-        ) {
+        if let Some(comment) = tag.strip_prefix("!--") {
+            rest = comment.split_once("-->")?.1;
+            continue;
+        }
+        if !starts_tag(tag) {
             text.push('<');
             continue;
         }
@@ -108,7 +151,9 @@ fn strip_tags(mut rest: &str) -> Option<String> {
         if is_hidden_element(name) {
             return None;
         }
-        text.push(' ');
+        if is_block_element(name) {
+            text.push(' ');
+        }
         rest = &tag[end + 1..];
     }
     text.push_str(rest);
@@ -130,21 +175,15 @@ fn is_plain_extract(text: &str) -> bool {
         })
 }
 
-/// Decode up to two layers of escaping before removing markup and checking visible prose.
+/// Scan raw attributes so encoded quotes cannot change tag boundaries.
 pub(crate) fn visible_text(markup: &str) -> Option<String> {
-    let mut decoded = markup.to_owned();
-    for _ in 0..2 {
-        if !decoded.contains('&') {
-            break;
-        }
-        let mut next = String::with_capacity(decoded.len());
-        decode_entities(&decoded, &mut next);
-        if next == decoded {
-            break;
-        }
-        decoded = next;
+    let text = strip_tags(markup)?;
+    let mut decoded = String::with_capacity(text.len());
+    decode_entities(&text, &mut decoded);
+    if decoded.split('<').skip(1).any(starts_tag) {
+        return None;
     }
-    strip_tags(&decoded)
+    Some(decoded)
 }
 
 pub fn plain_extract(markup: &str, max_chars: u32) -> Option<String> {
@@ -199,15 +238,58 @@ mod tests {
         ] {
             assert_eq!(arxiv_description(&description), None, "{description}");
         }
+    }
+
+    #[test]
+    fn cdata_scans_raw_tags_and_comments_before_decoding() {
+        for html in [
+            r#"<p title="&quot;">Ice</p><script title="&quot;">alert(1);if(a<b)f();</script>"#,
+            "Ice<!-- open",
+            "&lt;b&gt;bold&lt;/b&gt;",
+            "&amp;lt;b&amp;gt;Ice&amp;lt;/b&amp;gt;",
+        ] {
+            assert_eq!(
+                arxiv_description(&format!("<![CDATA[{html}]]>")),
+                None,
+                "{html}"
+            );
+        }
         assert_eq!(
-            arxiv_description("<![CDATA[&amp;lt;b&amp;gt;Ice&amp;lt;/b&amp;gt;]]>").as_deref(),
-            Some("Ice")
+            arxiv_description("<![CDATA[Ice<!-- measurement > confidential -->fire]]>").as_deref(),
+            Some("Icefire")
         );
+        assert_eq!(
+            arxiv_description("<![CDATA[For x &lt; 5 and y &gt; 3, we observe a transition.]]>")
+                .as_deref(),
+            Some("For x < 5 and y > 3, we observe a transition.")
+        );
+    }
+
+    #[test]
+    fn cdata_and_nested_xml_separate_only_blocks() {
+        for (markup, expected) in [
+            (
+                "The H<sub>2</sub>O molecule is stable.",
+                "The H2O molecule is stable.",
+            ),
+            ("micro<em>scope</em>", "microscope"),
+            ("<p>Ice</p><p>fire</p>", "Ice fire"),
+            ("a<DIV>b</DIV>c<br/>d", "a b c d"),
+        ] {
+            for description in [markup.to_owned(), format!("<![CDATA[{markup}]]>")] {
+                assert_eq!(
+                    arxiv_description(&description).as_deref(),
+                    Some(expected),
+                    "{description}"
+                );
+            }
+        }
     }
 
     #[test]
     fn quoted_tag_delimiters_stay_in_the_attribute() {
         for markup in [
+            r#"<p title="&quot;">Ice</p>"#,
             r#"<p title="x > y">Ice</p>"#,
             r#"<p title="x &gt; y">Ice</p>"#,
             "<p title='x > y'>Ice</p>",
