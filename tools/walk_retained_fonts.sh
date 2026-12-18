@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 # Opt-in queue command: sh tools/walk_retained_fonts.sh
 set -eu
 
@@ -54,7 +55,7 @@ run_case() (
     export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
     printf '%s\n' "Retained $scenario evidence directory $out"
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-        -r 'Game ready' -i "$steps" -- "$@"
+        -r 'Game ready' -i "$steps" -- "${walk_still_flags[@]}" "$@"
 
     if [ ! -f "$log" ] || [ ! -s "$log" ]; then
         printf '%s\n' "Missing retained walk log $log" >&2

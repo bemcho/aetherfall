@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 set -eu
 
 tree=${PWQ_TREE:-$PWD}
@@ -60,7 +61,7 @@ walk_status=0
 ROADSIDE_WALK_OUT= AF_FONT_AUDIT=1 NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S "$size" \
     -r 'Home ready' -F 0 -i "$steps" \
-    -- --rock-city || walk_status=$?
+    -- "${walk_still_flags[@]}" --rock-city || walk_status=$?
 
 if [ -f "$log" ] && grep -q 'Battle loading cover expired after' "$log"; then
     printf '%s\n' 'Rock City preview: the battle opened at the cover limit. A slow start (around 9 frames per second) can legitimately reach this limit. This run cannot verify renderer readiness and does not imply a cover fault.' >&2

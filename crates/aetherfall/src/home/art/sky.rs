@@ -1,9 +1,9 @@
 //! Storm backdrop, distant cutouts and the cloud sea for Home.
 //!
-//! The Rock City preview opens with the sky visible. F6 toggles a sky framed by the
+//! Home opens with the sky visible. F6 toggles a sky framed by the
 //! active Home perspective camera and lit by the Table's daylight sample. Its root
-//! and descendants despawn on Home exit. `AETHERFALL_SKY_FLASHES=1` opts in to
-//! distant lightning, subject to Reduce Motion.
+//! and descendants despawn on Home exit. Reduce Motion and `--no-sky-flashes`
+//! suppress distant lightning.
 //!
 //! Soft cloud contact against the lower cliff needs the camera's depth prepass. While Home is
 //! displaying the sky on a backend with depth texture support, the sky supplies a
@@ -13,7 +13,7 @@
 #[path = "archipelago.rs"]
 mod archipelago;
 
-use std::{ffi::OsStr, time::Duration};
+use std::time::Duration;
 
 use bevy::{
     asset::{AssetApp, AssetEventSystems, AssetTrackingSystems},
@@ -125,12 +125,7 @@ const CLOUDS: [CloudLayer; 2] = [
 #[derive(Component)]
 struct StormBackdrop {
     painting: Option<Handle<Image>>,
-    flashes_enabled: bool,
     flash_elapsed: Duration,
-}
-
-fn sky_flashes_enabled(value: Option<&OsStr>) -> bool {
-    value == Some(OsStr::new("1"))
 }
 
 #[derive(Component)]
@@ -303,7 +298,7 @@ impl Material for SkyMaterial {
 }
 
 impl AetherfallPlugin {
-    pub(crate) fn add_home_sky(app: &mut App) {
+    pub(crate) fn add_home_sky(app: &mut App, flags: &crate::args::Flags) {
         if app.is_plugin_added::<PbrPlugin>() {
             app.add_plugins(MaterialPlugin::<SkyMaterial>::default());
         } else {
@@ -318,11 +313,10 @@ impl AetherfallPlugin {
             .add_systems(OnExit(AppState::Home), release_depth_prepass);
         }
 
-        if app.world().get_resource::<crate::home::HomeMode>()
-            == Some(&crate::home::HomeMode::RockCity)
-        {
+        if !flags.no_sky {
             app.add_systems(OnEnter(AppState::Home), open_sky);
         }
+        let flashes_enabled = !flags.no_sky_flashes;
         let deck = &app.world().resource::<HomeLook>().table.deck;
         app.insert_resource(SkyDeckAltitude(deck.top_alt_m as f32))
             .add_systems(Update, archipelago::spawn.run_if(in_state(AppState::Home)))
@@ -355,7 +349,7 @@ impl AetherfallPlugin {
                 PostUpdate,
                 (
                     sync_sky_daylight.in_set(table_light_consumers()),
-                    sync_storm_flash,
+                    sync_storm_flash.run_if(move || flashes_enabled),
                     bind_cloud_art,
                 )
                     .before(AssetEventSystems)
@@ -377,7 +371,7 @@ fn fresh_sky_press(mut keys: MessageReader<KeyboardInput>) -> bool {
 pub(crate) fn hold_sky_painting(world: &mut World) -> AssetId<Image> {
     use bevy::ecs::system::RunSystemOnce;
 
-    // Live Home normally has no sky. Spawn it in its initial hidden state.
+    // A --no-sky test needs a hidden root to hold an unloaded painting.
     if world.query::<&SkyRoot>().iter(world).next().is_none() {
         world.run_system_once(open_sky).unwrap();
     }
@@ -422,7 +416,7 @@ fn open_sky(
     assets: SkyAssets,
     mut painting: Local<Option<Handle<Image>>>,
 ) {
-    // Rock City returns with the sky on. Keep the painting resident through battle
+    // Home returns with the sky on. Keep the painting resident through battle
     // so bind_cloud_art can supply it in the first PostUpdate of the new visit.
     if assets.images.is_some() && painting.is_none() {
         *painting = Some(assets.server.load(CLOUD_ART));
@@ -480,9 +474,6 @@ fn spawn_sky(
         Name::new("Storm backdrop"),
         StormBackdrop {
             painting,
-            flashes_enabled: sky_flashes_enabled(
-                std::env::var_os("AETHERFALL_SKY_FLASHES").as_deref(),
-            ),
             flash_elapsed: Duration::ZERO,
         },
         ChildOf(root),
@@ -627,9 +618,6 @@ fn sync_storm_flash(
 
     // Sample even during a modal so Reduce Motion can clear a held flash.
     for (mut backdrop, handle) in &mut backdrops {
-        if !backdrop.flashes_enabled {
-            continue;
-        }
         let opacity = if reduced {
             0.0
         } else {
@@ -1040,8 +1028,12 @@ mod tests {
     }
 
     fn sky_app() -> App {
+        sky_app_with(&["--no-sky".into()])
+    }
+
+    fn sky_app_with(args: &[String]) -> App {
         let mut app = App::new();
-        let flags = crate::args::parse(&[]).unwrap();
+        let flags = crate::args::parse(args).unwrap();
         app.add_plugins((
             MinimalPlugins,
             AssetPlugin::default(),
@@ -1055,28 +1047,33 @@ mod tests {
         .init_resource::<Actions<Action>>()
         .insert_resource(build_look(&flags).unwrap())
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(FRAME));
-        AetherfallPlugin::add_home_sky(&mut app);
+        AetherfallPlugin::add_home_sky(&mut app, &flags);
         app
     }
 
-    fn enable_test_sky(app: &mut App, opt_in: Option<&str>) {
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        tap(app, KeyCode::F6);
-        // Supply the setup value without changing the environment of other tests.
-        let world = app.world_mut();
-        let mut backdrops = world.query::<&mut StormBackdrop>();
-        backdrops.single_mut(world).unwrap().flashes_enabled =
-            sky_flashes_enabled(opt_in.map(OsStr::new));
+    #[test]
+    fn sky_opens_by_default_and_f6_toggles_either_start() {
+        for (args, open) in [
+            (vec![], true),
+            (vec!["--agent-playtest".into()], true),
+            (vec!["--no-sky".into()], false),
+        ] {
+            let mut app = sky_app_with(&args);
+            app.world_mut().spawn(test_camera(true));
+            app.update();
+            assert_sky(&mut app, open);
+            tap(&mut app, KeyCode::F6);
+            assert_sky(&mut app, !open);
+        }
     }
 
-    fn storm_flash_app(opt_in: Option<&str>) -> App {
-        let mut app = sky_app();
+    fn storm_flash_app(args: &[String]) -> App {
+        let mut app = sky_app_with(args);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.world_mut()
             .resource_mut::<Time<Virtual>>()
             .set_max_delta(Duration::from_secs(60));
         app.update();
-        enable_test_sky(&mut app, opt_in);
         app
     }
 
@@ -1101,8 +1098,8 @@ mod tests {
     }
 
     #[test]
-    fn opted_in_storm_flashes_on_the_shared_schedule() {
-        let mut app = storm_flash_app(Some("1"));
+    fn default_storm_flashes_on_the_shared_schedule() {
+        let mut app = storm_flash_app(&[]);
         assert_eq!(storm_flash_after(&mut app, 18_000), 0.0);
         assert_eq!(storm_flash_after(&mut app, 200), 0.25);
         assert_eq!(storm_flash_after(&mut app, 200), 0.0);
@@ -1110,18 +1107,15 @@ mod tests {
     }
 
     #[test]
-    fn storm_flashes_require_an_exact_opt_in() {
-        for disabled in [None, Some("0"), Some("true"), Some("1 ")] {
-            assert!(!sky_flashes_enabled(disabled.map(OsStr::new)));
-        }
-        let mut app = storm_flash_app(None);
+    fn no_sky_flashes_disables_lightning() {
+        let mut app = storm_flash_app(&["--no-sky-flashes".into()]);
         assert_eq!(storm_flash_after(&mut app, 18_200), 0.0);
         assert_eq!(storm_flash_after(&mut app, 27_000), 0.0);
     }
 
     #[test]
     fn storm_flash_holds_through_pause_and_settings_without_catchup() {
-        let mut app = storm_flash_app(Some("1"));
+        let mut app = storm_flash_app(&[]);
         let held = storm_flash_after(&mut app, 18_100);
         assert_eq!(held, 0.1875);
 
@@ -1138,7 +1132,7 @@ mod tests {
 
     #[test]
     fn reduce_motion_clears_an_active_storm_flash_even_in_settings() {
-        let mut app = storm_flash_app(Some("1"));
+        let mut app = storm_flash_app(&[]);
         assert_eq!(storm_flash_after(&mut app, 18_100), 0.1875);
         app.insert_resource(SettingsOpen);
         app.insert_resource(ReduceMotion {
@@ -1158,13 +1152,13 @@ mod tests {
 
     #[test]
     fn storm_flash_clock_resets_when_f6_recreates_the_sky() {
-        let mut app = storm_flash_app(Some("1"));
+        let mut app = storm_flash_app(&[]);
         assert_eq!(storm_flash_after(&mut app, 18_200), 0.25);
 
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         tap(&mut app, KeyCode::F6);
         assert_sky(&mut app, false);
-        enable_test_sky(&mut app, Some("1"));
+        tap(&mut app, KeyCode::F6);
         assert_eq!(storm_flash_after(&mut app, 0), 0.0);
         assert_eq!(storm_flash_after(&mut app, 18_200), 0.25);
     }
@@ -1522,7 +1516,6 @@ mod tests {
         app.world_mut().spawn((
             StormBackdrop {
                 painting: Some(image.clone()),
-                flashes_enabled: false,
                 flash_elapsed: Duration::ZERO,
             },
             MeshMaterial3d(material.clone()),

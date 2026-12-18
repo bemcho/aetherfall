@@ -14,12 +14,12 @@ class WaylandStartupTests(unittest.TestCase):
             log.write_text(HOME_VIEW + "0\n")
             game = Mock()
 
-            def finish_splash(timeout):
+            def show_home(timeout):
                 with log.open("a") as stream:
-                    stream.write("Splash closed after 3100 ms: rock-city\n")
+                    stream.write("Home shown after 3100 ms\n")
                 raise subprocess.TimeoutExpired("game", timeout)
 
-            game.wait.side_effect = finish_splash
+            game.wait.side_effect = show_home
             wait_for_home(game, log)
             game.wait.assert_called_once()
 

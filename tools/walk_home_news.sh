@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 # M22 news digest walk (R113, M22 Task 9 Step 1). pwq verify supplies the playtest binaries.
 # A new Month opens on a staged World digest: the panel opens by itself on the first Home visit,
 # closes on Escape, reopens from its button, follows a Phys.org link (an agent playtest only logs
@@ -86,8 +87,8 @@ steps="$steps at:$news_switch drag:1:0:0:0.1 waitlog:Home\snews:\sswitched\soff\
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-news -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$steps" -- \
-    --home --new --agent-playtest --no-sound
+    -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    --home --new --agent-playtest
 
 require_text 'Home news: source set world'
 require_text 'Home news: no fetch under --agent-playtest'

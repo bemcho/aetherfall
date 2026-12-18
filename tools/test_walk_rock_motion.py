@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import sys
 
-assert sys.argv[1:] in (["--rock-city"], ["--rock-city", "--agent-playtest"])
+assert sys.argv[1:] == ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city"]
 out = Path(os.environ["AF_ROCK_MOTION_OUT"])
 assert os.environ["DISPLAY"] == ":124"
 assert "WAYLAND_DISPLAY" not in os.environ and "WAYLAND_SOCKET" not in os.environ
@@ -33,12 +33,12 @@ assert settings.read_text() == (
     f"display.mode = windowed\ndisplay.size = 1280x720\ndisplay.reduce_motion = {motion}\n"
 )
 fault = os.environ.get("MOTION_FAULT")
-forced = "--agent-playtest" in sys.argv[1:] or fault == "forced"
+forced = "--reduce-motion" in sys.argv[1:] or fault == "forced"
 effective = "on" if forced else motion
 (out / "binary-ran").write_text(effective)
 print("Guessed window scale factor: 1")
 print("Home ready" if fault != "match" else "Game ready")
-print("Splash closed after 3100 ms: rock-city")
+print("Home shown after 3100 ms: rock-city")
 logged = "/owner/settings.txt" if fault == "settings-log" else settings
 print(f"Display settings: file={logged} mode=windowed size=1280x720 window=1280x720")
 if forced:
@@ -77,7 +77,7 @@ assert args.pop(0) == "-A", "Rock City needs the walker's private audio server"
 assert len(args) == 12
 options = dict(zip(args[::2], args[1::2], strict=True))
 assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
-assert options["-S"] == "1280x720" and options["-r"] == "Splash closed after"
+assert options["-S"] == "1280x720" and options["-r"] == "Home shown after"
 tree = Path(options["-c"])
 assert tree == Path.cwd() == Path(os.environ["PWQ_TREE"])
 tag = options["-t"]
@@ -312,6 +312,7 @@ class RockMotionWalkTests(unittest.TestCase):
         job.mkdir()
         factory = root / "factory"
         (self.tree / "tools").mkdir(parents=True)
+        shutil.copyfile(TOOLS / "walk_flags.sh", self.tree / "tools/walk_flags.sh")
         for name in ("check_rock_preview.py", "wait_for_rock_table.py"):
             shutil.copyfile(TOOLS / name, self.tree / "tools" / name)
         self.write_executable(factory / "integrations/roadside/walk/walk.sh", WALKER)

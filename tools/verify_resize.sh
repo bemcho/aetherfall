@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 set -euo pipefail
 
 tree=${PWQ_TREE:-$(pwd)}
@@ -39,7 +40,7 @@ walk_home() (
   export XDG_DATA_HOME="$out/data" XDG_CONFIG_HOME="$out/config"
   # The walker sends the advertised F12 after the final shot and waits for a clean exit.
   "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 2560x1440 \
-    -r 'Home shown after' -i "$steps" "$@" --
+    -r 'Home shown after' -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}"
 
   [[ -f $log ]] || fail "Missing Home walk log at $log"
   markers=$(sed -nE 's/.*(Agent playtest quit shortcut: F12|Home ready|Game ready)$/\1/p' "$log")

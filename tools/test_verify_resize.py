@@ -172,6 +172,7 @@ class VerifyResizeTests(unittest.TestCase):
                 self.assertEqual(json.loads((out / "args.json").read_text()), [
                     "-t", tag, "-c", str(self.tree), "-b", "target/playtest/aetherfall",
                     "-S", "2560x1440", "-r", "Home shown after", "-i", steps, *forwarded, "--",
+                    "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--no-sky",
                 ])
         self.assertEqual((self.tree / "walks.txt").read_text(), "resize\nrestart\n")
 
@@ -205,7 +206,7 @@ class VerifyResizeTests(unittest.TestCase):
         for name, (width, height) in SHOTS.items():
             self.assertIn(f"{self.shot(name)}: {width}x{height}", result.stdout)
 
-    def test_forwards_walker_options_without_game_args(self):
+    def test_forwards_walker_options_with_fixed_game_args(self):
         result = self.run_probe(*FORWARDED)
 
         self.assertEqual(result.returncode, 0, result.stderr)

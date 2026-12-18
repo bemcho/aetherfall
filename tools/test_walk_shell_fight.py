@@ -159,7 +159,11 @@ class ShellFightWalkTests(unittest.TestCase):
             self.assertEqual(value, walker[walker.index(flag) + 1])
         self.assertIn("-f", walker)
         self.assertEqual(motion, "-V" in walker)
-        self.assertIn("--skip-menu", game)
+        self.assertEqual(
+            game[:game.index("--skip-menu")],
+            ["--no-frame-rate", *([] if motion else ["--reduce-motion"]), "--no-edge-pan",
+             "--short-splash", "--no-sky-flashes", "--no-sound"],
+        )
         for flag, value in {
             "--seat": "west",
             "--speed": "1",

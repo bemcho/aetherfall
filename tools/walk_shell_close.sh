@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 # B037 M3R T7. Keep standalone until the full soldier walk is calibrated.
 set -eu
 export LC_ALL=C
@@ -63,7 +64,7 @@ steps='
 
 ROADSIDE_WALK_OUT="$out" WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Game ready' -f -i "$steps" -- --skip-menu --seat west --seed 1 --speed 1 \
+    -r 'Game ready' -f -i "$steps" -- "${walk_still_flags[@]}" --skip-menu --seat west --seed 1 --speed 1 \
     --scenario "$scenario" --soldiers full --record "$out/close.log"
 
 for file in game.log close.log close.hashes frames.csv; do

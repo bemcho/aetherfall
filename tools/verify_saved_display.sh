@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 set -euo pipefail
 
 tree=${PWQ_TREE:-$(pwd)}
@@ -17,7 +18,7 @@ SETTINGS
 "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 2560x1440 \
   -r 'Game ready' -f \
   -i 'sleep:2 shot:match key:Escape:0.2 sleep:0.5 key:Up:0.1 key:Up:0.1 key:Return:0.1 sleep:1 shot:settings' \
-  "$@" -- --skip-menu --scenario data/scenarios/skeleton.ron
+  "$@" -- "${walk_still_flags[@]}" --skip-menu --scenario data/scenarios/skeleton.ron
 
 grep -F 'Game ready' "$out/game.log"
 printf 'seeded settings: %s\n' "$settings"

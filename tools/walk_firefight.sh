@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 # M3 acceptance walk. pwq verify supplies the existing playtest binaries.
 # For tracer review, queue this script with --contact-zoom 200 or --contact-zoom 1500.
 # For the HUD edge ping, use --offscreen-ping.
@@ -275,7 +276,7 @@ FIREFIGHT_TAG="$tag" FIREFIGHT_X11="$x11" FIREFIGHT_WALK_DIR="$walk_dir" FIREFIG
 X11_APP_SCREENSHOT="$helpers" \
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,aetherfall::input=debug,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Game ready' -f -i "$steps" "$@" -- --skip-menu --seat west --seed 1 --speed "$speed" \
+    -r 'Game ready' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" --skip-menu --seat west --seed 1 --speed "$speed" \
     --scenario "$scenario" --record "$out/firefight.log" --script "$script" || walk_status=$?
 
 if [ -f "$out/game.log" ] && grep -q 'Battle loading cover expired after' "$out/game.log"; then

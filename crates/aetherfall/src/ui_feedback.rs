@@ -634,7 +634,7 @@ pub enum UiFeedbackSystems {
 pub fn add_ui_feedback(app: &mut App, flags: &Flags) {
     use UiFeedbackSystems::{Animate, Arbitrate, Detect, Play};
 
-    let forced = flags.agent_playtest;
+    let forced = flags.reduce_motion;
     if forced {
         info!("ui_feedback: reduce motion forced on");
     }
@@ -659,7 +659,7 @@ pub fn add_ui_feedback(app: &mut App, flags: &Flags) {
         )
         .add_observer(track_dialog_space)
         .add_observer(press_source);
-    if !forced && !flags.no_sound && app.world().contains_resource::<Assets<AudioSource>>() {
+    if !flags.no_sound && app.world().contains_resource::<Assets<AudioSource>>() {
         app.add_systems(Startup, prepare_clips)
             .add_systems(Update, play_cues.in_set(Play));
     }
@@ -1850,7 +1850,7 @@ mod tests {
     #[test]
     fn reduce_motion_makes_the_lift_instant() {
         for forced in [false, true] {
-            let flags: &[&str] = if forced { &["--agent-playtest"] } else { &[] };
+            let flags: &[&str] = if forced { &["--reduce-motion"] } else { &[] };
             let scratch = Scratch::new("instant-lift");
             let mut app = ui_app(&scratch, flags, false);
             app.world_mut().resource_mut::<ReduceMotion>().setting = !forced;
@@ -2049,9 +2049,9 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_playtest_forces_reduce_motion_and_plays_nothing() {
+    fn forced_reduce_motion_and_muted_cues() {
         let scratch = Scratch::new("agent-silent");
-        let mut app = ui_app(&scratch, &["--agent-playtest"], true);
+        let mut app = ui_app(&scratch, &["--reduce-motion", "--no-sound"], true);
         let reduce = app.world().resource::<ReduceMotion>();
         assert!(reduce.forced && reduce.on());
         assert!(app.world().contains_resource::<Assets<AudioSource>>());
@@ -2062,6 +2062,16 @@ mod tests {
         expect(&mut app, &[(UiCue::Hover, b), (UiCue::Press, b)]);
         assert!(players(&mut app).is_empty());
         no_template_sounds(&mut app);
+    }
+
+    #[test]
+    fn playtest_keeps_motion_and_cues_enabled() {
+        let scratch = Scratch::new("agent-cues");
+        let mut app = ui_app(&scratch, &["--agent-playtest"], true);
+        assert!(!app.world().resource::<ReduceMotion>().on());
+        let b = button(&mut app, 0.0);
+        rest_on(&mut app, Some(b));
+        assert_eq!(players(&mut app).len(), 1);
     }
 
     fn gain(app: &mut App, channel: &str, value: f32) {

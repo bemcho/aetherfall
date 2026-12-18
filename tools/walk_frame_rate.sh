@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
+walk_omit_flag --no-frame-rate
 set -eu
 export LC_ALL=C
 
@@ -27,8 +29,8 @@ steps="$steps sleep:2 $reading $reading shot:first sleep:1 shot:second"
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1920x1080 \
-    -r 'Home shown after' -f -i "$steps" "$@" -- \
-    --home --new --age-seed 1 --home-save "$save" --show-frame-rate || fail 'Dark Factory walk failed'
+    -r 'Home shown after' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    --home --new --age-seed 1 --home-save "$save" || fail 'Dark Factory walk failed'
 
 grep -Fq 'mode=windowed size=1920x1080 window=1920x1080' "$log" || fail "no 1920x1080 window in $log"
 if grep -Eq '(^|[[:space:]])ERROR[[:space:]]|panicked at' "$log"; then

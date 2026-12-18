@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 # M12 Call walk, the Home part (R066, M12 Task 15). pwq verify supplies the playtest binaries.
 # A new Month from day 1 to the Weighing gate: the script assigns Long Count, the walker files
 # Planet on the Tender card, passes Nadia's box and the Sealing banner, and Home runs to the gate.
@@ -48,8 +49,8 @@ steps="$steps key:Return:0.1 waitlog:Home\s3600:\sPromptOpened\(AwaitResult\):15
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-call -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$steps" "$@" -- \
-    --home --new --home-debug --home-save "$save" --speed 16 --no-sound \
+    -r 'Home shown after' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    --home --new --home-debug --home-save "$save" --speed 16 \
     --home-script '1 Dismiss(StartCard);1 Assign(bench: 0, job: Research(discovery: "PLA-2c"))'
 
 # Fails the walk unless file $1 has a line containing the fixed text $2.

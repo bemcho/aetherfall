@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 # U019 startup on private Xvfb with seeded windowed 1920x1080 settings.
 #   pwq test -- --cargo-startup
 set -euo pipefail
@@ -173,7 +174,7 @@ probe() {
   if ! XDG_DATA_HOME="$out" XAUTHORITY=/dev/null PWQ_GPU_TARGET= ROADSIDE_WALK_OUT="$case_dir" \
     "$walk" -t "cargo-$form" -c "$tree" -b "$launcher" -S 2560x1440 \
       -r 'Home shown after' -i "$steps" \
-      -- --launch "$form" --no-sound 2>&1 | tee "$walk_log"; then
+      -- --launch "$form" "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" 2>&1 | tee "$walk_log"; then
     # A virtual workspace may reject bare cargo run before a game starts.
     if [[ $form == root && -s $case_dir/launch.txt ]] &&
       grep -Eq '^error: `cargo run` could not determine which binary to run\.' "$log" &&

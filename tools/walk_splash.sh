@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+. "$PWQ_TREE/tools/walk_flags.sh"
+# Exercise the real hold and fade, including the saved Reduce Motion setting.
+walk_omit_flag --reduce-motion
+walk_omit_flag --short-splash
 # Five ordinary launches on private displays, sharing only this walk's saved settings and turn.
 set -eu
 export LC_ALL=C
@@ -30,7 +34,7 @@ if [ "${0##*/}" = launch-splash ]; then
     export XDG_RUNTIME_DIR="$out/runtime" XDG_CACHE_HOME="$out/cache" XDG_STATE_HOME="$out/state"
     # DF resumes each wait after its match. A long frame can consume the close
     # line in the fade wait, so give the Home shot its own marker just after it.
-    "$base/aetherfall" --no-sound --home --new --age-seed 1 --home-save "$data/month.ron" 2>&1 |
+    "$base/aetherfall" "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" --home --new --age-seed 1 --home-save "$data/month.ron" 2>&1 |
         sed -u '/Splash closed after/a Home capture unlocked'
     echo 'Splash walk clean exit'
     exit 0
@@ -130,7 +134,7 @@ start() {
         grep -Fq 'Home view: live Home' "$log" &&
         grep -Fq 'Home news: source set' "$log" && grep -Fxq 'Splash walk clean exit' "$log" ||
         fail "Missing startup or exit evidence in $log"
-    if grep -Eq 'Home news: fetch|Agent playtest quit shortcut|reduce motion forced on|no fetch under --agent-playtest| ERROR|panicked at|Splash picture .*failed|Splash picture .*still loading' "$log"; then
+    if grep -Eq 'Home news: fetch|Agent playtest quit shortcut|ui_feedback: reduce motion forced on|no fetch under --agent-playtest| ERROR|panicked at|Splash picture .*failed|Splash picture .*still loading' "$log"; then
         fail "Unexpected fetch, playtest or load error in $log"
     fi
     for shot in $shots; do

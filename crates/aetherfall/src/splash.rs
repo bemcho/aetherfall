@@ -89,7 +89,7 @@ pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
     app.add_plugins(SplashPlugin)
         .add_systems(Startup, spawn)
         .add_systems(Update, place_caption.run_if(any_with_component::<Caption>));
-    if flags.agent_playtest {
+    if flags.short_splash {
         // Extraction can release Home after Last. The next First already belongs to the walker.
         app.add_systems(
             First,
@@ -569,12 +569,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_agent_playtest_does_not_wait() {
+    fn ordinary_and_playtest_launches_keep_the_splash_hold() {
+        for flags in [&["--rock-city"][..], &["--rock-city", "--agent-playtest"]] {
+            let scratch = Scratch::new("splash-hold");
+            let mut app = launch_app_with(&scratch, flags, renderer_with_picture);
+            app.update();
+            uncover(&mut app);
+            advance(&mut app, 2599);
+            assert!(has::<Splash>(&mut app));
+        }
+    }
+
+    #[test]
+    fn short_splash_does_not_wait() {
         fn pending_picture(mut roots: Query<&mut Splash>, images: Res<Assets<Image>>) {
             roots.single_mut().unwrap().picture = images.reserve_handle();
         }
         let scratch = Scratch::new("splash-agent");
-        let mut app = launch_app_with(&scratch, &["--rock-city", "--agent-playtest"], |app| {
+        let mut app = launch_app_with(&scratch, &["--rock-city", "--short-splash"], |app| {
             mock_renderer(app);
             app.add_systems(Startup, pending_picture.after(spawn));
         });

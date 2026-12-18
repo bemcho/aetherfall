@@ -127,6 +127,12 @@ pub struct AetherfallPlugin {
 }
 
 impl AetherfallPlugin {
+    /// Validate startup before the executable creates a window or initializes audio.
+    pub fn launch_flags(&self) -> Result<Flags, String> {
+        args::check_sky_flashes_env(std::env::var_os("AETHERFALL_SKY_FLASHES").as_deref())?;
+        args::parse(&self.args)
+    }
+
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
         Self {
             args: args.into_iter().collect(),
@@ -137,8 +143,9 @@ impl AetherfallPlugin {
 impl Plugin for AetherfallPlugin {
     fn build(&self, app: &mut App) {
         let args = &self.args;
-        let flags =
-            args::parse(args).unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        let flags = self
+            .launch_flags()
+            .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
         if let Some(board) = flags.mock_board {
             mock_ui::add_mock_board(app, board)
                 .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
@@ -244,13 +251,13 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
         all: islands.iter().map(pick::deck_rect).collect(),
         home,
     };
-    let agent_playtest = flags.agent_playtest;
+    let no_edge_pan = flags.no_edge_pan;
     home::add_home(app, &flags);
     let first_state = first_state(&flags);
     if first_state == AppState::Home {
         splash::add_splash(app, &flags);
         home::add_preview(app, &flags);
-        AetherfallPlugin::add_home_sky(app);
+        AetherfallPlugin::add_home_sky(app, &flags);
     }
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
@@ -261,7 +268,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     ui_theme::add_ui_theme(app);
     widgets::add_widgets(app);
     pause::add_pause(app);
-    camera::add_camera(app, agent_playtest);
+    camera::add_camera(app, no_edge_pan);
     scene::add_scene(app);
     input::add_input(app);
     sync::add_sync(app);

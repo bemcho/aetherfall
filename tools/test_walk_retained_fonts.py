@@ -121,7 +121,7 @@ class RetainedFontsWalkTests(unittest.TestCase):
                     "-t", tag, "-c", str(self.tree), "-b", "target/playtest/aetherfall",
                     "-S", "1280x720", "-r", READY, "-i",
                     r"waitlog:Agent\splaytest\squit\sshortcut:\sF12:10 sleep:2 shot:match",
-                    "--", *scenario,
+                    "--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", *scenario,
                 ], call["args"])
                 self.assertEqual(self.tree / "target/playtest" / f"walk-{tag}", out)
                 self.assertEqual({

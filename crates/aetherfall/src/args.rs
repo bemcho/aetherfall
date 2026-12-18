@@ -35,8 +35,13 @@ pub struct Flags {
     pub speed: u32,
     pub skip_menu: bool,
     pub no_sound: bool,
+    pub no_sky: bool,
+    pub no_sky_flashes: bool,
+    pub no_frame_rate: bool,
+    pub reduce_motion: bool,
+    pub no_edge_pan: bool,
+    pub short_splash: bool,
     pub agent_playtest: bool,
-    pub show_frame_rate: bool,
     pub fade_rock: bool,
     pub mock_board: Option<u8>,
     /// `--rock-city`, temporary: opens the Rock City preview, which a plain launch opened until
@@ -117,6 +122,15 @@ pub fn age_seed_for(flag: Option<u64>, unix_nanos: u64, pid: u32) -> u64 {
     flag.unwrap_or_else(|| h(&[HashValue::Int(unix_nanos), HashValue::Int(u64::from(pid))]))
 }
 
+pub(crate) fn check_sky_flashes_env(value: Option<&std::ffi::OsStr>) -> Result<(), String> {
+    if value.is_some() {
+        return Err("Unset AETHERFALL_SKY_FLASHES. Lightning is on by default. \
+             Use --no-sky-flashes to disable it."
+            .into());
+    }
+    Ok(())
+}
+
 pub fn parse(args: &[String]) -> Result<Flags, String> {
     let mut flags = Flags {
         seat: Seat::West,
@@ -129,8 +143,13 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         speed: 1,
         skip_menu: false,
         no_sound: false,
+        no_sky: false,
+        no_sky_flashes: false,
+        no_frame_rate: false,
+        reduce_motion: false,
+        no_edge_pan: false,
+        short_splash: false,
         agent_playtest: false,
-        show_frame_rate: false,
         fade_rock: false,
         mock_board: None,
         rock_city: false,
@@ -266,13 +285,40 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
                 continue;
             }
             "--show-frame-rate" => {
-                flags.show_frame_rate = true;
-                continue;
+                return Err(
+                    "--show-frame-rate was removed. The frame rate counter is on by default. \
+                     Use --no-frame-rate to hide it."
+                        .into(),
+                );
             }
             "--fade-rock" => flags.fade_rock = true,
             "--trace-frames" => {} // The template reads the path, see `frame_trace`.
             "--no-sound" => {
                 flags.no_sound = true;
+                continue;
+            }
+            "--no-sky" => {
+                flags.no_sky = true;
+                continue;
+            }
+            "--no-sky-flashes" => {
+                flags.no_sky_flashes = true;
+                continue;
+            }
+            "--no-frame-rate" => {
+                flags.no_frame_rate = true;
+                continue;
+            }
+            "--reduce-motion" => {
+                flags.reduce_motion = true;
+                continue;
+            }
+            "--no-edge-pan" => {
+                flags.no_edge_pan = true;
+                continue;
+            }
+            "--short-splash" => {
+                flags.short_splash = true;
                 continue;
             }
             _ => continue,
@@ -339,7 +385,6 @@ mod tests {
         assert!(flags.script.is_empty());
         assert!(!flags.skip_menu);
         assert!(!flags.agent_playtest);
-        assert!(!flags.show_frame_rate);
         assert!(!flags.fade_rock);
         assert_eq!(flags.mock_board, None);
     }
@@ -673,15 +718,43 @@ mod tests {
     }
 
     #[test]
-    fn showing_the_frame_rate_does_not_request_battle() {
-        let flags = parse(&argv([
-            "aetherfall",
-            "--agent-playtest",
-            "--show-frame-rate",
-        ]))
-        .unwrap();
-        assert!(flags.show_frame_rate);
-        assert!(!flags.battle_requested);
+    fn any_sky_flashes_environment_value_is_rejected() {
+        assert!(check_sky_flashes_env(None).is_ok());
+        for value in ["", "0", "1", "true"] {
+            let error = check_sky_flashes_env(Some(value.as_ref())).unwrap_err();
+            assert!(error.contains("on by default") && error.contains("--no-sky-flashes"));
+        }
+    }
+
+    #[test]
+    fn retired_frame_rate_flag_explains_the_default() {
+        let error = parse(&argv(["aetherfall", "--show-frame-rate"])).unwrap_err();
+        assert!(error.contains("on by default") && error.contains("--no-frame-rate"));
+    }
+
+    #[test]
+    fn presentation_flags_preserve_the_launch_scene() {
+        for args in [&[][..], &argv(["aetherfall", "--agent-playtest"])] {
+            let flags = parse(args).unwrap();
+            assert!(!flags.no_sky);
+            assert!(!flags.no_sky_flashes);
+            assert!(!flags.no_frame_rate);
+            assert!(!flags.reduce_motion);
+            assert!(!flags.no_edge_pan);
+            assert!(!flags.short_splash);
+        }
+        let flags = parse(&argv(["aetherfall", "--no-sky"])).unwrap();
+        assert!(flags.no_sky && !flags.battle_requested);
+        let flags = parse(&argv(["aetherfall", "--no-sky-flashes"])).unwrap();
+        assert!(flags.no_sky_flashes && !flags.battle_requested);
+        let flags = parse(&argv(["aetherfall", "--no-frame-rate"])).unwrap();
+        assert!(flags.no_frame_rate && !flags.battle_requested);
+        let flags = parse(&argv(["aetherfall", "--reduce-motion"])).unwrap();
+        assert!(flags.reduce_motion && !flags.battle_requested);
+        let flags = parse(&argv(["aetherfall", "--no-edge-pan"])).unwrap();
+        assert!(flags.no_edge_pan && !flags.battle_requested);
+        let flags = parse(&argv(["aetherfall", "--short-splash"])).unwrap();
+        assert!(flags.short_splash && !flags.battle_requested);
     }
 
     #[test]

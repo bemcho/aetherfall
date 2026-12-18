@@ -18,12 +18,12 @@ pub(crate) fn add_frame_rate(app: &mut App, flags: &Flags) {
         margin: MARGIN_PX,
         font_size: FONT_PX,
         color: UiTheme::SECONDARY_TEXT,
-        visible: !flags.agent_playtest || flags.show_frame_rate,
+        visible: !flags.no_frame_rate,
         z: i32::MAX,
         ..default()
     })
     .add_systems(PostStartup, style_readout);
-    if flags.show_frame_rate {
+    if flags.agent_playtest && !flags.no_frame_rate {
         app.add_systems(PostUpdate, log_readout);
     }
 }
@@ -201,14 +201,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn playtests_hide_the_readout_unless_requested() {
+    fn only_no_frame_rate_hides_the_readout() {
         let scratch = Scratch::new("frame-rate-playtest");
         for (flags, expected) in [
-            (&["--agent-playtest"][..], Visibility::Hidden),
-            (
-                &["--agent-playtest", "--show-frame-rate"][..],
-                Visibility::Inherited,
-            ),
+            (&[][..], Visibility::Inherited),
+            (&["--agent-playtest"][..], Visibility::Inherited),
+            (&["--no-frame-rate"][..], Visibility::Hidden),
         ] {
             let mut game = app(&scratch, flags);
             let world = game.world_mut();

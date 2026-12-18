@@ -18,7 +18,7 @@ display.vsync = on
 """
 SOCKET = "wayland-aetherfall"
 HOME_VIEW = "Home view: live Home at tick "
-SPLASH_CLOSED = "Splash closed after"
+HOME_SHOWN = "Home shown after"
 BUFFER_REQUEST = re.compile(
     r"\b(?:wl_shm_pool[#@]\d+\.create_buffer|"
     r"zwp_linux_buffer_params_v1[#@]\d+\.create(?:_immed)?|"
@@ -70,15 +70,15 @@ def wait_for_home(game, log):
         pending = b""
         while time.monotonic() < deadline:
             data = pending + trace.read()
-            if SPLASH_CLOSED.encode() in data:
+            if HOME_SHOWN.encode() in data:
                 return
-            pending = data[-len(SPLASH_CLOSED):]
+            pending = data[-len(HOME_SHOWN):]
             try:
                 status = game.wait(timeout=0.1)
             except subprocess.TimeoutExpired:
                 continue
             raise RuntimeError(f"Aetherfall exited before Home with status {status}.")
-    raise RuntimeError("Splash did not close within 30 seconds. See game.log.")
+    raise RuntimeError("Home did not appear within 30 seconds. See game.log.")
 
 
 def capture(tree, out, env):
@@ -94,7 +94,8 @@ def capture(tree, out, env):
         game_env = dict(env, WAYLAND_DISPLAY=SOCKET, WAYLAND_DEBUG="client")
         game_env["BEVY_ASSET_ROOT"] = str(tree)
         game_binary = tree / "target/playtest/aetherfall"
-        with logged_child([game_binary], game_log, cwd=tree, env=game_env) as game:
+        flags = subprocess.check_output(["bash", Path(__file__).with_name("walk_flags.sh"), "--live-home"], text=True).splitlines()
+        with logged_child([game_binary, *flags], game_log, cwd=tree, env=game_env) as game:
             wait_for_home(game, game_log)
 
     ready = False
@@ -108,10 +109,10 @@ def capture(tree, out, env):
             buffer_line = bool(BUFFER_REQUEST.search(line))
             ready |= ready_line
             buffers += buffer_line
-            if ready_line or SPLASH_CLOSED in line or buffer_line or WINDOW_EVENT.search(line):
+            if ready_line or HOME_SHOWN in line or buffer_line or WINDOW_EVENT.search(line):
                 summary.write(line)
         receipt = (
-            f"Splash closed. Live Home seen: {ready}. Buffer creation requests: {buffers}."
+            f"Home shown. Live Home seen: {ready}. Buffer creation requests: {buffers}."
         )
         print(receipt, file=summary)
     print(receipt, flush=True)

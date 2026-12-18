@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 # M22 news sources walk (R113, M22 Task 9 Step 1). pwq verify supplies the playtest binaries.
 # A new Month opens on one staged cache of World and European feeds. The walk changes "Science news
 # sources" on the Settings Game tab from World to Europe and then to Both, and after each change
@@ -113,8 +114,8 @@ steps="$steps $(open_game_tab) $(apply_next_set both) $(read_panel both)"
 
 ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-news-europe -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -f -i "$steps" -- \
-    --home --new --agent-playtest --no-sound
+    -r 'Home shown after' -f -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    --home --new --agent-playtest
 
 require_text 'Home news: no fetch under --agent-playtest'
 refuse_text 'Home news: fetch'

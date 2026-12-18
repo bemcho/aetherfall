@@ -614,7 +614,13 @@ mod tests {
     #[test]
     fn live_home_reveals_the_table_while_the_hidden_sky_painting_is_unloaded() {
         let scratch = Scratch::new("cover-home-hidden-sky");
-        let mut app = home::live_home_app(&scratch, mock_renderer);
+        let save = scratch.0.join("home-save.ron");
+        let mut app = launch_app_with(
+            &scratch,
+            &["--no-sky", "--home-save", save.to_str().unwrap()],
+            mock_renderer,
+        );
+        app.update();
         load_theme_fonts(&mut app);
         home::reach_tick(&mut app, 1);
         let world = app.world_mut();
@@ -623,6 +629,22 @@ mod tests {
         assert_eq!(entities::<Cover>(world).len(), 1);
         extract_ready(world);
         assert!(entities::<Cover>(world).is_empty());
+    }
+
+    #[test]
+    fn live_home_waits_for_the_visible_sky_by_default() {
+        let scratch = Scratch::new("cover-home-sky");
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        load_theme_fonts(&mut app);
+        home::reach_tick(&mut app, 1);
+        let world = app.world_mut();
+        home::hold_sky_painting(world);
+        extract_ready(world);
+        extract_ready(world);
+        assert_eq!(
+            world.query::<&Cover>().single(world).unwrap().missing,
+            ["sky"]
+        );
     }
 
     #[test]

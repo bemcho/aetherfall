@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
+walk_omit_flag --reduce-motion
 # Opt in from grouped DF integration verify with sh tools/walk_rock_sky.sh.
 # Review the ten retained PNGs in target/playtest/walk-rock-sky.*/.
 # Use rock_sky_sheet.py to compare zoom-1500-sky-on and zoom-1500-sky-on-timed.
@@ -83,7 +85,7 @@ key:Left:0.6 sleep:1 shot:zoom-200-sky-on-panned $sky_off"
 # a successful process exit. Leave it in charge of the private display.
 : > "$started"
 "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home shown after' -i "$steps" -- --rock-city || fail "Rock City sky walker failed in $out"
+    -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" --rock-city || fail "Rock City sky walker failed in $out"
 
 python3 -B - "$tree/tools" "$out" "$tag" "$started" "$steps" <<'PY'
 import hashlib

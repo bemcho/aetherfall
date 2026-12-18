@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 # M11 board walk (R051, M11 Task 12). pwq verify supplies the playtest binary.
 # Replays the staged save board_day8.log and shoots the HUD on day 8, the alert Tab flies to,
 # the Watch Stair with V held, the Table again once V is released, and the Aether panel dragged by
@@ -50,8 +51,8 @@ steps="$steps at:$aether_chip $click shot:board-window-restored"
 
 ROADSIDE_WALK_OUT= WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t home-board -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Home ready' -f -i "$steps" "$@" -- \
-    --home-replay "$save" --speed 8 --no-sound
+    -r 'Home ready' -f -i "$steps" "$@" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    --home-replay "$save" --speed 8
 
 log="$out/game.log"
 

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # In grouped DF integration verify, add this as its own run and walk_groups
 # entry after the queued build. Use a revision carrying the verified Weigh
 # House banners (integration baseline 44de5b6a7748f51ca0d98d727d1edd5143aa5905).
@@ -274,7 +274,9 @@ if [ "${0##*/}" = launch-rock-banners ]; then
     probe=$!
     trap 'kill "$probe" 2>/dev/null || true; wait "$probe" 2>/dev/null || true' 0
     # Keep the child in the walker's session and launch the preview alone.
-    "$binary" --rock-city || exit "$?"
+    . "$tree/tools/walk_flags.sh"
+    walk_omit_flag --reduce-motion
+    "$binary" "${walk_still_flags[@]}" --rock-city || exit "$?"
     printf '%s\n' "$clean_exit"
     exit 0
 fi
@@ -320,7 +322,7 @@ quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 key:Return:0.2 sleep:0.5 key:Right:0.2
 # Observe the UI-driven exit before walk.sh can send its fallback quit key.
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 : > "$started"
-"$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Splash closed after' \
+"$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home shown after' \
     -i "$wait_for_table $frame $home $pause $resume $quit $wait_for_exit" ||
     fail "Rock City banner walker failed in $out"
 

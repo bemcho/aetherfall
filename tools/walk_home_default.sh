@@ -1,5 +1,7 @@
-#!/bin/sh
-# Plain-launch walk (owner request 2026-12-17): the game opens live Home with no flag, saves the
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
+walk_omit_flag --no-sky-flashes
+# Plain-launch walk (owner request 2026-12-17): the game opens live Home without a scene flag, saves the
 # Month and opens it again, and F3 shows the Rock City preview over a Month that stands still. pwq
 # verify supplies the playtest binary and runs this walk grouped, where the walker adds only
 # --agent-playtest to the game's command line. The first run starts with no save, shoots the start
@@ -34,7 +36,7 @@ rm -f -- "$out/data/aetherfall/settings.txt" "$save" "$home_dir"/save.bad*.ron \
 plain_launch() {
     ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
         "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-        -r 'Home shown after' -i "$1" || fail "Dark Factory walk failed"
+        -r 'Home shown after' -i "$1" -- "${walk_still_flags[@]}" || fail "Dark Factory walk failed"
     ! grep -Eq '(^|[[:space:]])ERROR[[:space:]]|panicked at' "$log" || fail "an error in $log"
 }
 

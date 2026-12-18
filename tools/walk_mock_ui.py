@@ -263,9 +263,12 @@ def walk(args):
                       rf"waitlog:{observed_pattern}(?:\x1b\[[0-9;]*m)*$:30",
                       f"shot:{args.state}"])
     print(f"Mock walk {label} evidence: {out}", flush=True)
+    walk_flags = subprocess.check_output(
+        ["bash", Path(__file__).with_name("walk_flags.sh")], text=True
+    ).splitlines()
     subprocess.run(
         [str(args.walker.resolve()), "-t", tag, "-S", "1600x900", "-c", str(tree),
-         "-b", str(BINARY), "-r", ready, "-i", steps, "--", "--mock-board", str(args.board)],
+         "-b", str(BINARY), "-r", ready, "-i", steps, "--", *walk_flags, "--mock-board", str(args.board)],
         cwd=tree, env=env, check=True,
     )
     check_output_directory(tree, out)

@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/usr/bin/env bash
+. "$(dirname "$0")/walk_flags.sh"
 # B037 M3R T7. Calibrate the live takes before adding them to verify.
 set -eu
 export LC_ALL=C
@@ -90,7 +91,7 @@ mkdir -- "$out"
 ROADSIDE_WALK_OUT= XDG_CONFIG_HOME="$out/config" XDG_DATA_HOME="$out/data" \
     WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 \
-    -r 'Game ready' -f -i "$steps" -- --skip-menu --seat west --seed 1 --speed 1 \
+    -r 'Game ready' -f -i "$steps" -- "${walk_still_flags[@]}" --skip-menu --seat west --seed 1 --speed 1 \
     --scenario "$scenario" --soldiers full --record "$out/load.log" --script "$staging"
 
 log="$out/game.log"
