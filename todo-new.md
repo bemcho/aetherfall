@@ -123,10 +123,9 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
-### Slow game starts
+### Home loading cover
 
-- [ ] **[agent4]** **B125 Find why some game starts run at about 9 frames per second instead of about 40.** Measured with four games at once on the RTX 2060: main `44e4d57e` 2 of 16 starts (job `f5c189bd`, `drag-7` and `drag-10`), B017 1 of 16 (job `0c3692b3`, `drag-15`). `drag-10` turned slow only in its sixth second. Video memory was not full (about 2 of 6 GB). Home has it too: in verify `8d75edbf`, `home-question-reload` ran at 7 to 8 frames per second for its whole 29 seconds with 1.3 ms of graphics work per frame, while `home-news-europe` beside it ran at about 40. It is older than the loading cover: the city surfaces took over 0.8 s instead of about 0.3 s in 114 of 2,526 kept starts without the cover and in 5 of 163 with it (2026-12-13 to 17). Cause unknown. Next: does it happen with one game and nothing else running? M.
-- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture on a slow start (B125) and in the new Rock City, then set the limit. Count `Home loading cover expired` warnings before every merge. S.
+- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture in the new Rock City, then set the limit. Count `Home loading cover expired` warnings before every merge. S.
 
 ### [M4](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m4-economy-buildings-lift.md)
 
