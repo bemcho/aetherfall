@@ -1,4 +1,4 @@
-use aetherfall::{AetherfallPlugin, GAME_ID, mock_ui};
+use aetherfall::{AetherfallPlugin, GAME_ID, home, mock_ui};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
@@ -53,6 +53,8 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
         }
         plugins = plugins.disable::<AudioPlugin>();
     }
+    // The new Rock City's files are an asset source of their own, built with `DefaultPlugins`.
+    home::register_city_source(&mut app);
     app.add_plugins(plugins);
     info!(
         "Task pool threads: io {}, async compute {}, compute {}",

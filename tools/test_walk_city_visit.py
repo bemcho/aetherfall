@@ -1,0 +1,280 @@
+"""Offline tests of the new Rock City walk's DF adapter contract."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+TOOLS = Path(__file__).resolve().parent
+CITY_SHOTS = ("city-opening", "city-222m", "city-40m", "city-2400m", "city-orbit")
+PREVIEW_SHOTS = ("city-preview",)
+MISSING_SHOTS = ("old-city",)
+SHOWN = "New Rock City shown: 190 parts"
+
+FAKE_WALK = r"""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+from PIL import Image
+
+args = sys.argv[1:]
+assert args[0] == "-t"
+tag = args[1]
+tree = Path.cwd()
+assert args[2:6] == ["-c", str(tree), "-b", "target/playtest/aetherfall"], args
+assert args[6:14] == ["-S", "1920x1080", "-T", "600", "-F", "0", "-r", "Home shown after"], args
+assert args[14] == "-i"
+is_preview = tag.startswith("city-preview")
+still = ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
+         "--no-sky-flashes", "--no-sound"]
+assert args[16:] == still + ([] if is_preview else ["--rock-city"]), args
+assert not ({"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME", "XDG_CONFIG_HOME"}
+            & os.environ.keys())
+assert os.environ["ROADSIDE_WALK_OUT"] == ""
+out = tree / "target/playtest" / f"walk-{tag}"
+start = (out / ".capture-start").stat().st_mtime_ns
+mode = os.environ["FAKE_WALK_MODE"]
+steps = args[15].split()
+with_city = tag.startswith("city-visit") or is_preview
+receipt = {
+    "tag": tag,
+    "steps": steps,
+    "city_dir": os.environ.get("AETHERFALL_CITY_DIR"),
+}
+(out / "fake-adapter.json").write_text(json.dumps(receipt))
+
+log = out / "game.log"
+lines = []
+
+
+def newer(path, index):
+    timestamp = start + index * 1_000_000_000
+    os.utime(path, ns=(timestamp, timestamp))
+
+
+def emit(message, level="INFO"):
+    lines.append(f"2026-12-18T08:00:00Z  {level} aetherfall::home: {message}")
+    log.write_text("\n".join(lines) + "\n")
+    newer(log, 1)
+
+
+def capture(name, index):
+    path = out / f"{tag}-{name}.png"
+    size = (1280, 720) if mode == "wrong-size" and name.endswith("40m") else (1920, 1080)
+    with Image.new("RGB", size) as frame:
+        if not (mode == "blank" and name.endswith("40m")):
+            frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
+        frame.save(path)
+    newer(path, index - 1 if mode == "stale" and name.endswith("40m") else index)
+
+
+def home_shown(milliseconds):
+    emit(f"Home shown after {milliseconds} ms")
+
+
+emit("Home ready")
+if with_city and mode == "not-shown":
+    emit("New Rock City unavailable, the old city stays: the city file x.glb has a changed checksum")
+    home_shown(3000)
+elif is_preview:
+    # Live Home's own cover lifts first. F3's cover lifts after the city is shown.
+    home_shown(900)
+    emit(SHOWN_LINE)
+    if mode != "preview-uncovered":
+        home_shown(4000)
+elif with_city:
+    if mode == "cover-lifted-early":
+        home_shown(3000)
+    emit(SHOWN_LINE)
+    if mode == "shown-twice":
+        emit(SHOWN_LINE)
+    if mode != "cover-lifted-early":
+        home_shown(3000)
+else:
+    if mode != "no-report":
+        emit(f"New Rock City unavailable, the old city stays: the city folder {out}/data/aetherfall/city is missing")
+    home_shown(3000)
+if mode == "cover-expired":
+    emit("Home loading cover expired after 10s: 4 frames, waiting for new city", level="WARN")
+if mode == "render-error":
+    emit("failed to compile shader")
+if mode == "error-level":
+    emit("something broke", level="ERROR")
+shot_count = 0
+for step in steps:
+    if step.startswith("waitlog:"):
+        pattern, timeout = step[len("waitlog:"):].rsplit(":", 1)
+        assert float(timeout) > 0
+        if not any(re.search(pattern, line) for line in lines):
+            sys.exit(f"waitlog timed out waiting for {pattern}")
+    elif step.startswith("shot:"):
+        shot_count += 1
+        capture(step[5:], shot_count)
+"""
+
+
+class NewRockCityWalkTest(unittest.TestCase):
+    def setUp(self):
+        area = tempfile.TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        root = Path(area.name)
+        self.tree = root / "pinned checkout"
+        self.base = self.tree / "target/playtest"
+        self.base.mkdir(parents=True)
+        binary = self.base / "aetherfall"
+        binary.write_text("#!/bin/sh\nexit 99\n")
+        binary.chmod(0o700)
+        (self.tree / "tools").mkdir()
+        walker = root / "factory/integrations/roadside/walk/walk.sh"
+        walker.parent.mkdir(parents=True)
+        walker.write_text(
+            f"#!{sys.executable}\nSHOWN_LINE = {SHOWN!r}\n{FAKE_WALK}"
+        )
+        walker.chmod(0o700)
+        job = root / "job"
+        job.mkdir()
+        self.city = root / "city"
+        self.city.mkdir()
+        self.env = os.environ | {
+            "PWQ_GPU_TARGET": "90",
+            "PWQ_TREE": str(self.tree),
+            "PWQ_OUT": str(job),
+            "DF_FACTORY": str(root / "factory"),
+            "AETHERFALL_CITY_WALK_DIR": str(self.city),
+            "AETHERFALL_CITY_DIR": "/owner/own/city",
+            "ROADSIDE_WALK_OUT": str(root / "other-walk"),
+            "DISPLAY": ":99",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "WAYLAND_SOCKET": "7",
+            "XDG_DATA_HOME": str(root / "owner-data"),
+            "XDG_CONFIG_HOME": str(root / "owner-config"),
+        }
+
+    def run_walk(self, mode="normal", **overrides):
+        return subprocess.run(
+            ["sh", str(TOOLS / "walk_city_visit.sh")],
+            cwd=self.tree,
+            env=self.env | {"FAKE_WALK_MODE": mode} | overrides,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def outputs(self, name):
+        found = list(self.base.glob(f"walk-{name}.*"))
+        self.assertEqual(len(found), 1, found)
+        return found[0], found[0].name.removeprefix("walk-")
+
+    def test_visits_the_city_whole_then_starts_again_without_it(self):
+        run = self.run_walk()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        city, tag = self.outputs("city-visit")
+        self.assertEqual(
+            {path.name for path in city.glob("*.png")},
+            {f"{tag}-{shot}.png" for shot in CITY_SHOTS},
+        )
+        receipt = json.loads((city / "fake-adapter.json").read_text())
+        self.assertEqual(receipt["city_dir"], str(self.city), "the walk names the folder itself")
+        self.assertEqual(
+            receipt["steps"],
+            [
+                r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300",
+                "at:960:540", "sleep:1", "shot:city-opening",
+                "scroll:7", "sleep:1", "shot:city-222m",
+                "scroll:9", "sleep:1", "shot:city-40m",
+                "scroll:-36", "sleep:1", "shot:city-2400m",
+                "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
+            ],
+        )
+
+        missing, tag = self.outputs("city-missing")
+        self.assertEqual(
+            {path.name for path in missing.glob("*.png")},
+            {f"{tag}-{shot}.png" for shot in MISSING_SHOTS},
+        )
+        receipt = json.loads((missing / "fake-adapter.json").read_text())
+        self.assertIsNone(receipt["city_dir"], "the second start has no variable")
+
+    def test_f3_from_live_home_shows_the_city_through_the_cover(self):
+        run = self.run_walk()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        preview, tag = self.outputs("city-preview")
+        self.assertEqual(
+            {path.name for path in preview.glob("*.png")},
+            {f"{tag}-{shot}.png" for shot in PREVIEW_SHOTS},
+        )
+        receipt = json.loads((preview / "fake-adapter.json").read_text())
+        self.assertEqual(receipt["city_dir"], str(self.city))
+        self.assertEqual(
+            receipt["steps"],
+            [
+                "key:F3:0.2",
+                r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300",
+                "sleep:2", "shot:city-preview",
+            ],
+        )
+
+    def test_fails_when_the_cover_expired_or_lifted_before_the_city_was_shown(self):
+        for mode, diagnostic in (
+            ("cover-expired", "The loading cover expired"),
+            ("cover-lifted-early", "The loading cover lifted before the new city was shown"),
+            ("preview-uncovered", "The loading cover lifted before the new city was shown"),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
+
+    def test_fails_when_the_log_never_says_the_new_city_is_shown(self):
+        run = self.run_walk("not-shown")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("waitlog timed out", run.stderr)
+        self.assertIn("The new Rock City walker failed", run.stderr)
+
+    def test_fails_when_the_city_is_shown_twice_or_the_missing_city_is_not_reported(self):
+        for mode, diagnostic in (
+            ("shown-twice", "was not shown whole once"),
+            ("no-report", "waitlog timed out"),
+        ):
+            with self.subTest(mode=mode):
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
+
+    def test_rejects_bad_pictures_and_game_errors(self):
+        for mode, diagnostic in (
+            ("stale", "Stale or out-of-order evidence file"),
+            ("wrong-size", "expected 1920x1080 PNG, got 1280x720"),
+            ("blank", "Blank new Rock City screenshot"),
+            ("duplicate", "Duplicate new Rock City screenshots"),
+            ("render-error", "failed to compile shader"),
+            ("error-level", "something broke"),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
+
+    def test_refuses_to_run_without_the_city_or_outside_the_queue(self):
+        run = self.run_walk(AETHERFALL_CITY_WALK_DIR=str(self.city / "not-there"))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("The new Rock City is not at", run.stderr)
+        run = self.run_walk(PWQ_GPU_TARGET="")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Expected grouped DF verify", run.stderr)
+        self.assertEqual(list(self.base.glob("walk-*")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
