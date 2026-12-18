@@ -1,0 +1,657 @@
+//! The startup splash and the renderer's cover both hold Home's clock and input.
+//! Skip reads presses before Home discards them. Once the renderer releases Home,
+//! ordinary starts finish the splash and playtests release input before the next press.
+
+use std::{path::PathBuf, time::Duration};
+
+use bevy::{prelude::*, render::RenderApp, ui::FocusPolicy, window::PrimaryWindow};
+use gt_settings::ReduceMotion;
+use gt_splash::{Splash, SplashClosed, SplashPlugin, SplashReady, SplashSystems};
+
+use crate::{
+    AppState, GAME_ID,
+    args::Flags,
+    camera::SKY,
+    scene::{Cover, HomeCover},
+    text,
+    ui_theme::{UiFont, UiTheme},
+};
+
+mod turn {
+    use std::{fmt, fs, io, path::Path};
+
+    pub(super) const NAMES: [&str; 3] = ["rock-city", "oriel-lakes", "undercliff"];
+
+    #[derive(Debug)]
+    pub(super) enum Error {
+        Read(io::Error),
+        Invalid,
+        Write(io::Error),
+    }
+
+    impl fmt::Display for Error {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Read(err) => write!(f, "cannot read splash.txt: {err}"),
+                Self::Invalid => f.write_str("invalid picture number in splash.txt"),
+                Self::Write(err) => write!(f, "cannot save splash.txt: {err}"),
+            }
+        }
+    }
+
+    impl std::error::Error for Error {}
+
+    fn read(path: &Path) -> Result<usize, Error> {
+        match fs::read_to_string(path) {
+            Ok(number) => number
+                .trim()
+                .parse()
+                .ok()
+                .filter(|&n| n < NAMES.len())
+                .ok_or(Error::Invalid),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(err) => Err(Error::Read(err)),
+        }
+    }
+
+    pub(super) fn next(folder: &Path, mut warn: impl FnMut(Error)) -> &'static str {
+        let path = folder.join("splash.txt");
+        let index = read(&path).unwrap_or_else(|err| {
+            warn(err);
+            0
+        });
+        let next = (index + 1) % NAMES.len();
+        if let Err(err) =
+            fs::create_dir_all(folder).and_then(|()| fs::write(path, next.to_string()))
+        {
+            warn(Error::Write(err));
+        }
+        NAMES[index]
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct SplashFolder(pub PathBuf);
+
+#[derive(Resource)]
+struct PictureName(&'static str);
+
+#[derive(Component)]
+struct Loading;
+
+#[derive(Component)]
+struct Caption;
+
+pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
+    if app.get_sub_app(RenderApp).is_none() {
+        return;
+    }
+    app.add_plugins(SplashPlugin)
+        .add_systems(Startup, spawn)
+        .add_systems(Update, place_caption.run_if(any_with_component::<Caption>));
+    if flags.agent_playtest {
+        // Extraction can release Home after Last. The next First already belongs to the walker.
+        app.add_systems(
+            First,
+            dismiss.run_if(home_ready).before(SplashSystems::Skip),
+        )
+        .add_systems(
+            PostUpdate,
+            dismiss.run_if(home_ready).before(SplashSystems::Advance),
+        );
+    } else {
+        app.add_systems(
+            PostUpdate,
+            home_ready
+                .pipe(ready)
+                .run_if(any_with_component::<Splash>)
+                .before(SplashSystems::Advance),
+        )
+        .add_systems(
+            First,
+            log_picture
+                .after(bevy::time::TimeSystems)
+                .run_if(any_with_component::<Splash>),
+        )
+        .add_systems(Last, (log_fade, log_closed));
+    }
+}
+
+fn home_ready(
+    state: Res<State<AppState>>,
+    covers: Query<(), (With<Cover>, With<HomeCover>)>,
+) -> bool {
+    *state.get() == AppState::Home && covers.is_empty()
+}
+
+fn dismiss(mut commands: Commands, roots: Query<Entity, With<Splash>>) {
+    for root in &roots {
+        commands.entity(root).despawn();
+    }
+}
+
+fn ready(
+    In(home_ready): In<bool>,
+    time: Res<Time<Real>>,
+    mut first: Local<Option<Duration>>,
+    mut commands: Commands,
+    motion: Res<ReduceMotion>,
+    mut roots: Query<(Entity, &mut Splash), Without<SplashReady>>,
+    labels: Query<Entity, With<Loading>>,
+) {
+    // Start on the same first PostUpdate as gt_splash, even while Home loads.
+    let start = *first.get_or_insert(time.elapsed());
+    if !home_ready {
+        return;
+    }
+    for (root, mut splash) in &mut roots {
+        if motion.on() {
+            splash.fade = Duration::ZERO;
+        }
+        commands.entity(root).insert(SplashReady);
+        debug!(
+            "Splash ready after {} ms",
+            (time.elapsed() - start).as_millis()
+        );
+        for label in &labels {
+            commands.entity(label).despawn();
+        }
+    }
+}
+
+// Wait until the frame with the new picture has passed through extraction.
+fn log_picture(
+    time: Res<Time<Real>>,
+    mut first: Local<Option<Duration>>,
+    name: Res<PictureName>,
+    roots: Query<&Splash>,
+    pictures: Query<(&ChildOf, &ImageNode), Added<ImageNode>>,
+) {
+    // gt_splash measures from its first PostUpdate. Added images belong to the previous frame.
+    let start = *first.get_or_insert(time.elapsed());
+    for (parent, image) in &pictures {
+        if roots
+            .get(parent.parent())
+            .is_ok_and(|splash| splash.picture == image.image)
+        {
+            let shown = time.elapsed() - time.delta() - start;
+            debug!(
+                "Splash picture shown after {} ms: {}",
+                shown.as_millis(),
+                name.0
+            );
+        }
+    }
+}
+
+fn log_fade(roots: Query<&BackgroundColor, With<Splash>>) {
+    if roots.iter().any(|color| color.0.alpha() < 1.) {
+        debug_once!("Splash fading");
+    }
+}
+
+fn log_closed(name: Res<PictureName>, mut closed: MessageReader<SplashClosed>) {
+    for event in closed.read() {
+        info!(
+            "Splash closed after {} ms: {}",
+            event.visible.as_millis(),
+            name.0
+        );
+    }
+}
+
+fn choose(folder: Option<&SplashFolder>) -> &'static str {
+    let path = folder.map_or_else(
+        || gt_settings::data_folder(GAME_ID),
+        |folder| Ok(folder.0.clone()),
+    );
+    match path {
+        Ok(folder) => turn::next(&folder, |err| {
+            warn!("Splash in {}: {err}", folder.display())
+        }),
+        Err(err) => {
+            warn!("Cannot locate splash.txt: {err}");
+            turn::NAMES[0]
+        }
+    }
+}
+
+fn spawn(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    theme: Res<UiTheme>,
+    folder: Option<Res<SplashFolder>>,
+) {
+    let name = choose(folder.as_deref());
+    commands.insert_resource(PictureName(name));
+    commands
+        .spawn((
+            Splash {
+                picture: assets.load(format!("art/splash/{name}.png")),
+                background: SKY,
+                hold: Duration::from_millis(2600),
+                fade: Duration::from_millis(400),
+            },
+            HomeCover,
+            DespawnOnExit(AppState::Home),
+            GlobalZIndex(i32::MAX),
+            Pickable::IGNORE,
+            FocusPolicy::Pass,
+        ))
+        .with_children(|root| {
+            root.spawn(shade());
+            caption(root, &theme);
+        });
+}
+
+fn shade() -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(0),
+            bottom: px(0),
+            width: px(680),
+            height: px(290),
+            ..default()
+        },
+        BackgroundGradient::from(RadialGradient::new(
+            UiPosition::BOTTOM_LEFT,
+            RadialGradientShape::Ellipse(percent(100), percent(100)),
+            vec![
+                ColorStop::percent(SKY.with_alpha(0.9), 0.),
+                ColorStop::percent(SKY.with_alpha(0.72), 48.),
+                ColorStop::percent(SKY.with_alpha(0.), 100.),
+            ],
+        )),
+        Pickable::IGNORE,
+    )
+}
+
+fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme) {
+    root.spawn((
+        Caption,
+        Node {
+            position_type: PositionType::Absolute,
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Start,
+            row_gap: px(4),
+            height: px(96),
+            ..default()
+        },
+        Pickable::IGNORE,
+    ))
+    .with_children(|caption| {
+        caption.spawn((
+            Text::new(text::SPLASH_TITLE),
+            theme.font(UiFont::Heading, 48.),
+            TextColor(UiTheme::PRIMARY_TEXT),
+            Pickable::IGNORE,
+        ));
+        caption.spawn((
+            Loading,
+            Text::new(text::SPLASH_LOADING),
+            theme.font(UiFont::Body, 20.),
+            TextColor(UiTheme::PRIMARY_TEXT),
+            Pickable::IGNORE,
+        ));
+    });
+}
+
+fn place_caption(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    scale: Res<UiScale>,
+    mut captions: Query<&mut Node, With<Caption>>,
+) {
+    let inset = if windows.single().is_ok_and(|w| w.width() / scale.0 < 800.) {
+        px(24)
+    } else {
+        px(48)
+    };
+    for mut node in &mut captions {
+        if node.left != inset {
+            node.left = inset;
+            node.bottom = inset;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::{
+        home::{
+            self,
+            driver::{HomeGame, HomeSpeed},
+        },
+        pause::MatchPhase,
+        tests::{Scratch, game_app_with, key, launch_app_with, mock_renderer, mouse, tap},
+        widgets::ui_fixtures::{add_ui_layout, load_theme_fonts, open_the_screen},
+    };
+    use bevy::{input::ButtonState, time::TimeUpdateStrategy, ui::UiGlobalTransform};
+    use std::fs;
+
+    #[test]
+    fn the_three_pictures_take_turns() {
+        let scratch = Scratch::new("splash-turn");
+        let folder = scratch.0.join("data");
+        for name in ["rock-city", "oriel-lakes", "undercliff", "rock-city"] {
+            assert_eq!(turn::next(&folder, |err| panic!("{err}")), name);
+        }
+    }
+
+    #[test]
+    fn a_bad_turn_file_starts_with_the_first() {
+        let scratch = Scratch::new("splash-bad");
+        let path = scratch.0.join("splash.txt");
+        for bad in ["", "seven", "99", "3", "-1"] {
+            fs::write(&path, bad).unwrap();
+            let mut errors = Vec::new();
+            assert_eq!(turn::next(&scratch.0, |e| errors.push(e)), "rock-city");
+            assert!(matches!(errors.as_slice(), [turn::Error::Invalid]));
+            assert_eq!(fs::read_to_string(&path).unwrap().trim(), "1");
+        }
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let mut errors = Vec::new();
+        assert_eq!(turn::next(&scratch.0, |e| errors.push(e)), "rock-city");
+        assert!(matches!(
+            errors.as_slice(),
+            [turn::Error::Read(_), turn::Error::Write(_)]
+        ));
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        assert!(has::<Splash>(&mut app));
+    }
+
+    pub(crate) fn has<T: Component>(app: &mut App) -> bool {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(), With<T>>()
+            .iter(world)
+            .next()
+            .is_some()
+    }
+
+    fn splash(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<Splash>>()
+            .single(world)
+            .unwrap()
+    }
+
+    pub(crate) fn renderer_with_picture(app: &mut App) {
+        fn supply_picture(mut roots: Query<&mut Splash>, mut images: ResMut<Assets<Image>>) {
+            roots.single_mut().unwrap().picture = images.add(Image::default());
+        }
+        mock_renderer(app);
+        app.add_systems(Startup, supply_picture.after(spawn));
+    }
+
+    pub(crate) fn loaded_home(scratch: &Scratch) -> App {
+        home::live_home_app(scratch, renderer_with_picture)
+    }
+
+    pub(crate) fn uncover(app: &mut App) {
+        let world = app.world_mut();
+        let cover = world
+            .query_filtered::<Entity, With<Cover>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(world.get::<GlobalZIndex>(cover).unwrap().0, i32::MAX - 1);
+        world.despawn(cover);
+    }
+
+    pub(crate) fn advance(app: &mut App, ms: u64) {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            ms,
+        )));
+        app.update();
+    }
+
+    #[test]
+    fn only_the_chosen_picture_is_loaded() {
+        let scratch = Scratch::new("splash-choice");
+        fs::write(scratch.0.join("splash.txt"), "1").unwrap();
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        let root = splash(&mut app);
+        let world = app.world();
+        assert_eq!(world.get::<GlobalZIndex>(root).unwrap().0, i32::MAX);
+        assert!(world.get::<HomeCover>(root).is_some());
+        let server = world.resource::<AssetServer>();
+        for name in turn::NAMES {
+            assert_eq!(
+                server
+                    .get_handle::<Image>(format!("art/splash/{name}.png"))
+                    .is_some(),
+                name == "oriel-lakes"
+            );
+        }
+    }
+
+    #[test]
+    fn the_splash_goes_after_the_home_cover() {
+        for expiry in [false, true] {
+            let scratch = Scratch::new("splash-cover");
+            let mut app = loaded_home(&scratch);
+            assert!(has::<Loading>(&mut app));
+            assert!(!has::<SplashReady>(&mut app));
+            if expiry {
+                advance(&mut app, 10000);
+            } else {
+                uncover(&mut app);
+            }
+            assert!(!has::<Cover>(&mut app));
+            advance(&mut app, 0);
+            assert!(has::<SplashReady>(&mut app));
+            assert!(!has::<Loading>(&mut app));
+            if !expiry {
+                advance(&mut app, 2600);
+            }
+            advance(&mut app, 200);
+            let root = splash(&mut app);
+            let color = app.world().get::<BackgroundColor>(root).unwrap();
+            assert!((color.0.alpha() - 0.5).abs() < 0.001);
+            advance(&mut app, 199);
+            assert!(has::<Splash>(&mut app));
+            advance(&mut app, 1);
+            assert!(!has::<Splash>(&mut app));
+        }
+    }
+
+    #[test]
+    fn escape_during_the_splash_alone_skips_without_pausing() {
+        let scratch = Scratch::new("splash-escape");
+        let mut app = loaded_home(&scratch);
+        uncover(&mut app);
+        advance(&mut app, 0);
+        assert!(has::<SplashReady>(&mut app));
+        assert!(!has::<Cover>(&mut app));
+
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        advance(&mut app, 0);
+        assert!(
+            app.world()
+                .resource::<Messages<bevy::input::keyboard::KeyboardInput>>()
+                .is_empty()
+        );
+        key(&mut app, KeyCode::Escape, ButtonState::Released);
+        advance(&mut app, 400);
+        assert!(!has::<Splash>(&mut app));
+        assert_eq!(
+            *app.world().resource::<State<MatchPhase>>().get(),
+            MatchPhase::Running
+        );
+    }
+
+    #[test]
+    fn the_key_that_skips_does_nothing_else() {
+        use bevy::window::WindowEvent;
+
+        for button in [false, true] {
+            let scratch = Scratch::new("splash-input");
+            let mut app = loaded_home(&scratch);
+            if button {
+                uncover(&mut app);
+                mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
+            } else {
+                key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+            }
+            app.update();
+            let events = app.world().resource::<Messages<WindowEvent>>();
+            assert!(!events.get_cursor().read(events).any(|event| matches!(
+                event,
+                WindowEvent::MouseButtonInput(_) | WindowEvent::KeyboardInput(_)
+            )));
+            assert!(
+                !app.world()
+                    .resource::<ButtonInput<MouseButton>>()
+                    .pressed(MouseButton::Left)
+            );
+            assert!(app.world().resource::<HomeGame>().outbox.is_empty());
+            mouse(&mut app, MouseButton::Left, ButtonState::Released);
+            key(&mut app, KeyCode::Escape, ButtonState::Released);
+            if !button {
+                // A key pressed during loading must still skip once Home is ready.
+                uncover(&mut app);
+                app.update();
+            }
+            advance(&mut app, 400);
+            assert!(!has::<Splash>(&mut app));
+            assert_eq!(
+                *app.world().resource::<State<MatchPhase>>().get(),
+                MatchPhase::Running
+            );
+            tap(&mut app, KeyCode::Escape);
+            assert_eq!(
+                *app.world().resource::<State<MatchPhase>>().get(),
+                MatchPhase::PauseMenu
+            );
+        }
+    }
+
+    #[test]
+    fn the_home_clock_waits_for_the_splash() {
+        let scratch = Scratch::new("splash-clock");
+        let mut app = loaded_home(&scratch);
+        uncover(&mut app);
+        let mut sim = af_home::testkit::home();
+        af_home::testkit::start_day1(&mut sim);
+        let tick = sim.tick();
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.sim = sim;
+        game.speed = HomeSpeed::One;
+        advance(&mut app, 250);
+        advance(&mut app, 2750);
+        assert!(!has::<Splash>(&mut app));
+        assert_eq!(app.world().resource::<HomeGame>().sim.tick(), tick);
+        advance(&mut app, 250);
+        assert_eq!(app.world().resource::<HomeGame>().sim.tick(), tick + 1);
+    }
+
+    #[test]
+    fn a_battle_start_and_a_return_from_battle_have_no_splash() {
+        let scratch = Scratch::new("splash-start");
+        let mut battle = game_app_with(&scratch, &[], mock_renderer);
+        battle.update();
+        assert!(!has::<Splash>(&mut battle));
+        let mut headless = home::live_home_app(&scratch, |_| {});
+        assert!(!has::<Splash>(&mut headless));
+        assert!(!scratch.0.join("splash.txt").exists());
+        let mut app = home::live_home_app(&scratch, mock_renderer);
+        for state in [AppState::Match, AppState::Home] {
+            app.world_mut()
+                .resource_mut::<NextState<AppState>>()
+                .set(state);
+            app.update();
+            assert_eq!(*app.world().resource::<State<AppState>>().get(), state);
+            assert!(!has::<Splash>(&mut app));
+        }
+    }
+
+    #[test]
+    fn an_agent_playtest_does_not_wait() {
+        fn pending_picture(mut roots: Query<&mut Splash>, images: Res<Assets<Image>>) {
+            roots.single_mut().unwrap().picture = images.reserve_handle();
+        }
+        let scratch = Scratch::new("splash-agent");
+        let mut app = launch_app_with(&scratch, &["--rock-city", "--agent-playtest"], |app| {
+            mock_renderer(app);
+            app.add_systems(Startup, pending_picture.after(spawn));
+        });
+        app.update();
+        assert!(has::<Splash>(&mut app));
+        uncover(&mut app);
+        key(&mut app, KeyCode::Escape, ButtonState::Pressed);
+        app.update();
+        assert!(!has::<Splash>(&mut app));
+        assert_eq!(
+            *app.world().resource::<State<MatchPhase>>().get(),
+            MatchPhase::PauseMenu
+        );
+    }
+
+    #[test]
+    fn reduce_motion_keeps_the_hold_but_omits_the_fade() {
+        for forced in [false, true] {
+            let scratch = Scratch::new("splash-motion");
+            let mut app = loaded_home(&scratch);
+            let mut motion = app.world_mut().resource_mut::<ReduceMotion>();
+            motion.setting = !forced;
+            motion.forced = forced;
+            uncover(&mut app);
+            advance(&mut app, 2599);
+            assert!(has::<Splash>(&mut app));
+            advance(&mut app, 1);
+            assert!(!has::<Splash>(&mut app));
+        }
+    }
+
+    #[test]
+    fn the_words_stay_inside_small_windows() {
+        let scratch = Scratch::new("splash-layout");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
+            add_ui_layout(app);
+            app.add_plugins(bevy::ui_widgets::ButtonPlugin);
+            mock_renderer(app);
+        });
+        let screen = open_the_screen(&mut app);
+        app.update();
+        load_theme_fonts(&mut app);
+        for (width, height, inset) in [(720., 400., 24.), (1920., 1080., 48.)] {
+            app.world_mut()
+                .get_mut::<Window>(screen)
+                .unwrap()
+                .resolution
+                .set(width, height);
+            app.world_mut().write_message(bevy::window::WindowResized {
+                window: screen,
+                width,
+                height,
+            });
+            app.update();
+            app.update();
+            let world = app.world_mut();
+            let (node, transform) = world
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<Caption>>()
+                .single(world)
+                .unwrap();
+            let caption = Rect::from_center_size(transform.translation, node.size());
+            assert!((height - caption.max.y - inset).abs() <= 1.);
+            let mut seen = 0;
+            for (text, node, transform) in world
+                .query::<(&Text, &ComputedNode, &UiGlobalTransform)>()
+                .iter(world)
+            {
+                if !matches!(text.0.as_str(), "AETHERFALL" | "Loading…") {
+                    continue;
+                }
+                let rect = Rect::from_center_size(transform.translation, node.size());
+                assert!(node.size().min_element() > 0. && rect.min.y >= 0. && rect.max.x <= width);
+                assert!((rect.min.x - inset).abs() <= 1.);
+                assert!(rect.max.y <= height - inset + 1.);
+                seen += 1;
+            }
+            assert_eq!(seen, 2);
+        }
+    }
+}

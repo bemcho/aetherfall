@@ -30,6 +30,7 @@ gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "149
 gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
 gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
 gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
+gt_splash = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
 gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
 gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }
 gt_select = { git = "https://github.com/bemcho/rust-game-template", rev = "1495b6e6296752da85aaefd14c15b5302307b48c" }

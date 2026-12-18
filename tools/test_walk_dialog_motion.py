@@ -13,7 +13,6 @@ HOME_SURFACE_WAIT = (
 )
 EXIT_WAIT = r"waitlog:^U025\sordinary\sprocess\sexited\scleanly$:15"
 OPEN_QUIT = [
-    "sleep:5",
     "at:0:0",
     "key:Escape:0.2",
     "sleep:1",
@@ -43,6 +42,7 @@ assert settings.read_text() == "display.mode = windowed\ndisplay.size = 720x400\
 fault = os.environ.get("MOTION_FAULT")
 print("Guessed window scale factor:", 2 if fault == "scale" else 1)
 print("Home ready" if fault != "match" else "Game ready")
+print("Splash closed after 3100 ms: rock-city")
 path = "/outside/settings.txt" if fault == "settings-log" else settings
 print(f"Display settings: file={path} mode=windowed size=720x400 window=720x400")
 route = "pointer" if out.name.startswith("walk-dialog-motion-pointer.") else "keyboard"
@@ -76,7 +76,7 @@ args = sys.argv[1:]
 assert len(args) == 12
 options = dict(zip(args[::2], args[1::2], strict=True))
 assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
-assert options["-S"] == "720x400" and options["-r"] == "Home ready"
+assert options["-S"] == "720x400" and options["-r"] == "Splash closed after"
 tree = Path(options["-c"])
 assert tree == Path.cwd() == Path(os.environ["PWQ_TREE"])
 tag = options["-t"]

@@ -52,6 +52,7 @@ pub(super) fn add(app: &mut App, flags: &Flags) {
             First,
             (discard_keys, discard_clicks)
                 .after(MessageUpdateSystems)
+                .after(gt_splash::SplashSystems::Skip)
                 .before(PickingSystems::Input)
                 .before(PickingSystems::PostInput),
         )

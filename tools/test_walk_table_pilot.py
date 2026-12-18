@@ -13,7 +13,7 @@ from PIL import Image
 ADAPTER = Path(__file__).with_name("walk_table_pilot.sh").resolve()
 SHOTS = ("opening", "hall-far", "hall-near", "rim-far", "rim-near")
 STEPS = r"""
-sleep:3 shot:opening
+sleep:0.5 shot:opening
 scroll:-24 sleep:1 key:Down:1 sleep:0.3 key:Up:0.30 sleep:1 shot:hall-far
 scroll:12 sleep:1 shot:hall-near
 scroll:-24 sleep:1 key:Down:1 sleep:0.3 key:Left:0.24 sleep:1 shot:rim-far
@@ -33,7 +33,7 @@ args = sys.argv[1:]
 assert len(args) == 12
 options = dict(zip(args[::2], args[1::2]))
 assert set(options) == {"-t", "-c", "-b", "-S", "-r", "-i"}
-assert options["-S"] == "1280x720" and options["-r"] == "Home ready"
+assert options["-S"] == "1280x720" and options["-r"] == "Splash closed after"
 assert os.environ["ROADSIDE_WALK_OUT"] == ""
 assert os.environ["WINIT_X11_SCALE_FACTOR"] == "1"
 tree = Path(options["-c"])
@@ -82,6 +82,7 @@ sys.exit(result.returncode)
 BINARY = """#!/bin/sh
 [ "$*" = --rock-city ] || exit 4
 printf '%s\\n' '2026-12-13T12:00:00Z INFO aetherfall::home: Home ready'
+echo 'Splash closed after 3100 ms: rock-city'
 case "$PILOT_FAULT" in
     match) printf '%s\\n' '2026-12-13T12:00:01Z INFO aetherfall: Game ready' ;;
     error) printf '%s\\n' '2026-12-13T12:00:01Z ERROR bevy_render: pipeline failed' ;;
