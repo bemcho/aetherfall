@@ -30,8 +30,8 @@ use super::{
     hud::{HudState, area_ink, update_hud_state},
     input::ShelfTool,
     layout::{
-        FallowLayout, Place, TableLayout, VaultLightLayout, cradle_rigs, segment_pose, slide_pm,
-        slide_point,
+        FallowLayout, Place, PlaceBox, TableLayout, VaultLightLayout, cradle_rigs, segment_pose,
+        slide_pm, slide_point,
     },
     library::{LibraryMarker, OpenLibrary},
     pick::HomeSelection,
@@ -61,10 +61,8 @@ const OUTLINE_HEIGHT_M: f32 = 1.0;
 // The central window at (60 m east, 160 m south) in the opening view.
 const PREVIEW_AMBER_WINDOW: u8 = 25;
 
-// The Vault (R20): its light hangs over the roof, and its door is inset half its depth in the south
-// face, narrower than the sealed case that stands there so their sides never share a plane.
+// The Vault's light (R20) hangs over the roof.
 const VAULT_LIGHT_ABOVE_M: f32 = 10.0;
-const VAULT_DOOR_M: Vec3 = Vec3::new(10.0, 14.0, 1.0);
 // The Covenant lamp (R23): its segments stack on the post's roof, one every 0.8 m.
 const LAMP_SEGMENT_M: Vec3 = Vec3::new(4.0, 0.6, 4.0);
 const LAMP_SEGMENT_PITCH_M: f32 = 0.8;
@@ -139,8 +137,6 @@ const NOTICE_BOARD_WOOD: Color = Color::srgb(0.50, 0.38, 0.24);
 // The ribbon flies from a pole over its prop, clear of the hall and Watch Stair roofs.
 const RIBBON_POLE_M: Vec3 = Vec3::new(0.8, 40.0, 0.8);
 const RIBBON_FLAG_M: Vec3 = Vec3::new(10.0, 4.0, 0.6);
-// A prop's label stands above the hall ring's label (a 24 m hall roof, the ring 30 m over it).
-const PROP_LABEL_ALT_M: f32 = 70.0;
 // The losing Tender is cut in shallower letters (V2 L2073, R86): drawn at half alpha.
 const SHALLOW_LETTERS_ALPHA: f32 = 0.5;
 // The Table's labels belong to the world, so every HUD panel (layer 0 and up) covers them.
@@ -272,7 +268,6 @@ pub(crate) fn spawn_table(
         .id();
 
     let [width, depth] = table.deck.size_m.map(|metres| metres as f32);
-    let deck_top = table.deck.top_alt_m as f32;
     let thickness = table.deck.thickness_m as f32;
     let deck_size = Vec3::new(width, thickness, depth);
     let deck = meshes.add(Surface::Masonry.mesh(deck_size, deck_size));
@@ -284,14 +279,14 @@ pub(crate) fn spawn_table(
         mesh_box(
             &deck,
             &deck_material,
-            Transform::from_xyz(0.0, deck_top - thickness * 0.5, 0.0),
+            Transform::from_xyz(0.0, table.root_height_m() - thickness * 0.5, 0.0),
         ),
     ));
 
     let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let place_material = materials.add(PLACE_GREY);
     for place in &table.places {
-        let foot = map_point(place.centre_m, deck_top);
+        let foot = place_foot(table, place);
         let size = box_size(place.size_m);
         if place.place == Place::WatchStair {
             let steps = table.watch_stair.steps;
@@ -357,7 +352,7 @@ pub(crate) fn spawn_table(
             ChildOf(labels),
             PlaceLabel(place.place),
             label_at(
-                foot + Vec3::Y * size.y,
+                map_point(place.centre_m, table.label_alt_m(place)),
                 theme,
                 text.line(&format!("places.{}", place.place.key())),
                 marks.tidewardens,
@@ -379,7 +374,7 @@ pub(crate) fn spawn_table(
             mesh_box(
                 &window_mesh,
                 &window_material,
-                grounded_box(map_point(centre, deck_top), window_size),
+                grounded_box(ground_point(table, metres(centre)), window_size),
             ),
         ));
         if index == PREVIEW_AMBER_WINDOW {
@@ -390,14 +385,10 @@ pub(crate) fn spawn_table(
     let stair_material = materials.add(STAIR_GREY);
     for (index, &[a, b]) in table.stair_segments.iter().enumerate() {
         let index = u8::try_from(index).expect("stair segment index fits in u8");
-        let ([x, z], length, yaw) = segment_pose(a, b);
-        let transform = Transform::from_xyz(x, deck_top + STAIR_STRIP_HEIGHT_M * 0.5, z)
-            .with_rotation(Quat::from_rotation_y(yaw))
-            .with_scale(Vec3::new(
-                length,
-                STAIR_STRIP_HEIGHT_M,
-                table.stair_width_m as f32,
-            ));
+        let (centre, length, yaw) = segment_pose(a, b);
+        let size = Vec3::new(length, STAIR_STRIP_HEIGHT_M, table.stair_width_m as f32);
+        let transform = grounded_box(ground_point(table, centre), size)
+            .with_rotation(Quat::from_rotation_y(yaw));
         commands.spawn((
             ChildOf(geometry),
             StairSegment(index),
@@ -523,15 +514,9 @@ struct Fittings<'a, 'w, 's> {
 }
 
 impl Fittings<'_, '_, '_> {
-    fn deck_point(&self, at_m: [i32; 2]) -> Vec3 {
-        map_point(at_m, self.table.deck.top_alt_m as f32)
-    }
-
     /// The Vault's light over its roof and the door in its south face (R20).
     fn spawn_vault_fittings(&mut self) {
         let vault = self.table.place_box(Place::Vault);
-        let foot = self.deck_point(vault.centre_m);
-        let size = box_size(vault.size_m);
         let light = &self.table.vault.light;
         self.commands.spawn((
             ChildOf(self.geometry),
@@ -541,14 +526,20 @@ impl Fittings<'_, '_, '_> {
                 range: light.range_m as f32,
                 ..default()
             },
-            Transform::from_translation(foot + Vec3::Y * (size.y + VAULT_LIGHT_ABOVE_M)),
+            Transform::from_translation(
+                place_roof(self.table, vault) + Vec3::Y * VAULT_LIGHT_ABOVE_M,
+            ),
         ));
         let door = self.materials.add(SILHOUETTE_GREY);
-        let south_face = foot + Vec3::Z * size.z * 0.5;
+        let size = box_size(self.table.vault.door_size_m);
         self.commands.spawn((
             ChildOf(self.geometry),
             VaultDoor,
-            mesh_box(self.cube, &door, grounded_box(south_face, VAULT_DOOR_M)),
+            mesh_box(
+                self.cube,
+                &door,
+                grounded_box(south_face_foot(self.table, vault), size),
+            ),
         ));
     }
 
@@ -556,7 +547,7 @@ impl Fittings<'_, '_, '_> {
     /// alone (R23, `lamp.segments`).
     fn spawn_lamp_segments(&mut self) {
         let post = self.table.place_box(Place::CovenantLamp);
-        let roof = self.deck_point(post.centre_m) + Vec3::Y * box_size(post.size_m).y;
+        let roof = place_roof(self.table, post);
         for index in 0..self.table.lamp.segments {
             let material = self.materials.add(LAMP_SEGMENT_DARK);
             let foot = roof + Vec3::Y * f32::from(index) * LAMP_SEGMENT_PITCH_M;
@@ -577,10 +568,9 @@ impl Fittings<'_, '_, '_> {
             emissive: FALLOW_GLOW.to_linear(),
             ..default()
         });
-        let [spot_x, spot_south] = fallow.spot_m;
-        for (index, &[east, south]) in fallow.island_offsets_m.iter().enumerate() {
+        for (index, &offset_m) in fallow.island_offsets_m.iter().enumerate() {
             let index = u8::try_from(index).expect("Fallow island index fits in u8");
-            let foot = self.deck_point([spot_x + east, spot_south + south]);
+            let foot = fallow_island_point(self.table, offset_m);
             self.commands.spawn((
                 ChildOf(self.geometry),
                 FallowIsland(index),
@@ -592,7 +582,7 @@ impl Fittings<'_, '_, '_> {
     /// The Cradle's box rigs on its roof, one per `cradle_rigs` point (V2 L1521).
     fn spawn_cradle_rigs(&mut self) {
         let cradle = self.table.place_box(Place::Cradle);
-        let roof = self.table.deck.top_alt_m as f32 + box_size(cradle.size_m).y;
+        let roof = self.table.roof_alt_m(cradle);
         let material = self.materials.add(CRADLE_RIG_GREY);
         for (index, point) in cradle_rigs(self.table).into_iter().enumerate() {
             let index = u8::try_from(index).expect("cradle.rigs is a u8");
@@ -657,18 +647,19 @@ pub(super) fn case_spot(ledger: &Ledger, long_count: &str) -> Option<CaseSpot> {
     }
 }
 
-/// The deck point the case stands on at `spot`.
+/// The ground point the case stands on at `spot`.
 pub(super) fn case_point(table: &TableLayout, spot: CaseSpot) -> Vec3 {
-    let deck_top = table.deck.top_alt_m as f32;
-    match spot {
-        CaseSpot::BenchHall => map_point(table.case_centre_m(), deck_top),
+    let at_m = match spot {
+        CaseSpot::BenchHall => metres(table.case_centre_m()),
         CaseSpot::VaultDoor => {
             let vault = table.place_box(Place::Vault);
+            let [east, south] = metres(vault.centre_m);
             let depth = box_size(vault.size_m).z;
             // Just south of the Vault's south face, where the opening view looks at it.
-            map_point(vault.centre_m, deck_top) + Vec3::Z * (depth + CASE_SIZE_M.z) * 0.5
+            [east, south + (depth + CASE_SIZE_M.z) * 0.5]
         }
-    }
+    };
+    ground_point(table, at_m)
 }
 
 /// Whether a click at a Table point (east, south) is on the case standing at Bench 1's hall.
@@ -875,7 +866,6 @@ fn flagship_points(sim: &HomeSim, fallow: &FallowLayout) -> Option<[[f32; 2]; 2]
     let [_, rival] = &weighing.tenders;
     let from = rules.impostors_from_day.max(rival.day_filed);
     let pm = slide_pm(sim.tick(), from, rules.weighing_day);
-    let metres = |point: [i32; 2]| point.map(|value| value as f32);
     Some(
         fallow
             .flagships
@@ -904,7 +894,6 @@ fn spawn_missing_fallow_views(
         return;
     }
     let fallow = &look.table.fallow;
-    let sea = look.table.deck.top_alt_m as f32;
     let radius = fallow.ring_radius_m();
     let hoop = meshes.add(Torus::new(
         radius - FALLOW_RING_HALF_WIDTH_M,
@@ -916,7 +905,9 @@ fn spawn_missing_fallow_views(
         HomeScene,
         Mesh3d(hoop),
         MeshMaterial3d(amber),
-        Transform::from_translation(map_point(fallow.spot_m, sea + FALLOW_RING_LIFT_M)),
+        Transform::from_translation(
+            root_point(&look.table, metres(fallow.spot_m)) + Vec3::Y * FALLOW_RING_LIFT_M,
+        ),
         Visibility::Hidden,
     ));
     let hull = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
@@ -926,7 +917,7 @@ fn spawn_missing_fallow_views(
         commands.spawn((
             FlagshipImpostor(index),
             HomeScene,
-            Transform::from_translation(map_point(flagship.rim, sea)),
+            Transform::from_translation(root_point(&look.table, metres(flagship.rim))),
             Visibility::Hidden,
             children![mesh_box(
                 &hull,
@@ -948,12 +939,11 @@ fn show_fallow_views(
         visibility.set_if_neq(shown(lit));
     }
     let points = flagship_points(&game.sim, &look.table.fallow);
-    let sea = look.table.deck.top_alt_m as f32;
     for (flagship, mut transform, mut visibility) in &mut flagships {
         let point = points.map(|points| points[usize::from(flagship.0)]);
         visibility.set_if_neq(shown(point.is_some()));
         if let Some(point) = point {
-            let at = map_point_f32(point, sea);
+            let at = root_point(&look.table, point);
             if transform.translation != at {
                 transform.translation = at;
             }
@@ -991,8 +981,7 @@ fn hang_vault_cards(
     for (card, ..) in &cards {
         commands.entity(card).despawn();
     }
-    let vault = look.table.place_box(Place::Vault);
-    let foot = map_point(vault.centre_m, look.table.deck.top_alt_m as f32);
+    let foot = place_foot(&look.table, look.table.place_box(Place::Vault));
     // The rules file at most two Tenders, the finder's and the rival's (`Weighing::tenders`).
     for (index, (line, &[east, south, up])) in wanted
         .into_iter()
@@ -1111,13 +1100,11 @@ fn light_lamp_segments(
 /// The plate hangs under the lamp post's south face; its words come from `HudState` each frame.
 fn spawn_lamp_plate(mut commands: Commands, look: Res<HomeLook>, theme: Res<UiTheme>) {
     let post = look.table.place_box(Place::CovenantLamp);
-    let south_face = map_point(post.centre_m, look.table.deck.top_alt_m as f32)
-        + Vec3::Z * box_size(post.size_m).z * 0.5;
     commands.spawn((
         LampPlate,
         HomeScene,
         table_label(
-            south_face,
+            south_face_foot(&look.table, post),
             Val2::percent(-50.0, 0.0),
             widgets::label(
                 &theme,
@@ -1303,12 +1290,8 @@ impl PropKit<'_, '_, '_> {
         self.commands.entity(root).insert(shown);
     }
 
-    fn deck_point(&self, at_m: [i32; 2]) -> Vec3 {
-        map_point(at_m, self.look.table.deck.top_alt_m as f32)
-    }
-
     fn spawn_use_prop(&mut self, root: Entity, prop: &PropView) {
-        let foot = self.deck_point(prop.at_m);
+        let foot = map_point(prop.at_m, prop.foot_alt_m);
         let entity = self
             .commands
             .spawn((
@@ -1375,7 +1358,8 @@ impl PropKit<'_, '_, '_> {
         }
     }
 
-    /// The first `raised` Fallow island impostors, standing `step_m` above the deck (V2 L1546).
+    /// The first `raised` Fallow island impostors, standing `step_m` above the others (V2 L1546).
+    /// They hang from the city's root, so the prop's own `foot` is taken off again.
     fn spawn_raised_islands(&mut self, prop: Entity, foot: Vec3, raised: u8, step_m: u32) {
         let fallow = &self.look.table.fallow;
         let size = box_size(fallow.island_size_m);
@@ -1384,10 +1368,7 @@ impl PropKit<'_, '_, '_> {
             .island_offsets_m
             .iter()
             .take(usize::from(raised))
-            .map(|&[east, south]| {
-                let [x, z] = fallow.spot_m;
-                self.deck_point([x + east, z + south]) + lift - foot
-            })
+            .map(|&offset_m| fallow_island_point(&self.look.table, offset_m) + lift - foot)
             .collect();
         let grey = self.materials.add(PLACE_GREY);
         for centre in islands {
@@ -1428,7 +1409,7 @@ impl PropKit<'_, '_, '_> {
     }
 
     fn spawn_notice_board(&mut self, root: Entity) {
-        let foot = self.deck_point(self.look.table.notice_board.at);
+        let foot = ground_point(&self.look.table, metres(self.look.table.notice_board.at));
         let wood = self.materials.add(NOTICE_BOARD_WOOD);
         self.commands.spawn((
             NoticeBoard,
@@ -1448,7 +1429,7 @@ impl PropKit<'_, '_, '_> {
             PropLabel,
             HomeScene,
             label_at(
-                foot + Vec3::Y * PROP_LABEL_ALT_M,
+                foot + Vec3::Y * self.look.table.prop_label_height_m as f32,
                 self.theme,
                 line,
                 UiTheme::PRIMARY_TEXT,
@@ -1527,8 +1508,7 @@ pub(super) fn show_armed_plots(
 
 /// The middle of a Plot's top face, where its outline and its Garden shelf stand.
 pub(super) fn plot_top(table: &TableLayout, plot: PlotId) -> Vec3 {
-    let place = table.place_box(Place::Plot(plot));
-    map_point(place.centre_m, table.deck.top_alt_m as f32) + Vec3::Y * box_size(place.size_m).y
+    place_roof(table, table.place_box(Place::Plot(plot)))
 }
 
 /// The four bars of a flat outline standing on `foot`, around a `width` by `depth` footprint.
@@ -1548,9 +1528,46 @@ pub(super) fn outline_bars(foot: Vec3, [width, depth]: [f32; 2]) -> [Transform; 
 pub(super) fn bench_roof_anchor(table: &TableLayout, bench: BenchId) -> Vec3 {
     let hall = table.place_box(Place::BenchHall(bench));
     let size = box_size(hall.size_m);
-    let foot = map_point(hall.centre_m, table.deck.top_alt_m as f32);
     // Keep the steam source inside the roof and away from the centred label.
-    foot + Vec3::new(size.x * 0.35, size.y, -size.z * 0.35)
+    place_roof(table, hall) + Vec3::new(size.x * 0.35, 0.0, -size.z * 0.35)
+}
+
+/// The middle of the foot of `place`.
+fn place_foot(table: &TableLayout, place: &PlaceBox) -> Vec3 {
+    map_point(place.centre_m, table.foot_alt_m(place))
+}
+
+/// The middle of the roof of `place`.
+pub(super) fn place_roof(table: &TableLayout, place: &PlaceBox) -> Vec3 {
+    map_point(place.centre_m, table.roof_alt_m(place))
+}
+
+/// The middle of the bottom edge of the south face of `place`.
+fn south_face_foot(table: &TableLayout, place: &PlaceBox) -> Vec3 {
+    place_foot(table, place) + Vec3::Z * box_size(place.size_m).z * 0.5
+}
+
+/// The ground at a map point, for what stands in the city outside the Places.
+fn ground_point(table: &TableLayout, at_m: [f32; 2]) -> Vec3 {
+    map_point_f32(at_m, table.ground_height_m(at_m))
+}
+
+/// A map point at the height of the city's root, for what hangs from it.
+fn root_point(table: &TableLayout, at_m: [f32; 2]) -> Vec3 {
+    map_point_f32(at_m, table.root_height_m())
+}
+
+/// Where the Fallow island `offset_m` from the Fallow's spot hangs.
+fn fallow_island_point(table: &TableLayout, offset_m: [i32; 2]) -> Vec3 {
+    let spot_m = table.fallow.spot_m;
+    root_point(
+        table,
+        metres([0, 1].map(|axis| spot_m[axis] + offset_m[axis])),
+    )
+}
+
+fn metres(point: [i32; 2]) -> [f32; 2] {
+    point.map(|value| value as f32)
 }
 
 pub(super) fn map_point([x, south]: [i32; 2], altitude: f32) -> Vec3 {
@@ -1653,6 +1670,7 @@ mod tests {
 
     use super::super::{
         covenant_scene::say_homes::{after_the_say, staged_save},
+        ground::StreetGrid,
         home_app_mounting,
         hud::{HomeHud, StackRowButton, add_hud},
         hud_model::hud_model,
@@ -1697,13 +1715,225 @@ mod tests {
 
     /// Live Home standing at `sim`: the Table, its ledger-placed props and the HUD.
     fn live_table_app(sim: HomeSim) -> App {
+        city_app(builtin_table(), sim)
+    }
+
+    /// Live Home standing at `sim` in the city that `table` lays out.
+    fn city_app(table: TableLayout, sim: HomeSim) -> App {
         let mut app = home_app_mounting(sim, |app| {
+            app.world_mut().resource_mut::<HomeLook>().table = table;
             add_hud(app);
             add_sealed_case(app);
-            app.add_systems(OnEnter(AppState::Home), spawn_marked_table);
+            app.add_systems(OnEnter(AppState::Home), spawn_marked_city);
         });
         app.update();
         app
+    }
+
+    fn spawn_marked_city(
+        mut commands: Commands,
+        look: Res<HomeLook>,
+        theme: Res<UiTheme>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut materials: ResMut<Assets<StandardMaterial>>,
+    ) {
+        spawn_table(
+            &mut commands,
+            &look.table,
+            &look.text,
+            &MARKS,
+            &theme,
+            &mut meshes,
+            &mut materials,
+        );
+    }
+
+    const RISE_M: f32 = 10.0;
+
+    /// Today's city with every Place `RISE_M` over the root.
+    fn city_with_raised_places() -> TableLayout {
+        let mut table = builtin_table();
+        for place in &mut table.places {
+            place.foot_cm = 1_000;
+        }
+        table
+    }
+
+    /// Today's city with streets `RISE_M` over the root on a rectangle of the map.
+    fn city_with_high_streets(north_west_m: [i32; 2], [width, depth]: [usize; 2]) -> TableLayout {
+        let mut table = builtin_table();
+        let streets = vec![Some(RISE_M); width * depth];
+        table.street_grid = Some(StreetGrid::new(north_west_m, width, &streets).unwrap());
+        table
+    }
+
+    /// Where every `C` stands, or where its label is anchored, west to east and north to south.
+    fn points<C: Component>(app: &mut App) -> Vec<Vec3> {
+        let world = app.world_mut();
+        let mut points: Vec<Vec3> = world
+            .query_filtered::<(Option<&WorldAnchor>, Option<&Transform>), With<C>>()
+            .iter(world)
+            .map(|(anchor, pose)| {
+                anchor
+                    .map(|anchor| anchor.0)
+                    .or(pose.map(|pose| pose.translation))
+                    .expect("it stands somewhere")
+            })
+            .collect();
+        points.sort_by(|a, b| {
+            let key = |point: &Vec3| [point.x, point.z, point.y];
+            key(a).partial_cmp(&key(b)).unwrap()
+        });
+        assert!(!points.is_empty());
+        points
+    }
+
+    /// Every `C` of `risen` stands as in `flat`, but `RISE_M` higher.
+    fn assert_all_rise<C: Component>(flat: &mut App, risen: &mut App) {
+        let expected: Vec<Vec3> = points::<C>(flat)
+            .into_iter()
+            .map(|point| point + Vec3::Y * RISE_M)
+            .collect();
+        assert_same_points::<C>(&points::<C>(risen), &expected);
+    }
+
+    /// Every `C` of `risen` stands as in `flat`, but higher by the street under it.
+    fn assert_rise_with_the_ground<C: Component>(flat: &mut App, risen: &mut App) {
+        let on_the_flat = points::<C>(flat);
+        let table = &risen.world().resource::<HomeLook>().table;
+        let expected: Vec<Vec3> = on_the_flat
+            .iter()
+            .map(|point| {
+                let street_m = table.ground_height_m([point.x, point.z]) - table.root_height_m();
+                *point + Vec3::Y * street_m
+            })
+            .collect();
+        assert_ne!(
+            expected,
+            on_the_flat,
+            "no {} on the high streets",
+            name::<C>()
+        );
+        assert_same_points::<C>(&points::<C>(risen), &expected);
+    }
+
+    fn assert_same_points<C: Component>(found: &[Vec3], expected: &[Vec3]) {
+        assert_eq!(found.len(), expected.len(), "{}", name::<C>());
+        for (found, expected) in found.iter().zip(expected) {
+            assert!(
+                found.abs_diff_eq(*expected, 0.001),
+                "{}: {found} instead of {expected}",
+                name::<C>()
+            );
+        }
+    }
+
+    fn name<C>() -> &'static str {
+        std::any::type_name::<C>()
+    }
+
+    #[test]
+    fn a_raised_place_takes_its_label_and_its_fittings_along() {
+        let flat = &mut live_table_app(staged_save("say_people_win"));
+        let raised = &mut city_app(city_with_raised_places(), staged_save("say_people_win"));
+        assert_all_rise::<PlaceView>(flat, raised);
+        assert_all_rise::<PlaceLabel>(flat, raised);
+        assert_all_rise::<LampSegment>(flat, raised);
+        assert_all_rise::<LampPlate>(flat, raised);
+        assert_all_rise::<CradleRig>(flat, raised);
+        assert_all_rise::<VaultLight>(flat, raised);
+        assert_all_rise::<VaultDoor>(flat, raised);
+        assert_all_rise::<VaultCard>(flat, raised);
+    }
+
+    #[test]
+    fn a_raised_hall_takes_its_season_tables_along() {
+        let sim = || after_the_say("say_science_tidewardens");
+        let flat = &mut live_table_app(sim());
+        let raised = &mut city_app(city_with_raised_places(), sim());
+        assert_all_rise::<UseProp>(flat, raised);
+        assert_all_rise::<PropLabel>(flat, raised);
+    }
+
+    #[test]
+    fn a_raised_plot_and_a_raised_hall_take_their_tops_along() {
+        let (flat, raised) = (builtin_table(), city_with_raised_places());
+        let rise = Vec3::Y * RISE_M;
+        for plot in [PlotId(0), PlotId(1)] {
+            assert_eq!(plot_top(&raised, plot), plot_top(&flat, plot) + rise);
+        }
+        for bench in [BenchId(0), BenchId(1)] {
+            let steam = bench_roof_anchor(&flat, bench);
+            assert_eq!(bench_roof_anchor(&raised, bench), steam + rise);
+        }
+    }
+
+    #[test]
+    fn whatever_stands_in_the_streets_rises_with_them() {
+        // The high streets reach from the case at the Vault's door to the Season Board.
+        let high_streets = city_with_high_streets([-340, -70], [480, 380]);
+        let flat = &mut live_table_app(staged_save("say_people_win"));
+        let risen = &mut city_app(high_streets, staged_save("say_people_win"));
+        assert_rise_with_the_ground::<WindowBox>(flat, risen);
+        assert_rise_with_the_ground::<StairSegment>(flat, risen);
+        assert_rise_with_the_ground::<SealedCase>(flat, risen);
+        assert_rise_with_the_ground::<SeasonBoardProp>(flat, risen);
+        assert_rise_with_the_ground::<NoticeBoard>(flat, risen);
+    }
+
+    /// Today's city with high streets that reach out under the whole Fallow.
+    fn city_with_streets_under_the_fallow() -> TableLayout {
+        let table = city_with_high_streets([1_270, -300], [460, 100]);
+        let fallow = &table.fallow;
+        let rims = fallow.flagships.each_ref().map(|flagship| flagship.rim);
+        for at_m in rims.into_iter().chain([fallow.spot_m]) {
+            assert_ne!(table.ground_height_m(metres(at_m)), table.root_height_m());
+        }
+        table
+    }
+
+    #[test]
+    fn the_fallow_its_ring_and_the_flagships_stay_when_the_streets_rise() {
+        let flat = &mut live_table_app(day_twelve());
+        let risen = &mut city_app(city_with_streets_under_the_fallow(), day_twelve());
+        assert_eq!(points::<FallowIsland>(risen), points::<FallowIsland>(flat));
+        assert_eq!(points::<FallowRing>(risen), points::<FallowRing>(flat));
+        assert_eq!(
+            points::<FlagshipImpostor>(risen),
+            points::<FlagshipImpostor>(flat)
+        );
+    }
+
+    /// Where the Fallow Trim's raised islands hang in the world.
+    fn trimmed_islands(app: &mut App) -> Vec<Vec3> {
+        let world = app.world_mut();
+        let (prop, parts) = world
+            .query_filtered::<(&Transform, &Children), With<UseProp>>()
+            .single(world)
+            .unwrap();
+        let foot = prop.translation;
+        let parts = parts.to_vec();
+        let mut islands = world.query_filtered::<&Transform, With<Mesh3d>>();
+        parts
+            .into_iter()
+            .filter_map(|part| {
+                let island = islands.get(world, part).ok()?;
+                Some(foot + island.translation)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_raised_fallow_islands_stay_when_the_streets_and_the_watch_stair_rise() {
+        let sim = || after_the_say("say_planet_tidewardens");
+        let mut table = city_with_streets_under_the_fallow();
+        table.places = city_with_raised_places().places;
+        let flat = &mut live_table_app(sim());
+        let risen = &mut city_app(table, sim());
+        assert_all_rise::<UseProp>(flat, risen);
+        let islands = trimmed_islands(risen);
+        assert_eq!(islands.len(), 3);
+        assert_same_points::<UseProp>(&islands, &trimmed_islands(flat));
     }
 
     /// The Table labels in the layout that read `words`.

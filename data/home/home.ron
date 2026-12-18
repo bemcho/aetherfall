@@ -59,6 +59,13 @@
         purse_aether: 300,           // V2 L1552
         purse_with_question_aether: 200, // V3 L6060; owner call V3 13.1 #12, exploration owner-confirm #4 (L1550)
     ),
+    lit_boxes: (
+        boxes: 40,              // V2 L1519 (40 window boxes), L1415 (Hearth sets the lit boxes, out of 40)
+        low_lit: 13,            // V2 L1377: "a third of windows lit" in the Low band (0 to 33); 13 of 40 is H9's reading
+        high_lit: 37,           // V2 L1377: "nearly all lit" in the High band (67 to 100); 37 of 40 is H9's reading
+        low_top_hearth: 33,     // V2 L1377: the Low band ends at 33
+        high_from_hearth: 67,   // V2 L1377: the High band starts at 67; straight line between, so 50 lights 25 and 60 lights 32 (H9, T8, V2 L1607)
+    ),
     income: (glean_per_day_aether: 15), // V2 L1536, L1455
     shelf: (aether: 90, appears_after_days: 4, hearth: 1, plots: 2), // V2 L1528
     jobs: (

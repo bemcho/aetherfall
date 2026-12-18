@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use af_sim::{Action as SimAction, Dest, IslandId, Layer, Place, Pos2, Seat, Squad, SquadId};
+use af_sim::{Action as SimAction, Dest, IslandId, Layer, Place, Pos2, Squad, SquadId};
 use bevy::{
     camera::NormalizedRenderTarget,
     ecs::system::SystemParam,
@@ -253,7 +253,8 @@ fn project_squads(
         let Some(squad) = game.sim.squad(view.0) else {
             continue;
         };
-        if friendly_deck_position(squad, game.human).is_none() {
+        // Empty squads would change Shift-box and double-click decisions before pruning.
+        if selectable_deck_position(&game, squad).is_none() {
             continue;
         }
         // The capsule mesh is centred on its interpolated view transform.
@@ -462,16 +463,24 @@ fn aim_pointer(
 
 fn prune_selection(game: Res<Match>, mut selection: ResMut<Selection>) {
     let before = selection.0.len();
-    prune(&mut selection.0, |id| is_friendly_squad(&game, id));
+    prune(&mut selection.0, |id| can_command(&game, id));
     if selection.0.len() != before {
         selection.log_count();
     }
 }
 
-fn is_friendly_squad(game: &Match, id: SquadId) -> bool {
+fn can_command(game: &Match, id: SquadId) -> bool {
     game.sim
         .squad(id)
-        .is_some_and(|squad| squad.seat == game.human)
+        .is_some_and(|squad| is_living_friendly(game, squad))
+}
+
+fn is_living_friendly(game: &Match, squad: &Squad) -> bool {
+    squad.seat == game.human && has_living_soldier(game, squad)
+}
+
+pub(crate) fn has_living_soldier(game: &Match, squad: &Squad) -> bool {
+    squad.living(game.sim.data().unit(squad.unit)) > 0
 }
 
 fn control_groups_on_key(
@@ -499,7 +508,7 @@ fn control_groups_on_key(
                 groups.0[slot].len()
             );
         } else {
-            let recalled = recall_group(&mut groups.0, slot, |id| is_friendly_squad(&game, id));
+            let recalled = recall_group(&mut groups.0, slot, |id| can_command(&game, id));
             debug!("Control group {group} recalled {} squads", recalled.len());
             if !recalled.is_empty() {
                 selection.0.clear();
@@ -511,8 +520,8 @@ fn control_groups_on_key(
     }
 }
 
-fn friendly_deck_position(squad: &Squad, human: Seat) -> Option<(IslandId, Pos2)> {
-    if squad.seat != human {
+fn selectable_deck_position(game: &Match, squad: &Squad) -> Option<(IslandId, Pos2)> {
+    if !is_living_friendly(game, squad) {
         return None;
     }
     deck_position(squad)
@@ -636,6 +645,7 @@ impl SquadPicker<'_, '_> {
             if squad.seat == game.human
                 || visibility == Visibility::Hidden
                 || !game.sim.sees(game.human, squad.id)
+                || !has_living_soldier(game, squad)
             {
                 return None;
             }
@@ -675,7 +685,7 @@ fn select_on_click(
         return;
     };
     let picked = picker.squad_at(&pointer, &game, |squad, _| {
-        friendly_deck_position(squad, game.human)
+        selectable_deck_position(&game, squad)
     });
     gesture.press = Some(LeftPress {
         start,
@@ -726,7 +736,7 @@ fn arm_attack_move(
         mode.set_if_neq(OrderMode::Normal);
     }
     if actions.just_pressed(Action::AttackMove)
-        && selection.0.iter().any(|&id| is_friendly_squad(&game, id))
+        && selection.0.iter().any(|&id| can_command(&game, id))
     {
         mode.set_if_neq(OrderMode::AttackMove);
         *gesture = LeftGesture::default();
@@ -818,7 +828,7 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     use af_sim::{
-        BridgeId, Cell, Command, LipId, Order, Sim, Target, Tick,
+        BridgeId, Cell, Command, LipId, Order, Seat, Sim, Target, Tick,
         data::GameData,
         trace::{Scenario, SquadSpawn},
     };
@@ -1133,6 +1143,173 @@ mod tests {
         app.update();
     }
 
+    fn flooding_bulwark(scratch: &Scratch, human: Seat) -> (App, Entity) {
+        let mut scenario = two_bulwarks();
+        scenario.start_tick = 3351;
+        scenario.squads[1].at = Dest {
+            island: IslandId(6),
+            layer: Layer::Deck,
+            cell: Cell { col: 5, row: 12 },
+        };
+        if human == Seat::East {
+            // A flood-immune observer keeps the Bulwark in sight as it dies.
+            scenario.squads[0] = SquadSpawn {
+                seat: human,
+                unit: "Tideline Skirmishers".to_owned(),
+                at: Dest {
+                    cell: Cell { col: 17, row: 12 },
+                    ..scenario.squads[1].at
+                },
+            };
+        }
+        let path = write_scenario(scratch, &scenario);
+        let (mut app, window) = projected_match(
+            scratch,
+            path.to_str().unwrap(),
+            UVec2::new(1280, 720),
+            1.0,
+            true,
+        );
+        {
+            let mut game = app.world_mut().resource_mut::<Match>();
+            let mut data = GameData::builtin();
+            data.balance.tide.flood_hp_per_s = 2800; // One Bulwark soldier per tick.
+            data.balance.vision.every_ticks = 1;
+            game.human = human;
+            game.sim = Sim::new(data, &game.log.setup).unwrap();
+        }
+        look_at(&mut app, -300.0, MAX_ZOOM_M);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        frames(&mut app, 3);
+        (app, window)
+    }
+
+    fn assert_survivors(app: &App, expected: u8) {
+        let sim = &game(app).sim;
+        let squad = sim.squad(SECOND).unwrap();
+        assert_eq!(squad.living(sim.data().unit(squad.unit)), expected);
+    }
+
+    #[test]
+    fn clicks_on_the_previous_outline_cannot_select_a_squad_on_its_last_death_tick() {
+        let scratch = Scratch::new("input-last-death-click");
+        for double_click in [false, true] {
+            let (mut app, window) = flooding_bulwark(&scratch, Seat::West);
+            let second = squad_pixel(&mut app, SECOND).as_dvec2();
+            if double_click {
+                click_pixel(&mut app, window, second);
+                assert_eq!(selection(&app), &[SECOND]);
+            } else {
+                app.update();
+            }
+            assert_survivors(&app, 1);
+
+            // The fixed step kills the last soldier before input sees the old outline.
+            click_pixel(&mut app, window, second);
+            assert_survivors(&app, 0);
+            assert!(selection(&app).is_empty());
+        }
+    }
+
+    #[test]
+    fn orders_target_the_ground_on_the_last_enemy_death_tick() {
+        let scratch = Scratch::new("input-last-enemy");
+        for (button, attack) in [(MouseButton::Right, false), (MouseButton::Left, true)] {
+            for living in [1, 0] {
+                let (mut app, window) = flooding_bulwark(&scratch, Seat::East);
+                if living == 0 {
+                    app.update();
+                }
+                assert_survivors(&app, living + 1);
+                freeze_clock(&mut app);
+                app.world_mut().resource_mut::<Selection>().0 = vec![FIRST];
+                if attack {
+                    arm_selected_attack_move(&mut app);
+                }
+                let pixel = squad_pixel(&mut app, SECOND);
+                cursor(&mut app, window, Some(pixel));
+                // Input sees the previous outline after the fixed step takes one soldier.
+                app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+                mouse(&mut app, button, ButtonState::Pressed);
+                app.update();
+
+                assert_survivors(&app, living);
+                let game = game(&app);
+                assert!(game.sim.sees(game.human, SECOND));
+                let squads = vec![FIRST];
+                let expected = if living == 0 {
+                    let hit = app.world().resource::<Pointer>().deck.unwrap();
+                    assert_eq!(hit.island, IslandId(6));
+                    let grid = game.sim.grid(hit.island, Layer::Deck);
+                    SimAction::Move {
+                        squads,
+                        to: Dest {
+                            island: hit.island,
+                            layer: Layer::Deck,
+                            cell: grid.cell_at(to_pos2(hit.local)).unwrap(),
+                        },
+                        attack,
+                    }
+                } else {
+                    SimAction::Attack {
+                        squads,
+                        target: Target::Squad(SECOND),
+                    }
+                };
+                assert_eq!(game.outbox, [expected]);
+                assert_eq!(*app.world().resource::<OrderMode>(), OrderMode::Normal);
+            }
+        }
+    }
+
+    #[test]
+    fn selection_box_double_click_and_recall_keep_only_surviving_squads() {
+        let scratch = Scratch::new("input-last-survivor");
+        let (mut app, window) = flooding_bulwark(&scratch, Seat::West);
+        app.world_mut().resource_mut::<Selection>().0 = vec![FIRST, SECOND];
+        app.world_mut().resource_mut::<ControlGroups>().0[0] = vec![FIRST, SECOND];
+
+        for (living, expected) in [(1, &[FIRST, SECOND][..]), (0, &[FIRST][..])] {
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+            app.update();
+            assert_survivors(&app, living);
+            assert_eq!(selection(&app), expected);
+            freeze_clock(&mut app);
+
+            app.world_mut().resource_mut::<Selection>().0.clear();
+            tap(&mut app, KeyCode::Digit1);
+            assert_eq!(selection(&app), expected);
+            assert_eq!(app.world().resource::<ControlGroups>().0[0], expected);
+
+            let first = squad_pixel(&mut app, FIRST);
+            let second = squad_pixel(&mut app, SECOND);
+            let pad = Vec2::splat(8.0);
+            start_drag(
+                &mut app,
+                window,
+                first.min(second) - pad,
+                first.max(second) + pad,
+            );
+            release_left(&mut app);
+            assert_eq!(selection(&app), expected);
+
+            // A Shift-box containing only an empty squad must act like an empty box.
+            key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+            start_drag(&mut app, window, second - pad, second + pad);
+            release_left(&mut app);
+            assert_eq!(
+                selection(&app),
+                if living == 0 { &[][..] } else { expected }
+            );
+            key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+
+            click_pixel(&mut app, window, first.as_dvec2());
+            assert_eq!(selection(&app), &[FIRST]);
+            click_pixel(&mut app, window, first.as_dvec2());
+            assert_eq!(selection(&app), expected);
+        }
+    }
+
     #[test]
     fn a_double_click_on_a_bulwark_selects_only_the_friendly_bulwarks_on_screen() {
         let scratch = Scratch::new("input-double-click");
@@ -1258,9 +1435,11 @@ mod tests {
         let app = skeleton(&scratch);
         let game = game(&app);
         let mut squad = game.sim.squad(FIRST).unwrap().clone();
-        let (island, pos) = friendly_deck_position(&squad, game.human).unwrap();
+        let (island, pos) = selectable_deck_position(game, &squad).unwrap();
         assert_eq!(island, STILLHOLD);
-        assert_eq!(friendly_deck_position(&squad, Seat::East), None);
+        squad.seat = Seat::East;
+        assert_eq!(selectable_deck_position(game, &squad), None);
+        squad.seat = game.human;
 
         for place in [
             Place::Ground {
@@ -1280,11 +1459,7 @@ mod tests {
             },
         ] {
             squad.place = place;
-            assert_eq!(
-                friendly_deck_position(&squad, game.human),
-                None,
-                "{place:?}"
-            );
+            assert_eq!(selectable_deck_position(game, &squad), None, "{place:?}");
         }
     }
 

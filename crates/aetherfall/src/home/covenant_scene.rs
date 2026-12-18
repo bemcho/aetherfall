@@ -29,11 +29,13 @@ pub enum PropKind {
 }
 
 /// One built use's prop: what it shows, where it stands and its ribbon's area, if it wears one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PropView {
     pub use_id: String,
     pub kind: PropKind,
     pub at_m: [i32; 2],
+    /// The altitude of the prop's foot.
+    pub foot_alt_m: f32,
     pub ribbon: Option<Area>,
 }
 
@@ -42,11 +44,15 @@ pub fn props(ledger: &Ledger, layout: &TableLayout, text: &HomeText) -> Vec<Prop
     ledger
         .built
         .iter()
-        .map(|built| PropView {
-            use_id: built.use_id.clone(),
-            kind: prop_kind(built, ledger.day, layout, text),
-            at_m: prop_spot(&built.use_id, layout),
-            ribbon: ribbon(ledger.covenant.as_ref(), &built.use_id),
+        .map(|built| {
+            let (at_m, foot_alt_m) = prop_spot(&built.use_id, layout);
+            PropView {
+                use_id: built.use_id.clone(),
+                kind: prop_kind(built, ledger.day, layout, text),
+                at_m,
+                foot_alt_m,
+                ribbon: ribbon(ledger.covenant.as_ref(), &built.use_id),
+            }
         })
         .collect()
 }
@@ -66,15 +72,18 @@ fn prop_kind(built: &BuiltUse, today: Day, layout: &TableLayout, text: &HomeText
     }
 }
 
-/// The board's spot, the Fallow Trim's number, or the centre of the hall the tables hang over.
-fn prop_spot(use_id: &str, layout: &TableLayout) -> [i32; 2] {
-    match *layout.covenant_prop(use_id) {
-        CovenantPropLayout::SeasonBoard { at, .. } => at,
-        CovenantPropLayout::FallowTrim { number_at, .. } => layout.place_box(number_at).centre_m,
-        CovenantPropLayout::SeasonTables { over } => {
-            layout.place_box(Place::BenchHall(over)).centre_m
+/// The map point and the altitude of a prop's foot: the board's on the ground, the Fallow Trim
+/// number's and the tables' at the foot of their Place.
+fn prop_spot(use_id: &str, layout: &TableLayout) -> ([i32; 2], f32) {
+    let place = match *layout.covenant_prop(use_id) {
+        CovenantPropLayout::SeasonBoard { at, .. } => {
+            return (at, layout.ground_height_m(at.map(|metres| metres as f32)));
         }
-    }
+        CovenantPropLayout::FallowTrim { number_at, .. } => number_at,
+        CovenantPropLayout::SeasonTables { over } => Place::BenchHall(over),
+    };
+    let box_ = layout.place_box(place);
+    (box_.centre_m, layout.foot_alt_m(box_))
 }
 
 /// The covenant day, the build day being day 1, capped at the board's tiles.

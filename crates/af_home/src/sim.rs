@@ -7,7 +7,7 @@ use crate::{
     ids::BenchId,
     jobs::{self, JobChoice},
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
-    question,
+    measures, question,
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
     save_fit::{check_state, fit_to_rules},
     summary::{self, Aim, Summary},
@@ -394,6 +394,10 @@ impl HomeSim {
     pub fn income_per_day(&self) -> af_sim::fixed::Aether60 {
         crate::purse::income_per_day(&self.state, &self.data)
     }
+    /// The window boxes lit at night, out of `lit_boxes.boxes`; Hearth sets them (V2 L1415).
+    pub fn lit_boxes(&self) -> u8 {
+        measures::lit_boxes(self.ledger().measures.hearth, &self.data.lit_boxes)
+    }
     /// Projects the month's Docket from the current simulation state.
     pub fn docket(&self) -> Vec<DocketDay> {
         docket::docket(&self.state, &self.data)
@@ -516,6 +520,32 @@ mod tests {
         assert_eq!(l.start_measures, l.measures);
         assert_eq!((l.trust.tidewardens, l.trust.ironcrown), (50, 50));
         assert!(l.causes.is_empty());
+    }
+    #[test]
+    fn the_lit_boxes_follow_the_homes_hearth() {
+        let mut sim = testkit::home();
+        assert_eq!((sim.ledger().measures.hearth, sim.lit_boxes()), (55, 28));
+        let mut measures = sim.ledger().measures;
+        measures.hearth = 100;
+        testkit::set_measures(&mut sim, measures);
+        assert_eq!(sim.lit_boxes(), 37);
+    }
+    /// `HomeData::hash` of the rules before they had `lit_boxes`, as every save of then holds it.
+    const DATA_HASH_BEFORE_LIT_BOXES: u64 = 0xb4e9_87f3_0d59_964c;
+    #[test]
+    fn a_save_from_before_the_lit_boxes_loads_and_lights_by_the_loaded_rules() {
+        let saved = testkit::home();
+        let mut save = saved.save();
+        save.data_hash = DATA_HASH_BEFORE_LIT_BOXES;
+        let shipped = HomeData::builtin().unwrap();
+        let mut brighter = shipped.clone();
+        brighter.lit_boxes.high_lit = 40;
+        for (rules, lit) in [(shipped, 28), (brighter, 30)] {
+            assert!(save.made_with_other_rules(&rules));
+            let loaded = HomeSim::from_save(rules, save.clone(), None).unwrap();
+            assert_eq!(loaded.state_hash(), saved.state_hash());
+            assert_eq!(loaded.lit_boxes(), lit);
+        }
     }
     fn a_cause_line() -> CauseLine {
         CauseLine {
