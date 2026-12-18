@@ -9,9 +9,9 @@
 //! module the city does not have is one clear message in the log, and no name stands.
 //!
 //! A name stands where `project_anchors` can place it at the 970 m opening view of the Rock City
-//! view (1280x720): clear of the key hint, the news chip, the other names, and the labels of the old
-//! base, which `project_anchors` still places before `OldCity` hides them. The clearances in the data
-//! file were worked out against that frame, see its header.
+//! view (1280x720), and at F3's: clear of the key hint, the news chip and the other names. The old
+//! base's labels take no label space meanwhile (`hide.rs` takes their anchors away). The clearances
+//! in the data file were worked out against that frame, see its header.
 //!
 //! The names exist only while they show: the new city shows and the choice is `Shown`. Hiding them
 //! takes their entities away and showing them spawns the labels anew, so there is nothing to hide
@@ -812,20 +812,21 @@ mod tests {
     }
 
     /// The Rock City hint stands at the top left and the news chip at the top centre. At 1280x720
-    /// the chip begins at x 505, and the Plot 1 name at x 387. Inter Medium at the small text size
+    /// the chip begins at x 505, and the Plot names at x 383. Inter Medium at the small text size
     /// is about 6.0 px a character (measured on the batch 5 picture: 289 px for the 48 characters
-    /// of the last line), so lines of at most 48 characters end the hint's box at about x 330:
-    /// clear of both. Joined into two lines the keys ran 80 characters, under the chip, and the L
-    /// key could not be read.
+    /// of the last line), so lines of at most 48 characters end the hint's box at about x 330 and
+    /// lines of at most 55 at about x 372: clear of both. Joined into two lines the keys ran 80
+    /// characters (F3's 108), under the chip and the Plot names, and the L key could not be read.
     #[test]
-    fn the_rock_city_hint_is_narrow_enough_to_clear_the_news_chip_and_the_plot_names() {
-        const LONGEST_LINE_CHARS: usize = 48;
-        for line in TO_BATTLE.lines() {
-            assert!(
-                line.chars().count() <= LONGEST_LINE_CHARS,
-                "{line:?} is wider than the room left of the news chip"
-            );
+    fn the_rock_city_hints_are_narrow_enough_to_clear_the_news_chip_and_the_plot_names() {
+        for (hint, longest_line_chars) in [(TO_BATTLE, 48), (PREVIEW_TO_HOME, 55)] {
+            for line in hint.lines() {
+                assert!(
+                    line.chars().count() <= longest_line_chars,
+                    "{line:?} is wider than the room left of the Plot names and the news chip"
+                );
+            }
+            assert_eq!(hint.lines().count(), 3, "{hint}");
         }
-        assert_eq!(TO_BATTLE.lines().count(), 3);
     }
 }
