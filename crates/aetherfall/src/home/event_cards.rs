@@ -724,7 +724,7 @@ mod tests {
                         actions: face(app, hit),
                         last,
                     }
-                    .check(app, &[column]);
+                    .check(app, &[column], CARD_PAD_PX);
                 }
             }
         }

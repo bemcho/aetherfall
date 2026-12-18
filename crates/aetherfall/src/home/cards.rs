@@ -104,6 +104,7 @@ use crate::{
 const CARD_WIDTH_PX: f32 = 1064.0;
 const CARD_MAX_WIDTH_PERCENT: f32 = 96.0;
 const CARD_PAD_PX: f32 = 20.0;
+const TENDER_PAD_PX: f32 = 12.0;
 const CARD_GAP_PX: f32 = 12.0;
 const COLUMN_GAP_PX: f32 = 16.0;
 const COLUMN_PAD_PX: f32 = 16.0;
@@ -545,7 +546,7 @@ fn spawn_raised_card(
         node.padding = UiRect {
             left: px(CARD_PAD_PX),
             right: px(CARD_PAD_PX),
-            ..first.padding(12.)
+            ..first.padding(TENDER_PAD_PX)
         };
         node.row_gap = px(8);
     }
@@ -2814,19 +2815,20 @@ mod tests {
             panel
         };
         let rows = parts(app, column);
+        let (last, inset) = if app.world().get::<TenderCard>(panel).is_some() {
+            (parent, TENDER_PAD_PX)
+        } else {
+            (actions, CARD_PAD_PX)
+        };
         WindowCase {
             name,
             panel,
             first,
             content: rows[rows.len() - 2],
             actions,
-            last: if app.world().get::<TenderCard>(panel).is_some() {
-                parent
-            } else {
-                actions
-            },
+            last,
         }
-        .check(app, &[]);
+        .check(app, &[], inset);
     }
 
     #[test]

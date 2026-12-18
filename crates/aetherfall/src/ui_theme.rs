@@ -1984,25 +1984,12 @@ mod tests {
 
     impl WindowCase {
         fn check_dialog(&self, app: &mut App, expected: f32) {
-            self.check_gap(app);
-            let (top, bottom) = self.insets().measure(app, &[]);
+            self.check(app, &[], DIALOG_INSET_PX);
             let scale = app
                 .world()
                 .get::<ComputedUiRenderTargetInfo>(self.panel)
                 .unwrap()
                 .scale_factor();
-            let inset = DIALOG_INSET_PX * scale;
-            // Each edge can round in a different direction relative to the intended inset.
-            assert!(
-                (top - inset).abs() <= EDGE_TOLERANCE_PX,
-                "{} top={top}, expected {inset}",
-                self.name
-            );
-            assert!(
-                (bottom - inset).abs() <= EDGE_TOLERANCE_PX,
-                "{} bottom={bottom}, expected {inset}",
-                self.name
-            );
             // Measure the slot, since keyboard focus lifts the face by two pixels.
             let action = physical(app, parent(app, self.actions));
             let gap = action.min.y - physical(app, self.content).max.y;

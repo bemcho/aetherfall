@@ -1102,21 +1102,19 @@ pub(crate) mod ui_fixtures {
     }
 
     impl WindowCase {
-        pub(crate) fn check(&self, app: &mut App, scroll: &[Entity]) {
-            self.insets().check(app, scroll);
-            self.check_gap(app);
-        }
-
-        pub(crate) fn insets(&self) -> WindowInsets {
+        pub(crate) fn check(&self, app: &mut App, scroll: &[Entity], inset: f32) {
             WindowInsets {
+                inset,
                 name: self.name,
                 panel: self.panel,
                 first: self.first,
                 last: self.last,
             }
+            .check(app, scroll);
+            self.check_gap(app);
         }
 
-        pub(crate) fn check_gap(&self, app: &App) {
+        fn check_gap(&self, app: &App) {
             let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
             let gap = physical(app, self.actions).min.y - physical(app, self.content).max.y;
             assert!(
@@ -1128,6 +1126,7 @@ pub(crate) mod ui_fixtures {
     }
 
     pub(crate) struct WindowInsets {
+        inset: f32,
         name: &'static str,
         panel: Entity,
         first: Entity,
@@ -1143,24 +1142,15 @@ pub(crate) mod ui_fixtures {
             Self {
                 name,
                 panel,
+                inset: crate::ui_theme::DIALOG_INSET_PX,
                 first: button,
                 last: frame[1],
             }
         }
 
         pub(crate) fn check(&self, app: &mut App, scroll: &[Entity]) {
-            let (top, bottom) = self.measure(app, scroll);
-            assert!(
-                (top - bottom).abs() <= EDGE_TOLERANCE_PX,
-                "{} top={top} bottom={bottom}",
-                self.name
-            );
-        }
-
-        pub(crate) fn measure(&self, app: &mut App, scroll: &[Entity]) -> (f32, f32) {
             let frame = physical(app, self.panel);
             let panel = app.world().get::<ComputedNode>(self.panel).unwrap();
-            let scale = panel.inverse_scale_factor().recip();
             let border = panel.border();
             let top = first_edge(app, self.first) - frame.min.y - border.min_inset.y;
             for &column in scroll {
@@ -1177,14 +1167,18 @@ pub(crate) mod ui_fixtures {
                 .world()
                 .get::<ComputedUiRenderTargetInfo>(self.panel)
                 .unwrap();
+            let scale = view.scale_factor();
+            let inset = self.inset * scale;
             let report = format!(
-                "{} {:?} @{scale} top={top} bottom={bottom}",
+                "{} {:?} @{scale} top={top} bottom={bottom} expected={inset}",
                 self.name,
                 view.physical_size()
             );
             println!("{report}");
             assert!(top >= 0. && bottom >= 0., "{report}");
-            (top, bottom)
+            assert!((top - inset).abs() <= EDGE_TOLERANCE_PX, "{report}");
+            assert!((bottom - inset).abs() <= EDGE_TOLERANCE_PX, "{report}");
+            assert!((top - bottom).abs() <= EDGE_TOLERANCE_PX, "{report}");
         }
     }
 

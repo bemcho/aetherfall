@@ -312,6 +312,7 @@ fn spawn_leads_card(commands: &mut Commands, look: &CardLook, card: LeadsCard) {
         .spawn((
             HomeScene,
             ClosesOnEscape,
+            FirstLine::TITLE,
             widgets::dialog_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(CARD_Z),
@@ -2163,7 +2164,7 @@ mod panel_tests {
                 actions: face(&app, pick),
                 last: *parts(&app, scroll).last().unwrap(),
             }
-            .check(&mut app, &[scroll]);
+            .check(&mut app, &[scroll], DIALOG_INSET_PX);
 
             click(&mut app, pick);
             app.update();
@@ -2178,7 +2179,7 @@ mod panel_tests {
                 actions: button,
                 last: button,
             }
-            .check(&mut app, &[scroll]);
+            .check(&mut app, &[scroll], DIALOG_INSET_PX);
 
             let mut app = layout_app(after_the_proof(test_pack()), test_pack(), size);
             app.insert_resource(bevy::ui::UiScale(scale));

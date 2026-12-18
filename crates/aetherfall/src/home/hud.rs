@@ -2580,7 +2580,7 @@ mod tests {
                 actions: begin,
                 last: begin,
             }
-            .check(&mut app, &[]);
+            .check(&mut app, &[], CARD_PAD_PX);
         }
     }
 
