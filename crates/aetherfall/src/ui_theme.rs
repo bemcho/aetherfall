@@ -2060,8 +2060,8 @@ mod tests {
             tap(&mut app, KeyCode::Escape);
             for (name, gap) in [("Pause", 22.), ("Quit", ACTION_HEIGHT_PX)] {
                 if name == "Quit" {
-                    tap(&mut app, KeyCode::ArrowDown);
-                    tap(&mut app, KeyCode::ArrowDown);
+                    // Quit is the last row: one step up from Resume wraps to it.
+                    tap(&mut app, KeyCode::ArrowUp);
                     tap(&mut app, KeyCode::Enter);
                 }
                 step(&mut app, 240);
