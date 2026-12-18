@@ -112,7 +112,10 @@ fn hide_district_parts(
 mod tests {
     use std::time::Duration;
 
-    use bevy::{state::app::StatesPlugin, time::TimeUpdateStrategy};
+    use bevy::{
+        camera::visibility::VisibilityPlugin, mesh::skinning::SkinnedMeshInverseBindposes,
+        state::app::StatesPlugin, time::TimeUpdateStrategy,
+    };
     use gt_settings::{OpenSettings, SettingsOpen};
 
     use super::*;
@@ -263,32 +266,63 @@ mod tests {
         );
     }
 
+    /// Stands in for `art/city/hide.rs` (private to `art::city`), which hides each old-base thing
+    /// anew every frame after its own code ran, so the label that `switch_labels_on` lights is
+    /// hidden again. It runs after F2's hide, as the worst case: F2 sees the part switched on.
+    fn hide_the_old_base_like_the_new_city(mut old: Query<&mut Visibility, With<OldCity>>) {
+        for mut visibility in &mut old {
+            *visibility = Visibility::Hidden;
+        }
+    }
+
+    /// What the old base's parts show right after F2's own give-back, frame after frame.
+    #[derive(Resource, Default)]
+    struct OldBaseAfterGiveBack(Vec<Visibility>);
+
+    fn note_the_old_base_after_give_back(
+        old: Query<&Visibility, With<OldCity>>,
+        mut seen: ResMut<OldBaseAfterGiveBack>,
+    ) {
+        seen.0.extend(old.iter().copied());
+    }
+
     #[test]
     fn f2_does_not_bring_back_what_the_new_city_hides() {
         let mut app = districts_app();
-        let old_base: Vec<Entity> = {
-            let world = app.world_mut();
-            world
-                .query_filtered::<Entity, With<OldCity>>()
-                .iter(world)
-                .collect()
-        };
-        press_f2(&mut app);
-        // What the new city does to the old base's things while it shows.
-        for old in old_base {
-            *app.world_mut().get_mut::<Visibility>(old).unwrap() = Visibility::Hidden;
-        }
-        press_f2(&mut app);
-        for part in [
-            visibilities::<SilhouetteView>(&mut app, true),
-            visibilities::<SilhouetteLabel>(&mut app, true),
-        ] {
-            assert_eq!(
-                part,
-                [Visibility::Hidden],
-                "had F2 hidden them too, its give-back would show them under the new city"
+        app.init_resource::<OldBaseAfterGiveBack>()
+            .add_systems(
+                PreUpdate,
+                note_the_old_base_after_give_back.after(give_back_visibility),
+            )
+            .add_systems(
+                PostUpdate,
+                hide_the_old_base_like_the_new_city
+                    .after(hide_district_parts)
+                    .before(VisibilitySystems::VisibilityPropagate),
             );
-        }
+        app.update();
+        app.world_mut()
+            .resource_mut::<OldBaseAfterGiveBack>()
+            .0
+            .clear();
+
+        press_f2(&mut app);
+        press_f2(&mut app);
+
+        let seen = &app.world().resource::<OldBaseAfterGiveBack>().0;
+        assert!(!seen.is_empty());
+        assert!(
+            seen.iter()
+                .all(|visibility| *visibility == Visibility::Hidden),
+            "had F2 hidden them too, its give-back would show them under the new city: {seen:?}"
+        );
+    }
+
+    /// The headless apps carry no render plugins, so a `Mesh3d` brings no `Visibility` unless this
+    /// plugin registers it, as the game does. Without it the blocks have none for F2 to change.
+    fn with_visibility(app: &mut App) {
+        app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .add_plugins(VisibilityPlugin);
     }
 
     /// Home after its first frames, with the clock stopped so that only the keys change it.
@@ -318,7 +352,7 @@ mod tests {
     #[test]
     fn the_choice_survives_the_f3_preview() {
         let scratch = Scratch::new("districts-f3");
-        let mut app = settled(live_home_app(&scratch, |_| {}));
+        let mut app = settled(live_home_app(&scratch, with_visibility));
         assert_blocks(&mut app, true, "live Home starts with the blocks shown");
 
         tap(&mut app, KeyCode::F2);
@@ -343,7 +377,7 @@ mod tests {
     #[test]
     fn the_choice_survives_the_f9_trip_and_works_in_the_rock_city_view() {
         let scratch = Scratch::new("districts-f9");
-        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        let mut app = launch_app_with(&scratch, &["--rock-city"], with_visibility);
         run(&mut app, 3);
         assert_blocks(&mut app, true, "--rock-city starts with the blocks shown");
 
@@ -355,39 +389,62 @@ mod tests {
         assert_blocks(&mut app, false, "after the trip into battle and back");
     }
 
-    fn assert_f2_does_nothing(app: &mut App, modal: &str) {
+    /// The gates of F2 that are shut now, among a dialog, the Pause menu and Settings.
+    fn shut_gates(app: &mut App) -> Vec<&'static str> {
+        let world = app.world_mut();
+        let dialog_open = world.query::<&Dialog>().iter(world).next().is_some();
+        let paused = world
+            .get_resource::<State<MatchPhase>>()
+            .is_some_and(|phase| *phase.get() != MatchPhase::Running);
+        [
+            (dialog_open, "dialog"),
+            (paused, "pause"),
+            (world.contains_resource::<SettingsOpen>(), "settings"),
+        ]
+        .into_iter()
+        .filter_map(|(shut, gate)| shut.then_some(gate))
+        .collect()
+    }
+
+    /// F2 does nothing while `gates` are the shut ones: each leg names what it proves.
+    fn assert_f2_does_nothing(app: &mut App, gates: &[&str]) {
+        assert_eq!(shut_gates(app), gates);
         tap(app, KeyCode::F2);
         assert_eq!(
             *app.world().resource::<DistrictBlocks>(),
             DistrictBlocks::Shown,
-            "{modal}"
+            "{gates:?}"
         );
-        assert_blocks(app, true, modal);
+        assert_blocks(app, true, &format!("{gates:?}"));
     }
 
     #[test]
     fn f2_does_nothing_while_a_dialog_pause_or_settings_is_open() {
         let scratch = Scratch::new("districts-modals");
-        let mut app = settled(launch_app_with(&scratch, &["--rock-city"], |_| {}));
+        let mut app = settled(launch_app_with(&scratch, &["--rock-city"], with_visibility));
 
+        // Only the dialog gate is shut: no Pause menu, no Settings.
         let dialog = app.world_mut().spawn(Dialog::default()).id();
-        assert_f2_does_nothing(&mut app, "a dialog");
+        assert_f2_does_nothing(&mut app, &["dialog"]);
         app.world_mut().despawn(dialog);
 
-        for phase in [MatchPhase::PauseMenu, MatchPhase::Running] {
-            app.world_mut()
-                .resource_mut::<NextState<MatchPhase>>()
-                .set(phase);
-            app.update();
-            if phase == MatchPhase::PauseMenu {
-                assert_f2_does_nothing(&mut app, "Pause");
-            }
-        }
+        // The Pause menu is itself a `Dialog` (`pause.rs:72`), so this leg shuts the Pause gate and
+        // the dialog gate together; the gt_settings menu cannot be opened without its dialog.
+        app.world_mut()
+            .resource_mut::<NextState<MatchPhase>>()
+            .set(MatchPhase::PauseMenu);
+        app.update();
+        assert_f2_does_nothing(&mut app, &["dialog", "pause"]);
+        app.world_mut()
+            .resource_mut::<NextState<MatchPhase>>()
+            .set(MatchPhase::Running);
+        app.update();
 
+        // The Settings screen is no `Dialog`: only the Settings gate is shut.
         app.world_mut().write_message(OpenSettings);
         app.update();
         assert!(app.world().contains_resource::<SettingsOpen>());
-        assert_f2_does_nothing(&mut app, "Settings");
+        assert_f2_does_nothing(&mut app, &["settings"]);
     }
 
     #[test]
