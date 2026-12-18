@@ -16,8 +16,8 @@ use crate::{
     Action, AppState,
     pause::pause_closed,
     ui_feedback::settings_closed_at_frame_start,
-    ui_theme::{Elevation, UiFont, UiTheme},
-    widgets::{self, PANEL_MARGIN_PX, WorldAnchorExclusion},
+    ui_theme::{ACTION_GAP_PX, CARD_INSET_PX, Elevation, TITLE_TEXT_GAP_PX, UiFont, UiTheme},
+    widgets::{self, BadgeFill, PANEL_MARGIN_PX, TextStyle, WorldAnchorExclusion},
 };
 
 use super::{
@@ -32,7 +32,6 @@ use super::{
 const PREVIEW_TOP_PX: f32 = 48.0;
 const PREVIEW_WIDTH_PX: f32 = 464.0;
 // Vertical spacing compresses in short viewports while text follows UI scale.
-const SECTION_GAP: Val = Val::Vh(1.0);
 const LABEL_GAP: Val = Val::Vh(0.55);
 const PROGRESS_SCALE: u16 = 1000;
 
@@ -61,7 +60,13 @@ pub(super) struct Session {
 }
 
 pub(super) fn add(app: &mut App) {
-    app.add_systems(OnEnter(AppState::Home), |mut commands: Commands| {
+    app.add_systems(
+        PostUpdate,
+        fit_preview
+            .after(UiSystems::Propagate)
+            .before(UiSystems::Layout),
+    )
+    .add_systems(OnEnter(AppState::Home), |mut commands: Commands| {
         commands.init_resource::<Session>();
     })
     .add_systems(OnExit(AppState::Home), |mut commands: Commands| {
@@ -235,6 +240,49 @@ fn step_until(game: &mut HomeGame, events: &mut MessageWriter<HomeEventMsg>, end
     }
 }
 
+#[derive(Component)]
+enum PreviewPart {
+    Root,
+    Panel,
+    Card,
+}
+
+fn fit_preview(
+    mut parts: Query<
+        (
+            &PreviewPart,
+            &bevy::ui::ComputedUiRenderTargetInfo,
+            &mut Node,
+        ),
+        Changed<bevy::ui::ComputedUiRenderTargetInfo>,
+    >,
+) {
+    for (part, target, mut node) in &mut parts {
+        let short = target.logical_size().y < 400.;
+        match part {
+            PreviewPart::Root => {
+                node.padding.top = px(if short {
+                    PANEL_MARGIN_PX
+                } else {
+                    PREVIEW_TOP_PX
+                });
+            }
+            PreviewPart::Panel | PreviewPart::Card => {
+                node.padding = if short {
+                    UiRect::axes(px(8), vh(1.5))
+                } else {
+                    UiRect::all(px(CARD_INSET_PX))
+                };
+                node.row_gap = if short {
+                    LABEL_GAP
+                } else {
+                    px(TITLE_TEXT_GAP_PX)
+                };
+            }
+        }
+    }
+}
+
 fn spawn(
     commands: &mut Commands,
     panel: Panel,
@@ -264,6 +312,7 @@ fn spawn(
             GlobalZIndex(2),
             HomeScene,
             RockCityView,
+            PreviewPart::Root,
         ))
         .id();
     commands.entity(root).with_children(|parent| {
@@ -274,40 +323,26 @@ fn spawn(
                     max_width: px(PREVIEW_WIDTH_PX),
                     flex_direction: FlexDirection::Column,
                     flex_shrink: 0.0,
-                    padding: UiRect::axes(px(16), vh(2.2)),
-                    row_gap: SECTION_GAP,
                     ..default()
                 }),
                 WorldAnchorExclusion,
+                PreviewPart::Panel,
             ))
             .with_children(|body| {
                 body.spawn(header_row()).with_children(|header| {
-                    label(
-                        header,
+                    header.spawn(widgets::styled_text(
                         theme,
                         panel.title(),
-                        24.0,
-                        UiFont::Heading,
-                        UiTheme::PRIMARY_TEXT,
-                    );
-                    label(
-                        header,
-                        theme,
-                        "Preview",
-                        12.0,
-                        UiFont::BodyMedium,
-                        UiTheme::SECONDARY_TEXT,
-                    );
+                        TextStyle::WindowTitle,
+                    ));
+                    header.spawn(widgets::badge(theme, "Preview", BadgeFill::Slate));
                 });
                 body.spawn(header_row()).with_children(|details| {
-                    label(
-                        details,
+                    details.spawn(widgets::styled_text(
                         theme,
                         text::date_line(&sim.data().calendar, sim.ledger().day),
-                        12.0,
-                        UiFont::Body,
-                        UiTheme::SECONDARY_TEXT,
-                    );
+                        TextStyle::Figure,
+                    ));
                     label(
                         details,
                         theme,
@@ -329,7 +364,7 @@ fn spawn(
 fn header_row() -> impl Bundle {
     (
         Node {
-            align_items: AlignItems::Baseline,
+            align_items: AlignItems::Center,
             justify_content: JustifyContent::SpaceBetween,
             flex_wrap: FlexWrap::Wrap,
             column_gap: px(10),
@@ -356,7 +391,7 @@ fn label(
 fn card_row() -> impl Bundle {
     (
         Node {
-            column_gap: px(12),
+            column_gap: px(ACTION_GAP_PX),
             ..default()
         },
         Pickable::IGNORE,
@@ -377,32 +412,19 @@ fn card(
     progress: Option<BenchProgress>,
 ) {
     cards
-        .spawn(widgets::panel_at(Node {
-            flex_direction: FlexDirection::Column,
-            flex_basis: px(0),
-            flex_grow: 1.0,
-            min_width: px(0),
-            padding: UiRect::axes(px(10), vh(1.5)),
-            row_gap: LABEL_GAP,
-            ..default()
-        }))
+        .spawn((
+            PreviewPart::Card,
+            widgets::panel_at(Node {
+                flex_direction: FlexDirection::Column,
+                flex_basis: px(0),
+                flex_grow: 1.0,
+                min_width: px(0),
+                ..default()
+            }),
+        ))
         .with_children(|body| {
-            label(
-                body,
-                theme,
-                title,
-                16.0,
-                UiFont::Heading,
-                UiTheme::PRIMARY_TEXT,
-            );
-            label(
-                body,
-                theme,
-                detail,
-                widgets::SMALL_TEXT_PX,
-                UiFont::Body,
-                UiTheme::SECONDARY_TEXT,
-            );
+            body.spawn(widgets::styled_text(theme, title, TextStyle::CardTitle));
+            body.spawn(widgets::styled_text(theme, detail, TextStyle::Body));
             if let Some(BenchProgress {
                 filled,
                 tint,
@@ -482,14 +504,11 @@ fn home(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, theme: 
         .filter(|&&state| state == DiscoveryState::Running)
         .count();
 
-    label(
-        body,
+    body.spawn(widgets::styled_text(
         theme,
         format!("{aether} Aether · Income {income:+} / day"),
-        15.0,
-        UiFont::Mono,
-        UiTheme::PRIMARY_TEXT,
-    );
+        TextStyle::Figure,
+    ));
     body.spawn(card_row()).with_children(|cards| {
         card(
             cards,
@@ -905,7 +924,38 @@ mod tests {
                 let surface = world.get::<Children>(root).unwrap()[0];
                 assert!(world.get::<WorldAnchorExclusion>(surface).is_some());
                 assert_fits(world, root, viewport, &context);
+                let rows = world.get::<Children>(surface).unwrap();
+                let header = world.get::<Children>(rows[0]).unwrap();
+                let near = |actual: f32, logical: f32| {
+                    assert!(
+                        (actual - logical * scale).abs() <= widgets::ui_fixtures::EDGE_TOLERANCE_PX,
+                        "{context}: {actual} vs {logical} at {scale}"
+                    );
+                };
+                near(bounds(world, header[0], &context).height(), 30.);
+                let badge = world.get::<Children>(header[1]).unwrap()[0];
+                assert_eq!(world.get::<Text>(badge).unwrap().0, "Preview");
+                let date = world.get::<Children>(rows[1]).unwrap()[0];
+                assert_eq!(world.get::<TextColor>(date).unwrap().0, UiTheme::ACCENT);
                 let cards = preview_cards(world, surface);
+                if target.logical_size().y >= 400. {
+                    near(
+                        bounds(world, rows[1], &context).min.y
+                            - bounds(world, rows[0], &context).max.y,
+                        TITLE_TEXT_GAP_PX,
+                    );
+                    for card in cards {
+                        let lines = world.get::<Children>(card).unwrap();
+                        let name = bounds(world, lines[0], &context);
+                        let detail = bounds(world, lines[1], &context);
+                        near(detail.min.y - name.max.y, TITLE_TEXT_GAP_PX);
+                        near(
+                            name.min.x - bounds(world, card, &context).min.x,
+                            CARD_INSET_PX + crate::ui_theme::SURFACE_BORDER_PX,
+                        );
+                        near(detail.height(), 19.);
+                    }
+                }
                 let [left, right] = cards.map(|card| bounds(world, card, &context));
                 assert!(
                     right.min.x > left.max.x,

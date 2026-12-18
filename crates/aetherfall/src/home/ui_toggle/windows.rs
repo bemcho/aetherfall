@@ -12,32 +12,30 @@ use af_home::rate::HomeSpeed;
 use bevy::{
     ecs::system::SystemParam,
     prelude::*,
-    ui::{OverrideClip, UiSystems},
+    text::{LineBreak, LineHeight},
+    ui::{ComputedUiRenderTargetInfo, OverrideClip, UiSystems},
     ui_widgets::Activate,
 };
 
 use crate::{
     AppState,
     home::{HomeScene, driver::HomeGame},
-    ui_theme::{ButtonLook, UiTheme},
+    ui_theme::{
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, ButtonLook, DIALOG_TITLE_LINE_PX, SURFACE_BORDER_PX,
+        UiTheme,
+    },
     widgets::{
         Draggable, MODAL_LAYER, PANEL_MARGIN_PX, RoomBeside, WindowHeader, WindowPlaces,
-        chip_button, icon_button, ui_rect,
+        button_with_look, icon_button, ui_rect,
     },
 };
 
-const BUTTON_PX: f32 = 20.0;
-const BUTTON_GAP_PX: f32 = 2.0;
-/// Centres the buttons on a header line of HUD text.
-const HEADER_RAISE_PX: f32 = -2.0;
-const BESIDE_GAP_PX: f32 = 3.0;
-const ROOM_BESIDE_PX: f32 = BESIDE_GAP_PX + 2.0 * BUTTON_PX + BUTTON_GAP_PX;
+const HEADER_RESERVE_PX: f32 = RoomBeside::STRIP_LENGTH + ACTION_GAP_PX;
 const ICON_LINE_PX: f32 = 2.0;
 
 // The tray's row at 1280x720: right of the Docket, left of the live key hint, under the alerts bar.
 const TRAY_LEFT_PX: f32 = 220.0;
 const TRAY_MAX_WIDTH_PX: f32 = 636.0;
-const TRAY_GAP_PX: f32 = 8.0;
 
 /// The player opened this window, so it shows in full whatever they did with it before.
 #[derive(Event)]
@@ -45,8 +43,14 @@ pub(crate) struct OpenInFull(pub Draggable);
 
 /// This window's header has no room, so its buttons hang beside its top right corner.
 #[derive(Component)]
-#[require(RoomBeside(ROOM_BESIDE_PX))]
+#[require(RoomBeside(ACTION_HEIGHT_PX + SURFACE_BORDER_PX))]
 pub(crate) struct HeaderIsFull;
+
+impl HeaderIsFull {
+    pub(crate) fn horizontal() -> impl Bundle {
+        (Self, RoomBeside(HEADER_RESERVE_PX))
+    }
+}
 
 /// The empty part of a header, whose right end takes the buttons.
 #[derive(Component)]
@@ -185,6 +189,7 @@ type BodyParts<'w, 's> = Query<
 >;
 
 pub(super) fn add_window_buttons(app: &mut App) {
+    add_header_layout(app);
     app.init_resource::<PutAwayWindows>()
         .init_resource::<WindowPlaces>()
         .add_observer(press_a_window_button)
@@ -211,28 +216,99 @@ fn forget_put_away_windows(mut put_away: ResMut<PutAwayWindows>) {
     *put_away = PutAwayWindows::default();
 }
 
+fn add_header_layout(app: &mut App) {
+    app.add_systems(PostUpdate, reserve_controls.before(UiSystems::Propagate))
+        .add_systems(
+            PostUpdate,
+            fit_controls
+                .after(UiSystems::Propagate)
+                .before(UiSystems::Layout),
+        );
+}
+
+type NewTitles<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ChildOf,
+        &'static LineHeight,
+        &'static mut Node,
+        &'static mut TextLayout,
+    ),
+    Added<WindowHeader>,
+>;
+type Trays<'w, 's> = Query<
+    'w,
+    's,
+    (&'static ComputedUiRenderTargetInfo, &'static mut Node),
+    (With<Tray>, Without<HeaderIsFull>),
+>;
+
+fn reserve_controls(
+    windows: Query<(), (With<Draggable>, Without<HeaderIsFull>)>,
+    mut headers: NewTitles,
+    mut slots: Query<&mut Node, (Added<WindowButtonsSlot>, Without<WindowHeader>)>,
+) {
+    for (parent, line, mut node, mut layout) in &mut headers {
+        if windows.contains(parent.parent()) {
+            node.margin.right = px(HEADER_RESERVE_PX);
+            if matches!(line, LineHeight::Px(height) if *height == DIALOG_TITLE_LINE_PX) {
+                node.margin.bottom = px(ACTION_HEIGHT_PX - DIALOG_TITLE_LINE_PX);
+            } else {
+                node.min_height = px(ACTION_HEIGHT_PX);
+                *layout = TextLayout::linebreak(LineBreak::WordOrCharacter);
+            }
+        }
+    }
+    for mut slot in &mut slots {
+        slot.min_width = px(RoomBeside::STRIP_LENGTH);
+        slot.min_height = px(ACTION_HEIGHT_PX);
+    }
+}
+
+// Centred, wide windows have room for a column of buttons on the right.
+fn fit_controls(
+    mut windows: Query<(&ComputedUiRenderTargetInfo, &RoomBeside, &mut Node), With<HeaderIsFull>>,
+    mut trays: Trays,
+) {
+    for (target, room, mut node) in &mut windows {
+        let limit = px((target.logical_size().x - 2. * room.0).max(0.));
+        if room.vertical() && node.max_width != limit {
+            node.max_width = limit;
+        }
+    }
+    for (target, mut node) in &mut trays {
+        let limit =
+            px((target.logical_size().x - TRAY_LEFT_PX - PANEL_MARGIN_PX)
+                .clamp(0., TRAY_MAX_WIDTH_PX));
+        if node.max_width != limit {
+            node.max_width = limit;
+        }
+    }
+}
+
 /// A modal has no header, and the alerts bar is its own header, so neither gets buttons.
 fn give_new_windows_their_buttons(
     headers: Query<(Entity, &ChildOf), Added<WindowHeader>>,
-    windows: Query<Has<HeaderIsFull>, With<Draggable>>,
+    windows: Query<Option<&RoomBeside>, With<Draggable>>,
     children: Query<&Children>,
     slots: Query<(), With<WindowButtonsSlot>>,
     mut commands: Commands,
 ) {
     for (header, parent) in &headers {
         let window = parent.parent();
-        let Ok(header_is_full) = windows.get(window) else {
+        let Ok(room) = windows.get(window) else {
             continue;
         };
         let slot = children
             .iter_descendants(header)
             .find(|&part| slots.contains(part));
-        let strip = match slot {
-            Some(slot) => commands.spawn((strip_in_a_slot(), ChildOf(slot))),
-            None if header_is_full => {
-                commands.spawn((strip_beside_the_frame(), OverrideClip, ChildOf(window)))
+        let strip = match (slot, room) {
+            (Some(slot), _) => commands.spawn((strip_in_a_slot(), ChildOf(slot))),
+            (None, Some(room)) => {
+                commands.spawn((strip_beside_the_frame(room), OverrideClip, ChildOf(window)))
             }
-            None => commands.spawn((strip_at_the_header_end(), ChildOf(window))),
+            (None, None) => commands.spawn((strip_at_the_header_end(), ChildOf(window))),
         }
         .insert((WindowButtons, ZIndex(1), Pickable::IGNORE))
         .id();
@@ -242,7 +318,10 @@ fn give_new_windows_their_buttons(
             WindowAction::Hide,
         ] {
             let button = WindowButton { window, action };
-            commands.spawn((icon_button(button, BUTTON_PX, icon(action)), ChildOf(strip)));
+            commands.spawn((
+                icon_button(button, ACTION_HEIGHT_PX, icon(action)),
+                ChildOf(strip),
+            ));
         }
     }
 }
@@ -251,7 +330,7 @@ fn give_new_windows_their_buttons(
 fn strip() -> Node {
     Node {
         position_type: PositionType::Absolute,
-        column_gap: px(BUTTON_GAP_PX),
+        column_gap: px(ACTION_GAP_PX),
         ..default()
     }
 }
@@ -259,7 +338,6 @@ fn strip() -> Node {
 fn strip_at_the_header_end() -> Node {
     Node {
         align_self: AlignSelf::FlexEnd,
-        margin: UiRect::top(px(HEADER_RAISE_PX)),
         ..strip()
     }
 }
@@ -272,11 +350,22 @@ fn strip_in_a_slot() -> Node {
     }
 }
 
-fn strip_beside_the_frame() -> Node {
+fn strip_beside_the_frame(room: &RoomBeside) -> Node {
+    let horizontal = !room.vertical();
     Node {
         left: percent(100),
         top: px(0),
-        margin: UiRect::left(px(BESIDE_GAP_PX)),
+        flex_direction: if horizontal {
+            FlexDirection::Row
+        } else {
+            FlexDirection::Column
+        },
+        row_gap: px(ACTION_GAP_PX),
+        margin: UiRect::left(px(if horizontal {
+            ACTION_GAP_PX
+        } else {
+            SURFACE_BORDER_PX
+        })),
         ..strip()
     }
 }
@@ -575,8 +664,8 @@ fn spawn_tray(commands: &mut Commands, theme: &UiTheme, chips: Vec<Chip>) {
                 bottom: px(PANEL_MARGIN_PX),
                 max_width: px(TRAY_MAX_WIDTH_PX),
                 flex_wrap: FlexWrap::WrapReverse,
-                column_gap: px(TRAY_GAP_PX),
-                row_gap: px(TRAY_GAP_PX),
+                column_gap: px(ACTION_GAP_PX),
+                row_gap: px(ACTION_GAP_PX),
                 ..default()
             },
             GlobalZIndex(MODAL_LAYER - 1),
@@ -591,7 +680,7 @@ fn spawn_tray(commands: &mut Commands, theme: &UiTheme, chips: Vec<Chip>) {
             ButtonLook::Slate
         };
         commands.spawn((
-            chip_button(theme, &chip.title, ChipButton(chip.window), look),
+            button_with_look(theme, &chip.title, ChipButton(chip.window), look),
             ChildOf(tray),
         ));
     }
@@ -721,15 +810,15 @@ mod tests {
         widgets::{
             add_widgets,
             ui_fixtures::{
-                SCREEN, add_ui_layout, drag, header_of, load_theme_fonts, open_the_screen,
-                point_at, press_at, rect_on_screen, release, window_named,
+                EDGE_TOLERANCE_PX, SCREEN, add_ui_layout, drag, header_of, load_theme_fonts,
+                open_the_screen, point_at, press_at, rect_on_screen, release, resize_view,
+                window_named,
             },
         },
     };
 
     /// The alerts bar has no title, so it is moved and hidden with the rest but not by itself.
     const UNTITLED_BAR: &str = "alerts";
-    const ROUNDING_PX: f32 = 1.0;
 
     /// Mounts what stands on the windows, or nothing.
     type Controls = fn(&mut App);
@@ -939,7 +1028,7 @@ mod tests {
     #[test]
     fn the_buttons_move_and_resize_nothing_in_an_open_window() {
         for open in HOMES {
-            let without_buttons = rects_by_window(&mut open(|_| {}));
+            let without_buttons = rects_by_window(&mut open(add_header_layout));
             let with_buttons = rects_by_window(&mut open(add_ui_toggle));
             assert_eq!(with_buttons, without_buttons);
         }
@@ -954,7 +1043,11 @@ mod tests {
                 for action in [WindowAction::Minimize, WindowAction::Hide] {
                     let button = button_on(&mut app, window, action);
                     let face = rect_on_screen(&app, button);
-                    assert_eq!(face.size(), Vec2::splat(BUTTON_PX), "{action:?} on {name}");
+                    assert_eq!(
+                        face.size(),
+                        Vec2::splat(ACTION_HEIGHT_PX),
+                        "{action:?} on {name}"
+                    );
                     assert!(
                         screen.contains(face.min) && screen.contains(face.max),
                         "{action:?} on {name} at {face:?}"
@@ -964,9 +1057,113 @@ mod tests {
         }
     }
 
+    fn check_strip(app: &mut App, window: Entity, action: WindowAction) {
+        let header = header_of(app, window);
+        let first = button_on(app, window, action);
+        let hide = button_on(app, window, WindowAction::Hide);
+        let start = rect_on_screen(app, first);
+        let end = rect_on_screen(app, hide);
+        for button in [start, end] {
+            assert_eq!(button.size(), Vec2::splat(ACTION_HEIGHT_PX));
+        }
+        let gap = end.min - start.max;
+        assert_eq!(gap.max_element(), ACTION_GAP_PX);
+        let strip = start.union(end);
+        for part in family(app.world(), header) {
+            if app.world().get::<Text>(part).is_some() {
+                let text = rect_on_screen(app, part);
+                let clear = (strip.min.x - text.max.x).max(text.min.x - strip.max.x);
+                assert!(
+                    clear + EDGE_TOLERANCE_PX >= ACTION_GAP_PX,
+                    "{text:?} beside {strip:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn header_controls_keep_their_hit_areas_clear_of_each_title() {
+        for open in HOMES {
+            let mut app = open(add_ui_toggle);
+            let world = app.world_mut();
+            let screen = world
+                .query_filtered::<Entity, With<bevy::window::PrimaryWindow>>()
+                .single(world)
+                .unwrap();
+            for size in [SCREEN, UVec2::new(720, 400)] {
+                resize_view(&mut app, screen, size, 1.);
+                settle(&mut app);
+                for window in titled_windows(&mut app).into_values() {
+                    check_strip(&mut app, window, WindowAction::Minimize);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn board_walk_clicks_the_dragged_purse_and_its_tray_button() {
+        use af_home::testkit::{Staged, staged};
+        let (mut app, screen) = home_on_screen(staged(Staged::ShelfDayEight), add_ui_toggle);
+        let purse = window_named(&mut app, "aether");
+        drag(&mut app, screen, Vec2::new(80., 35.), Vec2::new(200., 100.));
+        for (action, x) in [
+            (WindowAction::Minimize, 469.),
+            (WindowAction::Restore, 469.),
+            (WindowAction::Hide, 525.),
+        ] {
+            let button = button_on(&mut app, purse, action);
+            let point = Vec2::new(x, 139.);
+            assert!(rect_on_screen(&app, button).contains(point));
+            click(&mut app, screen, point);
+            settle(&mut app);
+        }
+        let tray = the_tray(&mut app);
+        let chip = app.world().get::<Children>(tray).unwrap()[0];
+        assert!(rect_on_screen(&app, chip).contains(Vec2::new(255., 682.)));
+    }
+
+    #[test]
+    fn tray_buttons_wrap_with_the_same_space_on_both_axes() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, screen) = home_on_screen(home(), add_header_layout);
+        app.world_mut()
+            .run_system_once(|mut commands: Commands, theme: Res<UiTheme>| {
+                let chips = (0..10)
+                    .map(|_| Chip {
+                        window: Draggable("aether"),
+                        title: "Aether purse".to_owned(),
+                        time_waits_on_it: false,
+                    })
+                    .collect();
+                spawn_tray(&mut commands, &theme, chips);
+            })
+            .unwrap();
+        for size in [SCREEN, UVec2::new(720, 400)] {
+            resize_view(&mut app, screen, size, 1.);
+            settle(&mut app);
+            let tray = the_tray(&mut app);
+            let buttons = app.world().get::<Children>(tray).unwrap();
+            let mut wrapped = false;
+            for pair in buttons.windows(2) {
+                let a = rect_on_screen(&app, pair[0]);
+                let b = rect_on_screen(&app, pair[1]);
+                assert_eq!(a.height(), ACTION_HEIGHT_PX);
+                assert_eq!(b.height(), ACTION_HEIGHT_PX);
+                assert!(a.max.x <= size.x as f32 - PANEL_MARGIN_PX);
+                if a.min.y == b.min.y {
+                    assert_eq!(b.min.x - a.max.x, ACTION_GAP_PX);
+                } else {
+                    assert_eq!(a.min.y - b.max.y, ACTION_GAP_PX);
+                    wrapped = true;
+                }
+            }
+            assert!(wrapped);
+        }
+    }
+
     fn assert_close(now: Vec2, before: Vec2, what: &str) {
         assert!(
-            (now - before).abs().max_element() <= ROUNDING_PX,
+            (now - before).abs().max_element() <= EDGE_TOLERANCE_PX,
             "{what}: {now} was {before}"
         );
     }
@@ -1001,6 +1198,7 @@ mod tests {
                 press(&mut app, name, WindowAction::Minimize);
                 settle(&mut app);
                 let offered = offered_on(&mut app, window);
+                check_strip(&mut app, window, WindowAction::Restore);
                 assert!(offered.contains(&WindowAction::Restore), "{name}");
                 assert!(!offered.contains(&WindowAction::Minimize), "{name}");
                 assert_close(rect_on_screen(&app, header).min, header_before.min, name);

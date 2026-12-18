@@ -42,7 +42,7 @@ use crate::{
     driver::LookAt,
     ui_feedback::{Interactive, Lift, LiftVisual, Skin, UiFeedbackSystems},
     ui_theme::{
-        ACTION_HEIGHT_PX, DIALOG_INSET_PX, DISABLED_TEXT, FOCUS_RING_PX, FirstLine,
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, DIALOG_INSET_PX, DISABLED_TEXT, FOCUS_RING_PX, FirstLine,
         RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec, surface,
     },
     widgets::{self, Corner, Draggable, MODAL_LAYER, WindowHeader},
@@ -68,7 +68,7 @@ fn stack_hit_radius() -> BorderRadius {
 const STACK_SWATCH_PX: f32 = 10.0;
 const STACK_BAR_PX: f32 = 120.0;
 const STACK_COLUMN_GAP_PX: f32 = 8.0;
-const ALERT_ROW_GAP_PX: f32 = 8.0;
+
 // The board's proved line wraps here, so a long finding's name does not widen the board.
 const PROVED_LINE_WIDTH_PX: f32 = 288.0;
 
@@ -209,6 +209,9 @@ pub struct BoardCause(pub Measure);
 /// The column of lines under the board's three measures (M13 Task 12).
 #[derive(Component)]
 struct BoardLines;
+
+#[derive(Component)]
+struct BoardPanel;
 
 /// One line under the board's measures, from a set Mark: "Tide tables: posted" (V2 L1547).
 #[derive(Component)]
@@ -397,7 +400,7 @@ pub(crate) fn add_hud(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            fit_alerts_beside_the_docket
+            (fit_alerts_beside_the_docket, place_stack_below_board)
                 .before(UiSystems::Layout)
                 .run_if(in_state(AppState::Home)),
         );
@@ -517,7 +520,7 @@ fn spawn_purse(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         DespawnOnExit(AppState::Home),
         widgets::panel(Corner::TopLeft),
         Draggable("aether"),
-        HeaderIsFull,
+        HeaderIsFull::horizontal(),
         children![
             (
                 HomeHud,
@@ -607,6 +610,7 @@ fn spawn_board(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             DespawnOnExit(AppState::Home),
             widgets::panel(Corner::TopRight),
             Draggable("board"),
+            BoardPanel,
         ))
         .id();
     commands.spawn((
@@ -690,7 +694,7 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
             DespawnOnExit(AppState::Home),
             widgets::panel(Corner::Left),
             Draggable("docket"),
-            HeaderIsFull,
+            HeaderIsFull::horizontal(),
         ))
         .id();
     commands.entity(panel).with_children(|body| {
@@ -761,7 +765,7 @@ fn stack_panel_node() -> Node {
         width: Val::Px(STACK_WIDTH_PX),
         flex_direction: FlexDirection::Column,
         padding: UiRect::all(Val::Px(widgets::PANEL_PAD_PX)),
-        row_gap: Val::Px(STACK_GAP_PX),
+        row_gap: px(ACTION_GAP_PX),
         ..default()
     }
 }
@@ -1093,6 +1097,9 @@ fn sync_proved_line(
 fn spawn_proved_line(slot: &mut ChildSpawnerCommands, theme: &UiTheme, line: &ProvedLine) {
     let node = Node {
         max_width: Val::Px(PROVED_LINE_WIDTH_PX),
+        min_height: px(ACTION_HEIGHT_PX),
+        margin: UiRect::top(px(ACTION_GAP_PX)),
+        align_items: AlignItems::Center,
         ..default()
     };
     slot.spawn((
@@ -1115,7 +1122,10 @@ fn spawn_proved_line(slot: &mut ChildSpawnerCommands, theme: &UiTheme, line: &Pr
                     UiTheme::ACCENT,
                 ),
             ))
-            .insert(TextLayout::linebreak(LineBreak::WordBoundary));
+            .insert((
+                bevy::text::Underline,
+                TextLayout::linebreak(LineBreak::WordBoundary),
+            ));
     });
 }
 
@@ -1295,6 +1305,29 @@ fn sync_docket_days(
     }
 }
 
+/// Leave the Proved link clear until the player places either window by hand.
+fn place_stack_below_board(
+    board: Query<(&Node, &ComputedNode), With<BoardPanel>>,
+    mut stack: Query<&mut Node, (With<StackPanel>, Without<BoardPanel>)>,
+) {
+    let (Ok((board, size)), Ok(mut stack)) = (board.single(), stack.single_mut()) else {
+        return;
+    };
+    if stack.right == Val::Auto {
+        return;
+    }
+    let top = if board.right == Val::Auto {
+        STACK_TOP_PX
+    } else {
+        let bottom =
+            crate::frame_rate::BELOW_READOUT_PX + size.size().y * size.inverse_scale_factor();
+        STACK_TOP_PX.max(bottom + ACTION_GAP_PX)
+    };
+    if stack.top != px(top) {
+        stack.top = px(top);
+    }
+}
+
 /// Holds the alerts bar, which `hud_alerts` centres on the window, clear of the Docket's own place,
 /// wherever the player has dragged it. The alerts that do not fit beside the newest ones wrap to
 /// rows below them, and the bar grows upward.
@@ -1315,7 +1348,6 @@ fn fit_alerts_beside_the_docket(
         max_width: Val::Px(centred_width_px(window.logical_size().x, docket_right_px)),
         flex_wrap: FlexWrap::Wrap,
         justify_content: JustifyContent::Center,
-        row_gap: Val::Px(ALERT_ROW_GAP_PX),
         ..bar.clone()
     };
     bar.set_if_neq(fitted);
@@ -1580,7 +1612,7 @@ mod tests {
             add_widgets,
             ui_fixtures::{
                 SCREEN, add_ui_layout, drag, header_of, load_theme_fonts, open_the_screen,
-                point_at, rect_on_screen, window_named,
+                point_at, rect_on_screen, resize_view, window_named,
             },
         },
     };
@@ -2504,6 +2536,80 @@ mod tests {
     }
 
     #[test]
+    fn hud_actions_stand_clear_of_their_neighbours() {
+        use crate::home::library::question_homes::after_the_proof;
+        let (mut board, board_screen) =
+            hud_on_screen(after_the_proof(af_cards::testkit::test_pack()));
+        crate::home::ui_toggle::add_ui_toggle(&mut board);
+        settle_layout(&mut board);
+        let link = sole::<ProvedLineButton>(&mut board);
+        let lines = sole::<BoardLines>(&mut board);
+        let board_panel = sole::<BoardPanel>(&mut board);
+        let stack = sole::<StackPanel>(&mut board);
+        let words = board.world().get::<Children>(link).unwrap()[0];
+        assert!(board.world().get::<bevy::text::Underline>(words).is_some());
+
+        let (mut app, screen) = hud_on_screen(staged_save("say_people_win"));
+        *app.world_mut().resource_mut::<HomeSelection>() = Picked::Bench(BenchId(0)).selection();
+        settle_layout(&mut app);
+        let panel = sole::<StackPanel>(&mut app);
+        let title = header_of(&mut app, panel);
+        let row = row_entity(&mut app);
+        let due = sole::<SelDue>(&mut app);
+        let stop = sole::<hud_alerts::StopButton>(&mut app);
+        let fly = sole::<hud_alerts::FlyToButton>(&mut app);
+        for size in [SCREEN, UVec2::new(720, 400)] {
+            resize_view(&mut board, board_screen, size, 1.);
+            let hit = rect_on_screen(&board, link);
+            if size == SCREEN {
+                assert!(hit.contains(Vec2::new(1100., 222.)), "{hit:?}");
+            }
+            assert!(
+                rect_on_screen(&board, stack).min.y - rect_on_screen(&board, board_panel).max.y
+                    >= ACTION_GAP_PX
+            );
+            assert_eq!(
+                hit.min.y - rect_on_screen(&board, lines).max.y,
+                ACTION_GAP_PX
+            );
+            assert!(hit.height() >= ACTION_HEIGHT_PX);
+            let text = rect_on_screen(&board, words);
+            assert!(hit.contains(text.min) && hit.contains(text.max));
+
+            resize_view(&mut app, screen, size, 1.);
+            let rect = |entity| rect_on_screen(&app, entity);
+            assert_eq!(rect(row).min.y - rect(title).max.y, ACTION_GAP_PX);
+            assert_eq!(rect(stop).min.y - rect(due).max.y, ACTION_GAP_PX);
+            assert_eq!(rect(fly).min.x - rect(stop).max.x, ACTION_GAP_PX);
+            for button in [stop, fly] {
+                assert_eq!(rect(button).height(), ACTION_HEIGHT_PX);
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_alerts_keep_the_same_gap_on_both_axes() {
+        let (mut app, screen) = hud_on_screen(staged_save("gate_planet"));
+        raise_alerts(
+            &mut app,
+            &["One", "Two", GATE_ALERTS[0], GATE_ALERTS[1], GATE_ALERTS[3]],
+        );
+        for size in [SCREEN, UVec2::new(720, 400)] {
+            resize_view(&mut app, screen, size, 1.);
+            settle_layout(&mut app);
+            let buttons = alert_rects(&mut app);
+            assert_eq!(buttons.len(), MAX_ALERTS);
+            assert_eq!(buttons[1].min.x - buttons[0].max.x, ACTION_GAP_PX);
+            assert!(buttons.last().unwrap().min.y > buttons[0].max.y);
+            for pair in buttons.windows(2) {
+                let gap = pair[1].min - pair[0].max;
+                assert_eq!(gap.max_element(), ACTION_GAP_PX);
+            }
+            assert!(buttons.iter().all(|hit| hit.height() == ACTION_HEIGHT_PX));
+        }
+    }
+
+    #[test]
     fn a_full_alerts_bar_stays_in_the_window_and_clear_of_the_docket() {
         let mut app = laid_out_hud(staged_save("gate_planet"));
         raise_alerts(&mut app, &GATE_ALERTS);
@@ -2559,7 +2665,7 @@ mod tests {
 
     #[test]
     fn start_card_insets() {
-        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts, resize_view};
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts};
         for (size, scale) in WINDOW_VIEWS {
             let mut home = TestHome::new();
             home.step();

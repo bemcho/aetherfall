@@ -51,7 +51,7 @@ pub(crate) const CHIP_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(4.0)
 pub(crate) const MODAL_LAYER: i32 = 12;
 
 const DOCKET_TOP_PX: f32 = 92.0;
-const ALERT_BOTTOM_PX: f32 = 50.0;
+const ALERT_BOTTOM_PX: f32 = PANEL_MARGIN_PX + ACTION_HEIGHT_PX + ACTION_GAP_PX;
 const GAP_PX: f32 = 8.0;
 const ANCHOR_GAP_PX: f32 = 4.0;
 
@@ -96,6 +96,9 @@ pub fn panel(corner: Corner) -> impl Bundle {
                 node.top = margin;
             } else {
                 node.bottom = Val::Px(ALERT_BOTTOM_PX);
+                node.column_gap = px(ACTION_GAP_PX);
+                node.row_gap = px(ACTION_GAP_PX);
+                node.padding = UiRect::all(px(ACTION_GAP_PX));
             }
         }
     }
@@ -403,7 +406,7 @@ pub(crate) fn secondary_button<M: Component>(
     button_with_look(theme, text, marker, ButtonLook::Slate)
 }
 
-fn button_with_look<M: Component>(
+pub(crate) fn button_with_look<M: Component>(
     theme: &UiTheme,
     text: impl Into<String>,
     marker: M,
@@ -422,21 +425,6 @@ fn button_with_look<M: Component>(
         UiFont::BodyMedium,
         ink_on(look),
     );
-    raised_button(marker, look, face, words)
-}
-
-/// A small-text button that takes no more room than a chip.
-pub(crate) fn chip_button<M: Component>(
-    theme: &UiTheme,
-    text: impl Into<String>,
-    marker: M,
-    look: ButtonLook,
-) -> impl Bundle {
-    let face = Node {
-        padding: CHIP_PADDING,
-        ..default()
-    };
-    let words = label(theme, text, SMALL_TEXT_PX, UiFont::BodyMedium, ink_on(look));
     raised_button(marker, look, face, words)
 }
 
@@ -586,6 +574,14 @@ fn own_the_pointer(mut world: DeferredWorld, header: HookContext) {
 /// there.
 #[derive(Component, Clone, Copy)]
 pub(crate) struct RoomBeside(pub f32);
+
+impl RoomBeside {
+    pub(crate) const STRIP_LENGTH: f32 = ACTION_HEIGHT_PX * 2. + ACTION_GAP_PX;
+
+    pub(crate) fn vertical(self) -> bool {
+        self.0 < Self::STRIP_LENGTH
+    }
+}
 
 /// Blocks scene input from the first motion through the release frame.
 #[derive(Component)]
@@ -814,7 +810,15 @@ fn keep_moved_windows_in_place(
         let face = ui_rect(measured, centre);
         let header_bottom = ui_rect(header_node, header_centre).max.y;
         let room_beside = room.map_or(0.0, |room| room.0);
-        let kept_on_screen = Vec2::new(face.width() + room_beside, header_bottom - face.min.y);
+        let strip_height = match room {
+            Some(room) if room.vertical() => RoomBeside::STRIP_LENGTH,
+            Some(_) => ACTION_HEIGHT_PX,
+            None => 0.,
+        };
+        let kept_on_screen = Vec2::new(
+            face.width() + room_beside,
+            (header_bottom - face.min.y).max(strip_height),
+        );
         let furthest = (screen.logical_size() - kept_on_screen).max(Vec2::ZERO);
         *corner = corner.clamp(Vec2::ZERO, furthest);
         let header = Rect::from_corners(*corner, *corner + kept_on_screen);
@@ -1487,7 +1491,7 @@ mod tests {
                     if matches!(corner, TopCentre) {
                         assert_eq!(node.top, margin);
                     } else {
-                        assert_eq!(node.bottom, Val::Px(50.0));
+                        assert_eq!(node.bottom, Val::Px(72.0));
                     }
                 }
             }

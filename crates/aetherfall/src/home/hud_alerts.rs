@@ -28,7 +28,7 @@ use crate::{
     Action, AppState,
     driver::LookAt,
     pause::pause_closed,
-    ui_theme::{SURFACE_BORDER_PX, UiFont, UiTheme},
+    ui_theme::{ACTION_GAP_PX, SURFACE_BORDER_PX, UiFont, UiTheme},
     widgets::{self, Corner, Draggable, WindowHeader},
 };
 
@@ -461,7 +461,14 @@ fn spawn_bench_body(panel: &mut ChildSpawnerCommands, theme: &UiTheme, text: &Ho
         secondary,
     ));
     panel
-        .spawn((HomeHud, widgets::row()))
+        .spawn((
+            HomeHud,
+            Node {
+                margin: UiRect::top(px(ACTION_GAP_PX - PANEL_GAP_PX)),
+                ..widgets::action_row()
+            },
+            Pickable::IGNORE,
+        ))
         .with_children(|buttons| {
             buttons
                 .spawn((

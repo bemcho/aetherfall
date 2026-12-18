@@ -94,11 +94,11 @@ use crate::{
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{
-        ACTION_GAP_PX, ACTION_HEIGHT_PX, ButtonLook, ButtonState, DIALOG_INSET_PX, Elevation,
-        FOCUS_RING_OFFSET_PX, FOCUS_RING_PX, FirstLine, UiFont, UiTheme, icons::ResearchPill,
-        whole_rows,
+        ACTION_GAP_PX, ACTION_HEIGHT_PX, ButtonLook, ButtonState, CARD_INSET_PX, DIALOG_INSET_PX,
+        Elevation, FOCUS_RING_OFFSET_PX, FOCUS_RING_PX, FirstLine, SURFACE_BORDER_PX,
+        TITLE_TEXT_GAP_PX, UiFont, UiTheme, icons::ResearchPill, whole_rows,
     },
-    widgets::{self, Draggable, MODAL_LAYER, WindowHeader},
+    widgets::{self, Draggable, MODAL_LAYER, TextStyle, WindowHeader},
 };
 
 // Look values from MOCK TenderCard: the panel's width and padding, the seal columns' gap, padding
@@ -125,16 +125,8 @@ const SAY_ROW_PAD_PX: f32 = 6.0;
 const CANTOR_WIDTH_PX: f32 = 308.0;
 const CANTOR_PAD: UiRect = UiRect::axes(Val::Px(16.0), Val::Px(14.0));
 const CANTOR_NAME_PX: f32 = 15.0;
-// Look values from MOCK SayCard's Bench panel: its width, its title's and Bench headings' sizes,
-// with compact job cards so both Benches and their notes fit below the clock at 720p.
 const BENCH_PANEL_WIDTH_PX: f32 = 456.0;
-const BENCH_TITLE_PX: f32 = 20.0;
-const BENCH_HEADING_PX: f32 = 14.0;
-const BENCH_GAP_PX: f32 = 4.0;
-// Five gaps at 6 px would make the two-note panel 613 px tall. Its 720p cap is 612.
-const BENCH_JOB_GAP_PX: f32 = 5.0;
-const OPTION_PAD: UiRect = UiRect::axes(Val::Px(12.0), Val::Px(3.0));
-const OPTION_LINE_GAP_PX: f32 = 2.0;
+const BENCH_JOB_MIN_PX: f32 = 48.;
 // The free-use panel and the gate card have no mockup: they take Board 11's dialog width.
 const FREE_USE_PANEL_WIDTH_PX: f32 = 520.0;
 const GATE_CARD_WIDTH_PX: f32 = 520.0;
@@ -144,9 +136,7 @@ const STORY_BOX_WIDTH_PX: f32 = 520.0;
 const SUMMARY_DIALOG_WIDTH_PX: f32 = 520.0;
 
 const CLOSE_DIALOG_WIDTH_PX: f32 = 520.0;
-const CLOSE_TITLE_BOX_PX: f32 = 32.0;
 const FREE_USE_ROW_RULE_PX: f32 = 1.0;
-const CLOSE_TITLE: FirstLine = FirstLine::heading(TITLE_PX, CLOSE_TITLE_BOX_PX);
 const CALL_BANNER_WIDTH_PX: f32 = 420.0;
 const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
 // Above the HUD panels and the key hint chip.
@@ -559,11 +549,17 @@ fn spawn_modal_card(
         width_px,
         first,
         card,
-        Elevation::Panel,
+        CardSurface::Panel,
         percent(96),
     );
     commands.entity(root).insert(GlobalZIndex(MODAL_LAYER));
     root
+}
+
+enum CardSurface {
+    Panel,
+    Dialog,
+    Tender,
 }
 
 fn spawn_raised_card(
@@ -571,7 +567,7 @@ fn spawn_raised_card(
     width_px: f32,
     first: FirstLine,
     card: impl Bundle,
-    elevation: Elevation,
+    surface: CardSurface,
     max_height: Val,
 ) -> Entity {
     let mut node = Node {
@@ -587,7 +583,7 @@ fn spawn_raised_card(
         ..default()
     };
     // Keep the centred Tender below the Home clock at 1280×720, even with wrapped notices.
-    if elevation == Elevation::Dialog {
+    if matches!(surface, CardSurface::Tender) {
         node.padding = UiRect {
             left: px(TENDER_SIDE_PX),
             right: px(TENDER_SIDE_PX),
@@ -595,6 +591,10 @@ fn spawn_raised_card(
         };
         node.row_gap = px(8);
     }
+    let elevation = match surface {
+        CardSurface::Panel => Elevation::Panel,
+        CardSurface::Dialog | CardSurface::Tender => Elevation::Dialog,
+    };
     let surface = elevation.components(&mut node);
     commands
         .spawn((
@@ -821,14 +821,14 @@ fn spawn_bench_panel(
     let card = spawn_raised_card(
         commands,
         BENCH_PANEL_WIDTH_PX,
-        FirstLine::label_heading(BENCH_TITLE_PX),
+        FirstLine::TITLE,
         (
             BenchPanelCard { picks },
             ClosesOnEscape,
             Draggable("bench_panel"),
             HoldsTheClock,
         ),
-        Elevation::Panel,
+        CardSurface::Panel,
         // A centred panel leaves 54 px above it at 720p, below the clock.
         percent(85),
     );
@@ -836,40 +836,22 @@ fn spawn_bench_panel(
     commands.spawn((
         ChildOf(card),
         WindowHeader,
-        widgets::label(
-            theme,
-            &panel.title,
-            BENCH_TITLE_PX,
-            UiFont::Heading,
-            UiTheme::PRIMARY_TEXT,
-        ),
+        widgets::styled_text(theme, &panel.title, TextStyle::WindowTitle),
     ));
-    let body = card_body(commands, card, BENCH_GAP_PX);
-    wrapped(commands.spawn((
+    let body = card_body(commands, card, ACTION_GAP_PX);
+    commands.spawn((
         ChildOf(body),
-        widgets::label(
-            theme,
-            &panel.hint,
-            widgets::SMALL_TEXT_PX,
-            UiFont::Body,
-            UiTheme::SECONDARY_TEXT,
-        ),
-    )));
+        widgets::styled_text(theme, &panel.hint, TextStyle::Note),
+    ));
     for (index, row) in panel.rows.iter().enumerate() {
         spawn_bench_heading(commands, body, theme, row, was_fixed);
         spawn_bench_options(commands, body, theme, index, row);
     }
     for note in &panel.notes {
-        wrapped(commands.spawn((
+        commands.spawn((
             ChildOf(body),
-            widgets::label(
-                theme,
-                note,
-                widgets::SMALL_TEXT_PX,
-                UiFont::Body,
-                UiTheme::SECONDARY_TEXT,
-            ),
-        )));
+            widgets::styled_text(theme, note, TextStyle::Note),
+        ));
     }
     let actions = action_section(commands, card);
     commands
@@ -903,24 +885,12 @@ fn spawn_bench_heading(
         .id();
     commands.spawn((
         ChildOf(heading),
-        widgets::label(
-            theme,
-            &row.now,
-            BENCH_HEADING_PX,
-            UiFont::Heading,
-            UiTheme::PRIMARY_TEXT,
-        ),
+        widgets::styled_text(theme, &row.now, TextStyle::CardTitle),
     ));
     if row.was_fixed {
         commands.spawn((
             ChildOf(heading),
-            widgets::label(
-                theme,
-                was_fixed,
-                widgets::SMALL_TEXT_PX,
-                UiFont::Body,
-                UiTheme::SECONDARY_TEXT,
-            ),
+            widgets::styled_text(theme, was_fixed, TextStyle::Note),
         ));
     }
 }
@@ -937,20 +907,21 @@ fn spawn_bench_options(
         .spawn((
             ChildOf(card),
             Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: px(BENCH_JOB_GAP_PX),
-                ..default()
+                flex_shrink: 0.,
+                ..widgets::action_column()
             },
             Pickable::IGNORE,
         ))
         .id();
     for (pick, words) in &row.options {
         let node = Node {
-            min_height: px(ACTION_HEIGHT_PX),
-            padding: OPTION_PAD,
+            min_height: px(BENCH_JOB_MIN_PX),
+            flex_shrink: 0.,
+            padding: UiRect::all(px(CARD_INSET_PX)),
+            border: UiRect::all(px(SURFACE_BORDER_PX)),
             flex_direction: FlexDirection::Column,
             justify_content: JustifyContent::Center,
-            row_gap: Val::Px(OPTION_LINE_GAP_PX),
+            row_gap: Val::Px(TITLE_TEXT_GAP_PX),
             ..default()
         };
         let option = commands
@@ -972,24 +943,12 @@ fn spawn_bench_options(
 fn spawn_pick_words(commands: &mut Commands, option: Entity, theme: &UiTheme, words: &PickWords) {
     commands.spawn((
         ChildOf(option),
-        widgets::label(
-            theme,
-            &words.label,
-            widgets::TEXT_PX,
-            UiFont::BodyMedium,
-            UiTheme::PRIMARY_TEXT,
-        ),
+        widgets::styled_text(theme, &words.label, TextStyle::CardTitle),
     ));
     if let Some(meta) = &words.meta {
         commands.spawn((
             ChildOf(option),
-            widgets::label(
-                theme,
-                meta,
-                widgets::SMALL_TEXT_PX,
-                UiFont::Body,
-                UiTheme::SECONDARY_TEXT,
-            ),
+            widgets::styled_text(theme, meta, TextStyle::Body),
         ));
     }
 }
@@ -1809,7 +1768,7 @@ fn spawn_tender_card(
             HeaderIsFull,
             HoldsTheClock,
         ),
-        Elevation::Dialog,
+        CardSurface::Tender,
         Val::Auto,
     );
     commands.entity(card).observe(despawn_on_escape);
@@ -2235,16 +2194,10 @@ fn spawn_footer(
 ) -> Entity {
     let (row, column) = footer_layout(commands, card, AlignItems::End, COLUMN_ROW_GAP_PX);
     for line in lines {
-        wrapped(commands.spawn((
+        commands.spawn((
             ChildOf(column),
-            widgets::label(
-                theme,
-                line,
-                widgets::TEXT_PX,
-                UiFont::Body,
-                UiTheme::SECONDARY_TEXT,
-            ),
-        )));
+            widgets::styled_text(theme, line, TextStyle::Note),
+        ));
     }
     row
 }
@@ -2376,21 +2329,15 @@ fn spawn_free_use_panel(
     let card = spawn_raised_card(
         commands,
         FREE_USE_PANEL_WIDTH_PX,
-        FirstLine::label_heading(TITLE_PX),
+        FirstLine::TITLE,
         (FreeUsePanel, FREE_USE_WINDOW, HoldsTheClock),
-        Elevation::Panel,
+        CardSurface::Panel,
         percent(96),
     );
     commands.spawn((
         ChildOf(card),
         WindowHeader,
-        widgets::label(
-            theme,
-            text.line("free_use_title"),
-            TITLE_PX,
-            UiFont::Heading,
-            UiTheme::PRIMARY_TEXT,
-        ),
+        widgets::styled_text(theme, text.line("free_use_title"), TextStyle::WindowTitle),
     ));
     if !rows.0.is_empty() {
         let body = card_body(commands, card, CARD_GAP_PX);
@@ -2447,39 +2394,32 @@ fn spawn_free_use_row(
     if !words.affordable {
         button.insert(InteractionDisabled);
     }
-    let price = commands.spawn((ChildOf(ruled), widgets::row())).id();
+    let price = commands
+        .spawn((
+            ChildOf(ruled),
+            Node {
+                margin: UiRect::top(px(ACTION_GAP_PX - COLUMN_ROW_GAP_PX)),
+                align_items: AlignItems::Center,
+                column_gap: px(COLUMN_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
     commands.spawn((
         ChildOf(price),
-        widgets::label(
-            theme,
-            &words.price,
-            widgets::TEXT_PX,
-            UiFont::Mono,
-            UiTheme::PRIMARY_TEXT,
-        ),
+        widgets::styled_text(theme, &words.price, TextStyle::Figure),
     ));
     if !words.affordable {
         commands.spawn((
             ChildOf(price),
-            widgets::label(
-                theme,
-                text.line("free_use_short"),
-                widgets::TEXT_PX,
-                UiFont::Body,
-                UiTheme::SECONDARY_TEXT,
-            ),
+            widgets::styled_text(theme, text.line("free_use_short"), TextStyle::Body),
         ));
     }
-    wrapped(commands.spawn((
+    commands.spawn((
         ChildOf(ruled),
-        widgets::label(
-            theme,
-            &words.effect,
-            widgets::TEXT_PX,
-            UiFont::Body,
-            UiTheme::SECONDARY_TEXT,
-        ),
-    )));
+        widgets::styled_text(theme, &words.effect, TextStyle::Body),
+    ));
 }
 
 fn close_open(sim: &HomeSim) -> bool {
@@ -2514,24 +2454,19 @@ fn spawn_close_dialog(
     text: &HomeText,
     rows: FreeUseRows,
 ) {
-    let card = spawn_modal_card(commands, CLOSE_DIALOG_WIDTH_PX, CLOSE_TITLE, CloseDialog);
+    let card = spawn_raised_card(
+        commands,
+        CLOSE_DIALOG_WIDTH_PX,
+        FirstLine::TITLE,
+        CloseDialog,
+        CardSurface::Dialog,
+        percent(96),
+    );
+    commands.entity(card).insert(GlobalZIndex(MODAL_LAYER));
     let body = card_body(commands, card, CARD_GAP_PX);
     commands.spawn((
         ChildOf(body),
-        Node {
-            height: Val::Px(CLOSE_TITLE_BOX_PX),
-            flex_shrink: 0.,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        Pickable::IGNORE,
-        children![widgets::label(
-            theme,
-            text.line("close_title"),
-            TITLE_PX,
-            UiFont::Heading,
-            UiTheme::PRIMARY_TEXT,
-        )],
+        widgets::styled_text(theme, text.line("close_title"), TextStyle::WindowTitle),
     ));
     for row in &rows.0 {
         spawn_free_use_row(commands, body, theme, text, row);
@@ -2995,13 +2930,14 @@ mod tests {
         let mut app = live_card(&scratch, staged_save("say_people_win"), size, 1.);
         check_card_wheel::<SayCard, ContinueButton>(&mut app);
 
-        let scratch = crate::tests::Scratch::new("card-wheel-bench");
-        let mut app = live_card(&scratch, after_the_say_at_dusk(None, 20), size, 1.);
-        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
-        reach_tick(&mut app, dusk_of(20) + 1);
-        frames(&mut app, 3);
-        check_card_wheel::<BenchPanelCard, AssignButton>(&mut app);
-
+        for size in [size, ui_fixtures::SCREEN] {
+            let scratch = crate::tests::Scratch::new("card-wheel-bench");
+            let mut app = live_card(&scratch, after_the_say_at_dusk(None, 20), size, 1.);
+            app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+            reach_tick(&mut app, dusk_of(20) + 1);
+            frames(&mut app, 3);
+            check_card_wheel::<BenchPanelCard, AssignButton>(&mut app);
+        }
         let scratch = crate::tests::Scratch::new("card-wheel-summary");
         let mut app = live_card(&scratch, close_sim(), size, 1.);
         let entity = the_one::<CloseMonthButton>(&mut app);
@@ -3056,6 +2992,20 @@ mod tests {
         }
     }
 
+    fn check_length(actual: f32, logical: f32, scale: f32) {
+        assert!(
+            (actual - logical * scale).abs() <= EDGE_TOLERANCE_PX,
+            "{actual} vs {logical} at {scale}"
+        );
+    }
+
+    fn check_pick(app: &mut App, viewport: Rect, row: usize, job: JobChoice, y: f32) {
+        let option = bench_option(app, row, &Pick::Job(job));
+        let target = Vec2::new(640., y);
+        assert!(viewport.contains(target));
+        assert!(rect_of(app, option).contains(target));
+    }
+
     #[test]
     fn day_twenty_bench_walk_targets() {
         for (size, scale) in ui_fixtures::WINDOW_VIEWS {
@@ -3064,36 +3014,62 @@ mod tests {
             app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
             reach_tick(&mut app, dusk_of(20) + 1);
             frames(&mut app, 3);
+            let panel = the_one::<BenchPanelCard>(&mut app);
+            let parts = ui_fixtures::parts(&app, panel);
+            check_length(rect_of(&app, parts[0]).height(), 30., scale);
+            let body = card_viewport(&app, parts[1]).unwrap();
+            let rows = ui_fixtures::parts(&app, body);
+            assert_eq!(rows.len(), 7);
+            check_length(rect_of(&app, rows[0]).height(), 18., scale);
+            for list in [rows[2], rows[4]] {
+                let jobs = ui_fixtures::parts(&app, list);
+                for pair in jobs.windows(2) {
+                    let gap = rect_of(&app, pair[1]).min.y - rect_of(&app, pair[0]).max.y;
+                    assert_eq!(gap, ACTION_GAP_PX * scale);
+                }
+                for &job in jobs {
+                    let hit = rect_of(&app, job);
+                    assert!(hit.height() >= BENCH_JOB_MIN_PX * scale);
+                    let lines = ui_fixtures::parts(&app, job);
+                    let title = rect_of(&app, lines[0]);
+                    check_length(
+                        title.min.x - hit.min.x,
+                        CARD_INSET_PX + SURFACE_BORDER_PX,
+                        scale,
+                    );
+                    check_length(
+                        title.min.y - hit.min.y,
+                        CARD_INSET_PX + SURFACE_BORDER_PX,
+                        scale,
+                    );
+                    if let [_, detail] = lines {
+                        let description = rect_of(&app, *detail);
+                        check_length(description.min.y - title.max.y, TITLE_TEXT_GAP_PX, scale);
+                        check_length(description.height(), 19., scale);
+                    }
+                }
+            }
+            let viewport = rect_of(&app, body);
+            let note = rows[6];
+            if size.y <= 720 {
+                check_length(rect_of(&app, panel).height(), size.y as f32 * 0.85, scale);
+                assert!(whole_rows::lies_below(
+                    app.world().get::<ComputedNode>(body).unwrap()
+                ));
+            }
             if size == ui_fixtures::SCREEN {
                 assert!(the_rect::<BenchPanelCard>(&mut app).min.y >= BELOW_TOP_ROW_PX);
+                check_pick(&mut app, viewport, 0, ready_fallow_trim(), 294.);
+            }
+            check_card::<BenchPanelCard, AssignButton>(&mut app, "Day 20 Bench");
+            assert!(rect_of(&app, note).max.y <= viewport.max.y + EDGE_TOLERANCE_PX);
+            if size == ui_fixtures::SCREEN {
                 let tables = JobChoice::ReadyUse {
                     use_id: "PLA-2c.Science".into(),
                 };
-                let panel = the_one::<BenchPanelCard>(&mut app);
-                let body = card_viewport(&app, ui_fixtures::parts(&app, panel)[1]).unwrap();
-                let rows = ui_fixtures::parts(&app, body);
-                assert_eq!(rows.len(), 7);
-                for list in [rows[2], rows[4]] {
-                    for pair in ui_fixtures::parts(&app, list).windows(2) {
-                        let gap = rect_of(&app, pair[1]).min.y - rect_of(&app, pair[0]).max.y;
-                        assert_eq!(gap, 5.);
-                    }
-                }
-                assert!(!whole_rows::lies_below(
-                    app.world().get::<ComputedNode>(body).unwrap()
-                ));
-                let viewport = rect_of(&app, body);
-                let note = *ui_fixtures::parts(&app, body).last().unwrap();
-                assert!(rect_of(&app, note).max.y <= viewport.max.y + EDGE_TOLERANCE_PX);
-                for (row, job, y) in [(0, ready_fallow_trim(), 224.), (1, tables, 490.)] {
-                    let option = bench_option(&mut app, row, &Pick::Job(job));
-                    let target = Vec2::new(640., y);
-                    assert!(viewport.contains(target));
-                    assert!(rect_of(&app, option).contains(target));
-                }
-                assert!(the_rect::<AssignButton>(&mut app).contains(Vec2::new(640., 618.)));
+                check_pick(&mut app, viewport, 1, tables, 453.);
+                assert!(the_rect::<AssignButton>(&mut app).contains(Vec2::new(640., 619.)));
             }
-            check_card::<BenchPanelCard, AssignButton>(&mut app, "Day 20 Bench");
         }
     }
 
@@ -3182,6 +3158,43 @@ mod tests {
                     .unwrap();
                 frames(&mut app, 3);
                 assert_eq!(count::<HomeCard>(&mut app), 3);
+                let panel = the_one::<FreeUsePanel>(&mut app);
+                let title = ui_fixtures::parts(&app, panel)[0];
+                check_length(rect_of(&app, title).height(), 30., scale);
+                let later = the_one::<LaterButton>(&mut app);
+                let footer = app.world().get::<ChildOf>(later).unwrap().parent();
+                let note = ui_fixtures::parts(&app, footer)[0];
+                check_length(
+                    rect_of(&app, later).min.x - rect_of(&app, note).max.x,
+                    COLUMN_GAP_PX,
+                    scale,
+                );
+                let close_panel = the_one::<CloseDialog>(&mut app);
+                let body = card_viewport(&app, ui_fixtures::parts(&app, close_panel)[0]).unwrap();
+                check_length(
+                    rect_of(&app, ui_fixtures::parts(&app, body)[0]).height(),
+                    30.,
+                    scale,
+                );
+                let builds = app
+                    .world_mut()
+                    .query_filtered::<Entity, With<FreeUseButton>>()
+                    .iter(app.world())
+                    .collect::<Vec<_>>();
+                assert_eq!(builds.len(), count_rows * 2);
+                for build in builds {
+                    let row = app.world().get::<ChildOf>(build).unwrap().parent();
+                    let lines = ui_fixtures::parts(&app, row);
+                    let hit = rect_of(&app, build);
+                    check_length(hit.height(), ACTION_HEIGHT_PX, scale);
+                    let price = rect_of(&app, lines[1]);
+                    check_length(price.min.y - hit.max.y, ACTION_GAP_PX, scale);
+                    check_length(
+                        rect_of(&app, lines[2]).min.y - price.max.y,
+                        COLUMN_ROW_GAP_PX,
+                        scale,
+                    );
+                }
                 check_card::<FreeUsePanel, LaterButton>(&mut app, free);
                 check_card::<CloseDialog, CloseMonthButton>(&mut app, close);
                 check_card::<WeighingNotFinishedCard, GoToTheCradleButton>(&mut app, "Gate");
@@ -4197,7 +4210,7 @@ mod tests {
                     );
                     if size == ui_fixtures::SCREEN && remaining == 0 {
                         assert!(close.contains(Vec2::new(640., 395.)));
-                        assert!((panel.height() - 163.).abs() <= EDGE_TOLERANCE_PX);
+                        assert!((panel.height() - 162.).abs() <= EDGE_TOLERANCE_PX);
                     }
                 }
             }
