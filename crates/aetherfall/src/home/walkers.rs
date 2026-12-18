@@ -706,8 +706,30 @@ mod tests {
         }
     }
 
+    /// Every street walker's drawn height, by id.
+    fn street_heights(app: &mut App) -> Vec<(u16, u32)> {
+        let mut heights: Vec<(u16, u32)> = street(app)
+            .into_iter()
+            .map(|(walker, _)| (walker.id.0, walker.height_m.to_bits()))
+            .collect();
+        heights.sort_unstable();
+        heights
+    }
+
+    /// A loaded save comes back to Home the same way: the street life follows from the walkers'
+    /// ids and the table alone.
     #[test]
-    fn every_figure_stands_in_true_size() {
+    fn a_walker_keeps_its_height_on_every_visit() {
+        let mut app = day_one_app();
+        visit_again(&mut app);
+        let first = street_heights(&mut app);
+        assert!(!first.is_empty());
+        visit_again(&mut app);
+        assert_eq!(street_heights(&mut app), first);
+    }
+
+    #[test]
+    fn every_figure_stands_at_its_drawn_height() {
         let mut app = day_one_app();
         let world = app.world_mut();
         for (walker, transform) in world.query::<(&Walker, &Transform)>().iter(world) {

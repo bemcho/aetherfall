@@ -531,6 +531,25 @@ mod tests {
     }
 
     #[test]
+    fn a_person_four_times_taller_at_four_times_the_pace_keeps_the_same_cadence() {
+        for role in [Role::Adult, Role::Child, Role::Dog] {
+            let pace_m_s = dimensions(role).1;
+            let (true_size, mut drawn) = (walker(role, 0), walker(role, 0));
+            drawn.height_m *= 4.0;
+            let cycles_of = |person: &Walker, pace_m_s: f32| {
+                let state = crew_state(true, 0.0, 30.0, pace_m_s);
+                let mut actor = Actor::default();
+                actor.advance(0.0, Vec3::ZERO, person, &state);
+                actor.advance(0.25, Vec3::X, person, &state);
+                actor.cycles
+            };
+            // Four times the stride covers four times the ground, so the feet do not slide.
+            let drawn_cycles = cycles_of(&drawn, pace_m_s * 4.0);
+            assert!((drawn_cycles - cycles_of(&true_size, pace_m_s)).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn gestures_face_the_companion_and_reduced_motion_keeps_only_the_stride() {
         let mut state = crew_state(true, 0.0, 30.0, 1.4);
         state.talk = Talk::Speaker;

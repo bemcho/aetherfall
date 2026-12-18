@@ -57,6 +57,7 @@ impl PhaseCounts {
 pub struct WalkerRules {
     pub count: u16,
     pub per_hall: u8,
+    /// The true walking pace.
     pub speed_cm_s: u32,
     pub visible: PhaseCounts,
     /// How long a phase takes to move from the previous phase's count to its own.
@@ -67,8 +68,9 @@ pub struct WalkerRules {
 }
 
 impl WalkerRules {
+    /// The pace as drawn: drawn people take strides as much longer as they are taller.
     pub fn speed_m_s(&self) -> f32 {
-        self.speed_cm_s as f32 / 100.0
+        self.life.drawn_m(self.speed_cm_s as f32)
     }
 
     fn shown_during(&self, phase: DayPhase) -> i64 {

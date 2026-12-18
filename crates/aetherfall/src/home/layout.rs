@@ -774,8 +774,8 @@ impl TableLayout {
                 ));
             }
         }
+        require_positive(&[("walkers.life.people_scale", life.people_scale)])?;
         for (field, share_pm) in [
-            ("heights.tall_pm", heights.tall_pm),
             ("child_pm", life.child_pm),
             ("dog_pm", life.dog_pm),
             ("mixed_party_pm", life.mixed_party_pm),
@@ -793,12 +793,8 @@ impl TableLayout {
                 "must leave a share of the trips to the streets",
             ));
         }
-        let [shortest_cm, median_cm, tallest_cm] = heights.adult_cm;
         for (field, range) in [
-            ("heights.adult_cm", [shortest_cm, median_cm]),
-            ("heights.adult_cm", [median_cm, tallest_cm]),
-            ("heights.tall_cm", [tallest_cm, heights.tall_cm[0]]),
-            ("heights.tall_cm", heights.tall_cm),
+            ("heights.adult_cm", heights.adult_cm),
             ("heights.child_cm", heights.child_cm),
             ("heights.dog_cm", heights.dog_cm),
             ("trips.pause_s", trips.pause_s),
@@ -2378,7 +2374,7 @@ mod tests {
     fn the_builtin_table_has_the_m17_walkers() {
         let rules = builtin_table().walkers;
         assert_eq!((rules.count, rules.per_hall), (200, 12)); // V2 L1529, L1524
-        assert!((rules.speed_m_s() - 1.4).abs() < 1e-6);
+        assert_eq!(rules.speed_cm_s, 140);
         assert_eq!((rules.ramp_ticks, rules.hall_loop_offset_m), (20, 4));
     }
 
@@ -2404,21 +2400,17 @@ mod tests {
     fn malformed_life_rules_name_their_field() {
         for (original, replacement, field) in [
             (
-                "tall_cm: (250, 300)",
-                "tall_cm: (190, 300)",
-                "heights.tall_cm",
+                "adult_cm: (170, 300)",
+                "adult_cm: (300, 170)",
+                "heights.adult_cm",
             ),
             (
-                "tall_cm: (250, 300)",
-                "tall_cm: (300, 250)",
-                "heights.tall_cm",
-            ),
-            ("(150, 170, 200)", "(180, 170, 200)", "heights.adult_cm"),
-            (
-                "child_cm: (90, 140)",
-                "child_cm: (0, 140)",
+                "child_cm: (124, 194)",
+                "child_cm: (0, 194)",
                 "heights.child_cm",
             ),
+            ("people_scale: 4", "people_scale: 0", "people_scale"),
+            ("people_scale: 4", "people_scale: -4", "people_scale"),
             ("dog_cm: (30, 60)", "dog_cm: (60, 30)", "heights.dog_cm"),
             (
                 "(250, 250, 180, 170, 100, 50)",
