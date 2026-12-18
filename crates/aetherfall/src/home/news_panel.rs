@@ -37,7 +37,7 @@ use super::{
     news::{self, NewsRowView},
     news_fetch::{FetchEnd, FetchRequests, NewsFetch},
     text::HomeText,
-    tree_wall::NewsSlot,
+    tree_wall::{NewsSlot, TreeWallOpen},
     ui_toggle::{HeaderIsFull, HomeWindows, OpenInFull, WindowsInFull, home_ui_shown},
 };
 
@@ -318,6 +318,12 @@ fn add_news_with_cache(app: &mut App, flags: &Flags, cache_path: PathBuf) {
     )
     .add_systems(
         PostUpdate,
+        hide_news_controls
+            .before(UiSystems::Layout)
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    )
+    .add_systems(
+        PostUpdate,
         fit_news_panel
             .after(UiSystems::Propagate)
             .before(UiSystems::Content)
@@ -561,6 +567,30 @@ fn scroll_limit(computed: &ComputedNode) -> f32 {
 fn clear_panels(commands: &mut Commands, panels: &Query<Entity, With<NewsPanel>>) {
     for panel in panels {
         commands.entity(panel).despawn();
+    }
+}
+
+type NewsControls = Or<(With<NewsButton>, With<NewsSwitchButton>)>;
+
+fn hide_news_controls(
+    wall: Option<Res<TreeWallOpen>>,
+    mut controls: Query<&mut Visibility, NewsControls>,
+    mut slots: Query<&mut Node, With<NewsSlot>>,
+) {
+    let hidden = wall.is_some_and(|open| open.0);
+    for mut visibility in &mut controls {
+        visibility.set_if_neq(if hidden {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+    // Remove the slot's own picking surface as well as both buttons.
+    for mut slot in &mut slots {
+        let display = if hidden { Display::None } else { Display::Flex };
+        if slot.display != display {
+            slot.display = display;
+        }
     }
 }
 
@@ -884,7 +914,15 @@ fn log_shown(shown: &Shown) {
 
 /// Reopens the panel, once the first visit's copy has been closed (NEWS 3), and brings one the
 /// player put away back in full.
-fn on_news_button(_activate: On<Activate>, mut ui: NewsUi, state: Res<NewsState>) {
+fn on_news_button(
+    _activate: On<Activate>,
+    mut ui: NewsUi,
+    state: Res<NewsState>,
+    wall: Option<Res<TreeWallOpen>>,
+) {
+    if wall.is_some_and(|open| open.0) {
+        return;
+    }
     ui.commands.trigger(OpenInFull(NEWS_WINDOW));
     if ui.panels.is_empty() {
         let look = PanelLook::new(&ui.theme, &ui.text);
@@ -898,7 +936,11 @@ fn on_news_switch(
     _activate: On<Activate>,
     state: Res<NewsState>,
     mut values: MessageWriter<SetGameValue>,
+    wall: Option<Res<TreeWallOpen>>,
 ) {
+    if wall.is_some_and(|open| open.0) {
+        return;
+    }
     values.write(SetGameValue {
         key: news::NEWS_SETTING.to_owned(),
         value: on_off(!state.switch_on).to_owned(),
@@ -2175,6 +2217,27 @@ mod tests {
         let button = single_marked::<NewsButton>(&mut app);
         let switch = single_marked::<NewsSwitchButton>(&mut app);
         assert_eq!(laid_out_in_slot(&mut app), [button, switch]);
+    }
+
+    #[test]
+    fn tree_wall_blocks_both_news_activations_until_closed() {
+        let (mut app, _scratch, _cache) =
+            open_fixture_panel("hidden-slot", SourceSet::World, &WORLD_FIXTURE_IDS);
+        tap(&mut app, KeyCode::Escape);
+        app.insert_resource(TreeWallOpen(true));
+        app.update();
+        click_news_button(&mut app);
+        click_news_switch(&mut app);
+        app.update();
+        assert!(!has_news_panel(&mut app));
+        assert!(app.world().resource::<NewsState>().switch_on);
+        app.insert_resource(TreeWallOpen(false));
+        app.update();
+        click_news_button(&mut app);
+        assert!(has_news_panel(&mut app));
+        click_news_switch(&mut app);
+        app.update();
+        assert!(!app.world().resource::<NewsState>().switch_on);
     }
 
     #[test]

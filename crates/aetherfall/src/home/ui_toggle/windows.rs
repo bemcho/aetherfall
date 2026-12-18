@@ -306,6 +306,11 @@ fn fit_full_strips(
             } else {
                 Node {
                     top: frame.padding.top,
+                    right: if frame.flex_direction == FlexDirection::RowReverse {
+                        frame.padding.right
+                    } else {
+                        Val::Auto
+                    },
                     ..strip_at_the_header_end()
                 }
             });
@@ -864,9 +869,7 @@ mod tests {
             add_cards(app);
             mount_library(app);
             add_tree_wall(app);
-            // The digest hangs in its Rock City place, clear of the windows under test.
-            let rock_city = ["--rock-city".to_owned()];
-            add_news(app, &crate::args::parse(&rock_city).unwrap());
+            add_news(app, &crate::args::parse(&[]).unwrap());
             controls(app);
         });
         let screen = open_the_screen(&mut app);
@@ -1221,13 +1224,7 @@ mod tests {
             add_ui_layout(app);
             add_widgets(app);
             add_hud(app);
-            add_tray_layout(app);
-            app.init_resource::<PutAwayWindows>().add_systems(
-                PostUpdate,
-                (give_new_windows_their_buttons, offer_minimize_or_restore)
-                    .chain()
-                    .before(UiSystems::Propagate),
-            );
+            add_fixture_controls(app);
         });
         let screen = open_the_screen(&mut app);
         load_theme_fonts(&mut app);
@@ -1341,6 +1338,11 @@ mod tests {
             app.world_mut().write_message(OpenTenderCard);
             resize_view(&mut app, screen, size, 1.);
             settle(&mut app);
+            let clock = single_part::<crate::home::hud::ClockPanel>(&mut app);
+            assert_eq!(
+                rect_on_screen(&app, clock).min.y,
+                if size == SCREEN { 16. } else { 2. }
+            );
             for name in ["aether", "board", "docket", "tender"] {
                 let panel = window_named(&mut app, name);
                 check_clock(&mut app, panel);
@@ -1354,26 +1356,226 @@ mod tests {
         }
     }
 
-    fn add_test_tray(app: &mut App) {
-        crate::widgets::add_header_layout(app);
+    fn add_fixture_controls(app: &mut App) {
         add_tray_layout(app);
+        app.init_resource::<PutAwayWindows>().add_systems(
+            PostUpdate,
+            (give_new_windows_their_buttons, offer_minimize_or_restore)
+                .chain()
+                .before(UiSystems::Propagate),
+        );
+        app.add_systems(
+            PostUpdate,
+            fit_full_strips
+                .after(crate::widgets::fit_full_headers)
+                .before(UiSystems::Layout),
+        );
+    }
+
+    fn add_live_tray(app: &mut App) {
+        crate::widgets::add_header_layout(app);
+        add_fixture_controls(app);
+        app.insert_resource(crate::home::HomeMode::Live)
+            .add_systems(OnEnter(AppState::Home), crate::home::spawn_hint);
+    }
+
+    #[test]
+    fn news_walk_targets_follow_the_live_hint() {
+        use crate::home::news_panel::{
+            NewsButton, NewsClose, NewsOpen, NewsPanel, NewsSwitchButton,
+        };
+        let (mut app, _) = home_on_screen(home(), add_live_tray);
+        let panel = single_part::<NewsPanel>(&mut app);
+        let column = app.world().get::<Children>(panel).unwrap()[1];
+        for (entity, point) in [
+            (single_part::<NewsButton>(&mut app), Vec2::new(501., 75.)),
+            (
+                single_part::<NewsSwitchButton>(&mut app),
+                Vec2::new(739., 75.),
+            ),
+            (single_part::<NewsClose>(&mut app), Vec2::new(934., 425.)),
+            (column, Vec2::new(640., 552.)),
+        ] {
+            let rect = rect_on_screen(&app, entity);
+            assert!(rect.contains(point), "{point:?} outside {rect:?}");
+        }
+        app.world_mut().get_mut::<ScrollPosition>(column).unwrap().y = 160.;
+        settle(&mut app);
+        let world = app.world_mut();
+        let open = world
+            .query::<(Entity, &NewsOpen)>()
+            .iter(world)
+            .find_map(|(entity, link)| {
+                (link.0 == "https://phys.org/news/2026-12-fixture-18.html").then_some(entity)
+            })
+            .unwrap();
+        let target = rect_on_screen(&app, open);
+        assert!(target.contains(Vec2::new(918., 568.)), "{target:?}");
+    }
+
+    fn assert_unclipped(app: &App, entity: Entity, bounds: Rect) {
+        let clip = app.world().get::<bevy::ui::CalculatedClip>(entity).unwrap();
+        assert!(
+            clip.contains_point(bounds.min) && clip.contains_point(bounds.max),
+            "{bounds:?} outside {clip:?}"
+        );
+    }
+
+    fn show_notification(app: &mut App) {
+        app.world_mut().resource_mut::<HomeAlerts>().0.push(Alert {
+            kind: AlertKind::Prompt,
+            text: "Newest".into(),
+            day: 16,
+            place: None,
+        });
+        settle(app);
+    }
+
+    fn check_wall_contents(app: &mut App, panel: Entity) {
+        let frame = rect_on_screen(app, panel);
+        let roots = app.world().get::<Children>(panel).unwrap();
+        let (header, scroll) = (roots[0], roots[1]);
+        let viewport = rect_on_screen(app, scroll);
+        let visible = viewport.intersect(frame);
+        assert_eq!(visible, viewport);
+        assert_unclipped(app, scroll, viewport);
+        assert!(visible.height() >= 160., "{visible:?}");
+        let parts = app.world().get::<Children>(header).unwrap();
+        let targets = app.world().get::<Children>(parts[3]).unwrap();
+        let mut items = vec![parts[0], parts[1], parts[2], targets[0], targets[1]];
+        items.push(button_on(app, panel, WindowAction::Minimize));
+        items.push(button_on(app, panel, WindowAction::Hide));
+        let mut occupied = vec![viewport];
+        for entity in items {
+            let rect = rect_on_screen(app, entity);
+            assert!(
+                !rect.is_empty() && frame.contains(rect.min) && frame.contains(rect.max),
+                "{rect:?} outside {frame:?}"
+            );
+            for other in &occupied {
+                assert!(
+                    rect.intersect(*other).is_empty(),
+                    "{rect:?} overlaps {other:?}"
+                );
+            }
+            occupied.push(rect);
+        }
+        let fields = *app.world().get::<Children>(scroll).unwrap().last().unwrap();
+        let last = *app.world().get::<Children>(fields).unwrap().last().unwrap();
+        let node = app.world().get::<ComputedNode>(scroll).unwrap();
+        let end = node.content_size().y - node.size().y;
+        assert!(end > 0.);
+        app.world_mut().get_mut::<ScrollPosition>(scroll).unwrap().y = end;
+        settle(app);
+        let final_row = rect_on_screen(app, last);
+        assert_unclipped(app, last, final_row);
+        assert!(
+            !final_row.is_empty()
+                && visible.contains(final_row.min)
+                && visible.contains(final_row.max),
+            "{final_row:?} outside {visible:?}"
+        );
+    }
+
+    #[test]
+    fn compact_wall_keeps_the_last_row_reachable_above_live_bottom_rows() {
+        use crate::home::{
+            LiveHint,
+            news_panel::{NewsButton, NewsPanel, NewsSwitchButton},
+        };
+        for count in [0, 1, 5] {
+            let (mut app, screen) = home_on_screen(staged_save("say_people_win"), add_live_tray);
+            tap(&mut app, KeyCode::Enter);
+            let digest = single_part::<NewsPanel>(&mut app);
+            app.world_mut().entity_mut(digest).despawn();
+            if count > 0 {
+                fill_tray(&mut app, count);
+            }
+            for size in [SCREEN, UVec2::new(720, 400)] {
+                resize_view(&mut app, screen, size, 1.);
+                app.insert_resource(HomeAlerts::default());
+                app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+                settle(&mut app);
+                let panel = window_named(&mut app, "tree_wall");
+                let controls = [
+                    single_part::<NewsButton>(&mut app),
+                    single_part::<NewsSwitchButton>(&mut app),
+                ];
+                for button in controls {
+                    assert_eq!(
+                        app.world().get::<Visibility>(button),
+                        Some(&Visibility::Hidden)
+                    );
+                    assert!(!is_seen(&app, button) && rect_on_screen(&app, button).is_empty());
+                }
+                let hint = single_part::<LiveHint>(&mut app);
+                let line = rect_on_screen(&app, hint);
+                assert!(
+                    !line.is_empty()
+                        && rect_on_screen(&app, panel).max.y + ACTION_GAP_PX <= line.min.y
+                );
+                if count > 0 {
+                    let tray = the_tray(&mut app);
+                    let chips = rect_on_screen(&app, tray);
+                    assert_eq!(
+                        chips.height(),
+                        if count == 1 {
+                            ACTION_HEIGHT_PX
+                        } else {
+                            2. * ACTION_HEIGHT_PX + ACTION_GAP_PX
+                        }
+                    );
+                    assert_eq!(chips.min.y - line.max.y, ACTION_GAP_PX);
+                }
+                if size != SCREEN {
+                    check_wall_contents(&mut app, panel);
+                }
+                show_notification(&mut app);
+                check_notification(&mut app, size, panel, "Newest");
+                if size != SCREEN {
+                    check_wall_contents(&mut app, panel);
+                }
+                app.world_mut().resource_mut::<TreeWallOpen>().0 = false;
+                settle(&mut app);
+                for button in controls {
+                    assert!(is_seen(&app, button) && !rect_on_screen(&app, button).is_empty());
+                }
+            }
+        }
     }
 
     fn check_footer<C: Component>(app: &mut App, screen: Entity) {
         fill_tray(app, 5);
+        let hint = single_part::<crate::home::LiveHint>(app);
         for size in [SCREEN, UVec2::new(720, 400)] {
+            app.insert_resource(HomeAlerts::default());
             resize_view(app, screen, size, 1.);
             settle(app);
             let panel = single_part::<C>(app);
             let tray = the_tray(app);
             let chips = rect_on_screen(app, tray);
             assert_eq!(chips.height(), ACTION_HEIGHT_PX * 2. + ACTION_GAP_PX);
-            let footer = *app.world().get::<Children>(panel).unwrap().last().unwrap();
+            let footer = app
+                .world()
+                .get::<Children>(panel)
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|&part| app.world().get::<WindowButtons>(part).is_none())
+                .unwrap();
             let frame = rect_on_screen(app, panel);
             let actions = rect_on_screen(app, footer);
             assert!(actions.height() >= ACTION_HEIGHT_PX);
             assert!(frame.contains(actions.min) && frame.contains(actions.max));
             assert!(frame.min.y >= 0. && frame.max.y + ACTION_GAP_PX <= chips.min.y);
+            let line = rect_on_screen(app, hint);
+            assert!(!line.is_empty() && frame.max.y + ACTION_GAP_PX <= line.min.y);
+            show_notification(app);
+            check_notification(app, size, panel, "Newest");
+            let frame = rect_on_screen(app, panel);
+            let actions = rect_on_screen(app, footer);
+            assert!(actions.height() >= ACTION_HEIGHT_PX);
+            assert!(frame.contains(actions.min) && frame.contains(actions.max));
         }
         let panel = single_part::<C>(app);
         if let Some(window) = app.world().get::<Draggable>(panel).copied() {
@@ -1394,13 +1596,13 @@ mod tests {
     #[test]
     fn wrapped_tray_leaves_bench_tender_and_month_actions_reachable() {
         use crate::home::cards::{BenchPanelCard, CloseDialog, TenderCard, card_homes::close_sim};
-        let (mut app, screen) = home_on_screen(staged_save("say_people_win"), add_test_tray);
+        let (mut app, screen) = home_on_screen(staged_save("say_people_win"), add_live_tray);
         tap(&mut app, KeyCode::Enter);
         check_footer::<BenchPanelCard>(&mut app, screen);
-        let (mut app, screen) = home_on_screen(staged_at(dusk_of(10) + 1), add_test_tray);
+        let (mut app, screen) = home_on_screen(staged_at(dusk_of(10) + 1), add_live_tray);
         app.world_mut().write_message(OpenTenderCard);
         check_footer::<TenderCard>(&mut app, screen);
-        let (mut app, screen) = home_on_screen(close_sim(), add_test_tray);
+        let (mut app, screen) = home_on_screen(close_sim(), add_live_tray);
         check_footer::<CloseDialog>(&mut app, screen);
     }
 

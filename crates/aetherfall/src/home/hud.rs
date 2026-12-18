@@ -826,6 +826,9 @@ fn stack_row_bundle(theme: &UiTheme) -> impl Bundle {
     )
 }
 
+#[derive(Component)]
+struct StackPeriod;
+
 fn stack_row_face(theme: &UiTheme) -> impl Bundle {
     let mut face = Node {
         width: Val::Percent(100.0),
@@ -878,7 +881,7 @@ fn stack_row_face(theme: &UiTheme) -> impl Bundle {
                     (
                         HomeHud,
                         StackArea,
-                        widgets::label(
+                        widgets::wrapped_label(
                             theme,
                             "",
                             widgets::SMALL_TEXT_PX,
@@ -891,7 +894,7 @@ fn stack_row_face(theme: &UiTheme) -> impl Bundle {
             (
                 HomeHud,
                 StackName,
-                widgets::label(
+                widgets::wrapped_label(
                     theme,
                     "",
                     widgets::SMALL_TEXT_PX,
@@ -901,12 +904,13 @@ fn stack_row_face(theme: &UiTheme) -> impl Bundle {
             ),
             (
                 HomeHud,
+                StackPeriod,
                 widgets::row(),
                 children![
                     (
                         HomeHud,
                         StackDays,
-                        widgets::label(
+                        widgets::wrapped_label(
                             theme,
                             "",
                             widgets::SMALL_TEXT_PX,
@@ -929,7 +933,7 @@ fn stack_row_face(theme: &UiTheme) -> impl Bundle {
                     (
                         HomeHud,
                         StackHolders,
-                        widgets::label(
+                        widgets::wrapped_label(
                             theme,
                             "",
                             widgets::SMALL_TEXT_PX,
@@ -940,7 +944,7 @@ fn stack_row_face(theme: &UiTheme) -> impl Bundle {
                     (
                         HomeHud,
                         StackYou,
-                        widgets::label(
+                        widgets::wrapped_label(
                             theme,
                             "",
                             widgets::SMALL_TEXT_PX,
@@ -951,7 +955,7 @@ fn stack_row_face(theme: &UiTheme) -> impl Bundle {
                     (
                         HomeHud,
                         StackRider,
-                        widgets::label(
+                        widgets::wrapped_label(
                             theme,
                             "",
                             widgets::SMALL_TEXT_PX,
@@ -1473,11 +1477,15 @@ fn fit_windows(mut commands: Commands, edges: Res<widgets::HudEdges>, mut window
         let mut fitted = node.clone();
         if clock {
             fitted.top = px(if compact {
-                0.
+                widgets::COMPACT_CLOCK_TOP_PX
             } else {
                 widgets::PANEL_MARGIN_PX
             });
-            fitted.padding = UiRect::axes(px(10), px(if compact { 1. } else { 8. }));
+            fitted.padding = if compact {
+                widgets::COMPACT_CLOCK_PADDING
+            } else {
+                widgets::CLOCK_PADDING
+            };
         } else if window == Some(&Draggable("aether")) && node.left == px(widgets::PANEL_MARGIN_PX)
         {
             fitted.top = px(if compact {
@@ -1520,17 +1528,29 @@ fn fit_windows(mut commands: Commands, edges: Res<widgets::HudEdges>, mut window
 type StackBelowBoard<'w, 's> = Query<
     'w,
     's,
-    (&'static ComputedUiRenderTargetInfo, &'static mut Node),
+    (
+        &'static ComputedUiRenderTargetInfo,
+        &'static mut Node,
+        &'static ComputedNode,
+        &'static Children,
+    ),
     (With<StackPanel>, Without<BoardPanel>),
 >;
+
+type StackPeriods<'w, 's> =
+    Query<'w, 's, &'static mut Node, (With<StackPeriod>, Without<StackPanel>, Without<BoardPanel>)>;
 
 /// Leave the Proved link clear until the player places either window by hand.
 fn place_stack_below_board(
     edges: Res<widgets::HudEdges>,
     board: Query<(&Node, &ComputedNode), With<BoardPanel>>,
     mut stack: StackBelowBoard,
+    sizes: Query<&ComputedNode>,
+    mut periods: StackPeriods,
 ) {
-    let (Ok((board, size)), Ok((screen, mut stack))) = (board.single(), stack.single_mut()) else {
+    let (Ok((board, size)), Ok((screen, mut stack, frame, children))) =
+        (board.single(), stack.single_mut())
+    else {
         return;
     };
     let view = screen.logical_size();
@@ -1547,9 +1567,13 @@ fn place_stack_below_board(
         STACK_TOP_PX.max(bottom + ACTION_GAP_PX)
     };
     // When the tray fills the space under the Board, use the other column.
-    let header = ACTION_HEIGHT_PX
+    let Ok(title) = sizes.get(children[0]) else {
+        return;
+    };
+    let inset = frame.content_inset();
+    let header = height_px(title)
         + ACTION_GAP_PX
-        + 2. * (widgets::PANEL_PAD_PX + crate::ui_theme::SURFACE_BORDER_PX);
+        + (inset.min_inset.y + inset.max_inset.y) * frame.inverse_scale_factor();
     let mut width = STACK_WIDTH_PX;
     let mut right = widgets::PANEL_MARGIN_PX;
     let mut bottom = floor;
@@ -1568,6 +1592,24 @@ fn place_stack_below_board(
             right = (view.x - width - widgets::PANEL_MARGIN_PX).max(0.);
             top = (bottom - header - ACTION_HEIGHT_PX).max(super::BELOW_TOP_ROW_PX);
         }
+    }
+    for mut period in &mut periods {
+        let narrow = width < STACK_WIDTH_PX;
+        let fitted = Node {
+            flex_direction: if narrow {
+                FlexDirection::ColumnReverse
+            } else {
+                FlexDirection::Row
+            },
+            align_items: if narrow {
+                AlignItems::FlexStart
+            } else {
+                AlignItems::Center
+            },
+            row_gap: px(STACK_COLUMN_GAP_PX),
+            ..period.clone()
+        };
+        period.set_if_neq(fitted);
     }
     let fitted = Node {
         width: px(width),
@@ -2913,6 +2955,43 @@ mod tests {
                 assert!(rect_on_screen(&app, row).max.y <= viewport.max.y + 1.);
             }
         }
+    }
+
+    #[test]
+    fn narrow_covenant_stacks_the_bar_and_date_inside_the_card() {
+        let (mut app, screen) = hud_on_screen(after_the_say("say_close_shorten"));
+        resize_view(&mut app, screen, UVec2::new(720, 400), 1.);
+        app.world_mut().spawn((
+            AlertTray,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(220),
+                bottom: px(widgets::PANEL_MARGIN_PX),
+                width: px(480),
+                height: px(2. * ACTION_HEIGHT_PX + ACTION_GAP_PX),
+                ..default()
+            },
+        ));
+        raise_alerts(&mut app, &["Alert"]);
+        settle_layout(&mut app);
+        let panel = sole::<StackPanel>(&mut app);
+        assert_eq!(rect_on_screen(&app, panel).width(), 192.);
+        let row = row_entity(&mut app);
+        let card = rect_on_screen(&app, row);
+        let [bar, days, holders] = [
+            sole::<StackBar>(&mut app),
+            sole::<StackDays>(&mut app),
+            sole::<StackHolders>(&mut app),
+        ]
+        .map(|part| rect_on_screen(&app, part));
+        for part in [bar, days, holders] {
+            assert!(
+                !part.is_empty() && card.contains(part.min) && card.contains(part.max),
+                "{part:?} outside {card:?}"
+            );
+        }
+        assert_eq!(bar.width(), STACK_BAR_PX);
+        assert!(bar.max.y < days.min.y);
     }
 
     #[test]

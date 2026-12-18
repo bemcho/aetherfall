@@ -27,14 +27,15 @@ digest='8 rows (6 fields), age 0 days'
 # newest day in Field order (select.rs row_key).
 physorg_link=https://phys.org/news/2026-12-fixture-18.html
 
-# At 1280x720 the 720x288 panel spans x 280-1000, y 416-704. The layout test
-# walk_home_news_and_europe_hit_the_fixed_controls_and_physorg checks the panel targets.
-tree_wall=930:400       # TreeWall above the panel's top edge
+# At 1280x720 the 720x288 panel spans x 280-1000, y 378-666 above the live hint.
+# Dismiss the digest before picking the wall behind it.
+tree_wall=930:400       # TreeWall behind the digest
+wall_close=280:147      # Restore the News controls after dismissing the digest.
 news_button=501:75      # news_panel.rs spawn_slot: the title row's left button, x 406-597, y 53-97
 news_switch=739:75      # news_panel.rs spawn_slot: the title row's right button, x 605-874, y 53-97
-panel_close=934:463     # Close spans about x 892-975, y 441-485
-panel_column=640:590    # NewsScroll spans x 281-999, y 485-679
-physorg_open=918:606    # third card's Open, x 877-958, centred near y 766 before scrolling
+panel_close=934:425     # Close spans about x 892-975, y 403-447
+panel_column=640:552    # NewsScroll spans x 281-999, y 447-641
+physorg_open=918:568    # third card's Open, x 877-958, centred near y 728 before scrolling
 
 # X11 sends two lines per notch at 40 px per line. Two notches lift the third card
 # by 160 px. Twenty exceed the full digest's scroll limit and stop at the footer.
@@ -72,8 +73,10 @@ rm -f -- "$log" "$out/frames.csv" "$out"/home-news-*.png
 # click on the tree wall opens the wall's own panel, so the shots show both.
 steps='waitlog:Home\snews:\sshown\s:60 waitlog:Home\s0:\sPromptOpened\(StartCard\):15'
 steps="$steps sleep:2 shot:start key:Return:0.1 sleep:1"
-steps="$steps at:$tree_wall drag:1:0:0:0.1 sleep:0.5 shot:panel"
+steps="$steps shot:panel"
 steps="$steps key:Escape:0.1 sleep:0.5 shot:closed"
+steps="$steps at:$tree_wall drag:1:0:0:0.1 sleep:0.5"
+steps="$steps at:$wall_close drag:1:0:0:0.1 sleep:0.5"
 steps="$steps at:$news_button drag:1:0:0:0.1 waitlog:Home\snews:\sshown\s:15 sleep:0.5 shot:reopened"
 steps="$steps at:$panel_column scroll:$scroll_to_physorg sleep:0.5 shot:physorg-row"
 steps="$steps at:$physorg_open drag:1:0:0:0.1 waitlog:Home\slink:\s:15"

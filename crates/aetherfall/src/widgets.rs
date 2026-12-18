@@ -89,7 +89,7 @@ pub fn panel(corner: Corner) -> impl Bundle {
             node.flex_direction = FlexDirection::Row;
             node.column_gap = Val::Px(GAP_PX);
             node.align_items = AlignItems::Center;
-            node.padding = UiRect::axes(Val::Px(10.0), Val::Px(8.0));
+            node.padding = CLOCK_PADDING;
             transform = UiTransform::from_translation(Val2::percent(-50.0, 0.0));
             if corner == Corner::TopCentre {
                 node.top = margin;
@@ -136,6 +136,10 @@ pub(crate) fn chip_at(mut node: Node, contents: impl Bundle) -> impl Bundle {
     let surface = Elevation::Chip.components(&mut node);
     (node, surface, Pickable::IGNORE, children![contents])
 }
+
+pub(crate) const CLOCK_PADDING: UiRect = UiRect::axes(Val::Px(10.), Val::Px(8.));
+pub(crate) const COMPACT_CLOCK_PADDING: UiRect = UiRect::axes(Val::Px(10.), Val::Px(1.));
+pub(crate) const COMPACT_CLOCK_TOP_PX: f32 = 2.;
 
 pub fn label(
     theme: &UiTheme,
@@ -367,6 +371,7 @@ pub fn bar(fraction_pm: PerMille, width_px: f32, colour: Color) -> impl Bundle {
         (
             Node {
                 width: Val::Px(width),
+                max_width: percent(100),
                 height: Val::Px(8.0),
                 flex_shrink: 0.0,
                 ..default()
@@ -707,7 +712,11 @@ pub(crate) fn fit_full_headers(
         }
         let fitted = Node {
             margin: UiRect {
-                right: px(reserve - width),
+                right: if frame.flex_direction == FlexDirection::RowReverse {
+                    px(0)
+                } else {
+                    px(reserve - width)
+                },
                 ..header.margin
             },
             min_height: px(ACTION_HEIGHT_PX),

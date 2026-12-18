@@ -187,7 +187,9 @@ pub struct FieldColumn(pub &'static str);
 
 /// The panel's root node.
 #[derive(Component)]
-struct TreeWallPanel;
+struct TreeWallPanel {
+    stacked_header: f32,
+}
 
 /// A card's state line, kept to the ledger.
 #[derive(Component)]
@@ -292,6 +294,7 @@ pub fn add_tree_wall(app: &mut App) {
         .add_systems(
             PostUpdate,
             fit_wall
+                .before(widgets::fit_full_headers)
                 .after(super::hud::reserve_edges)
                 .after(UiSystems::Propagate)
                 .before(UiSystems::Layout),
@@ -433,7 +436,7 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
     let cards = tree_cards(wall.sim, wall.text);
     commands
         .spawn((
-            TreeWallPanel,
+            TreeWallPanel { stacked_header: 0. },
             HomeScene,
             TREE_WALL_WINDOW,
             HeaderIsFull,
@@ -478,12 +481,27 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
         });
 }
 
-// Leave the position and width to the window controls, including when folded.
+type WallPanels<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedUiRenderTargetInfo,
+        &'static ComputedNode,
+        &'static Children,
+        &'static mut TreeWallPanel,
+        &'static mut Node,
+    ),
+>;
+
+// Preserve the measured height of the top header while its contents wrap in the side column.
 fn fit_wall(
     edges: Option<Res<widgets::HudEdges>>,
-    mut panels: Query<(&ComputedUiRenderTargetInfo, &mut Node), With<TreeWallPanel>>,
+    mut panels: WallPanels,
+    sizes: Query<&ComputedNode>,
+    children: Query<&Children>,
+    mut parts: Query<&mut Node, Without<TreeWallPanel>>,
 ) {
-    let Ok((screen, mut panel)) = panels.single_mut() else {
+    let Ok((screen, frame, roots, mut wall, mut panel)) = panels.single_mut() else {
         return;
     };
     let height = screen.logical_size().y;
@@ -502,9 +520,54 @@ fn fit_wall(
     {
         panel.top = px(top);
     }
-    let limit = px((bottom - top).max(MIN_VIEWPORT_PX));
-    if panel.max_height != limit {
-        panel.max_height = limit;
+    let available = (bottom - top).max(0.);
+    let header = roots[0];
+    let Ok(size) = sizes.get(header) else {
+        return;
+    };
+    if panel.flex_direction == FlexDirection::Column {
+        wall.stacked_header = (size.size().y * size.inverse_scale_factor()).ceil();
+    }
+    let inset = frame.content_inset();
+    let insets = (inset.min_inset.y + inset.max_inset.y) * frame.inverse_scale_factor();
+    let viewport = available - insets - wall.stacked_header - SECTION_GAP_PX;
+    let beside = viewport < MIN_VIEWPORT_PX && panel.width == px(PANEL_WIDTH_PX);
+    let fitted = Node {
+        max_height: px(available),
+        height: if beside { px(available) } else { Val::Auto },
+        flex_direction: if beside {
+            FlexDirection::RowReverse
+        } else {
+            FlexDirection::Column
+        },
+        ..panel.clone()
+    };
+    panel.set_if_neq(fitted);
+
+    // Two 216 px Bench targets leave room for a full card in the adjacent viewport.
+    const SIDE_PX: f32 = 2. * 216. + SECTION_GAP_PX;
+    let Ok(row) = children.get(header) else {
+        return;
+    };
+    let width = if beside { px(SIDE_PX) } else { Val::Auto };
+    let Ok(mut title) = parts.get_mut(header) else {
+        return;
+    };
+    if title.width == width {
+        return;
+    }
+    title.width = width;
+    title.align_content = AlignContent::FlexStart;
+    // Only the first line in the side column shares space with the control strip.
+    if let Ok(mut close) = parts.get_mut(row[1]) {
+        close.margin.right = if beside {
+            px(widgets::RoomBeside::EXTERNAL.extent().x)
+        } else {
+            px(0)
+        };
+    }
+    if let Ok(mut fade) = parts.get_mut(roots[2]) {
+        fade.right = px(CARD_INSET_PX + if beside { SIDE_PX + SECTION_GAP_PX } else { 0. });
     }
 }
 
@@ -518,6 +581,7 @@ fn panel_node() -> Node {
         flex_direction: FlexDirection::Column,
         padding: UiRect::axes(px(CARD_INSET_PX), px(SECTION_GAP_PX)),
         row_gap: px(SECTION_GAP_PX),
+        column_gap: px(SECTION_GAP_PX),
         overflow: Overflow::clip(),
         ..default()
     }
@@ -538,6 +602,8 @@ fn scrolling_columns() -> impl Bundle {
     (
         Node {
             min_height: px(MIN_VIEWPORT_PX),
+            min_width: px(0),
+            flex_grow: 1.,
             overflow: Overflow::scroll_y(),
             ..column_row()
         },
@@ -778,6 +844,7 @@ fn state_ink(card: &CardView) -> Color {
 fn spawn_question_tile(columns: &mut ChildSpawnerCommands, wall: WallLook, stage: QuestionStage) {
     let node = Node {
         width: px(TILE_WIDTH_PX),
+        max_width: percent(100),
         flex_shrink: 0.0,
         ..widgets::action_column()
     };
@@ -897,7 +964,7 @@ fn spawn_tag_button(
     areas: String,
 ) {
     let node = Node {
-        height: px(TAG_HEIGHT_PX),
+        min_height: px(TAG_HEIGHT_PX),
         padding: widgets::CHIP_PADDING,
         ..widgets::action_row()
     };
@@ -919,7 +986,7 @@ fn spawn_tag_button(
             UiFont::BodyMedium,
             UiTheme::PRIMARY_TEXT,
         ));
-        face.spawn(widgets::label(
+        face.spawn(widgets::wrapped_label(
             wall.theme,
             areas,
             SMALL_TEXT_PX,
@@ -2237,6 +2304,16 @@ mod tests {
         let mut app = home_app_mounting(sim, |app| {
             add_ui_layout(app);
             widgets::add_header_layout(app);
+            app.init_resource::<widgets::HudEdges>()
+                .init_resource::<crate::home::hud_alerts::HomeAlerts>()
+                .insert_resource(crate::home::HomeMode::Live)
+                .add_systems(OnEnter(AppState::Home), crate::home::spawn_hint)
+                .add_systems(
+                    PostUpdate,
+                    crate::home::hud::reserve_edges
+                        .after(UiSystems::Propagate)
+                        .before(UiSystems::Layout),
+                );
             whole_rows::add_bottom_fades(app);
             // The game's menus fix the order of visibility and the last layout step.
             app.add_plugins((InputFocusPlugin, MenuPlugin));
@@ -2669,7 +2746,13 @@ mod tests {
         let panel = bounds(&app, wall);
         assert_inside(panel, Rect::from_corners(Vec2::ZERO, size.as_vec2()));
         assert!(panel.width() <= 0.96 * size.x as f32);
-        assert_eq!((panel.min.y, panel.max.y), (25.0, 350.0));
+        let hint = app
+            .world_mut()
+            .query_filtered::<Entity, With<crate::home::LiveHint>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(panel.min.y, 25.);
+        assert_eq!(panel.max.y, bounds(&app, hint).min.y - SECTION_GAP_PX);
 
         let header = header_of(&mut app, wall);
         let targets = [BENCH_1, BENCH_2].map(|bench| target_entity(&mut app, bench));
@@ -2775,12 +2858,12 @@ mod tests {
         let mut tags = tag_buttons(&mut app);
         assert_eq!(tags.len(), 3);
         tags.sort_by_key(|(entity, _)| bounds(&app, *entity).min.y as i32);
-        assert!(title.contains(Vec2::new(898.0, 212.0)), "{title:?}");
+        assert!(title.contains(Vec2::new(898.0, 268.0)), "{title:?}");
         let mut bottom = title.max.y;
         for (entity, tag) in tags {
             let button = bounds(&app, entity);
             if tag == "weather" {
-                assert!(button.contains(Vec2::new(898.0, 251.0)), "{button:?}");
+                assert!(button.contains(Vec2::new(898.0, 307.0)), "{button:?}");
             }
             assert_eq!(button.min.y - bottom, 12.0);
             assert_eq!(button.height(), 32.0);
@@ -2803,12 +2886,16 @@ mod tests {
         let room = app.world().get::<widgets::RoomBeside>(wall).unwrap();
         assert!(panel.min.x >= 16.0 && panel.max.x + room.0 <= 1264.0);
         assert_eq!(panel.min.y, 112.0);
-        assert_eq!(panel.max.y, 670.0);
+        assert_eq!(
+            panel.max.y,
+            720. - app.world().resource::<widgets::HudEdges>().bottom
+        );
         assert!(bounds(&app, children(&app, wall)[1]).height() >= MIN_VIEWPORT_PX);
         let header = header_of(&mut app, wall);
         let row = children(&app, header);
         let title = bounds(&app, row[0]);
         let close = bounds(&app, row[1]);
+        assert!(close.contains(Vec2::new(280., 147.)), "{close:?}");
         let hint = bounds(&app, row[2]);
         assert_eq!(title.height(), 30.0);
         assert_eq!(title.min.x - panel.min.x, 17.0);
