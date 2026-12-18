@@ -13,7 +13,7 @@ TOOLS = Path(__file__).resolve().parent
 WALK = TOOLS / "walk_home_saves.sh"
 SIZES = {"home-saves-large": (1920, 1080), "home-saves": (1280, 720), "home-saves-small": (720, 400)}
 SHOTS = ("pause", "save-empty", "slot-saved", "ask-save", "load-list", "ask-load", "loaded-at-once",
-         "loaded-3s", "beside-delete", "lit-row-delete", "ask-delete", "deleted")
+         "loaded-3s", "beside-lit", "beside-delete", "lit-row-delete", "ask-delete", "deleted")
 # The right edge of the slot windows' content from the middle: a window 720 wide, or 96% of 720 = 691.2,
 # less 25 of border and padding, with its edge rounded to a whole pixel.
 RIGHT = {"home-saves-large": 335, "home-saves": 335, "home-saves-small": 321}
@@ -82,8 +82,11 @@ def say(line, level="INFO", color=32):
     print(prefix + line, file=log, flush=True)
 
 
-def let_the_copies_happen():
-    time.sleep(0.4)
+def wait_for_the_copy(name):
+    """Waits until the walk's copier has kept file `name`; a copy that never comes is a fault's."""
+    copy, deadline = out / name, time.monotonic() + 2
+    while not (copy.exists() and copy.stat().st_size) and time.monotonic() < deadline:
+        time.sleep(0.02)
 
 
 def save_in(path, month):
@@ -99,7 +102,7 @@ save_in(slot, "the Month of tick 1800")
 if fault != "no-save-2":
     save_in(slot_2, "the Month of tick 1800, again")
 save_in(slot_3, "the Month of tick 1800, once more")
-let_the_copies_happen()
+wait_for_the_copy("slot-3-saved.txt")
 say("Home speed: 1x")
 say(f"Home 1860 hash {ran}")
 save.write_text("state: ( tick: 1921, )")
@@ -112,7 +115,7 @@ loaded = dawn if fault == "other-month" else saved
 if fault != "no-load":
     say(f"Home 1800: loaded {slot} hash {loaded}")
     say(f"Home view: live Home at tick 1800 hash {loaded}")
-let_the_copies_happen()
+wait_for_the_copy("slot-1-loaded.txt")
 held = "1812 hash " + ran if fault == "not-paused" else "1800 hash " + saved
 say(f"Home view: Rock City at tick {held}")
 say(f"Home view: live Home at tick {held}")
@@ -129,7 +132,7 @@ if fault == "deletes-slot-2":
     slot_2.unlink()
 if fault != "keeps-the-slot":
     slot.unlink()
-let_the_copies_happen()
+wait_for_the_copy("autosave-after-delete.ron")
 save.write_text("state: ( tick: 1871, )")
 say(f"Home 1871: saved {save} hash {dawn}")
 if fault == "saves-elsewhere":
@@ -172,8 +175,12 @@ else:
 LISTS = {
     "slot-saved": (SAVE_ROWS, {2}),
     "load-list": (LOAD_ROWS, {0}),
-    "lit-row-delete": (LOAD_ROWS, {"lights-no-row": set(), "lights-slot-2": {1, 2}}.get(fault, {1})),
+    "beside-lit": (LOAD_ROWS, {3}),
+    "lit-row-delete": (LOAD_ROWS, {1, 2} if fault == "lights-slot-2" else {1}),
 }
+if fault == "asks-nothing-beside":
+    del QUESTIONS["beside-delete"]
+    LISTS["beside-delete"] = (LOAD_ROWS, {3})
 
 
 def picture_of(shot, shot_size):
@@ -203,8 +210,13 @@ def picture_of(shot, shot_size):
             button(-action, 0, middle, action_lit)
     if shot in LISTS:
         rows, lit = LISTS[shot]
+        if fault == f"lights-no-row-{shot}":
+            lit = set()
         for k in range(rows):
             face(-RIGHT, RIGHT, row_middle(k, rows), 19, k in lit)
+            # A lit row shows its Delete, lifted with it. The autosave, a Load list's row 0, has none.
+            if k in lit and (k > 0 or shot == "slot-saved") and fault != f"no-delete-{shot}":
+                face(RIGHT - 82, RIGHT - 21, row_middle(k, rows) - LIFT, 14, False)
         button(-78, 0, 48.5 + 25 * rows, fault == f"back-lit-{shot}")
     if shot == "load-list" and fault == "asked-already":
         button(-78 - 12 - CANCEL, -78 - 12, 59, True)
@@ -381,7 +393,11 @@ class HomeSavesWalkTests(unittest.TestCase):
             ("back-lit-lit-row-delete", "expected Back not lit in"),
             ("asked-already", "expected no question yet in"),
             ("asks-delete-beside", "expected the load question, not the delete question, in"),
-            ("lights-no-row", "expected Slot 1 lit in"),
+            ("asks-nothing-beside", "expected no list under the load question in"),
+            ("lights-no-row-beside-lit", "expected Slot 3 lit in"),
+            ("no-delete-beside-lit", "expected Slot 3's Delete drawn in"),
+            ("lights-no-row-lit-row-delete", "expected Slot 1 lit in"),
+            ("no-delete-lit-row-delete", "expected Slot 1's Delete drawn in"),
             ("lights-slot-2", "expected Slot 2 not lit in"),
             ("missing-picture", "expected a 1920x1080 picture"),
             ("picture-size", "expected a 1920x1080 picture"),

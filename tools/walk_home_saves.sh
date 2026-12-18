@@ -7,10 +7,10 @@
 #     Pause, where the next step begins.
 #   - Load game brings Slot 1 back. Its tick and state hash must be the saved ones, and F3 reads them
 #     again more than 3 s later: Home is live and paused. The Month then runs on.
-#   - Load game, a click 1 px left of Slot 3's Delete: it asks to load Slot 3, not to delete it, and
-#     is refused. The pointer then goes like a hand from Slot 3 over Slot 2 to the Delete on Slot 1's
-#     row, and deletes Slot 1. Slots 2 and 3 must stay byte for byte, and the autosave of the dawn of
-#     day 9 too.
+#   - Load game, the pointer on Slot 3's row lights it and shows its Delete; a click 1 px left of that
+#     Delete asks to load Slot 3, not to delete it, and is refused. The pointer then goes like a hand
+#     from Slot 3 over Slot 2 to the Delete on Slot 1's row, and deletes Slot 1. Slots 2 and 3 must
+#     stay byte for byte, and the autosave of the dawn of day 9 too.
 # Before each run the old output is removed by name. All evidence stays in the run's output folder.
 set -eu
 export LC_ALL=C
@@ -20,7 +20,7 @@ cd "$tree"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 staged=data/home/saves/board_day8.ron
 every_size_shots='pause save-empty slot-saved ask-save load-list ask-load loaded-at-once loaded-3s
-beside-delete lit-row-delete ask-delete deleted'
+beside-lit beside-delete lit-row-delete ask-delete deleted'
 
 fail() {
     printf 'home-saves: %s\n' "$*" >&2
@@ -74,10 +74,10 @@ ask_load_buttons_dy=59
 #   Delete as the answer: from R - 89, the middle at R - 44.5.
 #   Cancel beside Save or Load: from R - 182 to R - 90, the middle at R - 136. Beside Delete: from
 #   R - 193 to R - 101.
-# The Delete on a row is its word at 14 px, 43, with 18 of padding and border: 61 wide, 28 high (ROW_DELETE_HEIGHT_PX). It
-# ends where the row's border and padding of 21 begin, so it runs from R - 82 to R - 21, its middle at
-# R - 51.5 and at the row's height (2 px higher while the lit row lifts). R - 83 is 1 px left of it,
-# on the row.
+# The Delete on a row is its word at 14 px, 43, with 18 of padding and border: 61 wide, 28 high
+# (ROW_DELETE_HEIGHT_PX). It ends where the row's border and padding of 21 begin, so it runs from
+# R - 82 to R - 21, its middle at R - 51.5 and at the row's height (2 px higher while the lit row
+# lifts). R - 83 is 1 px left of it, on the row.
 #
 # A hand moves the pointer in steps of at most 20 px, with this pause after each.
 hand_pause=0.15
@@ -102,6 +102,11 @@ button_reach=12
 # row is 38 high, so 8 px on either side of its middle lie on it, lifted or not.
 row_patch='4 8'
 row_reach=8
+# The Delete's own face, in its padding left of its word: its border is R - 82, its word begins at
+# R - 73. A stock Delete is never brass, lit or not (gt_settings draw.rs: only rows and answers take
+# the selected look; the pointer only lifts it), while a hidden Delete leaves the lit row's brass
+# there. It is 28 high, so row_reach (8) lies on it, also lifted 2 px more under the pointer.
+row_delete_patch='-80 -76'
 
 # Sets the places that depend on the size of the window, $width x $height.
 place_the_windows() {
@@ -148,9 +153,15 @@ choose_the_pictures() {
     show_the_last_slot="$show_the_last_slot shot:save-last-slot"
 }
 
-# The steps of a real click $1 px right of the middle of the window and $2 px below it.
+# The step that puts the pointer $1 px right of the middle of the window and $2 px below it.
+point_at() {
+    printf ' at:%s:%s' "$((width / 2 + $1))" "$((height / 2 + $2))"
+}
+
+# The steps of a real click there.
 press_at() {
-    printf ' at:%s:%s drag:1:0:0:0.1' "$((width / 2 + $1))" "$((height / 2 + $2))"
+    point_at "$@"
+    printf ' drag:1:0:0:0.1'
 }
 
 # The same, and a pause in which the window answers, also at slow frames of 130 ms.
@@ -166,8 +177,8 @@ move_like_a_hand() {
     count=$(((${dx#-} + ${dy#-} + 17) / 18))
     step=1
     while [ "$step" -le "$count" ]; do
-        printf ' at:%s:%s sleep:%s' "$((width / 2 + $1 + dx * step / count))" \
-            "$((height / 2 + $2 + dy * step / count))" "$hand_pause"
+        point_at "$(($1 + dx * step / count))" "$(($2 + dy * step / count))"
+        printf ' sleep:%s' "$hand_pause"
         step=$((step + 1))
     done
 }
@@ -241,8 +252,10 @@ list_steps() {
     steps="$steps key:F3:0.2 waitlog:Home\sview:\sRock\sCity\sat\stick\s1800\shash\s:15 sleep:1"
     steps="$steps key:F3:0.2 waitlog:Home\sview:\slive\sHome\sat\stick\s1800\shash\s:15 sleep:1"
     steps="$steps key:minus:0.1 waitlog:Home\sspeed:\s1x\$:15 waitlog:Home\s1860\shash\s:30"
-    # A click 1 px left of Slot 3's Delete picks the row: the load question, refused with Escape.
+    # The pointer 1 px left of Slot 3's Delete lights the row and shows the Delete, at slow frames too.
+    # The click there picks the row: the load question, refused with Escape.
     steps="$steps key:Escape:0.1 sleep:0.5$(click_at 0 "$pause_load_dy")"
+    steps="$steps$(point_at "$beside_row_delete_dx" "$(load_slot_dy 3)") sleep:0.5 shot:beside-lit"
     steps="$steps$(click_at "$beside_row_delete_dx" "$(load_slot_dy 3)") shot:beside-delete"
     steps="$steps key:Escape:0.1 sleep:0.5"
     # The hand goes from there over Slot 2 to the Delete on Slot 1's row, which it lights on the way.
@@ -331,12 +344,13 @@ check_pictures() {
 }
 
 # Reads the lit buttons and rows from the pictures by their brass. Each question shows Cancel lit;
-# in the list it was asked from the same place is dark, and so is Back. The click beside a Delete
-# shows the load question. Before the click on a row's Delete, its row alone is lit.
+# in the list it was asked from the same place is dark, and so is Back. Before the click beside a
+# Delete its row is lit with the Delete drawn; the click shows the load question, with no list under
+# it. Before the click on a row's Delete, its row alone is lit, with the Delete drawn.
 check_the_light() {
     python3 -B - "$tree/tools" "$out/$tag" "right=$right" "button_reach=$button_reach" \
         "row_reach=$row_reach" "cancel=$cancel_patch" "load_cancel=$load_cancel_patch" \
-        "back=$back_patch" "row=$row_patch" "save_back_dy=$save_back_dy" \
+        "back=$back_patch" "row=$row_patch" "row_delete=$row_delete_patch" "save_back_dy=$save_back_dy" \
         "load_back_dy=$load_back_dy" "ask_dy=$ask_buttons_dy" "ask_load_dy=$ask_load_buttons_dy" \
         "rows_dy=$(load_slot_dy 0) $(load_slot_dy 1) $(load_slot_dy 2) $(load_slot_dy 3)" <<'PY'
 import sys
@@ -353,10 +367,10 @@ from check_rock_preview import brass_pixels
 rows_dy = places["rows_dy"]
 
 
-def from_the_right(name, dy):
+def from_the_right(name, dy, reach=button_reach):
     """Columns counted back from the right edge of the content, at a button's height."""
     left, end = places[name]
-    return right + left, right + end, dy, button_reach
+    return right + left, right + end, dy, reach
 
 
 def from_the_left(name, dy):
@@ -393,11 +407,19 @@ for before, back_dy, question, answers_dy in (
     expect(before, from_the_right("cancel", answers_dy), False, "no question yet")
     expect(question, from_the_right("cancel", answers_dy), True, "Cancel lit")
 
+autosave, slot_1, slot_2, slot_3 = rows_dy
+# A lit row lifts 2 px, and its Delete with it.
+expect("beside-lit", from_the_left("row", slot_3 - 2), True, "Slot 3 lit")
+expect("beside-lit", from_the_right("row_delete", slot_3 - 2, row_reach), False, "Slot 3's Delete drawn")
+
 expect("beside-delete", from_the_right("load_cancel", places["ask_load_dy"][0]), True,
        "the load question, not the delete question,")
+# A list with Slot 3 lit and no question would be brass under that Cancel too.
+expect("beside-delete", from_the_left("row", slot_3), False, "no list under the load question")
 
-autosave, slot_1, slot_2, slot_3 = rows_dy
 expect("lit-row-delete", from_the_left("row", slot_1 - 2), True, "Slot 1 lit")
+expect("lit-row-delete", from_the_right("row_delete", slot_1 - 2, row_reach), False,
+       "Slot 1's Delete drawn")
 for name, dy in (("the autosave", autosave), ("Slot 2", slot_2), ("Slot 3", slot_3)):
     expect("lit-row-delete", from_the_left("row", dy), False, f"{name} not lit")
 PY
