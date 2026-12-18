@@ -288,8 +288,15 @@ fn give_new_windows_their_buttons(
     }
 }
 
+type FullHeaderWindows<'w, 's> = Query<
+    'w,
+    's,
+    (&'static RoomBeside, &'static Node),
+    (With<HeaderIsFull>, Without<WindowButtons>),
+>;
+
 fn fit_full_strips(
-    windows: Query<(&RoomBeside, &Node), (With<HeaderIsFull>, Without<WindowButtons>)>,
+    windows: FullHeaderWindows,
     mut strips: Query<(&ChildOf, &mut Node), With<WindowButtons>>,
 ) {
     for (parent, mut strip) in &mut strips {
