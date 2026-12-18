@@ -769,9 +769,9 @@ mod tests {
     use crate::{
         camera::{FAR_M, STRATEGY_NEAR_M},
         home::{
-            NIGHT_PM,
             driver::build_look,
             layout::{Place, builtin_table, table_orbit},
+            light::NIGHT_PM,
         },
         tests::{FRAME, Scratch, key, launch_app_with, tap},
         ui_theme::fixtures::light_settings,

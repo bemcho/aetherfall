@@ -330,7 +330,7 @@ fn follow_the_daylight(light: Option<Res<TableLight>>, mut cameras: DaylightLook
 mod tests {
     use super::*;
     use crate::{
-        home::{NIGHT_PM, driver::HomeLook, live_home_app, tests::add_headless_visibility},
+        home::{driver::HomeLook, light::NIGHT_PM, live_home_app, tests::add_headless_visibility},
         tests::{Scratch, key, launch_app_with, tap},
     };
     use bevy::input::ButtonState;

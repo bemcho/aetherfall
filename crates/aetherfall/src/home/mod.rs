@@ -58,7 +58,7 @@ mod steam;
 pub mod text;
 mod views;
 
-pub(crate) use self::{art::glow::TableLight, light::NIGHT_PM};
+pub(crate) use self::art::glow::TableLight;
 pub(in crate::home) use art::city::OldCity;
 
 mod browser;
