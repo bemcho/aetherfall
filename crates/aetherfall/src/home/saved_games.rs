@@ -1745,7 +1745,7 @@ mod tests {
                 actions: face(app, self.buttons[0]),
                 last: face(app, last),
             }
-            .check(app, &[]);
+            .check(app, &[], crate::ui_theme::DIALOG_INSET_PX);
             let frame = rect_on_screen(app, self.panel);
             let screen = Rect::from_corners(Vec2::ZERO, size.as_vec2() / scale);
             assert_inside(frame, screen);
