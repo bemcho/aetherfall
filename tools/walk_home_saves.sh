@@ -64,8 +64,8 @@ ask_buttons_dy=48
 ask_load_buttons_dy=59
 #
 # Sideways every place is counted back from the right edge of the window's content, R: the window is
-# 710 wide (WINDOW_WIDTH_PX) and at most 96% of the screen (ui_theme/dialogs.rs PANEL_MAX_WIDTH), less
-# its border and padding, 25. At 1920 and 1280: R = 355 - 25 = 330. At 720: the window is 691.2 wide,
+# 720 wide (WINDOW_WIDTH_PX) and at most 96% of the screen (ui_theme/dialogs.rs PANEL_MAX_WIDTH), less
+# its border and padding, 25. At 1920 and 1280: R = 360 - 25 = 335. At 720: the window is 691.2 wide,
 # its content ends at 360 + 345.6 - 25 = 680.6, which Bevy rounds to 681, so R = 321.
 #
 # A button is its word, rounded up to whole pixels, with 42 of padding and border: Back, Save and
@@ -74,7 +74,7 @@ ask_load_buttons_dy=59
 #   Delete as the answer: from R - 89, the middle at R - 44.5.
 #   Cancel beside Save or Load: from R - 182 to R - 90, the middle at R - 136. Beside Delete: from
 #   R - 193 to R - 101.
-# The Delete on a row is its word at 14 px, 43, with 18 of padding and border: 61 wide, 23 high. It
+# The Delete on a row is its word at 14 px, 43, with 18 of padding and border: 61 wide, 28 high (ROW_DELETE_HEIGHT_PX). It
 # ends where the row's border and padding of 21 begin, so it runs from R - 82 to R - 21, its middle at
 # R - 51.5 and at the row's height (2 px higher while the lit row lifts). R - 83 is 1 px left of it,
 # on the row.
@@ -108,7 +108,7 @@ place_the_windows() {
     # In tenths of a pixel: the window's width, and its content's right edge from the screen's left
     # edge, rounded to whole pixels as Bevy does.
     panel=$((width * 96 / 10))
-    [ "$panel" -le 7100 ] || panel=7100
+    [ "$panel" -le 7200 ] || panel=7200
     right=$(((width * 5 + panel / 2 - 250 + 5) / 10 - width / 2))
     back_dx=$((right - 39))
     answer_dx=$((right - 39))

@@ -14,9 +14,9 @@ WALK = TOOLS / "walk_home_saves.sh"
 SIZES = {"home-saves-large": (1920, 1080), "home-saves": (1280, 720), "home-saves-small": (720, 400)}
 SHOTS = ("pause", "save-empty", "slot-saved", "ask-save", "load-list", "ask-load", "loaded-at-once",
          "loaded-3s", "beside-delete", "lit-row-delete", "ask-delete", "deleted")
-# The right edge of the slot windows' content from the middle: a window 710 wide, or 96% of 720 = 691.2,
+# The right edge of the slot windows' content from the middle: a window 720 wide, or 96% of 720 = 691.2,
 # less 25 of border and padding, with its edge rounded to a whole pixel.
-RIGHT = {"home-saves-large": 330, "home-saves": 330, "home-saves-small": 321}
+RIGHT = {"home-saves-large": 335, "home-saves": 335, "home-saves-small": 321}
 # Each click from the middle of the window, by the size's right edge R and the Save window's rows.
 CLICKS = (
     "Save game", "Slot 1", "Slot 2", "Slot 3",
@@ -150,8 +150,8 @@ if fault == "panic":
 width, height = map(int, size.split("x"))
 PANEL, SLATE, BRASS, RING = (30, 37, 46), (46, 57, 68), (205, 160, 66), (234, 208, 148)
 LIFT = 2
-# The right edge of the content from the middle: the window 710 wide or 96% of the screen, less 25.
-RIGHT = round(width / 2 + min(710, width * 0.96) / 2 - 25) - width // 2
+# The right edge of the content from the middle: the window 720 wide or 96% of the screen, less 25.
+RIGHT = round(width / 2 + min(720, width * 0.96) / 2 - 25) - width // 2
 SAVE_ROWS = 4 if height == 400 else 6
 LOAD_ROWS = 4
 
