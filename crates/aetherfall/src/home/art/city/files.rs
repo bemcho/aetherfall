@@ -139,7 +139,7 @@ pub(super) fn city_folder(
 }
 
 /// Reads the placement and the register, joins them, and checks every file's size and SHA-256.
-/// It reads about 250 MB, so it runs off the main thread.
+/// It reads about 300 MB, so it runs off the main thread.
 pub(super) fn check_city(folder: &Path) -> Result<Vec<CityPart>, CityProblem> {
     if !folder.is_dir() {
         return Err(CityProblem::MissingFolder(folder.to_owned()));
