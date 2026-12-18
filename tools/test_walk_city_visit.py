@@ -14,7 +14,10 @@ CITY_SHOTS = (
     "city-opening", "city-opening-names-off", "city-222m", "city-40m", "city-2400m",
     "city-2400m-districts-off", "city-orbit",
 )
-PREVIEW_SHOTS = ("city-preview",)
+PREVIEW_SHOTS = (
+    "city-preview", "city-preview-222m", "city-preview-40m", "city-preview-2400m",
+    "city-preview-orbit",
+)
 MISSING_SHOTS = ("old-city",)
 SHOWN = "New Rock City shown: 190 parts"
 
@@ -68,10 +71,24 @@ def emit(message, level="INFO"):
     newer(log, 1)
 
 
+# A preview picture is one flat colour per view (about 17 on the mean difference between two
+# views). A stuck wheel or drag leaves the view, and so the colour, of the picture before.
+STUCK_PREVIEW_SHOT = {"wheel-dead": "city-preview-222m", "orbit-dead": "city-preview-orbit"}
+view_number = 0
+
+
+def view_colour(name):
+    global view_number
+    if name != STUCK_PREVIEW_SHOT.get(mode):
+        view_number += 1
+    return (50 * view_number % 256, 60, 90)
+
+
 def capture(name, index):
     path = out / f"{tag}-{name}.png"
     size = (1920, 1080) if mode == "wrong-size" and name.endswith("40m") else (1280, 720)
-    with Image.new("RGB", size) as frame:
+    fill = view_colour(name) if is_preview else (0, 0, 0)
+    with Image.new("RGB", size, fill) as frame:
         if not (mode == "blank" and name.endswith("40m")):
             frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
         # The district blocks: flat grey, 60,000 pixels. F2 takes them away.
@@ -241,8 +258,25 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "key:F3:0.2",
                 r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300",
                 "sleep:2", "shot:city-preview",
+                "at:640:360", "scroll:7", "sleep:1", "shot:city-preview-222m",
+                "scroll:9", "sleep:1", "shot:city-preview-40m",
+                "scroll:-36", "sleep:1", "at:640:360", "sleep:1", "shot:city-preview-2400m",
+                "drag:3:280:0:0.8", "sleep:1", "shot:city-preview-orbit",
             ],
         )
+
+    def test_f3_view_must_change_with_the_wheel_and_the_right_drag(self):
+        for mode, stuck in (
+            ("wheel-dead", "city-preview-222m"),
+            ("orbit-dead", "city-preview-orbit"),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("The view did not change from", run.stderr)
+                self.assertRegex(run.stderr, rf" to .*-{stuck}\.png: mean difference")
 
     def test_fails_when_the_cover_expired_or_lifted_before_the_city_was_shown(self):
         for mode, diagnostic in (

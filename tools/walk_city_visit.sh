@@ -12,6 +12,12 @@
 # old slab, boxes, labels and people are gone, the thirteen names stand over their buildings, and nothing of it is half drawn.
 # Run 2 starts on live Home with the city folder, without --rock-city, and presses F3: the Home
 # loading cover goes up for the preview and must stay until the new city is shown (one picture).
+# Then, as in run 1 (pointer at 640:360, same scroll counts from the 970 m start), the wheel goes in
+# to 222 m and on to 40 m, out to the 2,400 m stop, and a right-drag orbits (city-preview-222m,
+# -40m, -2400m, -orbit). Run 2 fails unless each of those pictures differs clearly from the one
+# before it: the wheel and the right-drag must work in the F3 view from live Home.
+# The change is the mean absolute pixel difference over the three channels (see
+# VIEW_CHANGE_MEAN_MIN below for how the threshold was measured).
 # Run 3 starts the same way as run 1 without the variable, with the walk's own empty data folder:
 # the log must say the city is missing, and the picture shows the old city.
 # Runs 1 and 2 fail when the log says "loading cover expired", and when the cover lifted before
@@ -85,7 +91,11 @@ key:F2:0.2 sleep:1 shot:city-2400m-districts-off
 key:F2:0.2 sleep:1
 drag:3:280:0:0.8 sleep:1 shot:city-orbit'
 preview_steps='key:F3:0.2 waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s190\sparts$:300
-sleep:2 shot:city-preview'
+sleep:2 shot:city-preview
+at:640:360 scroll:7 sleep:1 shot:city-preview-222m
+scroll:9 sleep:1 shot:city-preview-40m
+scroll:-36 sleep:1 at:640:360 sleep:1 shot:city-preview-2400m
+drag:3:280:0:0.8 sleep:1 shot:city-preview-orbit'
 missing_steps='waitlog:(?:^|:\s)New\sRock\sCity\sunavailable,\sthe\sold\scity\sstays:\sthe\scity\sfolder\s.*\sis\smissing$:60
 at:640:360 sleep:1 shot:old-city'
 
@@ -121,7 +131,7 @@ import re
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageStat
 
 directory, tag, started, steps, name = sys.argv[1:]
 SIZE = (1280, 720)
@@ -145,6 +155,13 @@ CHIP_BLUE_OVER_RED = (14, 24)
 # counted at most with L pressed.
 CHIP_PIXELS_SHOWN_MIN = 8_000
 CHIP_PIXELS_LEFT_DIVISOR = 4
+# A view that moved: the mean absolute difference of two pictures, over all pixels and the three
+# channels (0..255). Measured on run 1's pictures at 1280x720 in walk-city-visit.NEuI4s and
+# walk-city-visit.pNMEqT: opening to 222 m 53.2 and 53.1, 2,400 m to orbit 36.2 and 36.3 (222 m to
+# 40 m 23.9 and 29.6, with the pan). The same view in two different runs (opening, 222 m) differs by
+# 0.73 and 0.80, which is the noise between two stills. The walk wants at least 5.0: about a seventh
+# of the smallest real change, and six times the noise.
+VIEW_CHANGE_MEAN_MIN = 5.0
 SHOWN = re.compile(r"New Rock City shown: 190 parts$")
 HOME_SHOWN = re.compile(r"Home shown after \d+ ms")
 EXPIRED = re.compile(r"loading cover expired")
@@ -236,6 +253,22 @@ def check_names_went(directory, tag, frames):
         )
 
 
+def mean_difference(before, after):
+    return sum(ImageStat.Stat(ImageChops.difference(before, after)).mean) / 3
+
+
+def check_every_view_moved(directory, tag, frames):
+    names = list(frames)
+    for before, after in zip(names, names[1:]):
+        change = mean_difference(frames[before], frames[after])
+        if change < VIEW_CHANGE_MEAN_MIN:
+            raise ValueError(
+                f"The view did not change from {directory / f'{tag}-{before}.png'} to "
+                f"{directory / f'{tag}-{after}.png'}: mean difference {change:.2f}, "
+                f"expected at least {VIEW_CHANGE_MEAN_MIN}"
+            )
+
+
 try:
     directory = Path(directory)
     last_capture = Path(started).stat().st_mtime_ns
@@ -282,6 +315,8 @@ try:
     if name == "city-visit":
         check_districts_went(directory, tag, frames)
         check_names_went(directory, tag, frames)
+    if name == "city-preview":
+        check_every_view_moved(directory, tag, frames)
 except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY
@@ -291,5 +326,5 @@ visit city-visit "$city_dir" "$city_steps" --rock-city
 visit city-preview "$city_dir" "$preview_steps"
 visit city-missing '' "$missing_steps" --rock-city
 
-printf '%s\n' 'The new Rock City was shown whole (opening, opening with L, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, L took the place names away, F3 showed it through the cover, and a run without it showed the old city.' \
+printf '%s\n' 'The new Rock City was shown whole (opening, opening with L, 222 m, 40 m, 2,400 m, 2,400 m with F2, orbit), F2 took the district blocks away, L took the place names away, F3 showed it through the cover and the wheel and right-drag moved its view (222 m, 40 m, 2,400 m, orbit), and a run without it showed the old city.' \
     'Look at the pictures: the old slab, boxes, labels and people must be gone under the new city, the thirteen names over their buildings and the five district blocks with their labels shown except in the L and F2 pictures, and the sky unchanged.'
