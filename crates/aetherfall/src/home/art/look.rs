@@ -7,13 +7,14 @@
 //! The battle camera is another entity and is not touched.
 //!
 //! What it carries, and why each piece:
-//! - [`TONEMAPPER`], one constant to flip after the walk pictures (TonyMcMapface or AgX).
+//! - [`TONEMAPPER`], one constant to flip after the walk pictures (TonyMcMapface, AcesFitted or AgX).
 //! - [`bloom`]: a glow for the brightest highlights only, so the sky is not washed out.
 //! - SSAO ([`ssao`]) for creases and contact shadow. It needs a depth and a normal prepass,
 //!   which Bevy adds with it, and `Msaa::Off`, so [`Smaa`] draws the edges instead.
 //! - A sky light: a generated environment map of the sunset sky ([`sky_cubemap`]), so shaded
 //!   sides pick up the sky's colour. It follows F4's daylight like the Table glow does.
-//! - Fog ([`fog`]) in the sunset colour, which follows F4's daylight too.
+//! - Fog ([`fog`]) in the sunset colour, which follows F4's daylight too. It tints the city only:
+//!   the sky cards, the far islands and the cloud sea are `SkyMaterial`'s own shader and take no fog.
 
 use bevy::{
     anti_alias::smaa::{Smaa, SmaaPreset},
@@ -34,15 +35,22 @@ use bevy::{
     },
 };
 
-use super::sky::{DAY_PM, SkyDepthPrepass};
+use super::sky::SkyDepthPrepass;
 use crate::{
-    AppState, camera,
-    home::{HomeMode, NIGHT_PM, TableLight, preview_light::PreviewLight},
+    AppState,
+    home::{
+        HomeMode, TableLight, light::daylight_share, preview_light::PreviewLight,
+        table_light_consumers,
+    },
 };
 
-/// The painting's contrast is deep and its golds stay saturated. TonyMcMapface keeps both;
-/// AgX lifts the shadows and turns bright gold creamy. Flip this one constant to compare.
-/// The district blocks' grey (51) in `tools/walk_city_visit.sh` was measured under TonyMcMapface.
+/// The tonemapper of the whole frame. Flip this one constant to compare on the walk pictures.
+/// TonyMcMapface, Bevy's default, is neutral: it adds neither contrast nor saturation, so it
+/// changes the least. The painting has both (deep contrast, saturated gold), so the two to try
+/// next are `Tonemapping::AcesFitted` (more contrast; bright reds and greens turn orange, close to
+/// the painting's gold) and `Tonemapping::AgX` (neutral and desaturating, so the less likely).
+/// Bloom needs an HDR target, and with one Bevy tonemaps the whole picture, the custom sky cards
+/// (`table_clouds.wgsl`) too, where before only the lit city meshes were tonemapped.
 const TONEMAPPER: Tonemapping = Tonemapping::TonyMcMapface;
 
 /// Bloom adds only light above the threshold, in the added mode, so the dark cloud sea and the
@@ -81,14 +89,19 @@ const SKY_NADIR: Vec3 = Vec3::new(0.35, 0.25, 0.22);
 const SKY_ZENITH_EASE: f32 = 0.6;
 const SKY_NADIR_EASE: f32 = 0.5;
 
-/// The fog colour of the sunset haze, sRGB, and where it takes hold. It starts beyond the far rim
-/// at full zoom (2,400 m plus the deck's 1,443 m diagonal and 40 m thickness, 3,883 m), so no
-/// picture of the city at any zoom is tinted and the district blocks keep the flat grey the walk
-/// measures. It only softens the far plane's cut at 8,000 m into the haze. The far islands and the
-/// cloud sea are the sky's own unlit cards and take no fog.
-const FOG_COLOUR: Color = Color::srgb(0.50, 0.33, 0.27);
-const FOG_START_M: f32 = 3_900.0;
-const FOG_END_M: f32 = camera::FAR_M;
+/// The fog colour of the sunset haze, sRGB, and where it takes hold. The colour is the sky's own
+/// at the city's edge, a touch warmer and darker: the sky around the city in the batch 5 2,400 m
+/// picture (walk-city-visit.LFHqEW) averages sRGB (149, 124, 107) before the tonemapper, and a
+/// haze darker than the sky would dim the city rather than blend it in.
+/// The haze starts at 800 m and is full at 5,000 m. The farthest ground a picture shows is about
+/// 320 m at 222 m and 60 m at 40 m (the top edge of the frame at the zoom's own tilt), so the near
+/// views are clear. At the 970 m opening the far edge of the city is about 1,380 m away and takes
+/// about 14% haze, and at the 2,400 m stop the city stands about 38% in it: slight where the
+/// painting's haze is slight, clear where the city is far. Only the city and the district blocks
+/// take it: the sky cards, the far islands and the cloud sea never call Bevy's fog.
+const FOG_COLOUR: Color = Color::srgb(0.58, 0.45, 0.38);
+const FOG_START_M: f32 = 800.0;
+const FOG_END_M: f32 = 5_000.0;
 const _: () = assert!(FOG_START_M < FOG_END_M, "the fog must start before it ends");
 
 /// Marks the Home camera while it carries the look.
@@ -113,8 +126,13 @@ type DaylightLooks<'w, 's> = Query<
 pub(in crate::home) fn add(app: &mut App) {
     app.add_systems(
         Update,
-        (carry_the_look_in_rock_city, follow_the_daylight)
-            .chain()
+        carry_the_look_in_rock_city.run_if(in_state(AppState::Home)),
+    )
+    // F4 writes the light in PostUpdate: read it in the same frame, like the sky and the glow.
+    .add_systems(
+        PostUpdate,
+        follow_the_daylight
+            .in_set(table_light_consumers())
             .run_if(in_state(AppState::Home)),
     );
 }
@@ -163,13 +181,6 @@ fn fog_colour(daylight: f32) -> Color {
 
 fn sky_light_intensity(daylight: f32) -> f32 {
     SKY_LIGHT_CD_M2 * daylight
-}
-
-/// The share of full daylight, from `NIGHT_PM / DAY_PM` up to 1: the Table glow's own input.
-fn daylight_share(light: Option<&TableLight>) -> f32 {
-    light.map_or(1.0, |light| {
-        light.daylight_pm.clamp(NIGHT_PM, DAY_PM) as f32 / DAY_PM as f32
-    })
 }
 
 /// The sky's radiance in one direction, linear: warm at the horizon, cool overhead, warm cloud
@@ -264,16 +275,18 @@ fn carry_the_look_in_rock_city(
                 .clone();
             commands.entity(camera).insert(city_look(sky));
         } else if !rock_city && carries {
-            take_the_look_off(&mut commands, camera, sky_needs_depth);
+            take_the_look_off(&mut commands, camera);
+            if !sky_needs_depth {
+                release_the_depth_prepass(&mut commands, camera);
+            }
         }
     }
 }
 
-/// Back to what the camera had: Bevy's default tonemapping and MSAA. The depth prepass stays when
-/// the sky still needs it.
-fn take_the_look_off(commands: &mut Commands, camera: Entity, sky_needs_depth: bool) {
-    let mut camera = commands.entity(camera);
-    camera
+/// Back to what the camera had: Bevy's default tonemapping and MSAA.
+fn take_the_look_off(commands: &mut Commands, camera: Entity) {
+    commands
+        .entity(camera)
         .remove::<(
             CityLook,
             Bloom,
@@ -286,15 +299,17 @@ fn take_the_look_off(commands: &mut Commands, camera: Entity, sky_needs_depth: b
             DistanceFog,
         )>()
         .insert((Tonemapping::default(), Msaa::default()));
-    if !sky_needs_depth {
-        camera.remove::<DepthPrepass>();
-    }
+}
+
+/// SSAO's depth prepass, for a camera the sky does not need it on.
+fn release_the_depth_prepass(commands: &mut Commands, camera: Entity) {
+    commands.entity(camera).remove::<DepthPrepass>();
 }
 
 /// F4's dawn and night dim the sky light and the haze with the Table glow's daylight. The
 /// generator copies the light's intensity into its `EnvironmentMapLight` once, so both are set.
 fn follow_the_daylight(light: Option<Res<TableLight>>, mut cameras: DaylightLooks) {
-    let daylight = daylight_share(light.as_deref());
+    let daylight = light.map_or(1.0, |light| daylight_share(light.daylight_pm));
     let (haze, intensity) = (fog_colour(daylight), sky_light_intensity(daylight));
     for (mut fog, mut generated, filtered) in &mut cameras {
         if fog.color != haze {
@@ -315,10 +330,11 @@ fn follow_the_daylight(light: Option<Res<TableLight>>, mut cameras: DaylightLook
 mod tests {
     use super::*;
     use crate::{
-        home::{driver::HomeLook, live_home_app, tests::add_headless_visibility},
-        tests::{Scratch, launch_app_with, tap},
+        home::{NIGHT_PM, driver::HomeLook, live_home_app, tests::add_headless_visibility},
+        tests::{Scratch, key, launch_app_with, tap},
     };
-    use gt_camera::OrbitCamera;
+    use bevy::input::ButtonState;
+    use gt_camera::{Orbit, OrbitCamera};
 
     fn the_home_camera(app: &mut App) -> Entity {
         let world = app.world_mut();
@@ -432,7 +448,12 @@ mod tests {
             assert!(!entity.contains::<CityLook>());
             assert!(!entity.contains::<Hdr>());
             assert!(!entity.contains::<NormalPrepass>());
-            assert!(!entity.contains::<DepthPrepass>());
+            // The sky puts a depth prepass on the Home camera in live Home too: the look must
+            // leave exactly that one, and no other.
+            assert_eq!(
+                entity.contains::<DepthPrepass>(),
+                entity.contains::<SkyDepthPrepass>()
+            );
             assert!(!entity.contains::<Smaa>());
             assert_eq!(entity.get::<Msaa>(), Some(&Msaa::default()));
             assert_eq!(entity.get::<Tonemapping>(), Some(&Tonemapping::default()));
@@ -521,7 +542,7 @@ mod tests {
         app.insert_resource(TableLight {
             daylight_pm: NIGHT_PM,
         })
-        .add_systems(Update, follow_the_daylight);
+        .add_systems(PostUpdate, follow_the_daylight);
         let camera = app
             .world_mut()
             .spawn((
@@ -533,7 +554,7 @@ mod tests {
             .id();
         app.update();
 
-        let intensity = sky_light_intensity(NIGHT_PM as f32 / DAY_PM as f32);
+        let intensity = sky_light_intensity(daylight_share(NIGHT_PM));
         let entity = app.world().entity(camera);
         assert_eq!(
             entity.get::<EnvironmentMapLight>().unwrap().intensity,
@@ -600,25 +621,82 @@ mod tests {
         }
     }
 
+    /// The farthest ground the top edge of the picture shows when the camera is `distance_m` from
+    /// its focus, over flat ground at the focus's height, at the tilt the zoom gives there.
+    fn farthest_ground_m(orbit: &Orbit, fov: f32, distance_m: f32) -> f32 {
+        let tilt = orbit
+            .zoom_pitch
+            .map_or(orbit.pitch, |zoom| zoom.pitch_at(distance_m));
+        let top_edge = tilt - fov / 2.0;
+        if top_edge <= 0.0 {
+            return f32::INFINITY;
+        }
+        distance_m * tilt.sin() / top_edge.sin()
+    }
+
+    fn fog_share(distance_m: f32) -> f32 {
+        ((distance_m - FOG_START_M) / (FOG_END_M - FOG_START_M)).clamp(0.0, 1.0)
+    }
+
     #[test]
-    fn the_fog_starts_beyond_the_far_rim_at_full_zoom() {
+    fn the_fog_hazes_the_far_half_of_the_city_and_leaves_the_near_views_clear() {
         let scratch = Scratch::new("city-look-fog-start");
         let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
         app.update();
         let camera = the_home_camera(&mut app);
-        let farthest_zoom = app
-            .world()
-            .get::<OrbitCamera>(camera)
-            .unwrap()
-            .0
-            .max_distance;
-        let deck = &app.world().resource::<HomeLook>().table.deck;
+        let world = app.world();
+        let orbit = world.get::<OrbitCamera>(camera).unwrap().0;
+        let Projection::Perspective(lens) = world.get::<Projection>(camera).unwrap() else {
+            panic!("expected a perspective Home camera");
+        };
+        let reach = |distance_m| farthest_ground_m(&orbit, lens.fov, distance_m);
+        let deck = &world.resource::<HomeLook>().table.deck;
         let [width, depth] = deck.size_m.map(|metres| metres as f32);
-        let far_rim = farthest_zoom + width.hypot(depth) + deck.thickness_m as f32;
+        let far_corner = orbit.distance + width.hypot(depth) / 2.0;
+
+        // The 222 m and the closest views show no ground the haze reaches.
+        for near in [222.0, orbit.min_distance] {
+            assert!(
+                reach(near) < FOG_START_M,
+                "the {near} m view reaches {} m, into the haze from {FOG_START_M} m",
+                reach(near)
+            );
+        }
+        // The opening: the far half of the city, from its centre to its far corner, is in the
+        // haze, and the far edge of the picture takes a slight share of it.
+        assert!(FOG_START_M < orbit.distance, "the centre is clear");
+        assert!(fog_share(far_corner) >= 0.10, "the far corner is clear");
+        let edge = fog_share(reach(orbit.distance));
+        assert!(
+            (0.10..=0.30).contains(&edge),
+            "the opening's far edge takes {edge}"
+        );
+        // The 2,400 m stop: the whole city is far, and the haze is clear.
+        assert!(fog_share(orbit.max_distance) >= 0.30);
+    }
+
+    #[test]
+    fn f4_dims_the_light_in_the_frame_it_is_pressed() {
+        let scratch = Scratch::new("city-look-f4-same-frame");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], add_headless_visibility);
+        app.update();
+        app.update();
+        let camera = the_home_camera(&mut app);
+        let sky_light = |app: &App| {
+            app.world()
+                .entity(camera)
+                .get::<GeneratedEnvironmentMapLight>()
+                .unwrap()
+                .intensity
+        };
+        let original = sky_light(&app);
+
+        key(&mut app, KeyCode::F4, ButtonState::Pressed);
+        app.update();
 
         assert!(
-            FOG_START_M >= far_rim,
-            "{FOG_START_M} m starts inside the {far_rim} m far rim"
+            sky_light(&app) < original,
+            "the sky light is still the old light in the frame F4 changed it"
         );
     }
 }

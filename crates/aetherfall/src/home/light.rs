@@ -22,6 +22,18 @@ const DAY_PM: u32 = 1_000;
 pub(super) const DAWN_TICKS: HomeTick = TICKS_PER_DAY / 4;
 const NIGHT_SKY: Color = Color::srgb(0.025, 0.035, 0.065);
 
+/// The daylight as a share of full daylight, from `NIGHT_PM / DAY_PM` at night up to 1 by day:
+/// what scales the sun, the sky colour, the sky light and the haze.
+pub(super) fn daylight_share(daylight_pm: u32) -> f32 {
+    daylight_pm.clamp(NIGHT_PM, DAY_PM) as f32 / DAY_PM as f32
+}
+
+/// The daylight as the way from night (0) to day (1): what the sky palette and the glow blend by.
+pub(super) fn daylight_fraction(daylight_pm: u32) -> f32 {
+    let daylight_pm = daylight_pm.clamp(NIGHT_PM, DAY_PM);
+    (daylight_pm - NIGHT_PM) as f32 / (DAY_PM - NIGHT_PM) as f32
+}
+
 /// Per-mille daylight for a tick within one day, as returned by `tick_of_day`.
 pub fn daylight_pm(tick_of_day: HomeTick) -> u32 {
     if tick_of_day < DAWN_TICKS {
@@ -35,7 +47,7 @@ pub fn daylight_pm(tick_of_day: HomeTick) -> u32 {
 }
 
 pub(super) fn daylight_look(tick_of_day: HomeTick, illuminance: f32, sky: Color) -> (f32, Color) {
-    let fraction = daylight_pm(tick_of_day) as f32 / DAY_PM as f32;
+    let fraction = daylight_share(daylight_pm(tick_of_day));
     (illuminance * fraction, NIGHT_SKY.mix(&sky, fraction))
 }
 

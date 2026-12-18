@@ -6,7 +6,8 @@
 # under Original (city-opening, city-222m), F4 to Dawn (-dawn), F4 to Night (-night) and F4 back to
 # Original (-original-again); the 40 m view and the orbit are taken once more under Dawn
 # (city-40m-dawn, city-orbit-dawn). Run 1 fails unless each light's picture differs from the one
-# before it in the cycle (LIGHT_CHANGE_MEAN_MIN below).
+# before it in the cycle (LIGHT_CHANGE_MEAN_MIN below), and the "-original-again" pictures differ from
+# their Original picture by no more than still noise and a margin (LIGHT_RETURN_MEAN_MAX below).
 # Step 2c adds the place names over the new city (L shows and hides them, owner decision 2026-12-18).
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
 # "New Rock City shown: 190 parts". Its first seven pictures are the opening view (970 m) with the names,
@@ -27,9 +28,10 @@
 # the log must say the city is missing, and the picture shows the old city.
 # Runs 1 and 2 fail when the log says "loading cover expired", and when the cover lifted before
 # the new city was shown: "New Rock City shown" must come before the "Home shown after" line.
-# Run 1 also fails unless the block grey is gone from the F2 picture: the district blocks are
-# unlit, so they render flat (50..52 on every channel, measured in the 2,400 m picture of
-# walk-city-visit.NEuI4s at 1280x720, where they fill about 87,000 pixels).
+# Run 1 also fails unless F2 took the district blocks away: the camera stands still between the
+# 2,400 m picture and the F2 picture, so the blocks are the pixels that changed strongly (the
+# district blocks fill about 87,000 pixels at 1280x720). The check counts them (DISTRICT_* below),
+# and does not depend on the colour of the blocks, which the sunset fog changes.
 # Run 1 also fails unless the name chips are gone from the L picture. The chips are the Chip
 # surface of the game's theme (a fill from 26303b at the top to 1d252e at the bottom), so they are
 # counted in the part of the picture under the key hint and the news chip (rows 70 and down) as
@@ -150,14 +152,19 @@ from PIL import Image, ImageChops, ImageStat
 
 directory, tag, started, steps, name = sys.argv[1:]
 SIZE = (1280, 720)
-# The flat grey of the district blocks (SILHOUETTE_GREY, unlit) as the game draws it, and what
-# counts as a block pixel: every channel within BLOCK_GREY_SPREAD of it.
-BLOCK_GREY = 51
-BLOCK_GREY_SPREAD = 2
-# The 2,400 m picture holds about 87,000 such pixels; the walk wants at least this many with the
-# blocks shown, and a tenth of what it counted at most with F2 pressed.
-BLOCK_PIXELS_SHOWN_MIN = 40_000
-BLOCK_PIXELS_LEFT_DIVISOR = 10
+# F2's pair of pictures (city-2400m and city-2400m-districts-off) is one still view: what F2 took
+# away is the pixels whose largest channel difference exceeds DISTRICT_CHANNEL_CHANGE_MIN, and the
+# rest of the picture must change little. Measured on the batch 5 pair (walk-city-visit.LFHqEW and
+# walk-city-visit.pNMEqT, 1280x720): 107,977 and 107,821 pixels changed by more than 12 (the blocks
+# 86,973 and the labels and sky edge behind them), the rest differed by a mean of 0.021, and outside
+# the blocks the 99th percentile of the difference was 3 (the still noise). The bars: a change of
+# more than 12 is four times that noise; at least 40,000 pixels is 37% of the measured count (a
+# block grey the fog turned to any other colour still counts), at most 200,000 is 1.85 times it
+# (a moved sky would exceed it), and the unchanged rest must differ by a mean of at most 1.0.
+DISTRICT_CHANNEL_CHANGE_MIN = 12
+DISTRICT_PIXELS_CHANGED_MIN = 40_000
+DISTRICT_PIXELS_CHANGED_MAX = 200_000
+DISTRICT_REST_CHANGE_MEAN_MAX = 1.0
 # The Chip surface of the theme, as the game draws it (see the header), under the key hint and the
 # news chip: the name chips are every pixel inside these bands.
 CHIP_ROWS_FROM = 70
@@ -178,10 +185,23 @@ CHIP_PIXELS_LEFT_DIVISOR = 4
 # of the smallest real change, and six times the noise.
 VIEW_CHANGE_MEAN_MIN = 5.0
 # A light that changed: the same measure for two pictures of one view under two of F4's lights.
-# Not measured yet: dawn and night change the sun's height, tint and strength, the sky fill and
-# the sky colour over the whole city, so a real change should be far above the view bar. Set equal
-# to it until the first run's pictures show the smallest real change; lower it from those numbers.
-LIGHT_CHANGE_MEAN_MIN = 5.0
+# No F4 picture has been taken yet, so the bar comes from the batch 5 pictures: five times the
+# still noise (0.73 and 0.80 for the same view in two runs), under the F2 pair's 10.5 (blocks
+# alone, 12% of the picture), which a light change over the whole city must exceed, and far
+# under the view changes (23.9 at the smallest). Dawn and night change the sun's height, tint and
+# strength, the sky fill and the sky colour over the whole picture. Re-measure from the first
+# run's F4 pictures and raise it to about half the smallest real change.
+LIGHT_CHANGE_MEAN_MIN = 4.0
+# A light that came back: Original after Dawn and Night is the Original picture again, within
+# the still noise (0.73 to 0.80 in batch 5) and a margin for SSAO's noise (no temporal filter).
+# Not measured on F4 pictures: lower it from the first run.
+LIGHT_RETURN_MEAN_MAX = 2.5
+LIGHT_RETURNS = (
+    ("city-opening", "city-opening-original-again"),
+    ("city-222m", "city-222m-original-again"),
+)
+# These pictures may equal their Original picture byte for byte: that is the proof.
+LIGHT_RETURN_SHOTS = {after for _, after in LIGHT_RETURNS}
 # F4's lights in the order of the presses, for each view taken under more than one of them.
 LIGHT_PICTURES = (
     ("city-opening", "city-opening-dawn", "city-opening-night", "city-opening-original-again"),
@@ -227,26 +247,33 @@ def decoded(path):
         raise ValueError(f"{path}: cannot decode PNG ({error})") from error
 
 
-def block_grey_pixels(frame):
-    inside = None
-    for band in frame.split():
-        in_band = band.point(lambda value: 255 if abs(value - BLOCK_GREY) <= BLOCK_GREY_SPREAD else 0)
-        inside = in_band if inside is None else ImageChops.multiply(inside, in_band)
-    return inside.histogram()[255]
+def strongly_changed_pixels(before, after):
+    """How many pixels differ by more than DISTRICT_CHANNEL_CHANGE_MIN on some channel, and the
+    mean difference of the others (None when every pixel changed)."""
+    red, green, blue = ImageChops.difference(before, after).split()
+    largest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    changed = sum(largest.histogram()[DISTRICT_CHANNEL_CHANGE_MIN + 1:])
+    if changed == SIZE[0] * SIZE[1]:
+        return changed, None
+    unchanged = largest.point(lambda value: 255 if value <= DISTRICT_CHANNEL_CHANGE_MIN else 0)
+    return changed, ImageStat.Stat(largest, mask=unchanged).mean[0]
 
 
 def check_districts_went(directory, tag, frames):
-    shown = block_grey_pixels(frames["city-2400m"])
-    left = block_grey_pixels(frames["city-2400m-districts-off"])
+    changed, rest = strongly_changed_pixels(
+        frames["city-2400m"], frames["city-2400m-districts-off"]
+    )
     path = directory / f"{tag}-city-2400m-districts-off.png"
-    if shown < BLOCK_PIXELS_SHOWN_MIN:
+    if changed < DISTRICT_PIXELS_CHANGED_MIN:
         raise ValueError(
-            f"The district blocks are not in the 2,400 m picture: {shown} block-grey pixels, "
-            f"expected at least {BLOCK_PIXELS_SHOWN_MIN}"
+            f"F2 did not take the district blocks away in {path}: {changed} pixels changed "
+            f"from the 2,400 m picture, expected at least {DISTRICT_PIXELS_CHANGED_MIN}"
         )
-    if left * BLOCK_PIXELS_LEFT_DIVISOR > shown:
+    if changed > DISTRICT_PIXELS_CHANGED_MAX or rest > DISTRICT_REST_CHANGE_MEAN_MAX:
         raise ValueError(
-            f"F2 did not take the district blocks away in {path}: {left} block-grey pixels left of {shown}"
+            f"F2 changed more than the district blocks in {path}: {changed} pixels changed "
+            f"(at most {DISTRICT_PIXELS_CHANGED_MAX}), the rest by a mean of {rest}"
+            f" (at most {DISTRICT_REST_CHANGE_MEAN_MAX})"
         )
 
 
@@ -303,6 +330,17 @@ def check_every_view_moved(directory, tag, frames):
     )
 
 
+def check_every_light_returned(directory, tag, frames):
+    for before, after in LIGHT_RETURNS:
+        change = mean_difference(frames[before], frames[after])
+        if change > LIGHT_RETURN_MEAN_MAX:
+            raise ValueError(
+                f"F4 did not give the original light back from {directory / f'{tag}-{before}.png'} "
+                f"to {directory / f'{tag}-{after}.png'}: mean difference {change:.2f}, "
+                f"expected at most {LIGHT_RETURN_MEAN_MAX}"
+            )
+
+
 def check_every_light_changed(directory, tag, frames):
     pairs = [
         pair for lights in LIGHT_PICTURES for pair in zip(lights, lights[1:])
@@ -351,14 +389,15 @@ try:
         if all(low == high for low, high in frame.getextrema()):
             raise ValueError(f"Blank new Rock City screenshot at {path}")
         digest = hashlib.sha256(frame.tobytes()).digest()
-        if digest in seen:
+        if digest in seen and step[5:] not in LIGHT_RETURN_SHOTS:
             raise ValueError(f"Duplicate new Rock City screenshots at {seen[digest]} and {path}")
-        seen[digest] = path
+        seen.setdefault(digest, path)
         frames[step[5:]] = frame
     if name == "city-visit":
         check_districts_went(directory, tag, frames)
         check_names_went(directory, tag, frames)
         check_every_light_changed(directory, tag, frames)
+        check_every_light_returned(directory, tag, frames)
     if name == "city-preview":
         check_every_view_moved(directory, tag, frames)
 except (OSError, ValueError) as error:

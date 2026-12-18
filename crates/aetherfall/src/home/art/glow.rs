@@ -2,9 +2,8 @@
 
 use bevy::{asset::AssetEventSystems, prelude::*};
 
-use crate::home::{light::NIGHT_PM, scene::WindowBox};
+use crate::home::{light::daylight_fraction, scene::WindowBox};
 
-const DAY_PM: u32 = 1_000;
 const DAY_GLOW: f32 = 0.35;
 const AMBER: [f32; 3] = [1.0, 0.52, 0.16];
 const TEAL: [f32; 3] = [0.10, 0.65, 0.60];
@@ -34,8 +33,7 @@ struct GlowMaterials {
 pub(in crate::home) struct UpdateGlow;
 
 pub(crate) fn glow_strength(daylight_pm: u32) -> f32 {
-    let daylight =
-        (daylight_pm.clamp(NIGHT_PM, DAY_PM) - NIGHT_PM) as f32 / (DAY_PM - NIGHT_PM) as f32;
+    let daylight = daylight_fraction(daylight_pm);
     (1.0 - daylight) + DAY_GLOW * daylight
 }
 

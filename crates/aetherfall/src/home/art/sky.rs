@@ -38,13 +38,12 @@ use gt_settings::{Actions, ReduceMotion, SettingsOpen, SettingsSystems, settings
 
 use crate::{
     Action, AetherfallPlugin, AppState,
-    home::{NIGHT_PM, TableLight, driver::HomeLook, table_light_consumers},
+    home::{TableLight, driver::HomeLook, light::daylight_fraction, table_light_consumers},
     pause::{MatchPhase, pause_closed},
     ui_feedback::{FrameModal, settings_closed_at_frame_start},
 };
 
 const SHADER_PATH: &str = "shaders/table_clouds.wgsl";
-pub(super) const DAY_PM: u32 = 1_000;
 const CLOUD_ART: &str = "art/home/cistern-clouds.png";
 const CLIFF_DEPTH_M: f32 = 220.0;
 const CLIFF_FADE_M: f32 = 100.0;
@@ -642,8 +641,7 @@ fn sync_sky_daylight(
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
     let Some(light) = light else { return };
-    let daylight =
-        (light.daylight_pm.clamp(NIGHT_PM, DAY_PM) - NIGHT_PM) as f32 / (DAY_PM - NIGHT_PM) as f32;
+    let daylight = daylight_fraction(light.daylight_pm);
     // Newly spawned layers also need the current sample when F4 is idle.
     for handle in &layers {
         if let Some(mut material) = materials.get_mut(&handle.0)
@@ -771,6 +769,7 @@ mod tests {
     use crate::{
         camera::{FAR_M, STRATEGY_NEAR_M},
         home::{
+            NIGHT_PM,
             driver::build_look,
             layout::{Place, builtin_table, table_orbit},
         },

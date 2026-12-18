@@ -85,7 +85,14 @@ def light_fill(name):
     light = "dawn" if name.endswith("-dawn") else "night" if name.endswith("-night") else "original"
     if name == STUCK_LIGHT_SHOT.get(mode):
         light = LIGHT_BEFORE[light]
+    if mode == "dawn-stays" and name.endswith("-original-again"):
+        light = "dawn"
     return LIGHT_FILL[light]
+
+
+# A picture of the original light taken again: a patch of this many levels over this share of the
+# picture is a mean difference of level * share / 3 for a patch on one channel.
+RESTORE_PATCH = {"restore-noise": (10, 1 / 4), "restore-drift": (20, 1 / 2)}
 
 
 # A preview picture is one flat colour per view (about 17 on the mean difference between two
@@ -105,16 +112,23 @@ def capture(name, index):
     path = out / f"{tag}-{name}.png"
     size = (1920, 1080) if mode == "wrong-size" and name.endswith("40m") else (1280, 720)
     fill = view_colour(name) if is_preview else light_fill(name)
+    if mode == "sky-moved" and name == "city-2400m-districts-off":
+        fill = (fill[0] + 60, fill[1], fill[2])
     with Image.new("RGB", size, fill) as frame:
+        if name.endswith("-original-again") and mode in RESTORE_PATCH:
+            level, share = RESTORE_PATCH[mode]
+            frame.paste((level, 0, 0), (0, 0, int(size[0] * share * 2), size[1] // 2))
         if not (mode == "blank" and name.endswith("40m")):
             frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
-        # The district blocks: flat grey, 60,000 pixels. F2 takes them away.
+        # The district blocks: flat grey, 60,000 pixels, or the colour the fog gives them. F2 takes
+        # them away.
+        block = (120, 100, 90) if mode == "fogged-blocks" else (51, 51, 51)
         blocks_shown = {
             "city-2400m": mode != "no-blocks",
             "city-2400m-districts-off": mode == "districts-stay",
         }
         if blocks_shown.get(name):
-            frame.paste((51, 51, 51), (100, 100, 400, 300))
+            frame.paste(block, (100, 100, 400, 300))
         # The name chips: the theme's chip fill, 10,000 pixels under the key hint. L takes them away.
         chips_shown = {
             "city-opening": mode != "no-names",
@@ -383,8 +397,9 @@ class NewRockCityWalkTest(unittest.TestCase):
 
     def test_fails_unless_f2_took_the_district_blocks_away(self):
         for mode, diagnostic in (
-            ("no-blocks", "The district blocks are not in the 2,400 m picture"),
+            ("no-blocks", "F2 did not take the district blocks away"),
             ("districts-stay", "F2 did not take the district blocks away"),
+            ("sky-moved", "F2 changed more than the district blocks"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):
@@ -392,6 +407,28 @@ class NewRockCityWalkTest(unittest.TestCase):
                 run = self.run_walk(mode)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(diagnostic, run.stderr)
+
+    def test_f2_check_does_not_depend_on_the_colour_of_the_blocks(self):
+        # The sunset fog turns the blocks' flat grey (51) into another colour.
+        run = self.run_walk("fogged-blocks")
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_fails_unless_f4_gave_the_original_light_back(self):
+        for mode, passes in (
+            ("restore-noise", True),
+            ("restore-drift", False),
+            ("dawn-stays", False),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                if passes:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                else:
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("F4 did not give the original light back from", run.stderr)
+                    self.assertRegex(run.stderr, r"-city-(opening|222m)\.png to .*-original-again\.png")
 
     def test_fails_unless_l_took_the_place_names_away(self):
         for mode, diagnostic in (
