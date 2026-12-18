@@ -495,8 +495,9 @@ mod tests {
         world_serialization::WorldSerializationPlugin,
     };
 
-    use super::super::life::{WalkerId, crew_state};
+    use super::super::life::{StreetLife, WalkerId, crew_state};
     use super::*;
+    use crate::home::layout::{TableLayout, builtin_table};
 
     fn walker(role: Role, id: u16) -> Walker {
         Walker {
@@ -530,22 +531,29 @@ mod tests {
         }
     }
 
+    /// How many strides the first walker of `role` takes in a quarter second at the pace and the
+    /// size `table` draws.
+    fn strides_in_a_quarter_second(table: &TableLayout, role: Role) -> f32 {
+        let life = StreetLife::of(table);
+        let person = life.walkers().find(|walker| walker.role == role).unwrap();
+        let state = crew_state(true, 0.0, 30.0, table.walkers.speed_m_s());
+        let mut actor = Actor::default();
+        actor.advance(0.0, Vec3::ZERO, person, &state);
+        actor.advance(0.25, Vec3::X, person, &state);
+        actor.cycles - person.gait_offset
+    }
+
     #[test]
-    fn a_person_four_times_taller_at_four_times_the_pace_keeps_the_same_cadence() {
+    fn people_drawn_larger_at_the_games_pace_keep_their_true_size_cadence() {
+        let drawn = builtin_table();
+        let mut true_size = builtin_table();
+        true_size.walkers.life.people_scale = 1;
         for role in [Role::Adult, Role::Child, Role::Dog] {
-            let pace_m_s = dimensions(role).1;
-            let (true_size, mut drawn) = (walker(role, 0), walker(role, 0));
-            drawn.height_m *= 4.0;
-            let cycles_of = |person: &Walker, pace_m_s: f32| {
-                let state = crew_state(true, 0.0, 30.0, pace_m_s);
-                let mut actor = Actor::default();
-                actor.advance(0.0, Vec3::ZERO, person, &state);
-                actor.advance(0.25, Vec3::X, person, &state);
-                actor.cycles
-            };
-            // Four times the stride covers four times the ground, so the feet do not slide.
-            let drawn_cycles = cycles_of(&drawn, pace_m_s * 4.0);
-            assert!((drawn_cycles - cycles_of(&true_size, pace_m_s)).abs() < 1e-5);
+            // A stride as much longer as the body covers the faster pace, so the feet do not slide.
+            let drawn_strides = strides_in_a_quarter_second(&drawn, role);
+            assert!(drawn_strides > 0.0, "{role:?}");
+            let true_strides = strides_in_a_quarter_second(&true_size, role);
+            assert!((drawn_strides - true_strides).abs() < 1e-5, "{role:?}");
         }
     }
 

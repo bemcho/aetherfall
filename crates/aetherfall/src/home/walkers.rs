@@ -348,6 +348,7 @@ mod tests {
 
     use af_home::{
         ledger::{Away, AwayReason},
+        save::{read_save, write_save},
         sim::HomeSim,
         testkit::{from_state, home, start_day1, state_of},
     };
@@ -706,26 +707,43 @@ mod tests {
         }
     }
 
-    /// Every street walker's drawn height, by id.
-    fn street_heights(app: &mut App) -> Vec<(u16, u32)> {
-        let mut heights: Vec<(u16, u32)> = street(app)
-            .into_iter()
-            .map(|(walker, _)| (walker.id.0, walker.height_m.to_bits()))
+    /// Every street and hall walker's drawn height, by id and kind.
+    fn walker_heights(app: &mut App) -> Vec<(bool, u16, u32)> {
+        let world = app.world_mut();
+        let mut heights: Vec<(bool, u16, u32)> = world
+            .query_filtered::<(&Walker, Has<StreetWalker>), AnyWalker>()
+            .iter(world)
+            .map(|(walker, on_street)| (on_street, walker.id.0, walker.height_m.to_bits()))
             .collect();
         heights.sort_unstable();
         heights
     }
 
-    /// A loaded save comes back to Home the same way: the street life follows from the walkers'
-    /// ids and the table alone.
+    /// Saves the Month to a file, reads it back and opens Home on it, as Load game does.
+    fn saved_and_reloaded(app: &App, scratch: &Scratch) -> App {
+        let sim = &app.world().resource::<HomeGame>().sim;
+        let path = scratch.0.join("save.ron");
+        write_save(&path, &sim.save()).unwrap();
+        let save = read_save(&path).unwrap();
+        let loaded = HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned()).unwrap();
+        let mut reloaded = home_app_mounting(loaded, add_walkers);
+        reloaded.update();
+        reloaded
+    }
+
     #[test]
-    fn a_walker_keeps_its_height_on_every_visit() {
+    fn every_walker_keeps_its_height_through_a_save_and_a_reload() {
+        let scratch = Scratch::new("walker-heights-reload");
         let mut app = day_one_app();
-        visit_again(&mut app);
-        let first = street_heights(&mut app);
-        assert!(!first.is_empty());
-        visit_again(&mut app);
-        assert_eq!(street_heights(&mut app), first);
+        set_speed(&mut app, HomeSpeed::One);
+        reach_tick(&mut app, 30);
+        let before = walker_heights(&mut app);
+        let on_street =
+            |heights: &[(bool, u16, u32)]| heights.iter().filter(|(is, ..)| *is).count();
+        assert!(on_street(&before) > 0 && on_street(&before) < before.len());
+
+        let mut reloaded = saved_and_reloaded(&app, &scratch);
+        assert_eq!(walker_heights(&mut reloaded), before);
     }
 
     #[test]

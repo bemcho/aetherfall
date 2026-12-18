@@ -292,8 +292,7 @@ impl Streets {
     pub fn off_lane_m(&self, at: Point) -> f32 {
         self.lanes
             .iter()
-            .flat_map(|lane| lane.path.windows(2))
-            .map(|leg| distance(at, nearest_on_leg(at, leg[0], leg[1])))
+            .map(|lane| off_path_m(&lane.path, at))
             .fold(f32::INFINITY, f32::min)
     }
 
@@ -661,6 +660,14 @@ impl Route {
         self.reached_m[self.reached_m.len() - 1]
     }
 
+    /// How far from the route's middle line the file `right_m` to its right ever is: the most at
+    /// its sharpest corner, where the mitre spreads the file.
+    #[cfg(test)]
+    pub fn farthest_off_middle_m(&self, right_m: f32) -> f32 {
+        let widest = self.rights.iter().map(|[east, south]| east.hypot(*south));
+        widest.fold(0.0, f32::max) * right_m
+    }
+
     /// The point `along_m` from the start and `right_m` to the right, and the way ahead there.
     pub fn at(&self, along_m: f32, right_m: f32) -> (Point, Point) {
         let along_m = along_m.clamp(0.0, self.length_m());
@@ -696,6 +703,13 @@ pub fn distance(a: Point, b: Point) -> f32 {
 /// The point `metres` from `from` on the way to `to`.
 fn towards(from: Point, to: Point, metres: f32) -> Point {
     between(from, to, metres / distance(from, to))
+}
+
+/// How far `at` is from the nearest point of `path`.
+pub fn off_path_m(path: &[Point], at: Point) -> f32 {
+    path.windows(2)
+        .map(|leg| distance(at, nearest_on_leg(at, leg[0], leg[1])))
+        .fold(f32::INFINITY, f32::min)
 }
 
 fn nearest_on_leg(at: Point, a: Point, b: Point) -> Point {
