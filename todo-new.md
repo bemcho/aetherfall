@@ -428,6 +428,15 @@ For each board, retain the named walk screenshot beside the matching [canvas sou
 
 - [ ] **[agent3]** **Move the whole-row height, the sign for more, the centred rows and the fixed top edge of Settings into `gt_settings`.** Then take the new template revision and delete `ui_theme/whole_rows.rs`. S. needs: the owner's yes to the look of `ui-settings-spacing`, and that branch in main.
 
+### Home at 720x400 after mock 11 gap batch B (agent3, 2026-12-18) · next: batch B2, the compact-mode rule
+
+Found by review 4 of `task/ui-gap-batch-b` `54e6a21f` (/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/launch-ui-gap-batch-b-attempt1-144407-gj9auv0b/result.md). All four are 720x400 only; 1280x720 was found clean. DF-orc-1 decided (2a5b8f20) to deliver batch B for 1280x720 and fix these in batch B2: below 560 logical px of height one large Home window at a time, the HUD rows under it hidden, notices drawn over it, the News row below the purse strip, and compact tests that assert a usable body.
+
+- [ ] **[agent3]** **Tender and Bench bodies collapse with a two-row tray and the hint.** `home/hud.rs` 1508–1524, `home/cards.rs` 1773–1843. S. The bottom reservation leaves Tender 182 px, less than its fixed header, footer and insets need, so its scrolling body gets 0 px and the seals cannot be reached; Bench keeps about 22 px. Steps: 720x400, day with two tray rows and the hint, open Tender. Done when the body keeps at least 44 px and its actions are reachable.
+- [ ] **[agent3]** **A refusal notice takes the tree wall below its 160 px viewport.** `home/hud.rs` 1398–1418, `home/tree_wall.rs` 523–548. S. A refusal adds about 37 px to the bottom reservation, leaving about 146 px, and the last row cannot be reached until the notice goes. Done when the viewport stays at least 160 px with a notice shown.
+- [ ] **[agent3]** **The News row covers the compact purse controls.** `home/news_panel.rs` 575–627, `home/hud.rs` 537–545. S. The News button and switch (x 126–594, y 53–97) overlap the purse strip (x 248–348, y 26–70) and take its clicks; closing the tree wall brings the overlap back. Done when no HUD control rect intersects another at 720x400.
+- [ ] **[agent3]** **Compact combined tests accept an unusable body.** `home/ui_toggle/windows.rs` 1547–1593. S. `check_footer` checks the frame and footer but not the visible body, so the Tender collapse passes. Done when every compact combination asserts a visible body of at least 44 px and reachable actions.
+
 ### Shared window placement · no owner lane yet
 
 - [ ] **[agent3]** **Low priority: smallest window size 720x400.** Window setup of the app. S. The game has no smallest window size, and in a lower window the lower part of a Settings page is cut off. Wanted: the window cannot be made smaller than 720x400. First look whether `gt_settings` should own it. Decided by DF-orc-1 on 2026-12-17 in place of scrolling for such windows.
