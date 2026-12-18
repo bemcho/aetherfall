@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     fn extract_none_for_empty_or_markup_only() {
-        for markup in ["", "<br/>", "&#x202e;unsafe", "&lt;b&gt;"] {
+        for markup in ["", "<br/>", "&#x202e;spoof", "&lt;b&gt;"] {
             assert_eq!(plain_extract(markup, 50), None);
         }
     }
