@@ -20,37 +20,53 @@ use super::{
 
 const LIST_CLEARANCE_PX: f32 = super::LIFT_PX + super::FOCUS_RING_PX + super::FOCUS_RING_OFFSET_PX;
 // The full Controls page has 20 bindings and Reset all, each 36 px high.
-const CONTROLS_HEIGHT_PX: f32 = 1226.0;
+const CONTROLS_HEIGHT_PX: f32 = 2. * (DIALOG_INSET_PX + super::SURFACE_BORDER_PX)
+    + TABS_PX
+    + 21. * BINDING_PX
+    + 22. * SECTION_GAP_PX
+    + ACTION_HEIGHT_PX
+    + BUTTONS_PX;
 const VALUE_PX: f32 = 38.0;
 const BINDING_PX: f32 = 36.0;
+const BUTTONS_PX: f32 = 2.0 * ACTION_HEIGHT_PX + dialogs::ACTION_GAP_PX;
 const TABS_PX: f32 = 32.0;
 
 #[derive(Resource, Clone, Copy, PartialEq)]
 struct Spacing {
+    scale: f32,
     window: f32,
     inset: f32,
     gap: f32,
 }
 
 impl Spacing {
-    fn new(window: f32) -> Self {
+    fn new(window: f32, scale: f32) -> Self {
         let (inset, gap) = if window >= 480.0 {
             (DIALOG_INSET_PX, SECTION_GAP_PX)
         } else {
             (SETTINGS_FONT_PX, ROW_GAP_PX)
         };
-        Self { window, inset, gap }
+        Self {
+            scale,
+            window,
+            inset,
+            gap,
+        }
     }
 
-    fn list_room(self) -> f32 {
-        let frame = 2.0 * (self.inset + super::SURFACE_BORDER_PX);
-        let fixed = TABS_PX + 2.0 * ACTION_HEIGHT_PX + 5.0 * self.gap;
-        self.window * 0.98 - frame - fixed
+    fn list_room(self, note: f32) -> f32 {
+        let frame = 2.0 * (DIALOG_INSET_PX + super::SURFACE_BORDER_PX);
+        self.window * 0.98 - frame - TABS_PX - 2.0 * self.gap - BUTTONS_PX - note
+    }
+
+    fn action_gap(self, room: f32, row: f32, count: usize) -> f32 {
+        let minimum = count as f32 * (row + self.gap) - self.gap;
+        (room - minimum).clamp(ACTION_HEIGHT_PX / 2., ACTION_HEIGHT_PX)
     }
 }
 
 pub(super) fn add(app: &mut App) {
-    app.insert_resource(Spacing::new(400.0));
+    app.insert_resource(Spacing::new(400.0, 1.));
     app.add_systems(
         PostUpdate,
         show_more_below
@@ -79,8 +95,11 @@ fn settings_spacing(
     mut spacing: ResMut<Spacing>,
 ) {
     let Ok(window) = windows.single() else { return };
-    let height = window.height() / scale.map_or(1.0, |scale| scale.0);
-    spacing.set_if_neq(Spacing::new(height));
+    let scale = scale.map_or(1.0, |scale| scale.0);
+    spacing.set_if_neq(Spacing::new(
+        window.height() / scale,
+        window.scale_factor() * scale,
+    ));
     if style.row_gap != spacing.gap {
         style.row_gap = spacing.gap;
     }
@@ -219,7 +238,7 @@ struct SettingsLayout<'w, 's> {
     nodes: Query<'w, 's, &'static mut Node>,
     fonts: Query<'w, 's, (Option<&'static Text>, &'static mut TextFont)>,
     transforms: Query<'w, 's, &'static UiTransform>,
-    heights: Query<'w, 's, &'static LineHeight>,
+    heights: Query<'w, 's, &'static mut LineHeight>,
 }
 
 fn layout_settings(
@@ -297,8 +316,8 @@ impl SettingsLayout<'_, '_> {
         let spacing = *self.spacing;
         let message = matches!(self.fonts.get(note), Ok((Some(text), _)) if !text.0.is_empty());
         let mut layout = frame.clone();
-        layout.padding = UiRect::all(px(spacing.inset));
-        layout.row_gap = px(if message { SETTINGS_FONT_PX } else { 0. });
+        layout.padding = UiRect::axes(px(spacing.inset), px(DIALOG_INSET_PX));
+        layout.row_gap = px(0);
         layout.align_self = AlignSelf::FlexStart;
         layout.top = px(((spacing.window - CONTROLS_HEIGHT_PX) / 2.0).max(spacing.window * 0.01));
         layout.max_height = percent(98);
@@ -306,57 +325,110 @@ impl SettingsLayout<'_, '_> {
         if column.row_gap != px(spacing.gap) {
             column.row_gap = px(spacing.gap);
         }
-        let note_height = if message {
-            SETTINGS_FONT_PX * (1.0 + 1.2)
+        let note_space = if message {
+            SETTINGS_FONT_PX + (1.2 * SETTINGS_FONT_PX).ceil()
         } else {
             0.
         };
-        self.fit_rows(body, spacing.list_room() - note_height);
+        let room = spacing.list_room(note_space);
+        let gap = if let [_, viewport, footer] = *self.parts(body) {
+            self.fit_rows(viewport, footer, room, note_space)
+        } else {
+            self.fixed_rows(body, room, note_space)
+        };
+        // The template owns the note as a sibling of the entire body.
+        if let Ok(mut line) = self.nodes.get_mut(note) {
+            let mut layout = line.clone();
+            layout.position_type = PositionType::Absolute;
+            layout.left = px(spacing.inset);
+            layout.right = px(spacing.inset);
+            layout.bottom = px(DIALOG_INSET_PX + BUTTONS_PX + gap);
+            line.set_if_neq(layout);
+        }
     }
 
-    fn fit_rows(&mut self, body: Entity, room: f32) {
-        let gap = self.spacing.gap;
-        let [_, viewport, footer] = *self.parts(body) else {
-            if let [.., apply, _] = *self.parts(body)
-                && let Ok(mut action) = self.nodes.get_mut(apply)
-                && action.margin.top != px(gap)
-            {
-                action.margin.top = px(gap);
-            }
-            return;
+    fn fixed_rows(&mut self, body: Entity, room: f32, note: f32) -> f32 {
+        let Ok(parts) = self.children.get(body) else {
+            return ACTION_HEIGHT_PX;
         };
+        let [_, rows @ .., apply, back] = &parts[..] else {
+            return ACTION_HEIGHT_PX;
+        };
+        let gap = self.spacing.gap;
+        let needed = rows.len() as f32 * (VALUE_PX + gap) - gap;
+        // Display has four fixed rows and no viewport at 720×400.
+        let (padding, height) = if needed + ACTION_HEIGHT_PX > room {
+            (
+                UiRect {
+                    top: px(2),
+                    bottom: px(2),
+                    ..super::SETTINGS_ROW_PADDING
+                },
+                VALUE_PX - 8.,
+            )
+        } else {
+            (super::SETTINGS_ROW_PADDING, VALUE_PX)
+        };
+        let actions = self.spacing.action_gap(room, height, rows.len());
+        for &row in rows {
+            if let Ok(mut node) = self.nodes.get_mut(row)
+                && node.padding != padding
+            {
+                node.padding = padding;
+            }
+        }
+        for (&button, space) in [(apply, actions + note), (back, dialogs::ACTION_GAP_PX)] {
+            if let Ok(mut node) = self.nodes.get_mut(button)
+                && node.margin.top != px(space - gap)
+            {
+                node.margin.top = px(space - gap);
+            }
+        }
+        actions
+    }
+
+    fn fit_rows(&mut self, viewport: Entity, footer: Entity, room: f32, note: f32) -> f32 {
+        let gap = self.spacing.gap;
         let [list] = *self.parts(viewport) else {
-            return;
+            return ACTION_HEIGHT_PX;
         };
         let Ok(rows) = self.children.get(list) else {
-            return;
+            return ACTION_HEIGHT_PX;
         };
-        let Some(&first) = rows.first() else { return };
+        let Some(&first) = rows.first() else {
+            return ACTION_HEIGHT_PX;
+        };
         let [_, _, group] = *self.parts(first) else {
-            return;
+            return ACTION_HEIGHT_PX;
         };
         let height = if self.parts(group).len() == 2 {
-            for &row in rows {
-                if let Ok(mut node) = self.nodes.get_mut(row)
-                    && node.min_height != px(BINDING_PX)
-                {
-                    node.min_height = px(BINDING_PX);
-                    node.height = px(BINDING_PX);
-                }
-            }
             BINDING_PX
         } else {
             VALUE_PX
         };
-        let fitted = whole_rows::fitting_height(std::iter::repeat_n(height, rows.len()), gap, room);
+        for &row in rows {
+            if let Ok(mut node) = self.nodes.get_mut(row)
+                && (node.height != px(height) || node.min_height != px(height))
+            {
+                node.height = px(height);
+                node.min_height = px(height);
+            }
+        }
+        let actions = self.spacing.action_gap(room, height, rows.len().min(3));
+        let fitted = whole_rows::fitting_height(
+            std::iter::repeat_n(height, rows.len()),
+            gap,
+            room - actions,
+        );
         let Ok([mut view, mut column, mut bar]) = self.nodes.get_many_mut([viewport, list, footer])
         else {
-            return;
+            return ACTION_HEIGHT_PX;
         };
         if view.height == Val::Auto {
-            self.commands
-                .entity(footer)
-                .with_child((whole_rows::more_below(-gap), SettingsSign(viewport)));
+            self.commands.entity(footer).with_child((
+                whole_rows::more_below(-actions / 2.),
+                SettingsSign(viewport),
+            ));
         }
         let pad = LIST_CLEARANCE_PX;
         let size = px(fitted.max(height) + 2.0 * pad);
@@ -366,8 +438,19 @@ impl SettingsLayout<'_, '_> {
             view.margin = UiRect::vertical(px(-pad));
             column.padding = UiRect::vertical(px(pad));
             bar.padding = UiRect::ZERO;
-            bar.margin.top = px(gap);
         }
+        let mut layout = bar.clone();
+        layout.margin.top = px(actions + note - gap);
+        layout.row_gap = px(dialogs::ACTION_GAP_PX);
+        bar.set_if_neq(layout);
+        if let Ok(children) = self.children.get(footer)
+            && let [_, _, sign] = &children[..]
+            && let Ok(mut node) = self.nodes.get_mut(*sign)
+            && node.top != whole_rows::sign_top(-actions / 2.)
+        {
+            node.top = whole_rows::sign_top(-actions / 2.);
+        }
+        actions
     }
 
     fn control_spacing(&mut self, body: Entity) {
@@ -426,12 +509,14 @@ impl SettingsLayout<'_, '_> {
         };
         let mut layout = panel_node.clone();
         dialogs::apply_panel_size(&mut layout);
+        layout.padding.top =
+            px(super::FirstLine::Countdown.scaled_top(dialogs::PANEL_INSET_PX, self.spacing.scale));
         layout.align_self = AlignSelf::Auto;
         layout.top = Val::Auto;
         layout.height = Val::Auto;
         layout.max_height = Val::Auto;
         layout.flex_direction = FlexDirection::ColumnReverse;
-        layout.row_gap = px(dialogs::ACTIONS_TOP_PX);
+        layout.row_gap = px(ACTION_HEIGHT_PX);
         panel_node.set_if_neq(layout);
         let mut layout = dialogs::action_group();
         layout.min_height = body_node.min_height;
@@ -439,14 +524,27 @@ impl SettingsLayout<'_, '_> {
         if tabs_node.display != Display::None {
             tabs_node.display = Display::None;
         }
-        if self.heights.get(note).ok() != Some(&dialogs::BODY_LINE_HEIGHT) {
-            self.commands.entity(note).insert(dialogs::BODY_LINE_HEIGHT);
+        if let Ok(mut line) = self.nodes.get_mut(note)
+            && line.position_type == PositionType::Absolute
+        {
+            line.position_type = PositionType::Relative;
+            line.left = Val::Auto;
+            line.right = Val::Auto;
+            line.bottom = Val::Auto;
         }
-        for label in std::iter::once(note).chain(self.children.iter_descendants(note)) {
-            if let Ok((_, mut font)) = self.fonts.get_mut(label)
-                && font.font_size != FontSize::Px(dialogs::BODY_PX)
+        self.style_note(note, dialogs::BODY_PX, dialogs::BODY_LINE_HEIGHT);
+    }
+
+    fn style_note(&mut self, note: Entity, size: f32, height: LineHeight) {
+        // draw_note replaces the spans in Update whenever the displayed second changes.
+        for part in std::iter::once(note).chain(self.children.iter_descendants(note)) {
+            if let Ok((_, mut font)) = self.fonts.get_mut(part)
+                && font.font_size != FontSize::Px(size)
             {
-                font.font_size = FontSize::Px(dialogs::BODY_PX);
+                font.font_size = FontSize::Px(size);
+            }
+            if let Ok(mut line) = self.heights.get_mut(part) {
+                line.set_if_neq(height);
             }
         }
     }
@@ -464,10 +562,7 @@ impl SettingsLayout<'_, '_> {
             min_height: body_node.min_height,
             ..default()
         };
-        if let Ok((_, mut font)) = self.fonts.get_mut(note) {
-            font.font_size = FontSize::Px(self.style.font_size);
-        }
-        self.commands.entity(note).insert(LineHeight::default());
+        self.style_note(note, self.style.font_size, LineHeight::default());
     }
 }
 

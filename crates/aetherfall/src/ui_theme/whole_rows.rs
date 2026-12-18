@@ -35,6 +35,10 @@ pub(crate) fn lies_below(view: &ComputedNode) -> bool {
 #[derive(Component)]
 pub(crate) struct MoreBelow;
 
+pub(super) fn sign_top(center_y: f32) -> Val {
+    px(center_y - 3.0)
+}
+
 pub(crate) fn more_below(center_y: f32) -> impl Bundle {
     let stroke = |left, angle| {
         (
@@ -57,7 +61,7 @@ pub(crate) fn more_below(center_y: f32) -> impl Bundle {
             position_type: PositionType::Absolute,
             left: percent(50),
             margin: UiRect::left(px(-5)),
-            top: px(center_y - 3.0),
+            top: sign_top(center_y),
             width: px(10),
             height: px(6),
             ..default()
