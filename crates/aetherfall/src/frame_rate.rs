@@ -7,12 +7,15 @@ use crate::{
 };
 
 const FONT_PX: f32 = 12.0;
+const MARGIN_PX: f32 = 8.0;
 const LINE_PX: f32 = 13.0;
+const GAP_PX: f32 = 4.0;
+pub(crate) const BELOW_READOUT_PX: f32 = MARGIN_PX + LINE_PX + GAP_PX;
 
 pub(crate) fn add_frame_rate(app: &mut App, flags: &Flags) {
     app.add_plugins(FrameRatePlugin {
         corner: FrameRateCorner::TopRight,
-        margin: 1.0,
+        margin: MARGIN_PX,
         font_size: FONT_PX,
         color: UiTheme::SECONDARY_TEXT,
         visible: !flags.agent_playtest || flags.show_frame_rate,
@@ -39,18 +42,20 @@ mod tests {
         home::live_home_app,
         tests::{Scratch, app},
         widgets::ui_fixtures::{
-            SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen, window_named,
+            SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen, resize_view,
+            window_named,
         },
     };
     use bevy::ui_widgets::ButtonPlugin;
 
     #[test]
-    fn one_mono_readout_fits_above_the_board_at_1280_by_720() {
+    fn one_mono_readout_fits_above_the_board_at_both_resolutions() {
         let scratch = Scratch::new("frame-rate");
+        let mut screen = Entity::PLACEHOLDER;
         let mut game = live_home_app(&scratch, |app| {
             add_ui_layout(app);
             app.add_plugins(ButtonPlugin);
-            open_the_screen(app);
+            screen = open_the_screen(app);
         });
         load_theme_fonts(&mut game);
         // Twelve 50 ms frames cross the template's first sampling window.
@@ -74,12 +79,18 @@ mod tests {
         );
         assert!(!world.get::<Text>(readout).unwrap().is_empty());
 
-        let line = rect_on_screen(&game, readout);
-        let panel = rect_on_screen(&game, board);
-        assert!(!line.is_empty() && !panel.is_empty());
-        assert_eq!(line.min.y, 1.);
-        assert_eq!(line.max.x, SCREEN.x as f32 - 1.);
-        assert!(line.max.y < panel.min.y, "{line:?} above {panel:?}");
+        for size in [SCREEN, UVec2::new(1920, 1080)] {
+            resize_view(&mut game, screen, size, 1.0);
+            let line = rect_on_screen(&game, readout);
+            let panel = rect_on_screen(&game, board);
+            assert!(!line.is_empty() && !panel.is_empty());
+            assert_eq!(line.min.y, 8.0);
+            assert_eq!(line.max.x, size.x as f32 - 8.0);
+            assert!(
+                panel.min.y - line.max.y >= 4.0,
+                "{size:?}: {line:?} above {panel:?}"
+            );
+        }
     }
 
     #[test]

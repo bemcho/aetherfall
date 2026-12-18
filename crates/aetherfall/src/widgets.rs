@@ -80,7 +80,9 @@ pub fn panel(corner: Corner) -> impl Bundle {
             node.top = margin;
             node.padding = UiRect::axes(margin, Val::Px(10.0));
         }
-        Corner::TopRight => (node.right, node.top) = (margin, margin),
+        Corner::TopRight => {
+            (node.right, node.top) = (margin, Val::Px(crate::frame_rate::BELOW_READOUT_PX))
+        }
         Corner::BottomRight => (node.right, node.bottom) = (margin, margin),
         Corner::Left => (node.left, node.top) = (margin, Val::Px(DOCKET_TOP_PX)),
         Corner::TopCentre | Corner::AboveStrip => {
@@ -1383,7 +1385,7 @@ mod tests {
             assert!(panel.contains::<BoxShadow>());
             match corner {
                 TopLeft => assert_eq!((node.left, node.top), (margin, margin)),
-                TopRight => assert_eq!((node.right, node.top), (margin, margin)),
+                TopRight => assert_eq!((node.right, node.top), (margin, Val::Px(25.0))),
                 BottomRight => assert_eq!((node.right, node.bottom), (margin, margin)),
                 Left => assert_eq!((node.left, node.top), (margin, Val::Px(92.0))),
                 TopCentre | AboveStrip => {

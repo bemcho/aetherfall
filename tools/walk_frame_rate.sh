@@ -44,7 +44,7 @@ def readout(path):
     frame = Image.open(path).convert("RGB")
     if frame.size != (1920, 1080):
         raise SystemExit(f"unexpected picture size {frame.size} in {path}")
-    corner = frame.crop((1792, 0, 1920, 16))
+    corner = frame.crop((1784, 8, 1912, 24))
     corner.save(path.with_stem(path.stem + "-corner"))
 
     # Sample the solid part of the secondary text, ignoring the scene behind it.
