@@ -2049,11 +2049,21 @@ mod tests {
     }
 
     #[test]
-    fn forced_reduce_motion_and_muted_cues() {
-        let scratch = Scratch::new("agent-silent");
-        let mut app = ui_app(&scratch, &["--reduce-motion", "--no-sound"], true);
+    fn reduce_motion_forces_motion_reduction_but_keeps_cues_audible() {
+        let scratch = Scratch::new("reduced-motion-cues");
+        let mut app = ui_app(&scratch, &["--reduce-motion"], true);
         let reduce = app.world().resource::<ReduceMotion>();
         assert!(reduce.forced && reduce.on());
+        let b = button(&mut app, 0.0);
+        rest_on(&mut app, Some(b));
+        assert_eq!(players(&mut app).len(), 1);
+    }
+
+    #[test]
+    fn no_sound_mutes_cues_without_forcing_reduced_motion() {
+        let scratch = Scratch::new("silent-cues");
+        let mut app = ui_app(&scratch, &["--no-sound"], true);
+        assert!(!app.world().resource::<ReduceMotion>().forced);
         assert!(app.world().contains_resource::<Assets<AudioSource>>());
         let b = button(&mut app, 0.0);
         rest_on(&mut app, Some(b));

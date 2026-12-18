@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # Saved games walk (save, load and delete from Pause). pwq verify supplies the playtest binary. Three
 # runs, at 1920x1080, 1280x720 and 720x400, each continue a scratch copy of the staged save board_day8

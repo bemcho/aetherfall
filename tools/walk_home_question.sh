@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M16 question walk and reload (R103c, M16 Task 13 Step 6). pwq verify supplies the playtest
 # binaries. Both runs play on af_cards' test_pack() until M15 Task 16 ships cards (M15 N6).

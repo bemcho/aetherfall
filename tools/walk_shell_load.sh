@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # B037 M3R T7. Calibrate the live takes before adding them to verify.
 set -eu

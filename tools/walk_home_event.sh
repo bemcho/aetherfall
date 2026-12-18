@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M17 event walk (R118, M17 Task 5). pwq verify supplies the playtest binary. Two runs, at 1280x720
 # and at 720x400, each continue a scratch copy of the staged save say_people_win (day 16, the Say

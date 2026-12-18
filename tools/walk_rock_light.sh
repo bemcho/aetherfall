@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # Opt in from grouped DF integration verify with sh tools/walk_rock_light.sh.
 # Inspect shadows, highlights and label contrast by eye in the retained frames.

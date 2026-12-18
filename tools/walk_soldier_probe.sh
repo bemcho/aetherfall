@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M3R Task 1. Run each soldier probe trial once per round and keep its evidence.
 set -uo pipefail

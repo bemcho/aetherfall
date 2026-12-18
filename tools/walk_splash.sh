@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$PWQ_TREE/tools/walk_flags.sh"
 # Exercise the real hold and fade, including the saved Reduce Motion setting.
 walk_omit_flag --reduce-motion

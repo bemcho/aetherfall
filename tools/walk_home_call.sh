@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M12 Call walk, the Home part (R066, M12 Task 15). pwq verify supplies the playtest binaries.
 # A new Month from day 1 to the Weighing gate: the script assigns Long Count, the walker files

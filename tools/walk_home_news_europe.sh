@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M22 news sources walk (R113, M22 Task 9 Step 1). pwq verify supplies the playtest binaries.
 # A new Month opens on one staged cache of World and European feeds. The walk changes "Science news

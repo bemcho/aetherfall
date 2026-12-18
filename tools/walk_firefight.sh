@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M3 acceptance walk. pwq verify supplies the existing playtest binaries.
 # For tracer review, queue this script with --contact-zoom 200 or --contact-zoom 1500.

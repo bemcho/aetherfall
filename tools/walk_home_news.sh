@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M22 news digest walk (R113, M22 Task 9 Step 1). pwq verify supplies the playtest binaries.
 # A new Month opens on a staged World digest: the panel opens by itself on the first Home visit,

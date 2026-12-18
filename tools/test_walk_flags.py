@@ -26,6 +26,18 @@ class WalkFlagsTests(unittest.TestCase):
             output = subprocess.check_output(["bash", FLAGS, *args], text=True)
             self.assertEqual(output.splitlines(), expected)
 
+    def test_only_adapters_switch_to_bash_before_any_other_command(self):
+        self.assertNotRegex(FLAGS.read_text(), r"\bexec\b")
+        for script in TOOLS.glob("*.sh"):
+            source = script.read_text()
+            if "walk_flags.sh" not in source:
+                continue
+            with self.subTest(script=script.name):
+                self.assertEqual(source.splitlines()[:2], [
+                    "#!/usr/bin/env bash",
+                    '[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"',
+                ])
+
     def test_every_walk_uses_shared_flags(self):
         for script in TOOLS.glob("walk_*.sh"):
             if script == FLAGS:

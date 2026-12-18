@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$PWQ_TREE/tools/walk_flags.sh"
 walk_omit_flag --reduce-motion
 # Standalone grouped DF verify walk for the ordinary Rock City preview.

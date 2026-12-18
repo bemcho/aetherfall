@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$PWQ_TREE/tools/walk_flags.sh"
 walk_omit_flag --reduce-motion
 # Opt-in grouped DF verify command: sh "$PWQ_TREE/tools/walk_dialog_motion.sh"

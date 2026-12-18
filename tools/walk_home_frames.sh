@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # Home frame-time walk. pwq verify supplies the playtest binary. A new Month runs at 1920x1080 with
 # vsync off, since vsync would hide every change below 16.7 ms, and is seen from the opening view,

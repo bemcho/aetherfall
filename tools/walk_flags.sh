@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# pwq also invokes adapters with sh. Restart the caller in Bash for arrays.
-if [ -z "${BASH_VERSION:-}" ]; then
-    exec bash "$0" "$@"
-fi
-
 # Keep pictures stable across frame rates, pointer positions and capture times.
 # Skip the splash hold and mute audio during unattended runs.
 walk_still_flags=(--no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound)

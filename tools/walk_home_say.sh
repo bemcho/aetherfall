@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M13 Say walk and reload (R080, M13 Task 14). pwq verify supplies the playtest binary.
 # Loads a scratch copy of the staged save say_people_win (day 16, the Say waiting, clock paused),

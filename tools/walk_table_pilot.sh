@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # Run the same grouped DF verify command on the grey and dressed revisions.
 set -eu
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M11 board walk (R051, M11 Task 12). pwq verify supplies the playtest binary.
 # Replays the staged save board_day8.log and shoots the HUD on day 8, the alert Tab flies to,

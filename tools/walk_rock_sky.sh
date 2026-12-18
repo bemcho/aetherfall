@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 walk_omit_flag --reduce-motion
 # Opt in from grouped DF integration verify with sh tools/walk_rock_sky.sh.

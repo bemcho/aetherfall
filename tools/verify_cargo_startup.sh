@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # U019 startup on private Xvfb with seeded windowed 1920x1080 settings.
 #   pwq test -- --cargo-startup

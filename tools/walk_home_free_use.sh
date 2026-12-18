@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M14 free-use and close walk, and the closed reload (R090, M14 Task 10). pwq verify supplies the
 # playtest binary. The first run readies a use in both Bench halls (R-HALL, owner decision

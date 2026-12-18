@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # In grouped DF integration verify, add this as its own run and walk_groups
 # entry after the queued build. Use a revision carrying the verified Weigh
 # House banners (integration baseline 44de5b6a7748f51ca0d98d727d1edd5143aa5905).
