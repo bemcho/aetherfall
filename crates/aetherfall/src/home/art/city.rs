@@ -12,7 +12,7 @@
 //! from battle does), and the old city is hidden only while the new one is complete: a part that
 //! goes missing (running out of graphics memory drops parts) brings the old city back at once.
 //!
-//! The check hashes about 250 MB, which is CPU work as much as reading: it runs on the compute pool,
+//! The check hashes about 300 MB, which is CPU work as much as reading: it runs on the compute pool,
 //! so the loads of the asset server on the IO pool do not wait behind it.
 //!
 //! `gt_stream` names a model by a `&'static str`, so each part's path is leaked once per run.
