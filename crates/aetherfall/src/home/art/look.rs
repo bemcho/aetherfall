@@ -109,7 +109,7 @@ type DaylightLooks<'w, 's> = Query<
     With<CityLook>,
 >;
 
-pub(super) fn add(app: &mut App) {
+pub(in crate::home) fn add(app: &mut App) {
     app.add_systems(
         Update,
         (carry_the_look_in_rock_city, follow_the_daylight)
