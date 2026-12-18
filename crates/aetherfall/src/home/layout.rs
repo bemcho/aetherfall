@@ -97,6 +97,8 @@ pub struct TableLayout {
     pub use_props: BTreeMap<String, Place>,
     pub event_places: BTreeMap<String, Place>,
     pub covenant_props: BTreeMap<String, CovenantPropLayout>,
+    /// How far a prop's label stands over the prop's foot.
+    pub prop_label_height_m: i32,
     pub notice_board: NoticeBoardLayout,
     pub town_anchors: TownAnchors,
     pub walkers: WalkerRules,
@@ -308,6 +310,8 @@ pub struct VaultLayout {
     /// Where the Tender cards hang, in ledger order: metres east, south and up from the Vault's
     /// foot centre (V2 L1523, M12 Task 10).
     pub card_offsets: [[i32; 3]; 2],
+    /// The door box in the south face: width, depth and height.
+    pub door_size_m: [i32; 3],
 }
 
 /// The Cradle's box rigs and its door (Addition A23). Its footprint stays
@@ -433,16 +437,27 @@ impl TableLayout {
         self.root_height_m() + box_.foot_cm as f32 / 100.0
     }
 
+    /// The altitude of the roof of `box_`.
+    pub fn roof_alt_m(&self, box_: &PlaceBox) -> f32 {
+        let [_, _, height] = box_.size_m;
+        self.foot_alt_m(box_) + height as f32
+    }
+
+    /// The altitude of the name label of `box_`.
+    pub fn label_alt_m(&self, box_: &PlaceBox) -> f32 {
+        self.roof_alt_m(box_) + box_.label_cm as f32 / 100.0
+    }
+
     /// The roofs of the Places and the window boxes. Whatever needs the city's height reads it here.
     pub fn roofs(&self) -> impl Iterator<Item = Roof> {
         let places = self
             .places
             .iter()
             .map(|box_| (box_.centre_m, box_.size_m, self.foot_alt_m(box_)));
-        let windows = self
-            .window_boxes
-            .iter()
-            .map(|&centre_m| (centre_m, self.window_box_size_m, self.root_height_m()));
+        let windows = self.window_boxes.iter().map(|&centre_m| {
+            let foot_alt_m = self.ground_height_m(centre_m.map(|metres| metres as f32));
+            (centre_m, self.window_box_size_m, foot_alt_m)
+        });
         places
             .chain(windows)
             .map(|(centre_m, [width, depth, height], foot_alt_m)| Roof {
@@ -604,6 +619,7 @@ impl TableLayout {
             return Err(table_error("vault.light.colour", "expected #RRGGBB"));
         }
         self.vault.validate_cards()?;
+        self.vault.validate_door()?;
         self.cradle.validate(self.place_box(Place::Cradle))?;
         self.tally_wall
             .validate(self.place_box(Place::TallyWall), self.deck.top_alt_m)?;
@@ -891,6 +907,7 @@ impl TableLayout {
     /// Every slice use has a prop that stands on the deck, and the notice board stands there too.
     fn validate_covenant_props(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
         validate_ids("covenant_props", &self.covenant_props, &USE_IDS)?;
+        require_positive(&[("prop_label_height_m", self.prop_label_height_m)])?;
         for (id, prop) in &self.covenant_props {
             self.validate_covenant_prop(&format!("covenant_props[{id}]"), prop, deck)?;
         }
@@ -1018,6 +1035,16 @@ impl VaultLayout {
             return Err(table_error(
                 "vault.card_offsets",
                 "the two cards must hang apart",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_door(&self) -> Result<(), TableLayoutError> {
+        if self.door_size_m.iter().any(|&size| size <= 0) {
+            return Err(table_error(
+                "vault.door_size_m",
+                "dimensions must be positive",
             ));
         }
         Ok(())
@@ -1403,6 +1430,61 @@ mod tests {
         let wall = table.place_box(Place::TallyWall);
         assert_eq!(table.foot_alt_m(wall), 1_610.0);
         assert_eq!(wall.label_cm, 250);
+    }
+
+    #[test]
+    fn a_raised_place_lifts_its_roof_and_its_label_stands_over_the_roof() {
+        let raised = PlaceBox {
+            place: Place::Vault,
+            centre_m: [0, 0],
+            size_m: [60, 50, 20],
+            foot_cm: 1_000,
+            label_cm: 250,
+        };
+        let table = builtin_table();
+        assert_eq!(table.roof_alt_m(&raised), 1_630.0);
+        assert_eq!(table.label_alt_m(&raised), 1_632.5);
+    }
+
+    #[test]
+    fn a_window_box_has_its_roof_over_the_street_it_stands_on() {
+        let mut table = builtin_table();
+        let first_window = table.window_boxes[0];
+        table.street_grid = Some(StreetGrid::new(first_window, 1, &[Some(7.5)]).unwrap());
+        let window_roofs: Vec<[f32; 2]> = table
+            .roofs()
+            .skip(table.places.len())
+            .map(|roof| [roof.foot_alt_m, roof.alt_m])
+            .collect();
+        assert_eq!(window_roofs[0], [1_607.5, 1_617.5]);
+        assert_eq!(window_roofs[1], [1_600.0, 1_610.0]);
+    }
+
+    #[test]
+    fn the_vault_door_and_the_prop_label_height_come_from_the_table() {
+        let table = builtin_table();
+        assert_eq!(table.vault.door_size_m, [10, 1, 14]);
+        assert_eq!(table.prop_label_height_m, 70);
+        for (original, replacement, field) in [
+            (
+                "door_size_m: (10, 1, 14)",
+                "door_size_m: (10, 0, 14)",
+                "vault.door_size_m",
+            ),
+            (
+                "prop_label_height_m: 70",
+                "prop_label_height_m: 0",
+                "prop_label_height_m",
+            ),
+        ] {
+            let error = parse_table(&TABLE_RON.replacen(original, replacement, 1))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.starts_with(&format!("table.ron: {field}:")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -2337,7 +2419,7 @@ mod tests {
                 "child_cm: (0, 140)",
                 "heights.child_cm",
             ),
-            ("dog_cm: (30, 80)", "dog_cm: (80, 30)", "heights.dog_cm"),
+            ("dog_cm: (30, 60)", "dog_cm: (60, 30)", "heights.dog_cm"),
             (
                 "(250, 250, 180, 170, 100, 50)",
                 "(250, 250, 180, 170, 100, 51)",

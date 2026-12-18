@@ -76,6 +76,9 @@ pub(crate) fn picture_pending(world: &mut World) -> Vec<&'static str> {
     if surface::pending(world) {
         pending.push("city surfaces");
     }
+    if super::walkers::actors::pending(world) {
+        pending.push("residents");
+    }
     if sky::painting_pending(world) {
         pending.push("sky");
     }

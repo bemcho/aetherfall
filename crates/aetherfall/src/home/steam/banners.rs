@@ -39,7 +39,7 @@ impl Banners {
         let hall = layout.place_box(Place::WeighHouse);
         let [east, south] = hall.centre_m.map(|value| value as f32);
         let [width, depth, height] = hall.size_m.map(|value| value as f32);
-        let mount_y = layout.deck.top_alt_m as f32 + 0.90 * height;
+        let mount_y = layout.foot_alt_m(hall) + 0.90 * height;
         let mount_z = south + 0.5 * depth + 1.5;
         let material = materials.add(StandardMaterial {
             double_sided: true,
@@ -273,6 +273,23 @@ mod tests {
             let bottom = &cloth[cloth.len() - ACROSS.len()..];
             assert!((bottom[ACROSS.len() / 2][1] + 37.0).abs() < 1e-5);
             assert!(bottom[0][1] > bottom[ACROSS.len() / 2][1]);
+        }
+    }
+
+    #[test]
+    fn a_raised_weigh_house_takes_its_banners_along() {
+        let scratch = Scratch::new("preview-banner-raised");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        for place in &mut app.world_mut().resource_mut::<HomeLook>().table.places {
+            place.foot_cm = 1_000;
+        }
+        app.update();
+
+        let world = app.world_mut();
+        let ids: [Entity; 2] = banner_ids(world).try_into().unwrap();
+        for id in ids {
+            // 90% up the 40 m house, whose foot is 10 m over the root.
+            assert_eq!(world.get::<Transform>(id).unwrap().translation.y, 1_646.0);
         }
     }
 

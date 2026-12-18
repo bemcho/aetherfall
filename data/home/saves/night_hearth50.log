@@ -1,0 +1,12 @@
+aetherfall-home-log 1 data=efc65d1f5393ddd3 pack=sha256:2f554eda7b99c60fe75f3689c13d1085b4dfdf906ba4b1f5960dfba0698270ac
+(age_seed:1,fast_from_start:false)
+(tick:1,action:Dismiss(StartCard))
+(tick:1,action:Assign(bench:0,job:Research(discovery:"PLA-2c")))
+(tick:2341,action:FileTender(area:People))
+(tick:3361,action:GoToWeighing)
+(tick:3600,action:RecordWeighing((winner:Some(Tidewardens),reason:CommandCore,end_tick:10,standing:(tidewardens:600,ironcrown:300),anchors_destroyed:(tidewardens:0,ironcrown:2),hands_lost:(tidewardens:1,ironcrown:3),aether_at_bell:(tidewardens:180,ironcrown:120))))
+(tick:3601,action:Dismiss(Say))
+(tick:3602,action:Assign(bench:0,job:ReadyUse(use_id:"PLA-2c.Planet")))
+(tick:3603,action:PlaceShelf(plot:0))
+(tick:3603,action:PlaceShelf(plot:1))
+(tick:4321,action:AnswerEvent(id:"proof-hall-failure",choice:"pay",bench:None,project:None))

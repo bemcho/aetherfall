@@ -6,6 +6,9 @@ The code of Aetherfall is under the [MIT License](LICENSE). This file covers the
 assets instead: the models, textures, pictures, icons, music and
 sounds under `assets/`.
 
+This includes the original [Rock City residents](assets/models/residents/SOURCES.md)
+and their animations.
+
 ## What you may do
 
 - Download and copy the assets together with the game, to play it, build it

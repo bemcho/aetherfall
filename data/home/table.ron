@@ -69,6 +69,9 @@
         light: (colour: "#FFD9A0", range_m: 60), // M11 Task 6
         // Metres east, south and up from the Vault's foot centre, one per Tender in ledger order.
         card_offsets: ((0, 0, 56), (0, 0, 38)), // V2 L1523 both Tender cards hang here, the first on top; grey-box, M12 Task 10
+        // The door box in the middle of the south face, half its depth inside the wall: width, depth, height. It
+        // must stay narrower than the sealed case that stands before it, so their sides never share a plane.
+        door_size_m: (10, 1, 14),
     ),
     // The Cradle's box rigs on a grid inside its footprint, and its door in whole map metres, on
     // the footprint's south edge, where the call banner hangs.
@@ -107,6 +110,9 @@
         "PLA-2c.Planet": FallowTrim(raised: 3, step_m: 20, number_at: WatchStair), // V2 L1546 three impostors, L3425 the number on the Watch Stair; step_m grey-box, M13 Task 12
         "PLA-2c.Science": SeasonTables(over: 0), // V2 L3426 over Bench 1's hall; C9
     },
+    // How far a prop's label stands over the prop's foot: above the label of a hall's ring, which floats 30 m
+    // (ring.height_m) over a 24 m hall roof.
+    prop_label_height_m: 70,
     notice_board: (at: (-45, -60)), // V2 L1547 a notice board on the Table; grey-box spot west of the Weigh House, M13 Task 12
     // Where the town's life gathers, in Table metres (LIFE-04).
     // Each door will be
@@ -131,7 +137,7 @@
                 tall_cm: (250, 300),       // owner: 3 to 5 of the 200 street people are this tall; hall crews never are. Door clearance awaits the asset lead's check
                 tall_pm: 46,               // gives 4 of the 200: heights follow from the walkers' ids, so 34 to 48 give 3 or 4 and 49 gives 6
                 child_cm: (90, 140),
-                dog_cm: (30, 80),          // at the shoulder
+                dog_cm: (30, 60),          // at the shoulder; owner 2026-12-18: dogs 30 to 60 cm
             ),
             household_size_pm: (250, 250, 180, 170, 100, 50), // 1 to 6 people
             group_size_pm: (300, 300, 190, 130, 80),          // 1 to 5 people travelling together
