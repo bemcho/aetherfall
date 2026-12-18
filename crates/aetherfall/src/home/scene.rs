@@ -19,6 +19,7 @@ use bevy::{
     color::Srgba,
     light::NotShadowCaster,
     prelude::*,
+    shape::Aabb3d,
     ui_widgets::{Activate, Button},
 };
 
@@ -115,9 +116,6 @@ const CASE_SEAL_RADIUS_M: f32 = 6.0;
 const CASE_STRIP_M: Vec3 = Vec3::new(6.0, 5.0, CASE_RELIEF_M);
 const CASE_STRIP_EAST_M: f32 = (CASE_INNER_BAND_EAST_M + CASE_END_BAND_EAST_M) * 0.5;
 const CASE_STRIP_ABOVE_DECK_M: f32 = 9.0;
-// A click lands on the deck behind the raised point it was aimed at; from the opening view the
-// case's outer top edge lands almost 2 m outside its footprint.
-const CASE_PICK_MARGIN_M: f32 = 2.0;
 // M12 Task 9: a filed Tender carries the case from Bench 1's hall to the Vault door in 2 s.
 const CASE_MOVE: Duration = Duration::from_secs(2);
 
@@ -662,11 +660,11 @@ pub(super) fn case_point(table: &TableLayout, spot: CaseSpot) -> Vec3 {
     ground_point(table, at_m)
 }
 
-/// Whether a click at a Table point (east, south) is on the case standing at Bench 1's hall.
-pub(super) fn on_the_case_at_the_hall(table: &TableLayout, (east, south): (f32, f32)) -> bool {
-    let centre = case_point(table, CaseSpot::BenchHall);
-    (east - centre.x).abs() <= CASE_SIZE_M.x * 0.5 + CASE_PICK_MARGIN_M
-        && (south - centre.z).abs() <= CASE_SIZE_M.z * 0.5 + CASE_PICK_MARGIN_M
+/// The box of the case standing at Bench 1's hall, from the ground it stands on to its lid.
+pub(super) fn case_bounds_at_the_hall(table: &TableLayout) -> Aabb3d {
+    let half = CASE_SIZE_M * 0.5;
+    let centre = case_point(table, CaseSpot::BenchHall) + Vec3::Y * half.y;
+    Aabb3d::new(centre, half)
 }
 
 /// Places the sealed case from the ledger in `HomeSystems::Sync`, and moves it after a filing.
@@ -1674,8 +1672,7 @@ mod tests {
         home_app_mounting,
         hud::{HomeHud, StackRowButton, add_hud},
         hud_model::hud_model,
-        layout::{builtin_table, table_orbit},
-        pick::table_point,
+        layout::builtin_table,
     };
     use super::*;
     use crate::{
@@ -2736,41 +2733,28 @@ mod tests {
     }
 
     #[test]
-    fn the_pick_bounds_cover_the_footprint_edges_of_the_case_and_end_just_past_them() {
-        let table = builtin_table();
-        let centre = case_point(&table, CaseSpot::BenchHall);
-        let on_case = |east: f32, south: f32| {
-            on_the_case_at_the_hall(&table, (centre.x + east, centre.z + south))
-        };
-        let half = CASE_SIZE_M * 0.5;
-        for (east, south) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
-            assert!(on_case(east * half.x, south * half.z));
-            assert!(!on_case(east * (half.x + 3.0), 0.0));
-            assert!(!on_case(0.0, south * (half.z + 3.0)));
-        }
-    }
-
-    #[test]
-    fn a_click_on_any_visible_corner_of_the_case_from_the_opening_view_picks_it() {
-        let table = builtin_table();
-        let deck_top = table.deck.top_alt_m as f32;
-        let eye = Vec3::from(table_orbit(&table).eye());
-        let centre = case_point(&table, CaseSpot::BenchHall);
-        let hall = table.place_box(Place::BenchHall(BenchId(0)));
-        let hall_face = map_point(hall.centre_m, deck_top).z + box_size(hall.size_m).z * 0.5;
-        let half = CASE_SIZE_M * 0.5;
-        for east in [centre.x - half.x, centre.x + half.x] {
-            for south in [hall_face, centre.z + half.z] {
-                for altitude in [deck_top, deck_top + CASE_SIZE_M.y] {
-                    let corner = Vec3::new(east, altitude, south);
-                    let click = table_point(eye.into(), (corner - eye).into(), deck_top).unwrap();
-                    assert!(
-                        on_the_case_at_the_hall(&table, click),
-                        "{corner} picks {click:?}"
-                    );
-                }
-            }
-        }
+    fn the_case_box_is_the_box_its_drawn_parts_fill_at_the_hall() {
+        let mut app = props_app(tender_open());
+        let (min, max) = case_parts(&mut app)
+            .into_iter()
+            .map(|(_, min, max)| (min, max))
+            .reduce(|(min, max), (part_min, part_max)| (min.min(part_min), max.max(part_max)))
+            .unwrap();
+        let world = app.world_mut();
+        let at = world
+            .query_filtered::<&Transform, With<SealedCase>>()
+            .single(world)
+            .unwrap()
+            .translation;
+        let bounds = case_bounds_at_the_hall(&world.resource::<HomeLook>().table);
+        assert!(
+            Vec3::from(bounds.min).abs_diff_eq(at + min, 0.01),
+            "{bounds:?}"
+        );
+        assert!(
+            Vec3::from(bounds.max).abs_diff_eq(at + max, 0.01),
+            "{bounds:?}"
+        );
     }
 
     fn ring_visibility(app: &mut App) -> Visibility {

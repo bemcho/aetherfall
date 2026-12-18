@@ -1,7 +1,12 @@
 //! Ray and footprint queries, selection, and Stop actions for the Table.
 
 use af_home::{command::HomeAction, ids::BenchId};
-use bevy::prelude::Resource;
+#[cfg(test)]
+use bevy::math::{Dir3, Vec3};
+use bevy::{
+    prelude::Resource,
+    shape::{Aabb3d, Ray3d, RayCast3d},
+};
 
 use super::layout::{Place, TableLayout};
 
@@ -21,9 +26,10 @@ pub struct HomeSelection {
 }
 
 impl HomeSelection {
-    /// Apply a primary gesture. `project_at` gives the Table point under a screen point at an
-    /// altitude, and each Place is asked for at the altitude of its own foot.
-    /// A missed click clears selection. An incomplete drag projection leaves it intact.
+    /// Apply a primary gesture. `ray_at` gives the ray from the eye through a screen point.
+    /// A click selects the Place whose box that ray enters first; a drag lays its corners on the
+    /// Table at the altitude of each hall's foot. A missed click clears selection. An incomplete
+    /// drag projection leaves it intact.
     pub fn apply_gesture(
         &mut self,
         layout: &TableLayout,
@@ -31,14 +37,14 @@ impl HomeSelection {
         release: (f32, f32),
         replaying: bool,
         consumed: bool,
-        mut project_at: impl FnMut((f32, f32), f32) -> Option<(f32, f32)>,
+        mut ray_at: impl FnMut((f32, f32)) -> Option<Ray3d>,
     ) {
         if replaying || consumed {
             return;
         }
 
         if is_click(press, release) {
-            self.place = place_under_pointer(layout, |alt_m| project_at(release, alt_m));
+            self.place = ray_at(release).and_then(|ray| place_under_ray(layout, ray));
             self.benches.clear();
             if let Some(Place::BenchHall(bench)) = self.place {
                 self.benches.push(bench);
@@ -46,9 +52,10 @@ impl HomeSelection {
             return;
         }
 
-        let screen_corners = [press, (release.0, press.1), release, (press.0, release.1)];
+        let corner_rays =
+            [press, (release.0, press.1), release, (press.0, release.1)].map(&mut ray_at);
         let corners_at = |alt_m| {
-            let [a, b, c, d] = screen_corners.map(|corner| project_at(corner, alt_m));
+            let [a, b, c, d] = corner_rays.map(|ray| table_point_on_ray(ray?, alt_m));
             Some([a?, b?, c?, d?])
         };
         if let Some(benches) = benches_in_box(layout, corners_at) {
@@ -90,22 +97,61 @@ pub fn table_point(origin: [f32; 3], dir: [f32; 3], alt_m: f32) -> Option<(f32, 
     (hit.0.is_finite() && hit.1.is_finite()).then_some(hit)
 }
 
-/// The Place whose footprint is under the pointer at the altitude of its own foot. `point_at`
-/// gives the Table point under the pointer at an altitude. Where the pointer passes over one Place
-/// to a lower one, it meets the higher one first.
-pub fn place_under_pointer(
-    layout: &TableLayout,
-    mut point_at: impl FnMut(f32) -> Option<(f32, f32)>,
-) -> Option<Place> {
-    layout
-        .places
-        .iter()
-        .filter(|box_| {
-            point_at(layout.foot_alt_m(box_)).and_then(|point| place_at(layout, point))
-                == Some(box_.place)
-        })
-        .max_by_key(|box_| box_.foot_cm)
-        .map(|box_| box_.place)
+fn table_point_on_ray(ray: Ray3d, alt_m: f32) -> Option<(f32, f32)> {
+    table_point(ray.origin.to_array(), ray.direction.to_array(), alt_m)
+}
+
+/// What a box along the pointer's ray stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Solid {
+    /// The sealed case Long Count's proof leaves at Bench 1's hall.
+    SealedCase,
+    Place(Place),
+    /// An ordinary house: it hides what stands behind it and is no Place.
+    House,
+}
+
+impl Solid {
+    /// Where the ray enters two boxes at once, as on a shared wall, the lower rank wins: the case
+    /// before the hall it stands at, a hall before any other Place, a Place before a house.
+    fn tie_rank(self) -> u8 {
+        match self {
+            Self::SealedCase => 0,
+            Self::Place(Place::BenchHall(_)) => 1,
+            Self::Place(_) => 2,
+            Self::House => 3,
+        }
+    }
+}
+
+/// The boxes of the Places and the houses, from each foot to each roof.
+pub fn table_solids(layout: &TableLayout) -> impl Iterator<Item = (Solid, Aabb3d)> {
+    layout.roofs().map(|roof| {
+        let solid = roof.place.map_or(Solid::House, Solid::Place);
+        (solid, roof.bounds())
+    })
+}
+
+/// The solid whose box `ray` enters first. A ray that starts inside a box enters it at once.
+pub fn solid_under(ray: Ray3d, solids: impl IntoIterator<Item = (Solid, Aabb3d)>) -> Option<Solid> {
+    let cast = RayCast3d::from_ray(ray, f32::INFINITY);
+    let entries = solids
+        .into_iter()
+        .enumerate()
+        .filter_map(|(order, (solid, bounds))| {
+            let distance = cast.aabb_intersection_at(&bounds)?;
+            Some(((solid.tie_rank(), order, solid), distance))
+        });
+    gt_select::pick(entries).map(|(.., solid)| solid)
+}
+
+/// The Place whose box the ray from the eye through the pointer enters first. A house in front of
+/// a Place takes the click, and nothing is selected.
+pub fn place_under_ray(layout: &TableLayout, ray: Ray3d) -> Option<Place> {
+    match solid_under(ray, table_solids(layout))? {
+        Solid::Place(place) => Some(place),
+        Solid::SealedCase | Solid::House => None,
+    }
 }
 
 /// The Benches whose hall centres lie in a drag box, in layout order. `corners_at` lays the box's
@@ -127,7 +173,9 @@ fn benches_in_box(
     Some(benches)
 }
 
-/// Pick a footprint including its edges. Halls take precedence, with ties in layout order.
+/// Pick a footprint including its edges. Halls take precedence, with ties in layout order. Only
+/// the Watch Stair's staged click rule (`watch.rs`) still picks by footprint.
+#[cfg(test)]
 pub fn place_at(layout: &TableLayout, (x, y): (f32, f32)) -> Option<Place> {
     layout
         .places
@@ -174,17 +222,33 @@ pub fn places_in_box(layout: &TableLayout, corners: [(f32, f32); 4]) -> Vec<Plac
         .collect()
 }
 
+/// A ray from straight above a Table point (east, south).
+#[cfg(test)]
+pub(super) fn straight_down((east, south): (f32, f32)) -> Ray3d {
+    Ray3d::new(Vec3::new(east, 2_000.0, south), Dir3::NEG_Y)
+}
+
+/// The ray from `eye` through `target`.
+#[cfg(test)]
+pub(super) fn ray_toward(eye: Vec3, target: Vec3) -> Ray3d {
+    let direction = Dir3::new(target - eye).expect("the target is not the eye");
+    Ray3d::new(eye, direction)
+}
+
 #[cfg(test)]
 mod tests {
     use af_home::{command::HomeAction, ids::BenchId};
+    use bevy::math::Vec3;
 
     use super::{
-        HomeSelection, is_click, place_at, place_under_pointer, places_in_box, table_point,
+        HomeSelection, is_click, place_at, place_under_ray, places_in_box, ray_toward,
+        straight_down, table_point, table_point_on_ray,
     };
     use crate::home::layout::{Place, TableLayout, builtin_table};
 
     impl HomeSelection {
-        /// A gesture whose screen points lie over the same Table points at every altitude.
+        /// A gesture whose screen points are seen from straight above the Table points `project`
+        /// gives.
         fn select_gesture(
             &mut self,
             layout: &TableLayout,
@@ -194,8 +258,8 @@ mod tests {
             consumed: bool,
             mut project: impl FnMut((f32, f32)) -> Option<(f32, f32)>,
         ) {
-            self.apply_gesture(layout, press, release, replaying, consumed, |point, _| {
-                project(point)
+            self.apply_gesture(layout, press, release, replaying, consumed, |point| {
+                project(point).map(straight_down)
             });
         }
     }
@@ -210,35 +274,113 @@ mod tests {
         layout
     }
 
+    // The Weigh House's box reaches from 20 m west to 100 m east, from 100 m to 20 m north and from
+    // 1,600 m to 1,640 m up.
+
     #[test]
-    fn a_click_on_a_place_raised_by_10_m_hits_it_where_the_flat_deck_would_miss_it() {
-        let raised = table_with_raised(&[Place::Vault]);
-        let flat = builtin_table();
-        // Seen from the south at 45 degrees. The Vault reaches from 205 m to 255 m south.
-        let place_seen = |layout: &TableLayout, south_at_1600_m: f32| {
-            let origin = [-330.0, 1_700.0, south_at_1600_m + 100.0];
-            place_under_pointer(layout, |alt_m| {
-                table_point(origin, [0.0, -1.0, -1.0], alt_m)
-            })
-        };
-        assert_eq!(place_seen(&raised, 200.0), Some(Place::Vault));
-        assert_eq!(place_seen(&flat, 200.0), None);
-        assert_eq!(place_seen(&raised, 250.0), None);
-        assert_eq!(place_seen(&flat, 250.0), Some(Place::Vault));
+    fn a_click_on_a_roof_selects_its_building() {
+        let layout = builtin_table();
+        let ray = straight_down((40.0, -60.0));
+        assert_eq!(place_under_ray(&layout, ray), Some(Place::WeighHouse));
     }
 
     #[test]
-    fn the_pointer_meets_a_raised_place_before_the_lower_one_behind_it() {
-        let hall = Place::BenchHall(BenchId(0));
-        let point_at = |alt_m| table_point([-18.0, 1_611.0, 303.0], [0.0, -1.0, -33.0], alt_m);
-        assert_eq!(point_at(1_610.0), Some((-18.0, 270.0)));
-        assert_eq!(point_at(1_600.0), Some((-18.0, -60.0)));
+    fn a_click_high_on_a_wall_selects_its_building_not_the_ground_far_behind_it() {
+        let layout = builtin_table();
+        // A shallow ray meets the south wall 4 m below the roof and the deck 360 m further north.
+        let ray = ray_toward(
+            Vec3::new(40.0, 1_646.0, 80.0),
+            Vec3::new(40.0, 1_636.0, -20.0),
+        );
+        let ground = table_point_on_ray(ray, 1_600.0).unwrap();
+        assert!(ground.1 < -370.0, "{ground:?}");
+        assert_eq!(place_at(&layout, ground), None);
+        assert_eq!(place_under_ray(&layout, ray), Some(Place::WeighHouse));
+    }
+
+    #[test]
+    fn a_click_on_the_foot_of_a_wall_selects_its_building_and_half_a_metre_before_it_nothing() {
+        let layout = builtin_table();
+        let eye = Vec3::new(40.0, 1_700.0, 80.0);
+        let at_the_foot = ray_toward(eye, Vec3::new(40.0, 1_600.0, -20.0));
+        let before_the_foot = ray_toward(eye, Vec3::new(40.0, 1_600.0, -19.5));
         assert_eq!(
-            place_under_pointer(&builtin_table(), point_at),
+            place_under_ray(&layout, at_the_foot),
             Some(Place::WeighHouse)
         );
+        assert_eq!(place_under_ray(&layout, before_the_foot), None);
+    }
+
+    #[test]
+    fn of_two_buildings_on_the_ray_the_nearer_one_takes_the_click() {
+        let layout = builtin_table();
+        // A level ray at 1,610 m through both halls, 270 m south.
+        let from_east = ray_toward(
+            Vec3::new(400.0, 1_610.0, 270.0),
+            Vec3::new(0.0, 1_610.0, 270.0),
+        );
+        let from_west = ray_toward(
+            Vec3::new(-400.0, 1_610.0, 270.0),
+            Vec3::new(0.0, 1_610.0, 270.0),
+        );
         assert_eq!(
-            place_under_pointer(&table_with_raised(&[hall]), point_at),
+            place_under_ray(&layout, from_east),
+            Some(Place::BenchHall(BenchId(1)))
+        );
+        assert_eq!(
+            place_under_ray(&layout, from_west),
+            Some(Place::BenchHall(BenchId(0)))
+        );
+    }
+
+    #[test]
+    fn a_house_in_front_of_a_place_takes_the_click_and_selects_nothing() {
+        let layout = builtin_table();
+        // The 10 m house at (-180, 160) stands south of the 30 m Tally Wall at (-180, 40).
+        let level = |altitude| {
+            ray_toward(
+                Vec3::new(-180.0, altitude, 300.0),
+                Vec3::new(-180.0, altitude, 0.0),
+            )
+        };
+        assert_eq!(place_under_ray(&layout, level(1_605.0)), None);
+        assert_eq!(
+            place_under_ray(&layout, level(1_615.0)),
+            Some(Place::TallyWall)
+        );
+    }
+
+    #[test]
+    fn from_40_m_beside_the_weigh_house_a_click_on_its_wall_selects_it() {
+        let layout = builtin_table();
+        // 40 m east of the east wall, level with the middle of the house, looking north along the
+        // wall: the house's south-east foot lies behind the eye.
+        let eye = Vec3::new(140.0, 1_620.0, -60.0);
+        let on_the_wall = Vec3::new(100.0, 1_630.0, -99.0);
+        let look = on_the_wall - eye;
+        assert!(look.dot(Vec3::new(100.0, 1_600.0, -20.0) - eye) < 0.0);
+        assert_eq!(
+            place_under_ray(&layout, ray_toward(eye, on_the_wall)),
+            Some(Place::WeighHouse)
+        );
+        let past_the_corner = Vec3::new(100.0, 1_630.0, -101.0);
+        assert_eq!(
+            place_under_ray(&layout, ray_toward(eye, past_the_corner)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_place_raised_by_10_m_is_hit_at_its_real_height() {
+        let hall = Place::BenchHall(BenchId(0));
+        // A level ray from the south at 1,630 m, over the flat hall's roof at 1,624 m.
+        let ray = ray_toward(
+            Vec3::new(-60.0, 1_630.0, 400.0),
+            Vec3::new(-60.0, 1_630.0, 0.0),
+        );
+        assert_eq!(place_under_ray(&builtin_table(), ray), None);
+        assert_eq!(
+            place_under_ray(&table_with_raised(&[hall]), ray),
             Some(hall)
         );
     }
@@ -246,8 +388,8 @@ mod tests {
     #[test]
     fn a_drag_box_takes_each_hall_at_its_own_height() {
         let halls = [BenchId(0), BenchId(1)];
-        // Screen points are the Table points at 1,600 m. Seen from the south at 45 degrees, they
-        // lie 10 m further south at 1,610 m. Both hall centres are 270 m south.
+        // Seen from the south at 45 degrees, a screen point (east, south) lies over that Table
+        // point at 1,600 m and 10 m further south at 1,610 m. Both hall centres are 270 m south.
         let boxed = |layout: &TableLayout, [north, south]: [f32; 2]| {
             let mut selection = HomeSelection::default();
             selection.apply_gesture(
@@ -256,7 +398,10 @@ mod tests {
                 (200.0, south),
                 false,
                 false,
-                |(east, south), alt_m| Some((east, south + alt_m - 1_600.0)),
+                |(east, south)| {
+                    let eye = Vec3::new(east, 1_700.0, south + 100.0);
+                    Some(ray_toward(eye, Vec3::new(east, 1_600.0, south)))
+                },
             );
             selection.benches
         };

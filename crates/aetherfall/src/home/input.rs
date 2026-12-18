@@ -29,8 +29,8 @@ use super::{
     hud::enter_begins,
     hud_alerts::SELECTION_WINDOW,
     layout::{Place, TableLayout},
-    pick::{HomeSelection, is_click, place_under_pointer, table_point},
-    scene::{on_the_case_at_the_hall, show_armed_plots, show_selected_halls},
+    pick::{HomeSelection, Solid, is_click, place_under_ray, solid_under, table_solids},
+    scene::{case_bounds_at_the_hall, show_armed_plots, show_selected_halls},
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
 };
@@ -286,8 +286,10 @@ fn open_tender_card_on_click(
     let Ok((camera, eye)) = cameras.single() else {
         return;
     };
-    let point_at = |alt_m| table_point_under(camera, eye, click, alt_m);
-    if click_opens_the_tender_card(&look.table, point_at, &game.sim.ledger().prompts) {
+    let Some(ray) = ray_under(camera, eye, click) else {
+        return;
+    };
+    if click_opens_the_tender_card(&look.table, ray, &game.sim.ledger().prompts) {
         opens.write(OpenTenderCard);
         gesture.spent = true;
     }
@@ -368,9 +370,7 @@ fn select_on_release(
         release.into(),
         replay.is_some(),
         gesture.spent,
-        |point, alt_m| {
-            view.and_then(|(camera, eye)| table_point_under(camera, eye, point.into(), alt_m))
-        },
+        |point| view.and_then(|(camera, eye)| ray_under(camera, eye, point.into())),
     );
     if !gesture.spent && *selection != HomeSelection::default() {
         commands.trigger(OpenInFull(SELECTION_WINDOW));
@@ -450,9 +450,7 @@ pub fn place_under(
     cursor: Vec2,
     layout: &TableLayout,
 ) -> Option<Place> {
-    place_under_pointer(layout, |alt_m| {
-        table_point_under(camera, camera_tf, cursor, alt_m)
-    })
+    place_under_ray(layout, ray_under(camera, camera_tf, cursor)?)
 }
 
 /// The Plot under a screen point, if a Plot is the place there.
@@ -468,15 +466,9 @@ fn plot_under(
     }
 }
 
-/// The Table point (east, south) under a screen point at an altitude.
-fn table_point_under(
-    camera: &Camera,
-    camera_tf: &GlobalTransform,
-    cursor: Vec2,
-    alt_m: f32,
-) -> Option<(f32, f32)> {
-    let ray = camera.viewport_to_world(camera_tf, cursor).ok()?;
-    table_point(ray.origin.to_array(), ray.direction.to_array(), alt_m)
+/// The ray from the eye through a screen point.
+fn ray_under(camera: &Camera, camera_tf: &GlobalTransform, cursor: Vec2) -> Option<Ray3d> {
+    camera.viewport_to_world(camera_tf, cursor).ok()
 }
 
 fn spawn_drag_box(mut commands: Commands) {
@@ -518,19 +510,15 @@ fn draw_drag_box(
     node.border = UiRect::all(Val::Px(1.0 / scale));
 }
 
-/// Whether a click opens the Tender card. `point_at` gives the Table point under the click at an
-/// altitude; the Vault is asked for at its foot and the case at the ground it stands on.
-fn click_opens_the_tender_card(
-    table: &TableLayout,
-    point_at: impl Fn(f32) -> Option<(f32, f32)>,
-    prompts: &[Prompt],
-) -> bool {
+/// Whether a click opens the Tender card: whether the ray from the eye through the click enters
+/// the Vault or the case at Bench 1's hall before any other box.
+fn click_opens_the_tender_card(table: &TableLayout, ray: Ray3d, prompts: &[Prompt]) -> bool {
     if !prompts.contains(&Prompt::Tender) {
         return false;
     }
-    let case_alt_m = table.ground_height_m(table.case_centre_m().map(|metres| metres as f32));
-    place_under_pointer(table, &point_at) == Some(Place::Vault)
-        || point_at(case_alt_m).is_some_and(|point| on_the_case_at_the_hall(table, point))
+    let case = (Solid::SealedCase, case_bounds_at_the_hall(table));
+    let first = solid_under(ray, table_solids(table).chain([case]));
+    matches!(first, Some(Solid::SealedCase | Solid::Place(Place::Vault)))
 }
 
 /// Gives the test app a 1280 x 720 primary window and the home camera a viewport, which the
@@ -604,8 +592,10 @@ mod tests {
             ground::StreetGrid,
             home_app_with,
             hud::HomeNotice,
-            layout::builtin_table,
-            live_home_app, reach_tick,
+            layout::{builtin_table, table_orbit},
+            live_home_app,
+            pick::{ray_toward, straight_down},
+            reach_tick,
             scene::{CaseSpot, HallView, PLACE_GREY, PlotOutline, SELECTED_HALL, case_point},
             tree_wall::TreeCard,
             ui_toggle::fixtures::{Showing, put_away, showing},
@@ -1359,18 +1349,44 @@ mod tests {
         );
     }
 
-    /// A click that lies over the same Table point at every altitude.
+    /// A click from straight above a Table point (east, south).
     fn opens_the_tender_card(table: &TableLayout, point: (f32, f32), prompts: &[Prompt]) -> bool {
-        click_opens_the_tender_card(table, |_| Some(point), prompts)
+        click_opens_the_tender_card(table, straight_down(point), prompts)
     }
 
     #[test]
-    fn a_click_on_the_case_or_the_vault_raised_by_10_m_opens_the_tender_card() {
-        // Over `target` at 1,610 m, and 100 m south of it at 1,600 m.
-        let opens = |table: &TableLayout, target: [i32; 2]| {
-            let [east, south] = target.map(|metres| metres as f32);
-            let point_at = |alt_m: f32| Some((east, south + (1_610.0 - alt_m) * 10.0));
-            click_opens_the_tender_card(table, point_at, &[Prompt::Tender])
+    fn a_click_just_inside_each_visible_corner_of_the_case_from_the_opening_view_opens_the_card() {
+        let table = builtin_table();
+        let eye = Vec3::from(table_orbit(&table).eye());
+        let case = case_bounds_at_the_hall(&table);
+        let [min, max] = [case.min, case.max].map(Vec3::from);
+        // The north half of the case stands inside the hall: its visible part starts at the
+        // hall's south face.
+        let hall = table.place_box(Place::BenchHall(BenchId(0)));
+        let hall_face = (hall.centre_m[1] * 2 + hall.size_m[1]) as f32 * 0.5;
+        let inside = 0.5;
+        for east in [min.x + inside, max.x - inside] {
+            for south in [hall_face + inside, max.z - inside] {
+                for altitude in [min.y + inside, max.y - inside] {
+                    let corner = Vec3::new(east, altitude, south);
+                    let ray = ray_toward(eye, corner);
+                    assert!(
+                        click_opens_the_tender_card(&table, ray, &[Prompt::Tender]),
+                        "{corner}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn in_a_made_up_city_the_case_and_the_vault_raised_by_10_m_take_a_click_over_their_old_roofs() {
+        // A level ray from the south at 1,623 m: over the flat case's lid (1,618 m) and the flat
+        // Vault's roof (1,620 m); the flat hall behind the case (1,624 m) takes it there.
+        let opens = |table: &TableLayout, [east, south]: [i32; 2]| {
+            let eye = Vec3::new(east as f32, 1_623.0, south as f32 + 200.0);
+            let ray = ray_toward(eye, eye - Vec3::Z);
+            click_opens_the_tender_card(table, ray, &[Prompt::Tender])
         };
         let mut table = builtin_table();
         let case = table.case_centre_m();
@@ -1393,8 +1409,9 @@ mod tests {
         let table = builtin_table();
         let [vault_east, vault_south] = table.place_box(Place::Vault).centre_m;
         let vault = (vault_east as f32, vault_south as f32);
+        // The south half of the case, which stands in front of the hall.
         let case = case_point(&table, CaseSpot::BenchHall);
-        let case = (case.x, case.z);
+        let case = (case.x, case.z + 7.5);
         let [hall_east, hall_south] = table
             .place_box(Place::BenchHall(af_home::ids::BenchId(1)))
             .centre_m;
