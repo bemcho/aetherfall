@@ -10,7 +10,9 @@ import unittest
 
 
 TOOLS = Path(__file__).resolve().parent
-CITY_SHOTS = ("city-opening", "city-222m", "city-40m", "city-2400m", "city-orbit")
+CITY_SHOTS = (
+    "city-opening", "city-222m", "city-40m", "city-2400m", "city-2400m-districts-off", "city-orbit",
+)
 PREVIEW_SHOTS = ("city-preview",)
 MISSING_SHOTS = ("old-city",)
 SHOWN = "New Rock City shown: 190 parts"
@@ -71,6 +73,13 @@ def capture(name, index):
     with Image.new("RGB", size) as frame:
         if not (mode == "blank" and name.endswith("40m")):
             frame.putpixel((10, 10), (1 if mode == "duplicate" else index, 200, 30))
+        # The district blocks: flat grey, 60,000 pixels. F2 takes them away.
+        blocks_shown = {
+            "city-2400m": mode != "no-blocks",
+            "city-2400m-districts-off": mode == "districts-stay",
+        }
+        if blocks_shown.get(name):
+            frame.paste((51, 51, 51), (100, 100, 400, 300))
         frame.save(path)
     newer(path, index - 1 if mode == "stale" and name.endswith("40m") else index)
 
@@ -192,6 +201,8 @@ class NewRockCityWalkTest(unittest.TestCase):
                 "scroll:9", "sleep:1", "shot:city-40m",
                 "scroll:-36", "sleep:1", "at:640:360", "drag:2:-30:-14:0.5", "at:640:360",
                 "sleep:1", "shot:city-2400m",
+                "key:F2:0.2", "sleep:1", "shot:city-2400m-districts-off",
+                "key:F2:0.2", "sleep:1",
                 "drag:3:280:0:0.8", "sleep:1", "shot:city-orbit",
             ],
         )
@@ -260,6 +271,18 @@ class NewRockCityWalkTest(unittest.TestCase):
             ("duplicate", "Duplicate new Rock City screenshots"),
             ("render-error", "failed to compile shader"),
             ("error-level", "something broke"),
+        ):
+            with self.subTest(mode=mode):
+                for old in self.base.glob("walk-city-*"):
+                    subprocess.run(["rm", "-rf", str(old)], check=True)
+                run = self.run_walk(mode)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
+
+    def test_fails_unless_f2_took_the_district_blocks_away(self):
+        for mode, diagnostic in (
+            ("no-blocks", "The district blocks are not in the 2,400 m picture"),
+            ("districts-stay", "F2 did not take the district blocks away"),
         ):
             with self.subTest(mode=mode):
                 for old in self.base.glob("walk-city-*"):

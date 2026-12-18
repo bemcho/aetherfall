@@ -36,6 +36,7 @@ mod audio;
 pub mod cards;
 pub mod covenant_scene;
 mod crowd;
+mod districts;
 pub mod ground;
 pub mod layout;
 mod light;
@@ -116,11 +117,11 @@ use self::{
 #[cfg(test)]
 use crate::tests::Scratch;
 
-const TO_BATTLE: &str = "F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+const TO_BATTLE: &str = "F2 Districts · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 // The Home clock owns the light in live Home play, so F4 is Rock City's alone.
 const LIVE_TO_BATTLE: &str =
-    "F1 Hide UI · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
-const PREVIEW_TO_HOME: &str = "F3 Back to live Home · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
+    "F1 Hide UI · F2 Districts · F3 Rock City · F6 Sky · F7 Home · F8 Science Bench · F9 Battle";
+const PREVIEW_TO_HOME: &str = "F2 Districts · F3 Back to live Home · F4 Light · F6 Sky · F7 Home · F8 Science Bench · F9 Battle\nRight drag to orbit · Wheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "F9 for Rock City";
 const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
@@ -202,14 +203,15 @@ pub struct HomeScene;
 
 /// Registers the Table scene, the sealed case, the hall rings and labels, the Trial kite, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
-/// walkers, the F1 key that hides the windows and the schedules used by Home systems. Live Home play
-/// also mounts the clock-driven daylight, the HUD, the start card's Enter key and, where it writes
-/// its save, the player's save slots.
+/// walkers, the F1 key that hides the windows, the F2 key that hides the district blocks and the
+/// schedules used by Home systems. Live Home play also mounts the clock-driven daylight, the HUD,
+/// the start card's Enter key and, where it writes its save, the player's save slots.
 pub fn add_home(app: &mut App, flags: &Flags) {
     let mode = HomeMode::of(flags);
     driver::add_driver(app, flags);
     escape::add_escape(app);
     ui_toggle::add_ui_toggle(app);
+    districts::add_districts(app);
     art::registration::add(app, flags.data.as_deref());
     cards::add_cards(app);
     event_cards::add_event_cards(app);
