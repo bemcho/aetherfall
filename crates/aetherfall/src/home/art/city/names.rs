@@ -423,11 +423,11 @@ mod tests {
     #[test]
     fn the_plots_stand_in_one_column_west_of_their_courts_above_the_root() {
         let places = places_over_the_made_up_city();
-        let rows = NameRows::builtin();
+        // No clearance: the default 10 m would lift each name off the court's rows it stands level with.
         for (text, south) in [("places.plot_1", -254.0), ("places.plot_2", -198.0)] {
             assert_eq!(
                 point_of(&places, text),
-                Vec3::new(-366.0, ROOT_M + 1.6 + clearance_of(&rows, text), south),
+                Vec3::new(-366.0, ROOT_M + 1.6, south),
                 "{text}"
             );
         }
@@ -820,7 +820,7 @@ mod tests {
         for hint in [TO_BATTLE, PREVIEW_TO_HOME] {
             let first_line = hint.lines().next().unwrap();
             assert!(
-                first_line.contains(" · L Names"),
+                first_line.split(" · ").any(|entry| entry == "L Names"),
                 "`L Names` is on line 1, where the F7 and F8 windows do not cover it: {hint}"
             );
         }

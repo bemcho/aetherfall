@@ -8,9 +8,10 @@ screen rows and fewer rows of the other court than of its own.
 
 The model is the layout model of the place names (the camera of the opening: focus (0, 1600, 200),
 970 m, pitch 60 degrees, yaw 0, vertical field of view 45 degrees; a chip stands above its anchor).
-The anchors are read from data/home/city_names.ron, so a changed row is measured, not remembered.
-The chip widths are those measured on the batch 5 pictures (verify 487517b7). The model is good to
-about 2 px.
+The anchors, with the default clearance applied as the game applies it, are read from
+data/home/city_names.ron, so a changed row is measured, not remembered. The model is good to about
+2 px. Nothing in pwq.json runs the tools/test_*.py files; run it by hand:
+python3 -B tools/test_city_plot_rows.py
 """
 
 import math
@@ -22,7 +23,6 @@ ROOT = Path(__file__).resolve().parent.parent
 CITY_ROOT_M = 1600.0
 VIEW_PX = (1280, 720)
 CHIP_HEIGHT_PX = 24
-CHIP_WIDTH_PX = {"places.plot_1": 52, "places.plot_2": 56}
 COURT_GROUND_M = 1.6
 COURTS_M = {  # east0, east1, south0, south1
     "places.plot_1": (-337.0, -281.0, -290.0, -250.0),
@@ -67,19 +67,39 @@ def opening_camera():
     return project
 
 
-def plot_anchor_m(text):
-    rows = (ROOT / "data/home/city_names.ron").read_text(encoding="utf-8")
-    row = next(line for line in rows.splitlines() if f'text: "{text}"' in line)
-    court = re.search(r"Court\(east: (-?[\d.]+), south: (-?[\d.]+), ground_m: (-?[\d.]+)\)", row)
-    assert court, row
-    clearance = re.search(r"clearance_m: Some\((-?[\d.]+)\)", row)
-    east, south, ground = (float(v) for v in court.groups())
-    return east, CITY_ROOT_M + ground + (float(clearance.group(1)) if clearance else 0.0), south
+def plot_anchors_m(ron_text):
+    """`text` -> (east, up, south) of each Court row, the default clearance applied as the game does."""
+    default = float(re.search(r"default_clearance_m:\s*(-?[\d.]+)", ron_text).group(1))
+    anchors = {}
+    for row in ron_text.splitlines():
+        text = re.search(r'text: "([^"]+)"', row)
+        court = re.search(r"Court\(east: (-?[\d.]+), south: (-?[\d.]+), ground_m: (-?[\d.]+)\)", row)
+        if not (text and court) or row.lstrip().startswith("//"):
+            continue
+        clearance = re.search(r"clearance_m: Some\((-?[\d.]+)\)", row)
+        east, south, ground = (float(v) for v in court.groups())
+        anchors[text.group(1)] = (east, CITY_ROOT_M + ground + (float(clearance.group(1)) if clearance else default), south)
+    return anchors
 
 
-def chip_rows_px(project, text):
+def current_ron():
+    return (ROOT / "data/home/city_names.ron").read_text(encoding="utf-8")
+
+
+# The two Plot rows of e35f9aa, as that file had them: Plot 1 explicit +28 m, Plot 2 with the default.
+RON_OF_E35F9AA = """(
+    default_clearance_m: 10.0,
+    names: [
+        (text: "places.plot_1", anchor: Court(east: -366.0, south: -270.0, ground_m: 1.6), clearance_m: Some(28.0)),
+        (text: "places.plot_2", anchor: Court(east: -366.0, south: -228.0, ground_m: 1.6)),
+    ],
+)
+"""
+
+
+def chip_rows_px(project, anchor):
     """The chip stands above its anchor, as `project_anchors` places it."""
-    _, anchor_y = project(*plot_anchor_m(text))
+    anchor_y = project(*anchor)[1]
     return anchor_y - CHIP_HEIGHT_PX, anchor_y
 
 
@@ -93,8 +113,27 @@ def overlap_px(a, b):
     return max(0.0, min(a[1], b[1]) - max(a[0], b[0]))
 
 
-def rows_overlap_of(chip_rows, project, text):
-    return overlap_px(chip_rows, court_rows_px(project, text))
+def levelness_problems(project, ron_text):
+    """Each way a Plot chip of `ron_text` is not level with its own court; empty when all are."""
+    anchors = plot_anchors_m(ron_text)
+    other = {"places.plot_1": "places.plot_2", "places.plot_2": "places.plot_1"}
+    problems = []
+    for text in COURTS_M:
+        chip = chip_rows_px(project, anchors[text])
+        court = court_rows_px(project, text)
+        own = overlap_px(chip, court)
+        foreign = overlap_px(chip, court_rows_px(project, other[text]))
+        if own < (court[1] - court[0]) / 2:
+            problems.append(
+                f"{text}: chip rows {chip[0]:.0f}-{chip[1]:.0f} cover {own:.1f} px of its court's "
+                f"rows {court[0]:.0f}-{court[1]:.0f}, less than half"
+            )
+        if foreign >= own:
+            problems.append(
+                f"{text}: chip rows {chip[0]:.0f}-{chip[1]:.0f} cover {foreign:.1f} px of the other "
+                f"court's rows, as many as its own ({own:.1f}): a player reads it one court off"
+            )
+    return problems
 
 
 class PlotNamesAreLevelWithTheirCourts(unittest.TestCase):
@@ -109,38 +148,39 @@ class PlotNamesAreLevelWithTheirCourts(unittest.TestCase):
             self.assertAlmostEqual(rows[1], bottom, delta=1.5, msg=text)
 
     def test_each_plot_chip_covers_at_least_half_of_its_own_court_and_more_than_the_others(self):
-        other = {"places.plot_1": "places.plot_2", "places.plot_2": "places.plot_1"}
-        for text in COURTS_M:
-            chip = chip_rows_px(self.project, text)
-            court = court_rows_px(self.project, text)
-            own = rows_overlap_of(chip, self.project, text)
-            foreign = rows_overlap_of(chip, self.project, other[text])
-            self.assertGreaterEqual(
-                own, (court[1] - court[0]) / 2,
-                f"{text}: chip rows {chip[0]:.0f}-{chip[1]:.0f} cover {own:.1f} px of its court's "
-                f"rows {court[0]:.0f}-{court[1]:.0f}, less than half",
-            )
-            self.assertLess(
-                foreign, own,
-                f"{text}: chip rows {chip[0]:.0f}-{chip[1]:.0f} cover {foreign:.1f} px of the other "
-                f"court's rows, as many as its own ({own:.1f}): a player reads it one court off",
-            )
+        self.assertEqual([], levelness_problems(self.project, current_ron()))
+
+    def test_the_plot_rows_name_their_clearance_so_the_default_does_not_lift_them(self):
+        # The game draws a row without clearance_m at default_clearance_m (10 m, 4-5 px up the picture).
+        rows = [line for line in current_ron().splitlines() if "Court(" in line and "text:" in line]
+        self.assertEqual(2, len(rows))
+        for row in rows:
+            self.assertIn("clearance_m: Some(0.0)", row)
+
+    def test_the_plot_chips_stand_on_the_rows_the_header_of_the_data_file_names(self):
+        # Header of city_names.ron: chip rows 50-74 (Plot 1) and 79-103 (Plot 2), to the pixel.
+        anchors = plot_anchors_m(current_ron())
+        for text, (top, bottom) in (("places.plot_1", (50, 74)), ("places.plot_2", (79, 103))):
+            chip = chip_rows_px(self.project, anchors[text])
+            self.assertEqual((top, bottom), (round(chip[0]), round(chip[1])), text)
 
     def test_the_two_plot_chips_do_not_touch_each_other(self):
-        first = chip_rows_px(self.project, "places.plot_1")
-        second = chip_rows_px(self.project, "places.plot_2")
+        anchors = plot_anchors_m(current_ron())
+        first = chip_rows_px(self.project, anchors["places.plot_1"])
+        second = chip_rows_px(self.project, anchors["places.plot_2"])
         self.assertGreaterEqual(second[0] - first[1], 3, f"{first} {second}")
 
-    def test_the_test_fails_with_the_rows_of_e35f9aa(self):
-        # Plot 1 at south -270 and 28 m up, Plot 2 at south -228 (the rows of the round before).
-        for text, south, clearance in (("places.plot_1", -270.0, 28.0), ("places.plot_2", -228.0, 0.0)):
-            _, anchor_y = self.project(-366.0, CITY_ROOT_M + COURT_GROUND_M + clearance, south)
-            chip = (anchor_y - CHIP_HEIGHT_PX, anchor_y)
-            other = "places.plot_2" if text == "places.plot_1" else "places.plot_1"
-            own = rows_overlap_of(chip, self.project, text)
-            court = court_rows_px(self.project, text)
-            level = own >= (court[1] - court[0]) / 2 and rows_overlap_of(chip, self.project, other) < own
-            self.assertFalse(level, f"{text} was one court off with e35f9aa's rows")
+    def test_the_check_fails_with_the_rows_of_e35f9aa(self):
+        problems = levelness_problems(self.project, RON_OF_E35F9AA)
+        self.assertTrue(any("places.plot_1" in p and "less than half" in p for p in problems), problems)
+        self.assertTrue(any("places.plot_2" in p and "one court off" in p for p in problems), problems)
+
+    def test_the_check_fails_when_the_plot_rows_fall_back_to_the_default_clearance(self):
+        without_clearance = re.sub(r", clearance_m: Some\(0\.0\)", "", current_ron())
+        anchors = plot_anchors_m(without_clearance)
+        self.assertEqual(CITY_ROOT_M + COURT_GROUND_M + 10.0, anchors["places.plot_1"][1])
+        chip = chip_rows_px(self.project, anchors["places.plot_2"])
+        self.assertNotEqual(79, round(chip[0]), "the default lifts Plot 2 off the rows the header names")
 
 
 if __name__ == "__main__":

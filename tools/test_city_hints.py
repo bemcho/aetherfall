@@ -65,8 +65,8 @@ class RockCityHintTests(unittest.TestCase):
             "F1 Hide UI",
         ])
         self.assertEqual(hint_lines("PREVIEW_TO_HOME"), [
-            "F2 Districts · F3 Back to Home · L Names",
-            "F4 Light · F6 Sky · F7 Home · F9 Battle",
+            "L Names · F3 Back to live Home · F6 Sky",
+            "F2 Districts · F4 Light · F7 Home · F9 Battle",
             "F8 Science Bench · Right drag to orbit",
             "Wheel to zoom · F1 Hide UI",
         ])
@@ -78,9 +78,9 @@ class RockCityHintTests(unittest.TestCase):
             self.assertIn(f"east: {PLOT_COLUMN_EAST_M}", row, row)
 
     def test_the_measure_reads_the_widest_line_with_the_real_font(self):
-        # 252.2 px for "F2 Districts · F3 Back to Home · L Names", measured on 2026-12-18.
-        right = box_right_edge_px(["F2 Districts · F3 Back to Home · L Names"])
-        self.assertAlmostEqual(right, 17 + 24 + 252.2, delta=1.0)
+        # 263.9 px for "F2 Districts · F4 Light · F7 Home · F9 Battle", measured on 2026-12-18.
+        right = box_right_edge_px(["F2 Districts · F4 Light · F7 Home · F9 Battle"])
+        self.assertAlmostEqual(right, 17 + 24 + 263.9, delta=1.0)
 
 
 if __name__ == "__main__":

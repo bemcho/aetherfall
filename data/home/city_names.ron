@@ -40,14 +40,16 @@
 //   Plot 1, 2    the courts are 56 x 40 m at east -337 to -281 (south -290 to -250 and -248 to -208); on
 //                screen at the opening view court 1 covers rows 56-76 and court 2 rows 77-98, only 21 px
 //                apart, while a name chip is 24 px high and needs 28 px between two anchors. The corridor
-//                between the key hint (x to 294) and the news chip with a digest (x from 404) is 110 px wide,
+//                between the key hint (x to 305 in F3, 291 in the Rock City view) and the news chip with a digest (x from 404) is 99 px wide at the least,
 //                and two names stacked there need it, so they stand at east -366, 29 m west of the courts'
 //                west edge, beside them. Each stands level with its own court: Plot 1 at south -254, its chip
 //                rows 50-74 over court 1's 56-76, Plot 2 at south -198, rows 79-103 over court 2's 77-98
 //                (a chip stands above its anchor, so each anchor lies at the court's south edge or below it).
-//                Each chip covers 18-19 px of its own court's rows and none of the other's;
-//                tools/test_city_plot_rows.py checks that from the camera model, and fails with the rows of
-//                the round before (Plot 1 over both courts, Plot 2 beside the wrong one). Over the courts
+//                Each chip covers 18-19 px of its own court's rows and none of the other's. Both rows say
+//                `clearance_m: Some(0.0)`: without one the default 10 m would lift each name 4-5 px off
+//                these rows. tools/test_city_plot_rows.py reads the rows, with the default applied, from
+//                this file, projects them with the camera model and checks that; it fails with the rows
+//                of e35f9aa (Plot 1 over neither court, Plot 2 over the wrong one). Over the courts
 //                themselves the digest chip (x 404-876, y 16-61) hid Plot 1 and half of Plot 2.
 //   Library      80 m over the Tally Wall's top: a name that stands over the same building as
 //                another is lifted so that the chips do not cover each other.
@@ -81,8 +83,9 @@
         (text: "places.watch_stair", anchor: Top("rc-52-northeast-dome")),
         // Plot 1: no building, the free court in the north-west, (-309, -270) at 1.6 m. The name
         // stands beside it, 29 m west of the court's west edge, level with it on screen (see the header).
-        (text: "places.plot_1", anchor: Court(east: -366.0, south: -254.0, ground_m: 1.6)),
+        // `clearance_m: Some(0.0)`: the default would lift it 10 m.
+        (text: "places.plot_1", anchor: Court(east: -366.0, south: -254.0, ground_m: 1.6), clearance_m: Some(0.0)),
         // Plot 2: level with the court at (-309, -228), 1.6 m, in the same column.
-        (text: "places.plot_2", anchor: Court(east: -366.0, south: -198.0, ground_m: 1.6)),
+        (text: "places.plot_2", anchor: Court(east: -366.0, south: -198.0, ground_m: 1.6), clearance_m: Some(0.0)),
     ],
 )
