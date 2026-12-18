@@ -98,3 +98,12 @@ persistent failure with offline tests before running the queued walk.
   `crates/aetherfall/src/hud.rs:1018`. They are plain text with nothing behind it.
 - **Suggested fix:** Give the name a dark outline, or put a chip behind it.
   Low priority. Owner lane: agent4.
+
+## Quit can open Settings instead on slow frames
+
+Found 2026-12-18 in review 7 of task/splash-screen. In
+`tools/walk_dialog_motion.sh:150`, `tools/walk_rock_motion.sh:107` and
+`tools/walk_rock_banners.sh:319`, the two Down presses are 200 ms apart.
+A 223 ms frame can receive both together. The menu counts one press, so
+Return opens Settings and the walk times out waiting for exit. Add at least
+0.5 s between successive menu inputs, including before Return.

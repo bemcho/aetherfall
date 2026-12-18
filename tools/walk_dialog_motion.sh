@@ -115,7 +115,7 @@ capture() {
         trap 'rm -f -- "$launcher"' 0
         export AF_DIALOG_MOTION_OUT="$out" XAUTHORITY="$out/xauthority"
         "$walk" -t "$tag" -c "$tree" -b "$launcher" -S "$size" \
-            -r 'Home ready' -i "$wait_for_surface $steps $wait_for_exit"
+            -r 'Splash closed after' -i "$wait_for_surface $steps $wait_for_exit"
     ) || {
         status=$?
         printf '%s\n' "Motion walker failed ($status) in $out" >&2
@@ -147,7 +147,7 @@ $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
 # The first visible frame can follow several seconds later under GPU load.
 wait_for_surface='waitlog:Rock\sCity\s(?:masonry\ssurface\sready|surfaces\susing\sgrey\sfallback\swithout\sBC\ssupport)$:30'
 motion_settle='sleep:1'
-open_quit="sleep:5 at:0:0 key:Escape:0.2 $motion_settle key:Up:0.2 key:Return:0.2 sleep:2"
+open_quit="at:0:0 key:Escape:0.2 $motion_settle key:Up:0.2 key:Return:0.2 sleep:2"
 # Require process exit inside the input script, before walk.sh's fallback key.
 wait_for_exit='waitlog:^U025\sordinary\sprocess\sexited\scleanly$:15'
 prepare keyboard
