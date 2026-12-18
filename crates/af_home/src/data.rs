@@ -58,6 +58,7 @@ pub struct HomeData {
     pub covenant: CovenantRules,
     pub echo: EchoRules,
     pub aims: AimRules,
+    pub lit_boxes: LitBoxRules,
     #[serde(default)]
     pub tree: Vec<TreeEntry>,
     #[serde(default)]
@@ -305,6 +306,7 @@ impl HomeData {
         data.free_use.validate()?;
         data.covenant.validate()?;
         data.echo.validate(&data.mark)?;
+        data.lit_boxes.validate()?;
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
         data.validate_tree()?;
         data.validate_jobs()?;
@@ -777,6 +779,41 @@ pub struct AimRules {
     pub purse_with_question_aether: i32,
 }
 
+/// How many of the Table's window boxes Hearth lights at night: a fixed number in its Low and in
+/// its High band, and a straight line between them (V2 L1377, L1415; H9).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LitBoxRules {
+    pub boxes: u8,
+    pub low_lit: u8,
+    pub high_lit: u8,
+    /// The Low band's last Hearth.
+    pub low_top_hearth: i32,
+    /// The High band's first Hearth.
+    pub high_from_hearth: i32,
+}
+
+impl LitBoxRules {
+    fn validate(&self) -> Result<(), HomeDataError> {
+        let error = |key: &str, message: &str| {
+            Err(HomeDataError::new(&format!("lit_boxes.{key}"), message))
+        };
+        if self.boxes == 0 {
+            return error("boxes", "expected at least one window box");
+        }
+        if self.high_lit > self.boxes {
+            return error("high_lit", "must not exceed lit_boxes.boxes");
+        }
+        if self.low_lit > self.high_lit {
+            return error("low_lit", "must not exceed lit_boxes.high_lit");
+        }
+        if self.high_from_hearth <= self.low_top_hearth {
+            return error("high_from_hearth", "must exceed lit_boxes.low_top_hearth");
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1178,6 +1215,49 @@ mod tests {
             assert_eq!(err.file, "home.ron");
             assert_eq!(err.field, field);
         }
+    }
+
+    #[test]
+    fn the_lit_boxes_block_loads_with_the_spec_values() {
+        assert_eq!(
+            HomeData::builtin().unwrap().lit_boxes,
+            LitBoxRules {
+                boxes: 40,
+                low_lit: 13,
+                high_lit: 37,
+                low_top_hearth: 33,
+                high_from_hearth: 67,
+            }
+        ); // V2 L1377, L1415, L1519; H9
+    }
+
+    #[test]
+    fn broken_lit_box_rules_name_the_field() {
+        for (old, new, field) in [
+            ("boxes: 40", "boxes: 0", "lit_boxes.boxes"),
+            ("boxes: 40", "boxes: 36", "lit_boxes.high_lit"),
+            ("low_lit: 13", "low_lit: 38", "lit_boxes.low_lit"),
+            (
+                "high_from_hearth: 67",
+                "high_from_hearth: 33",
+                "lit_boxes.high_from_hearth",
+            ),
+        ] {
+            let err = data_with("home.ron", old, new).unwrap_err();
+            assert_eq!(err.file, "home.ron");
+            assert_eq!(err.field, field);
+        }
+    }
+
+    #[test]
+    fn a_lit_boxes_block_without_low_lit_names_the_file_and_the_key() {
+        let error = data_with("home.ron", "low_lit: 13,", "")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("home.ron") && error.contains("low_lit"),
+            "{error}"
+        );
     }
 
     #[test]

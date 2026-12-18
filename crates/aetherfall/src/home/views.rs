@@ -8,7 +8,7 @@ use super::{
     driver::{HomeGame, HomeLook},
     layout::{Place, RingLayout, TableLayout},
     scene::{
-        PLACE_GREY, box_size, grounded_box, label_at, map_point, mesh_box, outline_bars, plot_top,
+        PLACE_GREY, box_size, grounded_box, label_at, mesh_box, outline_bars, place_roof, plot_top,
     },
     text::{HomeText, area_name},
 };
@@ -271,9 +271,7 @@ fn bench_works(sim: &HomeSim, bench: BenchId) -> bool {
 /// The centre of a hall's ring: `ring.height_m` over the middle of its roof.
 fn ring_centre(table: &TableLayout, bench: BenchId) -> Vec3 {
     let hall = table.place_box(Place::BenchHall(bench));
-    let roof = box_size(hall.size_m).y;
-    let rise = table.ring.height_m as f32;
-    map_point(hall.centre_m, table.deck.top_alt_m as f32) + Vec3::Y * (roof + rise)
+    place_roof(table, hall) + Vec3::Y * table.ring.height_m as f32
 }
 
 /// Segment `index` of a level ring around `centre`, counted clockwise from east as seen from
@@ -607,6 +605,7 @@ mod tests {
     use crate::home::{
         driver::HomePack,
         home_app_mounting,
+        layout::builtin_table,
         library::question_homes::{ask, day16},
     };
 
@@ -837,6 +836,17 @@ mod tests {
 
     fn ring_of(lit: usize, rest: SegmentLook) -> Vec<SegmentLook> {
         [vec![SegmentLook::Lit; lit], vec![rest; 20 - lit]].concat()
+    }
+
+    #[test]
+    fn a_raised_hall_takes_its_ring_along() {
+        let mut table = builtin_table();
+        let bench = BenchId(0);
+        let on_the_root = ring_centre(&table, bench);
+        for place in &mut table.places {
+            place.foot_cm = 1_000;
+        }
+        assert_eq!(ring_centre(&table, bench), on_the_root + Vec3::Y * 10.0);
     }
 
     #[test]

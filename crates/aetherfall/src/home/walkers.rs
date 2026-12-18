@@ -1,5 +1,5 @@
-//! The walkers on the stair-streets and at the Bench halls (V2 L1524, L1529). The people share one
-//! mesh, the dogs another, and all of them six cloak materials, so Bevy draws them as instances.
+//! The walkers on the stair-streets and at the Bench halls (V2 L1524, L1529). Nearby walkers use
+//! animated rigs. Distant walkers share two meshes and six materials for instanced drawing.
 //! They walk in Home time. `life.rs` decides what the street walkers do.
 
 use std::f32::consts::TAU;
@@ -20,6 +20,8 @@ use super::{
     layout::{Place, TableLayout},
 };
 use crate::{AppState, pause::pause_closed};
+
+pub(super) mod actors;
 
 // Mounted here because the walkers run it.
 #[path = "life.rs"]
@@ -103,6 +105,7 @@ impl WalkerAssets {
             Visibility::Hidden,
             NotShadowCaster,
             Pickable::IGNORE,
+            actors::Actor::default(),
             walker,
             state,
         )
@@ -119,6 +122,7 @@ impl WalkerAssets {
 /// Spawns the walkers with the Home scene, then walks them in `HomeSystems::Sync`. The walking
 /// clock stops with the Home clock: while paused, at an open card and behind the menus.
 pub fn add_walkers(app: &mut App) {
+    actors::install(app);
     app.init_resource::<WalkClock>()
         .add_systems(
             OnEnter(AppState::Home),

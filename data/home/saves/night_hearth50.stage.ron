@@ -1,0 +1,1 @@
+Stage(until_tick: 4760, hearth: Some(50))   // dawn_of(20) + 200, Night; Hearth 50 is below what play reaches (H9, T8)

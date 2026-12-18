@@ -75,11 +75,14 @@ fn fly_the_kite(
 ) {
     if lifetime.is_visible() {
         if kites.is_empty() {
-            let deck_top = look.table.deck.top_alt_m as f32;
+            let kite = &look.table.kite;
+            let ground_alt_m = look
+                .table
+                .ground_height_m(kite.at_m.map(|metres| metres as f32));
             spawn_kite(
                 &mut commands,
-                &look.table.kite,
-                deck_top,
+                kite,
+                ground_alt_m,
                 &mut meshes,
                 &mut materials,
             );
@@ -94,11 +97,11 @@ fn fly_the_kite(
 fn spawn_kite(
     commands: &mut Commands,
     kite: &KiteLayout,
-    deck_top: f32,
+    ground_alt_m: f32,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    let (rim, sail) = kite_points(kite, deck_top);
+    let (rim, sail) = kite_points(kite, ground_alt_m);
     let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let cloth = materials.add(KITE_CLOTH);
     let cord = materials.add(KITE_CORD);
@@ -123,8 +126,8 @@ fn spawn_kite(
 
 /// Where the cord meets the rim at `kite.at_m`, and where the sail flies: `line_m` of cord
 /// rising `height_m`, out past the south rim. A cord shorter than the height flies straight up.
-fn kite_points(kite: &KiteLayout, deck_top: f32) -> (Vec3, Vec3) {
-    let rim = map_point(kite.at_m, deck_top);
+fn kite_points(kite: &KiteLayout, ground_alt_m: f32) -> (Vec3, Vec3) {
+    let rim = map_point(kite.at_m, ground_alt_m);
     let [height, line] = [kite.height_m, kite.line_m].map(|metres| metres as f32);
     let out = (line * line - height * height).max(0.0).sqrt();
     (rim, rim + Vec3::new(0.0, height, out))
@@ -213,7 +216,8 @@ mod tests {
     };
 
     use crate::home::{
-        driver::HomeSpeed, home_app_mounting, library::question_homes::before_the_trial, reach_tick,
+        driver::HomeSpeed, ground::StreetGrid, home_app_mounting,
+        library::question_homes::before_the_trial, reach_tick,
     };
 
     fn long_count_fixture() -> (HomeSim, HomeLog) {
@@ -361,6 +365,21 @@ mod tests {
         assert_eq!(kites(&mut app), 1);
         reach_tick(&mut app, dawn_of(21) + 1);
         assert_eq!(kites(&mut app), 0);
+    }
+
+    #[test]
+    fn the_kite_rises_with_the_street_its_line_is_tied_to() {
+        let mut app = home_app_mounting(home(), |app| {
+            let mut look = app.world_mut().resource_mut::<HomeLook>();
+            let street = StreetGrid::new(look.table.kite.at_m, 1, &[Some(10.0)]).unwrap();
+            look.table.street_grid = Some(street);
+            add_kite(app);
+        });
+        app.world_mut().resource_mut::<KiteLifetime>().visible = true;
+        app.update();
+        let world = app.world_mut();
+        let sail = world.query::<&KiteSail>().single(world).unwrap();
+        assert_eq!(sail.rest.y, 1_650.0);
     }
 
     #[test]
